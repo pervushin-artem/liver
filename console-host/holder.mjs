@@ -1,0 +1,183 @@
+// Держатель консоли одного агента (Windows): псевдоконсоль (ConPTY через node-pty), в ней —
+// лаунчер агента, как раньше во вкладке Windows Terminal. Окно Liver показывает экран и
+// печатает в него через сервер панели.
+//
+// Свой держатель у каждого агента, а не один общий (независимая проверка 04.12.2026):
+// - живёт ровно столько, сколько агент, — без таймеров простоя и гонок «закрылся, пока
+//   открывали»;
+// - упал держатель — пострадал один агент, а не все разом;
+// - новая версия кода приходит сама при следующем запуске агента, протоколы разных версий
+//   не сталкиваются.
+// Дерево процессов: node(holder) → powershell(лаунчер) → claude.exe — для поиска копий
+// (ДУБЛЬ) то же, что было под Windows Terminal. Будильник (panel/wake-agent.ps1,
+// AttachConsole) работает с псевдоконсолью так же — проверено вживую.
+//
+// Экран для нового зрителя — невидимый терминал (@xterm/headless) с тем же выводом:
+// снимок — его сериализация, а не хвост сырого вывода (хвост, начатый посреди
+// управляющей последовательности, рисует мусор).
+//
+// Ничего с экрана и ничего из ввода не пишется на диск: там бывают коды входа.
+
+import { chmodSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
+
+import { PROTOCOL, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
+
+export const STATUS_FILE = "holder.json";
+export const SCROLLBACK = 1000;
+const MAX_INPUT = 64 * 1024;
+// Пульс: держатель раз в 10 с обновляет время изменения своего файла состояния. Файл,
+// который давно не обновлялся, остался от убитого держателя (TerminateProcess, сбой,
+// перезагрузка), и его pid мог достаться чужому процессу (client.mjs: holderFresh).
+export const PULSE_MS = 10_000;
+
+
+function writeStatus(file, status) {
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.tmp-${process.pid}`;
+  writeFileSync(temp, JSON.stringify(status, null, 2), { mode: 0o600 });
+  try { chmodSync(temp, 0o600); } catch { /* Windows: права наследуются от каталога агента */ }
+  renameSync(temp, file);
+}
+
+export const pipePath = (name, platform = process.platform) =>
+  (platform === "win32" ? `\\\\.\\pipe\\${name}` : join(process.env.XDG_RUNTIME_DIR || "/tmp", `${name}.sock`));
+
+/**
+ * Держатель. spec — {file, args, cwd, env, title}: что запустить (строит вызывающий из своего
+ * кода, по сети не приходит). runtime — {pty, headless, serialize} (runtime.mjs).
+ * onExit(code) — агент вышел, держатель закрылся.
+ *
+ * Порядок: сначала канал, потом агент. Не открылся канал — агент НЕ запущен, и запустивший
+ * может спокойно открыть прежнюю вкладку; наоборот вышла бы вторая копия агента (ДУБЛЬ).
+ */
+export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = 30, runtimeName = "", platform = process.platform, onExit = () => {} }) {
+  const key = newKey();
+  const name = `liver-console-${newNonce()}`;
+  const path = pipePath(name, platform);
+  const statusFile = join(statusDir, STATUS_FILE);
+  const clients = new Set();   // подписанные на вывод
+  const waiting = new Map();   // ждут снимка: socket → вывод, пришедший за это время
+  const sockets = new Set();   // все подключения: при закрытии рвутся все, иначе процесс не выйдет
+
+  const screen = new runtime.headless.Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
+  const serializer = new runtime.serialize.SerializeAddon();
+  screen.loadAddon(serializer);
+  // На запросы программы (позиция курсора, атрибуты устройства, режимы) отвечает невидимый
+  // терминал держателя — ровно один ответ, сколько бы окон ни смотрело и даже без окон.
+  // xterm.js в окне эти запросы глотает (app.js), иначе ответов было бы по одному от зрителя.
+  screen.onData?.((reply) => { if (child && exited === null) child.write(reply); });
+
+  let child = null;
+  let title = spec.title ?? agentId;
+  let exited = null;
+  screen.onTitleChange?.((value) => { title = String(value).slice(0, 200); });
+
+  const server = createServer({ allowHalfOpen: false }, (socket) => {
+    const holderNonce = newNonce();
+    let trusted = false;
+    sockets.add(socket);
+    send(socket, { type: "hello", protocol: PROTOCOL, nonce: holderNonce });
+    socket.setTimeout(10_000, () => { if (!trusted) socket.destroy(); });
+    socket.on("error", () => {});
+    socket.on("close", () => { clients.delete(socket); waiting.delete(socket); sockets.delete(socket); });
+    lineReader(socket, (message) => {
+      if (closed) return;
+      if (!trusted) {
+        // Клиент: {type:"auth", nonce, proof}. proof — подпись над nonce держателя, nonce —
+        // для нашей ответной подписи. Неверно — разрыв без объяснений.
+        if (message.type !== "auth" || !matches(sign(key, "client", holderNonce), message.proof) || typeof message.nonce !== "string") { socket.destroy(); return; }
+        trusted = true;
+        socket.setTimeout(0);
+        send(socket, { type: "ready", proof: sign(key, "holder", message.nonce), agentId, title, cols: screen.cols, rows: screen.rows, exited });
+        return;
+      }
+      handle(socket, message);
+    });
+  });
+
+  function handle(socket, message) {
+    switch (message.type) {
+      case "subscribe": {
+        // Невидимый терминал разбирает вывод не сразу (write асинхронный): снимок берём,
+        // когда разобрано всё, что уже пришло, а вывод, пришедший за это время, копим и
+        // отдаём следом — иначе у нового зрителя выпал бы кусок экрана.
+        if (clients.has(socket) || waiting.has(socket)) break;
+        waiting.set(socket, []);
+        screen.write("", () => {
+          const held = waiting.get(socket);
+          waiting.delete(socket);
+          if (!held || socket.destroyed || closed) return;
+          send(socket, { type: "snapshot", data: serializer.serialize({ scrollback: SCROLLBACK }), cols: screen.cols, rows: screen.rows, title });
+          for (const out of held) send(socket, { type: "out", data: out });
+          clients.add(socket);
+        });
+        break;
+      }
+      case "write": {
+        const data = typeof message.data === "string" ? message.data : "";
+        if (data && data.length <= MAX_INPUT && child && exited === null) child.write(data);
+        break;
+      }
+      case "resize": {
+        const c = Math.trunc(Number(message.cols)), r = Math.trunc(Number(message.rows));
+        if (c >= 20 && c <= 500 && r >= 5 && r <= 200 && child && exited === null) { child.resize(c, r); screen.resize(c, r); }
+        break;
+      }
+      default:
+        socket.destroy();
+    }
+  }
+
+  function start() {
+    child = runtime.pty.spawn(spec.file, spec.args, { name: "xterm-256color", cols, rows, cwd: spec.cwd, env: spec.env });
+    child.onData((data) => {
+      if (closed) return;   // ConPTY может отдать хвост вывода уже после выхода программы
+      screen.write(data);
+      const out = Buffer.from(data, "utf8").toString("base64");
+      for (const client of clients) send(client, { type: "out", data: out });
+      for (const held of waiting.values()) held.push(out);
+    });
+    child.onExit(({ exitCode }) => {
+      exited = exitCode ?? 0;
+      for (const client of clients) send(client, { type: "exit", code: exited });
+      close();
+      onExit(exited);
+    });
+  }
+
+  let closed = false;
+  let pulse = null;
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearInterval(pulse);
+    for (const socket of sockets) socket.end();
+    // Кто не закрылся сам за секунду — рвём: держатель после выхода агента не должен висеть.
+    setTimeout(() => { for (const socket of sockets) socket.destroy(); }, 1000).unref();
+    server.close();
+    rmSync(statusFile, { force: true });
+    screen.dispose();
+  }
+
+  const ready = new Promise((resolve, reject) => {
+    server.once("error", reject);
+    // Первый экземпляр канала с этим именем: занято — ошибка, а не тихое подключение к чужому.
+    server.listen({ path, exclusive: true }, () => {
+      try { start(); } catch (error) { server.close(); screen.dispose(); reject(error); return; }
+      writeStatus(statusFile, { protocol: PROTOCOL, agentId, pid: process.pid, childPid: child.pid, pipe: path, key, runtime: runtimeName, title: String(spec.title ?? agentId).slice(0, 120), startedAt: new Date().toISOString() });
+      pulse = setInterval(() => { try { const now = new Date(); utimesSync(statusFile, now, now); } catch { /* файл убрали — держатель всё равно жив */ } }, PULSE_MS);
+      pulse.unref();
+      resolve();
+    });
+  });
+
+  return {
+    ready, statusFile, key, path,
+    get childPid() { return child?.pid ?? null; },
+    /** Закрыть консоль: программа в ней получает конец псевдоконсоли и завершается. */
+    kill() { try { child?.kill(); } catch { /* уже вышла */ } },
+    close,
+  };
+}

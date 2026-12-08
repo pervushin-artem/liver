@@ -1,0 +1,325 @@
+// Сон агентов в службе Linux и macOS (console-core/service/sleep.mjs, service.mjs):
+// подменённые процессы, часы и Telegram, настоящие файлы.
+import test from "node:test";
+import { panelTranslator } from "../console-core/i18n.mjs";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { enqueueCommand, readCommandResult, readFleetStatus } from "../console-core/agent-status.mjs";
+import { hasBackgroundWork, hasWorkingDescendants } from "../console-core/platform/processes.mjs";
+import { pendingWork } from "../console-core/service/fleet.mjs";
+import { createService } from "../console-core/service/service.mjs";
+import { FLOOD_MS, IDLE_MS, createSleepWatch, hideToken, pendingUpdates } from "../console-core/service/sleep.mjs";
+
+const TOKEN = "123456:TEST_TOKEN_NOT_REAL_000000";
+const soon = () => new Promise((done) => setTimeout(done, 10));
+
+test("проба: только getWebhookInfo; отказ и непонятный ответ — исключение без токена, а не ноль", async () => {
+  const urls = [];
+  const reply = (status, body) => async (url) => { urls.push(url); return { ok: status === 200, status, json: async () => { if (body === undefined) throw new Error("не JSON"); return body; } }; };
+  const ask = (status, body) => pendingUpdates(TOKEN, { base: "https://api.telegram.org", fetchImpl: reply(status, body) });
+  assert.equal(await ask(200, { ok: true, result: { pending_update_count: 2 } }), 2);
+  assert.deepEqual(urls, [`https://api.telegram.org/bot${TOKEN}/getWebhookInfo`], "getUpdates съел бы сообщение");
+  for (const [status, body] of [[200, undefined], [200, { ok: true, result: {} }], [200, { ok: false }], [401, { ok: false, description: `Unauthorized bot${TOKEN}` }]]) {
+    await assert.rejects(ask(status, body), (error) => !error.message.includes(TOKEN) && !error.flood);
+  }
+  await assert.rejects(ask(429, { ok: false, description: "Too Many Requests" }), (error) => error.flood === true);
+  assert.equal(hideToken(`GET https://x/bot${TOKEN}/y`), "GET https://x/bot<токен скрыт>/y");
+});
+
+test("пробы: не чаще срока, после 429 — пауза, сбой виден не сразу и проходит сам", async () => {
+  let time = 1_000_000;
+  let next = async () => 0;
+  let calls = 0;
+  const watch = createSleepWatch({ now: () => time, probe: () => { calls++; return next(); } });
+  const check = async () => { watch.check("a", () => TOKEN); await soon(); return watch.check("a", () => TOKEN); };
+  assert.equal(await check(), "sleep");
+  assert.equal(await check(), "sleep");
+  assert.equal(calls, 1, "второй раз — через 10 с");
+  time += 10_000;
+  next = async () => { throw Object.assign(new Error("429"), { flood: true }); };
+  assert.equal(await check(), "sleep");
+  time += FLOOD_MS - 1;
+  assert.equal(await check(), "failed", "полминуты прошло, а ответа нет");
+  assert.equal(calls, 2, "раньше паузы не спрашиваем");
+  time += 1;
+  next = async () => 0;
+  assert.equal(await check(), "sleep");
+  time += 10_000;
+  next = async () => 1;
+  assert.equal(await check(), "wake");
+  watch.idleLongEnough("a", true); // поднялся: прежний ответ больше не действует
+  next = async () => 0;
+  assert.equal(await check(), "sleep");
+  // Токен не прочитался — сбой одного агента, а не исключение наружу.
+  assert.equal(watch.check("b", () => { throw new Error("нет токена"); }), "sleep");
+  await soon();
+});
+
+test("фоновая работа: оболочки, python и ffmpeg на любой глубине; служебные — нет", () => {
+  const ps = (...rows) => rows.map(([pid, ppid, name]) => `  ${pid}  ${ppid} ${name}`).join("\n");
+  assert.equal(hasWorkingDescendants(ps([10, 1, "node"], [11, 10, "claude"], [12, 11, "node"]), 10), false);
+  for (const name of ["bash", "-zsh", "/bin/sh", "python3.12", "/opt/homebrew/bin/ffmpeg"]) {
+    assert.equal(hasWorkingDescendants(ps([10, 1, "node"], [11, 10, "claude"], [12, 11, name]), 10), true, name);
+  }
+  assert.equal(hasWorkingDescendants(ps([20, 1, "bash"], [10, 20, "node"]), 10), false, "родитель и чужие не считаются");
+  assert.equal(hasWorkingDescendants(ps([10, 11, "node"], [11, 10, "node"]), 10), false, "петля не зацикливает");
+});
+
+test("фоновая работа: настоящий ps; не ответил — «работает»", () => {
+  if (process.platform === "win32") assert.equal(hasBackgroundWork(process.pid), true, "/bin/ps нет");
+  else assert.equal(typeof hasBackgroundWork(process.pid), "boolean");
+});
+
+function withWorld(run) {
+  const root = mkdtempSync(join(tmpdir(), "service-sleep-"));
+  const env = {
+    AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root,
+  };
+  mkdirSync(env.AGENT_CONSOLE_HOME);
+  const agent = (kind, name, extra = {}) => {
+    const stateDir = join(root, kind, name);
+    for (const dir of ["state", "router", "shared"]) mkdirSync(join(stateDir, dir), { recursive: true });
+    return { key: `${kind}:${name}`, kind, name, role: "", model: "m", project: null, enabled: true, stateDir, script: `/x/launch-${kind}.mjs`, arg: name, checks: [], unsupported: false, ...extra };
+  };
+  const t = {
+    env, root, time: Date.parse("2026-12-01T12:00:00Z"), alive: new Map(), started: [], signals: [], logs: [], nextPid: 5000,
+    fleet: [agent("codex", "cx"), agent("claude", "chat"), agent("secretary", "sec")],
+    activity: "idle", count: 0, probes: 0, background: false, sleepers: null, blocked: false,
+  };
+  [t.cx, t.chat, t.sec] = t.fleet;
+  t.agent = agent;
+  const processes = {
+    identity: (pid) => t.alive.get(pid) ?? null, exists: (pid) => t.alive.has(pid),
+    signal: (pid, signal) => { t.signals.push(signal); t.alive.delete(Math.abs(pid)); },
+    start: async (a) => { t.started.push(a.key); const pid = t.nextPid++; t.alive.set(pid, { stamp: `s${pid}`, commandLine: `node ${a.script} ${a.arg}` }); return pid; },
+  };
+  t.make = (extra = {}) => createService({
+    env, processes, fleet: () => t.fleet, now: () => t.time, log: (x) => t.logs.push(x), tokenReady: () => true, blocked: () => t.blocked,
+    stopMs: 2000, pause: async (ms) => { t.time += ms; },
+    timers: { ensureDaemon() {}, requests: () => [], waiting: () => false, clear() {}, fail() {}, reportSleeping: (ids) => { t.sleepers = ids; } },
+    activity: () => ({ state: t.activity, chats: null, lastActivity: null }), background: () => t.background,
+    probe: async () => { t.probes++; return t.count; }, token: () => TOKEN, ...extra,
+  });
+  t.command = async (service, action, target, value) => {
+    const id = enqueueCommand(env, { action, target, value }, { now: new Date(t.time) });
+    t.time += 5000;
+    await Promise.all(service.tick());
+    return readCommandResult(env, id);
+  };
+  t.step = async (service, ms = 5000) => { t.time += ms; service.tick(); await soon(); return Object.fromEntries(readFleetStatus(env, { now: new Date(t.time) }).agents.map((a) => [a.key, a.state])); };
+  t.request = (a) => join(a.stateDir, a.kind === "codex" ? "state" : a.shared ? "shared" : "router", "stop.request");
+  /** Агент исполнил мягкую остановку. */
+  t.exit = (service, a) => { rmSync(t.request(a), { force: true }); t.alive.delete(service.pidOf(a)); };
+  t.saved = () => JSON.parse(readFileSync(join(env.AGENT_CONSOLE_HOME, "service.json"), "utf8"));
+  return Promise.resolve(run(t)).finally(() => rmSync(root, { recursive: true, force: true }));
+}
+
+/** Поднять Codex и Claude и довести до сна. */
+async function asleep(t, service) {
+  for (const a of [t.cx, t.chat]) if (!service.pidOf(a)) assert.equal((await t.command(service, "start", a.key)).ok, true);
+  await t.step(service);
+  await t.step(service, IDLE_MS);
+  for (const a of [t.cx, t.chat]) {
+    assert.match(readFileSync(t.request(a), "utf8"), /^drain /, a.key);
+    t.exit(service, a);
+  }
+  t.started.length = 0;
+}
+
+test("простой → мягкая остановка → «спит»; сообщение поднимает один раз; секретарь не спит", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  assert.deepEqual(t.signals, [], "начатый ход не прерван сигналом");
+  assert.equal(existsSync(t.request(t.sec)), false);
+  let states = await t.step(service);
+  assert.deepEqual([states["codex:cx"], states["claude:chat"]], ["sleeping", "sleeping"], "сон — не падение");
+  assert.deepEqual(t.saved().sleeping, ["claude:chat", "codex:cx"]);
+  assert.deepEqual(t.sleepers, ["chat"], "таймеры знают, кто спит");
+  for (let i = 0; i < 5; i++) states = await t.step(service, 10_000);
+  assert.deepEqual([states["codex:cx"], t.started], ["sleeping", []]);
+  t.count = 1;
+  for (let i = 0; i < 4; i++) await t.step(service, 10_000);
+  assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"]);
+  assert.deepEqual([t.saved().sleeping, t.saved().wanted], [[], ["claude:chat", "codex:cx"]]);
+  const probes = t.probes;
+  for (let i = 0; i < 3; i++) await t.step(service, 10_000);
+  assert.equal(t.probes, probes, "о живом Telegram не спрашиваем");
+}));
+
+test("Claude в общем режиме засыпает просьбой своему лаунчеру (shared/stop.request)", () => withWorld(async (t) => {
+  const shared = t.agent("claude", "sh", { shared: true });
+  t.fleet = [shared];
+  const service = t.make();
+  assert.equal((await t.command(service, "start", shared.key)).ok, true);
+  await t.step(service);
+  await t.step(service, IDLE_MS);
+  assert.match(readFileSync(join(shared.stateDir, "shared", "stop.request"), "utf8"), /^drain /);
+  assert.equal(existsSync(join(shared.stateDir, "router", "stop.request")), false);
+  t.exit(service, shared);
+  assert.equal((await t.step(service))[shared.key], "sleeping");
+  assert.ok(readFleetStatus(t.env, { now: new Date(t.time) }).notice.endsWith(panelTranslator(t.env)("ps.notice.sleep.asleep", { bot: "sh", minutes: IDLE_MS / 60_000 })), "строка уведомлений");
+}));
+
+test("общий режим: фоновая работа ищется и в дереве консоли (claude живёт под tmux, не под лаунчером)", () => withWorld(async (t) => {
+  const shared = t.agent("claude", "sh", { shared: true });
+  t.fleet = [shared];
+  const service = t.make({
+    activity: () => ({ state: "idle", chats: null, lastActivity: null, consolePid: 777 }),
+    background: (pid) => pid === 777,
+  });
+  assert.equal((await t.command(service, "start", shared.key)).ok, true);
+  await t.step(service);
+  await t.step(service, IDLE_MS);
+  await t.step(service, IDLE_MS);
+  assert.equal(existsSync(t.request(shared)), false, "в консоли идёт фоновая работа — не усыплять");
+}));
+
+test("не засыпает: занят, работа на диске, фоновая работа, сон выключен", () => withWorld(async (t) => {
+  const service = t.make();
+  for (const a of [t.cx, t.chat]) await t.command(service, "start", a.key);
+  const never = async (label) => {
+    await t.step(service);
+    await t.step(service, IDLE_MS);
+    await t.step(service);
+    assert.deepEqual([existsSync(t.request(t.cx)), existsSync(t.request(t.chat))], [false, false], label);
+  };
+  t.activity = "working";
+  await never("занят");
+  t.activity = "idle";
+  t.background = true;
+  await never("фоновая работа");
+  t.background = false;
+  writeFileSync(join(t.cx.stateDir, "state", "state.json"), JSON.stringify({ queuedInputs: [{}] }));
+  mkdirSync(join(t.chat.stateDir, "router", "unsaved"));
+  writeFileSync(join(t.chat.stateDir, "router", "unsaved", "00000000000001.json"), "{}");
+  await never("работа на диске");
+  rmSync(join(t.cx.stateDir, "state", "state.json"));
+  rmSync(join(t.chat.stateDir, "router", "unsaved"), { recursive: true });
+  assert.equal((await t.command(service, "sleep", null, "off")).ok, true);
+  assert.equal(readFleetStatus(t.env, { now: new Date(t.time) }).sleepEnabled, false);
+  await never("сон выключен");
+  assert.equal((await t.command(service, "sleep", null, "on")).ok, true);
+  await t.step(service);
+  await t.step(service, IDLE_MS);
+  assert.ok(existsSync(t.request(t.cx)), "контроль: без помех засыпает");
+}));
+
+test("сообщение, принятое перед самым сном, поднимает агента, хотя Telegram о нём молчит", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  const queue = join(t.chat.stateDir, "chats", "dm-1", "queue");
+  mkdirSync(queue, { recursive: true });
+  writeFileSync(join(queue, "00000000000007.json"), JSON.stringify({ updateId: 7, contextOnly: true }));
+  await t.step(service);
+  assert.deepEqual(t.started, [], "контекст группы не будит");
+  writeFileSync(join(queue, "00000000000008.json"), JSON.stringify({ updateId: 8, contextOnly: false }));
+  await t.step(service);
+  assert.deepEqual(t.started, ["claude:chat"]);
+}));
+
+test("сон переживает перезапуск службы; «Остановить» усыпляет, как на Windows; сон выключен — «закрыт»", () => withWorld(async (t) => {
+  await asleep(t, t.make());
+  const service = t.make();
+  let states = await t.step(service);
+  assert.deepEqual([states["codex:cx"], t.started], ["sleeping", []], "новая служба не приняла сон за падение");
+
+  assert.equal((await t.command(service, "stop", "codex:cx")).ok, false, "спящего «Остановить» не трогает");
+  assert.deepEqual(t.saved().sleeping, ["claude:chat", "codex:cx"]);
+
+  assert.equal((await t.command(service, "start", "codex:cx")).ok, true);
+  assert.equal((await t.command(service, "stop", "codex:cx")).ok, true);
+  assert.deepEqual([t.saved().sleeping, t.saved().wanted], [["claude:chat", "codex:cx"], ["claude:chat", "codex:cx"]], "остановленный спит, а не закрыт");
+  states = await t.step(service);
+  assert.equal(states["codex:cx"], "sleeping");
+  t.started.length = 0;
+  t.count = 1;
+  for (let i = 0; i < 4; i++) await t.step(service, 10_000);
+  assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"], "остановленный кнопкой просыпается на новое сообщение");
+
+  t.count = 0;
+  await asleep(t, service);
+  assert.equal((await t.command(service, "sleep", null, "off")).ok, true);
+  const probes = t.probes;
+  t.count = 1;
+  for (let i = 0; i < 4; i++) states = await t.step(service, 10_000);
+  assert.deepEqual([states["codex:cx"], states["claude:chat"], t.started, t.probes], ["closed", "closed", [], probes], "сон выключили — спящие «закрыт»: не подняты, Telegram не спрашивают");
+  assert.equal((await t.command(service, "sleep", null, "on")).ok, true);
+  for (let i = 0; i < 4; i++) await t.step(service, 10_000);
+  assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"], "сон включили — снова спят и просыпаются на сообщение");
+}));
+
+test("«Остановить всех»: гасит только живых; спящие спят дальше, остановленные просыпаются на сообщение; не запущенный секретарь не отмечается", () => withWorld(async (t) => {
+  const off = t.agent("secretary", "off", { enabled: false });
+  t.fleet.push(off);
+  const service = t.make();
+  await asleep(t, service);
+  assert.equal((await t.command(service, "start", "codex:cx")).ok, true);
+  await t.step(service);
+  t.started.length = 0;
+  const secretaryPid = service.pidOf(t.sec);
+  assert.ok(secretaryPid > 0);
+  const result = await t.command(service, "stop-all");
+  assert.equal(result.ok, true, result.message);
+  assert.match(result.message, /Сон включён|Sleep is on/, "как на Windows: сказано, что проснутся");
+  assert.deepEqual([service.pidOf(t.cx), service.pidOf(t.sec)], [0, 0]);
+  assert.deepEqual([t.saved().sleeping, t.saved().wanted], [["claude:chat", "codex:cx"], ["claude:chat", "codex:cx"]], "никого не «закрыли»");
+  assert.equal(existsSync(join(t.sec.stateDir, "operator-stop.json")), true, "живой секретарь остановлен оператором");
+  assert.equal(existsSync(join(off.stateDir, "operator-stop.json")), false, "не запущенный — не тронут");
+  let states = await t.step(service);
+  assert.deepEqual([states["codex:cx"], states["claude:chat"], states["secretary:sec"]], ["sleeping", "sleeping", "stopped"]);
+  t.count = 1;
+  for (let i = 0; i < 4; i++) states = await t.step(service, 10_000);
+  assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"], "на новое сообщение просыпаются");
+  assert.equal(states["secretary:sec"], "stopped");
+}));
+
+test("общий режим: лаунчер отложил сон (агент занят) — отметка «спит» снимается, позже засыпает снова", () => withWorld(async (t) => {
+  const shared = t.agent("claude", "sh", { shared: true });
+  t.fleet = [shared];
+  const service = t.make();
+  assert.equal((await t.command(service, "start", shared.key)).ok, true);
+  await t.step(service);
+  await t.step(service, IDLE_MS);
+  assert.deepEqual(t.saved().sleeping, ["claude:sh"]);
+  // Лаунчер: агент занят — просьбу снял, ответил stop.deferred, работает дальше.
+  rmSync(t.request(shared), { force: true });
+  writeFileSync(join(shared.stateDir, "shared", "stop.deferred"), "x");
+  let states = await t.step(service);
+  assert.deepEqual([t.saved().sleeping, states[shared.key]], [[], "idle"], "работающий не числится спящим");
+  assert.equal(existsSync(join(shared.stateDir, "shared", "stop.deferred")), false, "ответ принят");
+  await t.step(service, IDLE_MS);
+  assert.match(readFileSync(t.request(shared), "utf8"), /^drain /, "после нового простоя — снова просьба уснуть");
+  assert.deepEqual(t.saved().sleeping, ["claude:sh"]);
+}));
+
+test("доступ закрыт — пробуждение не поднимает агента в обход проверки", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  t.blocked = true;
+  t.count = 1;
+  let states;
+  for (let i = 0; i < 4; i++) states = await t.step(service, 10_000);
+  assert.deepEqual([states["claude:chat"], t.started], ["access-blocked", []]);
+}));
+
+test("работа на диске: Codex и Claude; не прочиталось — «есть», пусто — «нет»", () => withWorld(async ({ cx, chat, env, time }) => {
+  const check = (agent) => pendingWork(agent, { env, now: time });
+  assert.deepEqual([check(cx), check(chat)], [false, false]);
+  const put = (name, value) => writeFileSync(join(cx.stateDir, "state", name), typeof value === "string" ? value : JSON.stringify(value));
+  put("state.json", { queuedInputs: [], startingInput: null });
+  assert.equal(check(cx), false);
+  for (const state of [{ startingInput: {} }, { queuedInputs: [{}] }, "{сломан"]) { put("state.json", state); assert.equal(check(cx), true); }
+  put("state.json", {});
+  const iso = (ms) => new Date(time + ms).toISOString();
+  for (const [schedule, expected] of [
+    [{ wakeups: [{ runAt: iso(10 * 60_000) }] }, false], [{ wakeups: [{ runAt: iso(60_000) }] }, true],
+    [{ crons: [{ nextRunAt: iso(60_000) }] }, true], [{ crons: [{ nextRunAt: iso(-1), expiresAt: iso(-1) }] }, false],
+  ]) { put("schedule.json", schedule); assert.equal(check(cx), expected, JSON.stringify(schedule)); }
+  mkdirSync(join(chat.stateDir, "chats", "dm-1"), { recursive: true });
+  writeFileSync(join(chat.stateDir, "chats", "dm-1", "queue"), "не папка");
+  assert.equal(check(chat), true);
+}));

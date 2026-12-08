@@ -1,0 +1,57 @@
+﻿# Таймеры панели в сессии Claude-агента: хуки доставки и команда для агента.
+#
+# Подключается лаунчером (agents\claude\launch.ps1). Отдельным файлом — чтобы правка
+# таймеров не задевала сборку изоляции проектов в agent-config.ps1, которую правят
+# и другие ветки.
+#
+# Доставка. Хук с `asyncRewake: true` Claude Code держит в фоне и, когда тот выходит
+# с кодом 2, будит модель его выводом — в том числе простаивающую. Слушатель
+# (console-core\timer-listener.mjs) ставится на SessionStart (подъём, /clear, сжатие)
+# и на Stop (конец каждого хода — так он возвращается после каждой доставки);
+# лишние экземпляры уходят сами. Проверено исполнением на claude 2.1.316.
+#
+# Потолок времени хука — в секундах. 1 900 000 с ≈ 22 суток: больше нельзя, Claude
+# Code держит срок таймером JavaScript, а тот на значении больше 2^31 мс срабатывает
+# сразу. Слушатель продлевает себя раньше (20 суток), см. timer-listener.mjs.
+$script:timerHookTimeoutSeconds = 1900000
+
+function ConvertTo-HookPath([string]$Path) { return ($Path -replace '\\', '/') }
+
+function Get-AgentTimerHookCommand([string]$AgentId, [string]$RepoRoot, [string]$ConsoleHome) {
+    $listener = Join-Path $RepoRoot 'console-core\timer-listener.mjs'
+    # Прямые слэши и кавычки: команду хука Claude Code на Windows исполняет bash.
+    return ('node "{0}" --agent {1} --home "{2}"' -f (ConvertTo-HookPath $listener), $AgentId, (ConvertTo-HookPath $ConsoleHome))
+}
+
+function Get-AgentTimerHooks([string]$AgentId, [string]$RepoRoot, [string]$ConsoleHome) {
+    $hook = [ordered]@{
+        type          = 'command'
+        command       = (Get-AgentTimerHookCommand $AgentId $RepoRoot $ConsoleHome)
+        asyncRewake   = $true
+        timeout       = $script:timerHookTimeoutSeconds
+        rewakeMessage = 'Панель агентов — сработал таймер:'
+        rewakeSummary = 'таймер панели'
+    }
+    return [ordered]@{
+        SessionStart = @([ordered]@{ hooks = @($hook) })
+        Stop         = @([ordered]@{ hooks = @($hook) })
+    }
+}
+
+# Команда таймеров для агента — точной строкой, как команда расхода подписки
+# (Get-AgentUsageCommand): каталог консоли агенту закрыт (запреты Read/Edit), и
+# таймеры он видит и меняет только этой командой, а не открытием timers.json.
+function Get-AgentTimerCommand([string]$RepoRoot, [string]$ConsoleHome) {
+    $cli = ConvertTo-HookPath (Join-Path $RepoRoot 'console-core\timers.mjs')
+    return ('node "{0}" --home "{1}"' -f $cli, (ConvertTo-HookPath $ConsoleHome))
+}
+
+# Разрешение исполнять ровно эту команду без вопроса — с любым хвостом аргументов
+# (add/list/...). Для Bash и для PowerShell: на Windows Claude Code берёт любой.
+function Get-AgentTimerAllowRules([string]$RepoRoot, [string]$ConsoleHome) {
+    $command = Get-AgentTimerCommand $RepoRoot $ConsoleHome
+    return @(('Bash({0} *)' -f $command), ('PowerShell({0} *)' -f $command))
+}
+
+# Инструкция агенту о таймерах — раздел «Расписания» общей памятки
+# console-core\agent-guide.md (Get-AgentGuide в agent-config.ps1).

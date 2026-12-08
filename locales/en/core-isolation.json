@@ -1,0 +1,12 @@
+{
+  "_comment": "Codex project isolation (console-core/isolation.mjs, codex-bridge/sandbox-profile.mjs, state-safety.mjs): why isolation is impossible and what the bridge check did not confirm. The Russian text of the same keys goes to launch.log and the bridge log.",
+  "isolation.problem.danger_full_access": "danger-full-access sandbox: the agent's commands run without a sandbox, so nothing can close other projects and the console folder",
+  "isolation.problem.needs_elevated": "a read ban on tokens and the console folder needs the elevated Codex sandbox ([windows] sandbox = \"elevated\" in the Codex config.toml)",
+  "isolation.problem.workspace_unreadable": "the working folder cannot be read under the profile (code {code})",
+  "isolation.problem.workspace_check_failed": "the working folder check did not run: {error}",
+  "isolation.problem.denied_readable": "a banned path is readable: {path}",
+  "isolation.problem.deny_check_failed": "the ban check did not run ({path}): {error}",
+  "isolation.problem.protected_writable": "the agent can write to a service folder: {path}",
+  "isolation.problem.write_check_failed": "the write check did not run ({path}): {error}",
+  "isolation.problem.outbox_not_writable": "the agent cannot write to the outgoing folder: {path}"
+}

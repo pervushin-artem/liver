@@ -1,0 +1,12 @@
+{
+  "_comment": "Изоляция проектов Codex (console-core/isolation.mjs, codex-bridge/sandbox-profile.mjs, state-safety.mjs): почему изолировать нечем и что не подтвердила проверка моста. Русский текст тех же ключей пишется в launch.log и журнал моста.",
+  "isolation.problem.danger_full_access": "песочница danger-full-access: команды агента выполняются без песочницы, закрыть чужие проекты и каталог консоли нечем",
+  "isolation.problem.needs_elevated": "запрет чтения токенов и каталога консоли требует elevated-песочницы Codex ([windows] sandbox = \"elevated\" в config.toml Codex)",
+  "isolation.problem.workspace_unreadable": "рабочая папка под профилем не читается (код {code})",
+  "isolation.problem.workspace_check_failed": "проверка рабочей папки не выполнилась: {error}",
+  "isolation.problem.denied_readable": "запрещённый путь читается: {path}",
+  "isolation.problem.deny_check_failed": "проверка запрета не выполнилась ({path}): {error}",
+  "isolation.problem.protected_writable": "агент может писать в служебную папку: {path}",
+  "isolation.problem.write_check_failed": "проверка записи не выполнилась ({path}): {error}",
+  "isolation.problem.outbox_not_writable": "агент не может писать в папку для отправки: {path}"
+}

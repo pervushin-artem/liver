@@ -1,0 +1,176 @@
+﻿# Состояние агентов и команды веб-панели — сторона супервизора, исполнением.
+#
+# Связка «супервизор ↔ веб» — файлы: снимок runtime\status.json и команды
+# runtime\commands. Здесь проверяется то, что легко сломать незаметно: снимок
+# с одним агентом обязан остаться МАССИВОМ (конвейер ConvertTo-Json развернул
+# бы его в объект, и веб показал бы пустой флот), просроченная или чужая
+# команда не исполняется, «с какого времени» считается по коду, а не по подписи.
+$repoRoot = Split-Path $PSScriptRoot -Parent
+. (Join-Path $repoRoot 'panel\agent-config.ps1')
+. (Join-Path $repoRoot 'panel\agent-status.ps1')
+# Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
+Set-PanelLanguageOverride 'ru'
+
+$failed = 0
+$passed = 0
+function Assert-Equal([string]$Name, $Actual, $Expected) {
+    if ("$Actual" -eq "$Expected") { $script:passed++; Write-Host ("  OK   {0}" -f $Name) -ForegroundColor Green }
+    else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: ждали '{1}', получили '{2}'" -f $Name, $Expected, $Actual) -ForegroundColor Red }
+}
+
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('ac-status-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$savedHome = $env:AGENT_CONSOLE_HOME
+try {
+    Write-Host 'Каталог состояний:' -ForegroundColor Cyan
+    Assert-Equal 'подпись из каталога' (Get-AgentStateLabel 'idle') 'простаивает'
+    Assert-Equal 'подпись со счётчиком' (Get-AgentStateLabel 'api-stall' @(2, 3)) 'СБОЙ API 2/3'
+    Assert-Equal 'дубль' (Get-AgentStateLabel 'duplicate' @(2)) 'ДУБЛЬ x2'
+    $threw = $false
+    try { Get-AgentStateLabel 'опечатка' | Out-Null } catch { $threw = $true }
+    Assert-Equal 'неизвестный код — исключение, а не «закрыт»' $threw $true
+    Assert-Equal 'цвет консоли из каталога' (Get-AgentStateConsoleColor 'api-stall') 'Magenta'
+
+    Write-Host 'Последнее сообщение — из разговора, а не по дате файла:' -ForegroundColor Cyan
+    # «17 дн назад» у агента, которому не писали месяцами: дату файла сдвинула не беседа (23.11.2026).
+    $tr = Join-Path $temp 'transcript.jsonl'
+    $lines = @(
+        '{"type":"user","timestamp":"2026-09-01T10:00:00.000Z","message":{}}',
+        '{"type":"assistant","timestamp":"2026-09-01T10:05:00.000Z","message":{}}',
+        '{"type":"system","timestamp":"2026-11-06T08:00:00.000Z"}',
+        '{"type":"file-history-snapshot","snapshot":{}}'
+    )
+    [IO.File]::WriteAllText($tr, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    [IO.File]::SetLastWriteTime($tr, (Get-Date))
+    $last = Get-TranscriptLastMessageTime $tr
+    Assert-Equal 'берётся последняя реплика user/assistant' $last.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm') '2026-09-01T10:05'
+    [IO.File]::AppendAllText($tr, '{"type":"user","timestamp":"2026-11-20T12:00:00.000Z","message":{}}' + "`n")
+    Assert-Equal 'новое сообщение видно сразу (кэш по размеру файла)' (Get-TranscriptLastMessageTime $tr).ToUniversalTime().ToString('yyyy-MM-dd') '2026-11-20'
+    $plain = Join-Path $temp 'plain.jsonl'
+    [IO.File]::WriteAllText($plain, '{"x":1}' + "`n")
+    [IO.File]::SetLastWriteTime($plain, [datetime]'2026-10-10T10:00:00')
+    Assert-Equal 'реплик нет — дата файла, как раньше' (Get-TranscriptLastMessageTime $plain).ToString('yyyy-MM-dd') '2026-10-10'
+
+    Write-Host '«Без канала» не мигает:' -ForegroundColor Cyan
+    # Плагин Telegram переподключается за секунды — тревога на это мигала у
+    # агента на входящем сообщении (23.11.2026). Тревога — только затяжная потеря.
+    $lost = @{}
+    $c0 = [datetime]'2026-11-23T10:00:00'
+    Assert-Equal 'канал есть — не тревога' (Test-ChannelLossConfirmed $lost 'a' $true $c0) $false
+    Assert-Equal 'канал пропал только что — не тревога' (Test-ChannelLossConfirmed $lost 'a' $false $c0.AddSeconds(1)) $false
+    Assert-Equal 'нет канала 20 с — ещё не тревога' (Test-ChannelLossConfirmed $lost 'a' $false $c0.AddSeconds(21)) $false
+    Assert-Equal 'нет канала 30 с — тревога' (Test-ChannelLossConfirmed $lost 'a' $false $c0.AddSeconds(31)) $true
+    Assert-Equal 'канал вернулся — тревога снята' (Test-ChannelLossConfirmed $lost 'a' $true $c0.AddSeconds(32)) $false
+    Assert-Equal 'новый провал считается заново' (Test-ChannelLossConfirmed $lost 'a' $false $c0.AddSeconds(40)) $false
+    Assert-Equal 'агенты считаются порознь' (Test-ChannelLossConfirmed $lost 'b' $false $c0.AddSeconds(70)) $false
+
+    Write-Host 'Клавиши:' -ForegroundColor Cyan
+    Assert-Equal 'Enter у живого — стоп' (Resolve-ConsoleKeyAction 'Enter' $true) 'stop'
+    Assert-Equal 'Enter у неживого — запуск' (Resolve-ConsoleKeyAction 'Spacebar' $false) 'start'
+    Assert-Equal 'W — будильник' (Resolve-ConsoleKeyAction 'W' $true) 'wake'
+    Assert-Equal 'незнакомая клавиша — ничего' ([string](Resolve-ConsoleKeyAction 'F5' $true)) ''
+
+    Write-Host 'С какого времени:' -ForegroundColor Cyan
+    $tracker = New-AgentStateTracker
+    $t0 = [datetime]'2026-10-31T10:00:00'
+    $row = [pscustomobject]@{ Key = 'claude:a'; StateCode = 'api-stall' }
+    Update-AgentStateTracker $tracker @($row) $t0
+    Assert-Equal 'первое наблюдение — приблизительно' $tracker['claude:a'].Approx $true
+    Update-AgentStateTracker $tracker @($row) $t0.AddMinutes(1)
+    Assert-Equal 'тот же код — время не сдвигается' $tracker['claude:a'].Since $t0
+    $row.StateCode = 'idle'
+    Update-AgentStateTracker $tracker @($row) $t0.AddMinutes(2)
+    Assert-Equal 'смена кода — новое время' $tracker['claude:a'].Since $t0.AddMinutes(2)
+    Assert-Equal 'смена кода — точное' $tracker['claude:a'].Approx $false
+
+    Write-Host 'Снимок:' -ForegroundColor Cyan
+    $rows = @([pscustomobject]@{ Key = 'claude:a'; Kind = 'claude'; Бот = 'a'; Роль = 'r'; Модель = 'Sonnet 5.5'; Project = 'p'; StateCode = 'idle'
+        Статус = 'простаивает'; LastActivity = $t0; ProcessId = 42; ПамятьМб = 600; Disabled = $false; ВнеВкладки = $false })
+    $snapshot = ConvertTo-AgentStatusSnapshot $rows $tracker ([pscustomobject]@{ Pid = 7; Mode = 'headless'; StartedAt = $t0; Now = $t0; SleepEnabled = $true; Notice = '' })
+    $path = Join-Path $temp 'runtime\status.json'
+    Write-AgentStatusSnapshot $path $snapshot
+    $raw = [IO.File]::ReadAllText($path)
+    Assert-Equal 'без BOM' ([int]$raw[0] -ne 0xFEFF) $true
+    $back = $raw | ConvertFrom-Json
+    Assert-Equal 'один агент — всё равно массив' ($raw -match '"agents":\[\{') $true
+    Assert-Equal 'код состояния в снимке' $back.agents[0].state 'idle'
+    Assert-Equal 'подпись в снимке' $back.agents[0].label 'простаивает'
+    Assert-Equal 'время в UTC ISO' $back.agents[0].lastActivity ($t0.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
+    $fields = @($back.agents[0].PSObject.Properties.Name) -join ','
+    Assert-Equal 'набор полей агента в снимке — равенством' $fields 'key,kind,name,role,model,project,state,label,since,sinceApprox,lastActivity,pid,memoryMb,disabled,outsideTab,chats'
+
+    Write-Host 'Команды:' -ForegroundColor Cyan
+    $commands = Join-Path $temp 'commands'
+    New-Item -ItemType Directory -Force -Path $commands | Out-Null
+    $now = Get-Date
+    $iso = $now.ToUniversalTime().ToString('o')
+    $write = { param($name, $body) [IO.File]::WriteAllText((Join-Path $commands $name), $body) }
+    & $write 'aaaaaaaa01.json' ('{"action":"start","target":"claude:a","issuedAt":"' + $iso + '"}')
+    & $write 'aaaaaaaa02.json' ('{"action":"format","issuedAt":"' + $iso + '"}')
+    & $write 'aaaaaaaa03.json' ('{"action":"start","target":"claude:..\\x","issuedAt":"' + $iso + '"}')
+    & $write 'aaaaaaaa04.json' ('{"action":"stop-all","issuedAt":"' + $now.AddMinutes(-5).ToUniversalTime().ToString('o') + '"}')
+    & $write 'aaaaaaaa05.json' 'не json'
+    & $write 'bad name!.json' '{}'
+    & $write 'aaaaaaaa06.json.tmp-1' '{}'
+    $read = @(Read-PanelCommands $commands $script:panelActions.Ids $now)
+    Assert-Equal 'прочитаны все команды с верным именем' (($read | ForEach-Object { $_.Id }) -join ',') 'aaaaaaaa01,aaaaaaaa02,aaaaaaaa03,aaaaaaaa04,aaaaaaaa05'
+    Assert-Equal 'исправная команда без ошибки' $read[0].Error ''
+    Assert-Equal 'неизвестное действие' ($read[1].Error -like 'неизвестное действие*') $true
+    Assert-Equal 'цель с путём отвергнута' $read[2].Error 'неверная цель'
+    Assert-Equal 'просроченная не исполняется' $read[3].Error 'команда устарела и не исполнена'
+    Assert-Equal 'мусор — ошибка, а не падение' $read[4].Error 'команда не разобрана'
+    Assert-Equal 'забранные команды удалены, временный файл не тронут' ((@([IO.Directory]::GetFiles($commands) | ForEach-Object { [IO.Path]::GetFileName($_) }) | Sort-Object) -join ',') 'aaaaaaaa06.json.tmp-1,bad name!.json'
+
+    $results = Join-Path $temp 'results'
+    Write-PanelCommandResult $results 'aaaaaaaa01' $true 'Запускаю a…'
+    $result = [IO.File]::ReadAllText((Join-Path $results 'aaaaaaaa01.json')) | ConvertFrom-Json
+    Assert-Equal 'ответ: успех' $result.ok $true
+    Assert-Equal 'ответ: текст' $result.message 'Запускаю a…'
+
+    Write-Host 'Один супервизор на реестр:' -ForegroundColor Cyan
+    $env:AGENT_CONSOLE_HOME = ''
+    Assert-Equal 'реестр по умолчанию — прежнее имя мьютекса' (Get-PanelMutexName) 'Local\AgentConsolePanel'
+    $env:AGENT_CONSOLE_HOME = Join-Path $temp 'home'
+    $other = Get-PanelMutexName
+    Assert-Equal 'временный реестр — своё имя' ($other -like 'Local\AgentConsolePanel-*' -and $other.Length -gt 26) $true
+    Assert-Equal 'имя устойчиво' (Get-PanelMutexName) $other
+
+    Write-Host 'Режим «сессия на чат» (docs/ЧАТЫ.md):' -ForegroundColor Cyan
+    # Функции супервизора — из самого launch-all.ps1 разбором AST, а не копией.
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    foreach ($name in @('Read-ChatRouterStatus', 'Get-ChatRouterLastActivity', 'Send-ChatControl', 'New-PanelActionResult', 'Test-RowAlive')) {
+        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $agentDir = Join-Path $temp 'channels\chat-agent'
+    New-Item -ItemType Directory -Force -Path (Join-Path $agentDir 'router'), (Join-Path $agentDir 'chats\dm-5') | Out-Null
+    $statusFile = Join-Path $agentDir 'router\status.json'
+    $fresh = [ordered]@{ pid = 4242; updatedAt = (Get-Date).ToUniversalTime().ToString('o'); chats = @(
+        [ordered]@{ key = 'dm-5'; state = 'working'; lastActivity = '2026-11-02T10:00:00Z' },
+        [ordered]@{ key = 'grp-7'; state = 'loop-paused'; lastActivity = '2026-11-02T11:30:00Z' }) }
+    [IO.File]::WriteAllText($statusFile, (ConvertTo-Json -InputObject $fresh -Depth 5), (New-Object Text.UTF8Encoding $false))
+    Assert-Equal 'статус роутера своего процесса и свежий — принят' ([bool](Read-ChatRouterStatus $agentDir 4242)) $true
+    Assert-Equal 'статус чужого процесса — не принят' ([bool](Read-ChatRouterStatus $agentDir 4243)) $false
+    $fresh.updatedAt = (Get-Date).ToUniversalTime().AddMinutes(-5).ToString('o')
+    [IO.File]::WriteAllText($statusFile, (ConvertTo-Json -InputObject $fresh -Depth 5), (New-Object Text.UTF8Encoding $false))
+    Assert-Equal 'статус пятиминутной давности — зависший роутер, не принят' ([bool](Read-ChatRouterStatus $agentDir 4242)) $false
+    Assert-Equal 'последняя активность — самая свежая из чатов' ((Get-ChatRouterLastActivity ([pscustomobject]$fresh)).ToUniversalTime().ToString('HH:mm')) '11:30'
+
+    $row = [pscustomobject]@{ Kind = 'claude'; Dir = $agentDir; Бот = 'chat-agent'; ProcessId = 0 }
+    $ok = Send-ChatControl $row 'dm-5' 'resume-loop' 'пауза снята'
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $agentDir 'chats\dm-5\control') -Filter '*.json')
+    Assert-Equal 'команда чату — файл в его control\' "$($ok.Ok)|$($files.Count)" 'True|1'
+    Assert-Equal 'в файле — действие роутера' (([IO.File]::ReadAllText($files[0].FullName) | ConvertFrom-Json).action) 'resume-loop'
+    Assert-Equal 'ключ чата чужого вида отвергнут' (Send-ChatControl $row 'dm-5\..\..' 'stop' 'x').Ok $false
+    Assert-Equal 'несуществующий чат отвергнут' (Send-ChatControl $row 'grp-999' 'stop' 'x').Ok $false
+    Assert-Equal 'не Claude — отказ' (Send-ChatControl ([pscustomobject]@{ Kind = 'codex'; Dir = $agentDir }) 'dm-5' 'stop' 'x').Ok $false
+}
+finally {
+    $env:AGENT_CONSOLE_HOME = $savedHome
+    Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue
+}
+
+Write-Host ''
+if ($failed -gt 0) { Write-Host ("ПРОВАЛЕНО: {0}, пройдено: {1}" -f $failed, $passed) -ForegroundColor Red; exit 1 }
+Write-Host ("Все проверки пройдены: {0}" -f $passed) -ForegroundColor Green

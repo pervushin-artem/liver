@@ -1,0 +1,803 @@
+// Ответ на сообщение в общем режиме: официальный Telegram-плагин Claude не говорит
+// агенту, на какое сообщение человек ответил. «Этот давай» в ответ на присланный ботом
+// файл приходил без подсказки, о чём речь (живой случай 06.11.2026).
+//
+// Плагин не наш, и в общем режиме сообщения читает он, поэтому панель дописывает в его
+// server.ts одну вставку: в meta уведомления добавляются reply_to_message_id,
+// reply_to_author и reply_quote (как у роутера чатов, режим «сессия на чат»). Лаунчер
+// зовёт patchPluginServer перед каждым запуском агента:
+// - вставка идемпотентна (метка PATCH_MARK), обновление плагина в новый каталог версии
+//   получит её при следующем запуске;
+// - якорь не найден (плагин переписали) — файл не трогается, лаунчер пишет
+//   предупреждение и агент работает как раньше, просто без контекста ответа;
+// - строки из сообщения проходят через safeName самого плагина: имя файла и текст
+//   задаёт отправитель, а meta попадает в тег <channel>.
+
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { writeFileAtomic } from "./fsutil.mjs";
+import { availableLanguages, translator } from "./i18n.mjs";
+import { SAFE_INPUT_ARGS } from "./media-input.mjs";
+import { describePermission } from "./permission-summary.mjs";
+
+export const PATCH_MARK = "agent-console: reply context";
+// Версия вставки. Поменялась — старая вставка вырезается и ставится новая: без этого
+// улучшение не доехало бы до уже дополненного плагина.
+export const PATCH_VERSION = 3;
+const BEGIN = `// ${PATCH_MARK} v${PATCH_VERSION} begin`;
+const END = `// ${PATCH_MARK} end`;
+
+const ANCHOR = "        ...(imagePath ? { image_path: imagePath } : {}),\n";
+
+const INSERT = `        ${BEGIN} (agent-console/console-core/plugin-reply-patch.mjs)
+        ...(() => {
+          // Пересланное: кто автор. Иначе пересланная реплика бота читается как слова человека.
+          const o = ctx.message?.forward_origin
+          if (!o) return {}
+          const who = o.type === 'user' ? ((o.sender_user?.is_bot ? 'бот ' : '') + [o.sender_user?.first_name, o.sender_user?.last_name, o.sender_user?.username && '@' + o.sender_user.username].filter(Boolean).join(' '))
+            : o.type === 'hidden_user' ? (o.sender_user_name ?? 'скрытый пользователь')
+            : o.type === 'chat' ? 'чат ' + (o.sender_chat?.title ?? '')
+            : o.type === 'channel' ? 'канал ' + (o.chat?.title ?? '') : 'неизвестный'
+          return { forwarded_from: safeName(who.trim() || 'неизвестный') ?? '' }
+        })(),
+        ...(() => {
+          const r = ctx.message?.reply_to_message
+          if (!r) return {}
+          const clip = (t?: string) => { const v = (t ?? '').replace(/\\s+/g, ' ').trim(); return v.length > 160 ? v.slice(0, 160) + '…' : v }
+          const kind = r.audio ? 'аудио ' + (r.audio.file_name ?? r.audio.title ?? '')
+            : r.voice ? 'голосовое' : r.video_note ? 'видеокружок'
+            : r.video ? 'видео ' + (r.video.file_name ?? '') : r.animation ? 'GIF'
+            : r.document ? 'файл ' + (r.document.file_name ?? '') : r.photo ? 'фото'
+            : r.sticker ? 'стикер ' + (r.sticker.emoji ?? '') : ''
+          const quote = [kind.trim() && '(' + kind.trim() + ')', clip(r.text ?? r.caption)].filter(Boolean).join(' ')
+          return {
+            reply_to_message_id: String(r.message_id),
+            reply_to_author: safeName(r.from?.is_bot ? (r.from.username ?? 'bot') : (r.from?.username ?? String(r.from?.id ?? ''))) ?? '',
+            ...(quote ? { reply_quote: safeName(quote) } : {}),
+          }
+        })(),
+        ...(() => {
+          // Управление компьютером в общем режиме: сообщение владельца снова открывает компьютер
+          // после Ctrl+Esc (claude-router/computer-mcp.mjs). Файл и id ставит лаунчер.
+          const seqFile = process.env.AGENT_CONSOLE_COMPUTER_SEQ, owner = process.env.AGENT_CONSOLE_COMPUTER_OWNER
+          if (seqFile && owner && String(ctx.from?.id ?? '') === owner) {
+            try { let n = 0; try { n = Number(readFileSync(seqFile, 'utf8')) || 0 } catch {} writeFileSync(seqFile, String(n + 1)) } catch {}
+          }
+          return {}
+        })(),
+        ${END}
+`;
+
+/** Убрать прежнюю вставку любой версии; v1 не имела строки конца и кончалась первой `})(),`. */
+function stripOldPatch(source) {
+  const start = source.indexOf(`// ${PATCH_MARK}`);
+  if (start < 0) return source;
+  const lineStart = source.lastIndexOf("\n", start) + 1;
+  const endMark = source.indexOf(END, start);
+  let cut;
+  if (endMark >= 0) cut = source.indexOf("\n", endMark) + 1;
+  else {
+    const close = source.indexOf("})(),", start);
+    if (close < 0) return source;
+    cut = source.indexOf("\n", close) + 1;
+  }
+  return source.slice(0, lineStart) + source.slice(cut);
+}
+
+/** Вставка в текст server.ts. Возвращает {text, state}: patched | updated | already | no-anchor. */
+export function applyReplyPatch(source) {
+  if (source.includes(BEGIN)) return { text: source, state: "already" };
+  const hadOld = source.includes(`// ${PATCH_MARK}`);
+  if (hadOld) source = stripOldPatch(source);
+  // Файл может быть с CRLF: якорь ищется по строке без конца строки, вставка — тем же концом.
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const anchor = ANCHOR.replace(/\n$/, eol);
+  const at = source.indexOf(anchor);
+  if (at < 0 || source.indexOf(anchor, at + 1) >= 0 || !source.includes("function safeName(")) return { text: source, state: "no-anchor" };
+  const insert = INSERT.replaceAll("\n", eol);
+  return { text: source.slice(0, at + anchor.length) + insert + source.slice(at + anchor.length), state: hadOld ? "updated" : "patched" };
+}
+
+// --- Подпись к файлу -------------------------------------------------------------
+// Плагин шлёт текст отдельным сообщением, а файлы следом, без подписи. Агент присылал
+// длинный текст «пластом» и за ним голые скриншоты, и было непонятно, что к чему
+// (06.11.2026). Правка: если к файлам приложен текст до 1024 знаков, он становится
+// подписью первого файла — одно сообщение. Описание инструмента говорит об этом модели.
+export const CAPTION_MARK = "agent-console: caption v1";
+const CAPTION_EDITS = [
+  ["        const chunks = chunk(text, limit, mode)\n",
+    `        const chunks = chunk(text, limit, mode)\n        // ${CAPTION_MARK} (agent-console/console-core/plugin-reply-patch.mjs)\n        const captionFirst = files.length > 0 && text.trim() !== '' && text.length <= 1024\n`],
+  ["          for (let i = 0; i < chunks.length; i++) {\n",
+    "          for (let i = 0; i < (captionFirst ? 0 : chunks.length); i++) {\n"],
+  ["            const sent = await bot.api.sendPhoto(chat_id, input, opts)\n",
+    "            const sent = await bot.api.sendPhoto(chat_id, input, captionFirst && f === files[0] ? { ...(opts ?? {}), caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : opts)\n"],
+  ["            const sent = await bot.api.sendDocument(chat_id, input, opts)\n",
+    "            const sent = await bot.api.sendDocument(chat_id, input, captionFirst && f === files[0] ? { ...(opts ?? {}), caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : opts)\n"],
+  ["files (absolute paths) to attach images or documents.'",
+    "files (absolute paths) to attach images or documents. With files, a text up to 1024 chars is sent as the caption of the first file (one message). Several pictures, each with its own comment: call reply once per picture, then send the summary.'"],
+];
+
+/** Подпись к файлу. Все якоря или ничего: частичная правка сломала бы отправку. */
+export function applyCaptionPatch(source) {
+  if (source.includes(CAPTION_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of CAPTION_EDITS) {
+    const a = from.replaceAll("\n", eol);
+    const at = out.indexOf(a);
+    if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
+    out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
+  }
+  return { text: out, state: "patched" };
+}
+
+// --- Голосовые -----------------------------------------------------------------
+// В общем режиме голосовое приходило агенту пометкой «(voice message)»: скачать и
+// расшифровать его агент должен был сам, а умели не все (роутер чатов и мост Codex
+// расшифровывают сами). Правка: голосовое, аудио и видеокружок скачиваются в inbox и
+// расшифровываются на этом компьютере тем же transcribe_voice.py; текст идёт следом за
+// пометкой, как у роутера. Скрипт и Python лаунчер передаёт переменными
+// AGENT_CONSOLE_VOICE_SCRIPT и AGENT_CONSOLE_PYTHON; нет скрипта — всё как раньше. Не
+// вышло (нет faster-whisper, тишина, 3 минуты) — сообщение уходит без расшифровки, с
+// путём к файлу, если он скачался.
+export const VOICE_MARK = "agent-console: voice v2";
+const VOICE_V1_MARK = "agent-console: voice v1";
+// v2 (03.12.2026): текст для агента — тот же, что у роутера и моста Codex (voiceNote в
+// codex-bridge/voice-transcriber.mjs): что это голосовое, что расшифровка автоматическая и
+// может ошибаться, путь к файлу; при сбое — причина. Вставка v1 обновляется заменой строк.
+const VOICE_V1_TO_V2 = [
+  [VOICE_V1_MARK, VOICE_MARK],
+  [`    } catch { return path ? { path, text: '' } : undefined }`, `    } catch (e) { return path ? { path, text: '', error: String((e as Error)?.message ?? e).split('\\n')[0].slice(0, 200) } : undefined }`],
+  [`  if (agentConsoleVoice) text = text + (agentConsoleVoice.text ? '\\n\\n[расшифровка голосового, сделана на этом компьютере]\\n' + agentConsoleVoice.text : '\\n\\n[расшифровать не вышло]') + '\\n[файл: ' + agentConsoleVoice.path + ']'`, `  if (agentConsoleVoice) text = text + '\\n\\n' + (agentConsoleVoice.text ? '[голосовое сообщение — ниже расшифровка, сделанная на этом компьютере автоматически: в словах, именах и числах она может ошибаться. Если что-то неясно или важно, переслушай файл или уточни у отправителя. Файл: ' + agentConsoleVoice.path + ']\\n' + agentConsoleVoice.text : '[голосовое сообщение — расшифровать не вышло' + (agentConsoleVoice.error ? ' (' + agentConsoleVoice.error + ')' : '') + '. Послушай его другим способом или попроси отправителя написать текстом. Файл: ' + agentConsoleVoice.path + ']')`],
+];
+const VOICE_EDITS = [
+  ["  const imagePath = downloadImage ? await downloadImage() : undefined\n",
+    `  const imagePath = downloadImage ? await downloadImage() : undefined
+  // ${VOICE_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+  const agentConsoleVoice = await (async () => {
+    const script = process.env.AGENT_CONSOLE_VOICE_SCRIPT
+    if (!script || !attachment || !['voice', 'audio', 'video_note'].includes(attachment.kind)) return undefined
+    let path: string | undefined
+    try {
+      const file = await bot.api.getFile(attachment.file_id)
+      if (!file.file_path) return undefined
+      const res = await fetch(\`https://api.telegram.org/file/bot\${TOKEN}/\${file.file_path}\`)
+      if (!res.ok) return undefined
+      const ext = (file.file_path.split('.').pop() ?? 'bin').replace(/[^a-zA-Z0-9]/g, '') || 'bin'
+      path = join(INBOX_DIR, \`\${Date.now()}-voice.\${ext}\`)
+      mkdirSync(INBOX_DIR, { recursive: true })
+      writeFileSync(path, Buffer.from(await res.arrayBuffer()))
+      const { execFile } = await import('child_process')
+      const python = process.env.AGENT_CONSOLE_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+      const out = await new Promise<string>((ok, fail) => execFile(python, [script, path!, '--language', 'ru'],
+        { timeout: 180000, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } }, (e, stdout) => (e ? fail(e) : ok(String(stdout)))))
+      return { path, text: String(JSON.parse(out).text ?? '').trim() }
+    } catch (e) { return path ? { path, text: '', error: String((e as Error)?.message ?? e).split('\\n')[0].slice(0, 200) } : undefined }
+  })()
+  // Текст — в text, а не в строку content: её держит вставка inbound.
+  if (agentConsoleVoice) text = text + '\\n\\n' + (agentConsoleVoice.text ? '[голосовое сообщение — ниже расшифровка, сделанная на этом компьютере автоматически: в словах, именах и числах она может ошибаться. Если что-то неясно или важно, переслушай файл или уточни у отправителя. Файл: ' + agentConsoleVoice.path + ']\\n' + agentConsoleVoice.text : '[голосовое сообщение — расшифровать не вышло' + (agentConsoleVoice.error ? ' (' + agentConsoleVoice.error + ')' : '') + '. Послушай его другим способом или попроси отправителя написать текстом. Файл: ' + agentConsoleVoice.path + ']')
+`],
+];
+
+/** Расшифровка голосовых: якорь один и только один, иначе файл не трогается. */
+export function applyVoicePatch(source) {
+  if (source.includes(VOICE_MARK)) return { text: source, state: "already" };
+  if (source.includes(VOICE_V1_MARK)) {
+    let out = source;
+    for (const [from, to] of VOICE_V1_TO_V2) {
+      const at = out.indexOf(from);
+      if (at < 0 || out.indexOf(from, at + 1) >= 0) return { text: source, state: "no-anchor" };
+      out = out.slice(0, at) + to + out.slice(at + from.length);
+    }
+    return { text: out, state: "upgraded" };
+  }
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of VOICE_EDITS) {
+    const a = from.replaceAll("\n", eol);
+    const at = out.indexOf(a);
+    if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
+    out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
+  }
+  return { text: out, state: "patched" };
+}
+
+// --- Запрос разрешения: на языке панели и со сроком ответа -----------------------
+// Запрос разрешения плагин слал по-английски одной строкой «Permission: Grep» — непонятно,
+// о чём он, — и ждал сколько угодно: ночью агент простоял 7,5 часа, пока владелец спал
+// (03.12.2026). Правка:
+// - сообщение на языке панели (AGENT_CONSOLE_LANG ставит лаунчер; словарь —
+//   locales/<язык>/permission.json, вшивается в плагин при правке): что агент хочет
+//   сделать (описание от Claude Code) и что будет без ответа; кнопки «Подробнее»,
+//   «Разрешить», «Отказать»;
+// - нет ответа за 10 минут (AGENT_CONSOLE_PERMISSION_TIMEOUT_MS) — плагин закрывает запрос
+//   сам. Текст отказа канал не передаёт, поэтому памятка агента (agent-guide.md) объясняет:
+//   отказ без ответа в чате — это «нет ответа оператора», а не «нет»; агент продолжает
+//   другими задачами и спрашивает снова сообщением. Кнопки в чате меняются на пояснение.
+//   Ответ текстом «yes xxxxx» снимает запрос из ожидания, как и кнопка.
+// Так же поступает роутер чатов (claude-router/permission-relay.mjs).
+// v4 (04.12.2026): вместо английского описания инструмента — строка человеческими словами,
+// что агент хочет сделать и почему спрашивает (console-core/permission-summary.mjs, функция
+// вшивается текстом). Владелец: «эти окна должны объяснять, что ты делаешь и почему возник
+// такой вопрос». Имя инструмента — последней строкой, параметры — по «Подробнее».
+export const PERMISSION_MARK = "agent-console: permission v4";
+const PERMISSION_V3_MARK = "agent-console: permission v3";
+const PERMISSION_KEYS = ["title", "action", "reason", "tool_line", "no_answer_hint", "timeout_note", "more", "allow", "deny", "allowed", "denied", "closed", "params",
+  "here", "do_command", "do_read", "do_write", "do_edit", "do_grep", "do_glob", "do_fetch", "do_search", "do_agent", "do_mcp", "do_other",
+  "why_command", "why_edit", "why_network", "why_rules", "why_outside"];
+
+/** Словарь вопроса о разрешении для плагина: { ru: {...}, en: {...} } из locales. */
+export function permissionDictionary() {
+  const out = {};
+  for (const { id } of availableLanguages()) {
+    const t = translator(id);
+    out[id] = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, t(`permission.${k}`)]));
+  }
+  return out;
+}
+
+const T = (key, params = "") => `\${agentConsolePermT('${key}'${params ? `, ${params}` : ""})}`;
+
+/** Начало вставки: словарь, переводчик и срок — общие у v3 и v4. */
+const permissionHead = (mark, dictionary) => `const pendingPermissions = new Map<string, { tool_name: string; description: string; input_preview: string }>()
+// ${mark} (agent-console/console-core/plugin-reply-patch.mjs)
+const agentConsolePermDict: Record<string, Record<string, string>> = ${JSON.stringify(dictionary)}
+const agentConsolePermT = (key: string, params: Record<string, string | number> = {}): string => {
+  const d = agentConsolePermDict[process.env.AGENT_CONSOLE_LANG ?? ''] ?? agentConsolePermDict.en ?? {}
+  return String(d[key] ?? key).replace(/\\{(\\w+)\\}/g, (m, k) => (k in params ? String(params[k]) : m))
+}
+const agentConsolePermMs = Number(process.env.AGENT_CONSOLE_PERMISSION_TIMEOUT_MS) || 600000
+const agentConsolePermMinutes = Math.max(1, Math.round(agentConsolePermMs / 60000))
+`;
+
+const permissionTimer = (message) => `    pendingPermissions.set(request_id, { tool_name, description, input_preview })
+    const agentConsolePermSent: Array<[string, number]> = []
+    const agentConsolePermTimer = setTimeout(() => {
+      if (!pendingPermissions.has(request_id)) return
+      pendingPermissions.delete(request_id)
+      void mcp.notification({ method: 'notifications/claude/channel/permission', params: { request_id, behavior: 'deny' } })
+      for (const [chat, id] of agentConsolePermSent) {
+        void bot.api.editMessageText(chat, id, \`${message}\`).catch(() => {})
+      }
+    }, agentConsolePermMs)
+    ;(agentConsolePermTimer as { unref?: () => void }).unref?.()
+`;
+
+const PERMISSION_COMMON_EDITS = [
+  ["      void bot.api.sendMessage(chat_id, text, { reply_markup: keyboard }).catch(e => {\n",
+    "      void bot.api.sendMessage(chat_id, text, { reply_markup: keyboard }).then(m => { agentConsolePermSent.push([chat_id, m.message_id]) }).catch(e => {\n"],
+  ["  if (permMatch) {\n",
+    "  if (permMatch) {\n    pendingPermissions.delete(permMatch[2]!.toLowerCase())\n"],
+];
+const PERMISSION_BUTTON_EDITS = [
+  ["      .text('See more', `perm:more:${request_id}`)\n      .text('✅ Allow', `perm:allow:${request_id}`)\n      .text('❌ Deny', `perm:deny:${request_id}`)\n",
+    "      .text(agentConsolePermT('more'), `perm:more:${request_id}`)\n      .text(agentConsolePermT('allow'), `perm:allow:${request_id}`)\n      .text(agentConsolePermT('deny'), `perm:deny:${request_id}`)\n"],
+  ["      .text('✅ Allow', `perm:allow:${request_id}`)\n      .text('❌ Deny', `perm:deny:${request_id}`)\n    await ctx.editMessageText(expanded",
+    "      .text(agentConsolePermT('allow'), `perm:allow:${request_id}`)\n      .text(agentConsolePermT('deny'), `perm:deny:${request_id}`)\n    await ctx.editMessageText(expanded"],
+  ["      await ctx.answerCallbackQuery({ text: 'Details no longer available.' }).catch(() => {})\n",
+    "      await ctx.answerCallbackQuery({ text: agentConsolePermT('closed') }).catch(() => {})\n"],
+  ["  const label = behavior === 'allow' ? '✅ Allowed' : '❌ Denied'\n",
+    "  const label = behavior === 'allow' ? agentConsolePermT('allowed') : agentConsolePermT('denied')\n"],
+];
+
+function permissionEdits(dictionary) {
+  const summary = "const agentConsoleDescribe = " + describePermission.toString() + "\n"
+    + "const agentConsolePermDirs = [process.env.AGENT_PROJECT_DIR, process.env.AGENT_PROJECT_DATA_DIR].filter(Boolean) as string[]\n"
+    + "const agentConsolePermText = (tool_name: string, input_preview: string): string => {\n"
+    + "  const s = agentConsoleDescribe(tool_name, input_preview, agentConsolePermDirs, agentConsolePermT)\n"
+    + "  return [agentConsolePermT('title'), agentConsolePermT('action', { action: s.action }), agentConsolePermT('reason', { reason: s.reason }), agentConsolePermT('tool_line', { tool: tool_name })].join('\\n')\n"
+    + "}\n";
+  return [
+    ["const pendingPermissions = new Map<string, { tool_name: string; description: string; input_preview: string }>()\n",
+      permissionHead(PERMISSION_MARK, dictionary) + summary],
+    ["    pendingPermissions.set(request_id, { tool_name, description, input_preview })\n",
+      permissionTimer(`\${agentConsolePermText(tool_name, input_preview)}\\n\\n${T("timeout_note", "{ minutes: agentConsolePermMinutes }")}`)],
+    ...PERMISSION_COMMON_EDITS,
+    ["    const text = `🔐 Permission: ${tool_name}`\n",
+      `    const text = \`\${agentConsolePermText(tool_name, input_preview)}\\n\\n${T("no_answer_hint", "{ minutes: agentConsolePermMinutes }")}\`\n`],
+    PERMISSION_BUTTON_EDITS[0],
+    PERMISSION_BUTTON_EDITS[1],
+    ["      `🔐 Permission: ${tool_name}\\n\\n` +\n",
+      "      `${agentConsolePermText(tool_name, input_preview)}\\n\\n` +\n"],
+    ["      `tool_name: ${tool_name}\\n` +\n      `description: ${description}\\n` +\n      `input_preview:\\n${prettyInput}`\n",
+      `      \`${T("params")}:\\n\${prettyInput}\`\n`],
+    PERMISSION_BUTTON_EDITS[2],
+    PERMISSION_BUTTON_EDITS[3],
+  ];
+}
+
+// Третья версия вставки (03.12.2026): описание инструмента от Claude Code. Снимается перед
+// новой; словарь в ней — тот, что был вшит при правке: он и берётся из самого плагина.
+function permissionEditsV3(dictionary) {
+  return [
+    ["const pendingPermissions = new Map<string, { tool_name: string; description: string; input_preview: string }>()\n",
+      permissionHead(PERMISSION_V3_MARK, dictionary)],
+    ["    pendingPermissions.set(request_id, { tool_name, description, input_preview })\n",
+      permissionTimer(`${T("title", "{ tool: tool_name }")}\\n\${description.slice(0, 500)}\\n\\n${T("timeout_note", "{ minutes: agentConsolePermMinutes }")}`)],
+    ...PERMISSION_COMMON_EDITS,
+    ["    const text = `🔐 Permission: ${tool_name}`\n",
+      `    const text = \`${T("title", "{ tool: tool_name }")}\\n\${description.slice(0, 500)}\\n\\n${T("no_answer_hint", "{ minutes: agentConsolePermMinutes }")}\`\n`],
+    PERMISSION_BUTTON_EDITS[0],
+    PERMISSION_BUTTON_EDITS[1],
+    ["      `🔐 Permission: ${tool_name}\\n\\n` +\n",
+      `      \`${T("title", "{ tool: tool_name }")}\\n\\n\` +\n`],
+    ["      `tool_name: ${tool_name}\\n` +\n      `description: ${description}\\n` +\n      `input_preview:\\n${prettyInput}`\n",
+      `      \`${T("tool")}: \${tool_name}\\n\` +\n      \`${T("what")}: \${description}\\n\` +\n      \`${T("params")}:\\n\${prettyInput}\`\n`],
+    PERMISSION_BUTTON_EDITS[2],
+    PERMISSION_BUTTON_EDITS[3],
+  ];
+}
+/** Словарь, вшитый в плагин прежней вставкой; нет — нынешний. */
+function embeddedDictionary(source) {
+  const m = /const agentConsolePermDict: Record<string, Record<string, string>> = (.*)\r?\n/.exec(source);
+  try { return m ? JSON.parse(m[1]) : permissionDictionary(); } catch { return permissionDictionary(); }
+}
+
+// Вторая версия вставки (03.12.2026, только по-русски): снимается перед новой.
+const PERMISSION_V2_MARK = "agent-console: permission v2";
+const PERMISSION_TITLE = "🔐 Агент просит разрешение: ";
+const PERMISSION_TIMEOUT_NOTE = "⏱ Ответа не было 10 минут: агенту передано «нет ответа оператора», он продолжает другими задачами и спросит снова в чате.";
+
+const PERMISSION_V2_EDITS = [
+  ["    pendingPermissions.set(request_id, { tool_name, description, input_preview })\n",
+    `    pendingPermissions.set(request_id, { tool_name, description, input_preview })
+    // ${PERMISSION_V2_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+    const agentConsolePermSent: Array<[string, number]> = []
+    const agentConsolePermTimer = setTimeout(() => {
+      if (!pendingPermissions.has(request_id)) return
+      pendingPermissions.delete(request_id)
+      void mcp.notification({ method: 'notifications/claude/channel/permission', params: { request_id, behavior: 'deny' } })
+      for (const [chat, id] of agentConsolePermSent) {
+        void bot.api.editMessageText(chat, id, \`${PERMISSION_TITLE}\${tool_name}\\n\${description.slice(0, 500)}\\n\\n${PERMISSION_TIMEOUT_NOTE}\`).catch(() => {})
+      }
+    }, Number(process.env.AGENT_CONSOLE_PERMISSION_TIMEOUT_MS) || 600000)
+    ;(agentConsolePermTimer as { unref?: () => void }).unref?.()
+`],
+  ["      void bot.api.sendMessage(chat_id, text, { reply_markup: keyboard }).catch(e => {\n",
+    "      void bot.api.sendMessage(chat_id, text, { reply_markup: keyboard }).then(m => { agentConsolePermSent.push([chat_id, m.message_id]) }).catch(e => {\n"],
+  ["  if (permMatch) {\n",
+    "  if (permMatch) {\n    pendingPermissions.delete(permMatch[2]!.toLowerCase())\n"],
+  ["    const text = `🔐 Permission: ${tool_name}`\n",
+    `    const text = \`${PERMISSION_TITLE}\${tool_name}\\n\${description.slice(0, 500)}\\n\\nНет ответа 10 минут — агент продолжит другими задачами.\`\n`],
+  ["      .text('See more', `perm:more:${request_id}`)\n      .text('✅ Allow', `perm:allow:${request_id}`)\n      .text('❌ Deny', `perm:deny:${request_id}`)\n",
+    "      .text('Подробнее', `perm:more:${request_id}`)\n      .text('✅ Разрешить', `perm:allow:${request_id}`)\n      .text('❌ Отказать', `perm:deny:${request_id}`)\n"],
+  ["      .text('✅ Allow', `perm:allow:${request_id}`)\n      .text('❌ Deny', `perm:deny:${request_id}`)\n    await ctx.editMessageText(expanded",
+    "      .text('✅ Разрешить', `perm:allow:${request_id}`)\n      .text('❌ Отказать', `perm:deny:${request_id}`)\n    await ctx.editMessageText(expanded"],
+  ["      `🔐 Permission: ${tool_name}\\n\\n` +\n",
+    `      \`${PERMISSION_TITLE}\${tool_name}\\n\\n\` +\n`],
+  ["      `tool_name: ${tool_name}\\n` +\n      `description: ${description}\\n` +\n      `input_preview:\\n${prettyInput}`\n",
+    "      `Инструмент: ${tool_name}\\n` +\n      `Что делает: ${description}\\n` +\n      `Параметры:\\n${prettyInput}`\n"],
+  ["      await ctx.answerCallbackQuery({ text: 'Details no longer available.' }).catch(() => {})\n",
+    "      await ctx.answerCallbackQuery({ text: 'Запрос уже закрыт.' }).catch(() => {})\n"],
+  ["  const label = behavior === 'allow' ? '✅ Allowed' : '❌ Denied'\n",
+    "  const label = behavior === 'allow' ? '✅ Разрешено' : '❌ Отказано'\n"],
+];
+
+// Первая версия вставки (03.12.2026, только срок ответа, английские кнопки) успела попасть
+// в плагин: перед новой она снимается — каждая её правка заменяется обратно на исходный текст.
+const PERMISSION_V1_MARK = "agent-console: permission timeout v1";
+const PERMISSION_V1_EDITS = [
+  ["    pendingPermissions.set(request_id, { tool_name, description, input_preview })\n",
+    `    pendingPermissions.set(request_id, { tool_name, description, input_preview })
+    // ${PERMISSION_V1_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+    const agentConsolePermSent: Array<[string, number]> = []
+    const agentConsolePermTimer = setTimeout(() => {
+      if (!pendingPermissions.has(request_id)) return
+      pendingPermissions.delete(request_id)
+      void mcp.notification({ method: 'notifications/claude/channel/permission', params: { request_id, behavior: 'deny' } })
+      for (const [chat, id] of agentConsolePermSent) {
+        void bot.api.editMessageText(chat, id, \`🔐 Permission: \${tool_name}\\n\\n⏱ Ответа оператора не было 10 минут: агенту передано «нет ответа оператора», он продолжает другими задачами и спросит снова в чате.\`).catch(() => {})
+      }
+    }, Number(process.env.AGENT_CONSOLE_PERMISSION_TIMEOUT_MS) || 600000)
+    ;(agentConsolePermTimer as { unref?: () => void }).unref?.()
+`],
+  PERMISSION_V2_EDITS[1],
+  PERMISSION_V2_EDITS[2],
+];
+
+/** Каждая правка: якорь ровно один, иначе исходный текст и состояние no-anchor. */
+function applyEdits(source, edits, { reverse = false } = {}) {
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const pair of edits) {
+    const [from, to] = (reverse ? [pair[1], pair[0]] : pair).map((s) => s.replaceAll("\n", eol));
+    const at = out.indexOf(from);
+    if (at < 0 || out.indexOf(from, at + 1) >= 0) return null;
+    out = out.slice(0, at) + to + out.slice(at + from.length);
+  }
+  return out;
+}
+
+/** Прежние версии вставки, новые первыми: [метка, правки или (плагин) => правки]. Тесты собирают из них старый плагин. */
+export const PERMISSION_OLD = [[PERMISSION_V3_MARK, (source) => permissionEditsV3(embeddedDictionary(source))], [PERMISSION_V2_MARK, PERMISSION_V2_EDITS], [PERMISSION_V1_MARK, PERMISSION_V1_EDITS]];
+
+/**
+ * Запрос разрешения на языке панели и со сроком ответа. Прежняя версия вставки снимается
+ * (её правки заменяются обратно на исходный текст), затем ставится новая. dictionary —
+ * тексты по языкам (permissionDictionary), в тестах — свои.
+ */
+export function applyPermissionPatch(source, { dictionary = permissionDictionary() } = {}) {
+  if (source.includes(PERMISSION_MARK)) return { text: source, state: "already" };
+  let base = source;
+  for (const [mark, edits] of PERMISSION_OLD) {
+    if (!base.includes(mark)) continue;
+    base = applyEdits(base, typeof edits === "function" ? edits(base) : edits, { reverse: true });
+    if (base === null) return { text: source, state: "no-anchor" };
+  }
+  const out = applyEdits(base, permissionEdits(dictionary));
+  if (out === null) return { text: source, state: "no-anchor" };
+  return { text: out, state: base === source ? "patched" : "updated" };
+}
+
+// --- Видео ---------------------------------------------------------------------
+// Плагин шлёт всё, кроме картинок, документом: ролик в мобильном Telegram приходил
+// файлом, который не посмотреть без скачивания (09.11.2026, монтажёр «Тестовки»).
+// Правка — ВЫБОР агента, а не правило (оператор: «это опция, а не хардкод»): у reply
+// параметр video для .mp4/.m4v/.mov: 'video' — видео с плеером прямо в чате (sendVideo);
+// 'file' — документом; 'both' — видео и следом тот же файл документом, исходник без
+// пережатия. Способы равноправны, «по умолчанию» в описании нет: агент выбирает по смыслу
+// задачи (оператор: «у него набор инструментов и здравая логика»). Параметр не передан —
+// код шлёт документом, как было, но описание просит выбирать каждый раз. Подпись — у
+// видео. Telegram отклонил видео — уходит документ, и подпись переезжает к нему.
+// v3 (11.11.2026): перед sendVideo ролик меряется ffprobe — width/height/duration — и
+// получает обложку кадром ffmpeg до 320 px. Без размеров Telegram рисовал вертикальное
+// видео 1080×1920 квадратом (монтажёр «Тестовки»). Та же логика у роутера чатов —
+// claude-router/video-meta.mjs; здесь копия, потому что плагин — чужой процесс.
+// v4: ffmpeg и ffprobe открывают только сами ролики (media-input.mjs).
+// v5: ffprobe не запустился или не смог прочитать ролик — строка в журнал плагина
+// (stderr, журнал MCP у Claude Code), а не молча видео без размеров.
+export const VIDEO_MARK = "agent-console: video v5";
+const VIDEO_V4_MARK = "agent-console: video v4";
+const VIDEO_V3_MARK = "agent-console: video v3";
+const VIDEO_V2_MARK = "agent-console: video v2";
+const VIDEO_PROP_DESC = "How to send .mp4/.m4v/.mov files - choose each time by what the person needs: 'video' plays right in the chat (a clip to watch, a preview, a result to look at); 'file' is a document to download (a source for editing, a file to hand over); 'both' sends the video and then the same file in original quality (watch now and keep the original).";
+const VIDEO_TOOL_NOTE = "For video files choose video=video, file or both by what the person needs.";
+// Прежняя вставка v1 отличалась только текстами: обновляется заменой их на нынешние.
+const VIDEO_V1_TO_CURRENT = [
+  ["agent-console: video v1", VIDEO_V2_MARK],
+  ["enum: ['file', 'video', 'both']", "enum: ['video', 'file', 'both']"],
+  ["How .mp4/.m4v/.mov files are sent. 'file' (default): as a document. 'video': as a playable video right in the chat. 'both': the video and then the same file as a document (original quality). Pick what the task asks for.", VIDEO_PROP_DESC],
+  ["Videos go as documents unless you pass video=video (playable in the chat) or video=both (video plus the original file).", VIDEO_TOOL_NOTE],
+];
+export const VIDEO_EXTS = [".mp4", ".m4v", ".mov"];
+// Строка v2, которую v3 заменяет: вызов sendVideo без размеров.
+const VIDEO_V2_SEND = "              const v = await bot.api.sendVideo(chat_id, input, { ...(opts ?? {}), ...cap, supports_streaming: true })";
+const VIDEO_V3_SEND = [
+  "              // Размеры и обложка: без width/height Telegram рисует вертикальное видео квадратом.",
+  "              const media = await (async () => {",
+  "                const out = { meta: {} as Record<string, number>, thumb: null as string | null }",
+  "                try {",
+  "                  const { spawnSync } = await import('node:child_process')",
+  "                  const { tmpdir } = await import('node:os')",
+  "                  const fsm = await import('node:fs')",
+  "                  const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration', '-of', 'json', f], { encoding: 'utf8', timeout: 30000, windowsHide: true })",
+  "                  const data = JSON.parse(probe.stdout || '{}')",
+  "                  const st = data.streams?.[0] ?? {}",
+  "                  let w = Number(st.width), h = Number(st.height)",
+  "                  const rot = Math.abs(Number(st.tags?.rotate ?? (st.side_data_list ?? []).find((d: any) => d?.rotation !== undefined)?.rotation ?? 0)) % 180",
+  "                  if (rot === 90) [w, h] = [h, w]",
+  "                  if (w > 0 && h > 0) Object.assign(out.meta, { width: Math.round(w), height: Math.round(h) })",
+  "                  const dur = Number(data.format?.duration)",
+  "                  if (dur > 0) out.meta.duration = Math.max(1, Math.round(dur))",
+  "                  const thumbPath = tmpdir() + '/tg-thumb-' + process.pid + '-' + Date.now() + '.jpg'",
+  "                  for (const at of dur > 1 ? ['1', '0'] : ['0']) {",
+  "                    const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-ss', at, '-i', f, '-frames:v', '1', '-vf', 'scale=320:320:force_original_aspect_ratio=decrease', '-q:v', '4', thumbPath], { timeout: 30000, windowsHide: true })",
+  "                    if (r.status === 0 && fsm.existsSync(thumbPath)) { out.thumb = thumbPath; break }",
+  "                  }",
+  "                } catch (err) {",
+  "                  process.stderr.write('telegram channel: video probe failed: ' + err + String.fromCharCode(10))",
+  "                }",
+  "                return out",
+  "              })()",
+  "              const v = await bot.api.sendVideo(chat_id, input, { ...(opts ?? {}), ...cap, ...media.meta, ...(media.thumb ? { thumbnail: new InputFile(media.thumb) } : {}), supports_streaming: true })",
+  "              if (media.thumb) { try { (await import('node:fs')).unlinkSync(media.thumb) } catch {} }",
+].join("\n");
+const VIDEO_V2_TO_V3 = [[VIDEO_V2_MARK, VIDEO_V3_MARK], [VIDEO_V2_SEND, VIDEO_V3_SEND]];
+const VIDEO_GUARD = SAFE_INPUT_ARGS.map((arg) => `'${arg}', `).join("");
+const VIDEO_PROBE_LINE = "                  const data = JSON.parse(probe.stdout || '{}')";
+const VIDEO_V4_TO_V5 = [
+  [VIDEO_V4_MARK, VIDEO_MARK],
+  [VIDEO_PROBE_LINE, [
+    "                  if (probe.error || probe.status !== 0) process.stderr.write('telegram channel: ffprobe failed: ' + String(probe.error ?? probe.stderr ?? probe.status).slice(0, 300) + String.fromCharCode(10))",
+    VIDEO_PROBE_LINE,
+  ].join("\n")],
+];
+const VIDEO_V3_TO_V4 = [
+  [VIDEO_V3_MARK, VIDEO_V4_MARK],
+  ["spawnSync('ffprobe', ['-v', 'error', ", `spawnSync('ffprobe', ['-v', 'error', ${VIDEO_GUARD}`],
+  ["'-ss', at, '-i', f, ", `'-ss', at, ${VIDEO_GUARD}'-i', f, `],
+];
+const VIDEO_EDITS = [
+  ["Max 50MB each.',\n          },\n",
+    [
+      "Max 50MB each.',",
+      "          },",
+      "          video: {",
+      "            type: 'string',",
+      "            enum: ['video', 'file', 'both'],",
+      `            description: ${JSON.stringify(VIDEO_PROP_DESC)},`,
+      "          },",
+      "",
+    ].join("\n")],
+  ["          } else {\n            const sent = await bot.api.sendDocument(chat_id, input, captionFirst",
+    [
+      `          } else if ((args.video === 'video' || args.video === 'both') && ${JSON.stringify(VIDEO_EXTS).replaceAll('"', "'").replaceAll(",", ", ")}.includes(ext)) {`,
+      `            // ${VIDEO_V3_MARK} (agent-console/console-core/plugin-reply-patch.mjs)`,
+      "            const cap = captionFirst && f === files[0] ? { caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : {}",
+      "            let videoSent = false",
+      "            try {",
+      VIDEO_V3_SEND,
+      "              sentIds.push(v.message_id)",
+      "              videoSent = true",
+      "            } catch (err) {",
+      "              process.stderr.write('telegram channel: sendVideo failed, sending as document: ' + err + '\\n')",
+      "            }",
+      "            if (!videoSent || args.video === 'both') {",
+      "              const doc = await bot.api.sendDocument(chat_id, new InputFile(f), videoSent ? undefined : { ...(opts ?? {}), ...cap })",
+      "              sentIds.push(doc.message_id)",
+      "            }",
+      "          } else {",
+      "            const sent = await bot.api.sendDocument(chat_id, input, captionFirst",
+    ].join("\n")],
+  ["then send the summary.'",
+    `then send the summary. ${VIDEO_TOOL_NOTE}'`],
+];
+
+/** Видео по выбору агента. Якоря — из правки подписи, поэтому идёт после неё; все якоря или ничего. */
+// Прежние вставки обновляются цепочкой: v1 → v2 (тексты) → v3 (размеры и обложка) → v4
+// (только сами ролики) → v5 (сбой замера — в журнал). Новая установка — v3 и тут же v4, v5.
+export function applyVideoPatch(source) {
+  if (source.includes(VIDEO_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const steps = source.includes(VIDEO_V1_TO_CURRENT[0][0]) ? [VIDEO_V1_TO_CURRENT, VIDEO_V2_TO_V3, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5]
+    : source.includes(VIDEO_V2_MARK) ? [VIDEO_V2_TO_V3, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5]
+      : source.includes(VIDEO_V3_MARK) ? [VIDEO_V3_TO_V4, VIDEO_V4_TO_V5]
+        : source.includes(VIDEO_V4_MARK) ? [VIDEO_V4_TO_V5] : [VIDEO_EDITS, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5];
+  let out = source;
+  for (const edits of steps) {
+    for (const [from, to] of edits) {
+      const a = from.replaceAll("\n", eol);
+      const at = out.indexOf(a);
+      if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
+      out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
+    }
+  }
+  return { text: out, state: steps[0] === VIDEO_EDITS ? "patched" : "updated" };
+}
+
+// --- Альбом --------------------------------------------------------------------
+// Плагин слал каждую картинку отдельным сообщением: серию из 16 обложек агент склеивал
+// в коллаж, лишь бы не засыпать чат (14.11.2026, Художник «Тестовки»). Telegram умеет
+// альбом — до 10 фото одним сообщением (sendMediaGroup). Правка: картинки, идущие в files
+// ПОДРЯД, уходят альбомом (по 10, хвост из одной — одиночным фото); порядок файлов
+// сохраняется, подпись (caption v1) — у первой картинки альбома. Telegram явно отклонил
+// альбом (GrammyError) — эти картинки уходят по одной, как раньше; обрыв сети — ошибка
+// наружу без повтора, иначе альбом мог бы прийти дважды. Та же логика у роутера чатов
+// и Codex-моста.
+export const ALBUM_MARK = "agent-console: album v1";
+const ALBUM_TOOL_NOTE = "Several pictures in files go as one album message (up to 10 per album) - send a series of images that way instead of a collage or one by one.";
+const ALBUM_EDITS = [
+  ["        for (const f of files) {\n          const ext = extname(f).toLowerCase()\n",
+    [
+      `        // ${ALBUM_MARK} (agent-console/console-core/plugin-reply-patch.mjs)`,
+      "        const albumStart = new Map<number, string[]>()",
+      "        {",
+      "          let run: number[] = []",
+      "          const flush = () => {",
+      "            for (let k = 0; k < run.length; k += 10) {",
+      "              const part = run.slice(k, k + 10)",
+      "              if (part.length > 1) albumStart.set(part[0], part.map(j => files[j]))",
+      "            }",
+      "            run = []",
+      "          }",
+      "          files.forEach((f, j) => { if (PHOTO_EXTS.has(extname(f).toLowerCase())) run.push(j); else flush() })",
+      "          flush()",
+      "        }",
+      "        let albumSkip = 0",
+      "        for (const [fileIndex, f] of files.entries()) {",
+      "          if (albumSkip > 0) { albumSkip--; continue }",
+      "          const albumFiles = albumStart.get(fileIndex)",
+      "          if (albumFiles) {",
+      "            try {",
+      "              const msgs = await bot.api.sendMediaGroup(chat_id, albumFiles.map((p, k) => ({",
+      "                type: 'photo' as const,",
+      "                media: new InputFile(p),",
+      "                ...(captionFirst && fileIndex === 0 && k === 0 ? { caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : {}),",
+      "              })), reply_to != null && replyMode !== 'off' ? { reply_parameters: { message_id: reply_to } } : undefined)",
+      "              for (const m of msgs) sentIds.push(m.message_id)",
+      "              albumSkip = albumFiles.length - 1",
+      "              continue",
+      "            } catch (err) {",
+      "              if (!(err instanceof GrammyError)) throw err",
+      "              process.stderr.write('telegram channel: sendMediaGroup rejected, sending one by one: ' + err + String.fromCharCode(10))",
+      "            }",
+      "          }",
+      "          const ext = extname(f).toLowerCase()",
+      "",
+    ].join("\n")],
+  ["by what the person needs.'",
+    `by what the person needs. ${ALBUM_TOOL_NOTE}'`],
+];
+
+/** Альбом. Якоря — из правок подписи и видео, поэтому идёт после них; все якоря или ничего. */
+export function applyAlbumPatch(source) {
+  if (source.includes(ALBUM_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of ALBUM_EDITS) {
+    const a = from.replaceAll("\n", eol);
+    const at = out.indexOf(a);
+    if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
+    out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
+  }
+  return { text: out, state: "patched" };
+}
+
+// Пауза по требованию Telegram (24.11.2026). На 429 Telegram отвечает «повторите через N
+// секунд», и каждый запрос раньше срока продлевает запрет. Цикл опроса плагина ждал
+// 1…15 с при запрете в 32 с и не выходил из него никогда: только что заведённый бот не
+// слышал сообщений, пока цикл не разорвали. Правка — ждать не меньше retry_after.
+export const FLOOD_MARK = "agent-console: flood wait v1";
+const FLOOD_ANCHOR = "      const delay = Math.min(1000 * attempt, 15000)\n";
+const FLOOD_INSERT = [
+  `      // ${FLOOD_MARK} (agent-console/console-core/plugin-reply-patch.mjs)`,
+  "      const floodWait = err instanceof GrammyError && err.error_code === 429 ? Number(err.parameters?.retry_after ?? 0) : 0",
+  "      const delay = Math.max(Math.min(1000 * attempt, 15000), Number.isFinite(floodWait) && floodWait > 0 ? (floodWait + 1) * 1000 : 0)",
+  "",
+].join("\n");
+
+export function applyFloodPatch(source) {
+  if (source.includes(FLOOD_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const anchor = FLOOD_ANCHOR.replaceAll("\n", eol);
+  const at = source.indexOf(anchor);
+  if (at < 0 || source.indexOf(anchor, at + 1) >= 0) return { text: source, state: "no-anchor" };
+  return { text: source.slice(0, at) + FLOOD_INSERT.replaceAll("\n", eol) + source.slice(at + anchor.length), state: "patched" };
+}
+
+// Содержимое сообщения (30.11.2026). Плагин отдавал сессии голый текст: вшитые ссылки
+// терялись, а опрос и прочие виды без своего обработчика пропадали молча. Правка
+// вставляет в server.ts ЦЕЛИКОМ telegram-content.mjs — тот же код, что у роутера и
+// Codex, — и общий обработчик после всех обработчиков плагина. Он идёт через тот же
+// handleInbound, то есть через ту же проверку доступа. Вставка сверяется по содержимому:
+// модуль изменился — при следующем запуске агента он заменится. Заодно safeName плагина
+// обезвреживает кавычку, а тип файла (его задаёт отправитель) проходит через safeName.
+export const INBOUND_MARK = "agent-console: inbound";
+const INBOUND_BEGIN = `// ${INBOUND_MARK} begin`;
+const INBOUND_END = `// ${INBOUND_MARK} end\n`;
+const INBOUND_ANCHOR = "type AttachmentMeta = {\n";
+const INBOUND_EDITS = [
+  ["      content: text,\n", "      content: agentConsoleInbound.pluginContent(ctx.message, text),\n"],
+  ["  return s?.replace(/[<>\\[\\]\\r\\n;]/g, '_')\n", "  return s?.replace(/[\"<>\\[\\]\\r\\n;]/g, '_')\n"],
+  ["{ attachment_mime: attachment.mime }", "{ attachment_mime: safeName(attachment.mime) }"],
+];
+
+export function inboundBlock() {
+  const code = readFileSync(fileURLToPath(new URL("./telegram-content.mjs", import.meta.url)), "utf8")
+    .replaceAll("\r\n", "\n").replace(/^export /gm, "").trimEnd();
+  return [
+    `${INBOUND_BEGIN} (agent-console/console-core/plugin-reply-patch.mjs)`,
+    "const agentConsoleInbound: any = (() => {",
+    code,
+    "return { describeMessage, pluginContent }",
+    "})()",
+    "",
+    "bot.on('message', async ctx => {",
+    "  const described = agentConsoleInbound.describeMessage(ctx.message)",
+    "  if (described) await handleInbound(ctx, described.text, undefined, described.attachment)",
+    "})",
+    INBOUND_END,
+  ].join("\n");
+}
+
+/** Содержимое сообщения. Все якоря или ничего; прежняя вставка заменяется нынешней. */
+export function applyInboundPatch(source) {
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const native = (s) => s.replaceAll("\n", eol);
+  const once = (text, part) => text.split(part).length === 2;
+  const block = native(inboundBlock());
+  const begin = source.indexOf(INBOUND_BEGIN);
+  if (begin >= 0) {
+    const endMark = native(INBOUND_END);
+    const end = source.indexOf(endMark, begin);
+    if (end < 0 || !INBOUND_EDITS.every(([, to]) => once(source, native(to)))) return { text: source, state: "no-anchor" };
+    const text = source.slice(0, begin) + block + source.slice(end + endMark.length);
+    return { text, state: text === source ? "already" : "updated" };
+  }
+  let out = source;
+  for (const [from, to] of [...INBOUND_EDITS, [INBOUND_ANCHOR, inboundBlock() + INBOUND_ANCHOR]]) {
+    const anchor = native(from);
+    if (!once(out, anchor)) return { text: source, state: "no-anchor" };
+    out = out.split(anchor).join(native(to));
+  }
+  return { text: out, state: "patched" };
+}
+
+// При 2FA плагин читает список доступа один раз за СВОЙ запуск, а сверен он при запуске
+// агента: отдельно перезапущенный плагин взял бы непроверенный файл. Кто допущен — из
+// окружения лаунчера (approved-access.mjs), из файла — только оформление ответов.
+// Повреждённое значение роняет плагин: лучше молчать, чем пустить лишнего.
+export const ACCESS_MARK = "agent-console: approved access v1";
+const ACCESS_FROM = "      const a = readAccessFile()\n      if (a.dmPolicy === 'pairing') {\n";
+const ACCESS_TO = [
+  `      // ${ACCESS_MARK} (agent-console/console-core/plugin-reply-patch.mjs)`,
+  "      const a: Access = { ...readAccessFile(), ...JSON.parse(process.env.TELEGRAM_APPROVED_ACCESS || '{}') }",
+  "      if (a.dmPolicy === 'pairing') {",
+  "",
+].join("\n");
+
+export function applyAccessPatch(source) {
+  if (source.includes(ACCESS_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const anchor = ACCESS_FROM.replaceAll("\n", eol);
+  const parts = source.split(anchor);
+  if (parts.length !== 2) return { text: source, state: "no-anchor" };
+  return { text: parts.join(ACCESS_TO.replaceAll("\n", eol)), state: "patched" };
+}
+
+/** Все установленные копии server.ts плагина (кеш версий и копия маркетплейса). */
+export function pluginServerFiles(home) {
+  const base = join(home, ".claude", "plugins");
+  const out = [];
+  const cache = join(base, "cache", "claude-plugins-official", "telegram");
+  if (existsSync(cache)) for (const v of readdirSync(cache)) out.push(join(cache, v, "server.ts"));
+  out.push(join(base, "marketplaces", "claude-plugins-official", "external_plugins", "telegram", "server.ts"));
+  return out.filter((p) => existsSync(p));
+}
+
+/**
+ * В файле вставка того же вида, но новее, чем знает этот код (03.12.2026: ветка поставила
+ * voice v2, а лаунчер из main не узнал её и вставил свою v1 рядом — плагин перестал
+ * собираться, и агенты Claude не получали сообщений). Такую вставку старый код не трогает.
+ */
+export function hasNewerMark(source, mark) {
+  const m = / v(\d+)$/.exec(mark);
+  if (!m) return false;
+  const family = mark.slice(0, m.index).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
+}
+
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, PERMISSION_MARK];
+
+/** Одно и то же имя объявлено дважды — файл не соберётся. */
+export function duplicateDeclarations(source) {
+  const names = [...source.matchAll(/^\s*(?:const|let|function)\s+(agentConsole\w*)/gm)].map((m) => m[1]);
+  return [...new Set(names.filter((name, i) => names.indexOf(name) !== i))];
+}
+
+export function patchPluginServer(home) {
+  return pluginServerFiles(home).map((file) => {
+    const source = readFileSync(file, "utf8");
+    const newer = VERSIONED_MARKS().filter((mark) => hasNewerMark(source, mark));
+    if (newer.length) return { file, state: `newer: в файле вставки новее этой версии панели (${newer.join(", ")}) — не трогаю` };
+    const reply = applyReplyPatch(source);
+    const caption = applyCaptionPatch(reply.text);
+    const video = applyVideoPatch(caption.text);
+    const album = applyAlbumPatch(video.text);
+    const flood = applyFloodPatch(album.text);
+    const access = applyAccessPatch(flood.text);
+    const inbound = applyInboundPatch(access.text);
+    const voice = applyVoicePatch(inbound.text);
+    const permission = applyPermissionPatch(voice.text);
+    // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
+    const twice = duplicateDeclarations(permission.text).filter((name) => !duplicateDeclarations(source).includes(name));
+    if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
+    if (permission.text !== source) writeFileAtomic(file, permission.text);
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, permission ${permission.state}` };
+  });
+}
+
+// node console-core/plugin-reply-patch.mjs — то же из командной строки (зовёт лаунчер).
+// Сравнивается полный путь, а не конец имени: у теста test-plugin-reply-patch.mjs конец тот
+// же, и простой import в тесте правил настоящий плагин на машине (30.11.2026).
+const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
+  // AGENT_CONSOLE_PLUGIN_HOME — где искать плагин: тесты лаунчера уводят правку от
+  // настоящего плагина владельца (до 03.12.2026 Test-AgentConfig.ps1 правил его копией из
+  // ветки, ещё не прошедшей проверки).
+  for (const r of patchPluginServer(process.env.AGENT_CONSOLE_PLUGIN_HOME || process.env.USERPROFILE || process.env.HOME || "")) {
+    console.log(`${r.state}\t${r.file}`);
+  }
+}

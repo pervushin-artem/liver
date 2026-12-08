@@ -1,0 +1,67 @@
+// Клиент держателя консоли — для сервера панели. Обе стороны доказывают знание ключа
+// подписью над nonce другой стороны (protocol.mjs); пока держатель не доказал своё, клиент
+// не шлёт ему ничего, кроме собственной подписи.
+
+import { readFileSync, statSync } from "node:fs";
+import { connect } from "node:net";
+
+import { PROTOCOL, lineReader, matches, newNonce, send, sign } from "./protocol.mjs";
+
+/**
+ * Жив ли держатель по файлу состояния: pid есть и файл обновлялся недавно (пульс держателя,
+ * holder.mjs). Одного pid мало: файл убитого держателя остаётся, а pid на Windows быстро
+ * достаётся другому процессу — его бы показали вкладкой и закрыли кнопкой «Остановить».
+ */
+export function holderFresh(file, status, { isAlive, now = Date.now(), maxAgeMs = 35_000 } = {}) {
+  try { return isAlive(status.pid) && now - statSync(file).mtimeMs < maxAgeMs; } catch { return false; }
+}
+
+export function readHolderStatus(file) {
+  try {
+    const status = JSON.parse(readFileSync(file, "utf8"));
+    return status?.protocol === PROTOCOL && typeof status.pipe === "string" && typeof status.key === "string" ? status : null;
+  } catch { return null; }
+}
+
+/**
+ * Подключиться к держателю. Возвращает {info, on(type, fn), subscribe(), write(data),
+ * resize(cols, rows), close()}; бросает при неверной подписи, чужом протоколе или тишине.
+ */
+export function connectHolder(status, { timeoutMs = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = connect(status.pipe);
+    const listeners = new Map();
+    const clientNonce = newNonce();
+    let ready = false;
+    const fail = (error) => { socket.destroy(); if (!ready) reject(error); };
+    const timer = setTimeout(() => fail(new Error("держатель консоли не ответил")), timeoutMs);
+    socket.on("error", (error) => fail(error));
+    socket.on("close", () => { clearTimeout(timer); if (!ready) reject(new Error("держатель консоли закрыл канал")); for (const fn of listeners.get("close") ?? []) fn(); });
+    lineReader(socket, (message) => {
+      if (!ready) {
+        if (message.type === "hello") {
+          if (message.protocol !== PROTOCOL || typeof message.nonce !== "string") { fail(new Error("другая версия держателя консоли")); return; }
+          send(socket, { type: "auth", nonce: clientNonce, proof: sign(status.key, "client", message.nonce) });
+          return;
+        }
+        if (message.type === "ready" && matches(sign(status.key, "holder", clientNonce), message.proof)) {
+          ready = true;
+          clearTimeout(timer);
+          const api = {
+            info: { agentId: message.agentId, title: message.title, cols: message.cols, rows: message.rows, exited: message.exited },
+            on(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); return api; },
+            subscribe() { send(socket, { type: "subscribe" }); },
+            write(data) { send(socket, { type: "write", data: String(data) }); },
+            resize(cols, rows) { send(socket, { type: "resize", cols, rows }); },
+            close() { socket.end(); },
+          };
+          resolve(api);
+          return;
+        }
+        fail(new Error("держатель консоли не подтвердил ключ"));
+        return;
+      }
+      for (const fn of listeners.get(message.type) ?? []) fn(message);
+    });
+  });
+}

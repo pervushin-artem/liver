@@ -1,0 +1,144 @@
+// Чужое содержимое в программах владельца (находка независимой проверки, 01.12.2026):
+// HTML → PDF не обращается никуда, кроме своей страницы, а «ролик», который на деле
+// список воспроизведения, не открывает другие файлы. Настоящие браузер и ffmpeg, только
+// временные файлы и свой сервер на 127.0.0.1.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { makeFrameSheet } from "../claude-router/motion-frames.mjs";
+import { PDF_CSP, findBrowser, renderPdf } from "../claude-router/pdf-render.mjs";
+import { thumbArgs, videoMeta } from "../claude-router/video-meta.mjs";
+import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
+import { VIDEO_MARK, applyCaptionPatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
+
+async function withDir(run) {
+  const dir = mkdtempSync(join(tmpdir(), "media-safety-"));
+  try { await run(dir); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+}
+
+const noBrowser = findBrowser() ? false : "нет браузера";
+
+test("PDF: ни переход, ни вставка не обращаются к чужому адресу — и с CSP, и одним прокси", { skip: noBrowser, timeout: 600_000 }, () => withDir(async (dir) => {
+  const hits = [];
+  const canary = createServer((req, res) => { hits.push(req.url); res.writeHead(200, { "Content-Type": "text/html", Connection: "close" }); res.end("<h1>CANARY</h1>"); });
+  await new Promise((done) => canary.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${canary.address().port}`;
+  try {
+    await (await fetch(`${base}/control`)).text();
+    assert.deepEqual(hits.splice(0), ["/control"], "негатив-контроль: сервер отвечает и запросы считает");
+    const page = `<!doctype html><meta charset="utf-8"><h1>Отчёт</h1>`;
+    const attacks = {
+      "переход": `<meta http-equiv="refresh" content="0;url=${base}/refresh">`,
+      "переход на localhost": `<meta http-equiv="refresh" content="0;url=${base.replace("127.0.0.1", "localhost")}/local">`,
+      "вставки": `<iframe src="${base}/iframe"></iframe><img src="${base}/img"><link rel="stylesheet" href="${base}/css"><link rel="prefetch" href="${base}/prefetch">`,
+      "сценарий": `<script>location = "${base}/script"; fetch("${base}/fetch")</script>`,
+    };
+    for (const [name, html] of Object.entries(attacks)) {
+      // Без CSP печать может и не получиться: важно только, что запросов наружу нет.
+      for (const csp of [PDF_CSP, ""]) {
+        await renderPdf(page + html, join(dir, "attack.pdf"), { csp }).catch(() => {});
+        assert.deepEqual(hits, [], `${name}, CSP ${csp ? "есть" : "нет"}`);
+      }
+    }
+    const out = join(dir, "good.pdf");
+    await renderPdf(`${page}<style>h1{color:red}</style><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`, out);
+    assert.equal(readFileSync(out).subarray(0, 5).toString(), "%PDF-");
+    assert.ok(statSync(out).size > 500);
+    // Переход заблокирован самой страницей: отчёт печатается, а не страница ошибки прокси.
+    await renderPdf(page + attacks["переход"], out);
+    assert.ok(existsSync(out));
+  } finally {
+    canary.closeAllConnections();
+    await new Promise((done) => canary.close(done));
+  }
+}));
+
+test("PDF: браузер не запросил страницу — ошибка, а не чужой PDF", () => withDir(async (dir) => {
+  // Вместо браузера node: он завершится, страницу не запросив.
+  await assert.rejects(renderPdf("<p>x</p>", join(dir, "o.pdf"), { browser: process.execPath }), /браузер/);
+  assert.equal(existsSync(join(dir, "o.pdf")), false);
+}));
+
+test("защита ffmpeg стоит перед входным файлом во всех местах, и у плагина тоже", () => {
+  const guard = SAFE_INPUT_ARGS.join(" ");
+  const thumb = thumbArgs("in.mp4", "out.jpg", 1).join(" ");
+  assert.ok(thumb.includes(`${guard} -i in.mp4`), thumb);
+  for (const file of ["motion-frames.mjs", "video-meta.mjs"]) {
+    const text = readFileSync(new URL(`../claude-router/${file}`, import.meta.url), "utf8");
+    // Каждый вход (-i у ffmpeg, последний аргумент у ffprobe) — только вместе с защитой.
+    assert.equal(text.match(/\.\.\.SAFE_INPUT_ARGS/g)?.length, 2, file);
+  }
+});
+
+let ffmpeg = true;
+try { for (const program of ["ffmpeg", "ffprobe"]) execFileSync(program, ["-version"], { stdio: "ignore" }); } catch { ffmpeg = false; }
+
+test("ffmpeg: список воспроизведения под видом ролика не открывает другой файл; настоящие ролики работают", { skip: ffmpeg ? false : "нет ffmpeg", timeout: 120_000 }, () => withDir(async (dir) => {
+  const make = (name, ...args) => {
+    const file = join(dir, name);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=2", ...args, file]);
+    return file;
+  };
+  const secret = make("secret.mp4", "-pix_fmt", "yuv420p");
+  make("secret.ts", "-pix_fmt", "yuv420p", "-f", "mpegts");
+  const sheet = join(dir, "sheet.png");
+  const fakes = {
+    ffconcat: "ffconcat version 1.0\nfile 'secret.mp4'\n",
+    hls: "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nsecret.ts\n#EXT-X-ENDLIST\n",
+  };
+  const opens = (input, guard) => {
+    try { return execFileSync("ffprobe", ["-v", "error", ...guard, "-show_entries", "format=format_name", "-of", "default=nw=1:nk=1", input], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; }
+  };
+  for (const [name, text] of Object.entries(fakes)) {
+    const input = join(dir, "clip.mp4");
+    writeFileSync(input, text);
+    rmSync(sheet, { force: true });
+    if (name === "ffconcat") assert.equal(opens(input, []), "concat", "негатив-контроль: без защиты список открывается");
+    assert.equal(opens(input, SAFE_INPUT_ARGS), "", name);
+    assert.equal(await makeFrameSheet(input, sheet), false, name);
+    assert.equal(existsSync(sheet), false, name);
+    assert.deepEqual(await videoMeta(Buffer.from(text)), { meta: {}, thumb: null }, name);
+  }
+  // Виды, которые присылает Telegram: видео, GIF и видео-стикер.
+  const clips = [secret, make("a.mov", "-pix_fmt", "yuv420p"), make("a.gif"), make("a.webm", "-c:v", "libvpx-vp9")];
+  for (const clip of clips) {
+    rmSync(sheet, { force: true });
+    assert.equal(await makeFrameSheet(clip, sheet), true, clip);
+  }
+  const { meta, thumb } = await videoMeta(readFileSync(secret));
+  assert.deepEqual([meta.width, meta.height, Boolean(thumb)], [64, 64, true]);
+}));
+
+test("плагин: правка видео ставит защиту, сбой замера пишет в журнал и обновляет прежние v3 и v4", () => {
+  const guard = SAFE_INPUT_ARGS.map((arg) => `'${arg}', `).join("");
+  const probeLine = "                  const data = JSON.parse(probe.stdout || '{}')";
+  const v4 = [
+    "// agent-console: video v4",
+    `spawnSync('ffprobe', ['-v', 'error', ${guard}'-select_streams', 'v:0'])`,
+    probeLine,
+    `spawnSync('ffmpeg', ['-v', 'error', '-y', '-ss', at, ${guard}'-i', f, '-frames:v'])`,
+  ].join("\n");
+  const v3 = v4.replace("video v4", "video v3").replaceAll(guard, "");
+  const v5 = applyVideoPatch(v4).text;
+  assert.ok(v5.includes(`// ${VIDEO_MARK}`) && VIDEO_MARK.endsWith("v5"));
+  assert.match(v5, /if \(probe\.error \|\| probe\.status !== 0\) process\.stderr\.write\('telegram channel: ffprobe failed: '/, "сбой замера — в журнал, а не молча");
+  assert.ok(v5.indexOf("ffprobe failed") < v5.indexOf(probeLine));
+  assert.deepEqual(applyVideoPatch(v4), { text: v5, state: "updated" });
+  assert.deepEqual(applyVideoPatch(v3), { text: v5, state: "updated" });
+  assert.deepEqual(applyVideoPatch(v3.replaceAll("\n", "\r\n")), { text: v5.replaceAll("\n", "\r\n"), state: "updated" });
+  assert.deepEqual(applyVideoPatch(v5), { text: v5, state: "already" });
+  const broken = v3.replace("'-i', f", "'-i', other");
+  assert.deepEqual(applyVideoPatch(broken), { text: broken, state: "no-anchor" });
+});
+
+test("плагин: чистый server.ts получает сразу последнюю версию с защитой у обоих запусков", { skip: process.env.PLUGIN_SERVER_TS ? false : "нет чистого server.ts (PLUGIN_SERVER_TS)" }, () => {
+  const clean = readFileSync(process.env.PLUGIN_SERVER_TS, "utf8");
+  const { text, state } = applyVideoPatch(applyCaptionPatch(applyReplyPatch(clean).text).text);
+  assert.equal(state, "patched");
+  assert.equal(text.split("'-format_whitelist'").length, 3);
+});

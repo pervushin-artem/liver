@@ -1,0 +1,115 @@
+// Заведение нового агента целиком: реестр, роль, каталог состояния, токен, доступ.
+//
+// Порядок намеренный: сначала всё проверяется, потом пишутся файлы агента и
+// ТОЛЬКО ПОСЛЕДНИМ — реестр. Панель поднимает тех, кто есть в реестре; запись
+// реестра первой дала бы агента без токена и роли, который падает на старте.
+
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { addAgent, loadConfig, promptTemplate, saveConfig, updateAgent, writePrompt } from "./config.mjs";
+import { accessPath, readAccess, withAllowedUser, writeAccess } from "./access.mjs";
+import { hasCodexToken, writeCodexToken } from "./codex-token.mjs";
+import { hasBotToken, isPlausibleBotToken, writeBotToken } from "./envfile.mjs";
+import { TextError, translator } from "./i18n.mjs";
+import { normalizeUserId } from "./ids.mjs";
+import { agentStateDir, codexAgentStateDir, configPath } from "./paths.mjs";
+
+/** Без 2FA список пишется прямо. При 2FA панель передаёт changeAccessApproved: посчитать,
+ *  сверить, записать и подписать одно и то же, не перечитывая файл (L2, 01.12.2026). */
+const writeDirectly = (kind) => (id, transform, stateDir) => writeAccess(stateDir, transform(readAccess(stateDir, { engine: kind })));
+
+/** Нового файла ещё нет — сначала полностью закрытый: основа изменения не впускает никого. */
+function closeIfNew(stateDir) {
+  const fresh = !existsSync(accessPath(stateDir));
+  if (fresh) writeAccess(stateDir, { dmPolicy: "disabled", allowFrom: [], groups: {}, pending: {} });
+  return fresh;
+}
+
+/** t — переводчик заготовки роли (язык панели); без него роль по-русски. */
+export function createClaudeAgent(input, { env = process.env, path = configPath(env), t = translator("ru"), changeAccess = writeDirectly("claude") } = {}) {
+  const config = loadConfig(path);
+  if (!config) throw new TextError("registry.provision.no_registry");
+
+  const next = addAgent(config, { ...input, engine: "claude" });   // бросает на неверном id/проекте/модели
+  const project = next.projects.find((p) => p.id === input.project);
+  const allowed = (input.allowedUsers ?? []).map(normalizeUserId);
+  const token = String(input.token ?? "").trim();
+  const stateDir = agentStateDir(input.id, env);
+  if (token && !isPlausibleBotToken(token)) throw new TextError("registry.provision.bad_token");
+  if (!token && !hasBotToken(stateDir)) throw new TextError("registry.provision.need_token");
+
+  mkdirSync(stateDir, { recursive: true });
+  writePrompt(next, input.id, input.prompt || promptTemplate({
+    purpose: input.purpose || input.id, role: input.role, projectName: project.name,
+  }, t), env);
+  if (token) writeBotToken(stateDir, token);
+
+  // Существующий access.json (каталог заводили раньше) не перезаписываем —
+  // только дописываем людей: в нём могут быть группы и незавершённые привязки.
+  // Новый файл — всегда allowlist, даже с пустым списком. Без файла плагин
+  // работает в «pairing»: любой написавший боту получает код привязки, и одно
+  // подтверждение в терминале впускает незнакомца. Список — только явный.
+  const fresh = closeIfNew(stateDir);
+  changeAccess(input.id, (access) => allowed.reduce(withAllowedUser, fresh ? { ...access, dmPolicy: "allowlist" } : access), stateDir);
+
+  return { config: saveConfig(next, path), stateDir };
+}
+
+/** Агент Codex: тот же порядок, свои файлы — token.dpapi и access.json в
+ *  %USERPROFILE%\.codex\channels\<id>. Мост Codex не умеет спаривания, поэтому
+ *  без хотя бы одного допущенного агент не слышал бы никого — это ошибка сразу,
+ *  а не молчаливый агент. writeToken — для проверок. */
+export function createCodexAgent(input, { env = process.env, path = configPath(env), writeToken = writeCodexToken, t = translator("ru"), changeAccess = writeDirectly("codex") } = {}) {
+  const config = loadConfig(path);
+  if (!config) throw new TextError("registry.provision.no_registry");
+
+  const next = addAgent(config, { ...input, engine: "codex" });
+  const project = next.projects.find((p) => p.id === input.project);
+  const stateDir = codexAgentStateDir(input.id, env);
+  const token = String(input.token ?? "").trim();
+  if (token && !isPlausibleBotToken(token)) throw new TextError("registry.provision.bad_token");
+  if (!token && !hasCodexToken(stateDir, { env })) throw new TextError("registry.provision.need_token");
+
+  const allowed = (input.allowedUsers ?? []).map(normalizeUserId);
+  const withPeople = (access) => {
+    const next = allowed.reduce(withAllowedUser, access);
+    if (!next.allowFrom.length) throw new TextError("registry.provision.codex_need_user");
+    return next;
+  };
+  withPeople(readAccess(stateDir, { engine: "codex" })); // отказ до записи чего-либо
+
+  mkdirSync(stateDir, { recursive: true });
+  writePrompt(next, input.id, input.prompt || promptTemplate({
+    purpose: input.purpose || input.id, role: input.role, projectName: project.name, engine: "codex",
+  }, t), env);
+  if (token) writeToken(stateDir, token, { env });
+  const fresh = closeIfNew(stateDir);
+  changeAccess(input.id, (access) => {
+    const next = withPeople(access);
+    return fresh || next.dmPolicy !== "disabled" ? { ...next, dmPolicy: "allowlist" } : next;
+  }, stateDir);
+
+  return { config: saveConfig(next, path), stateDir };
+}
+
+export function createAgent(input, options = {}) {
+  return input.engine === "codex" ? createCodexAgent(input, options) : createClaudeAgent(input, options);
+}
+
+/**
+ * Модель агента: реестр и model.txt вместе. Лаунчер Claude берёт модель из model.txt,
+ * который пишет при первом запуске; правка одного реестра поэтому не действовала
+ * никогда (06.11.2026: агенты остались на средней модели после смены в реестре).
+ */
+export function setAgentModel(id, model, { env = process.env, path = configPath(env) } = {}) {
+  const next = updateAgent(loadConfig(path), id, { defaultModel: model });
+  const agent = next.agents.find((a) => a.id === id);
+  saveConfig(next, path);
+  if ((agent.engine ?? "claude") === "claude") {
+    const dir = agentStateDir(id, env);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "model.txt"), agent.defaultModel, "ascii");
+  }
+  return agent;
+}

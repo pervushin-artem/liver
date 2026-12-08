@@ -1,0 +1,99 @@
+// Что получает сессия агента кроме роли: памятка, команды панели и настройки Claude.
+// Для лаунчера на Node (docs/ПЕРЕНОС.md). Лаунчер на PowerShell пока собирает то же
+// сам (agent-config.ps1, agent-timer-hooks.ps1); совпадение держит Test-AgentConfig.ps1.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { stripBom } from "./fsutil.mjs";
+import { claudeDenyRules } from "./isolation.mjs";
+import { agentStateDir, consoleHome } from "./paths.mjs";
+import { claudeAllowPath } from "./platform/paths.mjs";
+
+const CORE = fileURLToPath(new URL(".", import.meta.url));
+// Claude Code держит срок хука таймером JavaScript: больше 2^31 мс он сработал бы сразу.
+const TIMER_HOOK_SECONDS = 1_900_000;
+
+/**
+ * Аргумент команды, которую исполнит оболочка. Windows: двойные кавычки и прямые слэши —
+ * их одинаково понимают bash и PowerShell. Linux и macOS: одинарные кавычки, потому что в
+ * двойных оболочка раскрыла бы $ и ` из имени папки.
+ */
+export function shellArg(value, platform = process.platform) {
+  const text = String(value);
+  if (/[\0\r\n]/.test(text)) throw new Error("перевод строки в аргументе команды");
+  return platform === "win32" ? `"${text.replaceAll("\\", "/")}"` : `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+const nodeCommand = (script, home, platform, middle = "") => (
+  `node ${shellArg(join(CORE, script), platform)}${middle} --home ${shellArg(home, platform)}`
+);
+
+/** Команды, которые агент исполняет сам: каталог консоли ему закрыт. */
+export function usageCommand({ home = consoleHome(), platform = process.platform } = {}) {
+  return nodeCommand("usage-report.mjs", home, platform);
+}
+export function timerCommand({ home = consoleHome(), platform = process.platform } = {}) {
+  return nodeCommand("timers.mjs", home, platform);
+}
+
+/** Памятка для claude или codex. usageHome — где смотреть расход (у Codex — копия моста). */
+export function agentGuide({ engine, agentId, projectId, projectDir, dataDir, usageHome = consoleHome(), home = consoleHome(), platform = process.platform }) {
+  if (!["claude", "codex"].includes(engine)) throw new Error(`памятка агенту: неизвестный движок ${engine}`);
+  const template = stripBom(readFileSync(join(CORE, "agent-guide.md"), "utf8"));
+  const values = {
+    AGENT_ID: agentId, PROJECT_ID: projectId || "вне реестра", PROJECT_DIR: projectDir || "не задана", DATA_DIR: dataDir || "нет",
+    USAGE_COMMAND: usageCommand({ home: usageHome, platform }),
+    // У Codex таймеров нет: в каталог консоли его песочница не пишет.
+    TIMER_COMMAND: engine === "claude" ? timerCommand({ home, platform }) : "",
+  };
+  return template
+    .replace(/\{\{#(claude|codex)\}\}\r?\n([^]*?)\{\{\/\1\}\}\r?\n?/g, (_, name, body) => (name === engine ? body : ""))
+    // Один проход: подставленное значение (имя папки) повторно не разбирается.
+    .replace(/\{\{(\w+)\}\}/g, (_, name) => {
+      if (!Object.hasOwn(values, name)) throw new Error(`памятка агенту: неизвестная подстановка ${name}`);
+      return values[name];
+    })
+    .replace(/(\r?\n){3,}/g, "\n\n").trim();
+}
+
+// Разрешение — шаблон: со «*» в пути оно разрешило бы и другие команды. Нет правила —
+// Claude Code спросит. PowerShell бывает инструментом Claude только на Windows.
+function commandRules(command, { exact = false, platform }) {
+  if (command.includes("*")) return [];
+  return ["Bash", ...(platform === "win32" ? ["PowerShell"] : [])]
+    .flatMap((tool) => [...(exact ? [`${tool}(${command})`] : []), `${tool}(${command} *)`]);
+}
+
+/** Настройки сессии Claude (claude --settings): запреты, разрешения, хуки таймеров, строка состояния. */
+export function claudeSessionSettings(config, agentId, { env = process.env, platform = process.platform, realPath } = {}) {
+  const agent = config.agents.find((a) => a.id === agentId);
+  if (agent?.engine !== "claude") throw new Error(`в реестре нет агента Claude ${agentId}`);
+  const home = consoleHome(env);
+  // Запреты — первыми: не посчитались — настроек нет, и агент не запускается.
+  const { deny } = claudeDenyRules(config, agentId, { env, ...(realPath ? { realPath } : {}) });
+  const inbox = claudeAllowPath(join(agentStateDir(agentId, env), "inbox"), platform);
+  const forAgent = ` --agent ${agentId}`;
+  const hook = {
+    type: "command", command: nodeCommand("timer-listener.mjs", home, platform, forAgent), asyncRewake: true,
+    timeout: TIMER_HOOK_SECONDS, rewakeMessage: "Панель агентов — сработал таймер:", rewakeSummary: "таймер панели",
+  };
+  return {
+    _comment: "Собрано лаунчером agent-console из реестра. Руками не править: перезапишется при следующем запуске.",
+    permissions: {
+      allow: [
+        ...commandRules(usageCommand({ home, platform }), { exact: true, platform }),
+        // Файлы, присланные в чат: ровно свой inbox, а не весь каталог с токеном.
+        ...(inbox === null ? [] : [`Read(${inbox}/**)`]),
+        ...commandRules(timerCommand({ home, platform }), { platform }),
+        // Управление компьютером в общем режиме (claude-router/computer-mcp.mjs): сервер
+        // лаунчер подключает, только если агенту пишет один владелец; без сервера правило пустое.
+        "mcp__computer",
+      ],
+      deny,
+    },
+    statusLine: { type: "command", command: nodeCommand("usage-statusline.mjs", home, platform, forAgent) },
+    hooks: { SessionStart: [{ hooks: [hook] }], Stop: [{ hooks: [hook] }] },
+  };
+}

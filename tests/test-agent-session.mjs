@@ -1,0 +1,101 @@
+// Памятка, команды и настройки сессии на Node (console-core/agent-session.mjs). С лаунчером
+// на PowerShell целиком (-DryRun) сверяет Test-AgentConfig.ps1.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { agentGuide, claudeSessionSettings, shellArg, timerCommand, usageCommand } from "../console-core/agent-session.mjs";
+import { claudeDenyRules } from "../console-core/isolation.mjs";
+
+const HOSTILE = ["простая папка", "a$(echo взлом)b", "a`echo взлом`b", "$HOME", "it's", "a\"b", "a\\b", "a;b&c|d", "*", "'; echo взлом; '"];
+
+test("аргумент команды: в кавычках Linux и macOS ничего не раскрывается", () => {
+  for (const platform of ["linux", "darwin"]) {
+    assert.equal(shellArg("it's $HOME", platform), "'it'\\''s $HOME'");
+  }
+  assert.equal(shellArg("C:\\Моя папка", "win32"), "\"C:/Моя папка\"");
+  for (const bad of ["a\nb", "a\rb", "a\0b"]) assert.throws(() => shellArg(bad, "linux"), /перевод строки/);
+});
+
+test("настоящая оболочка получает опасное имя без изменений", { skip: process.platform === "win32" && "только Linux и macOS" }, () => {
+  for (const name of HOSTILE) {
+    assert.equal(execFileSync("/bin/sh", ["-c", `printf %s ${shellArg(name)}`], { encoding: "utf8" }), name);
+  }
+  // Негатив-контроль: в двойных кавычках команда из имени исполнилась бы.
+  assert.equal(execFileSync("/bin/sh", ["-c", "printf %s \"a$(echo X)b\""], { encoding: "utf8" }), "aXb");
+});
+
+const guide = (extra) => agentGuide({ engine: "claude", agentId: "a-bot", projectId: "a", projectDir: "/p", dataDir: "", home: "/h", usageHome: "/h", platform: "linux", ...extra });
+
+test("памятка: свой движок, все подстановки сделаны, чужого нет", () => {
+  const claude = guide();
+  assert.ok(claude.includes("`a-bot`") && claude.includes("папка данных: нет"));
+  assert.ok(claude.includes(`${timerCommand({ home: "/h", platform: "linux" })} add --every 1h`));
+  assert.ok(claude.includes(usageCommand({ home: "/h", platform: "linux" })));
+  assert.ok(claude.includes("download_attachment") && !claude.includes("TelegramFileReply"));
+  const codex = guide({ engine: "codex", usageHome: "/mirror" });
+  assert.ok(codex.includes("TelegramFileReply") && !codex.includes("download_attachment") && !codex.includes(" add --every"));
+  assert.ok(codex.includes(usageCommand({ home: "/mirror", platform: "linux" })));
+  for (const text of [claude, codex]) {
+    assert.doesNotMatch(text, /\{\{|(\r?\n){3}/);
+    assert.ok(Buffer.byteLength(text) < 6144, "короткая для системного промпта");
+  }
+  assert.throws(() => guide({ engine: "other" }), /неизвестный движок/);
+});
+
+// Подтверждение, пришедшее посреди хода, Claude Code помечает как внешний текст, и опасное
+// действие по нему отклоняется (агент поддержки, 06.12.2026). Правило — только для Claude:
+// правка памятки Codex начала бы его агентам новый поток.
+test("памятка Claude: подтверждение опасного — после конца хода; у Codex этой строки нет", () => {
+  assert.match(guide(), /подтверждения опасного — закончи ход/);
+  assert.doesNotMatch(guide({ engine: "codex", usageHome: "/mirror" }), /закончи ход/);
+  assert.match(guide(), /Написать коллеге — команда таймеров с send --to <id>/, "Claude знает, как написать агенту проекта");
+  assert.match(guide({ engine: "codex", usageHome: "/mirror" }), /инструмент AgentMessage/, "и Codex");
+});
+
+test("имя папки не подставляется в памятку второй раз и не портит её", () => {
+  for (const projectDir of ["/p/{{AGENT_ID}}", "/p/$&$1$$"]) assert.ok(guide({ projectDir }).includes(`Рабочая папка: ${projectDir};`), projectDir);
+});
+
+const env = (home = "home") => ({
+  AGENT_CONSOLE_HOME: resolve(home), AGENT_CONSOLE_CLAUDE_CHANNELS: resolve("channels"),
+  AGENT_CONSOLE_CODEX_CHANNELS: resolve("codex"), AGENT_CONSOLE_SECRETARY_HOME: resolve("secretary"),
+});
+const config = {
+  projects: [{ id: "a", workDir: resolve("work-a") }, { id: "b", workDir: resolve("work-b") }],
+  agents: [{ id: "a-bot", engine: "claude", project: "a" }, { id: "a-cx", engine: "codex", project: "a" }, { id: "b-bot", engine: "claude", project: "b" }],
+};
+
+test("настройки Claude: запреты, ровно нужные разрешения, хуки и строка состояния", () => {
+  const settings = claudeSessionSettings(config, "a-bot", { env: env() });
+  assert.deepEqual(settings.permissions.deny, claudeDenyRules(config, "a-bot", { env: env() }).deny);
+  const tools = process.platform === "win32" ? ["Bash", "PowerShell"] : ["Bash"];
+  const home = resolve("home");
+  assert.ok(settings.permissions.allow.includes("mcp__computer"), "инструменты компьютера: сервер есть только у агента, которому пишет один владелец");
+  const commands = settings.permissions.allow.filter((rule) => !rule.startsWith("Read(") && rule !== "mcp__computer");
+  assert.deepEqual(commands.sort(), tools.flatMap((tool) => [
+    `${tool}(${usageCommand({ home })})`, `${tool}(${usageCommand({ home })} *)`, `${tool}(${timerCommand({ home })} *)`,
+  ]).sort());
+  assert.equal(settings.permissions.allow.filter((rule) => rule.startsWith("Read(")).length, 1, "чтение — только своего inbox");
+  assert.match(settings.permissions.allow.find((rule) => rule.startsWith("Read(")), /^Read\(\/\/.*\/channels\/a-bot\/inbox\/\*\*\)$/);
+  for (const event of ["SessionStart", "Stop"]) {
+    const [hook] = settings.hooks[event][0].hooks;
+    assert.equal(hook.asyncRewake, true);
+    assert.ok(hook.timeout * 1000 < 2 ** 31);
+    assert.match(hook.command, / --agent a-bot --home /);
+  }
+  for (const command of [settings.hooks.Stop[0].hooks[0].command, settings.statusLine.command, usageCommand(), timerCommand()]) {
+    const script = /^node (["'])(.+?)\1/.exec(command)[2];
+    assert.ok(existsSync(script), `команда указывает на существующий файл: ${script}`);
+  }
+  for (const id of ["a-cx", "нет"]) assert.throws(() => claudeSessionSettings(config, id, { env: env() }), /нет агента Claude/);
+});
+
+test("со «*» в пути разрешений на команды нет: они открыли бы и другие", () => {
+  // Платформа подставлена: на Windows такой папки не бывает.
+  const { allow, deny } = claudeSessionSettings(config, "a-bot", { env: env("ho*me"), platform: "linux", realPath: () => null }).permissions;
+  assert.deepEqual(allow.filter((rule) => !rule.startsWith("Read(") && rule !== "mcp__computer"), []);
+  assert.ok(deny.length > 0, "запреты на месте");
+});

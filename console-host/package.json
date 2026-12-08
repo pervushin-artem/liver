@@ -1,0 +1,13 @@
+{
+  "name": "liver-console-host",
+  "version": "1.0.0",
+  "description": "Консоли агентов внутри Liver: псевдоконсоль и снимок экрана",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "dependencies": {
+    "@xterm/addon-serialize": "0.14.0",
+    "@xterm/headless": "6.0.0",
+    "node-pty": "1.1.0"
+  }
+}

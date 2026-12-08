@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#ffffff">
+  <title>Liver</title>
+  <link rel="preload" href="onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <meta name="style-nonce" content="">
+  <link rel="stylesheet" href="xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <button class="nav-toggle" id="nav-toggle" type="button" data-i18n-aria-label="nav.menu" aria-controls="side" aria-expanded="false">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>
+    </button>
+    <a class="brand" href="#/" data-i18n-aria-label="nav.brand_aria">
+      <span class="wordmark" aria-hidden="true">LIVER<i>_</i></span>
+      <span id="panel-title" class="brand-sub" hidden></span>
+    </a>
+    <a class="btn primary new-agent" href="#/new-agent?fresh=1" data-nav="/new-agent"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span data-i18n="nav.new_agent"></span></a>
+    <div class="grow"></div>
+    <!-- Шапка — одна строка: логотип, «Новый агент», расход подписок. Служба показывается
+         только когда она не работает; остальное — в боковом меню и «Настройках». -->
+    <div id="sup" class="sup" hidden></div>
+    <div id="update" class="update" hidden></div>
+    <div id="usage" class="usage" hidden></div>
+  </header>
+  <!-- Разделы — боковым меню со значками. Свернуть до одних значков — кнопкой внизу меню
+       (выбор запоминается); на телефоне меню — за кнопкой в шапке. -->
+  <aside id="side" class="side">
+    <nav id="nav">
+      <a href="#/" data-nav="/" data-i18n-title="nav.overview"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg><span data-i18n="nav.overview"></span></a>
+      <a href="#/schedule" data-nav="/schedule" data-i18n-title="nav.schedule"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/></svg><span data-i18n="nav.schedule"></span></a>
+      <a href="#/timers" data-nav="/timers" data-i18n-title="nav.timers"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8.8" r="5"/><path d="M8 6.3v2.6l1.7 1.2M6.5 1.8h3"/></svg><span data-i18n="nav.timers"></span></a>
+      <a href="#/projects" data-nav="/projects" data-i18n-title="nav.projects"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg><span data-i18n="nav.projects"></span></a>
+      <a href="#/disk" data-nav="/disk" data-i18n-title="nav.disk"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="1.8"/><path d="M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/></svg><span data-i18n="nav.disk"></span></a>
+      <a href="#/privacy" data-nav="/privacy" data-i18n-title="nav.access_title"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span data-i18n="nav.access"></span></a>
+    </nav>
+    <div class="side-foot">
+      <a href="#/settings" data-nav="/settings" data-i18n-title="nav.settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span data-i18n="nav.settings"></span></a>
+      <button id="stop-btn" class="stop-btn" type="button" data-i18n-title="stop.button_title" data-i18n-aria-label="stop.button_title"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v5"/><path d="M4.6 4.4a5 5 0 1 0 6.8 0"/></svg><span data-i18n="stop.button"></span></button>
+      <button id="side-collapse" class="side-collapse" type="button" aria-controls="side" aria-expanded="true" data-i18n-title="nav.collapse" data-i18n-aria-label="nav.collapse"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M6 2.5v11M10.5 6.2 8.7 8l1.8 1.8"/></svg><span data-i18n="nav.collapse"></span></button>
+    </div>
+  </aside>
+  <main id="view" aria-live="polite"></main>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <section id="term-dock" class="term-dock" hidden></section>
+  <script src="xterm.js"></script>
+  <script src="xterm-addon-fit.js"></script>
+  <script src="i18n.js"></script>
+  <script src="dash.js"></script>
+  <script src="welcome.js"></script>
+  <script src="app.js"></script>
+  <script src="terminals.js"></script>
+</body>
+</html>

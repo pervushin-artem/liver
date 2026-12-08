@@ -1,0 +1,12 @@
+* text=auto
+
+# Windows-скрипты держим с CRLF: PowerShell 5.1 и cmd.exe чувствительны к этому.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Скрипты Linux и macOS: с CRLF оболочка их не запустит.
+*.sh text eol=lf
+
+# Шрифты веб-панели — двоичные.
+*.woff2 binary

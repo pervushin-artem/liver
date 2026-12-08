@@ -1,0 +1,1905 @@
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, watch } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import process from "node:process";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+import { nextRun } from "./cron-schedule.mjs";
+import { acquireBridgeInstanceLease } from "./bridge-instance-lease.mjs";
+import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { childEnv, commandEnvArgs, takeApprovedAccess, takeBotToken } from "./child-env.mjs";
+import { defaultPython, transcribeVoice, voiceNote } from "./voice-transcriber.mjs";
+import { assertNoPlantedLinks, checkWriteLimits } from "./state-safety.mjs";
+import { createInputQueue, parseItem, parseQueued } from "./input-queue.mjs";
+import { bundledCodexPath } from "./codex-binary.mjs";
+import { runScheduleTick } from "./schedule-runner.mjs";
+import { ScheduleStore } from "./schedule-store.mjs";
+import { attachLogFile } from "./bridge-log.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { mirrorUsage } from "./usage-mirror.mjs";
+import { createAccessGate } from "./telegram-access.mjs";
+import { appServerPermissionArgs, checkIsolation, issueText, parsePermissions, PERMISSION_PROFILE_ID, PROJECT_READONLY_DIRS } from "./sandbox-profile.mjs";
+import { snapshotAgentFile } from "./agent-send-file.mjs";
+import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
+import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
+import { consoleHome } from "../console-core/paths.mjs";
+import { TelegramFileReceiptStore } from "./telegram-receipt-store.mjs";
+import {
+  deliverPendingFiles,
+  executeTelegramAlbumReply,
+  executeTelegramFileReply,
+  shouldRetryPhotoAsDocument,
+  TELEGRAM_ALBUM_REPLY_TOOL,
+  TELEGRAM_FILE_REPLY_TOOL,
+  TELEGRAM_FILE_REPLY_TOOL_VERSION,
+  telegramReplyMessageId,
+} from "./telegram-file-reply.mjs";
+
+// Первым делом: дальше мост запускает программы, и токен не должен им достаться.
+const token = takeBotToken();
+const approvedAccess = takeApprovedAccess();
+const appDir = dirname(fileURLToPath(import.meta.url));
+// Журнал ошибок агента (launch.log в каталоге агента реестра): окно вкладки
+// показывает ход работы, но закрывается вместе с мостом, и причина падения
+// иначе пропадала бы вместе с ним.
+if (process.env.CODEX_TELEGRAM_LOG_FILE?.trim()) attachLogFile(process.env.CODEX_TELEGRAM_LOG_FILE.trim());
+// Кому мост пишет сам (отчёты планировщика). Кого он СЛУШАЕТ — решает accessGate:
+// у агента реестра — access.json, перечитываемый на каждом сообщении.
+const accessFile = process.env.CODEX_TELEGRAM_ACCESS_FILE?.trim() ?? "";
+const accessStatic = process.env.CODEX_TELEGRAM_ACCESS_STATIC?.trim() === "1";
+const accessGate = createAccessGate({
+  accessFile,
+  approved: approvedAccess,
+  fallbackUserId: process.env.TELEGRAM_ALLOWED_USER_ID?.trim() ?? "",
+  log: (message) => console.warn(`[access] ${message}`),
+  staticMode: accessStatic,
+});
+// При 2FA — только из сверенного списка: переменную лаунчер взял из файла уже после сверки.
+const allowedUserId = (accessStatic && accessFile ? "" : process.env.TELEGRAM_ALLOWED_USER_ID?.trim()) || accessGate.primaryUserId();
+const workspace = resolve(process.env.CODEX_TELEGRAM_WORKSPACE ?? process.cwd());
+const stateDir = resolve(process.env.CODEX_TELEGRAM_STATE_DIR ?? join(appDir, "state"));
+const stateFile = join(stateDir, "state.json");
+// Планировщик пробуждений: расписание ведёт сам агент через MCP-инструменты
+// (schedule-mcp.mjs), а БУДИТ его этот мост — он единственный, кто умеет открыть
+// новый ход. Без этой связки инструменты записывали бы расписание, по которому
+// никто не приходит: ровно та «защита, которая не защищает».
+const scheduleStore = new ScheduleStore(stateDir);
+const scheduleOwner = process.env.CODEX_AGENT_OWNER || basename(stateDir);
+const scheduleTimezone = process.env.CODEX_AGENT_TIMEZONE || "Europe/Moscow";
+const SCHEDULE_TICK_MS = 30_000;
+let scheduleTimer = null;
+const scheduleTickTasks = new Set();
+const pidFile = join(stateDir, "bridge.pid");
+const stopRequestFile = join(stateDir, "stop.request");
+const inboxDir = join(stateDir, "inbox");
+const outboxDir = join(stateDir, "outbox");
+// Картинки, которые сохраняет сам мост. Не в outbox: туда пишет агент (state-safety.mjs).
+const imagesDir = join(stateDir, "images");
+const model = process.env.CODEX_TELEGRAM_MODEL?.trim() || "gpt-5.6-sol";
+const effort = process.env.CODEX_TELEGRAM_EFFORT?.trim() || "high";
+const roleFile = process.env.CODEX_TELEGRAM_ROLE_FILE?.trim();
+const agentName = process.env.CODEX_TELEGRAM_AGENT_NAME?.trim() || "Codex Telegram";
+const sandbox = process.env.CODEX_TELEGRAM_SANDBOX?.trim() || "workspace-write";
+const approvalPolicy = process.env.CODEX_TELEGRAM_APPROVAL_POLICY?.trim() || "never";
+const networkAccess = process.env.CODEX_TELEGRAM_NETWORK_ACCESS?.trim().toLowerCase() === "true";
+// Изоляция проектов (агент реестра, см. sandbox-profile.mjs): именованный профиль
+// прав вместо sandbox/sandboxPolicy. Нет переменной — прежнее поведение.
+const permissions = parsePermissions(process.env.CODEX_TELEGRAM_PERMISSIONS);
+// Дополнительные папки на запись для workspace-write без профиля (папка данных
+// проекта). Из служебной папки на запись доступен только outbox.
+// Снимок расхода подписки в каталоге консоли (его даёт лаунчер). Песочница туда
+// не пускает, поэтому перед каждым ходом мост кладёт копию в свой state\usage
+// (usage-mirror.mjs), и команда расхода в памятке агента читает её.
+const usageSource = process.env.CODEX_TELEGRAM_USAGE_SOURCE?.trim() ?? "";
+function refreshUsageMirror() {
+  if (!usageSource) return;
+  const result = mirrorUsage(usageSource, stateDir);
+  if (result.outcome === "failed") console.warn(`[usage] копия расхода подписки не обновлена: ${result.error}`);
+}
+
+const extraWritableRoots = (() => {
+  const raw = process.env.CODEX_TELEGRAM_WRITABLE_ROOTS?.trim();
+  if (!raw) return [];
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed) || parsed.some((p) => typeof p !== "string" || !isAbsolute(p))) {
+    throw new Error("CODEX_TELEGRAM_WRITABLE_ROOTS: ожидается JSON-массив абсолютных путей");
+  }
+  return parsed.map((p) => resolve(p));
+})();
+const userProfile = process.env.USERPROFILE ?? homedir();
+const generatedImagesRoot = resolve(join(userProfile, ".codex", "generated_images"));
+const codexExecutable = process.env.CODEX_CLI_PATH?.trim() || bundledCodexPath();
+
+const EFFORT_LADDER = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+if (!token) throw new Error("TELEGRAM_BOT_TOKEN is required");
+if (!allowedUserId) throw new Error("TELEGRAM_ALLOWED_USER_ID is required");
+if (!["read-only", "workspace-write", "danger-full-access"].includes(sandbox)) {
+  throw new Error(`Unsupported CODEX_TELEGRAM_SANDBOX: ${sandbox}`);
+}
+if (!["untrusted", "on-request", "never"].includes(approvalPolicy)) {
+  throw new Error(`Unsupported CODEX_TELEGRAM_APPROVAL_POLICY: ${approvalPolicy}`);
+}
+if (permissions && sandbox === "danger-full-access") {
+  throw new Error("профиль изоляции несовместим с danger-full-access: без песочницы его некому применять");
+}
+
+// Лестница усилия рассуждения, которую отдаёт сам Codex: `model/list` возвращает
+// supportedReasoningEfforts для каждой модели. У gpt-5.6-sol это low → medium →
+// high → xhigh → max → ultra. Верхняя ступень `ultra` — не значение API: сервер
+// принимает только none…max (проверено отказом на заведомо неверном значении,
+// 19.08.2026), а `ultra` Codex разворачивает у себя в максимальную глубину плюс
+// автоматическое делегирование подзадач.
+if (!EFFORT_LADDER.includes(effort)) {
+  throw new Error(`Unsupported CODEX_TELEGRAM_EFFORT: ${effort}`);
+}
+
+// До первой записи: раньше агент мог писать во весь state и оставить там ссылки.
+assertNoPlantedLinks(stateDir);
+await Promise.all([
+  mkdir(imagesDir, { recursive: true }),
+  mkdir(inboxDir, { recursive: true }),
+  mkdir(outboxDir, { recursive: true }),
+]);
+
+const apiBase = `https://api.telegram.org/bot${token}`;
+const fileBase = `https://api.telegram.org/file/bot${token}`;
+const roleInstructions = roleFile
+  ? (await readFile(roleFile, "utf8")).trim()
+  : "Ты — персональный агент Codex. Отвечай оператору по-русски.";
+const deliveryInstructions = `
+Ты работаешь через Telegram-мост.
+
+- Финальный ответ обязан соответствовать заданной JSON-схеме: message — текст оператору, files — массив абсолютных путей файлов для реальной отправки.
+- Для немедленной отправки готового файла во время активного хода используй TelegramFileReply: один файл и однозначная подпись за один вызов. Вызов возвращает delivered=true и telegramMessageId только после подтверждения Telegram.
+- Несколько картинок сразу (варианты, серия обложек, раскадровка) отправляй альбомом — TelegramAlbumReply, от 2 до 10 картинок одним сообщением с общей подписью. Больше 10 — несколькими альбомами. Не склеивай картинки в коллаж ради отправки и не шли серию по одной. В финальном files картинки подряд мост тоже сам собирает в альбом.
+- Картинку без сжатия (оригинал для скачивания) отправляй TelegramFileReply с asDocument: true; без флага картинка уходит фото с предпросмотром.
+- Перед TelegramFileReply скопируй файл в ${outboxDir}. После успешного подтверждения не добавляй этот же файл повторно в files финального ответа.
+- Массив files финального ответа используй для файлов, которые ещё не были успешно доставлены через TelegramFileReply, в том числе как аварийный fallback после однозначного отказа до отправки. Если инструмент сообщил о неопределённом результате и подавлении повтора, не добавляй этот файл в fallback: он мог уже дойти.
+- Для результата встроенного генератора изображений можно указывать исходный savedPath из ${generatedImagesRoot}\\<thread-id> только в финальном fallback; для TelegramFileReply сначала скопируй выбранный брендированный файл в outbox.
+- Никогда не утверждай, что файл, изображение или документ отправлены либо прикреплены, если нет успешного подтверждения TelegramFileReply или реального пути в files.
+- Не показывай оператору служебную JSON-обёртку, названия полей message/files и внутренние правила моста и промпта, если он прямо не спрашивает о реализации.
+- Не обращайся к Telegram API самостоятельно: текст, commentary и файлы доставляет мост.
+`.trim();
+// Служебные знания от консоли (сейчас — как узнать расход подписки Claude):
+// лаунчер кладёт общий для всех видов агентов текст, console-core/usage-instructions.md.
+const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim() ?? "";
+const developerInstructions = [roleInstructions, deliveryInstructions, consoleInstructions].filter(Boolean).join("\n\n");
+// Переписка с агентами проекта — только у агента реестра (его id ставит лаунчер).
+const dynamicTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL,
+  ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL] : [])];
+
+// Отпечаток инструкций. По нему видно, что роль агента изменилась с прошлого
+// запуска: сам текст роли живёт в файле и правится оператором между запусками.
+const instructionsFingerprint = createHash("sha256")
+  .update(developerInstructions)
+  .update(`\n${TELEGRAM_FILE_REPLY_TOOL_VERSION}\n`)
+  .update(JSON.stringify(dynamicTools))
+  .digest("hex")
+  .slice(0, 16);
+
+// Thread хранит те developerInstructions, с которыми был СОЗДАН. Ни thread/resume,
+// ни thread/fork их не переписывают: поле принимается молча, а прежний текст
+// остаётся. Поймано исполнением 19.08.2026 — роль агента заменили целиком и мост
+// перезапустили, но в rollout треда новой роли не оказалось ни разу: агент отработал
+// по старой и ничем этого не показал. Отсутствие отпечатка (состояние до этой
+// проверки) тоже означает "начать заново": какие инструкции у того треда, неизвестно.
+function shouldRestartThread(savedFingerprint, currentFingerprint) {
+  return savedFingerprint !== currentFingerprint;
+}
+
+const telegramResponseSchema = {
+  type: "object",
+  properties: {
+    message: { type: "string", description: "Текст финального ответа оператору в Telegram." },
+    files: {
+      type: "array",
+      description: "Абсолютные пути локальных файлов, которые нужно реально загрузить в Telegram.",
+      items: { type: "string" },
+      maxItems: 10,
+    },
+  },
+  required: ["message", "files"],
+  additionalProperties: false,
+};
+
+let state = await loadState();
+let stateSaveChain = Promise.resolve();
+let stopping = false;
+let threadId = null;
+let activeTurn = null;
+let submitChain = Promise.resolve();
+const streamItems = new Set();
+const streamedItemsEver = new Set();
+let appServer = null;
+let controlWatcher = null;
+let shutdownPromise = null;
+let shutdownMode = null;
+const finalizationTasks = new Set();
+let telegramReceiptStore = null;
+let lifecycleTransitionChain = Promise.resolve();
+let bridgeInstanceLease = null;
+
+// Сообщения, которым нельзя попасть в идущий ход (input-queue.mjs).
+const inputQueue = createInputQueue({
+  getState: () => state,
+  save: saveState,
+  activeChat: () => activeTurn?.chatId ?? null,
+  allowed: (item) => accessGate.allows(item.chatId, "private"),
+  // Нажали «Остановить»: новых ходов не начинаем, очередь дождётся следующего запуска.
+  run: (item) => (shutdownMode === "interrupt" ? false : submitToCodex(item.chatId, item.messageId, item.input)),
+  report: (item, error) => reportSubmitFailure(item.chatId, item.messageId, error),
+  log: (message) => console.warn(`[очередь] ${message}`),
+});
+
+function pumpInputs() {
+  if (stopping || !state.queuedInputs.length) return;
+  void runLifecycleTransition(async () => {
+    if (!stopping) await inputQueue.drain();
+  }).catch((error) => console.error(`[очередь] ${formatError(error)}`));
+}
+
+async function main() {
+  // Мост может жить и вне репозитория (старый лаунчер Windows копирует его к себе),
+  // а на Windows закрывать нечего — поэтому импорт по месту. Нет модуля — не стартуем.
+  if (process.platform !== "win32") {
+    const { securePrivateRoots } = await import("../console-core/private-dirs.mjs");
+    securePrivateRoots(process.env, [stateDir]);
+  }
+  // The launcher also has a parent-owned FileShare lock, but the parent may die
+  // while this Node process remains alive. A named-pipe listener is owned by
+  // Node itself and prevents a replacement bridge from polling the same bot.
+  bridgeInstanceLease = await acquireBridgeInstanceLease(stateDir);
+  telegramReceiptStore = await TelegramFileReceiptStore.open(stateDir);
+  appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, [
+    ...commandEnvArgs({ network: permissions ? permissions.network === true : networkAccess || sandbox === "danger-full-access" }),
+    ...appServerPermissionArgs(permissions),
+  ]);
+  await appServer.start();
+  await checkIsolationOrStop();
+  await initializeCodexThread();
+
+  const me = await telegram("getMe");
+  await reportInterruptedDispatches();
+  await reportInterruptedScheduleDispatches();
+  await reportInterruptedFinalizations();
+  await inputQueue.reportInterrupted((item, text) => sendText(item.chatId, text))
+    .catch((error) => console.error(`[очередь] ${formatError(error)}`));
+  await unlink(stopRequestFile).catch(() => {});
+  await writeFile(pidFile, String(process.pid), "ascii");
+  startControlWatcher();
+  startScheduleTimer();
+  printBanner(me.result.username);
+  pumpInputs();
+
+  process.on("SIGINT", () => void requestShutdown("Ctrl+C", "interrupt"));
+  process.on("SIGTERM", () => void requestShutdown("сигнал завершения", "interrupt"));
+
+  while (!stopping) {
+    try {
+      const updates = await telegram("getUpdates", {
+        offset: state.updateOffset,
+        timeout: 25,
+        allowed_updates: ["message"],
+      });
+
+      for (const update of updates.result) {
+        if (stopping) break;
+        await runLifecycleTransition(() => dispatchTelegramUpdate(update));
+      }
+    } catch (error) {
+      console.error(`[poll] ${formatError(error)}`);
+      await delay(2000);
+    }
+  }
+
+  if (shutdownPromise) {
+    await shutdownPromise;
+  } else {
+    if (scheduleTimer) clearInterval(scheduleTimer);
+    await unlink(pidFile).catch(() => {});
+  }
+}
+
+// Изоляция проверяется исполнением на каждом старте (см. verifyIsolation): запрет,
+// которого нет на деле, не должен выглядеть включённым. Провал — мост не стартует,
+// а причина остаётся в launch.log и в state.isolation для панели.
+async function checkIsolationOrStop() {
+  if (!permissions) {
+    state.isolation = null;
+    return;
+  }
+  const existingPaths = new Set(permissions.filesystem.map(([path]) => path).filter((path) => path !== ":root" && existsSync(path)));
+  const result = await checkIsolation({ request: (method, params) => appServer.request(method, params), permissions, workspace, existingPaths });
+  result.issues.push(...await checkWriteLimits({
+    request: (method, params) => appServer.request(method, params), workspace,
+    protectedDirs: [stateDir, inboxDir, imagesDir, dirname(stateDir), ...PROJECT_READONLY_DIRS.map((name) => join(workspace, name))],
+    writableDir: sandbox === "read-only" ? "" : outboxDir,
+  }));
+  result.ok = result.issues.length === 0;
+  result.problems = result.issues.map((item) => issueText(item));
+  // problems — по-русски (журнал, прежние читатели), issues — ключи для панели на её языке.
+  state.isolation = { at: new Date().toISOString(), ok: result.ok, checked: result.checked, problems: result.problems, issues: result.issues };
+  await saveState();
+  if (!result.ok) {
+    await appServer.stop().catch(() => {});
+    throw new Error(`изоляция проекта не подтвердилась — агент не запущен: ${result.problems.join("; ")}`);
+  }
+  console.log(`[изоляция] профиль ${PERMISSION_PROFILE_ID}: проверено запретов ${result.checked}, рабочая папка доступна.`);
+}
+
+// Планировщик пробуждений живёт в schedule-runner.mjs (там же обоснование выноса):
+// мост даёт ему настоящие эффекты — открыть ход и написать оператору.
+async function runBridgeScheduleTick() {
+  if (stopping) return;
+  pumpInputs(); // запасной путь: прошлый запуск очереди мог сорваться на записи состояния
+  await runScheduleTick({
+    store: scheduleStore,
+    now: new Date(),
+    timezone: scheduleTimezone,
+    nextRun,
+    // Тот же путь, что у сообщения из Telegram: новый ход в том же thread, с тем же
+    // workspace, и финальный ответ агента уйдёт оператору в чат — отчёт без отдельного
+    // инструмента, как и просил агент.
+    wake: ({ kind, id, prompt }) => runLifecycleTransition(
+      () => dispatchScheduledWake({ kind, id, prompt }),
+    ),
+    notifyOperator: (text) => sendText(allowedUserId, text),
+    log: (message) => console.log(`[schedule] ${message}`),
+    logError: (message) => console.error(`[schedule] ${message}`),
+  });
+}
+
+function startScheduleTimer() {
+  if (scheduleTimer) return;
+  scheduleTimer = setInterval(() => {
+    trackScheduleTick();
+  }, SCHEDULE_TICK_MS);
+  // unref: таймер не должен держать процесс живым сам по себе — мост завершается по
+  // своей команде остановки, а не «когда-нибудь потом».
+  scheduleTimer.unref?.();
+  console.log(`[schedule] планировщик запущен, тик раз в ${SCHEDULE_TICK_MS / 1000} с`);
+}
+
+function trackScheduleTick() {
+  const task = runBridgeScheduleTick();
+  scheduleTickTasks.add(task);
+  void task
+    .catch((error) => console.error(`[schedule] ${formatError(error)}`))
+    .finally(() => scheduleTickTasks.delete(task));
+  return task;
+}
+
+async function waitForScheduleTicks() {
+  while (scheduleTickTasks.size) {
+    await Promise.allSettled([...scheduleTickTasks]);
+  }
+}
+
+function startControlWatcher() {
+  controlWatcher = watch(stateDir, (_eventType, fileName) => {
+    if (fileName && fileName.toString().toLowerCase() === "stop.request") {
+      void readFile(stopRequestFile, "utf8")
+        .catch(() => "")
+        .then((text) => requestShutdown("панель управления", stopModeFromRequest(text)));
+    }
+  });
+  controlWatcher.on("error", (error) => console.warn(`[control] ${formatError(error)}`));
+}
+
+// Two ways to stop, chosen by whoever writes stop.request (stopModeFromRequest):
+// - "drain": stop admitting work, let an ALREADY ACCEPTED turn finish and deliver
+//   its answer. For stoppers that decided "the agent is idle" from outside — the
+//   panel's sleep: a message can be accepted between their
+//   idle check and the stop, and interrupting it would drop the operator's request.
+// - "interrupt": the operator pressed Stop. Interrupt the turn, wait for the
+//   app-server to persist tool output (otherwise resume fails with "Custom tool
+//   call output is missing"), suppress the half-done answer, exit. The panel
+//   force-kills after 25 s, so waiting out a long turn here would end in exactly
+//   the hard kill this handshake exists to avoid.
+function requestShutdown(reason, mode = "drain") {
+  if (shutdownPromise) {
+    // Сон уже дренирует, а оператор нажал «Остановить»: ждать долгий ход нельзя —
+    // через 25 с панель добьёт процесс. Прерываем ход сейчас; дренаж увидит, что
+    // ход кончился, и закончит остановку штатно.
+    if (mode === "interrupt" && shutdownMode !== "interrupt") {
+      shutdownMode = "interrupt";
+      void interruptForStop();
+    }
+    return shutdownPromise;
+  }
+  shutdownMode = mode;
+  stopping = true;
+  if (scheduleTimer) {
+    clearInterval(scheduleTimer);
+    scheduleTimer = null;
+  }
+  shutdownPromise = (async () => {
+    // A tick that entered schedule-store before `stopping` may still be about
+    // to enqueue one or more accepted wakes. Drain it before taking the
+    // lifecycle mutex, otherwise shutdown could overtake a later wake from the
+    // same tick (or deadlock while holding the mutex it needs).
+    await waitForScheduleTicks();
+    await runLifecycleTransition(async () => {
+      console.log(`\nОстанавливаю Telegram-мост (${reason})…`);
+
+      if (activeTurn?.id && shutdownMode === "interrupt") {
+        await interruptForStop();
+      } else if (shutdownMode !== "interrupt") {
+        if (activeTurn?.id) console.log(`[Codex] Жду естественного завершения принятого turn ${activeTurn.id}…`);
+        // A controlled rollout must not suppress or interrupt work accepted
+        // before stop.request. New Telegram updates are left unacknowledged by
+        // the stopped polling loop and will be picked up by the replacement.
+        await drainInputsForStop();
+      }
+
+      // turn/completed means Codex finished, not that Telegram delivery finished.
+      // Drain every started finalization before closing the app-server/process.
+      await waitForFinalizations();
+      await stateSaveChain.catch(() => {});
+
+      controlWatcher?.close();
+      await Promise.all([
+        unlink(pidFile).catch(() => {}),
+        unlink(stopRequestFile).catch(() => {}),
+      ]);
+      await appServer.stop();
+      await bridgeInstanceLease?.release();
+      process.exit(0);
+    });
+  })();
+  return shutdownPromise;
+}
+
+// Сон: принятые сообщения из очереди выполняются до выключения — уснувшего агента она не
+// разбудит. «Остановить» посреди этого прерывает ход, а остаток ждёт следующего запуска.
+async function drainInputsForStop() {
+  for (;;) {
+    await waitForIdle();
+    if (shutdownMode === "interrupt" || !state.queuedInputs.length) return;
+    const before = state.queuedInputs.length;
+    await inputQueue.drain().catch((error) => console.error(`[очередь] ${formatError(error)}`));
+    // Нажали, пока ход только начинался: прервать его тогда было ещё нельзя.
+    if (shutdownMode === "interrupt") await interruptForStop();
+    else if (!activeTurn && state.queuedInputs.length >= before) return; // не сдвинулась — останется на диске
+  }
+}
+
+async function interruptForStop() {
+  const interrupted = activeTurn;
+  if (!interrupted?.id || interrupted.stopInterrupted) return;
+  interrupted.stopInterrupted = true;
+  interrupted.suppressDelivery = true;
+  console.log(`[Codex] Прерываю активный turn ${interrupted.id} и жду сохранения истории…`);
+  try {
+    await appServer.request("turn/interrupt", { threadId, turnId: interrupted.id });
+    await waitForIdle(20000);
+  } catch (error) {
+    console.warn(`[shutdown] Не удалось штатно завершить turn: ${formatError(error)}`);
+  }
+}
+
+/** stop.request content → stop mode. Unknown or empty content drains: that never
+ *  loses an accepted answer, and the bridge still exits on its own afterwards. */
+function stopModeFromRequest(text) {
+  return /^\s*interrupt\b/i.test(String(text ?? "")) ? "interrupt" : "drain";
+}
+
+async function dispatchTelegramUpdate(update) {
+  const updateId = Number(update?.update_id);
+  if (!Number.isSafeInteger(updateId) || updateId < 0) {
+    throw new Error("Telegram update не содержит валидный update_id");
+  }
+
+  // The claim is durable before Telegram's offset is advanced. A controlled
+  // restart therefore cannot observe a false idle window between receiving an
+  // update and publishing activeTurnId. An acknowledged-but-interrupted claim
+  // is reported on startup, never replayed blindly.
+  if (!state.pendingDispatchUpdateIds.includes(updateId)) {
+    state.pendingDispatchUpdateIds = [...state.pendingDispatchUpdateIds, updateId];
+    await saveState();
+  }
+
+  if (state.updateOffset <= updateId) {
+    const previousOffset = state.updateOffset;
+    state.updateOffset = updateId + 1;
+    try {
+      await saveState();
+    } catch (error) {
+      state.updateOffset = previousOffset;
+      throw error;
+    }
+  }
+
+  let handlingResolved = false;
+  try {
+    await handleUpdate(update);
+    handlingResolved = true;
+  } catch (error) {
+    console.error(`[Telegram] ${formatError(error)}`);
+    const chatId = update.message?.chat?.id;
+    if (chatId) {
+      try {
+        await sendText(String(chatId), `Ошибка моста: ${safeErrorForTelegram(error)}`);
+        handlingResolved = true;
+      } catch (sendError) {
+        console.error(`[Telegram] Не удалось подтвердить error-report: ${formatError(sendError)}`);
+      }
+    }
+  } finally {
+    if (handlingResolved) {
+      state.pendingDispatchUpdateIds = state.pendingDispatchUpdateIds.filter((id) => id !== updateId);
+      await saveState();
+    }
+  }
+}
+
+async function dispatchScheduledWake({ kind, id, prompt }) {
+  const dispatchId = `${kind}:${id}`;
+  if (!state.pendingScheduleDispatchIds.includes(dispatchId)) {
+    state.pendingScheduleDispatchIds = [...state.pendingScheduleDispatchIds, dispatchId];
+  }
+  // Repeat the save even when a prior in-memory attempt already inserted the
+  // marker: that earlier write may be exactly the operation that failed.
+  await saveState();
+
+  let accepted = false;
+  try {
+    await acceptInput(
+      allowedUserId,
+      `schedule-${kind}-${id}`,
+      [{ type: "text", text: prompt }],
+      { scheduled: true },
+    );
+    accepted = true;
+  } finally {
+    // An exception may mean turn/start was accepted but its response or state
+    // write was lost. Keep the marker in that ambiguous case; startup reports
+    // it and the schedule dedupe lock prevents a blind second run.
+    if (accepted) {
+      state.pendingScheduleDispatchIds = state.pendingScheduleDispatchIds.filter(
+        (value) => value !== dispatchId,
+      );
+      await saveState();
+    }
+  }
+}
+
+async function initializeCodexThread() {
+  // Профиль изоляции и sandbox взаимоисключающие (схема app-server): с профилем
+  // песочницу задаёт он, без него — прежний режим из реестра/agent.json.
+  const common = {
+    model,
+    cwd: workspace,
+    approvalPolicy,
+    ...(permissions ? { permissions: PERMISSION_PROFILE_ID } : { sandbox }),
+    developerInstructions,
+  };
+
+  // Новый поток вместо прежнего (кроме /new): переписку переносим в него (thread-carryover.mjs).
+  let carryFrom = null;
+  if (state.threadId && shouldRestartThread(state.instructionsFingerprint, instructionsFingerprint)) {
+    console.warn(
+      `[Codex] Инструкции агента изменились с прошлого запуска; продолжать thread ${state.threadId} нельзя — он остался бы со старой ролью. Начинаю новый.`,
+    );
+    state.previousThreadId = state.threadId;
+    carryFrom = { threadId: state.threadId, reason: "instructions" };
+    state.threadId = null;
+    state.activeTurnId = null;
+    state.initialized = false;
+    await saveState();
+  }
+
+  if (state.threadId && state.activeTurnId) {
+    console.warn(`[Codex] Предыдущий процесс оборвался во время turn ${state.activeTurnId}.`);
+    if (state.lastCompletedTurnId) {
+      try {
+        const recovered = await appServer.request("thread/fork", {
+          threadId: state.threadId,
+          lastTurnId: state.lastCompletedTurnId,
+          ...common,
+        });
+        state.previousThreadId = state.threadId;
+        threadId = recovered.thread.id;
+        state.threadId = threadId;
+        state.activeTurnId = null;
+        state.instructionsFingerprint = instructionsFingerprint;
+        await saveState();
+        console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${threadId}`);
+        return;
+      } catch (error) {
+        console.warn(`[Codex] Не удалось создать безопасную ветку истории: ${formatError(error)}`);
+      }
+    }
+    state.previousThreadId = state.threadId;
+    carryFrom = { threadId: state.threadId, reason: "lost" };
+    state.threadId = null;
+    state.activeTurnId = null;
+  }
+
+  if (state.threadId) {
+    try {
+      const resumed = await appServer.request("thread/resume", {
+        threadId: state.threadId,
+        ...common,
+      });
+      threadId = resumed.thread.id;
+      state.instructionsFingerprint = instructionsFingerprint;
+      await saveState();
+      console.log(`[Codex] Продолжен thread ${threadId}`);
+      return;
+    } catch (error) {
+      console.warn(`[Codex] Не удалось продолжить прежний thread: ${formatError(error)}`);
+      state.previousThreadId = state.threadId;
+      carryFrom = { threadId: state.threadId, reason: "lost" };
+    }
+  }
+
+  const started = await appServer.request("thread/start", {
+    ...common,
+    serviceName: "telegram_codex_bridge",
+    dynamicTools,
+  });
+  threadId = started.thread.id;
+  state.threadId = threadId;
+  state.initialized = true;
+  state.instructionsFingerprint = instructionsFingerprint;
+  if (carryFrom) {
+    const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), carryFrom.threadId);
+    state.carryOver = carryOverText(entries, { reason: carryFrom.reason });
+    if (state.carryOver) console.log(`[Codex] Переписка прежнего thread (${entries.length} реплик) уйдёт агенту с первым сообщением`);
+  }
+  await saveState();
+  console.log(`[Codex] Создан thread ${threadId}`);
+}
+
+async function handleUpdate(update) {
+  const message = update.message;
+  if (!message?.chat?.id || !message.from?.id) return;
+
+  const chatId = String(message.chat.id);
+  const senderId = String(message.from.id);
+  if (!accessGate.allows(senderId, message.chat.type)) {
+    console.warn(`Заблокирован Telegram sender ${senderId} в chat ${chatId}`);
+    return;
+  }
+
+  const text = (message.text ?? message.caption ?? "").trim();
+  if (matchesCommand(text, "/status")) {
+    await sendText(
+      chatId,
+      `Работаю. Модель: ${model}; рассуждение: ${effort}. Доступ: ${sandbox}; сеть ${networkAccess || sandbox === "danger-full-access" ? "включена" : "выключена"}; approvals ${approvalPolicy}. Codex: ${activeTurn ? "выполняет задачу; новые сообщения этого же чата направляются в активный ход" : "свободен"}; в очереди: ${state.queuedInputs.length}. Thread: ${threadId}.`,
+      message.message_id,
+    );
+    return;
+  }
+
+  if (matchesCommand(text, "/help") || text === "/start") {
+    await sendText(
+      chatId,
+      "Я локальный агент Codex. Можно писать новые уточнения, пока задача выполняется: они сразу направляются в активный ход. Поддерживаются текст, голосовые, фото и документы. /status — состояние, /new — новый контекст.",
+      message.message_id,
+    );
+    return;
+  }
+
+  if (matchesCommand(text, "/new")) {
+    if (activeTurn?.id) {
+      const interruptedTurn = activeTurn;
+      interruptedTurn.suppressDelivery = true;
+      try {
+        await appServer.request("turn/interrupt", { threadId, turnId: interruptedTurn.id });
+        await waitForIdle(10000);
+        if (interruptedTurn.chatId !== chatId) {
+          await sendText(interruptedTurn.chatId, "Ваша задача прервана: другой пользователь этого агента начал новый контекст. Повторите её, если она ещё нужна.", interruptedTurn.replyTo).catch(() => {});
+        }
+      } catch (error) {
+        if (activeTurn === interruptedTurn) interruptedTurn.suppressDelivery = false;
+        await sendText(
+          chatId,
+          `Не удалось безопасно создать новый контекст: ${safeErrorForTelegram(error)}. Старый контекст не сброшен.`,
+          message.message_id,
+        );
+        return;
+      }
+    }
+    await waitForFinalizations();
+    state.threadId = null;
+    state.initialized = false;
+    state.activeTurnId = null;
+    state.lastCompletedTurnId = null;
+    state.carryOver = null;
+    await initializeCodexThread();
+    await sendText(chatId, "Создан новый контекст Codex.", message.message_id);
+    return;
+  }
+
+  void telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+  const input = await buildCodexInput(message);
+  if (!input.length) {
+    await sendText(chatId, "Поддерживаются текст, голосовые сообщения, фотографии и документы.", message.message_id);
+    return;
+  }
+
+  const preview = input
+    .filter((entry) => entry.type === "text")
+    .map((entry) => entry.text)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .slice(0, 180);
+  console.log(`\n[Telegram → Codex] #${message.message_id}: ${preview || "[вложение]"}`);
+
+  submitChain = submitChain
+    .then(() => acceptInput(chatId, message.message_id, input))
+    .catch((error) => reportSubmitFailure(chatId, message.message_id, error));
+  await submitChain;
+}
+
+async function reportSubmitFailure(chatId, messageId, error) {
+  console.error(`[submit] ${formatError(error)}`);
+  if (noteAuthFailure(error)) await saveState().catch(() => {});
+  await sendText(chatId, errorForOwner(error), messageId).catch(() => {});
+}
+
+/** Передать сообщение агенту сейчас или поставить в очередь (input-queue.mjs). */
+async function acceptInput(chatId, messageId, input, { scheduled = false } = {}) {
+  if (!inputQueue.mustWait(chatId) && (await submitToCodex(chatId, messageId, input)) !== false) return;
+  const foreign = activeTurn !== null && activeTurn.chatId !== chatId;
+  await inputQueue.add({ chatId, messageId, input, scheduled });
+  console.log(`[очередь] Сообщение #${messageId} ждёт своего хода`);
+  if (foreign && !scheduled) {
+    await sendText(chatId, "Агент занят задачей из другого чата. Ваше сообщение принято и ждёт очереди — повторять его не нужно.", messageId).catch(() => {});
+  }
+  pumpInputs();
+}
+
+/** false — идущий ход только что закончился, сообщение не передано: ему нужен следующий. */
+async function submitToCodex(chatId, messageId, input) {
+  refreshUsageMirror();
+  // Пока идёт запрос, ход может завершиться и activeTurn — смениться.
+  const turn = activeTurn;
+  if (turn?.id) {
+    try {
+      await appServer.request("turn/steer", {
+        threadId,
+        expectedTurnId: turn.id,
+        clientUserMessageId: `telegram-${messageId}`,
+        input,
+      });
+      turn.replyTo = messageId;
+      turn.messageIds.push(messageId);
+      console.log(`[steer] Сообщение #${messageId} добавлено в активный turn ${turn.id}`);
+      return;
+    } catch (error) {
+      if (!/active|in-flight|expected|turn/i.test(formatError(error))) throw error;
+      // activeTurn не сбрасывается: turn/completed ещё придёт, и без него готовый ответ
+      // этого хода никому не ушёл бы. Очередь продолжит после него.
+      console.warn(`[steer] Активный ход уже завершился; сообщение подождёт следующего: ${formatError(error)}`);
+      return false;
+    }
+  }
+
+  const context = {
+    id: null,
+    threadId,
+    chatId,
+    replyTo: messageId,
+    messageIds: [messageId],
+    finalText: "",
+    files: new Set(),
+    generatedFiles: new Set(),
+    deliveredFiles: new Set(),
+    deliveryResults: new Map(),
+    deliveryResultsByFile: new Map(),
+    uncertainDeliveryFiles: new Map(),
+    deliveryChain: Promise.resolve(),
+    midTurnFileReplyUsed: false,
+    attachmentTasks: [],
+    suppressDelivery: false,
+    typingTimer: setInterval(() => {
+      telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+    }, 4000),
+  };
+  activeTurn = context;
+
+  try {
+    // Перенесённая переписка — перед первым сообщением нового потока (не в turn/steer:
+    // туда она попала бы посреди хода).
+    const carried = state.carryOver;
+    const response = await appServer.request("turn/start", {
+      threadId,
+      clientUserMessageId: `telegram-${messageId}`,
+      input: carried ? [textInput(carried), ...input] : input,
+      cwd: workspace,
+      approvalPolicy,
+      ...(permissions ? { permissions: PERMISSION_PROFILE_ID } : { sandboxPolicy: buildSandboxPolicy() }),
+      model,
+      effort,
+      summary: "detailed",
+      outputSchema: telegramResponseSchema,
+    });
+    context.id = response.turn.id;
+    state.activeTurnId = context.id;
+    if (carried && state.carryOver === carried) state.carryOver = null;
+    await saveState();
+    console.log(`[turn] Начат ${context.id}`);
+  } catch (error) {
+    clearInterval(context.typingTimer);
+    if (activeTurn === context) activeTurn = null;
+    throw error;
+  }
+}
+
+function handleCodexNotification(message) {
+  const { method, params } = message;
+
+  if (method === "turn/started") {
+    if (activeTurn && !activeTurn.id) activeTurn.id = params.turn.id;
+    console.log(`\n[Codex] turn ${params.turn.id} выполняется`);
+    return;
+  }
+
+  if (method === "item/reasoning/summaryTextDelta") {
+    streamConsole(params.itemId, "мысль", params.delta);
+    return;
+  }
+
+  if (method === "item/commandExecution/outputDelta") {
+    streamConsole(params.itemId, "вывод", params.delta);
+    return;
+  }
+
+  if (method === "turn/plan/updated") {
+    endConsoleStream();
+    const plan = params.plan.map((item) => `${statusMark(item.status)} ${item.step}`).join(" | ");
+    console.log(`[план] ${plan}`);
+    return;
+  }
+
+  if (method === "item/started") {
+    endConsoleStream();
+    const item = params.item;
+    if (item.type === "commandExecution") console.log(`[команда] ${item.command}`);
+    else if (item.type === "fileChange") console.log("[файлы] Codex применяет изменения…");
+    else if (item.type === "mcpToolCall") console.log(`[инструмент] ${item.server}.${item.tool}`);
+    else if (item.type === "webSearch") console.log(`[поиск] ${item.query ?? "web"}`);
+    else if (item.type === "imageGeneration") console.log("[изображение] Генерация началась…");
+    return;
+  }
+
+  if (method === "item/completed") {
+    endConsoleStream(params.item.id);
+    handleCompletedItem(params.item);
+    return;
+  }
+
+  if (method === "turn/completed") {
+    endConsoleStream();
+    const context = activeTurn;
+    if (!context || context.id !== params.turn.id) return;
+    activeTurn = null;
+    state.activeTurnId = null;
+    state.lastCompletedTurnId = params.turn.id;
+    state.finalizingTurnIds = [...new Set([...state.finalizingTurnIds, params.turn.id])];
+    // Ход прошёл — значит авторизация рабочая. Признак снимаем здесь, по ФАКТУ успеха,
+    // а не по перезапуску моста: перезапуск разлогин не чинит и снимать метку не вправе.
+    if (state.authFailure) {
+      state.authFailure = null;
+      console.log("[auth] Авторизация восстановлена.");
+    }
+    clearInterval(context.typingTimer);
+    trackTurnFinalization(context, params.turn);
+    pumpInputs();
+    return;
+  }
+
+  if (method === "warning") {
+    endConsoleStream();
+    console.warn(`[предупреждение] ${params.message}`);
+  } else if (method === "error") {
+    endConsoleStream();
+    console.error(`[Codex error] ${params.error?.message ?? JSON.stringify(params)}`);
+  }
+}
+
+function handleCompletedItem(item) {
+  // Codex (с 0.172) может пометить ответ: показать, скрыть или заблокировать. Показываем
+  // без пометки или с явным "show"; незнакомый режим — тоже «скрыт». Текст и файлы такого
+  // ответа не уходят ни в Telegram, ни в журнал.
+  const isWithheld = ({ moderation }) => {
+    const mode = moderation?.display?.mode;
+    return mode ? mode !== "show" : moderation?.moderated === true;
+  };
+  if (item.type === "reasoning") {
+    if (Array.isArray(item.summary) && item.summary.length && !streamedItemsEver.has(item.id)) {
+      console.log(`[мысль] ${item.summary.join("\n")}`);
+    }
+    return;
+  }
+
+  if (item.type === "commandExecution") {
+    console.log(`[команда] ${item.status}; exit=${item.exitCode ?? "—"}`);
+    return;
+  }
+
+  if (item.type === "fileChange") {
+    const paths = item.changes.map((change) => change.path).filter(Boolean);
+    console.log(`[файлы] ${item.status}: ${paths.join(", ") || "изменения применены"}`);
+    return;
+  }
+
+  if (item.type === "mcpToolCall") {
+    console.log(`[инструмент] ${item.server}.${item.tool}: ${item.status}`);
+    return;
+  }
+
+  if (item.type === "imageGeneration") {
+    console.log(`[изображение] ${item.status}${item.savedPath ? `: ${item.savedPath}` : ""}`);
+    if (activeTurn) {
+      if (item.savedPath) activeTurn.generatedFiles.add(String(item.savedPath));
+      else if (item.result) {
+        const context = activeTurn;
+        const task = materializeGeneratedImage(item).then((path) => context.generatedFiles.add(path));
+        context.attachmentTasks.push(task);
+      }
+    }
+    return;
+  }
+
+  if (item.type === "agentMessage") {
+    if (!activeTurn) return;
+    if (isWithheld(item)) {
+      console.warn("[Codex] Ответ скрыт правилами безопасности Codex.");
+      if (item.phase !== "commentary") activeTurn.finalText = "Ответ скрыт правилами безопасности Codex.";
+      return;
+    }
+    if (!item.text?.trim()) return;
+    if (item.phase === "commentary") {
+      const commentary = parseCodexResponse(item.text);
+      for (const path of commentary.files) activeTurn.files.add(path);
+      if (!commentary.message) return;
+      console.log(`[Codex → Telegram] ${commentary.message}`);
+      void sendLongText(activeTurn.chatId, commentary.message).catch((error) => {
+        console.error(`[commentary] ${formatError(error)}`);
+      });
+    } else {
+      activeTurn.finalText = item.text;
+    }
+  }
+}
+
+function trackTurnFinalization(context, turn) {
+  const task = (async () => {
+    let deliveryResolved = false;
+    // Persist the guard before the first Telegram effect. A transient state
+    // write failure pauses this tracked task instead of silently discarding the
+    // answer or sending without a restart guard. Shutdown and /new drain the
+    // same task, so neither can overtake the retry loop.
+    await persistFinalizationGuard(turn.id);
+    try {
+      await finalizeTurn(context, turn);
+      deliveryResolved = true;
+    } catch (error) {
+      console.error(`[delivery] ${formatError(error)}`);
+      try {
+        await sendText(
+          context.chatId,
+          `Ошибка доставки ответа: ${safeErrorForTelegram(error)}`,
+          context.replyTo,
+        );
+        deliveryResolved = true;
+      } catch (sendError) {
+        console.error(`[delivery] ${formatError(sendError)}`);
+      }
+    } finally {
+      if (deliveryResolved) {
+        state.finalizingTurnIds = state.finalizingTurnIds.filter((turnId) => turnId !== turn.id);
+      }
+      await saveState().catch((error) => console.warn(`[state] ${formatError(error)}`));
+    }
+  })();
+  finalizationTasks.add(task);
+  void task.finally(() => finalizationTasks.delete(task));
+  return task;
+}
+
+async function persistFinalizationGuard(turnId) {
+  if (!state.finalizingTurnIds.includes(turnId)) {
+    state.finalizingTurnIds = [...state.finalizingTurnIds, turnId];
+  }
+  let attempt = 0;
+  while (state.finalizingTurnIds.includes(turnId)) {
+    try {
+      await saveState();
+      return;
+    } catch (error) {
+      attempt++;
+      const retryMs = Math.min(30_000, 500 * (2 ** Math.min(attempt - 1, 6)));
+      console.error(
+        `[state] Не удалось сохранить guard финальной доставки turn ${turnId}; повтор через ${retryMs} мс: ${formatError(error)}`,
+      );
+      await delay(retryMs);
+    }
+  }
+  throw new Error(`guard финальной доставки turn ${turnId} был снят до его сохранения`);
+}
+
+async function finalizeTurn(context, turn) {
+  await Promise.allSettled(context.attachmentTasks);
+  await context.deliveryChain.catch(() => {});
+  console.log(`[turn] ${turn.id}: ${turn.status}`);
+  if (context.suppressDelivery) return;
+
+  if (turn.status === "failed") {
+    const failure = turn.error?.message ?? "неизвестная ошибка";
+    if (noteAuthFailure(failure)) await saveState().catch(() => {});
+    await sendText(context.chatId, errorForOwner(failure), context.replyTo);
+    return;
+  }
+
+  const response = parseCodexResponse(context.finalText);
+  // После первого осознанного mid-turn reply генерации считаются кандидатами, а
+  // не неявными вложениями. Иначе отклонённые варианты утекут оператору в финале.
+  const implicitGeneratedFiles = context.midTurnFileReplyUsed ? [] : [...context.generatedFiles];
+  const hadMidTurnDeliveries = context.deliveredFiles.size > 0;
+  const delivery = await deliverFiles(
+    context.chatId,
+    [...response.files, ...context.files, ...implicitGeneratedFiles],
+    context.replyTo,
+    context.threadId,
+    context.deliveredFiles,
+    context.uncertainDeliveryFiles,
+    context.id,
+  );
+  let text = response.message || (
+    delivery.sent || hadMidTurnDeliveries
+      ? "Файл отправлен."
+      : delivery.skipped && !delivery.errors.length
+        ? "Этот файл уже был отправлен — повторно не отправляю."
+        : "Codex завершил задачу без текстового ответа."
+  );
+
+  if (delivery.errors.length) {
+    text += `\n\n⚠️ Не удалось отправить ${delivery.errors.length} вложение(я): ${delivery.errors.join("; ")}`;
+  } else if (!delivery.sent && !delivery.skipped && !hadMidTurnDeliveries && claimsAttachment(text)) {
+    text += "\n\n⚠️ Файл не был передан Telegram-мосту, поэтому вложение фактически не отправлено.";
+  }
+
+  await sendLongText(context.chatId, text, context.replyTo);
+  console.log(
+    `[Telegram] Ответ отправлен${delivery.sent ? `; новых файлов: ${delivery.sent}` : ""}${delivery.skipped ? `; уже доставлено: ${delivery.skipped}` : ""}.`,
+  );
+}
+
+// Описание сообщения, на которое ответили, — общее с роутером Claude. Мост может жить и
+// вне репозитория (старый лаунчер копирует его в свой каталог): тогда хватит текста.
+let replySummary = (reply) => String(reply?.text ?? reply?.caption ?? "").trim();
+let forwardSummary = (message) => (message?.forward_origin ? "неизвестный" : "");
+let messageText = (message) => (message.text ?? message.caption ?? "").trim();
+let describeMessage = (message) => ({ text: `[получено сообщение неподдерживаемого типа; message_id ${message.message_id}]` });
+try {
+  ({ replySummary, forwardSummary } = await import("../console-core/telegram-gate.mjs"));
+  ({ messageText, describeMessage } = await import("../console-core/telegram-content.mjs"));
+} catch {
+  // вне репозитория — простая версия выше
+}
+
+async function buildCodexInput(message) {
+  const entries = [];
+  // Ответ на сообщение: агент должен знать, на ЧТО ответили («переделай эту»). Telegram
+  // присылает исходное сообщение внутри ответа; картинку из него тоже показываем модели.
+  const forwarded = forwardSummary(message);
+  if (forwarded) entries.push(textInput(`Это пересланное сообщение. Автор оригинала: ${forwarded}.`));
+  const reply = message.reply_to_message;
+  if (reply) {
+    const who = reply.from?.is_bot ? "твоё сообщение" : "сообщение человека";
+    entries.push(textInput(`Это ответ на ${who} #${reply.message_id}: ${replySummary(reply, 400) || "(без текста)"}`));
+    if (Array.isArray(reply.photo) && reply.photo.length) {
+      try {
+        entries.push({ type: "localImage", path: await downloadTelegramFile(reply.photo.at(-1).file_id, ".jpg") });
+      } catch (error) {
+        console.warn(`[ответ] Не удалось скачать картинку из сообщения #${reply.message_id}: ${error.message}`);
+      }
+    }
+  }
+  // Текст — с адресами вшитых ссылок. Виды, которые мост не разбирает ниже (опрос, видео,
+  // стикер и любой незнакомый), описываются общим кодом, а их файл скачивается.
+  const handled = message.photo || message.document || message.voice || message.audio;
+  if (message.text !== undefined || handled) {
+    const text = messageText(message);
+    if (text) entries.push(textInput(text));
+  } else {
+    const described = describeMessage(message);
+    if (described) entries.push(textInput(described.text));
+    if (described?.attachment) {
+      const { kind, file_id: fileId, name } = described.attachment;
+      try {
+        const path = await downloadTelegramFile(fileId, `-${sanitizeFileName(name ?? kind)}`);
+        entries.push(textInput(`К сообщению приложен локальный файл (${kind}): ${path}. Изучи его, если это нужно для задачи.`));
+      } catch (error) {
+        console.warn(`[вложение] Не удалось скачать ${kind} из сообщения #${message.message_id}: ${error.message}`);
+        entries.push(textInput(`Файл из сообщения (${kind}) скачать не удалось.`));
+      }
+    }
+  }
+
+  if (Array.isArray(message.photo) && message.photo.length) {
+    const photo = message.photo.at(-1);
+    const path = await downloadTelegramFile(photo.file_id, ".jpg");
+    entries.push({ type: "localImage", path });
+  }
+
+  if (message.document?.file_id) {
+    const suffix = sanitizeFileName(message.document.file_name ?? "document.bin");
+    const path = await downloadTelegramFile(message.document.file_id, `-${suffix}`);
+    entries.push(textInput(`К сообщению приложен локальный файл: ${path}. Изучи его, если это нужно для задачи.`));
+  }
+
+  const voice = message.voice ?? message.audio;
+  if (voice?.file_id) {
+    console.log(`[голос] Расшифровываю сообщение #${message.message_id}…`);
+    const voiceName = message.audio?.file_name ? `-${sanitizeFileName(message.audio.file_name)}` : ".oga";
+    const path = await downloadTelegramFile(voice.file_id, voiceName);
+    // Сбой расшифровки — не сбой сообщения: агент получает причину и файл.
+    let note;
+    try {
+      const transcript = await transcribeVoice(path, { python: process.env.CODEX_TELEGRAM_PYTHON?.trim() || defaultPython() });
+      console.log(`[голос] ${transcript}`);
+      note = voiceNote({ text: transcript, path });
+    } catch (error) {
+      console.log(`[голос] не расшифровано: ${error.message}`);
+      note = voiceNote({ path, error: error.message });
+    }
+    entries.push(textInput(note));
+  }
+
+  return entries;
+}
+
+function textInput(text) {
+  return { type: "text", text, text_elements: [] };
+}
+
+async function materializeGeneratedImage(item) {
+  const path = join(imagesDir, `${randomUUID()}.png`);
+  // wx: новый файл и никогда не по ссылке.
+  await writeFile(path, Buffer.from(item.result, "base64"), { flag: "wx" });
+  return path;
+}
+
+async function deliverFiles(
+  chatId,
+  requestedPaths,
+  replyTo,
+  currentThreadId,
+  alreadyDelivered = new Set(),
+  uncertainDeliveryFiles = new Map(),
+  deliveryScope = "unknown-turn",
+) {
+  return deliverPendingFiles({
+    requestedPaths,
+    alreadyDelivered,
+    uncertainDeliveryFiles,
+    validateFile: validateOutboundFile,
+    sendFile,
+    sendAlbum,
+    chatId,
+    replyTo,
+    threadId: currentThreadId,
+    onError: (error) => console.error(`[attachment] ${formatError(error)}`),
+    safeError: safeErrorForTelegram,
+    receiptStore: telegramReceiptStore,
+    idempotencyKeyForFile: (preparedFile) => `final:${deliveryScope}:${preparedFile.sha256}`,
+    effectScope: deliveryScope,
+  });
+}
+
+async function validateOutboundFile(requestedPath, currentThreadId) {
+  // Своя папка outbox, картинки моста и генератора, папка проекта и папка данных проекта —
+  // как у агентов Claude (agent-send-file.mjs).
+  return snapshotAgentFile(requestedPath, {
+    stateDir, outboxDir, imagesDir,
+    generated: currentThreadId ? { base: dirname(generatedImagesRoot), path: join(generatedImagesRoot, currentThreadId) } : null,
+    projectDirs: [process.env.AGENT_PROJECT_DIR?.trim(), process.env.AGENT_PROJECT_DATA_DIR?.trim()],
+    consoleHome: consoleHome(),
+  });
+}
+
+async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocument = false } = {}) {
+  const extension = extname(preparedFile.fileName).toLowerCase();
+  if (!asDocument && [".jpg", ".jpeg", ".png", ".webp"].includes(extension)) {
+    try {
+      return await telegramUpload("sendPhoto", chatId, "photo", preparedFile, replyTo, caption);
+    } catch (error) {
+      if (!shouldRetryPhotoAsDocument(error)) throw error;
+      console.warn(`[sendPhoto] ${formatError(error)}; Telegram явно отклонил фото, повторяю как документ`);
+    }
+  }
+  return telegramUpload("sendDocument", chatId, "document", preparedFile, replyTo, caption);
+}
+
+/** Альбом: sendMediaGroup, файлы — частями multipart (attach://pN), подпись у первой картинки. */
+async function sendAlbum(chatId, preparedFiles, replyTo, caption = null) {
+  if (!Array.isArray(preparedFiles) || preparedFiles.length < 2) throw new Error("в альбоме минимум две картинки");
+  const form = new FormData();
+  form.append("chat_id", chatId);
+  const replyMessageId = telegramReplyMessageId(replyTo);
+  if (replyMessageId) form.append("reply_parameters", JSON.stringify({ message_id: replyMessageId }));
+  const media = preparedFiles.map((file, index) => {
+    if (!file || !Buffer.isBuffer(file.bytes) || typeof file.fileName !== "string") {
+      throw new Error("исходящий файл не подготовлен как неизменяемый snapshot");
+    }
+    form.append(`p${index}`, new Blob([file.bytes], { type: mimeTypeFor(file.fileName) }), file.fileName);
+    return { type: "photo", media: `attach://p${index}`, ...(index === 0 && caption ? { caption } : {}) };
+  });
+  form.append("media", JSON.stringify(media));
+  const response = await fetch(`${apiBase}/sendMediaGroup`, { method: "POST", body: form });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.ok) {
+    const error = new Error(`Telegram sendMediaGroup failed: ${body.description ?? `HTTP ${response.status}`}`);
+    error.telegramHttpStatus = response.status;
+    error.telegramResponseReceived = true;
+    throw error;
+  }
+  return body;
+}
+
+async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, caption = null) {
+  if (
+    !preparedFile
+    || typeof preparedFile !== "object"
+    || !Buffer.isBuffer(preparedFile.bytes)
+    || typeof preparedFile.fileName !== "string"
+  ) {
+    throw new Error("исходящий файл не подготовлен как неизменяемый snapshot");
+  }
+  const form = new FormData();
+  form.append("chat_id", chatId);
+  const replyMessageId = telegramReplyMessageId(replyTo);
+  if (replyMessageId) form.append("reply_parameters", JSON.stringify({ message_id: replyMessageId }));
+  if (caption) form.append("caption", caption);
+  form.append(
+    fieldName,
+    new Blob([preparedFile.bytes], { type: mimeTypeFor(preparedFile.fileName) }),
+    preparedFile.fileName,
+  );
+  const response = await fetch(`${apiBase}/${method}`, { method: "POST", body: form });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.ok) {
+    const error = new Error(`Telegram ${method} failed: ${body.description ?? `HTTP ${response.status}`}`);
+    error.telegramHttpStatus = response.status;
+    error.telegramResponseReceived = true;
+    throw error;
+  }
+  return body;
+}
+
+async function downloadTelegramFile(fileId, suffix) {
+  const info = await telegram("getFile", { file_id: fileId });
+  const response = await fetchWithRetry(`${fileBase}/${info.result.file_path}`);
+  if (!response.ok) throw new Error(`Telegram file download failed: HTTP ${response.status}`);
+  const path = join(inboxDir, `${Date.now()}${suffix}`);
+  await writeFile(path, Buffer.from(await response.arrayBuffer()));
+  return path;
+}
+
+class AppServerClient {
+  constructor(executable, cwd, notificationHandler, extraArgs = []) {
+    this.executable = executable;
+    this.extraArgs = extraArgs;
+    this.cwd = cwd;
+    this.notificationHandler = notificationHandler;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.child = null;
+  }
+
+  async start() {
+    // PowerShell shell snapshots пока не поддерживаются самим Codex и только
+    // создают шумовой WARN; отключаем их для этого Windows-моста.
+    this.child = spawn(this.executable, ["app-server", "--stdio", "--disable", "shell_snapshot", ...(this.extraArgs ?? [])], {
+      cwd: this.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env: childEnv(),
+      // Своя группа: не уложился в срок — снимается вместе с запущенными командами.
+      ...TREE_SPAWN,
+    });
+    this.child.stderr.setEncoding("utf8");
+    this.child.stderr.on("data", (chunk) => {
+      const text = chunk.trimEnd();
+      if (!text) return;
+      // Разлогин даёт десятки одинаковых строк в секунду (06.11.2026: экран ошибок без
+      // единой подсказки, что делать). Первую показываем с инструкцией, повторы — нет.
+      if (AUTH_STDERR_PATTERNS.some((pattern) => pattern.test(text))) {
+        if (!authConsoleNoticeShown) {
+          authConsoleNoticeShown = true;
+          console.error(`[app-server] ${text.split("\n")[0].slice(0, 300)}`);
+          console.error(`[auth] ${LOGIN_HELP_CONSOLE}\n[auth] Повторы этой ошибки дальше скрыты.`);
+        }
+        return;
+      }
+      console.error(`[app-server] ${text}`);
+    });
+    this.child.on("exit", (code, signal) => {
+      const error = new Error(`Codex app-server stopped: code=${code}, signal=${signal}`);
+      for (const pending of this.pending.values()) pending.reject(error);
+      this.pending.clear();
+      if (!stopping) console.error(error.message);
+    });
+
+    const lines = readline.createInterface({ input: this.child.stdout });
+    lines.on("line", (line) => this.handleLine(line));
+
+    await this.request("initialize", {
+      clientInfo: {
+        name: "agent_console_telegram_codex",
+        title: "Agent Console Telegram Codex Bridge",
+        version: "2.0.0",
+      },
+      capabilities: {
+        experimentalApi: true,
+        requestAttestation: false,
+      },
+    });
+    this.notify("initialized", {});
+  }
+
+  request(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolveRequest, rejectRequest) => {
+      this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest, method });
+      this.write({ method, id, params });
+    });
+  }
+
+  notify(method, params = {}) {
+    this.write({ method, params });
+  }
+
+  write(message) {
+    if (!this.child?.stdin?.writable) throw new Error("Codex app-server stdin is unavailable");
+    this.child.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  handleLine(line) {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch (error) {
+      console.error(`[app-server json] ${formatError(error)}`);
+      return;
+    }
+
+    if (Object.hasOwn(message, "id") && (Object.hasOwn(message, "result") || Object.hasOwn(message, "error"))) {
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      if (message.error) pending.reject(new Error(`${pending.method}: ${message.error.message ?? JSON.stringify(message.error)}`));
+      else pending.resolve(message.result);
+      return;
+    }
+
+    if (Object.hasOwn(message, "id") && message.method) {
+      this.handleServerRequest(message);
+      return;
+    }
+
+    if (message.method) this.notificationHandler(message);
+  }
+
+  handleServerRequest(message) {
+    const { id, method, params = {} } = message;
+    if (method === "currentTime/read") {
+      this.write({ id, result: { currentTimeAt: Math.floor(Date.now() / 1000) } });
+      return;
+    }
+
+    if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
+      console.warn(`[app-server request] ${method} — отклонено: approvals=${approvalPolicy}`);
+      this.write({ id, result: { decision: "decline" } });
+      return;
+    }
+
+    if (method === "item/permissions/requestApproval") {
+      // Просит модель, а подтвердить в Telegram некому. Выдать — значит снять изоляцию
+      // проекта (файлы, сеть) по её же просьбе. Права агента задаёт только реестр.
+      console.warn(`[app-server request] ${method} — дополнительные права не выданы: approvals=${approvalPolicy}`);
+      this.write({ id, result: { permissions: {}, scope: "turn" } });
+      return;
+    }
+
+    if (method === "mcpServer/elicitation/request") {
+      console.warn("[app-server request] MCP elicitation нельзя безопасно показать в Telegram — отклонено.");
+      this.write({ id, result: { action: "decline", content: null, _meta: null } });
+      return;
+    }
+
+    if (method === "item/tool/call") {
+      const qualifiedTool = params.namespace ? `${params.namespace}.${params.tool}` : params.tool;
+      if (!params.namespace && params.tool === TELEGRAM_FILE_REPLY_TOOL.name) {
+        const context = activeTurn;
+        void executeTelegramFileReply({
+          params,
+          context,
+          // Immediate delivery is deliberately narrower than final fallback:
+          // only an explicitly selected, branded outbox file may be sent.
+          validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
+          sendFile,
+          receiptStore: telegramReceiptStore,
+        }).then((ack) => {
+          console.log(
+            `[TelegramFileReply] ${basename(ack.filePath)} подтверждён сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`,
+          );
+          this.write({
+            id,
+            result: {
+              contentItems: [{ type: "inputText", text: JSON.stringify(ack) }],
+              success: true,
+            },
+          });
+        }).catch((error) => {
+          const message = safeErrorForTelegram(error);
+          console.error(`[TelegramFileReply] ${message}`);
+          this.write({
+            id,
+            result: {
+              contentItems: [{ type: "inputText", text: message }],
+              success: false,
+            },
+          });
+        });
+        return;
+      }
+      if (!params.namespace && params.tool === TELEGRAM_ALBUM_REPLY_TOOL.name) {
+        void executeTelegramAlbumReply({
+          params,
+          context: activeTurn,
+          // Как и у TelegramFileReply: немедленно уходят только файлы из outbox.
+          validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
+          sendAlbum,
+          receiptStore: telegramReceiptStore,
+        }).then((ack) => {
+          console.log(
+            `[TelegramAlbumReply] ${ack.filePaths.length} картинок подтверждены сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`,
+          );
+          this.write({ id, result: { contentItems: [{ type: "inputText", text: JSON.stringify(ack) }], success: true } });
+        }).catch((error) => {
+          const message = safeErrorForTelegram(error);
+          console.error(`[TelegramAlbumReply] ${message}`);
+          this.write({ id, result: { contentItems: [{ type: "inputText", text: message }], success: false } });
+        });
+        return;
+      }
+      if (!params.namespace && params.tool === AGENT_MESSAGE_TOOL.name && dynamicTools.includes(AGENT_MESSAGE_TOOL)) {
+        const reply = executeAgentMessage(params.arguments ?? {});
+        console.log(`[AgentMessage] ${params.arguments?.action ?? "?"}${params.arguments?.to ? ` → ${params.arguments.to}` : ""}: ${reply.success ? "ok" : reply.text}`);
+        this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
+        return;
+      }
+      console.error(`[app-server request] Неподключённый динамический инструмент: ${qualifiedTool ?? "unknown"}`);
+      this.write({
+        id,
+        result: {
+          contentItems: [{
+            type: "inputText",
+            text: `Dynamic tool ${qualifiedTool ?? "unknown"} is not registered in the Telegram bridge.`,
+          }],
+          success: false,
+        },
+      });
+      return;
+    }
+
+    console.error(`[app-server request] Неподдерживаемый запрос: ${method}`);
+    this.write({
+      id,
+      error: { code: -32601, message: `Unsupported app-server request: ${method}` },
+    });
+  }
+
+  async stop(timeoutMs = 5000) {
+    if (!this.child || this.child.exitCode !== null) return;
+    const child = this.child;
+    const exited = new Promise((resolveExit) => child.once("exit", resolveExit));
+    child.stdin.end();
+    const timedOut = await Promise.race([
+      exited.then(() => false),
+      delay(timeoutMs).then(() => true),
+    ]);
+    if (timedOut && child.exitCode === null) {
+      killTree(child);
+      await Promise.race([exited, delay(2000)]);
+    }
+  }
+}
+
+function streamConsole(itemId, label, delta) {
+  if (!streamItems.has(itemId)) {
+    endConsoleStream();
+    streamItems.add(itemId);
+    streamedItemsEver.add(itemId);
+    process.stdout.write(`[${label}] `);
+  }
+  process.stdout.write(delta);
+}
+
+function endConsoleStream(itemId = null) {
+  if (itemId) {
+    if (streamItems.delete(itemId)) process.stdout.write("\n");
+    return;
+  }
+  if (streamItems.size) process.stdout.write("\n");
+  streamItems.clear();
+}
+
+function parseCodexResponse(rawResponse) {
+  const fallback = { message: String(rawResponse ?? "").trim(), files: [] };
+  try {
+    const parsed = JSON.parse(rawResponse);
+    if (typeof parsed?.message !== "string" || !Array.isArray(parsed?.files)) return fallback;
+    return {
+      message: parsed.message.trim(),
+      files: parsed.files.filter((path) => typeof path === "string" && path.trim()).map((path) => path.trim()),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function matchesCommand(text, command) {
+  return text === command || text.startsWith(`${command}@`);
+}
+
+function claimsAttachment(text) {
+  return /(прикрепил(?:а|и)?|отправил(?:а|и)?\s+(?:вам\s+)?(?:файл|картин|изображ|документ)|attached|sent\s+(?:the\s+)?(?:file|image|document))/iu.test(text);
+}
+
+function mimeTypeFor(filePath) {
+  return {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain",
+    ".json": "application/json",
+    ".csv": "text/csv",
+    ".zip": "application/zip",
+  }[extname(filePath).toLowerCase()] ?? "application/octet-stream";
+}
+
+async function sendText(chatId, text, replyTo) {
+  const payload = { chat_id: chatId, text };
+  const replyMessageId = telegramReplyMessageId(replyTo);
+  if (replyMessageId) payload.reply_parameters = { message_id: replyMessageId };
+  return telegram("sendMessage", payload);
+}
+
+async function sendLongText(chatId, text, replyTo = null) {
+  let first = true;
+  for (const chunk of splitText(text, 3900)) {
+    await sendText(chatId, chunk, first ? replyTo : null);
+    first = false;
+  }
+}
+
+function splitText(text, limit) {
+  const chunks = [];
+  let remaining = String(text);
+  while (remaining.length > limit) {
+    let cut = remaining.lastIndexOf("\n", limit);
+    if (cut < Math.floor(limit * 0.6)) cut = remaining.lastIndexOf(" ", limit);
+    if (cut < Math.floor(limit * 0.6)) cut = limit;
+    chunks.push(remaining.slice(0, cut).trimEnd());
+    remaining = remaining.slice(cut).trimStart();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+// Сетевой сбой до Telegram («fetch failed»: соединение оборвалось, ответа не было).
+// Раньше он сразу превращался в «Ошибка моста: fetch failed» в чате, и сообщение
+// человека пропадало (06.11.2026). Повторяем только такой сбой — когда Telegram
+// ответил, повтор уже не нужен и мог бы задвоить отправку.
+const NETWORK_RETRY_DELAYS_MS = [1000, 3000, 8000];
+async function fetchWithRetry(url, options) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetch(url, options);
+    } catch (error) {
+      const network = error instanceof TypeError && /fetch failed/i.test(error.message);
+      if (!network || attempt >= NETWORK_RETRY_DELAYS_MS.length) throw error;
+      console.warn(`[сеть] ${error.message}${error.cause?.code ? ` (${error.cause.code})` : ""} — повтор через ${NETWORK_RETRY_DELAYS_MS[attempt] / 1000} с`);
+      await delay(NETWORK_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+async function telegram(method, payload = {}) {
+  const response = await fetchWithRetry(`${apiBase}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.ok) {
+    throw new Error(`Telegram ${method} failed: ${body.description ?? `HTTP ${response.status}`}`);
+  }
+  return body;
+}
+
+async function loadState() {
+  try {
+    const parsed = JSON.parse(await readFile(stateFile, "utf8"));
+    return {
+      updateOffset: Number(parsed.updateOffset) || 0,
+      threadId: typeof parsed.threadId === "string" ? parsed.threadId : null,
+      initialized: Boolean(parsed.initialized),
+      activeTurnId: typeof parsed.activeTurnId === "string" ? parsed.activeTurnId : null,
+      lastCompletedTurnId: typeof parsed.lastCompletedTurnId === "string" ? parsed.lastCompletedTurnId : null,
+      previousThreadId: typeof parsed.previousThreadId === "string" ? parsed.previousThreadId : null,
+      instructionsFingerprint:
+        typeof parsed.instructionsFingerprint === "string" ? parsed.instructionsFingerprint : null,
+      carryOver: typeof parsed.carryOver === "string" && parsed.carryOver ? parsed.carryOver : null,
+      // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
+      authFailure: parsed.authFailure && typeof parsed.authFailure === "object" ? parsed.authFailure : null,
+      finalizingTurnIds: Array.isArray(parsed.finalizingTurnIds)
+        ? [...new Set(parsed.finalizingTurnIds.filter((value) => typeof value === "string" && value))]
+        : [],
+      pendingDispatchUpdateIds: Array.isArray(parsed.pendingDispatchUpdateIds)
+        ? [...new Set(parsed.pendingDispatchUpdateIds.filter((value) => Number.isSafeInteger(value) && value >= 0))]
+        : [],
+      pendingScheduleDispatchIds: Array.isArray(parsed.pendingScheduleDispatchIds)
+        ? [...new Set(parsed.pendingScheduleDispatchIds.filter((value) => typeof value === "string" && value))]
+        : [],
+      queuedInputs: parseQueued(parsed.queuedInputs),
+      startingInput: parseItem(parsed.startingInput),
+    };
+  } catch (error) {
+    if (error?.code !== "ENOENT") console.warn(`State reset: ${formatError(error)}`);
+    return {
+      updateOffset: 0,
+      threadId: null,
+      initialized: false,
+      activeTurnId: null,
+      lastCompletedTurnId: null,
+      previousThreadId: null,
+      instructionsFingerprint: null,
+      carryOver: null,
+      authFailure: null,
+      finalizingTurnIds: [],
+      pendingDispatchUpdateIds: [],
+      pendingScheduleDispatchIds: [],
+      queuedInputs: [],
+      startingInput: null,
+    };
+  }
+}
+
+// На Windows переименование поверх файла, который кто-то держит открытым на
+// чтение, отказывает EPERM/EBUSY. state.json читает панель;
+// замер ревью 31.10.2026: при читателе раз в 25 мс отказывала каждая третья
+// попытка. Отказ сохранения сразу после turn/start терял ответ уже идущего хода,
+// поэтому — повтор с паузой, как в хранилище квитанций.
+async function renameWithRetry(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      if (attempt >= 20 || !["EPERM", "EBUSY", "EACCES"].includes(error?.code)) throw error;
+      await delay(25 * (attempt + 1));
+    }
+  }
+}
+
+function saveState() {
+  const snapshot = JSON.stringify(state, null, 2);
+  stateSaveChain = stateSaveChain.catch(() => {}).then(async () => {
+    const temporary = `${stateFile}.tmp`;
+    await writeFile(temporary, snapshot, "utf8");
+    await renameWithRetry(temporary, stateFile);
+  });
+  return stateSaveChain;
+}
+
+function sanitizeFileName(name) {
+  return name.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(-100) || "document.bin";
+}
+
+function statusMark(status) {
+  return status === "completed" ? "✓" : status === "inProgress" ? "▶" : "·";
+}
+
+function printBanner(username) {
+  console.log("\n============================================================");
+  console.log(` ${agentName} — интерактивный Telegram-канал Codex`);
+  console.log("============================================================");
+  console.log(` Telegram: @${username}`);
+  console.log(` Модель:   ${model}; рассуждение: ${effort}`);
+  console.log(` Проект:   ${workspace}`);
+  console.log(` Thread:   ${threadId}`);
+  console.log(` Доступ:   ${sandbox}; сеть ${networkAccess || sandbox === "danger-full-access" ? "включена" : "выключена"}; approvals ${approvalPolicy}`);
+  console.log(" Режим:    поток событий + steering новых сообщений");
+  console.log(" Команды:  /status, /new, /help");
+  console.log("------------------------------------------------------------");
+  console.log("Ожидаю сообщения. Ход работы Codex будет отображаться здесь.\n");
+}
+
+function buildSandboxPolicy() {
+  if (sandbox === "danger-full-access") return { type: "dangerFullAccess" };
+  if (sandbox === "read-only") return { type: "readOnly" };
+  return {
+    type: "workspaceWrite",
+    writableRoots: [outboxDir, ...extraWritableRoots],
+    networkAccess,
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: false,
+  };
+}
+
+async function waitForIdle(timeoutMs = null) {
+  const started = Date.now();
+  while (activeTurn && (timeoutMs === null || Date.now() - started < timeoutMs)) await delay(100);
+  if (activeTurn && timeoutMs !== null) {
+    throw new Error(`turn ${activeTurn.id || "unknown"} не завершился за ${timeoutMs} мс`);
+  }
+}
+
+function runLifecycleTransition(task) {
+  const run = lifecycleTransitionChain.catch(() => {}).then(task);
+  lifecycleTransitionChain = run.catch(() => {});
+  return run;
+}
+
+async function waitForFinalizations() {
+  while (finalizationTasks.size) {
+    await Promise.allSettled([...finalizationTasks]);
+  }
+}
+
+async function reportInterruptedDispatches() {
+  const interruptedIds = state.pendingDispatchUpdateIds.filter((updateId) => updateId < state.updateOffset);
+  if (!interruptedIds.length) return;
+  const text = [
+    "Предыдущий процесс оборвался во время передачи Telegram-сообщения агенту.",
+    `Неопределённый результат у update: ${interruptedIds.join(", ")}.`,
+    "Автоматический повтор подавлен, чтобы не запустить задачу и её внешние эффекты дважды; проверьте результат и при необходимости повторите команду.",
+  ].join(" ");
+  try {
+    await sendText(allowedUserId, text);
+    state.pendingDispatchUpdateIds = state.pendingDispatchUpdateIds.filter(
+      (updateId) => !interruptedIds.includes(updateId),
+    );
+    await saveState();
+  } catch (error) {
+    console.error(`[dispatch recovery] ${formatError(error)}`);
+  }
+}
+
+async function reportInterruptedScheduleDispatches() {
+  if (!state.pendingScheduleDispatchIds.length) return;
+  const dispatchIds = [...state.pendingScheduleDispatchIds];
+  const text = [
+    "Предыдущий процесс оборвался при запуске запланированного хода.",
+    `Неопределённый результат у schedule dispatch: ${dispatchIds.join(", ")}.`,
+    "Автоматический повтор подавлен суточным dedupe-lock; проверьте результат и при необходимости запустите задачу вручную.",
+  ].join(" ");
+  try {
+    await sendText(allowedUserId, text);
+    state.pendingScheduleDispatchIds = state.pendingScheduleDispatchIds.filter(
+      (value) => !dispatchIds.includes(value),
+    );
+    await saveState();
+  } catch (error) {
+    console.error(`[schedule dispatch recovery] ${formatError(error)}`);
+  }
+}
+
+async function reportInterruptedFinalizations() {
+  if (!state.finalizingTurnIds.length) return;
+  const turnIds = [...state.finalizingTurnIds];
+  const text = [
+    "Предыдущий процесс оборвался во время доставки ответа.",
+    `Неопределённый результат у turn: ${turnIds.join(", ")}.`,
+    "Автоматический повтор файлов подавлен, чтобы не создать дубликаты.",
+  ].join(" ");
+  try {
+    await sendText(allowedUserId, text);
+    state.finalizingTurnIds = state.finalizingTurnIds.filter((turnId) => !turnIds.includes(turnId));
+    await saveState();
+  } catch (error) {
+    console.error(`[delivery recovery] ${formatError(error)}`);
+  }
+}
+
+function safeErrorForTelegram(error) {
+  return formatError(error).replace(/\b\d{8,12}:[A-Za-z0-9_-]{20,}\b/g, "[token hidden]").slice(0, 500);
+}
+
+function formatError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Разлогин Codex: пока оператор не войдёт заново, любой turn упрётся в ту же стену.
+// Признак нужен ПАНЕЛИ: без него мост выглядит живым и «простаивающим», а на деле
+// не может выполнить ни одной задачи — оператор узнаёт об этом, только написав боту.
+// Сообщения берутся из живого отказа SDK (12.08.2026):
+//   «Your access token could not be refreshed because your refresh token was revoked.
+//    Please log out and sign in again.»
+const AUTH_FAILURE_PATTERNS = [
+  /refresh token was revoked/i,
+  /could not be refreshed/i,
+  /log out and sign in again/i,
+  /please (?:run )?(?:codex )?login/i,
+  /unauthorized/i,
+  /invalid[ _-]?api[ _-]?key/i,
+  /401/,
+];
+
+function isAuthFailure(error) {
+  const text = formatError(error);
+  return AUTH_FAILURE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+// Отметить/снять разлогин в state. Возвращает true, если состояние изменилось.
+function noteAuthFailure(error) {
+  const failed = isAuthFailure(error);
+  const already = Boolean(state.authFailure);
+  if (failed) {
+    state.authFailure = { at: new Date().toISOString(), message: formatError(error).slice(0, 300) };
+    if (!already) console.error("[auth] Авторизация Codex недействительна — нужен повторный вход оператора.");
+  } else if (already) {
+    state.authFailure = null;
+    console.log("[auth] Авторизация восстановлена.");
+  }
+  return failed !== already;
+}
+
+// Что делать при разлогине — одним понятным сообщением, а не сырой ошибкой.
+const BRIDGE_DIR = dirname(fileURLToPath(import.meta.url));
+const CODEX_CLI = `node "${join(BRIDGE_DIR, "node_modules", "@openai", "codex", "bin", "codex.js")}"`;
+const LOGIN_HELP_CONSOLE = `Вход в Codex истёк. Войдите заново в PowerShell: ${CODEX_CLI} logout; ${CODEX_CLI} login — откроется браузер. После входа напишите агенту что угодно.`;
+const LOGIN_HELP_TELEGRAM = [
+  "Не могу работать: истёк вход в аккаунт Codex (ChatGPT). Это не ошибка задачи, нужен повторный вход на компьютере.",
+  "",
+  "Что сделать на ПК, в PowerShell (откроется браузер, войдите тем же аккаунтом ChatGPT):",
+  `${CODEX_CLI} logout; ${CODEX_CLI} login`,
+  "",
+  "Потом напишите мне что угодно — продолжу.",
+].join("\n");
+// Для строк консоли — только узнаваемые тексты разлогина: «401» встречается и в метках
+// времени, по нему прятали бы чужие ошибки.
+const AUTH_STDERR_PATTERNS = [/refresh token was revoked/i, /could not be refreshed/i, /sign in again/i, /invalid_jwt/i];
+let authConsoleNoticeShown = false;
+let lastLoginHelpAt = 0;
+
+/** Текст об ошибке для человека. Разлогин — инструкция (не чаще раза в 30 минут). */
+function errorForOwner(error) {
+  if (!isAuthFailure(error)) return `Ошибка Codex: ${safeErrorForTelegram(error)}`;
+  const now = Date.now();
+  if (now - lastLoginHelpAt < 30 * 60_000) return "Вход в Codex всё ещё не выполнен — инструкция в сообщении выше.";
+  lastLoginHelpAt = now;
+  return LOGIN_HELP_TELEGRAM;
+}
+
+function delay(ms) {
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(`[fatal] ${formatError(error)}`);
+  throw error;
+} finally {
+  // Startup may fail after the lease is acquired (for example, app-server or
+  // Telegram auth failure). Do not leave this process alive solely because its
+  // named-pipe server is still referenced.
+  await bridgeInstanceLease?.release().catch(() => {});
+}

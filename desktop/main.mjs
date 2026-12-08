@@ -1,0 +1,180 @@
+// Программа Liver: панель агентов в собственном окне со значком в трее, без браузера
+// (просьба владельца 03.12.2026). Одна программа для Windows, macOS и Linux (Electron).
+//
+// Окно показывает ту же веб-панель: сервер панели и супервизор агентов поднимает
+// web-panel/open.mjs отдельными процессами (panel-link.mjs). Поэтому:
+// - закрыл окно — программа остаётся в трее, агенты работают;
+// - «Остановить → Всё» в панели — агенты, служба, сервер и сама программа закрываются
+//   (страница переходит на QUIT_PATH, программа перехватывает переход);
+// - «Закрыть программу» в трее (на macOS и «Завершить» в Dock) убирает окно и значок,
+//   агенты и сервер работают дальше;
+// - второй запуск программы (ярлык «Liver») не дублирует её, а показывает окно и входит в
+//   панель заново по свежей ссылке: прежний вход мог умереть вместе с прежним сервером
+//   (перезапуск, обновление, сбой) или по сроку;
+// - сервер не знает сессию страницы (ответ 401) — страница переходит на RELOGIN_PATH, и
+//   программа входит заново сама;
+// - страница не загрузилась или окно упало — страница ошибки с кнопкой «Попробовать снова».
+// Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
+// Запуска вместе с системой нет (решение владельца); --hidden — открыть только значок.
+//
+//   npm install --prefix desktop   (один раз)
+//   npx --prefix desktop electron desktop
+
+import { BrowserWindow, Menu, Tray, app, nativeImage, shell } from "electron";
+import { appendFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { panelTranslator } from "../console-core/i18n.mjs";
+import { panelLoginUrl } from "./panel-link.mjs";
+import { appMenuTemplate, contextTemplate, errorPage, externalUrl, navigationAction, trayTemplate } from "./tray-menu.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const hidden = process.argv.includes("--hidden");
+// Язык панели читается каждый раз: его меняют в самой панели.
+const t = (key, params) => panelTranslator()(key, params);
+// Новый вход раньше этого срока после прошлого — панель вход не принимает, а не «сессия истекла».
+const RELOGIN_MIN_MS = 10_000;
+
+// Проверка в настоящем окне (tests/test-desktop-e2e.mjs): LIVER_TEST_REPORT=<файл> — свой
+// профиль рядом с ним (своя копия программы, не та, что открыта у владельца) и строки
+// JSON о входах и загрузках.
+const testReport = process.env.LIVER_TEST_REPORT || "";
+if (testReport) app.setPath("userData", join(dirname(testReport), "liver-profile"));
+function note(entry) {
+  if (testReport) appendFileSync(testReport, `${JSON.stringify({ ...entry, at: Date.now() })}\n`);
+}
+
+let win = null;
+let tray = null;
+let origin = null;
+let quitting = false;
+let loading = null;
+let lastLogin = 0;
+
+const primary = app.requestSingleInstanceLock();
+if (!primary) app.quit();
+app.on("second-instance", () => { show(); load(); });
+// Dock → «Завершить», выход из системы, app.quit() — окно больше не прячется, а закрывается.
+app.on("before-quit", () => { quitting = true; });
+
+function showError(message) {
+  note({ event: "error", message: String(message) });
+  if (win) win.loadURL(errorPage(message, t)).catch(() => {});
+}
+
+/** Войти в панель по свежей ссылке. Повторный вызов, пока идёт вход, — тот же вход. */
+function load() {
+  if (!win) return Promise.resolve();
+  loading ??= (async () => {
+    refreshTray();
+    try {
+      const url = await panelLoginUrl({ electronPath: process.execPath });
+      origin = new URL(url).origin;
+      note({ event: "login" });
+      // Сбой загрузки показывает did-fail-load; прерванная загрузка (новый переход) — не сбой.
+      await win.loadURL(url).catch(() => {});
+      lastLogin = Date.now();
+    } catch (error) {
+      showError(error.message);
+    }
+    await captureForCheck();
+  })().finally(() => { loading = null; });
+  return loading;
+}
+
+// Страница просит войти заново. Пока идёт вход, просьбы прежней страницы (её запросы ещё
+// получают 401) — не новые: вход уже идёт.
+function relogin() {
+  note({ event: "relogin" });
+  if (loading) return;
+  if (Date.now() - lastLogin < RELOGIN_MIN_MS) showError(t("desktop.error.login_rejected"));
+  else load();
+}
+
+// Проверка без чужого экрана: LIVER_CAPTURE=<файл.png> — снимок своего окна и выход.
+async function captureForCheck() {
+  const file = process.env.LIVER_CAPTURE;
+  if (!file) return;
+  await new Promise((r) => setTimeout(r, 4000));
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(file, (await win.webContents.capturePage()).toPNG());
+  quitting = true;
+  app.quit();
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: "Liver",
+    icon: join(here, process.platform === "win32" ? "icon.ico" : "icon.png"), autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  const contents = win.webContents;
+  // Новые окна не открываются: ссылки наружу — в браузере владельца, остальное молча нет.
+  contents.setWindowOpenHandler(({ url }) => {
+    const target = externalUrl(url);
+    if (target) shell.openExternal(target);
+    return { action: "deny" };
+  });
+  contents.on("will-navigate", (event, url) => {
+    const action = navigationAction(url, origin);
+    if (action === "panel") return;
+    event.preventDefault();
+    if (action === "quit") { quitting = true; app.quit(); }
+    else if (action === "relogin") relogin();
+    else if (action === "retry") load();
+    else if (action === "external") shell.openExternal(externalUrl(url));
+  });
+  contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    // -3 — загрузку прервал новый переход; страница ошибки сама не грузится — не зациклиться.
+    if (!isMainFrame || code === -3 || String(url).startsWith("data:")) return;
+    showError(t("desktop.error.load_failed", { reason: `${description} (${code})` }));
+  });
+  contents.on("render-process-gone", (_event, details) => {
+    if (details.reason === "clean-exit" || quitting) return;
+    showError(t("desktop.error.crashed", { reason: details.reason }));
+  });
+  contents.on("did-finish-load", () => {
+    const url = contents.getURL();
+    note({ event: "load", url: url.startsWith("data:") ? "data:" : url.replace(/[?#].*$/, "") });
+  });
+  contents.on("context-menu", (_event, params) => {
+    Menu.buildFromTemplate(contextTemplate(params, t)).popup({ window: win });
+  });
+  win.on("close", (event) => { if (!quitting) { event.preventDefault(); win.hide(); } });
+  win.once("ready-to-show", () => { if (!hidden) show(); });
+  load();
+}
+
+// Проверочная копия (LIVER_TEST_REPORT) на экран не выходит никогда: второй запуск в тесте
+// показывал владельцу окно выбора языка поверх его работы (04.12.2026).
+function show() {
+  if (!win || testReport) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function refreshTray() {
+  if (!tray) return;
+  tray.setToolTip(t("desktop.tray.tooltip"));
+  tray.setContextMenu(Menu.buildFromTemplate(trayTemplate({
+    open: show,
+    reload: () => { show(); load(); },
+    quit: () => { quitting = true; app.quit(); },
+  }, t)));
+}
+
+app.whenReady().then(() => {
+  if (!primary) return;
+  const menu = appMenuTemplate();
+  Menu.setApplicationMenu(menu ? Menu.buildFromTemplate(menu) : null);
+  tray = new Tray(nativeImage.createFromPath(join(here, "tray.png")));
+  tray.on("click", show);
+  refreshTray();
+  createWindow();
+});
+
+app.on("activate", show);
+// Окно закрыто — программа живёт в трее, пока её не закроют из меню.
+app.on("window-all-closed", () => {});

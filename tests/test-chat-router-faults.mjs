@@ -1,0 +1,235 @@
+// Роутер чатов: сбой одного чата не останавливает остальные, а сообщение уходит из очереди
+// только после передачи в открытую сессию (находки независимой проверки и свои, 30.11.2026).
+// Настоящий router.mjs, поддельный Bot API и заглушка claude.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { runRouter } from "../claude-router/router.mjs";
+import { startSession } from "../claude-router/session-runner.mjs";
+import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+
+const FAKE_CLAUDE = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));
+const OWNER = 7001;
+const OTHER = 7002;
+
+async function waitFor(fn, what) {
+  for (const end = Date.now() + 15_000; Date.now() < end;) {
+    const value = fn();
+    if (value) return value;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`не дождались: ${what}`);
+}
+
+async function withRouter(run, specExtra = {}, prepare = () => {}) {
+  const root = mkdtempSync(join(tmpdir(), "router-faults-"));
+  const at = (...parts) => join(root, ...parts);
+  for (const dir of ["state", "console", "project"]) mkdirSync(at(dir));
+  writeFileSync(at("state", ".env"), "TELEGRAM_BOT_TOKEN=123456:TEST_TOKEN_NOT_REAL_000000\n");
+  writeFileSync(at("state", "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: [String(OWNER), String(OTHER)], groups: {} }));
+  prepare(at);
+  const api = await startFakeBotApi();
+  const log = at("claude.log");
+  const env = { ...process.env, AGENT_CONSOLE_TEST: "1", AGENT_CONSOLE_TELEGRAM_API: api.url, FAKE_CLAUDE_HOME: at("home"), FAKE_CLAUDE_LOG: log, TELEGRAM_STATE_DIR: at("state"), USERPROFILE: root, TELEGRAM_ACCESS_MODE: "", TELEGRAM_APPROVED_ACCESS: "" };
+  const router = await runRouter({
+    agentId: "agent-a", workDir: at("project"), stateDir: at("state"), consoleHome: at("console"), model: "x", rolePrompt: "Роль.", guide: "",
+    ownerUserId: String(OWNER), guardEnrolled: false, baseSettings: {}, claudeCommand: [process.execPath, FAKE_CLAUDE],
+    pollTimeoutSeconds: 1, dispatchMs: 25, retryMs: 50, stopGraceMs: 3000, chatRouting: { maxLiveChats: 3, botLoop: { debounceMs: 0 } }, ...specExtra,
+  }, { env });
+  const t = {
+    at, api, router,
+    dm: (from, text, extra = {}) => api.push({ message: { message_id: Math.floor(Math.random() * 1e6), date: 1, chat: { id: from, type: "private" }, from: { id: from, is_bot: false }, text, ...extra } }),
+    turns: (text) => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []).filter((e) => e.ev === "turn" && e.text.includes(text)),
+    queue: (id) => readdirSync(at("state", "chats", `dm-${id}`, "queue")).length,
+  };
+  try { await run(t); } finally {
+    await router.stop();
+    await api.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+}
+
+test("повреждённая очередь одного чата: остальные отвечают, статус пишется, после починки чат работает", () => withRouter(async (t) => {
+  const broken = t.at("state", "chats", `dm-${OTHER}`);
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(join(broken, "queue"), "не папка");
+  await new Promise((r) => setTimeout(r, 200));
+  t.dm(OWNER, "живой чат");
+  await waitFor(() => t.turns("живой чат").length, "ход другого чата");
+  const status = JSON.parse(readFileSync(t.router.statusFile, "utf8"));
+  assert.ok(status.chats.some((c) => c.key === `dm-${OWNER}`));
+  assert.ok(t.router.chats.get(`dm-${OTHER}`).failures > 0, "сбой действительно был");
+  rmSync(join(broken, "queue"));
+  t.dm(OTHER, "после починки");
+  await waitFor(() => t.turns("после починки").length, "ход починенного чата");
+}));
+
+test("сообщение не легло в очередь чата: отложено, другие чаты работают, после починки приходит один раз", () => withRouter(async (t) => {
+  const dir = t.at("state", "chats", `dm-${OTHER}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "queue"), "не папка");
+  t.dm(OTHER, "не потеряйся");
+  t.dm(OWNER, "соседний чат");
+  await waitFor(() => t.turns("соседний чат").length, "ход соседнего чата");
+  assert.equal(t.turns("не потеряйся").length, 0);
+  // Иначе панель усыпит агента, а Telegram ради этого сообщения его уже не разбудит.
+  const chatStatus = () => JSON.parse(readFileSync(t.router.statusFile, "utf8")).chats.find((c) => c.key === `dm-${OTHER}`);
+  await waitFor(() => chatStatus()?.state === "queued" && chatStatus().queue >= 1, "чат с отложенным сообщением — «в очереди»");
+  rmSync(join(dir, "queue"));
+  await waitFor(() => t.turns("не потеряйся").length, "отложенное сообщение");
+  await waitFor(() => readdirSync(t.at("state", "router", "unsaved")).length === 0, "запасная папка пуста");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(t.turns("не потеряйся").length, 1);
+}));
+
+test("записать некуда вовсе: Telegram не получает подтверждения и отдаёт сообщение снова", () => withRouter(async (t) => {
+  const queue = t.at("state", "chats", `dm-${OTHER}`, "queue");
+  const aside = t.at("state", "router", "unsaved");
+  mkdirSync(join(queue, ".."), { recursive: true });
+  writeFileSync(queue, "не папка");
+  writeFileSync(aside, "не папка");
+  const before = t.router.offset;
+  const { update_id: id } = t.dm(OTHER, "дождись места");
+  // Роутер обязан запросить это же сообщение ещё раз, а не пойти дальше.
+  await waitFor(() => t.api.calls.filter((c) => c.method === "getUpdates").length >= 3, "повторный опрос");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.ok(t.router.offset <= id, `offset ${before} → ${t.router.offset}, сообщение ${id}`);
+  rmSync(queue);
+  rmSync(aside);
+  await waitFor(() => t.turns("дождись места").length, "сообщение после починки");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(t.turns("дождись места").length, 1);
+}));
+
+test("мягкая остановка: начатый ход доводится, новое сообщение остаётся у Telegram, старая просьба не действует", () => withRouter(async (t) => {
+  const request = t.at("state", "router", "stop.request");
+  assert.equal(existsSync(request), false, "просьба прошлого запуска убрана");
+  let drained = false;
+  void t.router.drained.then(() => { drained = true; });
+  const free = t.api.holdFile("slow");
+  t.api.addFile("slow", "PNG");
+  t.dm(OWNER, undefined, { text: undefined, caption: "уже принято", photo: [{ file_id: "slow", width: 1, height: 1 }] });
+  await waitFor(() => t.router.chats.get(`dm-${OWNER}`)?.preparing, "подготовка сообщения");
+  writeFileSync(request, "drain");
+  await waitFor(() => readFileSync(t.at("state", "router", "status.json"), "utf8") && t.router.draining, "мягкая остановка");
+  const before = t.router.offset;
+  t.dm(OTHER, "пришло во время остановки");
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(drained, false, "подготовка ещё идёт");
+  free();
+  await waitFor(() => drained, "всё начатое закончено");
+  assert.equal(t.router.offset, before, "новое не подтверждено: оно разбудит агента");
+  assert.equal(t.turns("пришло во время остановки").length, 0);
+  assert.equal(t.queue(OWNER), 1, "неначатое ждёт на диске");
+}, {}, (at) => { mkdirSync(at("state", "router")); writeFileSync(at("state", "router", "stop.request"), "drain"); }));
+
+test("запуск сессии бросает исключение: сообщение ждёт в очереди и уходит ровно один раз", () => withRouter(async (t) => {
+  const real = t.router.store.ensure;
+  let thrown = 0;
+  t.router.store.ensure = (key, ...rest) => {
+    if (key === `dm-${OTHER}` && t.fail) { thrown++; throw new Error("диск занят"); }
+    return real(key, ...rest);
+  };
+  t.dm(OWNER, "прогрев");
+  await waitFor(() => t.turns("прогрев").length, "прогрев");
+  t.router.store.enqueue(`dm-${OTHER}`, { updateId: 77, chat: { kind: "dm", chatId: String(OTHER) }, messageId: "5", userId: String(OTHER), user: "u", text: "не потеряйся", ts: "" });
+  t.fail = true;
+  await waitFor(() => thrown >= 2, "повтор после сбоя");
+  assert.equal(t.queue(OTHER), 1);
+  t.dm(OWNER, "второй ход");
+  await waitFor(() => t.turns("второй ход").length, "владелец работает");
+  t.fail = false;
+  await waitFor(() => t.turns("не потеряйся").length, "доставка");
+  await waitFor(() => t.queue(OTHER) === 0, "очередь пуста");
+  assert.equal(t.turns("не потеряйся").length, 1);
+}));
+
+test("claude не найден: чат блокируется, а не считается работающим; сообщение цело, роутер жив", () => withRouter(async (t) => {
+  t.dm(OWNER, "привет");
+  const chat = await waitFor(() => { const c = t.router.chats.get(`dm-${OWNER}`); return c?.blocked && c; }, "блокировка");
+  assert.equal(chat.proc, null);
+  assert.equal(t.queue(OWNER), 1);
+  const before = t.api.calls.length;
+  await waitFor(() => t.api.calls.length > before, "опрос Telegram продолжается");
+}, { claudeCommand: [join(tmpdir(), "нет-такой-программы-claude")] }));
+
+test("очень длинная инструкция не мешает запуску и не видна в аргументах", () => withRouter(async (t) => {
+  t.dm(OWNER, "длинная роль");
+  await waitFor(() => t.turns("длинная роль").length, "ход");
+}, { rolePrompt: "Строка роли. ".repeat(8000) }));
+
+test("долгая загрузка в одном чате не держит другой и не теряет сообщение", () => withRouter(async (t) => {
+  t.api.addFile("slow", "x");
+  const release = t.api.holdFile("slow");
+  try {
+    t.dm(OTHER, undefined, { caption: "с картинкой", photo: [{ file_id: "slow", file_unique_id: "s", width: 1, height: 1 }] });
+    await waitFor(() => t.router.chats.get(`dm-${OTHER}`)?.preparing, "загрузка началась");
+    t.dm(OWNER, "не жду картинку");
+    await waitFor(() => t.turns("не жду картинку").length, "ход другого чата");
+    assert.equal(t.turns("с картинкой").length, 0);
+    assert.equal(t.queue(OTHER), 1);
+  } finally { release(); }
+  await waitFor(() => t.turns("с картинкой").length, "ход с картинкой");
+  await waitFor(() => t.queue(OTHER) === 0, "очередь пуста");
+  assert.equal(t.turns("с картинкой").length, 1);
+}));
+
+test("сессия закрылась во время загрузки: сообщение остаётся и приходит новой сессии", () => withRouter(async (t) => {
+  t.dm(OTHER, "первый ход");
+  await waitFor(() => t.turns("первый ход").length, "первый ход");
+  const chat = t.router.chats.get(`dm-${OTHER}`);
+  await waitFor(() => !chat.inTurn, "ход закончен");
+  const first = chat.proc;
+  t.api.addFile("slow", "x");
+  const release = t.api.holdFile("slow");
+  try {
+    t.dm(OTHER, undefined, { caption: "не потеряйся", photo: [{ file_id: "slow", file_unique_id: "s", width: 1, height: 1 }] });
+    await waitFor(() => chat.preparing, "загрузка началась");
+    first.end();
+  } finally { release(); }
+  await waitFor(() => t.turns("не потеряйся").length, "доставка новой сессии");
+  assert.notEqual(chat.proc, first);
+  assert.equal(t.turns("не потеряйся").length, 1);
+}));
+
+test("отправленное не удалилось из очереди — второй раз в сессию не уходит", () => withRouter(async (t) => {
+  const real = t.router.store.dequeue;
+  let failures = 0;
+  t.router.store.dequeue = (items) => {
+    if (items.length && failures < 3) { failures++; throw new Error("файл занят"); }
+    return real(items);
+  };
+  t.dm(OWNER, "ровно один раз");
+  await waitFor(() => failures === 3 && t.queue(OWNER) === 0, "удаление с четвёртого раза");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(t.turns("ровно один раз").length, 1);
+}));
+
+test("закрываемая и не запустившаяся сессия сообщений не принимает", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "session-"));
+  const start = (command) => {
+    let onExit;
+    const exit = new Promise((r) => { onExit = (code) => r(code); });
+    let exits = 0;
+    const session = startSession({ command, args: [], cwd: dir, env: process.env, mcpFile: join(dir, "mcp.json"), mcpServer: { command: "x", args: [] }, secret: "s", pipeName: "p", expected: {}, onExit: (code) => { exits++; onExit(code); } });
+    return { session, exit, exits: () => exits };
+  };
+  try {
+    const live = start([process.execPath, "-e", "process.stdin.resume()"]);
+    assert.equal(live.session.send("раз"), true);
+    live.session.end();
+    assert.equal(live.session.send("два"), false);
+    assert.equal(await live.exit, 0);
+    assert.equal(live.session.send("три"), false);
+    const missing = start([join(dir, "нет такой программы")]);
+    assert.equal(await missing.exit, -1);
+    assert.equal(missing.session.send("раз"), false);
+    assert.equal(await missing.session.waitVerified(), false);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual([live.exits(), missing.exits()], [1, 1]);
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
+});

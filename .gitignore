@@ -1,0 +1,62 @@
+# Секреты и состояние агентов в репозиторий не попадают НИКОГДА.
+# Токены ботов живут только в каталогах состояния вне репозитория:
+#   %USERPROFILE%\.claude\channels\<бот>\.env        — токен Telegram
+#   %USERPROFILE%\.codex\channels\<бот>\token.dpapi  — токен Telegram (DPAPI)
+# Правила ниже — вторая линия обороны на случай, если файл всё же окажется здесь.
+.env
+.env.*
+!.env.example
+*.token
+token.dpapi
+access.json
+session.id
+model.txt
+bot.pid
+*.pid
+wake.log
+launch.log
+*.log
+
+# Состояние и переписка
+# (реестр, настройки секретаря и агентов живут в профиле пользователя; правила —
+# на случай, если такой файл всё же окажется в дереве; образцы *.example.json
+# этими именами не задеты)
+/config.json
+secretary.json
+schedule.json
+state.json
+usage.json
+web-panel.json
+panel-schedule*.json
+pending.json
+operator-dialogue.json
+agent.json
+conversations/
+schedule-locks/
+state/
+inbox/
+outbox/
+approved/
+*.jsonl
+*.jsonl.bak
+
+# Зависимости и мусор сборки
+*.bak*
+*.tmp.ps1
+*.tmp-*
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# Роли агентов — данные пользователя, а не код панели.
+/agents/codex/roles/
+# Временные скрипты
+/watch.tmp.ps1
+
+# Библиотеки держателя консоли — каталоги по версии, ставит установщик (console-host/runtime.mjs)
+console-host/runtime/

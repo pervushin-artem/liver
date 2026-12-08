@@ -1,0 +1,245 @@
+// Переводы интерфейса (docs/ПЕРЕВОДЫ.md). Держит три вещи:
+// 1. в коде интерфейса нет ни одной фразы мимо словаря — строковые литералы файлов
+//    из UI_FILES не содержат кириллицы (комментарии разработчика — можно);
+// 2. каждый ключ, который код спрашивает у t(), есть в словаре;
+// 3. каждый язык переводит ВСЕ ключи, с теми же подстановками и всеми формами числа.
+// Новая кнопка без перевода или с фразой прямо в коде краснит этот тест.
+
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+import { availableLanguages, createTranslator, loadMessages, placeholders } from "../console-core/i18n.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
+
+/** Файлы, в которых весь видимый текст — только через словарь. */
+export const UI_FILES = [
+  "web-panel/public/app.js",
+  "web-panel/public/dash.js",
+  "web-panel/public/i18n.js",
+  "web-panel/public/welcome.js",
+  "web-panel/public/terminals.js",
+  "web-panel/server.mjs",
+  "web-panel/restart.mjs",
+  "web-panel/open.mjs",
+  "desktop/main.mjs",
+  "desktop/tray-menu.mjs",
+  "desktop/panel-link.mjs",
+  "install/install-desktop.mjs",
+  "install/setup.mjs",
+  "install/autostart.mjs",
+  "console-core/i18n.mjs",
+  "console-core/update.mjs",
+  "console-core/timers.mjs",
+  "console-core/guard.mjs",
+  "console-core/config.mjs",
+  "console-core/provision.mjs",
+  "console-core/access.mjs",
+  "console-core/ids.mjs",
+  "console-core/codex-token.mjs",
+  "console-core/envfile.mjs",
+  "console-core/supervisor.mjs",
+  "console-core/accounts.mjs",
+  "console-core/usage.mjs",
+  "console-core/agent-status.mjs",
+  "console-core/guard-cli.mjs",
+  "console-core/model-cli.mjs",
+  "console-core/migrate-codex.mjs",
+  "console-core/usage-report.mjs",
+];
+const HTML_FILES = ["web-panel/public/index.html"];
+const CYRILLIC = /[А-Яа-яЁё]/;
+
+/**
+ * Строковые литералы JS-исходника без комментариев: обычные строки и текстовые
+ * части шаблонов (выражения ${…} разбираются как код). Регулярные выражения
+ * пропускаются — в них кириллица бывает законно (разбор ответа CLI).
+ */
+export function stringLiterals(src) {
+  const out = [];
+  let i = 0;
+  let lastSignificant = "";
+  const stack = [];   // глубина фигурных скобок внутри ${…} каждого открытого шаблона
+  const regexAllowed = () => !lastSignificant || /[(,=:[!&|?{};+\-*%<>~^]$/.test(lastSignificant) || /\b(return|typeof|case|in|of|delete|void|throw|new|else|do)$/.test(lastSignificant);
+  function readTemplate() {
+    // i стоит после открывающей ` или после закрывающей } выражения
+    let text = "";
+    while (i < src.length) {
+      const c = src[i];
+      if (c === "\\") { text += src.slice(i, i + 2); i += 2; continue; }
+      if (c === "`") { i++; out.push(text); lastSignificant = "`"; return; }
+      if (c === "$" && src[i + 1] === "{") { out.push(text); i += 2; stack.push(0); lastSignificant = "{"; return; }
+      text += c; i++;
+    }
+  }
+  while (i < src.length) {
+    const c = src[i];
+    const next = src[i + 1];
+    if (c === "/" && next === "/") { while (i < src.length && src[i] !== "\n") i++; continue; }
+    if (c === "/" && next === "*") { const end = src.indexOf("*/", i + 2); i = end < 0 ? src.length : end + 2; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1; let text = "";
+      while (j < src.length && src[j] !== c) { if (src[j] === "\\") { text += src.slice(j, j + 2); j += 2; continue; } if (src[j] === "\n") break; text += src[j]; j++; }
+      out.push(text); i = j + 1; lastSignificant = c; continue;
+    }
+    if (c === "`") { i++; readTemplate(); continue; }
+    if (stack.length) {
+      if (c === "{") stack[stack.length - 1]++;
+      if (c === "}") {
+        if (stack[stack.length - 1] === 0) { stack.pop(); i++; readTemplate(); continue; }
+        stack[stack.length - 1]--;
+      }
+    }
+    if (c === "/" && regexAllowed()) {
+      let j = i + 1; let inClass = false;
+      while (j < src.length && src[j] !== "\n") {
+        if (src[j] === "\\") { j += 2; continue; }
+        if (src[j] === "[") inClass = true;
+        else if (src[j] === "]") inClass = false;
+        else if (src[j] === "/" && !inClass) break;
+        j++;
+      }
+      i = j + 1;
+      while (/[a-z]/.test(src[i] ?? "")) i++;
+      lastSignificant = "/"; continue;
+    }
+    if (!/\s/.test(c)) {
+      if (/[A-Za-z0-9_$]/.test(c)) {
+        let j = i; while (j < src.length && /[A-Za-z0-9_$]/.test(src[j])) j++;
+        lastSignificant = src.slice(i, j); i = j; continue;
+      }
+      lastSignificant = c;
+    }
+    i++;
+  }
+  return out;
+}
+
+test("разбор литералов: строки, шаблоны, комментарии, регулярные выражения", () => {
+  const lits = stringLiterals("// коммент\nconst a = 'x'; /* блок */ const b = `t ${c ? \"in\" : `n${d}m`} e`; const r = /агент/g; const q = 4 / 2 / 1;");
+  assert.deepEqual(lits, ["x", "t ", "in", "n", "m", " e"]);
+});
+
+for (const rel of UI_FILES) {
+  test(`${rel}: видимый текст только через словарь`, () => {
+    const found = stringLiterals(read(rel)).filter((s) => CYRILLIC.test(s));
+    assert.deepEqual(found, [], `фразы мимо словаря — вынесите их в locales/: ${found.slice(0, 5).join(" | ")}`);
+  });
+}
+
+for (const rel of HTML_FILES) {
+  test(`${rel}: текст разметки только через data-i18n`, () => {
+    const html = read(rel).replace(/<!--[\s\S]*?-->/g, "");
+    const found = html.split("\n").filter((line) => CYRILLIC.test(line));
+    assert.deepEqual(found, [], "текст в разметке — замените атрибутом data-i18n");
+  });
+}
+
+const languages = availableLanguages();
+const base = loadMessages("ru");
+
+test("словари: есть русский и английский, у каждого имя на самом языке", () => {
+  const ids = languages.map((l) => l.id);
+  assert.ok(ids.includes("ru") && ids.includes("en"), ids.join(","));
+  for (const l of languages) assert.ok(l.name && l.name !== l.id, `${l.id}: нет language.self`);
+});
+
+for (const { id } of languages) {
+  test(`словарь ${id}: все ключи, те же подстановки, все формы числа`, () => {
+    const messages = loadMessages(id);
+    const missing = Object.keys(base).filter((k) => !(k in messages));
+    const extra = Object.keys(messages).filter((k) => !(k in base));
+    assert.deepEqual(missing, [], `${id}: не переведено`);
+    assert.deepEqual(extra, [], `${id}: ключи, которых нет в русском словаре`);
+    const categories = new Intl.PluralRules(id).resolvedOptions().pluralCategories;
+    for (const [key, value] of Object.entries(messages)) {
+      assert.deepEqual(placeholders(value), placeholders(base[key]), `${id}: ${key} — подстановки не совпадают`);
+      if (value && typeof value === "object") {
+        for (const form of categories) assert.ok(typeof value[form] === "string", `${id}: ${key} — нет формы ${form}`);
+      } else assert.equal(typeof value, "string", `${id}: ${key}`);
+    }
+  });
+}
+
+/** Ключи, которые код спрашивает буквально: t("…"), tr("…"), data-i18n="…". */
+function usedKeys() {
+  const keys = new Map();
+  for (const rel of [...UI_FILES, ...HTML_FILES]) {
+    const src = read(rel);
+    for (const m of src.matchAll(/\b(?:t|tr)\(\s*["']([a-z0-9_.-]+)["']/g)) keys.set(m[1], rel);
+    for (const m of src.matchAll(/data-i18n(?:-[a-z-]+)?="([a-z0-9_.-]+)"/g)) keys.set(m[1], rel);
+    for (const m of src.matchAll(/["'](?:i18n|tkey):([a-z0-9_.-]+)["']/g)) keys.set(m[1], rel);
+  }
+  return keys;
+}
+
+test("каждый ключ из кода есть в словаре", () => {
+  const missing = [...usedKeys()].filter(([key]) => !(key in base)).map(([key, rel]) => `${key} (${rel})`);
+  assert.deepEqual(missing, []);
+});
+
+test("переводчик: подстановки, формы числа, запасной язык, неизвестный ключ", () => {
+  const t = createTranslator({ hi: "Привет, {name}", n: { one: "{count} агент", few: "{count} агента", many: "{count} агентов", other: "{count} агента" } }, "ru", { only: "fallback" });
+  assert.equal(t("hi", { name: "Аня" }), "Привет, Аня");
+  assert.equal(t("n", { count: 1 }), "1 агент");
+  assert.equal(t("n", { count: 3 }), "3 агента");
+  assert.equal(t("n", { count: 11 }), "11 агентов");
+  assert.equal(t("only"), "fallback");
+  assert.equal(t("nope"), "nope");
+});
+
+test("расписание таймера: русский словарь говорит то же, что консоль, английский — по-английски", async () => {
+  const { describeSchedule } = await import("../console-core/timers.mjs");
+  const { translator } = await import("../console-core/i18n.mjs");
+  const cases = [1, 5, 60, 90, 120, 1440, 2880].map((m) => ({ kind: "interval", everyMinutes: m }));
+  cases.push({ kind: "cron", expression: "0 9 * * 1-5", timeZone: "Europe/Moscow" });
+  for (const s of cases) assert.equal(describeSchedule(s, translator("ru")), describeSchedule(s), JSON.stringify(s));
+  const en = translator("en");
+  assert.deepEqual(cases.map((s) => describeSchedule(s, en)), [
+    "every 1 minute", "every 5 minutes", "every hour", "every 1 h 30 min", "every 2 hours", "every day", "every 2 days", "cron \"0 9 * * 1-5\" (Europe/Moscow)",
+  ]);
+});
+
+// Окно агента (лаунчеры) говорит на языке панели: всё, что видит человек, — через
+// Get-PanelText по ключу ps.launcher.*. Строки журнала (… | Out-File) остаются как есть.
+const LAUNCHER_FILES = [
+  ...readdirSync(join(root, "agents"), { recursive: true }).map(String).filter((f) => f.endsWith(".ps1")).map((f) => `agents/${f.replaceAll("\\", "/")}`),
+  "panel/agent-runtime.ps1",
+  "install/start-panel.ps1",
+];
+const SHOWN = /\b(Write-Host|Stop-WithMessage|Exit-AlreadyRunning|throw|MessageBox)\b/;
+const PS_KEY = /^ps\.[a-z0-9_.]+$/;
+/** Строковые литералы строки PowerShell: '…' (с '') и "…" (с `-экранированием). */
+const psLiterals = (line) => [...line.matchAll(/'((?:[^']|'')*)'|"((?:[^"`]|`.)*)"/g)].map((m) => m[1] ?? m[2]);
+/** Литерал — фраза для человека: кириллица или хотя бы два английских слова подряд. */
+const isSentence = (s) => !PS_KEY.test(s) && (CYRILLIC.test(s) || /[A-Za-z]{2,}[,.:;!?—-]*\s+[A-Za-z]{2,}/.test(s.replace(/\$\(?[\w.:]+\)?/g, "")));
+
+test("лаунчеры: текст в окне — только ключами Get-PanelText", () => {
+  assert.ok(LAUNCHER_FILES.includes("agents/claude/launch.ps1") && LAUNCHER_FILES.includes("agents/codex/launch-telegram-agent.ps1"), "лаунчеры найдены");
+  const found = [];
+  const missing = [];
+  for (const rel of LAUNCHER_FILES) {
+    read(rel).split(/\r?\n/).forEach((line, i) => {
+      const code = line.trim();
+      if (code.startsWith("#") || /\bOut-File\b/.test(code)) return;
+      for (const s of psLiterals(code)) if (PS_KEY.test(s) && !(s in base)) missing.push(`${rel}:${i + 1} ${s}`);
+      if (SHOWN.test(code)) for (const s of psLiterals(code).filter(isSentence)) found.push(`${rel}:${i + 1} ${s}`);
+    });
+  }
+  assert.deepEqual(found, [], "фраза прямо в коде лаунчера — перенесите в locales/*/panel.json (ps.launcher.*)");
+  assert.deepEqual(missing, [], "ключа нет в словаре");
+});
+
+test("проверка лаунчеров ловит фразы на обоих языках и пропускает ключи", () => {
+  const flagged = (line) => psLiterals(line).some(isSentence);
+  assert.equal(flagged(`Write-Host "Мост остановлен (код $exitCode)." -ForegroundColor Yellow`), true);
+  assert.equal(flagged(`Write-Host 'This Codex agent is disabled.'`), true);
+  assert.equal(flagged(`throw "Agent config not found: $configFile"`), true);
+  assert.equal(flagged(`Stop-WithMessage 'ps.launcher.bad_id' @{ id = $AgentId }`), false);
+  assert.equal(flagged(`Write-Host "  $line" -ForegroundColor Yellow`), false);
+  assert.equal(flagged(`Stop-WithMessage 'ps.launcher.wrong_engine' @{ expected = 'Claude'; engine = $agent.Engine }`), false);
+});

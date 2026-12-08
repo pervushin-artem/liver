@@ -1,0 +1,70 @@
+// Что мост Codex передаёт модели из сообщения Telegram — настоящим buildCodexInput с
+// подставленными скачиванием и расшифровкой. 30.11.2026: ссылки терялись, у видео с
+// подписью терялось само видео, а опрос мост отвергал.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+const cut = (from, to) => {
+  const start = source.indexOf(from);
+  const end = source.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, `в bridge.mjs нет блока «${from}»`);
+  return source.slice(start, end);
+};
+
+async function load({ outsideRepo = false } = {}) {
+  const core = (name) => (outsideRepo ? "data:text/javascript,throw 1" : new URL(`../console-core/${name}`, import.meta.url).href);
+  const code = `
+const downloads = [];
+let failDownload = false;
+async function downloadTelegramFile(id, suffix) { if (failDownload) throw new Error("file is too big"); downloads.push([id, suffix]); return "inbox/" + id + suffix; }
+async function transcribeVoice() { return "расшифровка"; }
+const { voiceNote } = await import(${JSON.stringify(new URL("../codex-bridge/voice-transcriber.mjs", import.meta.url).href)});
+const defaultPython = () => "python";
+const sanitizeFileName = (name) => name;
+const console = { log() {}, warn() {} };
+${cut("let replySummary =", "async function materializeGeneratedImage")}
+export { buildCodexInput, downloads };
+export const setFail = (value) => { failDownload = value; };
+// ${outsideRepo}`
+    .replace('"../console-core/telegram-gate.mjs"', JSON.stringify(core("telegram-gate.mjs")))
+    .replace('"../console-core/telegram-content.mjs"', JSON.stringify(core("telegram-content.mjs")));
+  assert.ok(!code.includes('"../console-core'));
+  return import(`data:text/javascript,${encodeURIComponent(code)}`);
+}
+
+const BASE = { message_id: 7, chat: { id: 1 }, from: { id: 1 } };
+const texts = (input) => input.filter((e) => e.type === "text").map((e) => e.text);
+const ENTITIES = [{ type: "text_link", offset: 3, length: 7, url: "https://a.example" }];
+
+test("ссылки — в тексте и подписи; обычные сообщения как раньше", async () => {
+  const { buildCodexInput } = await load();
+  assert.deepEqual(texts(await buildCodexInput({ ...BASE, text: "он говорил", entities: ENTITIES })), ["он [говорил](https://a.example)"]);
+  const photo = await buildCodexInput({ ...BASE, photo: [{ file_id: "p" }], caption: "он говорил", caption_entities: ENTITIES });
+  assert.deepEqual(texts(photo), ["он [говорил](https://a.example)"]);
+  assert.equal(photo.at(-1).type, "localImage");
+  assert.deepEqual(texts(await buildCodexInput({ ...BASE, photo: [{ file_id: "p" }] })), [], "фото без подписи — только картинка");
+  assert.match(texts(await buildCodexInput({ ...BASE, voice: { file_id: "v" } })).join(), /^\[голосовое сообщение[^]*может ошибаться[^]*Файл: inbox\/v\.oga\]\nрасшифровка$/);
+  assert.match(texts(await buildCodexInput({ ...BASE, document: { file_id: "d", file_name: "a.txt" } })).join(), /^К сообщению приложен локальный файл: inbox\/d-a\.txt/);
+});
+
+test("опрос с источником, видео с подписью и незнакомый вид доходят; не скачалось — сказано", async () => {
+  const bridge = await load();
+  const poll = texts(await bridge.buildCodexInput({ ...BASE, forward_origin: { type: "channel", chat: { title: "Новости" } }, poll: { question: "Как?", options: [{ text: "а" }] } }));
+  assert.match(poll[0], /канал Новости/);
+  assert.equal(poll[1], "[опрос] Как?\n1. а");
+  const video = texts(await bridge.buildCodexInput({ ...BASE, video: { file_id: "v", file_name: "клип.mp4" }, caption: "он говорил", caption_entities: ENTITIES }));
+  assert.equal(video[0], "он [говорил](https://a.example)");
+  assert.match(video[1], /\(video\): inbox\/v-клип\.mp4/);
+  assert.match(texts(await bridge.buildCodexInput({ ...BASE, hologram: { title: "x" } }))[0], /неподдерживаемого типа: hologram; message_id 7/);
+  assert.deepEqual(await bridge.buildCodexInput({ ...BASE, pinned_message: {} }), [], "служебное — ничего");
+  bridge.setFail(true);
+  assert.match(texts(await bridge.buildCodexInput({ ...BASE, video: { file_id: "v" }, caption: "смотри" })).join("\n"), /^смотри\nФайл из сообщения \(video\) скачать не удалось/);
+});
+
+test("мост вне репозитория: незнакомое не пропадает молча", async () => {
+  const { buildCodexInput } = await load({ outsideRepo: true });
+  assert.deepEqual(texts(await buildCodexInput({ ...BASE, text: "привет" })), ["привет"]);
+  assert.match(texts(await buildCodexInput({ ...BASE, poll: { question: "x" } }))[0], /неподдерживаемого типа; message_id 7/);
+});

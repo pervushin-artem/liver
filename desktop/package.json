@@ -1,0 +1,16 @@
+{
+  "name": "liver-desktop",
+  "productName": "Liver",
+  "version": "1.0.0",
+  "description": "Панель агентов в собственном окне со значком в трее",
+  "type": "module",
+  "main": "main.mjs",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.6.0"
+  }
+}

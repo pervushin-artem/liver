@@ -1,0 +1,161 @@
+# Проверки на каждый push и PR, плюс еженедельно: тесты Node и PowerShell и
+# аудит зависимостей (известные уязвимости в библиотеках). Красная проверка —
+# повод не выпускать версию (docs/РАЗРАБОТКА.md, «Выпуск версии»).
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Run the macOS tests too"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Перед отправкой в main коммит уже проверяют вручную на ветке, а минуты в закрытом
+  # репозитории ограничены. Если ручной прогон ЭТОГО коммита зелёный, push его не
+  # повторяет. Нет такого прогона или запрос не удался — проверки идут как обычно.
+  gate:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      checked: ${{ steps.find.outputs.checked }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?head_sha=$GITHUB_SHA&event=workflow_dispatch&status=success" --jq .total_count) || count=0
+          if [ "$count" -gt 0 ]; then echo "checked=true" >> "$GITHUB_OUTPUT"; fi
+
+  audit:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.checked != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: npm audit (codex-bridge)
+        working-directory: codex-bridge
+        run: npm audit --omit=dev --audit-level=low
+      # Electron в программе Liver — пакет разработки, но именно он рисует окно панели.
+      - name: npm audit (desktop)
+        working-directory: desktop
+        run: npm audit --audit-level=high
+
+  # Перенос (docs/ПЕРЕНОС.md): все тесты Node, кроме известных отказов из
+  # tools/portable-known-failures.json. Список только сокращается.
+  linux:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.checked != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: npm ci (codex-bridge)
+        working-directory: codex-bridge
+        run: npm ci
+      - name: Node tests (Linux)
+        run: node tools/portable-tests.mjs
+
+  # Минуты macOS в закрытом репозитории в 10 раз дороже Linux, поэтому раз в неделю и
+  # по запросу: gh workflow run checks.yml --ref <ветка> -f macos=true
+  macos:
+    if: github.event_name == 'schedule' || inputs.macos == true
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: npm ci (codex-bridge)
+        working-directory: codex-bridge
+        run: npm ci
+      - name: Node tests (macOS)
+        run: node tools/portable-tests.mjs
+
+  # Правки панели в Telegram-плагине (console-core/plugin-reply-patch.mjs) на СВЕЖЕМ
+  # server.ts из репозитория плагина: красная проверка — плагин переписали, и правки
+  # пропадут у агентов после его обновления. Чужой код меняется сам по себе, поэтому
+  # проверка идёт по расписанию и вручную, а не на каждый push.
+  plugin:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
+      - name: Telegram plugin (latest)
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/server.ts" https://raw.githubusercontent.com/anthropics/claude-plugins-official/main/external_plugins/telegram/server.ts
+          PLUGIN_SERVER_TS="$RUNNER_TEMP/server.ts" node --test tests/test-plugin-inbound.mjs tests/test-media-safety.mjs
+
+  test:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.checked != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: npm ci (codex-bridge)
+        working-directory: codex-bridge
+        run: npm ci
+      # Настоящее окно программы Liver для tests/test-desktop-e2e.mjs: страницы панели
+      # открываются в нём без ошибок на странице (CSP, исключения).
+      - name: npm ci (desktop)
+        working-directory: desktop
+        run: |
+          npm ci
+          node node_modules/electron/install.js
+      - name: Node tests
+        shell: pwsh
+        run: node --test tests/*.mjs
+      - name: PowerShell tests
+        shell: powershell
+        run: |
+          $red = @()
+          Get-ChildItem tests\Test-*.ps1 | ForEach-Object {
+            powershell -NoProfile -ExecutionPolicy Bypass -File $_.FullName
+            if ($LASTEXITCODE) { $red += $_.Name }
+          }
+          if ($red) { Write-Error ("RED: " + ($red -join ', ')); exit 1 }

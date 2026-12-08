@@ -1,0 +1,21 @@
+{
+  "_comment": "Единственный список действий пульта. «Запустить всех» нет намеренно (решение оператора 31.10.2026): разом поднятый флот съедает память машины целиком; агенты поднимаются по одному или сами — на сообщение и к сроку задания. Действия чата (scope chat) — только в веб-панели: строк чатов в консоли нет, поэтому и клавиш у них нет. Консольная панель берёт отсюда клавиши, супервизор — набор команд, веб-панель — кнопки. tests/test-agent-status.mjs держит все три равенством.",
+  "version": 1,
+  "navigationKeys": ["UpArrow", "DownArrow"],
+  "actions": [
+    { "id": "start",     "scope": "agent", "label": "Запустить",       "consoleKeys": ["Enter", "Spacebar"] },
+    { "id": "stop",      "scope": "agent", "label": "Остановить",      "consoleKeys": ["Enter", "Spacebar"] },
+    { "id": "restart",   "scope": "agent", "label": "Перезапустить",   "consoleKeys": ["P"] },
+    { "id": "wake",      "scope": "agent", "label": "Разбудить",       "consoleKeys": ["W"] },
+    { "id": "model",     "scope": "agent", "label": "Сменить модель",  "consoleKeys": ["M"] },
+    { "id": "timers",    "scope": "agent", "label": "Проверить таймеры", "consoleKeys": ["T"] },
+    { "id": "chat-stop",          "scope": "chat", "label": "Усыпить чат",        "consoleKeys": [] },
+    { "id": "chat-restart",       "scope": "chat", "label": "Перезапустить чат",  "consoleKeys": [] },
+    { "id": "chat-reset-context", "scope": "chat", "label": "Начать чат заново",  "consoleKeys": [] },
+    { "id": "chat-resume-loop",   "scope": "chat", "label": "Продолжить",         "consoleKeys": [] },
+    { "id": "stop-all",  "scope": "fleet", "label": "Остановить всех", "consoleKeys": ["X"] },
+    { "id": "sleep",     "scope": "fleet", "label": "Сон",             "consoleKeys": ["S"] },
+    { "id": "refresh",   "scope": "fleet", "label": "Проверить",       "consoleKeys": ["R"] },
+    { "id": "quit",      "scope": "panel", "label": "Остановить службу", "consoleKeys": ["Q", "Escape"] }
+  ]
+}

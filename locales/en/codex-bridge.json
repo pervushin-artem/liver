@@ -1,0 +1,12 @@
+{
+  "_comment": "Codex bridge (codex-bridge/thread-carryover.mjs): carrying the conversation into a new thread. The agent receives this text; it is always sent in Russian, like the panel's other service inserts.",
+  "codex.carryover.head_instructions": "[Agent panel] The agent's instructions or tools changed, so the conversation started in a new thread. Below is the end of the previous conversation: continue where it left off; the owner does not need to repeat anything.",
+  "codex.carryover.head_lost": "[Agent panel] The previous conversation thread could not be continued, so a new one was started. Below is the end of the previous conversation: continue where it left off; the owner does not need to repeat anything.",
+  "codex.carryover.omitted": {
+    "one": "({count} earlier message did not fit)",
+    "other": "({count} earlier messages did not fit)"
+  },
+  "codex.carryover.user": "Message",
+  "codex.carryover.agent": "Your answer",
+  "codex.carryover.tail": "[End of the previous conversation. The new message follows.]"
+}

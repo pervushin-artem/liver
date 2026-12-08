@@ -1,0 +1,301 @@
+// Переезд данных в папку Liver (просьба владельца 02.12.2026: «одна общая папка, внутри
+// код приложения и данные приложения», без скрытых кешей по профилю).
+//
+// Было: %USERPROFILE%\.agent-console (реестр, 2FA, таймеры), .claude\channels\<id> и
+// .codex\channels\<id> (каталоги агентов), .secretary. Стало: %USERPROFILE%\Desktop\Liver\data\
+// panel, agents\claude\<id>, agents\codex\<id>, secretary. Переезжают только каталоги
+// агентов из реестра: прочее в .claude\channels (например, Telegram самого Claude) не наше.
+// Записи разговоров (.claude\projects, .codex\sessions) — данные самих Claude Code и Codex,
+// они остаются на месте.
+//
+// Порядок (каждый шаг проверяется, сбой до метки ничего не меняет):
+//   1. служба останавливает агентов, сама выходит; останавливаются таймеры и веб-панель;
+//   2. копия в Liver\data и сверка: те же файлы, размеры и SHA-256;
+//   3. решения службы (кто должен работать) возвращаются как были до остановки;
+//   4. прежние папки уезжают в Liver\data\panel\старые-данные-<дата>: внутри каталога
+//      консоли, закрытого агентам (там 2FA и токены). Не удаляются: это решение владельца;
+//   5. метка Liver\data\liver-data.json — с этого момента панель берёт данные из Liver
+//      (console-core/paths.mjs);
+//   6. служба и веб-панель поднимаются, служба запускает агентов, которые работали.
+// Сбой на любом шаге до метки — прежние папки на месте, служба поднимается как была.
+//
+//   node install/move-to-liver.mjs plan          — что и куда, сколько места; ничего не меняет
+//   node install/move-to-liver.mjs run [--detach] — переезд; --detach: отдельным процессом с
+//                                                  журналом (агент, запустивший его, тоже
+//                                                  остановится)
+//   node install/move-to-liver.mjs rollback      — вернуть прежние места
+
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync,
+  readlinkSync, readSync, renameSync, rmSync, writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { loadConfig } from "../console-core/config.mjs";
+import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
+import { LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
+
+const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS", "AGENT_CONSOLE_SECRETARY_HOME"];
+
+/** Что переезжает: [{part, from, to}], и почему нельзя (пусто — можно). */
+export function planMove({ env = process.env, config = null } = {}) {
+  const problems = [];
+  for (const name of OVERRIDES) if (String(env[name] ?? "").trim()) problems.push(`задана ${name}: переезд только для мест по умолчанию`);
+  if (liverDataRoot(env)) problems.push(`данные уже в ${liverDataTarget(env)} (есть ${LIVER_MARKER})`);
+  const legacy = legacyDataDirs(env);
+  const target = liverDirs(liverDataTarget(env));
+  const cfg = config ?? loadConfig(join(legacy.panel, "config.json")) ?? { agents: [] };
+  const moves = [];
+  if (existsSync(legacy.panel)) moves.push({ part: "panel", from: legacy.panel, to: target.panel });
+  else problems.push(`нет ${legacy.panel}: переносить нечего`);
+  for (const agent of cfg.agents ?? []) {
+    const engine = agent.engine === "codex" ? "codex" : "claude";
+    const from = join(legacy[engine], agent.id);
+    if (existsSync(from)) moves.push({ part: engine, id: agent.id, from, to: join(target[engine], agent.id) });
+  }
+  // Агенты Codex старой схемы (вне реестра, со своим agent.json) переезжают тоже: иначе панель
+  // перестала бы их видеть, а их agent.json и access.json — закрывать от агентов.
+  for (const o of unregisteredAgentDirs({ agents: cfg.agents ?? [] }, env).filter((x) => x.kind === "outside-codex")) {
+    const id = basename(o.dir);
+    if (!moves.some((m) => m.part === "codex" && m.id === id)) moves.push({ part: "codex", id, from: o.dir, to: join(target.codex, id) });
+  }
+  if (existsSync(legacy.secretary)) moves.push({ part: "secretary", from: legacy.secretary, to: target.secretary });
+  for (const m of moves) if (existsSync(m.to)) problems.push(`${m.to} уже есть`);
+  return { moves, problems, root: liverDataTarget(env) };
+}
+
+// --- обход и сверка ------------------------------------------------------------------
+
+/** Список файлов: относительный путь → {type, size, link}. Ссылки не раскрываются. */
+export function listTree(root) {
+  const out = new Map();
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      const st = lstatSync(path);
+      const rel = relative(root, path);
+      if (st.isSymbolicLink()) out.set(rel, { type: "link", link: readlinkSync(path) });
+      else if (st.isDirectory()) { out.set(rel, { type: "dir" }); walk(path); }
+      else out.set(rel, { type: "file", size: st.size });
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function sha256(path) {
+  const hash = createHash("sha256");
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) hash.update(buf.subarray(0, n));
+  } finally { closeSync(fd); }
+  return hash.digest("hex");
+}
+
+/** Расхождения копии с оригиналом (пусто — совпали): состав, размеры, ссылки, SHA-256. */
+export function compareTrees(from, to) {
+  const a = listTree(from);
+  const b = listTree(to);
+  const diff = [];
+  for (const [rel, item] of a) {
+    const other = b.get(rel);
+    if (!other) { diff.push(`нет в копии: ${rel}`); continue; }
+    if (other.type !== item.type) diff.push(`другой тип: ${rel}`);
+    else if (item.type === "link" && other.link !== item.link) diff.push(`другая ссылка: ${rel}`);
+    else if (item.type === "file" && (other.size !== item.size || sha256(join(from, rel)) !== sha256(join(to, rel)))) diff.push(`другое содержимое: ${rel}`);
+  }
+  for (const rel of b.keys()) if (!a.has(rel)) diff.push(`лишнее в копии: ${rel}`);
+  return diff;
+}
+
+const stamp = (now) => new Date(now).toISOString().slice(0, 16).replace(/[T:]/g, "-");
+
+/**
+ * Копия, сверка, прежние папки — в Liver\data\panel\старые-данные-<дата>, потом метка. Службу
+ * не трогает: её останавливает и поднимает run(). keep(dirs) — после сверки (dirs — места в
+ * Liver: panel, claude, codex, secretary): вернуть в копию то, что поменяла остановка службы.
+ *
+ * Прежние папки — внутри каталога консоли, а не рядом: там 2FA, токены и списки доступа, а
+ * каталог консоли закрыт всем агентам. Метка ставится последней: не отложилась хоть одна
+ * прежняя папка (занята) — отложенные возвращаются, копия удаляется, всё как было.
+ */
+export function moveData({ env = process.env, config = null, now = Date.now(), log = () => {}, keep = () => {} } = {}) {
+  const { moves, problems, root } = planMove({ env, config });
+  if (problems.length) throw new Error(problems.join("; "));
+  const dirs = liverDirs(root);
+  const oldRoot = join(dirs.panel, `старые-данные-${stamp(now)}`);
+  const made = [];
+  const aside = [];
+  try {
+    for (const m of moves) {
+      log(`копирую ${m.from} → ${m.to}`);
+      mkdirSync(dirname(m.to), { recursive: true });
+      cpSync(m.from, m.to, { recursive: true, preserveTimestamps: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+      made.push(m.to);
+      const diff = compareTrees(m.from, m.to);
+      if (diff.length) throw new Error(`копия ${m.to} не совпала: ${diff.slice(0, 5).join("; ")}${diff.length > 5 ? ` и ещё ${diff.length - 5}` : ""}`);
+    }
+    keep(dirs);
+    // Каталог консоли откладывается последним: его копия уже в Liver, а внутри неё и
+    // лежит папка для прежних данных.
+    for (const m of [...moves.filter((x) => x.part !== "panel"), ...moves.filter((x) => x.part === "panel")]) {
+      const dest = join(oldRoot, m.part, ...(m.id ? [m.id] : []));
+      mkdirSync(dirname(dest), { recursive: true });
+      try { renameSync(m.from, dest); } catch (error) { throw new Error(`${m.from} не отложить (${error.code ?? error.message}): занят?`); }
+      aside.push([dest, m.from]);
+      m.old = dest;
+    }
+  } catch (error) {
+    for (const [dest, from] of aside.reverse()) { try { renameSync(dest, from); } catch (e) { log(`ВНИМАНИЕ: ${dest} не вернулся в ${from}: ${e.message}`); } }
+    for (const dir of made.reverse()) rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+  writeFileSync(join(root, LIVER_MARKER), `${JSON.stringify({ version: 1, movedAt: new Date(now).toISOString(), old: oldRoot, moves }, null, 2)}\n`);
+  log(`метка ${join(root, LIVER_MARKER)}: панель берёт данные из Liver`);
+  return { root, oldRoot, moves };
+}
+
+/**
+ * Назад, с нынешними данными: папки из Liver\data уезжают на прежние места (сессии, списки
+ * доступа, 2FA — всё, что изменилось после переезда, сохраняется). Служба должна быть
+ * остановлена. Метка снимается первой: с этого момента панель смотрит в прежние места.
+ */
+export function rollbackData({ env = process.env, now = Date.now(), log = () => {}, serviceRunning = false } = {}) {
+  const root = liverDataRoot(env);
+  if (!root) throw new Error("данные не в Liver: возвращать нечего");
+  if (serviceRunning) throw new Error("служба работает: сначала остановите панель");
+  const marker = JSON.parse(readFileSync(join(root, LIVER_MARKER), "utf8"));
+  const moves = marker.moves ?? [];
+  const busy = moves.filter((m) => existsSync(m.from)).map((m) => m.from);
+  if (busy.length) throw new Error(`на прежних местах уже что-то есть: ${busy.join(", ")}`);
+  renameSync(join(root, LIVER_MARKER), join(root, `liver-data.отменено-${stamp(now)}.json`));
+  const failed = [];
+  // Каталог консоли — первым: в нём отложенные прежние данные, они уедут вместе с ним.
+  for (const m of [...moves.filter((x) => x.part === "panel"), ...moves.filter((x) => x.part !== "panel")]) {
+    try { mkdirSync(dirname(m.from), { recursive: true }); renameSync(m.to, m.from); log(`вернул ${m.from}`); } catch (error) { failed.push(`${m.to} → ${m.from} (${error.code ?? error.message})`); }
+  }
+  if (failed.length) throw new Error(`не вернулись (перенесите вручную, служба смотрит в прежние места): ${failed.join("; ")}`);
+  return { moves };
+}
+
+// --- служба --------------------------------------------------------------------------
+
+export async function stopEverything(env, log, saved) {
+  const { enqueueCommand, readFleetStatus, waitForCommandResult } = await import("../console-core/agent-status.mjs");
+  const { stopDaemon } = await import("../console-core/timers.mjs");
+  const { readPanelSettings } = await import("../web-panel/settings.mjs");
+  // Нынешние места (до переезда данных — прежние, после — Liver).
+  const legacy = { panel: consoleHome(env), secretary: secretaryRoot(env) };
+  saved.decisions = existsSync(join(legacy.panel, "service.json")) ? readFileSync(join(legacy.panel, "service.json")) : null;
+  // Секретаря остановка ставит метку operator-stop.json в его каталоге: после переезда
+  // метки остаются только у тех, кого владелец остановил сам.
+  saved.stoppedSecretaries = existsSync(legacy.secretary) ? readdirSync(legacy.secretary).filter((n) => existsSync(join(legacy.secretary, n, "operator-stop.json"))) : [];
+  const status = readFleetStatus(env);
+  if (status.reason === "unreadable") throw new Error("снимок службы не читается: работает ли она — неизвестно");
+  if (status.running) {
+    // Одной командой, как «Остановить → Всё»: между остановкой и выходом службы сон не
+    // разбудит агента на новое сообщение.
+    log("служба: quit agents");
+    const id = enqueueCommand(env, { action: "quit", value: "agents" });
+    const result = await waitForCommandResult(env, id, { timeoutMs: 180_000 });
+    if (!result?.ok) throw new Error(`служба не выполнила quit agents: ${result?.message ?? "нет ответа"}`);
+    for (let i = 0; i < 60 && readFleetStatus(env).running; i++) await new Promise((r) => setTimeout(r, 500));
+    if (readFleetStatus(env).running) throw new Error("служба не вышла");
+  }
+  // Только живой по пульсу: номер из старого файла мог достаться чужому процессу.
+  if (stopDaemon(env)) log("таймеры: стоп");
+  if (process.platform === "win32") {
+    const { port } = readPanelSettings(env);
+    const { execFileSync } = await import("node:child_process");
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `(Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue).OwningProcess`], { encoding: "utf8" }).trim();
+    for (const pid of out.split(/\s+/).map(Number).filter((n) => n > 0)) { log(`веб-панель: стоп (pid ${pid})`); try { process.kill(pid); } catch { /* вышла */ } }
+  }
+  await new Promise((r) => setTimeout(r, 3000));
+}
+
+export async function startEverything(log, open = fileURLToPath(new URL("../web-panel/open.mjs", import.meta.url))) {
+  // Новый процесс: paths.mjs уже видит метку, служба и панель поднимаются на Liver\data.
+  log("поднимаю веб-панель и службу");
+  await new Promise((resolveRun, reject) => {
+    // Переезд обычно запускает агент: его переменные (сессия Claude, Telegram, доступ) панели
+    // и запущенным ею агентам не передаются.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDE|ANTHROPIC|TELEGRAM_|CODEX_TELEGRAM|AGENT_CONSOLE_(AGENT_ID|PROJECT_ID|CHAT_|COMPUTER_|VOICE_)|AGENT_PROJECT_)/i.test(name)));
+    const child = spawn(process.execPath, [open, "--no-browser"], { stdio: "ignore", windowsHide: true, env });
+    child.on("exit", (code) => (code === 0 ? resolveRun() : reject(new Error(`open.mjs вышел с кодом ${code}`))));
+    child.on("error", reject);
+  });
+}
+
+/** Решения службы — как до остановки: кто должен работать и какие секретари остановлены. */
+export function restoreDecisions(dirs, decisions, stoppedSecretaries) {
+  if (decisions) writeFileSync(join(dirs.panel, "service.json"), decisions);
+  if (!existsSync(dirs.secretary)) return;
+  for (const name of readdirSync(dirs.secretary)) {
+    if (!stoppedSecretaries.includes(name)) rmSync(join(dirs.secretary, name, "operator-stop.json"), { force: true });
+  }
+}
+
+export async function run({ env = process.env, log = console.log } = {}) {
+  const { problems } = planMove({ env });
+  if (problems.length) throw new Error(problems.join("; "));
+  const saved = { decisions: null, stoppedSecretaries: [] };
+  let result;
+  try {
+    await stopEverything(env, log, saved);
+    result = moveData({ env, log, keep: (dirs) => restoreDecisions(dirs, saved.decisions, saved.stoppedSecretaries) });
+  } catch (error) {
+    log(`переезд не удался, данные остались на прежних местах: ${error.message}`);
+    try { restoreDecisions(legacyDataDirs(env), saved.decisions, saved.stoppedSecretaries); } catch (e) { log(`решения службы не вернулись: ${e.message}`); }
+    await startEverything(log).catch((e) => log(`панель не поднялась: ${e.message}`));
+    throw error;
+  }
+  await startEverything(log);
+  log(`готово: данные в ${result.root}; прежние папки — в ${result.oldRoot}`);
+  return result;
+}
+
+// --- командная строка ----------------------------------------------------------------
+
+function bytes(path) {
+  let total = 0;
+  for (const item of listTree(path).values()) if (item.type === "file") total += item.size;
+  return total;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [command = "plan", ...flags] = process.argv.slice(2);
+  try {
+    if (command === "plan") {
+      const { moves, problems, root } = planMove();
+      console.log(`Куда: ${root}`);
+      for (const m of moves) console.log(`  ${m.from} → ${m.to} (${(bytes(m.from) / 2 ** 20).toFixed(1)} МБ)`);
+      for (const p of problems) console.log(`  нельзя: ${p}`);
+      process.exit(problems.length ? 1 : 0);
+    } else if (command === "run" && flags.includes("--detach")) {
+      const logFile = join(dirname(liverDataTarget()), "переезд.log");
+      mkdirSync(dirname(logFile), { recursive: true });
+      const fd = openSync(logFile, "a");
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "run"], { detached: true, stdio: ["ignore", fd, fd], windowsHide: true });
+      child.unref();
+      console.log(`Переезд идёт отдельным процессом (pid ${child.pid}), журнал: ${logFile}`);
+    } else if (command === "run") {
+      const log = (line) => console.log(`[${new Date().toISOString()}] ${line}`);
+      await run({ log });
+    } else if (command === "rollback") {
+      const { readFleetStatus } = await import("../console-core/agent-status.mjs");
+      rollbackData({ log: console.log, serviceRunning: readFleetStatus().running });
+      console.log("Вернул прежние места. Перезапустите панель.");
+    } else {
+      console.error("node install/move-to-liver.mjs plan | run [--detach] | rollback");
+      process.exit(2);
+    }
+  } catch (error) {
+    console.error(`[${new Date().toISOString()}] ошибка: ${error.message}`);
+    process.exit(1);
+  }
+}

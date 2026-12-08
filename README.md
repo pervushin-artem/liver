@@ -1,0 +1,170 @@
+# Liver — a team of AI agents that works with you in Telegram
+
+**English** · [Русский](README.ru.md)
+
+**Liver** runs a team of AI agents on your own computer, and **Telegram is where you work
+with them**. Every agent is a Telegram bot: you write or send a voice message, and the
+agent answers, sends files and pictures, and reports back. Put several agents in one group
+and they **work together**: one does its part and hands the next step to another by name,
+while you watch and steer. A web panel shows what every agent is doing right now and lets
+you start, stop, put to sleep, change the model, schedule timers and decide who may write
+to each agent.
+
+## Working through Telegram
+
+![Illustration: agents in a Telegram group hand work to each other; a personal agent answers a voice message](docs/images/telegram-en.png)
+
+- **You manage agents from Telegram**: plain text or voice, from your phone, wherever you are.
+- **Agents talk to each other in groups**: an agent answers only when it is addressed
+  (by name, mention or reply), sees the rest as context, and can pass a task to another
+  agent by name. A guard pauses a chat if bots start answering each other in a loop.
+- **Each chat has its own memory** in per-chat mode, so a group, a colleague and you never
+  share a conversation ([docs/ЧАТЫ.md](docs/ЧАТЫ.md)).
+- **Access is yours to grant**: only people you approve with a code from your phone can
+  write to an agent.
+
+## The panel
+
+![The Liver web panel: projects, agents and what each one is doing](docs/images/panel-en.png)
+
+Agent types:
+
+- **Claude Code**: a Claude Code session behind a Telegram bot;
+- **Codex**: OpenAI Codex through the bridge in `codex-bridge/`;
+- **secretary**: answers your personal Telegram chats on your behalf, with drafts you approve.
+
+Each project has its own working folder. Agents of one project share its data; agents of
+other projects are kept out, within the limits described honestly in
+[docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md).
+
+The control panel is the **Liver app**: the web panel in its own window (the server listens
+on `127.0.0.1` only). A background service starts agents, puts idle ones to sleep, and wakes
+them on a new message or timer: on Windows the hidden supervisor `panel/launch-all.ps1
+-Headless`, on Linux and macOS `console-core/service/service.mjs`.
+
+The repository holds **only code**. The agent registry, roles, bot tokens, sessions and
+transcripts live in your user profile, so several people can use one copy of the code,
+each with their own agents.
+
+## Platforms
+
+| | Status |
+|---|---|
+| **Windows 10/11** | supported; this is where the panel runs every day |
+| **Linux, macOS** | in progress: the service, sleep, timers, autostart and installer exist and pass automated tests, but have **not** yet been tried with real Claude, Codex and Telegram accounts. Use only a test bot and a test folder. See [docs/ПЕРЕНОС.md](docs/ПЕРЕНОС.md) |
+
+The interface speaks English and Russian; you pick the language on first start. The
+detailed documentation in `docs/` is in Russian for now; English translations will follow.
+
+## Requirements
+
+- Node.js 22 or newer;
+- for Claude agents: Claude Code, signed in;
+- for Codex agents: run `npm ci` in `codex-bridge/` (Codex is installed there, not globally);
+- one bot from `@BotFather` per agent;
+- Windows: Windows PowerShell 5.1 (built in); Windows Terminal only if agents should open there instead of the consoles inside Liver;
+- Linux and macOS: `git` and `ps`; `tmux` for Claude agents in shared mode and for signing in to Claude; for computer control `xdotool`, ImageMagick and `notify-send` (Linux, X11) or `cliclick` (macOS).
+
+## Install
+
+**Windows**
+
+```powershell
+cd <repository>
+cd codex-bridge; npm ci; cd ..          # only if you will run Codex agents
+powershell -ExecutionPolicy Bypass -File install\install.ps1            # the Liver app and its desktop shortcut
+powershell -ExecutionPolicy Bypass -File install\install.ps1 -Autostart # the same, plus start in the background at sign-in
+```
+
+**Linux and macOS** (not yet tried with real agents)
+
+```sh
+node install/setup.mjs            # checks the machine and installs the Codex bridge libraries
+node install/install-desktop.mjs  # the Liver app (the panel opens only in it)
+node web-panel/open.mjs           # opens the panel in the app
+node install/autostart.mjs on     # optional: start at sign-in
+```
+
+**The Liver app** is the same panel in its own window, without a browser (Electron; Windows,
+macOS, Linux). Closing the window keeps the app as a tray icon; quitting from the icon's
+menu removes the window while the agents keep working. It does not start with the system.
+The `Liver` shortcut opens the app and, if needed, starts the panel server and the background
+service; a second click only shows the window.
+
+## First start
+
+On first start nothing is running, and that is expected. The panel walks you through a
+**First steps** card, one step at a time:
+
+1. **Turn on agent management**: the background service, with one button.
+2. **Protect access with a code from your phone**: a second factor (QR code for an
+   authenticator app). Without it the list of who may write to an agent cannot change.
+3. **Create a project**: a name is enough.
+4. **Create an agent**: a step-by-step wizard (provider, name, project, bot token, who may
+   write, model). At the end a button opens your bot in Telegram.
+5. **Allow yourself to write to the agent**, if you did not add yourself in the wizard.
+
+Then write to the bot in Telegram: a sleeping agent starts by itself. Sleep is on by
+default: an idle agent shuts down and wakes on the next message or timer, so it does not
+use memory while it waits.
+
+## Moving from the old scheme
+
+Earlier each Claude bot had its own launcher with a built-in role, and Codex agents were
+described by a folder with `agent.json`. Now everything lives in the registry:
+
+```powershell
+# Claude agents: from an old copy of the repository or from a commit in history
+powershell -ExecutionPolicy Bypass -File install\migrate-legacy-launchers.ps1 -GitRef <commit> -OutHome "$env:USERPROFILE\Desktop\Liver\data\panel" -ProjectId main
+# Codex agents of the old scheme
+node install\import-codex-agents.mjs --dry-run
+node install\import-codex-agents.mjs
+```
+
+State folders (tokens, sessions, models) are left as they are, and running agents need not be
+stopped. Details, including 2FA during the move, are in [docs/КОНФИГУРАЦИЯ.md](docs/КОНФИГУРАЦИЯ.md).
+
+## Security in brief
+
+- the panel listens on `127.0.0.1` only, and you enter it with a one-time link;
+- who may write to an agent changes only with a code from your authenticator app;
+- projects are isolated from each other, with honestly documented limits;
+- running programs inside chats is switched off until a safe sandbox exists
+  ([docs/ПЕСОЧНИЦА.md](docs/ПЕСОЧНИЦА.md)).
+
+Found a vulnerability? Please report it privately to the maintainer rather than in a public issue.
+
+## Documentation (in Russian for now)
+
+| Document | Topic |
+|---|---|
+| [docs/ЭКСПЛУАТАЦИЯ.md](docs/ЭКСПЛУАТАЦИЯ.md) | using the web panel: every page, action and agent state |
+| [docs/НЕПОЛАДКИ.md](docs/НЕПОЛАДКИ.md) | troubleshooting: sign-in needed, duplicates, unapproved access, missing isolation |
+| [docs/КОНФИГУРАЦИЯ.md](docs/КОНФИГУРАЦИЯ.md) | the registry of projects and agents, where files live, environment variables, migration |
+| [docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md) | threat model: web panel, second factor and approved lists, project isolation and its limits |
+| [docs/АГЕНТЫ.md](docs/АГЕНТЫ.md) | what an agent is, how it talks to people and to other agents of its project |
+| [docs/ПЕСОЧНИЦА.md](docs/ПЕСОЧНИЦА.md) | why running programs in chats is off, and the design of the new sandbox |
+| [docs/ЧАТЫ.md](docs/ЧАТЫ.md) | per-chat mode: separate memory and transcript for each chat of a bot |
+| [docs/CODEX.md](docs/CODEX.md) | Codex agents: the bridge, sandbox, file delivery, schedules |
+| [docs/СЕКРЕТАРЬ.md](docs/СЕКРЕТАРЬ.md) | the secretary agent |
+| [docs/ТАЙМЕРЫ.md](docs/ТАЙМЕРЫ.md) | panel timers: schedules that never expire, and how they are delivered |
+| [docs/ПЕРЕВОДЫ.md](docs/ПЕРЕВОДЫ.md) | translating the interface and adding a language |
+| [docs/ПЕРЕНОС.md](docs/ПЕРЕНОС.md) | Linux and macOS: how each part works there, what is not yet verified on real machines |
+| [docs/АРХИТЕКТУРА.md](docs/АРХИТЕКТУРА.md) | how it works inside: processes, states, sleep, single instance |
+| [docs/РАЗРАБОТКА.md](docs/РАЗРАБОТКА.md) | tests, invariants, how to change code and docs |
+
+## License
+
+Copyright (C) 2026 the Liver authors. Liver is free software under the
+[GNU Affero General Public License v3.0](LICENSE) or any later version: you may use,
+change and share it, and if you distribute a changed version or run it as a service for
+other people, you must publish your changes under the same license.
+
+## Tests
+
+```sh
+node --test tests/*.mjs
+```
+
+On Windows also run the PowerShell suites `tests/Test-*.ps1`. What each suite checks is
+listed in [docs/РАЗРАБОТКА.md](docs/РАЗРАБОТКА.md).

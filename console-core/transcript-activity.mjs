@@ -1,0 +1,109 @@
+// Чем занят агент Claude в общем режиме — по хвосту транскрипта сессии (.jsonl).
+// Перенос Get-TranscriptActivity из panel/agent-activity.ps1 для Linux и macOS; правила
+// и их причины описаны там. Коротко:
+// - содержательные записи — белый список (assistant, user, queue-operation): служебные
+//   записи обвязки появляются с каждым обновлением Claude Code и выдавали бы
+//   простаивающего за работающего;
+// - assistant с isApiErrorMessage — сессию оборвало: разлогин (auth) будить бесполезно,
+//   остальное (transient) — можно;
+// - assistant с tool_use — инструмент идёт → работает; только текст — ход закончен;
+// - user и queue-operation — мяч у модели → работает.
+
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const MEANINGFUL = new Set(["assistant", "user", "queue-operation"]);
+const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed"]);
+
+/** Состояние по строкам хвоста: {busy, stall, stallKind}. */
+export function transcriptActivity(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let record;
+    try { record = JSON.parse(lines[i]); } catch { continue; }
+    const type = String(record?.type ?? "");
+    if (!MEANINGFUL.has(type)) continue;
+    if (type === "assistant" && record.isApiErrorMessage) {
+      // Неизвестный код — transient: не разбудить настоящий обрыв дороже, чем разбудить зря.
+      return { busy: false, stall: String(record.timestamp ?? "unknown"), stallKind: AUTH_ERRORS.has(String(record.error ?? "")) ? "auth" : "transient" };
+    }
+    if (type === "assistant") {
+      const content = record.message?.content;
+      const blocks = Array.isArray(content) ? content.map((b) => String(b?.type ?? "")) : [];
+      return { busy: blocks.includes("tool_use"), stall: null, stallKind: null };
+    }
+    return { busy: true, stall: null, stallKind: null };
+  }
+  return { busy: false, stall: null, stallKind: null };
+}
+
+/** Последние строки файла: читается только хвост, первая обрезанная строка отбрасывается. */
+export function tailLines(path, { maxBytes = 262_144, maxLines = 15 } = {}) {
+  let fd;
+  try { fd = openSync(path, "r"); } catch { return []; }
+  try {
+    const { size } = fstatSync(fd);
+    const take = Math.min(maxBytes, size);
+    if (take <= 0) return [];
+    const buffer = Buffer.alloc(take);
+    const read = readSync(fd, buffer, 0, take, size - take);
+    let lines = buffer.subarray(0, read).toString("utf8").split("\n");
+    if (take < size && lines.length > 1) lines = lines.slice(1);
+    return lines.filter((l) => l.trim()).slice(-maxLines);
+  } finally { closeSync(fd); }
+}
+
+/** Транскрипт сессии: projects/<папка проекта>/<id>.jsonl; имя папки не вычисляем — ищем. */
+export function findTranscript(projectsRoot, sessionId) {
+  if (!sessionId || !existsSync(projectsRoot)) return null;
+  for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const file = join(projectsRoot, entry.name, `${sessionId}.jsonl`);
+    if (existsSync(file)) return file;
+  }
+  return null;
+}
+
+/**
+ * Вход восстановлен после разлогина: файл входа Claude (~/.claude/.credentials.json)
+ * записан позже, чем сессию оборвала ошибка входа. loginAt — время записи файла (мс или
+ * Date), stall — метка ошибки из транскрипта (ISO). Неизвестное время — «не восстановлен».
+ */
+export function loginRenewedAfter(stall, loginAt) {
+  const at = Date.parse(String(stall ?? ""));
+  const login = loginAt instanceof Date ? loginAt.getTime() : Number(loginAt);
+  return Number.isFinite(at) && Number.isFinite(login) && login > at;
+}
+
+/** Время записи файла входа Claude (мс) или null. Папка — CLAUDE_CONFIG_DIR или ~/.claude. */
+export function claudeLoginAt(env = process.env) {
+  const dir = String(env.CLAUDE_CONFIG_DIR ?? "").trim() || join(env.USERPROFILE || env.HOME || homedir(), ".claude");
+  try { return statSync(join(dir, ".credentials.json")).mtimeMs; } catch { return null; }
+}
+
+/**
+ * Будильник одного агента: перенос Resolve-AgentWakePlan (panel/agent-wake.ps1). Эпизод —
+ * непрерывная полоса сбоя: счётчик сбрасывается только когда агент ожил, иначе каждая
+ * новая ошибка обнуляла бы лимит и будильник крутился бы без конца (инцидент 08.2026).
+ * Разлогин не будится, пока вход не восстановлен: будить бесполезно, сессия упрётся в ту же
+ * стену. Вход восстановлен (loginAt позже ошибки) — будится как обычный обрыв, теми же
+ * попытками и паузой: иначе после нового входа агент так и стоял бы, забыв задачу.
+ */
+export function createWakePlan({ maxAttempts = 3, cooldownMs = 90_000 } = {}) {
+  let attempts = 0;
+  let last = null;
+  return {
+    /** "wake" — будить; иначе причина не будить: null (сбоя нет), auth, cooldown, exhausted. */
+    decide(activity, now, { loginAt = null } = {}) {
+      if (!activity?.stall) { attempts = 0; last = null; return null; }
+      if (activity.stallKind === "auth" && !loginRenewedAfter(activity.stall, loginAt)) return "auth";
+      if (attempts >= maxAttempts) return "exhausted";
+      if (last !== null && now - last < cooldownMs) return "cooldown";
+      return "wake";
+    },
+    /** Попытка засчитывается по факту, даже если ввод не удался: иначе крутилась бы вечно. */
+    attempted(now) { attempts++; last = now; return attempts; },
+    /** Ручной будильник: попыток не тратит, но пауза отсчитывается заново — иначе авто следом. */
+    touched(now) { last = now; },
+  };
+}

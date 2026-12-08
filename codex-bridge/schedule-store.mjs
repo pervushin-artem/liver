@@ -1,0 +1,197 @@
+// Хранилище расписаний агента: cron-задания, разовые пробуждения, замки дедупликации.
+//
+// ФАЙЛ, А НЕ БАЗА. В ТЗ агента написано «хранить в БД», но базы у панели нет и заводить
+// её ради десятка строк — лишний движок в обвязке, которая обязана просто работать.
+// Нужны ровно две гарантии, и обе даёт файловая система:
+//   * пережить перезапуск моста — обычный JSON на диске;
+//   * атомарный захват замка — O_EXCL при создании файла, атомарный на уровне ОС.
+// Запись идёт через временный файл + rename: оборванная на середине запись не оставит
+// половину расписания (rename атомарен, частично записанный tmp просто останется мусором).
+//
+// Изоляция по владельцу сделана сразу, хотя Codex-агент пока один: у каждой записи есть
+// `owner` (каталог состояния агента), и удаление чужого невозможно. Добавлять это потом,
+// когда агентов станет двое, значит переписывать хранилище на живых данных.
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+
+const EMPTY = { version: 1, crons: [], wakeups: [], locks: {} };
+
+export class ScheduleStore {
+  /** @param {string} dir каталог состояния агента (там же state.json моста) */
+  constructor(dir) {
+    this.dir = dir;
+    this.file = join(dir, "schedule.json");
+    this.locksDir = join(dir, "schedule-locks");
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    if (!existsSync(this.locksDir)) mkdirSync(this.locksDir, { recursive: true });
+  }
+
+  read() {
+    try {
+      const parsed = JSON.parse(readFileSync(this.file, "utf8"));
+      return {
+        version: 1,
+        crons: Array.isArray(parsed.crons) ? parsed.crons : [],
+        wakeups: Array.isArray(parsed.wakeups) ? parsed.wakeups : [],
+        locks: parsed.locks && typeof parsed.locks === "object" ? parsed.locks : {},
+      };
+    } catch (error) {
+      // Нет файла — первый запуск. Битый файл — тоже начинаем с чистого, но ГРОМКО:
+      // молча потерянное расписание выглядит как «агент больше не просыпается».
+      if (error?.code !== "ENOENT") console.error(`[schedule] файл расписаний повреждён, начинаю заново: ${error}`);
+      return structuredClone(EMPTY);
+    }
+  }
+
+  write(data) {
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+    renameSync(tmp, this.file);
+  }
+
+  /** Имя файла-замка из произвольного ключа.
+   *
+   *  Ключи дедупликации выглядят как `missing-covers:2026-08-20:Europe/Moscow`, а
+   *  Windows не принимает в имени файла `:` (разделитель NTFS-потока) и `/`. Поймано
+   *  прогоном теста: захват падал ENOENT ещё до того, как замок кому-то помешал.
+   *  Чистим запрещённое и дописываем короткий хеш ИСХОДНОГО ключа — иначе два разных
+   *  ключа, схлопнувшись в одинаковое имя, молча делили бы один замок. */
+  lockPath(key) {
+    const raw = String(key);
+    const readable = raw.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 120);
+    const digest = createHash("sha256").update(raw).digest("hex").slice(0, 12);
+    return join(this.locksDir, `${readable}.${digest}.lock`);
+  }
+
+  /** Атомарный захват на сутки-ключ. true — захватил я, false — уже держит кто-то. */
+  acquireLock(key, { ttlSeconds = 6 * 60 * 60 } = {}) {
+    const path = this.lockPath(key);
+    try {
+      // 'wx' = O_CREAT|O_EXCL: если файл уже есть, ОС откажет. Именно это делает
+      // проверку и захват ОДНОЙ операцией — «проверил, потом создал» пропустил бы
+      // второй будильник в щель между двумя действиями.
+      const fd = openSync(path, "wx");
+      writeFileSync(fd, JSON.stringify({ key, at: new Date().toISOString() }), "utf8");
+      closeSync(fd);
+      return true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      // Протухший замок от упавшего процесса не должен держать задачу вечно.
+      try {
+        const held = JSON.parse(readFileSync(path, "utf8"));
+        const age = (Date.now() - new Date(held.at).getTime()) / 1000;
+        if (age > ttlSeconds) {
+          unlinkSync(path);
+          return this.acquireLock(key, { ttlSeconds });
+        }
+      } catch {
+        // Замок нечитаем — считаем занятым: лучше пропустить тик, чем сделать работу дважды.
+      }
+      return false;
+    }
+  }
+
+  releaseLock(key) {
+    try {
+      unlinkSync(this.lockPath(key));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  addCron({ owner, expression, timezone, prompt, idempotencyKey, dedupeKey, nextRunAt, expiresAt }) {
+    const data = this.read();
+    // Идемпотентность: повтор того же запроса возвращает уже созданное задание, а не
+    // плодит близнеца. Иначе агент, не получивший ответа из-за обрыва, задвоил бы расписание.
+    if (idempotencyKey) {
+      const existing = data.crons.find((c) => c.owner === owner && c.idempotencyKey === idempotencyKey);
+      if (existing) return { job: existing, created: false };
+    }
+    const job = {
+      jobId: randomUUID(),
+      owner,
+      expression,
+      timezone,
+      prompt,
+      idempotencyKey: idempotencyKey || null,
+      dedupeKey: dedupeKey || null,
+      createdAt: new Date().toISOString(),
+      nextRunAt,
+      expiresAt,
+      lastRunAt: null,
+    };
+    data.crons.push(job);
+    this.write(data);
+    return { job, created: true };
+  }
+
+  removeCron({ owner, jobId }) {
+    const data = this.read();
+    const index = data.crons.findIndex((c) => c.jobId === jobId && c.owner === owner);
+    if (index < 0) return false;
+    data.crons.splice(index, 1);
+    this.write(data);
+    return true;
+  }
+
+  listCrons(owner) {
+    return this.read().crons.filter((c) => c.owner === owner);
+  }
+
+  addWakeup({ owner, prompt, runAt, idempotencyKey, dedupeKey }) {
+    const data = this.read();
+    if (idempotencyKey) {
+      const existing = data.wakeups.find((w) => w.owner === owner && w.idempotencyKey === idempotencyKey);
+      if (existing) return { wakeup: existing, created: false };
+    }
+    const wakeup = {
+      wakeupId: randomUUID(),
+      owner,
+      prompt,
+      runAt,
+      idempotencyKey: idempotencyKey || null,
+      dedupeKey: dedupeKey || null,
+      createdAt: new Date().toISOString(),
+    };
+    data.wakeups.push(wakeup);
+    this.write(data);
+    return { wakeup, created: true };
+  }
+
+  removeWakeup({ owner, wakeupId }) {
+    const data = this.read();
+    const index = data.wakeups.findIndex((w) => w.wakeupId === wakeupId && w.owner === owner);
+    if (index < 0) return false;
+    data.wakeups.splice(index, 1);
+    this.write(data);
+    return true;
+  }
+
+  listWakeups(owner) {
+    return this.read().wakeups.filter((w) => w.owner === owner);
+  }
+
+  /** Что пора запускать на момент `now`: просроченные cron-тики и разовые пробуждения. */
+  due(now = new Date()) {
+    const data = this.read();
+    const moment = now.getTime();
+    return {
+      crons: data.crons.filter((c) => new Date(c.nextRunAt).getTime() <= moment),
+      wakeups: data.wakeups.filter((w) => new Date(w.runAt).getTime() <= moment),
+      expired: data.crons.filter((c) => c.expiresAt && new Date(c.expiresAt).getTime() <= moment),
+    };
+  }
+
+  /** Отметить состоявшийся тик и назначить следующий (или снять задание по TTL). */
+  markCronRun({ jobId, nextRunAt, lastRunAt = new Date().toISOString() }) {
+    const data = this.read();
+    const job = data.crons.find((c) => c.jobId === jobId);
+    if (!job) return null;
+    job.lastRunAt = lastRunAt;
+    job.nextRunAt = nextRunAt;
+    this.write(data);
+    return job;
+  }
+}

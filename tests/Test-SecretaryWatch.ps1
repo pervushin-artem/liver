@@ -1,0 +1,243 @@
+﻿# Сторож секретарей — исполнением, а не чтением.
+#
+# Инцидент 01.11.2026: окно Windows Terminal закрылось вместе со службой секретаря, и
+# она пролежала больше суток — супервизор поднимал секретарей только при своём старте.
+# Здесь каждое правило сторожа проверяется отдельно, и каждое краснеет по существу:
+# упавший поднимается, остановленный оператором — нет, неодобренный — нет, выдержка
+# растёт 1-5-15 минут, после трёх подъёмов за час сторож сдаётся вслух.
+#
+# Вторая половина — связка с настоящим кодом панели: Invoke-SecretaryWatch и действия
+# «Остановить»/«Запустить» достаются из launch-all.ps1 разбором AST (файл целиком
+# подключать нельзя — он поднимает агентов) и выполняются с подменённым запуском.
+$panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
+. (Join-Path $panelDir 'secretary-watch.ps1')
+. (Join-Path $panelDir 'i18n.ps1')   # тексты уведомлений супервизора
+# Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
+Set-PanelLanguageOverride 'ru'
+
+$failed = 0
+$passed = 0
+
+function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
+    if ($Condition) {
+        $script:passed++
+        Write-Host ("  OK   {0}" -f $Name) -ForegroundColor Green
+    }
+    else {
+        $script:failed++
+        Write-Host ("  ПРОВАЛ {0}{1}" -f $Name, $(if ($Details) { ": $Details" } else { '' })) -ForegroundColor Red
+    }
+}
+
+function New-Row([string]$Dir, [int]$ProcId = 0, [string]$State = 'crashed', [bool]$Stopped = $false) {
+    return [pscustomobject]@{ Kind = 'secretary'; Dir = $Dir; Бот = (Split-Path $Dir -Leaf); ProcessId = $ProcId; StateCode = $State; OperatorStopped = $Stopped; Disabled = $false }
+}
+
+$t0 = Get-Date '2026-11-01T03:23:16'
+function At([double]$Minutes) { return $t0.AddMinutes($Minutes) }
+function Plan($Row, $State, [double]$Minutes) { return (Resolve-SecretaryRevivePlan -Rows @($Row) -State $State -Now (At $Minutes)) }
+
+Write-Host 'Упавший секретарь поднимается:' -ForegroundColor Cyan
+$state = @{}
+$plan = Plan (New-Row 'sec') $state 0
+Assert-True 'в момент обнаружения — ещё не поднимаем (выдержка 1 мин)' ($plan.Revive.Count -eq 0)
+Assert-True 'причина — выдержка, первая попытка' (@($plan.Skipped | Where-Object { $_.Reason -eq 'backoff' -and $_.Attempt -eq 1 }).Count -eq 1)
+$plan = Plan (New-Row 'sec') $state 1
+Assert-True 'через минуту — поднимаем' ($plan.Revive.Count -eq 1)
+Assert-True 'попытка засчитана' ((Set-SecretaryRevived -State $state -Dir 'sec' -Now (At 1)) -eq 1)
+$plan = Plan (New-Row 'sec' 4242 'online') $state 2
+Assert-True 'ожил — сторож сообщает «поднят»' ($plan.Recovered.Count -eq 1 -and $plan.Recovered[0].DownSince -eq (At 0))
+$plan = Plan (New-Row 'sec' 4242 'online') $state 3
+Assert-True '«поднят» сообщается один раз' ($plan.Recovered.Count -eq 0)
+$plan = Plan (New-Row 'sec' 0 'starting') $state 3
+Assert-True 'вкладка уже открыта («запускается») — второй не поднимаем' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'starting')
+
+Write-Host 'Остановленный оператором не поднимается:' -ForegroundColor Cyan
+$state = @{}
+foreach ($minute in 0, 1, 5, 30, 120) {
+    $plan = Plan (New-Row 'sec' 0 'stopped' $true) $state $minute
+    if ($plan.Revive.Count) { break }
+}
+Assert-True 'за два часа ни одного подъёма' ($plan.Revive.Count -eq 0)
+Assert-True 'причина названа' ($plan.Skipped[0].Reason -eq 'operator-stop')
+Assert-True 'и сторож его не помнит' ($state.Count -eq 0)
+
+Write-Host 'Отметка оператора живёт на диске:' -ForegroundColor Cyan
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("sec-watch-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $dir | Out-Null
+try {
+    Assert-True 'без отметки — не остановлен' (-not (Test-SecretaryOperatorStop $dir))
+    Set-SecretaryOperatorStop $dir $t0
+    Assert-True '«Остановить» — отметка есть' (Test-SecretaryOperatorStop $dir)
+    $body = [IO.File]::ReadAllBytes((Get-SecretaryStopMarkerPath $dir))
+    Assert-True 'отметка без BOM и читается JSON' ($body[0] -eq [byte][char]'{' -and ((Get-Content -LiteralPath (Get-SecretaryStopMarkerPath $dir) -Raw | ConvertFrom-Json).by -eq 'operator'))
+    Clear-SecretaryOperatorStop $dir
+    Assert-True '«Запустить» — отметки нет' (-not (Test-SecretaryOperatorStop $dir))
+    Clear-SecretaryOperatorStop $dir
+    Assert-True 'снять отсутствующую — не ошибка' (-not (Test-SecretaryOperatorStop $dir))
+}
+finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+
+Write-Host 'Неодобренный доступ — не поднимаем:' -ForegroundColor Cyan
+$state = @{}
+foreach ($minute in 0, 1, 5, 20) { $plan = Plan (New-Row 'sec' 0 'access-blocked') $state $minute }
+Assert-True 'ни одного подъёма' ($plan.Revive.Count -eq 0)
+Assert-True 'причина — доступ' ($plan.Skipped[0].Reason -eq 'access')
+Assert-True 'попытки не тратятся' (-not $state['sec'] -or @($state['sec'].Restarts).Count -eq 0)
+
+Write-Host 'Выключенный — не поднимаем:' -ForegroundColor Cyan
+$state = @{}
+$row = New-Row 'sec'; $row.Disabled = $true
+$plan = Plan $row $state 30
+Assert-True 'выключенный не поднимается' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'disabled')
+
+Write-Host 'Выдержка 1-5-15 и отказ после трёх подъёмов за час:' -ForegroundColor Cyan
+# Служба падает сразу после каждого подъёма. Минута за минутой — когда сторож поднимает?
+$state = @{}
+$revivedAt = @()
+$gaveUpAt = @()
+$alive = $false
+for ($minute = 0; $minute -le 59; $minute++) {
+    # Поднятая служба живёт одну минуту и падает снова.
+    $row = $(if ($alive) { New-Row 'sec' 4242 'online' } else { New-Row 'sec' })
+    $alive = $false
+    $plan = Plan $row $state $minute
+    foreach ($r in $plan.Revive) { Set-SecretaryRevived -State $state -Dir 'sec' -Now (At $minute) | Out-Null; $revivedAt += $minute; $alive = $true }
+    if ($plan.GaveUp.Count) { $gaveUpAt += $minute }
+}
+# Служба живёт минуту, смерть замечается на следующей: 0 → 1; 3 → 8; 10 → 25.
+Assert-True 'подъёмы на 1-й, 8-й и 25-й минуте (1, 5, 15 после каждой смерти)' (($revivedAt -join ',') -eq '1,8,25') ("подъёмы: {0}" -f ($revivedAt -join ','))
+Assert-True 'сдался ровно один раз — на следующей смерти' (($gaveUpAt -join ',') -eq '27') ("сдался: {0}" -f ($gaveUpAt -join ','))
+Assert-True 'сдавшийся виден как «ПАДАЕТ»' (Test-SecretaryWatchGaveUp $state 'sec')
+$plan = Plan (New-Row 'sec') $state 59
+Assert-True 'до конца часа больше не поднимаем' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'exhausted')
+# Через час после первого подъёма он выпадает из окна — сторож пробует снова.
+$plan = Plan (New-Row 'sec') $state 61.5
+Assert-True 'окно в час прошло — снова поднимаем' ($plan.Revive.Count -eq 1) ("причина: {0}" -f (@($plan.Skipped | ForEach-Object Reason) -join ','))
+
+Write-Host 'Подъём, после которого служба не ожила, — тоже падение:' -ForegroundColor Cyan
+$state = @{}
+$plan = Plan (New-Row 'sec') $state 0
+$plan = Plan (New-Row 'sec') $state 1
+Set-SecretaryRevived -State $state -Dir 'sec' -Now (At 1) | Out-Null
+$plan = Plan (New-Row 'sec' 0 'starting') $state 2
+$plan = Plan (New-Row 'sec') $state 3.5   # вкладка закрылась, служба так и не встала
+Assert-True 'вторая попытка не сразу, а через 5 мин' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'backoff' -and $plan.Skipped[0].Attempt -eq 2)
+$plan = Plan (New-Row 'sec') $state 8.5
+Assert-True 'через 5 мин — вторая' ($plan.Revive.Count -eq 1)
+
+Write-Host 'Редкие падения не копятся:' -ForegroundColor Cyan
+$state = @{}
+$count = 0
+foreach ($hour in 0..5) {
+    $base = $hour * 90
+    Plan (New-Row 'sec') $state $base | Out-Null
+    $plan = Plan (New-Row 'sec') $state ($base + 1)
+    if ($plan.Revive.Count) { Set-SecretaryRevived -State $state -Dir 'sec' -Now (At ($base + 1)) | Out-Null; $count++ }
+    Plan (New-Row 'sec' 4242 'online') $state ($base + 2) | Out-Null
+}
+Assert-True 'шесть падений раз в полтора часа — шесть подъёмов' ($count -eq 6) ("подъёмов: {0}" -f $count)
+
+# --- Связка с настоящим кодом панели --------------------------------------------
+Write-Host 'Панель: Invoke-SecretaryWatch и действия пульта:' -ForegroundColor Cyan
+$launchAll = Join-Path $panelDir 'launch-all.ps1'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
+foreach ($name in @('Invoke-SecretaryWatch', 'Write-SupervisorLog', 'Set-SecretaryOperatorIntent', 'Invoke-PanelAction', 'New-PanelActionResult', 'Test-RowAlive')) {
+    $fn = $ast.Find({ param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true)
+    if (-not $fn) { throw "в launch-all.ps1 не найдена функция $name — тест устарел вместе с панелью" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+
+$runtime = Join-Path ([IO.Path]::GetTempPath()) ("sec-watch-rt-" + [guid]::NewGuid())
+$secDir = Join-Path $runtime 'sec-main'
+New-Item -ItemType Directory -Path $secDir -Force | Out-Null
+function Get-PanelRuntimeDir { return $runtime }
+$script:started = @()
+$script:stopped = @()
+$script:liveCopy = $false
+$script:lockHeld = $false
+$script:startFails = $false
+function Start-AgentFromRow($Row) { if ($script:startFails) { throw 'вкладка не открылась' }; $script:started += [string]$Row.Dir }
+function Stop-AgentFromRow($Row) { $script:stopped += [string]$Row.Dir }
+function Get-SecretaryProcess([string]$AgentDir) { if ($script:liveCopy) { return [pscustomobject]@{ ProcessId = 999 } } }
+function Test-AgentInstanceLockHeld([string]$StateDir) { return $script:lockHeld }
+$script:panelActions = [pscustomobject]@{ Actions = @(
+    [pscustomobject]@{ id = 'start'; scope = 'agent' }, [pscustomobject]@{ id = 'stop'; scope = 'agent' },
+    [pscustomobject]@{ id = 'stop-all'; scope = 'fleet' }) }
+$script:sleepEnabled = $false
+$script:secretaryWatch = @{}
+$secretaryReviveMax = 3
+
+function New-PanelRow([int]$ProcId = 0, [string]$State = 'crashed') {
+    $row = New-Row $secDir $ProcId $State (Test-SecretaryOperatorStop $secDir)
+    $row | Add-Member -NotePropertyName Провайдер -NotePropertyValue 'Секретарь'
+    return $row
+}
+function Invoke-WatchAt([object]$Row, [double]$Minutes) {
+    # Сторож берёт время из Get-Date: подменяем его на время сценария.
+    $script:fakeNow = At $Minutes
+    return (Invoke-SecretaryWatch @($Row))
+}
+function Get-Date { param([Parameter(ValueFromRemainingArguments = $true)]$Rest) if ($script:fakeNow -and -not $Rest) { return $script:fakeNow }; Microsoft.PowerShell.Utility\Get-Date @Rest }
+
+try {
+    # Упал — поднят.
+    $script:fakeNow = $null
+    Invoke-WatchAt (New-PanelRow) 0 | Out-Null
+    $notice = Invoke-WatchAt (New-PanelRow) 1
+    Assert-True 'упавший поднят настоящим путём «Запустить»' (($script:started -join ',') -eq $secDir)
+    Assert-True 'в уведомлении — попытка 1/3' ($notice -like '*поднимаю (попытка 1/3)*') $notice
+    $notice = Invoke-WatchAt (New-PanelRow 4242 'online') 2
+    Assert-True 'ожил — «упал в 03:23 и поднят в 03:25»' ($notice -like '*упал в 03:23 и поднят в 03:25*') $notice
+    $log = [IO.File]::ReadAllText((Join-Path $runtime 'supervisor.log'))
+    Assert-True 'оба события — в журнале супервизора' ($log -like '*поднимаю (попытка 1/3)*' -and $log -like '*поднят в 03:25*') $log
+
+    # Живая копия или держатель замка — второй экземпляр не поднимаем.
+    $script:started = @(); $script:secretaryWatch = @{}
+    $script:liveCopy = $true
+    Invoke-WatchAt (New-PanelRow) 10 | Out-Null
+    Invoke-WatchAt (New-PanelRow) 12 | Out-Null
+    $script:liveCopy = $false; $script:lockHeld = $true
+    Invoke-WatchAt (New-PanelRow) 14 | Out-Null
+    Assert-True 'при живой копии или замке не поднимает' ($script:started.Count -eq 0)
+    Assert-True 'и попытки на это не тратит' (@($script:secretaryWatch[$secDir].Restarts).Count -eq 0)
+    $script:lockHeld = $false
+
+    # Отказ запуска — попытка засчитана, отказ назван.
+    $script:startFails = $true
+    $notice = Invoke-WatchAt (New-PanelRow) 15
+    Assert-True 'отказ запуска назван и засчитан' ($notice -like '*поднять не удалось (попытка 1/3): вкладка не открылась*') $notice
+    $script:startFails = $false
+
+    # «Остановить» оператора: отметка на диске, сторож молчит.
+    $script:secretaryWatch = @{}; $script:started = @()
+    $result = Invoke-PanelAction 'stop' (New-PanelRow 4242 'online') '' @()
+    Assert-True '«Остановить» пишет отметку и гасит службу' ($result.Ok -and (Test-SecretaryOperatorStop $secDir) -and ($script:stopped -contains $secDir))
+    foreach ($minute in 20, 21, 30, 60) { Invoke-WatchAt (New-PanelRow 0 'stopped') $minute | Out-Null }
+    Assert-True 'остановленного сторож не поднимает' ($script:started.Count -eq 0)
+    $result = Invoke-PanelAction 'start' (New-PanelRow 0 'stopped') '' @()
+    Assert-True '«Запустить» снимает отметку' ($result.Ok -and -not (Test-SecretaryOperatorStop $secDir) -and $script:started.Count -eq 1)
+    $result = Invoke-PanelAction 'stop-all' $null '' @((New-PanelRow 4242 'online'))
+    Assert-True '«Остановить всех» — тоже решение оператора' ($result.Ok -and (Test-SecretaryOperatorStop $secDir))
+    Clear-SecretaryOperatorStop $secDir
+
+    # Сдавшийся сторож и «Запустить» после починки: счёт обнуляется.
+    $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1), (At 2), (At 3)); AwaitingUp = $false; GaveUp = $true } }
+    $result = Invoke-PanelAction 'start' (New-PanelRow 0 'crash-loop') '' @()
+    Assert-True '«Запустить» на «ПАДАЕТ» обнуляет счёт сторожа' ($result.Ok -and -not $script:secretaryWatch.ContainsKey($secDir))
+
+    # Агент Claude: «Остановить» отметку секретаря не пишет.
+    $claude = [pscustomobject]@{ Kind = 'claude'; Провайдер = 'Claude'; Бот = 'x'; Dir = $secDir; ProcessId = 7 }
+    Invoke-PanelAction 'stop' $claude '' @() | Out-Null
+    Assert-True 'остановка Claude не пишет отметку секретаря' (-not (Test-SecretaryOperatorStop $secDir))
+}
+finally {
+    Remove-Item Function:\Get-Date -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $runtime -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host ''
+Write-Host ("Пройдено: {0}, провалено: {1}" -f $passed, $failed) -ForegroundColor $(if ($failed) { 'Red' } else { 'Green' })
+if ($failed) { exit 1 }

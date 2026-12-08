@@ -1,0 +1,134 @@
+﻿# Сторож секретарей: упавшую службу супервизор поднимает сам, остановленную оператором — нет.
+#
+# Инцидент 01.11.2026: в 03:23 Windows закрыла окно Windows Terminal целиком (контейнер
+# AppX пакета терминала уничтожен в 03:23:16, рядом — перезапуск службы AppX и шторм
+# исправленных аппаратных ошибок WHEA). Вместе с окном умерли лаунчер и мост секретаря.
+# Агента Claude в таком случае поднимает сообщение (сон), а секретаря — ничто: супервизор
+# поднимал секретарей только при своём старте. Секретарь пролежал больше суток, веб-панель
+# показывала «закрыт», и это выглядело как штатное состояние.
+#
+# Здесь — только решения и отметка «остановлен оператором». Запуск делает вызывающий
+# (launch-all.ps1, Invoke-SecretaryWatch) тем же путём, что кнопка «Запустить»: замок
+# экземпляра, сверка доступа, вкладка с лаунчером. Решение вынесено ради проверки
+# исполнением: launch-all.ps1 при загрузке поднимает агентов.
+#
+# Политика (по образцу будильника agent-wake.ps1):
+#   - выдержка перед подъёмом растёт: 1, 5, 15 минут от момента, когда смерть замечена;
+#   - третий подъём за час — последний: следующая смерть в том же часе останавливает
+#     сторожа, строка становится «ПАДАЕТ» и зовёт человека. Бесконечный цикл подъёмов
+#     падающей службы прятал бы поломку за видимостью работы;
+#   - «Остановить» оператора пишет отметку на диск: такую службу не поднимает ни сторож,
+#     ни старт супервизора. Снимает отметку «Запустить» (или «Перезапустить»).
+
+# Отметка живёт в каталоге состояния секретаря, а не в памяти супервизора: решение
+# оператора обязано пережить перезапуск супервизора, иначе первый же старт поднял бы
+# секретаря, которого остановили намеренно.
+function Get-SecretaryStopMarkerPath([string]$Dir) { return (Join-Path $Dir 'operator-stop.json') }
+
+function Test-SecretaryOperatorStop([string]$Dir) {
+    if (-not $Dir) { return $false }
+    return [IO.File]::Exists((Get-SecretaryStopMarkerPath $Dir))
+}
+
+function Set-SecretaryOperatorStop([string]$Dir, [datetime]$Now = (Get-Date)) {
+    $body = ConvertTo-Json -Compress -InputObject ([ordered]@{ stoppedAt = $Now.ToString('o'); by = 'operator' })
+    [IO.File]::WriteAllText((Get-SecretaryStopMarkerPath $Dir), $body, (New-Object Text.UTF8Encoding $false))
+}
+
+function Clear-SecretaryOperatorStop([string]$Dir) {
+    $path = Get-SecretaryStopMarkerPath $Dir
+    if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+}
+
+# Сдался ли сторож по этому секретарю: строка тогда «ПАДАЕТ», а не «упал».
+# Неживой секретарь без отметки оператора по определению упал: он не спит никогда.
+function Test-SecretaryWatchGaveUp([hashtable]$State, [string]$Dir) {
+    $entry = $State[$Dir]
+    return [bool]($entry -and $entry.GaveUp)
+}
+
+function Reset-SecretaryWatch([hashtable]$State, [string]$Dir) {
+    if ($State.ContainsKey($Dir)) { $State.Remove($Dir) }
+}
+
+function Resolve-SecretaryRevivePlan {
+    <#
+    .SYNOPSIS
+    Кого из секретарей поднимать на этом тике. Мутирует $State, возвращает решение.
+
+    .DESCRIPTION
+    Строка: Dir, ProcessId (>0 — служба жива), StateCode, OperatorStopped, Disabled.
+
+    .OUTPUTS
+    Revive — строки к подъёму; GaveUp — кто сдался ИМЕННО на этом тике (для журнала,
+    один раз); Recovered — кто снова жив после подъёма сторожем; Skipped — остальные
+    неживые с причиной.
+    #>
+    param(
+        [object[]]$Rows,
+        [hashtable]$State,
+        [datetime]$Now,
+        [int[]]$BackoffMinutes = @(1, 5, 15),
+        [int]$MaxRestarts = 3,
+        [int]$WindowMinutes = 60
+    )
+
+    $revive = @(); $gaveUp = @(); $recovered = @(); $skipped = @()
+    foreach ($row in @($Rows)) {
+        $dir = [string]$row.Dir
+        if (-not $dir) { continue }
+        # Имя локальной переменной не совпадает с параметром $State (PowerShell не
+        # различает регистр — см. agent-wake.ps1).
+        $entry = $State[$dir]
+
+        if ([int]$row.ProcessId -gt 0) {
+            if ($entry) {
+                if ($entry.AwaitingUp) { $recovered += [pscustomobject]@{ Row = $row; DownSince = $entry.DownSince } }
+                $entry.DownSince = $null
+                $entry.AwaitingUp = $false
+                $entry.GaveUp = $false
+            }
+            continue
+        }
+
+        # Решение оператора сильнее сторожа: остановленного не поднимаем и не помним.
+        if ($row.OperatorStopped) { Reset-SecretaryWatch $State $dir; $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'operator-stop' }; continue }
+        if ($row.Disabled) { Reset-SecretaryWatch $State $dir; $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'disabled' }; continue }
+        # Лаунчер такого не поднимет; подъём не засчитывается, отсчёт выдержки идёт.
+        if ([string]$row.StateCode -eq 'access-blocked') { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'access' }; continue }
+        # Вкладка уже открыта (кнопкой, стартом или прошлым подъёмом) — ждём её.
+        if ([string]$row.StateCode -eq 'starting') { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'starting' }; continue }
+
+        if (-not $entry) {
+            $entry = [pscustomobject]@{ DownSince = $null; Restarts = @(); AwaitingUp = $false; GaveUp = $false }
+            $State[$dir] = $entry
+        }
+        # Подъём, после которого служба так и не ожила, — тоже падение: отсчёт заново.
+        if (-not $entry.DownSince -or $entry.AwaitingUp) { $entry.DownSince = $Now; $entry.AwaitingUp = $false }
+        $entry.Restarts = @($entry.Restarts | Where-Object { ($Now - $_).TotalMinutes -lt $WindowMinutes })
+
+        $done = $entry.Restarts.Count
+        if ($done -ge $MaxRestarts) {
+            if (-not $entry.GaveUp) { $entry.GaveUp = $true; $gaveUp += $row }
+            $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'exhausted' }
+            continue
+        }
+        $wait = $BackoffMinutes[[Math]::Min($done, $BackoffMinutes.Count - 1)]
+        if (($Now - $entry.DownSince).TotalMinutes -lt $wait) {
+            $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'backoff'; Attempt = $done + 1; DueAt = $entry.DownSince.AddMinutes($wait) }
+            continue
+        }
+        $revive += $row
+    }
+    return [pscustomobject]@{ Revive = @($revive); GaveUp = @($gaveUp); Recovered = @($recovered); Skipped = @($skipped) }
+}
+
+# Подъём засчитывается по факту попытки, а не по успеху: иначе подъём, который каждый
+# раз отказывает, крутился бы вечно (тот же урок, что Set-WakeAttempted).
+function Set-SecretaryRevived([hashtable]$State, [string]$Dir, [datetime]$Now) {
+    $entry = $State[$Dir]
+    if (-not $entry) { return 0 }
+    $entry.Restarts = @($entry.Restarts) + $Now
+    $entry.AwaitingUp = $true
+    return @($entry.Restarts).Count
+}

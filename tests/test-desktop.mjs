@@ -1,0 +1,228 @@
+// Программа Liver (desktop/): ссылка входа от open.mjs, запасной Node, меню трея и правки,
+// куда пускать переходы окна, вход заново, значок запуска и закрытие программы
+// (install/install-desktop.mjs). Без Electron: проверяются модули, которые он только вызывает;
+// само окно — в tests/test-desktop-e2e.mjs.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { translator } from "../console-core/i18n.mjs";
+import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { nodeCommand, panelLoginUrl, parseLoginUrl } from "../desktop/panel-link.mjs";
+import {
+  QUIT_PATH, RELOGIN_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, trayTemplate,
+} from "../desktop/tray-menu.mjs";
+import { closeDesktopApp, desktopAppPids, electronBinary, launcherPlan } from "../install/install-desktop.mjs";
+
+const source = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
+const ru = translator("ru");
+const en = translator("en");
+
+test("ссылка входа — только адрес панели на петле, последняя в выводе", () => {
+  assert.equal(parseLoginUrl("лишнее\nhttp://127.0.0.1:4310/login?code=abc_-9\n"), "http://127.0.0.1:4310/login?code=abc_-9");
+  assert.equal(parseLoginUrl("http://evil.example/login?code=a"), null);
+  assert.equal(parseLoginUrl("http://127.0.0.1:4310/login?code=a b"), null);
+  assert.equal(parseLoginUrl(""), null);
+});
+
+function fakeRepo(body) {
+  const repo = mkdtempSync(join(tmpdir(), "desktop-"));
+  mkdirSync(join(repo, "web-panel"));
+  writeFileSync(join(repo, "web-panel", "open.mjs"), body);
+  return repo;
+}
+
+test("панель отдаёт ссылку — она и открывается; без ссылки — понятная ошибка на языке панели", async () => {
+  const ok = fakeRepo('if (!process.argv.includes("--print-url")) process.exit(3); console.log("http://127.0.0.1:4310/login?code=xyz");');
+  const bad = fakeRepo('console.error("На порту отвечает не панель"); process.exit(1);');
+  const silent = fakeRepo("process.exit(4);");
+  const home = mkdtempSync(join(tmpdir(), "desktop-home-"));
+  try {
+    const env = { ...process.env, LIVER_NODE: process.execPath, AGENT_CONSOLE_HOME: home };
+    assert.equal(await panelLoginUrl({ repo: ok, env }), "http://127.0.0.1:4310/login?code=xyz");
+    await assert.rejects(panelLoginUrl({ repo: bad, env }), /не панель/);
+    await assert.rejects(panelLoginUrl({ repo: silent, env }), /^Error: open\.mjs exited with code 4/, "язык не выбран — по-английски");
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ language: "ru" }));
+    await assert.rejects(panelLoginUrl({ repo: silent, env }), /open\.mjs завершился с кодом 4/);
+    // Нет системного Node — запасной вариант: сам Electron в режиме Node.
+    const fallback = await panelLoginUrl({ repo: ok, env: { ...env, LIVER_NODE: "нет-такого-node-liver" }, electronPath: process.execPath });
+    assert.equal(fallback, "http://127.0.0.1:4310/login?code=xyz");
+    assert.deepEqual(nodeCommand({ electronPath: "e.exe", env: {} }), { program: "node", fallback: { program: "e.exe", env: { ELECTRON_RUN_AS_NODE: "1" } } });
+  } finally {
+    for (const dir of [ok, bad, silent, home]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ELECTRON_RUN_AS_NODE не доходит до программы Liver: только детям-Node, когда сама — Electron", async () => {
+  const leaked = { PATH: "x", ELECTRON_RUN_AS_NODE: "1" };
+  assert.deepEqual(desktopAppEnv(leaked), { PATH: "x" });
+  assert.deepEqual(nodeChildEnv(leaked, { electron: false }), { PATH: "x" }, "под настоящим Node переменная лишняя");
+  assert.deepEqual(nodeChildEnv({ PATH: "x" }, { electron: true }), { PATH: "x", ELECTRON_RUN_AS_NODE: "1" }, "сервер на Electron без системного Node");
+  const { openDesktopApp, startServerProcess } = await import("../web-panel/open.mjs");
+  const calls = [];
+  const spawnImpl = (program, args, options) => { calls.push({ program, args, options }); return { unref() {} }; };
+  openDesktopApp({ platform: "linux", spawnImpl, env: leaked });
+  assert.equal(calls[0].options.env.ELECTRON_RUN_AS_NODE, undefined, "окно запускается окном, а не Node");
+  startServerProcess(leaked, { spawnImpl });
+  assert.equal(calls[1].program, process.execPath);
+  assert.equal(calls[1].options.env.ELECTRON_RUN_AS_NODE, undefined, "тесты идут под Node — переменная убрана");
+  // Все запуски процессов Node этой программы и Electron — через эти функции.
+  assert.match(source("web-panel/server.mjs"), /"restart\.mjs"\), "--wait-pid", String\(process\.pid\)\], \{[^}]*env: nodeChildEnv\(\) \}/);
+  assert.match(source("console-core/supervisor.mjs"), /env: nodeChildEnv\(scrubbedEnv\(env\)\)/);
+  assert.match(source("console-core/supervisor.mjs"), /windowsPowerShellEnv\(desktopAppEnv\(scrubbedEnv\(env\)\)\)/);
+});
+
+test("меню трея: открыть, обновить, закрыть — на языке панели; автозапуска нет", () => {
+  const calls = [];
+  const actions = { open: () => calls.push("open"), reload: () => calls.push("reload"), quit: () => calls.push("quit") };
+  const items = trayTemplate(actions, ru).filter((i) => i.label);
+  assert.deepEqual(items.map((i) => i.label), ["Открыть панель", "Обновить окно", "Закрыть программу (агенты продолжат работать)"]);
+  assert.deepEqual(trayTemplate(actions, en).filter((i) => i.label).map((i) => i.label), ["Open panel", "Reload window", "Close the app (agents keep running)"]);
+  for (const item of items) item.click();
+  assert.deepEqual(calls, ["open", "reload", "quit"]);
+});
+
+test("правка: меню программы на macOS (Cmd+C/V, «Завершить»), меню правой кнопки — везде", () => {
+  assert.deepEqual(appMenuTemplate("darwin"), [{ role: "appMenu" }, { role: "editMenu" }]);
+  assert.equal(appMenuTemplate("win32"), null);
+  assert.equal(appMenuTemplate("linux"), null);
+  const roles = (params) => contextTemplate(params, en).filter((i) => i.role).map((i) => `${i.role}${i.enabled === false ? "-" : ""}`);
+  assert.deepEqual(roles({ isEditable: true, selectionText: "abc" }), ["cut", "copy", "paste", "selectAll"]);
+  assert.deepEqual(roles({ isEditable: true, selectionText: "" }), ["cut-", "copy-", "paste", "selectAll"]);
+  assert.deepEqual(roles({ isEditable: false, selectionText: "abc" }), ["copy", "selectAll"]);
+  assert.deepEqual(roles({ isEditable: false, selectionText: "" }), ["selectAll"]);
+  assert.deepEqual(contextTemplate({ isEditable: true, selectionText: "x" }, ru).filter((i) => i.label).map((i) => i.label), ["Вырезать", "Копировать", "Вставить", "Выделить всё"]);
+  const main = source("desktop/main.mjs");
+  assert.match(main, /contents\.on\("context-menu", \(_event, params\) => \{\s*Menu\.buildFromTemplate\(contextTemplate\(params, t\)\)\.popup/);
+  assert.match(main, /Menu\.setApplicationMenu\(menu \? Menu\.buildFromTemplate\(menu\) : null\)/);
+  assert.match(main, /app\.on\("before-quit", \(\) => \{ quitting = true; \}\)/, "macOS: Dock → «Завершить» и выход из системы закрывают окно");
+  // Консоль агента: Cmd+C на macOS — как Ctrl+C с выделением.
+  assert.match(source("web-panel/public/terminals.js"), /const copyKey = \(e\.ctrlKey \|\| \(mac && e\.metaKey\)\)/);
+});
+
+test("наружу — только https, http не на этот компьютер, tg и mailto; прочее молча нет", () => {
+  const origin = "http://127.0.0.1:4310";
+  for (const url of ["https://github.com/x", "http://example.com/a", "tg://resolve?domain=bot", "mailto:a@b.c"]) {
+    assert.equal(navigationAction(url, origin), "external", url);
+    assert.ok(externalUrl(url), url);
+  }
+  for (const url of ["file:///tmp/doc.pdf", "about:blank", "data:text/html,<b>x</b>", "javascript:alert(1)", "ms-settings:privacy", "vscode://x", "http://127.0.0.1:9999/", "http://localhost:3000/", "http://[::1]:80/", "не адрес"]) {
+    assert.equal(navigationAction(url, origin), "deny", url);
+    assert.equal(externalUrl(url), null, url);
+  }
+  assert.equal(navigationAction(`${origin}/#/disk`, origin), "panel");
+  assert.equal(navigationAction(`${origin}/#/disk`, null), "deny", "панель ещё не открыта — чужой адрес");
+  assert.equal(navigationAction(RETRY_URL, origin), "retry");
+  assert.equal(navigationAction(`${origin}${RELOGIN_PATH}`, origin), "relogin");
+  assert.equal(navigationAction(`${origin}${QUIT_PATH}`, origin), "quit");
+  const main = source("desktop/main.mjs");
+  assert.match(main, /setWindowOpenHandler\(\(\{ url \}\) => \{\s*const target = externalUrl\(url\);\s*if \(target\) shell\.openExternal\(target\);\s*return \{ action: "deny" \};/);
+  assert.doesNotMatch(main, /openExternal\(url\)/, "в браузер уходит только проверенный адрес");
+  // Подключение ChatGPT в программе — без пустого окна about:blank в браузере.
+  assert.match(source("web-panel/public/app.js"), /const tab = IN_LIVER_APP \? null : window\.open\("about:blank", "_blank"\);/);
+});
+
+test("сессия умерла — программа входит заново: второй запуск, ответ 401, перезапуск сервера", async () => {
+  const origin = "http://127.0.0.1:4310";
+  assert.equal(isReloginRequest(`${origin}${RELOGIN_PATH}`, origin), true);
+  assert.equal(isReloginRequest(`https://evil.example${RELOGIN_PATH}`, origin), false);
+  assert.equal(isReloginRequest(`http://127.0.0.1:9999${RELOGIN_PATH}`, origin), false, "другой порт — не панель");
+  const main = source("desktop/main.mjs");
+  assert.match(main, /app\.on\("second-instance", \(\) => \{ show\(\); load\(\); \}\)/, "ярлык «Liver» при открытой программе — свежий вход");
+  assert.match(main, /else if \(action === "relogin"\) relogin\(\);/);
+  const app = source("web-panel/public/app.js");
+  assert.ok(app.includes(`location.assign("${RELOGIN_PATH}")`), "страница просит войти заново тем же адресом");
+  assert.match(app, /if \(response\.status === 401\) relogin\(\);/);
+  assert.doesNotMatch(app, /Sign-in required/, "текст о входе — от сервера, на языке панели");
+  const restart = source("web-panel/restart.mjs");
+  assert.match(restart, /openPanel\(\{ supervise: true, openBrowser: false \}\)/, "после обновления браузер не открывается");
+  assert.match(restart, /openDesktopApp\(\);/);
+  const { openDesktopApp } = await import("../web-panel/open.mjs");
+  const calls = [];
+  openDesktopApp({ platform: "linux", spawnImpl: (program, args, options) => { calls.push({ program, args, options }); return { unref() {} }; } });
+  assert.equal(calls[0].program, electronBinary(join(import.meta.dirname, "..", "desktop"), "linux"));
+  assert.deepEqual(calls[0].args, [join(import.meta.dirname, "..", "desktop")]);
+  assert.equal(calls[0].options.detached, true, "программа живёт отдельно от ярлыка");
+});
+
+test("страница не загрузилась или окно упало — страница ошибки с кнопкой «Попробовать снова»", () => {
+  const page = decodeURIComponent(errorPage("сбой <script>x</script>", ru).replace(/^data:text\/html;charset=utf-8,/, ""));
+  assert.match(page, /<h2>Панель не открылась<\/h2>/);
+  assert.ok(page.includes(`href="${RETRY_URL}"`));
+  assert.match(page, />Попробовать снова</);
+  assert.ok(page.includes("&lt;script&gt;") && !page.includes("<script>"), "текст ошибки не становится разметкой");
+  assert.match(decodeURIComponent(errorPage("x", en)), /The panel did not open/);
+  const main = source("desktop/main.mjs");
+  assert.match(main, /contents\.on\("did-fail-load"/);
+  assert.match(main, /contents\.on\("render-process-gone"/);
+});
+
+test("«Остановить → Всё» закрывает программу: страница панели переходит на QUIT_PATH, чужие адреса — нет", () => {
+  const origin = "http://127.0.0.1:4310";
+  assert.equal(isQuitRequest(`${origin}${QUIT_PATH}`, origin), true);
+  assert.equal(isQuitRequest(`http://127.0.0.1:9999${QUIT_PATH}`, origin), false, "другой порт — не панель");
+  assert.equal(isQuitRequest(`https://evil.example${QUIT_PATH}`, origin), false);
+  assert.equal(isQuitRequest(`${origin}/`, origin), false);
+  assert.equal(isQuitRequest(`${origin}${QUIT_PATH}`, null), false, "панель ещё не открыта");
+  assert.match(source("desktop/main.mjs"), /if \(action === "quit"\) \{ quitting = true; app\.quit\(\); \}/);
+  assert.ok(source("web-panel/public/app.js").includes(`location.assign("${QUIT_PATH}")`), "страница просит тем же адресом");
+});
+
+test("значок запуска: ярлык на Windows, Liver.command на macOS, пункт меню на Linux; автозапуска нет", () => {
+  const win = launcherPlan({ repo: "C:/r", platform: "win32", desktopDir: "C:/D" });
+  assert.equal(win.kind, "shortcut");
+  assert.equal(win.path, join("C:/D", "Liver.lnk"));
+  assert.equal(win.target, electronBinary(join("C:/r", "desktop"), "win32"));
+  assert.match(win.target, /electron\.exe$/);
+  assert.equal(win.args, `"${join("C:/r", "desktop")}"`);
+  const mac = launcherPlan({ repo: "/r/it's", platform: "darwin", home: "/h" });
+  assert.equal(mac.path, join("/h", "Desktop", "Liver.command"));
+  const quoted = "'" + join("/r/it's", "desktop").replaceAll("'", "'\\''") + "'";
+  assert.ok(mac.content.includes(quoted), "кавычка в пути экранирована для sh");
+  assert.match(mac.content, /Electron\.app[\\/]Contents[\\/]MacOS[\\/]Electron/);
+  const linux = launcherPlan({ repo: "/r/a b", platform: "linux", home: "/h" });
+  assert.equal(linux.path, join("/h", ".local", "share", "applications", "liver.desktop"));
+  assert.match(linux.content, /^\[Desktop Entry\]\n/);
+  assert.match(linux.content, /\nExec="[^"\n]*electron" "[^"\n]*a b[^"\n]*desktop"\n/);
+  assert.match(linux.content, /\nComment=Agent panel\n/, "описание по-английски…");
+  assert.match(linux.content, /\nComment\[ru\]=Панель агентов\n/, "…и на остальных языках: меню выберет язык системы");
+  for (const plan of [win, mac, linux]) assert.doesNotMatch(JSON.stringify(plan), /[Ss]tartup|autostart|Login ?Items/);
+});
+
+test("закрыть программу Liver: только Electron этой папки, ждать, пока выйдет", async () => {
+  const appDir = join(tmpdir(), "liver-app", "desktop");
+  const exe = electronBinary(appDir, process.platform);
+  let running = [
+    { pid: 11, command: exe },
+    { pid: 12, command: process.platform === "win32" ? exe.toUpperCase() : `${exe} --type=renderer` },
+    { pid: 13, command: electronBinary(join(tmpdir(), "other", "desktop"), process.platform) },
+    { pid: 14, command: `${exe}-not-it` },
+  ];
+  const list = () => running;
+  assert.deepEqual(desktopAppPids({ appDir, list }), [11, 12]);
+  const killed = [];
+  const logs = [];
+  const result = await closeDesktopApp({ appDir, list, kill: (pid) => { killed.push(pid); running = running.filter((p) => p.pid !== pid); }, log: (line) => logs.push(line), waitMs: 1000 });
+  assert.deepEqual(result, { closed: [11, 12], left: [] });
+  assert.deepEqual(killed, [11, 12]);
+  assert.equal(logs.length, 1);
+  assert.deepEqual(await closeDesktopApp({ appDir, list: () => [{ pid: 21, command: exe }], kill: () => {}, waitMs: 300 }), { closed: [21], left: [21] }, "не вышла — сказано, кто остался");
+  assert.deepEqual(await closeDesktopApp({ appDir, list: () => [] }), { closed: [], left: [] });
+});
+
+test("панель открывается только в программе Liver: нет программы — ошибка, браузер — только по --browser", async () => {
+  const { launchTarget } = await import("../web-panel/open.mjs");
+  assert.equal(launchTarget({ argv: [], appInstalled: true }), "app");
+  assert.equal(launchTarget({ argv: [], appInstalled: false }), "missing", "не тихий переход в браузер");
+  assert.equal(launchTarget({ argv: ["--browser"], appInstalled: true }), "browser", "браузер — по просьбе");
+  assert.equal(launchTarget({ argv: ["--no-browser"], appInstalled: true }), "none", "автозапуск ничего не открывает");
+});
+
+test("проверочная копия программы на экран не выходит: ни при запуске, ни вторым запуском", () => {
+  const main = source("desktop/main.mjs");
+  assert.match(main, /function show\(\) \{\s+if \(!win \|\| testReport\) return;/);
+  assert.match(main, /ready-to-show", \(\) => \{ if \(!hidden\) show\(\); \}/, "окно показывает только show()");
+  assert.equal((main.match(/win\.show\(\)/g) ?? []).length, 1, "win.show() — только внутри show()");
+});

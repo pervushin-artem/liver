@@ -1,0 +1,97 @@
+// Токен бота агента Codex.
+//
+// Linux и macOS: <каталог консоли>/secrets/codex/<id>.token, 0600 в каталоге 0700. Открытым
+// текстом, потому что связки ключей на серверах нет. Именно в каталоге консоли, а не в
+// каталоге агента: все агенты — один пользователь, 0600 их друг от друга не закрывает, а
+// каталоги агентов Codex песочница оставляет читаемыми (isolation.mjs). Каталог консоли
+// закрыт для чтения всем агентам. Песочницу danger-full-access это не ограничивает.
+//
+// Windows: token.dpapi в каталоге состояния агента.
+// Формат — тот же, что всегда писал лаунчер Codex: вывод ConvertFrom-SecureString,
+// то есть строка, зашифрованная DPAPI ключом ТЕКУЩЕЙ учётной записи Windows. Её
+// не расшифрует ни другой пользователь машины, ни песочница Codex (она исполняет
+// команды модели под своей учётной записью CodexSandboxOffline — проверено
+// исполнением 31.10.2026: ConvertTo-SecureString в песочнице падает).
+//
+// Шифрует сам PowerShell: у Node нет доступа к DPAPI. Токен идёт ему через stdin,
+// а не аргументом: аргументы процесса видны любому процессу того же пользователя.
+// Значение токена отсюда не возвращается и в текст ошибки не попадает.
+
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { basename, join, resolve } from "node:path";
+
+import { writeFileAtomic } from "./fsutil.mjs";
+import { isPlausibleBotToken } from "./envfile.mjs";
+import { TextError } from "./i18n.mjs";
+import { consoleHome } from "./paths.mjs";
+import { securePrivateDir } from "./private-dirs.mjs";
+import { windowsPowerShellEnv } from "./winps.mjs";
+import { windowsProgram } from "./platform/exec-search.mjs";
+
+const ENCRYPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$plain = [Console]::In.ReadToEnd().Trim()",
+  "ConvertTo-SecureString $plain -AsPlainText -Force | ConvertFrom-SecureString",
+].join("; ");
+
+export function codexTokenPath(stateDir, { env = process.env, platform = process.platform } = {}) {
+  if (platform === "win32") return join(stateDir, "token.dpapi");
+  const id = basename(resolve(stateDir));
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw new TextError("registry.token.bad_dir", { id });
+  return join(consoleHome(env), "secrets", "codex", `${id}.token`);
+}
+
+/**
+ * Токен на Linux и macOS; нет файла — пусто. Ссылка, чужой файл или права шире 0600 —
+ * ошибка: токен могли прочитать или подменить. Проверяется уже открытый файл.
+ */
+export function readCodexToken(stateDir, { env = process.env, platform = process.platform } = {}) {
+  if (platform === "win32") throw new TextError("registry.token.windows_launcher");
+  const path = codexTokenPath(stateDir, { env, platform });
+  let fd;
+  // NONBLOCK: подложенный именованный канал иначе подвесил бы открытие.
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+    if (error.code === "ENOENT") return "";
+    if (error.code === "ELOOP") throw new TextError("files.error.not_private", { path });
+    throw error;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (info.uid !== process.getuid()) throw new TextError("files.error.foreign_owner", { path });
+    if (!info.isFile() || (info.mode & 0o077) !== 0) throw new TextError("files.error.not_private", { path });
+    return readFileSync(fd, "utf8").trim();
+  } finally { closeSync(fd); }
+}
+
+export function hasCodexToken(stateDir, { env = process.env, platform = process.platform } = {}) {
+  if (platform !== "win32") {
+    // Панели нужен ответ «есть или нет»; причину отказа покажет запуск агента.
+    try { return isPlausibleBotToken(readCodexToken(stateDir, { env, platform })); } catch { return false; }
+  }
+  const path = codexTokenPath(stateDir, { env, platform });
+  return existsSync(path) && /^[0-9a-f]{16,}$/i.test(readFileSync(path, "ascii").trim());
+}
+
+/** Записать токен (на Windows — зашифровав). powershell — для проверок (подмена исполняемого). */
+export function writeCodexToken(stateDir, token, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
+  const value = String(token ?? "").trim();
+  if (!isPlausibleBotToken(value)) throw new TextError("registry.token.bad_format");
+  if (platform !== "win32") {
+    const path = codexTokenPath(stateDir, { env, platform });
+    for (const dir of [consoleHome(env), join(consoleHome(env), "secrets"), join(consoleHome(env), "secrets", "codex")]) securePrivateDir(dir);
+    writeFileAtomic(path, `${value}\n`);
+    return { tokenSet: true };
+  }
+  // Окружение без PSModulePath: из-под pwsh иначе не грузится модуль с ConvertTo-SecureString
+  // (console-core/winps.mjs). stderr не показывается: в нём мог бы оказаться сам токен.
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", ENCRYPT], {
+    input: value, encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
+  });
+  const encrypted = String(result.stdout ?? "").trim();
+  if (result.status !== 0 || !/^[0-9a-f]{16,}$/i.test(encrypted)) {
+    throw new TextError("registry.token.dpapi_failed");
+  }
+  writeFileAtomic(codexTokenPath(stateDir, { env, platform }), `${encrypted}\n`);
+  return { tokenSet: true };
+}

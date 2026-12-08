@@ -1,0 +1,1047 @@
+// Веб-панель управления реестром агентов: http://127.0.0.1:<порт>.
+//
+// Безопасность — главное требование, а не украшение: через этот сервер
+// заводят агентов с полными правами на машине и вписывают токены ботов.
+//
+// - Слушаем ТОЛЬКО 127.0.0.1. Заголовок Host сверяется с ним же: иначе страница
+//   постороннего сайта, перепривязавшая своё имя на 127.0.0.1 (DNS rebinding),
+//   получила бы доступ к API.
+// - Вход — одноразовым кодом из ссылки, которую выдаёт open.mjs. Код получают
+//   по секрету из %AGENT_CONSOLE_HOME%\web-panel.json (файл в профиле
+//   пользователя), действует 60 секунд и один раз. Сам секрет по проводу НЕ
+//   передаётся ни в одну сторону — только подписи HMAC (см. auth.mjs): иначе
+//   процесс, занявший порт раньше панели, получил бы его. После входа — cookie
+//   сессии HttpOnly + SameSite=Strict.
+// - Cookie НЕ разделяются по портам (RFC 6265, §8.5): браузер отдаёт ac_session
+//   любому серверу на 127.0.0.1 — dev-серверу агента, чужому процессу. Поэтому
+//   cookie одной мало: КАЖДЫЙ запрос к API (и чтение тоже) несёт X-CSRF-Token,
+//   а токен живёт только в sessionStorage страницы, который по портам разделён.
+//   Страница получает его во фрагменте адреса после входа (#k=…): фрагмент не
+//   уходит ни на сервер, ни в Referer. Выдавать токен по одной cookie нельзя —
+//   так было до ревью, и украденная cookie давала полный доступ.
+// - Изменяющие запросы вдобавок требуют Origin, равный адресу панели.
+// - Значение токена бота сервер не отдаёт никогда: только «задан / не задан».
+// - Никаких внешних CDN: все файлы интерфейса — из web-panel/public.
+
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { extname, join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  AGENT_STATES, PANEL_ACTIONS, agentLogTail, enqueueCommand, ensureSupervisor, readCommandResult, readFleetStatus,
+  summarizeStates, validateCommand, waitForCommandResult,
+  CLAUDE_MODELS, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, ENGINES, ISOLATION_MODES, accessRisks, accessWarnings,
+  addProject, checkAccessForEngine, codexModels, configPath, createAgent, emptyConfig, formatUsage, hasBotToken,
+  hasCodexToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, saveConfig,
+  setAgentModel, stateDirOf, updateAgent, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
+  writeBotToken, writeCodexToken, writePrompt,
+} from "../console-core/index.mjs";
+import { createAccounts } from "../console-core/accounts.mjs";
+import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
+import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
+import {
+  ELEVATION_MS, accessStatus, beginEnrollment, confirmEnrollment, approvalTarget, approveAccessVerified, changeAccessApproved, codeProblem, disableAccess, forgetReach,
+  isEnrolled, readReach, readTotpConfig, revertAccess, verifyCode,
+} from "../console-core/guard.mjs";
+import { pathKey } from "../console-core/platform/paths.mjs";
+import {
+  addTimer, deleteTimer, describeSchedule, fireNow, localizeResult, listTimers, readDaemon, readDayRuns, readHistory, readListener,
+  scheduleFromInput, stopDaemon, updateTimer,
+} from "../console-core/timers.mjs";
+import { ensureDaemon } from "../console-core/timers-cli.mjs";
+import { FALLBACK, availableLanguages, loadMessages, messageOf, panelTranslator, readConsolesMode, readLanguage, writeConsolesMode, writeLanguage } from "../console-core/i18n.mjs";
+import { createTerminals } from "./terminals.mjs";
+import { createTmuxTerminals } from "./terminals-tmux.mjs";
+
+// Консоли агентов: на Windows — держатели (console-host), на Linux и macOS — tmux.
+const defaultTerminals = (env) => (process.platform === "win32" ? createTerminals({ env }) : createTmuxTerminals({ env }));
+import { ASSET_RE, readAssets, watchCode } from "./build-stamp.mjs";
+import { diskUsage } from "../console-core/disk-usage.mjs";
+import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
+import { nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { launcherPlan } from "../install/install-desktop.mjs";
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+
+// Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,
+// унаследованная процессом сервера, его права не сужает и не расширяет.
+const OPERATOR = { kind: "operator" };
+
+// QR-код ссылки otpauth для приложения-аутентификатора — готовым SVG с сервера.
+// Кодировщик — web-panel/vendor (MIT); в браузер сторонний скрипт не попадает.
+const qrcode = createRequire(import.meta.url)("./vendor/qrcode-generator.cjs");
+export function qrSvg(text) {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  const count = qr.getModuleCount();
+  const quiet = 4;
+  let path = "";
+  for (let row = 0; row < count; row++) for (let col = 0; col < count; col++) {
+    if (qr.isDark(row, col)) path += `M${col + quiet} ${row + quiet}h1v1h-1z`;
+  }
+  const size = count + quiet * 2;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img"><rect width="${size}" height="${size}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+}
+
+/** Поля формы таймера → изменения для ядра (только заданные). */
+function timerChanges(body, now) {
+  const changes = {};
+  if (body.every !== undefined || body.cron !== undefined) changes.schedule = scheduleFromInput(body, now);
+  for (const name of ["title", "prompt", "whenOffline", "enabled"]) if (body[name] !== undefined) changes[name] = body[name];
+  if (body.until !== undefined) changes.until = body.until || null;
+  return changes;
+}
+
+/** Правка таймера даёт агенту работу: всё, кроме имени, паузы и «не запускать агента». */
+export function timerGivesWork(body) {
+  const free = { title: () => true, enabled: (v) => v === false, whenOffline: (v) => v === "skip" };
+  return Object.entries(body ?? {}).some(([key, value]) => value !== undefined && !free[key]?.(value));
+}
+
+// Настройки, которые расширяют досягаемость агента (другой проект или папка, песочница
+// слабее, сеть, работа без изоляции, браузер владельца, общая сессия вместо сессии на чат),
+// — под кодом, когда 2FA включена (аудит 03.12.2026): иначе украденная cookie или CSRF,
+// которым список доступа не поменять, открыли бы агенту чужой проект. Сужение — без кода.
+export function widensAgent(agent, changes) {
+  const rank = (sandbox) => CODEX_SANDBOXES.indexOf(sandbox);
+  const turnsOn = (key) => changes[key] === true && agent[key] !== true;
+  // Общий режим отдаёт каждому допущенному чату сессию с полными правами (docs/ЧАТЫ.md),
+  // а в режиме «сессия на чат» чужие чаты ограничены.
+  const shares = changes.chatRouting?.mode === "shared" && (agent.chatRouting?.mode ?? "shared") !== "shared";
+  return (changes.project !== undefined && changes.project !== agent.project)
+    || (changes.sandbox !== undefined && rank(changes.sandbox) > rank(agent.sandbox ?? "workspace-write"))
+    || turnsOn("networkAccess") || turnsOn("allowNoIsolation") || turnsOn("browser") || shares;
+}
+
+/** Папка сравнивается по правилам системы: на Linux «/W» и «/w» — разные папки. */
+export function widensProject(project, changes, platform = process.platform) {
+  const moved = (key) => changes[key] !== undefined && String(changes[key] ?? "").trim() !== ""
+    && pathKey(String(changes[key]).trim(), platform) !== pathKey(String(project[key] ?? ""), platform);
+  return moved("workDir") || moved("dataDir") || (changes.isolation === "shared-user" && project.isolation === "separate-user");
+}
+
+function timerView(timer, t) {
+  return { ...timer, scheduleText: describeSchedule(timer.schedule, t), lastResult: localizeResult(timer.lastResult, t) };
+}
+
+const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "public");
+const MAX_BODY = 256 * 1024;
+const CODE_TTL_MS = 60_000;
+const SESSION_TTL_MS = 12 * 3600_000;
+
+// Шрифты (Onest, JetBrains Mono; лицензия OFL — web-panel/fonts-license) лежат рядом:
+// внешний шрифтовый сервис узнавал бы о каждом открытии панели и не работал бы без сети.
+const TYPES = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml", ".woff2": "font/woff2",
+};
+
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a ?? ""));
+  const y = Buffer.from(String(b ?? ""));
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
+}
+
+function token(bytes = 24) {
+  return randomBytes(bytes).toString("base64url");
+}
+
+class HttpError extends Error {
+  constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
+}
+
+/** Живость агента по pid-файлу: у Claude — bot.pid Telegram-плагина, у Codex —
+ *  state\bridge.pid моста. Полный статус — в консольной панели. */
+function pluginAlive(stateDir, engine = "claude") {
+  // Режим «сессия на чат»: канал держит роутер чатов, его pid — в router\status.json.
+  if (engine === "claude" && existsSync(join(stateDir, "router", "status.json"))) {
+    try {
+      const pid = Number(JSON.parse(readFileSync(join(stateDir, "router", "status.json"), "utf8")).pid);
+      if (Number.isInteger(pid) && pid > 0) { process.kill(pid, 0); return true; }
+    } catch (error) { if (error.code === "EPERM") return true; }
+  }
+  const file = engine === "codex" ? join(stateDir, "state", "bridge.pid") : join(stateDir, "bot.pid");
+  if (!existsSync(file)) return false;
+  const pid = Number(readFileSync(file, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
+}
+
+function currentModel(stateDir, fallback) {
+  const file = join(stateDir, "model.txt");
+  if (!existsSync(file)) return fallback;
+  const value = readFileSync(file, "utf8").trim().toLowerCase();
+  return CLAUDE_MODELS.some((m) => m.id === value) ? value : fallback;
+}
+
+/** Вид агента для сверки доступа (console-core/guard.mjs): у агента Codex реестра
+ *  свой список — access.json его каталога. */
+function guardKind(engine) { return engine === "codex" ? "codex-registry" : "claude"; }
+
+/** Сверка с одобренным списком (console-core/guard.mjs) — для показа. */
+function guardSummary(env, agentId, engine = "claude") {
+  const kind = guardKind(engine);
+  try {
+    const status = accessStatus(kind, agentId, { env, t: panelTranslator(env) });
+    return {
+      state: status.state, changes: status.changes ?? [], approvedAt: status.approvedAt ?? null,
+      pending: status.pending ? { detectedAt: status.pending.detectedAt, changes: status.pending.changes ?? [] } : null,
+      // Что одобрит кнопка «Одобрить» — ровно это и показывается, и отпечаток
+      // этого же уходит обратно: сервер одобрит только то, что видел человек.
+      approve: ["drift", "unapproved", "tampered", "narrowed"].includes(status.state) || status.pending
+        ? (({ source, changes, hash }) => ({ source, changes, hash }))(approvalTarget(kind, agentId, { env, t: panelTranslator(env) }) ?? { source: "none", changes: [], hash: "" })
+        : null,
+    };
+  } catch (error) {
+    return { state: "error", changes: [messageOf(error, panelTranslator(env))], pending: false, approvedAt: null };
+  }
+}
+
+/** Что мост Codex сообщил о себе в state.json: разлогин и итог проверки изоляции
+ *  при последнем старте (codex-bridge/bridge.mjs, checkIsolationOrStop). */
+function codexBridgeState(stateDir, t) {
+  try {
+    const raw = JSON.parse(readFileSync(join(stateDir, "state", "state.json"), "utf8").replace(/^\uFEFF/, ""));
+    // Проблемы — ключами (issues) на языке панели; мост прежней версии оставил только
+    // русский текст (problems) — его и показываем.
+    const issues = Array.isArray(raw?.isolation?.issues) && raw.isolation.issues.every((i) => typeof i?.key === "string" && t.has(i.key)) ? raw.isolation.issues : null;
+    return {
+      authFailure: Boolean(raw?.authFailure),
+      isolation: raw?.isolation && typeof raw.isolation === "object"
+        ? {
+          ok: raw.isolation.ok === true, at: String(raw.isolation.at ?? ""), checked: Number(raw.isolation.checked ?? 0),
+          problems: issues ? issues.map((i) => t(i.key, i.params && typeof i.params === "object" ? i.params : {}))
+            : Array.isArray(raw.isolation.problems) ? raw.isolation.problems.map(String) : [],
+        }
+        : null,
+    };
+  } catch {
+    return { authFailure: false, isolation: null };
+  }
+}
+
+function accessSummary(stateDir, env, agentId, engine = "claude") {
+  const guard = agentId ? guardSummary(env, agentId, engine) : null;
+  try {
+    const access = readAccess(stateDir, { engine });
+    return {
+      ok: true,
+      dmPolicy: access.dmPolicy,
+      allowFrom: access.allowFrom,
+      groups: Object.entries(access.groups).map(([id, g]) => ({
+        id, requireMention: g?.requireMention !== false, allowFrom: Array.isArray(g?.allowFrom) ? g.allowFrom.map(String) : [],
+      })),
+      pendingCount: Object.keys(access.pending ?? {}).length,
+      warnings: accessWarnings(access, panelTranslator(env)),
+      risks: accessRisks(access, panelTranslator(env)),
+      guard,
+    };
+  } catch (error) {
+    return { ok: false, error: panelTranslator(env)("server.access_unreadable", { error: messageOf(error, panelTranslator(env)) }), guard };
+  }
+}
+
+/** Подпись причины, по которой статуса нет: каждая значит своё (server.supervisor.<причина>). */
+const SUPERVISOR_REASONS = ["not-started", "starting", "process-gone", "stale", "unreadable"];
+
+const BOT_TOKEN_RE = /^\d{5,12}:[A-Za-z0-9_-]{30,}$/;
+// Имена, которые даёт установщик (install\install.ps1, install\Открыть панель.cmd).
+const SHORTCUT_NAME = "Liver.lnk";
+const LAUNCH_FILE = "\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043d\u0435\u043b\u044c.cmd";
+
+/** После обновления: перезапуск отдельным процессом (web-panel/restart.mjs), сам сервер выходит. */
+function restartPanelProcess() {
+  const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "restart.mjs"), "--wait-pid", String(process.pid)], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv() });
+  child.unref();
+  setTimeout(() => process.exit(0), 200);
+}
+
+export function createPanel({ env = process.env, secret, port: expectedPort = null, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
+  accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
+  updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
+  exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
+  publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid) } = {}) {
+  if (!secret) throw new Error("panel secret is required");
+  // Страница и все словари — той же версии, что и этот сервер (build-stamp.mjs).
+  const assets = readAssets(publicDir);
+  for (const { id } of availableLanguages()) loadMessages(id);
+  // Ответы сервера — на языке панели (console-core/i18n.mjs): он один на машину.
+  const tr = (key, params) => panelTranslator(env)(key, params);
+  const path = configPath(env);
+  const codes = new Map();      // одноразовый код -> срок
+  const usedNonces = new Map(); // nonce запроса ссылки -> до какого времени помнить
+  const sessions = new Map();   // id сессии -> { csrf, expires }
+  let boundPort = expectedPort;
+
+  const loadOrEmpty = () => loadConfig(path) ?? emptyConfig();
+  // Консоли — с проектом агента: полоса делит вкладки по проектам, когда их больше одного.
+  const withProjects = (list) => {
+    const config = loadOrEmpty();
+    const order = new Map(config.projects.map((p, i) => [p.id, i]));
+    return list.map((item) => {
+      const agent = config.agents.find((a) => a.id === item.agentId);
+      const project = agent && config.projects.find((p) => p.id === agent.project);
+      return project ? { ...item, project: project.id, projectName: project.name || project.id, projectOrder: order.get(project.id) } : item;
+    });
+  };
+
+  function timersOrError() {
+    try { return { timers: listTimers({ env, caller: OPERATOR }), error: null }; }
+    catch (error) { return { timers: [], error: messageOf(error, panelTranslator(env)) }; }
+  }
+
+
+  function guardInfo(session) {
+    const enrolled = isEnrolled(env);
+    const until = session?.elevatedUntil ?? 0;
+    const owner = enrolled ? String(readTotpConfig(env)?.ownerUserId ?? "") : "";
+    // ownerUserId — свой же Telegram id владельца, только оператору панели: им
+    // подставляется «кто может писать» новому агенту.
+    return { enrolled, ownerSet: Boolean(owner), ownerUserId: owner, elevatedUntil: until > clock() ? until : 0 };
+  }
+
+  function state(session) {
+    const config = loadOrEmpty();
+    const { timers: allTimers, error: timersError } = timersOrError();
+    const agents = config.agents.map((agent) => {
+      const stateDir = stateDirOf(agent, env);
+      const codex = agent.engine === "codex";
+      const own = allTimers.filter((t) => t.agent === agent.id);
+      const active = own.filter((t) => t.enabled && t.lastResult?.status !== "finished").sort((a, b) => String(a.nextFireAt).localeCompare(String(b.nextFireAt)));
+      return {
+        key: `${agent.engine}:${agent.id}`, id: agent.id, engine: agent.engine, project: agent.project, purpose: agent.purpose, role: agent.role,
+        defaultModel: agent.defaultModel, model: codex ? agent.defaultModel : currentModel(stateDir, agent.defaultModel),
+        enabled: agent.enabled,
+        tokenSet: codex ? hasCodexToken(stateDir, { env }) : hasBotToken(stateDir), alive: pluginAlive(stateDir, agent.engine), stateDir,
+        access: accessSummary(stateDir, env, agent.id, agent.engine),
+        ...(codex ? {
+          effort: agent.effort, sandbox: agent.sandbox, networkAccess: agent.networkAccess,
+          approvalPolicy: agent.approvalPolicy, allowNoIsolation: agent.allowNoIsolation,
+          bridge: codexBridgeState(stateDir, panelTranslator(env)),
+        } : { chatRouting: agent.chatRouting, browser: agent.browser === true }),
+        timers: { total: own.length, active: active.length, next: active[0]?.nextFireAt ?? null,
+          failed: own.filter((t) => t.lastResult?.status === "failed").length },
+      };
+    });
+    const usage = readUsage(env);
+    return {
+      panelTitle: config.panelTitle,
+      configPath: path,
+      configExists: existsSync(path),
+      models: CLAUDE_MODELS,
+      engines: ENGINES,
+      codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
+      isolationModes: ISOLATION_MODES,
+      projects: config.projects.map((p) => ({
+        ...p, agentCount: agents.filter((a) => a.project === p.id).length,
+        workDirExists: existsSync(p.workDir),
+      })),
+      agents,
+      usage: usage ? { ...usage, text: formatUsage(usage, panelTranslator(env)) } : null,
+      guard: guardInfo(session),
+      // Таймеры коротко — для колонки «Таймеры» обзора: ближайший срок, пауза, сбой.
+      timers: allTimers.map((t) => ({
+        id: t.id, agent: t.agent, title: t.title, enabled: t.enabled, nextFireAt: t.nextFireAt,
+        scheduleText: describeSchedule(t.schedule, panelTranslator(env)), status: t.lastResult?.status ?? null,
+      })),
+      timersDaemon: readDaemon(env),
+      timersError,
+      outdated: codeChanged(),
+    };
+  }
+
+  // --- второй фактор ----------------------------------------------------------
+  //
+  // Кто может командовать агентом, меняется только в режиме изменения доступа:
+  // владелец вводит код из приложения-аутентификатора, и СЕССИЯ ЭТОЙ СТРАНИЦЫ
+  // на 5 минут получает право менять списки (как sudo). Украденная cookie без
+  // кода, CSRF и любая страница, сумевшая дёрнуть API, список не меняют.
+  // Исключение одно — «выключить личку»: аварийная остановка никому не даёт доступа.
+  // Агентов Codex это касается так же: их список — access.json (вид codex-registry).
+  function requireElevation(session) {
+    if (!isEnrolled(env)) {
+      throw new HttpError(403, tr("server.2fa_off"), { needs: "enroll" });
+    }
+    if (!session || !(session.elevatedUntil > clock())) {
+      throw new HttpError(403, tr("server.code_needed"), { needs: "code" });
+    }
+  }
+
+  // Расширить досягаемость агента (widensAgent, widensProject, новый проект или агент,
+  // другой бот) — тем же кодом и на те же 5 минут, что список доступа. Без 2FA защищать
+  // нечем, и панель работает как раньше.
+  const elevateIfEnrolled = (session) => { if (isEnrolled(env)) requireElevation(session); };
+
+  // Дать агенту указания — та же власть, что командовать им: печать в его консоль (в Claude
+  // Code строка с «!» выполняет команду оболочки без разрешений), задание таймера, роль. Всё
+  // это агент выполнит с полными правами. При включённой 2FA — под кодом, иначе украденная
+  // cookie с CSRF, которой список доступа не поменять, командовала бы агентом. Чтобы
+  // владельца не спрашивали часто, код открывает указания на 6 часов для этой страницы
+  // (просьба владельца: не чаще раза в 6 часов). Смотреть экран, журналы, таймеры и роль,
+  // остановить таймер — без кода.
+  const INSTRUCTING_MS = 6 * 60 * 60_000;
+  function requireInstructing(session, messageKey = "server.instruct_code_needed") {
+    if (!isEnrolled(env)) return;
+    if (session.elevatedUntil > clock()) session.typingUntil = Math.max(session.typingUntil ?? 0, clock() + INSTRUCTING_MS);
+    if (!(session.typingUntil > clock())) throw new HttpError(403, tr(messageKey), { needs: "code" });
+  }
+  const terminalError = (error) => {
+    if (error?.code === "ENOTERM") return new HttpError(404, tr("server.terminal_gone"));
+    if (error?.code === "ETOOLONG") return new HttpError(413, tr("server.terminal_input_long"));
+    return error;
+  };
+
+  function changeAccess(id, session, transform) {
+    requireElevation(session);
+    const { stateDir, engine } = findAgent(id);
+    // Список даёт guard: второе чтение файла здесь захватило бы правку, сделанную после сверки.
+    // Что движок не умеет (у Codex — спаривание и группы), отвергается ДО записи и
+    // до одобрения: одобрить правило, которое мост не исполнит, нельзя.
+    changeAccessApproved(guardKind(engine), id, (access) => {
+      const next = transform(access);
+      checkAccessForEngine(engine, next);
+      return next;
+    }, { env, how: "panel" });
+    return accessSummary(stateDir, env, id, engine);
+  }
+
+  // Статус флота — снимок супервизора, а не своё вычисление (console-core/agent-status.mjs).
+  function fleet() {
+    const status = readFleetStatus(env);
+    const t = panelTranslator(env);
+    // Подписи состояний и действий — на языке панели: супервизор пишет их по-русски
+    // (так их видит и консольная панель), а перевод — по коду состояния.
+    const label = (code, fallback) => (t.has(`state.${code}.label`) ? t(`state.${code}.label`) : fallback);
+    return {
+      now: new Date().toISOString(),
+      supervisor: { running: status.running, reason: status.reason, starting: status.reason === "starting",
+        message: status.running || !SUPERVISOR_REASONS.includes(status.reason) ? "" : t(`server.supervisor.${status.reason}`),
+        mode: status.supervisor?.mode ?? null, startedAt: status.supervisor?.startedAt ?? null, writtenAt: status.writtenAt },
+      sleepEnabled: status.sleepEnabled,
+      notice: status.notice,
+      states: AGENT_STATES.map((s) => ({
+        ...s, label: label(s.code, s.label), hint: t.has(`state.${s.code}.hint`) ? t(`state.${s.code}.hint`) : s.hint,
+        fix: s.fix ? { ...s.fix, ...(s.fix.label ? { label: t(`state.${s.code}.fix`) } : {}) } : s.fix,
+      })),
+      actions: PANEL_ACTIONS.map((a) => ({ ...a, label: t.has(`action.${a.id}.label`) ? t(`action.${a.id}.label`) : a.label })),
+      agents: (status.agents ?? []).map((a) => ({ ...a, label: label(a.state, a.label),
+        chats: Array.isArray(a.chats) ? a.chats.map((c) => ({ ...c, stateLabel: label(c.state, c.stateLabel) })) : a.chats })),
+      summary: summarizeStates(status.agents),
+    };
+  }
+
+  // --- маршруты API --------------------------------------------------------
+  // Словарь страницы: язык панели (null — ещё не выбирали, страница спросит) и фразы.
+  // С языком в адресе — словарь этого языка, чтобы окно выбора переводилось на лету.
+  function i18nView(lang) {
+    const chosen = readLanguage(env);
+    const id = lang ?? chosen ?? FALLBACK;
+    const languages = availableLanguages();
+    if (!languages.some((l) => l.id === id)) throw new HttpError(404, tr("server.no_language", { lang: id }));
+    return { language: chosen, lang: id, languages, messages: loadMessages(id), fallback: id === FALLBACK ? {} : loadMessages(FALLBACK) };
+  }
+
+  // Обновление панели (console-core/update.mjs): проверка с сетью — не чаще раза в
+  // 6 часов (или по кнопке «Проверить»), установка — по кнопке, затем перезапуск.
+  const UPDATE_TTL_MS = 6 * 3600_000;
+  let updateCache = null;
+  let updating = false;
+  async function updateView(force) {
+    if (!force && updateCache && clock() - updateCache.at < UPDATE_TTL_MS) return updateCache.value;
+    let value;
+    try { value = await updater.check({ fetch: true }); }
+    catch { value = { supported: true, current: currentVersion(), latest: null, available: false, notes: "", tag: null, failed: true }; }
+    updateCache = { at: clock(), value };
+    return value;
+  }
+
+  // Остановить Liver из панели (владелец, 29.11.2026: «закрыл браузер — агенты всё равно
+  // отвечают; нужна кнопка остановки»). agents: true — ещё и всех агентов и планировщик
+  // таймеров. Потом сервер выходит сам; запуск — снова ярлыком.
+  // Чем запускать снова — у этого человека на этой машине. В программе Liver — её значок
+  // (ярлык «Liver» на рабочем столе Windows, Liver.command на macOS, пункт меню Linux —
+  // install/install-desktop.mjs), если он поставлен: shortcut — путь к нему. Запасной путь
+  // есть всегда: файл запуска в папке панели (Windows) или команда. Страница открыта в
+  // браузере (browser) — команда с --browser: значок и файл открыли бы программу, а не браузер.
+  function launchHint({ browser = false } = {}) {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const command = `node "${join(here, "open.mjs")}"`;
+    if (browser) return { browser: true, shortcut: null, command: `${command} --browser` };
+    const shortcut = installedLauncher();
+    if (process.platform !== "win32") return { browser: false, shortcut, command };
+    return { browser: false, shortcut, file: join(here, "..", "install", LAUNCH_FILE) };
+  }
+  function installedLauncher() {
+    if (process.platform !== "win32") {
+      const { path } = launcherPlan({ home: env.HOME || env.USERPROFILE || homedir() });
+      return existsSync(path) ? path : null;
+    }
+    const profile = env.USERPROFILE ?? homedir();
+    const desktops = [join(profile, "Desktop"), join(profile, "OneDrive", "Desktop"), join(profile, "OneDrive", "\u0420\u0430\u0431\u043e\u0447\u0438\u0439 \u0441\u0442\u043e\u043b")];
+    return desktops.map((d) => join(d, SHORTCUT_NAME)).find((f) => existsSync(f)) ?? null;
+  }
+
+  // «Остановить → Всё»: служба одной командой гасит агентов и выходит (quit agents — между
+  // остановкой и выходом никто не поднимет агента заново), потом планировщик таймеров (раньше
+  // нельзя: работающая служба подняла бы его снова), консоли, которые остались, и сервер.
+  // Codex сохраняет историю до 25 секунд на агента — ждём до трёх минут, а не минуту.
+  // Службы нет или она не ответила — агентов остановить некому: страница говорит это прямо,
+  // а не «всё остановлено» (agentsStopped).
+  async function shutdown({ agents, browser }) {
+    const steps = [];
+    const run = async (action, value, timeoutMs) => {
+      const id = enqueueCommand(env, validateCommand({ action, value }));
+      const result = await waitForCommandResult(env, id, { timeoutMs });
+      steps.push({ action, ok: Boolean(result?.ok), message: String(result?.message ?? tr("server.shutdown_no_answer")) });
+      return Boolean(result?.ok);
+    };
+    const service = readFleetStatus(env).running;
+    const quit = service ? await run("quit", agents ? "agents" : "", agents ? 180_000 : 15_000) : false;
+    if (agents) {
+      if (stopDaemon(env, { kill: killProcess })) steps.push({ action: "timers", ok: true });
+      for (const holder of await terminals.list()) {
+        if (!holder.pid) continue;   // tmux: сессии закрывают лаунчеры агентов при остановке
+        try { killProcess(holder.pid); steps.push({ action: "console", ok: true, message: holder.id }); } catch { /* уже вышел */ }
+        // Убитый держатель свой файл не уберёт, а его pid достанется другому процессу.
+        try { rmSync(holder.statusFile, { force: true }); } catch { /* нет — и хорошо */ }
+      }
+      if (!service) steps.push({ action: "agents", ok: false, message: tr("server.shutdown_no_service") });
+    }
+    terminals.close();
+    exitProcess();
+    return { stopped: true, agents: Boolean(agents), agentsStopped: Boolean(agents) && quit, steps, launch: launchHint({ browser }) };
+  }
+
+  // Место на диске считается долго (записи разговоров бывают в гигабайты): результат живёт
+  // 5 минут, одновременные запросы ждут один подсчёт.
+  let disk = null;
+  function diskView(refresh) {
+    if (refresh || !disk || clock() - disk.at > 5 * 60_000) {
+      const pending = diskUsage({ env }).catch((error) => { if (disk?.pending === pending) disk = null; throw error; });
+      disk = { at: clock(), pending };
+    }
+    return disk.pending;
+  }
+
+  const routes = [
+    ["GET", /^\/api\/disk$/, () => diskView(false)],
+    ["POST", /^\/api\/disk\/refresh$/, () => diskView(true)],
+    ["POST", /^\/api\/shutdown$/, (body) => shutdown({ agents: body?.agents === true, browser: body?.browser === true })],
+    // Панель обновилась на диске, а сервер работает прежней версией: перезапустить сервер и
+    // службу тем же путём, что после обновления. Агенты не останавливаются.
+    ["POST", /^\/api\/restart$/, () => { setTimeout(() => restartAfterUpdate(), 300); return { restarting: true }; }],
+    ["GET", /^\/api\/update$/, () => updateView(false)],
+    ["POST", /^\/api\/update\/check$/, () => updateView(true)],
+    ["POST", /^\/api\/update$/, async (body) => {
+      if (updating) throw new HttpError(409, tr("update.running"));
+      updating = true;
+      try {
+        const result = await updater.apply(String(body?.tag ?? ""), { env });
+        updateCache = null;
+        setTimeout(() => restartAfterUpdate(), 300);
+        return { ...result, restarting: true };
+      } finally { updating = false; }
+    }],
+    ["GET", /^\/api\/terminals$/, async (_, __, session) => ({
+      // На Linux и macOS консоли и так в tmux, без окон, — режим там всегда «в Liver».
+      mode: process.platform === "win32" ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
+      typing: !isEnrolled(env) || (session.typingUntil ?? 0) > clock() || (session.elevatedUntil ?? 0) > clock(),
+    })],
+    ["PUT", /^\/api\/consoles-mode$/, (body) => ({ mode: writeConsolesMode(env, String(body?.mode ?? "")) })],
+    ["POST", /^\/api\/terminals\/([a-z0-9-]+)\/input$/, async (body, [id], session) => {
+      requireInstructing(session, "server.typing_code_needed");
+      try { await terminals.input(id, body?.data); } catch (error) { throw terminalError(error); }
+      return { ok: true };
+    }],
+    // Размер — без кода: окно, которое только смотрит, должно уместить экран. Он ничего не
+    // печатает и не запускает: два целых числа в пределах, остальное — отказ до держателя.
+    ["POST", /^\/api\/terminals\/([a-z0-9-]+)\/resize$/, async (body, [id]) => {
+      const cols = body?.cols, rows = body?.rows;
+      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 20 || cols > 500 || rows < 5 || rows > 200) {
+        throw new HttpError(400, tr("server.terminal_bad_size"));
+      }
+      try { await terminals.resize(id, cols, rows); } catch (error) { throw terminalError(error); }
+      return { ok: true };
+    }],
+    ["GET", /^\/api\/i18n$/, () => i18nView(null)],
+    ["GET", /^\/api\/i18n\/([a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?)$/, (_, [lang]) => i18nView(lang)],
+    ["PUT", /^\/api\/language$/, (body) => ({ language: writeLanguage(env, String(body?.language ?? "")) })],
+    ["GET", /^\/api\/state$/, (_, __, session) => state(session)],
+    ["GET", /^\/api\/status$/, () => fleet()],
+    ["POST", /^\/api\/actions$/, async (body) => {
+      const command = validateCommand({ action: body.action, target: body.target, value: body.value });
+      if (!readFleetStatus(env).running) throw new HttpError(409, tr("server.supervisor_not_running"));
+      const id = enqueueCommand(env, command);
+      const result = await waitForCommandResult(env, id, { timeoutMs: resultWaitMs });
+      return result ? { id, done: true, ok: Boolean(result.ok), message: String(result.message ?? "") } : { id, done: false };
+    }],
+    ["GET", /^\/api\/actions\/([A-Za-z0-9_-]{8,64})$/, (_, [id]) => {
+      const result = readCommandResult(env, id);
+      return result ? { id, done: true, ok: Boolean(result.ok), message: String(result.message ?? "") } : { id, done: false };
+    }],
+    ["POST", /^\/api\/supervisor\/start$/, async () => ({ result: await startSupervisor({ env }) })],
+    ["GET", /^\/api\/logs\/(claude|codex|secretary)\/([^/]{1,80})$/, (_, [kind, name]) => agentLogTail(env, `${kind}:${name}`, { t: panelTranslator(env) })],
+
+    ["POST", /^\/api\/elevate$/, (body, _, session) => {
+      const result = verifyCode(env, body.code, clock());
+      if (!result.ok) throw new HttpError(result.reason === "locked" ? 429 : 403, codeProblem(result, panelTranslator(env)), { needs: result.reason === "not-enrolled" ? "enroll" : "code" });
+      session.elevatedUntil = clock() + ELEVATION_MS;
+      return guardInfo(session);
+    }],
+    ["POST", /^\/api\/elevate\/end$/, (_, __, session) => { session.elevatedUntil = 0; return guardInfo(session); }],
+
+    // Включение 2FA из панели — только ПЕРВОЕ: пока 2FA нет, защищать ещё нечего, и
+    // ровно то же без всякого кода делает guard-cli enroll из консоли. Замена секрета
+    // (новый телефон) требует текущего кода и остаётся в консоли (enroll --reset).
+    // Секрет уходит только этой сессии и только в ответ на этот запрос. Подтверждение
+    // кодом сразу открывает сессии режим изменения доступа: новичок тут же вписывает
+    // себя в доступ агента, не вводя второй код.
+    ["POST", /^\/api\/guard\/enroll$/, (body) => {
+      if (isEnrolled(env)) throw new HttpError(409, tr("server.2fa_already_reset"));
+      const started = beginEnrollment(env, { ownerUserId: String(body?.ownerUserId ?? "").trim(), account: "owner", now: clock() });
+      return { secret: started.secret.replace(/(.{4})/g, "$1 ").trim(), uri: started.uri, qr: qrSvg(started.uri) };
+    }],
+    ["POST", /^\/api\/guard\/enroll\/confirm$/, (body, _, session) => {
+      if (isEnrolled(env)) throw new HttpError(409, tr("server.2fa_already"));
+      confirmEnrollment(env, String(body?.code ?? "").replace(/\s+/g, ""), clock());
+      session.elevatedUntil = clock() + ELEVATION_MS;
+      return state(session);
+    }],
+
+    // Новый проект — новая папка для агентов (и существующая годится): расширение, как
+    // перенос проекта в другую папку.
+    ["POST", /^\/api\/projects$/, (body, _, session) => {
+      elevateIfEnrolled(session);
+      const config = loadOrEmpty();
+      // Новичку достаточно названия: id выводится из него, папка — в agent-projects профиля.
+      const id = String(body?.id ?? "").trim() || idFromName(body?.name, { taken: config.projects.map((p) => p.id), fallback: "project" });
+      const workDir = String(body?.workDir ?? "").trim() || join(env.USERPROFILE || homedir(), "agent-projects", id);
+      saveConfig(addProject(config, { ...body, id, workDir }), path);
+      return state(session);
+    }],
+    ["PATCH", /^\/api\/projects\/([a-z0-9-]+)$/, (body, [id], session) => {
+      const config = loadOrEmpty();
+      const project = config.projects.find((p) => p.id === id);
+      if (project && widensProject(project, body ?? {})) elevateIfEnrolled(session);
+      saveConfig(updateProject(config, id, body), path);
+      return state(session);
+    }],
+
+    ["POST", /^\/api\/agents$/, (input, _, session) => {
+      // id можно не задавать: он выводится из названия агента (purpose).
+      const body = { ...input, id: String(input?.id ?? "").trim() || idFromName(input?.purpose, { taken: loadOrEmpty().agents.map((a) => a.id), fallback: "agent" }) };
+      const allowedUsers = Array.isArray(body.allowedUsers) ? body.allowedUsers : [];
+      const engine = body.engine === "codex" ? "codex" : "claude";
+      // Новый агент — роль, бот, проект и песочница сразу: при 2FA — по коду, как любое
+      // расширение. С допущенными это ещё и «вписать людей в доступ»: без 2FA — нельзя.
+      elevateIfEnrolled(session);
+      if (allowedUsers.length > 0) requireElevation(session);
+      // Уровень «весь компьютер» хранится по id (guard.mjs, readReach): оставшийся от
+      // прежнего агента с тем же id достался бы новому без кода.
+      if (idProblem(body.id) === "" && readReach(String(body.id), env) === "computer") {
+        throw new HttpError(409, tr("server.reach_leftover", { id: String(body.id) }));
+      }
+      const futureDir = idProblem(body.id) === "" ? stateDirOf({ engine, id: String(body.id) }, env) : "";
+      if (isEnrolled(env) && futureDir && existsSync(join(futureDir, "access.json"))) {
+        // Каталог мог остаться от прежнего агента с неодобренным списком:
+        // дописать к нему людей и одобрить разом значило бы одобрить и чужих.
+        const before = accessStatus(guardKind(engine), String(body.id), { env });
+        if (["drift", "unapproved", "tampered"].includes(before.state)) {
+          throw new HttpError(409, tr("server.unapproved_leftover"));
+        }
+      }
+      createAgent({
+        id: body.id, engine, project: body.project, purpose: body.purpose, role: body.role,
+        defaultModel: body.defaultModel, prompt: body.prompt, token: body.token, allowedUsers,
+        effort: body.effort, sandbox: body.sandbox, networkAccess: body.networkAccess === true,
+        approvalPolicy: body.approvalPolicy, allowNoIsolation: body.allowNoIsolation === true,
+      }, {
+        env, path, t: panelTranslator(env),
+        // Подписан ровно посчитанный список: перечитанный мог бы уже содержать чужую правку.
+        ...(isEnrolled(env) ? {
+          changeAccess: (id, transform) => changeAccessApproved(guardKind(engine), id, (access) => {
+            const next = transform(access);
+            checkAccessForEngine(engine, next);
+            return next;
+          }, { env, how: "panel" }),
+        } : {}),
+      });
+      return { ...state(session), created: body.id };
+    }],
+    ["PATCH", /^\/api\/agents\/([a-z0-9-]+)$/, (body, [id], session) => {
+      const { agent } = findAgent(id);
+      if (widensAgent(agent, body ?? {})) elevateIfEnrolled(session);
+      const { defaultModel, ...rest } = body ?? {};
+      if (Object.keys(rest).length) saveConfig(updateAgent(loadOrEmpty(), id, rest), path);
+      if (defaultModel !== undefined) setAgentModel(id, defaultModel, { env, path });
+      return state(session);
+    }],
+    // Убрать из реестра. Каталог состояния (токен, доступ, история) и роль
+    // остаются на диске: удалить их — решение человека, а не кнопки. Живого
+    // агента убрать нельзя: консольная панель потеряла бы его и не остановила.
+    // Уровень «весь компьютер» уходит вместе с агентом: он одобрен этому агенту, а не id.
+    ["DELETE", /^\/api\/agents\/([a-z0-9-]+)$/, (_, [id], session) => {
+      const { agent, stateDir } = findAgent(id);
+      if (pluginAlive(stateDir, agent.engine)) throw new HttpError(409, tr("server.agent_online"));
+      forgetReach(id, env);
+      saveConfig(removeAgent(loadOrEmpty(), id), path);
+      return state(session);
+    }],
+    ["GET", /^\/api\/agents\/([a-z0-9-]+)\/prompt$/, (_, [id]) => {
+      const { config } = findAgent(id);
+      return { prompt: readPrompt(config, id, env) };
+    }],
+    ["PUT", /^\/api\/agents\/([a-z0-9-]+)\/prompt$/, (body, [id], session) => {
+      const { config } = findAgent(id);
+      requireInstructing(session);
+      writePrompt(config, id, body.prompt, env);
+      return { saved: true };
+    }],
+    ["PUT", /^\/api\/agents\/([a-z0-9-]+)\/token$/, (body, [id], session) => {
+      // Другой бот — другой хозяин переписки: всё, что агент пишет, читал бы владелец бота.
+      elevateIfEnrolled(session);
+      const { stateDir, engine } = findAgent(id);
+      if (engine === "codex") writeCodexToken(stateDir, body.token, { env });
+      else writeBotToken(stateDir, body.token);
+      return { tokenSet: true };
+    }],
+    ["POST", /^\/api\/agents\/([a-z0-9-]+)\/access\/users$/, (body, [id], session) =>
+      changeAccess(id, session, (a) => withAllowedUser(a, body.userId))],
+    ["DELETE", /^\/api\/agents\/([a-z0-9-]+)\/access\/users\/(\d+)$/, (_, [id, user], session) =>
+      changeAccess(id, session, (a) => withoutAllowedUser(a, user))],
+    ["PUT", /^\/api\/agents\/([a-z0-9-]+)\/access\/dm-policy$/, (body, [id], session) => {
+      if (body.policy === "disabled") {
+        const { stateDir, engine } = findAgent(id);
+        disableAccess(guardKind(engine), id, { env });
+        return accessSummary(stateDir, env, id, engine);
+      }
+      return changeAccess(id, session, (a) => withDmPolicy(a, body.policy));
+    }],
+    ["PUT", /^\/api\/agents\/([a-z0-9-]+)\/access\/groups\/(-\d+)$/, (body, [id, chat], session) =>
+      changeAccess(id, session, (a) => withGroup(a, chat, {
+        requireMention: body.requireMention !== false,
+        allowFrom: Array.isArray(body.allowFrom) ? body.allowFrom : undefined,
+      }))],
+    ["DELETE", /^\/api\/agents\/([a-z0-9-]+)\/access\/groups\/(-\d+)$/, (_, [id, chat], session) =>
+      changeAccess(id, session, (a) => withoutGroup(a, chat))],
+    // Изменение, сделанное в обход панели: одобрить (нужен код) или отменить (сужение — без кода).
+    ["POST", /^\/api\/agents\/([a-z0-9-]+)\/access\/approve$/, (body, [id], session) => {
+      requireElevation(session);
+      const { stateDir, engine } = findAgent(id);
+      if (!body.expect) throw new HttpError(400, tr("server.approve_expect_missing"));
+      approveAccessVerified(guardKind(engine), id, { env, expect: String(body.expect) });
+      return accessSummary(stateDir, env, id, engine);
+    }],
+    ["POST", /^\/api\/agents\/([a-z0-9-]+)\/access\/revert$/, (_, [id]) => {
+      const { stateDir, engine } = findAgent(id);
+      revertAccess(guardKind(engine), id, { env });
+      return accessSummary(stateDir, env, id, engine);
+    }],
+    // --- таймеры панели ---
+    ["GET", /^\/api\/timers$/, () => ({ timers: listTimers({ env, caller: OPERATOR }).map((x) => timerView(x, panelTranslator(env))), daemon: readDaemon(env) })],
+    // Запуски за сегодня (страница «Расписание»): прошедшие — по истории, предстоящие — по расписанию.
+    ["GET", /^\/api\/timers\/today$/, () => ({ ...readDayRuns({ env, caller: OPERATOR, now: new Date(), t: panelTranslator(env) }), daemon: readDaemon(env) })],
+    ["GET", /^\/api\/agents\/([a-z0-9-]+)\/timers$/, (_, [id]) => {
+      findAgent(id);
+      return {
+        timers: listTimers({ env, caller: OPERATOR, agent: id }).map((x) => timerView(x, panelTranslator(env))),
+        history: readHistory(id, { env, limit: 15, t: panelTranslator(env) }),
+        listener: readListener(id, env),
+        daemon: readDaemon(env),
+      };
+    }],
+    // Задание таймера агент выполнит с полными правами: завести, поменять задание или
+    // расписание, возобновить, запустить сейчас — указание агенту (requireInstructing).
+    // Пауза, имя и удаление никому ничего не дают — без кода.
+    ["POST", /^\/api\/agents\/([a-z0-9-]+)\/timers$/, (body, [id], session) => {
+      findAgent(id);
+      requireInstructing(session);
+      const now = new Date();
+      const changes = timerChanges(body, now);
+      if (!changes.schedule) throw new Error(tr("server.schedule_needed"));
+      const timer = addTimer({ ...changes, agent: id }, { env, caller: OPERATOR, now });
+      return { timer: timerView(timer, panelTranslator(env)) };
+    }],
+    ["PATCH", /^\/api\/timers\/(t-[0-9a-f]{8})$/, (body, [tid], session) => {
+      if (timerGivesWork(body)) requireInstructing(session);
+      return { timer: timerView(updateTimer(tid, timerChanges(body, new Date()), { env, caller: OPERATOR }), panelTranslator(env)) };
+    }],
+    ["POST", /^\/api\/timers\/(t-[0-9a-f]{8})\/fire$/, (_, [tid], session) => {
+      requireInstructing(session);
+      return { timer: timerView(fireNow(tid, { env, caller: OPERATOR }), panelTranslator(env)) };
+    }],
+    ["DELETE", /^\/api\/timers\/(t-[0-9a-f]{8})$/, (_, [tid]) => ({ deleted: deleteTimer(tid, { env, caller: OPERATOR }).id })],
+
+    ["POST", /^\/api\/prompt-template$/, (body) => ({ prompt: promptTemplate(body, panelTranslator(env)) })],
+    ["POST", /^\/api\/validate-id$/, (body) => ({ problem: idProblem(body.id, panelTranslator(env)) })],
+
+    // Аккаунты провайдеров (console-core/accounts.mjs): подключено ли и сколько лимита.
+    // Claude — расход из снимка строки состояния, Codex — из app-server.
+    ["GET", /^\/api\/accounts$/, async () => accountsView(await accounts.status())],
+    ["POST", /^\/api\/accounts\/refresh$/, async () => accountsView(await accounts.status({ force: true }))],
+    ["POST", /^\/api\/accounts\/claude\/login$/, () => accounts.loginClaude()],
+    ["POST", /^\/api\/accounts\/codex\/login$/, () => accounts.loginCodex()],
+
+    // Мастер нового агента: токен проверяется у самого Telegram (getMe) — человек сразу
+    // видит имя своего бота, а опечатка не всплывает только после «Создать». Токен
+    // уходит только в api.telegram.org и в ответе не возвращается.
+    ["POST", /^\/api\/telegram\/check-token$/, async (body) => checkBotToken(String(body?.token ?? "").trim())],
+  ];
+
+  function accountsView(status) {
+    const usage = readUsage(env);
+    return {
+      claude: { ...status.claude, usage: usage ? { five_hour: usage.five_hour, seven_day: usage.seven_day, stale: usage.stale, age_minutes: usage.age_minutes } : null },
+      codex: status.codex,
+    };
+  }
+
+  async function checkBotToken(token) {
+    if (!BOT_TOKEN_RE.test(token)) return { ok: false, error: tr("server.token_shape") };
+    try {
+      const res = await fetchImpl(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(10_000) });
+      const data = await res.json().catch(() => null);
+      if (data?.ok && data.result?.is_bot) return { ok: true, username: String(data.result.username ?? ""), name: String(data.result.first_name ?? "") };
+      if (res.status === 401 || res.status === 404) return { ok: false, error: tr("server.token_unknown") };
+      return { ok: false, error: tr("server.token_unconfirmed") };
+    } catch {
+      // Нет сети — не повод не дать завести агента: формат верный, проверит запуск.
+      return { ok: true, username: "", name: "", unchecked: true };
+    }
+  }
+
+  function findAgent(id) {
+    const config = loadOrEmpty();
+    const agent = config.agents.find((a) => a.id === id);
+    if (!agent) throw new HttpError(404, tr("server.no_agent", { id }));
+    return { config, agent, stateDir: stateDirOf(agent, env), engine: agent.engine };
+  }
+
+  // --- вспомогательное ------------------------------------------------------
+  function send(res, status, payload, headers = {}) {
+    const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+    res.writeHead(status, {
+      "Content-Type": typeof payload === "string" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      ...headers,
+    });
+    res.end(body);
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      let tooBig = false;
+      req.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > MAX_BODY) {
+          // Не destroy(): так клиент получал обрыв соединения вместо ответа.
+          // Остаток тела не копим, соединение закрывается после ответа.
+          if (!tooBig) { tooBig = true; chunks.length = 0; reject(new HttpError(413, tr("server.too_large"))); }
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (tooBig) return;
+        if (!chunks.length) return resolve({});
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch { reject(new HttpError(400, tr("server.not_json"))); }
+      });
+      req.on("error", reject);
+    });
+  }
+
+  function cookie(req, name) {
+    for (const part of String(req.headers.cookie ?? "").split(";")) {
+      const [k, ...v] = part.trim().split("=");
+      if (k === name) return v.join("=");
+    }
+    return "";
+  }
+
+  function sessionOf(req) {
+    const id = cookie(req, "ac_session");
+    const session = id && sessions.get(id);
+    if (!session) return null;
+    if (session.expires < Date.now()) { sessions.delete(id); return null; }
+    return session;
+  }
+
+  // Сессия вкладки. Cookie у браузера одна на все вкладки, а токен страницы у
+  // каждой вкладки свой (sessionStorage). Новый вход ярлыком переписывает cookie,
+  // и раньше старая вкладка при обновлении падала в «нет токена сессии страницы»
+  // (владелец, 23.11.2026). Поэтому входы одного браузера связаны общей группой:
+  // токен вкладки принимается, если его сессия жива и из той же группы, что и
+  // cookie. Без cookie (чужой сайт, другой браузер) токен по-прежнему не проходит.
+  function tabSessionOf(req, cookieSession) {
+    const header = req.headers["x-csrf-token"];
+    if (!cookieSession || typeof header !== "string" || !header) return null;
+    if (safeEqual(header, cookieSession.csrf)) return cookieSession;
+    const now = Date.now();
+    for (const [id, candidate] of sessions) {
+      if (candidate.expires < now) { sessions.delete(id); continue; }
+      if (candidate.group === cookieSession.group && safeEqual(header, candidate.csrf)) return candidate;
+    }
+    return null;
+  }
+
+  function origin() { return `http://127.0.0.1:${boundPort}`; }
+
+  function hostAllowed(req) {
+    return boundPort !== null && (req.headers.host === `127.0.0.1:${boundPort}` || req.headers.host === `localhost:${boundPort}`);
+  }
+
+  const securityHeaders = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "X-Frame-Options": "DENY",
+  };
+
+  async function handle(req, res) {
+    try {
+      if (!hostAllowed(req)) return send(res, 421, "bad Host");
+      const url = new URL(req.url, origin());
+
+      // Выдача одноразового кода — только по секрету из профиля пользователя.
+      if (url.pathname === "/api/launch-code" && req.method === "POST") {
+        const auth = parseLaunchAuthorization(req.headers.authorization);
+        const now = Date.now();
+        for (const [nonce, expires] of usedNonces) if (expires < now) usedNonces.delete(nonce);
+        if (!auth || Math.abs(now - auth.ts) > CLOCK_SKEW_MS || usedNonces.has(auth.nonce) ||
+            !signatureMatches(sign(secret, "launch-code", auth.ts, auth.nonce), auth.sig)) {
+          return send(res, 401, { error: "forbidden" });
+        }
+        usedNonces.set(auth.nonce, now + 2 * CLOCK_SKEW_MS);   // повтор перехваченного заголовка не пройдёт
+        const code = token(18);
+        codes.set(code, now + CODE_TTL_MS);
+        const link = `${origin()}/login?code=${code}`;
+        return send(res, 200, { url: link, proof: sign(secret, "launch-url", auth.nonce, link) });
+      }
+      if (url.pathname === "/api/health") {
+        // Сервер доказывает, что знает секрет, не раскрывая его: подпись над
+        // nonce клиента. Подделать её процесс, занявший порт, не может.
+        const nonce = url.searchParams.get("nonce") ?? "";
+        if (!isNonce(nonce)) return send(res, 400, { error: "nonce required" });
+        return send(res, 200, { ok: true, proof: sign(secret, "health", nonce) });
+      }
+      if (url.pathname === "/login" && req.method === "GET") {
+        const code = url.searchParams.get("code") ?? "";
+        const valid = () => codes.get(code) >= Date.now();
+        // Ссылка видна в аргументах браузера, и чужой пользователь компьютера мог открыть её
+        // первым. Его попытка код не сжигает: владелец войдёт по этой же ссылке.
+        if (valid() && !(await samePeer({ clientPort: req.socket.remotePort, serverPort: boundPort }))) {
+          return send(res, 403, tr("server.login_other_user"), securityHeaders);
+        }
+        // Пока шла проверка, код мог использовать другой запрос.
+        const usable = valid();
+        codes.delete(code);
+        if (!usable) return send(res, 403, tr("server.login_link_used"), securityHeaders);
+        const id = token(32);
+        const csrf = token(24);
+        const group = sessionOf(req)?.group ?? token(16);   // тот же браузер — та же группа
+        sessions.set(id, { csrf, group, expires: Date.now() + SESSION_TTL_MS });
+        res.writeHead(303, {
+          Location: `/#k=${csrf}`,
+          "Set-Cookie": `ac_session=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`,
+          "Cache-Control": "no-store",
+        });
+        return res.end();
+      }
+
+      const cookieSession = sessionOf(req);
+      if (url.pathname.startsWith("/api/")) {
+        if (!cookieSession) return send(res, 401, { error: tr("server.login_again") });
+        const session = tabSessionOf(req, cookieSession);
+        if (!session) return send(res, 403, { error: tr("server.tab_without_login") });
+        if (req.method !== "GET" && req.headers.origin !== origin()) return send(res, 403, { error: "foreign Origin" });
+        // Поток консоли — не JSON-ответ, а строки JSON, пока окно смотрит.
+        const streamMatch = req.method === "GET" && /^\/api\/terminals\/([a-z0-9-]+)\/stream$/.exec(url.pathname);
+        if (streamMatch) {
+          let opened;
+          try { opened = await terminals.stream(streamMatch[1], res); } catch (error) {
+            if (error?.code === "EBUSYTERM") return send(res, 429, { error: tr("server.terminal_busy") });
+            return send(res, 502, { error: tr("server.terminal_unreachable") });
+          }
+          if (!opened) return send(res, 404, { error: tr("server.terminal_gone") });
+          return;
+        }
+        for (const [method, pattern, handler] of routes) {
+          if (method !== req.method) continue;
+          const match = pattern.exec(url.pathname);
+          if (!match) continue;
+          const body = method === "GET" || method === "DELETE" ? {} : await readBody(req);
+          try {
+            return send(res, 200, await handler(body, match.slice(1).map(decodeURIComponent), session));
+          } catch (error) {
+            if (error instanceof HttpError) throw error;
+            return send(res, 400, { error: messageOf(error, panelTranslator(env)) });
+          }
+        }
+        return send(res, 404, { error: tr("server.no_method") });
+      }
+
+      // Статика интерфейса. Без сессии — только страница-заглушка о входе.
+      if (req.method !== "GET") return send(res, 405, "method not allowed");
+      if (!cookieSession) {
+        return send(res, 401, tr("server.login_needed"), securityHeaders);
+      }
+      const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+      const body = ASSET_RE.test(name) ? assets.get(name) : undefined;
+      if (!body) return send(res, 404, "not found", securityHeaders);
+      if (name === "index.html") {
+        // Терминал (xterm.js) рисует экран своими элементами <style>, а style-src 'self' их
+        // запрещает. Не 'unsafe-inline', а одноразовый nonce на страницу: стили с ним ставит
+        // только код страницы (app.js), внедрённая разметка его не знает. Скрипты — как были.
+        const nonce = token(16);
+        const page = body.toString("utf8").replace('<meta name="style-nonce" content="">', `<meta name="style-nonce" content="${nonce}">`);
+        const csp = securityHeaders["Content-Security-Policy"].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
+        res.writeHead(200, { "Content-Type": TYPES[".html"], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...securityHeaders, "Content-Security-Policy": csp });
+        return res.end(page);
+      }
+      res.writeHead(200, { "Content-Type": TYPES[extname(name)], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...securityHeaders });
+      return res.end(body);
+    } catch (error) {
+      const status = error instanceof HttpError ? error.status : 500;
+      return send(res, status, { error: status === 500 ? tr("server.internal") : messageOf(error, panelTranslator(env)), ...(error.extra ?? {}) }, status === 413 ? { Connection: "close" } : {});
+    }
+  }
+
+  return {
+    handle,
+    setPort(port) { boundPort = port; },
+    issueCode() { const code = token(18); codes.set(code, Date.now() + CODE_TTL_MS); return code; },
+  };
+}
+
+/** Запуск: node web-panel/server.mjs (обычно его поднимает open.mjs). */
+export async function startServer({ env = process.env, port = 0, secret, ...options } = {}) {
+  const panel = createPanel({ env, secret, port, ...options });
+  const server = createServer((req, res) => { panel.handle(req, res); });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", resolve);
+  });
+  panel.setPort(server.address().port);
+  return { server, panel, port: server.address().port };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const { readPanelSettings } = await import("./settings.mjs");
+  const settings = readPanelSettings(process.env, { create: true });
+  const { port } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
+  console.log(`web panel: http://127.0.0.1:${port}`);
+  // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
+  // консольную; здесь лишь поднимаем его, если он не запущен.
+  try { ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }
+  // Библиотеки консолей агентов (Windows): версии, что на диске, — в фоне, сервер не ждёт.
+  // Нет их — супервизор откроет агента вкладкой Windows Terminal, как раньше.
+  import("../console-host/runtime.mjs").then(({ ensureRuntime }) => ensureRuntime({ env: process.env }))
+    .catch((error) => console.error(`consoles: libraries not installed: ${error.message}`));
+}

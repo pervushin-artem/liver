@@ -1,0 +1,367 @@
+// Держатель консоли агента (console-host): взаимная проверка канала, снимок экрана и поток,
+// ввод и размер, выход агента. Псевдоконсоль и невидимый терминал подменены — тест идёт на
+// любой системе; настоящий node-pty проверяется, если его библиотеки установлены.
+
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { connectHolder, readHolderStatus } from "../console-host/client.mjs";
+import { createHolder, STATUS_FILE } from "../console-host/holder.mjs";
+import { lineReader, newNonce, send, sign } from "../console-host/protocol.mjs";
+import { loadRuntime, pruneRuntimes, runtimeDir, runtimeName, runtimeReady } from "../console-host/runtime.mjs";
+
+function fakeRuntime() {
+  const spawned = [];
+  const pty = {
+    spawn(file, args, options) {
+      const events = new EventEmitter();
+      const child = {
+        file, args, options, pid: 4242, written: [], sizes: [], killed: false,
+        onData: (fn) => events.on("data", fn), onExit: (fn) => events.on("exit", fn),
+        write(data) { child.written.push(data); }, resize(c, r) { child.sizes.push([c, r]); },
+        kill() { child.killed = true; events.emit("exit", { exitCode: 0 }); },
+        emit: (data) => events.emit("data", data), exit: (code) => events.emit("exit", { exitCode: code }),
+      };
+      spawned.push(child);
+      return child;
+    },
+  };
+  // Как настоящий @xterm/headless: вывод разбирается позже, колбэк write — когда разобран.
+  class Terminal {
+    constructor({ cols, rows }) { this.cols = cols; this.rows = rows; this.text = ""; }
+    loadAddon(addon) { addon.term = this; }
+    write(data, done) { setTimeout(() => { this.text += data; done?.(); }, Terminal.parseMs); }
+    resize(c, r) { this.cols = c; this.rows = r; }
+    dispose() {}
+  }
+  Terminal.parseMs = 0;
+  class SerializeAddon { serialize() { return `SNAP:${this.term.text}`; } }
+  return { spawned, runtime: { pty, headless: { Terminal }, serialize: { SerializeAddon } } };
+}
+
+const spec = { file: "powershell.exe", args: ["-File", "launch.ps1", "-AgentId", "a"], cwd: tmpdir(), env: { X: "1" }, title: "Агент A" };
+
+async function withHolder(fn, { parseMs = 0 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const fake = fakeRuntime();
+  fake.runtime.headless.Terminal.parseMs = parseMs;
+  const exits = [];
+  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, onExit: (code) => exits.push(code) });
+  await holder.ready;
+  try { await fn({ holder, dir, child: fake.spawned[0], exits }); } finally { holder.close(); rmSync(dir, { recursive: true, force: true }); }
+}
+
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+
+test("держатель запускает ровно то, что дал вызывающий, и пишет файл состояния с каналом и ключом", async () => {
+  await withHolder(async ({ dir, child }) => {
+    assert.equal(child.file, "powershell.exe");
+    assert.deepEqual(child.args, spec.args);
+    assert.deepEqual(child.options.env, { X: "1" });
+    const status = readHolderStatus(join(dir, STATUS_FILE));
+    assert.equal(status.agentId, "a");
+    assert.equal(status.childPid, 4242);
+    assert.match(status.pipe, /liver-console-/);
+    assert.ok(status.key.length >= 40);
+  });
+});
+
+test("клиент с ключом: снимок, затем поток вывода; ввод и размер доходят до консоли", async () => {
+  await withHolder(async ({ dir, child }) => {
+    child.emit("до подписки ");
+    const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    assert.equal(client.info.title, "Агент A");
+    const got = [];
+    client.on("snapshot", (m) => got.push(["snap", m.data])).on("out", (m) => got.push(["out", Buffer.from(m.data, "base64").toString("utf8")]));
+    client.subscribe();
+    await tick();
+    child.emit("после");
+    client.write("привет\r");
+    client.resize(100, 40);
+    client.resize(5, 5); // вне пределов — не применяется
+    await tick();
+    assert.deepEqual(got, [["snap", "SNAP:до подписки "], ["out", "после"]]);
+    assert.deepEqual(child.written, ["привет\r"]);
+    assert.deepEqual(child.sizes, [[100, 40]]);
+    client.close();
+  });
+});
+
+test("без ключа держатель ничего не показывает и рвёт канал; подпись клиента не годится за подпись держателя", async () => {
+  await withHolder(async ({ dir, child }) => {
+    child.emit("секрет на экране");
+    const status = readHolderStatus(join(dir, STATUS_FILE));
+    const seen = [];
+    await new Promise((resolve) => {
+      const socket = connect(status.pipe);
+      socket.on("error", () => {});
+      socket.on("close", resolve);
+      lineReader(socket, (m) => {
+        seen.push(m.type);
+        if (m.type === "hello") send(socket, { type: "auth", nonce: newNonce(), proof: sign("чужой ключ", "client", m.nonce) });
+        else send(socket, { type: "subscribe" });
+      });
+    });
+    assert.deepEqual(seen, ["hello"], "кроме приветствия — ничего");
+    // Самозванец: клиент не примет держателя, чья подпись не сходится, и не отдаст свою.
+    await assert.rejects(connectHolder({ ...status, key: "другой ключ" }));
+    assert.deepEqual(child.written, []);
+  });
+});
+
+test("агент вышел: зрители получают код, файл состояния удалён, держатель сообщает выход", async () => {
+  await withHolder(async ({ dir, child, exits }) => {
+    const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    const codes = [];
+    client.on("exit", (m) => codes.push(m.code));
+    client.subscribe();
+    await tick();
+    child.exit(3);
+    await tick();
+    assert.deepEqual(codes, [3]);
+    assert.deepEqual(exits, [3]);
+    assert.equal(existsSync(join(dir, STATUS_FILE)), false);
+  });
+});
+
+test("файл состояния чужой версии или битый — держателя нет", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  try {
+    writeFileSync(join(dir, "a.json"), JSON.stringify({ protocol: 99, pipe: "x", key: "y" }));
+    writeFileSync(join(dir, "b.json"), "{");
+    assert.equal(readHolderStatus(join(dir, "a.json")), null);
+    assert.equal(readHolderStatus(join(dir, "b.json")), null);
+    assert.equal(readHolderStatus(join(dir, "нет.json")), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("библиотеки — в каталоге по хэшу lock-файла; прежние убираются, занятые держателями — нет", () => {
+  const host = mkdtempSync(join(tmpdir(), "ac-host-"));
+  try {
+    writeFileSync(join(host, "package-lock.json"), "{\"v\":1}");
+    const name = runtimeName(host);
+    assert.match(name, /^[0-9a-f]{16}$/);
+    assert.equal(runtimeDir(host), join(host, "runtime", name));
+    assert.equal(runtimeReady(runtimeDir(host)), false);
+    assert.throws(() => loadRuntime(runtimeDir(host)), /не установлены/);
+    for (const old of ["old1", "old2", name]) mkdirSync(join(host, "runtime", old), { recursive: true });
+    assert.deepEqual(pruneRuntimes({ hostDir: host, inUse: new Set(["old2"]) }), ["old1"]);
+    writeFileSync(join(host, "package-lock.json"), "{\"v\":2}");
+    assert.notEqual(runtimeName(host), name, "другой набор библиотек — другой каталог");
+  } finally { rmSync(host, { recursive: true, force: true }); }
+});
+
+test("package.json держателя: точные версии, lock-файл совпадает", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../console-host/package.json", import.meta.url), "utf8"));
+  const lock = JSON.parse(readFileSync(new URL("../console-host/package-lock.json", import.meta.url), "utf8"));
+  for (const [name, version] of Object.entries(pkg.dependencies)) {
+    assert.match(version, /^\d+\.\d+\.\d+$/, `${name}: точная версия`);
+    assert.equal(lock.packages[`node_modules/${name}`]?.version, version, `${name}: в lock-файле та же`);
+  }
+});
+
+// Настоящая псевдоконсоль — в отдельном процессе: ConPTY в node-pty держит цикл событий и
+// после выхода программы, поэтому держатель завершает свой процесс сам (как и в работе).
+const real = runtimeReady();
+test("настоящая псевдоконсоль: снимок с кириллицей, ввод и выход", { skip: !real && "библиотеки консолей не установлены" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const script = `
+    import { createHolder } from ${JSON.stringify(new URL("../console-host/holder.mjs", import.meta.url).href)};
+    import { loadRuntime } from ${JSON.stringify(new URL("../console-host/runtime.mjs", import.meta.url).href)};
+    const command = process.platform === "win32"
+      ? { file: "powershell.exe", args: ["-NoProfile", "-Command", "Write-Host привет; $x = Read-Host; Write-Host получил:$x"] }
+      : { file: "/bin/sh", args: ["-c", "echo привет; read x; echo получил:$x"] };
+    const holder = createHolder({ agentId: "t", statusDir: ${JSON.stringify(dir)}, spec: { ...command, cwd: ${JSON.stringify(dir)}, env: process.env }, runtime: loadRuntime(),
+      onExit: (code) => setTimeout(() => process.exit(code), 100) });
+    await holder.ready;
+    setTimeout(() => process.exit(9), 30000);
+  `;
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
+  const exited = new Promise((r) => child.on("exit", r));
+  try {
+    const file = join(dir, STATUS_FILE);
+    for (let i = 0; i < 100 && !readHolderStatus(file); i++) await tick(100);
+    await tick(1500);
+    const client = await connectHolder(readHolderStatus(file));
+    const out = [];
+    client.on("out", (m) => out.push(Buffer.from(m.data, "base64").toString("utf8")));
+    const snap = await new Promise((r) => { client.on("snapshot", (m) => r(m.data)); client.subscribe(); });
+    assert.match(snap, /привет/);
+    client.write("тест\r");
+    assert.equal(await exited, 0);
+    assert.match(out.join(""), /получил:тест/);
+  } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("не запустилась программа — держатель не пишет файл состояния и сообщает отказ", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const { runtime } = fakeRuntime();
+  runtime.pty.spawn = () => { throw new Error("нет такой программы"); };
+  try {
+    const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime });
+    await assert.rejects(holder.ready, /нет такой программы/);
+    assert.equal(existsSync(join(dir, STATUS_FILE)), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("точка входа: команда — лаунчер этого репозитория по виду агента; чужое не принимается", async () => {
+  const { parseArgs, launchSpec, scrubbedEnv, consoleDir, LAUNCHERS } = await import("../console-host/start.mjs");
+  assert.equal(parseArgs(["--kind", "claude"]), null);
+  assert.equal(parseArgs(["--kind", "bash", "--agent", "a"]), null, "вид — только из списка");
+  assert.equal(parseArgs(["--kind", "claude", "--agent", "../x"]), null, "id — только как в реестре");
+  assert.equal(parseArgs(["--kind", "claude", "--agent", "A b"]), null);
+  assert.equal(parseArgs(["--kind", "codex-legacy", "--agent", "relative"]), null, "каталог старой схемы — абсолютный и существующий");
+  const options = parseArgs(["--kind", "claude", "--agent", "dev-1", "--title", "Разработчик"]);
+  assert.deepEqual(options, { kind: "claude", agent: "dev-1", title: "Разработчик" });
+  const launch = launchSpec(options, { PATH: "p", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", MCP_TIMEOUT: "1", claudecode: "1" });
+  assert.equal(launch.file, "powershell.exe");
+  assert.deepEqual(launch.args.slice(-3), [LAUNCHERS.claude, "-AgentId", "dev-1"]);
+  assert.deepEqual(launch.env, { PATH: "p", AGENT_CONSOLE_HOSTED: "1" }, "переменные сессии Claude вычищены, как Start-ScrubbedProcess; лаунчер знает, что он в консоли Liver");
+  assert.deepEqual(scrubbedEnv({ A: "1" }), { A: "1" });
+  const legacy = parseArgs(["--kind", "codex-legacy", "--agent", tmpdir()]);
+  assert.deepEqual(launchSpec(legacy).args.slice(-2), ["-AgentDir", tmpdir()]);
+  const env = { AGENT_CONSOLE_HOME: join(tmpdir(), "home") };
+  assert.equal(consoleDir("claude", "dev-1", env), join(tmpdir(), "home", "runtime", "consoles", "claude-dev-1"));
+  assert.match(consoleDir("codex-legacy", tmpdir(), env), /codex-legacy-[0-9a-f]{16}$/);
+});
+
+test("на запросы программы отвечает невидимый терминал держателя — один раз, без зрителей", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const fake = fakeRuntime();
+  class AnsweringTerminal extends fake.runtime.headless.Terminal {
+    onData(fn) { this.reply = fn; }
+    write(data, done) { super.write(data, done); if (data.includes("\x1b[6n")) this.reply("\x1b[1;1R"); }
+  }
+  fake.runtime.headless.Terminal = AnsweringTerminal;
+  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime });
+  try {
+    await holder.ready;
+    fake.spawned[0].emit("запрос\x1b[6n");
+    assert.deepEqual(fake.spawned[0].written, ["\x1b[1;1R"]);
+  } finally { holder.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("ensureRuntime: на Windows ставит и убирает прежние, кроме занятых; на других системах — ничего", async () => {
+  const { ensureRuntime, runtimesInUse } = await import("../console-host/runtime.mjs");
+  const host = mkdtempSync(join(tmpdir(), "ac-host-"));
+  const env = { AGENT_CONSOLE_HOME: join(host, "home") };
+  try {
+    writeFileSync(join(host, "package-lock.json"), "{}");
+    for (const name of ["old", "busy"]) mkdirSync(join(host, "runtime", name), { recursive: true });
+    mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime", "consoles", "claude-a"), { recursive: true });
+    writeFileSync(join(env.AGENT_CONSOLE_HOME, "runtime", "consoles", "claude-a", "holder.json"), JSON.stringify({ runtime: "busy" }));
+    assert.deepEqual([...runtimesInUse(env)], ["busy"]);
+    let installs = 0;
+    const install = async () => { installs++; return { dir: "x", installed: true }; };
+    assert.deepEqual(await ensureRuntime({ env, hostDir: host, platform: "linux", install }), { supported: false });
+    assert.equal(installs, 0, "на Linux консоли держит tmux");
+    const result = await ensureRuntime({ env, hostDir: host, platform: "win32", install });
+    assert.equal(installs, 1);
+    assert.deepEqual(result.pruned, ["old"], "занятый держателем каталог остаётся");
+  } finally { rmSync(host, { recursive: true, force: true }); }
+});
+
+test("xterm.js в странице и невидимый терминал держателя — одной версии", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../console-host/package.json", import.meta.url), "utf8"));
+  const page = readFileSync(new URL("../web-panel/public/xterm.js", import.meta.url), "utf8");
+  const vendored = /^\/\*! @xterm\/xterm (\d+\.\d+\.\d+)/.exec(page)?.[1];
+  assert.equal(vendored, pkg.dependencies["@xterm/headless"], "обновили одно — обновите и другое (docs/РАЗРАБОТКА.md)");
+  assert.match(page, /Permission is hereby granted, free of charge/, "текст лицензии MIT вложен");
+  // 24-битные цвета (ими рисует Claude Code) xterm ставит атрибутом style, а его CSP панели
+  // запрещает — цвета пропадали. Вложенная копия ставит их через CSSOM.
+  assert.doesNotMatch(page, /setAttribute\("style"/, "цвет не атрибутом style");
+  assert.match(page, /_addStyle\(e,t\)\{const i=t\.indexOf\(":"\);e\.style\.setProperty/);
+});
+
+test("снимок для нового зрителя — после разбора всего пришедшего; вывод за это время приходит следом", async () => {
+  await withHolder(async ({ dir, child }) => {
+    const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    const got = [];
+    client.on("snapshot", (m) => got.push(["snap", m.data])).on("out", (m) => got.push(["out", Buffer.from(m.data, "base64").toString("utf8")]));
+    child.emit("A");         // ещё не разобран, когда придёт подписка
+    client.subscribe();
+    await tick(15);
+    child.emit("B");         // пришёл, пока снимок ждёт разбора
+    await tick(200);
+    assert.deepEqual(got, [["snap", "SNAP:A"], ["out", "B"]], "ничего не выпало и не повторилось");
+    client.close();
+  }, { parseMs: 60 });
+});
+
+test("держатель живой по файлу — только при свежем пульсе: брошенный файл с чужим pid не в счёт", async () => {
+  const { holderFresh } = await import("../console-host/client.mjs");
+  const { utimesSync, writeFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "ac-fresh-"));
+  try {
+    const file = join(dir, STATUS_FILE);
+    writeFileSync(file, "{}");
+    const yes = () => true;
+    assert.equal(holderFresh(file, { pid: 1 }, { isAlive: yes }), true);
+    assert.equal(holderFresh(file, { pid: 1 }, { isAlive: () => false }), false);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(file, old, old);
+    assert.equal(holderFresh(file, { pid: 1 }, { isAlive: yes }), false, "pid жив, но держатель давно молчит");
+    assert.equal(holderFresh(join(dir, "нет"), { pid: 1 }, { isAlive: yes }), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("держатель обновляет свой файл (пульс) и после выхода агента не пишет в закрытый терминал", async () => {
+  const { PULSE_MS } = await import("../console-host/holder.mjs");
+  assert.ok(PULSE_MS * 3 < 35_000, "пульс чаще, чем файл считается брошенным");
+  await withHolder(async ({ child }) => {
+    child.exit(0);
+    child.emit("хвост после выхода");   // ConPTY так умеет — держатель не падает
+    await tick();
+  });
+});
+
+test("установка библиотек: вторая установка не сносит готовый каталог первой; чистка не трогает идущую установку", async () => {
+  const { installRuntime, pruneRuntimes, runtimeName } = await import("../console-host/runtime.mjs");
+  const { writeFileSync, mkdirSync, existsSync } = await import("node:fs");
+  const host = mkdtempSync(join(tmpdir(), "ac-rt-"));
+  try {
+    writeFileSync(join(host, "package.json"), "{}");
+    writeFileSync(join(host, "package-lock.json"), "{}");
+    const dir = join(host, "runtime", runtimeName(host));
+    const result = await installRuntime({
+      hostDir: host, platform: "linux",
+      exec: async () => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, ".ready"), "другой процесс"); writeFileSync(join(dir, "pty.node"), "занят"); },
+      selfCheck: async () => {},
+    });
+    assert.equal(result.installed, false);
+    assert.ok(existsSync(join(dir, "pty.node")), "готовый каталог другой установки цел");
+    mkdirSync(join(host, "runtime", `old.tmp-${process.pid}`), { recursive: true });
+    mkdirSync(join(host, "runtime", "old.tmp-999999"), { recursive: true });
+    const removed = pruneRuntimes({ hostDir: host, isAlive: (pid) => pid === process.pid });
+    assert.deepEqual(removed, ["old.tmp-999999"]);
+  } finally { rmSync(host, { recursive: true, force: true }); }
+});
+
+test("сервер: окно ушло, пока шло подключение к держателю, — подписка закрыта, место в пределе свободно", async () => {
+  const { createTerminals, consolesRoot } = await import("../web-panel/terminals.mjs");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const home = mkdtempSync(join(tmpdir(), "ac-term-"));
+  const env = { AGENT_CONSOLE_HOME: home };
+  try {
+    const dir = join(consolesRoot(env), "claude-dev");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, STATUS_FILE), JSON.stringify({ protocol: 1, pid: process.pid, pipe: "x", key: "k", agentId: "dev" }));
+    let closed = 0, subscribed = 0;
+    const connect = async () => ({ info: {}, on() { return this; }, subscribe() { subscribed++; }, close() { closed++; } });
+    const terminals = createTerminals({ env, connect });
+    for (let i = 0; i < 20; i++) assert.equal(await terminals.stream("claude-dev", { destroyed: true, on() {} }), true);
+    assert.equal(closed, 20, "каждое подключение закрыто");
+    assert.equal(subscribed, 0);
+    let onClose = null;
+    const res = { destroyed: false, writableEnded: false, writeHead() {}, write() {}, end() {}, on(event, fn) { if (event === "close") onClose = fn; } };
+    assert.equal(await terminals.stream("claude-dev", res), true, "предел не исчерпан брошенными запросами");
+    assert.equal(subscribed, 1);
+    onClose();
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

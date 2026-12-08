@@ -1,0 +1,90 @@
+// Общее для лаунчеров Linux и macOS (launch-codex, launch-claude-chats, launch-secretary):
+// проверка агента, порядок «замок → сверка доступа → работа» и завершение. Правила
+// безопасности запуска живут здесь в одном экземпляре (docs/ПЕРЕНОС.md).
+
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { AgentAlreadyRunningError, acquireAgentLease } from "./agent-lease.mjs";
+import { loadConfig } from "./config.mjs";
+import { stripBom } from "./fsutil.mjs";
+import { enforceAtLaunch } from "./guard.mjs";
+import { idProblem } from "./ids.mjs";
+import { configPath, resolveFromHome } from "./paths.mjs";
+
+/** На Windows замки другие (мьютексы), и два лаунчера не увидели бы друг друга. */
+export function refuseOnWindows(script, platform = process.platform) {
+  if (platform === "win32") throw new Error(`на Windows этого агента поднимает ${script}`);
+}
+
+/** Агент реестра, годный к запуску: {config, agent, project, promptFile, prompt}. Ничего не пишет. */
+export function resolveLaunchAgent(agentId, engine, { env = process.env } = {}) {
+  const problem = idProblem(agentId);
+  if (problem) throw new Error(problem);
+  const config = loadConfig(configPath(env));
+  const agent = config?.agents.find((a) => a.id === agentId);
+  if (!agent) throw new Error(`в реестре нет агента ${agentId}`);
+  if (agent.engine !== engine) throw new Error(`агент ${agentId} — не ${engine === "codex" ? "Codex" : "Claude"} (${agent.engine})`);
+  if (!agent.enabled) throw new Error(`агент ${agentId} выключен в реестре`);
+  const project = config.projects.find((p) => p.id === agent.project);
+  if (!project?.workDir || !existsSync(project.workDir) || !statSync(project.workDir).isDirectory()) {
+    throw new Error(`нет рабочей папки проекта: ${project?.workDir || "(не задана)"}`);
+  }
+  const promptFile = resolveFromHome(agent.promptFile, env);
+  const prompt = existsSync(promptFile) ? stripBom(readFileSync(promptFile, "utf8")).trim() : "";
+  if (!prompt) throw new Error(`нет роли агента: ${promptFile}`);
+  return { config, agent, project, promptFile, prompt };
+}
+
+/**
+ * Занять каталог и бота, сверить доступ с одобренным и только потом работать.
+ * Сверка — под замком: она может вернуть файл к одобренному. checks — что сверять:
+ * [{kind, id, dir?}]; body получает решения в том же порядке. Отказ любой сверки —
+ * отказ запуска. Замок освобождается на любом исходе.
+ */
+export async function withGuardedLaunch({ stateDir, token, checks, env = process.env, acquire = acquireAgentLease, enforce = enforceAtLaunch, log = console.error }, body) {
+  if (!token) throw new Error("нет токена бота — задайте его в веб-панели");
+  const lease = await acquire(stateDir, token);
+  try {
+    const decisions = [];
+    for (const { kind, id, dir = "" } of checks) {
+      const decision = await enforce(kind, id, { env, dir, token });
+      if (decision?.start !== true) throw new Error(`доступ: ${decision?.message ?? "сверка не ответила"}`);
+      if (!["approved", "off"].includes(decision.state)) log(`Доступ: ${decision.message}`);
+      decisions.push(decision);
+    }
+    return await body(decisions);
+  } finally {
+    await lease.release();
+  }
+}
+
+/** Дождаться сигнала остановки и мягко остановиться; повторный сигнал ничего не ломает. */
+export function waitForStop(stop, { source = process } = {}) {
+  return new Promise((done, fail) => {
+    let stopping = false;
+    const onSignal = () => {
+      if (stopping) return;
+      stopping = true;
+      Promise.resolve().then(stop).then(done, fail);
+    };
+    for (const signal of ["SIGINT", "SIGTERM"]) source.on(signal, onSignal);
+  });
+}
+
+const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
+
+/** Запуск из командной строки: один аргумент (пустое имя — без него), понятная причина отказа. При import — ничего. */
+export async function runLauncher(moduleUrl, argument, launch) {
+  const file = fileURLToPath(moduleUrl);
+  if (!process.argv[1] || realPath(process.argv[1]) !== realPath(file)) return;
+  try {
+    if (process.argv.length !== (argument ? 3 : 2)) throw new Error(`использование: node ${file}${argument ? ` <${argument}>` : ""}`);
+    await launch(process.argv[2]);
+    process.exit(0);
+  } catch (error) {
+    console.error(`${argument ? "Агент не запущен" : "Служба остановилась"}: ${error.message}`);
+    // Уже работает — не сбой: службе незачем поднимать его снова.
+    process.exit(error instanceof AgentAlreadyRunningError ? 0 : 1);
+  }
+}

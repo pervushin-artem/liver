@@ -1,0 +1,658 @@
+// Управление компьютером (claude-router/computer.mjs) на поддельных драйверах: мышь не двигается.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { spawnSync } from "node:child_process";
+
+import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, MAC_HOLD_BUTTON_TEXT, MAC_HOLD_KEYS_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey } from "../claude-router/computer.mjs";
+
+const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));
+
+function withFake(env, fn) {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const log = join(dir, "ops.log");
+  const driver = processDriver([process.execPath, FAKE], { env: { ...process.env, FAKE_COMPUTER_LOG: log, ...env } });
+  const computer = createComputer({ driver, dir: join(dir, "shots"), wait: async () => {} });
+  const ops = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  return fn({ computer, ops }).finally(() => { computer.close(); rmSync(dir, { recursive: true, force: true }); });
+}
+
+test("снимок основного монитора, клик пересчитан в настоящие пиксели, другой монитор — со смещением", () => withFake({}, async ({ computer, ops }) => {
+  await assert.rejects(computer.call("computer_click", { x: 1, y: 1 }), /сначала computer_screenshot/);
+  const shot = await computer.call("computer_screenshot", {});
+  assert.ok(shot.image.length > 0);
+  assert.match(shot.text, /Монитор 2 из 2 \(основной\): снимок 1568×441/);
+  assert.match(shot.text, /Курсор на другом мониторе/);
+  await computer.call("computer_click", { x: 784, y: 220, screenshot: false });
+  await assert.rejects(computer.call("computer_click", { x: 2000, y: 10 }), /вне снимка/);
+  const top = await computer.call("computer_screenshot", { screen: 1 });
+  assert.match(top.text, /Монитор 1 из 2: снимок 1568×662/);
+  assert.match(top.text, /Курсор: \(51, 355\)/);
+  const after = await computer.call("computer_click", { x: 0, y: 0, double: true });
+  assert.ok(after.image, "после действия — свежий снимок");
+  assert.match(after.text, /^Двойной клик \(0, 0\)\. Монитор 1/);
+  await computer.call("computer_screenshot", { region: { x: 100, y: 100, width: 392, height: 165 } });
+  const clicks = ops().filter((o) => o.op === "click");
+  assert.deepEqual(clicks.map((c) => [c.x, c.y, c.count]), [[2560, 718, 1], [16, -1080, 2]]);
+  const zoom = ops().filter((o) => o.op === "screenshot").at(-1);
+  assert.deepEqual([zoom.x, zoom.y, zoom.w, zoom.h], [16 + 163, -1080 + 163, 640, 269], "фрагмент — из последнего полного снимка");
+  await computer.call("computer_type", { text: "Привет\nмир", screenshot: false });
+  assert.equal(Buffer.from(ops().at(-1).text, "base64").toString("utf8"), "Привет\nмир");
+  await computer.call("computer_key", { keys: "ctrl + shift + t", screenshot: false });
+  assert.deepEqual(ops().at(-1).keys, ["ctrl", "shift", "t"]);
+  await assert.rejects(computer.call("computer_key", { keys: "a+b+c+d+e+f" }), /до 5/);
+  await assert.rejects(computer.call("computer_key", { keys: "Ctrl+Escape" }), /кнопка владельца/);
+  assert.match((await computer.call("computer_done", {})).text, /снова у владельца/);
+  assert.equal(ops().at(-1).op, "release");
+  await assert.rejects(computer.call("computer_type", { text: "x".repeat(5001) }), /5000/);
+  await assert.rejects(computer.call("computer_scroll", { x: 1, y: 1, amount: 0 }), /не ноль/);
+}));
+
+test("человек тронул мышь — действие отклонено с понятной причиной и пометкой «остановлено»", () => withFake({ FAKE_COMPUTER_HUMAN: "1" }, async ({ computer }) => {
+  await computer.call("computer_screenshot", {});
+  await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), (error) => error.message === STOPPED_TEXT && error.stopped === true);
+  await computer.resume();
+}));
+
+test("драйвер не запустился — ошибка, а не зависание", async () => {
+  const computer = createComputer({ driver: processDriver(["нет-такой-программы-liver"]), wait: async () => {} });
+  try { await assert.rejects(computer.call("computer_screenshot", {}), /не запустилось/); } finally { computer.close(); }
+});
+
+test("клавиши и команды Linux и Mac", async () => {
+  assert.deepEqual(["enter", "ctrl", "pagedown", "f5", "a", "win"].map(xKey), ["Return", "ctrl", "Next", "F5", "a", "super"]);
+  assert.throws(() => xKey("ой"), /неизвестная клавиша/);
+  assert.deepEqual(macKeys(["cmd", "shift", "t"]), ["kd:cmd,shift", "t:t", "ku:cmd,shift"]);
+  assert.deepEqual(macKeys(["enter"]), ["kp:return"]);
+  const calls = [];
+  const exec = async (bin, args) => { calls.push([bin, ...args]); return bin === "xdotool" && args[0] === "getdisplaygeometry" ? "1920 1080\n" : "X=5\nY=6\n"; };
+  const linux = linuxDriver({ env: { DISPLAY: ":0" }, exec });
+  assert.deepEqual(await linux.call({ op: "screens" }), { screens: [{ x: 0, y: 0, w: 1920, h: 1080, primary: true }], cx: 5, cy: 6 });
+  await linux.call({ op: "click", x: 10, y: 20, button: "right", count: 2 });
+  await linux.call({ op: "keys", keys: ["ctrl", "s"] });
+  await linux.call({ op: "scroll", x: 1, y: 2, clicks: -3 });
+  assert.deepEqual(calls.slice(-3), [
+    ["xdotool", "mousemove", "10", "20", "click", "--repeat", "2", "3"],
+    ["xdotool", "key", "--", "ctrl+s"],
+    ["xdotool", "mousemove", "1", "2", "click", "--repeat", "3", "4"],
+  ]);
+  await assert.rejects(linuxDriver({ env: { WAYLAND_DISPLAY: "wayland-0" }, exec }).call({ op: "screens" }), /Wayland/);
+  assert.deepEqual(fit(5120, 1440, { w: 1568, h: 980 }), [1568, 441]);
+  assert.deepEqual(fit(800, 600, { w: 1568, h: 980 }), [800, 600], "маленький экран не растягивается");
+});
+
+/** Драйвер-подделка с курсором: агент двигает его действиями, «человек» — напрямую. */
+function cursorDriver() {
+  const d = { cursor: { x: 10, y: 10 }, ops: [] };
+  d.call = async (op) => {
+    d.ops.push(op.op);
+    if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 1000, h: 800, primary: true }], cx: d.cursor.x, cy: d.cursor.y };
+    if (op.op === "drag") d.cursor = { x: op.toX, y: op.toY };
+    else if (Number.isFinite(op.x)) d.cursor = { x: op.x, y: op.y };
+    return {};
+  };
+  d.close = () => {};
+  return d;
+}
+
+test("Linux и macOS: владелец двинул мышь — агент остановлен до нового сообщения; уведомление в начале работы", async () => {
+  const d = cursorDriver();
+  let time = 0;
+  let notices = 0;
+  const guard = ownerGuard(d, { notify: () => { notices++; }, now: () => time });
+  await guard.call({ op: "click", x: 100, y: 100, button: "left", count: 1 });
+  assert.equal(notices, 1, "уведомление при первом действии");
+  time += 1000;
+  await guard.call({ op: "type", text: "eA==" });
+  await guard.call({ op: "screens" });
+  await guard.call({ op: "drag", x: 100, y: 100, toX: 300, toY: 200 });
+  d.cursor = { x: 302, y: 199 }; // дрожание в пределах допуска
+  await guard.call({ op: "move", x: 50, y: 50 });
+  assert.equal(notices, 1, "в одной работе — одно уведомление");
+  d.cursor = { x: 600, y: 400 }; // человек взял мышь
+  await assert.rejects(guard.call({ op: "click", x: 1, y: 1, button: "left", count: 1 }), (e) => e.stopped && e.message === STOPPED_TEXT);
+  await assert.rejects(guard.call({ op: "screens" }), /забрал управление/, "закрыто и для снимка");
+  await guard.call({ op: "resume" });
+  await guard.call({ op: "click", x: 5, y: 5, button: "left", count: 1 });
+  assert.equal(notices, 2, "новая работа — новое уведомление");
+  await guard.call({ op: "release" });
+  d.cursor = { x: 900, y: 700 };
+  await guard.call({ op: "move", x: 1, y: 1 });
+  time += 31_000;
+  d.cursor = { x: 900, y: 700 };
+  await guard.call({ op: "move", x: 2, y: 2 }); // после 30 с без действий мышь снова у владельца — не остановка
+  assert.equal(notices, 4);
+});
+
+test("защита мышью: движение во время печати замечено; «закончил» не обнуляет сверку; курсор не прочитать — остановка", async () => {
+  const d = cursorDriver();
+  const guard = ownerGuard(d, { now: () => 0 });
+  await guard.call({ op: "click", x: 100, y: 100, button: "left", count: 1 });
+  const call = d.call;
+  d.call = async (op) => { if (op.op === "type") d.cursor = { x: 500, y: 500 }; return call(op); }; // увёл мышь, пока шла печать
+  await guard.call({ op: "type", text: "eA==" });
+  await assert.rejects(guard.call({ op: "keys", keys: ["enter"] }), (e) => e.stopped);
+
+  const d2 = cursorDriver();
+  const g2 = ownerGuard(d2, { now: () => 0 });
+  await g2.call({ op: "click", x: 100, y: 100, button: "left", count: 1 });
+  d2.cursor = { x: 400, y: 400 };
+  await g2.call({ op: "release" }); // done перед следующим действием
+  await assert.rejects(g2.call({ op: "click", x: 1, y: 1, button: "left", count: 1 }), (e) => e.stopped);
+
+  const d3 = cursorDriver();
+  const g3 = ownerGuard(d3, { now: () => 0 });
+  await g3.call({ op: "click", x: 100, y: 100, button: "left", count: 1 });
+  d3.call = async () => ({ screens: [] }); // ни cx, ни cy
+  await assert.rejects(g3.call({ op: "move", x: 1, y: 1 }), (e) => e.stopped);
+});
+
+test("Linux: длинный текст печатается кусками — каждый вызов xdotool укладывается в предел", async () => {
+  const calls = [];
+  const linux = linuxDriver({ env: { DISPLAY: ":0" }, exec: async (bin, args) => { calls.push(args); return ""; } });
+  await linux.call({ op: "type", text: Buffer.from("я".repeat(2500)).toString("base64") });
+  assert.deepEqual(calls.map((a) => [...a.at(-1)].length), [1000, 1000, 500]);
+});
+
+test("Linux и macOS: уведомление не мешает работе, если его нечем показать; тексты — для своей системы", async () => {
+  const guard = ownerGuard(cursorDriver(), { notify: () => { throw new Error("нет notify-send"); } });
+  await guard.call({ op: "click", x: 1, y: 1, button: "left", count: 1 });
+  assert.match(computerInstructions("win32"), /Ctrl\+Esc/);
+  assert.doesNotMatch(computerInstructions("linux"), /Ctrl\+Esc|плашка/);
+  assert.match(computerInstructions("darwin"), /двинув мышь/);
+  const calls = [];
+  const linux = platformDriver({ platform: "linux", env: { DISPLAY: ":0" }, exec: async (bin, args) => {
+    calls.push([bin, ...args].join(" "));
+    return bin === "xdotool" && args[0] === "getmouselocation" ? "X=7\nY=8\nSCREEN=0\nWINDOW=1\n" : bin === "xdotool" && args[0] === "getdisplaygeometry" ? "1000 800\n" : "";
+  } });
+  await linux.call({ op: "click", x: 7, y: 8, button: "left", count: 1 });
+  assert.ok(calls[0].startsWith("notify-send -u critical"), calls[0]);
+  assert.ok(calls.some((c) => c.startsWith("xdotool mousemove 7 8 click")));
+});
+
+/** Детерминированный «случай» для проверок. */
+const seeded = (seed = 1) => () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+
+test("путь мыши как рукой: конец ровно в цели, плавно, не по линейке, дальше — дольше; рядом — сразу", () => {
+  const from = { x: 100, y: 500 }, to = { x: 1300, y: 500 };
+  for (let seed = 1; seed < 40; seed++) {
+    const { points, stepMs } = humanPath(from, to, { rand: seeded(seed) });
+    assert.deepEqual(points.at(-1), [1300, 500], "клик — туда, куда просили");
+    assert.ok(Math.hypot(points[0][0] - 100, points[0][1] - 500) < 40, "старт — у курсора");
+    const off = Math.max(...points.map(([, y]) => Math.abs(y - 500)));
+    assert.ok(off <= 63, `изгиб в пределах: ${off}`);
+    assert.ok(points.length * stepMs >= 500 && points.length * stepMs <= 1300, `время ${points.length * stepMs} мс`);
+    // Медленно у краёв, быстро в середине.
+    const step = (i) => Math.hypot(points[i + 1][0] - points[i][0], points[i + 1][1] - points[i][1]);
+    const mid = Math.floor(points.length / 2);
+    assert.ok(step(mid) > 3 * step(0), "разгон");
+    assert.ok(step(mid) > 3 * step(points.length - 2), "торможение");
+  }
+  const bent = Array.from({ length: 20 }, (_, i) => humanPath(from, to, { rand: seeded(i + 1) }).points);
+  assert.ok(bent.some((p) => p.some(([, y]) => Math.abs(y - 500) > 5)), "не идеально прямо");
+  assert.notDeepEqual(bent[0], bent[1], "каждый раз немного по-разному");
+  const short = humanPath(from, { x: 260, y: 520 }, { rand: seeded(3) }).points.length;
+  const long = humanPath(from, to, { rand: seeded(3) }).points.length;
+  assert.ok(long > short && long < short * 4, "дальше — дольше, но не пропорционально (Фиттс)");
+  assert.deepEqual(humanPath({ x: 5, y: 5 }, { x: 6, y: 6 }).points, [[6, 6]]);
+});
+
+test("modifiers: синонимы и порядок; не модификатор — понятная ошибка", () => {
+  assert.deepEqual(parseModifiers("Shift + ctrl"), ["shift", "ctrl"]);
+  assert.deepEqual(parseModifiers("cmd+option"), ["win", "alt"]);
+  assert.deepEqual(parseModifiers(""), []);
+  assert.deepEqual(parseModifiers(undefined), []);
+  assert.throws(() => parseModifiers("shift+a"), /не клавиша-модификатор/);
+});
+
+test("действие мышью: путь от курсора и зажатые клавиши уходят драйверу; перетаскивание — по своему пути", () => withFake({}, async ({ computer, ops }) => {
+  await computer.call("computer_screenshot", {});
+  await computer.call("computer_click", { x: 784, y: 220, modifiers: "ctrl", screenshot: false });
+  const click = ops().filter((o) => o.op === "click").at(-1);
+  assert.deepEqual(click.mods, ["ctrl"]);
+  assert.equal(click.stepMs, 8);
+  assert.deepEqual(click.path.slice(-2), [2560, 718], "путь кончается в точке клика");
+  assert.ok(click.path.length > 10, "не прыжок");
+  const r = await computer.call("computer_drag", { x: 0, y: 0, to_x: 784, to_y: 220, modifiers: "shift", screenshot: false });
+  assert.match(r.text, /с зажатым shift/);
+  const drag = ops().filter((o) => o.op === "drag").at(-1);
+  assert.deepEqual(drag.mods, ["shift"]);
+  assert.deepEqual(drag.path.slice(-2), [drag.x, drag.y], "сначала — к началу перетаскивания");
+  assert.deepEqual(drag.dragPath.slice(-2), [drag.toX, drag.toY]);
+  await computer.call("computer_move", { x: 10, y: 10, screenshot: false });
+  assert.equal(ops().filter((o) => o.op === "move").at(-1).mods, undefined, "без modifiers — ничего не зажато");
+  await assert.rejects(computer.call("computer_click", { x: 1, y: 1, modifiers: "q" }), /не клавиша-модификатор/);
+}));
+
+test("снимок всех мониторов: одна картинка на весь рабочий стол, клик по ней — в настоящие пиксели", () => withFake({}, async ({ computer, ops }) => {
+  const all = await computer.call("computer_screenshot", { screen: "all" });
+  assert.match(all.text, /Все мониторы \(2\) одной картинкой 1568×/);
+  const shot = ops().filter((o) => o.op === "screenshot").at(-1);
+  assert.deepEqual([shot.x, shot.y, shot.w, shot.h], [0, -1080, 5120, 2520]);
+  await computer.call("computer_click", { x: 784, y: 0, screenshot: false });
+  const click = ops().filter((o) => o.op === "click").at(-1);
+  assert.deepEqual([click.x, click.y], [2560, -1080]);
+  const one = await computer.call("computer_screenshot", { screen: 2 });
+  assert.match(one.text, /Монитор 2 из 2/);
+}));
+
+test("Linux и macOS: путь и зажатые клавиши — одной командой xdotool / cliclick", async () => {
+  const calls = [];
+  const exec = async (bin, args) => { calls.push([bin, ...args]); return ""; };
+  const linux = linuxDriver({ env: { DISPLAY: ":0" }, exec });
+  await linux.call({ op: "drag", x: 1, y: 1, toX: 9, toY: 9, path: [0, 0, 1, 1], dragPath: [5, 5, 9, 9], stepMs: 8, mods: ["shift", "win"] });
+  assert.deepEqual(calls.at(-1), ["xdotool", "keydown", "shift+super", "mousemove", "0", "0", "sleep", "0.008", "mousemove", "1", "1", "sleep", "0.008",
+    "mousemove", "1", "1", "mousedown", "1", "mousemove", "5", "5", "sleep", "0.008", "mousemove", "9", "9", "sleep", "0.008", "mousemove", "9", "9", "mouseup", "1", "keyup", "shift+super"]);
+  await linux.call({ op: "click", x: 3, y: 4, button: "left", count: 1 });
+  assert.deepEqual(calls.at(-1), ["xdotool", "mousemove", "3", "4", "click", "--repeat", "1", "1"], "без пути — как раньше");
+  const mac = macDriver({ exec });
+  await mac.call({ op: "click", x: 3, y: 4, button: "left", count: 1, path: [1, 1, 3, 4], stepMs: 8, mods: ["ctrl"] });
+  assert.deepEqual(calls.at(-1), ["cliclick", "-w", "8", "kd:ctrl", "m:1,1", "m:3,4", "c:3,4", "ku:ctrl"]);
+});
+
+test("надписи владельцу — на языке панели", () => {
+  assert.equal(uiTexts({ AGENT_CONSOLE_LANG: "ru" }).agent, "Агент");
+  assert.equal(uiTexts({ AGENT_CONSOLE_LANG: "en" }).agent, "Agent");
+  assert.match(uiTexts({ AGENT_CONSOLE_LANG: "en" }).notice, /Move the mouse/);
+  assert.match(computerInstructions("linux"), /modifiers/);
+  assert.match(computerInstructions("win32"), /кроме Ctrl\+Esc/);
+  assert.doesNotMatch(computerInstructions("darwin"), /Ctrl\+Esc/);
+});
+
+test("Windows: код плашки и курсора компилируется и рисует (без запуска перехвата)", { skip: process.platform !== "win32" }, () => {
+  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const probe = [
+    `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
+    "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
+    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+    "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
+    "$b = [LiverOverlay]::BannerArt('Компьютером управляет агент', 'Ctrl+Esc', [Drawing.Color]::Blue, 1.5)",
+    "$hx = 0; $hy = 0; $c = [LiverOverlay]::CursorArt('Агент', 1.0, [ref]$hx, [ref]$hy)",
+    "Write-Output \"$($b.Width)x$($b.Height) $($c.Width)x$($c.Height) $hx,$hy\"",
+  ].join("; ");
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const [banner, cursor, hot] = r.stdout.trim().split(" ");
+  assert.ok(Number(banner.split("x")[0]) > 400, banner);
+  assert.ok(Number(cursor.split("x")[0]) > 60, cursor);
+  assert.equal(hot, "6,6", "горячая точка — острие стрелки");
+});
+
+test("окна: список с монитором, снимок одного окна, клик по нему — в настоящие пиксели; окно за краем обрезано", () => withFake({}, async ({ computer, ops }) => {
+  await assert.rejects(computer.call("computer_screenshot", { window: 1 }), /сначала computer_windows/);
+  const list = await computer.call("computer_windows", {});
+  assert.match(list.text, /1\. WINWORD — «Документ — Word», монитор 2 \(1600×900\)/);
+  assert.match(list.text, /2\. chrome — «Почта», монитор 1 \(800×600\)/, "монитор — по середине окна");
+  const shot = await computer.call("computer_screenshot", { window: 1 });
+  assert.match(shot.text, /Окно 1: WINWORD — «Документ — Word», снимок 1568×882/);
+  const rect = ops().filter((o) => o.op === "screenshot").at(-1);
+  assert.deepEqual([rect.x, rect.y, rect.w, rect.h], [100, 200, 1600, 900]);
+  await computer.call("computer_click", { x: 784, y: 441, screenshot: false });
+  const click = ops().filter((o) => o.op === "click").at(-1);
+  assert.deepEqual([click.x, click.y], [900, 650], "середина окна");
+  await computer.call("computer_screenshot", { window: 2 });
+  const clipped = ops().filter((o) => o.op === "screenshot").at(-1);
+  assert.deepEqual([clipped.x, clipped.y, clipped.w, clipped.h], [0, -1080, 600, 380], "только видимая часть рабочего стола");
+  await assert.rejects(computer.call("computer_screenshot", { window: 3 }), /окна 3 нет/);
+}));
+
+test("окно закрылось после списка — понятная ошибка, а не снимок пустого места", async () => {
+  let open = [{ id: "5", title: "A", app: "", x: 0, y: 0, w: 500, h: 400 }];
+  const driver = {
+    async call(op) {
+      if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 1000, h: 800, primary: true }], cx: 1, cy: 1 };
+      if (op.op === "windows") return { windows: open };
+      return {};
+    },
+    close() {},
+  };
+  const computer = createComputer({ driver, wait: async () => {} });
+  await computer.call("computer_windows", {});
+  open = [];
+  await assert.rejects(computer.call("computer_screenshot", { window: 1 }), /«A» закрылось или спрятано — computer_windows снова/);
+  computer.close();
+});
+
+test("Linux: окна через xdotool — с размером и заголовком, мелкие и без заголовка отброшены", async () => {
+  const exec = async (bin, args) => {
+    if (args[0] === "search") return "101\n102\n103\n";
+    if (args[0] === "getwindowgeometry") return { 101: "WINDOW=101\nX=10\nY=20\nWIDTH=800\nHEIGHT=600\n", 102: "X=0\nY=0\nWIDTH=10\nHEIGHT=10\n", 103: "X=5\nY=5\nWIDTH=300\nHEIGHT=200\n" }[args[2]];
+    if (args[0] === "getwindowname") return { 101: "Терминал\n", 103: "\n" }[args[1]] ?? "";
+    return "";
+  };
+  const { windows } = await linuxDriver({ env: { DISPLAY: ":0" }, exec }).call({ op: "windows" });
+  assert.deepEqual(windows, [{ id: "101", title: "Терминал", app: "", x: 10, y: 20, w: 800, h: 600 }]);
+});
+
+test("снимки — в своей папке с неугадываемым именем; закрыл — папки нет", async () => {
+  const seen = [];
+  const driver = {
+    async call(op) {
+      if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 100, h: 100, primary: true }], cx: 1, cy: 1 };
+      if (op.op === "screenshot") { seen.push(op.path); writeFileSync(op.path, "png"); return { ow: op.ow, oh: op.oh }; }
+      return {};
+    },
+    close() {},
+  };
+  const computer = createComputer({ driver, wait: async () => {} });
+  await computer.call("computer_screenshot", {});
+  const dir = dirname(seen[0]);
+  assert.match(basename(dir), /^liver-screen-[A-Za-z0-9]{6}$/, "mkdtemp, а не номер процесса");
+  if (process.platform !== "win32") assert.equal(statSync(dir).mode & 0o777, 0o700);
+  computer.close();
+  assert.equal(existsSync(dir), false);
+});
+
+test("длинный текст — несколькими командами: защита владельца успевает сверить мышь между кусками", () => withFake({}, async ({ computer, ops }) => {
+  await computer.call("computer_screenshot", {});
+  const text = "ж".repeat(2300) + "конец";
+  await computer.call("computer_type", { text, screenshot: false });
+  const typed = ops().filter((o) => o.op === "type").map((o) => Buffer.from(o.text, "base64").toString("utf8"));
+  assert.deepEqual(typed.map((t) => [...t].length), [1000, 1000, 305]);
+  assert.equal(typed.join(""), text);
+}));
+
+// --- Игры: относительный сдвиг, удержание клавиш и кнопок, серия действий ------------------
+
+test("список инструментов один на всех: описания = COMPUTER_TOOLS, новые инструменты есть", () => {
+  assert.deepEqual(COMPUTER_TOOL_DEFS.map((t) => t.name), COMPUTER_TOOLS);
+  for (const name of ["computer_move_by", "computer_hold", "computer_release", "computer_sequence"]) assert.ok(COMPUTER_TOOLS.includes(name), name);
+  for (const platform of ["win32", "linux", "darwin"]) assert.match(computerInstructions(platform), /computer_hold[\s\S]*computer_release[\s\S]*computer_move_by[\s\S]*computer_sequence/);
+  assert.match(computerInstructions("darwin"), /На Mac зажать можно только/);
+  assert.doesNotMatch(computerInstructions("win32"), /На Mac/);
+});
+
+test("относительный сдвиг — как рукой: сумма ровно dx, dy; не по прямой; не рывком; время — как у руки или заданное", () => {
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const sum = (steps) => { let sx = 0, sy = 0; for (let i = 0; i < steps.length; i += 2) { sx += steps[i]; sy += steps[i + 1]; } return [sx, sy]; };
+  const hand = relativeSteps(600, 0, 0, { rand });
+  assert.deepEqual(sum(hand.steps), [600, 0], "конец — ровно на dx, dy");
+  assert.ok(hand.steps.length / 2 >= 6, "много мелких шагов, а не один рывок");
+  assert.ok(Math.max(...hand.steps.filter((_, i) => i % 2 === 0).map(Math.abs)) < 60, "ни одного рывка");
+  let y = 0, off = 0;
+  for (let i = 1; i < hand.steps.length; i += 2) { y += hand.steps[i]; off = Math.max(off, Math.abs(y)); }
+  assert.ok(off >= 1, "путь отходит от прямой");
+  const first = Math.abs(hand.steps[0]), middle = Math.abs(hand.steps[2 * Math.floor(hand.steps.length / 4)]);
+  assert.ok(first < middle, "разгон: первые шаги короче средних");
+  assert.ok(hand.ms > 100 && hand.ms < 1500, `время как у руки: ${hand.ms}`);
+  const slow = relativeSteps(301, -37, 2000, { rand });
+  assert.deepEqual(sum(slow.steps), [301, -37]);
+  assert.ok(Math.abs(slow.ms - 2000) <= slow.steps.length, `растянуто на заданное время: ${slow.ms}`);
+  assert.deepEqual(relativeSteps(1, -1), { steps: [1, -1], stepMs: 0, ms: 0 }, "сдвиг на пиксель — один шаг");
+  const a = relativeSteps(400, 50).steps.join(), b = relativeSteps(400, 50).steps.join();
+  assert.notEqual(a, b, "одно и то же движение каждый раз проходит по-своему");
+});
+
+test("computer_move_by: без снимка, драйверу — сдвиг шагами; пределы", () => withFake({}, async ({ computer, ops }) => {
+  const r = await computer.call("computer_move_by", { dx: 120, dy: -30, screenshot: false });
+  assert.match(r.text, /Мышь сдвинута на \(120, -30\) за \d+ мс\./);
+  const op = ops().at(-1);
+  assert.equal(op.op, "moveBy");
+  const total = (steps) => steps.reduce((acc, v, i) => { acc[i % 2] += v; return acc; }, [0, 0]);
+  assert.deepEqual(total(op.steps), [120, -30], "ровно на dx, dy");
+  assert.ok(op.steps.length > 2, "как рукой — шагами, не рывком");
+  const smooth = await computer.call("computer_move_by", { dx: 400, dy: 0, duration_ms: 300 });
+  assert.ok(smooth.image, "после сдвига — снимок, хотя раньше снимка не было");
+  assert.match(smooth.text, /за 300 мс/);
+  assert.deepEqual(total(ops().filter((o) => o.op === "moveBy").at(-1).steps), [400, 0]);
+  await assert.rejects(computer.call("computer_move_by", { dx: 0, dy: 0 }), /оба ноль/);
+  await assert.rejects(computer.call("computer_move_by", { dx: 1, dy: 1, duration_ms: 6000 }), /duration_ms/);
+  await assert.rejects(computer.call("computer_move_by", { dx: 20_000, dy: 0 }), /не больше/);
+}));
+
+test("computer_hold держит между вызовами, computer_release отпускает названное или всё, done отпускает всё", () => withFake({}, async ({ computer, ops }) => {
+  const r = await computer.call("computer_hold", { keys: "W", screenshot: false });
+  assert.match(r.text, /Зажал W: держится/);
+  assert.deepEqual(ops().at(-1), { op: "down", keys: ["W"], id: ops().at(-1).id });
+  await computer.call("computer_hold", { button: "left", screenshot: false });
+  assert.equal(ops().at(-1).button, "left");
+  const shot = await computer.call("computer_screenshot", {});
+  assert.ok(shot.image, "снимок, пока клавиша зажата");
+  const moved = await computer.call("computer_move_by", { dx: 50, dy: 0, screenshot: false });
+  assert.match(moved.text, /Зажато: w, левая кнопка мыши/);
+  assert.ok(!ops().some((o) => o.op === "up"), "между вызовами ничего не отпущено");
+  const one = await computer.call("computer_release", { keys: "w", screenshot: false });
+  assert.match(one.text, /Отпустил w\. Зажато: левая кнопка мыши/);
+  assert.deepEqual(ops().at(-1).keys, ["w"]);
+  await computer.call("computer_hold", { keys: "shift", screenshot: false });
+  const all = await computer.call("computer_release", { screenshot: false });
+  assert.match(all.text, /Отпустил всё: shift, левая кнопка мыши\./);
+  assert.equal(ops().at(-1).all, true);
+  assert.match((await computer.call("computer_release", { screenshot: false })).text, /Ничего не было зажато/);
+  await computer.call("computer_hold", { keys: "space", screenshot: false });
+  assert.match((await computer.call("computer_done", {})).text, /зажатое отпущено, мышь и клавиатура снова у владельца/);
+  assert.equal(ops().at(-1).op, "release");
+  await assert.rejects(computer.call("computer_hold", {}), /нужно keys/);
+  await assert.rejects(computer.call("computer_hold", { button: "side" }), /left, right или middle/);
+}));
+
+test("computer_hold с duration_ms: подержал и отпустил только своё; зажатое раньше осталось", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const log = join(dir, "ops.log");
+  const waits = [];
+  const driver = processDriver([process.execPath, FAKE], { env: { ...process.env, FAKE_COMPUTER_LOG: log } });
+  const computer = createComputer({ driver, dir: join(dir, "shots"), wait: async (ms) => { waits.push(ms); } });
+  const ops = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((o) => o.op !== "screens");
+  try {
+    await computer.call("computer_hold", { keys: "shift", screenshot: false });
+    const r = await computer.call("computer_hold", { keys: "shift+w", duration_ms: 1500, screenshot: false });
+    assert.match(r.text, /Подержал shift, w 1,5 с и отпустил\. Зажато: shift/);
+    assert.deepEqual(waits, [1500]);
+    const [down, up] = ops().slice(-2);
+    assert.deepEqual([down.op, down.keys], ["down", ["shift", "w"]]);
+    assert.deepEqual([up.op, up.keys], ["up", ["w"]], "shift зажат раньше — остаётся");
+    await assert.rejects(computer.call("computer_hold", { keys: "w", duration_ms: 20_000 }), /duration_ms/);
+  } finally { computer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Ctrl+Esc нельзя и по частям: Esc при зажатом Ctrl, Ctrl при зажатом Esc, modifiers ctrl при зажатом Esc", () => withFake({}, async ({ computer, ops }) => {
+  await computer.call("computer_hold", { keys: "ctrl", screenshot: false });
+  await assert.rejects(computer.call("computer_key", { keys: "esc" }), /кнопка владельца/);
+  await assert.rejects(computer.call("computer_hold", { keys: "escape" }), /кнопка владельца/);
+  await assert.rejects(computer.call("computer_sequence", { actions: [{ action: "key", keys: "esc" }] }), /шаг 1: Ctrl\+Esc/);
+  await computer.call("computer_release", { screenshot: false });
+  await computer.call("computer_hold", { keys: "esc", screenshot: false });
+  await assert.rejects(computer.call("computer_hold", { keys: "control" }), /кнопка владельца/);
+  await computer.call("computer_screenshot", {});
+  await assert.rejects(computer.call("computer_click", { x: 1, y: 1, modifiers: "ctrl" }), /кнопка владельца/);
+  await assert.rejects(computer.call("computer_hold", { keys: "ctrl+esc" }), /кнопка владельца/);
+  await computer.call("computer_release", { screenshot: false });
+  const before = ops().length;
+  await assert.rejects(computer.call("computer_sequence", { actions: [{ action: "key_down", keys: "ctrl" }, { action: "wait", ms: 10 }, { action: "key", keys: "esc" }] }), /шаг 3/);
+  assert.equal(ops().length, before, "серия с Ctrl+Esc не начата вовсе");
+}));
+
+test("modifiers при уже зажатой клавише: не нажимать и не отпускать её заново", () => withFake({}, async ({ computer, ops }) => {
+  await computer.call("computer_screenshot", {});
+  await computer.call("computer_hold", { keys: "shift", screenshot: false });
+  await computer.call("computer_click", { x: 10, y: 10, modifiers: "shift+ctrl", screenshot: false });
+  assert.deepEqual(ops().filter((o) => o.op === "click").at(-1).mods, ["ctrl"]);
+}));
+
+test("computer_sequence: шаги по порядку с паузами одним вызовом; короткое нажатие и клик — с паузой кадра; пределы", async () => {
+  const seen = [];
+  const driver = { async call(op) { seen.push(op); if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 100, h: 100, primary: true }], cx: 1, cy: 1 }; return {}; }, close() {} };
+  const waits = [];
+  const computer = createComputer({ driver, wait: async (ms) => { seen.push({ wait: ms }); waits.push(ms); } });
+  const r = await computer.call("computer_sequence", { screenshot: false, actions: [
+    { action: "key_down", keys: "w" }, { action: "wait", ms: 800 }, { action: "move_by", dx: 200, dy: 0, duration_ms: 200 },
+    { action: "key", keys: "space" }, { action: "click" }, { action: "mouse_down", button: "right" }, { action: "key_up", keys: "w" },
+  ] });
+  assert.match(r.text, /Серия из 7 шагов выполнена\. Зажато: правая кнопка мыши/);
+  const plan = seen.map((s) => s.wait !== undefined ? `wait ${s.wait}` : `${s.op} ${s.keys ?? s.button ?? s.dx ?? ""}`.trim());
+  assert.deepEqual(plan, ["down w", "wait 800", "moveBy 200", "down space", "wait 50", "up space", "down left", "wait 50", "up left", "down right", "up w"]);
+  assert.equal(seen.find((s) => s.op === "moveBy").steps.filter((_, i) => i % 2 === 0).reduce((a, b) => a + b, 0), 200);
+  await assert.rejects(computer.call("computer_sequence", { actions: Array.from({ length: 51 }, () => ({ action: "wait", ms: 1 })) }), /не больше 50/);
+  await assert.rejects(computer.call("computer_sequence", { actions: [{ action: "wait", ms: 6000 }, { action: "move_by", dx: 1, dy: 0, duration_ms: 4500 }] }), /10500 мс, можно до 10000/);
+  await assert.rejects(computer.call("computer_sequence", { actions: [{ action: "wait", ms: 1 }, { action: "jump" }] }), /шаг 2: action/);
+  await assert.rejects(computer.call("computer_sequence", { actions: [] }), /список шагов/);
+  const before = seen.length;
+  await assert.rejects(computer.call("computer_sequence", { actions: [{ action: "key_down", keys: "w" }, { action: "move_by", dx: "x", dy: 1 }] }), /шаг 2: dx/);
+  assert.equal(seen.length, before, "ошибка в шагах — ничего не нажато");
+});
+
+test("computer_sequence: шаг не удался — всё зажатое отпущено, ошибка агенту", async () => {
+  const seen = [];
+  const driver = { async call(op) { seen.push(op); if (op.op === "moveBy") throw new Error("Windows не принял ввод"); return {}; }, close() {} };
+  const computer = createComputer({ driver, wait: async () => {} });
+  await assert.rejects(computer.call("computer_sequence", { actions: [{ action: "key_down", keys: "w" }, { action: "move_by", dx: 5, dy: 0 }] }), /не принял ввод/);
+  assert.deepEqual(seen.at(-1), { op: "up", all: true });
+});
+
+test("Windows-драйвер упал с зажатой клавишей — новый процесс её отпускает (unstick); close даёт процессу выйти самому", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const log = join(dir, "ops.log");
+  const lines = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const until = async (pred, what) => { for (let i = 0; i < 200; i++) { if (existsSync(log) && pred(lines())) return; await new Promise((r) => setTimeout(r, 20)); } assert.fail(what); };
+  const driver = processDriver([process.execPath, FAKE], { env: { ...process.env, FAKE_COMPUTER_LOG: log, FAKE_COMPUTER_CRASH_ON: "moveBy" } });
+  const computer = createComputer({ driver, wait: async () => {} });
+  try {
+    await computer.call("computer_hold", { keys: "w", button: "left", screenshot: false });
+    await assert.rejects(computer.call("computer_move_by", { dx: 5, dy: 0, screenshot: false }), /остановилось/);
+    await until((l) => l.some((o) => o.op === "unstick"), "unstick не пришёл");
+    const unstick = lines().find((o) => o.op === "unstick");
+    assert.deepEqual([unstick.keys, unstick.buttons], [["w"], ["left"]]);
+    computer.close();
+    await until((l) => l.at(-1).op === "EOF", "процессу не дали выйти самому");
+  } finally { computer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Linux: держать клавиши и кнопку — keydown/mousedown, отпустить — keyup/mouseup; сдвиг — mousemove_relative; close отпускает", async () => {
+  const calls = [];
+  const exec = async (bin, args) => { calls.push([bin, ...args]); return ""; };
+  const linux = linuxDriver({ env: { DISPLAY: ":0" }, exec });
+  assert.deepEqual(await linux.call({ op: "down", keys: ["Shift", "w"], button: "left" }), { heldKeys: ["shift", "w"], heldButtons: ["left"] });
+  assert.deepEqual(calls.at(-1), ["xdotool", "keydown", "shift", "keydown", "w", "mousedown", "1"]);
+  await linux.call({ op: "down", keys: ["w"] });
+  assert.equal(calls.length, 1, "уже зажатое — без повторного нажатия");
+  assert.deepEqual(await linux.call({ op: "up", keys: ["w"] }), { heldKeys: ["shift"], heldButtons: ["left"] });
+  assert.deepEqual(calls.at(-1), ["xdotool", "keyup", "w"]);
+  await linux.call({ op: "moveBy", steps: [10, -5, 10, -5], stepMs: 10 });
+  assert.deepEqual(calls.at(-1), ["xdotool", "mousemove_relative", "--", "10", "-5", "sleep", "0.010", "mousemove_relative", "--", "10", "-5"]);
+  await assert.rejects(linux.call({ op: "down", keys: ["ой"] }), /неизвестная клавиша/);
+  assert.equal(calls.at(-1)[1], "mousemove_relative", "неизвестная клавиша — ничего не нажато");
+  linux.close();
+  assert.deepEqual(calls.at(-1), ["xdotool", "keyup", "shift", "mouseup", "1"]);
+  assert.deepEqual(await linux.call({ op: "release" }), { heldKeys: [], heldButtons: [] });
+  assert.equal(calls.length, 4, "отпускать нечего — xdotool не зовётся");
+  await linux.call({ op: "down", keys: ["a", "b"] });
+  await linux.call({ op: "up", all: true });
+  assert.deepEqual(calls.at(-1), ["xdotool", "keyup", "b", "keyup", "a"], "в обратном порядке");
+});
+
+test("macOS: держать модификаторы и левую кнопку можно, обычную клавишу и правую кнопку — понятный отказ; сдвиг относительный", async () => {
+  const calls = [];
+  const exec = async (bin, args) => { calls.push([bin, ...args]); return ""; };
+  const mac = macDriver({ exec });
+  await assert.rejects(mac.call({ op: "down", keys: ["w"] }), (e) => e.message === MAC_HOLD_KEYS_TEXT);
+  await assert.rejects(mac.call({ op: "down", button: "right" }), (e) => e.message === MAC_HOLD_BUTTON_TEXT);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await mac.call({ op: "down", keys: ["shift", "cmd"], button: "left" }), { heldKeys: ["shift", "cmd"], heldButtons: ["left"] });
+  assert.deepEqual(calls.at(-1), ["cliclick", "kd:shift,cmd", "dd:."]);
+  await mac.call({ op: "moveBy", steps: [5, -3, 5, -3], stepMs: 10 });
+  assert.deepEqual(calls.at(-1), ["cliclick", "-w", "10", "dm:+5,-3", "dm:+5,-3"], "с зажатой левой — перетаскивание");
+  await mac.call({ op: "up", button: "left" });
+  assert.deepEqual(calls.at(-1), ["cliclick", "du:."]);
+  await mac.call({ op: "moveBy", steps: [-7, 0], stepMs: 0 });
+  assert.deepEqual(calls.at(-1), ["cliclick", "m:-7,+0"]);
+  mac.close();
+  assert.deepEqual(calls.at(-1), ["cliclick", "ku:cmd,shift"]);
+});
+
+/** Драйвер с курсором и зажатым, как настоящий: ответы сообщают heldKeys/heldButtons. */
+function holdingDriver() {
+  const d = cursorDriver();
+  const base = d.call;
+  d.held = new Set();
+  d.speed = 2; // скорость указателя: курсор проходит вдвое больше dx, dy
+  d.call = async (op) => {
+    if (op.op === "down") { d.ops.push("down"); (op.keys ?? []).forEach((k) => d.held.add(k)); return { heldKeys: [...d.held], heldButtons: [] }; }
+    if (op.op === "up" || op.op === "release") { d.ops.push(op.all ? "up-all" : op.op); if (op.all || op.op === "release") d.held.clear(); else (op.keys ?? []).forEach((k) => d.held.delete(k)); return { heldKeys: [...d.held], heldButtons: [] }; }
+    if (op.op === "moveBy") { d.ops.push("moveBy"); let x = 0, y = 0; for (let i = 0; i < op.steps.length; i += 2) { x += op.steps[i]; y += op.steps[i + 1]; } d.cursor = { x: d.cursor.x + x * d.speed, y: d.cursor.y + y * d.speed }; return {}; }
+    return base(op);
+  };
+  return d;
+}
+
+function fakeTimers() {
+  const t = { fn: null, ms: null, cleared: 0 };
+  t.set = (fn, ms) => { t.fn = fn; t.ms = ms; return { id: 1 }; };
+  t.clear = () => { t.fn = null; t.cleared++; };
+  t.tick = async () => { await t.fn?.(); await new Promise((r) => setImmediate(r)); };
+  return t;
+}
+
+test("Linux и macOS: сдвиг относительный — где курсор, читается после сдвига, а не вычисляется", async () => {
+  const d = holdingDriver();
+  const guard = ownerGuard(d, { now: () => 0 });
+  await guard.call({ op: "click", x: 100, y: 100, button: "left", count: 1 });
+  await guard.call({ op: "moveBy", steps: [50, 10], stepMs: 0 });
+  assert.deepEqual(d.cursor, { x: 200, y: 120 }, "система прошла вдвое больше");
+  await guard.call({ op: "keys", keys: ["enter"] }); // не остановка: ждали там, где курсор правда стоит
+  d.cursor = { x: 600, y: 600 };
+  await assert.rejects(guard.call({ op: "moveBy", steps: [1, 1], stepMs: 0 }), (e) => e.stopped);
+});
+
+test("Linux и macOS: пока зажато — мышь сверяется и между вызовами: владелец двинул — всё отпущено сразу; 30 с без действий — тоже", async () => {
+  const d = holdingDriver();
+  const timers = fakeTimers();
+  let time = 0;
+  const guard = ownerGuard(d, { now: () => time, timers, pollMs: 500 });
+  await guard.call({ op: "click", x: 100, y: 100, button: "left", count: 1 });
+  assert.equal(timers.fn, null, "ничего не зажато — не опрашивать");
+  await guard.call({ op: "down", keys: ["w"] });
+  assert.equal(timers.ms, 500, "зажато — опрос мыши");
+  await timers.tick();
+  assert.deepEqual([...d.held], ["w"], "мышь на месте — держим");
+  d.cursor = { x: 500, y: 500 }; // владелец взял мышь, агент думает
+  await timers.tick();
+  assert.deepEqual([...d.held], [], "отпущено без вызова агента");
+  assert.equal(d.ops.at(-1), "up-all");
+  assert.equal(timers.fn, null, "опрос остановлен");
+  await assert.rejects(guard.call({ op: "up", keys: ["w"] }), (e) => e.stopped, "агенту — что управление забрали");
+  await assert.rejects(guard.call({ op: "down", keys: ["w"] }), (e) => e.stopped);
+
+  const d2 = holdingDriver();
+  const t2 = fakeTimers();
+  const g2 = ownerGuard(d2, { now: () => time, timers: t2 });
+  await g2.call({ op: "down", keys: ["shift"] });
+  time += 31_000;
+  await t2.tick();
+  assert.deepEqual([...d2.held], [], "30 с без действий — отпущено");
+  await g2.call({ op: "down", keys: ["a"] });
+  await g2.call({ op: "release" });
+  assert.equal(t2.fn, null, "done — отпущено, опроса нет");
+  await g2.call({ op: "down", keys: ["b"] });
+  g2.close();
+  assert.equal(t2.fn, null, "закрыт — опроса нет");
+});
+
+test("Windows: зажатое отпускается при любом конце работы, относительный сдвиг — без ABSOLUTE (по тексту помощника)", () => {
+  const ps = readFileSync(fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url)), "utf8");
+  const body = (name) => { const i = ps.indexOf(name); assert.ok(i >= 0, name); return ps.slice(i, ps.indexOf("\n  }", i)); };
+  assert.match(body("static void Deactivate()"), /LiverDesk\.ReleaseHeld\(\)/, "done, 30 с без действий и Ctrl+Esc идут через Deactivate");
+  assert.match(body("static void OwnerTookOver()"), /Deactivate\(\)/);
+  assert.match(ps.slice(ps.lastIndexOf("} finally {")), /\[LiverDesk\]::ReleaseHeld\(\)/, "выход процесса");
+  assert.match(ps, /const uint MOVE = 0x0001;/);
+  assert.match(body("static INPUT Rel("), /dwFlags = MOVE;/);
+  assert.doesNotMatch(body("static INPUT Rel("), /0x8000|ABSOLUTE/);
+  assert.match(ps, /'down', 'moveBy'\) -contains \$cmd\.op\) \{ Assert-Free \}/, "после Ctrl+Esc не нажать");
+  assert.match(ps, /@\('release', 'up', 'unstick'\) -notcontains \$cmd\.op/, "отпустить можно всегда");
+  assert.match(ps, /\$result\.heldKeys = /, "каждый ответ сообщает зажатое");
+  for (const op of ["'down'", "'up'", "'unstick'", "'moveBy'"]) assert.ok(ps.includes(`    ${op} {`), op);
+  // Человек забирает управление только своим Ctrl: вставленный ввод (флаг 0x10) хук пропускает, не считая.
+  assert.match(body("static IntPtr KeyHook("), /if \(\(k\.flags & 0x10\) == 0\) \{[\s\S]*ctrlDown/);
+});
+
+test("Windows: помощник разбирается PowerShell без ошибок (не запуская)", { skip: process.platform !== "win32" }, () => {
+  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const probe = `$e = $null; $t = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${script.replaceAll("'", "''")}', [ref]$t, [ref]$e); Write-Output $e.Count`;
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "0");
+});

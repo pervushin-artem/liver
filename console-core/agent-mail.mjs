@@ -1,0 +1,121 @@
+// Переписка агентов одного проекта (просьба владельца 08.12.2026: «агенты должны
+// общаться друг с другом, согласовывать»).
+//
+// Агент Claude пишет коллеге командой таймеров панели — она уже разрешена ему в обоих
+// режимах чатов, и новых прав не нужно (агент Codex — инструментом моста AgentMessage,
+// codex-bridge/agent-message-tool.mjs):
+//   node ".../timers.mjs" --home "<дом>" send --to <агент> --text "<текст>"
+//   node ".../timers.mjs" --home "<дом>" agents            — кому можно написать
+//
+// Доставка — тем же путём, что срабатывание таймера: подписанное событие в очередь
+// агента-получателя (timers\inbox\<id>\), откуда его берёт слушатель сессии Claude
+// (хук asyncRewake), роутер чатов (в личку владельца) или мост Codex (разовое
+// пробуждение). Спящего получателя панель будит. Событие отличает timerId "mail";
+// текст для агента в нём готов (formatPrompt отдаёт его как есть).
+//
+// Границы: только агент панели и только коллегам своего проекта; сессия чужого чата
+// (не лички владельца) писать не может; не больше MAIL_LIMITS.perHour сообщений в час
+// от одного агента — два агента не зациклятся в вечной переписке. Коллега — не
+// владелец: это сказано в самом сообщении. Каждое сообщение пишется в журнал
+// timers\mail.jsonl (каталог консоли агентам закрыт).
+
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+
+import { loadConfig } from "./config.mjs";
+import { TextError, translator } from "./i18n.mjs";
+import { configPath, consoleHome } from "./paths.mjs";
+import { timerCommand } from "./agent-session.mjs";
+import { MAIL_TIMER_ID, adapters, callerFromEnv, requestStart, resolveAgent, timersDir } from "./timers.mjs";
+
+export const MAIL_LIMITS = Object.freeze({ maxText: 4000, perHour: 30 });
+
+export function mailLogFile(env = process.env) { return join(timersDir(env), "mail.jsonl"); }
+
+function projectName(config, id) {
+  return config?.projects?.find((p) => p.id === id)?.name || id;
+}
+
+function senderOf(caller, env) {
+  if (caller.kind !== "agent") throw new TextError("mail.error.not_agent");
+  // Сессия группы или чужого чата работает на них, а не на владельца — коллегам она не пишет.
+  if (caller.chat && !caller.chatOwner) throw new TextError("mail.error.foreign_chat");
+  const from = resolveAgent(caller.agentId, env);
+  if (!from) throw new TextError("mail.error.no_agent", { id: caller.agentId });
+  return from;
+}
+
+function cleanText(value) {
+  const text = String(value ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim();
+  if (!text) throw new TextError("mail.error.text_empty");
+  if (text.length > MAIL_LIMITS.maxText) throw new TextError("mail.error.text_too_long", { max: MAIL_LIMITS.maxText });
+  return text;
+}
+
+export function readMailLog(env = process.env) {
+  try {
+    return readFileSync(mailLogFile(env), "utf8").split("\n").filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
+  } catch { return []; }
+}
+
+/** Коллеги агента по проекту — кому он может написать. */
+export function listColleagues({ env = process.env, caller = callerFromEnv(env) } = {}) {
+  const from = senderOf(caller, env);
+  const config = loadConfig(configPath(env));
+  const agents = from.project
+    ? (config?.agents ?? []).filter((a) => a.project === from.project && a.id !== from.id)
+      .map((a) => ({ id: a.id, name: a.purpose || a.id, role: a.role || "", engine: a.engine || "claude", enabled: a.enabled !== false }))
+    : [];
+  return { project: from.project, projectName: projectName(config, from.project), agents };
+}
+
+/** Текст, который увидит получатель. Всегда по-русски, как и задание таймера. */
+export function mailPrompt({ from, to, projectTitle, text, home, platform = process.platform }) {
+  const t = translator("ru");
+  const rules = to.engine === "codex"
+    ? t("mail.agent_prompt.rules_codex", { id: from.id })
+    : t("mail.agent_prompt.rules", { command: timerCommand({ home, platform }), id: from.id });
+  return [t("mail.agent_prompt.head", { name: from.purpose, id: from.id, project: projectTitle }), "", text, "", rules].join("\n");
+}
+
+/**
+ * Отправить сообщение агенту своего проекта.
+ * → { status: "delivered"|"queued"|"waking"|"offline", text, to }
+ */
+export function sendAgentMessage({ to: toId, text: rawText }, { env = process.env, caller = callerFromEnv(env), now = new Date(), adapterSet = adapters, platform = process.platform } = {}) {
+  const from = senderOf(caller, env);
+  const to = resolveAgent(String(toId ?? "").trim(), env);
+  if (!to) throw new TextError("mail.error.no_agent", { id: String(toId ?? "") });
+  if (to.id === from.id) throw new TextError("mail.error.self");
+  if (!from.project || to.project !== from.project) throw new TextError("mail.error.other_project", { id: to.id });
+  if (!to.enabled) throw new TextError("mail.error.disabled", { id: to.id });
+  const text = cleanText(rawText);
+  const hourAgo = now.getTime() - 60 * 60_000;
+  const sent = readMailLog(env).filter((m) => m.from === from.id && Date.parse(m.at) > hourAgo).length;
+  if (sent >= MAIL_LIMITS.perHour) throw new TextError("mail.error.rate", { max: MAIL_LIMITS.perHour });
+
+  const adapter = adapterSet[to.engine];
+  if (!adapter) throw new TextError("mail.error.no_agent", { id: to.id });
+  const config = loadConfig(configPath(env));
+  const event = {
+    id: `mail-${now.getTime()}-${randomBytes(3).toString("hex")}`,
+    agent: to.id, timerId: MAIL_TIMER_ID, title: from.purpose,
+    prompt: mailPrompt({ from, to, projectTitle: projectName(config, from.project), text, home: consoleHome(env), platform }),
+    scheduledFor: now.toISOString(), createdAt: now.toISOString(),
+  };
+  const where = adapter.status(to, env, now);
+  adapter.deliver(to, event, env);
+  let status;
+  if (where.state === "sleeping") { requestStart(to.id, env, now); status = "waking"; }
+  else if (where.state === "offline") status = "offline";
+  else status = to.engine === "claude" ? "queued" : "delivered";
+
+  mkdirSync(timersDir(env), { recursive: true });
+  appendFileSync(mailLogFile(env), `${JSON.stringify({ at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text })}\n`);
+  return { status, to: to.id, name: to.purpose, eventId: event.id };
+}
+
+export function mailResultText(result, t = translator("ru")) {
+  return t(`mail.result.${result.status}`, { name: result.name });
+}

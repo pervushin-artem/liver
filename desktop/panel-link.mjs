@@ -1,0 +1,60 @@
+// Ссылка входа в панель для окна программы Liver. Сервер панели и супервизор агентов —
+// отдельные процессы Node, как при запуске из браузера (web-panel/open.mjs): окно
+// программы можно закрыть, а агенты продолжают работать. Здесь только запуск open.mjs с
+// --print-url и разбор его ответа — без Electron, чтобы проверялось обычными тестами.
+
+import { spawn } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { panelTranslator } from "../console-core/i18n.mjs";
+
+export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const LOGIN = /^http:\/\/127\.0\.0\.1:\d{1,5}\/login\?code=[A-Za-z0-9_-]+$/;
+
+/** Ссылка входа из вывода open.mjs: последняя строка вида http://127.0.0.1:<порт>/login?code=…. */
+export function parseLoginUrl(output) {
+  const lines = String(output ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.reverse().find((l) => LOGIN.test(l)) ?? null;
+}
+
+/**
+ * Node для open.mjs: в программе Electron свой node, но сервер панели должен жить
+ * отдельно от окна, поэтому берётся системный (`node` из PATH), а без него — сам
+ * Electron в режиме Node (ELECTRON_RUN_AS_NODE).
+ */
+export function nodeCommand({ electronPath = null, env = process.env } = {}) {
+  const node = String(env.LIVER_NODE ?? "").trim() || "node";
+  return { program: node, fallback: electronPath ? { program: electronPath, env: { ELECTRON_RUN_AS_NODE: "1" } } : null };
+}
+
+function runOpen(program, extraEnv, { repo, env, timeoutMs }) {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(program, [join(repo, "web-panel", "open.mjs"), "--print-url"], {
+      cwd: repo, env: { ...env, ...extraEnv }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => { child.kill(); reject(new Error(panelTranslator(env)("desktop.link.timeout"))); }, timeoutMs);
+    child.stdout.on("data", (c) => { out += c; });
+    child.stderr.on("data", (c) => { err += c; });
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const url = parseLoginUrl(out);
+      if (code === 0 && url) resolveRun(url);
+      else reject(new Error(err.trim().split(/\r?\n/).at(-1) || panelTranslator(env)("desktop.link.no_url", { code })));
+    });
+  });
+}
+
+/** Поднять панель (если не поднята) и получить одноразовую ссылку входа. */
+export async function panelLoginUrl({ repo = REPO, env = process.env, electronPath = null, timeoutMs = 60_000 } = {}) {
+  const { program, fallback } = nodeCommand({ electronPath, env });
+  try {
+    return await runOpen(program, {}, { repo, env, timeoutMs });
+  } catch (error) {
+    if (error.code !== "ENOENT" || !fallback) throw error;
+    return runOpen(fallback.program, fallback.env, { repo, env, timeoutMs });
+  }
+}

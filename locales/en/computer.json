@@ -1,0 +1,7 @@
+{
+  "computer.ui.agent_label": "Agent",
+  "computer.ui.banner": "An agent is controlling the computer",
+  "computer.ui.banner_hint": "Ctrl+Esc to take back control",
+  "computer.ui.taken": "You're in control. The agent will wait for your next request",
+  "computer.ui.notice": "An agent is controlling the computer. Move the mouse to take back control."
+}

@@ -1,0 +1,37 @@
+# Слежение за сторонними библиотеками: GitHub сам открывает PR, когда в
+# зависимости находят уязвимость или выходит новая версия. Разработчик проверяет
+# PR тестами (workflow checks) и выпускает исправление (docs/РАЗРАБОТКА.md).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /codex-bridge
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      codex-bridge:
+        patterns: ["*"]
+  # Программа Liver: Electron — окно с браузерным движком, обновлять важно.
+  - package-ecosystem: npm
+    directory: /desktop
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      desktop:
+        patterns: ["*"]
+  # Консоли агентов в окне Liver (Windows): псевдоконсоль и невидимый терминал. Версия
+  # @xterm/headless — та же, что у xterm.js, вложенного в страницу (web-panel/public/xterm.js):
+  # тест test-console-host сверяет их, вложенный файл обновляется руками вместе с этим PR.
+  - package-ecosystem: npm
+    directory: /console-host
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      console-host:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

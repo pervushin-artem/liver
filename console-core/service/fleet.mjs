@@ -1,0 +1,194 @@
+// Кого служба Linux и macOS может запускать и что каждый делает (docs/ПЕРЕНОС.md).
+// Только чтение. Запуск, остановка и память о процессах — service.mjs.
+
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { parseAgentKey } from "../agent-status.mjs";
+import { hasCodexToken, readCodexToken } from "../codex-token.mjs";
+import { loadConfig } from "../config.mjs";
+import { hasBotToken, readBotToken } from "../envfile.mjs";
+import { stripBom } from "../fsutil.mjs";
+import { accessStatus } from "../guard.mjs";
+import { pathOwnerProject } from "../isolation.mjs";
+import { isolationLaunchPlan } from "../launch-plan.mjs";
+import { configPath, secretaryRoot, stateDirOf } from "../paths.mjs";
+import { createConsoles } from "../platform/consoles.mjs";
+import { readInbox } from "../timers.mjs";
+
+const launcher = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
+const SCRIPTS = { codex: launcher("launch-codex.mjs"), claude: launcher("launch-claude-chats.mjs"), shared: launcher("launch-claude-shared.mjs"), secretary: launcher("launch-secretary.mjs") };
+// Файл состояния моложе этого — его владелец жив и работает.
+const ROUTER_FRESH_MS = 30_000;
+
+// Есть ли tmux: снимок флота собирается каждые несколько секунд, поэтому «есть» запоминается,
+// а «нет» перепроверяется раз в минуту — поставили tmux, и служба увидит без перезапуска.
+let tmuxSeen = { ok: false, at: -Infinity };
+function hasConsoles(now = Date.now()) {
+  if (!tmuxSeen.ok && now - tmuxSeen.at >= 60_000) tmuxSeen = { ok: createConsoles().available(), at: now };
+  return tmuxSeen.ok;
+}
+
+function readJson(file) {
+  try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch { return null; }
+}
+
+/**
+ * Все агенты: {key, kind, name, role, model, project, enabled, stateDir, script, arg, checks,
+ * scripts, shared, unsupported}. scripts — чьи процессы считать своими. shared — Claude в общем режиме: живёт в консоли tmux
+ * (launch-claude-shared.mjs); unsupported — запустить нечем: нет tmux.
+ */
+export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
+  const config = loadConfig(configPath(env));
+  const fleet = (config?.agents ?? []).map((agent) => {
+    const kind = agent.engine === "codex" ? "codex" : "claude";
+    const shared = kind === "claude" && agent.chatRouting?.mode !== "per-chat";
+    const guard = kind === "codex" ? ["codex-registry"] : shared ? ["claude"] : ["claude", "claude-chats"];
+    return {
+      key: `${kind}:${agent.id}`, kind, name: agent.id, role: agent.role || agent.purpose, model: agent.defaultModel,
+      project: agent.project || null, enabled: agent.enabled, stateDir: stateDirOf(agent, env), script: SCRIPTS[shared ? "shared" : kind], arg: agent.id,
+      checks: guard.map((name) => ({ kind: name, id: agent.id })), shared,
+      scripts: kind === "claude" ? [SCRIPTS.claude, SCRIPTS.shared] : [SCRIPTS[kind]],
+      unsupported: shared && !consoles(),
+    };
+  });
+  const root = secretaryRoot(env);
+  for (const entry of existsSync(root) ? readdirSync(root, { withFileTypes: true }) : []) {
+    const stateDir = join(root, entry.name);
+    if (!entry.isDirectory() || !existsSync(join(stateDir, "secretary.json"))) continue;
+    const settings = readJson(join(stateDir, "secretary.json")) ?? {};
+    // Проект — как у панели Windows: явный из настроек или тот, в чьей папке лежат знания.
+    const project = config?.projects?.some((p) => p.id === settings.project) ? settings.project : pathOwnerProject(config, String(settings.knowledgeDir ?? "")) || null;
+    fleet.push({
+      key: `secretary:${entry.name}`, kind: "secretary", name: entry.name, role: "", model: String(settings.model ?? ""),
+      // Режим виден в таблице: спутать «черновики» с «отвечает сам от вашего имени» — самая
+      // дорогая ошибка чтения этой строки (панель Windows показывает его в колонке модели).
+      autoReply: settings.draftMode === false,
+      project, enabled: true, stateDir, script: SCRIPTS.secretary, arg: stateDir,
+      checks: [{ kind: "secretary", id: entry.name, dir: stateDir }], scripts: [SCRIPTS.secretary], shared: false, unsupported: false,
+    });
+  }
+  // Имя с недопустимыми знаками панель не примет ни в снимке, ни в команде.
+  return fleet.filter((agent) => parseAgentKey(agent.key));
+}
+
+export function hasToken(agent, { env = process.env } = {}) {
+  if (agent.kind === "codex") return hasCodexToken(agent.stateDir, { env });
+  if (agent.kind === "claude") return hasBotToken(agent.stateDir);
+  return Boolean(String(readJson(join(agent.stateDir, "secretary.json"))?.token ?? "").trim());
+}
+
+/** Доступ не одобрен или подделан: лаунчер всё равно откажет, и подъёмы только слали бы тревоги. */
+export function accessBlocked(agent, { env = process.env, status = accessStatus } = {}) {
+  return agent.checks.some(({ kind, id, dir = "" }) => ["unapproved", "tampered", "error"].includes(status(kind, id, { env, dir }).state));
+}
+
+/**
+ * Агента Codex нечем изолировать (проектов несколько, а песочница не делит их), и работа
+ * без изоляции не разрешена: лаунчер откажет, подъёмы шли бы по кругу до «падает».
+ * Как у супервизора Windows — состояние «НЕТ ИЗОЛЯЦИИ» без попыток подъёма.
+ */
+export function isolationBlocked(agent, { env = process.env, plan = isolationLaunchPlan } = {}) {
+  if (agent.kind !== "codex") return false;
+  const config = loadConfig(configPath(env));
+  const entry = config?.agents?.find((a) => a.id === agent.name);
+  // Нет в реестре — решать нечего: старой схеме изоляцию проверяет сам мост.
+  if (!entry || entry.allowNoIsolation) return false;
+  return plan(agent.name, { env, config }).problems.length > 0;
+}
+
+/** Токен для пробы Telegram. У секретаря не нужен: он не спит. */
+export function botToken(agent, { env = process.env } = {}) {
+  return agent.kind === "codex" ? readCodexToken(agent.stateDir, { env }) : readBotToken(agent.stateDir);
+}
+
+// Мост Codex сам выполнит задание, но должен успеть подняться к сроку.
+const CODEX_LEAD_MS = 2 * 60_000;
+const namesIn = (dir) => {
+  try { return readdirSync(dir); } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+};
+/** Нет файла — null; не прочитался — исключение: «не знаю» не значит «пусто». */
+function readStrict(file) {
+  try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/**
+ * Есть ли у агента работа, о которой Telegram уже не скажет: принятые сообщения, задания
+ * таймеров, срок расписания Codex. Не прочиталось — «да»: спать с такой работой нельзя.
+ */
+export function pendingWork(agent, { env = process.env, now = Date.now() } = {}) {
+  try {
+    if (agent.kind === "codex") {
+      const state = readStrict(join(agent.stateDir, "state", "state.json"));
+      if (state?.queuedInputs?.length || state?.startingInput) return true;
+      const schedule = readStrict(join(agent.stateDir, "state", "schedule.json"));
+      // Просроченное по сроку жизни задание мост просто удалит.
+      const crons = (schedule?.crons ?? []).filter((c) => !(Date.parse(c.expiresAt) <= now)).map((c) => c.nextRunAt);
+      return [...crons, ...(schedule?.wakeups ?? []).map((w) => w.runAt)].some((at) => Date.parse(at) - CODEX_LEAD_MS <= now);
+    }
+    if (namesIn(join(agent.stateDir, "router", "unsaved")).some((name) => name.endsWith(".json"))) return true;
+    if (readInbox(agent.name, env).length) return true;
+    const chats = join(agent.stateDir, "chats");
+    return namesIn(chats).some((chat) => {
+      const queue = join(chats, chat, "queue");
+      // Контекст группы хода не начинает: ради него не будят.
+      return namesIn(queue).some((name) => /^\d{14}\.json$/.test(name) && !readStrict(join(queue, name))?.contextOnly);
+    });
+  } catch { return true; }
+}
+
+/**
+ * Номер лаунчера, который агент сам записал о себе: bridge.pid (Codex, секретарь) или pid в
+ * status.json роутера и общего режима. По нему служба находит копию, запущенную вручную,
+ * мимо неё: иначе её подъём упирался бы в замок, а агент выглядел бы упавшим.
+ */
+export function claimedPid(agent) {
+  let pid = null;
+  if (agent.kind === "claude") pid = readJson(join(agent.stateDir, agent.shared ? "shared" : "router", "status.json"))?.pid;
+  else {
+    try { pid = Number(readFileSync(join(agent.stateDir, agent.kind === "codex" ? "state" : "", "bridge.pid"), "utf8").trim()); } catch { pid = null; }
+  }
+  return Number.isSafeInteger(pid) && pid > 1 ? pid : 0;
+}
+
+/** Мост Codex при прошлом запуске сам проверил изоляцию, и она не прошла (state.isolation.ok). */
+export function isolationSelfCheckFailed(agent) {
+  if (agent.kind !== "codex") return false;
+  return readJson(join(agent.stateDir, "state", "state.json"))?.isolation?.ok === false;
+}
+
+/** Чем занят живой агент: {state, chats, lastActivity}. pid — процесс лаунчера, он же и мост. */
+export function activityOf(agent, pid, { now = Date.now() } = {}) {
+  const starting = { state: "starting", chats: null, lastActivity: null };
+  if (agent.shared) {
+    // Пишет лаунчер общего режима по транскрипту сессии (launch-claude-shared.mjs).
+    const status = readJson(join(agent.stateDir, "shared", "status.json"));
+    if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
+    const consolePid = Number.isSafeInteger(status.consolePid) && status.consolePid > 0 ? status.consolePid : null;
+    return { state: String(status.state || "idle"), chats: null, lastActivity: status.lastActivity ?? null, wake: status.wake ?? null, consolePid };
+  }
+  if (agent.kind === "claude") {
+    const status = readJson(join(agent.stateDir, "router", "status.json"));
+    // Чужой или старый файл остался от прошлого запуска.
+    if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
+    const chats = Array.isArray(status.chats) ? status.chats : [];
+    const worst = ["isolation-blocked", "loop-paused", "permission-wait", "working", "queued"].find((state) => chats.some((c) => c.state === state));
+    return { state: worst ?? "idle", chats, lastActivity: chats.map((c) => c.lastActivity).filter(Boolean).sort().at(-1) ?? null };
+  }
+  const own = agent.kind === "codex" ? join(agent.stateDir, "state") : agent.stateDir;
+  let bridgePid = 0;
+  try { bridgePid = Number(readFileSync(join(own, "bridge.pid"), "utf8")); } catch { /* мост ещё не поднялся */ }
+  if (bridgePid !== pid) return starting;
+  if (agent.kind === "secretary") return { ...starting, state: "online" };
+  const state = readJson(join(own, "state.json"));
+  // Разлогин должен увидеть человек: со сном он выглядел бы обычным спящим.
+  if (state?.authFailure) return { ...starting, state: "need-login" };
+  return { ...starting, state: state?.activeTurnId || state?.startingInput || state?.queuedInputs?.length ? "working" : "idle" };
+}

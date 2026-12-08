@@ -1,0 +1,78 @@
+// Сон и пробуждение агентов в службе Linux и macOS. Правила — как у супервизора Windows
+// (panel/agent-sleep.ps1), кроме одного: спит только тот, кого служба усыпила сама.
+// Остановленный владельцем агент не спит, а выключен, и сообщение его не поднимет.
+//
+// ГЛАВНОЕ ОГРАНИЧЕНИЕ. Telegram отдаёт обновления одному потребителю: getUpdates отсюда
+// отобрал бы канал у агента и подтвердил бы то самое сообщение, ради которого его будят.
+// Поэтому только getWebhookInfo: он читает число ждущих обновлений и ничего не меняет.
+//
+// Сообщение, принятое перед самым сном, Telegram уже не покажет: оно лежит на диске у
+// агента. Поэтому работа на диске (fleet.mjs, pendingWork) тоже не даёт спать и будит.
+
+export const IDLE_MS = 30 * 60_000; // столько простоя до сна
+export const PROBE_MS = 10_000; // как часто спрашивать Telegram об одном спящем
+export const FLOOD_MS = 60_000; // пауза после 429: ранний запрос продлевает запрет
+export const FAIL_GRACE_MS = 30_000; // секундный обрыв связи — ещё не сбой
+export const PROBE_TIMEOUT_MS = 15_000;
+export const MAX_PROBES = 8;
+
+/** Токен не попадает ни в журнал, ни в панель: ошибка запроса может содержать его адрес. */
+export function hideToken(text) {
+  return String(text ?? "").replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot<токен скрыт>");
+}
+
+/** Сколько обновлений ждёт бота. Не удалось узнать — исключение, а не ноль: с нулём агент не проснулся бы. */
+export async function pendingUpdates(token, { base, fetchImpl = globalThis.fetch }) {
+  const response = await fetchImpl(`${base}/bot${token}/getWebhookInfo`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+  const body = await response.json().catch(() => null);
+  const count = body?.result?.pending_update_count;
+  if (!response.ok || body?.ok !== true || !Number.isSafeInteger(count) || count < 0) {
+    throw Object.assign(new Error(hideToken(body?.description || `HTTP ${response.status}`)), { flood: response.status === 429 });
+  }
+  return count;
+}
+
+/**
+ * Память о простое и пробах между тиками. Что делать с агентом, решает служба.
+ * probe(token) — число ждущих обновлений или исключение.
+ */
+export function createSleepWatch({ now = Date.now, probe, log = () => {} }) {
+  const idleSince = new Map();
+  const probes = new Map(); // key -> { running, nextAt, count, failingSince }
+  let running = 0;
+
+  return {
+    /** Простаивает ли агент достаточно долго. Зовётся на каждом тике живого агента. */
+    idleLongEnough(key, idle) {
+      probes.delete(key); // о живом агенте Telegram не спрашиваем
+      if (!idle) { idleSince.delete(key); return false; }
+      if (!idleSince.has(key)) idleSince.set(key, now());
+      return now() - idleSince.get(key) >= IDLE_MS;
+    },
+    /** Начать отсчёт простоя заново. */
+    resetIdle(key) { idleSince.delete(key); },
+    /** Агент больше не спит: поднят, остановлен или убран. */
+    forget(key) { idleSince.delete(key); probes.delete(key); },
+
+    /** Спящий агент: "wake" — ждут сообщения, "failed" — Telegram давно не отвечает, "sleep" — спит. */
+    check(key, readToken) {
+      idleSince.delete(key);
+      if (!probes.has(key)) probes.set(key, { running: false, nextAt: 0, count: 0, failingSince: null });
+      const state = probes.get(key);
+      if (state.count > 0) return "wake";
+      if (!state.running && now() >= state.nextAt && running < MAX_PROBES) {
+        state.running = true;
+        running++;
+        // Через then: и нечитаемый токен — сбой пробы этого агента, а не всей службы.
+        Promise.resolve().then(() => probe(readToken())).then((count) => {
+          Object.assign(state, { count, failingSince: null, nextAt: now() + PROBE_MS });
+        }, (error) => {
+          if (state.failingSince === null) log(`${key}: Telegram не ответил на пробу: ${hideToken(error.message)}`);
+          state.failingSince ??= now();
+          state.nextAt = now() + (error.flood ? FLOOD_MS : PROBE_MS);
+        }).finally(() => { state.running = false; running--; });
+      }
+      return state.failingSince !== null && now() - state.failingSince >= FAIL_GRACE_MS ? "failed" : "sleep";
+    },
+  };
+}

@@ -1,0 +1,91 @@
+// Расшифровка голосовых в Telegram-плагине общего режима (console-core/plugin-reply-patch.mjs,
+// вставка voice): вставка, повтор, частичные якоря; синтаксис настоящего плагина — bun.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { VOICE_MARK, applyAccessPatch, applyPermissionPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+
+const SYNTHETIC = [
+  "  const imagePath = downloadImage ? await downloadImage() : undefined",
+  "",
+].join("\n");
+
+test("голосовые: вставка одна, повтор ничего не меняет, CRLF сохраняется, без якоря — не трогается", () => {
+  for (const source of [SYNTHETIC, SYNTHETIC.replaceAll("\n", "\r\n")]) {
+    const first = applyVoicePatch(source);
+    assert.equal(first.state, "patched");
+    assert.match(first.text, /AGENT_CONSOLE_VOICE_SCRIPT/);
+    assert.match(first.text, /\[голосовое сообщение — ниже расшифровка, сделанная на этом компьютере автоматически/);
+    assert.match(first.text, /расшифровать не вышло' \+ \(agentConsoleVoice\.error/, "при сбое — причина");
+    if (source.includes("\r\n")) assert.ok(!/[^\r]\n/.test(first.text), "нет одиночных \\n");
+    assert.deepEqual(applyVoicePatch(first.text), { text: first.text, state: "already" });
+    assert.equal(first.text.split(VOICE_MARK).length, 2);
+  }
+  for (const line of SYNTHETIC.split("\n").filter(Boolean)) {
+    const source = SYNTHETIC.replace(line, "");
+    assert.deepEqual(applyVoicePatch(source), { text: source, state: "no-anchor" }, "частичная правка не ставится");
+  }
+});
+
+let bun = null;
+for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
+  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
+}
+const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
+
+test("настоящий плагин со всеми правками разбирается bun", { skip: !installed ? "плагин не установлен" : !bun && !process.env.PLUGIN_SERVER_TS ? "нет bun" : false }, () => {
+  const source = readFileSync(installed, "utf8");
+  let text = source;
+  for (const apply of [applyReplyPatch, applyCaptionPatch, applyVideoPatch, applyAlbumPatch, applyFloodPatch, applyAccessPatch, applyInboundPatch]) text = apply(text).text;
+  const voice = applyVoicePatch(text);
+  assert.ok(["patched", "upgraded", "already"].includes(voice.state), voice.state);
+  // Последняя в цепочке — срок ответа на запрос разрешения (test-plugin-permission.mjs).
+  const permission = applyPermissionPatch(voice.text);
+  assert.ok(["patched", "updated", "already"].includes(permission.state), permission.state);
+  const dir = mkdtempSync(join(tmpdir(), "plugin-voice-"));
+  try {
+    writeFileSync(join(dir, "server.ts"), permission.text);
+    execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { stdio: "ignore" });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("голосовые: вставка v1 обновляется до v2 — тот же смысл, что у роутера и моста Codex", async () => {
+  const { voiceNote } = await import("../codex-bridge/voice-transcriber.mjs");
+  for (const eol of ["\n", "\r\n"]) {
+    const fresh = applyVoicePatch(SYNTHETIC.replaceAll("\n", eol)).text;
+    // Вставка v1 — нынешняя с прежними строками, как её оставила прошлая версия панели.
+    const v1 = fresh.replace(VOICE_MARK, "agent-console: voice v1")
+      .replace(/    \} catch \(e\) \{ return path \? \{ path, text: '', error:[^\r\n]*/, () => "    } catch { return path ? { path, text: '' } : undefined }")
+      .replace(/  if \(agentConsoleVoice\) text = text \+[^\r\n]*/, () => "  if (agentConsoleVoice) text = text + (agentConsoleVoice.text ? '\\n\\n[расшифровка голосового, сделана на этом компьютере]\\n' + agentConsoleVoice.text : '\\n\\n[расшифровать не вышло]') + '\\n[файл: ' + agentConsoleVoice.path + ']'");
+    assert.notEqual(v1, fresh);
+    const up = applyVoicePatch(v1);
+    assert.equal(up.state, "upgraded");
+    assert.equal(up.text, fresh, "после обновления — как свежая установка");
+  }
+  assert.match(voiceNote({ text: "привет", path: "/x/a.oga" }), /^\[голосовое сообщение — ниже расшифровка, сделанная на этом компьютере автоматически.*Файл: \/x\/a\.oga\]\nпривет$/s);
+  assert.match(voiceNote({ path: "/x/a.oga", error: "нет faster-whisper" }), /расшифровать не вышло \(нет faster-whisper\).*Файл: \/x\/a\.oga/);
+  assert.match(voiceNote({ error: "больше 20 МБ" }), /download_attachment/);
+});
+
+test("вставка новее, чем знает панель, — файл не трогается; правка с двойным объявлением не пишется", async () => {
+  const { hasNewerMark, duplicateDeclarations, patchPluginServer } = await import("../console-core/plugin-reply-patch.mjs");
+  assert.equal(hasNewerMark("// agent-console: voice v3", "agent-console: voice v2"), true);
+  assert.equal(hasNewerMark("// agent-console: voice v1", "agent-console: voice v2"), false);
+  assert.equal(hasNewerMark("// agent-console: voice v2", "agent-console: voice v2"), false);
+  assert.deepEqual(duplicateDeclarations("  const agentConsoleVoice = 1\n  const agentConsoleVoice = 2\n"), ["agentConsoleVoice"]);
+  const home = mkdtempSync(join(tmpdir(), "plugin-newer-"));
+  try {
+    const dir = join(home, ".claude", "plugins", "cache", "claude-plugins-official", "telegram", "0.0.7");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "server.ts");
+    const body = "// agent-console: voice v9 (будущая версия)\nconst x = 1\n";
+    writeFileSync(file, body);
+    const [result] = patchPluginServer(home);
+    assert.match(result.state, /^newer: .*voice v2/);
+    assert.equal(readFileSync(file, "utf8"), body, "файл не тронут");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

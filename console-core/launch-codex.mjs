@@ -1,0 +1,111 @@
+// Лаунчер агента Codex для Linux и macOS (docs/ПЕРЕНОС.md):
+//   node console-core/launch-codex.mjs <id агента>
+// На Windows агента поднимает agents/codex/launch.ps1; одинаковое окружение моста держит
+// tests/Test-CodexAgents.ps1.
+//
+// Мост загружается в ЭТОТ процесс, а не запускается отдельным:
+// - токена нет в стартовом окружении процесса. На Linux оно видно другим программам
+//   пользователя в /proc/<pid>/environ, и удаление переменной его оттуда не убирает;
+// - замки живут ровно столько, сколько мост, и сироты после гибели лаунчера не бывает;
+// - сигналы остановки получает сам мост.
+
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { agentGuide } from "./agent-session.mjs";
+import { readCodexToken } from "./codex-token.mjs";
+import { stripBom } from "./fsutil.mjs";
+import { isolationLaunchPlan } from "./launch-plan.mjs";
+import { refuseOnWindows, resolveLaunchAgent, runLauncher, withGuardedLaunch } from "./launcher.mjs";
+import { codexAgentStateDir, consoleHome } from "./paths.mjs";
+import { securePrivateRoots } from "./private-dirs.mjs";
+import { APPROVED_ACCESS, setApproved } from "./approved-access.mjs";
+
+const BRIDGE = new URL("../codex-bridge/bridge.mjs", import.meta.url);
+
+/** Проверить агента и собрать всё, что не зависит от доступа. Ничего не пишет. */
+export function prepareCodexLaunch(agentId, { env = process.env } = {}) {
+  const { config, agent, project, promptFile } = resolveLaunchAgent(agentId, "codex", { env });
+  const plan = isolationLaunchPlan(agentId, { env, config });
+  if (plan.problems.length && !agent.allowNoIsolation) {
+    throw new Error(`изоляция проекта невозможна: ${plan.problems.join("; ")}. Смените песочницу в веб-панели или явно разрешите работу без изоляции`);
+  }
+  return { agent, project, promptFile, plan, agentDir: codexAgentStateDir(agentId, env) };
+}
+
+/** Кто может писать агенту. Звать ПОСЛЕ сверки доступа: она могла вернуть файл к одобренному. */
+export function allowedUsers(agentDir) {
+  const file = join(agentDir, "access.json");
+  const access = existsSync(file) ? JSON.parse(stripBom(readFileSync(file, "utf8"))) : {};
+  const users = (Array.isArray(access.allowFrom) ? access.allowFrom : []).map(String).filter((id) => /^\d{1,20}$/.test(id));
+  if (!users.length) throw new Error("нет допущенных в access.json — добавьте Telegram id в веб-панели");
+  return users;
+}
+
+/** Переменные моста, без токена. Пустая строка — переменной быть не должно. */
+export function codexBridgeEnv({ agent, project, promptFile, plan, agentDir }, { users, accessStatic, env = process.env }) {
+  const stateDir = join(agentDir, "state");
+  const home = consoleHome(env);
+  return {
+    CODEX_TELEGRAM_STATE_DIR: stateDir,
+    CODEX_TELEGRAM_MODEL: agent.defaultModel,
+    CODEX_TELEGRAM_EFFORT: agent.effort,
+    CODEX_TELEGRAM_WORKSPACE: project.workDir,
+    CODEX_TELEGRAM_ROLE_FILE: promptFile,
+    CODEX_TELEGRAM_AGENT_NAME: agent.purpose,
+    CODEX_TELEGRAM_SANDBOX: agent.sandbox,
+    CODEX_TELEGRAM_APPROVAL_POLICY: agent.approvalPolicy,
+    CODEX_TELEGRAM_NETWORK_ACCESS: agent.networkAccess ? "true" : "false",
+    CODEX_TELEGRAM_ACCESS_FILE: join(agentDir, "access.json"),
+    CODEX_TELEGRAM_ACCESS_STATIC: accessStatic ? "1" : "",
+    TELEGRAM_ALLOWED_USER_ID: users[0],
+    CODEX_TELEGRAM_LOG_FILE: join(agentDir, "launch.log"),
+    CODEX_AGENT_OWNER: agent.id,
+    AGENT_CONSOLE_AGENT_ID: agent.id,
+    AGENT_CONSOLE_PROJECT_ID: project.id,
+    AGENT_PROJECT_DIR: project.workDir,
+    AGENT_PROJECT_DATA_DIR: project.dataDir || "",
+    // Расход — из копии моста: каталог консоли песочнице закрыт (usage-mirror.mjs).
+    AGENT_CONSOLE_EXTRA_INSTRUCTIONS: agentGuide({
+      engine: "codex", agentId: agent.id, projectId: project.id, projectDir: project.workDir, dataDir: project.dataDir,
+      home, usageHome: join(stateDir, "usage"),
+    }),
+    CODEX_TELEGRAM_USAGE_SOURCE: join(home, "usage.json"),
+    CODEX_TELEGRAM_PERMISSIONS: plan.permissionsJson,
+    CODEX_TELEGRAM_WRITABLE_ROOTS: plan.writableRootsJson,
+  };
+}
+
+/** Поставить переменные моста. Чужие CODEX_TELEGRAM_* (от другого агента) снимаются. */
+export function applyBridgeEnv(values, token, env = process.env) {
+  for (const name of Object.keys(env)) if (/^CODEX_TELEGRAM_/i.test(name)) delete env[name];
+  for (const [name, value] of Object.entries(values)) {
+    if (value) env[name] = value; else delete env[name];
+  }
+  env.TELEGRAM_BOT_TOKEN = token; // мост забирает и удаляет его первой строкой
+}
+
+/** Поднять агента; завершается вместе с мостом. Параметры после env — для проверок. */
+export async function launchCodex(agentId, {
+  env = process.env, platform = process.platform, codexPath = bundledCodexPath(),
+  loadBridge = () => import(BRIDGE.href), log = console.error, ...guardOptions
+} = {}) {
+  refuseOnWindows("agents/codex/launch.ps1", platform);
+  const launch = prepareCodexLaunch(agentId, { env });
+  if (!existsSync(codexPath)) throw new Error(`нет Codex для моста: ${codexPath}. Выполните npm ci в codex-bridge`);
+  const { agentDir, plan } = launch;
+  mkdirSync(join(agentDir, "state"), { recursive: true, mode: 0o700 });
+  securePrivateRoots(env, [agentDir]);
+  const token = readCodexToken(agentDir, { env });
+  const checks = [{ kind: "codex-registry", id: agentId }];
+  await withGuardedLaunch({ ...guardOptions, stateDir: agentDir, token, checks, env, log }, async ([access]) => {
+    for (const text of [...plan.problems, ...plan.warnings]) log(`Изоляция: ${text}`);
+    const users = allowedUsers(agentDir);
+    applyBridgeEnv(codexBridgeEnv(launch, { users, accessStatic: access.enforced, env }), token, env);
+    setApproved(APPROVED_ACCESS, access, env);
+    await loadBridge();
+  });
+}
+
+await runLauncher(import.meta.url, "id агента", launchCodex);

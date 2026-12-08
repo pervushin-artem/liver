@@ -1,0 +1,75 @@
+// Слежение за зависимостями и автопроверки (docs/РАЗРАБОТКА.md, «Зависимости и
+// безопасность»): каждый package.json под присмотром Dependabot, каждое действие
+// GitHub Actions закреплено по SHA, у workflow минимальные права.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { join, relative, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+// console-host/runtime — установленные копии библиотек держателя консолей (не в git).
+const SKIP = new Set(["node_modules", ".git", "runtime"]);
+
+function packageDirs(dir = ROOT, out = []) {
+  for (const name of readdirSync(dir)) {
+    if (SKIP.has(name)) continue;
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) packageDirs(full, out);
+    else if (name === "package.json") out.push("/" + relative(ROOT, dir).replaceAll("\\", "/"));
+  }
+  return out;
+}
+
+const dependabot = readFileSync(join(ROOT, ".github", "dependabot.yml"), "utf8");
+const workflowsDir = join(ROOT, ".github", "workflows");
+
+test("каждый каталог с package.json под присмотром Dependabot", () => {
+  const watched = [...dependabot.matchAll(/package-ecosystem:\s*npm\s*\n\s*directory:\s*(\S+)/g)].map((m) => m[1]);
+  const dirs = packageDirs();
+  assert.ok(dirs.length > 0);
+  for (const dir of dirs) assert.ok(watched.includes(dir), `нет в dependabot.yml: ${dir}`);
+  assert.match(dependabot, /package-ecosystem:\s*github-actions/);
+});
+
+test("в каждом npm-каталоге есть lock-файл (npm ci, воспроизводимая установка)", () => {
+  for (const dir of packageDirs()) assert.ok(existsSync(join(ROOT, dir, "package-lock.json")), dir);
+});
+
+test("действия GitHub Actions закреплены по SHA, права только на чтение", () => {
+  const files = readdirSync(workflowsDir).filter((f) => /\.ya?ml$/.test(f));
+  assert.ok(files.length > 0);
+  for (const file of files) {
+    const text = readFileSync(join(workflowsDir, file), "utf8");
+    for (const [, ref] of text.matchAll(/uses:\s*[\w.-]+\/[\w./-]+@(\S+)/g)) {
+      assert.match(ref, /^[0-9a-f]{40}$/, `${file}: не SHA — ${ref}`);
+    }
+    assert.match(text, /^permissions:\s*\n\s+contents:\s*read\s*$/m, `${file}: нужны permissions: contents: read`);
+    assert.doesNotMatch(text, /^\s+[\w-]+:\s*write\s*$/m, `${file}: права на запись не нужны`);
+    assert.doesNotMatch(text, /pull_request_target/, `${file}: pull_request_target даёт чужому PR секреты`);
+  }
+});
+
+test("push пропускает проверки, только если ручной прогон этого же коммита зелёный", () => {
+  const text = readFileSync(join(workflowsDir, "checks.yml"), "utf8").replaceAll("\r\n", "\n");
+  const job = (name) => text.split(/^  (?=[\w-]+:$)/m).find((part) => part.startsWith(`${name}:\n`)) ?? "";
+  const gate = job("gate");
+  assert.match(gate, /^    if: github\.event_name == 'push'$/m);
+  assert.match(gate, /runs\?head_sha=\$GITHUB_SHA&event=workflow_dispatch&status=success"/);
+  assert.match(gate, /\|\| count=0$/m, "запрос не удался — проверки идут");
+  // !cancelled(): gate пропущен (PR, расписание, вручную) или упал — задание всё равно идёт.
+  for (const name of ["audit", "linux", "test"]) {
+    assert.match(job(name), /^    needs: gate\n    if: \$\{\{ !cancelled\(\) && needs\.gate\.outputs\.checked != 'true' \}\}$/m, name);
+  }
+});
+
+// 30.11.2026: лаунчер при отказе ждёт Enter. Тест, отдавший ему свой открытый
+// stdin, висел 40 минут; с закрытым (в CI) — проходил. stdin закрывает `$null |`.
+test("тесты PowerShell запускают дочерний powershell с закрытым stdin", () => {
+  const dir = join(ROOT, "tests");
+  for (const file of readdirSync(dir).filter((f) => /^Test-.*\.ps1$/.test(f))) {
+    readFileSync(join(dir, file), "utf8").split(/\r?\n/).forEach((line, i) => {
+      if (/& powershell(\.exe)? -NoProfile/.test(line)) assert.match(line, /\$null \| & powershell/, `${file}:${i + 1}`);
+    });
+  }
+});

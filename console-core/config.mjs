@@ -1,0 +1,395 @@
+// Реестр проектов и агентов: %USERPROFILE%\.agent-console\config.json.
+//
+// Схема описана в docs/КОНФИГУРАЦИЯ.md. Панель на PowerShell реестр только
+// ЧИТАЕТ; всё, что его меняет, живёт здесь и покрыто тестами
+// (tests/test-console-core.mjs). Два писателя одного файла на двух языках
+// разошлись бы в мелочах — в кодировке, в порядке полей, в обработке пустого
+// массива, — и расхождение всплыло бы у оператора, а не в тесте.
+
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { writeFileAtomic, stripBom } from "./fsutil.mjs";
+import { TextError, translator } from "./i18n.mjs";
+import { checkId, idProblem } from "./ids.mjs";
+import { configPath, consoleHome, defaultPromptFile, resolveFromHome } from "./paths.mjs";
+
+export const CONFIG_VERSION = 1;
+export const ENGINES = ["claude", "codex"];
+export const CLAUDE_MODELS = [
+  { id: "claude-fable-5-1", label: "Fable 5.1" },
+  { id: "claude-opus-5-5", label: "Opus 5.5" },
+  { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
+];
+// Новый агент — на Opus: агенты на средней модели владелец назвал «очень глупыми» и велел
+// держать все на Opus (06.11.2026). Другая модель — осознанно, выбором в панели.
+export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+export const ISOLATION_MODES = ["shared-user", "separate-user"];
+// Не перевод, а метка в реестре: «Агенты» — заголовок по умолчанию, его узнают
+// страница (app.js) и консольная панель (panel/*.ps1). Поэтому кодами, а не словарём.
+export const DEFAULT_PANEL_TITLE = "\u0410\u0433\u0435\u043d\u0442\u044b";
+
+// --- Codex ---------------------------------------------------------------------
+// Ступени рассуждения отдаёт сам Codex (app-server `model/list`,
+// supportedReasoningEfforts). Тот же список проверяют лаунчер и мост; все три
+// пинятся равенством в tests/test-turn-effort.mjs.
+export const CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+export const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
+export const CODEX_APPROVAL_POLICIES = ["untrusted", "on-request", "never"];
+export const DEFAULT_CODEX_MODEL = "gpt-5.6-sol";
+// Список моделей Codex меняется на стороне OpenAI (его отдаёт models_cache.json,
+// см. codex-models.mjs), поэтому реестр проверяет ФОРМУ имени, а не членство в
+// списке: закрытый список устарел бы с первой новой моделью.
+const CODEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CODEX_FIELDS = ["effort", "sandbox", "networkAccess", "approvalPolicy", "allowNoIsolation"];
+
+// --- Claude: режим «сессия на чат» (docs/ЧАТЫ.md) ------------------------------
+export const CHAT_ROUTING_MODES = ["shared", "per-chat"];
+export const UNADDRESSED_MODES = ["all", "none", "first-responder"];
+const CHAT_LIMITS = {
+  idleMinutes: [1, 1440, 10], maxLiveChats: [1, 20, 3], continuationMinutes: [0, 120, 5],
+};
+const LOOP_LIMITS = {
+  maxConsecutive: [1, 100, 6], maxBotTurnsPerHour: [1, 1000, 20], debounceMs: [0, 60_000, 5000], replyBurst: [1, 100, 5], replyPer10Min: [1, 1000, 20],
+};
+const clampInt = (v, [min, max, def]) => (Number.isInteger(v) && v >= min && v <= max ? v : def);
+
+/** chatRouting агента Claude в полной форме; по умолчанию — общий режим, как раньше. */
+export function normalizeChatRouting(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const groups = {};
+  for (const [id, g] of Object.entries(r.groups && typeof r.groups === "object" ? r.groups : {})) {
+    if (/^-\d{1,20}$/.test(id) && UNADDRESSED_MODES.includes(g?.unaddressed)) groups[id] = { unaddressed: g.unaddressed };
+  }
+  const loop = r.botLoop && typeof r.botLoop === "object" ? r.botLoop : {};
+  return {
+    mode: CHAT_ROUTING_MODES.includes(r.mode) ? r.mode : "shared",
+    idleMinutes: clampInt(r.idleMinutes, CHAT_LIMITS.idleMinutes),
+    maxLiveChats: clampInt(r.maxLiveChats, CHAT_LIMITS.maxLiveChats),
+    continuationMinutes: clampInt(r.continuationMinutes, CHAT_LIMITS.continuationMinutes),
+    unaddressed: UNADDRESSED_MODES.includes(r.unaddressed) ? r.unaddressed : "all",
+    groups,
+    botLoop: Object.fromEntries(Object.entries(LOOP_LIMITS).map(([k, lim]) => [k, clampInt(loop[k], lim)])),
+  };
+}
+
+/** Строгая проверка правки chatRouting из панели: неверное значение — ошибка, а не тихое умолчание. */
+export function checkChatRouting(raw) {
+  if (!raw || typeof raw !== "object") throw new TextError("registry.routing.not_object");
+  if (raw.mode !== undefined && !CHAT_ROUTING_MODES.includes(raw.mode)) throw new TextError("registry.routing.unknown_mode", { mode: raw.mode });
+  if (raw.unaddressed !== undefined && !UNADDRESSED_MODES.includes(raw.unaddressed)) throw new TextError("registry.routing.unknown_unaddressed", { value: raw.unaddressed });
+  for (const [k, [min, max]] of Object.entries(CHAT_LIMITS)) {
+    if (raw[k] !== undefined && !(Number.isInteger(raw[k]) && raw[k] >= min && raw[k] <= max)) throw new TextError("registry.routing.int_range", { field: k, min, max });
+  }
+  for (const [k, [min, max]] of Object.entries(LOOP_LIMITS)) {
+    const v = raw.botLoop?.[k];
+    if (v !== undefined && !(Number.isInteger(v) && v >= min && v <= max)) throw new TextError("registry.routing.int_range", { field: `botLoop.${k}`, min, max });
+  }
+  for (const [id, g] of Object.entries(raw.groups ?? {})) {
+    if (!/^-\d{1,20}$/.test(id)) throw new TextError("registry.routing.group_id", { id });
+    if (!UNADDRESSED_MODES.includes(g?.unaddressed)) throw new TextError("registry.routing.group_unaddressed", { id });
+  }
+}
+
+function text(value) {
+  return value === undefined || value === null ? "" : String(value).trim();
+}
+
+/** Ошибка модели ключом словаря ({ key, params }) или null — по движку агента. */
+export function modelIssue(engine, model) {
+  if (engine === "codex") return CODEX_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_codex", params: { model } };
+  return CLAUDE_MODELS.some((m) => m.id === model) ? null : { key: "registry.model.unknown", params: { model } };
+}
+
+/** Текст ошибки модели (на языке t, по умолчанию по-русски) или пустая строка. */
+export function modelProblem(engine, model, t = translator("ru")) {
+  const issue = modelIssue(engine, model);
+  return issue ? t(issue.key, issue.params) : "";
+}
+
+function checkModel(engine, model) {
+  const issue = modelIssue(engine, model);
+  if (issue) throw new TextError(issue.key, issue.params);
+}
+
+export function defaultModelFor(engine) {
+  return engine === "codex" ? DEFAULT_CODEX_MODEL : DEFAULT_CLAUDE_MODEL;
+}
+
+/** Проверка полей Codex; бросает с понятным текстом. */
+function checkCodexFields(fields) {
+  if (fields.effort !== undefined && !CODEX_EFFORTS.includes(fields.effort)) throw new TextError("registry.codex.unknown_effort", { value: fields.effort });
+  if (fields.sandbox !== undefined && !CODEX_SANDBOXES.includes(fields.sandbox)) throw new TextError("registry.codex.unknown_sandbox", { value: fields.sandbox });
+  if (fields.approvalPolicy !== undefined && !CODEX_APPROVAL_POLICIES.includes(fields.approvalPolicy)) {
+    throw new TextError("registry.codex.unknown_approval", { value: fields.approvalPolicy });
+  }
+}
+
+/** Поля агента Codex в полной форме. У агентов Claude этих полей нет вовсе. */
+function normalizeCodexFields(a) {
+  return {
+    effort: CODEX_EFFORTS.includes(a?.effort) ? a.effort : "high",
+    sandbox: CODEX_SANDBOXES.includes(a?.sandbox) ? a.sandbox : "workspace-write",
+    networkAccess: a?.networkAccess === true,
+    approvalPolicy: CODEX_APPROVAL_POLICIES.includes(a?.approvalPolicy) ? a.approvalPolicy : "never",
+    // Осознанный отказ от изоляции проектов для этого агента (см.
+    // docs/БЕЗОПАСНОСТЬ.md, «Агенты Codex: песочница»). Без него лаунчер не поднимет агента, которого
+    // изолировать нечем, — так же, как лаунчер Claude.
+    allowNoIsolation: a?.allowNoIsolation === true,
+  };
+}
+
+/**
+ * Приводит прочитанный реестр к полной форме. Неизвестные поля СОХРАНЯЮТСЯ:
+ * реестр может прийти из более новой версии панели, и старая не должна молча
+ * стирать то, чего не понимает.
+ */
+export function normalizeConfig(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const projects = Array.isArray(source.projects) ? source.projects : [];
+  const agents = Array.isArray(source.agents) ? source.agents : [];
+  return {
+    ...source,
+    version: source.version ?? CONFIG_VERSION,
+    panelTitle: text(source.panelTitle) || DEFAULT_PANEL_TITLE,
+    projects: projects.map((p) => ({
+      ...p,
+      id: text(p?.id),
+      name: text(p?.name) || text(p?.id),
+      workDir: text(p?.workDir),
+      isolation: ISOLATION_MODES.includes(p?.isolation) ? p.isolation : "shared-user",
+    })),
+    agents: agents.map((a) => {
+      const engine = text(a?.engine) || "claude";
+      return {
+        ...a,
+        id: text(a?.id),
+        engine,
+        project: text(a?.project),
+        purpose: text(a?.purpose) || text(a?.id),
+        role: text(a?.role),
+        defaultModel: text(a?.defaultModel) || defaultModelFor(engine),
+        promptFile: text(a?.promptFile) || defaultPromptFile(text(a?.id)),
+        enabled: a?.enabled !== false,
+        ...(engine === "codex" ? normalizeCodexFields(a) : {
+          chatRouting: normalizeChatRouting(a?.chatRouting),
+          // Работа в Chrome владельца через расширение «Claude» (claude --chrome). Выключено
+          // по умолчанию: включённый браузер даёт агенту вход во все аккаунты этого Chrome.
+          browser: a?.browser === true,
+        }),
+      };
+    }),
+  };
+}
+
+/** Список проблем реестра на языке t (по умолчанию по-русски); пустой — реестр годен. */
+export function validateConfig(config, t = translator("ru")) {
+  const problems = [];
+  const projectIds = new Set();
+  for (const project of config.projects) {
+    const problem = idProblem(project.id, t);
+    if (problem) problems.push(t("registry.problem.project_named", { name: project.name, problem }));
+    if (projectIds.has(project.id)) problems.push(t("registry.problem.project_twice", { id: project.id }));
+    projectIds.add(project.id);
+    if (!project.workDir) problems.push(t("registry.problem.project_no_workdir", { id: project.id }));
+  }
+  const agentIds = new Set();
+  for (const agent of config.agents) {
+    const problem = idProblem(agent.id, t);
+    if (problem) problems.push(t("registry.problem.agent_named", { name: agent.purpose, problem }));
+    if (agentIds.has(agent.id)) problems.push(t("registry.problem.agent_twice", { id: agent.id }));
+    agentIds.add(agent.id);
+    if (!ENGINES.includes(agent.engine)) problems.push(t("registry.problem.agent_engine", { id: agent.id, engine: agent.engine }));
+    if (!projectIds.has(agent.project)) problems.push(t("registry.problem.agent_no_project", { id: agent.id, project: agent.project || t("registry.problem.empty") }));
+    if (ENGINES.includes(agent.engine)) {
+      const problem = modelProblem(agent.engine, agent.defaultModel, t);
+      if (problem) problems.push(t("registry.problem.agent", { id: agent.id, problem }));
+    }
+  }
+  return problems;
+}
+
+export function emptyConfig() {
+  return normalizeConfig({ version: CONFIG_VERSION, panelTitle: DEFAULT_PANEL_TITLE, projects: [], agents: [] });
+}
+
+/** null — реестра нет (первый запуск); бросает на нечитаемом JSON. */
+export function loadConfig(path = configPath()) {
+  if (!existsSync(path)) return null;
+  const raw = stripBom(readFileSync(path, "utf8"));
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new TextError("registry.config.bad_json", { path, error: error.message });
+  }
+  return normalizeConfig(parsed);
+}
+
+export function saveConfig(config, path = configPath()) {
+  const normalized = normalizeConfig(config);
+  const problems = validateConfig(normalized);
+  // Список проблем — по-русски и в тексте для веб-панели: до сюда доходит только реестр,
+  // испорченный руками, — функции правки выше проверяют каждое поле сами.
+  if (problems.length) throw new TextError("registry.config.not_saved", { problems: problems.join("; ") });
+  writeFileAtomic(path, `${JSON.stringify(normalized, null, 2)}\n`);
+  return normalized;
+}
+
+// --- Проекты ------------------------------------------------------------------
+
+export function addProject(config, { id, name, workDir, dataDir, isolation }, { createDir = true } = {}) {
+  checkId(id);
+  if (config.projects.some((p) => p.id === id)) throw new TextError("registry.project.exists", { id });
+  const dir = text(workDir);
+  if (!dir) throw new TextError("registry.project.no_workdir");
+  const absolute = resolve(dir);
+  if (createDir) mkdirSync(absolute, { recursive: true });
+  const project = { id, name: text(name) || id, workDir: absolute, isolation: isolation || "shared-user" };
+  if (text(dataDir)) project.dataDir = resolve(text(dataDir));
+  return normalizeConfig({ ...config, projects: [...config.projects, project] });
+}
+
+export function updateProject(config, id, changes) {
+  const index = config.projects.findIndex((p) => p.id === id);
+  if (index < 0) throw new TextError("registry.project.missing", { id });
+  const allowed = {};
+  for (const key of ["name", "workDir", "dataDir", "isolation"]) {
+    if (changes[key] !== undefined) allowed[key] = changes[key];
+  }
+  // Как в addProject: относительный путь лаунчер разрешил бы от СВОЕЙ текущей
+  // папки, а панель — от своей, и это были бы разные папки.
+  for (const key of ["workDir", "dataDir"]) {
+    if (allowed[key] !== undefined && text(allowed[key])) allowed[key] = resolve(text(allowed[key]));
+  }
+  if (allowed.isolation !== undefined && !ISOLATION_MODES.includes(allowed.isolation)) {
+    throw new TextError("registry.project.unknown_isolation", { value: allowed.isolation });
+  }
+  const projects = [...config.projects];
+  projects[index] = { ...projects[index], ...allowed };
+  return normalizeConfig({ ...config, projects });
+}
+
+// --- Агенты -------------------------------------------------------------------
+
+export function addAgent(config, agent) {
+  checkId(agent.id);
+  if (config.agents.some((a) => a.id === agent.id)) throw new TextError("registry.agent.exists", { id: agent.id });
+  if (!config.projects.some((p) => p.id === agent.project)) throw new TextError("registry.project.missing", { id: agent.project });
+  const engine = agent.engine || "claude";
+  if (!ENGINES.includes(engine)) throw new TextError("registry.agent.engine_unsupported", { engine });
+  const model = text(agent.defaultModel) || defaultModelFor(engine);
+  checkModel(engine, model);
+  const entry = {
+    id: agent.id,
+    engine,
+    project: agent.project,
+    purpose: text(agent.purpose) || agent.id,
+    role: text(agent.role),
+    defaultModel: model,
+    promptFile: text(agent.promptFile) || defaultPromptFile(agent.id),
+    enabled: agent.enabled !== false,
+  };
+  if (engine === "codex") {
+    checkCodexFields(agent);
+    Object.assign(entry, normalizeCodexFields(agent));
+  }
+  return normalizeConfig({ ...config, agents: [...config.agents, entry] });
+}
+
+/** Почему смена режима чатов требует подтверждения — текст для человека. */
+export const MODE_SWITCH_WARNING = translator("ru")("registry.agent.mode_switch");
+
+export function updateAgent(config, id, changes) {
+  const index = config.agents.findIndex((a) => a.id === id);
+  if (index < 0) throw new TextError("registry.agent.missing", { id });
+  const current = config.agents[index];
+  // Движок не меняется: у Claude и Codex разные каталоги состояния и токены, это
+  // другой агент. Смена движка — новый агент.
+  if (changes.engine !== undefined && changes.engine !== current.engine) {
+    throw new TextError("registry.agent.engine_fixed");
+  }
+  const allowed = {};
+  const keys = ["purpose", "role", "defaultModel", "project", "enabled", ...(current.engine === "codex" ? CODEX_FIELDS : ["chatRouting", "browser"])];
+  for (const key of keys) {
+    if (changes[key] !== undefined) allowed[key] = changes[key];
+  }
+  if (allowed.project !== undefined && !config.projects.some((p) => p.id === allowed.project)) {
+    throw new TextError("registry.project.missing", { id: allowed.project });
+  }
+  if (allowed.defaultModel !== undefined) {
+    checkModel(current.engine, allowed.defaultModel);
+  }
+  if (current.engine === "codex") checkCodexFields(allowed);
+  if (allowed.chatRouting !== undefined) {
+    // Правка частичная: незаданные поля остаются прежними, botLoop сливается по полям.
+    checkChatRouting(allowed.chatRouting);
+    const prev = normalizeChatRouting(current.chatRouting);
+    // Смена режима у живого агента — это другой агент для человека: у режимов разные
+    // сессии и разное хранение памяти, разговор не переносится. 06.11.2026 смена «ради
+    // мелкой правки» стёрла боту рабочий разговор посреди задачи. Поэтому только явно.
+    if (allowed.chatRouting.mode !== undefined && allowed.chatRouting.mode !== prev.mode && changes.confirmModeSwitch !== true) {
+      throw new TextError("registry.agent.mode_switch");
+    }
+    allowed.chatRouting = { ...prev, ...allowed.chatRouting, botLoop: { ...prev.botLoop, ...(allowed.chatRouting.botLoop ?? {}) } };
+  }
+  for (const key of ["enabled"]) if (allowed[key] !== undefined) allowed[key] = allowed[key] !== false;
+  for (const key of ["networkAccess", "allowNoIsolation", "browser"]) if (allowed[key] !== undefined) allowed[key] = allowed[key] === true;
+  const agents = [...config.agents];
+  agents[index] = { ...agents[index], ...allowed };
+  return normalizeConfig({ ...config, agents });
+}
+
+/** Убрать агента из реестра. Каталог состояния и роль НЕ удаляются: в них токен,
+ *  доступы и история — это решение человека, а не побочный эффект кнопки. Вернуть
+ *  агента можно, заведя его снова с тем же id. */
+export function removeAgent(config, id) {
+  if (!config.agents.some((a) => a.id === id)) throw new TextError("registry.agent.missing", { id });
+  return normalizeConfig({ ...config, agents: config.agents.filter((a) => a.id !== id) });
+}
+
+export function setAgentEnabled(config, id, enabled) {
+  return updateAgent(config, id, { enabled: Boolean(enabled) });
+}
+
+// --- Промпты ------------------------------------------------------------------
+
+export function promptPath(config, id, env = process.env) {
+  const agent = config.agents.find((a) => a.id === id);
+  if (!agent) throw new TextError("registry.agent.missing", { id });
+  return resolveFromHome(agent.promptFile, env);
+}
+
+export function readPrompt(config, id, env = process.env) {
+  const path = promptPath(config, id, env);
+  return existsSync(path) ? stripBom(readFileSync(path, "utf8")) : "";
+}
+
+export function writePrompt(config, id, body, env = process.env) {
+  const path = promptPath(config, id, env);
+  const normalized = String(body ?? "").replace(/\r\n?/g, "\n");
+  if (!normalized.trim()) throw new TextError("registry.prompt.empty");
+  writeFileAtomic(path, normalized.endsWith("\n") ? normalized : `${normalized}\n`);
+  return path;
+}
+
+/**
+ * Заготовка роли для нового агента — на языке панели: t — её переводчик (веб-сервер
+ * передаёт panelTranslator), lang — то же кодом языка. Без них — по-русски.
+ */
+export function promptTemplate({ purpose, role, projectName, engine = "claude", lang } = {}, t = translator(lang ?? "ru")) {
+  // Пустые поля не оставляют дыр вида «агент «»» и «Твоя роль — .» (владелец, 23.11.2026).
+  const name = String(purpose ?? "").trim() || t("registry.prompt.default_name");
+  const duties = String(role ?? "").trim().replace(/[.\s]+$/, "");
+  const project = String(projectName ?? "").trim();
+  const intro = project ? t("registry.prompt.intro_project", { name, project }) : t("registry.prompt.intro", { name });
+  const job = duties ? t("registry.prompt.duties", { duties }) : t("registry.prompt.duties_unknown");
+  if (engine === "codex") {
+    // У Codex нет инструмента reply: финальный ответ хода мост доставляет сам,
+    // правила доставки он дописывает к роли (codex-bridge/bridge.mjs).
+    return [t("registry.prompt.codex_channel", { intro }), job, t("registry.prompt.codex_reply"), ""].join("\n");
+  }
+  return [t("registry.prompt.claude_channel", { intro }), job, t("registry.prompt.claude_reply"), t("registry.prompt.wait"), ""].join("\n");
+}
+
+export { consoleHome, configPath };

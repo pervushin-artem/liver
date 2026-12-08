@@ -1,0 +1,9 @@
+{
+  "_comment": "Language name and the first-run language picker. language.self is the language's own name: it is shown in the picker as is.",
+  "language.self": "English",
+  "welcome.title": "Welcome to Liver",
+  "welcome.lead": "Choose the language of the panel. You can change it at any time with the language button at the top of the page.",
+  "welcome.continue": "Continue",
+  "settings.language": "Language",
+  "settings.language.saved": "Language changed"
+}

@@ -1,0 +1,97 @@
+// Меню и правила окна программы Liver — простые данные и проверки без Electron: main.mjs
+// собирает из них меню (Menu.buildFromTemplate) и решает, куда пускать переходы, а тесты
+// проверяют то же самое без Electron. Подписи — из словаря (t), на языке панели.
+//
+// Запуска вместе с системой в меню нет (решение владельца 03.12.2026: по умолчанию не
+// нужен, а кому нужен — настроит средствами системы).
+
+/** actions — обработчики: open, reload, quit. Выход закрывает только окно и значок. */
+export function trayTemplate(actions, t) {
+  return [
+    { label: t("desktop.tray.open"), click: actions.open },
+    { label: t("desktop.tray.reload"), click: actions.reload },
+    { type: "separator" },
+    { label: t("desktop.tray.quit"), click: actions.quit },
+  ];
+}
+
+/**
+ * Меню программы на macOS: без него не работают Cmd+C / Cmd+V / Cmd+A (на macOS их
+ * исполняет меню «Правка») и «Завершить» в Dock. На Windows и Linux меню нет — сочетания
+ * клавиш там обрабатывает сама страница.
+ */
+export function appMenuTemplate(platform = process.platform) {
+  return platform === "darwin" ? [{ role: "appMenu" }, { role: "editMenu" }] : null;
+}
+
+/** Меню правой кнопки: вырезать/вставить — в поле ввода, копировать — когда что-то выделено. */
+export function contextTemplate(params, t) {
+  const editable = Boolean(params?.isEditable);
+  const selected = Boolean(String(params?.selectionText ?? "").trim());
+  const items = [];
+  if (editable) items.push({ role: "cut", label: t("desktop.menu.cut"), enabled: selected });
+  if (editable || selected) items.push({ role: "copy", label: t("desktop.menu.copy"), enabled: selected });
+  if (editable) items.push({ role: "paste", label: t("desktop.menu.paste") });
+  if (items.length) items.push({ type: "separator" });
+  items.push({ role: "selectAll", label: t("desktop.menu.select_all") });
+  return items;
+}
+
+/** Адрес, которым страница просит программу закрыться после «Остановить → Всё». */
+export const QUIT_PATH = "/liver-quit";
+/** Адрес, которым страница просит войти заново: сервер не знает её сессию (перезапуск, срок). */
+export const RELOGIN_PATH = "/liver-relogin";
+/** Кнопка «Попробовать снова» на странице ошибки программы. */
+export const RETRY_URL = "liver://retry";
+
+function panelPath(url, panelOrigin, path) {
+  try { const u = new URL(url); return Boolean(panelOrigin) && u.origin === panelOrigin && u.pathname === path; } catch { return false; }
+}
+
+/** Переход страницы панели на QUIT_PATH — просьба закрыть программу (чужой адрес — нет). */
+export const isQuitRequest = (url, panelOrigin) => panelPath(url, panelOrigin, QUIT_PATH);
+/** Переход страницы панели на RELOGIN_PATH — просьба войти заново (чужой адрес — нет). */
+export const isReloginRequest = (url, panelOrigin) => panelPath(url, panelOrigin, RELOGIN_PATH);
+
+/** Адрес самой панели (тот же источник) — открывается в окне программы. */
+export function isPanel(url, panelOrigin) {
+  try { return Boolean(panelOrigin) && new URL(url).origin === panelOrigin; } catch { return false; }
+}
+
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|\[::\]|0\.0\.0\.0|\[::ffff:127(\.\d{1,3}){3}\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])$/i;
+
+/**
+ * Адрес, который можно отдать браузеру владельца (shell.openExternal), или null. Только
+ * https:, http: не на этот же компьютер, tg: и mailto:. Остальное — file: (перетащенный в
+ * окно файл), about:blank, data:, javascript:, чужие схемы программ — не открывается.
+ */
+export function externalUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (u.protocol === "https:" || u.protocol === "tg:" || u.protocol === "mailto:") return u.href;
+  if (u.protocol === "http:" && !LOOPBACK.test(u.hostname)) return u.href;
+  return null;
+}
+
+/**
+ * Что делать с переходом страницы окна: "quit", "relogin", "retry", "panel" (пустить),
+ * "external" (в браузер) или "deny" (молча не пускать).
+ */
+export function navigationAction(url, panelOrigin) {
+  if (isQuitRequest(url, panelOrigin)) return "quit";
+  if (isReloginRequest(url, panelOrigin)) return "relogin";
+  if (url === RETRY_URL) return "retry";
+  if (isPanel(url, panelOrigin)) return "panel";
+  return externalUrl(url) ? "external" : "deny";
+}
+
+const escapeHtml = (s) => String(s).replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]);
+
+/** Страница ошибки программы (data: URL) с кнопкой «Попробовать снова». */
+export function errorPage(message, t) {
+  const html = `<!doctype html><meta charset="utf-8"><title>Liver</title><body style="font:15px system-ui;padding:32px;color:#222">
+<h2>${escapeHtml(t("desktop.error.title"))}</h2><p>${escapeHtml(message)}</p>
+<p><a href="${RETRY_URL}" style="display:inline-block;padding:8px 16px;background:#b5380c;color:#fff;border-radius:6px;text-decoration:none">${escapeHtml(t("desktop.error.retry"))}</a></p>
+<p style="color:#666">${escapeHtml(t("desktop.error.tray_hint"))}</p>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
