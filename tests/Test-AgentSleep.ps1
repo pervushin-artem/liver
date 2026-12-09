@@ -561,7 +561,7 @@ try { Assert-Equal 'без отсечки считаются оба' ((Get-Claud
 finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
 
 # Кэш. Разбор транскрипта стоит до 1,2 с на файле в 244 МБ, а условие «пора
-# спать» истинно на КАЖДОМ тике по 50 мс: без кэша панель замерла бы намертво.
+# спать» истинно на КАЖДОМ тике цикла: без кэша панель замерла бы намертво.
 $log = New-Log @{ 'A' = '111:AAA' }
 $state = New-SleepState
 $counted = @{ Calls = 0 }

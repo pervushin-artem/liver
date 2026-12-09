@@ -3,7 +3,9 @@
 # - сон гасит роутер чатов Claude («сессия на чат») мягко — просьбой router\stop.request,
 #   как мост Codex, а не убийством дерева посреди хода;
 # - задание по расписанию, к которому агент не поднимается, не повторяет запуск каждый тик
-#   цикла и говорит об отказе один раз.
+#   цикла и говорит об отказе один раз;
+# - цикл супервизора не держит процессор: тик без экрана — 250 мс, проверки тика без
+#   конвейеров, отсутствие токена не читается с диска на каждом тике.
 # Функции берутся из launch-all.ps1 разбором AST: целиком файл подключить нельзя — он при
 # загрузке поднимает пульт.
 $ErrorActionPreference = 'Stop'
@@ -28,7 +30,7 @@ function Import-PanelFunction([string]$File, [string[]]$Names) {
         Set-Item -Path "function:global:$name" -Value (Get-Item "function:$name").ScriptBlock
     }
 }
-Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive')
+Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive', 'Test-AnyRowAlive', 'Get-SupervisorTickMilliseconds', 'Get-AgentToken')
 Import-PanelFunction 'panel\agent-config.ps1' @('Write-Utf8NoBomAtomic')
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('ac-lifecycle-' + [guid]::NewGuid().ToString('N'))
@@ -71,6 +73,31 @@ try {
     $third = Invoke-ScheduleDelivery @($down)
     Assert-True 'через 90 с — новая попытка' ($script:starts -eq 2)
     Assert-True 'тот же отказ второй раз не объявляется' (-not $third) $third
+
+    Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
+    Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
+    Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)
+    $source = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'))
+    Assert-True 'цикл спит столько, сколько велит Get-SupervisorTickMilliseconds' ($source -match 'Start-Sleep -Milliseconds \$tickMilliseconds' -and $source -notmatch 'Start-Sleep -Milliseconds 50\s')
+    Assert-True 'включённые строки считаются один раз на тик' (([regex]::Matches($source, 'Get-ActiveRows \$rows')).Count -eq 1)
+    Assert-True 'живой агент есть' (Test-AnyRowAlive @([pscustomobject]@{ ProcessId = 0 }, [pscustomobject]@{ ProcessId = 7 }))
+    Assert-True 'живых нет' (-not (Test-AnyRowAlive @([pscustomobject]@{ ProcessId = 0 })))
+    Assert-True 'пустой список' (-not (Test-AnyRowAlive @()))
+
+    $script:agentTokens = @{}
+    $script:agentTokenMissAt = @{}
+    $script:tokenReads = 0
+    $script:tokenOnDisk = ''
+    function global:Read-AgentBotToken([string]$Dir) { $script:tokenReads++; return $script:tokenOnDisk }
+    $null = Get-AgentToken 'C:\x\no-token'
+    $null = Get-AgentToken 'C:\x\no-token'
+    $null = Get-AgentToken 'C:\x\no-token'
+    Assert-True 'нет токена — файл не перечитывается на каждом тике' ($script:tokenReads -eq 1) "чтений: $($script:tokenReads)"
+    $script:tokenOnDisk = '123:ABC'
+    $script:agentTokenMissAt['C:\x\no-token'] = (Get-Date).AddSeconds(-61)
+    Assert-True 'через минуту — перечитывается и находит токен' ((Get-AgentToken 'C:\x\no-token') -eq '123:ABC' -and $script:tokenReads -eq 2)
+    $null = Get-AgentToken 'C:\x\no-token'
+    Assert-True 'найденный токен — из памяти' ($script:tokenReads -eq 2)
 }
 finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

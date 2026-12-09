@@ -1062,7 +1062,7 @@ $script:agentTokens = @{}
 $script:probeFailed = @{}
 
 # HttpClient, а не Invoke-RestMethod: запрос обязан быть асинхронным. Панель —
-# однопоточный цикл на 50 мс, и синхронный запрос к Telegram (60-270 мс, а при
+# однопоточный цикл с тиком в доли секунды, и синхронный запрос к Telegram (60-270 мс, а при
 # обрыве связи до 15 с) заморозил бы клавиши ровно настолько же.
 $script:sleepHttp = [System.Net.Http.HttpClient]::new()
 $script:sleepHttp.Timeout = [TimeSpan]::FromSeconds(15)
@@ -1083,10 +1083,16 @@ function Set-SleepEnabled([bool]$Enabled) {
 # Токен читается с диска один раз: файл не меняется, пока оператор не заведёт
 # бота заново. Пустой перечитывается каждый раз — иначе только что заведённый
 # токен не подхватился бы до перезапуска панели.
+# Токена нет — файл перечитывается не чаще раза в минуту: спрашивают о нём на каждом
+# тике цикла, и без этого агент без токена стоил бы чтения с диска несколько раз в секунду.
+$script:agentTokenMissAt = @{}
 function Get-AgentToken([string]$Dir) {
     if ($script:agentTokens.ContainsKey($Dir) -and $script:agentTokens[$Dir]) { return $script:agentTokens[$Dir] }
+    $missAt = $script:agentTokenMissAt[$Dir]
+    if ($missAt -and ((Get-Date) - $missAt).TotalSeconds -lt 60) { return '' }
     $token = Read-AgentBotToken $Dir
     $script:agentTokens[$Dir] = $token
+    if ($token) { $script:agentTokenMissAt.Remove($Dir) } else { $script:agentTokenMissAt[$Dir] = Get-Date }
     return $token
 }
 
@@ -1111,7 +1117,7 @@ function Get-SleepStatusCode([string]$Dir) {
 # признак — факт из .claude.json: рабочая папка проекта не отмечена доверенной.
 # Лаунчер отмечает её перед каждым запуском, так что признак горит лишь тогда,
 # когда отметка не легла. Узел спрашиваем не чаще раза в 30 секунд на агента:
-# цикл панели — 50 мс. Не узнали (нет node, файла) — «без канала», как прежде.
+# цикл панели тикает несколько раз в секунду. Не узнали (нет node, файла) — «без канала», как прежде.
 $script:trustProbe = @{}
 function Test-ClaudeTrustPromptLikely([string]$AgentId) {
     $cached = $script:trustProbe[$AgentId]
@@ -1777,6 +1783,24 @@ function Get-StatusSignature([object[]]$Rows) {
 # Живой = процесс агента существует, независимо от того, занят он или простаивает.
 function Test-RowAlive($Row) { return ([int]$Row.ProcessId -gt 0) }
 
+# Без конвейера: проверка идёт на каждом тике цикла, а Where-Object со скриптблоком
+# в Windows PowerShell 5.1 стоит заметно дороже простого перебора.
+function Test-AnyRowAlive([object[]]$Rows) {
+    foreach ($row in $Rows) { if ([int]$row.ProcessId -gt 0) { return $true } }
+    return $false
+}
+
+# Пауза между тиками цикла супервизора. Тик — это проверка событий, сна, расписания
+# и доставки; без экрана реагировать на клавиши не нужно, и 250 мс хватает с запасом
+# (команды веба и так опрашиваются раз в 300 мс, событие процесса ждёт 350 мс).
+# Прежние 50 мс давали 20 тиков в секунду и держали под нагрузкой ядро процессора
+# постоянно, даже когда флот ничего не делал. С экраном — 100 мс: стрелки и клавиши
+# действий не должны запаздывать.
+function Get-SupervisorTickMilliseconds([bool]$Headless) {
+    if ($Headless) { return 250 }
+    return 100
+}
+
 function Get-RowStatusColor($Row) {
     # Секретарь отделён цветом намеренно (просьба оператора 03.09.2026): он
     # единственный, кто пишет ОТ ИМЕНИ человека, и спутать его строку с обычным
@@ -2253,6 +2277,7 @@ try {
     Show-InteractiveDashboard $rows $selectedIndex $notice
 
     $refreshAfter = $null
+    $tickMilliseconds = Get-SupervisorTickMilliseconds $script:headless
     while ($true) {
         $eventsReceived = $false
         foreach ($agentEvent in @(Get-Event -ErrorAction SilentlyContinue | Where-Object {
@@ -2394,8 +2419,10 @@ try {
         # закрывать пульт: 03.09.2026 пустое исключение внутри пробы уронило всю
         # панель, и оператор остался без управления флотом из-за одного
         # неудачного сетевого запроса.
+        # Включённые строки — один раз на тик: ими пользуются все подсистемы ниже.
+        $activeRows = Get-ActiveRows $rows
         $sleepNotice = ''
-        try { $sleepNotice = Update-AgentSleep (Get-ActiveRows $rows) }
+        try { $sleepNotice = Update-AgentSleep $activeRows }
         catch { $sleepNotice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
         if ($sleepNotice) {
             $notice = $sleepNotice
@@ -2403,12 +2430,12 @@ try {
         }
 
         # Расписание. Пересмотр раз в минуту — он читает транскрипты и зовёт node,
-        # это дорого для тика в 50 мс. Доставка проверяется на каждом тике: она
+        # это дорого для тика цикла. Доставка проверяется на каждом тике: она
         # состоит из сравнений по памяти, пока доставлять нечего.
         if ((Get-Date) -ge $script:scheduleNextSweep) {
             $script:scheduleNextSweep = (Get-Date).AddSeconds($scheduleSweepSeconds)
             $sweepNotice = ''
-            try { $sweepNotice = Invoke-ScheduleSweep (Get-ActiveRows $rows) }
+            try { $sweepNotice = Invoke-ScheduleSweep $activeRows }
             catch { $sweepNotice = Get-PanelText 'ps.notice.schedule_sweep_failed' @{ error = $_.Exception.Message } }
             if ($sweepNotice) { $notice = $sweepNotice }
         }
@@ -2417,12 +2444,12 @@ try {
         if ((Get-Date) -ge $script:panelTimersNextSync) {
             $script:panelTimersNextSync = (Get-Date).AddSeconds($panelTimersSyncSeconds)
             $timersNotice = ''
-            try { $timersNotice = Invoke-PanelTimersSync (Get-ActiveRows $rows) }
+            try { $timersNotice = Invoke-PanelTimersSync $activeRows }
             catch { $timersNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
             if ($timersNotice) { $notice = $timersNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) }
         }
         $deliveryNotice = ''
-        try { $deliveryNotice = Invoke-ScheduleDelivery (Get-ActiveRows $rows) }
+        try { $deliveryNotice = Invoke-ScheduleDelivery $activeRows }
         catch { $deliveryNotice = Get-PanelText 'ps.notice.schedule_delivery_failed' @{ error = $_.Exception.Message } }
         if ($deliveryNotice) {
             $notice = $deliveryNotice
@@ -2438,7 +2465,7 @@ try {
         # таблице до первого нажатия клавиши.
         # Секретари — тоже: упавшего замечает только пересчёт, и он нужен даже когда
         # живых нет вовсе, а сон выключен.
-        if (-not $refreshAfter -and (@($rows | Where-Object { Test-RowAlive $_ }).Count -gt 0 -or
+        if (-not $refreshAfter -and ((Test-AnyRowAlive $rows) -or
                 $script:sleepEnabled -or $script:schedulePending.Count -gt 0 -or $secretaryBots.Count -gt 0)) {
             $refreshAfter = (Get-Date).AddSeconds(4)
         }
@@ -2448,7 +2475,7 @@ try {
             Publish-PanelStatus $script:latestRows
         }
 
-        Start-Sleep -Milliseconds 50
+        Start-Sleep -Milliseconds $tickMilliseconds
     }
 }
 finally {
