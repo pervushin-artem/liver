@@ -2,6 +2,7 @@
 // Всё на временных каталогах; Telegram — локальный поддельный сервер.
 // Каждая защита проверяется по существу: что ИМЕННО не происходит без неё.
 
+import { AGENT_ENV } from "./fixtures/clean-agent-env.mjs";   // первым: окружение сессии агента не участвует
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -1073,4 +1074,14 @@ test("откат: случайные списки — результат ник�
     if (JSON.stringify(result) !== JSON.stringify(before)) drifts++;
   }
   assert.ok(drifts > 20, `содержательных случаев: ${drifts}`);
+});
+
+test("окружение машины не участвует: ни в тесте, ни в дочерних процессах нет TELEGRAM_* и AGENT_*", () => {
+  assert.deepEqual(Object.keys(process.env).filter((name) => AGENT_ENV.test(name)), []);
+  const { env, cleanup } = sandbox();
+  try {
+    const child = spawnSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify(Object.keys(process.env)))"], { env: { ...process.env, ...env }, encoding: "utf8" });
+    const leaked = JSON.parse(child.stdout).filter((name) => AGENT_ENV.test(name) && !(name in env));
+    assert.deepEqual(leaked, [], "дочерний процесс получает только окружение песочницы");
+  } finally { cleanup(); }
 });
