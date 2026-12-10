@@ -1,6 +1,10 @@
 # Liver — команда ИИ-агентов, которая работает с вами в Telegram
 
-[English](README.md) · **Русский**
+[English](README.md) · **Русский** · **[Сайт](https://pervushin-artem.github.io/liver/)**
+
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-b5380c)](LICENSE) ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-16171a) ![Agents](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex-16171a)
+
+> Бесплатно и с открытым кодом. Работает на вашем компьютере и вашей подписке Claude или ChatGPT — без серверов Liver и регистрации.
 
 **Liver** запускает команду ИИ-агентов на вашем компьютере, а **работаете вы с ними в
 Telegram**. Каждый агент — это бот: вы пишете или отправляете голосовое, агент отвечает,

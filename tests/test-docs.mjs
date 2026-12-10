@@ -192,7 +192,9 @@ test("каждый документ docs/ указан в README на обоих
     assert.ok(readme.slice(0, 400).includes(`](${other})`), `${name}: в начале — переход на другой язык`);
     const images = [...readme.matchAll(/!\[[^\]]+\]\(([^)]+)\)/g)].map((m) => m[1]);
     assert.ok(images.length > 0, `${name}: есть снимок панели (node tools/readme-screenshots.mjs)`);
-    for (const image of images) assert.ok(existsSync(join(root, image)), `${name}: нет файла ${image}`);
+    // Значки (shields.io) — внешние адреса; локальные картинки должны лежать в репозитории.
+    for (const image of images.filter((i) => !/^https:\/\//.test(i))) assert.ok(existsSync(join(root, image)), `${name}: нет файла ${image}`);
+    assert.ok(images.some((i) => !/^https:\/\//.test(i)), `${name}: есть локальный снимок`);
   }
   assert.deepEqual(allDocs().flatMap((f) => linkProblems(f, read(f))), []);
   assert.ok(linkProblems("README.md", "[x](docs/НЕТ.md)").length === 1, "негатив-контроль: битая ссылка видна");

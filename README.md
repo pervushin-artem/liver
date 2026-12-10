@@ -1,6 +1,10 @@
 # Liver — a team of AI agents that works with you in Telegram
 
-**English** · [Русский](README.ru.md)
+**English** · [Русский](README.ru.md) · **[Website](https://pervushin-artem.github.io/liver/)**
+
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-b5380c)](LICENSE) ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-16171a) ![Agents](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex-16171a)
+
+> Free and open source. Runs on your own computer with your own Claude or ChatGPT subscription — no Liver servers, no sign-up.
 
 **Liver** runs a team of AI agents on your own computer, and **Telegram is where you work
 with them**. Every agent is a Telegram bot: you write or send a voice message, and the
