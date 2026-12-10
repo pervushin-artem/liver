@@ -370,7 +370,12 @@ public static class LiverOverlay {
         LinearGradientMode[] modes = { LinearGradientMode.Vertical, LinearGradientMode.Vertical, LinearGradientMode.Horizontal, LinearGradientMode.Horizontal };
         bool[] reverse = { false, true, false, true };
         for (int i = 0; i < 4; i++) {
-          using (LinearGradientBrush brush = new LinearGradientBrush(rects[i], reverse[i] ? clear : edge, reverse[i] ? edge : clear, modes[i])) g.FillRectangle(brush, rects[i]);
+          // Без TileFlipXY GDI+ на части размеров экрана (5120×1440) повторяет градиент с начала:
+          // первая строка нижней полосы и первый столбец правой — синие линии в 1 пиксель.
+          using (LinearGradientBrush brush = new LinearGradientBrush(rects[i], reverse[i] ? clear : edge, reverse[i] ? edge : clear, modes[i])) {
+            brush.WrapMode = WrapMode.TileFlipXY;
+            g.FillRectangle(brush, rects[i]);
+          }
         }
       }
     }

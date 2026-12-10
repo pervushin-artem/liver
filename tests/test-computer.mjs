@@ -282,6 +282,35 @@ test("Windows: код плашки и курсора компилируется 
   assert.equal(hot, "6,6", "горячая точка — острие стрелки");
 });
 
+test("Windows: свечение по краям без линий в 1 пиксель на внутренней границе полос (5120×1440 и др.)", { skip: process.platform !== "win32" }, () => {
+  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const probe = [
+    `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
+    "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
+    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+    "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
+    "$m = [LiverOverlay].GetMethod('Glow', [Reflection.BindingFlags]'NonPublic,Static')",
+    "foreach ($size in @(@(5120,1440), @(2560,1080), @(1920,1080), @(1366,768))) {",
+    "  $w = $size[0]; $h = $size[1]; $band = [int][Math]::Max(40, [Math]::Floor([Math]::Min($w, $h) / 12))",
+    "  $bmp = New-Object Drawing.Bitmap $w, $h, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)",
+    "  $a = [object[]]::new(3); $a[0] = $bmp.psobject.BaseObject; $a[1] = (New-Object Drawing.Rectangle 0, 0, $w, $h).psobject.BaseObject; $a[2] = $band",
+    "  [void]$m.Invoke($null, $a)",
+    "  $x = [int]($w / 3); $y = [int]($h / 3)",
+    "  Write-Output ('{0}x{1} {2} {3} {4} {5} {6} {7}' -f $w, $h, $bmp.GetPixel($x, 0).A, $bmp.GetPixel($x, $band).A, $bmp.GetPixel($x, $h - $band).A, $bmp.GetPixel($x, $h - 1).A, $bmp.GetPixel($w - $band, $y).A, $bmp.GetPixel($w - 1, $y).A)",
+    "}",
+  ].join("; ");
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split(/\r?\n/);
+  assert.equal(lines.length, 4, r.stdout);
+  for (const line of lines) {
+    const [size, top, topInner, bottomInner, bottom, rightInner, right] = line.split(" ");
+    const a = (v) => Number(v);
+    assert.ok(a(top) > 100 && a(bottom) > 100 && a(right) > 100, `${size}: у самого края свечение есть (${line})`);
+    assert.ok(a(topInner) <= 5 && a(bottomInner) <= 5 && a(rightInner) <= 5, `${size}: на внутренней границе полос нет синей линии (${line})`);
+  }
+});
+
 test("окна: список с монитором, снимок одного окна, клик по нему — в настоящие пиксели; окно за краем обрезано", () => withFake({}, async ({ computer, ops }) => {
   await assert.rejects(computer.call("computer_screenshot", { window: 1 }), /сначала computer_windows/);
   const list = await computer.call("computer_windows", {});
