@@ -18,6 +18,8 @@ const home = mkdtempSync(join(tmpdir(), "liver-shots-"));
 const env = {
   AGENT_CONSOLE_HOME: join(home, "console"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"),
   AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary"), USERPROFILE: home,
+  // И домашние папки программ: иначе Codex брал настоящий вход и расход подписки с этого компьютера.
+  HOME: home, CODEX_HOME: join(home, ".codex"),
 };
 Object.assign(process.env, env); // и модулям, что берут окружение по умолчанию
 const load = (path) => import(pathToFileURL(join(repo, path)).href);
@@ -35,19 +37,19 @@ const OWNER = "100000001";
 const TOKEN = (n) => `12345678${n}:AAFakeTokenForScreenshotsOnly_000000000`;
 // Выдуманные названия — на языке снимка.
 const NAMES = {
-  en: { shop: "Online shop", life: "Daily routine", support: "Customer support", content: "Product descriptions", images: "Product images", coach: "Training and sleep", you: "you" },
-  ru: { shop: "Интернет-магазин", life: "Мой день", support: "Поддержка клиентов", content: "Описания товаров", images: "Картинки товаров", coach: "Тренировки и сон", you: "вы" },
+  en: { shop: "Online shop", trips: "Trips", support: "Customer support", content: "Product descriptions", images: "Product images", planner: "Trip planner", you: "you" },
+  ru: { shop: "Интернет-магазин", trips: "Путешествия", support: "Поддержка клиентов", content: "Описания товаров", images: "Картинки товаров", planner: "Планировщик поездок", you: "вы" },
 };
 let names = NAMES.en;
 const projects = [
   { id: "shop", workDir: join(home, "work", "shop") },
-  { id: "life", workDir: join(home, "work", "life") },
+  { id: "trips", workDir: join(home, "work", "trips") },
 ];
 const agents = [
   { id: "shop-support", engine: "claude", project: "shop", name: "support", defaultModel: "claude-sonnet-5-5" },
   { id: "shop-content", engine: "claude", project: "shop", name: "content", defaultModel: "claude-opus-5-5" },
   { id: "shop-images", engine: "codex", project: "shop", name: "images" },
-  { id: "life-coach", engine: "claude", project: "life", name: "coach", defaultModel: "claude-sonnet-5-5", chatRouting: { mode: "per-chat" } },
+  { id: "trips-planner", engine: "claude", project: "trips", name: "planner", defaultModel: "claude-sonnet-5-5", chatRouting: { mode: "per-chat" } },
 ];
 function writeConfig() {
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({
@@ -75,7 +77,7 @@ snapshotAll({ env, code: totp(key, now / 1000), now });
 
 const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
 function writeStatus() {
-  const states = { "shop-support": ["working", 1], "shop-content": ["idle", 6], "shop-images": ["sleeping", 95], "life-coach": ["idle", 12] };
+  const states = { "shop-support": ["working", 1], "shop-content": ["idle", 6], "shop-images": ["sleeping", 95], "trips-planner": ["idle", 12] };
   mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime"), { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "runtime", "status.json"), JSON.stringify({
     version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: ago(240) }, writtenAt: new Date().toISOString(), sleepEnabled: true, notice: null,
@@ -108,7 +110,7 @@ try {
     try {
       // Асинхронно: сервер панели — в этом же процессе, и синхронный запуск не дал бы ему ответить.
       await run(browser, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", `--user-data-dir=${profile}`,
-        `--window-size=${process.env.SHOT_SIZE ?? "1440,520"}`, ...(process.env.SHOT_SCALE ? [`--force-device-scale-factor=${process.env.SHOT_SCALE}`] : []), "--virtual-time-budget=6000", `--screenshot=${file}`, url], { timeout: 90_000 });
+        `--window-size=${process.env.SHOT_SIZE ?? "1680,520"}`, ...(process.env.SHOT_SCALE ? [`--force-device-scale-factor=${process.env.SHOT_SCALE}`] : []), "--virtual-time-budget=6000", `--screenshot=${file}`, url], { timeout: 90_000 });
       console.log("снимок:", file);
     } finally { try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* браузер ещё держит файл */ } }
   }

@@ -5,27 +5,27 @@
 const TEXT = {
   en: {
     title: "How it looks in Telegram (illustration)",
-    group: "Shop team · group", dm: "Training coach · private chat", you: "You", bot: "bot",
-    support: "Support", content: "Content", images: "Images", coach: "Training coach",
+    group: "Shop team · group", dm: "Trip planner · private chat", you: "You", bot: "bot",
+    support: "Support", content: "Content", images: "Images", planner: "Trip planner",
     g1: "Content, please write a description for the new mug and ask Images for a picture.",
     g2: "Done: “A white ceramic mug, 350 ml, safe in the dishwasher.” Images, please draw it on a wooden table.",
     g3: "Here is the picture.",
     g4: "I will answer customers about it from now on.",
     d1: "Voice message · 0:08",
-    d2: "Today: a 40-minute easy run and stretching. Bed by 23:00 — I will remind you at 22:30.",
-    d3: "Timer set: every day at 22:30.",
+    d2: "Found tickets for the 14th: the morning flight is the cheapest. Book it and remind you to check in a day before?",
+    d3: "Timer set: the 13th at 9:00 — online check-in."
   },
   ru: {
     title: "Как это выглядит в Telegram (иллюстрация)",
-    group: "Команда магазина · группа", dm: "Тренер · личный чат", you: "Вы", bot: "бот",
-    support: "Поддержка", content: "Контент", images: "Картинки", coach: "Тренер",
+    group: "Команда магазина · группа", dm: "Планировщик · личный чат", you: "Вы", bot: "бот",
+    support: "Поддержка", content: "Контент", images: "Картинки", planner: "Планировщик",
     g1: "Контент, напиши описание новой кружки и попроси Картинки нарисовать её.",
     g2: "Готово: «Белая керамическая кружка, 350 мл, можно мыть в посудомоечной машине». Картинки, нарисуйте её на деревянном столе.",
     g3: "Вот картинка.",
     g4: "Теперь буду отвечать покупателям про неё.",
     d1: "Голосовое · 0:08",
-    d2: "Сегодня — лёгкий бег 40 минут и растяжка. Спать в 23:00, напомню в 22:30.",
-    d3: "Таймер заведён: каждый день в 22:30.",
+    d2: "Нашёл билеты на 14-е: утренний рейс дешевле всего. Забронировать и напомнить про регистрацию за сутки?",
+    d3: "Таймер заведён: 13-го в 9:00 — регистрация на рейс."
   },
 };
 
@@ -70,8 +70,8 @@ export function chatIllustration(lang) {
       </div></div>
       <div class="chat"><div class="head">${esc(t.dm)}</div><div class="body">
         ${mine("", `<div class="voice"><span class="play">▶</span><span class="wave"></span><span>${esc(t.d1)}</span></div>`)}
-        ${msg(t.coach, "#2e6d8a", t.d2, { bot: true })}
-        ${msg(t.coach, "#2e6d8a", t.d3, { bot: true })}
+        ${msg(t.planner, "#2e6d8a", t.d2, { bot: true })}
+        ${msg(t.planner, "#2e6d8a", t.d3, { bot: true })}
       </div></div>
     </div>
   </body></html>`;
