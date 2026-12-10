@@ -109,6 +109,11 @@ $claudeModelChoices = @(
     [pscustomobject]@{ Id = 'claude-opus-5-5';   Label = 'Opus 5.5' }
     [pscustomobject]@{ Id = 'claude-sonnet-5-5'; Label = 'Sonnet 5.5' }
 )
+# Подпись модели нужна на каждом проходе статуса по два раза на агента. Конвейер
+# Where-Object | Select-Object в долгоживущем супервизоре дорожал со временем и к
+# суткам работы съедал больше половины прохода (замер 10.12.2026) — поэтому словарь.
+$claudeModelLabels = @{}
+foreach ($choice in $claudeModelChoices) { $claudeModelLabels[$choice.Id] = [string]$choice.Label }
 
 # Агенты Claude берутся из реестра, а не из списка в коде: репозиторий панели
 # общий, а набор агентов у каждого свой. Codex по-прежнему находится по agent.json
@@ -166,9 +171,16 @@ $processSnapshot = $null
 # было бы у всех. Codex: у моста есть точный признак — activeTurnId в state.json.
 $script:transcriptCache = @{}
 
+# Проход статуса держит один снимок процессов от начала до конца: опрос системы
+# стоит 0,1–0,3 с, и с полусекундным сроком долгий проход переснимал её по разу
+# на агента — чем дольше проход, тем больше опросов. Срок удержания ограничен,
+# чтобы оборванный ошибкой проход не заморозил снимок.
+$script:processSnapshotHoldUntil = [DateTime]::MinValue
+
 function Get-ProcessSnapshot {
     $now = Get-Date
-    if ($script:processSnapshot -and (($now - $script:processSnapshot.CapturedAt).TotalMilliseconds -lt 500)) {
+    if ($script:processSnapshot -and ((($now - $script:processSnapshot.CapturedAt).TotalMilliseconds -lt 500) -or
+            $now -lt $script:processSnapshotHoldUntil)) {
         return $script:processSnapshot
     }
 
@@ -196,8 +208,8 @@ function Get-ClaudeConfiguredModel([string]$Dir, [string]$DefaultModel) {
 }
 
 function Get-ClaudeModelLabel([string]$Model) {
-    $choice = $claudeModelChoices | Where-Object Id -eq $Model | Select-Object -First 1
-    if ($choice) { return [string]$choice.Label }
+    $label = $claudeModelLabels[[string]$Model]
+    if ($label) { return $label }
     return $Model
 }
 
@@ -1428,6 +1440,7 @@ function Get-AgentStatusRows {
     # собран ради статуса, память берётся из него же и нового опроса системы не
     # требует.
     $memorySnapshot = Get-ProcessSnapshot
+    $script:processSnapshotHoldUntil = (Get-Date).AddSeconds(30)
     $childIndex = Get-ProcessChildIndex $memorySnapshot.ById
     if (-not $Once) { Update-BotsFromRegistry }
     foreach ($bot in $script:claudeBots) {
@@ -1623,6 +1636,7 @@ function Get-AgentStatusRows {
         }
         $agentIndex++
     }
+    $script:processSnapshotHoldUntil = [DateTime]::MinValue
     return $statusRows
 }
 
