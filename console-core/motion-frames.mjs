@@ -10,8 +10,8 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 
-import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
-import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { SAFE_INPUT_ARGS } from "./media-input.mjs";
+import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const FRAME_COUNT = 9;
 const TILE = "3x3";

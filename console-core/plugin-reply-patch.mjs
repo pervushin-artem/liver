@@ -204,6 +204,50 @@ export function applyVoicePatch(source) {
   return { text: out, state: "patched" };
 }
 
+// --- Ролики: лист кадров и сам файл ----------------------------------------------
+// Кружок, видео, GIF и видео-стикер плагин отдавал агенту без картинки — только номером
+// файла. Как у роутера и моста Codex (console-core/motion-note.mjs): ролик скачивается в
+// inbox, панель собирает из него лист 9 кадров, и агенту уходит пометка с путями к листу
+// и к самому ролику — кадры смотрит по умолчанию, ролик открывает, когда нужна деталь.
+// Скрипт передаёт лаунчер (AGENT_CONSOLE_MOTION_SCRIPT); нет скрипта, больше 20 МБ, сбой —
+// сообщение уходит как раньше.
+export const MOTION_MARK = "agent-console: motion v1";
+const MOTION_ANCHOR = "  const imagePath = downloadImage ? await downloadImage() : undefined\n";
+const MOTION_BLOCK = `  // ${MOTION_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+  const agentConsoleMotion = await (async () => {
+    const script = process.env.AGENT_CONSOLE_MOTION_SCRIPT
+    // GIF плагин принимает обработчиком документа: ролик узнаётся по ctx.message.animation.
+    const moving = ['animation', 'video', 'video_note'].includes(attachment?.kind ?? '') || (attachment?.kind === 'document' && !!ctx.message?.animation)
+      || (attachment?.kind === 'sticker' && ctx.message?.sticker?.is_video === true)
+    if (!script || !attachment || !moving || Number(attachment.size ?? 0) > 20 * 1024 * 1024) return undefined
+    try {
+      const file = await bot.api.getFile(attachment.file_id)
+      if (!file.file_path) return undefined
+      const res = await fetch(\`https://api.telegram.org/file/bot\${TOKEN}/\${file.file_path}\`)
+      if (!res.ok) return undefined
+      const ext = (file.file_path.split('.').pop() ?? 'mp4').replace(/[^a-zA-Z0-9]/g, '') || 'mp4'
+      const clip = join(INBOX_DIR, \`\${Date.now()}-\${attachment.kind}.\${ext}\`)
+      mkdirSync(INBOX_DIR, { recursive: true })
+      writeFileSync(clip, Buffer.from(await res.arrayBuffer()))
+      const { execFile } = await import('child_process')
+      const out = await new Promise<string>((ok, fail) => execFile('node', [script, clip],
+        { timeout: 90000, windowsHide: true }, (e, stdout) => (e ? fail(e) : ok(String(stdout)))))
+      return String(JSON.parse(out).note ?? '') || undefined
+    } catch { return undefined }
+  })()
+  if (agentConsoleMotion) text = text + '\\n\\n' + agentConsoleMotion
+`;
+
+/** Ролики. Якорь один и только один, иначе файл не трогается. */
+export function applyMotionPatch(source) {
+  if (source.includes(MOTION_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const anchor = MOTION_ANCHOR.replaceAll("\n", eol);
+  const parts = source.split(anchor);
+  if (parts.length !== 2) return { text: source, state: "no-anchor" };
+  return { text: parts.join(MOTION_BLOCK.replaceAll("\n", eol) + anchor), state: "patched" };
+}
+
 // --- Запрос разрешения: на языке панели и со сроком ответа -----------------------
 // Запрос разрешения плагин слал по-английски одной строкой «Permission: Grep» — непонятно,
 // о чём он, — и ждал сколько угодно: ночью агент простоял 7,5 часа, пока владелец спал
@@ -759,7 +803,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, PERMISSION_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -780,12 +824,13 @@ export function patchPluginServer(home) {
     const access = applyAccessPatch(flood.text);
     const inbound = applyInboundPatch(access.text);
     const voice = applyVoicePatch(inbound.text);
-    const permission = applyPermissionPatch(voice.text);
+    const motion = applyMotionPatch(voice.text);
+    const permission = applyPermissionPatch(motion.text);
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(permission.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (permission.text !== source) writeFileAtomic(file, permission.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, permission ${permission.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}` };
   });
 }
 

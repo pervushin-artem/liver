@@ -43,7 +43,7 @@ import { createPermissionRelay } from "./permission-relay.mjs";
 import { readProfiles, profileFor } from "./chat-profiles.mjs";
 import { createTimerBridge } from "./timer-bridge.mjs";
 import { OPERATOR_CHAT } from "../console-core/timers.mjs";
-import { FRAME_COUNT, MAX_MOTION_BYTES, makeFrameSheet } from "./motion-frames.mjs";
+import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { videoMeta } from "./video-meta.mjs";
 import { chatHistory, findTranscript, listChats, sharedHistory } from "./owner-history.mjs";
 import { STOPPED_TEXT, computerInstructions } from "./computer.mjs";
@@ -702,19 +702,19 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       if (size <= MAX_MOTION_BYTES) {
         try {
           const clip = await downloadInto(key, item.motion.file_id);
-          const sheet = clip.replace(/\.[^.\/]+$/, "") + "-frames.png";
-          if (await makeFrameSheet(clip, sheet, { ffmpeg: spec.ffmpeg ?? "ffmpeg", ffprobe: spec.ffprobe ?? "ffprobe" })) {
-            item.imagePath = sheet;
-            item.text = `${item.text}\n[картинка — ${FRAME_COUNT} кадров ролика по порядку: слева направо, сверху вниз]`;
-          } else log(`кадры ролика не собраны — остаётся превью`);
+          // Лист кадров — картинкой, сам ролик — путём в тексте (motion-note.mjs, как у плагина и Codex).
+          const motion = await prepareMotion(clip, { ffmpeg: spec.ffmpeg ?? "ffmpeg", ffprobe: spec.ffprobe ?? "ffprobe" });
+          if (motion.sheet) item.imagePath = motion.sheet;
+          else log(`кадры ролика не собраны — остаётся превью`);
+          item.text = `${item.text}\n${motion.note}`;
         } catch (e) { log(`ролик не скачан: ${e.message}`); }
       }
     }
     if (item.photo && !item.imagePath) {
       try { item.imagePath = await downloadInto(key, item.photo.file_id); } catch (e) { log(`фото не скачано: ${e.message}`); }
     }
-    // Голосовое агент получает текстом, как у Codex; файл остаётся (download_attachment).
-    const voice = item.attachment && ["voice", "audio"].includes(item.attachment.kind) ? item.attachment : null;
+    // Голосовое и речь из кружка агент получает текстом, как у Codex и плагина; файл остаётся (download_attachment).
+    const voice = item.attachment && SPOKEN_KINDS.includes(item.attachment.kind) ? item.attachment : null;
     if (voice && !item.voiceNote) {
       if (!transcripts.has(voice.file_id)) transcripts.set(voice.file_id, transcribeAttachment(key, voice));
       item.voiceNote = await transcripts.get(voice.file_id);

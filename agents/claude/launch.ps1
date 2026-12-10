@@ -320,6 +320,8 @@ $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 & node (Join-Path $repoRoot 'console-core\plugin-reply-patch.mjs') 2>&1 | ForEach-Object { "[$(Get-Date -Format s)] reply-patch: $_" } | Out-File -Encoding utf8 -Append $log
 # Голосовые плагин расшифровывает тем же скриптом, что роутер и мост Codex (вставка voice).
 $env:AGENT_CONSOLE_VOICE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe_voice.py'
+# Ролики (кружок, видео, GIF): лист кадров и путь к файлу — тем же кодом, что у роутера (вставка motion).
+$env:AGENT_CONSOLE_MOTION_SCRIPT = Join-Path $repoRoot 'console-core\motion-note.mjs'
 # Вопрос о разрешении плагин пишет на языке панели (вставка permission).
 $env:AGENT_CONSOLE_LANG = Get-PanelLanguage
 claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model --channels plugin:telegram@claude-plugins-official 2>> $log

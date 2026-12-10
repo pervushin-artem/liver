@@ -26,6 +26,7 @@ import { snapshotAgentFile } from "./agent-send-file.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
+import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { TelegramFileReceiptStore } from "./telegram-receipt-store.mjs";
 import {
   deliverPendingFiles,
@@ -1118,7 +1119,13 @@ async function buildCodexInput(message) {
       const { kind, file_id: fileId, name } = described.attachment;
       try {
         const path = await downloadTelegramFile(fileId, `-${sanitizeFileName(name ?? kind)}`);
-        entries.push(textInput(`К сообщению приложен локальный файл (${kind}): ${path}. Изучи его, если это нужно для задачи.`));
+        // Ролик (кружок, видео, GIF, видео-стикер): лист кадров картинкой и путь к самому
+        // ролику — как у роутера и плагина Claude (console-core/motion-note.mjs).
+        const motion = described.motion?.file_id === fileId && Number(described.motion.size ?? 0) <= MAX_MOTION_BYTES ? await prepareMotion(path) : null;
+        if (motion?.sheet) entries.push({ type: "localImage", path: motion.sheet });
+        entries.push(textInput(motion ? motion.note : `К сообщению приложен локальный файл (${kind}): ${path}. Изучи его, если это нужно для задачи.`));
+        // Речь из кружка — текстом, как голосовое.
+        if (SPOKEN_KINDS.includes(kind)) entries.push(textInput(await transcribeNote(path, message.message_id)));
       } catch (error) {
         console.warn(`[вложение] Не удалось скачать ${kind} из сообщения #${message.message_id}: ${error.message}`);
         entries.push(textInput(`Файл из сообщения (${kind}) скачать не удалось.`));
@@ -1143,20 +1150,22 @@ async function buildCodexInput(message) {
     console.log(`[голос] Расшифровываю сообщение #${message.message_id}…`);
     const voiceName = message.audio?.file_name ? `-${sanitizeFileName(message.audio.file_name)}` : ".oga";
     const path = await downloadTelegramFile(voice.file_id, voiceName);
-    // Сбой расшифровки — не сбой сообщения: агент получает причину и файл.
-    let note;
-    try {
-      const transcript = await transcribeVoice(path, { python: process.env.CODEX_TELEGRAM_PYTHON?.trim() || defaultPython() });
-      console.log(`[голос] ${transcript}`);
-      note = voiceNote({ text: transcript, path });
-    } catch (error) {
-      console.log(`[голос] не расшифровано: ${error.message}`);
-      note = voiceNote({ path, error: error.message });
-    }
-    entries.push(textInput(note));
+    entries.push(textInput(await transcribeNote(path, message.message_id)));
   }
 
   return entries;
+}
+
+// Сбой расшифровки — не сбой сообщения: агент получает причину и файл.
+async function transcribeNote(path, messageId) {
+  try {
+    const transcript = await transcribeVoice(path, { python: process.env.CODEX_TELEGRAM_PYTHON?.trim() || defaultPython() });
+    console.log(`[голос] #${messageId}: ${transcript}`);
+    return voiceNote({ text: transcript, path });
+  } catch (error) {
+    console.log(`[голос] #${messageId} не расшифровано: ${error.message}`);
+    return voiceNote({ path, error: error.message });
+  }
 }
 
 function textInput(text) {

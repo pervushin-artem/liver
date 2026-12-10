@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { MAX_MOTION_BYTES } from "../console-core/motion-note.mjs";
 
 const source = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 const cut = (from, to) => {
@@ -20,6 +21,9 @@ const downloads = [];
 let failDownload = false;
 async function downloadTelegramFile(id, suffix) { if (failDownload) throw new Error("file is too big"); downloads.push([id, suffix]); return "inbox/" + id + suffix; }
 async function transcribeVoice() { return "расшифровка"; }
+const { MAX_MOTION_BYTES, SPOKEN_KINDS, motionNote, sheetPathFor } = await import(${JSON.stringify(new URL("../console-core/motion-note.mjs", import.meta.url).href)});
+// Кадры собираются у роликов с «ok» в номере файла: ffmpeg здесь не нужен.
+async function prepareMotion(clip) { const sheet = clip.includes("ok") ? sheetPathFor(clip) : null; return { clip, sheet, note: motionNote({ clip, sheet }) }; }
 const { voiceNote } = await import(${JSON.stringify(new URL("../codex-bridge/voice-transcriber.mjs", import.meta.url).href)});
 const defaultPython = () => "python";
 const sanitizeFileName = (name) => name;
@@ -56,7 +60,7 @@ test("опрос с источником, видео с подписью и не
   assert.equal(poll[1], "[опрос] Как?\n1. а");
   const video = texts(await bridge.buildCodexInput({ ...BASE, video: { file_id: "v", file_name: "клип.mp4" }, caption: "он говорил", caption_entities: ENTITIES }));
   assert.equal(video[0], "он [говорил](https://a.example)");
-  assert.match(video[1], /\(video\): inbox\/v-клип\.mp4/);
+  assert.match(video[1], /^\[ролик — кадры собрать не вышло\. Сам ролик: inbox\/v-клип\.mp4/);
   assert.match(texts(await bridge.buildCodexInput({ ...BASE, hologram: { title: "x" } }))[0], /неподдерживаемого типа: hologram; message_id 7/);
   assert.deepEqual(await bridge.buildCodexInput({ ...BASE, pinned_message: {} }), [], "служебное — ничего");
   bridge.setFail(true);
@@ -67,4 +71,20 @@ test("мост вне репозитория: незнакомое не проп
   const { buildCodexInput } = await load({ outsideRepo: true });
   assert.deepEqual(texts(await buildCodexInput({ ...BASE, text: "привет" })), ["привет"]);
   assert.match(texts(await buildCodexInput({ ...BASE, poll: { question: "x" } }))[0], /неподдерживаемого типа; message_id 7/);
+});
+
+test("ролик: лист кадров картинкой и путь к самому ролику; речь из кружка — текстом", async () => {
+  const bridge = await load();
+  bridge.setFail(false); // модуль общий с тестами выше
+  const note = await bridge.buildCodexInput({ ...BASE, video_note: { file_id: "ok1", length: 240, duration: 5, file_size: 1000 } });
+  assert.deepEqual(note.filter((e) => e.type === "localImage").map((e) => e.path), ["inbox/ok1-video_note-frames.png"], "лист кадров — картинкой");
+  const said = texts(note).join("\n");
+  assert.match(said, /\[картинка — 9 кадров ролика по порядку[^\]]*файл кадров: inbox\/ok1-video_note-frames\.png\. Сам ролик: inbox\/ok1-video_note/);
+  assert.match(said, /\[голосовое сообщение — ниже расшифровка[^\]]*Файл: inbox\/ok1-video_note\]\nрасшифровка/, "речь из кружка расшифрована");
+  const gif = await bridge.buildCodexInput({ ...BASE, animation: { file_id: "ok2", file_size: 10 }, document: undefined });
+  assert.equal(gif.filter((e) => e.type === "localImage").length, 1);
+  assert.doesNotMatch(texts(gif).join("\n"), /голосовое/, "у GIF речь не расшифровывается");
+  const big = await bridge.buildCodexInput({ ...BASE, video: { file_id: "ok3", file_size: MAX_MOTION_BYTES + 1 } });
+  assert.equal(big.filter((e) => e.type === "localImage").length, 0, "больше 20 МБ — без кадров");
+  assert.match(texts(big).join("\n"), /\(video\): inbox\/ok3/, "но файл назван");
 });

@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -216,6 +217,11 @@ test("голосовое доходит текстом; не расшифров�
     const failed = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.text.includes("расшифровать не вышло")), 15_000, "ход без расшифровки");
     assert.match(failed.text, /download_attachment/);
     assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1, "расшифровка запускалась один раз");
+    // Кружок: речь из него — текстом, как голосовое (у плагина и моста Codex так же).
+    t.api.addFile("vn1", "это кружок");
+    t.api.push(dm(OWNER, undefined, { text: undefined, video_note: { file_id: "vn1", length: 240, duration: 3, file_size: 100 } }));
+    const circle = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.text.includes("это кружок")), 15_000, "ход с кружком");
+    assert.match(circle.text, /\[кружок\][\s\S]*\[голосовое сообщение — ниже расшифровка[^\]]*\]\nуслышано: это кружок/);
   } finally { await t.close(); rmSync(log, { force: true }); }
 });
 
@@ -249,6 +255,7 @@ test("GIF и видео-стикер приходят листом кадров,
     assert.match(turn.text, /\[анимация\]\n\[картинка — 9 кадров ролика/, "агенту сказано, что на картинке кадры");
     assert.equal(turn.images, 1);
     assert.match(turn.text, /image_path="[^"]*-frames\.png"/, "картинка — лист кадров, а не превью");
+    assert.match(turn.text, /Сам ролик: [^\]]*gif1[^\]]* — если кадров мало/, "и путь к самому ролику — открыть, если нужна деталь");
     // Ролик не скачался — остаётся превью, как раньше.
     t.api.push(dm(OWNER, undefined, { text: undefined, animation: { file_id: "nofile", thumbnail: { file_id: "gifthumb" } }, caption: "второй" }));
     const second = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.text.includes("второй")), 20_000, "второй GIF");

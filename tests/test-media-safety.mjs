@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { makeFrameSheet } from "../claude-router/motion-frames.mjs";
+import { makeFrameSheet } from "../console-core/motion-frames.mjs";
 import { PDF_CSP, findBrowser, renderPdf } from "../claude-router/pdf-render.mjs";
 import { thumbArgs, videoMeta } from "../claude-router/video-meta.mjs";
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
@@ -68,8 +68,8 @@ test("защита ffmpeg стоит перед входным файлом во
   const guard = SAFE_INPUT_ARGS.join(" ");
   const thumb = thumbArgs("in.mp4", "out.jpg", 1).join(" ");
   assert.ok(thumb.includes(`${guard} -i in.mp4`), thumb);
-  for (const file of ["motion-frames.mjs", "video-meta.mjs"]) {
-    const text = readFileSync(new URL(`../claude-router/${file}`, import.meta.url), "utf8");
+  for (const file of ["console-core/motion-frames.mjs", "claude-router/video-meta.mjs"]) {
+    const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     // Каждый вход (-i у ffmpeg, последний аргумент у ffprobe) — только вместе с защитой.
     assert.equal(text.match(/\.\.\.SAFE_INPUT_ARGS/g)?.length, 2, file);
   }
