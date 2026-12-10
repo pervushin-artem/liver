@@ -34,6 +34,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
+import { loadConfig } from "../console-core/config.mjs";
+import { configPath } from "../console-core/paths.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -611,12 +613,24 @@ export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs =
 
 const NOTICE_TITLE = "Liver";
 
-/** Надписи для владельца (плашка, подпись курсора, уведомление) — на языке панели. */
-export function uiTexts(env = process.env) {
+const NAME_MAX = 40;
+
+/** Какой агент управляет: его имя из реестра (как в панели), без реестра — id; вне агента — "". */
+export function agentDisplayName(env = process.env, load = () => loadConfig(configPath(env))) {
+  const id = String(env.AGENT_CONSOLE_AGENT_ID ?? "").trim();
+  if (!id) return "";
+  let name = id;
+  try { name = String(load().agents.find((a) => a.id === id)?.purpose ?? "").trim() || id; } catch { /* реестр недоступен — хотя бы id */ }
+  return name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name;
+}
+
+/** Надписи для владельца (плашка, подпись курсора, уведомление) — на языке панели и с именем агента. */
+export function uiTexts(env = process.env, name = agentDisplayName(env)) {
   let lang = env.AGENT_CONSOLE_LANG;
   if (!lang) { try { lang = readLanguage(env); } catch { lang = null; } }
   const t = translator(lang ?? FALLBACK);
-  return { agent: t("computer.ui.agent_label"), banner: t("computer.ui.banner"), hint: t("computer.ui.banner_hint"), taken: t("computer.ui.taken"), notice: t("computer.ui.notice") };
+  if (!name) return { agent: t("computer.ui.agent_label"), banner: t("computer.ui.banner"), hint: t("computer.ui.banner_hint"), taken: t("computer.ui.taken"), notice: t("computer.ui.notice") };
+  return { agent: name, banner: t("computer.ui.banner_named", { name }), hint: t("computer.ui.banner_hint"), taken: t("computer.ui.taken_named", { name }), notice: t("computer.ui.notice_named", { name }) };
 }
 
 export function platformDriver({ platform = process.platform, env = process.env, command, exec = run } = {}) {

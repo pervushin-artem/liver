@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 
 import { spawnSync } from "node:child_process";
 
-import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, MAC_HOLD_BUTTON_TEXT, MAC_HOLD_KEYS_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey } from "../claude-router/computer.mjs";
+import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, MAC_HOLD_BUTTON_TEXT, MAC_HOLD_KEYS_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
+import { addAgent, addProject, emptyConfig, saveConfig } from "../console-core/config.mjs";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));
 
@@ -261,6 +262,28 @@ test("надписи владельцу — на языке панели", () =>
   assert.match(computerInstructions("linux"), /modifiers/);
   assert.match(computerInstructions("win32"), /кроме Ctrl\+Esc/);
   assert.doesNotMatch(computerInstructions("darwin"), /Ctrl\+Esc/);
+});
+
+test("надписи называют агента: имя из реестра, как в панели; без реестра — id; длинное обрезано", () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-computer-name-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home, AGENT_CONSOLE_LANG: "ru", AGENT_CONSOLE_AGENT_ID: "writer" };
+    let config = addProject(emptyConfig(), { id: "p", name: "P", workDir: home }, { createDir: false });
+    config = addAgent(config, { id: "writer", project: "p", purpose: "Редактор" });
+    saveConfig(config, join(home, "config.json"));
+    assert.equal(agentDisplayName(env), "Редактор");
+    const ru = uiTexts(env);
+    assert.equal(ru.agent, "Редактор", "подпись у курсора — имя агента");
+    assert.equal(ru.banner, "Компьютером управляет агент «Редактор»");
+    assert.match(ru.taken, /Агент «Редактор» ждёт/);
+    assert.match(ru.notice, /агент «Редактор»\. Двиньте мышь/);
+    assert.match(uiTexts({ ...env, AGENT_CONSOLE_LANG: "en" }).banner, /^Agent “Редактор” is controlling/);
+    assert.equal(agentDisplayName({ ...env, AGENT_CONSOLE_AGENT_ID: "ghost" }), "ghost", "агента нет в реестре — id");
+    assert.equal(agentDisplayName(env, () => { throw new Error("нет доступа"); }), "writer", "реестр не читается — id");
+    assert.equal(agentDisplayName(env, () => ({ agents: [{ id: "writer", purpose: "x".repeat(80) }] })).length, 40);
+    assert.equal(agentDisplayName({ AGENT_CONSOLE_LANG: "ru" }), "", "вне агента имени нет");
+    assert.equal(uiTexts({ AGENT_CONSOLE_LANG: "ru" }).banner, "Компьютером управляет агент");
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test("Windows: код плашки и курсора компилируется и рисует (без запуска перехвата)", { skip: process.platform !== "win32" }, () => {
