@@ -28,6 +28,11 @@ import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-l
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
 import { startPanelTools } from "./panel-tools.mjs";
+import { createComputerTools } from "./computer-tools.mjs";
+import { readTotpConfig } from "../console-core/guard.mjs";
+import { PANEL_TIMERS_TOOL, executePanelTimers } from "./panel-timers-tool.mjs";
+import { CHAT_TOOLS, executeChatTool } from "./telegram-chat-tools.mjs";
+import { renderPdf } from "../claude-router/pdf-render.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
@@ -164,6 +169,7 @@ const deliveryInstructions = `
 - Несколько картинок сразу (варианты, серия обложек, раскадровка) отправляй альбомом — TelegramAlbumReply, от 2 до 10 картинок одним сообщением с общей подписью. Больше 10 — несколькими альбомами. Не склеивай картинки в коллаж ради отправки и не шли серию по одной. В финальном files картинки подряд мост тоже сам собирает в альбом.
 - Картинку без сжатия (оригинал для скачивания) отправляй TelegramFileReply с asDocument: true; без флага картинка уходит фото с предпросмотром.
 - Попросили кружок (видеосообщение) — отправь ролик TelegramFileReply с videoNote: true, до 60 секунд; годится и ролик, который прислал оператор. Квадрат и формат делает мост.
+- Отреагировать на сообщение, поправить своё, собрать PDF из HTML — TelegramReact, TelegramEditMessage, MakePdf.
 - Перед TelegramFileReply скопируй файл в ${outboxDir}. После успешного подтверждения не добавляй этот же файл повторно в files финального ответа.
 - Массив files финального ответа используй для файлов, которые ещё не были успешно доставлены через TelegramFileReply, в том числе как аварийный fallback после однозначного отказа до отправки. Если инструмент сообщил о неопределённом результате и подавлении повтора, не добавляй этот файл в fallback: он мог уже дойти.
 - Для результата встроенного генератора изображений можно указывать исходный savedPath из ${generatedImagesRoot}\\<thread-id> только в финальном fallback; для TelegramFileReply сначала скопируй выбранный брендированный файл в outbox.
@@ -175,9 +181,9 @@ const deliveryInstructions = `
 // лаунчер кладёт общий для всех видов агентов текст, console-core/usage-instructions.md.
 const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim() ?? "";
 const developerInstructions = [roleInstructions, deliveryInstructions, consoleInstructions].filter(Boolean).join("\n\n");
-// Переписка с агентами проекта — только у агента реестра (его id ставит лаунчер).
-const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL,
-  ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL] : [])];
+// Переписка с агентами проекта и таймеры панели — только у агента реестра (его id ставит лаунчер).
+const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL, ...CHAT_TOOLS,
+  ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL, PANEL_TIMERS_TOOL] : [])];
 
 // Отпечаток инструкций. По нему видно, что роль, памятка или правила доставки изменились с
 // прошлого запуска: thread хранит те developerInstructions, с которыми был СОЗДАН, а
@@ -203,6 +209,15 @@ const telegramResponseSchema = {
 
 let state = await loadState();
 let stateSaveChain = Promise.resolve();
+// Управление компьютером: только агенту, которому пишет один владелец (computer-tools.mjs).
+const computerTools = createComputerTools({
+  approved: approvedAccess, accessStatic, ownerId: process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? readTotpConfig()?.ownerUserId : "",
+  stopped: () => state.computerStopped,
+  setStopped: (value) => { state.computerStopped = value; return saveState(); },
+});
+panelTools.push(...computerTools.tools);
+// Конец моста — зажатые агентом клавиши отпустить.
+process.on("exit", () => computerTools.close());
 let stopping = false;
 let threadId = null;
 let activeTurn = null;
@@ -250,7 +265,7 @@ async function main() {
   // Node itself and prevents a replacement bridge from polling the same bot.
   bridgeInstanceLease = await acquireBridgeInstanceLease(stateDir);
   telegramReceiptStore = await TelegramFileReceiptStore.open(stateDir);
-  panelServer = await startPanelTools({ stateDir, tools: panelTools, call: runPanelTool });
+  panelServer = await startPanelTools({ stateDir, tools: panelTools, call: runPanelTool, instructions: computerTools.instructions });
   appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, [
     ...commandEnvArgs({ network: permissions ? permissions.network === true : networkAccess || sandbox === "danger-full-access" }),
     ...appServerPermissionArgs(permissions),
@@ -678,6 +693,7 @@ async function handleUpdate(update) {
     return;
   }
   const reactions = chatLog.received(message);
+  await computerTools.ownerMessage?.();
 
   const text = (message.text ?? message.caption ?? "").trim();
   if (matchesCommand(text, "/status")) {
@@ -1526,6 +1542,21 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
     if (name === CHAT_HISTORY_TOOL.name) {
       return await executeChatHistory(params.arguments, { chatLog, context, threadId: callThread, inbox: inboxDir, download: fetchTelegramFile });
     }
+    if (CHAT_TOOLS.some((tool) => tool.name === name)) {
+      return { success: true, text: await executeChatTool(name, params.arguments, {
+        context, threadId: callThread, chatLog, telegram, renderPdf, pdfDir: imagesDir,
+        readFile: (requestedPath) => validateOutboundFile(requestedPath, null),
+      }) };
+    }
+    if (computerTools.has(name)) {
+      if (!context?.threadId || context.threadId !== callThread || context.suppressDelivery) throw new Error("нет активного Telegram-хода");
+      return await computerTools.call(name, params.arguments);
+    }
+    if (name === PANEL_TIMERS_TOOL.name) {
+      const reply = await executePanelTimers(params.arguments);
+      console.log(`[PanelTimers] ${args?.action ?? "?"}: ${reply.success ? "ok" : reply.text}`);
+      return reply;
+    }
     const reply = await executeAgentMessage(params.arguments);
     console.log(`[AgentMessage] ${args?.action ?? "?"}${args?.to ? ` → ${args.to}` : ""}: ${reply.success ? "ok" : reply.text}`);
     return reply;
@@ -1665,8 +1696,8 @@ async function loadState() {
       previousThreadId: typeof parsed.previousThreadId === "string" ? parsed.previousThreadId : null,
       instructionsFingerprint:
         typeof parsed.instructionsFingerprint === "string" ? parsed.instructionsFingerprint : null,
+      computerStopped: parsed.computerStopped === true,
       carryOver: typeof parsed.carryOver === "string" && parsed.carryOver ? parsed.carryOver : null,
-      // Прежние места каталога (пишет переезд) и место, записанное в инструкциях потока.
       // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
       authFailure: parsed.authFailure && typeof parsed.authFailure === "object" ? parsed.authFailure : null,
       finalizingTurnIds: Array.isArray(parsed.finalizingTurnIds)
@@ -1691,6 +1722,7 @@ async function loadState() {
       lastCompletedTurnId: null,
       previousThreadId: null,
       instructionsFingerprint: null,
+      computerStopped: false,
       carryOver: null,
       authFailure: null,
       finalizingTurnIds: [],

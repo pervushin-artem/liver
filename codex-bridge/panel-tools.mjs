@@ -9,11 +9,11 @@
 // Codex запускает panel-mcp.mjs, тот передаёт протокол сюда: Windows — именованный канал,
 // Linux и macOS — сокет в закрытой папке. Секрет свой у каждого запуска моста.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+
+import { codexToolsEndpoint } from "../console-core/platform/endpoint.mjs";
 
 export const PANEL_SERVER = "panel";
 const RELAY = fileURLToPath(new URL("./panel-mcp.mjs", import.meta.url));
@@ -22,31 +22,19 @@ const TOOL_TIMEOUT_SEC = 1800;
 
 const same = (a, b) => { const [x, y] = [a, b].map((v) => createHash("sha256").update(String(v)).digest()); return timingSafeEqual(x, y); };
 
-async function listenPath(stateDir) {
-  if (process.platform === "win32") return `\\\\.\\pipe\\agent-console-codex-tools-${randomBytes(16).toString("hex")}`;
-  const { defaultRunDir } = await import("./posix-lease.mjs");
-  const { securePrivateDir } = await import("../console-core/private-dirs.mjs");
-  const dir = defaultRunDir();
-  securePrivateDir(dir);
-  // Имя постоянное: брошенный сокет прежнего запуска убирается здесь же. Мост у папки один (lease).
-  const path = join(dir, `tools-${createHash("sha256").update(resolve(stateDir)).digest("hex").slice(0, 16)}.sock`);
-  rmSync(path, { force: true });
-  return path;
-}
-
 /**
- * tools — описания { name, description, inputSchema }; call(name, args, { threadId }) →
+ * tools — описания { name, description, inputSchema }; instructions — общее о них для модели; call(name, args, { threadId }) →
  * { success, text, image? } (image — { data: base64, mimeType }).
  * → { config — настройки сервера для thread/start, resume и fork, close }.
  */
-export async function startPanelTools({ stateDir, tools, call, log = console }) {
+export async function startPanelTools({ stateDir, tools, call, instructions = "", log = console }) {
   const secret = randomBytes(32).toString("hex");
-  const path = await listenPath(stateDir);
+  const path = codexToolsEndpoint(stateDir);
   const sockets = new Set();
 
   const answer = async (message) => {
     const { method, params = {} } = message;
-    if (method === "initialize") return { protocolVersion: params.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: PANEL_SERVER, version: "1" } };
+    if (method === "initialize") return { protocolVersion: params.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: PANEL_SERVER, version: "1" }, ...(instructions ? { instructions } : {}) };
     if (method === "ping") return {};
     if (method === "tools/list") return { tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) };
     if (method !== "tools/call") return null;

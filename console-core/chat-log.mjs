@@ -210,6 +210,8 @@ export function createChatLog({ fileFor, log = () => {} }) {
       const speech = /\[голосовое сообщение — ниже расшифровка[\s\S]*?\]\n([\s\S]+)$/.exec(String(note ?? ""))?.[1]?.trim();
       if (speech) write(chatId, { id: Number(id), event: "speech", text: speech });
     }),
+    /** Одно записанное сообщение чата ({ mine, text, media }) или null. */
+    message: (chatId, id) => find(chatId, id),
     /** Чем стали отправленные файлы в чате; пусто, если среди сообщений нет файлов. */
     receipt: safely((chatId, ids) => {
       const wanted = new Set(ids.map(Number));

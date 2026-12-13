@@ -19,6 +19,8 @@ const TELEGRAM_ALBUM_REPLY_TOOL = { name: "TelegramAlbumReply" };
 const CHAT_HISTORY_TOOL = { name: "TelegramChatHistory" };
 const AGENT_MESSAGE_TOOL = { name: "AgentMessage" };
 const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL];
+const computerTools = { has: () => false };
+const CHAT_TOOLS = [], PANEL_TIMERS_TOOL = { name: "PanelTimers" };
 const chatLog = {}, inboxDir = "inbox";
 function fetchTelegramFile() {}
 function withReceipt(ack, chatId, ids) { return JSON.stringify({ ...ack, inChat: chatId + ":" + ids.join("+") }); }

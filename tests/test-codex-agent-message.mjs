@@ -53,7 +53,7 @@ test("AgentMessage: отказ — текстом модели, без искл�
 
 test("мост: AgentMessage — только у агента реестра, среди инструментов панели", () => {
   const bridge = readFileSync(join(root, "codex-bridge", "bridge.mjs"), "utf8");
-  assert.match(bridge, /process\.env\.AGENT_CONSOLE_AGENT_ID\?\.trim\(\) \? \[AGENT_MESSAGE_TOOL\] : \[\]/);
+  assert.match(bridge, /process\.env\.AGENT_CONSOLE_AGENT_ID\?\.trim\(\) \? \[AGENT_MESSAGE_TOOL, PANEL_TIMERS_TOOL\] : \[\]/);
   assert.match(bridge, /startPanelTools\(\{ stateDir, tools: panelTools/);
   assert.equal(AGENT_MESSAGE_TOOL.name, "AgentMessage");
   assert.deepEqual(AGENT_MESSAGE_TOOL.inputSchema.properties.action.enum, ["list", "send"]);

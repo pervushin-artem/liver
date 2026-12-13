@@ -15,6 +15,7 @@ import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
 
 const codex = bundledCodexPath();
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const REPLY = { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] };
 
 /** Модель-заглушка: запоминает запросы, отвечает «ok» или тем, что велено (script). */
@@ -88,7 +89,7 @@ test("обновили инструменты и роль — разговор �
     const panel = await startPanelTools({
       stateDir: join(root, "state"),
       tools: [{ name: "Send", description: name, inputSchema: { type: "object", properties: { [name]: { type: "string" } } } }],
-      call: async (tool, args, context) => { calls.push({ tool, args, context }); return { success: true, text: `сделано ${name}` }; },
+      call: async (tool, args, context) => { calls.push({ tool, args, context }); return { success: true, text: `сделано ${name}`, image: { data: PIXEL, mimeType: "image/png" } }; },
     });
     const app = await startCodex(home);
     return { panel, app, params: { cwd, approvalPolicy: "never", sandbox: "read-only", developerInstructions: `РОЛЬ ${name}`, config: panel.config }, stop: async () => { await app.stop(); await panel.close(); } };
@@ -111,6 +112,7 @@ test("обновили инструменты и роль — разговор �
     const last = model.requests.at(-1);
     assert.deepEqual(toolsOf(last), [["Send", ["new"]]], "описание инструмента — нынешнее");
     assert.match(textOf(last), /ананас[^]*ДОПИСАНО: РОЛЬ new[^]*отправь[^]*сделано new/, "разговор целый, роль дописана после него, вызов исполнен");
+    assert.match(textOf(last), /"input_image"/, "картинку инструмента (снимок экрана) модель видит");
     assert.deepEqual(calls, [{ tool: "Send", args: { new: "1" }, context: { threadId: thread.id } }]);
 
     await now.app.compact(thread.id);
