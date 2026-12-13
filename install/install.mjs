@@ -12,7 +12,7 @@
 // остаётся на месте. Для переезда — move-to-liver.mjs и move-app-to-liver.mjs.
 
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, cpSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -37,6 +37,25 @@ export function programsDir({ platform = process.platform, env = process.env } =
   return platform === "darwin" ? "/Applications" : "/opt";
 }
 
+const inAnyCase = (path, dir) => `${resolve(path).toLowerCase()}\\`.startsWith(`${resolve(dir).toLowerCase()}\\`);
+const currentSid = (run) => {
+  const sid = String(run("powershell.exe", ["-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8" })).trim();
+  if (!/^S-1-[\d-]+$/.test(sid)) throw new Error("no SID");
+  return sid;
+};
+// SYSTEM и «Администраторы» — по SID: имена групп зависят от языка Windows.
+const grants = (sid) => [sid, "S-1-5-18", "S-1-5-32-544"].map((id) => `*${id}:(OI)(CI)F`);
+
+/**
+ * Закрыть только что созданную папку от других пользователей компьютера: в ней будут токены
+ * и переписка, а папку программ или корень диска читают все. В профиле Windows уже закрыто.
+ */
+export function closeFromOthers(dir, { platform = process.platform, run = execFileSync, home = homedir() } = {}) {
+  if (platform !== "win32") { chmodSync(dir, 0o700); return; }
+  if (inAnyCase(dir, home)) return;
+  run("icacls.exe", [dir, "/inheritance:r", "/grant:r", ...grants(currentSid(run))], { stdio: "ignore" });
+}
+
 /**
  * Создать папку с правами администратора и отдать её одному этому человеку: в данных лежат
  * токены, а папку программ читают все пользователи компьютера. Только новую папку — права
@@ -48,11 +67,9 @@ export function createWithAdmin(dir, { platform = process.platform, run = execFi
     run("sudo", ["install", "-d", ...owned, dir], { stdio: "inherit" });
     return;
   }
-  const sid = String(run("powershell.exe", ["-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8" })).trim();
-  if (!/^S-1-[\d-]+$/.test(sid)) throw new Error("no SID");
+  const sid = currentSid(run);
   const quoted = `'${dir.replaceAll("'", "''")}'`;
-  // SYSTEM и «Администраторы» — по SID: имена групп зависят от языка Windows.
-  const inner = `$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Path ${quoted} | Out-Null; & icacls.exe ${quoted} /inheritance:r /grant:r '*${sid}:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; exit $LASTEXITCODE`;
+  const inner = `$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Path ${quoted} | Out-Null; & icacls.exe ${quoted} /inheritance:r /grant:r ${grants(sid).map((g) => `'${g}'`).join(" ")} | Out-Null; exit $LASTEXITCODE`;
   const encoded = Buffer.from(inner, "utf16le").toString("base64");
   run("powershell.exe", ["-NoProfile", "-Command", `$ErrorActionPreference='Stop'; $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; exit $p.ExitCode`], { stdio: ["ignore", "ignore", "ignore"] });
 }
@@ -99,11 +116,14 @@ export function placeLiver({ base, repo = REPO, platform = process.platform, t =
   try {
     try {
       if (!existsSync(base)) {
+        let mine = true;
         try { mkdirSync(base, { recursive: true }); } catch (error) {
           if (!["EPERM", "EACCES"].includes(error.code)) throw error;
+          mine = false;
           log(t("install.place.admin", { path: base }));
           admin(base);
         }
+        if (mine) closeFromOthers(base);
       }
       mkdirSync(data, { recursive: true });
       accessSync(base, constants.W_OK);

@@ -14,7 +14,11 @@ const [app, data] = [join(base, "app"), join(base, "data")];
 assert.deepEqual(readdirSync(base).sort(), ["app", "data"]);
 assert.ok(existsSync(join(app, ".git")), "без .git панель не обновится");
 accessSync(app, constants.W_OK);
-if (process.platform === "linux") assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
+if (process.platform !== "win32") assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
+else {
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `(Get-Acl -LiteralPath '${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" });
+  assert.doesNotMatch(rights, /S-1-1-0\b|S-1-5-11\b|S-1-5-32-545\b/, "данные видны другим пользователям");
+}
 
 const icon = { win32: "Liver.lnk", darwin: "Liver.command" }[process.platform] ?? "liver.desktop";
 assert.ok(existsSync(join(homedir(), "Desktop", icon)), `нет ярлыка ${icon}`);

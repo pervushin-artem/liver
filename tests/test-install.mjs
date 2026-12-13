@@ -3,14 +3,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { translator } from "../console-core/i18n.mjs";
 import { LIVER_MARKER, liverDataRoot, ownDataRoot } from "../console-core/paths.mjs";
-import { createWithAdmin, installSteps, knownPlace, liverBase, placeLiver, programsDir } from "../install/install.mjs";
+import { closeFromOthers, createWithAdmin, installSteps, knownPlace, liverBase, placeLiver, programsDir } from "../install/install.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const t = translator("ru");
@@ -84,6 +84,19 @@ test("запрос прав: Windows — новая папка только вл
   createWithAdmin("/opt/Liver", { platform: "linux", uid: 1000, gid: 1000, run: (program, args) => unix.push([program, ...args]) });
   assert.deepEqual(unix, [["sudo", "install", "-d", "-o", "1000", "-g", "1000", "-m", "700", "/opt/Liver"]]);
 });
+
+test("новая папка Liver закрыта от других пользователей компьютера и без запроса прав", () => withDir((dir) => {
+  const base = join(dir, "Liver");
+  placeLiver({ base, repo: download(join(dir, "setup")), ...quiet });
+  if (process.platform !== "win32") { assert.equal(statSync(base).mode & 0o777, 0o700); return; }
+  // Вне профиля (здесь профилем названа другая папка) — настоящий icacls: ни наследования, ни «Все».
+  closeFromOthers(base, { home: join(dir, "profile") });
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `$a = Get-Acl -LiteralPath '${base}'; $a.AreAccessRulesProtected; $a.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" }).trim().split(/\r?\n/);
+  assert.equal(rights.shift(), "True");
+  assert.equal(new Set(rights).size, 3, rights.join());
+  assert.ok(rights.every((sid) => sid === "S-1-5-18" || sid === "S-1-5-32-544" || sid.startsWith("S-1-5-21-")), rights.join());
+  writeFileSync(join(base, "data", "x"), "");
+}));
 
 test("что запускается после раскладки", () => {
   const names = (options) => installSteps({ app: "/L/app", ...options }).map((s) => [s.program, ...s.args].join(" ").replaceAll("\\", "/"));
