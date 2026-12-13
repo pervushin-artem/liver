@@ -18,7 +18,6 @@ import { privateRoots } from "../console-core/private-dirs.mjs";
 import { createAgent } from "../console-core/provision.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
-import { instructionsAt, movedInstructions } from "../codex-bridge/moved-state.mjs";
 import { moveToProjects, planProjects, recoverMove, rollbackProjects } from "../install/move-to-projects.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -119,20 +118,6 @@ test("под работающим агентом не переезжает", () 
   p.put("agents/claude/bot/bot.pid", String(process.pid));
   assert.throws(() => moveToProjects({ env: p.env }), /ещё работают: bot$/);
   assert.ok(p.has("agents/claude/bot/session.id") && !p.has("projects"));
-}));
-
-test("Codex: после переезда разговор продолжается, а при другой роли — нет", () => withProfile({}, (p) => {
-  fill(p);
-  const before = join(codexAgentStateDir("coder", p.env), "state");
-  moveToProjects({ env: p.env });
-  const after = join(codexAgentStateDir("coder", p.env), "state");
-  const { movedFrom, threadId } = JSON.parse(p.read("projects/one/coder/state/state.json"));
-  assert.deepEqual([movedFrom, threadId], [[before], "t"]);
-  const at = (dir) => `Роль. Файлы — в ${join(dir, "outbox")}, расход — "${dir.replaceAll("\\", "/")}/usage".`;
-  const fingerprint = (text) => text;
-  assert.equal(instructionsAt(at(after), after, before), at(before));
-  assert.equal(movedInstructions({ saved: at(before), movedFrom, text: at(after), stateDir: after, fingerprint }), before);
-  assert.equal(movedInstructions({ saved: `${at(before)} Иначе`, movedFrom, text: at(after), stateDir: after, fingerprint }), null);
 }));
 
 test("новому агенту другого движка не достаются токен и доступ убранного", () => withProfile({ layout: 2 }, (p) => {

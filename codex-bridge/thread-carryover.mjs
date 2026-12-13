@@ -1,9 +1,9 @@
-// Перенос разговора в новый поток Codex. Поток хранит инструкции, с которыми его создали,
-// поэтому после правки роли, памятки или инструментов мост начинает новый (bridge.mjs,
-// shouldRestartThread); так же новый поток появляется, если прежний не продолжить. Переписка
-// при этом не должна пропадать: конец прежнего потока мост читает у app-server
-// (thread/turns/list, запасной путь — thread/read) и отдаёт агенту вместе с первым
-// сообщением нового потока. Команда /new — явная просьба забыть, её это не касается.
+// Перенос разговора в новый поток Codex — запасной путь. Обновления роли, памятки и
+// инструментов разговор не прерывают (bridge.mjs applyInstructions, panel-tools.mjs): новый
+// поток появляется, только если прежний не продолжить (оборвался посреди хода без ветки,
+// thread/resume отказал). Переписка и тогда не должна пропадать: конец прежнего потока мост
+// читает у app-server (thread/turns/list, запасной путь — thread/read) и отдаёт агенту вместе
+// с первым сообщением нового. Команда /new — явная просьба забыть, её это не касается.
 import { translator } from "../console-core/i18n.mjs";
 
 export const CARRYOVER_LIMITS = Object.freeze({ turns: 40, maxChars: 12000, maxEntryChars: 1500 });
@@ -73,7 +73,7 @@ export async function readPreviousDialogue(request, threadId, { limits = CARRYOV
  * длиннее maxEntryChars. null — переносить нечего. Текст агенту всегда по-русски, как и
  * остальные служебные вставки панели.
  */
-export function carryOverText(entries, { reason = "instructions", limits = CARRYOVER_LIMITS, t = translator("ru") } = {}) {
+export function carryOverText(entries, { limits = CARRYOVER_LIMITS, t = translator("ru") } = {}) {
   if (!entries?.length) return null;
   const clip = (text) => (text.length > limits.maxEntryChars ? `${text.slice(0, limits.maxEntryChars)}…` : text);
   const lines = [];
@@ -87,7 +87,7 @@ export function carryOverText(entries, { reason = "instructions", limits = CARRY
   }
   const omitted = entries.length - lines.length;
   return [
-    t(reason === "instructions" ? "codex.carryover.head_instructions" : "codex.carryover.head_lost"),
+    t("codex.carryover.head_lost"),
     ...(omitted > 0 ? [t("codex.carryover.omitted", { count: omitted })] : []),
     "",
     lines.join("\n\n"),

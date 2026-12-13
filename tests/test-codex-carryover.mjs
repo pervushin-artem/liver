@@ -50,9 +50,8 @@ test("чтение прежнего потока: постранично (нов
 
 test("текст для агента: причина, конец переписки в пределах размера, длинная реплика обрезана, пусто — null", () => {
   const text = carryOverText(dialogueFromTurns(turns));
-  assert.match(text, /^\[Панель агентов\] Инструкции или инструменты агента обновились/);
+  assert.match(text, /^\[Панель агентов\] Прежний поток разговора продолжить не удалось/);
   assert.match(text, /Сообщение: Сделай обложку 1[^]*Твой ответ: Вторая готова[^]*\[Конец прежней переписки/);
-  assert.match(carryOverText(dialogueFromTurns(turns), { reason: "lost" }), /продолжить не удалось/);
   assert.equal(carryOverText([]), null);
 
   const limits = { turns: 40, maxChars: 300, maxEntryChars: 50 };
@@ -64,11 +63,10 @@ test("текст для агента: причина, конец перепис�
   assert.ok(!cut.includes("х".repeat(60)), "реплика обрезана до maxEntryChars");
 });
 
-test("мост: перенос при смене инструкций и потере потока, перед первым сообщением нового потока; /new — без переноса", () => {
+test("мост: перенос при потере потока, перед первым сообщением нового потока; /new — без переноса", () => {
   const bridge = readFileSync(join(root, "codex-bridge", "bridge.mjs"), "utf8").replaceAll("\r\n", "\n");
   const init = bridge.slice(bridge.indexOf("async function initializeCodexThread"), bridge.indexOf("async function handleUpdate"));
-  assert.match(init, /carryFrom = \{ threadId: state\.threadId, reason: "instructions" \}/);
-  assert.equal(init.match(/reason: "lost"/g)?.length, 2, "оборванный ход без ветки и неудачное продолжение");
+  assert.equal(init.match(/carryFrom = state\.threadId;/g)?.length, 2, "оборванный ход без ветки и неудачное продолжение");
   assert.match(init, /readPreviousDialogue\([^]*state\.carryOver = carryOverText/);
   assert.match(bridge, /input: carried \? \[textInput\(carried\), \.\.\.input\] : input/);
   assert.match(bridge, /if \(carried && state\.carryOver === carried\) state\.carryOver = null;/);

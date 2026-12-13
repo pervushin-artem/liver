@@ -108,15 +108,9 @@ function setLayout(root, layout) {
   writeFileAtomic(join(root, LIVER_MARKER), `${JSON.stringify(layout ? { ...marker, layout, projectsAt: new Date().toISOString() } : marker, null, 2)}\n`);
 }
 
-/** После метки: пути в записях — на новые, мосту Codex — прежнее место. Повтор безвреден. */
+/** После метки: пути в записях — на новые. Повтор безвреден. Новые пути мост Codex допишет в разговор сам. */
 function finishMove(root, pairs) {
   rewriteRecords(pairs.map(([, to]) => to), pairs);
-  for (const [from, to] of pairs) {
-    const file = join(to, "state", "state.json");
-    if (!existsSync(file)) continue;
-    const state = JSON.parse(readFileSync(file, "utf8"));
-    writeFileAtomic(file, `${JSON.stringify({ ...state, movedFrom: [...new Set([...(state.movedFrom ?? []), join(from, "state")])].filter((dir) => dir !== join(to, "state")) }, null, 2)}\n`);
-  }
   rmSync(pendingFile(root), { force: true });
 }
 

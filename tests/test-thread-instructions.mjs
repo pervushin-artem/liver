@@ -28,9 +28,9 @@ function cut(fromMarker, toMarker) {
 }
 
 const carryoverUrl = pathToFileURL(join(here, "..", "codex-bridge", "thread-carryover.mjs")).href;
-const movedUrl = pathToFileURL(join(here, "..", "codex-bridge", "moved-state.mjs")).href;
+const i18nUrl = pathToFileURL(join(here, "..", "console-core", "i18n.mjs")).href;
 const harness = `
-import { movedInstructions, movedNote } from "${movedUrl}";
+import { translator } from "${i18nUrl}";
 import { carryOverText, readPreviousDialogue } from "${carryoverUrl}";
 let state = null;
 let appServer = null;
@@ -45,12 +45,8 @@ const sandbox = "workspace-write";
 let permissions = null;
 const PERMISSION_PROFILE_ID = "agentconsole";
 function usePermissions(value) { permissions = value; }
-const stateDir = "C:/new/state";
-const developerInstructions = "роль агента, файлы в C:/new/state/outbox";
-const fingerprintOf = (text) => text;
-const TELEGRAM_FILE_REPLY_TOOL = { type: "function", name: "TelegramFileReply", inputSchema: { type: "object" } };
-const TELEGRAM_ALBUM_REPLY_TOOL = { type: "function", name: "TelegramAlbumReply", inputSchema: { type: "object" } };
-const dynamicTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL];
+const developerInstructions = "РОЛЬ";
+const panelServer = { config: { "mcp_servers.panel": {} } };
 function saveState() { saved.push(JSON.parse(JSON.stringify(state))); return Promise.resolve(); }
 function formatError(error) { return error instanceof Error ? error.message : String(error); }
 function setUp(nextState, fingerprint, responses) {
@@ -68,7 +64,7 @@ function setUp(nextState, fingerprint, responses) {
     },
   };
 }
-export { setUp, calls, saved, initializeCodexThread, shouldRestartThread, usePermissions };
+export { setUp, calls, saved, initializeCodexThread, usePermissions };
 export function currentState() { return state; }
 export function currentThreadId() { return threadId; }
 `;
@@ -76,8 +72,7 @@ export function currentThreadId() { return threadId; }
 const module = await import(
   "data:text/javascript," +
     encodeURIComponent(
-      cut("function shouldRestartThread", "const telegramResponseSchema") +
-        cut("async function initializeCodexThread", "async function handleUpdate") +
+      cut("async function applyInstructions", "async function handleUpdate") +
         harness,
     )
 );
@@ -96,6 +91,7 @@ const check = (name, condition) => {
 
 const answers = {
   "thread/resume": { thread: { id: "resumed" } },
+  "thread/inject_items": {},
   "thread/start": { thread: { id: "started" } },
   "thread/fork": { thread: { id: "forked" } },
   "thread/turns/list": { data: [{ id: "t1", items: [
@@ -111,8 +107,6 @@ const blank = (extra) => ({
   lastCompletedTurnId: null,
   previousThreadId: null,
   instructionsFingerprint: null,
-  movedFrom: [],
-  threadPath: null,
   authFailure: null,
   ...extra,
 });
@@ -125,39 +119,30 @@ check("нового не заводит", !module.calls.includes("thread/start")
 check("переносить нечего", !module.currentState().carryOver);
 check("thread тот же", module.currentThreadId() === "resumed");
 
-console.log("Каталог агента переехал, роль та же — разговор продолжается:");
-const here_ = "роль агента, файлы в C:/new/state/outbox";
-const moved = { threadId: "old", initialized: true, movedFrom: ["C:/old/state"], instructionsFingerprint: here_.replace("new", "old") };
-module.setUp(blank(moved), here_, answers);
+console.log("Роль или памятка изменилась — разговор тот же, новые указания дописаны в него:");
+const injected = () => module.calls.find((call) => call?.method === "thread/inject_items")?.params;
+for (const saved of ["A", null]) {
+  module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: saved }), "B", answers);
+  await module.initializeCodexThread();
+  check("продолжает прежний thread", module.calls.includes("thread/resume") && !module.calls.includes("thread/start"));
+  check("новые указания дописаны", injected()?.threadId === "resumed" && injected().items[0].role === "developer" && /обновились[^]*РОЛЬ$/.test(injected().items[0].content[0].text));
+  check("новый отпечаток сохранён", module.saved.at(-1).instructionsFingerprint === "B");
+}
+module.setUp(module.currentState(), "B", answers);
 await module.initializeCodexThread();
-check("продолжает прежний thread", module.calls.includes("thread/resume") && !module.calls.includes("thread/start"));
-check("новый путь уйдёт с первым сообщением", /вместо C:\/old\/state теперь C:\/new\/state/.test(module.currentState().carryOver ?? ""));
-module.setUp({ ...module.currentState(), carryOver: null }, here_, answers);
+check("при следующем запуске не повторяется", !injected());
+module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: "A" }), "B", { ...answers, "thread/inject_items": undefined });
 await module.initializeCodexThread();
-check("и после следующего перезапуска — тоже", module.calls.includes("thread/resume") && /C:\/new\/state/.test(module.currentState().carryOver ?? ""));
-module.setUp(blank({ ...moved, instructionsFingerprint: "другая роль" }), here_, answers);
-await module.initializeCodexThread();
-check("роль другая — заново", module.calls.includes("thread/start") && module.currentState().movedFrom.length === 0);
+check("не дописались — уйдут с первым сообщением", module.currentThreadId() === "resumed" && /РОЛЬ/.test(module.currentState().carryOver ?? ""));
 
-console.log("Роль изменилась — thread начинается заново:");
-module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: "A" }), "B", answers);
+console.log("Прежний thread не продолжить — новый, с концом переписки:");
+module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: "A" }), "A", { ...answers, "thread/resume": undefined });
 await module.initializeCodexThread();
-check("заводит новый thread", module.calls.includes("thread/start"));
-check("НЕ продолжает старый", !module.calls.includes("thread/resume"));
-check("НЕ форкает старый", !module.calls.includes("thread/fork"));
-check("прежний thread записан как предыдущий", module.currentState().previousThreadId === "old");
-check("новый отпечаток сохранён", module.currentState().instructionsFingerprint === "B");
-check("переписка прежнего потока прочитана", module.calls.some((call) => call?.method === "thread/turns/list" && call.params.threadId === "old"));
-check("и ждёт первого сообщения нового потока", /Сообщение: Сделай обложку[^]*Твой ответ: Обложка готова/.test(module.currentState().carryOver ?? ""));
-module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: "A" }), "B", { ...answers, "thread/turns/list": undefined });
+check("заводит новый thread", module.currentThreadId() === "started" && module.currentState().previousThreadId === "old");
+check("переписка прочитана и ждёт первого сообщения", /Сообщение: Сделай обложку[^]*Твой ответ: Обложка готова/.test(module.currentState().carryOver ?? ""));
+module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: "A" }), "A", { ...answers, "thread/resume": undefined, "thread/turns/list": undefined });
 await module.initializeCodexThread();
-check("переписку не прочитать — новый поток всё равно создан, переноса нет", module.currentThreadId() === "started" && !module.currentState().carryOver);
-
-console.log("Состояние без отпечатка — какие инструкции у треда, неизвестно:");
-module.setUp(blank({ threadId: "old", initialized: true }), "B", answers);
-await module.initializeCodexThread();
-check("заводит новый thread", module.calls.includes("thread/start"));
-check("НЕ продолжает старый", !module.calls.includes("thread/resume"));
+check("переписку не прочитать — новый поток всё равно создан", module.currentThreadId() === "started" && !module.currentState().carryOver);
 
 console.log("Обрыв посреди хода:");
 module.setUp(
@@ -173,17 +158,14 @@ module.setUp(
   answers,
 );
 await module.initializeCodexThread();
-check("новая роль -> форка нет, только новый thread", !module.calls.includes("thread/fork") && module.calls.includes("thread/start"));
+check("новая роль -> тоже форк, указания дописаны", module.calls.includes("thread/fork") && !module.calls.includes("thread/start") && injected()?.threadId === "forked");
 
 console.log("Отпечаток фиксируется на каждом пути получения треда:");
 module.setUp(blank({}), "C", answers);
 await module.initializeCodexThread();
 check("новый thread -> отпечаток в состоянии", module.currentState().instructionsFingerprint === "C");
 const startCall = module.calls.find((call) => typeof call === "object" && call.method === "thread/start");
-check(
-  "новый thread регистрирует TelegramFileReply",
-  startCall?.params?.dynamicTools?.[0]?.name === "TelegramFileReply",
-);
+check("новый thread получает инструменты панели через MCP", Boolean(module.calls.find((call) => call?.method === "thread/start")?.params.config["mcp_servers.panel"]));
 check("без профиля изоляции thread получает sandbox", startCall?.params?.sandbox === "workspace-write" && startCall?.params?.permissions === undefined);
 module.usePermissions({ filesystem: [[":root", "read"]], network: false });
 module.setUp(blank({}), "C", answers);
@@ -196,11 +178,6 @@ module.usePermissions(null);
 module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: "C" }), "C", answers);
 await module.initializeCodexThread();
 check("продолженный thread -> отпечаток в состоянии", module.saved.at(-1)?.instructionsFingerprint === "C");
-
-console.log("Сравнение отпечатков:");
-check("равные -> продолжаем", module.shouldRestartThread("A", "A") === false);
-check("разные -> заново", module.shouldRestartThread("A", "B") === true);
-check("отпечатка нет -> заново", module.shouldRestartThread(null, "B") === true);
 
 console.log("");
 if (failed) {

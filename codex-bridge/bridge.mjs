@@ -27,7 +27,7 @@ import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
-import { movedInstructions, movedNote } from "./moved-state.mjs";
+import { startPanelTools } from "./panel-tools.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
@@ -39,7 +39,6 @@ import {
   shouldRetryPhotoAsDocument,
   TELEGRAM_ALBUM_REPLY_TOOL,
   TELEGRAM_FILE_REPLY_TOOL,
-  TELEGRAM_FILE_REPLY_TOOL_VERSION,
   telegramReplyMessageId,
 } from "./telegram-file-reply.mjs";
 
@@ -177,28 +176,15 @@ const deliveryInstructions = `
 const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim() ?? "";
 const developerInstructions = [roleInstructions, deliveryInstructions, consoleInstructions].filter(Boolean).join("\n\n");
 // Переписка с агентами проекта — только у агента реестра (его id ставит лаунчер).
-const dynamicTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL,
+const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL,
   ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL] : [])];
 
-// Отпечаток инструкций. По нему видно, что роль агента изменилась с прошлого
-// запуска: сам текст роли живёт в файле и правится оператором между запусками.
-const fingerprintOf = (instructions) => createHash("sha256")
-  .update(instructions)
-  .update(`\n${TELEGRAM_FILE_REPLY_TOOL_VERSION}\n`)
-  .update(JSON.stringify(dynamicTools))
-  .digest("hex")
-  .slice(0, 16);
-const instructionsFingerprint = fingerprintOf(developerInstructions);
-
-// Thread хранит те developerInstructions, с которыми был СОЗДАН. Ни thread/resume,
-// ни thread/fork их не переписывают: поле принимается молча, а прежний текст
-// остаётся. Поймано исполнением 19.08.2026 — роль агента заменили целиком и мост
-// перезапустили, но в rollout треда новой роли не оказалось ни разу: агент отработал
-// по старой и ничем этого не показал. Отсутствие отпечатка (состояние до этой
-// проверки) тоже означает "начать заново": какие инструкции у того треда, неизвестно.
-function shouldRestartThread(savedFingerprint, currentFingerprint) {
-  return savedFingerprint !== currentFingerprint;
-}
+// Отпечаток инструкций. По нему видно, что роль, памятка или правила доставки изменились с
+// прошлого запуска: thread хранит те developerInstructions, с которыми был СОЗДАН, а
+// thread/resume и thread/fork новые принимают молча и не применяют (поймано исполнением
+// 19.08.2026: агент отработал по старой роли и ничем этого не показал). Поэтому новые мост
+// дописывает в поток сам (applyInstructions).
+const instructionsFingerprint = createHash("sha256").update(developerInstructions).digest("hex").slice(0, 16);
 
 const telegramResponseSchema = {
   type: "object",
@@ -231,6 +217,7 @@ const finalizationTasks = new Set();
 let telegramReceiptStore = null;
 let lifecycleTransitionChain = Promise.resolve();
 let bridgeInstanceLease = null;
+let panelServer = null;
 
 // Сообщения, которым нельзя попасть в идущий ход (input-queue.mjs).
 const inputQueue = createInputQueue({
@@ -263,6 +250,7 @@ async function main() {
   // Node itself and prevents a replacement bridge from polling the same bot.
   bridgeInstanceLease = await acquireBridgeInstanceLease(stateDir);
   telegramReceiptStore = await TelegramFileReceiptStore.open(stateDir);
+  panelServer = await startPanelTools({ stateDir, tools: panelTools, call: runPanelTool });
   appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, [
     ...commandEnvArgs({ network: permissions ? permissions.network === true : networkAccess || sandbox === "danger-full-access" }),
     ...appServerPermissionArgs(permissions),
@@ -456,6 +444,7 @@ function requestShutdown(reason, mode = "drain") {
         unlink(stopRequestFile).catch(() => {}),
       ]);
       await appServer.stop();
+      await panelServer?.close();
       await bridgeInstanceLease?.release();
       process.exit(0);
     });
@@ -577,6 +566,24 @@ async function dispatchScheduledWake({ kind, id, prompt }) {
   }
 }
 
+/**
+ * Инструкции в продолженном потоке — нынешние: изменились с прошлого раза — дописать их в
+ * разговор. Он остаётся тем же, а после сжатия Codex берёт новые уже сам (исполнением, 0.166).
+ * Не дописались — уйдут с первым сообщением: работать молча по старой роли агент не должен.
+ */
+async function applyInstructions() {
+  if (state.instructionsFingerprint === instructionsFingerprint) return;
+  const text = translator("ru")("codex.instructions.updated", { text: developerInstructions });
+  try {
+    await appServer.request("thread/inject_items", { threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }] });
+    console.log("[Codex] Указания агента изменились: новые дописаны в тот же разговор");
+  } catch (error) {
+    console.warn(`[Codex] Новые указания уйдут с первым сообщением: ${formatError(error)}`);
+    state.carryOver = [text, state.carryOver].filter(Boolean).join("\n\n");
+  }
+  state.instructionsFingerprint = instructionsFingerprint;
+}
+
 async function initializeCodexThread() {
   // Профиль изоляции и sandbox взаимоисключающие (схема app-server): с профилем
   // песочницу задаёт он, без него — прежний режим из реестра/agent.json.
@@ -586,31 +593,11 @@ async function initializeCodexThread() {
     approvalPolicy,
     ...(permissions ? { permissions: PERMISSION_PROFILE_ID } : { sandbox }),
     developerInstructions,
+    config: panelServer.config,
   };
 
   // Новый поток вместо прежнего (кроме /new): переписку переносим в него (thread-carryover.mjs).
   let carryFrom = null;
-  // Каталог агента переехал, роль прежняя — разговор продолжается (moved-state.mjs).
-  if (state.threadId && state.movedFrom.length) {
-    const from = movedInstructions({ saved: state.instructionsFingerprint, movedFrom: state.movedFrom, text: developerInstructions, stateDir, fingerprint: fingerprintOf });
-    if (from) { state.instructionsFingerprint = instructionsFingerprint; state.threadPath ??= from; }
-  }
-  if (state.threadId && state.threadPath && state.threadPath !== stateDir && state.instructionsFingerprint === instructionsFingerprint) {
-    const note = movedNote(state.threadPath, stateDir);
-    if (!state.carryOver?.includes(note)) state.carryOver = [state.carryOver, note].filter(Boolean).join("\n\n");
-  }
-  if (state.threadId && shouldRestartThread(state.instructionsFingerprint, instructionsFingerprint)) {
-    console.warn(
-      `[Codex] Инструкции агента изменились с прошлого запуска; продолжать thread ${state.threadId} нельзя — он остался бы со старой ролью. Начинаю новый.`,
-    );
-    state.previousThreadId = state.threadId;
-    carryFrom = { threadId: state.threadId, reason: "instructions" };
-    state.threadId = null;
-    state.activeTurnId = null;
-    state.initialized = false;
-    await saveState();
-  }
-
   if (state.threadId && state.activeTurnId) {
     console.warn(`[Codex] Предыдущий процесс оборвался во время turn ${state.activeTurnId}.`);
     if (state.lastCompletedTurnId) {
@@ -624,7 +611,7 @@ async function initializeCodexThread() {
         threadId = recovered.thread.id;
         state.threadId = threadId;
         state.activeTurnId = null;
-        state.instructionsFingerprint = instructionsFingerprint;
+        await applyInstructions();
         await saveState();
         console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${threadId}`);
         return;
@@ -633,7 +620,7 @@ async function initializeCodexThread() {
       }
     }
     state.previousThreadId = state.threadId;
-    carryFrom = { threadId: state.threadId, reason: "lost" };
+    carryFrom = state.threadId;
     state.threadId = null;
     state.activeTurnId = null;
   }
@@ -645,31 +632,28 @@ async function initializeCodexThread() {
         ...common,
       });
       threadId = resumed.thread.id;
-      state.instructionsFingerprint = instructionsFingerprint;
+      await applyInstructions();
       await saveState();
       console.log(`[Codex] Продолжен thread ${threadId}`);
       return;
     } catch (error) {
       console.warn(`[Codex] Не удалось продолжить прежний thread: ${formatError(error)}`);
       state.previousThreadId = state.threadId;
-      carryFrom = { threadId: state.threadId, reason: "lost" };
+      carryFrom = state.threadId;
     }
   }
 
   const started = await appServer.request("thread/start", {
     ...common,
     serviceName: "telegram_codex_bridge",
-    dynamicTools,
   });
   threadId = started.thread.id;
   state.threadId = threadId;
   state.initialized = true;
   state.instructionsFingerprint = instructionsFingerprint;
-  state.movedFrom = [];
-  state.threadPath = null;
   if (carryFrom) {
-    const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), carryFrom.threadId);
-    state.carryOver = carryOverText(entries, { reason: carryFrom.reason });
+    const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), carryFrom);
+    state.carryOver = carryOverText(entries);
     if (state.carryOver) console.log(`[Codex] Переписка прежнего thread (${entries.length} реплик) уйдёт агенту с первым сообщением`);
   }
   await saveState();
@@ -1475,87 +1459,11 @@ class AppServerClient {
       return;
     }
 
+    // Потоки, созданные до инструментов через MCP, помнят прежние dynamicTools: зовут их же.
     if (method === "item/tool/call") {
-      const qualifiedTool = params.namespace ? `${params.namespace}.${params.tool}` : params.tool;
-      if (!params.namespace && params.tool === TELEGRAM_FILE_REPLY_TOOL.name) {
-        const context = activeTurn;
-        void executeTelegramFileReply({
-          params,
-          context,
-          // Immediate delivery is deliberately narrower than final fallback:
-          // only an explicitly selected, branded outbox file may be sent.
-          validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
-          sendFile,
-          prepareVideoNote: videoNoteFromSnapshot,
-          receiptStore: telegramReceiptStore,
-        }).then((ack) => {
-          console.log(
-            `[TelegramFileReply] ${basename(ack.filePath)} подтверждён сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`,
-          );
-          this.write({
-            id,
-            result: {
-              contentItems: [{ type: "inputText", text: withReceipt(ack, context.chatId, [ack.telegramMessageId]) }],
-              success: true,
-            },
-          });
-        }).catch((error) => {
-          const message = safeErrorForTelegram(error);
-          console.error(`[TelegramFileReply] ${message}`);
-          this.write({
-            id,
-            result: {
-              contentItems: [{ type: "inputText", text: message }],
-              success: false,
-            },
-          });
-        });
-        return;
-      }
-      if (!params.namespace && params.tool === TELEGRAM_ALBUM_REPLY_TOOL.name) {
-        const context = activeTurn;
-        void executeTelegramAlbumReply({
-          params,
-          context,
-          // Как и у TelegramFileReply: немедленно уходят только файлы из outbox.
-          validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
-          sendAlbum,
-          receiptStore: telegramReceiptStore,
-        }).then((ack) => {
-          console.log(
-            `[TelegramAlbumReply] ${ack.filePaths.length} картинок подтверждены сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`,
-          );
-          this.write({ id, result: { contentItems: [{ type: "inputText", text: withReceipt(ack, context.chatId, ack.telegramMessageIds ?? [ack.telegramMessageId]) }], success: true } });
-        }).catch((error) => {
-          const message = safeErrorForTelegram(error);
-          console.error(`[TelegramAlbumReply] ${message}`);
-          this.write({ id, result: { contentItems: [{ type: "inputText", text: message }], success: false } });
-        });
-        return;
-      }
-      if (!params.namespace && params.tool === CHAT_HISTORY_TOOL.name) {
-        void executeChatHistory(params.arguments ?? {}, { chatLog, context: activeTurn, threadId: params.threadId, inbox: inboxDir, download: fetchTelegramFile }).then((reply) => {
-          this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
-        });
-        return;
-      }
-      if (!params.namespace && params.tool === AGENT_MESSAGE_TOOL.name && dynamicTools.includes(AGENT_MESSAGE_TOOL)) {
-        void executeAgentMessage(params.arguments ?? {}).then((reply) => {
-          console.log(`[AgentMessage] ${params.arguments?.action ?? "?"}${params.arguments?.to ? ` → ${params.arguments.to}` : ""}: ${reply.success ? "ok" : reply.text}`);
-          this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
-        });
-        return;
-      }
-      console.error(`[app-server request] Неподключённый динамический инструмент: ${qualifiedTool ?? "unknown"}`);
-      this.write({
-        id,
-        result: {
-          contentItems: [{
-            type: "inputText",
-            text: `Dynamic tool ${qualifiedTool ?? "unknown"} is not registered in the Telegram bridge.`,
-          }],
-          success: false,
-        },
+      const name = params.namespace ? `${params.namespace}.${params.tool}` : params.tool;
+      void runPanelTool(name, params.arguments, { threadId: params.threadId }).then((reply) => {
+        this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
       });
       return;
     }
@@ -1580,6 +1488,51 @@ class AppServerClient {
       killTree(child);
       await Promise.race([exited, delay(2000)]);
     }
+  }
+}
+
+/** Вызов инструмента панели моделью. → { success, text }; исключений нет. */
+async function runPanelTool(name, args, { threadId: callThread } = {}) {
+  const context = activeTurn;
+  const params = { arguments: args ?? {}, threadId: callThread };
+  try {
+    if (!panelTools.some((tool) => tool.name === name)) throw new Error(`инструмента ${name ?? "unknown"} у моста Telegram нет`);
+    if (name === TELEGRAM_FILE_REPLY_TOOL.name) {
+      const ack = await executeTelegramFileReply({
+        params,
+        context,
+        // Immediate delivery is deliberately narrower than final fallback:
+        // only an explicitly selected, branded outbox file may be sent.
+        validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
+        sendFile,
+        prepareVideoNote: videoNoteFromSnapshot,
+        receiptStore: telegramReceiptStore,
+      });
+      console.log(`[TelegramFileReply] ${basename(ack.filePath)} подтверждён сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`);
+      return { success: true, text: withReceipt(ack, context.chatId, [ack.telegramMessageId]) };
+    }
+    if (name === TELEGRAM_ALBUM_REPLY_TOOL.name) {
+      const ack = await executeTelegramAlbumReply({
+        params,
+        context,
+        // Как и у TelegramFileReply: немедленно уходят только файлы из outbox.
+        validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
+        sendAlbum,
+        receiptStore: telegramReceiptStore,
+      });
+      console.log(`[TelegramAlbumReply] ${ack.filePaths.length} картинок подтверждены сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`);
+      return { success: true, text: withReceipt(ack, context.chatId, ack.telegramMessageIds ?? [ack.telegramMessageId]) };
+    }
+    if (name === CHAT_HISTORY_TOOL.name) {
+      return await executeChatHistory(params.arguments, { chatLog, context, threadId: callThread, inbox: inboxDir, download: fetchTelegramFile });
+    }
+    const reply = await executeAgentMessage(params.arguments);
+    console.log(`[AgentMessage] ${args?.action ?? "?"}${args?.to ? ` → ${args.to}` : ""}: ${reply.success ? "ok" : reply.text}`);
+    return reply;
+  } catch (error) {
+    const message = safeErrorForTelegram(error);
+    console.error(`[${name}] ${message}`);
+    return { success: false, text: message };
   }
 }
 
@@ -1714,8 +1667,6 @@ async function loadState() {
         typeof parsed.instructionsFingerprint === "string" ? parsed.instructionsFingerprint : null,
       carryOver: typeof parsed.carryOver === "string" && parsed.carryOver ? parsed.carryOver : null,
       // Прежние места каталога (пишет переезд) и место, записанное в инструкциях потока.
-      movedFrom: Array.isArray(parsed.movedFrom) ? parsed.movedFrom.filter((value) => typeof value === "string" && value) : [],
-      threadPath: typeof parsed.threadPath === "string" && parsed.threadPath ? parsed.threadPath : null,
       // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
       authFailure: parsed.authFailure && typeof parsed.authFailure === "object" ? parsed.authFailure : null,
       finalizingTurnIds: Array.isArray(parsed.finalizingTurnIds)
@@ -1741,8 +1692,6 @@ async function loadState() {
       previousThreadId: null,
       instructionsFingerprint: null,
       carryOver: null,
-      movedFrom: [],
-      threadPath: null,
       authFailure: null,
       finalizingTurnIds: [],
       pendingDispatchUpdateIds: [],
@@ -1973,5 +1922,6 @@ try {
   // Startup may fail after the lease is acquired (for example, app-server or
   // Telegram auth failure). Do not leave this process alive solely because its
   // named-pipe server is still referenced.
+  await panelServer?.close().catch(() => {});
   await bridgeInstanceLease?.release().catch(() => {});
 }

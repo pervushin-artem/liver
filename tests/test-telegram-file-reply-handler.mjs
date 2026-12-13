@@ -17,6 +17,8 @@ const sandbox = "danger-full-access";
 const TELEGRAM_FILE_REPLY_TOOL = { name: "TelegramFileReply" };
 const TELEGRAM_ALBUM_REPLY_TOOL = { name: "TelegramAlbumReply" };
 const CHAT_HISTORY_TOOL = { name: "TelegramChatHistory" };
+const AGENT_MESSAGE_TOOL = { name: "AgentMessage" };
+const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL];
 const chatLog = {}, inboxDir = "inbox";
 function fetchTelegramFile() {}
 function withReceipt(ack, chatId, ids) { return JSON.stringify({ ...ack, inChat: chatId + ":" + ids.join("+") }); }
@@ -164,6 +166,7 @@ console.log("Ошибка и неизвестный инструмент:");
     method: "item/tool/call",
     params: { namespace: "foreign", tool: "TelegramFileReply", arguments: {} },
   });
+  await waitForWrite(writes);
   check("чужой namespace не исполняется", writes.length === 1 && writes[0]?.result?.success === false);
 }
 

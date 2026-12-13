@@ -76,13 +76,12 @@ check(
   /capabilities:\s*\{\s*experimentalApi:\s*true,\s*requestAttestation:\s*false,/s.test(bridgeSource),
 );
 check(
-  "инструмент регистрируется только при thread/start",
-  /appServer\.request\("thread\/start",\s*\{[\s\S]*?\n\s+dynamicTools,\n/.test(bridgeSource.replaceAll("\r\n", "\n"))
-    && /const dynamicTools = \[TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL,/.test(bridgeSource),
+  "инструмент среди инструментов панели, а в thread/start его нет",
+  /const panelTools = \[TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL,/.test(bridgeSource) && !/dynamicTools,/.test(bridgeSource),
 );
 check(
-  "dynamic call привязан к точному имени инструмента",
-  /!params\.namespace\s*&&\s*params\.tool\s*===\s*TELEGRAM_FILE_REPLY_TOOL\.name/.test(bridgeSource),
+  "вызов привязан к точному имени инструмента",
+  /name === TELEGRAM_FILE_REPLY_TOOL\.name/.test(bridgeSource) && /panelTools\.some\(\(tool\) => tool\.name === name\)/.test(bridgeSource),
 );
 check(
   "mid-turn tool ограничен outbox-валидатором",

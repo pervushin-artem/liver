@@ -71,6 +71,7 @@ const events = [];
 const requests = [];
 const scheduleTickTasks = new Set();
 let scheduleTimer = null;
+let panelServer = null;
 let stopping = false;
 let shutdownPromise = null;
 let shutdownMode = null;
