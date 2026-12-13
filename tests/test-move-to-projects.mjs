@@ -4,12 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { saveAgentChanges } from "../console-core/agent-place.mjs";
+import { rewritePaths, saveAgentChanges } from "../console-core/agent-place.mjs";
 import { loadConfig, removeAgent, saveConfig } from "../console-core/config.mjs";
 import { readProjection } from "../console-core/guard.mjs";
 import { claudeDenyRules } from "../console-core/isolation.mjs";
@@ -18,7 +18,8 @@ import { privateRoots } from "../console-core/private-dirs.mjs";
 import { createAgent } from "../console-core/provision.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
-import { moveToProjects, planProjects, rewritePaths, rollbackProjects } from "../install/move-to-projects.mjs";
+import { instructionsAt, movedInstructions } from "../codex-bridge/moved-state.mjs";
+import { moveToProjects, planProjects, recoverMove, rollbackProjects } from "../install/move-to-projects.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TOKEN = `1234567890:${"A".repeat(35)}`;
@@ -69,7 +70,7 @@ test("переезд: каждый агент — в папке своего п�
   assert.equal(lines[1], join(p.data, "projects", "two", "bot-two", "x"), "id с общим началом не перепутан");
   assert.equal(JSON.parse(p.read("projects/one/coder/state/state.json")).image, join(p.data, "projects", "one", "coder", "state", "images", "a.png"));
   assert.match(JSON.parse(p.read("projects/one/bot/access.json")).note, /agents/, "подписанный список доступа не переписывается");
-  assert.ok(p.has("projects/_outside/removed/session.id") && p.has("projects/_outside/removed_codex/agent.json"), "убранные из реестра не потеряны");
+  assert.ok(p.has("projects/_outside/removed_claude/session.id") && p.has("projects/_outside/removed/agent.json"), "убранные из реестра не потеряны");
   assert.ok(p.has("panel/wake.log") && !p.has("agents"), "прежней папки не осталось");
   assert.match(planProjects({ env: p.env }).problems.join(), /уже разложены/);
 
@@ -93,6 +94,55 @@ test("сбой посреди переезда — всё на прежних м
   assert.ok(p.has("agents/claude/bot/session.id"));
 }));
 
+test("питание пропало посреди переезда: следующий запуск возвращает каталоги или дописывает пути", () => withProfile({}, (p) => {
+  fill(p);
+  const pairs = planProjects({ env: p.env }).moves.map((m) => [m.from, m.to]);
+  const dead = 2 ** 30;
+  // До метки: один каталог уже переехал, а запущенный агент создал на старом месте пустой.
+  mkdirSync(dirname(pairs[0][1]), { recursive: true });
+  renameSync(pairs[0][0], pairs[0][1]);
+  mkdirSync(pairs[0][0]);
+  p.put("projects-move.pending.json", { pid: dead, layout: 2, pairs });
+  assert.equal(recoverMove({ env: p.env }), true);
+  assert.ok(readdirSync(pairs[0][0]).length > 0 && !p.has("projects") && !p.has("projects-move.pending.json"), "настоящий каталог на месте");
+  // После метки: каталоги на новых местах, записи ещё со старыми путями.
+  for (const [from, to] of pairs) { mkdirSync(dirname(to), { recursive: true }); renameSync(from, to); }
+  p.put("liver-data.json", { layout: 2 });
+  p.put("projects-move.pending.json", { pid: dead, layout: 2, pairs });
+  recoverMove({ env: p.env });
+  assert.match(p.read("projects/one/bot/chat-log/1.jsonl"), /projects.+photo/);
+  assert.equal(recoverMove({ env: p.env }), false);
+}));
+
+test("под работающим агентом не переезжает", () => withProfile({}, (p) => {
+  fill(p);
+  p.put("agents/claude/bot/bot.pid", String(process.pid));
+  assert.throws(() => moveToProjects({ env: p.env }), /ещё работают: bot$/);
+  assert.ok(p.has("agents/claude/bot/session.id") && !p.has("projects"));
+}));
+
+test("Codex: после переезда разговор продолжается, а при другой роли — нет", () => withProfile({}, (p) => {
+  fill(p);
+  const before = join(codexAgentStateDir("coder", p.env), "state");
+  moveToProjects({ env: p.env });
+  const after = join(codexAgentStateDir("coder", p.env), "state");
+  const { movedFrom, threadId } = JSON.parse(p.read("projects/one/coder/state/state.json"));
+  assert.deepEqual([movedFrom, threadId], [[before], "t"]);
+  const at = (dir) => `Роль. Файлы — в ${join(dir, "outbox")}, расход — "${dir.replaceAll("\\", "/")}/usage".`;
+  const fingerprint = (text) => text;
+  assert.equal(instructionsAt(at(after), after, before), at(before));
+  assert.equal(movedInstructions({ saved: at(before), movedFrom, text: at(after), stateDir: after, fingerprint }), before);
+  assert.equal(movedInstructions({ saved: `${at(before)} Иначе`, movedFrom, text: at(after), stateDir: after, fingerprint }), null);
+}));
+
+test("новому агенту другого движка не достаются токен и доступ убранного", () => withProfile({ layout: 2 }, (p) => {
+  p.put("projects/one/reborn/.env", "TELEGRAM_BOT_TOKEN=x");
+  p.put("projects/one/reborn/access.json", { dmPolicy: "allowlist", allowFrom: ["111"], groups: {} });
+  const { stateDir } = createAgent({ id: "reborn", engine: "codex", project: "one", token: TOKEN, allowedUsers: ["42"], prompt: "роль" }, { env: p.env, writeToken: () => {} });
+  assert.deepEqual(JSON.parse(readFileSync(join(stateDir, "access.json"), "utf8")).allowFrom, ["42"]);
+  assert.ok(!existsSync(join(stateDir, ".env")) && p.has("projects/_outside/reborn_claude/.env"));
+}));
+
 test("пути: удвоенные, прямые черты; похожее имя не задето", () => {
   const pairs = [["C:\\d\\agents\\claude\\bot", "C:\\d\\projects\\one\\bot"]];
   assert.equal(rewritePaths('{"a":"C:\\\\d\\\\agents\\\\claude\\\\bot\\\\x","b":"C:/d/agents/claude/bot/y","c":"C:/d/agents/claude/bot-two/y"}', pairs),
@@ -103,7 +153,9 @@ test("новый агент — сразу в папке проекта; сме�
   const make = (id, project) => createAgent({ id, engine: "claude", project, token: TOKEN, allowedUsers: ["42"], prompt: "роль" }, { env: p.env });
   assert.equal(make("fresh", "one").stateDir, join(p.data, "projects", "one", "fresh"));
   assert.deepEqual(readProjection("claude", "fresh", { env: p.env }).projection.allowFrom, ["42"], "сверка доступа смотрит в ту же папку");
+  p.put("projects/one/fresh/chat-log/1.jsonl", JSON.stringify({ file: join(p.data, "projects", "one", "fresh", "inbox", "a") }));
   saveAgentChanges(loadConfig(configPath(p.env)), "fresh", { project: "two" }, { env: p.env });
+  assert.match(p.read("projects/two/fresh/chat-log/1.jsonl"), /projects.+two.+fresh/, "пути в архиве чата — новые");
   assert.equal(loadConfig(configPath(p.env)).agents.find((a) => a.id === "fresh").project, "two");
   assert.equal(agentStateDir("fresh", p.env), join(p.data, "projects", "two", "fresh"));
   assert.ok(p.has("projects/two/fresh/.env") && !p.has("projects/one/fresh"));

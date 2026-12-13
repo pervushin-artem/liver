@@ -27,6 +27,7 @@ import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
+import { movedInstructions, movedNote } from "./moved-state.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
@@ -181,12 +182,13 @@ const dynamicTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_
 
 // Отпечаток инструкций. По нему видно, что роль агента изменилась с прошлого
 // запуска: сам текст роли живёт в файле и правится оператором между запусками.
-const instructionsFingerprint = createHash("sha256")
-  .update(developerInstructions)
+const fingerprintOf = (instructions) => createHash("sha256")
+  .update(instructions)
   .update(`\n${TELEGRAM_FILE_REPLY_TOOL_VERSION}\n`)
   .update(JSON.stringify(dynamicTools))
   .digest("hex")
   .slice(0, 16);
+const instructionsFingerprint = fingerprintOf(developerInstructions);
 
 // Thread хранит те developerInstructions, с которыми был СОЗДАН. Ни thread/resume,
 // ни thread/fork их не переписывают: поле принимается молча, а прежний текст
@@ -588,6 +590,15 @@ async function initializeCodexThread() {
 
   // Новый поток вместо прежнего (кроме /new): переписку переносим в него (thread-carryover.mjs).
   let carryFrom = null;
+  // Каталог агента переехал, роль прежняя — разговор продолжается (moved-state.mjs).
+  if (state.threadId && state.movedFrom.length) {
+    const from = movedInstructions({ saved: state.instructionsFingerprint, movedFrom: state.movedFrom, text: developerInstructions, stateDir, fingerprint: fingerprintOf });
+    if (from) { state.instructionsFingerprint = instructionsFingerprint; state.threadPath ??= from; }
+  }
+  if (state.threadId && state.threadPath && state.threadPath !== stateDir && state.instructionsFingerprint === instructionsFingerprint) {
+    const note = movedNote(state.threadPath, stateDir);
+    if (!state.carryOver?.includes(note)) state.carryOver = [state.carryOver, note].filter(Boolean).join("\n\n");
+  }
   if (state.threadId && shouldRestartThread(state.instructionsFingerprint, instructionsFingerprint)) {
     console.warn(
       `[Codex] Инструкции агента изменились с прошлого запуска; продолжать thread ${state.threadId} нельзя — он остался бы со старой ролью. Начинаю новый.`,
@@ -654,6 +665,8 @@ async function initializeCodexThread() {
   state.threadId = threadId;
   state.initialized = true;
   state.instructionsFingerprint = instructionsFingerprint;
+  state.movedFrom = [];
+  state.threadPath = null;
   if (carryFrom) {
     const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), carryFrom.threadId);
     state.carryOver = carryOverText(entries, { reason: carryFrom.reason });
@@ -1699,6 +1712,9 @@ async function loadState() {
       instructionsFingerprint:
         typeof parsed.instructionsFingerprint === "string" ? parsed.instructionsFingerprint : null,
       carryOver: typeof parsed.carryOver === "string" && parsed.carryOver ? parsed.carryOver : null,
+      // Прежние места каталога (пишет переезд) и место, записанное в инструкциях потока.
+      movedFrom: Array.isArray(parsed.movedFrom) ? parsed.movedFrom.filter((value) => typeof value === "string" && value) : [],
+      threadPath: typeof parsed.threadPath === "string" && parsed.threadPath ? parsed.threadPath : null,
       // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
       authFailure: parsed.authFailure && typeof parsed.authFailure === "object" ? parsed.authFailure : null,
       finalizingTurnIds: Array.isArray(parsed.finalizingTurnIds)
@@ -1724,6 +1740,8 @@ async function loadState() {
       previousThreadId: null,
       instructionsFingerprint: null,
       carryOver: null,
+      movedFrom: [],
+      threadPath: null,
       authFailure: null,
       finalizingTurnIds: [],
       pendingDispatchUpdateIds: [],

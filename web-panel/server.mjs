@@ -37,7 +37,7 @@ import {
   summarizeStates, validateCommand, waitForCommandResult,
   CLAUDE_MODELS, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, ENGINES, ISOLATION_MODES, accessRisks, accessWarnings,
   addProject, checkAccessForEngine, codexModels, configPath, createAgent, emptyConfig, formatUsage, hasBotToken,
-  hasCodexToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, saveAgentChanges, saveConfig, liverDataRoot, projectsRoot,
+  hasCodexToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, leftoverDir, saveAgentChanges, saveConfig, liverDataRoot, projectsRoot,
   setAgentModel, stateDirOf, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
@@ -532,24 +532,24 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
   // Каталоги агентов по проектам (install/move-to-projects.mjs): данные в папке Liver, а
   // раскладка прежняя — страница предлагает разложить.
-  let movingToProjects = false;
+  let movingSince = 0;
   function layoutView() {
     if (!liverDataRoot(env) || projectsRoot(env)) return { available: false };
     const { moves, problems } = planProjects({ env });
     const last = readMoveResult(env);
-    return { available: true, agents: moves.length, problems, moving: movingToProjects, error: last?.ok === false ? last.error : "" };
+    // Итог новее запуска — переезд закончился (на Linux и macOS этот сервер при нём не выходит).
+    const moving = movingSince > 0 && !(Date.parse(last?.at) >= movingSince) && Date.now() - movingSince < 10 * 60_000;
+    return { available: true, agents: moves.length, problems, moving, error: last?.ok === false ? last.error : "" };
   }
 
   const routes = [
     ["GET", /^\/api\/layout$/, () => layoutView()],
     ["POST", /^\/api\/layout$/, () => {
       const view = layoutView();
-      if (!view.available || movingToProjects) throw new HttpError(409, tr("server.layout.not_now"));
+      if (!view.available || view.moving) throw new HttpError(409, tr("server.layout.not_now"));
       if (view.problems.length) throw new HttpError(409, tr("server.layout.blocked", { problems: view.problems.join("; ") }));
+      movingSince = Date.now();
       startProjectsMove();
-      movingToProjects = true;
-      // Переезд не дошёл до перезапуска этого сервера — кнопка снова доступна.
-      setTimeout(() => { movingToProjects = false; }, 5 * 60_000).unref();
       return { started: true };
     }],
     ["GET", /^\/api\/disk$/, () => diskView(false)],
@@ -669,7 +669,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (idProblem(body.id) === "" && readReach(String(body.id), env) === "computer") {
         throw new HttpError(409, tr("server.reach_leftover", { id: String(body.id) }));
       }
-      const futureDir = idProblem(body.id) === "" ? stateDirOf({ engine, id: String(body.id), project: idProblem(body.project) === "" ? body.project : "" }, env) : "";
+      const futureDir = idProblem(body.id) === "" ? leftoverDir({ engine, id: String(body.id), project: idProblem(body.project) === "" ? body.project : "" }, env) : null;
       if (isEnrolled(env) && futureDir && existsSync(join(futureDir, "access.json"))) {
         // Каталог мог остаться от прежнего агента с неодобренным списком:
         // дописать к нему людей и одобрить разом значило бы одобрить и чужих.

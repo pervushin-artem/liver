@@ -122,6 +122,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const noBrowser = process.argv.includes("--no-browser");
     const supervise = !process.argv.includes("--no-supervisor");
+    // Переезд каталогов агентов оборвался (питание, убитый процесс) — сначала закончить его.
+    const { recoverMove } = await import("../install/move-to-projects.mjs");
+    try { recoverMove({ log: (line) => console.error(line) }); } catch (error) { console.error(error.message); }
     // --print-url — ссылку входа не открывать, а напечатать одной строкой: её открывает
     // окно программы Liver (desktop/), а не браузер.
     if (process.argv.includes("--print-url")) {

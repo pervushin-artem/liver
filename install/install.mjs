@@ -123,7 +123,8 @@ export function placeLiver({ base, repo = REPO, platform = process.platform, t =
           log(t("install.place.admin", { path: base }));
           admin(base);
         }
-        if (mine) closeFromOthers(base);
+        // Не закрылась — не оставлять: при повторе готовая папка осталась бы открытой.
+        try { if (mine) closeFromOthers(base); } catch (error) { rmSync(base, { recursive: true, force: true }); throw error; }
       }
       mkdirSync(data, { recursive: true });
       accessSync(base, constants.W_OK);

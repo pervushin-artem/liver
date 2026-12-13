@@ -169,6 +169,7 @@ export function rollbackData({ env = process.env, now = Date.now(), log = () => 
   if (!root) throw new Error("данные не в Liver: возвращать нечего");
   if (serviceRunning) throw new Error("служба работает: сначала остановите панель");
   const marker = JSON.parse(readFileSync(join(root, LIVER_MARKER), "utf8"));
+  if (marker.layout) throw new Error("агенты разложены по проектам: сначала node install/move-to-projects.mjs rollback");
   const moves = marker.moves ?? [];
   const busy = moves.filter((m) => existsSync(m.from)).map((m) => m.from);
   if (busy.length) throw new Error(`на прежних местах уже что-то есть: ${busy.join(", ")}`);
@@ -196,6 +197,8 @@ export async function stopEverything(env, log, saved) {
   saved.stoppedSecretaries = existsSync(legacy.secretary) ? readdirSync(legacy.secretary).filter((n) => existsSync(join(legacy.secretary, n, "operator-stop.json"))) : [];
   const status = readFleetStatus(env);
   if (status.reason === "unreadable") throw new Error("снимок службы не читается: работает ли она — неизвестно");
+  // Служба жива, но снимок старый или она только поднимается: сказать, что агенты стоят, нельзя.
+  if (["stale", "starting"].includes(status.reason)) throw new Error("служба запускается или не отвечает: подождите минуту и повторите");
   if (status.running) {
     // Одной командой, как «Остановить → Всё»: между остановкой и выходом службы сон не
     // разбудит агента на новое сообщение.

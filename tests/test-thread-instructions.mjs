@@ -28,7 +28,9 @@ function cut(fromMarker, toMarker) {
 }
 
 const carryoverUrl = pathToFileURL(join(here, "..", "codex-bridge", "thread-carryover.mjs")).href;
+const movedUrl = pathToFileURL(join(here, "..", "codex-bridge", "moved-state.mjs")).href;
 const harness = `
+import { movedInstructions, movedNote } from "${movedUrl}";
 import { carryOverText, readPreviousDialogue } from "${carryoverUrl}";
 let state = null;
 let appServer = null;
@@ -43,7 +45,9 @@ const sandbox = "workspace-write";
 let permissions = null;
 const PERMISSION_PROFILE_ID = "agentconsole";
 function usePermissions(value) { permissions = value; }
-const developerInstructions = "роль агента";
+const stateDir = "C:/new/state";
+const developerInstructions = "роль агента, файлы в C:/new/state/outbox";
+const fingerprintOf = (text) => text;
 const TELEGRAM_FILE_REPLY_TOOL = { type: "function", name: "TelegramFileReply", inputSchema: { type: "object" } };
 const TELEGRAM_ALBUM_REPLY_TOOL = { type: "function", name: "TelegramAlbumReply", inputSchema: { type: "object" } };
 const dynamicTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL];
@@ -107,6 +111,8 @@ const blank = (extra) => ({
   lastCompletedTurnId: null,
   previousThreadId: null,
   instructionsFingerprint: null,
+  movedFrom: [],
+  threadPath: null,
   authFailure: null,
   ...extra,
 });
@@ -118,6 +124,20 @@ check("продолжает прежний thread", module.calls.includes("threa
 check("нового не заводит", !module.calls.includes("thread/start"));
 check("переносить нечего", !module.currentState().carryOver);
 check("thread тот же", module.currentThreadId() === "resumed");
+
+console.log("Каталог агента переехал, роль та же — разговор продолжается:");
+const here_ = "роль агента, файлы в C:/new/state/outbox";
+const moved = { threadId: "old", initialized: true, movedFrom: ["C:/old/state"], instructionsFingerprint: here_.replace("new", "old") };
+module.setUp(blank(moved), here_, answers);
+await module.initializeCodexThread();
+check("продолжает прежний thread", module.calls.includes("thread/resume") && !module.calls.includes("thread/start"));
+check("новый путь уйдёт с первым сообщением", /вместо C:\/old\/state теперь C:\/new\/state/.test(module.currentState().carryOver ?? ""));
+module.setUp({ ...module.currentState(), carryOver: null }, here_, answers);
+await module.initializeCodexThread();
+check("и после следующего перезапуска — тоже", module.calls.includes("thread/resume") && /C:\/new\/state/.test(module.currentState().carryOver ?? ""));
+module.setUp(blank({ ...moved, instructionsFingerprint: "другая роль" }), here_, answers);
+await module.initializeCodexThread();
+check("роль другая — заново", module.calls.includes("thread/start") && module.currentState().movedFrom.length === 0);
 
 console.log("Роль изменилась — thread начинается заново:");
 module.setUp(blank({ threadId: "old", initialized: true, instructionsFingerprint: "A" }), "B", answers);
