@@ -45,7 +45,10 @@ test("действия GitHub Actions закреплены по SHA, права 
       assert.match(ref, /^[0-9a-f]{40}$/, `${file}: не SHA — ${ref}`);
     }
     assert.match(text, /^permissions:\s*\n\s+contents:\s*read\s*$/m, `${file}: нужны permissions: contents: read`);
-    assert.doesNotMatch(text, /^\s+[\w-]+:\s*write\s*$/m, `${file}: права на запись не нужны`);
+    // Публикация страницы проекта требует ровно этих двух прав; к коду они не относятся.
+    const needed = file === "pages.yml" ? ["pages", "id-token"] : [];
+    const writes = [...text.matchAll(/^\s+([\w-]+):\s*write\s*$/gm)].map((m) => m[1]);
+    assert.deepEqual(writes.filter((name) => !needed.includes(name)), [], `${file}: права на запись не нужны`);
     assert.doesNotMatch(text, /pull_request_target/, `${file}: pull_request_target даёт чужому PR секреты`);
   }
 });
