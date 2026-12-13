@@ -17,13 +17,13 @@
 import { chmodSync, mkdirSync, statSync } from "node:fs";
 
 import { TextError } from "./i18n.mjs";
-import { claudeChannelsRoot, codexChannelsRoot, consoleHome, secretaryRoot } from "./paths.mjs";
+import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
 
 const OTHERS = 0o077;
 const REAL_FS = { chmodSync, mkdirSync, statSync };
 
 export function privateRoots(env = process.env) {
-  return [consoleHome(env), claudeChannelsRoot(env), codexChannelsRoot(env), secretaryRoot(env)];
+  return [...new Set([consoleHome(env), ...agentRoots(env).map((r) => r.root), secretaryRoot(env)])];
 }
 
 /** Создать каталог (если нет), закрыть от остальных и убедиться, что закрылся. */

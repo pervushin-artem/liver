@@ -39,7 +39,7 @@ import { join, resolve } from "node:path";
 import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, messageOf as messageOfText, panelTranslator, translator } from "./i18n.mjs";
-import { agentStateDir, codexChannelsRoot, configPath, consoleHome, secretaryRoot, securityDir } from "./paths.mjs";
+import { agentStateDir, codexAgentStateDir, codexChannelsRoot, configPath, consoleHome, secretaryRoot, securityDir } from "./paths.mjs";
 import { base32Decode, generateSecret, matchTotp, otpauthUri } from "./totp.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
@@ -576,7 +576,7 @@ export const KINDS = {
   // (у моста нет спаривания), а не дефолт плагина.
   "codex-registry": {
     labelKey: "guard.kind.codex",
-    source: (id, env) => join(codexChannelsRoot(env), id, "access.json"),
+    source: (id, env) => join(codexAgentStateDir(id, env), "access.json"),
     read: (path) => (existsSync(path) ? readJson(path) : { dmPolicy: "allowlist", allowFrom: [], groups: {} }),
     project: projectClaude,
     problems: (raw) => {
@@ -1121,10 +1121,10 @@ function approvalStamp(env, kind, id) {
  * сверенный с подписанным списком: он равен одобренному или уже него. Иначе — отказ: правка
  * «поверх» неодобренного изменения одобрила бы и его. Отложенное изменение сюда не входит.
  */
-function planAccessChange(kind, id, transform, { env }) {
+function planAccessChange(kind, id, transform, { env, dir = "" }) {
   if (!isEnrolled(env)) throw new TextError("guard.change.not_enrolled");
   const spec = kindOf(kind);
-  const path = sourcePath(kind, id, env, "");
+  const path = sourcePath(kind, id, env, dir);
   const stamp = approvalStamp(env, kind, id);
   const approval = getApproval(env, kind, id);
   const raw = spec.read(path);
@@ -1156,10 +1156,11 @@ function commitAccessChange(plan, how, { env, now = Date.now() }) {
 
 /**
  * Изменение из панели: код уже проверен входом в режим изменения доступа.
- * transform получает список и возвращает новый. Возвращает новую проекцию.
+ * transform получает список и возвращает новый. Возвращает новую проекцию. dir — каталог
+ * нового агента: в реестре его ещё нет, и место по id не узнать.
  */
-export function changeAccessApproved(kind, id, transform, { env = process.env, how = "panel" } = {}) {
-  return commitAccessChange(planAccessChange(kind, id, transform, { env }), how, { env });
+export function changeAccessApproved(kind, id, transform, { env = process.env, how = "panel", dir = "" } = {}) {
+  return commitAccessChange(planAccessChange(kind, id, transform, { env, dir }), how, { env });
 }
 
 /**

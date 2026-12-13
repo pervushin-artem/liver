@@ -37,8 +37,8 @@ import {
   summarizeStates, validateCommand, waitForCommandResult,
   CLAUDE_MODELS, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, ENGINES, ISOLATION_MODES, accessRisks, accessWarnings,
   addProject, checkAccessForEngine, codexModels, configPath, createAgent, emptyConfig, formatUsage, hasBotToken,
-  hasCodexToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, saveConfig,
-  setAgentModel, stateDirOf, updateAgent, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
+  hasCodexToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, saveAgentChanges, saveConfig, liverDataRoot, projectsRoot,
+  setAgentModel, stateDirOf, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
 import { createAccounts } from "../console-core/accounts.mjs";
@@ -65,6 +65,7 @@ import { diskUsage } from "../console-core/disk-usage.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
+import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 // Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,
@@ -264,6 +265,7 @@ function restartPanelProcess() {
 export function createPanel({ env = process.env, secret, port: expectedPort = null, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
   accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
   updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
+  startProjectsMove = () => launchMove("run", { env: nodeChildEnv(env) }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid) } = {}) {
   if (!secret) throw new Error("panel secret is required");
@@ -528,7 +530,28 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return disk.pending;
   }
 
+  // Каталоги агентов по проектам (install/move-to-projects.mjs): данные в папке Liver, а
+  // раскладка прежняя — страница предлагает разложить.
+  let movingToProjects = false;
+  function layoutView() {
+    if (!liverDataRoot(env) || projectsRoot(env)) return { available: false };
+    const { moves, problems } = planProjects({ env });
+    const last = readMoveResult(env);
+    return { available: true, agents: moves.length, problems, moving: movingToProjects, error: last?.ok === false ? last.error : "" };
+  }
+
   const routes = [
+    ["GET", /^\/api\/layout$/, () => layoutView()],
+    ["POST", /^\/api\/layout$/, () => {
+      const view = layoutView();
+      if (!view.available || movingToProjects) throw new HttpError(409, tr("server.layout.not_now"));
+      if (view.problems.length) throw new HttpError(409, tr("server.layout.blocked", { problems: view.problems.join("; ") }));
+      startProjectsMove();
+      movingToProjects = true;
+      // Переезд не дошёл до перезапуска этого сервера — кнопка снова доступна.
+      setTimeout(() => { movingToProjects = false; }, 5 * 60_000).unref();
+      return { started: true };
+    }],
     ["GET", /^\/api\/disk$/, () => diskView(false)],
     ["POST", /^\/api\/disk\/refresh$/, () => diskView(true)],
     ["POST", /^\/api\/shutdown$/, (body) => shutdown({ agents: body?.agents === true, browser: body?.browser === true })],
@@ -646,11 +669,11 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (idProblem(body.id) === "" && readReach(String(body.id), env) === "computer") {
         throw new HttpError(409, tr("server.reach_leftover", { id: String(body.id) }));
       }
-      const futureDir = idProblem(body.id) === "" ? stateDirOf({ engine, id: String(body.id) }, env) : "";
+      const futureDir = idProblem(body.id) === "" ? stateDirOf({ engine, id: String(body.id), project: idProblem(body.project) === "" ? body.project : "" }, env) : "";
       if (isEnrolled(env) && futureDir && existsSync(join(futureDir, "access.json"))) {
         // Каталог мог остаться от прежнего агента с неодобренным списком:
         // дописать к нему людей и одобрить разом значило бы одобрить и чужих.
-        const before = accessStatus(guardKind(engine), String(body.id), { env });
+        const before = accessStatus(guardKind(engine), String(body.id), { env, dir: futureDir });
         if (["drift", "unapproved", "tampered"].includes(before.state)) {
           throw new HttpError(409, tr("server.unapproved_leftover"));
         }
@@ -664,20 +687,22 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         env, path, t: panelTranslator(env),
         // Подписан ровно посчитанный список: перечитанный мог бы уже содержать чужую правку.
         ...(isEnrolled(env) ? {
-          changeAccess: (id, transform) => changeAccessApproved(guardKind(engine), id, (access) => {
+          changeAccess: (id, transform, dir) => changeAccessApproved(guardKind(engine), id, (access) => {
             const next = transform(access);
             checkAccessForEngine(engine, next);
             return next;
-          }, { env, how: "panel" }),
+          }, { env, how: "panel", dir }),
         } : {}),
       });
       return { ...state(session), created: body.id };
     }],
     ["PATCH", /^\/api\/agents\/([a-z0-9-]+)$/, (body, [id], session) => {
-      const { agent } = findAgent(id);
+      const { agent, stateDir } = findAgent(id);
       if (widensAgent(agent, body ?? {})) elevateIfEnrolled(session);
       const { defaultModel, ...rest } = body ?? {};
-      if (Object.keys(rest).length) saveConfig(updateAgent(loadOrEmpty(), id, rest), path);
+      // Каталог агента лежит в папке проекта и переезжает вместе с ним.
+      if (rest.project !== undefined && rest.project !== agent.project && projectsRoot(env) && pluginAlive(stateDir, agent.engine)) throw new HttpError(409, tr("server.agent_online"));
+      if (Object.keys(rest).length) saveAgentChanges(loadOrEmpty(), id, rest, { env, path });
       if (defaultModel !== undefined) setAgentModel(id, defaultModel, { env, path });
       return state(session);
     }],

@@ -12,6 +12,8 @@
   "server.2fa_already_reset": "2FA is already on. To switch phones, use the console: node console-core/guard-cli.mjs enroll --reset",
   "server.2fa_already": "2FA is already on",
   "server.unapproved_leftover": "this agent's folder already has an unapproved access list; review it in the console (guard-cli status)",
+  "server.layout.not_now": "There is nothing to sort, or the move is already running.",
+  "server.layout.blocked": "Cannot sort: {problems}",
   "server.agent_online": "the agent is online; stop it first",
   "server.approve_expect_missing": "it is not clear which change is being approved; reload the page",
   "server.schedule_needed": "set a schedule",

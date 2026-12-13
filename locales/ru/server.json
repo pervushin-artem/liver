@@ -12,6 +12,8 @@
   "server.2fa_already_reset": "2FA уже включена. Сменить телефон можно в консоли: node console-core/guard-cli.mjs enroll --reset",
   "server.2fa_already": "2FA уже включена",
   "server.unapproved_leftover": "у каталога этого агента уже есть неодобренный список доступа — разберите его в консоли (guard-cli status)",
+  "server.layout.not_now": "Раскладывать нечего или переезд уже идёт.",
+  "server.layout.blocked": "Разложить нельзя: {problems}",
   "server.agent_online": "агент на связи — сначала остановите его",
   "server.approve_expect_missing": "не указано, какое изменение одобряется — обновите страницу",
   "server.schedule_needed": "задайте расписание",

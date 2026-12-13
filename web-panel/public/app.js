@@ -1982,7 +1982,30 @@ function bytesText(n) {
   return `${value >= 100 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
 }
 
+// Каталоги агентов по проектам: у прежних установок они лежат по движкам. Сервер панели на
+// время переезда останавливается; страница ждёт его и перечитывается.
+function layoutCard(layout) {
+  if (!layout.available) return null;
+  const error = h("p", { class: "callout danger", hidden: !layout.error }, layout.error ? t("disk.layout.failed", { error: layout.error }) : "");
+  const go = h("button", { type: "button", class: "primary", disabled: layout.moving }, t(layout.moving ? "disk.layout.running" : "disk.layout.go"));
+  go.addEventListener("click", async () => {
+    if (!confirm(t("disk.layout.confirm"))) return;
+    go.disabled = true; go.textContent = t("disk.layout.running"); error.hidden = true;
+    try { await api("POST", "/api/layout", {}); } catch (e) { error.textContent = e.message; error.hidden = false; go.disabled = false; go.textContent = t("disk.layout.go"); return; }
+    const wait = setInterval(async () => {
+      try {
+        const now = await api("GET", "/api/layout");
+        if (now.available && now.moving) return;
+        clearInterval(wait);
+        location.reload();
+      } catch (e) { if (e.status === 401) { clearInterval(wait); location.reload(); } }
+    }, 3000);
+  });
+  return h("div", { class: "card" }, h("h2", {}, t("disk.layout.title")), h("p", {}, t("disk.layout.text", { count: layout.agents })), error, go);
+}
+
 async function viewDisk(refresh = false) {
+  const layout = await api("GET", "/api/layout");
   const data = await api(refresh ? "POST" : "GET", refresh ? "/api/disk/refresh" : "/api/disk");
   const total = data.roots.reduce((sum, r) => sum + r.bytes, 0);
   const rows = data.agents.map((a) => h("tr", {},
@@ -1997,6 +2020,7 @@ async function viewDisk(refresh = false) {
   } }, t("disk.refresh"));
   return [h("div", { class: "page-head" }, h("h1", {}, t("disk.title")), button),
     h("p", { class: "muted" }, t("disk.lead", { total: bytesText(total), at: new Date(data.computedAt).toLocaleString(uiLocale()) })),
+    ...[layoutCard(layout)].filter(Boolean),
     h("div", { class: "card" }, h("h2", {}, t("disk.agents")),
       h("table", {}, h("thead", {}, h("tr", {}, [t("disk.col.agent"), t("disk.col.project"), t("disk.col.files"), t("disk.col.transcripts"), t("disk.col.total")].map((x) => h("th", {}, x)))),
         h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: 5 }, t("disk.no_agents")))))),

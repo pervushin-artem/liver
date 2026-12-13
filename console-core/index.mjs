@@ -8,6 +8,7 @@ export * from "./access.mjs";
 export * from "./envfile.mjs";
 export { writeFileAtomic } from "./fsutil.mjs";
 export * from "./provision.mjs";
+export { saveAgentChanges } from "./agent-place.mjs";
 export * from "./usage.mjs";
 export * from "./agent-status.mjs";
 export * from "./supervisor.mjs";

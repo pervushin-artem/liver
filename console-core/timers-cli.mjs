@@ -19,7 +19,7 @@ import {
   listStartRequests, listTimers, markDelivered, parseEvery, parseMoment, readDaemon, readHistory, readListener,
   resolveAgent, staleEvents, tick, timersDir, updateTimer, writePanelState,
 } from "./timers.mjs";
-import { claudeChannelsRoot, codexChannelsRoot, consoleHome, secretaryRoot } from "./paths.mjs";
+import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
 import { listColleagues, mailResultText, sendAgentMessage } from "./agent-mail.mjs";
 import { translator } from "./i18n.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
@@ -83,7 +83,7 @@ function assertAgentArgvSafe(argv) {
 /** --prompt-file (только оператор): запрет читать секреты через поле задания. */
 function assertSafePromptFile(path, env) {
   const full = resolvePath(String(path));
-  const guarded = [consoleHome(env), claudeChannelsRoot(env), codexChannelsRoot(env), secretaryRoot(env)];
+  const guarded = [consoleHome(env), ...agentRoots(env).map((r) => r.root), secretaryRoot(env)];
   const inside = (parent) => {
     const p = resolvePath(parent).replace(/[\\/]+$/, "") + "/";
     const c = full.replace(/\\/g, "/") + "/";

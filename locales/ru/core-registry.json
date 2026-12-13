@@ -1,4 +1,6 @@
 {
+  "registry.place.busy": "Место занято: {path}. Уберите или переименуйте эту папку.",
+  "registry.place.locked": "Папка агента занята ({error}): {path}. Остановите агента и повторите.",
   "_comment": "Ядро (console-core): реестр, доступ, id, токены, супервизор, аккаунты, расход, журнал агента, заготовка роли.",
   "registry.routing.not_object": "chatRouting — объект",
   "registry.routing.unknown_mode": "неизвестный режим чатов {mode}",

@@ -4,9 +4,10 @@
 // на рабочем компьютере скрипт поднял бы настоящую панель.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, readdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 if (!process.env.CI) throw new Error("только для CI");
 const base = join({ win32: process.env.ProgramFiles, darwin: "/Applications" }[process.platform] ?? "/opt", "Liver");
@@ -16,7 +17,8 @@ assert.ok(existsSync(join(app, ".git")), "без .git панель не обно
 accessSync(app, constants.W_OK);
 if (process.platform !== "win32") assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
 else {
-  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `(Get-Acl -LiteralPath '${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" });
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `[IO.Directory]::GetAccessControl('${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" });
+  assert.match(rights, /S-1-5-18/);
   assert.doesNotMatch(rights, /S-1-1-0\b|S-1-5-11\b|S-1-5-32-545\b/, "данные видны другим пользователям");
 }
 
@@ -27,5 +29,24 @@ const out = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), 
 assert.match(out, /http:\/\/127\.0\.0\.1:\d+/);
 assert.ok(readdirSync(join(data, "panel")).length > 0, "панель не пишет в data рядом с программой");
 assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !existsSync(join(homedir(), ".agent-console")), "данные появились в другом месте");
+// Установка с прежней раскладкой (data/agents/<движок>): настоящий переезд с остановкой и
+// подъёмом службы и панели. Агент выключен: токена у него нет.
+const marker = join(data, "liver-data.json");
+assert.equal(JSON.parse(readFileSync(marker, "utf8")).layout, 2, "новая установка — сразу по проектам");
+writeFileSync(marker, "{}");
+const work = join(homedir(), "check-project");
+mkdirSync(work, { recursive: true });
+const load = (name) => import(pathToFileURL(join(app, "console-core", name)).href);
+const { addAgent, addProject, emptyConfig, saveConfig } = await load("config.mjs");
+const { agentStateDir } = await load("paths.mjs");
+saveConfig(addAgent(addProject(emptyConfig(), { id: "demo", name: "Demo", workDir: work }), { id: "demo-bot", engine: "claude", project: "demo", enabled: false }));
+mkdirSync(agentStateDir("demo-bot"), { recursive: true });
+assert.equal(agentStateDir("demo-bot"), join(data, "agents", "claude", "demo-bot"));
+writeFileSync(join(agentStateDir("demo-bot"), "session.id"), "s-1");
+execFileSync(process.execPath, [join(app, "install", "move-to-projects.mjs"), "run"], { stdio: "inherit", timeout: 240_000, cwd: homedir() });
+assert.equal(readFileSync(join(data, "projects", "demo", "demo-bot", "session.id"), "utf8"), "s-1");
+assert.ok(!existsSync(join(data, "agents")));
+const again = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { encoding: "utf8", timeout: 90_000 });
+assert.match(again, /http:\/\/127\.0\.0\.1:\d+/, "панель после переезда отвечает");
 console.log(`ok: ${base}`);
 process.exit(0);

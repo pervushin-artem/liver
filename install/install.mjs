@@ -19,7 +19,7 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "../console-core/i18n.mjs";
-import { LIVER_MARKER, legacyDataDirs, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
+import { LIVER_MARKER, PROJECTS_LAYOUT, legacyDataDirs, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const real = (path) => { try { return realpathSync.native(path); } catch { return resolve(path); } };
@@ -147,7 +147,7 @@ export function placeLiver({ base, repo = REPO, platform = process.platform, t =
     throw error;
   }
   const marker = join(data, LIVER_MARKER);
-  if (!existsSync(marker)) writeFileSync(marker, `${JSON.stringify({ installedAt: new Date().toISOString() })}\n`);
+  if (!existsSync(marker)) writeFileSync(marker, `${JSON.stringify({ installedAt: new Date().toISOString(), layout: PROJECTS_LAYOUT })}\n`);
   return { app, leftover };
 }
 
@@ -179,6 +179,9 @@ async function main() {
     else { console.error(t("install.place.usage")); process.exit(2); }
   }
   if (process.getuid?.() === 0) throw new Error(t("install.setup.root"));
+  // Запустили из PowerShell 7: его папки модулей ломают Windows PowerShell 5.1, которым идёт
+  // установка. Без переменной 5.1 берёт свои.
+  if (process.platform === "win32") delete process.env.PSModulePath;
   const cwd = process.cwd();
   // Своя рабочая папка внутри скачанного не дала бы Windows её перенести.
   process.chdir(tmpdir());

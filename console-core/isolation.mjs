@@ -18,7 +18,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { PROJECT_READONLY_DIRS } from "../codex-bridge/sandbox-profile.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
-import { claudeChannelsRoot, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf } from "./paths.mjs";
+import { agentRoots, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf } from "./paths.mjs";
 import { claudeDenyPath, isPathWithin, pathKey } from "./platform/paths.mjs";
 
 /** Настоящий путь; несуществующий хвост — как есть. Не узнать — null. */
@@ -184,11 +184,12 @@ export function claudeDenyRules(config, agentId, { env = process.env, realPath =
   for (const file of engine.files) both(claudeDenyPath(file));
   for (const dir of engine.dirs) both(`${claudeDenyPath(dir)}/**`);
   // Токены ботов и списки «кто командует агентом» закрыты всем, свои тоже (console-core/guard.mjs).
-  for (const [root, leaf] of [
-    [claudeChannelsRoot(env), ".env"], [claudeChannelsRoot(env), "access.json"], [codexChannelsRoot(env), "agent.json"],
-    [codexChannelsRoot(env), "access.json"], [secretaryRoot(env), "secretary.json"],
+  const leaves = { claude: [".env", "access.json"], codex: ["agent.json", "access.json"] };
+  for (const [root, leaf, depth] of [
+    ...agentRoots(env).flatMap(({ engine: name, root, depth }) => leaves[name].map((leaf) => [root, leaf, depth])),
+    [secretaryRoot(env), "secretary.json", 1],
   ]) {
-    for (const path of new Set([root, realPath(root) ?? root].map((p) => claudeDenyPath(p)))) both(`${path}/*/${leaf}`);
+    for (const path of new Set([root, realPath(root) ?? root].map((p) => claudeDenyPath(p)))) both(`${path}${"/*".repeat(depth)}/${leaf}`);
   }
   return { deny: [...new Set(deny)], skipped: parts.skipped };
 }

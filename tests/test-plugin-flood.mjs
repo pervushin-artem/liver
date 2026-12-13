@@ -52,6 +52,8 @@ class GrammyError extends Error { error_code: number; parameters: any; construct
 const ERRORS: any[] = ${JSON.stringify(errors)}
 const delays: number[] = []
 let shuttingDown = false
+// Установленный плагин уже бывает дополнен архивом чата; циклу опроса он не нужен.
+const agentConsoleChat: any = undefined
 let botUsername = ''
 const realSetTimeout = setTimeout
 ;(globalThis as any).setTimeout = (fn: any, ms: number) => { delays.push(ms); return realSetTimeout(fn, 0) }

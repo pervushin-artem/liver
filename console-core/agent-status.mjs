@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { consoleHome, claudeChannelsRoot, codexChannelsRoot, secretaryRoot } from "./paths.mjs";
+import { agentStateDir, codexAgentStateDir, consoleHome, codexChannelsRoot, secretaryRoot } from "./paths.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 
@@ -267,7 +267,7 @@ export function codexRolloutEntries(lines) {
 function userProfile(env) { return env.USERPROFILE || homedir(); }
 
 function findClaudeTranscript(env, agentId) {
-  const sessionFile = join(claudeChannelsRoot(env), agentId, "session.id");
+  const sessionFile = join(agentStateDir(agentId, env), "session.id");
   if (!existsSync(sessionFile)) return null;
   const sessionId = readFileSync(sessionFile, "utf8").trim().toLowerCase();
   if (!/^[0-9a-f-]{36}$/.test(sessionId)) return null;
@@ -285,7 +285,7 @@ function findClaudeTranscript(env, agentId) {
 export { codexChannelsRoot };
 
 function findCodexRollout(env, name) {
-  const stateFile = join(codexChannelsRoot(env), name, "state", "state.json");
+  const stateFile = join(codexAgentStateDir(name, env), "state", "state.json");
   if (!existsSync(stateFile)) return null;
   let threadId;
   try { threadId = readJson(stateFile).threadId; } catch { return null; }

@@ -1,0 +1,170 @@
+// Каталоги агентов по проектам: data/projects/<проект>/<агент> (console-core/paths.mjs),
+// переезд и откат (install/move-to-projects.mjs), перенос агента в другой проект. Временный
+// профиль, служба не участвует.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { saveAgentChanges } from "../console-core/agent-place.mjs";
+import { loadConfig, removeAgent, saveConfig } from "../console-core/config.mjs";
+import { readProjection } from "../console-core/guard.mjs";
+import { claudeDenyRules } from "../console-core/isolation.mjs";
+import { agentStateDir, codexAgentStateDir, configPath, projectsRoot } from "../console-core/paths.mjs";
+import { privateRoots } from "../console-core/private-dirs.mjs";
+import { createAgent } from "../console-core/provision.mjs";
+import { launchAuthorization } from "../web-panel/auth.mjs";
+import { startServer } from "../web-panel/server.mjs";
+import { moveToProjects, planProjects, rewritePaths, rollbackProjects } from "../install/move-to-projects.mjs";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const TOKEN = `1234567890:${"A".repeat(35)}`;
+
+function profile(marker = {}) {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "liver-projects-")));
+  const env = { USERPROFILE: home, HOME: home };
+  const data = join(home, "Desktop", "Liver", "data");
+  const put = (rel, text) => { const p = join(data, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, typeof text === "string" ? text : JSON.stringify(text)); };
+  put("liver-data.json", { version: 1, ...marker });
+  for (const id of ["one", "two"]) mkdirSync(join(home, "work", id), { recursive: true });
+  mkdirSync(join(data, "panel"));
+  saveConfig({
+    version: 1, projects: ["one", "two"].map((id) => ({ id, name: id, workDir: join(home, "work", id) })),
+    agents: [
+      { id: "bot", engine: "claude", project: "one" }, { id: "bot-two", engine: "claude", project: "two" },
+      { id: "coder", engine: "codex", project: "one" },
+    ],
+  }, configPath(env));
+  return { home, env, data, put, has: (rel) => existsSync(join(data, rel)), read: (rel) => readFileSync(join(data, rel), "utf8"), done: () => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
+}
+async function withProfile(marker, fn) { const p = profile(marker); try { await fn(p); } finally { p.done(); } }
+
+function fill(p) {
+  const old = (id) => join(p.data, "agents", "claude", id);
+  p.put("agents/claude/bot/session.id", "s-1");
+  p.put("agents/claude/bot/access.json", { dmPolicy: "allowlist", allowFrom: ["1"], note: old("bot") });
+  p.put("agents/claude/bot/inbox/photo.jpg", "jpg");
+  p.put("agents/claude/bot/chat-log/1.jsonl", `${JSON.stringify({ id: 1, file: join(old("bot"), "inbox", "photo.jpg") })}\n${JSON.stringify({ id: 2, file: join(old("bot-two"), "x") })}\n`);
+  p.put("agents/claude/bot-two/session.id", "s-2");
+  p.put("agents/claude/removed/session.id", "s-3");
+  p.put("agents/claude/wake.log", "log");
+  p.put("agents/codex/coder/state/state.json", { threadId: "t", image: join(p.data, "agents", "codex", "coder", "state", "images", "a.png") });
+  p.put("agents/codex/removed/agent.json", {});
+}
+
+test("переезд: каждый агент — в папке своего проекта, содержимое то же, пути в записях новые", () => withProfile({}, (p) => {
+  fill(p);
+  assert.equal(projectsRoot(p.env), null);
+  assert.equal(agentStateDir("bot", p.env), join(p.data, "agents", "claude", "bot"));
+  moveToProjects({ env: p.env });
+  assert.equal(agentStateDir("bot", p.env), join(p.data, "projects", "one", "bot"));
+  assert.equal(agentStateDir("bot-two", p.env), join(p.data, "projects", "two", "bot-two"));
+  assert.equal(codexAgentStateDir("coder", p.env), join(p.data, "projects", "one", "coder"));
+  assert.equal(p.read("projects/one/bot/session.id"), "s-1");
+  const lines = p.read("projects/one/bot/chat-log/1.jsonl").trim().split("\n").map((l) => JSON.parse(l).file);
+  assert.equal(readFileSync(lines[0], "utf8"), "jpg", "вложение из архива чата открывается");
+  assert.equal(lines[1], join(p.data, "projects", "two", "bot-two", "x"), "id с общим началом не перепутан");
+  assert.equal(JSON.parse(p.read("projects/one/coder/state/state.json")).image, join(p.data, "projects", "one", "coder", "state", "images", "a.png"));
+  assert.match(JSON.parse(p.read("projects/one/bot/access.json")).note, /agents/, "подписанный список доступа не переписывается");
+  assert.ok(p.has("projects/_outside/removed/session.id") && p.has("projects/_outside/removed_codex/agent.json"), "убранные из реестра не потеряны");
+  assert.ok(p.has("panel/wake.log") && !p.has("agents"), "прежней папки не осталось");
+  assert.match(planProjects({ env: p.env }).problems.join(), /уже разложены/);
+
+  writeFileSync(join(agentStateDir("bot", p.env), "session.id"), "s-new");
+  rollbackProjects({ env: p.env });
+  assert.equal(projectsRoot(p.env), null);
+  assert.equal(p.read("agents/claude/bot/session.id"), "s-new", "откат — с нынешними данными");
+  assert.ok(p.has("agents/codex/coder/state/state.json") && p.has("agents/codex/removed/agent.json") && p.has("agents/claude/removed/session.id") && !p.has("projects"));
+  assert.match(p.read("agents/claude/bot/chat-log/1.jsonl"), /agents.+claude.+photo/);
+}));
+
+test("сбой посреди переезда — всё на прежних местах", () => withProfile({}, (p) => {
+  fill(p);
+  const before = p.read("agents/claude/bot/chat-log/1.jsonl");
+  assert.throws(() => moveToProjects({ env: p.env, finish: () => { throw new Error("сбой"); } }), /сбой/);
+  assert.equal(projectsRoot(p.env), null);
+  assert.equal(p.read("agents/claude/bot/chat-log/1.jsonl"), before);
+  assert.ok(p.has("agents/codex/coder/state/state.json") && !p.has("projects/one/bot"));
+  p.put("projects/one/bot/x", "чужое");
+  assert.throws(() => moveToProjects({ env: p.env }), /уже есть/);
+  assert.ok(p.has("agents/claude/bot/session.id"));
+}));
+
+test("пути: удвоенные, прямые черты; похожее имя не задето", () => {
+  const pairs = [["C:\\d\\agents\\claude\\bot", "C:\\d\\projects\\one\\bot"]];
+  assert.equal(rewritePaths('{"a":"C:\\\\d\\\\agents\\\\claude\\\\bot\\\\x","b":"C:/d/agents/claude/bot/y","c":"C:/d/agents/claude/bot-two/y"}', pairs),
+    '{"a":"C:\\\\d\\\\projects\\\\one\\\\bot\\\\x","b":"C:/d/projects/one/bot/y","c":"C:/d/agents/claude/bot-two/y"}');
+});
+
+test("новый агент — сразу в папке проекта; смена проекта переносит каталог; вернули убранного — он находит своё", () => withProfile({ layout: 2 }, (p) => {
+  const make = (id, project) => createAgent({ id, engine: "claude", project, token: TOKEN, allowedUsers: ["42"], prompt: "роль" }, { env: p.env });
+  assert.equal(make("fresh", "one").stateDir, join(p.data, "projects", "one", "fresh"));
+  assert.deepEqual(readProjection("claude", "fresh", { env: p.env }).projection.allowFrom, ["42"], "сверка доступа смотрит в ту же папку");
+  saveAgentChanges(loadConfig(configPath(p.env)), "fresh", { project: "two" }, { env: p.env });
+  assert.equal(loadConfig(configPath(p.env)).agents.find((a) => a.id === "fresh").project, "two");
+  assert.equal(agentStateDir("fresh", p.env), join(p.data, "projects", "two", "fresh"));
+  assert.ok(p.has("projects/two/fresh/.env") && !p.has("projects/one/fresh"));
+  // Место занято — реестр не меняется.
+  p.put("projects/one/fresh/x", "чужое");
+  assert.throws(() => saveAgentChanges(loadConfig(configPath(p.env)), "fresh", { project: "one" }, { env: p.env }), /занято/i);
+  assert.equal(loadConfig(configPath(p.env)).agents.find((a) => a.id === "fresh").project, "two");
+  rmSync(join(p.data, "projects", "one", "fresh"), { recursive: true });
+  p.put("projects/two/fresh/session.id", "s-9");
+  saveConfig(removeAgent(loadConfig(configPath(p.env)), "fresh"), configPath(p.env));
+  make("fresh", "one");
+  assert.equal(p.read("projects/one/fresh/session.id"), "s-9");
+}));
+
+test("запреты и закрытые каталоги охватывают папки всех проектов", () => withProfile({ layout: 2 }, (p) => {
+  const { deny } = claudeDenyRules(loadConfig(configPath(p.env)), "bot", { env: p.env });
+  for (const leaf of [".env", "access.json", "agent.json"]) assert.ok(deny.some((r) => r.startsWith("Read(") && r.endsWith(`/data/projects/*/*/${leaf})`)), leaf);
+  assert.ok(deny.some((r) => r.endsWith("/projects/two/bot-two/**)")), "чужой проект закрыт целиком");
+  assert.ok(!deny.some((r) => r.endsWith("/projects/one/coder/**)")), "свой проект — как прежде");
+  assert.ok(privateRoots(p.env).includes(join(p.data, "projects")));
+}));
+
+test("кнопка в панели: предлагается только прежней раскладке, запускает переезд один раз", () => withProfile({}, async (p) => {
+  fill(p);
+  let started = 0;
+  const secret = "s".repeat(43);
+  const { server, port } = await startServer({ env: p.env, port: 0, secret, startProjectsMove: () => { started++; } });
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const { url } = await (await fetch(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } })).json();
+    const enter = await fetch(url, { redirect: "manual" });
+    const headers = { Cookie: enter.headers.get("set-cookie").split(";")[0], "X-CSRF-Token": enter.headers.get("location").split("#k=")[1], Origin: base, "Content-Type": "application/json" };
+    const call = async (method) => { const r = await fetch(`${base}/api/layout`, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) }); return [r.status, await r.json()]; };
+    assert.equal((await fetch(`${base}/api/layout`)).status, 401);
+    const [, view] = await call("GET");
+    assert.deepEqual([view.available, view.agents, view.problems, view.moving, view.error], [true, 5, [], false, ""]);
+    p.put("projects/one/bot/x", "чужое");
+    assert.equal((await call("POST"))[0], 409, "место занято — не запускается");
+    rmSync(join(p.data, "projects"), { recursive: true });
+    assert.equal((await call("POST"))[0], 200);
+    assert.equal((await call("POST"))[0], 409, "второй раз — нет");
+    assert.equal(started, 1);
+    p.put("panel/projects-move.json", { ok: false, error: "папка занята" });
+    assert.equal((await call("GET"))[1].error, "папка занята");
+    moveToProjects({ env: p.env });
+    assert.deepEqual((await call("GET"))[1], { available: false }, "разложено — карточки нет");
+  } finally { server.close(); server.closeAllConnections?.(); }
+}));
+
+test("PowerShell называет те же места и те же запреты", { skip: process.platform === "win32" ? false : "только Windows" }, () => withProfile({ layout: 2 }, (p) => {
+  const env = { ...process.env, ...p.env };
+  for (const name of Object.keys(env)) if (/^AGENT_CONSOLE_(HOME|CLAUDE_CHANNELS|CODEX_CHANNELS|SECRETARY_HOME)$/.test(name)) delete env[name];
+  const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; . '${join(ROOT, "panel", "agent-config.ps1")}'; $c = Read-AgentConsoleConfig; ConvertTo-Json -Compress -Depth 4 @{ bot = (Get-ClaudeAgentStateDir 'bot'); two = (Get-AgentStateDir $c.Agents[1]); coder = (Get-CodexAgentStateDir 'coder'); none = (Get-ClaudeAgentStateDir 'none'); deny = @((Get-ProjectIsolationRules $c 'bot').Deny) }`;
+  const ps = JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { env, encoding: "utf8" }));
+  assert.equal(ps.bot, agentStateDir("bot", p.env));
+  assert.equal(ps.two, agentStateDir("bot-two", p.env));
+  assert.equal(ps.coder, codexAgentStateDir("coder", p.env));
+  assert.equal(ps.none, agentStateDir("none", p.env));
+  const node = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { claudeDenyRules } from ${JSON.stringify(pathToFileURL(join(ROOT, "console-core", "isolation.mjs")).href)};
+    import { loadConfig } from ${JSON.stringify(pathToFileURL(join(ROOT, "console-core", "config.mjs")).href)};
+    process.stdout.write(JSON.stringify(claudeDenyRules(loadConfig(), "bot").deny));`], { env, encoding: "utf8" });
+  assert.deepEqual([...ps.deny].sort(), JSON.parse(node).sort());
+}));

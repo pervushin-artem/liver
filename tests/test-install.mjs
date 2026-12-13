@@ -91,7 +91,7 @@ test("новая папка Liver закрыта от других пользо�
   if (process.platform !== "win32") { assert.equal(statSync(base).mode & 0o777, 0o700); return; }
   // Вне профиля (здесь профилем названа другая папка) — настоящий icacls: ни наследования, ни «Все».
   closeFromOthers(base, { home: join(dir, "profile") });
-  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `$a = Get-Acl -LiteralPath '${base}'; $a.AreAccessRulesProtected; $a.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" }).trim().split(/\r?\n/);
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `$a = [IO.Directory]::GetAccessControl('${base}'); $a.AreAccessRulesProtected; $a.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" }).trim().split(/\r?\n/);
   assert.equal(rights.shift(), "True");
   assert.equal(new Set(rights).size, 3, rights.join());
   assert.ok(rights.every((sid) => sid === "S-1-5-18" || sid === "S-1-5-32-544" || sid.startsWith("S-1-5-21-")), rights.join());

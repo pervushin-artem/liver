@@ -21,7 +21,8 @@ import { addAgent, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, load
 import { accessPath, writeAccess } from "./access.mjs";
 import { idProblem, normalizeUserId } from "./ids.mjs";
 import { stripBom } from "./fsutil.mjs";
-import { codexChannelsRoot, configPath } from "./paths.mjs";
+import { moveAgentDir } from "./agent-place.mjs";
+import { codexChannelsRoot, configPath, stateDirOf } from "./paths.mjs";
 import { carryCodexApproval } from "./guard.mjs";
 import { messageOf, TextError, translator } from "./i18n.mjs";
 
@@ -158,6 +159,9 @@ export function applyCodexImport(plan, { env = process.env, path = configPath(en
   for (const item of added) {
     if (item.prompt) writePrompt(config, item.id, item.prompt, env);
     if (item.access) writeAccess(item.dir, item.access);
+    // Агент встаёт в папку своего проекта (при прежней раскладке место то же).
+    const place = stateDirOf(config.agents.find((a) => a.id === item.id), env);
+    if (place !== item.dir) { moveAgentDir(item.dir, place); item.dir = place; }
   }
   const saved = saveConfig(config, path);
   // Одобренный владельцем список прежней схемы — на новый access.json, если это

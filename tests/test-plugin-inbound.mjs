@@ -169,6 +169,7 @@ const access = ${JSON.stringify(access)}
 const loadAccess = () => access
 const saveAccess = () => {}
 const randomBytes = () => ({ toString: () => 'abc123' })
+const agentConsoleChat: any = undefined // архив чата уже бывает в установленном плагине
 const out: any[] = []
 const replies: string[] = []
 const mcp = { notification: async (n: any) => { out.push(n) } }

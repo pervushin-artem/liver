@@ -13,7 +13,8 @@ import { hasCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { hasBotToken, isPlausibleBotToken, writeBotToken } from "./envfile.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { normalizeUserId } from "./ids.mjs";
-import { agentStateDir, codexAgentStateDir, configPath } from "./paths.mjs";
+import { placeNewAgent } from "./agent-place.mjs";
+import { agentStateDir, configPath } from "./paths.mjs";
 
 /** Без 2FA список пишется прямо. При 2FA панель передаёт changeAccessApproved: посчитать,
  *  сверить, записать и подписать одно и то же, не перечитывая файл (L2, 01.12.2026). */
@@ -35,7 +36,7 @@ export function createClaudeAgent(input, { env = process.env, path = configPath(
   const project = next.projects.find((p) => p.id === input.project);
   const allowed = (input.allowedUsers ?? []).map(normalizeUserId);
   const token = String(input.token ?? "").trim();
-  const stateDir = agentStateDir(input.id, env);
+  const stateDir = placeNewAgent(next.agents.find((a) => a.id === input.id), env);
   if (token && !isPlausibleBotToken(token)) throw new TextError("registry.provision.bad_token");
   if (!token && !hasBotToken(stateDir)) throw new TextError("registry.provision.need_token");
 
@@ -66,7 +67,7 @@ export function createCodexAgent(input, { env = process.env, path = configPath(e
 
   const next = addAgent(config, { ...input, engine: "codex" });
   const project = next.projects.find((p) => p.id === input.project);
-  const stateDir = codexAgentStateDir(input.id, env);
+  const stateDir = placeNewAgent(next.agents.find((a) => a.id === input.id), env);
   const token = String(input.token ?? "").trim();
   if (token && !isPlausibleBotToken(token)) throw new TextError("registry.provision.bad_token");
   if (!token && !hasCodexToken(stateDir, { env })) throw new TextError("registry.provision.need_token");

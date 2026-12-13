@@ -96,7 +96,8 @@ $secretaryRoot = Get-SecretaryRoot
 $secretaryLauncher = Join-Path $repoRoot 'agents\secretary\launch.ps1'
 $claudeLauncher = Join-Path $repoRoot 'agents\claude\launch.ps1'
 $wakeScript = Join-Path $PSScriptRoot 'wake-agent.ps1'
-$wakeLog = Join-Path $claudeRoot 'wake.log'
+$projectsRoot = Get-ProjectsRoot
+$wakeLog = Join-Path $(if ($projectsRoot) { Get-AgentConsoleHome } else { $claudeRoot }) 'wake.log'
 $agentWindowName = 'AgentConsole'
 $claudeProjectsRoot = Join-Path $env:USERPROFILE '.claude\projects'
 # Сколько после запуска агент считается «запускается», а не «закрыт»/«спит».
@@ -959,7 +960,7 @@ $startupCodex = @($(if (-not $Once) { $codexBots | Where-Object { $_.Enabled } }
 $startupSecretaries = @($(if (-not $Once) { $secretaryBots | Where-Object { -not (Test-SecretaryOperatorStop $_.Dir) } }))
 $startupCandidates = @()
 foreach ($bot in $startupClaude) {
-    $dir = Join-Path $claudeRoot $bot.Dir
+    $dir = Get-ClaudeAgentStateDir $bot.Dir
     if (-not (Test-Path -LiteralPath (Get-ClaudeLauncher $bot.Dir))) { continue }
     if ((Get-ClaudeBotProcess $dir) -or (Test-AgentInstanceLockHeld $dir)) { continue }
     $startupCandidates += [pscustomobject]@{ Kind = 'Claude'; Bot = $bot }
@@ -992,7 +993,7 @@ if ($startupNotice -and -not $Once) { Write-Host $startupNotice -ForegroundColor
 
 $launchedClaude = @()
 foreach ($bot in $startupClaude) {
-    $dir = Join-Path $claudeRoot $bot.Dir
+    $dir = Get-ClaudeAgentStateDir $bot.Dir
     $launcher = Get-ClaudeLauncher $bot.Dir
     if (-not (Test-Path -LiteralPath $launcher)) {
         Write-Host (Get-StartupLine 'no_launcher' 'Claude' $bot.Dir $bot.Role) -ForegroundColor Red
@@ -1046,7 +1047,7 @@ else {
     $deadline = (Get-Date).AddSeconds(120)
     do {
         $pendingClaude = @($launchedClaude | Where-Object {
-            -not (Get-ClaudeBotProcess (Join-Path $claudeRoot $_.Dir))
+            -not (Get-ClaudeBotProcess (Get-ClaudeAgentStateDir $_.Dir))
         })
         $pendingCodex = @($launchedCodex | Where-Object {
             -not (Get-CodexBotProcess $_.Dir)
@@ -1444,7 +1445,7 @@ function Get-AgentStatusRows {
     $childIndex = Get-ProcessChildIndex $memorySnapshot.ById
     if (-not $Once) { Update-BotsFromRegistry }
     foreach ($bot in $script:claudeBots) {
-        $dir = Join-Path $claudeRoot $bot.Dir
+        $dir = Get-ClaudeAgentStateDir $bot.Dir
         $info = Get-ClaudeAgentInfo $dir
         $process = $(if ($info.Primary) { $info.Primary.Process } else { $null })
         $modelId = Get-ClaudeConfiguredModel $dir $bot.DefaultModel
@@ -2285,8 +2286,8 @@ $codexPidWatcher = $null
 
 Clear-Host
 try {
-    $claudePidWatcher = New-PidFileWatcher $claudeRoot 'bot.pid' 'Claude'
-    $codexPidWatcher = New-PidFileWatcher $codexRoot 'bridge.pid' 'Codex'
+    $claudePidWatcher = New-PidFileWatcher $(if ($projectsRoot) { $projectsRoot } else { $claudeRoot }) 'bot.pid' 'Claude'
+    $codexPidWatcher = New-PidFileWatcher $(if ($projectsRoot) { $projectsRoot } else { $codexRoot }) 'bridge.pid' 'Codex'
     Set-AgentProcessSubscriptions $rows
     Show-InteractiveDashboard $rows $selectedIndex $notice
 

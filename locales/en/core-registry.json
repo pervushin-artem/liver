@@ -1,4 +1,6 @@
 {
+  "registry.place.busy": "The place is taken: {path}. Remove or rename that folder.",
+  "registry.place.locked": "The agent folder is in use ({error}): {path}. Stop the agent and try again.",
   "_comment": "Core (console-core): registry, access, ids, tokens, supervisor, accounts, usage, agent log, role template.",
   "registry.routing.not_object": "chatRouting must be an object",
   "registry.routing.unknown_mode": "unknown chat mode {mode}",

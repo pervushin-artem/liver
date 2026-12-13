@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
-import { claudeChannelsRoot, codexChannelsRoot, configPath, consoleHome, secretaryRoot, stateDirOf } from "./paths.mjs";
+import { agentRoots, configPath, consoleHome, secretaryRoot, stateDirOf } from "./paths.mjs";
 
 const ID = /^[0-9a-f-]{16,64}$/i;
 
@@ -107,10 +107,11 @@ export async function diskUsage({ env = process.env, now = Date.now } = {}) {
   const home = env.USERPROFILE || homedir();
   const claudeProjects = join(String(env.CLAUDE_CONFIG_DIR ?? "").trim() || join(home, ".claude"), "projects");
   const codexSessions = join(String(env.CODEX_HOME ?? "").trim() || join(home, ".codex"), "sessions");
+  const [place] = agentRoots(env);
   const roots = [
     { id: "console", path: consoleHome(env) },
-    { id: "claude-agents", path: claudeChannelsRoot(env) },
-    { id: "codex-agents", path: codexChannelsRoot(env) },
+    ...(place.depth === 2 ? [{ id: "agents", path: place.root }]
+      : agentRoots(env).map((r) => ({ id: `${r.engine}-agents`, path: r.root }))),
     { id: "secretary", path: secretaryRoot(env) },
     { id: "claude-transcripts", path: claudeProjects },
     { id: "codex-transcripts", path: codexSessions },

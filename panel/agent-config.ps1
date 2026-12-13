@@ -37,12 +37,26 @@ function Get-AgentConsoleConfigPath { return (Join-Path (Get-AgentConsoleHome) '
 
 # Каталоги состояния. Переменные AGENT_CONSOLE_* нужны тестам и прогону -Once:
 # проверка обязана работать на временных каталогах и не трогать живое.
+# Агенты, разложенные по проектам (projectsRoot в console-core\paths.mjs): data\projects\<проект>\<агент>,
+# если метка говорит layout: 2; иначе $null. Метка не читается — исключение, а не прежнее место.
+function Get-ProjectsRoot {
+    $root = Get-LiverDataRoot
+    if (-not $root) { return $null }
+    $marker = Join-Path $root 'liver-data.json'
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return $null }
+    if ([string](Read-Utf8Text $marker | ConvertFrom-Json).layout -ne '2') { return $null }
+    return (Join-Path $root 'projects')
+}
 function Get-ClaudeChannelsRoot {
     if ($env:AGENT_CONSOLE_CLAUDE_CHANNELS) { return [IO.Path]::GetFullPath($env:AGENT_CONSOLE_CLAUDE_CHANNELS) }
+    $projects = Get-ProjectsRoot
+    if ($projects) { return (Join-Path $projects '_outside') }
     return (Get-AgentDataDir 'claude')
 }
 function Get-CodexChannelsRoot {
     if ($env:AGENT_CONSOLE_CODEX_CHANNELS) { return [IO.Path]::GetFullPath($env:AGENT_CONSOLE_CODEX_CHANNELS) }
+    $projects = Get-ProjectsRoot
+    if ($projects) { return (Join-Path $projects '_outside') }
     return (Get-AgentDataDir 'codex')
 }
 function Get-SecretaryRoot {
@@ -134,13 +148,46 @@ function Resolve-AgentConsolePath([string]$Path) {
     return [IO.Path]::GetFullPath((Join-Path (Get-AgentConsoleHome) $Path))
 }
 
-function Get-ClaudeAgentStateDir([string]$AgentId) { return (Join-Path (Get-ClaudeChannelsRoot) $AgentId) }
-function Get-CodexAgentStateDir([string]$AgentId) { return (Join-Path (Get-CodexChannelsRoot) $AgentId) }
+# Корни каталогов агентов и глубина каталога агента в каждом (agentRoots в console-core).
+function Get-AgentRoots {
+    $projects = Get-ProjectsRoot
+    foreach ($source in @(@('claude', $env:AGENT_CONSOLE_CLAUDE_CHANNELS, (Get-ClaudeChannelsRoot)), @('codex', $env:AGENT_CONSOLE_CODEX_CHANNELS, (Get-CodexChannelsRoot)))) {
+        if ($projects -and -not $source[1]) { [pscustomobject]@{ Engine = $source[0]; Root = $projects; Depth = 2 } }
+        else { [pscustomobject]@{ Engine = $source[0]; Root = $source[2]; Depth = 1 } }
+    }
+}
+
+# Проект агента по реестру; разобранный реестр помнится, пока файл не изменился: место агента
+# спрашивают на каждом проходе службы.
+$script:agentProjects = @{ Stamp = ''; Map = @{} }
+function Get-RegisteredAgentProject([string]$AgentId) {
+    $path = Get-AgentConsoleConfigPath
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    $file = Get-Item -LiteralPath $path -Force
+    $stamp = '{0}|{1}|{2}' -f $path, $file.LastWriteTimeUtc.Ticks, $file.Length
+    if ($script:agentProjects.Stamp -ne $stamp) {
+        $map = @{}
+        foreach ($agent in @((Read-AgentConsoleConfig $path).Agents)) { $map[$agent.Id] = $agent.Project }
+        $script:agentProjects = @{ Stamp = $stamp; Map = $map }
+    }
+    return [string]$script:agentProjects.Map[$AgentId]
+}
+
+function Get-AgentStateDirIn([string]$Engine, [string]$AgentId, [string]$Project = '') {
+    $override = $(if ($Engine -eq 'codex') { $env:AGENT_CONSOLE_CODEX_CHANNELS } else { $env:AGENT_CONSOLE_CLAUDE_CHANNELS })
+    $projects = $(if ($override) { $null } else { Get-ProjectsRoot })
+    if ($projects) {
+        if (-not $Project) { $Project = Get-RegisteredAgentProject $AgentId }
+        if ($Project) { return (Join-Path (Join-Path $projects $Project) $AgentId) }
+    }
+    return (Join-Path $(if ($Engine -eq 'codex') { Get-CodexChannelsRoot } else { Get-ClaudeChannelsRoot }) $AgentId)
+}
+function Get-ClaudeAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'claude' $AgentId) }
+function Get-CodexAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'codex' $AgentId) }
 
 # Каталог состояния агента реестра — по его движку (как stateDirOf в console-core).
 function Get-AgentStateDir($Agent) {
-    if ($Agent.Engine -eq 'codex') { return (Get-CodexAgentStateDir $Agent.Id) }
-    return (Get-ClaudeAgentStateDir $Agent.Id)
+    return (Get-AgentStateDirIn $(if ($Agent.Engine -eq 'codex') { 'codex' } else { 'claude' }) $Agent.Id $Agent.Project)
 }
 
 function Get-CodexHome {
@@ -412,13 +459,12 @@ function Get-ProjectIsolationRules($Config, [string]$AgentId) {
     # access.json по просьбе из чата; запрет делает это невозможным для его
     # инструментов, а правку в обход лаунчер увидит и откатит (console-core\guard.mjs).
     # У агентов Codex реестра список — access.json их каталога, у старой схемы — agent.json.
-    foreach ($source in @(
-        @{ Root = (Get-ClaudeChannelsRoot); Leaf = '.env' },
-        @{ Root = (Get-ClaudeChannelsRoot); Leaf = 'access.json' },
-        @{ Root = (Get-CodexChannelsRoot); Leaf = 'agent.json' },
-        @{ Root = (Get-CodexChannelsRoot); Leaf = 'access.json' },
-        @{ Root = (Get-SecretaryRoot); Leaf = 'secretary.json' })) {
-        $parent = ConvertTo-ClaudeRulePath $source.Root
+    $leaves = @{ claude = @('.env', 'access.json'); codex = @('agent.json', 'access.json') }
+    $sources = @(foreach ($place in @(Get-AgentRoots)) { foreach ($leaf in $leaves[$place.Engine]) { @{ Root = $place.Root; Leaf = $leaf; Depth = $place.Depth } } })
+    $sources += @{ Root = (Get-SecretaryRoot); Leaf = 'secretary.json'; Depth = 1 }
+    foreach ($source in $sources) {
+        # Последний «/*» добавляет формат ниже.
+        $parent = (ConvertTo-ClaudeRulePath $source.Root) + ('/*' * ($source.Depth - 1))
         foreach ($tool in @('Read', 'Edit')) { $deny.Add(('{0}({1}/*/{2})' -f $tool, $parent, $source.Leaf)) }
     }
     # Без повторов (как Set в isolation.mjs): каталог секретаря бывает и чужим, и «всегда».

@@ -15,7 +15,7 @@
 // прежние места. Явные переменные AGENT_CONSOLE_* сильнее обоих. Зеркало для PowerShell —
 // Get-LiverDataRoot в panel/agent-config.ps1 (и Get-PanelI18nHome в panel/i18n.ps1).
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,29 +102,81 @@ export function configPath(env = process.env) {
   return join(consoleHome(env), "config.json");
 }
 
-export function claudeChannelsRoot(env = process.env) {
-  const override = String(env.AGENT_CONSOLE_CLAUDE_CHANNELS ?? "").trim();
-  return resolve(override || dataDir(env, "claude"));
+// Каталоги агентов по проектам (просьба владельца 13.12.2026: «зайти в проект, к которому
+// агент относится»): data/projects/<проект>/<агент>, движок в пути не участвует — id в реестре
+// общие. Действует, если метка говорит layout: 2: её пишет установщик и последним шагом —
+// переезд (install/move-to-projects.mjs). Прежнее место — data/agents/<движок>/<агент>.
+// Зеркало для PowerShell — Get-ProjectsRoot в panel/agent-config.ps1.
+export const PROJECTS_LAYOUT = 2;
+/** Каталоги агентов, которых нет в реестре (Codex старой схемы): id проекта с «_» не бывает. */
+export const OUTSIDE_PROJECT = "_outside";
+
+const parsed = new Map();
+/** JSON с памятью до изменения файла: место агента спрашивают на каждом проходе службы. */
+function readJsonOnce(path) {
+  const { mtimeMs, size, ino } = statSync(path);
+  const stamp = `${mtimeMs}:${size}:${ino}`;
+  const known = parsed.get(path);
+  if (known?.stamp === stamp) return known.value;
+  const value = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+  parsed.set(path, { stamp, value });
+  return value;
+}
+
+/** data/projects, если агенты разложены по проектам, иначе null. */
+export function projectsRoot(env = process.env) {
+  const root = liverDataRoot(env);
+  return root && Number(readJsonOnce(join(root, LIVER_MARKER))?.layout) === PROJECTS_LAYOUT ? join(root, "projects") : null;
+}
+
+// Реестр не читается — исключение: назвать в ответ другую папку значило бы показать агента без
+// токена и списка доступа.
+function registeredProject(agentId, env) {
+  const path = configPath(env);
+  if (!existsSync(path)) return "";
+  return String(readJsonOnce(path)?.agents?.find((a) => a?.id === agentId)?.project ?? "");
+}
+
+const CHANNELS = { claude: "AGENT_CONSOLE_CLAUDE_CHANNELS", codex: "AGENT_CONSOLE_CODEX_CHANNELS" };
+const channelsOverride = (env, engine) => String(env[CHANNELS[engine]] ?? "").trim();
+
+function channelsRoot(env, engine) {
+  const override = channelsOverride(env, engine);
+  if (override) return resolve(override);
+  const projects = projectsRoot(env);
+  return projects ? join(projects, OUTSIDE_PROJECT) : resolve(dataDir(env, engine));
+}
+
+function stateDir(engine, agentId, env, project) {
+  const projects = channelsOverride(env, engine) ? null : projectsRoot(env);
+  const owner = projects ? project || registeredProject(agentId, env) : "";
+  return projects && owner ? join(projects, owner, agentId) : join(channelsRoot(env, engine), agentId);
+}
+
+/** Каталоги агентов Claude вне проектов: при раскладке по проектам — projects/_outside. */
+export const claudeChannelsRoot = (env = process.env) => channelsRoot(env, "claude");
+export const codexChannelsRoot = (env = process.env) => channelsRoot(env, "codex");
+
+/** Корни, внутри которых лежат каталоги агентов, и глубина каталога агента в каждом. */
+export function agentRoots(env = process.env) {
+  const projects = projectsRoot(env);
+  return ["claude", "codex"].map((engine) => (projects && !channelsOverride(env, engine)
+    ? { engine, root: projects, depth: 2 } : { engine, root: channelsRoot(env, engine), depth: 1 }));
 }
 
 /** Каталог состояния Claude-агента: токен, access.json, session.id, model.txt. */
-export function agentStateDir(agentId, env = process.env) {
-  return join(claudeChannelsRoot(env), agentId);
-}
-
-export function codexChannelsRoot(env = process.env) {
-  const override = String(env.AGENT_CONSOLE_CODEX_CHANNELS ?? "").trim();
-  return resolve(override || dataDir(env, "codex"));
+export function agentStateDir(agentId, env = process.env, project = "") {
+  return stateDir("claude", agentId, env, project);
 }
 
 /** Каталог состояния агента Codex: token.dpapi, access.json, state\ моста. */
-export function codexAgentStateDir(agentId, env = process.env) {
-  return join(codexChannelsRoot(env), agentId);
+export function codexAgentStateDir(agentId, env = process.env, project = "") {
+  return stateDir("codex", agentId, env, project);
 }
 
 /** Каталог состояния агента любого движка. */
 export function stateDirOf(agent, env = process.env) {
-  return agent?.engine === "codex" ? codexAgentStateDir(agent.id, env) : agentStateDir(agent.id, env);
+  return stateDir(agent?.engine === "codex" ? "codex" : "claude", agent.id, env, agent.project);
 }
 
 /** Домашняя папка самого Codex (config.toml, models_cache.json). */
