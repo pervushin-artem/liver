@@ -85,7 +85,9 @@ const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0
 test("настоящий плагин: вставка одна, повтор ничего не меняет, CRLF цел, без якоря не трогается, bun разбирает", { skip: !installed ? "плагин не установлен" : false }, () => withDir((dir) => {
   const base = [applyReplyPatch, applyCaptionPatch, applyVideoPatch].reduce((text, apply) => apply(text).text, readFileSync(installed, "utf8"));
   const { text, state } = applyNotePatch(base);
-  assert.ok(["patched", "already"].includes(state), state);
+  assert.ok(["patched", "updated", "already"].includes(state), state);
+  assert.equal(text.split("even if the reply tool description you see does not list").length, 2, "сказано и в указаниях: описание в продолженном разговоре старое");
+  assert.doesNotMatch(text, /videonote v1/);
   assert.equal(text.split(NOTE_MARK).length, 2);
   assert.match(text, /enum: \['video', 'file', 'both', 'note'\]/);
   assert.match(text, /sendVideoNote\(chat_id/);
@@ -101,3 +103,8 @@ test("настоящий плагин: вставка одна, повтор н�
   writeFileSync(join(dir, "server.ts"), text);
   execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { stdio: "ignore" });
 }));
+
+test("канал чатов говорит о кружке и в указаниях сервера", () => {
+  const source = readFileSync(new URL("../claude-router/chat-mcp.mjs", import.meta.url), "utf8");
+  assert.ok(/instructions: INSTRUCTIONS/.test(source) && /const INSTRUCTIONS = .*video: "note"/.test(source));
+});

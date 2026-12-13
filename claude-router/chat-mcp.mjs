@@ -22,6 +22,9 @@ if (!PIPE || !SECRET) {
   process.exit(1);
 }
 
+// Продолженный разговор видит описания инструментов такими, какими они были при его начале;
+// указания сервера приходят заново при каждом подключении — новое говорится и здесь.
+const INSTRUCTIONS = 'Кружок (видеосообщение): reply с video: "note" и роликом в files — панель обрежет его до квадрата и перекодирует; до 60 секунд, text можно пустой. Работает, даже если в описании reply значения note не видно.';
 const FORMAT = { type: "string", enum: ["text", "markdownv2"], description: "text (по умолчанию) или markdownv2 — тогда спецсимволы экранирует вызывающий" };
 const TOOLS = [
   {
@@ -147,7 +150,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
   if (msg.method === "initialize") {
-    return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "chat", version: "1.0.0" } } });
+    return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "chat", version: "1.0.0" }, instructions: INSTRUCTIONS } });
   }
   if (msg.method === "tools/list") return send({ jsonrpc: "2.0", id: msg.id, result: { tools: TOOLS } });
   if (msg.method === "tools/call") {

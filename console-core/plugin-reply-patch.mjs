@@ -619,12 +619,21 @@ export function applyVideoPatch(source) {
 // до первого сообщения: сбой (длиннее минуты, нет ffmpeg) — ошибка агенту, в чат не ушло
 // ничего. Подписи у кружка в Telegram нет, поэтому текст уходит отдельным сообщением.
 // Якоря — из правок подписи и видео, поэтому идёт после них; все якоря или ничего.
-export const NOTE_MARK = "agent-console: videonote v1";
+// v2: о кружке сказано и в указаниях сервера (instructions). Продолженный разговор видит
+// описания инструментов такими, какими они были при его начале (13.12.2026: плагин отдавал
+// video: note, а агент после перезапуска видел три прежних значения), указания же приходят
+// заново при каждом подключении. Вызов с новым значением плагин принимает в любом случае.
+export const NOTE_MARK = "agent-console: videonote v2";
+const NOTE_V1_MARK = "agent-console: videonote v1";
+const NOTE_V1_TO_V2 = [
+  [NOTE_V1_MARK, NOTE_MARK],
+  ["'reply accepts file paths (files: [\"/abs/path.png\"]) for attachments. ", "'reply accepts file paths (files: [\"/abs/path.png\"]) for attachments. To send a clip as a round video message (video note, «кружок»), pass video: \"note\" with the clip in files: the panel crops and re-encodes it, up to 60 seconds, text may be empty. This works even if the reply tool description you see does not list \"note\". "],
+];
 const NOTE_EXT_LIST = `[${NOTE_EXTS.map((ext) => `'${ext}'`).join(", ")}]`;
 const NOTE_EDITS = [
   ["enum: ['video', 'file', 'both'],", "enum: ['video', 'file', 'both', 'note'],"],
   ["(watch now and keep the original).\"", "(watch now and keep the original); 'note' sends a round video message (video note, «кружок»): the panel crops the clip to a centered square and re-encodes it, and a clip the person sent you (.mp4, .mov, .webm, .gif) works too. Up to 60 seconds - cut or split a longer clip first. A round video has no caption: text goes as a separate message and may be empty.\""],
-  ["        const captionFirst = files.length > 0 && text.trim() !== '' && text.length <= 1024\n", `        // ${NOTE_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+  ["        const captionFirst = files.length > 0 && text.trim() !== '' && text.length <= 1024\n", `        // ${NOTE_V1_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
         const agentConsoleNotes = new Map<string, { bytes: Buffer; length: number; duration: number }>()
         if (args.video === 'note') {
           const script = process.env.AGENT_CONSOLE_VIDEO_NOTE_SCRIPT
@@ -661,12 +670,13 @@ export function applyNotePatch(source) {
   if (source.includes(NOTE_MARK)) return { text: source, state: "already" };
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
   let out = source;
-  for (const [from, to] of NOTE_EDITS) {
+  const update = source.includes(NOTE_V1_MARK);
+  for (const [from, to] of update ? NOTE_V1_TO_V2 : [...NOTE_EDITS, ...NOTE_V1_TO_V2]) {
     const parts = out.split(from.replaceAll("\n", eol));
     if (parts.length !== 2) return { text: source, state: "no-anchor" };
     out = parts.join(to.replaceAll("\n", eol));
   }
-  return { text: out, state: "patched" };
+  return { text: out, state: update ? "updated" : "patched" };
 }
 
 // --- Альбом --------------------------------------------------------------------
