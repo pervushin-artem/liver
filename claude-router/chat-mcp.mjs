@@ -14,6 +14,7 @@ import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 
 import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES } from "../console-core/chat-log.mjs";
+import { ALWAYS_LOAD_TOOLS } from "../console-core/plugin-reply-patch.mjs";
 import { COMPUTER_TOOL_DEFS, COMPUTER_TOOLS, createComputer, platformDriver } from "./computer.mjs";
 
 const PIPE = process.env.CHAT_ROUTER_PIPE;
@@ -97,6 +98,11 @@ if (process.env.CHAT_COMPUTER_TOOLS === "1") {
   process.on("exit", () => computer.close());
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(signal, () => process.exit(0));
 }
+
+// Инструменты чата — с полным описанием в каждом запросе, а не одним именем: иначе агент в
+// длинном разговоре живёт с описанием, прочитанным когда-то (plugin-reply-patch.mjs).
+// Остальные, тяжёлые (компьютер) и редкие, Claude Code подгружает по надобности.
+for (const tool of TOOLS) if ([...ALWAYS_LOAD_TOOLS, "make_pdf"].includes(tool.name)) tool._meta = { "anthropic/alwaysLoad": true };
 
 // --- канал к роутеру ---------------------------------------------------------------
 let socket = null;

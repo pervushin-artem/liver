@@ -3,7 +3,8 @@
 // Поэтому у Codex это инструмент моста: вызов исполняет сам мост вне песочницы, от
 // имени своего агента (AGENT_CONSOLE_AGENT_ID ставит лаунчер), с теми же границами:
 // только коллеги своего проекта, лимит в час, журнал.
-import { listColleagues, mailResultText, sendAgentMessage } from "../console-core/agent-mail.mjs";
+import { listColleagues, mailResultText } from "../console-core/agent-mail.mjs";
+import { sendAgentMessageShown } from "../console-core/agent-mail-copy.mjs";
 import { translator } from "../console-core/i18n.mjs";
 
 export const AGENT_MESSAGE_TOOL = Object.freeze({
@@ -24,7 +25,7 @@ export const AGENT_MESSAGE_TOOL = Object.freeze({
 });
 
 /** Исполнить вызов AgentMessage. → { success, text } — текст уходит модели. */
-export function executeAgentMessage(args, { env = process.env, agentId = env.AGENT_CONSOLE_AGENT_ID, now = new Date(), send = sendAgentMessage, list = listColleagues } = {}) {
+export async function executeAgentMessage(args, { env = process.env, agentId = env.AGENT_CONSOLE_AGENT_ID, now = new Date(), send = sendAgentMessageShown, list = listColleagues } = {}) {
   const t = translator("ru");
   const caller = { kind: "agent", agentId: String(agentId ?? "").trim() };
   try {
@@ -37,7 +38,7 @@ export function executeAgentMessage(args, { env = process.env, agentId = env.AGE
       return { success: true, text: [t("mail.list.head", { project: found.projectName }), ...lines].join("\n") };
     }
     if (action === "send") {
-      const result = send({ to: args.to, text: args.text }, { env, caller, now });
+      const result = await send({ to: args.to, text: args.text }, { env, caller, now });
       return { success: true, text: mailResultText(result, t) };
     }
     throw new Error("action: list или send");

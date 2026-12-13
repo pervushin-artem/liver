@@ -50,11 +50,15 @@ export function prepareClaudeShared(agentId, { env = process.env } = {}) {
   return { ...launch, stateDir: agentStateDir(agentId, env), settings: claudeSessionSettings(launch.config, agentId, { env }) };
 }
 
+// Без снимка промпта продолженный разговор получает нынешние памятку и описания инструментов,
+// а не те, с которыми он когда-то начался (docs/ЧАТЫ.md, A15 и A19).
+const FRESH_PROMPT = ["--system-prompt-snapshot", "off"];
+
 /** Командная строка claude — как у лаунчера Windows: роль, сессия, настройки, памятка, браузер, модель, канал. */
 export function sharedCommand({ agent, project, prompt }, { session, settingsFile, model, mcpFile = null, env = process.env }) {
   const home = consoleHome(env);
   const guide = agentGuide({ engine: "claude", agentId: agent.id, projectId: project.id, projectDir: project.workDir, dataDir: project.dataDir, home, usageHome: home });
-  return ["claude", prompt, ...session.args, "--settings", settingsFile, "--append-system-prompt", guide,
+  return ["claude", prompt, ...session.args, "--settings", settingsFile, "--append-system-prompt", guide, ...FRESH_PROMPT,
     agent.browser ? "--chrome" : "--no-chrome", ...(mcpFile ? ["--mcp-config", mcpFile] : []), "--model", model, "--channels", CHANNEL];
 }
 

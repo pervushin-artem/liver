@@ -28,26 +28,26 @@ function sandbox() {
   return { env, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test("AgentMessage: list — коллеги проекта, send — сообщение в очередь получателя с ответом командой Claude", () => {
+test("AgentMessage: list — коллеги проекта, send — сообщение в очередь получателя с ответом командой Claude", async () => {
   const { env, done } = sandbox();
   try {
-    const list = executeAgentMessage({ action: "list" }, { env, agentId: "artist" });
+    const list = await executeAgentMessage({ action: "list" }, { env, agentId: "artist" });
     assert.equal(list.success, true);
     assert.match(list.text, /producer — «Продюсер», план витрины/);
-    const sent = executeAgentMessage({ action: "send", to: "producer", text: "Картинки товаров 1–10 готовы" }, { env, agentId: "artist" });
+    const sent = await executeAgentMessage({ action: "send", to: "producer", text: "Картинки товаров 1–10 готовы" }, { env, agentId: "artist" });
     assert.equal(sent.success, true, sent.text);
     const prompt = formatPrompt(readInbox("producer", env));
     assert.match(prompt, /Пишет «Художник» \(artist\)[^]*Картинки товаров 1–10 готовы[^]*send --to artist/);
   } finally { done(); }
 });
 
-test("AgentMessage: отказ — текстом модели, без исключения; без id агента не работает", () => {
+test("AgentMessage: отказ — текстом модели, без исключения; без id агента не работает", async () => {
   const { env, done } = sandbox();
   try {
-    const bad = executeAgentMessage({ action: "send", to: "nobody", text: "x" }, { env, agentId: "artist" });
+    const bad = await executeAgentMessage({ action: "send", to: "nobody", text: "x" }, { env, agentId: "artist" });
     assert.deepEqual([bad.success, /нет агента/.test(bad.text)], [false, true]);
-    assert.equal(executeAgentMessage({ action: "send", to: "producer", text: "x" }, { env, agentId: "" }).success, false);
-    assert.equal(executeAgentMessage({ action: "drop" }, { env, agentId: "artist" }).success, false);
+    assert.equal((await executeAgentMessage({ action: "send", to: "producer", text: "x" }, { env, agentId: "" })).success, false);
+    assert.equal((await executeAgentMessage({ action: "drop" }, { env, agentId: "artist" })).success, false);
   } finally { done(); }
 });
 

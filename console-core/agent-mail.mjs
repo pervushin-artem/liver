@@ -17,7 +17,8 @@
 // (не лички владельца) писать не может; не больше MAIL_LIMITS.perHour сообщений в час
 // от одного агента — два агента не зациклятся в вечной переписке. Коллега — не
 // владелец: это сказано в самом сообщении. Каждое сообщение пишется в журнал
-// timers\mail.jsonl (каталог консоли агентам закрыт).
+// timers\mail.jsonl (каталог консоли агентам закрыт), а владелец видит его в Telegram в
+// чатах обоих агентов: отправители зовут sendAgentMessageShown (agent-mail-copy.mjs).
 
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -113,9 +114,10 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
 
   mkdirSync(timersDir(env), { recursive: true });
   appendFileSync(mailLogFile(env), `${JSON.stringify({ at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text })}\n`);
-  return { status, to: to.id, name: to.purpose, eventId: event.id };
+  return { status, from: from.id, to: to.id, name: to.purpose, text, eventId: event.id };
 }
 
 export function mailResultText(result, t = translator("ru")) {
-  return t(`mail.result.${result.status}`, { name: result.name });
+  const hidden = (result.hidden ?? []).map((h) => `«${h.name}»`).join(", ");
+  return [t(`mail.result.${result.status}`, { name: result.name }), ...(hidden ? [t("mail.result.hidden", { names: hidden })] : [])].join(". ");
 }

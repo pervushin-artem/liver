@@ -35,6 +35,12 @@ const ENCRYPT = [
   "ConvertTo-SecureString $plain -AsPlainText -Force | ConvertFrom-SecureString",
 ].join("; ");
 
+const DECRYPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$secure = [Console]::In.ReadToEnd().Trim() | ConvertTo-SecureString",
+  "[Console]::Out.Write((New-Object Net.NetworkCredential('', $secure)).Password)",
+].join("; ");
+
 export function codexTokenPath(stateDir, { env = process.env, platform = process.platform } = {}) {
   if (platform === "win32") return join(stateDir, "token.dpapi");
   const id = basename(resolve(stateDir));
@@ -71,6 +77,17 @@ export function hasCodexToken(stateDir, { env = process.env, platform = process.
   }
   const path = codexTokenPath(stateDir, { env, platform });
   return existsSync(path) && /^[0-9a-f]{16,}$/i.test(readFileSync(path, "ascii").trim());
+}
+
+/** Токен для отправки от имени бота самой панелью; на Windows расшифровывается под тем же пользователем. */
+export function openCodexToken(stateDir, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
+  if (platform !== "win32") return readCodexToken(stateDir, { env, platform });
+  if (!hasCodexToken(stateDir, { env, platform })) return "";
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", DECRYPT], {
+    input: readFileSync(codexTokenPath(stateDir, { env, platform }), "ascii").trim(), encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
+  });
+  const token = String(result.stdout ?? "").trim();
+  return result.status === 0 && isPlausibleBotToken(token) ? token : "";
 }
 
 /** Записать токен (на Windows — зашифровав). powershell — для проверок (подмена исполняемого). */

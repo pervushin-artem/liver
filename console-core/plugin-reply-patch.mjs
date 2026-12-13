@@ -762,6 +762,26 @@ export function applyChatLogPatch(source) {
   return { text: out, state: "patched" };
 }
 
+// --- Описания инструментов всегда перед агентом ----------------------------------
+// Claude Code показывает инструменты MCP только именами, а описание отдаёт по запросу
+// (ToolSearch). Запросив его однажды, агент в длинном разговоре живёт со старым: новых
+// возможностей reply он не видел и отвечал, что их нет (13.12.2026, кружки). Пометка
+// anthropic/alwaysLoad (Claude Code 2.1.285+) кладёт нынешнее описание в каждый запрос.
+// Идёт последней: chat_history добавляет правка выше. У роутера чатов — то же (chat-mcp.mjs).
+export const ALWAYS_LOAD_MARK = "agent-console: always load v1";
+export const ALWAYS_LOAD_TOOLS = Object.freeze(["reply", "chat_history", "react", "download_attachment", "edit_message"]);
+export function applyAlwaysLoadPatch(source) {
+  if (source.includes(ALWAYS_LOAD_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let first = true;
+  const text = source.replace(new RegExp(`(\\{\\r?\\n {6}name: '(?:${ALWAYS_LOAD_TOOLS.join("|")})',)(\\r?\\n)`, "g"), (_, head, end) => {
+    const mark = first ? ` // ${ALWAYS_LOAD_MARK} (agent-console/console-core/plugin-reply-patch.mjs)` : "";
+    first = false;
+    return `${head}${eol}      _meta: { 'anthropic/alwaysLoad': true },${mark}${end}`;
+  });
+  return first ? { text: source, state: "no-anchor" } : { text, state: "patched" };
+}
+
 // --- Альбом --------------------------------------------------------------------
 // Плагин слал каждую картинку отдельным сообщением: серию из 16 обложек агент склеивал
 // в коллаж, лишь бы не засыпать чат (14.11.2026, Художник «Тестовки»). Telegram умеет
@@ -954,7 +974,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -979,11 +999,12 @@ export function patchPluginServer(home) {
     const motion = applyMotionPatch(voice.text);
     const permission = applyPermissionPatch(motion.text);
     const chatlog = applyChatLogPatch(permission.text);
+    const loaded = applyAlwaysLoadPatch(chatlog.text);
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
-    const twice = duplicateDeclarations(chatlog.text).filter((name) => !duplicateDeclarations(source).includes(name));
+    const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
-    if (chatlog.text !== source) writeFileAtomic(file, chatlog.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}` };
+    if (loaded.text !== source) writeFileAtomic(file, loaded.text);
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}` };
   });
 }
 

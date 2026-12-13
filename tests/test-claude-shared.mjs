@@ -246,7 +246,7 @@ test("общий режим: команда и окружение как у ла
   assert.deepEqual(argv.slice(0, 6), ["claude", "Ты почтальон.", "--resume", SESSION, "--settings", "/s.json"]);
   assert.equal(argv[6], "--append-system-prompt");
   assert.match(argv[7], /a-bot/);
-  assert.deepEqual(argv.slice(8), ["--chrome", "--model", "opus", "--channels", "plugin:telegram@claude-plugins-official"]);
+  assert.deepEqual(argv.slice(8), ["--system-prompt-snapshot", "off", "--chrome", "--model", "opus", "--channels", "plugin:telegram@claude-plugins-official"]);
   const out = sharedEnv(launch, { access: ok, env });
   assert.equal(out.TELEGRAM_STATE_DIR, at("claude", "a-bot"));
   assert.equal(out.AGENT_PROJECT_DATA_DIR, at("data"));

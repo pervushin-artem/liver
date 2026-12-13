@@ -20,7 +20,8 @@ import {
   resolveAgent, staleEvents, tick, timersDir, updateTimer, writePanelState,
 } from "./timers.mjs";
 import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
-import { listColleagues, mailResultText, sendAgentMessage } from "./agent-mail.mjs";
+import { listColleagues, mailResultText } from "./agent-mail.mjs";
+import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
 import { translator } from "./i18n.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
@@ -261,7 +262,7 @@ export async function runCli(argv, baseEnv = process.env) {
         return 0;
       }
       case "send": {
-        const result = sendAgentMessage({ to: options.to === true ? "" : options.to, text: options.text === true ? "" : options.text }, { env, caller, now });
+        const result = await sendAgentMessageShown({ to: options.to === true ? "" : options.to, text: options.text === true ? "" : options.text }, { env, caller, now });
         output(options, result, mailResultText(result));
         return 0;
       }

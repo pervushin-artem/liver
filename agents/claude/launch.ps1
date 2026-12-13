@@ -190,7 +190,9 @@ $promptArgument = ConvertTo-NativeArgument $prompt
 # несколько таких флагов.
 $appendSystemPrompt = Get-AgentGuide -Engine claude -AgentId $AgentId -ProjectId $project.Id -ProjectDir $project.WorkDir `
     -DataDir $project.DataDir -TimerCommand (Get-AgentTimerCommand $repoRoot (Get-AgentConsoleHome))
-$appendArgs = @('--append-system-prompt', (ConvertTo-NativeArgument $appendSystemPrompt))
+# Без снимка промпта продолженный разговор получает нынешние памятку и описания инструментов,
+# а не те, с которыми он когда-то начался (docs/ЧАТЫ.md, A15 и A19).
+$appendArgs = @('--append-system-prompt', (ConvertTo-NativeArgument $appendSystemPrompt), '--system-prompt-snapshot', 'off')
 # Браузер (галочка в панели): агент работает в Chrome владельца через расширение «Claude».
 # Без расширения флаг безвреден — инструментов браузера просто не будет.
 $browserArgs = @(if ($agent.Browser) { '--chrome' } else { '--no-chrome' })

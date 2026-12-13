@@ -1540,9 +1540,10 @@ class AppServerClient {
         return;
       }
       if (!params.namespace && params.tool === AGENT_MESSAGE_TOOL.name && dynamicTools.includes(AGENT_MESSAGE_TOOL)) {
-        const reply = executeAgentMessage(params.arguments ?? {});
-        console.log(`[AgentMessage] ${params.arguments?.action ?? "?"}${params.arguments?.to ? ` → ${params.arguments.to}` : ""}: ${reply.success ? "ok" : reply.text}`);
-        this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
+        void executeAgentMessage(params.arguments ?? {}).then((reply) => {
+          console.log(`[AgentMessage] ${params.arguments?.action ?? "?"}${params.arguments?.to ? ` → ${params.arguments.to}` : ""}: ${reply.success ? "ok" : reply.text}`);
+          this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
+        });
         return;
       }
       console.error(`[app-server request] Неподключённый динамический инструмент: ${qualifiedTool ?? "unknown"}`);
