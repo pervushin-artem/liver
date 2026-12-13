@@ -40,8 +40,8 @@ test("мост забирает токен до всего остального 
     assert.doesNotMatch(text, /process\.env\.TELEGRAM_BOT_TOKEN/, file);
     assert.doesNotMatch(text, /env: (process\.env\b|\{ ?\.\.\.process\.env)/, file);
     // Без env программа унаследовала бы всё: у каждого запуска окружение задано явно.
-    const spawns = text.match(/\bspawn\(/g)?.length ?? 0;
-    assert.equal(text.match(/env: childEnv\(/g)?.length ?? 0, spawns, `${file}: у каждого spawn — childEnv`);
+    const spawns = text.match(/\b(?:spawn|execFile)\(/g)?.length ?? 0;
+    assert.equal(text.match(/env: childEnv\(/g)?.length ?? 0, spawns, `${file}: у каждого запуска — childEnv`);
   }
 });
 

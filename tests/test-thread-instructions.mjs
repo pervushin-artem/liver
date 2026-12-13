@@ -152,6 +152,7 @@ module.setUp(
 );
 await module.initializeCodexThread();
 check("та же роль -> история восстанавливается форком", module.calls.includes("thread/fork"));
+check("и указания дописаны снова: вставка прошлого запуска могла остаться за обрезом", injected()?.threadId === "forked");
 module.setUp(
   blank({ threadId: "old", initialized: true, activeTurnId: "t2", lastCompletedTurnId: "t1", instructionsFingerprint: "A" }),
   "B",

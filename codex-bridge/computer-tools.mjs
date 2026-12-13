@@ -9,11 +9,11 @@ import { computerAccess } from "../console-core/computer-access.mjs";
 import { COMPUTER_TOOL_DEFS, COMPUTER_TOOLS, STOPPED_TEXT, computerInstructions, createComputer } from "../claude-router/computer.mjs";
 
 /**
- * approved — сверенный список доступа (объект или null), ownerId — владелец из 2FA.
+ * approved — сверенный список доступа, как его отдаёт takeApprovedAccess (строка JSON), ownerId — владелец из 2FA.
  * stopped() / setStopped(value) — остановка в состоянии моста.
  */
 export function createComputerTools({ approved, ownerId, accessStatic, stopped, setStopped, create = createComputer }) {
-  const access = computerAccess({ snapshot: approved ? JSON.stringify(approved) : "", ownerId, staticMode: accessStatic });
+  const access = computerAccess({ snapshot: approved ?? "", ownerId, staticMode: accessStatic });
   if (!access.enabled) return { enabled: false, reason: access.reason, tools: [], instructions: "", has: () => false, close() {} };
   let computer = null;
   // Новое сообщение владельца снимает остановку и у драйвера: он помнит её сам.

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { takeApprovedAccess } from "../codex-bridge/child-env.mjs";
 import { createComputerTools } from "../codex-bridge/computer-tools.mjs";
 import { PANEL_TIMERS_TOOL, executePanelTimers, timerArgs } from "../codex-bridge/panel-timers-tool.mjs";
 import { executeChatTool } from "../codex-bridge/telegram-chat-tools.mjs";
@@ -84,7 +85,8 @@ test("компьютер: только агенту, которому пишет
   let stopped = false;
   const calls = [];
   const make = (approved, extra = {}) => createComputerTools({
-    approved, ownerId: "42", accessStatic: true, stopped: () => stopped, setStopped: async (v) => { stopped = v; },
+    // Как в мосте: лаунчер кладёт список в окружение, мост забирает.
+    approved: takeApprovedAccess(approved ? { TELEGRAM_APPROVED_ACCESS: JSON.stringify(approved) } : {}), ownerId: "42", accessStatic: true, stopped: () => stopped, setStopped: async (v) => { stopped = v; },
     create: () => ({
       resume: async () => { calls.push("resume"); },
       call: async (name) => { calls.push(name); if (name === "computer_click") throw Object.assign(new Error("забрал"), { stopped: true }); return { text: "ok", image: Buffer.from("png") }; },

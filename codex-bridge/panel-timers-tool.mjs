@@ -6,8 +6,8 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { consoleHome } from "../console-core/paths.mjs";
-import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { childEnv } from "./child-env.mjs";
 
 const COMMAND = fileURLToPath(new URL("../console-core/timers.mjs", import.meta.url));
 const ACTIONS = ["list", "add", "edit", "pause", "resume", "delete", "fire", "history"];
@@ -67,7 +67,7 @@ export function executePanelTimers(args, { env = process.env, agentId = env.AGEN
       command = timerArgs(args);
     } catch (error) { done({ success: false, text: error.message }); return; }
     execFile(process.execPath, [COMMAND, "--home", consoleHome(env), ...command], {
-      env: nodeChildEnv({ ...env, AGENT_CONSOLE_AGENT_ID: agentId }), windowsHide: true, timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+      env: childEnv(nodeChildEnv(env), { AGENT_CONSOLE_AGENT_ID: agentId }), windowsHide: true, timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     }, (error, stdout, stderr) => done({ success: !error, text: (error ? stderr.trim() || error.message : stdout.trim()) || "готово" }));
   });
 }

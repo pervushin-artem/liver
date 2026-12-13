@@ -13,6 +13,7 @@ import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
+import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { codexToolsEndpoint } from "../console-core/platform/endpoint.mjs";
 
 export const PANEL_SERVER = "panel";
@@ -75,7 +76,8 @@ export async function startPanelTools({ stateDir, tools, call, instructions = ""
     // Ключ с точкой — правка одного сервера: остальные MCP-серверы человека остаются.
     config: {
       [`mcp_servers.${PANEL_SERVER}`]: {
-        command: process.execPath, args: [RELAY], env: { AGENT_PANEL_PIPE: path, AGENT_PANEL_SECRET: secret },
+        // nodeChildEnv: в программе Liver Node — это Electron, и без признака он открыл бы окно.
+        command: process.execPath, args: [RELAY], env: { ...nodeChildEnv({}), AGENT_PANEL_PIPE: path, AGENT_PANEL_SECRET: secret },
         // Решает мост: у каждого инструмента свои проверки, а спросить в Telegram некого.
         default_tools_approval_mode: "approve", startup_timeout_sec: 30, tool_timeout_sec: TOOL_TIMEOUT_SEC,
       },

@@ -216,6 +216,7 @@ const computerTools = createComputerTools({
   setStopped: (value) => { state.computerStopped = value; return saveState(); },
 });
 panelTools.push(...computerTools.tools);
+if (!computerTools.enabled) console.log(`[компьютер] управление выключено: ${computerTools.reason}`);
 // Конец моста — зажатые агентом клавиши отпустить.
 process.on("exit", () => computerTools.close());
 let stopping = false;
@@ -626,6 +627,9 @@ async function initializeCodexThread() {
         threadId = recovered.thread.id;
         state.threadId = threadId;
         state.activeTurnId = null;
+        // Ветка обрезана по последнему целому ходу: указания, дописанные после него, в неё не
+        // попали. Дописать всегда — повтор безвреден, а старая роль нет.
+        state.instructionsFingerprint = null;
         await applyInstructions();
         await saveState();
         console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${threadId}`);
