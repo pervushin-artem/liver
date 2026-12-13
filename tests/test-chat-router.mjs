@@ -351,6 +351,34 @@ test("reply: video note — ролик уходит кружком, сбой н�
   } finally { await t.close(); }
 });
 
+// Переписка глазами человека (console-core/chat-log.mjs): чем стал файл, реакции, только свой чат.
+test("chat_history: отправленное видно, каким его показал Telegram; реакция — со следующим сообщением; чужой чат не виден", async () => {
+  const t = await setup();
+  try {
+    writeFileSync(join(t.workDir, "a.png"), "picture bytes");
+    t.api.push(dm(OWNER, "секрет владельца"));
+    t.api.push(dm(STRANGER, DO({ call: "reply", args: { text: "Вот", files: [join(t.workDir, "a.png")] } })));
+    const first = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 1), 15_000, "ход с фото");
+    const reply = first.results[0].text;
+    const id = /^sent \(id: (\d+)\)\nВ чате у человека это выглядит так:\n#\1 .* ты: \[фото, 800×600/.exec(reply)?.[1];
+    assert.ok(id, reply);
+    const before = t.turns().filter((e) => e.ev === "turn").length;
+    t.api.push({ message_reaction: { chat: { id: STRANGER, type: "private" }, message_id: Number(id), user: { id: STRANGER, username: "x\"y" }, new_reaction: [{ type: "emoji", emoji: "👍" }] } });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(t.turns().filter((e) => e.ev === "turn").length, before, "реакция хода не начинает");
+    t.api.push(dm(STRANGER, [DO({ call: "chat_history", args: {} }), DO({ call: "chat_history", args: { message_id: id } }), DO({ call: "chat_history", args: { query: "секрет", chat_id: String(OWNER) } })].join("\n")));
+    const turn = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 3), 15_000, "ход с перепиской");
+    assert.match(turn.text, /reactions="👍 от x_y на твоё #\d+ «фото/);
+    const [page, opened, search] = turn.results.map((r) => r.text);
+    assert.match(page, /ты \(реакция 👍 от x"y\): \[фото, 800×600/);
+    assert.ok(!page.includes("секрет владельца"));
+    assert.equal(readFileSync(/Telegram: (.+)$/.exec(opened)[1], "utf8"), "picture bytes", "файл — из Telegram");
+    assert.match(search, /^Найдено: 1\./, "только собственный вопрос этого чата");
+    assert.ok(!search.includes("владельца"));
+    assert.deepEqual(t.api.calls.find((c) => c.method === "getUpdates").body.allowed, ["message", "edited_message", "message_reaction", "callback_query"]);
+  } finally { await t.close(); }
+});
+
 // Альбом (14.11.2026): картинки подряд — одним сообщением, порядок файлов сохранён.
 test("reply: картинки подряд уходят альбомом, документ разрывает серию", async () => {
   const t = await setup();
@@ -495,6 +523,7 @@ test("ограниченный чат пишет только в свою пам
     const own = store.paths("grp-1");
     assert.deepEqual(new Set(edits), new Set([`Edit(${rulePath(own.memory)}/**)`, `Edit(${rulePath(own.outbox)}/**)`]));
     assert.ok(s.permissions.deny.includes(`Edit(${rulePath(store.paths("dm-2").dir)}/**)`), "папка другого чата закрыта");
+    for (const verb of ["Read", "Edit"]) assert.ok(s.permissions.deny.includes(`${verb}(${rulePath(join(root, "s", "chat-log"))}/**)`), "архив переписки всех чатов закрыт");
     for (const t of ["WebSearch", "WebFetch"]) assert.ok(s.permissions.allow.includes(t), `в группе есть ${t}`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

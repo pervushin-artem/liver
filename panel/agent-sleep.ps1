@@ -13,6 +13,12 @@
 # getWebhookInfo: он только читает, ни с кем не конфликтует, возвращает
 # pending_update_count и отвечает за 60-270 мс (замер 02.09.2026).
 #
+# Реакции и правки ждут в той же очереди, но будить ради них нельзя: подъём сессии
+# Claude — платный ход модели, и каждый 👍 спящему агенту стоил бы его. Поэтому, когда
+# у СПЯЩЕГО что-то ждёт, содержимое смотрит Get-QueuePeekUrl — getUpdates БЕЗ offset.
+# Подтверждает очередь только offset, так что ничего не теряется, а отбирать канал не у
+# кого: агент выключен. Любая неясность (сбой, 409, полная страница) — будить, как раньше.
+#
 # Здесь только функции и никаких действий: модуль подключается тестом.
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
@@ -61,6 +67,27 @@ function Read-AgentBotToken([string]$AgentDir) {
 function Get-PendingProbeUrl([string]$Token) {
     if (-not $Token) { return '' }
     return ('https://api.telegram.org/bot{0}/getWebhookInfo' -f $Token)
+}
+
+# Просмотр очереди спящего агента. offset здесь недопустим: он подтвердил бы очередь.
+function Get-QueuePeekUrl([string]$Token) {
+    if (-not $Token) { return '' }
+    return ('https://api.telegram.org/bot{0}/getUpdates?timeout=0&limit=100' -f $Token)
+}
+
+# Ждут только реакции и правки. Не разобрали или страница полная — $false, то есть будить.
+function Test-OnlyQuietUpdates([string]$Json) {
+    try {
+        $parsed = $Json | ConvertFrom-Json
+        if (-not $parsed.ok) { return $false }
+        $waiting = @($parsed.result)
+        if ($waiting.Count -lt 1 -or $waiting.Count -ge 100) { return $false }
+        foreach ($update in $waiting) {
+            if (-not $update -or -not ($update.edited_message -or $update.message_reaction)) { return $false }
+        }
+        return $true
+    }
+    catch { return $false }
 }
 
 # Токен обязан исчезнуть из любого текста, который может попасть на экран или в
@@ -324,16 +351,34 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
 # (60-270 мс, а при обрыве связи до 15 с) заморозил бы клавиши ровно настолько.
 function Start-TelegramProbe($HttpClient, [string]$Token) {
     if (-not $HttpClient -or -not $Token) { return $null }
-    try { return @{ Task = $HttpClient.GetStringAsync((Get-PendingProbeUrl $Token)) } }
+    try {
+        # GetNewClosure теряет функции модуля, поэтому адрес просмотра считается здесь.
+        $peekUrl = Get-QueuePeekUrl $Token
+        return @{
+            Task = $HttpClient.GetStringAsync((Get-PendingProbeUrl $Token))
+            StartPeek = { $HttpClient.GetStringAsync($peekUrl) }.GetNewClosure()
+        }
+    }
     catch { return $null }
 }
 
 function Read-TelegramProbe($Handle) {
     if (-not $Handle -or -not $Handle.Task) { return @{ Done = $true; Ok = $false; Count = 0; Error = (Get-PanelText 'ps.sleep.probe.not_created') } }
+    # Второй шаг: что именно ждёт. Не вышло посмотреть — будим по счётчику.
+    if ($Handle.Peek) {
+        if (-not $Handle.Peek.IsCompleted) { return @{ Done = $false } }
+        $quiet = $Handle.Peek.Status -eq 'RanToCompletion' -and (Test-OnlyQuietUpdates ([string]$Handle.Peek.Result))
+        return @{ Done = $true; Ok = $true; Count = $(if ($quiet) { 0 } else { $Handle.Waiting }); Error = '' }
+    }
     if (-not $Handle.Task.IsCompleted) { return @{ Done = $false } }
 
     if ($Handle.Task.Status -eq 'RanToCompletion') {
         $parsed = Read-PendingUpdateCount ([string]$Handle.Task.Result)
+        if ($parsed.Ok -and $parsed.Count -gt 0 -and $Handle.StartPeek) {
+            $Handle.Waiting = $parsed.Count
+            try { $Handle.Peek = & $Handle.StartPeek } catch { $Handle.Peek = $null }
+            if ($Handle.Peek) { return @{ Done = $false } }
+        }
         return @{ Done = $true; Ok = $parsed.Ok; Count = $parsed.Count; Error = $parsed.Error }
     }
 

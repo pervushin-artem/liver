@@ -16,6 +16,11 @@ const approvalPolicy = "never";
 const sandbox = "danger-full-access";
 const TELEGRAM_FILE_REPLY_TOOL = { name: "TelegramFileReply" };
 const TELEGRAM_ALBUM_REPLY_TOOL = { name: "TelegramAlbumReply" };
+const CHAT_HISTORY_TOOL = { name: "TelegramChatHistory" };
+const chatLog = {}, inboxDir = "inbox";
+function fetchTelegramFile() {}
+function withReceipt(ack, chatId, ids) { return JSON.stringify({ ...ack, inChat: chatId + ":" + ids.join("+") }); }
+async function executeChatHistory(args, { context, threadId }) { return { success: true, text: [args.query, context.chatId, threadId].join("|") }; }
 let albumCaptured = null;
 function executeTelegramAlbumReply(args) {
   albumCaptured = args;
@@ -92,6 +97,7 @@ console.log("Успешный item/tool/call:");
   const text = writes[0]?.result?.contentItems?.[0]?.text;
   const ack = JSON.parse(text || "{}");
   check("ack содержит реальный Telegram message id", ack.delivered === true && ack.telegramMessageId === 901);
+  check("ack говорит, чем файл стал в чате", ack.inChat === "chat-1:901");
   check("в handler передан activeTurn", module.getCaptured()?.context?.id === "turn-1");
   check("в handler передан durable receipt store", module.getCaptured()?.receiptStore?.kind === "durable-test-store");
   const validated = await module.getCaptured()?.validateFile("C:/outbox/cover.png", "thread-1");
@@ -115,6 +121,14 @@ console.log("Альбом:");
   check("альбому передан durable store и activeTurn", module.getAlbumCaptured()?.receiptStore?.kind === "durable-test-store" && module.getAlbumCaptured()?.context?.id === "turn-1");
   const validated = await module.getAlbumCaptured()?.validateFile("C:/outbox/a.png", "thread-1");
   check("альбом тоже только из outbox", validated?.threadId === null);
+}
+
+console.log("Переписка чата:");
+{
+  const { client, writes } = clientWithWrites();
+  client.handleServerRequest({ id: 75, method: "item/tool/call", params: { threadId: "thread-1", turnId: "turn-1", callId: "call-5", namespace: null, tool: "TelegramChatHistory", arguments: { query: "обложка" } } });
+  await waitForWrite(writes);
+  check("переписка отдаётся по чату нынешнего хода", writes[0]?.result?.success === true && writes[0].result.contentItems[0].text === "обложка|chat-1|thread-1", JSON.stringify(writes));
 }
 
 console.log("Ошибка и неизвестный инструмент:");

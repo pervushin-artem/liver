@@ -13,6 +13,7 @@
 // - строки из сообщения проходят через safeName самого плагина: имя файла и текст
 //   задаёт отправитель, а meta попадает в тег <channel>.
 
+import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES } from "./chat-log.mjs";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -679,6 +680,88 @@ export function applyNotePatch(source) {
   return { text: out, state: update ? "updated" : "patched" };
 }
 
+// --- Переписка чата -------------------------------------------------------------
+// Агент видит чат глазами человека (chat-log.mjs): всё, что плагин отправил, берётся из ответа
+// Telegram, входящее — после проверки доступа. Модуль — тот же, что у роутера и моста Codex;
+// путь к нему передаёт лаунчер (AGENT_CONSOLE_CHAT_LOG_MODULE), и копии в плагине нет. Нет
+// модуля или он сломан — плагин работает как прежде, а инструмент честно отказывает.
+// О chat_history говорят и указания сервера: они приходят и в продолженный разговор.
+// Якоря — из исходного плагина, все или ничего; идёт после остальных правок.
+export const CHATLOG_MARK = "agent-console: chat log v1";
+const CHATLOG_EDITS = [
+  ["let botUsername = ''\n", `let botUsername = ''
+// ${CHATLOG_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+const agentConsoleChat: any = await (async () => {
+  const file = process.env.AGENT_CONSOLE_CHAT_LOG_MODULE
+  if (!file) return undefined
+  try {
+    const { pathToFileURL } = await import('node:url')
+    const mod = await import(pathToFileURL(file).href)
+    const note = (m: string) => process.stderr.write('telegram channel: ' + m + '\\n')
+    const known = (id: string) => { try { assertAllowedChat(id); return true } catch { return false } }
+    return mod.createChatLog({ fileFor: (id: string) => (known(id) ? mod.chatLogFile(STATE_DIR, id) : null), log: note })
+  } catch (err) {
+    process.stderr.write('telegram channel: chat log is off: ' + err + '\\n')
+    return undefined
+  }
+})()
+bot.api.config.use(async (prev, method, payload, signal) => {
+  const res = await prev(method, payload, signal)
+  if (res.ok) agentConsoleChat?.called(method, payload, res.result)
+  return res
+})
+bot.on('edited_message', ctx => { agentConsoleChat?.edited(ctx.editedMessage) })
+bot.on('message_reaction', ctx => { agentConsoleChat?.reacted(ctx.messageReaction) })
+`],
+  ["  const msgId = ctx.message?.message_id\n", "  const msgId = ctx.message?.message_id\n  const agentConsoleReactions = agentConsoleChat?.received(ctx.message)\n"],
+  ["  // image_path goes in meta only", "  if (msgId != null) agentConsoleChat?.heard(chat_id, msgId, text)\n\n  // image_path goes in meta only"],
+  ["        return { content: [{ type: 'text', text: result }] }\n", `        const agentConsoleReceipt = agentConsoleChat?.receipt(chat_id, sentIds)
+        return { content: [{ type: 'text', text: agentConsoleReceipt ? result + '\\n' + agentConsoleReceipt : result }] }
+`],
+  ["        ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),\n", "        ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),\n        ...(agentConsoleReactions ? { reactions: safeName(agentConsoleReactions) ?? '' } : {}),\n"],
+  ["      await bot.start({\n", "      await bot.start({\n        ...(agentConsoleChat ? { allowed_updates: ['message', 'edited_message', 'callback_query', 'message_reaction'] } : {}),\n"],
+  ["    {\n      name: 'react',\n", `    {
+      name: 'chat_history',
+      description: ${JSON.stringify(CHAT_HISTORY_DESCRIPTION)},
+      inputSchema: { type: 'object', properties: { chat_id: { type: 'string' }, ...${JSON.stringify(CHAT_HISTORY_PROPERTIES)} }, required: ['chat_id'] },
+    },
+    {
+      name: 'react',
+`],
+  ["      case 'react': {\n", `      case 'chat_history': {
+        const chat_id = String(args.chat_id ?? '')
+        assertAllowedChat(chat_id)
+        if (!agentConsoleChat) throw new Error('chat history is not available: restart the agent from the panel')
+        if (!args.message_id) return { content: [{ type: 'text', text: agentConsoleChat.page(chat_id, args) }] }
+        const opened = await agentConsoleChat.open(chat_id, args.message_id, {
+          inbox: INBOX_DIR,
+          download: async (id: string) => {
+            const file = await bot.api.getFile(id)
+            if (!file.file_path) throw new Error('Telegram returned no file_path — file may have expired')
+            const res = await fetch(\`https://api.telegram.org/file/bot\${TOKEN}/\${file.file_path}\`)
+            if (!res.ok) throw new Error(\`download failed: HTTP \${res.status}\`)
+            return { bytes: Buffer.from(await res.arrayBuffer()), filePath: file.file_path }
+          },
+        })
+        return { content: [{ type: 'text', text: opened.text }] }
+      }
+      case 'react': {
+`],
+  ["Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.", "The panel keeps the recent chat as the person sees it, your own messages included: chat_history searches it (query), shows a table of contents (overview), a place by date, or one message (message_id) with its file from Telegram. Use it only when needed, never read it all. The reactions attribute of <channel> lists reactions the person has put since their previous message."],
+];
+
+export function applyChatLogPatch(source) {
+  if (source.includes(CHATLOG_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of CHATLOG_EDITS) {
+    const parts = out.split(from.replaceAll("\n", eol));
+    if (parts.length !== 2) return { text: source, state: "no-anchor" };
+    out = parts.join(to.replaceAll("\n", eol));
+  }
+  return { text: out, state: "patched" };
+}
+
 // --- Альбом --------------------------------------------------------------------
 // Плагин слал каждую картинку отдельным сообщением: серию из 16 обложек агент склеивал
 // в коллаж, лишь бы не засыпать чат (14.11.2026, Художник «Тестовки»). Telegram умеет
@@ -871,7 +954,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -895,11 +978,12 @@ export function patchPluginServer(home) {
     const voice = applyVoicePatch(inbound.text);
     const motion = applyMotionPatch(voice.text);
     const permission = applyPermissionPatch(motion.text);
+    const chatlog = applyChatLogPatch(permission.text);
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
-    const twice = duplicateDeclarations(permission.text).filter((name) => !duplicateDeclarations(source).includes(name));
+    const twice = duplicateDeclarations(chatlog.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
-    if (permission.text !== source) writeFileAtomic(file, permission.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}` };
+    if (chatlog.text !== source) writeFileAtomic(file, chatlog.text);
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}` };
   });
 }
 

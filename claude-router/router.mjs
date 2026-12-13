@@ -35,6 +35,7 @@ import { claudeProgram } from "../console-core/platform/programs.mjs";
 import { localDiskRoot } from "../console-core/platform/paths.mjs";
 import { processIdentity } from "../console-core/platform/processes.mjs";
 import { createChatStore, readJson, writeJson } from "./chat-store.mjs";
+import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { apiBaseFromEnv, createTelegramApi, TelegramError } from "./telegram-api.mjs";
 import { albumRuns } from "./album.mjs";
 import { buildArgs, buildChatSettings, expectedInit, isSecretPath, newSecret, OWNER_TOOLS, sessionEnv, startSession, turnContent } from "./session-runner.mjs";
@@ -116,7 +117,8 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   const lease = await acquireBridgeInstanceLease(store.routerDir);
   const token = readToken(stateDir);
-  const tg = createTelegramApi(token, { base: apiBaseFromEnv(env), fetchImpl });
+  const chatLog = createChatLog({ fileFor: (id) => (chatAllowed(loadAccess(), id) ? chatLogFile(stateDir, id) : null), log });
+  const tg = createTelegramApi(token, { base: apiBaseFromEnv(env), fetchImpl, onResult: chatLog.called });
   const home = env.USERPROFILE || homedir();
   // Владелец — Telegram id из 2FA, и только оттуда: файл спецификации пишет лаунчер, но
   // доверять ему право «кто владелец» значило бы отдать профиль full любому, кто может
@@ -438,7 +440,8 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         } finally {
           if (sent.length) { store.addOwned(key, { messages: sent }); c.turnDelivered = true; }
         }
-        return { text: sent.length === 1 ? `sent (id: ${sent[0]})` : `sent ${sent.length} parts (ids: ${sent.join(", ")})` };
+        const receipt = chatLog.receipt(chat.chatId, sent);
+        return { text: `${sent.length === 1 ? `sent (id: ${sent[0]})` : `sent ${sent.length} parts (ids: ${sent.join(", ")})`}${receipt ? `\n${receipt}` : ""}` };
       }
       case "react": {
         if (!c.turnAnswerable) return { error: "в этом ходе нет сообщений, адресованных тебе" };
@@ -458,6 +461,19 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         const fileId = String(args.file_id ?? "");
         if (!owned.files.some((f) => f.file_id === fileId)) return { error: "file_id — не вложение этого чата" };
         return { text: await downloadInto(key, fileId) };
+      }
+      case "chat_history": {
+        // Чат — только свой: номер чата роутер берёт из канала, а не из аргументов.
+        if (!args.message_id) return { text: chatLog.page(chat.chatId, args) };
+        const opened = await chatLog.open(chat.chatId, args.message_id, {
+          inbox: store.paths(key).inbox, ffmpeg: spec.ffmpeg, ffprobe: spec.ffprobe,
+          download: async (fileId) => {
+            const file = await tg.call("getFile", { file_id: fileId });
+            if (!file.file_path) throw new Error("Telegram не вернул file_path — файл мог устареть");
+            return { bytes: await tg.download(file.file_path), filePath: file.file_path };
+          },
+        });
+        return { text: opened.text };
       }
       case "make_pdf": {
         // HTML читается так же, как исходящий файл (те же корни и запреты), а PDF ложится
@@ -736,6 +752,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       if (!transcripts.has(voice.file_id)) transcripts.set(voice.file_id, transcribeAttachment(key, voice));
       item.voiceNote = await transcripts.get(voice.file_id);
       item.text = `${item.text}\n${item.voiceNote}`;
+      chatLog.heard(item.chat.chatId, item.messageId, item.voiceNote);
     }
     return item;
   }
@@ -892,6 +909,9 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   async function handleUpdate(update) {
     if (update.callback_query) { await relay.handleCallback(update.callback_query); return; }
+    // Правка человека хода не начинает: лента просто показывает то, что теперь в чате.
+    if (update.edited_message) { chatLog.edited(update.edited_message); return; }
+    if (update.message_reaction) { chatLog.reacted(update.message_reaction); return; }
     const message = update.message;
     if (!message) return;
     const cmd = COMMAND_RE.exec(message.text ?? "");
@@ -928,6 +948,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     // Человек в чате — конец переписки ботов без человека, даже если писал он не этому боту.
     else if (!answerable && !fromBot) loop.admit(key, { fromBot: false });
     if (!answerable) log(`чат ${key}: сообщение ${message.message_id} — только контекст (${addr.reason})`);
+    const reactions = chatLog.received(message);
     labels.set(key, message.chat.title || message.from?.username || "");
     const item = {
       updateId: update.update_id, chat: { kind: key.startsWith("dm-") ? "dm" : "grp", chatId: String(message.chat.id) },
@@ -935,7 +956,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       ts: new Date((message.date ?? 0) * 1000).toISOString(), text: described.text, fromBot, addressing: addr.header, contextOnly: !answerable,
       ...(ownerId && String(message.from?.id ?? "") === ownerId ? { fromOwner: true } : {}),
       ...(described.attachment ? { attachment: described.attachment } : {}), ...(described.photo ? { photo: { file_id: described.photo.file_id } } : {}),
-      ...(described.motion ? { motion: described.motion } : {}),
+      ...(described.motion ? { motion: described.motion } : {}), ...(reactions ? { reactions } : {}),
       receivedAt: Date.now(),
     };
     const files = [described.attachment, described.photo, described.motion].filter(Boolean).map((a) => ({ file_id: a.file_id }));
@@ -1012,7 +1033,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const offsetFile = join(store.routerDir, "offset.json");
   let offset = Number(readJson(offsetFile, {})?.offset) || 0;
   async function pollOnce(signal) {
-    const updates = await tg.call("getUpdates", { offset, timeout: Number(spec.pollTimeoutSeconds ?? 25), allowed_updates: ["message", "callback_query"] }, { signal, timeoutMs: 60_000 });
+    const updates = await tg.call("getUpdates", { offset, timeout: Number(spec.pollTimeoutSeconds ?? 25), allowed_updates: [...CHAT_UPDATES, "callback_query"] }, { signal, timeoutMs: 60_000 });
     for (const update of updates) {
       try { await handleUpdate(update); }
       catch (e) {

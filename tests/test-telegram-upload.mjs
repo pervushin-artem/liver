@@ -22,6 +22,7 @@ const moduleText = `
 import { extname } from "node:path";
 import { shouldRetryPhotoAsDocument, telegramReplyMessageId } from ${JSON.stringify(helpersUrl)};
 const apiBase = "https://telegram.invalid/bot-test";
+const chatLog = { called() {} };
 function formatError(error) { return error instanceof Error ? error.message : String(error); }
 ${cut("async function sendFile", "async function downloadTelegramFile")}
 ${cut("function mimeTypeFor", "async function sendText")}

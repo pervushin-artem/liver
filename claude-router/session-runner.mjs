@@ -22,7 +22,7 @@ import { guardTag } from "../console-core/telegram-content.mjs";
 import { writeJson } from "./chat-store.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
-export const CHAT_TOOLS = ["reply", "react", "edit_message", "download_attachment", "make_pdf", "run"];
+export const CHAT_TOOLS = ["reply", "react", "edit_message", "download_attachment", "chat_history", "make_pdf", "run"];
 // Только у лички владельца: его агент показывает ему все свои чаты (owner-history.mjs).
 export const OWNER_TOOLS = ["owner_chats", "owner_history"];
 // Управление компьютером (computer.mjs) — тоже только в личке владельца.
@@ -97,7 +97,9 @@ export function buildChatSettings({ base = {}, profile, key, store, stateDir, si
   if (profile === "restricted") allow.push(...allowRules(p.memory, "Read", "Edit"), ...allowRules(p.outbox, "Read", "Edit"));
   const deny = [...baseDeny];
   const both = (dir) => [`Read(${dir}/**)`, `Edit(${dir}/**)`];
-  deny.push(...both(rulePath(join(stateDir, "router"))), ...both(rulePath(join(stateDir, "inbox"))), ...both(rulePath(join(store.configRoot, ".."))));
+  deny.push(...both(rulePath(join(stateDir, "router"))), ...both(rulePath(join(stateDir, "inbox"))),
+    // Переписка всех чатов бота: свою сессия читает только инструментом chat_history.
+    ...both(rulePath(join(stateDir, "chat-log"))), ...both(rulePath(join(store.configRoot, ".."))));
   deny.push(`Read(${stateRule}/.env)`, `Edit(${stateRule}/.env)`, `Edit(${stateRule}/access.json)`);
   for (const sib of siblings) if (sib !== key) deny.push(...both(rulePath(store.paths(sib).dir)));
   const projects = projectsDirFor(workDir, home);
@@ -268,6 +270,7 @@ export function formatInbound(item) {
     if (ad.forwarded_from) meta.push(`forwarded_from="${attr(ad.forwarded_from)}"`);
     meta.push(`mentions="[${(ad.mentions ?? []).map(attr).join(",")}]"`);
   }
+  if (item.reactions) meta.push(`reactions="${attr(item.reactions)}"`);
   if (item.imagePath) meta.push(`image_path="${attr(item.imagePath)}"`);
   if (item.attachment) {
     const a = item.attachment;

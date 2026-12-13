@@ -323,6 +323,7 @@ $env:AGENT_CONSOLE_VOICE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe_v
 # Ролики (кружок, видео, GIF): лист кадров и путь к файлу — тем же кодом, что у роутера (вставка motion).
 $env:AGENT_CONSOLE_MOTION_SCRIPT = Join-Path $repoRoot 'console-core\motion-note.mjs'
 $env:AGENT_CONSOLE_VIDEO_NOTE_SCRIPT = Join-Path $repoRoot 'console-core\video-note.mjs'
+$env:AGENT_CONSOLE_CHAT_LOG_MODULE = Join-Path $repoRoot 'console-core\chat-log.mjs'
 # Вопрос о разрешении плагин пишет на языке панели (вставка permission).
 $env:AGENT_CONSOLE_LANG = Get-PanelLanguage
 claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model --channels plugin:telegram@claude-plugins-official 2>> $log

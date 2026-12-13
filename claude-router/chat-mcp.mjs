@@ -1,5 +1,5 @@
-// MCP-сервер инструментов сессии чата: reply, react, edit_message, download_attachment, make_pdf и
-// скрытый permission (--permission-prompt-tool).
+// MCP-сервер инструментов сессии чата: reply, react, edit_message, download_attachment,
+// chat_history, make_pdf и скрытый permission (--permission-prompt-tool).
 //
 // У инструментов НЕТ параметра chat_id. Чат определяется не тем, что напишет модель, а
 // каналом: этот процесс поднят сессией одного чата, получает от роутера секрет этой сессии
@@ -13,6 +13,7 @@
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 
+import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES } from "../console-core/chat-log.mjs";
 import { COMPUTER_TOOL_DEFS, COMPUTER_TOOLS, createComputer, platformDriver } from "./computer.mjs";
 
 const PIPE = process.env.CHAT_ROUTER_PIPE;
@@ -57,6 +58,7 @@ const TOOLS = [
     description: "Скачать вложение сообщения этого чата (attachment_file_id из <chat-message>) в папку вложений чата. Возвращает путь для Read. Предел Telegram — 20 МБ.",
     inputSchema: { type: "object", properties: { file_id: { type: "string" } }, required: ["file_id"] },
   },
+  { name: "chat_history", description: CHAT_HISTORY_DESCRIPTION, inputSchema: { type: "object", properties: CHAT_HISTORY_PROPERTIES } },
   {
     name: "make_pdf",
     description: "Собрать PDF из HTML-файла, который ты написал в папку файлов этого чата. Возвращает путь PDF — отправь его через reply(files). Печатает браузер: CSS работает, скрипты — нет; картинки и шрифты — только встроенные (data:), внешние и локальные ссылки не загрузятся.",

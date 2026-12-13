@@ -4,7 +4,13 @@
 //
 // ГЛАВНОЕ ОГРАНИЧЕНИЕ. Telegram отдаёт обновления одному потребителю: getUpdates отсюда
 // отобрал бы канал у агента и подтвердил бы то самое сообщение, ради которого его будят.
-// Поэтому только getWebhookInfo: он читает число ждущих обновлений и ничего не меняет.
+// Поэтому проба — getWebhookInfo: он читает число ждущих обновлений и ничего не меняет.
+//
+// Реакции и правки ждут в той же очереди, но агента не будят: подъём сессии Claude — это
+// платный ход модели, и каждый 👍 спящему агенту стоил бы его. Поэтому, когда что-то ждёт,
+// содержимое очереди смотрит onlyQuiet — getUpdates БЕЗ offset. Подтверждает очередь только
+// offset, так что ничего не теряется; у спящего агента нет своего опроса, отбирать канал не у
+// кого. Любая неясность (сбой, 409, полная страница) — будить, как раньше.
 //
 // Сообщение, принятое перед самым сном, Telegram уже не покажет: оно лежит на диске у
 // агента. Поэтому работа на диске (fleet.mjs, pendingWork) тоже не даёт спать и будит.
@@ -29,7 +35,19 @@ export async function pendingUpdates(token, { base, fetchImpl = globalThis.fetch
   if (!response.ok || body?.ok !== true || !Number.isSafeInteger(count) || count < 0) {
     throw Object.assign(new Error(hideToken(body?.description || `HTTP ${response.status}`)), { flood: response.status === 429 });
   }
-  return count;
+  return count > 0 && await onlyQuiet(token, { base, fetchImpl }) ? 0 : count;
+}
+
+export const QUIET_UPDATES = ["edited_message", "message_reaction"];
+const PEEK_LIMIT = 100;
+
+async function onlyQuiet(token, { base, fetchImpl }) {
+  try {
+    const response = await fetchImpl(`${base}/bot${token}/getUpdates?timeout=0&limit=${PEEK_LIMIT}`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const body = await response.json();
+    const waiting = response.ok && body?.ok === true && Array.isArray(body.result) ? body.result : [];
+    return waiting.length > 0 && waiting.length < PEEK_LIMIT && waiting.every((update) => QUIET_UPDATES.some((kind) => update[kind]));
+  } catch { return false; }
 }
 
 /**

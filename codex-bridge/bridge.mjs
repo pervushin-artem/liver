@@ -23,6 +23,8 @@ import { mirrorUsage } from "./usage-mirror.mjs";
 import { createAccessGate } from "./telegram-access.mjs";
 import { appServerPermissionArgs, checkIsolation, issueText, parsePermissions, PERMISSION_PROFILE_ID, PROJECT_READONLY_DIRS } from "./sandbox-profile.mjs";
 import { snapshotAgentFile } from "./agent-send-file.mjs";
+import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
+import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
@@ -64,6 +66,8 @@ const allowedUserId = (accessStatic && accessFile ? "" : process.env.TELEGRAM_AL
 const workspace = resolve(process.env.CODEX_TELEGRAM_WORKSPACE ?? process.cwd());
 const stateDir = resolve(process.env.CODEX_TELEGRAM_STATE_DIR ?? join(appDir, "state"));
 const stateFile = join(stateDir, "state.json");
+// Переписка чата глазами человека (console-core/chat-log.mjs): обе стороны, для TelegramChatHistory.
+const chatLog = createChatLog({ fileFor: (id) => chatLogFile(stateDir, id), log: (text) => console.warn(text) });
 // Планировщик пробуждений: расписание ведёт сам агент через MCP-инструменты
 // (schedule-mcp.mjs), а БУДИТ его этот мост — он единственный, кто умеет открыть
 // новый ход. Без этой связки инструменты записывали бы расписание, по которому
@@ -172,7 +176,7 @@ const deliveryInstructions = `
 const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim() ?? "";
 const developerInstructions = [roleInstructions, deliveryInstructions, consoleInstructions].filter(Boolean).join("\n\n");
 // Переписка с агентами проекта — только у агента реестра (его id ставит лаунчер).
-const dynamicTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL,
+const dynamicTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL,
   ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL] : [])];
 
 // Отпечаток инструкций. По нему видно, что роль агента изменилась с прошлого
@@ -286,7 +290,7 @@ async function main() {
       const updates = await telegram("getUpdates", {
         offset: state.updateOffset,
         timeout: 25,
-        allowed_updates: ["message"],
+        allowed_updates: CHAT_UPDATES,
       });
 
       for (const update of updates.result) {
@@ -660,6 +664,13 @@ async function initializeCodexThread() {
 }
 
 async function handleUpdate(update) {
+  // Правка человека хода не начинает: лента просто показывает то, что теперь в чате.
+  if (update.edited_message) { chatLog.edited(update.edited_message); return; }
+  if (update.message_reaction) {
+    const { user, chat } = update.message_reaction;
+    if (user && accessGate.allows(String(user.id), chat?.type)) chatLog.reacted(update.message_reaction);
+    return;
+  }
   const message = update.message;
   if (!message?.chat?.id || !message.from?.id) return;
 
@@ -669,6 +680,7 @@ async function handleUpdate(update) {
     console.warn(`Заблокирован Telegram sender ${senderId} в chat ${chatId}`);
     return;
   }
+  const reactions = chatLog.received(message);
 
   const text = (message.text ?? message.caption ?? "").trim();
   if (matchesCommand(text, "/status")) {
@@ -726,6 +738,8 @@ async function handleUpdate(update) {
     await sendText(chatId, "Поддерживаются текст, голосовые сообщения, фотографии и документы.", message.message_id);
     return;
   }
+
+  if (reactions) input.push(textInput(`Реакции с прошлого сообщения: ${reactions}`));
 
   const preview = input
     .filter((entry) => entry.type === "text")
@@ -1127,7 +1141,7 @@ async function buildCodexInput(message) {
         if (motion?.sheet) entries.push({ type: "localImage", path: motion.sheet });
         entries.push(textInput(motion ? motion.note : `К сообщению приложен локальный файл (${kind}): ${path}. Изучи его, если это нужно для задачи.`));
         // Речь из кружка — текстом, как голосовое.
-        if (SPOKEN_KINDS.includes(kind)) entries.push(textInput(await transcribeNote(path, message.message_id)));
+        if (SPOKEN_KINDS.includes(kind)) entries.push(textInput(await transcribeNote(path, message)));
       } catch (error) {
         console.warn(`[вложение] Не удалось скачать ${kind} из сообщения #${message.message_id}: ${error.message}`);
         entries.push(textInput(`Файл из сообщения (${kind}) скачать не удалось.`));
@@ -1152,18 +1166,20 @@ async function buildCodexInput(message) {
     console.log(`[голос] Расшифровываю сообщение #${message.message_id}…`);
     const voiceName = message.audio?.file_name ? `-${sanitizeFileName(message.audio.file_name)}` : ".oga";
     const path = await downloadTelegramFile(voice.file_id, voiceName);
-    entries.push(textInput(await transcribeNote(path, message.message_id)));
+    entries.push(textInput(await transcribeNote(path, message)));
   }
 
   return entries;
 }
 
 // Сбой расшифровки — не сбой сообщения: агент получает причину и файл.
-async function transcribeNote(path, messageId) {
+async function transcribeNote(path, { message_id: messageId, chat }) {
   try {
     const transcript = await transcribeVoice(path, { python: process.env.CODEX_TELEGRAM_PYTHON?.trim() || defaultPython() });
     console.log(`[голос] #${messageId}: ${transcript}`);
-    return voiceNote({ text: transcript, path });
+    const note = voiceNote({ text: transcript, path });
+    chatLog.heard(chat.id, messageId, note);
+    return note;
   } catch (error) {
     console.log(`[голос] #${messageId} не расшифровано: ${error.message}`);
     return voiceNote({ path, error: error.message });
@@ -1258,6 +1274,7 @@ async function sendAlbum(chatId, preparedFiles, replyTo, caption = null) {
     error.telegramResponseReceived = true;
     throw error;
   }
+  chatLog.called("sendMediaGroup", { chat_id: chatId }, body.result);
   return body;
 }
 
@@ -1289,15 +1306,27 @@ async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, 
     error.telegramResponseReceived = true;
     throw error;
   }
+  chatLog.called(method, { chat_id: chatId }, body.result);
   return body;
 }
 
-async function downloadTelegramFile(fileId, suffix) {
+/** Подтверждение отправки и то, чем файл стал в чате. */
+function withReceipt(ack, chatId, ids) {
+  const receipt = chatLog.receipt(chatId, ids);
+  return JSON.stringify({ ...ack, ...(receipt ? { inChat: receipt } : {}) });
+}
+
+async function fetchTelegramFile(fileId) {
   const info = await telegram("getFile", { file_id: fileId });
   const response = await fetchWithRetry(`${fileBase}/${info.result.file_path}`);
   if (!response.ok) throw new Error(`Telegram file download failed: HTTP ${response.status}`);
+  return { bytes: Buffer.from(await response.arrayBuffer()), filePath: info.result.file_path };
+}
+
+async function downloadTelegramFile(fileId, suffix) {
+  const { bytes } = await fetchTelegramFile(fileId);
   const path = join(inboxDir, `${Date.now()}${suffix}`);
-  await writeFile(path, Buffer.from(await response.arrayBuffer()));
+  await writeFile(path, bytes);
   return path;
 }
 
@@ -1453,7 +1482,7 @@ class AppServerClient {
           this.write({
             id,
             result: {
-              contentItems: [{ type: "inputText", text: JSON.stringify(ack) }],
+              contentItems: [{ type: "inputText", text: withReceipt(ack, context.chatId, [ack.telegramMessageId]) }],
               success: true,
             },
           });
@@ -1471,9 +1500,10 @@ class AppServerClient {
         return;
       }
       if (!params.namespace && params.tool === TELEGRAM_ALBUM_REPLY_TOOL.name) {
+        const context = activeTurn;
         void executeTelegramAlbumReply({
           params,
-          context: activeTurn,
+          context,
           // Как и у TelegramFileReply: немедленно уходят только файлы из outbox.
           validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
           sendAlbum,
@@ -1482,11 +1512,17 @@ class AppServerClient {
           console.log(
             `[TelegramAlbumReply] ${ack.filePaths.length} картинок подтверждены сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`,
           );
-          this.write({ id, result: { contentItems: [{ type: "inputText", text: JSON.stringify(ack) }], success: true } });
+          this.write({ id, result: { contentItems: [{ type: "inputText", text: withReceipt(ack, context.chatId, ack.telegramMessageIds ?? [ack.telegramMessageId]) }], success: true } });
         }).catch((error) => {
           const message = safeErrorForTelegram(error);
           console.error(`[TelegramAlbumReply] ${message}`);
           this.write({ id, result: { contentItems: [{ type: "inputText", text: message }], success: false } });
+        });
+        return;
+      }
+      if (!params.namespace && params.tool === CHAT_HISTORY_TOOL.name) {
+        void executeChatHistory(params.arguments ?? {}, { chatLog, context: activeTurn, threadId: params.threadId, inbox: inboxDir, download: fetchTelegramFile }).then((reply) => {
+          this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
         });
         return;
       }
@@ -1646,6 +1682,7 @@ async function telegram(method, payload = {}) {
   if (!response.ok || !body.ok) {
     throw new Error(`Telegram ${method} failed: ${body.description ?? `HTTP ${response.status}`}`);
   }
+  chatLog.called(method, payload, body.result);
   return body;
 }
 

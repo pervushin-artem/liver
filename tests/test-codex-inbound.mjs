@@ -27,6 +27,8 @@ async function prepareMotion(clip) { const sheet = clip.includes("ok") ? sheetPa
 const { voiceNote } = await import(${JSON.stringify(new URL("../codex-bridge/voice-transcriber.mjs", import.meta.url).href)});
 const defaultPython = () => "python";
 const sanitizeFileName = (name) => name;
+const heard = [];
+const chatLog = { heard: (...args) => heard.push(args) };
 const console = { log() {}, warn() {} };
 ${cut("let replySummary =", "async function materializeGeneratedImage")}
 export { buildCodexInput, downloads };

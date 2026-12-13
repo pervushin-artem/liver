@@ -6,11 +6,28 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
   const updates = [];
   const calls = [];
   const files = new Map();
+  const paths = new Map(); // file_id отправленного ботом файла → путь
   let nextUpdate = 1;
   let nextMessage = 1000;
   let waiters = [];
   let rejectAlbums = false;
   let heldFile = null; // { id, gate }: getFile этого файла ждёт
+
+  // Сообщение, каким его возвращает Telegram: по нему отправщики пишут переписку чата.
+  function message(method, body, upload) {
+    const id = nextMessage++;
+    const result = { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(body.chat_id) }, from: { id: 42, is_bot: true, username } };
+    if (method === "sendMessage") return { ...result, text: body.text };
+    const kind = { sendPhoto: "photo", sendDocument: "document", sendVideo: "video", sendVideoNote: "video_note" }[method];
+    const file = { file_id: `sent${id}`, file_unique_id: `s${id}`, file_size: upload?.bytes.length ?? 0 };
+    const path = `sent/${id}.${upload?.name.split(".").pop() ?? "bin"}`;
+    paths.set(file.file_id, path);
+    files.set(path, upload?.bytes ?? Buffer.alloc(0));
+    const media = kind === "photo" ? [{ ...file, width: 800, height: 600 }]
+      : kind === "document" ? { ...file, file_name: upload?.name }
+        : { ...file, duration: Number(body.duration) || 0, ...(kind === "video_note" ? { length: Number(body.length) } : {}) };
+    return { ...result, [kind]: media, ...(body.caption ? { caption: body.caption } : {}) };
+  }
 
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -27,6 +44,7 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
     if (!m) { res.writeHead(404); return res.end(); }
     const method = m[2];
     let body = {};
+    let uploads = [];
     const type = String(req.headers["content-type"] ?? "");
     if (type.includes("application/json")) body = JSON.parse(raw.toString("utf8") || "{}");
     else if (type.includes("multipart/form-data")) {
@@ -41,6 +59,9 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
         fileNames: [...text.matchAll(/filename="([^"]*)"/g)].map((x) => x[1]),
         ...(media ? { media: JSON.parse(media[1]) } : {}),
       };
+      // Байты файлов: боту потом отдаётся ровно то, что он прислал, как у настоящего Telegram.
+      const boundary = `--${/boundary="?([^";]+)/.exec(type)[1]}`;
+      uploads = text.split(boundary).filter((part) => /filename=/.test(part)).map((part) => ({ name: /filename="?([^"\r\n;]*)/.exec(part)[1], bytes: Buffer.from(part.slice(part.indexOf("\r\n\r\n") + 4, -2), "latin1") }));
     }
     const ok = (result) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, result })); };
     if (method === "getUpdates") {
@@ -51,20 +72,20 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
         await new Promise((r) => { const t = setTimeout(r, Math.min(Number(body.timeout) || 0, 1) * 300); waiters.push(() => { clearTimeout(t); r(); }); });
         got = pick();
       }
-      calls.push({ method, body: { offset } });
+      calls.push({ method, body: { offset, allowed: body.allowed_updates } });
       return ok(got);
     }
     calls.push({ method, body });
     switch (method) {
       case "getMe": return ok({ id: 42, is_bot: true, username });
-      case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": return ok({ message_id: nextMessage++, chat: { id: Number(body.chat_id) } });
+      case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": return ok(message(method, body, uploads[0]));
       case "sendMediaGroup":
         if (rejectAlbums) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" })); }
-        return ok((body.media ?? []).map(() => ({ message_id: nextMessage++, chat: { id: Number(body.chat_id) } })));
-      case "editMessageText": return ok({ message_id: Number(body.message_id) });
+        return ok((body.media ?? []).map((m, i) => ({ ...message("sendPhoto", { chat_id: body.chat_id, caption: m.caption }, uploads[i]), media_group_id: "g1" })));
+      case "editMessageText": return ok({ message_id: Number(body.message_id), date: 1, edit_date: 2, chat: { id: Number(body.chat_id) }, text: body.text });
       case "getFile":
         if (heldFile?.id === body.file_id) await heldFile.gate;
-        return ok({ file_id: body.file_id, file_unique_id: `u${body.file_id}`, file_path: files.has(`f/${body.file_id}.txt`) ? `f/${body.file_id}.txt` : undefined });
+        return ok({ file_id: body.file_id, file_unique_id: `u${body.file_id}`, file_path: paths.get(body.file_id) ?? (files.has(`f/${body.file_id}.txt`) ? `f/${body.file_id}.txt` : undefined) });
       default: return ok(true);
     }
   });

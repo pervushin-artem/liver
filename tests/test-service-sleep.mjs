@@ -21,12 +21,26 @@ test("проба: только getWebhookInfo; отказ и непонятны�
   const reply = (status, body) => async (url) => { urls.push(url); return { ok: status === 200, status, json: async () => { if (body === undefined) throw new Error("не JSON"); return body; } }; };
   const ask = (status, body) => pendingUpdates(TOKEN, { base: "https://api.telegram.org", fetchImpl: reply(status, body) });
   assert.equal(await ask(200, { ok: true, result: { pending_update_count: 2 } }), 2);
-  assert.deepEqual(urls, [`https://api.telegram.org/bot${TOKEN}/getWebhookInfo`], "getUpdates съел бы сообщение");
+  assert.deepEqual(urls, [`https://api.telegram.org/bot${TOKEN}/getWebhookInfo`, `https://api.telegram.org/bot${TOKEN}/getUpdates?timeout=0&limit=100`], "offset подтвердил бы очередь и съел сообщение");
   for (const [status, body] of [[200, undefined], [200, { ok: true, result: {} }], [200, { ok: false }], [401, { ok: false, description: `Unauthorized bot${TOKEN}` }]]) {
     await assert.rejects(ask(status, body), (error) => !error.message.includes(TOKEN) && !error.flood);
   }
   await assert.rejects(ask(429, { ok: false, description: "Too Many Requests" }), (error) => error.flood === true);
   assert.equal(hideToken(`GET https://x/bot${TOKEN}/y`), "GET https://x/bot<токен скрыт>/y");
+});
+
+test("реакции и правки спящего не будят; сообщение среди них и любая неясность — будят", async () => {
+  const ask = (peek, status = 200) => pendingUpdates(TOKEN, { base: "https://x", fetchImpl: async (url) => ({
+    ok: url.includes("getWebhookInfo") || status === 200, status,
+    json: async () => (url.includes("getWebhookInfo") ? { ok: true, result: { pending_update_count: 2 } } : peek),
+  }) });
+  const like = { update_id: 1, message_reaction: {} };
+  assert.equal(await ask({ ok: true, result: [like, { update_id: 2, edited_message: {} }] }), 0);
+  assert.equal(await ask({ ok: true, result: [like, { update_id: 2, message: {} }] }), 2);
+  assert.equal(await ask({ ok: true, result: [] }), 2);
+  assert.equal(await ask({ ok: true, result: Array(100).fill(like) }), 2, "дальше может ждать сообщение");
+  assert.equal(await ask({ ok: false }, 409), 2);
+  assert.equal(await ask(undefined), 2);
 });
 
 test("пробы: не чаще срока, после 429 — пауза, сбой виден не сразу и проходит сам", async () => {

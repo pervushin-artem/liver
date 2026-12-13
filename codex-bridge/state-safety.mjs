@@ -16,7 +16,7 @@ import { PERMISSION_PROFILE_ID, issue, issueText } from "./sandbox-profile.mjs";
 import { windowsCmd } from "./child-env.mjs";
 
 // Папки, куда мост пишет сам. В outbox пишет агент, и мост туда не пишет ничего.
-const HOST_DIRS = ["inbox", "usage", "images"];
+const HOST_DIRS = ["inbox", "usage", "images", "chat-log"];
 
 /**
  * Ссылка в служебном каталоге — отказ от запуска. Второе имя файла (жёсткая ссылка) — тоже,

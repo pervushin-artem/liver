@@ -27,7 +27,7 @@ export class TelegramError extends Error {
   }
 }
 
-export function createTelegramApi(token, { base = TELEGRAM_API, fetchImpl = globalThis.fetch } = {}) {
+export function createTelegramApi(token, { base = TELEGRAM_API, fetchImpl = globalThis.fetch, onResult = () => {} } = {}) {
   if (!/^\d{1,20}:[A-Za-z0-9_-]{20,}$/.test(String(token ?? ""))) throw new Error("нет токена бота или он неверного вида");
   const apiBase = `${base}/bot${token}`;
   const fileBase = `${base}/file/bot${token}`;
@@ -41,6 +41,7 @@ export function createTelegramApi(token, { base = TELEGRAM_API, fetchImpl = glob
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !body.ok) throw new TelegramError(method, response.status, body);
+    onResult(method, payload, body.result);
     return body.result;
   }
 
@@ -65,6 +66,7 @@ export function createTelegramApi(token, { base = TELEGRAM_API, fetchImpl = glob
     const response = await fetchImpl(`${apiBase}/${method}`, { method: "POST", body: form, signal: AbortSignal.timeout(120_000) });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !body.ok) throw new TelegramError(method, response.status, body);
+    onResult(method, { chat_id: chatId }, body.result);
     return body.result;
   }
 
@@ -91,6 +93,7 @@ export function createTelegramApi(token, { base = TELEGRAM_API, fetchImpl = glob
     const response = await fetchImpl(`${apiBase}/sendMediaGroup`, { method: "POST", body: form, signal: AbortSignal.timeout(180_000) });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !body.ok) throw new TelegramError("sendMediaGroup", response.status, body);
+    onResult("sendMediaGroup", { chat_id: chatId }, body.result);
     return body.result;
   }
 

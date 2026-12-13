@@ -431,6 +431,42 @@ $badAnswer = Read-TelegramProbe $badHandle
 Assert-True 'ответ 401 признан сбоем, а не пустой очередью' (-not $badAnswer.Ok)
 Assert-True 'токен не протёк в текст ошибки' (-not ([string]$badAnswer.Error).Contains('123:ABC'))
 
+Write-Host 'Реакции и правки спящего не будят:' -ForegroundColor Cyan
+
+# offset в адресе подтвердил бы очередь, то есть съел бы сообщение человека.
+Assert-Equal 'адрес просмотра очереди задан равенством' `
+    (Get-QueuePeekUrl '123:ABC') 'https://api.telegram.org/bot123:ABC/getUpdates?timeout=0&limit=100'
+$like = '{"update_id":1,"message_reaction":{"message_id":5}}'
+Assert-True 'только реакция и правка — тихо' (Test-OnlyQuietUpdates ('{"ok":true,"result":[' + $like + ',{"update_id":2,"edited_message":{"message_id":5}}]}'))
+Assert-True 'среди них сообщение — будить' (-not (Test-OnlyQuietUpdates ('{"ok":true,"result":[' + $like + ',{"update_id":2,"message":{"message_id":6}}]}')))
+Assert-True 'пусто — будить по счётчику' (-not (Test-OnlyQuietUpdates '{"ok":true,"result":[]}'))
+Assert-True 'полная страница — будить' (-not (Test-OnlyQuietUpdates ('{"ok":true,"result":[' + ((@($like) * 100) -join ',') + ']}')))
+Assert-True 'отказ и мусор — будить' (-not (Test-OnlyQuietUpdates '{"ok":false}') -and -not (Test-OnlyQuietUpdates 'x') -and -not (Test-OnlyQuietUpdates ''))
+
+# Оба шага настоящим транспортом: счётчик, затем просмотр.
+function Get-TwoStepAnswer([string]$Peek, [int]$Status = 200) {
+    $handle = Invoke-FakeTelegram '{"ok":true,"result":{"pending_update_count":1}}'
+    $second = (Invoke-FakeTelegram $Peek $Status).Task
+    $handle.StartPeek = { $second }.GetNewClosure()
+    $first = Read-TelegramProbe $handle
+    Assert-True 'после счётчика ответа ещё нет' (-not $first.Done)
+    return (Read-TelegramProbe $handle)
+}
+$answer = Get-TwoStepAnswer ('{"ok":true,"result":[' + $like + ']}')
+Assert-True 'одна реакция: спим дальше, сбоя нет' ($answer.Done -and $answer.Ok -and $answer.Count -eq 0)
+$answer = Get-TwoStepAnswer '{"ok":true,"result":[{"update_id":2,"message":{"message_id":6}}]}'
+Assert-Equal 'сообщение: будим' $answer.Count 1
+$answer = Get-TwoStepAnswer '{"ok":false}' 409
+Assert-True 'просмотр не удался: будим по счётчику' ($answer.Ok -and $answer.Count -eq 1)
+
+# Настоящий Start-TelegramProbe: просмотр идёт тем же клиентом и по своему адресу.
+$fakeHttp = [pscustomobject]@{ Urls = (New-Object Collections.ArrayList) }
+$fakeHttp | Add-Member ScriptMethod GetStringAsync { param($url) [void]$this.Urls.Add($url); return [Threading.Tasks.Task]::FromResult([string]$(if ($url -like '*getWebhookInfo') { '{"ok":true,"result":{"pending_update_count":1}}' } else { '{"ok":true,"result":[{"update_id":1,"message_reaction":{}}]}' })) }
+$handle = Start-TelegramProbe $fakeHttp '123:ABC'
+[void](Read-TelegramProbe $handle)
+$answer = Read-TelegramProbe $handle
+Assert-Equal 'два запроса: счётчик и просмотр' (($fakeHttp.Urls) -join ' ') ((Get-PendingProbeUrl '123:ABC') + ' ' + (Get-QueuePeekUrl '123:ABC'))
+
 Write-Host 'Свои таймеры агентов:' -ForegroundColor Cyan
 
 function New-TimerTranscript([string[]]$Lines) {
