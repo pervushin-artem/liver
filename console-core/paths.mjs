@@ -7,16 +7,18 @@
 // временных каталогах и не трогать живое состояние.
 //
 // Папка Liver (просьба владельца 02.12.2026: всё в одной понятной папке, без скрытых
-// кешей): <рабочий стол>/Liver/data на любой системе. Новая установка сразу кладёт данные
-// туда. Установка с данными в прежних местах (~/.agent-console и соседи) работает с ними,
-// пока install/move-to-liver.mjs их не перенесёт; последним шагом он кладёт метку
+// кешей): app — программа, data — данные, рядом. Установщик (install/install.mjs) ставит её,
+// куда выбрал человек, и кладёт в data метку: данные рядом с программой сильнее остальных
+// правил (ownDataRoot). Без установщика место — <рабочий стол>/Liver/data на любой системе.
+// Установка с данными в прежних местах (~/.agent-console и соседи) работает с ними, пока install/move-to-liver.mjs их не перенесёт; последним шагом он кладёт метку
 // liver-data.json. Итого: есть метка или нет прежнего каталога панели — Liver, иначе
 // прежние места. Явные переменные AGENT_CONSOLE_* сильнее обоих. Зеркало для PowerShell —
 // Get-LiverDataRoot в panel/agent-config.ps1 (и Get-PanelI18nHome в panel/i18n.ps1).
 
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const LIVER_MARKER = "liver-data.json";
 
@@ -43,8 +45,24 @@ export function liverDataTarget(env = process.env) {
   return resolve(join(desktopDir(env), "Liver", "data"));
 }
 
-/** Папка данных Liver, если переезд завершён (есть метка), иначе null. */
-export function liverDataRoot(env = process.env) {
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const samePath = (a, b) => (process.platform === "linux" ? resolve(a) === resolve(b) : resolve(a).toLowerCase() === resolve(b).toLowerCase());
+
+/**
+ * Данные рядом с программой: <Liver>/app → <Liver>/data с меткой. Только в настоящем профиле:
+ * проверка с подставным профилем, запущенная из установленной папки, не должна дойти до
+ * живых данных.
+ */
+export function ownDataRoot(env = process.env, repo = REPO) {
+  const dir = join(dirname(repo), "data");
+  if (!existsSync(join(dir, LIVER_MARKER))) return null;
+  try { return samePath(env.USERPROFILE || env.HOME || homedir(), userInfo().homedir) ? dir : null; } catch { return null; }
+}
+
+/** Папка данных Liver с меткой: рядом с программой или на рабочем столе; иначе null. */
+export function liverDataRoot(env = process.env, repo = REPO) {
+  const own = ownDataRoot(env, repo);
+  if (own) return own;
   const dir = liverDataTarget(env);
   return existsSync(join(dir, LIVER_MARKER)) ? dir : null;
 }

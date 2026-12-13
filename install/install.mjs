@@ -1,0 +1,198 @@
+// Установка Liver одной командой — одинаково на Windows, macOS и Linux:
+//   node liver-setup/install/install.mjs [--to <папка>] [--autostart]
+//
+// Что получается (решение владельца 13.12.2026): в выбранном месте, по умолчанию в папке
+// программ (Program Files, /Applications, /opt), — папка Liver, в ней app (программа: сам
+// скачанный репозиторий) и data (всё, что накапливается), а на рабочем столе — ярлык.
+// В папку программ пускают администратора, а панель обновляет себя и пишет данные без него.
+// Поэтому права спрашиваются один раз: создать папку Liver, доступную только этому человеку. Метка data/liver-data.json говорит программе,
+// что её данные — рядом (console-core/paths.mjs, ownDataRoot).
+//
+// Уже работающую установку не переносит: данные нашлись — программа ставится к ним или
+// остаётся на месте. Для переезда — move-to-liver.mjs и move-app-to-liver.mjs.
+
+import { execFileSync } from "node:child_process";
+import { accessSync, constants, cpSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
+
+import { panelTranslator } from "../console-core/i18n.mjs";
+import { LIVER_MARKER, legacyDataDirs, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const real = (path) => { try { return realpathSync.native(path); } catch { return resolve(path); } };
+const fold = (path, platform) => (platform === "linux" ? real(path) : real(path).toLowerCase());
+const samePath = (a, b, platform) => fold(a, platform) === fold(b, platform);
+const isInside = (path, dir, platform) => {
+  const [p, d] = [fold(path, platform), fold(dir, platform)];
+  return p === d || p.startsWith(d.endsWith("/") || d.endsWith("\\") ? d : `${d}${platform === "win32" ? "\\" : "/"}`);
+};
+const isLiver = (dir) => basename(dir).toLowerCase() === "liver";
+
+/** Обычная папка программ этой системы. */
+export function programsDir({ platform = process.platform, env = process.env } = {}) {
+  if (platform === "win32") return env.ProgramW6432 || env.ProgramFiles || "C:\\Program Files";
+  return platform === "darwin" ? "/Applications" : "/opt";
+}
+
+/**
+ * Создать папку с правами администратора и отдать её одному этому человеку: в данных лежат
+ * токены, а папку программ читают все пользователи компьютера. Только новую папку — права
+ * существующей не меняются. Отказ человека — исключение.
+ */
+export function createWithAdmin(dir, { platform = process.platform, run = execFileSync, uid = process.getuid?.(), gid = process.getgid?.() } = {}) {
+  if (platform !== "win32") {
+    const owned = ["-o", String(uid), "-g", String(gid), "-m", "700"];
+    run("sudo", ["install", "-d", ...owned, dir], { stdio: "inherit" });
+    return;
+  }
+  const sid = String(run("powershell.exe", ["-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8" })).trim();
+  if (!/^S-1-[\d-]+$/.test(sid)) throw new Error("no SID");
+  const quoted = `'${dir.replaceAll("'", "''")}'`;
+  // SYSTEM и «Администраторы» — по SID: имена групп зависят от языка Windows.
+  const inner = `$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Path ${quoted} | Out-Null; & icacls.exe ${quoted} /inheritance:r /grant:r '*${sid}:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; exit $LASTEXITCODE`;
+  const encoded = Buffer.from(inner, "utf16le").toString("base64");
+  run("powershell.exe", ["-NoProfile", "-Command", `$ErrorActionPreference='Stop'; $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; exit $p.ExitCode`], { stdio: ["ignore", "ignore", "ignore"] });
+}
+
+/** Папка Liver для выбранного места; человек мог назвать и саму папку Liver. */
+export function liverBase(answer, { cwd = process.cwd(), home = homedir() } = {}) {
+  const text = String(answer).trim().replace(/^(["'])(.*)\1$/, "$2").replace(/^~(?=$|[\\/])/, () => home);
+  const dir = resolve(cwd, text);
+  return isLiver(dir) ? dir : join(dir, "Liver");
+}
+
+/**
+ * Где уже всё решено: { base } — ставить к этим данным, { inPlace } — не переносить,
+ * { installed } — другая копия уже стоит; null — новая установка, место выбирает человек.
+ */
+export function knownPlace({ repo = REPO, env = process.env, platform = process.platform } = {}) {
+  const data = liverDataRoot(env, repo);
+  if (data) {
+    const app = join(dirname(data), "app");
+    if (samePath(app, repo, platform)) return { inPlace: true };
+    return existsSync(app) ? { installed: app } : { base: dirname(data) };
+  }
+  // Работает без метки: прежние каталоги или рабочий стол (установка без этого установщика).
+  if (existsSync(legacyDataDirs(env).panel) || existsSync(join(liverDataTarget(env), "panel"))) return { inPlace: true };
+  // Репозиторий скачали сразу в Liver/app — место уже выбрано.
+  return basename(repo).toLowerCase() === "app" && isLiver(dirname(repo)) ? { base: dirname(repo) } : null;
+}
+
+/** Разложить по местам: <base>/app и <base>/data с меткой. → { app, leftover } */
+export function placeLiver({ base, repo = REPO, platform = process.platform, t = panelTranslator(), rename = renameSync, admin = createWithAdmin, log = console.log }) {
+  const app = join(base, "app");
+  const data = join(base, "data");
+  if (!samePath(app, repo, platform)) {
+    if (existsSync(app)) throw new Error(t("install.place.busy", { path: app }));
+    if (isInside(base, repo, platform) && !samePath(base, repo, platform)) throw new Error(t("install.place.inside", { path: repo }));
+  }
+  let from = repo;
+  let leftover = null;
+  // Скачали в папку с именем liver там же, где будет Liver: сначала отодвинуть её.
+  if (existsSync(base) && samePath(base, repo, platform)) {
+    from = join(dirname(repo), `liver-setup-${process.pid}`);
+    try { rename(repo, from); } catch { throw new Error(t("install.place.locked", { path: repo })); }
+  }
+  try {
+    try {
+      if (!existsSync(base)) {
+        try { mkdirSync(base, { recursive: true }); } catch (error) {
+          if (!["EPERM", "EACCES"].includes(error.code)) throw error;
+          log(t("install.place.admin", { path: base }));
+          admin(base);
+        }
+      }
+      mkdirSync(data, { recursive: true });
+      accessSync(base, constants.W_OK);
+      const probe = join(data, `.probe-${process.pid}`);
+      writeFileSync(probe, "");
+      rmSync(probe, { force: true });
+    } catch { throw new Error(t("install.place.denied", { path: base })); }
+    if (!samePath(app, from, platform)) {
+      try { rename(from, app); } catch {
+        // Другой диск или папка занята открытой в ней консолью: копия, прежняя остаётся.
+        try { cpSync(from, app, { recursive: true, verbatimSymlinks: true }); } catch (error) { rmSync(app, { recursive: true, force: true }); throw error; }
+        leftover = from;
+      }
+    }
+  } catch (error) {
+    if (from !== repo && !existsSync(app)) {
+      // Вернуть скачанную папку на место: base при этом — только что созданная и пустая.
+      rmSync(base, { recursive: true, force: true });
+      rename(from, repo);
+    }
+    throw error;
+  }
+  const marker = join(data, LIVER_MARKER);
+  if (!existsSync(marker)) writeFileSync(marker, `${JSON.stringify({ installedAt: new Date().toISOString() })}\n`);
+  return { app, leftover };
+}
+
+/** Что запустить уже из папки программы. */
+export function installSteps({ app, platform = process.platform, autostart = false }) {
+  const node = process.execPath;
+  if (platform === "win32") {
+    return [
+      { program: "npm.cmd", args: ["ci", "--no-audit", "--no-fund"], cwd: join(app, "codex-bridge"), shell: true, optional: "install.place.codex_failed" },
+      { program: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "install", "install.ps1"), ...(autostart ? ["-Autostart"] : [])], cwd: app },
+    ];
+  }
+  return [
+    { program: node, args: [join(app, "install", "setup.mjs")], cwd: app },
+    { program: node, args: [join(app, "install", "install-desktop.mjs")], cwd: app },
+    ...(autostart ? [{ program: node, args: [join(app, "install", "autostart.mjs"), "on"], cwd: app }] : []),
+  ];
+}
+
+async function main() {
+  const t = panelTranslator();
+  const args = process.argv.slice(2);
+  let to = null;
+  let autostart = false;
+  while (args.length) {
+    const arg = args.shift();
+    if (arg === "--autostart") autostart = true;
+    else if (arg === "--to" && args[0]) to = args.shift();
+    else { console.error(t("install.place.usage")); process.exit(2); }
+  }
+  if (process.getuid?.() === 0) throw new Error(t("install.setup.root"));
+  const cwd = process.cwd();
+  // Своя рабочая папка внутри скачанного не дала бы Windows её перенести.
+  process.chdir(tmpdir());
+  const known = knownPlace();
+  if (known?.installed) throw new Error(t("install.place.installed", { path: known.installed }));
+  let app = REPO;
+  if (!known?.inPlace) {
+    let place = null;
+    if (known?.base) place = placeLiver({ base: known.base, t });
+    else if (to !== null || !process.stdin.isTTY) place = placeLiver({ base: liverBase(to ?? programsDir(), { cwd }), t });
+    else {
+      const usual = programsDir();
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        while (!place) {
+          const answer = await rl.question(`${t("install.place.ask", { path: join(usual, "Liver") })}\n> `);
+          try { place = placeLiver({ base: liverBase(answer.trim() || usual, { cwd }), t }); } catch (error) { console.error(`${error.message}\n`); if (!existsSync(REPO)) throw error; }
+        }
+      } finally { rl.close(); }
+    }
+    app = place.app;
+    console.log(t("install.place.placed", { app, data: join(dirname(app), "data") }));
+    if (place.leftover) console.log(t("install.place.leftover", { path: place.leftover }));
+  }
+  if (!existsSync(join(app, ".git"))) console.log(t("install.place.no_git"));
+  for (const step of installSteps({ app, autostart })) {
+    try { execFileSync(step.program, step.args, { cwd: step.cwd, stdio: "inherit", shell: step.shell === true }); } catch (error) {
+      if (!step.optional) throw new Error(t("install.place.step_failed", { path: app }), { cause: error });
+      console.log(t(step.optional));
+    }
+  }
+  console.log(`\n${t("install.place.done")}`);
+}
+
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
+  try { await main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+}

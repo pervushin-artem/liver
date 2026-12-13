@@ -67,34 +67,41 @@ Telegram**. Каждый агент — это бот: вы пишете или 
 - Node.js 22 или новее (`node` в `PATH`) — ядро, веб-панель, мосты;
 - для агентов Claude: Claude Code (`claude` в `PATH`), вход в аккаунт и
   плагин `telegram@claude-plugins-official`;
-- для агентов Codex: `npm ci` в `codex-bridge\` (Codex ставится туда же, глобально он не нужен);
+- для агентов Codex: аккаунт ChatGPT (сам Codex установщик кладёт внутрь Liver, глобально он не нужен);
 - по боту `@BotFather` на каждого агента;
-- Linux и macOS: `git` и `ps`; `tmux` для агентов Claude в общем режиме и для входа в
+- `git`; на Linux и macOS ещё `ps`; `tmux` для агентов Claude в общем режиме и для входа в
   Claude; для управления компьютером — `xdotool`, ImageMagick и `notify-send` (Linux, X11)
   или `cliclick` (macOS).
 
 ## Установка и первый запуск
 
-```powershell
-cd <репозиторий>
-cd codex-bridge; npm ci; cd ..          # только если будут агенты Codex
-powershell -ExecutionPolicy Bypass -File install\install.ps1            # программа Liver и её ярлык на рабочем столе
-powershell -ExecutionPolicy Bypass -File install\install.ps1 -Autostart # то же + запуск в фоне при входе в Windows
+Две одинаковые команды на Windows, macOS и Linux:
+
+```sh
+git clone https://github.com/pervushin-artem/liver.git liver-setup
+node liver-setup/install/install.mjs
 ```
+
+Установщик спросит, куда поставить Liver. По умолчанию это папка программ (`Program Files`,
+`/Applications` или `/opt`): система один раз спросит разрешение администратора, дальше Liver
+работает и обновляется без него. Вместо этого можно указать любую другую папку.
+
+Где бы он ни стоял, устройство одно, и по диску ничего не разбросано:
+
+```
+Liver/
+  app/    программа
+  data/   всё, что накапливается: агенты, переписка, токены, настройки
+```
+
+На рабочем столе появится ярлык `Liver`. Параметры: `--to <папка>` — без вопроса о месте,
+`--autostart` — ещё и запуск в фоне при входе в систему. На Linux и macOS с настоящими
+агентами ещё не проверено.
 
 **Программа Liver** — та же панель в собственном окне, без браузера (Electron; Windows,
 macOS, Linux). Закрыли окно — программа остаётся значком в трее; «Закрыть программу» в
 меню значка убирает окно, а агенты работают дальше. Ярлык `Liver` при открытой программе
 показывает окно и входит в панель заново. С системой не запускается.
-
-**Linux и macOS** (с настоящими агентами ещё не проверено):
-
-```sh
-node install/setup.mjs            # проверить машину и поставить библиотеки моста Codex
-node install/install-desktop.mjs  # программа Liver (панель открывается только в ней)
-node web-panel/open.mjs           # открыть панель в программе
-node install/autostart.mjs on     # по желанию: запуск при входе в систему
-```
 
 Ярлык `Liver` открывает программу и при необходимости поднимает в фоне сервер панели и
 супервизор. Повторный клик только показывает окно. Если ярлыка нет, можно

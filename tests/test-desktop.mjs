@@ -183,6 +183,7 @@ test("значок запуска: ярлык на Windows, Liver.command на m
   assert.ok(mac.content.includes(quoted), "кавычка в пути экранирована для sh");
   assert.match(mac.content, /Electron\.app[\\/]Contents[\\/]MacOS[\\/]Electron/);
   const linux = launcherPlan({ repo: "/r/a b", platform: "linux", home: "/h" });
+  assert.equal(launcherPlan({ repo: "/r", platform: "linux", home: "/h", desktopDir: "/h/Стол" }).desktopPath, join("/h/Стол", "liver.desktop"), "и на рабочем столе");
   assert.equal(linux.path, join("/h", ".local", "share", "applications", "liver.desktop"));
   assert.match(linux.content, /^\[Desktop Entry\]\n/);
   assert.match(linux.content, /\nExec="[^"\n]*electron" "[^"\n]*a b[^"\n]*desktop"\n/);

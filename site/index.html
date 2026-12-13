@@ -158,18 +158,12 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
         </table>
       </div>
       <div>
-<pre><span class="c"># Windows (PowerShell)</span>
-git clone https://github.com/pervushin-artem/liver.git
-cd liver
-cd codex-bridge; npm ci; cd ..   <span class="c"># for Codex agents</span>
-powershell -ExecutionPolicy Bypass -File install\install.ps1
+<pre><span class="c"># Windows, macOS, Linux</span>
+git clone https://github.com/pervushin-artem/liver.git liver-setup
+node liver-setup/install/install.mjs
 
-<span class="c"># macOS / Linux</span>
-git clone https://github.com/pervushin-artem/liver.git
-cd liver
-node install/setup.mjs
-node install/install-desktop.mjs
-node web-panel/open.mjs</pre>
+<span class="c"># Liver/app  - the program
+# Liver/data - everything it keeps</span></pre>
       </div>
     </div>
   </section>

@@ -64,30 +64,35 @@ detailed documentation in `docs/` is in Russian for now; English translations wi
 
 - Node.js 22 or newer;
 - for Claude agents: Claude Code, signed in;
-- for Codex agents: run `npm ci` in `codex-bridge/` (Codex is installed there, not globally);
+- for Codex agents: a ChatGPT account (the installer puts Codex inside Liver, not globally);
 - one bot from `@BotFather` per agent;
 - Windows: Windows PowerShell 5.1 (built in); Windows Terminal only if agents should open there instead of the consoles inside Liver;
-- Linux and macOS: `git` and `ps`; `tmux` for Claude agents in shared mode and for signing in to Claude; for computer control `xdotool`, ImageMagick and `notify-send` (Linux, X11) or `cliclick` (macOS).
+- `git`; Linux and macOS: also `ps`; `tmux` for Claude agents in shared mode and for signing in to Claude; for computer control `xdotool`, ImageMagick and `notify-send` (Linux, X11) or `cliclick` (macOS).
 
 ## Install
 
-**Windows**
-
-```powershell
-cd <repository>
-cd codex-bridge; npm ci; cd ..          # only if you will run Codex agents
-powershell -ExecutionPolicy Bypass -File install\install.ps1            # the Liver app and its desktop shortcut
-powershell -ExecutionPolicy Bypass -File install\install.ps1 -Autostart # the same, plus start in the background at sign-in
-```
-
-**Linux and macOS** (not yet tried with real agents)
+The same two commands on Windows, macOS and Linux:
 
 ```sh
-node install/setup.mjs            # checks the machine and installs the Codex bridge libraries
-node install/install-desktop.mjs  # the Liver app (the panel opens only in it)
-node web-panel/open.mjs           # opens the panel in the app
-node install/autostart.mjs on     # optional: start at sign-in
+git clone https://github.com/pervushin-artem/liver.git liver-setup
+node liver-setup/install/install.mjs
 ```
+
+The installer asks where to put Liver. By default it is the programs folder (`Program Files`,
+`/Applications` or `/opt`): the system asks for administrator permission once, after that
+Liver works and updates itself without it. You can type any other folder instead.
+
+Whatever you choose, the layout is the same, and nothing is scattered around the disk:
+
+```
+Liver/
+  app/    the program
+  data/   everything it accumulates: agents, chats, tokens, settings
+```
+
+A `Liver` shortcut appears on the desktop. Options: `--to <folder>` skips the question,
+`--autostart` also starts the panel in the background at sign-in. Linux and macOS have not yet
+been tried with real agents.
 
 **The Liver app** is the same panel in its own window, without a browser (Electron; Windows,
 macOS, Linux). Closing the window keeps the app as a tray icon; quitting from the icon's

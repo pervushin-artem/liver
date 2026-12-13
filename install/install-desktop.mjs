@@ -1,6 +1,6 @@
 // Ставит программу Liver (desktop/): Electron в desktop/node_modules и значок запуска.
 //   Windows — ярлык «Liver» на рабочем столе;
-//   Linux   — liver.desktop в меню приложений (~/.local/share/applications);
+//   Linux   — liver.desktop в меню приложений (~/.local/share/applications) и на рабочем столе;
 //   macOS   — Liver.command на рабочем столе.
 // Автозапуска с системой нет (решение владельца 03.12.2026).
 // Здесь же — найти и закрыть запущенную программу этой папки (closeDesktopApp): её файлы
@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { desktopDir as userDesktop } from "../console-core/paths.mjs";
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,8 +30,8 @@ export function electronBinary(appDir, platform = process.platform) {
 
 const shQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
-/** Что и куда положить для запуска программы. desktopDir — рабочий стол (Windows, macOS). */
-export function launcherPlan({ repo = REPO, platform = process.platform, home = homedir(), desktopDir = join(home, "Desktop") } = {}) {
+/** Что и куда положить для запуска программы. desktopDir — рабочий стол. */
+export function launcherPlan({ repo = REPO, platform = process.platform, home = homedir(), desktopDir = platform === "linux" ? userDesktop({ ...process.env, USERPROFILE: home, HOME: home }, platform) : join(home, "Desktop") } = {}) {
   const appDir = join(repo, "desktop");
   const electron = electronBinary(appDir, platform);
   if (platform === "win32") {
@@ -44,7 +45,7 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
   const q = (s) => `"${String(s).replace(/(["`$\\])/g, "\\$1")}"`;
   const comments = availableLanguages().filter((l) => l.id !== FALLBACK).map((l) => `Comment[${l.id}]=${translator(l.id)("install.desktop.comment")}`);
   return {
-    kind: "desktop-entry", path: join(home, ".local", "share", "applications", "liver.desktop"),
+    kind: "desktop-entry", path: join(home, ".local", "share", "applications", "liver.desktop"), desktopPath: join(desktopDir, "liver.desktop"),
     content: ["[Desktop Entry]", "Type=Application", "Name=Liver", `Comment=${translator(FALLBACK)("install.desktop.comment")}`, ...comments, `Exec=${q(electron)} ${q(appDir)}`, `Icon=${join(appDir, "icon.png")}`, "Terminal=false", "Categories=Utility;", ""].join("\n"),
   };
 }
@@ -106,6 +107,14 @@ export function install({ repo = REPO, platform = process.platform, log = consol
     mkdirSync(dirname(plan.path), { recursive: true });
     writeFileSync(plan.path, plan.content);
     chmodSync(plan.path, 0o755);
+    // Linux: тот же значок на рабочем столе. Нет такой папки (система без рабочего стола) — только меню.
+    if (plan.desktopPath && existsSync(dirname(plan.desktopPath))) {
+      writeFileSync(plan.desktopPath, plan.content);
+      chmodSync(plan.desktopPath, 0o755);
+      // GNOME запускает значок со стола только после «Разрешить запуск»: отмечаем сразу, где это умеют.
+      try { execFileSync("gio", ["set", plan.desktopPath, "metadata::trusted", "true"], { stdio: "ignore" }); } catch { /* не GNOME */ }
+      log(t("install.desktop.done", { path: plan.desktopPath }));
+    }
   }
   log(t("install.desktop.done", { path: plan.path }));
   return plan;

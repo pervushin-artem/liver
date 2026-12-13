@@ -21,10 +21,22 @@ $script:panelFallbackLanguage = 'en'
 
 function Get-PanelLocalesDir { return (Join-Path $script:panelI18nRoot 'locales') }
 
+# Данные рядом с программой: <Liver>\app → <Liver>\data с меткой установщика. Только в
+# настоящем профиле — как ownDataRoot в console-core\paths.mjs: проверка с подставным
+# профилем до живых данных не доходит.
+function Get-OwnLiverDataRoot {
+    if ($env:USERPROFILE -ne [Environment]::GetFolderPath('UserProfile')) { return $null }
+    $dir = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'data'
+    if (Test-Path -LiteralPath (Join-Path $dir 'liver-data.json') -PathType Leaf) { return $dir }
+    return $null
+}
+
 function Get-PanelI18nHome {
     if (Get-Command Get-AgentConsoleHome -CommandType Function -ErrorAction SilentlyContinue) { return (Get-AgentConsoleHome) }
     if ($env:AGENT_CONSOLE_HOME) { return [IO.Path]::GetFullPath($env:AGENT_CONSOLE_HOME) }
     # Без agent-config.ps1 — то же правило папки Liver (console-core\paths.mjs).
+    $own = Get-OwnLiverDataRoot
+    if ($own) { return (Join-Path $own 'panel') }
     $liver = Join-Path $env:USERPROFILE 'Desktop\Liver\data'
     $legacy = Join-Path $env:USERPROFILE '.agent-console'
     if ((Test-Path -LiteralPath (Join-Path $liver 'liver-data.json') -PathType Leaf) -or -not (Test-Path -LiteralPath $legacy)) { return (Join-Path $liver 'panel') }

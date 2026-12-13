@@ -8,10 +8,13 @@
 # подключает каждый лаунчер, и переменная достаётся claude, его плагину, роутеру и мостам.
 $env:NoDefaultCurrentDirectoryInExePath = '1'
 
-# Папка Liver (console-core\paths.mjs, activeLiverRoot): %USERPROFILE%\Desktop\Liver\data,
+# Папка Liver (console-core\paths.mjs, activeLiverRoot): data рядом с программой, если
+# установщик положил туда метку (Get-OwnLiverDataRoot в i18n.ps1), иначе %USERPROFILE%\Desktop\Liver\data,
 # если есть метка переезда liver-data.json или нет прежнего каталога панели (новая
 # установка); иначе — прежние места. Явные AGENT_CONSOLE_* сильнее.
 function Get-LiverDataRoot {
+    $own = Get-OwnLiverDataRoot
+    if ($own) { return $own }
     $dir = Join-Path $env:USERPROFILE 'Desktop\Liver\data'
     if (Test-Path -LiteralPath (Join-Path $dir 'liver-data.json') -PathType Leaf) { return $dir }
     if (-not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.agent-console'))) { return $dir }

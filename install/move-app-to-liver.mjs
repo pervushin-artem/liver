@@ -29,7 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { loadConfig, saveConfig, updateProject } from "../console-core/config.mjs";
-import { configPath, liverDataTarget } from "../console-core/paths.mjs";
+import { configPath, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { closeDesktopApp } from "./install-desktop.mjs";
 
@@ -46,8 +46,11 @@ export function rebase(path, from, to) {
   return join(to, resolve(path).slice(resolve(from).length));
 }
 
+/** Папка Liver: там, где её данные. */
+const liverFolder = (env = process.env) => dirname(liverDataRoot(env) ?? liverDataTarget(env));
+
 export function planApp({ env = process.env, repo = REPO } = {}) {
-  const target = join(dirname(liverDataTarget(env)), "app");
+  const target = join(liverFolder(env), "app");
   const problems = [];
   if (existsSync(target)) problems.push(`${target} уже есть`);
   if (isPathWithin(repo, dirname(target))) problems.push(`код уже в ${dirname(target)}`);
@@ -168,14 +171,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else if (command === "run" && flags.includes("--detach")) {
       // Отдельный процесс — из папки вне репозитория: процесс с рабочей папкой внутри не дал
       // бы её перенести. Код загружается до переноса, дальше файлы не нужны.
-      const base = dirname(liverDataTarget());
+      const base = liverFolder();
       mkdirSync(base, { recursive: true });
       const fd = openSync(join(base, "переезд.log"), "a");
       const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "run"], { cwd: base, detached: true, stdio: ["ignore", fd, fd], windowsHide: true });
       child.unref();
       console.log(`Переезд кода идёт отдельным процессом (pid ${child.pid}), журнал: ${join(base, "переезд.log")}`);
     } else if (command === "run") {
-      process.chdir(dirname(liverDataTarget()));
+      process.chdir(liverFolder());
       await runApp({ log: (line) => console.log(`[${new Date().toISOString()}] ${line}`) });
     } else {
       console.error("node install/move-app-to-liver.mjs plan | run [--detach]");

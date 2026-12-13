@@ -102,6 +102,36 @@ jobs:
       - name: Node tests (macOS)
         run: node tools/portable-tests.mjs
 
+  # Установка с нуля, как у нового человека: в папку программ, с правами администратора там,
+  # где они нужны. Затем панель поднимается из установленной папки, а данные — рядом с ней.
+  install:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: liver-setup
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Desktop folder (the runner has none on Linux)
+        shell: bash
+        run: mkdir -p "$HOME/Desktop"
+      - name: Install
+        shell: bash
+        run: |
+          cp liver-setup/tools/check-install.mjs "$RUNNER_TEMP/"
+          node liver-setup/install/install.mjs
+      - name: Check the installed copy
+        shell: bash
+        run: node "$RUNNER_TEMP/check-install.mjs"
+
   # Правки панели в Telegram-плагине (console-core/plugin-reply-patch.mjs) на СВЕЖЕМ
   # server.ts из репозитория плагина: красная проверка — плагин переписали, и правки
   # пропадут у агентов после его обновления. Чужой код меняется сам по себе, поэтому
