@@ -301,6 +301,10 @@ test("файлы: из своего чата и проекта — можно; �
   } finally { await t.close(); }
 });
 
+function hasFfmpegForNotes() {
+  try { for (const p of ["ffmpeg", "ffprobe"]) execFileSync(p, ["-version"], { stdio: "ignore", windowsHide: true }); return true; } catch { return false; }
+}
+
 // Ролик по выбору агента (09.11.2026): по умолчанию документ, video — плеер, both — оба.
 test("reply: видео — документом по умолчанию, плеером по video, обоими по both", async () => {
   const t = await setup();
@@ -319,6 +323,31 @@ test("reply: видео — документом по умолчанию, пле
     assert.deepEqual(videos, ["b.mp4", "c.mp4"], "плеером: при video и both");
     assert.ok(t.api.sent("sendVideo").some((b) => b.fileName === "c.mp4" && b.caption === "оба"), "подпись — у видео");
     assert.ok(!t.api.sent("sendDocument").some((b) => b.fileName === "c.mp4" && b.caption), "исходник при both без повтора подписи");
+  } finally { await t.close(); }
+});
+
+// Кружок: текст — отдельным сообщением, сбой сборки — в чат не уходит ничего.
+test("reply: video note — ролик уходит кружком, сбой не оставляет в чате половину ответа", { skip: hasFfmpegForNotes() ? false : "нет ffmpeg" }, async () => {
+  const t = await setup();
+  try {
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=2:s=180x320:r=10", "-pix_fmt", "yuv420p", join(t.workDir, "clip.mp4")], { windowsHide: true });
+    writeFileSync(join(t.workDir, "bad.mp4"), "fake mp4");
+    writeFileSync(join(t.workDir, "n.txt"), "текст");
+    t.api.push(dm(STRANGER, [
+      DO({ call: "reply", args: { text: "вот кружок", files: [join(t.workDir, "clip.mp4")], video: "note" } }),
+      DO({ call: "reply", args: { text: "", files: [join(t.workDir, "clip.mp4")], video: "note" } }),
+      DO({ call: "reply", args: { text: "сломанный", files: [join(t.workDir, "bad.mp4")], video: "note" } }),
+      DO({ call: "reply", args: { text: "не ролик", files: [join(t.workDir, "n.txt")], video: "note" } }),
+    ].join("\n")));
+    const turn = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 4), 60_000, "ход с кружком");
+    assert.deepEqual(turn.results.map((r) => r.isError), [false, false, true, true], JSON.stringify(turn.results));
+    const notes = t.api.sent("sendVideoNote");
+    assert.equal(notes.length, 2);
+    assert.deepEqual([notes[0].fileName, String(notes[0].length), String(notes[0].duration), notes[0].caption], ["note.mp4", "640", "2", undefined]);
+    const texts = t.api.sent("sendMessage").map((b) => b.text);
+    assert.ok(texts.includes("вот кружок"), "текст — отдельным сообщением");
+    assert.ok(!texts.includes("сломанный") && !texts.includes("не ролик") && !texts.includes(""), JSON.stringify(texts));
+    assert.equal(t.api.sent("sendDocument").length, 0);
   } finally { await t.close(); }
 });
 

@@ -486,6 +486,28 @@ console.log("Оригинал картинки документом (asDocument)
   check("мост шлёт документом при asDocument", /if \(!asDocument && \[/.test(bridgeSource));
 }
 
+console.log("Ролик кружком (videoNote):");
+{
+  const context = freshContext();
+  const sends = [];
+  const send = async (...args) => { sends.push(args); return { ok: true, result: { message_id: 900 + sends.length } }; };
+  const note = { bytes: Buffer.from("note"), fileName: "note.mp4", length: 640, duration: 7 };
+  const call = (args, prepareVideoNote) => executeTelegramFileReply({
+    params: params({ filePath: fileA, caption: "Кружок", ...args }), context, validateFile: async (path) => path, sendFile: send, prepareVideoNote,
+  });
+  await call({ idempotencyKey: "note-file" });
+  const ack = await call({ idempotencyKey: "note-1", videoNote: true }, async () => note);
+  check("уходит собранный кружок, без подписи", sends[1]?.[1] === note && sends[1]?.[3] === null && sends[1]?.[4]?.videoNote === note);
+  check("тот же файл кружком — новая отправка, а не повтор", sends.length === 2 && ack.delivered && ack.replayed === false);
+  let failure = null;
+  try { await call({ idempotencyKey: "note-2", videoNote: true }, async () => { throw new Error("ролик длиннее минуты"); }); } catch (error) { failure = error; }
+  check("сбой сборки — ошибка до отправки, повтор не подавлен", /длиннее минуты/.test(failure?.message ?? "") && sends.length === 2 && context.uncertainDeliveryFiles.size === 0);
+  const again = await call({ idempotencyKey: "note-2", videoNote: true }, async () => note);
+  check("после сбоя тот же ключ работает", again.replayed === false && sends.length === 3);
+  check("в схеме инструмента есть videoNote", TELEGRAM_FILE_REPLY_TOOL.inputSchema.properties.videoNote?.type === "boolean");
+  check("мост шлёт sendVideoNote", /telegramUpload\("sendVideoNote", chatId, "video_note"/.test(bridgeSource) && /prepareVideoNote: videoNoteFromSnapshot/.test(bridgeSource));
+}
+
 console.log("");
 if (failed) {
   console.log(`ПРОВАЛЕНО проверок: ${failed} из ${failed + passed}`);

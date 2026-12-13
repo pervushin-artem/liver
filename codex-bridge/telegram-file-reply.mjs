@@ -6,7 +6,7 @@ import {
   TELEGRAM_RECEIPT_STATES,
 } from "./telegram-receipt-store.mjs";
 
-export const TELEGRAM_FILE_REPLY_TOOL_VERSION = "telegram-file-reply-v2";
+export const TELEGRAM_FILE_REPLY_TOOL_VERSION = "telegram-file-reply-v3";
 
 // Dynamic app-server tool. Unlike a final response attachment, this call blocks
 // until Telegram has acknowledged one concrete file message. Keeping the
@@ -33,6 +33,10 @@ export const TELEGRAM_FILE_REPLY_TOOL = Object.freeze({
       asDocument: {
         type: "boolean",
         description: "true — отправить картинку документом, без сжатия Telegram (оригинал для скачивания). По умолчанию картинки уходят фото с предпросмотром.",
+      },
+      videoNote: {
+        type: "boolean",
+        description: "true — отправить ролик кружком (видеосообщением): мост сам обрежет его до квадрата по центру и перекодирует. До 60 секунд; длиннее — вырежи кусок или раздели на части. Подпись у кружка в Telegram не показывается.",
       },
       idempotencyKey: {
         type: "string",
@@ -190,6 +194,7 @@ export async function executeTelegramFileReply({
   context,
   validateFile,
   sendFile,
+  prepareVideoNote = null,
   receiptStore = null,
   deliveryMayBeUncertain = telegramDeliveryMayBeUncertain,
 }) {
@@ -208,6 +213,9 @@ export async function executeTelegramFileReply({
   // Картинка документом — без сжатия Telegram. Отдельное действие: то же фото уже
   // могло уйти с предпросмотром, и вторая отправка оригиналом не должна считаться повтором.
   const asDocument = args.asDocument === true;
+  const videoNote = args.videoNote === true;
+  if (asDocument && videoNote) throw new Error("выбери одно: asDocument или videoNote");
+  if (videoNote && typeof prepareVideoNote !== "function") throw new Error("отправка кружком не настроена");
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(idempotencyKey)) {
     throw new Error("idempotencyKey содержит недопустимые символы");
   }
@@ -222,7 +230,7 @@ export async function executeTelegramFileReply({
     const preparedFile = normalizePreparedFile(await validateFile(filePath, context.threadId));
     const canonicalPath = preparedFile.canonicalPath;
     const fileIdentity = preparedFileIdentity(preparedFile);
-    const requestSignature = JSON.stringify({ fileIdentity, caption, ...(asDocument ? { asDocument } : {}) });
+    const requestSignature = JSON.stringify({ fileIdentity, caption, ...(asDocument ? { asDocument } : {}), ...(videoNote ? { videoNote } : {}) });
     const prior = context.deliveryResults.get(idempotencyKey);
     if (prior) {
       if (prior.requestSignature !== requestSignature) {
@@ -242,7 +250,7 @@ export async function executeTelegramFileReply({
     if (uncertainSameFile && uncertainSameFile.caption !== undefined && uncertainSameFile.caption !== caption) {
       throw new Error("доставка этого файла уже имеет неопределённый результат; автоматический повтор подавлен");
     }
-    const deliveredSameFile = asDocument ? null : context.deliveryResultsByFile.get(fileIdentity);
+    const deliveredSameFile = asDocument || videoNote ? null : context.deliveryResultsByFile.get(fileIdentity);
     if (deliveredSameFile && deliveredSameFile.caption !== caption) {
       throw new Error("этот файл уже доставлен с другой подписью");
     }
@@ -257,11 +265,12 @@ export async function executeTelegramFileReply({
         caption,
         fileSha256: preparedFile.sha256,
         ...(asDocument ? { asDocument } : {}),
+        ...(videoNote ? { videoNote } : {}),
       });
       const effectFingerprint = fingerprintTelegramEffect({
         caption,
         fileSha256: preparedFile.sha256,
-        scope: asDocument ? "document" : "",
+        scope: videoNote ? "video-note" : asDocument ? "document" : "",
       });
       const reservation = await receiptStore.reserve({
         chatId: context.chatId,
@@ -320,6 +329,8 @@ export async function executeTelegramFileReply({
     let telegramResult;
     let networkStarted = false;
     try {
+      // Кружок собирается до обращения к Telegram: сбой ffmpeg — точно «не отправлено».
+      const note = videoNote ? await prepareVideoNote(preparedFile) : null;
       ensureTurnMatches(params, context);
       if (durableReference) {
         try {
@@ -342,10 +353,10 @@ export async function executeTelegramFileReply({
       networkStarted = true;
       telegramResult = await sendFile(
         context.chatId,
-        preparedFile,
+        note ?? preparedFile,
         context.replyTo,
-        caption,
-        { asDocument },
+        note ? null : caption,
+        { asDocument, videoNote: note },
       );
     } catch (error) {
       if (!networkStarted) {

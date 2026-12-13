@@ -72,6 +72,7 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   out.AGENT_CONSOLE_VOICE_SCRIPT = join(REPO, "codex-bridge", "transcribe_voice.py");
   // Ролики: лист кадров и путь к файлу — тем же кодом, что у роутера и моста Codex.
   out.AGENT_CONSOLE_MOTION_SCRIPT = join(REPO, "console-core", "motion-note.mjs");
+  out.AGENT_CONSOLE_VIDEO_NOTE_SCRIPT = join(REPO, "console-core", "video-note.mjs");
   out.AGENT_CONSOLE_LANG = readLanguage(env) ?? FALLBACK;
   // Управление компьютером: плагину — файл, где он считает сообщения владельца (новое
   // снимает остановку), и id владельца. Не положено — переменных нет.

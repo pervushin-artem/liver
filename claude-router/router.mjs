@@ -44,6 +44,7 @@ import { readProfiles, profileFor } from "./chat-profiles.mjs";
 import { createTimerBridge } from "./timer-bridge.mjs";
 import { OPERATOR_CHAT } from "../console-core/timers.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
+import { isNoteSource, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 import { videoMeta } from "./video-meta.mjs";
 import { chatHistory, findTranscript, listChats, sharedHistory } from "./owner-history.mjs";
 import { STOPPED_TEXT, computerInstructions } from "./computer.mjs";
@@ -361,9 +362,19 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         const limit = Math.max(1, Math.min(access.textChunkLimit ?? 4096, 4096));
         const parseMode = args.format === "markdownv2" ? "MarkdownV2" : undefined;
         const replyMode = access.replyToMode ?? "first";
+        // Кружки собираются до первого сообщения: ролик длиннее минуты или без ffmpeg — ошибка
+        // агенту, а в чат не ушло ничего.
+        const notes = new Map();
+        if (args.video === "note") {
+          for (const snap of snapshots) {
+            if (isNoteSource(snap.fileName)) notes.set(snap, await videoNoteFromSnapshot(snap, { ffmpeg: spec.ffmpeg ?? "ffmpeg", ffprobe: spec.ffprobe ?? "ffprobe" }));
+          }
+          if (!notes.size) return { error: "video: note — в files нет ни одного ролика" };
+        }
         // Короткий текст при файлах — подпись первого файла, одно сообщение: иначе текст
         // уходил «пластом», а картинки следом без подписи (06.11.2026).
-        const captionFirst = snapshots.length > 0 && Boolean(text?.trim()) && text.length <= 1024;
+        // У кружка подписи в Telegram нет: текст уходит отдельным сообщением перед ним.
+        const captionFirst = snapshots.length > 0 && !notes.has(snapshots[0]) && Boolean(text?.trim()) && text.length <= 1024;
         const chunks = text && !captionFirst ? chunkText(text, limit, access.chunkMode ?? "length") : [];
         const sent = [];
         try {
@@ -392,6 +403,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
                 if (!(err instanceof TelegramError)) throw err;
                 process.stderr.write(`router: альбом отклонён, шлю по одной: ${err}\n`);
               }
+            }
+            const note = notes.get(snap);
+            if (note) {
+              const v = await tg.upload("sendVideoNote", "video_note", chat.chatId, note, { ...extra, length: note.length, duration: note.duration });
+              sent.push(v.message_id);
+              continue;
             }
             if ((args.video === "video" || args.video === "both") && VIDEO_EXTS.has(extname(snap.fileName).toLowerCase())) {
               // Ролик по выбору агента (09.11.2026): video — плеер прямо в чате, both — ещё и

@@ -27,6 +27,7 @@ import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mj
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
+import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 import { TelegramFileReceiptStore } from "./telegram-receipt-store.mjs";
 import {
   deliverPendingFiles,
@@ -158,6 +159,7 @@ const deliveryInstructions = `
 - Для немедленной отправки готового файла во время активного хода используй TelegramFileReply: один файл и однозначная подпись за один вызов. Вызов возвращает delivered=true и telegramMessageId только после подтверждения Telegram.
 - Несколько картинок сразу (варианты, серия обложек, раскадровка) отправляй альбомом — TelegramAlbumReply, от 2 до 10 картинок одним сообщением с общей подписью. Больше 10 — несколькими альбомами. Не склеивай картинки в коллаж ради отправки и не шли серию по одной. В финальном files картинки подряд мост тоже сам собирает в альбом.
 - Картинку без сжатия (оригинал для скачивания) отправляй TelegramFileReply с asDocument: true; без флага картинка уходит фото с предпросмотром.
+- Попросили кружок (видеосообщение) — отправь ролик TelegramFileReply с videoNote: true, до 60 секунд; годится и ролик, который прислал оператор. Квадрат и формат делает мост.
 - Перед TelegramFileReply скопируй файл в ${outboxDir}. После успешного подтверждения не добавляй этот же файл повторно в files финального ответа.
 - Массив files финального ответа используй для файлов, которые ещё не были успешно доставлены через TelegramFileReply, в том числе как аварийный fallback после однозначного отказа до отправки. Если инструмент сообщил о неопределённом результате и подавлении повтора, не добавляй этот файл в fallback: он мог уже дойти.
 - Для результата встроенного генератора изображений можно указывать исходный savedPath из ${generatedImagesRoot}\\<thread-id> только в финальном fallback; для TelegramFileReply сначала скопируй выбранный брендированный файл в outbox.
@@ -1217,7 +1219,10 @@ async function validateOutboundFile(requestedPath, currentThreadId) {
   });
 }
 
-async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocument = false } = {}) {
+async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocument = false, videoNote = null } = {}) {
+  if (videoNote) {
+    return telegramUpload("sendVideoNote", chatId, "video_note", preparedFile, replyTo, null, { length: videoNote.length, duration: videoNote.duration });
+  }
   const extension = extname(preparedFile.fileName).toLowerCase();
   if (!asDocument && [".jpg", ".jpeg", ".png", ".webp"].includes(extension)) {
     try {
@@ -1256,7 +1261,7 @@ async function sendAlbum(chatId, preparedFiles, replyTo, caption = null) {
   return body;
 }
 
-async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, caption = null) {
+async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, caption = null, fields = {}) {
   if (
     !preparedFile
     || typeof preparedFile !== "object"
@@ -1270,6 +1275,7 @@ async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, 
   const replyMessageId = telegramReplyMessageId(replyTo);
   if (replyMessageId) form.append("reply_parameters", JSON.stringify({ message_id: replyMessageId }));
   if (caption) form.append("caption", caption);
+  for (const [name, value] of Object.entries(fields)) form.append(name, String(value));
   form.append(
     fieldName,
     new Blob([preparedFile.bytes], { type: mimeTypeFor(preparedFile.fileName) }),
@@ -1438,6 +1444,7 @@ class AppServerClient {
           // only an explicitly selected, branded outbox file may be sent.
           validateFile: (requestedPath) => validateOutboundFile(requestedPath, null),
           sendFile,
+          prepareVideoNote: videoNoteFromSnapshot,
           receiptStore: telegramReceiptStore,
         }).then((ack) => {
           console.log(

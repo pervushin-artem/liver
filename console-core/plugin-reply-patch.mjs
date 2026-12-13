@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { availableLanguages, translator } from "./i18n.mjs";
 import { SAFE_INPUT_ARGS } from "./media-input.mjs";
+import { NOTE_EXTS } from "./video-note.mjs";
 import { describePermission } from "./permission-summary.mjs";
 
 export const PATCH_MARK = "agent-console: reply context";
@@ -611,6 +612,63 @@ export function applyVideoPatch(source) {
   return { text: out, state: steps[0] === VIDEO_EDITS ? "patched" : "updated" };
 }
 
+// --- Кружок --------------------------------------------------------------------
+// Четвёртый способ у параметра video: 'note' — ролик уходит видеосообщением (sendVideoNote).
+// Квадрат, размер и формат делает console-core/video-note.mjs — тот же, что у роутера и
+// моста Codex; скрипт передаёт лаунчер (AGENT_CONSOLE_VIDEO_NOTE_SCRIPT). Кружки собираются
+// до первого сообщения: сбой (длиннее минуты, нет ffmpeg) — ошибка агенту, в чат не ушло
+// ничего. Подписи у кружка в Telegram нет, поэтому текст уходит отдельным сообщением.
+// Якоря — из правок подписи и видео, поэтому идёт после них; все якоря или ничего.
+export const NOTE_MARK = "agent-console: videonote v1";
+const NOTE_EXT_LIST = `[${NOTE_EXTS.map((ext) => `'${ext}'`).join(", ")}]`;
+const NOTE_EDITS = [
+  ["enum: ['video', 'file', 'both'],", "enum: ['video', 'file', 'both', 'note'],"],
+  ["(watch now and keep the original).\"", "(watch now and keep the original); 'note' sends a round video message (video note, «кружок»): the panel crops the clip to a centered square and re-encodes it, and a clip the person sent you (.mp4, .mov, .webm, .gif) works too. Up to 60 seconds - cut or split a longer clip first. A round video has no caption: text goes as a separate message and may be empty.\""],
+  ["        const captionFirst = files.length > 0 && text.trim() !== '' && text.length <= 1024\n", `        // ${NOTE_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+        const agentConsoleNotes = new Map<string, { bytes: Buffer; length: number; duration: number }>()
+        if (args.video === 'note') {
+          const script = process.env.AGENT_CONSOLE_VIDEO_NOTE_SCRIPT
+          if (!script) throw new Error('round video messages are not available: restart the agent from the panel')
+          const { execFile } = await import('node:child_process')
+          const { tmpdir } = await import('node:os')
+          const fsm = await import('node:fs')
+          for (const f of files) {
+            if (!${NOTE_EXT_LIST}.includes(extname(f).toLowerCase()) || agentConsoleNotes.has(f)) continue
+            const dir = fsm.mkdtempSync(join(tmpdir(), 'tg-note-'))
+            try {
+              const target = join(dir, 'note.mp4')
+              const out = await new Promise<string>((ok, fail) => execFile('node', [script, f, target],
+                { timeout: 240000, windowsHide: true }, (e, stdout) => (e ? fail(e) : ok(String(stdout)))))
+              const note = JSON.parse(out)
+              if (!note.ok) throw new Error(String(note.error))
+              agentConsoleNotes.set(f, { bytes: fsm.readFileSync(target), length: note.length, duration: note.duration })
+            } finally { fsm.rmSync(dir, { recursive: true, force: true }) }
+          }
+          if (!agentConsoleNotes.size) throw new Error('video=note: there is no video in files')
+        }
+        const captionFirst = files.length > 0 && !agentConsoleNotes.has(files[0]) && text.trim() !== '' && text.length <= 1024
+`],
+  ["i < (captionFirst ? 0 : chunks.length)", "i < (captionFirst || (agentConsoleNotes.size > 0 && text.trim() === '') ? 0 : chunks.length)"],
+  ["          if (PHOTO_EXTS.has(ext)) {\n", `          const agentConsoleNote = agentConsoleNotes.get(f)
+          if (agentConsoleNote) {
+            const sent = await bot.api.sendVideoNote(chat_id, new InputFile(agentConsoleNote.bytes, 'note.mp4'), { ...(opts ?? {}), length: agentConsoleNote.length, duration: agentConsoleNote.duration })
+            sentIds.push(sent.message_id)
+          } else if (PHOTO_EXTS.has(ext)) {
+`],
+];
+
+export function applyNotePatch(source) {
+  if (source.includes(NOTE_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of NOTE_EDITS) {
+    const parts = out.split(from.replaceAll("\n", eol));
+    if (parts.length !== 2) return { text: source, state: "no-anchor" };
+    out = parts.join(to.replaceAll("\n", eol));
+  }
+  return { text: out, state: "patched" };
+}
+
 // --- Альбом --------------------------------------------------------------------
 // Плагин слал каждую картинку отдельным сообщением: серию из 16 обложек агент склеивал
 // в коллаж, лишь бы не засыпать чат (14.11.2026, Художник «Тестовки»). Telegram умеет
@@ -803,7 +861,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -819,7 +877,8 @@ export function patchPluginServer(home) {
     const reply = applyReplyPatch(source);
     const caption = applyCaptionPatch(reply.text);
     const video = applyVideoPatch(caption.text);
-    const album = applyAlbumPatch(video.text);
+    const note = applyNotePatch(video.text);
+    const album = applyAlbumPatch(note.text);
     const flood = applyFloodPatch(album.text);
     const access = applyAccessPatch(flood.text);
     const inbound = applyInboundPatch(access.text);
@@ -830,7 +889,7 @@ export function patchPluginServer(home) {
     const twice = duplicateDeclarations(permission.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (permission.text !== source) writeFileAtomic(file, permission.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}` };
   });
 }
 

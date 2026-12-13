@@ -36,6 +36,7 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
       const caption = /name="caption"\r\n\r\n([^\r]*)/.exec(raw.toString("utf8"));
       const media = /name="media"\r\n\r\n([^\r]*)/.exec(raw.toString("utf8"));
       body = {
+        ...Object.fromEntries([...text.matchAll(/name="(length|duration)"\r\n\r\n(\d+)/g)].map((x) => [x[1], x[2]])),
         chat_id: chat?.[1], fileName: file?.[1], bytes: raw.length, ...(caption ? { caption: caption[1] } : {}),
         fileNames: [...text.matchAll(/filename="([^"]*)"/g)].map((x) => x[1]),
         ...(media ? { media: JSON.parse(media[1]) } : {}),
@@ -56,7 +57,7 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
     calls.push({ method, body });
     switch (method) {
       case "getMe": return ok({ id: 42, is_bot: true, username });
-      case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": return ok({ message_id: nextMessage++, chat: { id: Number(body.chat_id) } });
+      case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": return ok({ message_id: nextMessage++, chat: { id: Number(body.chat_id) } });
       case "sendMediaGroup":
         if (rejectAlbums) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" })); }
         return ok((body.media ?? []).map(() => ({ message_id: nextMessage++, chat: { id: Number(body.chat_id) } })));

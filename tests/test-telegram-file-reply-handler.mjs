@@ -35,6 +35,7 @@ let effect = async (args) => ({
 let captured = null;
 function executeTelegramFileReply(args) { captured = args; return effect(args); }
 function validateOutboundFile(path, threadId) { return Promise.resolve({ path, threadId }); }
+function videoNoteFromSnapshot() { throw new Error("videoNoteFromSnapshot должен вызываться только внутри effect"); }
 function sendFile() { throw new Error("sendFile должен вызываться только внутри effect"); }
 function safeErrorForTelegram(error) { return error instanceof Error ? error.message : String(error); }
 function formatError(error) { return error instanceof Error ? error.message : String(error); }
