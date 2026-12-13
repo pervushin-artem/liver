@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { NOTE_MARK, applyCaptionPatch, applyNotePatch, applyReplyPatch, applyVideoPatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
-import { isNoteSource, noteArgs, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
+import { isNoteSource, isReadyHdr, noteArgs, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 
 const CLI = fileURLToPath(new URL("../console-core/video-note.mjs", import.meta.url));
 const hasFfmpeg = (() => { try { for (const p of ["ffmpeg", "ffprobe"]) execFileSync(p, ["-version"], { stdio: "ignore", windowsHide: true }); return true; } catch { return false; } })();
@@ -53,6 +53,32 @@ test("вертикальный и горизонтальный ролик — к
     const [r, g] = colorAt(out);
     assert.ok(g > 200 && r < 40, `${name}: центр, а не край (${r}, ${g})`);
   }
+}));
+
+test("готовый HDR-кружок: видео байт в байт, HLG и 10 бит на месте, метаданных нет", needsFfmpeg, (t) => withDir(async (dir) => {
+  const hlg = { codec_name: "hevc", pix_fmt: "yuv420p10le", color_transfer: "arib-std-b67", width: 720, height: 720, sample_aspect_ratio: "1:1" };
+  assert.ok(isReadyHdr(hlg) && isReadyHdr({ ...hlg, color_transfer: "smpte2084" }));
+  for (const other of [{ height: 1280 }, { codec_name: "h264" }, { pix_fmt: "yuv420p" }, { color_transfer: "bt709" }, { sample_aspect_ratio: "4:3" }]) assert.ok(!isReadyHdr({ ...hlg, ...other }), JSON.stringify(other));
+  assert.ok(!isReadyHdr(undefined));
+  const color = "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error";
+  const make = (name, size, ...audio) => clipOf(dir, name, `testsrc=s=${size}:r=10:d=2`, ...audio, "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", color,
+    "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-metadata", "comment=secret-place");
+  let clip;
+  try { clip = make("hdr.mov", "720x720", "-f", "lavfi", "-i", "sine=d=2", "-c:a", "aac"); } catch { return t.skip("в ffmpeg нет libx265"); }
+  const note = await videoNoteFromSnapshot({ bytes: readFileSync(clip), fileName: "hdr.mov" });
+  assert.deepEqual([note.length, note.duration], [720, 2]);
+  const out = join(dir, "out.mp4");
+  writeFileSync(out, note.bytes);
+  const info = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,color_transfer,color_primaries:format_tags", "-of", "json", out], { encoding: "utf8" }));
+  const { codec_name, codec_tag_string, pix_fmt, color_transfer, color_primaries } = info.streams[0];
+  assert.deepEqual([codec_name, codec_tag_string, pix_fmt, color_transfer, color_primaries], ["hevc", "hvc1", "yuv420p10le", "arib-std-b67", "bt2020"]);
+  assert.equal(info.streams[1].codec_name, "aac");
+  assert.ok(!JSON.stringify(info).includes("secret-place"));
+  const frames = (file) => execFileSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-f", "framemd5", "-"], { encoding: "utf8" }).split(/\r?\n/).filter((l) => l && !l.startsWith("#")).map((l) => l.split(",").at(-1).trim());
+  assert.deepEqual(frames(out), frames(clip), "кадры те же");
+  const wide = make("wide.mp4", "640x360");
+  const usual = await videoNoteFromSnapshot({ bytes: readFileSync(wide), fileName: "wide.mp4" });
+  assert.equal(usual.length, 640, "неквадратный — обычным путём");
 }));
 
 test("длиннее минуты, не видео, список воспроизведения, нет ffmpeg — понятная ошибка", needsFfmpeg, () => withDir(async (dir) => {

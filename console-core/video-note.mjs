@@ -6,6 +6,9 @@
 // не переносятся. Длиннее минуты — ошибка, а не тихая обрезка: какой кусок нужен,
 // решает агент с человеком.
 //
+// Готовый квадратный HDR (HEVC 10 бит, HLG или PQ) картинку не меняет: H.264 8 бит его цвета
+// потерял бы. Такой ролик только перекладывается в чистый MP4 (hdrNoteArgs).
+//
 // Командная строка (её зовёт вставка в плагин Telegram, plugin-reply-patch.mjs):
 //   node console-core/video-note.mjs <ролик> <кружок.mp4>  →  JSON { ok, length, duration } | { ok: false, error }
 
@@ -54,12 +57,29 @@ export function noteArgs(input, output, encoder = ENCODERS[0]) {
     "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", output];
 }
 
+const HDR_TRANSFERS = ["arib-std-b67", "smpte2084"]; // HLG и PQ
+
+/** Квадратный HEVC 10 бит HDR: уже готовый кружок. stream — как его описывает ffprobe. */
+export function isReadyHdr(stream) {
+  return stream?.codec_name === "hevc" && /^yuv420p10/.test(stream.pix_fmt ?? "") && HDR_TRANSFERS.includes(stream.color_transfer)
+    && stream.width > 0 && stream.width === stream.height && ["1:1", "0:1", undefined].includes(stream.sample_aspect_ratio);
+}
+
+/** Видео байт в байт; hvc1 — метка, без которой HEVC в MP4 не играет Apple. Звук AAC — тоже как есть. */
+export function hdrNoteArgs(input, output, { audio = "" } = {}) {
+  return ["-v", "error", "-y", ...SAFE_INPUT_ARGS, "-i", input,
+    "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-t", String(NOTE_MAX_SECONDS),
+    "-c:v", "copy", "-tag:v", "hvc1", ...(audio === "aac" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "96k", "-ac", "2"]),
+    "-movflags", "+faststart", "-f", "mp4", output];
+}
+
 /** Ролик input → кружок output. Не вышло — исключение с понятной агенту причиной. */
 export async function makeVideoNote(input, output, { ffmpeg = "ffmpeg", ffprobe = "ffprobe" } = {}) {
   const measure = async (file) => {
-    const out = await run(ffprobe, ["-v", "error", ...SAFE_INPUT_ARGS, "-select_streams", "v:0", "-show_entries", "stream=codec_type:format=duration", "-of", "json", file], 30_000);
+    const out = await run(ffprobe, ["-v", "error", ...SAFE_INPUT_ARGS, "-show_entries", "stream=codec_type,codec_name,pix_fmt,color_transfer,width,height,sample_aspect_ratio:format=duration", "-of", "json", file], 30_000);
     const data = JSON.parse(out);
-    return { video: Boolean(data.streams?.length), seconds: Number(data.format?.duration) };
+    const first = (type) => data.streams?.find((s) => s.codec_type === type);
+    return { video: first("video"), audio: first("audio")?.codec_name, seconds: Number(data.format?.duration) };
   };
   let source;
   try { source = await measure(input); } catch (err) {
@@ -71,11 +91,14 @@ export async function makeVideoNote(input, output, { ffmpeg = "ffmpeg", ffprobe 
     throw new Error(`кружок в Telegram — до ${NOTE_MAX_SECONDS} секунд, а ролик длится ${Math.round(source.seconds)}: вырежи нужный кусок или раздели ролик на части и отправь каждую кружком`);
   }
   let failure = "";
-  for (const encoder of ENCODERS) {
+  // HDR не перекодируется и при сбое: кружок в других цветах выглядел бы как удавшийся.
+  const ready = isReadyHdr(source.video);
+  const attempts = ready ? [hdrNoteArgs(input, output, source)] : ENCODERS.map((encoder) => noteArgs(input, output, encoder));
+  for (const args of attempts) {
     try {
-      await run(ffmpeg, noteArgs(input, output, encoder), 180_000);
+      await run(ffmpeg, args, 180_000);
       const { seconds } = await measure(output);
-      return { length: NOTE_SIDE, duration: Math.min(NOTE_MAX_SECONDS, Math.max(1, Math.round(seconds) || 1)) };
+      return { length: ready ? source.video.width : NOTE_SIDE, duration: Math.min(NOTE_MAX_SECONDS, Math.max(1, Math.round(seconds) || 1)) };
     } catch (err) {
       if (err?.code === "ENOENT") throw noProgram("ffmpeg");
       if (err?.killed) throw new Error("кружок не собрать: ffmpeg не уложился в три минуты");
