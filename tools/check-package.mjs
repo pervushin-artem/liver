@@ -76,7 +76,8 @@ if (process.platform === "linux") {
 }
 assert.ok(statSync(shot).size > 15_000, "окно пустое");
 assert.ok(existsSync(join(data, "panel")), "панель пишет данные рядом с программой");
-assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !existsSync(join(homedir(), ".agent-console")), "данные появились в другом месте");
+const { hasLegacyData } = await load("console-core/paths.mjs");
+assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !hasLegacyData(), "данные появились в другом месте");
 
 // «Подключить» на машине без Claude: настоящая установка Claude Code и плагина, без входа.
 const { setupClaude, pluginInstalled } = await load("console-core/claude-setup.mjs");

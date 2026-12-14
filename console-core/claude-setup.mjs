@@ -43,7 +43,9 @@ export function setupClaude({
   const works = () => run(claude(), ["--version"], quiet) === 0;
   if (!works()) {
     log(t("claude.setup.installing"));
-    run(...claudeInstaller(platform));
+    // Liver открыли из PowerShell 7: его папки модулей ломают Windows PowerShell 5.1.
+    const { PSModulePath: _drop, ...env } = process.env;
+    run(...claudeInstaller(platform), { env });
     if (!works()) { log(t("claude.setup.install_failed")); return false; }
   }
   if (!installed()) {

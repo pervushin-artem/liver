@@ -99,6 +99,11 @@ test("новая установка (прежнего каталога пане�
     // Прежний каталог появился (старая установка) — остаётся прежнее место, пока не перенесут.
     mkdirSync(join(home, ".agent-console"));
     assert.equal(consoleHome(env), join(home, ".agent-console"));
+    // Одна папка run — сокеты запущенного моста на Linux и macOS, а не прежние данные.
+    mkdirSync(join(home, ".agent-console", "run"));
+    assert.equal(consoleHome(env), join(liverDataTarget(env), "panel"));
+    writeFileSync(join(home, ".agent-console", "config.json"), "{}");
+    assert.equal(consoleHome(env), join(home, ".agent-console"));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

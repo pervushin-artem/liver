@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { panelTranslator } from "../console-core/i18n.mjs";
-import { LIVER_MARKER, PROJECTS_LAYOUT, legacyDataDirs, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
+import { LIVER_MARKER, PROJECTS_LAYOUT, hasLegacyData, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const real = (path) => { try { return realpathSync.native(path); } catch { return resolve(path); } };
@@ -95,7 +95,7 @@ export function knownPlace({ repo = REPO, env = process.env, platform = process.
     return existsSync(app) ? { installed: app } : { base: dirname(data) };
   }
   // Работает без метки: прежние каталоги или рабочий стол (установка без этого установщика).
-  if (existsSync(legacyDataDirs(env).panel) || existsSync(join(liverDataTarget(env), "panel"))) return { inPlace: true };
+  if (hasLegacyData(env) || existsSync(join(liverDataTarget(env), "panel"))) return { inPlace: true };
   // Репозиторий скачали сразу в Liver/app — место уже выбрано.
   return basename(repo).toLowerCase() === "app" && isLiver(dirname(repo)) ? { base: dirname(repo) } : null;
 }

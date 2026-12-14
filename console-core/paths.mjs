@@ -15,7 +15,7 @@
 // прежние места. Явные переменные AGENT_CONSOLE_* сильнее обоих. Зеркало для PowerShell —
 // Get-LiverDataRoot в panel/agent-config.ps1 (и Get-PanelI18nHome в panel/i18n.ps1).
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +78,14 @@ export function legacyDataDirs(env = process.env) {
   };
 }
 
+/**
+ * Есть ли данные в прежнем месте. Папка run в нём — не данные: на Linux и macOS там сокеты
+ * запущенных мостов (codex-bridge/posix-lease.mjs), и появляются они у любой установки.
+ */
+export function hasLegacyData(env = process.env) {
+  try { return readdirSync(legacyDataDirs(env).panel).join() !== "run"; } catch { return false; }
+}
+
 /** Место в Liver для части данных: panel | claude | codex | secretary. */
 export function liverDirs(root) {
   return { panel: join(root, "panel"), claude: join(root, "agents", "claude"), codex: join(root, "agents", "codex"), secretary: join(root, "secretary") };
@@ -85,7 +93,7 @@ export function liverDirs(root) {
 
 /** Где сейчас данные: папка Liver (метка или новая установка) или прежние места — null. */
 export function activeLiverRoot(env = process.env) {
-  return liverDataRoot(env) ?? (existsSync(legacyDataDirs(env).panel) ? null : liverDataTarget(env));
+  return liverDataRoot(env) ?? (hasLegacyData(env) ? null : liverDataTarget(env));
 }
 
 function dataDir(env, part) {
