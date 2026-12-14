@@ -136,10 +136,15 @@ test("данные — рядом с установленной программ
   }
 }));
 
-test("README и сайт показывают один и тот же способ установки", () => {
+test("README и сайт ведут на те же установочные файлы, что собирает выпуск", () => {
+  const read = (file) => readFileSync(join(ROOT, file), "utf8");
+  const files = ["Liver-Setup-Windows.exe", "Liver-Mac-Apple.pkg", "Liver-Mac-Intel.pkg", "Liver-Linux.deb"];
   for (const file of ["README.md", "README.ru.md", "site/index.html"]) {
-    const text = readFileSync(join(ROOT, file), "utf8");
-    assert.match(text, /git clone https:\/\/github\.com\/pervushin-artem\/liver\.git liver-setup/, file);
-    assert.match(text, /node liver-setup\/install\/install\.mjs/, file);
+    const links = new Set([...read(file).matchAll(/liver\/releases\/latest\/download\/([\w.-]+)/g)].map((m) => m[1]));
+    assert.deepEqual([...links].sort(), [...files].sort(), file);
   }
+  for (const file of ["README.md", "README.ru.md"]) assert.match(read(file), /node liver-setup\/install\/install\.mjs/, file);
+  const build = read("tools/build-package.mjs");
+  assert.ok(build.includes("Liver-Linux.deb") && build.includes('Liver-Mac-${process.arch === "arm64" ? "Apple" : "Intel"}.pkg'));
+  assert.match(read("install/package/windows.iss"), /OutputBaseFilename=Liver-Setup-Windows/);
 });

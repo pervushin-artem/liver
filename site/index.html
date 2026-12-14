@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Liver — a team of AI agents that works with you in Telegram</title>
-<meta name="description" content="Free, open-source panel that runs Claude Code and Codex agents on your own computer. You talk to them in Telegram — by text or voice — and they work together in groups, send files and report back.">
+<meta name="description" content="AI assistants that live on your computer and work through Telegram. Ask by text or voice from your phone; they do the work, send the files and report back. Free app for Windows, Mac and Linux.">
 <meta property="og:title" content="Liver — your AI team in Telegram">
-<meta property="og:description" content="Run Claude Code and Codex agents on your own computer and work with them in Telegram: text, voice, files, groups where agents hand work to each other. Free and open source.">
+<meta property="og:description" content="AI assistants that live on your computer and work through Telegram. Ask by text or voice, get the result back. Free for Windows, Mac and Linux.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="images/telegram-en.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -35,14 +35,14 @@ header .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
 .wordmark i { color: var(--accent); font-style: normal; }
 nav { display: flex; gap: 20px; margin-left: auto; font-size: 15px; }
 nav a { text-decoration: none; color: var(--muted); }
-.lang { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.lang { display: flex; flex: none; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .lang button { border: 0; background: none; font: 600 13px var(--mono); padding: 6px 10px; cursor: pointer; color: var(--muted); }
 .lang button[aria-pressed="true"] { background: var(--ink); color: #fff; }
 .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--ink); }
 .btn.primary { background: var(--ink); color: #fff; }
 .btn.primary:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.ghost:hover { border-color: var(--accent); }
-.hero { padding: 88px 0 56px; }
+.hero { padding-top: 88px; padding-bottom: 56px; }
 .eyebrow { font: 600 13px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
 h1 { font-size: clamp(36px, 5.4vw, 62px); line-height: 1.08; letter-spacing: -.02em; margin: 14px 0 20px; max-width: 15ch; }
 .lead { font-size: 20px; color: var(--muted); max-width: 60ch; margin: 0 0 32px; }
@@ -72,7 +72,26 @@ summary { font-weight: 600; cursor: pointer; }
 details p { color: var(--muted); margin: 10px 0 0; }
 footer { border-top: 1px solid var(--line); padding: 36px 0 56px; color: var(--muted); font-size: 14px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: space-between; }
-@media (max-width: 720px) { nav { display: none; } .hero { padding-top: 56px; } }
+.downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
+.downloads .card { display: flex; flex-direction: column; gap: 6px; }
+.downloads .btn { justify-content: center; margin-top: 14px; }
+.downloads .mine { border-color: var(--accent); }
+.links { display: flex; flex-direction: column; margin-top: auto; }
+.nb { white-space: nowrap; }
+.warnbox { margin-top: 24px; }
+html { scroll-padding-top: 76px; }
+@media (max-width: 720px) {
+  .wrap { padding-left: 20px; padding-right: 20px; }
+  nav { display: none; }
+  .lang { margin-left: auto; }
+  .hero { padding-top: 48px; }
+  section { padding: 56px 0; }
+  .lead { font-size: 18px; }
+  .cta .btn { width: 100%; justify-content: center; }
+  .grid, .steps { grid-template-columns: 1fr; }
+  .shot { margin-top: 40px; border-radius: 12px; overflow-x: auto; }
+  .shot img { width: auto; max-width: none; height: 340px; } /* мелкий текст снимка читается, остальное — сдвигом */
+}
 </style>
 </head>
 <body>
@@ -82,8 +101,8 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
     <nav>
       <a href="#features"><span lang="en">Features</span><span lang="ru">Возможности</span></a>
       <a href="#how"><span lang="en">How it works</span><span lang="ru">Как это работает</span></a>
-      <a href="#install"><span lang="en">Install</span><span lang="ru">Установка</span></a>
-      <a href="#faq">FAQ</a>
+      <a href="#install"><span lang="en">Download</span><span lang="ru">Скачать</span></a>
+      <a href="#faq"><span lang="en">Questions</span><span lang="ru">Вопросы</span></a>
       <a href="https://github.com/pervushin-artem/liver">GitHub</a>
     </nav>
     <div class="lang" role="group" aria-label="Language">
@@ -95,17 +114,14 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
 
 <main>
   <div class="wrap hero">
-    <div class="eyebrow"><span lang="en">Free · open source · runs on your computer</span><span lang="ru">Бесплатно · открытый код · работает на вашем компьютере</span></div>
-    <h1><span lang="en">Your AI team, right in Telegram</span><span lang="ru">Ваша команда ИИ-агентов прямо в Telegram</span></h1>
-    <p class="lead">
-      <span lang="en">Liver runs Claude Code and Codex agents on your own machine. Each agent is a Telegram bot: write or send a voice message from your phone, and it does the work, sends files and pictures, and reports back. Put several agents in a group and they hand work to each other while you watch.</span>
-      <span lang="ru">Liver запускает агентов Claude Code и Codex на вашем компьютере. Каждый агент — бот в Telegram: напишите или наговорите голосовое с телефона, и он сделает работу, пришлёт файлы и картинки и отчитается. Соберите агентов в группу — они сами передают работу друг другу, а вы смотрите и направляете.</span>
-    </p>
+    <div class="eyebrow"><span lang="en">Free app · Windows, Mac, Linux</span><span lang="ru">Бесплатно · Windows, Mac, Linux</span></div>
+    <h1><span lang="en">Your AI team, right in Telegram</span><span lang="ru">Ваша команда <span class="nb">ИИ-помощников</span> в Telegram</span></h1>
+    <p class="lead"><span lang="en">Write or send a voice message from your phone, and an AI agent does the job on your computer: finds information, prepares a document, sorts files, writes code. The result comes back to the chat.</span><span lang="ru">Напишите или наговорите задачу с телефона, а ИИ-агент выполнит её на вашем компьютере: найдёт информацию, подготовит документ, разберёт файлы, напишет код. Результат придёт в чат.</span></p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/pervushin-artem/liver"><span lang="en">Get it on GitHub</span><span lang="ru">Скачать на GitHub</span></a>
-      <a class="btn ghost" href="#install"><span lang="en">Install in 5 minutes</span><span lang="ru">Установка за 5 минут</span></a>
+      <a class="btn primary" id="get" href="#install"><span lang="en">Download Liver</span><span lang="ru">Скачать Liver</span></a>
+      <a class="btn ghost" href="#how"><span lang="en">How it works</span><span lang="ru">Как это работает</span></a>
     </div>
-    <p class="note"><span lang="en">Uses your own Claude or ChatGPT subscription. No servers, no accounts with us, no data leaves your computer except to the AI and Telegram.</span><span lang="ru">Работает на вашей подписке Claude или ChatGPT. Без наших серверов и регистраций: данные уходят только к ИИ и в Telegram.</span></p>
+    <p class="note"><span lang="en">You need a Claude or ChatGPT subscription. Liver itself is free.</span><span lang="ru">Понадобится подписка Claude или ChatGPT. Сам Liver бесплатный.</span></p>
     <div class="shot">
       <img lang="en" src="images/telegram-en.png" alt="Illustration: agents in a Telegram group hand work to each other; a personal agent answers a voice message" width="1200" height="590">
       <img lang="ru" src="images/telegram-ru.png" alt="Иллюстрация: агенты в группе Telegram передают работу друг другу, личный агент отвечает на голосовое" width="1200" height="590">
@@ -114,18 +130,15 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
 
   <section id="features">
     <div class="wrap">
-      <h2><span lang="en">Everything a real team needs</span><span lang="ru">Всё, что нужно настоящей команде</span></h2>
-      <p class="sub"><span lang="en">Not a chatbot wrapper: a control room for agents that live on your computer and work through the messenger you already use.</span><span lang="ru">Не обёртка над чат-ботом, а пульт для агентов, которые живут на вашем компьютере и работают через привычный мессенджер.</span></p>
+      <h2><span lang="en">What you get</span><span lang="ru">Что вы получаете</span></h2>
+      <p class="sub"><span lang="en">A chat only answers. These agents do the work: with your files, on your computer, while you are busy with something else.</span><span lang="ru">Обычный чат только отвечает. Эти агенты делают работу: с вашими файлами, на вашем компьютере, пока вы заняты другим.</span></p>
       <div class="grid">
-        <div class="card"><span class="mark">TELEGRAM</span><h3><span lang="en">Work from your phone</span><span lang="ru">Работа с телефона</span></h3><p><span lang="en">Text, voice messages, photos, files, video notes. Voice is transcribed locally; videos arrive as frame sheets the agent can actually see.</span><span lang="ru">Текст, голосовые, фото, файлы, кружки. Голос расшифровывается на компьютере, видео приходит агенту кадрами, которые он действительно видит.</span></p></div>
-        <div class="card"><span class="mark">TEAMWORK</span><h3><span lang="en">Agents collaborate in groups</span><span lang="ru">Агенты работают вместе</span></h3><p><span lang="en">An agent answers when addressed, sees the rest as context and passes tasks to colleagues by name. A guard stops bots looping on each other.</span><span lang="ru">Агент отвечает, когда к нему обратились, остальное видит как контекст и передаёт задачи коллегам по имени. Защита не даёт ботам зациклиться.</span></p></div>
-        <div class="card"><span class="mark">CLAUDE · CODEX</span><h3><span lang="en">The best coding agents</span><span lang="ru">Лучшие агенты на выбор</span></h3><p><span lang="en">Claude Code and OpenAI Codex side by side, each with its own model, role and working folder. Switch models from the panel.</span><span lang="ru">Claude Code и OpenAI Codex рядом, у каждого своя модель, роль и рабочая папка. Модель меняется в панели.</span></p></div>
-        <div class="card"><span class="mark">SLEEP</span><h3><span lang="en">Idle agents sleep</span><span lang="ru">Простаивающие спят</span></h3><p><span lang="en">An idle agent shuts down and wakes on the next message or timer, keeping its memory. Twenty agents don't eat your RAM.</span><span lang="ru">Агент без дела выключается и просыпается на сообщение или таймер, не теряя память. Двадцать агентов не съедают оперативку.</span></p></div>
-        <div class="card"><span class="mark">TIMERS</span><h3><span lang="en">Schedules that never expire</span><span lang="ru">Бессрочные расписания</span></h3><p><span lang="en">“Check my mail every hour”, “report every weekday at 9” — timers live in the panel and can start a sleeping agent.</span><span lang="ru">«Проверяй почту каждый час», «докладывай по будням в 9» — таймеры живут в панели и умеют будить спящего агента.</span></p></div>
-        <div class="card"><span class="mark">2FA</span><h3><span lang="en">Access only with your code</span><span lang="ru">Доступ только по вашему коду</span></h3><p><span lang="en">Who may write to an agent changes only with a code from your authenticator app. Projects are isolated from each other.</span><span lang="ru">Кто может писать агенту, меняется только кодом из приложения-аутентификатора. Проекты изолированы друг от друга.</span></p></div>
-        <div class="card"><span class="mark">COMPUTER</span><h3><span lang="en">Hands on your desktop</span><span lang="ru">Руки на вашем компьютере</span></h3><p><span lang="en">On request, an agent can see the screen and use mouse and keyboard — always with a clear on-screen notice, and you take control back in one move.</span><span lang="ru">По вашей просьбе агент видит экран и работает мышью и клавиатурой — всегда с заметным предупреждением на экране, а управление вы забираете одним движением.</span></p></div>
-        <div class="card"><span class="mark">PRIVATE</span><h3><span lang="en">Separate memory per chat</span><span lang="ru">Своя память у каждого чата</span></h3><p><span lang="en">A group, a colleague and you never share one conversation. Code and your data are kept apart: the repository holds only code.</span><span lang="ru">Группа, коллега и вы не делят один разговор. Код и ваши данные хранятся отдельно: в репозитории только код.</span></p></div>
-        <div class="card"><span class="mark">PANEL</span><h3><span lang="en">See everything at a glance</span><span lang="ru">Всё видно сразу</span></h3><p><span lang="en">A desktop app shows who is working, idle or asleep, subscription usage, logs and live consoles. English and Russian interface.</span><span lang="ru">Приложение показывает, кто работает, простаивает или спит, расход подписки, журналы и живые консоли. Интерфейс на русском и английском.</span></p></div>
+        <div class="card"><span class="mark"><span lang="en">PHONE</span><span lang="ru">ТЕЛЕФОН</span></span><h3><span lang="en">Set tasks from anywhere</span><span lang="ru">Ставьте задачи откуда угодно</span></h3><p><span lang="en">Text, voice, photos, files, videos: send whatever is easier. The agent is at your computer, you don’t have to be.</span><span lang="ru">Текст, голосовое, фото, файл, видео: присылайте как удобно. Агент работает за компьютером, а вам там быть не нужно.</span></p></div>
+        <div class="card"><span class="mark"><span lang="en">TEAM</span><span lang="ru">КОМАНДА</span></span><h3><span lang="en">An agent for every job</span><span lang="ru">Свой агент на каждое дело</span></h3><p><span lang="en">One keeps your calendar, another writes texts, a third codes. Put them in one group, and they pass work to each other.</span><span lang="ru">Один ведёт расписание, другой пишет тексты, третий программирует. Соберите их в одну группу, и они будут передавать работу друг другу.</span></p></div>
+        <div class="card"><span class="mark"><span lang="en">SCHEDULE</span><span lang="ru">РАСПИСАНИЕ</span></span><h3><span lang="en">Works without reminders</span><span lang="ru">Работает без напоминаний</span></h3><p><span lang="en">“Every weekday at 9, send me a summary of the news.” Say it once, and it arrives every morning.</span><span lang="ru">«По будням в 9 присылай сводку новостей». Сказали один раз, и она приходит каждое утро.</span></p></div>
+        <div class="card"><span class="mark"><span lang="en">MEMORY</span><span lang="ru">ПАМЯТЬ</span></span><h3><span lang="en">Remembers what you discussed</span><span lang="ru">Помнит, о чём вы говорили</span></h3><p><span lang="en">You don’t have to explain everything again. Each agent keeps its own role, files and conversation.</span><span lang="ru">Не нужно каждый раз объяснять заново. У каждого агента своя роль, свои файлы и своя переписка.</span></p></div>
+        <div class="card"><span class="mark"><span lang="en">COMPUTER</span><span lang="ru">КОМПЬЮТЕР</span></span><h3><span lang="en">Can use your screen</span><span lang="ru">Может поработать за экраном</span></h3><p><span lang="en">When you ask, an agent opens programs and clicks for you. You see it on the screen and can take control back at any moment.</span><span lang="ru">По вашей просьбе агент сам откроет программы и понажимает кнопки. Вы видите это на экране и в любой момент забираете управление.</span></p></div>
+        <div class="card"><span class="mark"><span lang="en">ACCESS</span><span lang="ru">ДОСТУП</span></span><h3><span lang="en">Listens only to you</span><span lang="ru">Слушается только вас</span></h3><p><span lang="en">Only people you allow can write to an agent. Changing that list takes a code from your phone.</span><span lang="ru">Агенту пишут только те, кому вы разрешили. Изменить этот список можно лишь с кодом из вашего телефона.</span></p></div>
       </div>
       <div class="shot">
         <img lang="en" src="images/panel-en.png" alt="The Liver panel: projects, agents and what each one is doing" width="1680" height="520">
@@ -137,45 +150,43 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
   <section id="how">
     <div class="wrap">
       <h2><span lang="en">How it works</span><span lang="ru">Как это работает</span></h2>
-      <p class="sub"><span lang="en">The panel guides you through the first start, one step at a time.</span><span lang="ru">Панель сама проводит по первому запуску, шаг за шагом.</span></p>
+      <p class="sub"><span lang="en">Four steps. Liver guides you through each one.</span><span lang="ru">Четыре шага. На каждом Liver подсказывает, что делать.</span></p>
       <div class="steps">
-        <div class="card"><h3><span lang="en">Create a bot</span><span lang="ru">Создайте бота</span></h3><p><span lang="en">Get a token from @BotFather in Telegram — one bot per agent.</span><span lang="ru">Получите токен у @BotFather в Telegram — по боту на агента.</span></p></div>
-        <div class="card"><h3><span lang="en">Add an agent</span><span lang="ru">Добавьте агента</span></h3><p><span lang="en">Pick Claude or Codex, a name, a role and a working folder in a short wizard.</span><span lang="ru">Выберите Claude или Codex, имя, роль и рабочую папку в коротком мастере.</span></p></div>
-        <div class="card"><h3><span lang="en">Protect access</span><span lang="ru">Защитите доступ</span></h3><p><span lang="en">Scan a QR code with your authenticator app and approve who may write.</span><span lang="ru">Отсканируйте QR-код приложением-аутентификатором и одобрите, кто может писать.</span></p></div>
-        <div class="card"><h3><span lang="en">Just write</span><span lang="ru">Просто пишите</span></h3><p><span lang="en">Message the bot. A sleeping agent wakes up by itself and gets to work.</span><span lang="ru">Напишите боту. Спящий агент проснётся сам и возьмётся за дело.</span></p></div>
+        <div class="card"><h3><span lang="en">Install Liver</span><span lang="ru">Установите Liver</span></h3><p><span lang="en">Download the file and open it. Everything needed is inside.</span><span lang="ru">Скачайте файл и откройте его. Всё нужное уже внутри.</span></p></div>
+        <div class="card"><h3><span lang="en">Connect the AI</span><span lang="ru">Подключите ИИ</span></h3><p><span lang="en">Press Connect and sign in to your Claude or ChatGPT account.</span><span lang="ru">Нажмите «Подключить» и войдите в свой аккаунт Claude или ChatGPT.</span></p></div>
+        <div class="card"><h3><span lang="en">Create an agent</span><span lang="ru">Создайте агента</span></h3><p><span lang="en">Liver shows how to get a free Telegram bot and asks what the agent should do.</span><span lang="ru">Liver подскажет, как завести бесплатного бота в Telegram, и спросит, чем агент будет заниматься.</span></p></div>
+        <div class="card"><h3><span lang="en">Write to it</span><span lang="ru">Напишите ему</span></h3><p><span lang="en">Open the bot in Telegram and give it the first task.</span><span lang="ru">Откройте бота в Telegram и дайте первую задачу.</span></p></div>
       </div>
     </div>
   </section>
 
   <section id="install">
-    <div class="wrap two">
-      <div>
-        <h2><span lang="en">Install</span><span lang="ru">Установка</span></h2>
-        <p class="sub"><span lang="en">You need Node.js 22+, a Telegram bot per agent, and Claude Code (signed in) and/or a ChatGPT account for Codex.</span><span lang="ru">Нужны Node.js 22+, по боту Telegram на агента, а также Claude Code (с входом) и/или аккаунт ChatGPT для Codex.</span></p>
-        <table class="table">
-          <tr><td>Windows 10/11</td><td><span lang="en">Supported, used every day</span><span lang="ru">Поддерживается, работает каждый день</span></td></tr>
-          <tr><td>macOS, Linux</td><td><span lang="en">Supported; real-world testing in progress</span><span lang="ru">Поддерживаются; идёт проверка на реальных машинах</span></td></tr>
-        </table>
+    <div class="wrap">
+      <h2><span lang="en">Download Liver</span><span lang="ru">Скачать Liver</span></h2>
+      <p class="sub"><span lang="en">Choose your system. There is nothing else to install by hand.</span><span lang="ru">Выберите свою систему. Вручную больше ничего ставить не нужно.</span></p>
+      <div class="downloads">
+        <div class="card" data-os="win"><h3><span lang="en">Windows</span><span lang="ru">Windows</span></h3><p><span lang="en">Windows 10 and 11</span><span lang="ru">Windows 10 и 11</span></p><div class="links"><a class="btn primary" href="https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Setup-Windows.exe"><span lang="en">Download</span><span lang="ru">Скачать</span></a></div></div>
+        <div class="card" data-os="mac"><h3><span lang="en">Mac</span><span lang="ru">Mac</span></h3><p><span lang="en">Not sure which? Apple menu → About This Mac</span><span lang="ru">Не знаете, какой у вас? Меню Apple → Об этом Mac</span></p><div class="links"><a class="btn primary" href="https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Apple.pkg"><span lang="en">Apple silicon (M1 and newer)</span><span lang="ru">Apple (M1 и новее)</span></a><a class="btn primary" href="https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Intel.pkg"><span lang="en">Intel</span><span lang="ru">Intel</span></a></div></div>
+        <div class="card" data-os="linux"><h3><span lang="en">Linux</span><span lang="ru">Linux</span></h3><p><span lang="en">Ubuntu, Debian and similar</span><span lang="ru">Ubuntu, Debian и похожие</span></p><div class="links"><a class="btn primary" href="https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux.deb"><span lang="en">Download .deb</span><span lang="ru">Скачать .deb</span></a></div></div>
       </div>
-      <div>
-<pre><span class="c"># Windows, macOS, Linux</span>
-git clone https://github.com/pervushin-artem/liver.git liver-setup
-node liver-setup/install/install.mjs
-
-<span class="c"># Liver/app  - the program
-# Liver/data - everything it keeps</span></pre>
-      </div>
+      <details class="warnbox"><summary><span lang="en">The computer warns about an unknown developer. What do I do?</span><span lang="ru">Компьютер предупреждает о неизвестном разработчике. Что делать?</span></summary>
+        <p><span lang="en">Liver is a new app and does not have a paid developer signature yet, so the warning is expected.</span><span lang="ru">Liver — новая программа, и платной подписи разработчика у неё пока нет, поэтому предупреждение ожидаемо.</span></p>
+        <p><b>Windows:</b> <span lang="en">press “More info”, then “Run anyway”.</span><span lang="ru">нажмите «Подробнее», затем «Выполнить в любом случае».</span></p>
+        <p><b>Mac:</b> <span lang="en">close the warning, open System Settings → Privacy &amp; Security and press “Open Anyway”.</span><span lang="ru">закройте предупреждение, откройте Системные настройки → Конфиденциальность и безопасность и нажмите «Всё равно открыть».</span></p>
+      </details>
+      <p class="note"><span lang="en">Liver is used daily on Windows. The Mac and Linux versions are new: if something goes wrong, <a href="https://github.com/pervushin-artem/liver/issues">tell us</a>.</span><span lang="ru">На Windows Liver работает каждый день. Версии для Mac и Linux новые: если что-то пойдёт не так, <a href="https://github.com/pervushin-artem/liver/issues">напишите нам</a>.</span></p>
     </div>
   </section>
 
   <section id="faq">
     <div class="wrap">
-      <h2>FAQ</h2>
-      <details><summary><span lang="en">Is it really free?</span><span lang="ru">Это правда бесплатно?</span></summary><p><span lang="en">Yes. Liver is open source under the AGPL-3.0. You pay only for your own Claude or ChatGPT subscription, which the agents use.</span><span lang="ru">Да. Liver — открытый код под лицензией AGPL-3.0. Вы платите только за свою подписку Claude или ChatGPT, на которой работают агенты.</span></p></details>
-      <details><summary><span lang="en">Where does my data go?</span><span lang="ru">Куда уходят мои данные?</span></summary><p><span lang="en">Agents run on your computer. Messages go between you, Telegram and the AI provider you chose. There is no Liver server and no account with us.</span><span lang="ru">Агенты работают на вашем компьютере. Сообщения ходят между вами, Telegram и выбранным ИИ. Сервера Liver и регистрации у нас нет.</span></p></details>
-      <details><summary><span lang="en">Do I need to be a programmer?</span><span lang="ru">Нужно быть программистом?</span></summary><p><span lang="en">No. Installation is a few commands, and everything else — agents, roles, access, timers — is done in the panel and in Telegram.</span><span lang="ru">Нет. Установка — несколько команд, а всё остальное — агенты, роли, доступ, таймеры — делается в панели и в Telegram.</span></p></details>
-      <details><summary><span lang="en">Can agents talk to each other?</span><span lang="ru">Агенты могут общаться между собой?</span></summary><p><span lang="en">Yes. In a group they address each other by name, and agents of one project can message each other directly and share files.</span><span lang="ru">Да. В группе они обращаются друг к другу по имени, а агенты одного проекта могут писать друг другу напрямую и обмениваться файлами.</span></p></details>
-      <details><summary><span lang="en">What can an agent do?</span><span lang="ru">Что умеет агент?</span></summary><p><span lang="en">Whatever Claude Code or Codex can do in its working folder: write and edit code and documents, research, generate images, make PDFs, run on a schedule — and report to you in Telegram.</span><span lang="ru">Всё, что умеют Claude Code или Codex в своей рабочей папке: писать и править код и документы, искать информацию, рисовать картинки, делать PDF, работать по расписанию — и отчитываться вам в Telegram.</span></p></details>
+      <h2><span lang="en">Questions</span><span lang="ru">Вопросы</span></h2>
+      <details><summary><span lang="en">How much does it cost?</span><span lang="ru">Сколько это стоит?</span></summary><p><span lang="en">Liver is free. The agents work on your own Claude or ChatGPT subscription, which you pay for as usual.</span><span lang="ru">Liver бесплатный. Агенты работают на вашей подписке Claude или ChatGPT, её вы оплачиваете как обычно.</span></p></details>
+      <details><summary><span lang="en">Do I need to be a programmer?</span><span lang="ru">Нужно быть программистом?</span></summary><p><span lang="en">No. You install Liver like any other app, and then everything happens in its window and in Telegram.</span><span lang="ru">Нет. Liver ставится как обычная программа, а дальше всё происходит в его окне и в Telegram.</span></p></details>
+      <details><summary><span lang="en">What can I ask an agent to do?</span><span lang="ru">Что можно поручить агенту?</span></summary><p><span lang="en">Find and compare information, write and edit texts, put files in order, prepare a PDF, make a table, write a program, send a report on schedule. If a task can be done on a computer with files and the internet, try it.</span><span lang="ru">Найти и сравнить информацию, написать или поправить текст, навести порядок в файлах, собрать PDF, сделать таблицу, написать программу, присылать отчёт по расписанию. Если задачу можно сделать на компьютере с файлами и интернетом, попробуйте.</span></p></details>
+      <details><summary><span lang="en">Does the computer have to be on?</span><span lang="ru">Компьютер должен быть включён?</span></summary><p><span lang="en">Yes. Agents work on it, so while it is off or asleep they don’t answer. They pick up new messages when it is on again.</span><span lang="ru">Да. Агенты работают на нём и не отвечают, пока он выключен или спит. Включите его, и они продолжат.</span></p></details>
+      <details><summary><span lang="en">Is my correspondence private?</span><span lang="ru">Кто видит мою переписку?</span></summary><p><span lang="en">Messages go through Telegram and the AI service you chose, like in their own apps. Liver has no server of its own and collects nothing.</span><span lang="ru">Сообщения идут через Telegram и выбранный вами сервис ИИ, как и в их собственных приложениях. Своего сервера у Liver нет, и он ничего не собирает.</span></p></details>
+      <details><summary><span lang="en">Who makes Liver?</span><span lang="ru">Кто делает Liver?</span></summary><p><span lang="en">It is an open project: anyone can look at <a href="https://github.com/pervushin-artem/liver">how it is built</a> and suggest improvements.</span><span lang="ru">Это открытый проект: любой может посмотреть, <a href="https://github.com/pervushin-artem/liver">как он устроен</a>, и предложить улучшения.</span></p></details>
     </div>
   </section>
 </main>
@@ -199,6 +210,11 @@ node liver-setup/install/install.mjs
   }
   document.querySelectorAll(".lang button").forEach(function (b) { b.addEventListener("click", function () { set(b.dataset.lang); }); });
   set(lang);
+  // Своя система — первой и с рамкой; на телефоне скачивать нечего, остаются все три.
+  var ua = navigator.userAgent;
+  var os = /Android|iPhone|iPad/.test(ua) ? null : /Windows/.test(ua) ? "win" : /Mac/.test(ua) ? "mac" : /Linux/.test(ua) ? "linux" : null;
+  var card = os && document.querySelector('[data-os="' + os + '"]');
+  if (card) { card.classList.add("mine"); card.parentNode.prepend(card); }
 })();
 </script>
 </body>
