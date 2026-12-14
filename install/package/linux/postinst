@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+# Ubuntu 24.04+ запрещает программам песочницу, на которой держится окно Electron, если для
+# них нет профиля. Старый AppArmor такого профиля не знает, и запрета там тоже нет.
+if [ -d /sys/module/apparmor ] && command -v apparmor_parser >/dev/null; then
+  apparmor_parser -r -T -W /etc/apparmor.d/liver 2>/dev/null || true
+fi
+# Чья установка: кто позвал sudo или pkexec, иначе — кто сейчас за экраном. Не узнали —
+# программу разложит первый запуск (/usr/bin/liver).
+uid=${SUDO_UID:-${PKEXEC_UID:-}}
+if [ -z "$uid" ] || [ "$uid" = 0 ]; then
+  seat=$(loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null || true)
+  uid=$([ -z "$seat" ] || loginctl show-session "$seat" -p User --value 2>/dev/null || true)
+fi
+case $uid in ''|*[!0-9]*) exit 0;; esac
+[ "$uid" -ge 1000 ] || exit 0
+/usr/lib/liver/place.sh /opt/Liver "$uid" /usr/lib/liver/payload.tar.gz || echo "Liver: откройте Liver в меню программ, чтобы закончить установку / open Liver from the menu to finish" >&2

@@ -1,0 +1,39 @@
+{
+  "node": {
+    "version": "22.23.1",
+    "base": "https://nodejs.org/dist/v22.23.1/",
+    "win32-x64": ["node-v22.23.1-win-x64.zip", "7df0bc9375723f4a86b3aa1b7cc73342423d9677a8df4538aca31a049e309c29"],
+    "darwin-arm64": ["node-v22.23.1-darwin-arm64.tar.gz", "ef28d8fab2c0e4314522d4bb1b7173270aa3937e93b92cb7de79c112ac1fa953"],
+    "darwin-x64": ["node-v22.23.1-darwin-x64.tar.gz", "b8da981b8a0b1241b70249204916da76c63573ddf5814dbd2d1e41069105cb81"],
+    "linux-x64": ["node-v22.23.1-linux-x64.tar.gz", "7a8cb04b4a1df4eaf432125324b81b29a088e73570a23259a8de1c65d07fc129"]
+  },
+  "git": {
+    "version": "2.56.1",
+    "base": "https://github.com/desktop/dugite-native/releases/download/v2.56.1/",
+    "win32-x64": ["dugite-native-v2.56.1-238326e-windows-x64.tar.gz", "e9fa2c78952aa2c2154c26dbd4999f93269896e9fc902fa9fe840412d4ffdb04"],
+    "darwin-arm64": ["dugite-native-v2.56.1-238326e-macOS-arm64.tar.gz", "a882ec6882416b57d212a22bac845ae27944f96cf73453a864f6a12c17863a79"],
+    "darwin-x64": ["dugite-native-v2.56.1-238326e-macOS-x64.tar.gz", "3fdb0c2f102fe0273d64b5d5fb77315c19f2b4648a154593723cb9ed98f2bc7d"],
+    "linux-x64": ["dugite-native-v2.56.1-238326e-ubuntu-x64.tar.gz", "e5bc3e8e80b57a5bcd8da18d59b23f5b39533d19019ac1d50b0bd34f051d111d"]
+  },
+  "bun": {
+    "version": "1.4.5",
+    "base": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/",
+    "win32-x64": ["bun-windows-x64.zip", "815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30"],
+    "darwin-arm64": ["bun-darwin-aarch64.zip", "b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10"],
+    "darwin-x64": ["bun-darwin-x64.zip", "a4972e778cce4b6a194d7d289f326aa61576d71d80b7a53e9da2f3739566e5fd"],
+    "linux-x64": ["bun-linux-x64.zip", "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"]
+  },
+  "tmux": {
+    "version": "3.8a",
+    "base": "https://github.com/tmux/tmux-builds/releases/download/v3.8a/",
+    "darwin-arm64": ["tmux-3.8a-macos-arm64.tar.gz", "548ea629c0439c44d8fdae413af509aa26e1ede9fc579fd9bdd731ef7d918aa9"],
+    "darwin-x64": ["tmux-3.8a-macos-x86_64.tar.gz", "d672f75b75151c27554ba0bd2ed18077db3d4117546381ec38ae5e669b2a2aba"],
+    "linux-x64": ["tmux-3.8a-linux-x86_64.tar.gz", "246a351ab97115f5ed73b76e34cf483e7fdfbee36ba0b1d2ccac6b3210b59c20"]
+  },
+  "cliclick": {
+    "version": "5.1",
+    "base": "https://github.com/BlueM/cliclick/releases/download/5.1/",
+    "darwin-arm64": ["cliclick.zip", "710910fd2dade6a3b5889594bfc019e7d4c2beee09fd777503e71ea82acc91bc"],
+    "darwin-x64": ["cliclick.zip", "710910fd2dade6a3b5889594bfc019e7d4c2beee09fd777503e71ea82acc91bc"]
+  }
+}

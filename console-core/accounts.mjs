@@ -22,12 +22,14 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { pluginInstalled } from "./claude-setup.mjs";
 import { TextError, panelTranslator } from "./i18n.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 import { createConsoles } from "./platform/consoles.mjs";
-import { claudeProgram } from "./platform/programs.mjs";
+import { claudeProgram, nodeChildEnv } from "./platform/programs.mjs";
 
 /** Сессия tmux со входом Claude на Linux и macOS: её видно вкладкой в полосе консолей Liver. */
 export const CLAUDE_LOGIN_SESSION = "login-claude";
@@ -38,10 +40,11 @@ export const CLAUDE_LOGIN_SESSION = "login-claude";
  * терминала там у панели нет. Нет tmux — понятная ошибка, а не падение сервера.
  */
 export function defaultOpenLogin({ env = process.env, platform = process.platform, consoles = createConsoles(), spawnImpl = spawn } = {}) {
-  const claude = claudeProgram({ platform, home: homedir() });
+  // Вход — последний шаг подготовки: сначала она ставит, чего не хватает (claude-setup.mjs).
+  const command = [process.execPath, fileURLToPath(new URL("./claude-setup.mjs", import.meta.url))];
   if (platform === "win32") {
     return (title) => {
-      const child = spawnImpl(windowsProgram("cmd.exe"), ["/c", "start", `"${title}"`, "cmd", "/k", `"${claude}" auth login`], { env: childEnv(env), windowsHide: false, detached: true, stdio: "ignore", shell: false, windowsVerbatimArguments: true });
+      const child = spawnImpl(windowsProgram("cmd.exe"), ["/c", "start", `"${title}"`, "cmd", "/k", `""${command[0]}" "${command[1]}""`], { env: nodeChildEnv(childEnv(env)), windowsHide: false, detached: true, stdio: "ignore", shell: false, windowsVerbatimArguments: true });
       child.once("error", () => {});   // окно не открылось — ответ панели уже ушёл, сервер не падает
       child.unref();
     };
@@ -49,7 +52,7 @@ export function defaultOpenLogin({ env = process.env, platform = process.platfor
   return () => {
     if (!consoles.available()) throw new TextError("registry.accounts.no_tmux");
     consoles.stop(CLAUDE_LOGIN_SESSION);   // прежний вход, брошенный на полпути
-    consoles.start(CLAUDE_LOGIN_SESSION, { cwd: homedir(), command: [claude, "auth", "login"], width: 120, height: 30 });
+    consoles.start(CLAUDE_LOGIN_SESSION, { cwd: homedir(), command, width: 120, height: 30 });
   };
 }
 
@@ -201,6 +204,7 @@ export function createAccounts({
   clock = () => Date.now(),
   // Тот же claude, что у агентов (~/.local/bin, если там): ярлык и автозапуск дают PATH без него.
   claudeStatus = () => runText(claudeProgram({ home: homedir() }), ["auth", "status"], { env }),
+  plugin = () => pluginInstalled({ env }),
   codexExe = CODEX_EXE,
   openCodex = (options) => openCodexAppServer({ exe: codexExe, env, ...options }),
   openLogin = defaultOpenLogin({ env }),
@@ -211,7 +215,9 @@ export function createAccounts({
 
   async function claude(force) {
     if (!force && claudeCache && clock() - claudeCache.at < CLAUDE_TTL_MS) return claudeCache.value;
-    const value = parseClaudeStatus(await claudeStatus());
+    const account = parseClaudeStatus(await claudeStatus());
+    // Без плагина Telegram агент Claude не услышит сообщений: «Подключить» доставит его.
+    const value = plugin() ? account : { connected: false, plan: "" };
     claudeCache = { at: clock(), value };
     return value;
   }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Liver
+Comment=Agent panel
+Comment[ru]=Панель агентов
+Exec=/usr/bin/liver
+Icon=liver
+Terminal=false
+Categories=Utility;

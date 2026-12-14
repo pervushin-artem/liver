@@ -18,6 +18,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
+import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { LIVER_MARKER, PROJECTS_LAYOUT, legacyDataDirs, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 
@@ -152,17 +154,20 @@ export function placeLiver({ base, repo = REPO, platform = process.platform, t =
   return { app, leftover };
 }
 
-/** Что запустить уже из папки программы. */
-export function installSteps({ app, platform = process.platform, autostart = false }) {
+/**
+ * Что запустить уже из папки программы. packaged — программа из установочного файла
+ * (tools/build-package.mjs): библиотеки уже внутри, из сети ничего не берётся.
+ */
+export function installSteps({ app, platform = process.platform, autostart = false, packaged = false }) {
   const node = process.execPath;
   if (platform === "win32") {
     return [
-      { program: "npm.cmd", args: ["ci", "--no-audit", "--no-fund"], cwd: join(app, "codex-bridge"), shell: true, optional: "install.place.codex_failed" },
+      ...(packaged ? [] : [{ program: "npm.cmd", args: ["ci", "--no-audit", "--no-fund"], cwd: join(app, "codex-bridge"), shell: true, optional: "install.place.codex_failed" }]),
       { program: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "install", "install.ps1"), ...(autostart ? ["-Autostart"] : [])], cwd: app },
     ];
   }
   return [
-    { program: node, args: [join(app, "install", "setup.mjs")], cwd: app },
+    ...(packaged ? [] : [{ program: node, args: [join(app, "install", "setup.mjs")], cwd: app }]),
     { program: node, args: [join(app, "install", "install-desktop.mjs")], cwd: app },
     ...(autostart ? [{ program: node, args: [join(app, "install", "autostart.mjs"), "on"], cwd: app }] : []),
   ];
@@ -208,7 +213,7 @@ async function main() {
     if (place.leftover) console.log(t("install.place.leftover", { path: place.leftover }));
   }
   if (!existsSync(join(app, ".git"))) console.log(t("install.place.no_git"));
-  for (const step of installSteps({ app, autostart })) {
+  for (const step of installSteps({ app, autostart, packaged: existsSync(RUNTIME_DIR) })) {
     try { execFileSync(step.program, step.args, { cwd: step.cwd, stdio: "inherit", shell: step.shell === true }); } catch (error) {
       if (!step.optional) throw new Error(t("install.place.step_failed", { path: app }), { cause: error });
       console.log(t(step.optional));

@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+[ "$1" = remove ] || exit 0
+app=/opt/Liver/app
+[ -d "$app" ] || exit 0
+user=$(stat -c %U "$app")
+home=$(getent passwd "$user" | cut -d: -f6)
+# Под работающими агентами файлы не удаляются: не остановились — удаление не идёт.
+runuser -u "$user" -- env HOME="$home" "$app/runtime/node/bin/node" "$app/install/uninstall.mjs"
+rm -rf "$app"
+echo "Liver: агенты, переписка и настройки остались / your data is kept: /opt/Liver/data"

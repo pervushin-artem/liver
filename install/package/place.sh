@@ -1,0 +1,27 @@
+#!/bin/sh
+# Раскладка Liver на Linux и macOS с правами администратора (пакеты .deb и .pkg):
+#   place.sh <папка Liver> <номер пользователя> <архив программы>
+# Создаёт папку, открытую только этому человеку, распаковывает в неё программу и ставит
+# значок — уже от его имени. Программа там есть — ничего не меняет: обновляется она сама.
+set -eu
+base=$1 uid=$2 payload=$3
+case $uid in ''|0|*[!0-9]*) echo "Liver: нужен обычный пользователь / a regular user is required" >&2; exit 1;; esac
+user=$(id -nu "$uid")
+group=$(id -g "$uid")
+if [ "$(uname)" = Darwin ]; then
+  home=$(dscl . -read "/Users/$user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+  as_user() { sudo -u "$user" env -i "$@"; }
+else
+  home=$(getent passwd "$uid" | cut -d: -f6)
+  as_user() { runuser -u "$user" -- env -i "$@"; }
+fi
+[ ! -L "$base" ] || { echo "Liver: $base — ссылка / is a symlink" >&2; exit 1; }
+[ ! -e "$base/app" ] || { echo "Liver: уже установлен / already installed: $base"; exit 0; }
+[ -d "$base" ] || install -d -o "$uid" -g "$group" -m 700 "$base"
+# Папку другого человека не трогаем: писать в неё он не сможет, а здесь сказано почему.
+cd /
+as_user PATH=/usr/bin:/bin sh -c 'rm -rf "$1/app.new" && mkdir "$1/app.new"' sh "$base"
+as_user PATH=/usr/bin:/bin tar -xzf - -C "$base/app.new" < "$payload"
+as_user PATH=/usr/bin:/bin mv "$base/app.new" "$base/app"
+as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
+  "$base/app/runtime/node/bin/node" "$base/app/install/install.mjs"

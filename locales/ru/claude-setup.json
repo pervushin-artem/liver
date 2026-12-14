@@ -1,0 +1,9 @@
+{
+  "claude.setup.installing": "Ставлю Claude Code официальным установщиком. Это займёт пару минут…",
+  "claude.setup.install_failed": "Claude Code не установился. Проверьте интернет и нажмите «Подключить» ещё раз.",
+  "claude.setup.plugin": "Ставлю плагин Telegram: через него агенты Claude получают сообщения…",
+  "claude.setup.plugin_failed": "Плагин Telegram не установился. Проверьте интернет и нажмите «Подключить» ещё раз.",
+  "claude.setup.no_bun": "Внимание: нет программы bun, а без неё плагин Telegram не работает. Поставьте её: https://bun.sh",
+  "claude.setup.login_failed": "Вход не завершён. Нажмите «Подключить» ещё раз.",
+  "claude.setup.done": "Готово: Claude подключён. Это окно можно закрыть."
+}

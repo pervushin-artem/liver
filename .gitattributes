@@ -10,3 +10,7 @@
 
 # Шрифты веб-панели — двоичные.
 *.woff2 binary
+
+# Части пакетов Linux без расширения — тоже скрипты оболочки.
+install/package/linux/* text eol=lf
+install/package/macos/** text eol=lf

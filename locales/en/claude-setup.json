@@ -1,0 +1,9 @@
+{
+  "claude.setup.installing": "Installing Claude Code with its official installer. This takes a couple of minutes…",
+  "claude.setup.install_failed": "Claude Code was not installed. Check the internet connection and press Connect again.",
+  "claude.setup.plugin": "Installing the Telegram plugin: Claude agents receive messages through it…",
+  "claude.setup.plugin_failed": "The Telegram plugin was not installed. Check the internet connection and press Connect again.",
+  "claude.setup.no_bun": "Warning: bun is missing, and the Telegram plugin does not work without it. Install it: https://bun.sh",
+  "claude.setup.login_failed": "Sign-in was not finished. Press Connect again.",
+  "claude.setup.done": "Done: Claude is connected. You can close this window."
+}

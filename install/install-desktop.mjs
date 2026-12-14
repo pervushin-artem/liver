@@ -1,7 +1,7 @@
 // Ставит программу Liver (desktop/): Electron в desktop/node_modules и значок запуска.
 //   Windows — ярлык «Liver» на рабочем столе;
 //   Linux   — liver.desktop в меню приложений (~/.local/share/applications) и на рабочем столе;
-//   macOS   — Liver.command на рабочем столе.
+//   macOS   — программа ~/Applications/Liver.app (её видит Launchpad) и значок на рабочем столе.
 // Автозапуска с системой нет (решение владельца 03.12.2026).
 // Здесь же — найти и закрыть запущенную программу этой папки (closeDesktopApp): её файлы
 // заняты, пока она работает, а обновление и переезд кода их заменяют или переносят.
@@ -10,12 +10,14 @@
 //   node install/install-desktop.mjs --plan   показать, что будет сделано
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
+import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -38,7 +40,15 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
     return { kind: "shortcut", path: join(desktopDir, "Liver.lnk"), target: electron, args: `"${appDir}"`, workDir: appDir, icon: join(appDir, "icon.ico") };
   }
   if (platform === "darwin") {
-    return { kind: "script", path: join(desktopDir, "Liver.command"), content: `#!/bin/sh\n# Liver: agent panel (agent-console)\nexec ${shQuote(electron)} ${shQuote(appDir)} >/dev/null 2>&1 &\n` };
+    // Настоящая программа, а не Liver.command: тот открывал ещё и окно терминала.
+    const path = join(home, "Applications", "Liver.app");
+    const contents = join(path, "Contents");
+    return {
+      kind: "bundle", path, link: join(desktopDir, "Liver.app"), old: join(desktopDir, "Liver.command"),
+      script: join(contents, "MacOS", "Liver"), plist: join(contents, "Info.plist"), icon: join(contents, "Resources", "icon.icns"), iconSource: join(appDir, "icon.png"),
+      content: `#!/bin/sh\n# Liver: agent panel (agent-console)\nexec ${shQuote(electron)} ${shQuote(appDir)}\n`,
+      info: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n${Object.entries({ CFBundleName: "Liver", CFBundleIdentifier: "local.liver.app", CFBundleExecutable: "Liver", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", CFBundleShortVersionString: "1.0" }).map(([k, v]) => `  <key>${k}</key><string>${v}</string>`).join("\n")}\n</dict></plist>\n`,
+    };
   }
   // В .desktop пробелы и кавычки в Exec экранируются двойными кавычками. Описание — на
   // всех языках словаря: меню приложений само выберет язык системы.
@@ -86,23 +96,48 @@ export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform
   return { closed, left };
 }
 
-function windowsDesktop() {
+/** Настоящий рабочий стол Windows (его могли перенести, например в OneDrive); иначе undefined — обычное место. */
+export function desktopFolder(platform = process.platform) {
+  if (platform !== "win32") return undefined;
   return execFileSync("powershell.exe", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"], { encoding: "utf8" }).trim();
+}
+
+/** macOS: собрать Liver.app и положить значок на рабочий стол. */
+function installBundle(plan) {
+  for (const file of [plan.script, plan.icon]) mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(plan.plist, plan.info);
+  writeFileSync(plan.script, plan.content);
+  chmodSync(plan.script, 0o755);
+  try { execFileSync("/usr/bin/sips", ["-s", "format", "icns", plan.iconSource, "--out", plan.icon], { stdio: "ignore" }); } catch { /* будет обычный значок */ }
+  try {
+    // Прежний значок этой же панели, открывавший терминал.
+    if (existsSync(plan.old) && readFileSync(plan.old, "utf8").includes("# Liver: agent panel")) rmSync(plan.old);
+    let link = null;
+    try { link = lstatSync(plan.link); } catch { /* нет */ }
+    if (link?.isSymbolicLink()) rmSync(plan.link);
+    if (!link || link.isSymbolicLink()) symlinkSync(plan.path, plan.link);
+  } catch { /* рабочий стол macOS закрыт для установщика: программа есть в Launchpad */ }
 }
 
 export function install({ repo = REPO, platform = process.platform, log = console.log } = {}) {
   const t = panelTranslator();
   const appDir = join(repo, "desktop");
-  const npm = platform === "win32" ? "npm.cmd" : "npm";
-  log(t("install.desktop.electron"));
-  execFileSync(npm, ["install", "--no-audit", "--no-fund"], { cwd: appDir, stdio: "inherit", shell: platform === "win32" });
+  // Из установочного файла Electron уже на месте.
+  if (!existsSync(RUNTIME_DIR) || !existsSync(electronBinary(appDir, platform))) {
+    const npm = platform === "win32" ? "npm.cmd" : "npm";
+    log(t("install.desktop.electron"));
+    execFileSync(npm, ["install", "--no-audit", "--no-fund"], { cwd: appDir, stdio: "inherit", shell: platform === "win32" });
+  }
   // Бывает, что npm не скачивает сам Electron (скрипты установки отключены) — докачать.
   if (!existsSync(electronBinary(appDir, platform))) execFileSync(process.execPath, [join(appDir, "node_modules", "electron", "install.js")], { stdio: "inherit" });
-  const plan = launcherPlan({ repo, platform, ...(platform === "win32" ? { desktopDir: windowsDesktop() } : {}) });
+  const desktopDir = desktopFolder(platform);
+  const plan = launcherPlan({ repo, platform, ...(desktopDir ? { desktopDir } : {}) });
   if (plan.kind === "shortcut") {
     // Путь с кириллицей — через переменные окружения, а не в тексте команды.
     const script = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L_PATH); $s.TargetPath=$env:L_TARGET; $s.Arguments=$env:L_ARGS; $s.WorkingDirectory=$env:L_DIR; $s.IconLocation=$env:L_ICON; $s.Description=$env:L_DESC; $s.Save()";
     execFileSync("powershell.exe", ["-NoProfile", "-Command", script], { env: { ...process.env, L_PATH: plan.path, L_TARGET: plan.target, L_ARGS: plan.args, L_DIR: plan.workDir, L_ICON: plan.icon, L_DESC: t("desktop.tray.tooltip") }, stdio: "inherit" });
+  } else if (plan.kind === "bundle") {
+    installBundle(plan);
   } else {
     mkdirSync(dirname(plan.path), { recursive: true });
     writeFileSync(plan.path, plan.content);
@@ -122,7 +157,7 @@ export function install({ repo = REPO, platform = process.platform, log = consol
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    if (process.argv.includes("--plan")) console.log(JSON.stringify(launcherPlan(process.platform === "win32" ? { desktopDir: windowsDesktop() } : {}), null, 2));
+    if (process.argv.includes("--plan")) console.log(JSON.stringify(launcherPlan({ ...(desktopFolder() ? { desktopDir: desktopFolder() } : {}) }), null, 2));
     else install();
   } catch (error) {
     console.error(error.message);

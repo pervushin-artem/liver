@@ -60,29 +60,29 @@ each with their own agents.
 The interface speaks English and Russian; you pick the language on first start. The
 detailed documentation in `docs/` is in Russian for now; English translations will follow.
 
-## Requirements
-
-- Node.js 22 or newer;
-- for Claude agents: Claude Code, signed in;
-- for Codex agents: a ChatGPT account (the installer puts Codex inside Liver, not globally);
-- one bot from `@BotFather` per agent;
-- Windows: Windows PowerShell 5.1 (built in); Windows Terminal only if agents should open there instead of the consoles inside Liver;
-- `git`; Linux and macOS: also `ps`; `tmux` for Claude agents in shared mode and for signing in to Claude; for computer control `xdotool`, ImageMagick and `notify-send` (Linux, X11) or `cliclick` (macOS).
-
 ## Install
 
-The same two commands on Windows, macOS and Linux:
+Download the file for your system and open it. Everything Liver needs is inside.
 
-```sh
-git clone https://github.com/pervushin-artem/liver.git liver-setup
-node liver-setup/install/install.mjs
-```
+| System | File |
+|---|---|
+| Windows 10/11 | [Liver-Setup-Windows.exe](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Setup-Windows.exe) |
+| Mac with Apple silicon (M1 and newer) | [Liver-Mac-Apple.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Apple.pkg) |
+| Mac with Intel | [Liver-Mac-Intel.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Intel.pkg) |
+| Ubuntu, Debian and relatives (x64) | [Liver-Linux.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux.deb) |
 
-The installer asks where to put Liver. By default it is the programs folder (`Program Files`,
-`/Applications` or `/opt`): the system asks for administrator permission once, after that
-Liver works and updates itself without it. You can type any other folder instead.
+You also need a Claude or ChatGPT subscription and one Telegram bot per agent (free, from
+`@BotFather`). Liver connects to Claude or ChatGPT with the **Connect** button: for Claude it
+installs Claude Code and the Telegram plugin and opens the sign-in page.
 
-Whatever you choose, the layout is the same, and nothing is scattered around the disk:
+The files are not signed yet, so the system warns that the developer is unknown:
+
+- **Windows**: press **More info**, then **Run anyway**;
+- **macOS**: close the warning, then open System Settings → Privacy & Security and press **Open Anyway**.
+
+By default Liver goes to the programs folder (`Program Files`, `/Applications` or `/opt`): the
+system asks for administrator permission once, after that Liver works and updates itself without
+it. On Windows you can choose another folder. The layout is always the same:
 
 ```
 Liver/
@@ -90,15 +90,25 @@ Liver/
   data/   everything it accumulates: agents, chats, tokens, settings
 ```
 
-A `Liver` shortcut appears on the desktop. Options: `--to <folder>` skips the question,
-`--autostart` also starts the panel in the background at sign-in. Linux and macOS have not yet
-been tried with real agents.
+Removing Liver (Windows Settings → Apps; `sudo apt remove liver`) keeps `data`.
 
-**The Liver app** is the same panel in its own window, without a browser (Electron; Windows,
-macOS, Linux). Closing the window keeps the app as a tray icon; quitting from the icon's
-menu removes the window while the agents keep working. It does not start with the system.
-The `Liver` shortcut opens the app and, if needed, starts the panel server and the background
-service; a second click only shows the window.
+**The Liver app** shows the panel in its own window (Electron). Closing the window keeps the app
+as a tray icon; quitting from the icon's menu removes the window while the agents keep working.
+It does not start with the system.
+
+### From the repository
+
+For other Linux systems and for developers. You need Node.js 22 or newer, `git`, for Claude
+agents [Bun](https://bun.sh), and on Linux and macOS `ps` and `tmux`. Computer control on Linux
+(X11) also needs `xdotool`, ImageMagick and `notify-send`, on macOS `cliclick`.
+
+```sh
+git clone https://github.com/pervushin-artem/liver.git liver-setup
+node liver-setup/install/install.mjs
+```
+
+The installer asks where to put Liver. Options: `--to <folder>` skips the question,
+`--autostart` also starts the panel in the background at sign-in.
 
 ## First start
 

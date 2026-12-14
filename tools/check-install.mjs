@@ -22,7 +22,7 @@ else {
   assert.doesNotMatch(rights, /S-1-1-0\b|S-1-5-11\b|S-1-5-32-545\b/, "данные видны другим пользователям");
 }
 
-const icon = { win32: "Liver.lnk", darwin: "Liver.command" }[process.platform] ?? "liver.desktop";
+const icon = { win32: "Liver.lnk", darwin: "Liver.app" }[process.platform] ?? "liver.desktop";
 assert.ok(existsSync(join(homedir(), "Desktop", icon)), `нет ярлыка ${icon}`);
 
 const out = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { encoding: "utf8", timeout: 90_000 });

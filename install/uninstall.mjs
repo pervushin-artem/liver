@@ -1,0 +1,57 @@
+// Перед удалением Liver (его зовут удаление в Windows и пакет Linux): закрыть программу,
+// остановить агентов, службу и панель, убрать значки и автозапуск. Папку программы удаляет
+// сам установщик, данные (Liver/data) остаются: поставил снова — всё на месте.
+//
+//   node install/uninstall.mjs
+// Не остановилось — код 1 и причина: удалять файлы под работающими агентами нельзя.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { consoleHome, secretaryRoot } from "../console-core/paths.mjs";
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { closeDesktopApp, desktopFolder, electronBinary, launcherPlan } from "./install-desktop.mjs";
+import { restoreDecisions, stopEverything } from "./move-to-liver.mjs";
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Значки этой установки. Чужой файл с тем же именем остаётся. */
+export function removeLaunchers({ repo = REPO, platform = process.platform, home = homedir(), desktopDir } = {}) {
+  const plan = launcherPlan({ repo, platform, home, ...(desktopDir ? { desktopDir } : {}) });
+  const removed = [];
+  const drop = (path) => { rmSync(path, { recursive: true, force: true }); removed.push(path); };
+  const mine = (file) => existsSync(file) && readFileSync(file, "utf8").includes(electronBinary(join(repo, "desktop"), platform));
+  if (plan.kind === "shortcut") { if (existsSync(plan.path)) drop(plan.path); return removed; }
+  if (plan.kind === "bundle") {
+    let link = null;
+    try { link = lstatSync(plan.link).isSymbolicLink() ? readlinkSync(plan.link) : null; } catch { /* нет значка */ }
+    if (link === plan.path) drop(plan.link);
+    if (mine(plan.script)) drop(plan.path);
+    return removed;
+  }
+  for (const path of [plan.path, plan.desktopPath]) if (path && mine(path)) drop(path);
+  return removed;
+}
+
+async function main() {
+  const log = (line) => console.log(line);
+  const app = await closeDesktopApp({ log });
+  if (app.left.length) throw new Error(`Liver is still running (pid ${app.left.join(", ")})`);
+  const saved = { decisions: null, stoppedSecretaries: [] };
+  await stopEverything(process.env, log, saved);
+  restoreDecisions({ panel: consoleHome(), secretary: secretaryRoot() }, saved.decisions, saved.stoppedSecretaries);
+  if (process.platform === "win32") {
+    const startup = join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk");
+    rmSync(startup, { force: true });
+  } else {
+    try { execFileSync(process.execPath, [join(REPO, "install", "autostart.mjs"), "off"], { stdio: "ignore" }); } catch { /* не было */ }
+  }
+  for (const path of removeLaunchers({ desktopDir: desktopFolder() })) log(`- ${path}`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { await main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+}

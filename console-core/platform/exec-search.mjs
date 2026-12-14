@@ -11,6 +11,8 @@
 
 import { win32 } from "node:path";
 
+import "./bundled.mjs"; // программы, которые Liver приносит с собой
+
 if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
 
 /** Полный путь системной программы Windows. На других системах — имя как есть. */

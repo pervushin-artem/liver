@@ -105,6 +105,9 @@ test("что запускается после раскладки", () => {
   const linux = names({ platform: "linux", autostart: true });
   assert.deepEqual(linux.map((s) => /install\/([\w-]+)\.mjs/.exec(s)[1]), ["setup", "install-desktop", "autostart"]);
   assert.equal(names({ platform: "darwin" }).length, 2);
+  // Из установочного файла: библиотеки уже внутри, npm и сеть не нужны.
+  assert.deepEqual(names({ platform: "win32", packaged: true }).map((s) => /([\w-]+\.(?:ps1|mjs))/.exec(s)[1]), ["install.ps1"]);
+  assert.deepEqual(names({ platform: "darwin", packaged: true }).map((s) => /install\/([\w-]+)\.mjs/.exec(s)[1]), ["install-desktop"]);
 });
 
 test("данные — рядом с установленной программой; подставной профиль до них не доходит", () => withDir((dir) => {

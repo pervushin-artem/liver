@@ -1,0 +1,107 @@
+# Установочные файлы Liver (tools/build-package.mjs) и проверка каждого на чистой машине:
+# поставить как человек, открыть окно, подготовить Claude, удалить. Запуск вручную:
+#   gh workflow run release.yml --ref main
+# Файлы остаются при запуске. В выпуск их выкладывает разработчик (docs/РАЗРАБОТКА.md):
+# права на запись в репозиторий автопроверкам не нужны.
+name: release
+
+on:
+  workflow_dispatch:
+  # Проверить сборку до main: git push origin HEAD:package-check
+  push:
+    branches: [package-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Build
+        run: node tools/build-package.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.os }}
+          path: |
+            dist/Liver-*.exe
+            dist/Liver-*.pkg
+            dist/Liver-*.deb
+          compression-level: 0
+          if-no-files-found: error
+
+  check:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-${{ matrix.os }}
+          path: package
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process package\Liver-Setup-Windows.exe -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$env:RUNNER_TEMP\setup.log"
+          if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 60; exit 1 }
+      - name: Check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '& "$env:ProgramFiles\Liver\app\runtime\node\node.exe" tools\check-package.mjs installed'
+      - name: Uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process "$env:ProgramFiles\Liver\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES'
+          node tools\check-package.mjs uninstalled
+      - name: Install (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sudo installer -verboseR -pkg package/Liver-Mac-*.pkg -target / || { tail -60 /var/log/install.log; exit 1; }
+      - name: Check (macOS)
+        if: runner.os == 'macOS'
+        run: /Applications/Liver/app/runtime/node/bin/node tools/check-package.mjs installed
+      - name: Install (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$HOME/Desktop"
+          sudo apt-get update -q
+          sudo apt-get install -y -q ./package/Liver-Linux.deb xvfb
+      - name: Check (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a /opt/Liver/app/runtime/node/bin/node tools/check-package.mjs installed
+      - name: Uninstall (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get remove -y -q liver
+          node tools/check-package.mjs uninstalled
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: window-${{ matrix.os }}
+          path: ${{ runner.temp }}/liver-*.png

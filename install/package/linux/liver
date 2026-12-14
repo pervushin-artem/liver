@@ -1,0 +1,10 @@
+#!/bin/sh
+# Открыть Liver. Программа ещё не разложена (пакет поставил магазин приложений, и чей это
+# компьютер, он не сказал) — разложить, один раз спросив пароль.
+app=/opt/Liver/app
+if [ -d /opt/Liver ] && [ ! -x /opt/Liver ]; then
+  echo "Liver: установлен другим пользователем этого компьютера / installed by another user of this computer" >&2
+  exit 1
+fi
+[ -d "$app" ] || pkexec /usr/lib/liver/place.sh /opt/Liver "$(id -u)" /usr/lib/liver/payload.tar.gz || exit 1
+exec "$app/desktop/node_modules/electron/dist/electron" "$app/desktop" "$@"

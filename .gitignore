@@ -60,3 +60,7 @@ desktop.ini
 
 # Библиотеки держателя консоли — каталоги по версии, ставит установщик (console-host/runtime.mjs)
 console-host/runtime/
+
+# Программы, которые принёс установочный файл, и сборка самого файла (tools/build-package.mjs)
+/runtime/
+/dist/

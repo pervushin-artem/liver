@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Liver</title>
+  <options customize="never" require-scripts="true" hostArchitectures="@ARCH@"/>
+  <domains enable_localSystem="true"/>
+  <installation-check script="check()"/>
+  <script><![CDATA[
+function check() {
+  if (system.files.fileExistsAtPath('/Applications/Liver/app')) {
+    my.result.title = system.localizedString('EXISTS_TITLE');
+    my.result.message = system.localizedString('EXISTS');
+    my.result.type = 'Fatal';
+    return false;
+  }
+  return true;
+}
+  ]]></script>
+  <choices-outline><line choice="liver"/></choices-outline>
+  <choice id="liver" title="Liver"><pkg-ref id="local.liver.pkg"/></choice>
+  <pkg-ref id="local.liver.pkg" version="@VERSION@">liver.pkg</pkg-ref>
+</installer-gui-script>

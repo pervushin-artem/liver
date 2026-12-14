@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "../console-core/i18n.mjs";
+import { bundledNode } from "../console-core/platform/bundled.mjs";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const LOGIN = /^http:\/\/127\.0\.0\.1:\d{1,5}\/login\?code=[A-Za-z0-9_-]+$/;
@@ -20,11 +21,11 @@ export function parseLoginUrl(output) {
 
 /**
  * Node для open.mjs: в программе Electron свой node, но сервер панели должен жить
- * отдельно от окна, поэтому берётся системный (`node` из PATH), а без него — сам
- * Electron в режиме Node (ELECTRON_RUN_AS_NODE).
+ * отдельно от окна, поэтому берётся принесённый с Liver (runtime/node), иначе системный
+ * (`node` из PATH), а без него — сам Electron в режиме Node (ELECTRON_RUN_AS_NODE).
  */
-export function nodeCommand({ electronPath = null, env = process.env } = {}) {
-  const node = String(env.LIVER_NODE ?? "").trim() || "node";
+export function nodeCommand({ electronPath = null, env = process.env, bundled = bundledNode() } = {}) {
+  const node = String(env.LIVER_NODE ?? "").trim() || bundled || "node";
   return { program: node, fallback: electronPath ? { program: electronPath, env: { ELECTRON_RUN_AS_NODE: "1" } } : null };
 }
 

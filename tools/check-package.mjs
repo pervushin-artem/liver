@@ -1,0 +1,78 @@
+// Проверка установочного файла на чистой машине (.github/workflows/release.yml): Liver уже
+// поставлен им, и всё делается программами, которые он принёс, с PATH без Node, git и bun.
+// Запускается Node из самой установки. Только для CI: поднимает панель и ставит Claude Code.
+//
+//   <Liver>/app/runtime/node/… tools/check-package.mjs installed | uninstalled
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+if (!process.env.CI) throw new Error("только для CI");
+const win = process.platform === "win32";
+const base = join({ win32: process.env.ProgramFiles, darwin: "/Applications" }[process.platform] ?? "/opt", "Liver");
+const [app, data] = [join(base, "app"), join(base, "data")];
+
+if (process.argv[2] === "uninstalled") {
+  assert.ok(!existsSync(app), "программа осталась");
+  assert.ok(existsSync(join(data, "panel")), "данные должны остаться");
+  if (win) assert.ok(!existsSync(join(homedir(), "Desktop", "Liver.lnk")), "ярлык остался");
+  console.log("ok: удалено, данные на месте");
+  process.exit(0);
+}
+
+process.env.PATH = win ? ["System32", "", "System32\\WindowsPowerShell\\v1.0"].map((d) => join(process.env.SystemRoot, d)).join(";") : "/usr/bin:/bin:/usr/sbin:/sbin";
+assert.equal(process.execPath.toLowerCase(), join(app, "runtime", "node", ...(win ? ["node.exe"] : ["bin", "node"])).toLowerCase());
+accessSync(app, constants.W_OK);
+assert.equal(JSON.parse(readFileSync(join(data, "liver-data.json"), "utf8")).layout, 2);
+if (!win) assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
+else {
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `[IO.Directory]::GetAccessControl('${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" });
+  assert.match(rights, /S-1-5-18/);
+  assert.doesNotMatch(rights, /S-1-1-0\b|S-1-5-11\b|S-1-5-32-545\b/, "данные видны другим пользователям");
+}
+const load = (path) => import(pathToFileURL(join(app, path)).href);
+const { electronBinary, launcherPlan, desktopFolder } = await load("install/install-desktop.mjs");
+const plan = launcherPlan({ ...(desktopFolder() ? { desktopDir: desktopFolder() } : {}) });
+assert.ok(existsSync(plan.path), `нет значка ${plan.path}`);
+
+// Свои программы работают, и найдутся именно они.
+const { bundledPath } = await load("console-core/platform/bundled.mjs");
+assert.ok(process.env.PATH.includes(join(app, "runtime")), "runtime не попал в PATH");
+assert.equal(bundledPath(process.env.PATH), process.env.PATH, "повторно не добавляется");
+const own = win ? { git: "runtime/git/cmd/git.exe", bun: "runtime/bun/bun.exe" } : { git: "runtime/bin/git", bun: "runtime/bin/bun", tmux: "runtime/bin/tmux", ...(process.platform === "darwin" ? { cliclick: "runtime/bin/cliclick" } : {}) };
+for (const [name, path] of Object.entries(own)) {
+  const result = spawnSync(join(app, path), [name === "tmux" || name === "cliclick" ? "-V" : "--version"], { encoding: "utf8" });
+  assert.equal(result.status, 0, `${name}: ${result.stderr || result.error}`);
+  console.log(`${name}: ${result.stdout.trim()}`);
+}
+// Обновление: git из установки видит GitHub по https, файлы не считаются изменёнными.
+const git = (...args) => execFileSync(join(app, own.git), args, { cwd: app, encoding: "utf8" }).trim();
+assert.equal(git("status", "--porcelain"), "");
+git("fetch", "--tags", "--quiet", "origin");
+const { checkForUpdate } = await load("console-core/update.mjs");
+assert.equal((await checkForUpdate({ root: app, fetch: false })).supported, true);
+const { bundledCodexPath } = await load("codex-bridge/codex-binary.mjs");
+console.log(execFileSync(bundledCodexPath(), ["--version"], { encoding: "utf8" }).trim());
+
+// Окно программы, открытое так же, как значком: панель поднимается и рисуется.
+const shot = join(process.env.RUNNER_TEMP, `liver-${process.platform}-${process.arch}.png`);
+const opened = spawnSync(electronBinary(join(app, "desktop")), [join(app, "desktop")], { env: { ...process.env, LIVER_CAPTURE: shot }, encoding: "utf8", timeout: 120_000 });
+assert.ok(existsSync(shot), `окно не открылось: ${opened.error ?? ""} ${opened.stderr}`);
+assert.ok(existsSync(join(data, "panel")), "панель пишет данные рядом с программой");
+assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !existsSync(join(homedir(), ".agent-console")), "данные появились в другом месте");
+
+// «Подключить» на машине без Claude: настоящая установка Claude Code и плагина, без входа.
+const { setupClaude, pluginInstalled } = await load("console-core/claude-setup.mjs");
+const asked = [];
+const ready = setupClaude({
+  run: (program, args, options = {}) => {
+    asked.push(args.join(" "));
+    return args[0] === "auth" ? 0 : spawnSync(program, args, { stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
+  },
+});
+assert.ok(ready && pluginInstalled(), "Claude не подготовлен");
+console.log(`ok: ${base}`);
+process.exit(0);

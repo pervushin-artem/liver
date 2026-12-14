@@ -170,7 +170,7 @@ test("«Остановить → Всё» закрывает программу:
   assert.ok(source("web-panel/public/app.js").includes(`location.assign("${QUIT_PATH}")`), "страница просит тем же адресом");
 });
 
-test("значок запуска: ярлык на Windows, Liver.command на macOS, пункт меню на Linux; автозапуска нет", () => {
+test("значок запуска: ярлык на Windows, Liver.app на macOS, пункт меню на Linux; автозапуска нет", () => {
   const win = launcherPlan({ repo: "C:/r", platform: "win32", desktopDir: "C:/D" });
   assert.equal(win.kind, "shortcut");
   assert.equal(win.path, join("C:/D", "Liver.lnk"));
@@ -178,7 +178,9 @@ test("значок запуска: ярлык на Windows, Liver.command на m
   assert.match(win.target, /electron\.exe$/);
   assert.equal(win.args, `"${join("C:/r", "desktop")}"`);
   const mac = launcherPlan({ repo: "/r/it's", platform: "darwin", home: "/h" });
-  assert.equal(mac.path, join("/h", "Desktop", "Liver.command"));
+  assert.equal(mac.path, join("/h", "Applications", "Liver.app"));
+  assert.equal(mac.link, join("/h", "Desktop", "Liver.app"), "и значок на рабочем столе");
+  assert.match(mac.info, /<key>CFBundleExecutable<\/key><string>Liver<\/string>/);
   const quoted = "'" + join("/r/it's", "desktop").replaceAll("'", "'\\''") + "'";
   assert.ok(mac.content.includes(quoted), "кавычка в пути экранирована для sh");
   assert.match(mac.content, /Electron\.app[\\/]Contents[\\/]MacOS[\\/]Electron/);

@@ -1,0 +1,142 @@
+// Установочный файл Liver для системы, на которой запущен (.github/workflows/release.yml):
+//   Windows — Liver-Setup-Windows.exe (Inno Setup), macOS — Liver-Mac-<процессор>.pkg,
+//   Linux — Liver-Linux.deb.
+//
+//   node tools/build-package.mjs [--payload-only]
+//
+// Внутри: программа (папка app с .git — обновляется она кнопкой, как и поставленная из
+// репозитория), её библиотеки и runtime: Node, git, bun, tmux. Человеку ничего больше ставить
+// не нужно. Чужие программы — с официальных адресов, по sha256 из tools/package-parts.json.
+// Собирается из коммита, а не из рабочей папки: несохранённое в файл не попадёт.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const ORIGIN = "https://github.com/pervushin-artem/liver.git";
+const DIST = join(REPO, "dist");
+const PAYLOAD = join(DIST, "payload");
+const APP = join(PAYLOAD, "app");
+const RUNTIME = join(APP, "runtime");
+const win = process.platform === "win32";
+const TARGET = `${process.platform}-${process.arch}`;
+const parts = JSON.parse(readFileSync(join(REPO, "tools", "package-parts.json"), "utf8"));
+const version = readFileSync(join(REPO, "VERSION"), "utf8").trim();
+const run = (program, args, options = {}) => execFileSync(program, args, { stdio: "inherit", ...options });
+const tar = win ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"; // bsdtar Windows понимает и zip
+
+async function part(name) {
+  const entry = parts[name][TARGET];
+  if (!entry) return null;
+  const [file, sha256] = entry;
+  const response = await fetch(parts[name].base + file);
+  if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
+  const data = Buffer.from(await response.arrayBuffer());
+  const got = createHash("sha256").update(data).digest("hex");
+  if (got !== sha256) throw new Error(`${file}: sha256 ${got}, а ожидалась ${sha256}`);
+  const dir = join(DIST, "parts", name);
+  mkdirSync(dir, { recursive: true });
+  const archive = join(DIST, "parts", file);
+  writeFileSync(archive, data);
+  if (file.endsWith(".zip") && !win) run("unzip", ["-q", archive, "-d", dir]);
+  else run(tar, ["-xf", archive, "-C", dir]);
+  // Архив с одной папкой внутри — берём её содержимое.
+  const inside = readdirSync(dir);
+  return name !== "git" && inside.length === 1 && !inside[0].startsWith("tmux") ? join(dir, inside[0]) : dir;
+}
+
+const script = (path, lines) => { writeFileSync(path, `#!/bin/sh\n${lines.join("\n")}\n`); chmodSync(path, 0o755); };
+
+async function buildRuntime() {
+  mkdirSync(RUNTIME, { recursive: true });
+  for (const name of ["node", "git", "bun"]) cpSync(await part(name), join(RUNTIME, name), { recursive: true, verbatimSymlinks: true }); // не переименование: на Windows свежие файлы держит антивирус
+  if (win) return;
+  const bin = join(RUNTIME, "bin");
+  mkdirSync(bin);
+  script(join(bin, "bun"), ['exec "$(dirname "$0")/../bun/bun" "$@"']);
+  script(join(bin, "bunx"), ['exec "$(dirname "$0")/../bun/bun" x "$@"']);
+  // Этот git собран переносимым и сам своих частей не находит.
+  script(join(bin, "git"), [
+    'd="$(cd "$(dirname "$0")/../git" && pwd)"',
+    'export GIT_EXEC_PATH="$d/libexec/git-core" GIT_TEMPLATE_DIR="$d/share/git-core/templates"',
+    ...(process.platform === "linux" ? ['export PREFIX="$d"', '[ -n "$GIT_SSL_CAINFO" ] || [ ! -f "$d/ssl/cacert.pem" ] || export GIT_SSL_CAINFO="$d/ssl/cacert.pem"'] : []),
+    'exec "$d/bin/git" "$@"',
+  ]);
+  for (const name of ["tmux", "cliclick"]) {
+    const dir = await part(name);
+    if (!dir) continue;
+    cpSync(join(dir, name), join(bin, name));
+    chmodSync(join(bin, name), 0o755);
+  }
+}
+
+async function buildPayload() {
+  rmSync(DIST, { recursive: true, force: true });
+  mkdirSync(APP, { recursive: true });
+  const git = (...args) => run("git", args, { cwd: APP });
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).trim();
+  git("init", "--quiet", "-b", "main");
+  git("config", "core.autocrlf", "false");
+  git("fetch", "--quiet", "--tags", pathToFileURL(REPO).href, sha);
+  git("reset", "--quiet", "--hard", sha);
+  git("remote", "add", "origin", ORIGIN);
+  git("config", "branch.main.remote", "origin");
+  git("config", "branch.main.merge", "refs/heads/main");
+  await buildRuntime();
+
+  // Библиотеки ставит уже свой Node — тот, с которым они и будут работать.
+  const { bundledNode, bundledPath } = await import(pathToFileURL(join(APP, "console-core", "platform", "bundled.mjs")).href);
+  const node = bundledNode();
+  const env = { ...process.env, PATH: bundledPath(process.env.PATH) };
+  const npm = win ? [join(dirname(node), "node_modules", "npm", "bin", "npm-cli.js")] : [join(RUNTIME, "node", "lib", "node_modules", "npm", "bin", "npm-cli.js")];
+  for (const dir of ["codex-bridge", "desktop"]) run(node, [...npm, "ci", "--no-audit", "--no-fund"], { cwd: join(APP, dir), env });
+  if (!existsSync(join(APP, "desktop", "node_modules", "electron", "dist"))) run(node, [join(APP, "desktop", "node_modules", "electron", "install.js")], { env });
+  if (win) run(node, [join(APP, "console-host", "runtime.mjs"), "install"], { cwd: APP, env });
+  const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: APP, encoding: "utf8" });
+  if (dirty) throw new Error(`собранная программа отличается от коммита, и обновиться она не сможет:\n${dirty}`);
+}
+
+const archive = (file) => run("tar", ["-czf", file, "-C", APP, "."]);
+const packageFile = (name) => join(REPO, "install", "package", name);
+
+function buildWindows() {
+  const iscc = join(process.env["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe");
+  run(iscc, ["/Qp", `/DVersion=${version}`, `/DPayload=${PAYLOAD}`, `/DOutput=${DIST}`, packageFile("windows.iss")]);
+}
+
+function buildMac() {
+  const scripts = join(DIST, "scripts");
+  mkdirSync(scripts);
+  archive(join(scripts, "payload.tar.gz"));
+  cpSync(packageFile("place.sh"), join(scripts, "place.sh"));
+  cpSync(packageFile("macos-postinstall.sh"), join(scripts, "postinstall"));
+  for (const name of ["place.sh", "postinstall"]) chmodSync(join(scripts, name), 0o755);
+  run("pkgbuild", ["--nopayload", "--scripts", scripts, "--identifier", "local.liver.pkg", "--version", version, join(DIST, "liver.pkg")]);
+  const distribution = join(DIST, "distribution.xml");
+  writeFileSync(distribution, readFileSync(packageFile("macos-distribution.xml"), "utf8").replaceAll("@VERSION@", version).replaceAll("@ARCH@", process.arch === "arm64" ? "arm64" : "x86_64"));
+  run("productbuild", ["--distribution", distribution, "--package-path", DIST, "--resources", packageFile("macos"), join(DIST, `Liver-Mac-${process.arch === "arm64" ? "Apple" : "Intel"}.pkg`)]);
+}
+
+function buildLinux() {
+  const root = join(DIST, "deb");
+  const put = (from, to, mode = 0o644) => { mkdirSync(dirname(join(root, to)), { recursive: true }); cpSync(from, join(root, to)); chmodSync(join(root, to), mode); };
+  mkdirSync(join(root, "usr", "lib", "liver"), { recursive: true });
+  archive(join(root, "usr", "lib", "liver", "payload.tar.gz"));
+  put(packageFile("place.sh"), "usr/lib/liver/place.sh", 0o755);
+  put(packageFile("linux/liver"), "usr/bin/liver", 0o755);
+  put(packageFile("linux/liver.desktop"), "usr/share/applications/liver.desktop");
+  put(join(REPO, "desktop", "icon.png"), "usr/share/pixmaps/liver.png");
+  put(packageFile("linux/apparmor"), "etc/apparmor.d/liver");
+  for (const name of ["postinst", "prerm"]) put(packageFile(`linux/${name}`), `DEBIAN/${name}`, 0o755);
+  mkdirSync(join(root, "DEBIAN"), { recursive: true });
+  writeFileSync(join(root, "DEBIAN", "control"), readFileSync(packageFile("linux/control"), "utf8").replace("@VERSION@", version));
+  writeFileSync(join(root, "DEBIAN", "conffiles"), "/etc/apparmor.d/liver\n");
+  // Программа внутри уже сжата.
+  run("dpkg-deb", ["--root-owner-group", "-Znone", "--build", root, join(DIST, "Liver-Linux.deb")]);
+}
+
+await buildPayload();
+if (!process.argv.includes("--payload-only")) ({ win32: buildWindows, darwin: buildMac, linux: buildLinux })[process.platform]();

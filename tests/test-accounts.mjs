@@ -1,5 +1,6 @@
 // Аккаунты провайдеров (console-core/accounts.mjs): подключено ли, тариф и лимиты Codex.
 // Настоящие CLI не запускаются: claude auth status и app-server Codex подменены.
+import { basename } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -54,6 +55,7 @@ test("статус: оба подключены — тариф и лимит Cod
   let claudeCalls = 0;
   const log = [];
   const accounts = createAccounts({
+    plugin: () => true,
     clock: () => now,
     codexExe: process.execPath, // существующий файл вместо codex.exe
     claudeStatus: async () => { claudeCalls++; return JSON.stringify({ loggedIn: true, subscriptionType: "pro" }); },
@@ -83,6 +85,9 @@ test("статус: Codex не вошёл или не отвечает — «н�
   assert.equal(s.claude.connected, false);
   assert.equal(s.codex.connected, false);
   assert.equal(s.codex.usage, null);
+  // Вход есть, а плагина Telegram нет: агент Claude молчал бы — значит, ещё не подключено.
+  const noPlugin = createAccounts({ plugin: () => false, codexExe: "нет", claudeStatus: async () => JSON.stringify({ loggedIn: true, subscriptionType: "pro" }) });
+  assert.equal((await noPlugin.status()).claude.connected, false);
   const broken = createAccounts({ codexExe: process.execPath, claudeStatus: async () => "", openCodex: fakeCodex({ "account/read": new Error("сбой") }) });
   assert.equal((await broken.status()).codex.connected, false);
   const missing = createAccounts({ codexExe: "C:\\нет\\codex.exe", claudeStatus: async () => "" });
@@ -117,9 +122,9 @@ test("вход Claude: консоль с claude auth login, заголовок �
 test("вход Claude на Linux и macOS — в tmux панели (вкладка в окне Liver); без tmux — понятный отказ, сервер не падает", async () => {
   const { defaultOpenLogin, CLAUDE_LOGIN_SESSION } = await import("../console-core/accounts.mjs");
   const calls = [];
-  const consoles = { available: () => true, stop: (n) => calls.push(["stop", n]), start: (n, o) => calls.push(["start", n, o.command.slice(1)]) };
+  const consoles = { available: () => true, stop: (n) => calls.push(["stop", n]), start: (n, o) => calls.push(["start", n, o.command.slice(1).map((file) => basename(file))]) };
   defaultOpenLogin({ platform: "linux", consoles })("заголовок");
-  assert.deepEqual(calls, [["stop", CLAUDE_LOGIN_SESSION], ["start", CLAUDE_LOGIN_SESSION, ["auth", "login"]]]);
+  assert.deepEqual(calls, [["stop", CLAUDE_LOGIN_SESSION], ["start", CLAUDE_LOGIN_SESSION, ["claude-setup.mjs"]]]);
   const none = defaultOpenLogin({ platform: "darwin", consoles: { available: () => false } });
   assert.throws(() => none("заголовок"), (e) => e.key === "registry.accounts.no_tmux" || /tmux/.test(e.message));
 });
@@ -132,7 +137,7 @@ test("вход Claude на Windows: окно cmd; ошибка запуска н
   defaultOpenLogin({ platform: "win32", spawnImpl })("Liver — вход");
   await new Promise((r) => setTimeout(r, 10));   // необработанный 'error' уронил бы процесс теста
   assert.match(spawned[0][0], /cmd\.exe$/i);
-  assert.match(spawned[0][1].at(-1), /auth login$/);
+  assert.match(spawned[0][1].at(-1), /^"".+" ".+claude-setup\.mjs""$/, "пути с пробелами (Program Files) — в кавычках");
 });
 
 // EventEmitter импортирован для совместимости с будущими проверками процесса.

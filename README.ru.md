@@ -61,32 +61,30 @@ Telegram**. Каждый агент — это бот: вы пишете или 
 
 Интерфейс — на русском и английском, язык выбирается при первом запуске.
 
-## Что нужно
+## Установка
 
-- Windows 10/11, Windows PowerShell 5.1 (входит в систему); Windows Terminal — если агенты должны открываться в нём, а не в консолях внутри Liver;
-- Node.js 22 или новее (`node` в `PATH`) — ядро, веб-панель, мосты;
-- для агентов Claude: Claude Code (`claude` в `PATH`), вход в аккаунт и
-  плагин `telegram@claude-plugins-official`;
-- для агентов Codex: аккаунт ChatGPT (сам Codex установщик кладёт внутрь Liver, глобально он не нужен);
-- по боту `@BotFather` на каждого агента;
-- `git`; на Linux и macOS ещё `ps`; `tmux` для агентов Claude в общем режиме и для входа в
-  Claude; для управления компьютером — `xdotool`, ImageMagick и `notify-send` (Linux, X11)
-  или `cliclick` (macOS).
+Скачайте файл для своей системы и откройте его. Всё, что нужно Liver, уже внутри.
 
-## Установка и первый запуск
+| Система | Файл |
+|---|---|
+| Windows 10/11 | [Liver-Setup-Windows.exe](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Setup-Windows.exe) |
+| Mac на Apple (M1 и новее) | [Liver-Mac-Apple.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Apple.pkg) |
+| Mac на Intel | [Liver-Mac-Intel.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Intel.pkg) |
+| Ubuntu, Debian и похожие (x64) | [Liver-Linux.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux.deb) |
 
-Две одинаковые команды на Windows, macOS и Linux:
+Ещё нужны подписка Claude или ChatGPT и по боту Telegram на агента (бесплатно, у `@BotFather`).
+Claude и ChatGPT подключаются кнопкой **«Подключить»** в Liver: для Claude она сама ставит Claude
+Code и плагин Telegram и открывает вход.
 
-```sh
-git clone https://github.com/pervushin-artem/liver.git liver-setup
-node liver-setup/install/install.mjs
-```
+Файлы пока не подписаны, поэтому система предупредит, что разработчик неизвестен:
 
-Установщик спросит, куда поставить Liver. По умолчанию это папка программ (`Program Files`,
-`/Applications` или `/opt`): система один раз спросит разрешение администратора, дальше Liver
-работает и обновляется без него. Вместо этого можно указать любую другую папку.
+- **Windows**: нажмите **«Подробнее»**, затем **«Выполнить в любом случае»**;
+- **macOS**: закройте предупреждение, откройте Системные настройки → Конфиденциальность и
+  безопасность и нажмите **«Всё равно открыть»**.
 
-Где бы он ни стоял, устройство одно, и по диску ничего не разбросано:
+Обычно Liver ставится в папку программ (`Program Files`, `/Applications` или `/opt`): система один
+раз спросит разрешение администратора, дальше Liver работает и обновляется без него. На Windows
+можно выбрать другую папку. Устройство всегда одно:
 
 ```
 Liver/
@@ -94,9 +92,23 @@ Liver/
   data/   всё, что накапливается: агенты, переписка, токены, настройки
 ```
 
-На рабочем столе появится ярлык `Liver`. Параметры: `--to <папка>` — без вопроса о месте,
-`--autostart` — ещё и запуск в фоне при входе в систему. На Linux и macOS с настоящими
-агентами ещё не проверено.
+При удалении (Параметры Windows → Приложения; `sudo apt remove liver`) папка `data` остаётся.
+
+### Из репозитория
+
+Для других систем Linux и для разработчиков. Нужны Node.js 22 или новее, `git`, для агентов Claude
+[Bun](https://bun.sh), на Linux и macOS ещё `ps` и `tmux`. Для управления компьютером на Linux
+(X11): `xdotool`, ImageMagick и `notify-send`, на macOS: `cliclick`.
+
+```sh
+git clone https://github.com/pervushin-artem/liver.git liver-setup
+node liver-setup/install/install.mjs
+```
+
+Установщик спросит, куда поставить Liver. Параметры: `--to <папка>`, без вопроса о месте;
+`--autostart`, ещё и запуск в фоне при входе в систему.
+
+## Первый запуск
 
 **Программа Liver** — та же панель в собственном окне, без браузера (Electron; Windows,
 macOS, Linux). Закрыли окно — программа остаётся значком в трее; «Закрыть программу» в

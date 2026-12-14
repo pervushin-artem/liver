@@ -21,7 +21,9 @@ function Show-PanelError([string]$Text) {
     [void][System.Windows.Forms.MessageBox]::Show($Text, (Get-PanelText 'ps.start.title'), 'OK', 'Error')
 }
 
-$node = Get-Command node.exe -ErrorAction SilentlyContinue
+# Свой Node установочного файла, иначе системный (console-core\platform\bundled.mjs).
+$node = Get-Command (Join-Path $repoRoot 'runtime\node\node.exe') -ErrorAction SilentlyContinue
+if (-not $node) { $node = Get-Command node.exe -ErrorAction SilentlyContinue }
 if (-not $node) {
     Show-PanelError (Get-PanelText 'ps.start.no_node')
     exit 1

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // console-host/runtime — установленные копии библиотек держателя консолей (не в git).
-const SKIP = new Set(["node_modules", ".git", "runtime"]);
+const SKIP = new Set(["node_modules", ".git", "runtime", "dist"]);
 
 function packageDirs(dir = ROOT, out = []) {
   for (const name of readdirSync(dir)) {
