@@ -116,6 +116,8 @@ test("сборка: у каждой чужой программы адрес htt
     assert.doesNotMatch(readFileSync(path, "utf8"), /\r/, `${file}: CRLF оболочка не поймёт`);
     if (process.platform !== "win32") execFileSync("sh", ["-n", path]);
   }
+  // place.sh меняет рабочую папку: архив с относительным путём он бы не нашёл.
+  assert.match(read("install/package/macos-postinstall.sh"), /"\$PWD\/payload\.tar\.gz"/);
   // Путь Electron записан и в профиле AppArmor: разойдутся — окно на Ubuntu не откроется.
   assert.ok(read("install/package/linux/apparmor").includes(`profile liver ${electronBinary("/opt/Liver/app/desktop", "linux").replaceAll("\\", "/")} `));
 });

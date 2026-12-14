@@ -95,6 +95,8 @@ async function buildPayload() {
   for (const dir of ["codex-bridge", "desktop"]) run(node, [...npm, "ci", "--no-audit", "--no-fund"], { cwd: join(APP, dir), env });
   if (!existsSync(join(APP, "desktop", "node_modules", "electron", "dist"))) run(node, [join(APP, "desktop", "node_modules", "electron", "install.js")], { env });
   if (win) run(node, [join(APP, "console-host", "runtime.mjs"), "install"], { cwd: APP, env });
+  // Скрытое Inno Setup по маске «*» не берёт, а без .git программа не обновится.
+  if (win) run("attrib.exe", ["-h", join(APP, ".git")]);
   const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: APP, encoding: "utf8" });
   if (dirty) throw new Error(`собранная программа отличается от коммита, и обновиться она не сможет:\n${dirty}`);
 }

@@ -4,8 +4,8 @@
 //
 //   <Liver>/app/runtime/node/… tools/check-package.mjs installed | uninstalled
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -59,8 +59,22 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { encoding: "utf8" }
 
 // Окно программы, открытое так же, как значком: панель поднимается и рисуется.
 const shot = join(process.env.RUNNER_TEMP, `liver-${process.platform}-${process.arch}.png`);
-const opened = spawnSync(electronBinary(join(app, "desktop")), [join(app, "desktop")], { env: { ...process.env, LIVER_CAPTURE: shot }, encoding: "utf8", timeout: 120_000 });
-assert.ok(existsSync(shot), `окно не открылось: ${opened.error ?? ""} ${opened.stderr}`);
+if (process.platform === "linux") {
+  // Настоящим запуском из меню. Снимок — с экрана: без оконного менеджера окно само себя
+  // не снимает. Программа остаётся открытой: закрыть её должно удаление.
+  const window = spawn("/usr/bin/liver", [], { detached: true, stdio: "ignore" });
+  let exited = null;
+  window.on("exit", (code) => { exited = code; });
+  await new Promise((r) => setTimeout(r, 30_000));
+  assert.equal(exited, null, "программа закрылась сама");
+  window.unref();
+  execFileSync("import", ["-window", "root", shot]);
+} else {
+  rmSync(shot, { force: true });
+  const opened = spawnSync(electronBinary(join(app, "desktop")), [join(app, "desktop")], { env: { ...process.env, LIVER_CAPTURE: shot }, encoding: "utf8", timeout: 120_000 });
+  assert.ok(existsSync(shot), `окно не открылось: ${opened.error ?? ""} ${opened.stderr}`);
+}
+assert.ok(statSync(shot).size > 15_000, "окно пустое");
 assert.ok(existsSync(join(data, "panel")), "панель пишет данные рядом с программой");
 assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !existsSync(join(homedir(), ".agent-console")), "данные появились в другом месте");
 
