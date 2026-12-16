@@ -43,3 +43,45 @@ test("videoMeta: не видео — пусто, без исключения", a
   assert.deepEqual(meta, {});
   assert.equal(thumb, null);
 });
+
+// Квадрат 0:00 (16.12.2026): Telegram иногда принимал ролик без размеров. Замер без размеров
+// повторяется, принятый без размеров ролик удаляется и уходит заново, один раз.
+import { sendVideoChecked, videoLooksBroken } from "../claude-router/video-meta.mjs";
+
+test("videoLooksBroken: квадрат 0:00 — нет длительности или размеров; не видео — не трогаем", () => {
+  assert.equal(videoLooksBroken({ video: { duration: 12, width: 1080, height: 1920 } }), false);
+  assert.equal(videoLooksBroken({ video: { duration: 0, width: 1080, height: 1920 } }), true);
+  assert.equal(videoLooksBroken({ video: { duration: 12 } }), true);
+  assert.equal(videoLooksBroken({ document: {} }), false, "ушло документом — это не квадрат");
+  assert.equal(videoLooksBroken(null), false);
+});
+
+test("sendVideoChecked: замер без размеров — ещё раз; квадрат — удалить и отправить заново, один раз", async () => {
+  const run = async (measures, replies) => {
+    const calls = [];
+    const msg = await sendVideoChecked({
+      measure: async () => { calls.push("measure"); return { meta: measures.shift() ?? {}, thumb: null }; },
+      send: async ({ meta }) => { calls.push(`send:${meta.width ?? "-"}`); return replies.shift(); },
+      remove: async (id) => { calls.push(`remove:${id}`); },
+      log: (line) => calls.push(`log`),
+    });
+    return { msg, calls };
+  };
+  const good = (id) => ({ message_id: id, video: { duration: 5, width: 720, height: 1280 } });
+  const square = (id) => ({ message_id: id, video: { duration: 0, width: 0, height: 0 } });
+
+  let r = await run([{ width: 720, height: 1280, duration: 5 }], [good(1)]);
+  assert.deepEqual(r.calls, ["measure", "send:720"], "всё хорошо — один замер, одна отправка");
+  assert.equal(r.msg.message_id, 1);
+
+  r = await run([{}, { width: 720, height: 1280, duration: 5 }], [good(2)]);
+  assert.deepEqual(r.calls, ["measure", "log", "measure", "send:720"], "замер не удался — повтор до отправки");
+
+  r = await run([{ width: 720 }, { width: 720 }], [square(3), good(4)]);
+  assert.deepEqual(r.calls, ["measure", "send:720", "log", "remove:3", "measure", "send:720"]);
+  assert.equal(r.msg.message_id, 4, "человеку остаётся нормальный ролик");
+
+  r = await run([{ width: 1 }, { width: 1 }], [square(5), square(6), good(7)]);
+  assert.equal(r.msg.message_id, 6, "повтор только один: второй квадрат остаётся, в журнале — причина");
+  assert.equal(r.calls.filter((c) => c.startsWith("send")).length, 2);
+});

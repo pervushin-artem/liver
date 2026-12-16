@@ -67,7 +67,7 @@ test("видео: якоря в установленном плагине нах
   const base = src.includes(CAPTION_MARK) ? src : applyCaptionPatch(src).text;
   const r = applyVideoPatch(base);
   assert.ok(["patched", "updated"].includes(r.state), r.state);
-  assert.ok(r.text.includes("enum: ['video', 'file', 'both']"), "параметр video в схеме");
+  assert.ok(r.text.includes("enum: ['video', 'file', 'both'"), "параметр video в схеме");
   assert.ok(!/default/i.test(r.text.slice(r.text.indexOf("video: {"), r.text.indexOf("video: {") + 600)), "способы равноправны: «по умолчанию» в описании нет");
   assert.ok(r.text.includes("bot.api.sendVideo("), "ветка sendVideo");
   assert.ok(r.text.includes("args.video === 'both'"), "исходник документом только при both");

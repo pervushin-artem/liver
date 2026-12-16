@@ -46,7 +46,7 @@ import { createTimerBridge } from "./timer-bridge.mjs";
 import { OPERATOR_CHAT } from "../console-core/timers.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { isNoteSource, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
-import { videoMeta } from "./video-meta.mjs";
+import { sendVideoChecked, videoMeta } from "./video-meta.mjs";
 import { chatHistory, findTranscript, listChats, sharedHistory } from "./owner-history.mjs";
 import { STOPPED_TEXT, computerInstructions } from "./computer.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
@@ -418,9 +418,13 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
               let videoSent = false;
               try {
                 // Размеры и обложка: без width/height Telegram рисует вертикальное видео квадратом.
-                const { meta, thumb } = await videoMeta(snap.bytes, { ffmpeg: spec.ffmpeg ?? "ffmpeg", ffprobe: spec.ffprobe ?? "ffprobe" });
-                const v = await tg.upload("sendVideo", "video", chat.chatId, snap, { ...extra, ...meta, supports_streaming: true },
-                  thumb ? { thumbnail: { bytes: thumb, fileName: "thumb.jpg" } } : {});
+                const v = await sendVideoChecked({
+                  measure: () => videoMeta(snap.bytes, { ffmpeg: spec.ffmpeg ?? "ffmpeg", ffprobe: spec.ffprobe ?? "ffprobe" }),
+                  send: ({ meta, thumb }) => tg.upload("sendVideo", "video", chat.chatId, snap, { ...extra, ...meta, supports_streaming: true },
+                    thumb ? { thumbnail: { bytes: thumb, fileName: "thumb.jpg" } } : {}),
+                  remove: (id) => tg.call("deleteMessage", { chat_id: chat.chatId, message_id: id }),
+                  log: (line) => process.stderr.write(`router: ${line}\n`),
+                });
                 sent.push(v.message_id);
                 videoSent = true;
               } catch (err) {

@@ -494,7 +494,11 @@ export function applyPermissionPatch(source, { dictionary = permissionDictionary
 // v4: ffmpeg и ffprobe открывают только сами ролики (media-input.mjs).
 // v5: ffprobe не запустился или не смог прочитать ролик — строка в журнал плагина
 // (stderr, журнал MCP у Claude Code), а не молча видео без размеров.
-export const VIDEO_MARK = "agent-console: video v5";
+// v6 (16.12.2026): ролик всё равно иногда приходил квадратом 0:00 — Telegram принимал его без
+// размеров. Замер без размеров повторяется, а принятый без размеров ролик удаляется и уходит
+// заново, один раз (как sendVideoChecked в claude-router/video-meta.mjs).
+export const VIDEO_MARK = "agent-console: video v6";
+const VIDEO_V5_MARK = "agent-console: video v5";
 const VIDEO_V4_MARK = "agent-console: video v4";
 const VIDEO_V3_MARK = "agent-console: video v3";
 const VIDEO_V2_MARK = "agent-console: video v2";
@@ -544,12 +548,48 @@ const VIDEO_V2_TO_V3 = [[VIDEO_V2_MARK, VIDEO_V3_MARK], [VIDEO_V2_SEND, VIDEO_V3
 const VIDEO_GUARD = SAFE_INPUT_ARGS.map((arg) => `'${arg}', `).join("");
 const VIDEO_PROBE_LINE = "                  const data = JSON.parse(probe.stdout || '{}')";
 const VIDEO_V4_TO_V5 = [
-  [VIDEO_V4_MARK, VIDEO_MARK],
+  [VIDEO_V4_MARK, VIDEO_V5_MARK],
   [VIDEO_PROBE_LINE, [
     "                  if (probe.error || probe.status !== 0) process.stderr.write('telegram channel: ffprobe failed: ' + String(probe.error ?? probe.stderr ?? probe.status).slice(0, 300) + String.fromCharCode(10))",
     VIDEO_PROBE_LINE,
   ].join("\n")],
 ];
+const VIDEO_V5_SEND_FROM = [
+  "              const media = await (async () => {",
+].join("\n");
+const VIDEO_V5_SEND_TO = "              const measure = async () => {";
+const VIDEO_V5_TAIL_FROM = [
+  "                return out",
+  "              })()",
+  "              const v = await bot.api.sendVideo(chat_id, input, { ...(opts ?? {}), ...cap, ...media.meta, ...(media.thumb ? { thumbnail: new InputFile(media.thumb) } : {}), supports_streaming: true })",
+  "              if (media.thumb) { try { (await import('node:fs')).unlinkSync(media.thumb) } catch {} }",
+].join("\n");
+const VIDEO_V6_TAIL = [
+  "                return out",
+  "              }",
+  "              const sendOnce = async () => {",
+  "                let media = await measure()",
+  "                if (!media.meta.width) {",
+  "                  process.stderr.write('telegram channel: video probe gave no size, measuring again' + String.fromCharCode(10))",
+  "                  media = await measure()",
+  "                }",
+  "                try {",
+  "                  return await bot.api.sendVideo(chat_id, new InputFile(f), { ...(opts ?? {}), ...cap, ...media.meta, ...(media.thumb ? { thumbnail: new InputFile(media.thumb) } : {}), supports_streaming: true })",
+  "                } finally {",
+  "                  if (media.thumb) { try { (await import('node:fs')).unlinkSync(media.thumb) } catch {} }",
+  "                }",
+  "              }",
+  "              // Принят без размеров — в чате квадрат 0:00: удалить и отправить заново, один раз.",
+  "              const broken = (m: any) => Boolean(m?.video) && !(Number(m.video.duration) > 0 && Number(m.video.width) > 0 && Number(m.video.height) > 0)",
+  "              let v = await sendOnce()",
+  "              if (broken(v)) {",
+  "                process.stderr.write('telegram channel: video arrived without size, resending: ' + JSON.stringify(v.video) + String.fromCharCode(10))",
+  "                try { await bot.api.deleteMessage(chat_id, v.message_id) } catch (err) { process.stderr.write('telegram channel: deleteMessage failed: ' + err + String.fromCharCode(10)) }",
+  "                v = await sendOnce()",
+  "                if (broken(v)) process.stderr.write('telegram channel: the resent video has no size either' + String.fromCharCode(10))",
+  "              }",
+].join("\n");
+const VIDEO_V5_TO_V6 = [[VIDEO_V5_MARK, VIDEO_MARK], [VIDEO_V5_SEND_FROM, VIDEO_V5_SEND_TO], [VIDEO_V5_TAIL_FROM, VIDEO_V6_TAIL]];
 const VIDEO_V3_TO_V4 = [
   [VIDEO_V3_MARK, VIDEO_V4_MARK],
   ["spawnSync('ffprobe', ['-v', 'error', ", `spawnSync('ffprobe', ['-v', 'error', ${VIDEO_GUARD}`],
@@ -593,14 +633,17 @@ const VIDEO_EDITS = [
 
 /** Видео по выбору агента. Якоря — из правки подписи, поэтому идёт после неё; все якоря или ничего. */
 // Прежние вставки обновляются цепочкой: v1 → v2 (тексты) → v3 (размеры и обложка) → v4
-// (только сами ролики) → v5 (сбой замера — в журнал). Новая установка — v3 и тут же v4, v5.
+// (только сами ролики) → v5 (сбой замера — в журнал) → v6 (квадрат 0:00 переотправляется).
+// Новая установка — v3 и тут же v4, v5, v6.
 export function applyVideoPatch(source) {
   if (source.includes(VIDEO_MARK)) return { text: source, state: "already" };
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const steps = source.includes(VIDEO_V1_TO_CURRENT[0][0]) ? [VIDEO_V1_TO_CURRENT, VIDEO_V2_TO_V3, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5]
-    : source.includes(VIDEO_V2_MARK) ? [VIDEO_V2_TO_V3, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5]
-      : source.includes(VIDEO_V3_MARK) ? [VIDEO_V3_TO_V4, VIDEO_V4_TO_V5]
-        : source.includes(VIDEO_V4_MARK) ? [VIDEO_V4_TO_V5] : [VIDEO_EDITS, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5];
+  const chain = [VIDEO_V2_TO_V3, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5, VIDEO_V5_TO_V6];
+  const steps = source.includes(VIDEO_V1_TO_CURRENT[0][0]) ? [VIDEO_V1_TO_CURRENT, ...chain]
+    : source.includes(VIDEO_V2_MARK) ? chain
+      : source.includes(VIDEO_V3_MARK) ? chain.slice(1)
+        : source.includes(VIDEO_V4_MARK) ? chain.slice(2)
+          : source.includes(VIDEO_V5_MARK) ? chain.slice(3) : [VIDEO_EDITS, ...chain.slice(1)];
   let out = source;
   for (const edits of steps) {
     for (const [from, to] of edits) {

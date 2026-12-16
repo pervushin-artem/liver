@@ -116,13 +116,15 @@ test("компьютер: только агенту, которому пишет
 // ENGINES или возможность без него — тест краснеет.
 const source = (...names) => names.map((name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8")).join("\n");
 const CODE = {
-  claude: source("claude-router/chat-mcp.mjs", "claude-router/computer.mjs", "console-core/agent-guide.md"),
+  claude: source("claude-router/chat-mcp.mjs", "claude-router/computer.mjs", "console-core/agent-guide.md", "claude-router/router.mjs", "console-core/plugin-reply-patch.mjs"),
   codex: source("codex-bridge/bridge.mjs", "codex-bridge/telegram-file-reply.mjs", "codex-bridge/telegram-chat-tools.mjs", "codex-bridge/chat-history-tool.mjs", "codex-bridge/agent-message-tool.mjs", "codex-bridge/panel-timers-tool.mjs"),
 };
 const FEATURES = {
   "файл в чат": { claude: /name: "reply"/, codex: /name: "TelegramFileReply"/ },
   "альбом": { claude: /files/, codex: /name: "TelegramAlbumReply"/ },
   "кружок": { claude: /"note"/, codex: /videoNote/ },
+  // Квадрат 0:00 переотправляется: роутер — sendVideoChecked, плагин — та же логика в правке video v6.
+  "ролик плеером в чате": { claude: /sendVideoChecked[\s\S]*video v6|video v6[\s\S]*sendVideoChecked/, codex: /sendVideoChecked/ },
   "переписка чата": { claude: /name: "chat_history"/, codex: /name: "TelegramChatHistory"/ },
   "реакция": { claude: /name: "react"/, codex: /name: "TelegramReact"/ },
   "правка сообщения": { claude: /name: "edit_message"/, codex: /name: "TelegramEditMessage"/ },

@@ -114,18 +114,28 @@ test("ffmpeg: список воспроизведения под видом ро
   assert.deepEqual([meta.width, meta.height, Boolean(thumb)], [64, 64, true]);
 }));
 
-test("плагин: правка видео ставит защиту, сбой замера пишет в журнал и обновляет прежние v3 и v4", () => {
+test("плагин: правка видео ставит защиту, сбой замера пишет в журнал, квадрат 0:00 переотправляет и обновляет прежние v3 и v4", () => {
   const guard = SAFE_INPUT_ARGS.map((arg) => `'${arg}', `).join("");
   const probeLine = "                  const data = JSON.parse(probe.stdout || '{}')";
   const v4 = [
     "// agent-console: video v4",
+    "              const media = await (async () => {",
     `spawnSync('ffprobe', ['-v', 'error', ${guard}'-select_streams', 'v:0'])`,
     probeLine,
     `spawnSync('ffmpeg', ['-v', 'error', '-y', '-ss', at, ${guard}'-i', f, '-frames:v'])`,
+    "                return out",
+    "              })()",
+    "              const v = await bot.api.sendVideo(chat_id, input, { ...(opts ?? {}), ...cap, ...media.meta, ...(media.thumb ? { thumbnail: new InputFile(media.thumb) } : {}), supports_streaming: true })",
+    "              if (media.thumb) { try { (await import('node:fs')).unlinkSync(media.thumb) } catch {} }",
   ].join("\n");
   const v3 = v4.replace("video v4", "video v3").replaceAll(guard, "");
   const v5 = applyVideoPatch(v4).text;
-  assert.ok(v5.includes(`// ${VIDEO_MARK}`) && VIDEO_MARK.endsWith("v5"));
+  assert.ok(v5.includes(`// ${VIDEO_MARK}`) && VIDEO_MARK.endsWith("v6"));
+  assert.ok(!v5.includes("video v5") && !v5.includes("const media = await"), "прежняя версия заменена целиком");
+  assert.match(v5, /const measure = async \(\) => \{/);
+  assert.match(v5, /if \(!media\.meta\.width\) \{/, "замер без размеров повторяется");
+  assert.match(v5, /if \(broken\(v\)\) \{[\s\S]*bot\.api\.deleteMessage\(chat_id, v\.message_id\)[\s\S]*v = await sendOnce\(\)/, "квадрат 0:00 удаляется и уходит заново");
+  assert.equal((v5.match(/bot\.api\.sendVideo\(/g) ?? []).length, 1, "одна точка отправки");
   assert.match(v5, /if \(probe\.error \|\| probe\.status !== 0\) process\.stderr\.write\('telegram channel: ffprobe failed: '/, "сбой замера — в журнал, а не молча");
   assert.ok(v5.indexOf("ffprobe failed") < v5.indexOf(probeLine));
   assert.deepEqual(applyVideoPatch(v4), { text: v5, state: "updated" });

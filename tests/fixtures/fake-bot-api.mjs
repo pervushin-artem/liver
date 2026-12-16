@@ -25,7 +25,7 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
     files.set(path, upload?.bytes ?? Buffer.alloc(0));
     const media = kind === "photo" ? [{ ...file, width: 800, height: 600 }]
       : kind === "document" ? { ...file, file_name: upload?.name }
-        : { ...file, duration: Number(body.duration) || 0, ...(kind === "video_note" ? { length: Number(body.length) } : {}) };
+        : { ...file, duration: Number(body.duration) || 0, ...(kind === "video_note" ? { length: Number(body.length) } : { width: Number(body.width) || 0, height: Number(body.height) || 0 }) };
     return { ...result, [kind]: media, ...(body.caption ? { caption: body.caption } : {}) };
   }
 

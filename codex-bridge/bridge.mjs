@@ -33,6 +33,7 @@ import { readTotpConfig } from "../console-core/guard.mjs";
 import { PANEL_TIMERS_TOOL, executePanelTimers } from "./panel-timers-tool.mjs";
 import { CHAT_TOOLS, executeChatTool } from "./telegram-chat-tools.mjs";
 import { renderPdf } from "../claude-router/pdf-render.mjs";
+import { sendVideoChecked, videoMeta } from "../claude-router/video-meta.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
@@ -167,7 +168,7 @@ const deliveryInstructions = `
 - Финальный ответ обязан соответствовать заданной JSON-схеме: message — текст оператору, files — массив абсолютных путей файлов для реальной отправки.
 - Для немедленной отправки готового файла во время активного хода используй TelegramFileReply: один файл и однозначная подпись за один вызов. Вызов возвращает delivered=true и telegramMessageId только после подтверждения Telegram.
 - Несколько картинок сразу (варианты, серия обложек, раскадровка) отправляй альбомом — TelegramAlbumReply, от 2 до 10 картинок одним сообщением с общей подписью. Больше 10 — несколькими альбомами. Не склеивай картинки в коллаж ради отправки и не шли серию по одной. В финальном files картинки подряд мост тоже сам собирает в альбом.
-- Картинку без сжатия (оригинал для скачивания) отправляй TelegramFileReply с asDocument: true; без флага картинка уходит фото с предпросмотром.
+- Картинку без сжатия или ролик файлом для скачивания (исходник для монтажа) отправляй TelegramFileReply с asDocument: true. Без флага картинка уходит фото с предпросмотром, а ролик .mp4, .m4v или .mov — видео с плеером прямо в чате.
 - Попросили кружок (видеосообщение) — отправь ролик TelegramFileReply с videoNote: true, до 60 секунд; годится и ролик, который прислал оператор. Квадрат и формат делает мост.
 - Отреагировать на сообщение, поправить своё, собрать PDF из HTML — TelegramReact, TelegramEditMessage, MakePdf.
 - Перед TelegramFileReply скопируй файл в ${outboxDir}. После успешного подтверждения не добавляй этот же файл повторно в files финального ответа.
@@ -1257,6 +1258,26 @@ async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocum
     return telegramUpload("sendVideoNote", chatId, "video_note", preparedFile, replyTo, null, { length: videoNote.length, duration: videoNote.duration });
   }
   const extension = extname(preparedFile.fileName).toLowerCase();
+  if (!asDocument && VIDEO_EXTS.includes(extension)) {
+    // Ролик — плеером в чате, с размерами и обложкой; квадрат 0:00 мост переотправит сам.
+    let body = null;
+    try {
+      await sendVideoChecked({
+        measure: () => videoMeta(preparedFile.bytes),
+        send: async ({ meta, thumb }) => {
+          body = await telegramUpload("sendVideo", chatId, "video", preparedFile, replyTo, caption, { ...meta, supports_streaming: true },
+            thumb ? { thumbnail: { bytes: thumb, fileName: "thumb.jpg" } } : {});
+          return body.result;
+        },
+        remove: (messageId) => telegram("deleteMessage", { chat_id: chatId, message_id: messageId }),
+        log: (line) => console.warn(line),
+      });
+      return body;
+    } catch (error) {
+      if (body || !shouldRetryPhotoAsDocument(error)) throw error;
+      console.warn(`[sendVideo] ${formatError(error)}; Telegram явно отклонил видео, повторяю как документ`);
+    }
+  }
   if (!asDocument && [".jpg", ".jpeg", ".png", ".webp"].includes(extension)) {
     try {
       return await telegramUpload("sendPhoto", chatId, "photo", preparedFile, replyTo, caption);
@@ -1295,7 +1316,9 @@ async function sendAlbum(chatId, preparedFiles, replyTo, caption = null) {
   return body;
 }
 
-async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, caption = null, fields = {}) {
+const VIDEO_EXTS = [".mp4", ".m4v", ".mov"];
+
+async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, caption = null, fields = {}, attachments = {}) {
   if (
     !preparedFile
     || typeof preparedFile !== "object"
@@ -1315,6 +1338,12 @@ async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, 
     new Blob([preparedFile.bytes], { type: mimeTypeFor(preparedFile.fileName) }),
     preparedFile.fileName,
   );
+  // Дополнительные файлы-параметры (обложка ролика): частью attach://, как требует Bot API.
+  for (const [name, file] of Object.entries(attachments)) {
+    if (!file || !Buffer.isBuffer(file.bytes)) continue;
+    form.append(name, `attach://${name}_file`);
+    form.append(`${name}_file`, new Blob([file.bytes]), file.fileName ?? name);
+  }
   const response = await fetch(`${apiBase}/${method}`, { method: "POST", body: form });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.ok) {

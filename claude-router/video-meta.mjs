@@ -77,3 +77,37 @@ export async function videoMeta(bytes, { ffprobe = "ffprobe", ffmpeg = "ffmpeg" 
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/**
+ * Telegram принял ролик без размеров или длительности: в чате он выглядит квадратом 0:00.
+ * Так бывает, когда замер перед отправкой не удался и Telegram не прочитал файл сам.
+ */
+export function videoLooksBroken(message) {
+  const v = message?.video;
+  return Boolean(v) && !(Number(v.duration) > 0 && Number(v.width) > 0 && Number(v.height) > 0);
+}
+
+/**
+ * Ролик плеером в чате — так, чтобы человек не получил квадрат 0:00. Замер не дал размеров —
+ * ещё одна попытка; Telegram всё равно принял ролик без размеров — сообщение удаляется и
+ * ролик уходит заново, один раз. Причина — в журнал.
+ * measure() → { meta, thumb }; send({ meta, thumb }) → сообщение Telegram; remove(id).
+ * Та же логика вставлена в server.ts Telegram-плагина (console-core/plugin-reply-patch.mjs, video v6).
+ */
+export async function sendVideoChecked({ measure, send, remove, log = (line) => console.error(line) }) {
+  const attempt = async () => {
+    let media = await measure();
+    if (!media.meta?.width) {
+      log("[video] замер не дал размеров ролика, повторяю");
+      media = await measure();
+    }
+    return send(media);
+  };
+  const first = await attempt();
+  if (!videoLooksBroken(first)) return first;
+  log(`[video] Telegram принял ролик без размеров (${JSON.stringify(first.video)}), удаляю и отправляю заново`);
+  try { await remove(first.message_id); } catch (error) { log(`[video] не удалил ролик без размеров: ${String(error?.message ?? error).slice(0, 300)}`); }
+  const second = await attempt();
+  if (videoLooksBroken(second)) log("[video] и повторный ролик Telegram принял без размеров");
+  return second;
+}

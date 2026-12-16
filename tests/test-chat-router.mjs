@@ -315,12 +315,15 @@ test("reply: видео — документом по умолчанию, пле
       DO({ call: "reply", args: { text: "плеером", files: [join(t.workDir, "b.mp4")], video: "video" } }),
       DO({ call: "reply", args: { text: "оба", files: [join(t.workDir, "c.mp4")], video: "both" } }),
     ].join("\n")));
-    const turn = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 3), 15_000, "ход с видео");
+    const turn = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 3), 60_000, "ход с видео"); // замер не-ролика повторяется: ffprobe и ffmpeg до восьми раз
     assert.deepEqual(turn.results.map((r) => r.isError), [false, false, false], JSON.stringify(turn.results));
     const docs = t.api.sent("sendDocument").map((b) => b.fileName).filter((n) => n.endsWith(".mp4")).sort();
     const videos = t.api.sent("sendVideo").map((b) => b.fileName).sort();
     assert.deepEqual(docs, ["a.mp4", "c.mp4"], "документом: по умолчанию и при both");
-    assert.deepEqual(videos, ["b.mp4", "c.mp4"], "плеером: при video и both");
+    // Не ролик, а текст: размеров у него нет, и Telegram (как и подделка) принимает его квадратом
+    // 0:00. Такое сообщение удаляется, ролик уходит заново, один раз.
+    assert.deepEqual(videos, ["b.mp4", "b.mp4", "c.mp4", "c.mp4"], "плеером: при video и both, квадрат 0:00 — ещё раз");
+    assert.equal(t.api.calls.filter((c) => c.method === "deleteMessage").length, 2, "квадрат 0:00 удалён");
     assert.ok(t.api.sent("sendVideo").some((b) => b.fileName === "c.mp4" && b.caption === "оба"), "подпись — у видео");
     assert.ok(!t.api.sent("sendDocument").some((b) => b.fileName === "c.mp4" && b.caption), "исходник при both без повтора подписи");
   } finally { await t.close(); }
