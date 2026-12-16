@@ -20,12 +20,14 @@ const run = promisify(execFile);
 export const FRAME_MS = 250;
 export const SEND_BATCH = 1000;   // байт на одну команду send-keys
 const SESSION = /^agent-([a-z0-9][a-z0-9-]{0,63})$/;
+const CODEX_SESSION = /^codex-([a-z0-9][a-z0-9-]{0,63})$/;
 
 const defaultTmux = async (args) => (await run("tmux", ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, ...args], { encoding: "utf8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 })).stdout;
 
-/** id вкладки ↔ сессия tmux: claude-<id> ↔ agent-<id>; вход в Claude — login-claude. */
+/** id вкладки ↔ сессия tmux: claude-<id> ↔ agent-<id>, codex-<id> ↔ codex-<id> (журнал моста); вход в Claude — login-claude. */
 const sessionOf = (id) => (String(id) === CLAUDE_LOGIN_SESSION ? CLAUDE_LOGIN_SESSION
-  : /^claude-[a-z0-9][a-z0-9-]{0,63}$/.test(String(id)) ? `agent-${String(id).slice("claude-".length)}` : null);
+  : /^claude-[a-z0-9][a-z0-9-]{0,63}$/.test(String(id)) ? `agent-${String(id).slice("claude-".length)}`
+    : /^codex-[a-z0-9][a-z0-9-]{0,63}$/.test(String(id)) ? String(id) : null);
 const target = (session) => `=${session}:`;
 
 /** Кадр для xterm.js: строки экрана с переводом строки терминала и курсор на место. */
@@ -43,9 +45,10 @@ export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, he
     let out = "";
     try { out = await tmux(["list-sessions", "-F", "#{session_name}"]); } catch { return []; }   // нет сервера — нет консолей
     const names = out.split("\n").map((name) => name.trim());
-    const agents = names.map((name) => SESSION.exec(name)).filter(Boolean)
-      .map((m) => ({ id: `claude-${m[1]}`, kind: "claude", agentId: m[1], title: m[1] }))
-      .sort((a, b) => a.id.localeCompare(b.id));
+    const agents = [
+      ...names.map((name) => SESSION.exec(name)).filter(Boolean).map((m) => ({ id: `claude-${m[1]}`, kind: "claude", agentId: m[1], title: m[1] })),
+      ...names.map((name) => CODEX_SESSION.exec(name)).filter(Boolean).map((m) => ({ id: `codex-${m[1]}`, kind: "codex", agentId: m[1], title: m[1] })),
+    ].sort((a, b) => a.id.localeCompare(b.id));
     // Вход в Claude («Подключить» в шапке) — первой вкладкой: его ждёт человек.
     const login = names.includes(CLAUDE_LOGIN_SESSION)
       ? [{ id: CLAUDE_LOGIN_SESSION, kind: "login", agentId: "", title: panelTranslator(env)("registry.accounts.claude_tab") }] : [];

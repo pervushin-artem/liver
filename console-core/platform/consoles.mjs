@@ -14,6 +14,8 @@ import "./exec-search.mjs";
 export const TMUX_SOCKET = "liver";
 
 export const sessionName = (agentId) => `agent-${agentId}`;
+/** Консоль агента Codex: журнал его моста (как окно консоли на Windows). */
+export const codexSessionName = (agentId) => `codex-${agentId}`;
 
 /**
  * Строка, которую безопасно набрать в консоль Claude Code. Текст бывает чужим (задание

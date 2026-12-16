@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { AgentAlreadyRunningError, acquireAgentLease } from "../console-core/agent-lease.mjs";
 import { writeCodexToken } from "../console-core/codex-token.mjs";
@@ -41,7 +41,7 @@ async function withWorld(run) {
     env, codexPath: process.execPath, log: (text) => steps.push(`log:${text}`),
     acquire: async (dir, token) => { const lease = await acquireAgentLease(dir, token, { runDir }); steps.push("lock"); return { release: async () => { steps.push("unlock"); await lease.release(); } }; },
     enforce: async (kind, id, options) => { steps.push(`guard:${kind}:${id}:${options.token === TOKEN}`); return { start: true, enforced: true, state: "approved", snapshot: '{"allowFrom":["111"]}' }; },
-    loadBridge: async () => { steps.push("bridge"); }, ...extra,
+    loadBridge: async () => { steps.push("bridge"); }, openConsole: () => false, ...extra,
   });
   try { await run({ root, env, config, save, prompt, access, agentDir, runDir, steps, launch }); } finally {
     rmSync(root, { recursive: true, force: true });
@@ -169,4 +169,18 @@ test("токен, поставленный внутри процесса, не �
   assert.ok(!(await read({}, `process.env.TELEGRAM_BOT_TOKEN = ${JSON.stringify(TOKEN)}`)).includes(TOKEN));
   // Негатив-контроль: переданный при запуске виден, даже если процесс его удалил.
   assert.ok((await read({ TELEGRAM_BOT_TOKEN: TOKEN }, "delete process.env.TELEGRAM_BOT_TOKEN")).includes(TOKEN));
+});
+
+// macOS и Linux (16.12.2026, аудит систем): у агента Codex консоль — журнал моста в tmux.
+test("консоль Codex: журнал моста в сессии codex-<id>, прежняя заменяется, закрывается с лаунчером; без tmux — без неё", async () => {
+  const { openCodexConsole } = await import("../console-core/launch-codex.mjs");
+  const calls = [];
+  let atExit = null;
+  const consoles = { available: () => true, stop: (n) => calls.push(["stop", n]), start: (n, o) => calls.push(["start", n, o]) };
+  assert.equal(openCodexConsole("cx", "/s/a/launch.log", { consoles, onExit: (fn) => { atExit = fn; } }), true);
+  assert.deepEqual(calls, [["stop", "codex-cx"], ["start", "codex-cx", { cwd: dirname("/s/a/launch.log"), command: ["tail", "-n", "200", "-F", "/s/a/launch.log"] }]]);
+  atExit();
+  assert.deepEqual(calls.at(-1), ["stop", "codex-cx"]);
+  assert.equal(openCodexConsole("cx", "/l", { consoles: { available: () => false } }), false);
+  assert.equal(openCodexConsole("cx", "/l", { consoles: { available: () => true, stop() {}, start() { throw new Error("tmux упал"); } }, onExit() {} }), false, "мост работает и без консоли");
 });

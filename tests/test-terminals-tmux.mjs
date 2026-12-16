@@ -38,6 +38,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 test("список: только сессии агентов, вкладка claude-<id>; нет сервера tmux — пусто", async () => {
   const t = createTmuxTerminals(fakeTmux());
   assert.deepEqual((await t.list()).map((x) => x.id), ["claude-dev", "claude-x-2"]);
+  // Codex (16.12.2026): журнал моста — вкладка codex-<id>, как консоль Codex на Windows.
+  const both = fakeTmux();
+  both.sessions.push("codex-cx");
+  const listed = await createTmuxTerminals(both).list();
+  assert.deepEqual(listed.find((x) => x.kind === "codex"), { id: "codex-cx", kind: "codex", agentId: "cx", title: "cx" });
   const none = createTmuxTerminals({ tmux: async () => { throw new Error("no server"); } });
   assert.deepEqual(await none.list(), []);
 });

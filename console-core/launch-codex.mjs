@@ -10,7 +10,7 @@
 // - сигналы остановки получает сам мост.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
 import { agentGuide } from "./agent-session.mjs";
@@ -21,6 +21,7 @@ import { refuseOnWindows, resolveLaunchAgent, runLauncher, withGuardedLaunch } f
 import { codexAgentStateDir, consoleHome } from "./paths.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { APPROVED_ACCESS, setApproved } from "./approved-access.mjs";
+import { codexSessionName, createConsoles } from "./platform/consoles.mjs";
 
 const BRIDGE = new URL("../codex-bridge/bridge.mjs", import.meta.url);
 
@@ -86,10 +87,26 @@ export function applyBridgeEnv(values, token, env = process.env) {
   env.TELEGRAM_BOT_TOKEN = token; // мост забирает и удаляет его первой строкой
 }
 
+/**
+ * Консоль агента Codex на macOS и Linux — журнал моста в сессии tmux, как окно консоли на
+ * Windows (до 16.12.2026 у Codex там консоли не было). Только смотреть: мост с клавиатуры не
+ * читает. Сессия закрывается вместе с лаунчером; брошенную прежним запуском — заменяет.
+ */
+export function openCodexConsole(agentId, logFile, { consoles = createConsoles(), cwd = dirname(logFile), onExit = (fn) => process.once("exit", fn) } = {}) {
+  try {
+    if (!consoles.available()) return false;
+    const name = codexSessionName(agentId);
+    consoles.stop(name);
+    consoles.start(name, { cwd, command: ["tail", "-n", "200", "-F", logFile] });
+    onExit(() => consoles.stop(name));
+    return true;
+  } catch { return false; } // консоль — удобство, мост работает и без неё
+}
+
 /** Поднять агента; завершается вместе с мостом. Параметры после env — для проверок. */
 export async function launchCodex(agentId, {
   env = process.env, platform = process.platform, codexPath = bundledCodexPath(),
-  loadBridge = () => import(BRIDGE.href), log = console.error, ...guardOptions
+  loadBridge = () => import(BRIDGE.href), log = console.error, openConsole = openCodexConsole, ...guardOptions
 } = {}) {
   refuseOnWindows("agents/codex/launch.ps1", platform);
   const launch = prepareCodexLaunch(agentId, { env });
@@ -104,6 +121,7 @@ export async function launchCodex(agentId, {
     const users = allowedUsers(agentDir);
     applyBridgeEnv(codexBridgeEnv(launch, { users, accessStatic: access.enforced, env }), token, env);
     setApproved(APPROVED_ACCESS, access, env);
+    openConsole(agentId, env.CODEX_TELEGRAM_LOG_FILE);
     await loadBridge();
   });
 }
