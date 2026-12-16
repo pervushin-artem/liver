@@ -89,5 +89,26 @@ const ready = setupClaude({
   },
 });
 assert.ok(ready && pluginInstalled(), "Claude не подготовлен");
+
+// Кнопка «Обновить» в поставленной копии — по-настоящему: откатываем программу на прошлую
+// метку и обновляем тем же applyUpdate, что кнопка и автообновление (git, npm и самопроверка
+// установки). Потом возвращаем код, с которым она поставлена: дальше — проверка удаления.
+const orig = git("rev-parse", "HEAD");
+const tags = git("tag", "--list", "v*").split(/\r?\n/).filter(Boolean);
+const { applyUpdate, compareVersions, currentVersion } = await load("console-core/update.mjs");
+tags.sort((a, b) => compareVersions(b, a));
+if (tags.length >= 2) {
+  const [latest, previous] = tags;
+  git("checkout", "-q", "-B", "main", previous);
+  try {
+    const info = await checkForUpdate({ root: app, fetch: false });
+    assert.equal(info.available, true, `с ${previous} не видно ${latest}`);
+    assert.equal(info.tag, latest);
+    const result = await applyUpdate(latest, { root: app, env: { ...process.env, AGENT_CONSOLE_HOME: join(data, "panel") } });
+    assert.equal(currentVersion(app), latest.slice(1), `обновилось не до ${latest}: ${JSON.stringify(result)}`);
+    assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "обновление оставило изменённые файлы");
+    console.log(`update: ${previous} → ${latest}`);
+  } finally { git("checkout", "-q", "-B", "main", orig); }
+}
 console.log(`ok: ${base}`);
 process.exit(0);
