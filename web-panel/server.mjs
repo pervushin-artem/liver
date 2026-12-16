@@ -475,11 +475,14 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     } finally { updating = false; }
   }
   // Исправления своей версии — сами (auto-update.mjs); запускает цикл только настоящий сервер.
-  const autoUpdater = createAutoUpdater({ env, now: clock, check: () => updateView(false), install: installUpdate, log: (line) => console.error(line) });
+  const autoUpdater = createAutoUpdater({ env, now: clock, check: () => updateView(true), install: installUpdate, busy: () => updating, log: (line) => console.error(line) });
   /** Что показать владельцу: записка о поставленном исправлении и не вставшее исправление. */
   function withAuto(value) {
-    const failure = autoUpdater.failure();
-    const stuck = failure && value?.patchTag === failure.tag ? failure : null;
+    // Не встало — показываем, пока автообновление включено и то исправление ещё не стоит.
+    const failure = autoUpdater.enabled() ? autoUpdater.failure() : null;
+    const stuck = failure && value?.patchTag === failure.tag
+      ? { tag: failure.tag, version: failure.version, error: messageOf(failure.key ? failure : { message: failure.error }, panelTranslator(env)) }
+      : null;
     return { ...value, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 

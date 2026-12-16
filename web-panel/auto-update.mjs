@@ -25,7 +25,7 @@ const readJson = (file) => { try { return JSON.parse(readFileSync(file, "utf8"))
  * (как кнопка: тот же замок «уже обновляется»). Возвращает { run, start, stop, notice,
  * dismiss, failure }.
  */
-export function createAutoUpdater({ env = process.env, check, install, now = () => Date.now(), timers = { set: setTimeout, clear: clearTimeout }, log = () => {} } = {}) {
+export function createAutoUpdater({ env = process.env, check, install, busy = () => false, now = () => Date.now(), timers = { set: setTimeout, clear: clearTimeout }, log = () => {} } = {}) {
   const noticeFile = join(consoleHome(env), "update-notice.json");
   const failFile = join(consoleHome(env), "update-auto.json");
   const settingsFile = join(consoleHome(env), "update-settings.json");
@@ -37,6 +37,8 @@ export function createAutoUpdater({ env = process.env, check, install, now = () 
     const info = await check();
     if (!enabled()) return { skipped: "off" };
     if (!info?.patchTag) return { skipped: "none" };
+    // Владелец как раз обновляет кнопкой — не мешаем и не считаем это неудачей.
+    if (busy()) return { skipped: "busy" };
     const failed = readJson(failFile);
     if (failed?.tag === info.patchTag && now() - Date.parse(failed.at) < RETRY_AFTER_MS) return { skipped: "failed-recently" };
     // Записка — до установки: после неё сервер перезапускается и сказать будет некому.
@@ -49,7 +51,9 @@ export function createAutoUpdater({ env = process.env, check, install, now = () 
     } catch (error) {
       rmSync(noticeFile, { force: true });
       const message = String(error?.message ?? error);
-      writeFileAtomic(failFile, `${JSON.stringify({ tag: info.patchTag, version: info.patchVersion, error: message, at: new Date(now()).toISOString() }, null, 2)}\n`);
+      // Ключ словаря — чтобы панель показала причину на своём языке (messageOf).
+      const key = typeof error?.key === "string" ? { key: error.key, params: error.params ?? {} } : {};
+      writeFileAtomic(failFile, `${JSON.stringify({ tag: info.patchTag, version: info.patchVersion, error: message, ...key, at: new Date(now()).toISOString() }, null, 2)}\n`);
       log(`автообновление до ${info.patchVersion} не встало: ${message}`);
       return { failed: info.patchTag, error: message };
     }
@@ -75,10 +79,11 @@ export function createAutoUpdater({ env = process.env, check, install, now = () 
     dismiss() { rmSync(noticeFile, { force: true }); },
     enabled,
     setEnabled(on) { writeFileAtomic(settingsFile, `${JSON.stringify({ auto: on === true }, null, 2)}\n`); return enabled(); },
-    /** Исправление, которое само не встало: { version, error } или null. */
+    /** Исправление, которое само не встало: { tag, version, error, key?, params? } или null. */
     failure() {
       const f = readJson(failFile);
-      return f?.tag ? { tag: String(f.tag), version: String(f.version ?? ""), error: String(f.error ?? "") } : null;
+      if (!f?.tag) return null;
+      return { tag: String(f.tag), version: String(f.version ?? ""), error: String(f.error ?? ""), ...(typeof f.key === "string" ? { key: f.key, params: f.params ?? {} } : {}) };
     },
     exists: () => existsSync(noticeFile),
   };

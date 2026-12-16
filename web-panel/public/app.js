@@ -1965,7 +1965,9 @@ async function viewSettings() {
     const check = h("button", { type: "button", onclick: async (e) => {
       e.currentTarget.disabled = true;
       await refreshUpdate(true);
-      toast(update?.available ? (update.kind === "patch" ? t("update.available_patch", { version: update.latest }) : t("update.available_release", { version: update.latest })) : t("settings.update.none"));
+      if (!update || update.failed) toast(t("settings.update.failed"), true);
+      else if (!update.supported) toast(t("update.not_git"), true);
+      else toast(update.available ? (update.kind === "patch" ? t("update.available_patch", { version: update.latest }) : t("update.available_release", { version: update.latest })) : t("settings.update.none"));
       render();
     } }, t("settings.update.check"));
     const setAuto = (on) => async (e) => {
@@ -1977,11 +1979,12 @@ async function viewSettings() {
       h("div", { class: "set-row" },
         h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t("settings.update.text", { version: update?.current ?? "?" }))),
         check),
-      h("h3", {}, t("settings.update.auto")),
-      h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
-        h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),
-        h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on"))),
-      h("p", { class: "muted" }, t("settings.update.auto_text"))));
+      ...(update?.supported === false ? [h("p", { class: "muted" }, t("update.not_git"))] : [
+        h("h3", {}, t("settings.update.auto")),
+        h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
+          h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),
+          h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on"))),
+        h("p", { class: "muted" }, t("settings.update.auto_text"))])));
   }
 
   if (sup?.running) {

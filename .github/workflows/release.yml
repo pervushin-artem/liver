@@ -91,7 +91,7 @@ jobs:
         run: |
           mkdir -p "$HOME/Desktop"
           sudo apt-get update -q
-          sudo apt-get install -y -q ./package/Liver-Linux*.deb xvfb
+          sudo apt-get install -y -q ./package/Liver-Linux*.deb xvfb imagemagick
       - name: Check (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a /opt/Liver/app/runtime/node/bin/node tools/check-package.mjs installed

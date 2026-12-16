@@ -65,3 +65,20 @@ test("расписание: первая проверка через минут�
   assert.deepEqual(delays, [60_000, 24 * 3600_000]);
   auto.stop();
 }));
+
+test("кнопка уже обновляет — автообновление пропускает ход, неудачей это не считается", () => withHome(async (home) => {
+  const auto = createAutoUpdater({ env: { AGENT_CONSOLE_HOME: home }, busy: () => true, check: async () => info(), install: async () => assert.fail("не мешать кнопке") });
+  auto.setEnabled(true);
+  assert.deepEqual(await auto.run(), { skipped: "busy" });
+  assert.equal(auto.failure(), null);
+}));
+
+test("причина неудачи хранит ключ словаря — панель покажет её на своём языке", () => withHome(async (home) => {
+  const { TextError, messageOf, translator } = await import("../console-core/i18n.mjs");
+  const auto = createAutoUpdater({ env: { AGENT_CONSOLE_HOME: home }, check: async () => info(), install: async () => { throw new TextError("update.dirty"); } });
+  auto.setEnabled(true);
+  await auto.run();
+  const failure = auto.failure();
+  assert.equal(failure.key, "update.dirty");
+  assert.equal(messageOf(failure, translator("en")), translator("en")("update.dirty"));
+}));
