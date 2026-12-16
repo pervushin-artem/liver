@@ -1,9 +1,11 @@
-// Реакция, правка своего сообщения и PDF для агента Codex — то же, что react, edit_message и
-// make_pdf у агентов Claude. Чат — только тот, из которого идёт ход: номер чата модель не
+// Реакция, правка своего сообщения, PDF и опрос для агента Codex — то же, что react, edit_message,
+// make_pdf, send_poll и stop_poll у агентов Claude. Чат — только тот, из которого идёт ход: номер чата модель не
 // называет, а сообщение должно быть в записанной переписке этого чата.
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+
+import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION, pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 
 export const TELEGRAM_REACT_TOOL = Object.freeze({
   type: "function",
@@ -51,7 +53,26 @@ export const MAKE_PDF_TOOL = Object.freeze({
   },
 });
 
-export const CHAT_TOOLS = Object.freeze([TELEGRAM_REACT_TOOL, TELEGRAM_EDIT_TOOL, MAKE_PDF_TOOL]);
+export const TELEGRAM_POLL_TOOL = Object.freeze({
+  type: "function",
+  name: "TelegramPoll",
+  description: POLL_DESCRIPTION.replace("в чат или канал", "в этот чат").replace("stop_poll", "TelegramStopPoll"),
+  inputSchema: { type: "object", properties: POLL_PROPERTIES, required: ["question", "options"], additionalProperties: false },
+});
+
+export const TELEGRAM_STOP_POLL_TOOL = Object.freeze({
+  type: "function",
+  name: "TelegramStopPoll",
+  description: STOP_POLL_DESCRIPTION,
+  inputSchema: {
+    type: "object",
+    properties: { messageId: { type: "string", description: "Номер опроса из ответа TelegramPoll." } },
+    required: ["messageId"],
+    additionalProperties: false,
+  },
+});
+
+export const CHAT_TOOLS = Object.freeze([TELEGRAM_REACT_TOOL, TELEGRAM_EDIT_TOOL, MAKE_PDF_TOOL, TELEGRAM_POLL_TOOL, TELEGRAM_STOP_POLL_TOOL]);
 
 /** → текст для модели; отказ — исключением. readFile(path) — проверенный снимок { bytes, fileName }. */
 export async function executeChatTool(name, args, { context, threadId, chatLog, telegram, readFile, renderPdf, pdfDir }) {
@@ -67,6 +88,10 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
     await mkdir(dir, { recursive: true });
     return renderPdf(page.bytes, join(dir, `${title}.pdf`));
   }
+  if (name === TELEGRAM_POLL_TOOL.name) {
+    const sent = await telegram("sendPoll", { chat_id: chatId, ...pollPayload(args) });
+    return pollSentText(sent?.result?.message_id).replace("stop_poll", "TelegramStopPoll");
+  }
   const id = Number(args.messageId ?? context.replyTo);
   const known = Number.isInteger(id) && id > 0 ? chatLog.message(chatId, id) : null;
   if (name === TELEGRAM_REACT_TOOL.name) {
@@ -76,6 +101,10 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
     return emoji ? `реакция ${emoji} стоит на #${id}` : `реакция с #${id} снята`;
   }
   if (!known?.mine) throw new Error("messageId — не твоё сообщение в этом чате");
+  if (name === TELEGRAM_STOP_POLL_TOOL.name) {
+    const stopped = await telegram("stopPoll", { chat_id: chatId, message_id: id });
+    return pollResultText(stopped?.result);
+  }
   const text = String(args.text ?? "").trim();
   if (!text) throw new Error("text пустой");
   if (known.media && text.length > 1024) throw new Error("подпись к файлу — до 1024 знаков");

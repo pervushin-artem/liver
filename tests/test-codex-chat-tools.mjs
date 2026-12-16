@@ -129,6 +129,7 @@ const FEATURES = {
   "реакция": { claude: /name: "react"/, codex: /name: "TelegramReact"/ },
   "правка сообщения": { claude: /name: "edit_message"/, codex: /name: "TelegramEditMessage"/ },
   "PDF": { claude: /name: "make_pdf"/, codex: /name: "MakePdf"/ },
+  "опрос": { claude: /name: "send_poll"[\s\S]*name: 'send_poll'|name: 'send_poll'[\s\S]*name: "send_poll"/, codex: /name: "TelegramPoll"/ },
   "письмо коллеге": { claude: /send --to/, codex: /name: "AgentMessage"/ },
   "свои таймеры": { claude: /TIMER_COMMAND/, codex: /name: "PanelTimers"/ },
   "управление компьютером": { claude: /name: "computer_screenshot"/, codex: /computerTools\.tools/ },

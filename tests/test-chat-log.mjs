@@ -152,7 +152,7 @@ test("настоящий плагин: агент видит свой кружо
   const server = join(dir, "server.ts");
   writeFileSync(server, readFileSync(installed, "utf8"));
   const [{ state: patched }] = patchPluginServer(root);
-  assert.match(patched, /chat log (patched|already), always load (patched|already)$/);
+  assert.match(patched, /chat log (patched|already), always load (patched|already), edit (patched|already), poll (patched|already)$/);
   const text = readFileSync(server, "utf8");
   assert.equal(text.split(CHATLOG_MARK).length, 2);
   assert.deepEqual(applyChatLogPatch(text), { text, state: "already" });

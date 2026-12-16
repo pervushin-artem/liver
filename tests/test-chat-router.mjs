@@ -789,3 +789,32 @@ test("файлы-секреты проекта (.env, ключи, .ssh) чату
     assert.equal(own.results[0].isError, false, "владелец сам решает, что ему прислать");
   } finally { await t.close(); }
 });
+
+// Опрос (16.12.2026): send_poll выкладывает опрос в этот чат, stop_poll — только свой.
+test("опрос: send_poll уходит в этот чат с вариантами; stop_poll чужого сообщения отвергнут", async () => {
+  const t = await setup();
+  try {
+    const mine = t.api.push(dm(OWNER, [
+      DO({ call: "send_poll", args: { question: "Когда созвон?", options: ["утром", "вечером"], anonymous: false, chat_id: String(STRANGER) } }),
+      DO({ call: "send_poll", args: { question: "Один вариант", options: ["только"] } }),
+    ].join("\n")));
+    const turn = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 2), 15_000, "ход с опросом");
+    const polls = t.api.sent("sendPoll");
+    assert.equal(polls.length, 1, "неверный опрос не ушёл");
+    assert.equal(String(polls[0].chat_id), String(OWNER), "подставленный chat_id не увёл опрос");
+    assert.deepEqual(polls[0].options, [{ text: "утром" }, { text: "вечером" }]);
+    assert.equal(polls[0].is_anonymous, false);
+    assert.match(turn.results[0].text, /опрос отправлен \(id: \d+\)/);
+    assert.equal(turn.results[1].isError, true);
+    assert.match(turn.results[1].text, /от 2 до 12/);
+    t.api.push(dm(OWNER, DO({ call: "stop_poll", args: { message_id: String(mine.message.message_id) } })));
+    const stop = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.text.includes("stop_poll") && e.results?.length), 15_000, "ход с закрытием");
+    assert.equal(stop.results[0].isError, true, "сообщение человека — не свой опрос");
+    assert.equal(t.api.sent("stopPoll").length, 0);
+    const pollId = /id: (\d+)/.exec(turn.results[0].text)[1];
+    t.api.push(dm(OWNER, DO({ call: "stop_poll", args: { message_id: pollId } })));
+    const result = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.text.includes(`"message_id":"${pollId}"`) && e.results?.length), 15_000, "ход с итогами");
+    assert.equal(t.api.sent("stopPoll").length, 1, JSON.stringify(result.results));
+    assert.match(result.results[0].text, /опрос закрыт[\s\S]*1\. да \(голосов: 2\)[\s\S]*2\. нет \(голосов: 1\)/);
+  } finally { await t.close(); }
+});

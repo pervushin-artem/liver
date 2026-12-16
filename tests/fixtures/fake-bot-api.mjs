@@ -82,6 +82,8 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
       case "sendMediaGroup":
         if (rejectAlbums) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" })); }
         return ok((body.media ?? []).map((m, i) => ({ ...message("sendPhoto", { chat_id: body.chat_id, caption: m.caption }, uploads[i]), media_group_id: "g1" })));
+      case "sendPoll": return ok({ ...message("sendMessage", body), text: undefined, poll: { id: "p1", question: body.question, options: (body.options ?? []).map((o) => ({ text: o.text, voter_count: 0 })), total_voter_count: 0, is_closed: false, is_anonymous: body.is_anonymous !== false, type: body.type ?? "regular", allows_multiple_answers: Boolean(body.allows_multiple_answers) } });
+      case "stopPoll": return ok({ id: "p1", question: "?", options: [{ text: "да", voter_count: 2 }, { text: "нет", voter_count: 1 }], total_voter_count: 3, is_closed: true, is_anonymous: true, type: "regular", allows_multiple_answers: false });
       case "editMessageText": return ok({ message_id: Number(body.message_id), date: 1, edit_date: 2, chat: { id: Number(body.chat_id) }, text: body.text });
       case "getFile":
         if (heldFile?.id === body.file_id) await heldFile.gate;

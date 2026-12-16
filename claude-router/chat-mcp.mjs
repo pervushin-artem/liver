@@ -1,5 +1,5 @@
 // MCP-сервер инструментов сессии чата: reply, react, edit_message, download_attachment,
-// chat_history, make_pdf и скрытый permission (--permission-prompt-tool).
+// chat_history, make_pdf, send_poll, stop_poll и скрытый permission (--permission-prompt-tool).
 //
 // У инструментов НЕТ параметра chat_id. Чат определяется не тем, что напишет модель, а
 // каналом: этот процесс поднят сессией одного чата, получает от роутера секрет этой сессии
@@ -15,6 +15,7 @@ import { createInterface } from "node:readline";
 
 import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES } from "../console-core/chat-log.mjs";
 import { ALWAYS_LOAD_TOOLS } from "../console-core/plugin-reply-patch.mjs";
+import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION } from "../console-core/telegram-poll.mjs";
 import { COMPUTER_TOOL_DEFS, COMPUTER_TOOLS, createComputer, platformDriver } from "./computer.mjs";
 
 const PIPE = process.env.CHAT_ROUTER_PIPE;
@@ -65,6 +66,8 @@ const TOOLS = [
     description: "Собрать PDF из HTML-файла, который ты написал в папку файлов этого чата. Возвращает путь PDF — отправь его через reply(files). Печатает браузер: CSS работает, скрипты — нет; картинки и шрифты — только встроенные (data:), внешние и локальные ссылки не загрузятся.",
     inputSchema: { type: "object", properties: { html_file: { type: "string", description: "абсолютный путь .html в папке файлов чата" }, name: { type: "string", description: "имя PDF без пути, например otchet.pdf" } }, required: ["html_file"] },
   },
+  { name: "send_poll", description: POLL_DESCRIPTION.replace("в чат или канал", "в этот чат"), inputSchema: { type: "object", properties: POLL_PROPERTIES, required: ["question", "options"] } },
+  { name: "stop_poll", description: STOP_POLL_DESCRIPTION, inputSchema: { type: "object", properties: { message_id: { type: "string", description: "id опроса из ответа send_poll" } }, required: ["message_id"] } },
   {
     name: "run",
     description: "Запуск программ в чатах сейчас выключен: вызов вернёт отказ с объяснением.",
@@ -102,7 +105,7 @@ if (process.env.CHAT_COMPUTER_TOOLS === "1") {
 // Инструменты чата — с полным описанием в каждом запросе, а не одним именем: иначе агент в
 // длинном разговоре живёт с описанием, прочитанным когда-то (plugin-reply-patch.mjs).
 // Остальные, тяжёлые (компьютер) и редкие, Claude Code подгружает по надобности.
-for (const tool of TOOLS) if ([...ALWAYS_LOAD_TOOLS, "make_pdf"].includes(tool.name)) tool._meta = { "anthropic/alwaysLoad": true };
+for (const tool of TOOLS) if ([...ALWAYS_LOAD_TOOLS, "make_pdf", "send_poll", "stop_poll"].includes(tool.name)) tool._meta = { "anthropic/alwaysLoad": true };
 
 // --- канал к роутеру ---------------------------------------------------------------
 let socket = null;

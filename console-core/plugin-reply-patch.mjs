@@ -14,6 +14,7 @@
 //   задаёт отправитель, а meta попадает в тег <channel>.
 
 import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES } from "./chat-log.mjs";
+import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION } from "./telegram-poll.mjs";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -873,6 +874,63 @@ export function applyEditPatch(source) {
   return { text: out, state: "patched" };
 }
 
+// --- Опрос ----------------------------------------------------------------------
+// Агент не мог выложить опрос в канал (16.12.2026): у плагина нет sendPoll. Инструменты
+// send_poll и stop_poll — те же, что у роутера чатов и моста Codex; проверка аргументов и
+// итоги — console-core/telegram-poll.mjs, его путь — рядом с модулем ленты чата, который
+// передаёт лаунчер. Чат — через assertAllowedChat, как у reply.
+export const POLL_MARK = "agent-console: poll v1";
+const POLL_TOOL_DEFS = () => `    {
+      name: 'send_poll',
+      _meta: { 'anthropic/alwaysLoad': true },
+      description: ${JSON.stringify(POLL_DESCRIPTION)},
+      inputSchema: { type: 'object', properties: { chat_id: { type: 'string' }, ...${JSON.stringify(POLL_PROPERTIES)} }, required: ['chat_id', 'question', 'options'] },
+    },
+    {
+      name: 'stop_poll',
+      _meta: { 'anthropic/alwaysLoad': true },
+      description: ${JSON.stringify(STOP_POLL_DESCRIPTION)},
+      inputSchema: { type: 'object', properties: { chat_id: { type: 'string' }, message_id: { type: 'string', description: 'id of the poll message from send_poll' } }, required: ['chat_id', 'message_id'] },
+    },
+    {
+      name: 'react',
+`;
+const POLL_CASES = `      // ${POLL_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+      case 'send_poll':
+      case 'stop_poll': {
+        const chat_id = String(args.chat_id ?? '')
+        assertAllowedChat(chat_id)
+        const pollModule = process.env.AGENT_CONSOLE_CHAT_LOG_MODULE
+        if (!pollModule) throw new Error('polls are not available: restart the agent from the panel')
+        const { pathToFileURL } = await import('node:url')
+        const { dirname, join } = await import('node:path')
+        const poll = await import(pathToFileURL(join(dirname(pollModule), 'telegram-poll.mjs')).href)
+        if (req.params.name === 'stop_poll') {
+          const stopped = await bot.api.raw.stopPoll({ chat_id, message_id: Number(args.message_id) })
+          return { content: [{ type: 'text', text: poll.pollResultText(stopped) }] }
+        }
+        const sent = await bot.api.raw.sendPoll({ chat_id, ...poll.pollPayload(args) })
+        return { content: [{ type: 'text', text: poll.pollSentText(sent.message_id) }] }
+      }
+      case 'react': {
+`;
+
+/** Опрос. Идёт после правок ленты чата и alwaysLoad: якоря — описание и ветка react. */
+export function applyPollPatch(source) {
+  if (source.includes(POLL_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const edits = [
+    [/ {4}\{\r?\n {6}name: 'react',\r?\n/g, POLL_TOOL_DEFS()],
+    [/ {6}case 'react': \{\r?\n/g, POLL_CASES],
+  ];
+  let out = source;
+  for (const [from, to] of edits) {
+    if ((out.match(from) ?? []).length !== 1) return { text: source, state: "no-anchor" };
+    out = out.replace(from, () => to.replaceAll("\n", eol));
+  }
+  return { text: out, state: "patched" };
+}
+
 // --- Альбом --------------------------------------------------------------------
 // Плагин слал каждую картинку отдельным сообщением: серию из 16 обложек агент склеивал
 // в коллаж, лишь бы не засыпать чат (14.11.2026, Художник «Тестовки»). Telegram умеет
@@ -1065,7 +1123,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -1092,12 +1150,13 @@ export function patchPluginServer(home) {
     const chatlog = applyChatLogPatch(permission.text);
     const loaded0 = applyAlwaysLoadPatch(chatlog.text);
     const edit = applyEditPatch(loaded0.text);
-    const loaded = { ...loaded0, text: edit.text };
+    const poll = applyPollPatch(edit.text);
+    const loaded = { ...loaded0, text: poll.text };
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) writeFileAtomic(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}` };
   });
 }
 

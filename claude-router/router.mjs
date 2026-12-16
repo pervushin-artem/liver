@@ -30,6 +30,7 @@ import {
   addressMessage, chatAllowed, chatIdOfKey, chatKeyOf, nameAliases, chunkText, dmCommandGate, gateMessage, isChatKey, normalizeAccess, staticSnapshot,
 } from "../console-core/telegram-gate.mjs";
 import { describeMessage, guardTag } from "../console-core/telegram-content.mjs";
+import { pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 import { chatRouterEndpoint } from "../console-core/platform/endpoint.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 import { localDiskRoot } from "../console-core/platform/paths.mjs";
@@ -453,6 +454,24 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         await tg.call("setMessageReaction", { chat_id: chat.chatId, message_id: Number(args.message_id), reaction: args.emoji ? [{ type: "emoji", emoji: String(args.emoji) }] : [] });
         c.turnDelivered = true;
         return { text: "reacted" };
+      }
+      case "send_poll": {
+        if (!c.turnAnswerable) return { error: "в этом ходе нет сообщений, адресованных тебе" };
+        let poll;
+        try { poll = pollPayload(args); } catch (err) { return { error: err.message }; }
+        const limitCheck = loop.allowReply(key);
+        if (!limitCheck.ok) return { error: limitCheck.reason };
+        const r = await tg.call("sendPoll", { chat_id: chat.chatId, ...poll });
+        store.addOwned(key, { messages: [r.message_id] });
+        c.turnDelivered = true;
+        if (chat.kind === "grp") lastBot.set(key, { bot: botUsername.toLowerCase(), at: Date.now() });
+        store.appendHistory(key, { id: String(r.message_id), ts: new Date().toISOString(), user: `@${botUsername} (ты)`, text: `[опрос] ${poll.question}`.slice(0, 600) });
+        return { text: pollSentText(r.message_id) };
+      }
+      case "stop_poll": {
+        if (!ownMessage(args.message_id) || !chatLog.message(chat.chatId, args.message_id)?.mine) return { error: "message_id — не твоё сообщение в этом чате" };
+        const poll = await tg.call("stopPoll", { chat_id: chat.chatId, message_id: Number(args.message_id) });
+        return { text: pollResultText(poll) };
       }
       case "edit_message": {
         if (!ownMessage(args.message_id)) return { error: "message_id — не сообщение этого чата" };

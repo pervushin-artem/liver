@@ -22,7 +22,7 @@ import { guardTag } from "../console-core/telegram-content.mjs";
 import { writeJson } from "./chat-store.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
-export const CHAT_TOOLS = ["reply", "react", "edit_message", "download_attachment", "chat_history", "make_pdf", "run"];
+export const CHAT_TOOLS = ["reply", "react", "edit_message", "download_attachment", "chat_history", "make_pdf", "send_poll", "stop_poll", "run"];
 // Только у лички владельца: его агент показывает ему все свои чаты (owner-history.mjs).
 export const OWNER_TOOLS = ["owner_chats", "owner_history"];
 // Управление компьютером (computer.mjs) — тоже только в личке владельца.

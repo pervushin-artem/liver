@@ -180,7 +180,7 @@ function nestedFile(node, depth = 0) {
 
 // --- отдельные виды -------------------------------------------------------------------
 
-function pollText(poll) {
+export function pollText(poll) {
   const options = Array.isArray(poll.options) ? poll.options : [];
   const facts = [
     poll.type === "quiz" ? "викторина" : poll.type === "regular" ? "обычный опрос" : poll.type && oneLine(poll.type),
