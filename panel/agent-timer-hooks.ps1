@@ -62,3 +62,17 @@ function Get-AgentTimerAllowRules([string]$RepoRoot, [string]$ConsoleHome) {
 
 # Инструкция агенту о таймерах — раздел «Расписания» общей памятки
 # console-core\agent-guide.md (Get-AgentGuide в agent-config.ps1).
+
+# Правила автоматического режима Claude Code: переписка с коллегами и свои таймеры
+# этой командой — разрешены владельцем заранее. Текст один для всех систем —
+# autoModeRules в console-core\agent-session.mjs; команда передаётся через
+# переменную окружения, чтобы Windows PowerShell не съел кавычки в аргументе.
+function Get-AgentAutoModeRules([string]$RepoRoot, [string]$ConsoleHome) {
+    $module = ([Uri](Join-Path $RepoRoot 'console-core\agent-session.mjs')).AbsoluteUri
+    $script = "import('$module').then((m) => process.stdout.write(JSON.stringify(m.autoModeRules(process.env.LIVER_TIMER_COMMAND))))"
+    $saved = $env:LIVER_TIMER_COMMAND
+    $env:LIVER_TIMER_COMMAND = Get-AgentTimerCommand $RepoRoot $ConsoleHome
+    try { $output = & node -e $script } finally { $env:LIVER_TIMER_COMMAND = $saved }
+    if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'правила автоматического режима не получены (node?)' }
+    return (($output -join "`n") | ConvertFrom-Json)
+}

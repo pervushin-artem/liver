@@ -86,6 +86,7 @@ try {
     $timerExtra = [ordered]@{
         hooks            = (Get-AgentTimerHooks $AgentId $repoRoot (Get-AgentConsoleHome))
         permissionsAllow = @(Get-AgentTimerAllowRules $repoRoot (Get-AgentConsoleHome))
+        autoMode         = (Get-AgentAutoModeRules $repoRoot (Get-AgentConsoleHome))
     }
 }
 catch { Write-Host (Get-PanelText 'ps.launcher.timers_failed' @{ error = $_.Exception.Message }) -ForegroundColor Yellow }

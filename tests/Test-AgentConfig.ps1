@@ -374,13 +374,15 @@ $claudeBots = @(
     Assert-Equal 'строка состояния: Node и лаунчер совпадают' "$($nodeSession.settings.statusLine.type)|$($nodeSession.settings.statusLine.command)" "$($sessionSettings.statusLine.type)|$($sessionSettings.statusLine.command)"
     $hookText = { param($settings) (@('SessionStart', 'Stop') | ForEach-Object { $h = @($settings.hooks.$_)[0].hooks[0]; "$($_)|$($h.type)|$($h.command)|$($h.asyncRewake)|$($h.timeout)|$($h.rewakeMessage)|$($h.rewakeSummary)" }) -join ';' }
     Assert-Equal 'хуки таймеров: Node и лаунчер совпадают' (& $hookText $nodeSession.settings) (& $hookText $sessionSettings)
+    Assert-Equal 'автоматический режим (переписка с коллегами): Node и лаунчер совпадают' ($nodeSession.settings.autoMode | ConvertTo-Json -Depth 5 -Compress) ($sessionSettings.autoMode | ConvertTo-Json -Depth 5 -Compress)
+    Assert-True 'автоматический режим: разрешена ровно команда таймеров' ((@($sessionSettings.autoMode.allow) -join ' ').Contains("``$timerCommand``"))
     Assert-Equal 'разделы настроек: Node и лаунчер совпадают' ((@($nodeSession.settings.PSObject.Properties.Name) | Sort-Object) -join ';') ((@($sessionSettings.PSObject.Properties.Name) | Sort-Object) -join ';')
     $homeRule = ConvertTo-ClaudeRulePath (Get-AgentConsoleHome)
     foreach ($tool in @('Read', 'Edit')) {
         Assert-True "таймеры: каталог консоли (timers.json, очередь, ключи) закрыт для $tool" (@($sessionSettings.permissions.deny) -contains ('{0}({1}/**)' -f $tool, $homeRule))
     }
     Assert-True 'таймеры: очередь и ключи — внутри закрытого каталога консоли' (Test-PathInside (Join-Path (Get-AgentConsoleHome) 'timers\keys') (Get-AgentConsoleHome))
-    Assert-True 'таймеры: инструкция о таймерах — в той же памятке, что и о расходе' ($dry.AppendPrompt.Contains((Get-AgentUsageCommand)) -and $dry.AppendPrompt.Contains("$timerCommand add --every 1h") -and $dry.AppendPrompt.Contains('а не CronCreate'))
+    Assert-True 'таймеры: инструкция о таймерах — в той же памятке, что и о расходе' ($dry.AppendPrompt.Contains((Get-AgentUsageCommand)) -and $dry.AppendPrompt.Contains("$timerCommand add --every 1h") -and $dry.AppendPrompt.Contains('не CronCreate'))
     Assert-True 'таймеры: отдельного флага с файлом инструкции нет' (-not ($dry.PSObject.Properties.Name -contains 'Timers'))
 
     # Настоящий запуск с заглушкой claude: stderr уходит в launch.log, лаунчер не
