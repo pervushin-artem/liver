@@ -77,5 +77,10 @@
   "install.autostart.moved_hint": "If the panel folder or Node moves, turn it on again.",
   "install.autostart.linger_hint": "On a server without a user sign-in you also need: loginctl enable-linger",
   "install.autostart.disabled": "Autostart is off. The running panel and agents were not stopped.",
-  "install.autostart.usage": "usage: node install/autostart.mjs on | off | status"
+  "install.autostart.usage": "usage: node install/autostart.mjs on | off | status",
+  "desktop.menu.uninstall": "Uninstall Liver…",
+  "desktop.uninstall.title": "Uninstall Liver from this Mac?",
+  "desktop.uninstall.detail": "Agents, the panel and autostart will stop; the program and its icons will be removed. Agents, chats and settings stay in the data folder: install Liver again and everything is back.",
+  "desktop.uninstall.confirm": "Uninstall",
+  "desktop.uninstall.cancel": "Cancel"
 }

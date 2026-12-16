@@ -90,7 +90,8 @@ Liver/
   data/   everything it accumulates: agents, chats, tokens, settings
 ```
 
-Removing Liver (Windows Settings → Apps; `sudo apt remove liver`) keeps `data`.
+Removing Liver (Windows Settings → Apps; on a Mac, the **Liver → Uninstall Liver…** menu of the
+app; `sudo apt remove liver`) stops the agents first and keeps `data`.
 
 **The Liver app** shows the panel in its own window (Electron). Closing the window keeps the app
 as a tray icon; quitting from the icon's menu removes the window while the agents keep working.

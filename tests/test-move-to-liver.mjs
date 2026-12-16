@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { agentStateDir, codexAgentStateDir, consoleHome, desktopDir, LIVER_MARKER, liverDataRoot, liverDataTarget, secretaryRoot } from "../console-core/paths.mjs";
-import { compareTrees, moveData, planMove, restoreDecisions, rollbackData } from "../install/move-to-liver.mjs";
+import { compareTrees, listenerPids, moveData, planMove, restoreDecisions, rollbackData } from "../install/move-to-liver.mjs";
 
 function profile() {
   const home = mkdtempSync(join(tmpdir(), "liver-"));
@@ -119,4 +119,21 @@ test("рабочий стол Linux — из XDG_DESKTOP_DIR («Рабочий �
     writeFileSync(join(home, ".config", "user-dirs.dirs"), 'XDG_DESKTOP_DIR="$HOME/"\n');
     assert.equal(desktopDir(env, "linux"), join(home, "Desktop"), "рабочий стол = профиль — не кладём Liver в корень профиля");
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// Удаление и переезд останавливают веб-панель на всех системах (16.12.2026, аудит систем).
+test("кто слушает порт панели: Windows, macOS (lsof), Linux без lsof (ss)", () => {
+  const seen = [];
+  const answer = (table) => (bin, args) => { seen.push(bin); if (!(bin in table)) { const e = new Error("нет"); e.code = "ENOENT"; throw e; } return table[bin]; };
+  assert.deepEqual(listenerPids(3000, { platform: "win32", exec: answer({ "powershell.exe": "4242\r\n4242\r\n" }), self: 1 }), [4242]);
+  assert.deepEqual(listenerPids(3000, { platform: "darwin", exec: answer({ lsof: "311\n" }), self: 1 }), [311]);
+  seen.length = 0;
+  const ss = 'LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=777,fd=21))\n';
+  assert.deepEqual(listenerPids(3000, { platform: "linux", exec: answer({ ss }), self: 1 }), [777]);
+  assert.deepEqual(seen, ["lsof", "/usr/sbin/lsof", "ss"]);
+  // lsof ничего не нашёл — выходит с кодом 1: пусто, без ошибки.
+  const quiet = () => { const e = new Error("exit 1"); e.status = 1; e.stdout = ""; throw e; };
+  assert.deepEqual(listenerPids(3000, { platform: "linux", exec: quiet }), []);
+  assert.deepEqual(listenerPids(3000, { platform: "darwin", exec: answer({ lsof: "55\n" }), self: 55 }), [], "себя не останавливаем");
+  assert.deepEqual(listenerPids("x", { exec: () => { throw new Error("не звать"); } }), []);
 });

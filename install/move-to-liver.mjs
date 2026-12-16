@@ -25,7 +25,7 @@
 //                                                  остановится)
 //   node install/move-to-liver.mjs rollback      — вернуть прежние места
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync,
@@ -211,14 +211,29 @@ export async function stopEverything(env, log, saved) {
   }
   // Только живой по пульсу: номер из старого файла мог достаться чужому процессу.
   if (stopDaemon(env)) log("таймеры: стоп");
-  if (process.platform === "win32") {
-    const { port } = readPanelSettings(env);
-    const { execFileSync } = await import("node:child_process");
-    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      `(Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue).OwningProcess`], { encoding: "utf8" }).trim();
-    for (const pid of out.split(/\s+/).map(Number).filter((n) => n > 0)) { log(`веб-панель: стоп (pid ${pid})`); try { process.kill(pid); } catch { /* вышла */ } }
-  }
+  // Веб-панель — на всех системах: на macOS и Linux она оставалась жить, и удаление или
+  // переезд шли при работающей панели (16.12.2026, аудит систем).
+  const { port } = readPanelSettings(env);
+  for (const pid of listenerPids(port)) { log(`веб-панель: стоп (pid ${pid})`); try { process.kill(pid); } catch { /* вышла */ } }
   await new Promise((r) => setTimeout(r, 3000));
+}
+
+/** Номера процессов, слушающих порт панели на этой машине. Программы нет — пустой список. */
+export function listenerPids(port, { platform = process.platform, exec = execFileSync, self = process.pid } = {}) {
+  const p = Number(port);
+  if (!(p > 0 && p < 65536)) return [];
+  const tries = platform === "win32"
+    ? [["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-NetTCPConnection -LocalPort ${p} -State Listen -ErrorAction SilentlyContinue).OwningProcess`]]]
+    : [["lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN", "-t"]], ["/usr/sbin/lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN", "-t"]], ["ss", ["-Hltnp", `sport = :${p}`]]];
+  for (const [bin, args] of tries) {
+    let out;
+    try { out = String(exec(bin, args, { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })); }
+    catch (error) { if (error?.code === "ENOENT") continue; out = String(error?.stdout ?? ""); }
+    // ss: users:(("node",pid=123,fd=21)); lsof и PowerShell — номер в строке.
+    const pids = bin === "ss" ? [...out.matchAll(/pid=(\d+)/g)].map((m) => Number(m[1])) : out.split(/\s+/).map(Number);
+    return [...new Set(pids.filter((n) => Number.isInteger(n) && n > 0 && n !== self))];
+  }
+  return [];
 }
 
 export async function startEverything(log, open = fileURLToPath(new URL("../web-panel/open.mjs", import.meta.url))) {

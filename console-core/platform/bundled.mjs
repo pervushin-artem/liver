@@ -34,9 +34,12 @@ export function bundledPath(path = "", { root = RUNTIME_DIR, platform = process.
     // открывает окно «установить инструменты».
     const stubGit = platform === "darwin" && !exists("/Library/Developer/CommandLineTools/usr/bin/git") && !exists("/var/db/xcode_select_link");
     (stubGit ? first : last).push(...own);
-    // Программа, открытая значком на Mac, не видит программ Homebrew.
-    if (platform === "darwin") last.unshift("/opt/homebrew/bin", "/usr/local/bin");
   }
+  // Программа, открытая значком на Mac, не видит программ Homebrew (python с faster-whisper,
+  // ffmpeg) — и в установке из репозитория тоже (16.12.2026, аудит систем). Раньше их перед
+  // системными: /usr/bin/python3 от Apple без faster-whisper, а без инструментов разработчика —
+  // заглушка, которая на каждое голосовое открывает окно установки.
+  if (platform === "darwin") first.push(...["/opt/homebrew/bin", "/usr/local/bin"].filter((dir) => !path.split(sep).includes(dir)));
   const fold = (dir) => (win ? dir.toLowerCase() : dir).replace(/[\\/]+$/, "");
   const now = path.split(sep).filter(Boolean);
   const have = new Set(now.map(fold));

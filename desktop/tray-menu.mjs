@@ -20,8 +20,31 @@ export function trayTemplate(actions, t) {
  * исполняет меню «Правка») и «Завершить» в Dock. На Windows и Linux меню нет — сочетания
  * клавиш там обрабатывает сама страница.
  */
-export function appMenuTemplate(platform = process.platform) {
-  return platform === "darwin" ? [{ role: "appMenu" }, { role: "editMenu" }] : null;
+export function appMenuTemplate(platform = process.platform, { t, uninstall } = {}) {
+  if (platform !== "darwin") return null;
+  if (!uninstall) return [{ role: "appMenu" }, { role: "editMenu" }];
+  // На Windows удаляют через «Приложения», на Linux — пакетом; у Mac такого места нет, а
+  // перетащенная в корзину программа оставляла агентов и автозапуск (16.12.2026, аудит систем).
+  return [{
+    role: "appMenu",
+    submenu: [
+      { role: "about" }, { type: "separator" },
+      { label: t("desktop.menu.uninstall"), click: uninstall }, { type: "separator" },
+      { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" },
+      { role: "quit" },
+    ],
+  }, { role: "editMenu" }];
+}
+
+/**
+ * Удаление установленного Liver на Mac: program — папка программы (<Liver>/app), node — свой
+ * Node из неё. Ждёт выхода окна, останавливает агентов (install/uninstall.mjs) и только потом
+ * удаляет папку программы; данные (<Liver>/data) остаются. Не остановилось — папка цела.
+ * null — не установка из пакета (копия из git): удалять там нечего.
+ */
+export function macUninstallCommand({ program, node, exists }) {
+  if (!program || !node || !exists(node) || exists(`${program}/.git`)) return null;
+  return ["/bin/sh", ["-c", 'sleep 2; "$1" "$2/install/uninstall.mjs" >"$3" 2>&1 && rm -rf "$2"', "liver-uninstall", node, program, `${program}/../uninstall.log`]];
 }
 
 /** Меню правой кнопки: вырезать/вставить — в поле ввода, копировать — когда что-то выделено. */

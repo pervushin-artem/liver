@@ -708,3 +708,17 @@ test("Windows: помощник разбирается PowerShell без оши�
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "0");
 });
+
+// Linux (16.12.2026, аудит систем): Wayland с XWayland ставит и DISPLAY — снимок выходил
+// чёрным; панель из автозапуска не знала переменных рабочего стола.
+test("Linux: сеанс Wayland — понятный отказ и при DISPLAY; переменные сеанса — из systemd", async () => {
+  const { graphicalEnv, WAYLAND_TEXT } = await import("../claude-router/computer.mjs");
+  const exec = async () => "";
+  await assert.rejects(linuxDriver({ env: { DISPLAY: ":0", XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" }, exec }).call({ op: "screens" }), (e) => e.message === WAYLAND_TEXT);
+  assert.match(WAYLAND_TEXT, /Xorg/);
+  const systemd = "HOME=/h\nDISPLAY=:1\nXAUTHORITY=/run/user/1000/gdm/Xauthority\nXDG_SESSION_TYPE=x11\nTOKEN=secret\n";
+  assert.deepEqual(graphicalEnv({ PATH: "/bin" }, () => systemd), { PATH: "/bin", DISPLAY: ":1", XAUTHORITY: "/run/user/1000/gdm/Xauthority", XDG_SESSION_TYPE: "x11" }, "только переменные сеанса");
+  const own = { DISPLAY: ":0" };
+  assert.equal(graphicalEnv(own, () => { throw new Error("не звать"); }), own, "свой сеанс есть — systemd не спрашиваем");
+  assert.deepEqual(graphicalEnv({}, () => { throw new Error("нет systemd"); }), {});
+});

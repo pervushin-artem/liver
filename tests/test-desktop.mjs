@@ -229,3 +229,22 @@ test("проверочная копия программы на экран не 
   assert.match(main, /ready-to-show", \(\) => \{ if \(!hidden\) show\(\); \}/, "окно показывает только show()");
   assert.equal((main.match(/win\.show\(\)/g) ?? []).length, 1, "win.show() — только внутри show()");
 });
+
+// Mac (16.12.2026, аудит систем): удалить Liver можно из меню программы — агенты и автозапуск
+// останавливаются до удаления папки программы, данные остаются.
+test("Mac: «Удалить Liver…» в меню программы, только у установки из пакета", async () => {
+  const { macUninstallCommand } = await import("../desktop/tray-menu.mjs");
+  const t = (key) => key;
+  const uninstall = () => {};
+  const items = appMenuTemplate("darwin", { t, uninstall })[0].submenu;
+  assert.ok(items.some((i) => i.label === "desktop.menu.uninstall" && i.click === uninstall));
+  assert.ok(items.some((i) => i.role === "quit"), "Завершить в меню осталось");
+  assert.equal(appMenuTemplate("win32", { t, uninstall }), null);
+  const packaged = (p) => p.endsWith("/node");
+  const [bin, args] = macUninstallCommand({ program: "/Applications/Liver/app", node: "/Applications/Liver/app/runtime/node/bin/node", exists: packaged });
+  assert.equal(bin, "/bin/sh");
+  assert.match(args[1], /uninstall\.mjs.*&& rm -rf "\$2"/, "папка удаляется, только если остановилось");
+  assert.deepEqual(args.slice(3, 5), ["/Applications/Liver/app/runtime/node/bin/node", "/Applications/Liver/app"]);
+  assert.equal(macUninstallCommand({ program: "/src/liver", node: "/src/liver/runtime/node/bin/node", exists: () => true }), null, "копия из git");
+  assert.equal(macUninstallCommand({ program: "/src/liver", node: "/x/node", exists: () => false }), null, "без своего Node");
+});

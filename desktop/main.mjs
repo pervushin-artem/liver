@@ -20,14 +20,15 @@
 //   npm install --prefix desktop   (один раз)
 //   npx --prefix desktop electron desktop
 
-import { BrowserWindow, Menu, Tray, app, nativeImage, shell } from "electron";
-import { appendFileSync } from "node:fs";
+import { BrowserWindow, Menu, Tray, app, dialog, nativeImage, shell } from "electron";
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
-import { appMenuTemplate, contextTemplate, errorPage, externalUrl, navigationAction, trayTemplate } from "./tray-menu.mjs";
+import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hidden = process.argv.includes("--hidden");
@@ -167,7 +168,16 @@ function refreshTray() {
 
 app.whenReady().then(() => {
   if (!primary) return;
-  const menu = appMenuTemplate();
+  const program = join(here, "..");
+  const removal = macUninstallCommand({ program, node: join(program, "runtime", "node", "bin", "node"), exists: existsSync });
+  const menu = appMenuTemplate(process.platform, { t, uninstall: removal && (async () => {
+    const { response } = await dialog.showMessageBox({ type: "warning", buttons: [t("desktop.uninstall.confirm"), t("desktop.uninstall.cancel")], defaultId: 1, cancelId: 1,
+      message: t("desktop.uninstall.title"), detail: t("desktop.uninstall.detail") });
+    if (response !== 0) return;
+    spawn(removal[0], removal[1], { detached: true, stdio: "ignore" }).unref();
+    quitting = true;
+    app.quit();
+  }) });
   Menu.setApplicationMenu(menu ? Menu.buildFromTemplate(menu) : null);
   tray = new Tray(nativeImage.createFromPath(join(here, "tray.png")));
   tray.on("click", show);

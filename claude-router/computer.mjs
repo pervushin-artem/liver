@@ -26,7 +26,7 @@
 // отпускает драйвер при computer_done, через 30 секунд без действий, когда владелец забирает
 // управление и когда драйвер или сессия заканчиваются.
 
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -278,9 +278,9 @@ export function processDriver(command, { env = process.env, killAfterMs = 3000 }
   };
 }
 
-function run(bin, args, { input } = {}) {
+function run(bin, args, { input, env } = {}) {
   return new Promise((resolve, reject) => {
-    const p = execFile(bin, args, { windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const p = execFile(bin, args, { windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024, ...(env ? { env } : {}) }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(error.code === "ENOENT" ? `нет программы ${bin}` : `${bin}: ${String(stderr || error.message).trim().split("\n").pop()}`));
       } else resolve(String(stdout));
@@ -290,6 +290,18 @@ function run(bin, args, { input } = {}) {
 }
 
 // --- Linux (X11): xdotool и ImageMagick ----------------------------------------------
+export const WAYLAND_TEXT = "сеанс Wayland: управлять компьютером можно только в сеансе X11. Попроси владельца на экране входа выбрать сеанс «на Xorg» (значок шестерёнки у кнопки входа) и войти заново";
+
+// Переменные графического сеанса. Панель, поднятая автозапуском systemd до входа в рабочий
+// стол, их не знает — их знает менеджер служб пользователя (рабочий стол кладёт их туда).
+const SESSION_VARS = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
+export function graphicalEnv(env = process.env, read = () => execFileSync("systemctl", ["--user", "show-environment"], { encoding: "utf8", timeout: 5000, windowsHide: true })) {
+  if (env.DISPLAY || env.WAYLAND_DISPLAY) return env;
+  let text = "";
+  try { text = read(); } catch { return env; }
+  const found = Object.fromEntries(text.split("\n").map((line) => /^([A-Z_]+)=(.*)$/.exec(line.trim())).filter((m) => m && SESSION_VARS.includes(m[1]) && !env[m[1]]).map((m) => [m[1], m[2]]));
+  return Object.keys(found).length ? { ...env, ...found } : env;
+}
 const X_KEYS = { enter: "Return", return: "Return", esc: "Escape", escape: "Escape", tab: "Tab", space: "space", backspace: "BackSpace",
   delete: "Delete", del: "Delete", insert: "Insert", home: "Home", end: "End", pageup: "Prior", pagedown: "Next",
   left: "Left", right: "Right", up: "Up", down: "Down", ctrl: "ctrl", control: "ctrl", shift: "shift", alt: "alt", win: "super", cmd: "super", super: "super", menu: "Menu", printscreen: "Print", capslock: "Caps_Lock" };
@@ -333,7 +345,10 @@ export function linuxDriver({ env = process.env, exec = run } = {}) {
   };
   return {
     async call(op) {
-      if (!env.DISPLAY) throw new Error(env.WAYLAND_DISPLAY ? "Wayland без X11: управление компьютером работает только в сеансе X11" : "нет графического сеанса (DISPLAY)");
+      // Wayland с XWayland тоже ставит DISPLAY, но xdotool и import видят там только окна
+      // X11: снимок выходил чёрным, клики мимо (16.12.2026, аудит систем). Честный отказ.
+      if (env.XDG_SESSION_TYPE === "wayland" || (env.WAYLAND_DISPLAY && !env.DISPLAY)) throw new Error(WAYLAND_TEXT);
+      if (!env.DISPLAY) throw new Error("нет графического сеанса (DISPLAY)");
       switch (op.op) {
         case "screens": {
           const [w, h] = (await x("getdisplaygeometry")).trim().split(/\s+/).map(Number);
@@ -643,7 +658,9 @@ export function platformDriver({ platform = process.platform, env = process.env,
   if (platform === "darwin") {
     return ownerGuard(macDriver({ exec }), { notify: () => exec("osascript", ["-e", `display notification ${JSON.stringify(notice)} with title ${JSON.stringify(NOTICE_TITLE)}`]) });
   }
-  return ownerGuard(linuxDriver({ env, exec }), { notify: () => exec("notify-send", ["-u", "critical", "-t", "8000", NOTICE_TITLE, notice]) });
+  const session = graphicalEnv(env);
+  const inSession = session === env ? exec : (bin, args, opts = {}) => exec(bin, args, { ...opts, env: session });
+  return ownerGuard(linuxDriver({ env: session, exec: inSession }), { notify: () => inSession("notify-send", ["-u", "critical", "-t", "8000", NOTICE_TITLE, notice]) });
 }
 
 /** Уменьшение прямоугольника w x h так, чтобы влезть в max: [ow, oh]. */

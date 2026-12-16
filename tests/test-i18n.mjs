@@ -244,3 +244,15 @@ test("проверка лаунчеров ловит фразы на обоих 
   assert.equal(flagged(`Write-Host "  $line" -ForegroundColor Yellow`), false);
   assert.equal(flagged(`Stop-WithMessage 'ps.launcher.wrong_engine' @{ expected = 'Claude'; engine = $agent.Engine }`), false);
 });
+
+// Панель одна на Windows, macOS и Linux (16.12.2026): слово «Windows» — только в настройке
+// консолей, которую панель показывает лишь на Windows (terminals.platform === "win32").
+test("тексты панели не говорят «Windows» там, где речь о любой системе", async () => {
+  const { readFileSync: read } = await import("node:fs");
+  const windowsOnly = /^(terminal\.mode_|settings\.consoles\.)/;
+  for (const lang of ["ru", "en"]) {
+    const web = JSON.parse(read(new URL(`../locales/${lang}/web.json`, import.meta.url), "utf8"));
+    const bad = Object.entries(web).filter(([key, text]) => typeof text === "string" && /Windows/.test(text) && !windowsOnly.test(key)).map(([key]) => key);
+    assert.deepEqual(bad, [], lang);
+  }
+});
