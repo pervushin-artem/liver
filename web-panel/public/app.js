@@ -986,9 +986,10 @@ async function openLog(key, title) {
 }
 
 // --- Обновление панели ----------------------------------------------------------
-// Вышла новая версия на GitHub — в шапке кнопка «Доступна версия X». По ней — что
-// нового и «Обновить»: сервер ставит версию (console-core/update.mjs) и перезапускает
-// панель, она откроется в новой вкладке. Данные агентов обновление не трогает.
+// Вышла новая версия или исправление (1.1.3) — в шапке заметная кнопка (владелец,
+// 16.12.2026: «на видном месте»). По ней — что нового и «Обновить»: сервер ставит версию
+// (console-core/update.mjs) и перезапускает панель. Включённое в настройках автообновление
+// ставит исправления само — тогда в шапке «Обновлено до X», по ней — что исправлено.
 let update = null;
 
 async function refreshUpdate(force = false) {
@@ -1001,9 +1002,31 @@ function renderUpdate() {
   const el = document.getElementById("update");
   if (!el) return;
   el.replaceChildren();
-  el.hidden = !update?.available;
-  if (!update?.available) return;
-  el.append(h("button", { type: "button", class: "small primary", onclick: openUpdateDialog }, t("update.available", { version: update.latest })));
+  if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: update.autoNotice.to })));
+  if (update?.available) {
+    const label = update.kind === "patch" ? t("update.available_patch", { version: update.latest }) : t("update.available_release", { version: update.latest });
+    el.append(h("button", { type: "button", class: "update-cta", onclick: openUpdateDialog }, label));
+  }
+  el.hidden = !el.childElementCount;
+}
+
+/** Что исправило автообновление; «Понятно» убирает записку. */
+function openNoticeDialog() {
+  const n = update.autoNotice;
+  const dialog = h("dialog", { class: "log-dialog update-dialog" });
+  const ok = h("button", { type: "button", class: "primary", onclick: async () => {
+    try { await api("POST", "/api/update/notice/dismiss", {}); } catch { /* закроем и так */ }
+    update.autoNotice = null; renderUpdate(); dialog.close();
+  } }, t("update.ok"));
+  dialog.append(
+    h("h2", {}, t("update.auto_title", { version: n.to })),
+    h("p", { class: "muted" }, t("update.auto_from", { from: n.from, to: n.to })),
+    h("h3", {}, t("update.whats_fixed")),
+    h("pre", { class: "update-notes" }, n.notes || t("update.no_notes")),
+    h("div", { class: "update-actions" }, ok));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 function openUpdateDialog() {
@@ -1026,6 +1049,7 @@ function openUpdateDialog() {
     h("p", { class: "muted" }, t("update.current", { version: update.current })),
     h("h3", {}, t("update.whats_new")),
     h("pre", { class: "update-notes" }, update.notes || t("update.no_notes")),
+    update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: update.autoFailed.version, error: update.autoFailed.error })) : null,
     h("p", { class: "callout" }, t("update.safe")),
     h("p", { class: "hint" }, t("update.restart_note")),
     error,
@@ -1933,6 +1957,31 @@ async function viewSettings() {
         h("button", { type: "button", "aria-pressed": inLiver ? "true" : "false", onclick: inLiver ? null : pick("liver") }, t("settings.consoles.liver")),
         h("button", { type: "button", "aria-pressed": inLiver ? "false" : "true", onclick: inLiver ? pick("terminal") : null }, t("settings.consoles.terminal"))),
       h("p", { class: "muted" }, t(inLiver ? "terminal.mode_liver_title" : "terminal.mode_terminal_title"))));
+  }
+
+  // Обновления: версия, «Проверить сейчас», автообновление исправлений (по умолчанию выключено).
+  {
+    const autoOn = update?.auto === true;
+    const check = h("button", { type: "button", onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      await refreshUpdate(true);
+      toast(update?.available ? (update.kind === "patch" ? t("update.available_patch", { version: update.latest }) : t("update.available_release", { version: update.latest })) : t("settings.update.none"));
+      render();
+    } }, t("settings.update.check"));
+    const setAuto = (on) => async (e) => {
+      e.currentTarget.disabled = true;
+      try { await api("PUT", "/api/update/auto", { auto: on }); await refreshUpdate(); toast(t(on ? "settings.update.auto_on_done" : "settings.update.auto_off_done")); } catch (error) { toast(error.message, true); }
+      render();
+    };
+    cards.push(h("div", { class: "card" },
+      h("div", { class: "set-row" },
+        h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t("settings.update.text", { version: update?.current ?? "?" }))),
+        check),
+      h("h3", {}, t("settings.update.auto")),
+      h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
+        h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),
+        h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on"))),
+      h("p", { class: "muted" }, t("settings.update.auto_text"))));
   }
 
   if (sup?.running) {

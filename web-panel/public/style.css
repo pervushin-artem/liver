@@ -605,7 +605,11 @@ button.big, a.btn.big { height: 40px; padding: 0 20px; font-size: 14px; font-wei
 @media (max-width: 480px) { .welcome-card { padding: 28px 20px 22px; } }
 
 /* Обновление панели: кнопка в шапке и окно «что нового». */
-.update { display: inline-flex; }
+.update { display: inline-flex; gap: 8px; }
+.update-cta { height: 30px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 600; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); cursor: pointer; }
+.update-cta::before { content: "↑ "; }
+.update-cta.done { background: var(--ok, #2e9e5b); box-shadow: none; }
+.update-cta.done::before { content: "✓ "; }
 .update-dialog { width: min(560px, 94vw); }
 .update-dialog h2 { margin: 0 0 4px; font-size: 20px; }
 .update-dialog h3 { margin: 18px 0 6px; font-size: 14px; }

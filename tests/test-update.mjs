@@ -287,3 +287,28 @@ test("откат возвращает и Electron прежней версии; �
     } finally { f.cleanup(); }
   }
 });
+
+// Владелец, 16.12.2026: исправления (1.0.1, 1.0.2…) ставятся сами, новая версия (1.1.0) —
+// полосой и кнопкой. Проверка отдаёт обе.
+test("исправления своей версии — patchTag со всеми «что исправлено»; новая X.Y — release", async () => {
+  const f = fixture();
+  try {
+    f.release("1.0.1", "Исправлено: видео");
+    f.release("1.0.2", "Исправлено: голос");
+    let info = await checkForUpdate({ root: f.install });
+    assert.equal(info.kind, "patch");
+    assert.equal(info.patchTag, "v1.0.2");
+    assert.match(info.patchNotes, /1\.0\.2\nИсправлено: голос\n\n1\.0\.1\nИсправлено: видео/);
+    assert.equal(info.notes, info.patchNotes);
+    f.release("1.1.0", "Новая версия");
+    info = await checkForUpdate({ root: f.install });
+    assert.equal(info.kind, "release");
+    assert.equal(info.tag, "v1.1.0");
+    assert.equal(info.patchTag, "v1.0.2", "исправление своей версии ставится и при вышедшей новой");
+    assert.equal(info.notes, "Новая версия");
+    await applyUpdate("v1.0.2", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {} });
+    info = await checkForUpdate({ root: f.install, fetch: false });
+    assert.equal(info.patchTag, null, "на 1.0.2 исправлений 1.0 больше нет");
+    assert.equal(info.kind, "release");
+  } finally { f.cleanup(); }
+});

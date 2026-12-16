@@ -43,6 +43,7 @@ import {
 } from "../console-core/index.mjs";
 import { createAccounts } from "../console-core/accounts.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
+import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
 import {
   ELEVATION_MS, accessStatus, beginEnrollment, confirmEnrollment, approvalTarget, approveAccessVerified, changeAccessApproved, codeProblem, disableAccess, forgetReach,
@@ -448,18 +449,38 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return { language: chosen, lang: id, languages, messages: loadMessages(id), fallback: id === FALLBACK ? {} : loadMessages(FALLBACK) };
   }
 
-  // Обновление панели (console-core/update.mjs): проверка с сетью — не чаще раза в
-  // 6 часов (или по кнопке «Проверить»), установка — по кнопке, затем перезапуск.
-  const UPDATE_TTL_MS = 6 * 3600_000;
+  // Обновление панели (console-core/update.mjs): проверка с сетью — при запуске и не чаще
+  // раза в сутки (auto-update.mjs) или по кнопке «Проверить»; страница берёт уже узнанное.
+  // Установка — по кнопке (или сама, если владелец включил автообновление), затем перезапуск.
+  const UPDATE_TTL_MS = 24 * 3600_000;
   let updateCache = null;
   let updating = false;
   async function updateView(force) {
-    if (!force && updateCache && clock() - updateCache.at < UPDATE_TTL_MS) return updateCache.value;
+    if (!force && updateCache && clock() - updateCache.at < UPDATE_TTL_MS) return withAuto(updateCache.value);
     let value;
     try { value = await updater.check({ fetch: true }); }
     catch { value = { supported: true, current: currentVersion(), latest: null, available: false, notes: "", tag: null, failed: true }; }
     updateCache = { at: clock(), value };
-    return value;
+    return withAuto(value);
+  }
+  /** Поставить версию и перезапуститься — кнопкой и автообновлением, под одним замком. */
+  async function installUpdate(tag) {
+    if (updating) throw new HttpError(409, tr("update.running"));
+    updating = true;
+    try {
+      const result = await updater.apply(String(tag ?? ""), { env });
+      updateCache = null;
+      setTimeout(() => restartAfterUpdate(), 300);
+      return { ...result, restarting: true };
+    } finally { updating = false; }
+  }
+  // Исправления своей версии — сами (auto-update.mjs); запускает цикл только настоящий сервер.
+  const autoUpdater = createAutoUpdater({ env, now: clock, check: () => updateView(false), install: installUpdate, log: (line) => console.error(line) });
+  /** Что показать владельцу: записка о поставленном исправлении и не вставшее исправление. */
+  function withAuto(value) {
+    const failure = autoUpdater.failure();
+    const stuck = failure && value?.patchTag === failure.tag ? failure : null;
+    return { ...value, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 
   // Остановить Liver из панели (владелец, 29.11.2026: «закрыл браузер — агенты всё равно
@@ -560,16 +581,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/restart$/, () => { setTimeout(() => restartAfterUpdate(), 300); return { restarting: true }; }],
     ["GET", /^\/api\/update$/, () => updateView(false)],
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],
-    ["POST", /^\/api\/update$/, async (body) => {
-      if (updating) throw new HttpError(409, tr("update.running"));
-      updating = true;
-      try {
-        const result = await updater.apply(String(body?.tag ?? ""), { env });
-        updateCache = null;
-        setTimeout(() => restartAfterUpdate(), 300);
-        return { ...result, restarting: true };
-      } finally { updating = false; }
-    }],
+    ["POST", /^\/api\/update$/, (body) => installUpdate(body?.tag)],
+    ["POST", /^\/api\/update\/notice\/dismiss$/, () => { autoUpdater.dismiss(); return { ok: true }; }],
+    ["PUT", /^\/api\/update\/auto$/, (body) => ({ auto: autoUpdater.setEnabled(body?.auto === true) })],
     ["GET", /^\/api\/terminals$/, async (_, __, session) => ({
       // На Linux и macOS консоли и так в tmux, без окон, — режим там всегда «в Liver».
       mode: process.platform === "win32" ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
@@ -1040,6 +1054,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
   return {
     handle,
+    startAutoUpdate: () => autoUpdater.start(),
     setPort(port) { boundPort = port; },
     issueCode() { const code = token(18); codes.set(code, Date.now() + CODE_TTL_MS); return code; },
   };
@@ -1060,8 +1075,9 @@ export async function startServer({ env = process.env, port = 0, secret, ...opti
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const { readPanelSettings } = await import("./settings.mjs");
   const settings = readPanelSettings(process.env, { create: true });
-  const { port } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
+  const { port, panel } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
   console.log(`web panel: http://127.0.0.1:${port}`);
+  panel.startAutoUpdate();
   // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
   // консольную; здесь лишь поднимаем его, если он не запущен.
   try { ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }

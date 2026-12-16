@@ -14,6 +14,11 @@
 //      заняты), restart.mjs откроет её снова;
 //   5. самопроверка нового кода отдельным процессом; не прошла — откат на прежнюю
 //      правку, обновление считается несостоявшимся.
+//
+// Мелкие обновления и версии (владелец, 16.12.2026): исправление — метка того же X.Y с
+// новым Z (1.1.1, 1.1.2…), его панель ставит сама и потом говорит, что исправлено; новая
+// версия (1.2.0, 2.0.0) — полоса «Вышла версия» на видном месте и кнопка. checkForUpdate
+// отдаёт обе: patchTag — последнее исправление своей версии, tag — самую новую версию.
 // Данные агентов (реестр, токены, доступ, роли, переписки) живут вне репозитория
 // (docs/КОНФИГУРАЦИЯ.md) — обновление кода их не касается. Копия настроек — на
 // случай, если новая версия переведёт их в новый формат, а владелец захочет назад.
@@ -78,11 +83,27 @@ export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root),
   const tag = tags[0] ?? null;
   const latest = tag ? tag.slice(1) : null;
   const available = Boolean(latest && compareVersions(latest, current) > 0);
-  let notes = "";
-  if (available) {
-    try { notes = (await git(["tag", "--list", tag, "--format=%(contents)"])).replace(/-----BEGIN PGP SIGNATURE-----[\s\S]*$/, "").trim(); } catch { notes = ""; }
-  }
-  return { supported: true, current, latest, available, notes, tag: available ? tag : null };
+  const notesOf = async (t) => {
+    try { return (await git(["tag", "--list", t, "--format=%(contents)"])).replace(/-----BEGIN PGP SIGNATURE-----[\s\S]*$/, "").trim(); } catch { return ""; }
+  };
+  // Новее текущей, той же X.Y — исправления; «что исправлено» — все они, от нового к старому.
+  const patches = tags.filter((t) => sameLine(t, current) && compareVersions(t, current) > 0);
+  const patchTag = patches[0] ?? null;
+  const patchNotes = (await Promise.all(patches.map(async (t) => {
+    const text = await notesOf(t);
+    return text ? `${t.slice(1)}\n${text}` : "";
+  }))).filter(Boolean).join("\n\n");
+  const notes = available ? (patchTag === tag ? patchNotes : await notesOf(tag)) : "";
+  // release — вышла новая X.Y (полоса и кнопка); patch — только исправления (ставятся сами).
+  const kind = !available ? null : patchTag === tag ? "patch" : "release";
+  return { supported: true, current, latest, available, notes, tag: available ? tag : null, kind, patchTag, patchVersion: patchTag?.slice(1) ?? null, patchNotes };
+}
+
+/** Одна ли линия версий (X.Y): 1.1.3 и 1.1.0 — да, 1.2.0 и 1.1.9 — нет. */
+export function sameLine(a, b) {
+  const [ma, na] = String(a).replace(/^v/, "").split(".");
+  const [mb, nb] = String(b).replace(/^v/, "").split(".");
+  return ma === mb && na === nb;
 }
 
 /** Копия настроек панели (файлы верхнего уровня AGENT_CONSOLE_HOME) перед обновлением. */
