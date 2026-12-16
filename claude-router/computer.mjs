@@ -76,7 +76,7 @@ const MODS = { modifiers: { type: "string", description: "клавиши, заж
 const AFTER = { screenshot: { type: "boolean", description: "снимок после действия (по умолчанию да)" } };
 export const COMPUTER_TOOL_DEFS = [
   { name: "computer_screenshot", description: "Снимок экрана компьютера, на котором ты запущен. Смотри туда, где работаешь, а не на всё подряд: чем меньше область, тем крупнее детали и точнее клики. Порядок: 1) мониторов несколько или не знаешь, где нужное, — screen: \"all\", все мониторы одной картинкой, оглядеться; 2) работаешь в одной программе — window: номер из computer_windows (только это окно) или screen: номер монитора; 3) мелкий текст или плотный интерфейс — region {x, y, width, height}: увеличенный фрагмент последнего снимка, любой, хоть на стыке мониторов. Координаты для остальных computer_* — в пикселях последнего снимка монитора, окна или всех мониторов (не фрагмента). По умолчанию — тот же монитор, что в прошлый раз, сначала основной.",
-    inputSchema: { type: "object", properties: { screen: { type: ["number", "string"], description: "номер монитора или \"all\"" }, window: { type: "number", description: "номер окна из последнего computer_windows" }, region: { type: "object", properties: { ...POINT, width: { type: "number" }, height: { type: "number" } }, required: ["x", "y", "width", "height"] } } } },
+    inputSchema: { type: "object", properties: { screen: { type: ["number", "string"], description: "номер монитора или \"all\"" }, cursor: { type: "boolean", description: "курсор мыши на снимке (по умолчанию да); false — без курсора, если владелец просит снимок без мышки" }, window: { type: "number", description: "номер окна из последнего computer_windows" }, region: { type: "object", properties: { ...POINT, width: { type: "number" }, height: { type: "number" } }, required: ["x", "y", "width", "height"] } } } },
   { name: "computer_windows", description: "Список открытых окон: номер, программа, заголовок, на каком мониторе. Чтобы посмотреть одно окно — computer_screenshot с window: номер. Окно перекрыто другими — на снимке то, что сверху: кликни по его заголовку, чтобы вывести вперёд.",
     inputSchema: { type: "object", properties: {} } },
   { name: "computer_click", description: "Клик мышью в точку последнего снимка. button: left (по умолчанию), right, middle; double — двойной клик.",
@@ -321,6 +321,18 @@ const X_MODS = { shift: "shift", ctrl: "ctrl", alt: "alt", win: "super" };
 /** Путь плоским списком [x1, y1, x2, y2, …] — так его одинаково понимают все драйверы. */
 const pairs = (flat) => { const out = []; for (let i = 0; i + 1 < (flat?.length ?? 0); i += 2) out.push([flat[i], flat[i + 1]]); return out; };
 
+/**
+ * Стрелка курсора для ImageMagick на снимке Linux: import курсор не снимает. Точка — в
+ * пикселях вырезанной области; курсор вне её — ничего не рисуем. Белая с чёрной обводкой,
+ * как обычный курсор, остриём в точке.
+ */
+export function cursorArrowArgs(px, py, w, h) {
+  if (!Number.isFinite(px) || !Number.isFinite(py) || px < 0 || py < 0 || px >= w || py >= h) return [];
+  const shape = [[0, 0], [0, 17], [4, 13], [7, 20], [10, 19], [7, 12], [12, 12]];
+  const points = shape.map(([dx, dy]) => `${Math.round(px) + dx},${Math.round(py) + dy}`).join(" ");
+  return ["-fill", "white", "-stroke", "black", "-strokewidth", "1", "-draw", `polygon ${points}`];
+}
+
 export function linuxDriver({ env = process.env, exec = run, readComm = (pid) => readFileSync(`/proc/${pid}/comm`, "utf8") } = {}) {
   const x = (...args) => exec("xdotool", args);
   const appOf = async (id) => {
@@ -363,9 +375,15 @@ export function linuxDriver({ env = process.env, exec = run, readComm = (pid) =>
           const loc = Object.fromEntries((await x("getmouselocation", "--shell")).trim().split("\n").map((l) => l.split("=")));
           return { screens: [{ x: 0, y: 0, w, h, primary: true }], cx: Number(loc.X), cy: Number(loc.Y) };
         }
-        case "screenshot":
-          await exec("import", ["-window", "root", "-crop", `${op.w}x${op.h}+${op.x}+${op.y}`, "+repage", "-resize", `${op.ow}x${op.oh}!`, op.path]);
+        case "screenshot": {
+          let arrow = [];
+          if (op.cursor !== false) {
+            const loc = Object.fromEntries((await x("getmouselocation", "--shell")).trim().split("\n").map((l) => l.split("=")));
+            arrow = cursorArrowArgs(Number(loc.X) - op.x, Number(loc.Y) - op.y, op.w, op.h);
+          }
+          await exec("import", ["-window", "root", "-crop", `${op.w}x${op.h}+${op.x}+${op.y}`, "+repage", ...arrow, "-resize", `${op.ow}x${op.oh}!`, op.path]);
           return { ow: op.ow, oh: op.oh };
+        }
         case "windows": {
           const ids = (await x("search", "--onlyvisible", "--name", ".").catch(() => "")).split(/\s+/).filter(Boolean).slice(0, 60);
           const windows = [];
@@ -544,7 +562,7 @@ export function macDriver({ exec = run } = {}) {
         case "screenshot":
           // Без разрешения «Запись экрана» снимок — только обои: агент слеп, а не видит ошибку.
           if (!access.rec) throw new Error(MAC_SCREEN_TEXT);
-          await exec("screencapture", ["-x", "-R", `${op.x},${op.y},${op.w},${op.h}`, op.path]);
+          await exec("screencapture", ["-x", ...(op.cursor !== false ? ["-C"] : []), "-R", `${op.x},${op.y},${op.w},${op.h}`, op.path]);
           await exec("sips", ["-z", String(op.oh), String(op.ow), op.path]);
           return { ow: op.ow, oh: op.oh };
         case "windows": {
@@ -877,12 +895,15 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
     return shots;
   };
 
-  async function shoot(rect, max) {
+  // Курсор мыши на снимке — по умолчанию (владелец, 16.12.2026: «мышку должно быть видно»);
+  // cursor: false — без него. Рисует драйвер: Windows — значок курсора системы, macOS —
+  // screencapture -C, Linux — стрелка в точке курсора (import сам курсор не снимает).
+  async function shoot(rect, max, cursor = true) {
     const dir = shotsDir();
     const path = join(dir, `shot-${++seq}.png`);
     const [ow, oh] = fit(rect.w, rect.h, max);
     try {
-      const r = await driver.call({ op: "screenshot", path, x: rect.x, y: rect.y, w: rect.w, h: rect.h, ow, oh, maxW: max.w, maxH: max.h });
+      const r = await driver.call({ op: "screenshot", path, x: rect.x, y: rect.y, w: rect.w, h: rect.h, ow, oh, maxW: max.w, maxH: max.h, cursor });
       return { image: readFileSync(path), ow: r.ow ?? ow, oh: r.oh ?? oh, cx: r.cx, cy: r.cy };
     } finally { rmSync(path, { force: true }); }
   }
@@ -907,7 +928,8 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
     return { text: `Окна (сверху — ближние к тебе, где система это сообщает):\n${lines.join("\n")}\nПосмотреть одно — computer_screenshot с window: номер.` };
   }
 
-  async function screenshot({ screen, region, window: win } = {}) {
+  async function screenshot({ screen, region, window: win, cursor: withCursor } = {}) {
+    const mouse = withCursor !== false;
     const info = await driver.call({ op: "screens" });
     const screens = info.screens ?? [];
     if (!screens.length) throw new Error("не вижу ни одного монитора");
@@ -924,7 +946,7 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
       const x = Math.max(x0, now.x), y = Math.max(y0, now.y);
       const bounds = { x, y, w: Math.min(x1, now.x + now.w) - x, h: Math.min(y1, now.y + now.h) - y };
       if (bounds.w < 4 || bounds.h < 4) throw new Error(`окно «${want.title}» за пределами экрана`);
-      const shot = await shoot(bounds, FULL_MAX);
+      const shot = await shoot(bounds, FULL_MAX, mouse);
       last = { index: last?.index ?? Math.max(0, screens.findIndex((s) => s.primary)), bounds, k: shot.ow / bounds.w, window: want.title };
       return { image: shot.image, text: `Окно ${n}: ${want.app ? `${want.app} — ` : ""}«${want.title}», снимок ${shot.ow}×${shot.oh}; координаты computer_* — по этому снимку. Перекрыто другими окнами — на снимке то, что сверху.` };
     }
@@ -933,7 +955,7 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
       const r = { x: num(region.x, "region.x"), y: num(region.y, "region.y"), w: num(region.width, "region.width"), h: num(region.height, "region.height") };
       if (r.w < 4 || r.h < 4) throw new Error("фрагмент слишком маленький");
       const abs = { x: last.bounds.x + Math.round(r.x / last.k), y: last.bounds.y + Math.round(r.y / last.k), w: Math.round(r.w / last.k), h: Math.round(r.h / last.k) };
-      const shot = await shoot(abs, ZOOM_MAX);
+      const shot = await shoot(abs, ZOOM_MAX, mouse);
       const zoom = shot.ow / r.w;
       return { image: shot.image, text: `Увеличенный фрагмент (${r.x}, ${r.y}) – (${r.x + r.w}, ${r.y + r.h}) последнего снимка, крупнее в ${zoom.toFixed(1)} раза. Координаты для кликов — по полному снимку, не по этому фрагменту.` };
     }
@@ -942,7 +964,7 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
       // ней (координаты пересчитываются так же), но мельче — для работы лучше один монитор.
       const x = Math.min(...screens.map((s) => s.x)), y = Math.min(...screens.map((s) => s.y));
       const bounds = { x, y, w: Math.max(...screens.map((s) => s.x + s.w)) - x, h: Math.max(...screens.map((s) => s.y + s.h)) - y };
-      const shot = await shoot(bounds, FULL_MAX);
+      const shot = await shoot(bounds, FULL_MAX, mouse);
       const k = shot.ow / bounds.w;
       last = { index: last?.index ?? Math.max(0, screens.findIndex((s) => s.primary)), bounds, k, all: true };
       const where = screens.map((s, i) => `${i + 1}${s.primary ? " (основной)" : ""}: (${Math.round((s.x - x) * k)}, ${Math.round((s.y - y) * k)}) – (${Math.round((s.x + s.w - x) * k)}, ${Math.round((s.y + s.h - y) * k)})`);
@@ -952,7 +974,7 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
     if (index < 0) index = 0;
     if (!screens[index]) throw new Error(`монитора ${index + 1} нет: их ${screens.length}`);
     const bounds = screens[index];
-    const shot = await shoot(bounds, FULL_MAX);
+    const shot = await shoot(bounds, FULL_MAX, mouse);
     last = { index, bounds, k: shot.ow / bounds.w };
     const cx = shot.cx ?? info.cx;
     const cy = shot.cy ?? info.cy;

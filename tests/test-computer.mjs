@@ -864,3 +864,60 @@ test("плашка: настоящий Electron программы запуск�
     await exited;
   } finally { child.kill(); }
 });
+
+// Владелец, 16.12.2026: «мышку не видно на скриншотах». Курсор на снимке — по умолчанию,
+// cursor: false — без него; одинаково для агентов Claude и Codex (общие определения).
+test("снимок: курсор мыши по умолчанию виден на всех системах, cursor: false — без него", async () => {
+  const { cursorArrowArgs } = await import("../claude-router/computer.mjs");
+  const schema = COMPUTER_TOOL_DEFS.find((t) => t.name === "computer_screenshot").inputSchema.properties.cursor;
+  assert.equal(schema.type, "boolean");
+  // Linux: import курсор не снимает — стрелка остриём в точке курсора, вне области — нет.
+  const calls = [];
+  const exec = async (bin, args) => { calls.push([bin, ...args]); return bin === "xdotool" && args[0] === "getmouselocation" ? "X=110\nY=220\n" : ""; };
+  const linux = linuxDriver({ env: { DISPLAY: ":0" }, exec });
+  await linux.call({ op: "screenshot", x: 100, y: 200, w: 300, h: 300, ow: 150, oh: 150, path: "/tmp/s.png" });
+  const shot = calls.at(-1);
+  assert.equal(shot[0], "import");
+  assert.ok(shot.includes("polygon 10,20 10,37 14,33 17,40 20,39 17,32 22,32"), shot.join(" "));
+  assert.ok(shot.indexOf("-draw") < shot.indexOf("-resize"), "стрелка — до уменьшения, в настоящих пикселях");
+  await linux.call({ op: "screenshot", x: 100, y: 200, w: 300, h: 300, ow: 150, oh: 150, path: "/tmp/s.png", cursor: false });
+  assert.ok(!calls.at(-1).includes("-draw"));
+  assert.deepEqual(cursorArrowArgs(-1, 5, 100, 100), [], "курсор на другом мониторе");
+  // macOS: screencapture -C.
+  const macCalls = [];
+  const info = { screens: [{ x: 0, y: 0, w: 1440, h: 900, primary: true }], cx: 1, cy: 1, ax: true, rec: true };
+  const mac = macDriver({ exec: async (bin, args) => { macCalls.push([bin, ...args]); return bin === "osascript" && args.at(-1) === '"info"' ? JSON.stringify(info) : ""; } });
+  await mac.call({ op: "screens" });
+  await mac.call({ op: "screenshot", x: 0, y: 0, w: 10, h: 10, ow: 10, oh: 10, path: "/tmp/x.png" });
+  assert.ok(macCalls.find((c) => c[0] === "screencapture").includes("-C"));
+  macCalls.length = 0;
+  await mac.call({ op: "screenshot", x: 0, y: 0, w: 10, h: 10, ow: 10, oh: 10, path: "/tmp/x.png", cursor: false });
+  assert.ok(!macCalls.find((c) => c[0] === "screencapture").includes("-C"));
+  // Общая часть: флаг доходит до драйвера.
+  const ops = [];
+  const computer = createComputer({ driver: { call: async (op) => { ops.push(op); if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 100, h: 100, primary: true }], cx: 1, cy: 1 }; if (op.op === "screenshot") { writeFileSync(op.path, "png"); return { ow: op.ow, oh: op.oh }; } return {}; }, close() {} }, wait: async () => {} });
+  try {
+    await computer.call("computer_screenshot", {});
+    await computer.call("computer_screenshot", { cursor: false });
+  } finally { computer.close(); }
+  assert.deepEqual(ops.filter((o) => o.op === "screenshot").map((o) => o.cursor), [true, false]);
+});
+
+test("Windows: снимок с курсором и без — код компилируется и снимает", { skip: process.platform !== "win32" }, () => {
+  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const out = mkdtempSync(join(tmpdir(), "liver-cursor-"));
+  try {
+    const probe = [
+      `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
+      "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
+      "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+      "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
+      "$c = [LiverDesk]::Cursor(); $x = [Math]::Max(0, $c.X - 40); $y = [Math]::Max(0, $c.Y - 40)",
+      `[void][LiverDesk]::Screenshot('${join(out, "with.png").replaceAll("'", "''")}', $x, $y, 80, 80, 80, 80, $true)`,
+      `[void][LiverDesk]::Screenshot('${join(out, "without.png").replaceAll("'", "''")}', $x, $y, 80, 80, 80, 80, $false)`,
+    ].join("; ");
+    const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existsSync(join(out, "with.png")) && existsSync(join(out, "without.png")));
+  } finally { rmSync(out, { recursive: true, force: true }); }
+});

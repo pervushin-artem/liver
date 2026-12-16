@@ -622,11 +622,34 @@ public static class LiverDesk {
 
   // Снимок прямоугольника экрана (физические пиксели, общий рабочий стол всех мониторов),
   // уменьшенный так, чтобы влезть в maxW x maxH.
-  public static int[] Screenshot(string path, int x, int y, int w, int h, int maxW, int maxH) {
+  [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
+  [StructLayout(LayoutKind.Sequential)] struct CURSORICON { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
+  [DllImport("user32.dll", EntryPoint = "GetIconInfo")] static extern bool GetCursorIconInfo(IntPtr icon, out CURSORICON info);
+  [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int w, int h, int step, IntPtr brush, int flags);
+  [DllImport("gdi32.dll", EntryPoint = "DeleteObject")] static extern bool DeleteGdiObject(IntPtr obj);
+
+  // Курсор мыши на снимок: CopyFromScreen его не снимает. Значок — тот, что сейчас у системы
+  // (пока работает агент — его синий курсор), в точке с учётом «горячей точки».
+  static void DrawCursor(Graphics g, int x, int y) {
+    CURSORINFO ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+    if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0 || ci.hCursor == IntPtr.Zero) return;
+    CURSORICON ii;
+    int hx = 0, hy = 0;
+    if (GetCursorIconInfo(ci.hCursor, out ii)) {
+      hx = ii.xHotspot; hy = ii.yHotspot;
+      if (ii.hbmMask != IntPtr.Zero) DeleteGdiObject(ii.hbmMask);
+      if (ii.hbmColor != IntPtr.Zero) DeleteGdiObject(ii.hbmColor);
+    }
+    IntPtr dc = g.GetHdc();
+    try { DrawIconEx(dc, ci.pt.X - x - hx, ci.pt.Y - y - hy, ci.hCursor, 0, 0, 0, IntPtr.Zero, 3); } finally { g.ReleaseHdc(dc); }
+  }
+
+  public static int[] Screenshot(string path, int x, int y, int w, int h, int maxW, int maxH, bool cursor) {
     double k = Math.Min(1.0, Math.Min((double)maxW / w, (double)maxH / h));
     int ow = Math.Max(1, (int)Math.Round(w * k)), oh = Math.Max(1, (int)Math.Round(h * k));
     using (Bitmap full = new Bitmap(w, h, PixelFormat.Format24bppRgb)) {
-      using (Graphics g = Graphics.FromImage(full)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
+      using (Graphics g = Graphics.FromImage(full)) { g.CopyFromScreen(x, y, 0, 0, new Size(w, h)); if (cursor) DrawCursor(g, x, y); }
       using (Bitmap small = new Bitmap(ow, oh, PixelFormat.Format24bppRgb)) {
         using (Graphics g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(full, 0, 0, ow, oh); }
         small.Save(path, ImageFormat.Png);
@@ -707,7 +730,7 @@ function Invoke-Op($cmd) {
       return @{ screens = $list; cx = $c.X; cy = $c.Y }
     }
     'screenshot' {
-      $r = [LiverDesk]::Screenshot([string]$cmd.path, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, [int]$cmd.maxW, [int]$cmd.maxH)
+      $r = [LiverDesk]::Screenshot([string]$cmd.path, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, [int]$cmd.maxW, [int]$cmd.maxH, ($cmd.cursor -ne $false))
       $c = [LiverDesk]::Cursor()
       return @{ ow = $r[0]; oh = $r[1]; cx = $c.X; cy = $c.Y }
     }
