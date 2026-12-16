@@ -651,12 +651,12 @@ test("macOS: сценарий CoreGraphics разбирается и зовёт 
   // «info» на настоящем Mac: мониторы и курсор читаются, разрешения — булевы.
   const info = JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, '"info"'], { encoding: "utf8" }));
   assert.ok(info.screens.length >= 1 && info.screens[0].primary && info.screens[0].w > 0, JSON.stringify(info));
-  assert.equal(typeof info.ax, "boolean");
-  assert.equal(typeof info.rec, "boolean");
+  assert.ok([true, false, null].includes(info.ax) && [true, false, null].includes(info.rec), "разрешения: да, нет или неизвестно");
   // Пустой список событий — сценарий целиком разобран, функции CoreGraphics найдены.
   assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, "[]"], { encoding: "utf8" }).trim(), "ok");
   for (const fn of ["CGEventCreateScrollWheelEvent2", "CGEventCreateKeyboardEvent", "CGEventCreateMouseEvent", "CGEventPost", "CGEventSetFlags"]) {
-    const probe = `ObjC.import("CoreGraphics"); typeof $.${fn}`;
+    // Тот же пролог, что у сценария: недостающие функции он объявляет сам.
+    const probe = `${MAC_EVENTS_JXA.slice(0, MAC_EVENTS_JXA.indexOf("function run"))}; typeof $.${fn}`;
     assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", probe], { encoding: "utf8" }).trim(), "function", fn);
   }
 });

@@ -466,6 +466,13 @@ const MAC_BUTTONS = { right: [3, 4, 1], middle: [25, 26, 2] };
 
 /** Сценарий JXA: список событий из JSON-аргумента — CGEventPost; "info" — мониторы, курсор, разрешения. */
 export const MAC_EVENTS_JXA = `ObjC.import("CoreGraphics"); ObjC.import("AppKit"); ObjC.import("ApplicationServices");
+// Новых функций может не быть в описаниях моста JXA (CI macOS: нет CGPreflightScreenCaptureAccess):
+// тогда — объявить самим; не вышло — разрешение «неизвестно», и это не мешает работе.
+const bind = (name, sig) => { if (typeof $[name] !== "function") { try { ObjC.bindFunction(name, sig); } catch (e) {} } return typeof $[name] === "function"; };
+bind("CGPreflightScreenCaptureAccess", ["bool", []]);
+bind("AXIsProcessTrusted", ["bool", []]);
+bind("CGEventCreateScrollWheelEvent2", ["void *", ["void *", "int", "unsigned int", "int", "int", "int"]]);
+const ask = (name) => (typeof $[name] === "function" ? Boolean($[name]()) : null);
 function run(argv) {
   const ops = JSON.parse(argv[0]);
   const here = () => $.CGEventGetLocation($.CGEventCreate(null));
@@ -474,7 +481,7 @@ function run(argv) {
     for (let i = 0; i < list.count; i++) { const f = list.objectAtIndex(i).frame;
       screens.push({ x: f.origin.x, y: top - (f.origin.y + f.size.height), w: f.size.width, h: f.size.height, primary: i === 0 }); }
     const at = here();
-    return JSON.stringify({ screens, cx: at.x, cy: at.y, ax: Boolean($.AXIsProcessTrusted()), rec: Boolean($.CGPreflightScreenCaptureAccess()) });
+    return JSON.stringify({ screens, cx: at.x, cy: at.y, ax: ask("AXIsProcessTrusted"), rec: ask("CGPreflightScreenCaptureAccess") });
   }
   for (const o of ops) {
     let e = null;

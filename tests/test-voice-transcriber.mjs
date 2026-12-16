@@ -41,6 +41,7 @@ test("скрипт расшифровки — для всех систем и с
   assert.doesNotMatch(py, /^import msvcrt/m, "msvcrt не грузится на Linux и macOS");
   assert.deepEqual([defaultPython("win32"), defaultPython("linux"), defaultPython("darwin")], ["python", "python3", "python3"]);
   const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
-  assert.match(bridge, /transcribeVoice\(path, \{ python: process\.env\.CODEX_TELEGRAM_PYTHON\?\.trim\(\) \|\| defaultPython\(\) \}\)/, "мост — через общий модуль");
+  assert.match(bridge, /process\.env\.CODEX_TELEGRAM_PYTHON\?\.trim\(\) \|\| process\.env\.AGENT_CONSOLE_PYTHON\?\.trim\(\) \|\| defaultPython\(\)/, "мост — Python как у Claude");
+  assert.match(bridge, /transcribeVoice\(path, \{ python, language: voiceLanguage\(\) \}\)/, "мост — через общий модуль, на языке панели");
   assert.doesNotMatch(bridge, /function transcribeVoice/);
 });
