@@ -310,3 +310,14 @@ test("пересланное: агент видит автора оригина�
   const r = addressMessage({ chat: { type: "private" }, from: { id: 1 }, text: "x", ...bot }, "me");
   assert.equal(r.header.forwarded_from, "бот Тестовка @sample_bot");
 });
+
+// Ответ на картинку (16.12.2026): Codex получает её картинкой, Claude — подсказку, как открыть.
+test("ответ на фото: роутер и плагин подсказывают chat_history с номером, Codex — без подсказки", async () => {
+  const { replySummary: summary, addressMessage: address } = await import("../console-core/telegram-gate.mjs");
+  const reply = { message_id: 42, photo: [{ file_id: "p" }], from: { is_bot: true, username: "me_bot" } };
+  assert.equal(summary(reply), "[фото]");
+  const header = address({ message_id: 43, chat: { id: 1, type: "private" }, from: { id: 1 }, text: "переделай эту", reply_to_message: reply }, "me_bot").header;
+  assert.match(JSON.stringify(header), /фото — посмотреть: chat_history с message_id 42/);
+  const { readFileSync: read } = await import("node:fs");
+  assert.match(read(new URL("../console-core/plugin-reply-patch.mjs", import.meta.url), "utf8"), /r\.photo \? 'фото — посмотреть: chat_history с message_id ' \+ r\.message_id/);
+});

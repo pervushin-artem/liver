@@ -258,7 +258,9 @@ function nameIndex(text, aliases) {
  * документ («этот давай») приходил агенту без единой подсказки, о чём речь
  * (живой случай 06.11.2026).
  */
-export function replySummary(reply, limit = 160) {
+// photoHint — как агенту Claude открыть картинку, на которую ответили: Codex получает её
+// картинкой сразу (bridge.mjs), Claude — по номеру через chat_history (16.12.2026).
+export function replySummary(reply, limit = 160, { photoHint = "" } = {}) {
   if (!reply) return "";
   const clip = (t) => { const v = String(t ?? "").replace(/\s+/g, " ").trim(); return v.length > limit ? `${v.slice(0, limit)}…` : v; };
   const text = clip(reply.text ?? reply.caption);
@@ -269,7 +271,7 @@ export function replySummary(reply, limit = 160) {
     if (reply.video) return `видео ${reply.video.file_name ?? ""}`.trim();
     if (reply.animation) return "GIF";
     if (reply.document) return `файл ${reply.document.file_name ?? ""}`.trim();
-    if (reply.photo) return "фото";
+    if (reply.photo) return photoHint ? `фото — ${photoHint}` : "фото";
     if (reply.sticker) return `стикер ${reply.sticker.emoji ?? ""}`.trim();
     if (reply.poll) return `опрос «${clip(reply.poll.question)}»`;
     return "";
@@ -316,7 +318,7 @@ export function addressMessage(message, botUsername, { mentionPatterns = [], una
     replyAuthor = from?.is_bot ? String(from.username ?? from.id ?? "bot").toLowerCase() : "human";
     header.reply_to_message_id = String(reply.message_id ?? "");
     header.reply_to_author = replyAuthor;
-    const quoted = replySummary(reply);
+    const quoted = replySummary(reply, 160, { photoHint: `посмотреть: chat_history с message_id ${reply.message_id}` });
     if (quoted) header.reply_quote = quoted;
   }
   const out = (answerable, reason, addressedTo, needsClaim = false) => ({ answerable, needsClaim, reason, header: { ...header, addressed_to: addressedTo } });

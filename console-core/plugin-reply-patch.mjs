@@ -27,7 +27,7 @@ import { describePermission } from "./permission-summary.mjs";
 export const PATCH_MARK = "agent-console: reply context";
 // Версия вставки. Поменялась — старая вставка вырезается и ставится новая: без этого
 // улучшение не доехало бы до уже дополненного плагина.
-export const PATCH_VERSION = 3;
+export const PATCH_VERSION = 4;
 const BEGIN = `// ${PATCH_MARK} v${PATCH_VERSION} begin`;
 const END = `// ${PATCH_MARK} end`;
 
@@ -51,7 +51,7 @@ const INSERT = `        ${BEGIN} (agent-console/console-core/plugin-reply-patch.
           const kind = r.audio ? 'аудио ' + (r.audio.file_name ?? r.audio.title ?? '')
             : r.voice ? 'голосовое' : r.video_note ? 'видеокружок'
             : r.video ? 'видео ' + (r.video.file_name ?? '') : r.animation ? 'GIF'
-            : r.document ? 'файл ' + (r.document.file_name ?? '') : r.photo ? 'фото'
+            : r.document ? 'файл ' + (r.document.file_name ?? '') : r.photo ? 'фото — посмотреть: chat_history с message_id ' + r.message_id
             : r.sticker ? 'стикер ' + (r.sticker.emoji ?? '') : ''
           const quote = [kind.trim() && '(' + kind.trim() + ')', clip(r.text ?? r.caption)].filter(Boolean).join(' ')
           return {
