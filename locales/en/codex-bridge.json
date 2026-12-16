@@ -1,5 +1,5 @@
 {
-  "_comment": "Codex bridge (codex-bridge/bridge.mjs, thread-carryover.mjs): new instructions in the same thread, carrying the conversation into a new one. The agent receives this text; it is always sent in Russian, like the panel's other service inserts.",
+  "_comment": "Codex bridge (codex-bridge/bridge.mjs, thread-carryover.mjs): new instructions in the same thread, carrying the conversation into a new one. The agent receives the inserts in Russian, like the panel's other service inserts; messages to people (codex.status, codex.help, errors…) are in the panel language.",
   "codex.instructions.updated": "[Agent panel] Your instructions were updated: the role, the working rules or the tools. These are in force, the earlier ones from the start of the conversation are void. The conversation is the same: carry on from where you were. The panel tools are on the panel server, use them from there.\n\n{text}",
   "codex.carryover.head_lost": "[Agent panel] The previous conversation thread could not be continued, so a new one was started. Below is the end of the previous conversation: continue where it left off; the owner does not need to repeat anything.",
   "codex.carryover.omitted": {
@@ -8,5 +8,24 @@
   },
   "codex.carryover.user": "Message",
   "codex.carryover.agent": "Your answer",
-  "codex.carryover.tail": "[End of the previous conversation. The new message follows.]"
+  "codex.carryover.tail": "[End of the previous conversation. The new message follows.]",
+  "codex.bridge_error": "Bridge error: {error}",
+  "codex.status": "Working. Model: {model}; reasoning: {effort}. Access: {sandbox}; network {network}; approvals: {approvals}. Codex: {busy}; queued: {queued}. Conversation: {thread}.",
+  "codex.status.network_on": "on",
+  "codex.status.network_off": "off",
+  "codex.status.busy": "working on a task; new messages from this chat go into the running turn",
+  "codex.status.idle": "free",
+  "codex.help": "I am a local Codex agent. You can send new details while a task is running: they go straight into it. I accept text, voice messages, photos, videos and documents. /status shows my state, /new starts a new conversation.",
+  "codex.new.interrupted": "Your task was stopped: another person using this agent started a new conversation. Send it again if you still need it.",
+  "codex.new.failed": "Could not safely start a new conversation: {error}. The previous conversation was kept.",
+  "codex.new.done": "Started a new Codex conversation.",
+  "codex.unsupported": "I can't accept this kind of message. I accept text, voice messages, photos, videos and documents.",
+  "codex.busy_other_chat": "The agent is busy with a task from another chat. Your message is saved and waiting in line, no need to send it again.",
+  "codex.delivery_error": "Could not deliver the answer: {error}",
+  "codex.recover.dispatch": "The agent's previous run broke off while it was passing a message on ({ids}). I did not repeat it automatically so the task does not run twice: please check the result and ask again if needed.",
+  "codex.recover.schedule": "The agent's previous run broke off while starting a scheduled task ({ids}). I did not repeat it automatically: please check the result and run the task by hand if needed.",
+  "codex.recover.finalize": "The agent's previous run broke off while sending an answer ({ids}). Files were not sent again, to avoid duplicates.",
+  "codex.login.telegram": "I can't work: the sign-in to the Codex (ChatGPT) account has expired. This is not a problem with the task.\n\nOpen the Liver panel and press \"Connect ChatGPT\": a sign-in opens in the browser, sign in with the same account.\n\nThen send me anything and I will continue.",
+  "codex.login.still": "Codex is still not signed in. The message above says what to do.",
+  "codex.error": "Codex error: {error}"
 }

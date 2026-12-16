@@ -28,6 +28,7 @@ async function saveState() {
 }
 async function handleUpdate(update) { events.push({ type: "handle", id: update.update_id }); return handleEffect(update); }
 async function sendText(...args) { events.push({ type: "report" }); return sendEffect(...args); }
+const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
 async function acceptInput(...args) { events.push({ type: "submit" }); return submitEffect(...args); }
 function formatError(error) { return String(error); }
 function safeErrorForTelegram(error) { return String(error); }

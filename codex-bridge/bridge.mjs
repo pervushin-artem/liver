@@ -542,7 +542,7 @@ async function dispatchTelegramUpdate(update) {
     const chatId = update.message?.chat?.id;
     if (chatId) {
       try {
-        await sendText(String(chatId), `Ошибка моста: ${safeErrorForTelegram(error)}`);
+        await sendText(String(chatId), tr("codex.bridge_error", { error: safeErrorForTelegram(error) }));
         handlingResolved = true;
       } catch (sendError) {
         console.error(`[Telegram] Не удалось подтвердить error-report: ${formatError(sendError)}`);
@@ -708,7 +708,11 @@ async function handleUpdate(update) {
   if (matchesCommand(text, "/status")) {
     await sendText(
       chatId,
-      `Работаю. Модель: ${model}; рассуждение: ${effort}. Доступ: ${sandbox}; сеть ${networkAccess || sandbox === "danger-full-access" ? "включена" : "выключена"}; approvals ${approvalPolicy}. Codex: ${activeTurn ? "выполняет задачу; новые сообщения этого же чата направляются в активный ход" : "свободен"}; в очереди: ${state.queuedInputs.length}. Thread: ${threadId}.`,
+      tr("codex.status", {
+        model, effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: threadId,
+        network: tr(networkAccess || sandbox === "danger-full-access" ? "codex.status.network_on" : "codex.status.network_off"),
+        busy: tr(activeTurn ? "codex.status.busy" : "codex.status.idle"),
+      }),
       message.message_id,
     );
     return;
@@ -717,7 +721,7 @@ async function handleUpdate(update) {
   if (matchesCommand(text, "/help") || text === "/start") {
     await sendText(
       chatId,
-      "Я локальный агент Codex. Можно писать новые уточнения, пока задача выполняется: они сразу направляются в активный ход. Поддерживаются текст, голосовые, фото и документы. /status — состояние, /new — новый контекст.",
+      tr("codex.help"),
       message.message_id,
     );
     return;
@@ -731,13 +735,13 @@ async function handleUpdate(update) {
         await appServer.request("turn/interrupt", { threadId, turnId: interruptedTurn.id });
         await waitForIdle(10000);
         if (interruptedTurn.chatId !== chatId) {
-          await sendText(interruptedTurn.chatId, "Ваша задача прервана: другой пользователь этого агента начал новый контекст. Повторите её, если она ещё нужна.", interruptedTurn.replyTo).catch(() => {});
+          await sendText(interruptedTurn.chatId, tr("codex.new.interrupted"), interruptedTurn.replyTo).catch(() => {});
         }
       } catch (error) {
         if (activeTurn === interruptedTurn) interruptedTurn.suppressDelivery = false;
         await sendText(
           chatId,
-          `Не удалось безопасно создать новый контекст: ${safeErrorForTelegram(error)}. Старый контекст не сброшен.`,
+          tr("codex.new.failed", { error: safeErrorForTelegram(error) }),
           message.message_id,
         );
         return;
@@ -750,14 +754,14 @@ async function handleUpdate(update) {
     state.lastCompletedTurnId = null;
     state.carryOver = null;
     await initializeCodexThread();
-    await sendText(chatId, "Создан новый контекст Codex.", message.message_id);
+    await sendText(chatId, tr("codex.new.done"), message.message_id);
     return;
   }
 
   void telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
   const input = await buildCodexInput(message);
   if (!input.length) {
-    await sendText(chatId, "Поддерживаются текст, голосовые сообщения, фотографии и документы.", message.message_id);
+    await sendText(chatId, tr("codex.unsupported"), message.message_id);
     return;
   }
 
@@ -793,7 +797,7 @@ async function acceptInput(chatId, messageId, input, { scheduled = false } = {})
   await inputQueue.add({ chatId, messageId, input, scheduled });
   console.log(`[очередь] Сообщение #${messageId} ждёт своего хода`);
   if (foreign && !scheduled) {
-    await sendText(chatId, "Агент занят задачей из другого чата. Ваше сообщение принято и ждёт очереди — повторять его не нужно.", messageId).catch(() => {});
+    await sendText(chatId, tr("codex.busy_other_chat"), messageId).catch(() => {});
   }
   pumpInputs();
 }
@@ -1029,7 +1033,7 @@ function trackTurnFinalization(context, turn) {
       try {
         await sendText(
           context.chatId,
-          `Ошибка доставки ответа: ${safeErrorForTelegram(error)}`,
+          tr("codex.delivery_error", { error: safeErrorForTelegram(error) }),
           context.replyTo,
         );
         deliveryResolved = true;
@@ -1210,8 +1214,13 @@ async function buildCodexInput(message) {
 }
 
 // Сбой расшифровки — не сбой сообщения: агент получает причину и файл.
+// Язык панели: голосовые расшифровываются на нём, служебные сообщения людям пишутся на нём.
 function voiceLanguage() {
   try { return readLanguage() ?? "ru"; } catch { return "ru"; }
+}
+
+function tr(key, params) {
+  return translator(voiceLanguage())(key, params);
 }
 
 async function transcribeNote(path, { message_id: messageId, chat }) {
@@ -1877,11 +1886,7 @@ async function waitForFinalizations() {
 async function reportInterruptedDispatches() {
   const interruptedIds = state.pendingDispatchUpdateIds.filter((updateId) => updateId < state.updateOffset);
   if (!interruptedIds.length) return;
-  const text = [
-    "Предыдущий процесс оборвался во время передачи Telegram-сообщения агенту.",
-    `Неопределённый результат у update: ${interruptedIds.join(", ")}.`,
-    "Автоматический повтор подавлен, чтобы не запустить задачу и её внешние эффекты дважды; проверьте результат и при необходимости повторите команду.",
-  ].join(" ");
+  const text = tr("codex.recover.dispatch", { ids: interruptedIds.join(", ") });
   try {
     await sendText(allowedUserId, text);
     state.pendingDispatchUpdateIds = state.pendingDispatchUpdateIds.filter(
@@ -1896,11 +1901,7 @@ async function reportInterruptedDispatches() {
 async function reportInterruptedScheduleDispatches() {
   if (!state.pendingScheduleDispatchIds.length) return;
   const dispatchIds = [...state.pendingScheduleDispatchIds];
-  const text = [
-    "Предыдущий процесс оборвался при запуске запланированного хода.",
-    `Неопределённый результат у schedule dispatch: ${dispatchIds.join(", ")}.`,
-    "Автоматический повтор подавлен суточным dedupe-lock; проверьте результат и при необходимости запустите задачу вручную.",
-  ].join(" ");
+  const text = tr("codex.recover.schedule", { ids: dispatchIds.join(", ") });
   try {
     await sendText(allowedUserId, text);
     state.pendingScheduleDispatchIds = state.pendingScheduleDispatchIds.filter(
@@ -1915,11 +1916,7 @@ async function reportInterruptedScheduleDispatches() {
 async function reportInterruptedFinalizations() {
   if (!state.finalizingTurnIds.length) return;
   const turnIds = [...state.finalizingTurnIds];
-  const text = [
-    "Предыдущий процесс оборвался во время доставки ответа.",
-    `Неопределённый результат у turn: ${turnIds.join(", ")}.`,
-    "Автоматический повтор файлов подавлен, чтобы не создать дубликаты.",
-  ].join(" ");
+  const text = tr("codex.recover.finalize", { ids: turnIds.join(", ") });
   try {
     await sendText(allowedUserId, text);
     state.finalizingTurnIds = state.finalizingTurnIds.filter((turnId) => !turnIds.includes(turnId));
@@ -1975,15 +1972,9 @@ function noteAuthFailure(error) {
 // Что делать при разлогине — одним понятным сообщением, а не сырой ошибкой.
 const BRIDGE_DIR = dirname(fileURLToPath(import.meta.url));
 const CODEX_CLI = `node "${join(BRIDGE_DIR, "node_modules", "@openai", "codex", "bin", "codex.js")}"`;
-const LOGIN_HELP_CONSOLE = `Вход в Codex истёк. Войдите заново в PowerShell: ${CODEX_CLI} logout; ${CODEX_CLI} login — откроется браузер. После входа напишите агенту что угодно.`;
-const LOGIN_HELP_TELEGRAM = [
-  "Не могу работать: истёк вход в аккаунт Codex (ChatGPT). Это не ошибка задачи, нужен повторный вход на компьютере.",
-  "",
-  "Что сделать на ПК, в PowerShell (откроется браузер, войдите тем же аккаунтом ChatGPT):",
-  `${CODEX_CLI} logout; ${CODEX_CLI} login`,
-  "",
-  "Потом напишите мне что угодно — продолжу.",
-].join("\n");
+// Человеку — кнопка панели «Подключить ChatGPT»: она одна на Windows, macOS и Linux. Раньше
+// здесь была команда для PowerShell, которой на Mac и Linux нет (16.12.2026).
+const LOGIN_HELP_CONSOLE = `Вход в Codex истёк. Нажмите «Подключить ChatGPT» в панели Liver или войдите в терминале: ${CODEX_CLI} login — откроется браузер. После входа напишите агенту что угодно.`;
 // Для строк консоли — только узнаваемые тексты разлогина: «401» встречается и в метках
 // времени, по нему прятали бы чужие ошибки.
 const AUTH_STDERR_PATTERNS = [/refresh token was revoked/i, /could not be refreshed/i, /sign in again/i, /invalid_jwt/i];
@@ -1992,11 +1983,11 @@ let lastLoginHelpAt = 0;
 
 /** Текст об ошибке для человека. Разлогин — инструкция (не чаще раза в 30 минут). */
 function errorForOwner(error) {
-  if (!isAuthFailure(error)) return `Ошибка Codex: ${safeErrorForTelegram(error)}`;
+  if (!isAuthFailure(error)) return tr("codex.error", { error: safeErrorForTelegram(error) });
   const now = Date.now();
-  if (now - lastLoginHelpAt < 30 * 60_000) return "Вход в Codex всё ещё не выполнен — инструкция в сообщении выше.";
+  if (now - lastLoginHelpAt < 30 * 60_000) return tr("codex.login.still");
   lastLoginHelpAt = now;
-  return LOGIN_HELP_TELEGRAM;
+  return tr("codex.login.telegram");
 }
 
 function delay(ms) {
