@@ -829,6 +829,50 @@ export function applyAlwaysLoadPatch(source) {
   return first ? { text: source, state: "no-anchor" } : { text, state: "patched" };
 }
 
+// --- Правка подписи и снятие реакции ---------------------------------------------
+// Как у моста Codex (16.12.2026, аудит движков): edit_message правит и подпись своего фото
+// или файла — editMessageText на ней отвечает «there is no text in the message to edit»;
+// react с пустым emoji снимает реакцию, а не шлёт пустую. Якоря — из исходного плагина.
+export const EDIT_MARK = "agent-console: edit v1";
+const EDIT_EDITS = [
+  [`        await bot.api.setMessageReaction(args.chat_id as string, Number(args.message_id), [
+          { type: 'emoji', emoji: args.emoji as ReactionTypeEmoji['emoji'] },
+        ])`, `        // ${EDIT_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+        await bot.api.setMessageReaction(args.chat_id as string, Number(args.message_id), args.emoji ? [
+          { type: 'emoji', emoji: args.emoji as ReactionTypeEmoji['emoji'] },
+        ] : [])`],
+  [`        const edited = await bot.api.editMessageText(
+          args.chat_id as string,
+          Number(args.message_id),
+          args.text as string,
+          ...(editParseMode ? [{ parse_mode: editParseMode }] : []),
+        )`, `        let edited: any
+        try {
+          edited = await bot.api.editMessageText(
+            args.chat_id as string,
+            Number(args.message_id),
+            args.text as string,
+            ...(editParseMode ? [{ parse_mode: editParseMode }] : []),
+          )
+        } catch (err) {
+          // Подпись к фото или файлу: текста у такого сообщения нет.
+          if (!/no text in the message/i.test(String((err as Error)?.message ?? err))) throw err
+          edited = await bot.api.editMessageCaption(args.chat_id as string, Number(args.message_id), { caption: args.text as string, ...(editParseMode ? { parse_mode: editParseMode } : {}) })
+        }`],
+];
+
+export function applyEditPatch(source) {
+  if (source.includes(EDIT_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of EDIT_EDITS) {
+    const parts = out.split(from.replaceAll("\n", eol));
+    if (parts.length !== 2) return { text: source, state: "no-anchor" };
+    out = parts.join(to.replaceAll("\n", eol));
+  }
+  return { text: out, state: "patched" };
+}
+
 // --- Альбом --------------------------------------------------------------------
 // Плагин слал каждую картинку отдельным сообщением: серию из 16 обложек агент склеивал
 // в коллаж, лишь бы не засыпать чат (14.11.2026, Художник «Тестовки»). Telegram умеет
@@ -1021,7 +1065,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -1046,12 +1090,14 @@ export function patchPluginServer(home) {
     const motion = applyMotionPatch(voice.text);
     const permission = applyPermissionPatch(motion.text);
     const chatlog = applyChatLogPatch(permission.text);
-    const loaded = applyAlwaysLoadPatch(chatlog.text);
+    const loaded0 = applyAlwaysLoadPatch(chatlog.text);
+    const edit = applyEditPatch(loaded0.text);
+    const loaded = { ...loaded0, text: edit.text };
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) writeFileAtomic(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}` };
   });
 }
 

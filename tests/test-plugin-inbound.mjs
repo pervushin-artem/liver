@@ -139,13 +139,13 @@ test("после обновления плагина новая версия д�
     };
     put("0.0.7");
     const states = () => patchPluginServer(home).map((r) => r.state);
-    const good = /^(?!.*no-anchor).*inbound (patched|updated|already), voice (patched|upgraded|already), motion (patched|already), permission (patched|updated|already), chat log (patched|already), always load (patched|already)$/;
+    const good = /^(?!.*no-anchor).*inbound (patched|updated|already), voice (patched|upgraded|already), motion (patched|already), permission (patched|updated|already), chat log (patched|already), always load (patched|already), edit (patched|already)$/;
     for (const state of states()) assert.match(state, good);
     put("0.0.8");
     const after = states();
     assert.equal(after.length, 2);
     for (const state of after) assert.match(state, good);
-    for (const state of states()) assert.match(state, /inbound already, voice already, motion already, permission already, chat log already, always load already$/);
+    for (const state of states()) assert.match(state, /inbound already, voice already, motion already, permission already, chat log already, always load already, edit already$/);
     for (const file of pluginServerFiles(home)) assert.ok(readFileSync(file, "utf8").includes(`${INBOUND_MARK} begin`));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

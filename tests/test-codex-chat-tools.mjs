@@ -145,3 +145,16 @@ test("возможности движков: у каждого есть или �
     }
   }
 });
+
+// Разметка у Codex — как у Claude (format: markdownv2), не разобралась — обычным текстом (16.12.2026).
+test("правка с разметкой: MarkdownV2, а при ошибке разбора — тот же текст обычным", () => withChat(async ({ calls, call }) => {
+  await call("TelegramEditMessage", { messageId: "2", text: "*жирно*", format: "markdownv2" });
+  assert.deepEqual(calls.at(-1), ["editMessageText", { chat_id: "42", message_id: 2, text: "*жирно*", parse_mode: "MarkdownV2" }]);
+  let first = true;
+  const telegram = async (method, payload) => { calls.push([method, payload]); if (first) { first = false; throw new Error("Telegram editMessageText failed: Bad Request: can't parse entities"); } };
+  await call("TelegramEditMessage", { messageId: "2", text: "a.b", format: "markdownv2" }, { telegram });
+  assert.deepEqual(calls.slice(-2).map(([, p]) => p.parse_mode ?? "plain"), ["MarkdownV2", "plain"]);
+  const bridge = readFileSync(fileURLToPath(new URL("../codex-bridge/bridge.mjs", import.meta.url)), "utf8");
+  assert.match(bridge, /required: \["message", "format", "files"\]/, "финальный ответ выбирает разметку");
+  assert.match(bridge, /can't parse entities[\s\S]{0,200}telegram\("sendMessage", payload\)/, "финальный ответ при ошибке разбора — текстом");
+}));

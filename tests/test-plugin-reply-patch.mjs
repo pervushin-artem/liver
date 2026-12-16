@@ -74,3 +74,18 @@ test("видео: якоря в установленном плагине нах
   assert.equal(applyVideoPatch(r.text).state, "already");
   assert.equal(applyVideoPatch("const x = 1\n").state, "no-anchor", "чужой файл не трогается");
 });
+
+// Правка подписи и снятие реакции — как у моста Codex (16.12.2026).
+import { applyEditPatch, EDIT_MARK } from "../console-core/plugin-reply-patch.mjs";
+test("правка: подпись своего фото правится editMessageCaption, пустой emoji снимает реакцию", { skip: installed && existsSync(installed) ? false : "плагин не установлен" }, () => {
+  const src = readFileSync(installed, "utf8");
+  const r = src.includes(EDIT_MARK) ? { state: "already", text: src } : applyEditPatch(src);
+  assert.ok(["patched", "already"].includes(r.state), r.state);
+  assert.match(r.text, /no text in the message[\s\S]{0,200}bot\.api\.editMessageCaption\(/);
+  assert.match(r.text, /args\.emoji \? \[[\s\S]{0,120}\] : \[\]\)/);
+  assert.equal(applyEditPatch(r.text).state, "already");
+  assert.equal(applyEditPatch("const x = 1\n").state, "no-anchor");
+  const router = readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8");
+  assert.match(router, /no text in the message[\s\S]{0,120}"editMessageCaption"/, "роутер — так же");
+  assert.match(router, /reaction: args\.emoji \? \[/, "роутер снимает реакцию пустым emoji");
+});

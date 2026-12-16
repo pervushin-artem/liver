@@ -200,6 +200,8 @@ const telegramResponseSchema = {
   type: "object",
   properties: {
     message: { type: "string", description: "Текст финального ответа оператору в Telegram." },
+    // Разметка — как у reply агентов Claude (format: markdownv2). Не разобралась — уходит текстом.
+    format: { type: "string", enum: ["text", "markdownv2"], description: "text — обычный текст; markdownv2 — разметка Telegram MarkdownV2 (жирный, курсив, ссылки, код): спецсимволы _*[]()~`>#+-=|{}.! вне разметки экранируй обратной косой чертой." },
     files: {
       type: "array",
       description: "Абсолютные пути локальных файлов, которые нужно реально загрузить в Telegram.",
@@ -207,7 +209,7 @@ const telegramResponseSchema = {
       maxItems: 10,
     },
   },
-  required: ["message", "files"],
+  required: ["message", "format", "files"],
   additionalProperties: false,
 };
 
@@ -1100,21 +1102,23 @@ async function finalizeTurn(context, turn) {
     context.uncertainDeliveryFiles,
     context.id,
   );
-  let text = response.message || (
+  let text = response.message || tr(
     delivery.sent || hadMidTurnDeliveries
-      ? "Файл отправлен."
+      ? "codex.final.file_sent"
       : delivery.skipped && !delivery.errors.length
-        ? "Этот файл уже был отправлен — повторно не отправляю."
-        : "Codex завершил задачу без текстового ответа."
+        ? "codex.final.file_already"
+        : "codex.final.empty",
   );
-
+  // Предупреждение моста — отдельным сообщением: в разметке агента оно бы её сломало.
+  let warning = "";
   if (delivery.errors.length) {
-    text += `\n\n⚠️ Не удалось отправить ${delivery.errors.length} вложение(я): ${delivery.errors.join("; ")}`;
+    warning = tr("codex.final.files_failed", { count: delivery.errors.length, errors: delivery.errors.join("; ") });
   } else if (!delivery.sent && !delivery.skipped && !hadMidTurnDeliveries && claimsAttachment(text)) {
-    text += "\n\n⚠️ Файл не был передан Telegram-мосту, поэтому вложение фактически не отправлено.";
+    warning = tr("codex.final.not_attached");
   }
 
-  await sendLongText(context.chatId, text, context.replyTo);
+  await sendLongText(context.chatId, text, context.replyTo, { format: response.message ? response.format : "text" });
+  if (warning) await sendLongText(context.chatId, warning);
   console.log(
     `[Telegram] Ответ отправлен${delivery.sent ? `; новых файлов: ${delivery.sent}` : ""}${delivery.skipped ? `; уже доставлено: ${delivery.skipped}` : ""}.`,
   );
@@ -1660,6 +1664,7 @@ function parseCodexResponse(rawResponse) {
     if (typeof parsed?.message !== "string" || !Array.isArray(parsed?.files)) return fallback;
     return {
       message: parsed.message.trim(),
+      format: parsed.format === "markdownv2" ? "markdownv2" : "text",
       files: parsed.files.filter((path) => typeof path === "string" && path.trim()).map((path) => path.trim()),
     };
   } catch {
@@ -1690,17 +1695,25 @@ function mimeTypeFor(filePath) {
   }[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 }
 
-async function sendText(chatId, text, replyTo) {
+async function sendText(chatId, text, replyTo, { format = "text" } = {}) {
   const payload = { chat_id: chatId, text };
   const replyMessageId = telegramReplyMessageId(replyTo);
   if (replyMessageId) payload.reply_parameters = { message_id: replyMessageId };
-  return telegram("sendMessage", payload);
+  if (format !== "markdownv2") return telegram("sendMessage", payload);
+  try {
+    return await telegram("sendMessage", { ...payload, parse_mode: "MarkdownV2" });
+  } catch (error) {
+    // Разметка не разобралась — тот же текст обычным: ответ важнее оформления.
+    if (!/can't parse entities/i.test(String(error?.message ?? error))) throw error;
+    console.warn(`[Telegram] MarkdownV2 не разобрался, отправляю текстом: ${error.message}`);
+    return telegram("sendMessage", payload);
+  }
 }
 
-async function sendLongText(chatId, text, replyTo = null) {
+async function sendLongText(chatId, text, replyTo = null, options = {}) {
   let first = true;
   for (const chunk of splitText(text, 3900)) {
-    await sendText(chatId, chunk, first ? replyTo : null);
+    await sendText(chatId, chunk, first ? replyTo : null, options);
     first = false;
   }
 }

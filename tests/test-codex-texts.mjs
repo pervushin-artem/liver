@@ -13,7 +13,7 @@ test("каждый текст tr(...) моста есть по-русски и �
   assert.ok(keys.length >= 15, `текстов мало: ${keys.length}`);
   for (const key of keys) {
     for (const lang of ["ru", "en"]) {
-      const text = translator(lang)(key, { error: "E", ids: "1", model: "m", effort: "e", sandbox: "s", network: "n", approvals: "a", busy: "b", queued: 0, thread: "t" });
+      const text = translator(lang)(key, { error: "E", ids: "1", count: 2, errors: "x", model: "m", effort: "e", sandbox: "s", network: "n", approvals: "a", busy: "b", queued: 0, thread: "t" });
       assert.ok(text && text !== key && !/\{\w+\}/.test(text), `${lang}: ${key} → ${text}`);
     }
   }

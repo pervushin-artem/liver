@@ -27,5 +27,10 @@
   "codex.recover.finalize": "The agent's previous run broke off while sending an answer ({ids}). Files were not sent again, to avoid duplicates.",
   "codex.login.telegram": "I can't work: the sign-in to the Codex (ChatGPT) account has expired. This is not a problem with the task.\n\nOpen the Liver panel and press \"Connect ChatGPT\": a sign-in opens in the browser, sign in with the same account.\n\nThen send me anything and I will continue.",
   "codex.login.still": "Codex is still not signed in. The message above says what to do.",
-  "codex.error": "Codex error: {error}"
+  "codex.error": "Codex error: {error}",
+  "codex.final.file_sent": "File sent.",
+  "codex.final.file_already": "This file was already sent, not sending it again.",
+  "codex.final.empty": "Codex finished the task without a text answer.",
+  "codex.final.files_failed": "⚠️ Could not send attachments ({count}): {errors}",
+  "codex.final.not_attached": "⚠️ The file was not handed to the Telegram bridge, so it was not actually sent."
 }

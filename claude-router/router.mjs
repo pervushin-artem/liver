@@ -450,14 +450,20 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       case "react": {
         if (!c.turnAnswerable) return { error: "в этом ходе нет сообщений, адресованных тебе" };
         if (!ownMessage(args.message_id)) return { error: "message_id — не сообщение этого чата" };
-        await tg.call("setMessageReaction", { chat_id: chat.chatId, message_id: Number(args.message_id), reaction: [{ type: "emoji", emoji: String(args.emoji ?? "") }] });
+        await tg.call("setMessageReaction", { chat_id: chat.chatId, message_id: Number(args.message_id), reaction: args.emoji ? [{ type: "emoji", emoji: String(args.emoji) }] : [] });
         c.turnDelivered = true;
         return { text: "reacted" };
       }
       case "edit_message": {
         if (!ownMessage(args.message_id)) return { error: "message_id — не сообщение этого чата" };
         const parseMode = args.format === "markdownv2" ? "MarkdownV2" : undefined;
-        const r = await tg.call("editMessageText", { chat_id: chat.chatId, message_id: Number(args.message_id), text: String(args.text ?? ""), ...(parseMode ? { parse_mode: parseMode } : {}) });
+        const target = { chat_id: chat.chatId, message_id: Number(args.message_id), ...(parseMode ? { parse_mode: parseMode } : {}) };
+        let r;
+        try { r = await tg.call("editMessageText", { ...target, text: String(args.text ?? "") }); } catch (err) {
+          // Подпись к фото или файлу: текста у такого сообщения нет (как у моста Codex).
+          if (!/no text in the message/i.test(String(err?.message ?? err))) throw err;
+          r = await tg.call("editMessageCaption", { ...target, caption: String(args.text ?? "") });
+        }
         c.turnDelivered = true;
         return { text: `edited (id: ${typeof r === "object" ? r.message_id : args.message_id})` };
       }

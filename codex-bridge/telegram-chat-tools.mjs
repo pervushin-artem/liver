@@ -29,6 +29,7 @@ export const TELEGRAM_EDIT_TOOL = Object.freeze({
     properties: {
       messageId: { type: "string", description: "Номер своего сообщения: его показывает TelegramChatHistory." },
       text: { type: "string", minLength: 1, maxLength: 4096 },
+      format: { type: "string", enum: ["text", "markdownv2"], description: "markdownv2 — разметка Telegram MarkdownV2, как в финальном ответе; по умолчанию обычный текст." },
     },
     required: ["messageId", "text"],
     additionalProperties: false,
@@ -77,9 +78,17 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
   if (!known?.mine) throw new Error("messageId — не твоё сообщение в этом чате");
   const text = String(args.text ?? "").trim();
   if (!text) throw new Error("text пустой");
-  if (known.media) {
-    if (text.length > 1024) throw new Error("подпись к файлу — до 1024 знаков");
-    await telegram("editMessageCaption", { chat_id: chatId, message_id: id, caption: text });
-  } else await telegram("editMessageText", { chat_id: chatId, message_id: id, text });
+  if (known.media && text.length > 1024) throw new Error("подпись к файлу — до 1024 знаков");
+  const edit = (parse) => (known.media
+    ? telegram("editMessageCaption", { chat_id: chatId, message_id: id, caption: text, ...parse })
+    : telegram("editMessageText", { chat_id: chatId, message_id: id, text, ...parse }));
+  if (args.format !== "markdownv2") await edit({});
+  else {
+    // Разметка не разобралась — тот же текст обычным, как у финального ответа.
+    try { await edit({ parse_mode: "MarkdownV2" }); } catch (error) {
+      if (!/can't parse entities/i.test(String(error?.message ?? error))) throw error;
+      await edit({});
+    }
+  }
   return `сообщение #${id} изменено`;
 }

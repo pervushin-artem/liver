@@ -10,7 +10,10 @@ const start = source.indexOf("async function finalizeTurn");
 const end = source.indexOf("async function buildCodexInput", start);
 if (start < 0 || end < 0) throw new Error("finalizeTurn block not found");
 
+const i18nUrl = new URL("../console-core/i18n.mjs", import.meta.url).href;
 const harness = `
+const { translator } = await import(${JSON.stringify(i18nUrl)});
+const tr = (key, params) => translator("ru")(key, params);
 let deliveredArgs = null;
 let nextDelivery = { sent: 0, skipped: 0, uncertain: 0, errors: [] };
 const texts = [];
@@ -101,7 +104,7 @@ console.log("Неопределённая доставка:");
   });
   await module.finalizeTurn(current, { id: "turn-3", status: "completed" });
   check("карта uncertain передана финальному дедупликатору", module.getDeliveredArgs()?.[5] === uncertain);
-  check("оператор получает точную причину suppression", module.texts[0]?.text?.includes("автоматический повтор подавлен"));
+  check("оператор получает точную причину suppression", module.texts.map((t) => t.text).join("\n").includes("автоматический повтор подавлен"));
 }
 
 console.log("Skipped не является ACK при ошибке:");
@@ -120,7 +123,7 @@ console.log("Skipped не является ACK при ошибке:");
     "dedupe-skip после ошибки не порождает ложное «Файл отправлен»",
     !module.texts[0]?.text?.startsWith("Файл отправлен."),
   );
-  check("точная ошибка осталась в ответе", module.texts[0]?.text?.includes("Bad Request"));
+  check("точная ошибка осталась в ответе", module.texts.map((t) => t.text).join("\n").includes("Bad Request"));
 }
 
 console.log("");
