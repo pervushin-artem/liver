@@ -285,6 +285,21 @@ export function forwardSummary(message) {
   return message?.forward_origin ? originName(message.forward_origin) : "";
 }
 
+/**
+ * Кто пишет, одной строкой — для движка, которому Telegram не передаёт это полями (мост Codex).
+ * Claude получает то же полями: user и user_id у плагина, user, userId и fromOwner у роутера.
+ * Без этого агент не отличал владельца от гостя (16.12.2026). Владелец — id из 2FA; не задан —
+ * о владельце ничего не сказано. Имя — без скобок и переводов строки: подделать строку нельзя.
+ */
+export function senderLine(message, ownerId = "") {
+  const from = message?.from;
+  if (!from?.id) return "";
+  const raw = from.username ? `@${from.username}` : [from.first_name, from.last_name].filter(Boolean).join(" ");
+  const name = String(raw ?? "").replace(/[\[\]\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 64);
+  const owner = ownerId ? (String(from.id) === String(ownerId) ? ", владелец" : ", не владелец") : "";
+  return `[пишет ${name ? `${name}, ` : ""}id ${from.id}${owner}]`;
+}
+
 /** Сообщение явно ко всем: «агенты», «все», «оба»… — продолжение разговора его не перехватывает. */
 export const EVERYONE_RE = /(?<![\p{L}])(все|всем|всех|оба|обоим|обоих|агенты|агентам|агентов|боты|ботам|ботов|ребята|народ|everyone|everybody|guys)(?![\p{L}])/iu;
 

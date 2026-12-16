@@ -53,12 +53,14 @@ test("настоящий плагин со всеми правками разб�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("голосовые: вставка v1 обновляется до v2 — тот же смысл, что у роутера и моста Codex", async () => {
+test("голосовые: вставка v1 обновляется до нынешней — тот же смысл, язык и срок, что у роутера и моста Codex", async () => {
   const { voiceNote } = await import("../codex-bridge/voice-transcriber.mjs");
   for (const eol of ["\n", "\r\n"]) {
     const fresh = applyVoicePatch(SYNTHETIC.replaceAll("\n", eol)).text;
     // Вставка v1 — нынешняя с прежними строками, как её оставила прошлая версия панели.
     const v1 = fresh.replace(VOICE_MARK, "agent-console: voice v1")
+      .replace(/'--language', \/\^\[a-z\]\{2,3\}\$\/\.test\([^\]]*\? String\(process\.env\.AGENT_CONSOLE_LANG\) : 'ru'\]/, "'--language', 'ru']")
+      .replace("timeout: 600000,", "timeout: 180000,")
       .replace(/    \} catch \(e\) \{ return path \? \{ path, text: '', error:[^\r\n]*/, () => "    } catch { return path ? { path, text: '' } : undefined }")
       .replace(/  if \(agentConsoleVoice\) text = text \+[^\r\n]*/, () => "  if (agentConsoleVoice) text = text + (agentConsoleVoice.text ? '\\n\\n[расшифровка голосового, сделана на этом компьютере]\\n' + agentConsoleVoice.text : '\\n\\n[расшифровать не вышло]') + '\\n[файл: ' + agentConsoleVoice.path + ']'");
     assert.notEqual(v1, fresh);
@@ -85,7 +87,17 @@ test("вставка новее, чем знает панель, — файл н
     const body = "// agent-console: voice v9 (будущая версия)\nconst x = 1\n";
     writeFileSync(file, body);
     const [result] = patchPluginServer(home);
-    assert.match(result.state, /^newer: .*voice v2/);
+    assert.match(result.state, /^newer: .*voice v3/);
     assert.equal(readFileSync(file, "utf8"), body, "файл не тронут");
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("голосовые v3: язык панели и 10 минут, как у роутера и моста Codex", async () => {
+  const { TIMEOUT_MS } = await import("../codex-bridge/voice-transcriber.mjs");
+  const text = applyVoicePatch(SYNTHETIC).text;
+  assert.match(text, /'--language', \/\^\[a-z\]\{2,3\}\$\/\.test\(process\.env\.AGENT_CONSOLE_LANG \?\? ''\)/);
+  assert.ok(text.includes(`timeout: ${TIMEOUT_MS},`), "срок тот же, что у моста");
+  const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  assert.match(bridge, /transcribeVoice\(path, \{ python, language: voiceLanguage\(\) \}\)/, "мост Codex — на языке панели");
+  assert.match(bridge, /process\.env\.AGENT_CONSOLE_PYTHON/, "мост Codex понимает общий выбор Python");
 });

@@ -144,20 +144,29 @@ export function applyCaptionPatch(source) {
 // AGENT_CONSOLE_VOICE_SCRIPT и AGENT_CONSOLE_PYTHON; нет скрипта — всё как раньше. Не
 // вышло (нет faster-whisper, тишина, 3 минуты) — сообщение уходит без расшифровки, с
 // путём к файлу, если он скачался.
-export const VOICE_MARK = "agent-console: voice v2";
+// v3 (16.12.2026): язык расшифровки — язык панели (AGENT_CONSOLE_LANG), как у роутера и моста
+// Codex, а не всегда русский; срок — 10 минут, как у них: 3 минуты не хватало длинному
+// голосовому и тому, что ждёт очереди к общей на компьютер расшифровке.
+export const VOICE_MARK = "agent-console: voice v3";
+const VOICE_V2_MARK = "agent-console: voice v2";
 const VOICE_V1_MARK = "agent-console: voice v1";
 // v2 (03.12.2026): текст для агента — тот же, что у роутера и моста Codex (voiceNote в
 // codex-bridge/voice-transcriber.mjs): что это голосовое, что расшифровка автоматическая и
 // может ошибаться, путь к файлу; при сбое — причина. Вставка v1 обновляется заменой строк.
+const VOICE_V2_TO_V3 = [
+  [VOICE_V2_MARK, VOICE_MARK],
+  ["execFile(python, [script, path!, '--language', 'ru'],", "execFile(python, [script, path!, '--language', /^[a-z]{2,3}$/.test(process.env.AGENT_CONSOLE_LANG ?? '') ? String(process.env.AGENT_CONSOLE_LANG) : 'ru'],"],
+  ["        { timeout: 180000, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } }", "        { timeout: 600000, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } }"],
+];
 const VOICE_V1_TO_V2 = [
-  [VOICE_V1_MARK, VOICE_MARK],
+  [VOICE_V1_MARK, VOICE_V2_MARK],
   [`    } catch { return path ? { path, text: '' } : undefined }`, `    } catch (e) { return path ? { path, text: '', error: String((e as Error)?.message ?? e).split('\\n')[0].slice(0, 200) } : undefined }`],
   [`  if (agentConsoleVoice) text = text + (agentConsoleVoice.text ? '\\n\\n[расшифровка голосового, сделана на этом компьютере]\\n' + agentConsoleVoice.text : '\\n\\n[расшифровать не вышло]') + '\\n[файл: ' + agentConsoleVoice.path + ']'`, `  if (agentConsoleVoice) text = text + '\\n\\n' + (agentConsoleVoice.text ? '[голосовое сообщение — ниже расшифровка, сделанная на этом компьютере автоматически: в словах, именах и числах она может ошибаться. Если что-то неясно или важно, переслушай файл или уточни у отправителя. Файл: ' + agentConsoleVoice.path + ']\\n' + agentConsoleVoice.text : '[голосовое сообщение — расшифровать не вышло' + (agentConsoleVoice.error ? ' (' + agentConsoleVoice.error + ')' : '') + '. Послушай его другим способом или попроси отправителя написать текстом. Файл: ' + agentConsoleVoice.path + ']')`],
 ];
 const VOICE_EDITS = [
   ["  const imagePath = downloadImage ? await downloadImage() : undefined\n",
     `  const imagePath = downloadImage ? await downloadImage() : undefined
-  // ${VOICE_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+  // ${VOICE_V2_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
   const agentConsoleVoice = await (async () => {
     const script = process.env.AGENT_CONSOLE_VOICE_SCRIPT
     if (!script || !attachment || !['voice', 'audio', 'video_note'].includes(attachment.kind)) return undefined
@@ -186,24 +195,19 @@ const VOICE_EDITS = [
 /** Расшифровка голосовых: якорь один и только один, иначе файл не трогается. */
 export function applyVoicePatch(source) {
   if (source.includes(VOICE_MARK)) return { text: source, state: "already" };
-  if (source.includes(VOICE_V1_MARK)) {
-    let out = source;
-    for (const [from, to] of VOICE_V1_TO_V2) {
-      const at = out.indexOf(from);
-      if (at < 0 || out.indexOf(from, at + 1) >= 0) return { text: source, state: "no-anchor" };
-      out = out.slice(0, at) + to + out.slice(at + from.length);
-    }
-    return { text: out, state: "upgraded" };
-  }
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const steps = source.includes(VOICE_V1_MARK) ? [VOICE_V1_TO_V2, VOICE_V2_TO_V3]
+    : source.includes(VOICE_V2_MARK) ? [VOICE_V2_TO_V3] : [VOICE_EDITS, VOICE_V2_TO_V3];
   let out = source;
-  for (const [from, to] of VOICE_EDITS) {
-    const a = from.replaceAll("\n", eol);
-    const at = out.indexOf(a);
-    if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
-    out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
+  for (const edits of steps) {
+    for (const [from, to] of edits) {
+      const a = from.replaceAll("\n", eol);
+      const at = out.indexOf(a);
+      if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
+      out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
+    }
   }
-  return { text: out, state: "patched" };
+  return { text: out, state: steps[0] === VOICE_EDITS ? "patched" : "upgraded" };
 }
 
 // --- Ролики: лист кадров и сам файл ----------------------------------------------

@@ -89,6 +89,10 @@ const check = (name, condition) => {
   }
 };
 
+// Вырезанный кусок получает translator от обвязки, и пропавший импорт в самом мосте тест не
+// видел: новые указания роняли бы мост (16.12.2026).
+check("мост импортирует translator и readLanguage", /^import \{[^}]*\btranslator\b[^}]*\} from "\.\.\/console-core\/i18n\.mjs";$/m.test(source) && /\breadLanguage\b[^}]*\} from "\.\.\/console-core\/i18n\.mjs"/.test(source));
+
 const answers = {
   "thread/resume": { thread: { id: "resumed" } },
   "thread/inject_items": {},
