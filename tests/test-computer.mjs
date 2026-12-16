@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { spawnSync } from "node:child_process";
 
-import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, MAC_HOLD_BUTTON_TEXT, MAC_HOLD_KEYS_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
+import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
 import { addAgent, addProject, emptyConfig, saveConfig } from "../console-core/config.mjs";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));
@@ -377,7 +377,10 @@ test("Linux: окна через xdotool — с размером и заголо
     return "";
   };
   const { windows } = await linuxDriver({ env: { DISPLAY: ":0" }, exec }).call({ op: "windows" });
-  assert.deepEqual(windows, [{ id: "101", title: "Терминал", app: "", x: 10, y: 20, w: 800, h: 600 }]);
+  assert.deepEqual(windows, [{ id: "101", title: "Терминал", app: "", x: 10, y: 20, w: 800, h: 600 }], "нет номера процесса — программа пустая");
+  const withPid = async (bin, args) => (args[0] === "getwindowpid" ? "4321\n" : exec(bin, args));
+  const named = await linuxDriver({ env: { DISPLAY: ":0" }, exec: withPid, readComm: (pid) => (pid === 4321 ? "gnome-terminal-\n" : "") }).call({ op: "windows" });
+  assert.equal(named.windows[0].app, "gnome-terminal-", "программа окна — как на Windows и Mac");
 });
 
 test("снимки — в своей папке с неугадываемым именем; закрыл — папки нет", async () => {
@@ -414,7 +417,7 @@ test("список инструментов один на всех: описан
   assert.deepEqual(COMPUTER_TOOL_DEFS.map((t) => t.name), COMPUTER_TOOLS);
   for (const name of ["computer_move_by", "computer_hold", "computer_release", "computer_sequence"]) assert.ok(COMPUTER_TOOLS.includes(name), name);
   for (const platform of ["win32", "linux", "darwin"]) assert.match(computerInstructions(platform), /computer_hold[\s\S]*computer_release[\s\S]*computer_move_by[\s\S]*computer_sequence/);
-  assert.match(computerInstructions("darwin"), /На Mac зажать можно только/);
+  assert.doesNotMatch(computerInstructions("darwin"), /зажать можно только/, "на Mac держится всё, как на других системах");
   assert.doesNotMatch(computerInstructions("win32"), /На Mac/);
 });
 
@@ -597,14 +600,16 @@ test("Linux: держать клавиши и кнопку — keydown/mousedown
   assert.deepEqual(calls.at(-1), ["xdotool", "keyup", "b", "keyup", "a"], "в обратном порядке");
 });
 
-test("macOS: держать модификаторы и левую кнопку можно, обычную клавишу и правую кнопку — понятный отказ; сдвиг относительный", async () => {
+test("macOS: держать можно любые клавиши и кнопки — модификаторы и левая через cliclick, остальное CoreGraphics; сдвиг относительный", async () => {
   const calls = [];
   const exec = async (bin, args) => { calls.push([bin, ...args]); return ""; };
   const mac = macDriver({ exec });
-  await assert.rejects(mac.call({ op: "down", keys: ["w"] }), (e) => e.message === MAC_HOLD_KEYS_TEXT);
-  await assert.rejects(mac.call({ op: "down", button: "right" }), (e) => e.message === MAC_HOLD_BUTTON_TEXT);
-  assert.equal(calls.length, 0);
-  assert.deepEqual(await mac.call({ op: "down", keys: ["shift", "cmd"], button: "left" }), { heldKeys: ["shift", "cmd"], heldButtons: ["left"] });
+  const posted = () => JSON.parse(calls.at(-1).at(-1));
+  assert.deepEqual(await mac.call({ op: "down", keys: ["w"], button: "right" }), { heldKeys: ["w"], heldButtons: ["right"] });
+  assert.deepEqual(calls.at(-1).slice(0, 4), ["osascript", "-l", "JavaScript", "-e"]);
+  assert.deepEqual(posted(), [{ t: "key", code: MAC_KEYCODES.w, down: true }, { t: "mouse", type: 3, button: 1 }]);
+  await assert.rejects(mac.call({ op: "down", keys: ["щ"] }), /неизвестная клавиша/);
+  assert.deepEqual(await mac.call({ op: "down", keys: ["shift", "cmd"], button: "left" }), { heldKeys: ["w", "shift", "cmd"], heldButtons: ["right", "left"] });
   assert.deepEqual(calls.at(-1), ["cliclick", "kd:shift,cmd", "dd:."]);
   await mac.call({ op: "moveBy", steps: [5, -3, 5, -3], stepMs: 10 });
   assert.deepEqual(calls.at(-1), ["cliclick", "-w", "10", "dm:+5,-3", "dm:+5,-3"], "с зажатой левой — перетаскивание");
@@ -612,8 +617,46 @@ test("macOS: держать модификаторы и левую кнопку 
   assert.deepEqual(calls.at(-1), ["cliclick", "du:."]);
   await mac.call({ op: "moveBy", steps: [-7, 0], stepMs: 0 });
   assert.deepEqual(calls.at(-1), ["cliclick", "m:-7,+0"]);
+  calls.length = 0;
   mac.close();
-  assert.deepEqual(calls.at(-1), ["cliclick", "ku:cmd,shift"]);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(JSON.parse(calls[0].at(-1)), [{ t: "key", code: MAC_KEYCODES.w, down: false }, { t: "mouse", type: 4, button: 1 }], "отпускается всё");
+  assert.deepEqual(calls[1], ["cliclick", "ku:cmd,shift"]);
+});
+
+test("macOS: прокрутка колесом, все мониторы и понятные отказы без разрешений", async () => {
+  const calls = [];
+  let info = { screens: [{ x: 0, y: 0, w: 1440, h: 900, primary: true }, { x: 1440, y: -200, w: 1920, h: 1080, primary: false }], cx: 10, cy: 20, ax: true, rec: true };
+  const exec = async (bin, args) => { calls.push([bin, ...args]); return bin === "osascript" && args.at(-1) === '"info"' ? JSON.stringify(info) : ""; };
+  const mac = macDriver({ exec });
+  assert.deepEqual(await mac.call({ op: "screens" }), { screens: info.screens, cx: 10, cy: 20 });
+  await mac.call({ op: "scroll", x: 50, y: 60, clicks: 3, mods: ["shift"] });
+  assert.deepEqual(calls.at(-2), ["cliclick", "m:50,60"], "мышь к точке без зажатых клавиш");
+  assert.deepEqual(JSON.parse(calls.at(-1).at(-1)), Array(3).fill({ t: "scroll", dy: -1, dx: 0, flags: 0x20000 }), "вниз — отрицательные щелчки, shift — флагом");
+  await mac.call({ op: "scroll", x: 50, y: 60, clicks: -2 });
+  assert.deepEqual(JSON.parse(calls.at(-1).at(-1)), Array(2).fill({ t: "scroll", dy: 1, dx: 0 }));
+  info = { ...info, ax: false, rec: false };
+  await mac.call({ op: "screens" });
+  await assert.rejects(mac.call({ op: "screenshot", x: 0, y: 0, w: 10, h: 10, ow: 10, oh: 10, path: "/tmp/x.png" }), (e) => e.message === MAC_SCREEN_TEXT);
+  await assert.rejects(mac.call({ op: "click", x: 1, y: 1, button: "left", count: 1 }), (e) => e.message === MAC_ACCESS_TEXT);
+  await assert.rejects(mac.call({ op: "keys", keys: ["a"] }), (e) => e.message === MAC_ACCESS_TEXT);
+  assert.match(MAC_ACCESS_TEXT, /Универсальный доступ/);
+  assert.match(MAC_SCREEN_TEXT, /Запись экрана/);
+});
+
+test("macOS: сценарий CoreGraphics разбирается и зовёт только нужные функции", { skip: process.platform === "darwin" ? false : "проверка исполнением — на macOS" }, async () => {
+  const { execFileSync } = await import("node:child_process");
+  // «info» на настоящем Mac: мониторы и курсор читаются, разрешения — булевы.
+  const info = JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, '"info"'], { encoding: "utf8" }));
+  assert.ok(info.screens.length >= 1 && info.screens[0].primary && info.screens[0].w > 0, JSON.stringify(info));
+  assert.equal(typeof info.ax, "boolean");
+  assert.equal(typeof info.rec, "boolean");
+  // Пустой список событий — сценарий целиком разобран, функции CoreGraphics найдены.
+  assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, "[]"], { encoding: "utf8" }).trim(), "ok");
+  for (const fn of ["CGEventCreateScrollWheelEvent2", "CGEventCreateKeyboardEvent", "CGEventCreateMouseEvent", "CGEventPost", "CGEventSetFlags"]) {
+    const probe = `ObjC.import("CoreGraphics"); typeof $.${fn}`;
+    assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", probe], { encoding: "utf8" }).trim(), "function", fn);
+  }
 });
 
 /** Драйвер с курсором и зажатым, как настоящий: ответы сообщают heldKeys/heldButtons. */
