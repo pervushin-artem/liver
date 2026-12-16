@@ -32,9 +32,16 @@ function Get-AgentTimerHooks([string]$AgentId, [string]$RepoRoot, [string]$Conso
         rewakeMessage = 'Панель агентов — сработал таймер:'
         rewakeSummary = 'таймер панели'
     }
+    # Второй хук Stop: ход кончился без ответа в Telegram — одно напоминание
+    # (console-core\reply-check.mjs; то же у лаунчера Linux и macOS, agent-session.mjs).
+    $replyCheck = [ordered]@{
+        type    = 'command'
+        command = ('node "{0}" --home "{1}"' -f (ConvertTo-HookPath (Join-Path $RepoRoot 'console-core\reply-check.mjs')), (ConvertTo-HookPath $ConsoleHome))
+        timeout = 30
+    }
     return [ordered]@{
         SessionStart = @([ordered]@{ hooks = @($hook) })
-        Stop         = @([ordered]@{ hooks = @($hook) })
+        Stop         = @([ordered]@{ hooks = @($hook, $replyCheck) })
     }
 }
 

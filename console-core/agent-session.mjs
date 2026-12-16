@@ -94,6 +94,7 @@ export function claudeSessionSettings(config, agentId, { env = process.env, plat
       deny,
     },
     statusLine: { type: "command", command: nodeCommand("usage-statusline.mjs", home, platform, forAgent) },
-    hooks: { SessionStart: [{ hooks: [hook] }], Stop: [{ hooks: [hook] }] },
+    // Второй хук Stop: ход кончился без ответа в Telegram — одно напоминание (reply-check.mjs).
+    hooks: { SessionStart: [{ hooks: [hook] }], Stop: [{ hooks: [hook, { type: "command", command: nodeCommand("reply-check.mjs", home, platform), timeout: 30 }] }] },
   };
 }

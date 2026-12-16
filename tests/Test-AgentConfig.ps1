@@ -349,6 +349,11 @@ $claudeBots = @(
         Assert-True "таймеры: хук $eventName зовёт слушателя своего агента" ($hook.command -like '*timer-listener.mjs" --agent alpha-dev --home *')
         Assert-True "таймеры: потолок хука меньше 2^31 мс" (([double]$hook.timeout * 1000) -lt [Math]::Pow(2, 31))
     }
+    # Второй хук Stop — напоминание ответить в Telegram, тот же у лаунчера на Node.
+    $replyCheck = @($sessionSettings.hooks.Stop)[0].hooks[1]
+    Assert-True 'ответ: второй хук Stop — reply-check без asyncRewake' (($replyCheck.command -like '*reply-check.mjs" --home *') -and -not $replyCheck.asyncRewake)
+    $replyScript = [regex]::Match($replyCheck.command, '^node "([^"]+)"').Groups[1].Value
+    Assert-True 'ответ: скрипт напоминания существует' (Test-Path -LiteralPath $replyScript)
     $timerCommand = Get-AgentTimerCommand $repoRoot (Get-AgentConsoleHome)
     # Путь в команде и в хуке — настоящий файл: разрешение и инструкция на
     # несуществующий скрипт выглядели бы рабочими, а агент получал бы «нет файла»

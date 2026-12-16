@@ -86,7 +86,11 @@ test("настройки Claude: запреты, ровно нужные раз�
     assert.ok(hook.timeout * 1000 < 2 ** 31);
     assert.match(hook.command, / --agent a-bot --home /);
   }
-  for (const command of [settings.hooks.Stop[0].hooks[0].command, settings.statusLine.command, usageCommand(), timerCommand()]) {
+  // Второй хук Stop — напоминание ответить в Telegram (reply-check.mjs), без asyncRewake: ход ждёт его решения.
+  const replyCheck = settings.hooks.Stop[0].hooks[1];
+  assert.match(replyCheck.command, /reply-check\.mjs/);
+  assert.equal(replyCheck.asyncRewake, undefined);
+  for (const command of [settings.hooks.Stop[0].hooks[0].command, replyCheck.command, settings.statusLine.command, usageCommand(), timerCommand()]) {
     const script = /^node (["'])(.+?)\1/.exec(command)[2];
     assert.ok(existsSync(script), `команда указывает на существующий файл: ${script}`);
   }
