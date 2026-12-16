@@ -69,7 +69,8 @@ Download the file for your system and open it. Everything Liver needs is inside.
 | Windows 10/11 | [Liver-Setup-Windows.exe](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Setup-Windows.exe) |
 | Mac with Apple silicon (M1 and newer) | [Liver-Mac-Apple.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Apple.pkg) |
 | Mac with Intel | [Liver-Mac-Intel.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Intel.pkg) |
-| Ubuntu, Debian and relatives (x64) | [Liver-Linux.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux.deb) |
+| Ubuntu, Debian and relatives (x64: most PCs and laptops) | [Liver-Linux.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux.deb) |
+| Ubuntu, Debian and relatives (ARM: Raspberry Pi 4 and 5, ARM laptops and servers) | [Liver-Linux-ARM.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux-ARM.deb) |
 
 You also need a Claude or ChatGPT subscription and one Telegram bot per agent (free, from
 `@BotFather`). Liver connects to Claude or ChatGPT with the **Connect** button: for Claude it

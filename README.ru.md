@@ -70,7 +70,8 @@ Telegram**. Каждый агент — это бот: вы пишете или 
 | Windows 10/11 | [Liver-Setup-Windows.exe](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Setup-Windows.exe) |
 | Mac на Apple (M1 и новее) | [Liver-Mac-Apple.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Apple.pkg) |
 | Mac на Intel | [Liver-Mac-Intel.pkg](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Mac-Intel.pkg) |
-| Ubuntu, Debian и похожие (x64) | [Liver-Linux.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux.deb) |
+| Ubuntu, Debian и похожие (x64: большинство компьютеров и ноутбуков) | [Liver-Linux.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux.deb) |
+| Ubuntu, Debian и похожие (ARM: Raspberry Pi 4 и 5, ARM-ноутбуки и серверы) | [Liver-Linux-ARM.deb](https://github.com/pervushin-artem/liver/releases/latest/download/Liver-Linux-ARM.deb) |
 
 Ещё нужны подписка Claude или ChatGPT и по боту Telegram на агента (бесплатно, у `@BotFather`).
 Claude и ChatGPT подключаются кнопкой **«Подключить»** в Liver: для Claude она сама ставит Claude

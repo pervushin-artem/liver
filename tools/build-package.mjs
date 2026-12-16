@@ -1,6 +1,6 @@
 // Установочный файл Liver для системы, на которой запущен (.github/workflows/release.yml):
 //   Windows — Liver-Setup-Windows.exe (Inno Setup), macOS — Liver-Mac-<процессор>.pkg,
-//   Linux — Liver-Linux.deb.
+//   Linux — Liver-Linux.deb (x64) и Liver-Linux-ARM.deb (arm64: Raspberry Pi 4/5, ARM-ноутбуки, облачные ARM).
 //
 //   node tools/build-package.mjs [--payload-only]
 //
@@ -134,11 +134,22 @@ function buildLinux() {
   put(packageFile("linux/apparmor"), "etc/apparmor.d/liver");
   for (const name of ["postinst", "prerm"]) put(packageFile(`linux/${name}`), `DEBIAN/${name}`, 0o755);
   mkdirSync(join(root, "DEBIAN"), { recursive: true });
-  writeFileSync(join(root, "DEBIAN", "control"), readFileSync(packageFile("linux/control"), "utf8").replace("@VERSION@", version));
+  writeFileSync(join(root, "DEBIAN", "control"), readFileSync(packageFile("linux/control"), "utf8").replace("@VERSION@", version).replace("@ARCH@", debArch()));
   writeFileSync(join(root, "DEBIAN", "conffiles"), "/etc/apparmor.d/liver\n");
   // Программа внутри уже сжата.
-  run("dpkg-deb", ["--root-owner-group", "-Znone", "--build", root, join(DIST, "Liver-Linux.deb")]);
+  run("dpkg-deb", ["--root-owner-group", "-Znone", "--build", root, join(DIST, linuxPackageName())]);
 }
 
-await buildPayload();
-if (!process.argv.includes("--payload-only")) ({ win32: buildWindows, darwin: buildMac, linux: buildLinux })[process.platform]();
+/** Процессор для dpkg и имя файла: имена постоянные — на них ведут сайт и README. */
+export function debArch(arch = process.arch) {
+  if (arch === "x64") return "amd64";
+  if (arch === "arm64") return "arm64";
+  throw new Error(`Linux на процессоре ${arch} не собирается`);
+}
+export const linuxPackageName = (arch = process.arch) => (debArch(arch) === "arm64" ? "Liver-Linux-ARM.deb" : "Liver-Linux.deb");
+
+// Как модуль (тесты) — только имена и процессоры, без сборки.
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  await buildPayload();
+  if (!process.argv.includes("--payload-only")) ({ win32: buildWindows, darwin: buildMac, linux: buildLinux })[process.platform]();
+}

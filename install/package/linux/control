@@ -1,6 +1,6 @@
 Package: liver
 Version: @VERSION@
-Architecture: amd64
+Architecture: @ARCH@
 Maintainer: Liver <noreply@users.noreply.github.com>
 Section: utils
 Priority: optional

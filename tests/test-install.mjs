@@ -138,13 +138,34 @@ test("данные — рядом с установленной программ
 
 test("README и сайт ведут на те же установочные файлы, что собирает выпуск", () => {
   const read = (file) => readFileSync(join(ROOT, file), "utf8");
-  const files = ["Liver-Setup-Windows.exe", "Liver-Mac-Apple.pkg", "Liver-Mac-Intel.pkg", "Liver-Linux.deb"];
+  const files = ["Liver-Setup-Windows.exe", "Liver-Mac-Apple.pkg", "Liver-Mac-Intel.pkg", "Liver-Linux.deb", "Liver-Linux-ARM.deb"];
   for (const file of ["README.md", "README.ru.md", "site/index.html"]) {
     const links = new Set([...read(file).matchAll(/liver\/releases\/latest\/download\/([\w.-]+)/g)].map((m) => m[1]));
     assert.deepEqual([...links].sort(), [...files].sort(), file);
   }
   for (const file of ["README.md", "README.ru.md"]) assert.match(read(file), /node liver-setup\/install\/install\.mjs/, file);
   const build = read("tools/build-package.mjs");
-  assert.ok(build.includes("Liver-Linux.deb") && build.includes('Liver-Mac-${process.arch === "arm64" ? "Apple" : "Intel"}.pkg'));
+  assert.ok(build.includes('Liver-Mac-${process.arch === "arm64" ? "Apple" : "Intel"}.pkg'));
   assert.match(read("install/package/windows.iss"), /OutputBaseFilename=Liver-Setup-Windows/);
+});
+
+// Владелец, 16.12.2026: Linux — для всех компьютеров, и для ARM тоже.
+test("Linux собирается и для x64, и для ARM: свои части, процессор dpkg и постоянные имена", async () => {
+  const { debArch, linuxPackageName } = await import("../tools/build-package.mjs");
+  assert.equal(debArch("x64"), "amd64");
+  assert.equal(debArch("arm64"), "arm64");
+  assert.throws(() => debArch("ia32"));
+  assert.equal(linuxPackageName("x64"), "Liver-Linux.deb");
+  assert.equal(linuxPackageName("arm64"), "Liver-Linux-ARM.deb");
+  const parts = JSON.parse(readFileSync(join(ROOT, "tools", "package-parts.json"), "utf8"));
+  for (const name of ["node", "git", "bun", "tmux"]) {
+    for (const target of ["linux-x64", "linux-arm64"]) {
+      const entry = parts[name]?.[target];
+      assert.ok(entry, `${name} ${target}`);
+      assert.match(entry[1], /^[0-9a-f]{64}$/, `${name} ${target}: sha256`);
+    }
+  }
+  assert.match(readFileSync(join(ROOT, "install", "package", "linux", "control"), "utf8"), /^Architecture: @ARCH@$/m);
+  const release = readFileSync(join(ROOT, ".github", "workflows", "release.yml"), "utf8");
+  assert.equal((release.match(/ubuntu-24\.04-arm/g) ?? []).length, 2, "ARM в сборке и в проверке установки");
 });
