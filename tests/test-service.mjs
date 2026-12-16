@@ -366,6 +366,46 @@ test("чужой процесс под номером из файла агент
   assert.equal(service.pidOf(cx), 0);
 }));
 
+test("долговечное расписание: спящего общего режима служба поднимает к сроку и набирает задание в консоль; запуск отмечен на диске", () => withWorld(async (t) => {
+  const shared = t.agent("claude", "sh", { shared: true });
+  t.fleet = [shared];
+  const file = join(t.root, "transcript.jsonl");
+  const typed = [];
+  const service = t.make({
+    activity: () => ({ state: "idle", chats: null, lastActivity: null }),
+    typeInto: (name, text) => typed.push([name, text]), transcriptOf: () => file, scheduleTimeZone: "UTC",
+  });
+  await t.command(service, "start", "claude:sh");
+  await t.command(service, "stop", "claude:sh");
+  assert.equal((await t.settle(service))["claude:sh"], "sleeping");
+  t.started.length = 0;
+  // Задание завела прошлая сессия два часа назад; запись — та же, что пишет Claude Code.
+  const at = (ms) => new Date(t.time - ms).toISOString();
+  writeFileSync(file, [
+    JSON.stringify({ type: "assistant", timestamp: at(2 * 3600_000), message: { content: [{ type: "tool_use", id: "toolu_S1", name: "CronCreate", input: { cron: "7 * * * *", prompt: "Сводка очереди", recurring: true } }] } }),
+    JSON.stringify({ type: "user", timestamp: at(2 * 3600_000 - 1000), message: { content: [{ type: "tool_result", tool_use_id: "toolu_S1", content: "Scheduled recurring task 5e5e5e5e (7 * * * *)." }] } }),
+  ].join("\n") + "\n");
+
+  t.time += 61_000;
+  await Promise.all(service.tick());
+  await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual(t.started, ["claude:sh"], "спящий поднят к сроку");
+  assert.deepEqual(typed, [], "экран claude ещё не готов");
+  const pid = service.pidOf(shared);
+  t.alive.get(pid).created = t.time;
+
+  t.time += 61_000;
+  await Promise.all(service.tick());
+  assert.deepEqual(typed, [["agent-sh", "Сводка очереди"]]);
+  const store = JSON.parse(readFileSync(join(shared.stateDir, "panel-schedule.json"), "utf8"));
+  assert.ok(store.jobs[0].LastRunAt, "отметка о запуске — в том же файле, что у панели Windows");
+  assert.ok(store.scanOffset > 0);
+
+  t.time += 61_000;
+  await Promise.all(service.tick());
+  assert.equal(typed.length, 1, "второй раз то же срабатывание не шлётся");
+}));
+
 test("недоставленное событие таймера — вводом в консоль общего режима, только простаивающему", () => withWorld(async (t) => {
   t.fleet = [t.agent("claude", "sh", { shared: true }), t.agent("claude", "chat")];
   let state = "working";

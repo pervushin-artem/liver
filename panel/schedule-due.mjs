@@ -20,7 +20,9 @@
 
 import { readFileSync } from "node:fs";
 
-import { nextRun } from "../codex-bridge/cron-schedule.mjs";
+// Сам расчёт — общий со службой Linux и macOS (console-core/durable-schedule.mjs), а разбор
+// cron под ним — codex-bridge/cron-schedule.mjs.
+import { dueVerdicts } from "../console-core/durable-schedule.mjs";
 
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -63,21 +65,7 @@ async function main() {
     return;
   }
 
-  const results = [];
-  for (const job of Array.isArray(input.jobs) ? input.jobs : []) {
-    const id = String(job?.id ?? "");
-    const after = job?.after ? new Date(job.after) : null;
-    if (!after || Number.isNaN(after.getTime())) {
-      results.push({ id, due: false, error: "не задан момент отсчёта" });
-      continue;
-    }
-    try {
-      const next = nextRun(String(job.cron ?? ""), timeZone, after);
-      results.push({ id, nextRun: next.toISOString(), due: next.getTime() <= now.getTime() });
-    } catch (error) {
-      results.push({ id, due: false, error: String(error?.message ?? error) });
-    }
-  }
+  const results = dueVerdicts(Array.isArray(input.jobs) ? input.jobs : [], { now, timeZone });
 
   process.stdout.write(JSON.stringify({ ok: true, timeZone, results }));
 }

@@ -1,0 +1,331 @@
+// Долговечное расписание Claude-агентов в node (console-core/durable-schedule.mjs) — служба
+// Linux и macOS. Формы записей транскрипта — те же дословные, что в Test-AgentSchedule.ps1
+// (сняты с живого транскрипта); файл расписания — записанный самим PowerShell
+// (tests/fixtures/durable-schedule-powershell.json). На Windows вдобавок — круг через
+// настоящий panel/agent-schedule.ps1: node пишет, PowerShell читает и отмечает, node читает.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  CONSOLE_READY_MS, GIVE_UP_MS, PENDING_CAP_BYTES, RELAUNCH_MS, SWEEP_MS, createDurableSchedule, dueVerdicts, handledInSession, isoRoundTrip, jobKey, markJobRun,
+  mergeDurableSchedule, readScanOffset, readStore, readTranscriptCronJobs, refreshAgentSchedule, selectFirableJobs, sharedTranscriptPath, storePath, writeStore,
+} from "../console-core/durable-schedule.mjs";
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const FIXTURE = join(REPO, "tests", "fixtures", "durable-schedule-powershell.json");
+
+// Дословные формы с живого транскрипта (как в Test-AgentSchedule.ps1).
+const useCreate = '{"type":"assistant","timestamp":"2026-09-03T00:20:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_AAA","name":"CronCreate","input":{"cron":"17 4 29 2 *","prompt":"Пробник","recurring":false}}]}}';
+const resCreate = '{"type":"user","timestamp":"2026-09-03T00:20:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_AAA","content":"Scheduled one-shot task 2c6ed0f3 (17 4 29 2 *). Session-only (not written to disk, dies when Claude exits). It will fire once then auto-delete."}]}}';
+const useDelete = '{"type":"assistant","timestamp":"2026-09-03T00:21:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_BBB","name":"CronDelete","input":{"id":"2c6ed0f3"}}]}}';
+const useHourly = '{"type":"assistant","timestamp":"2026-09-03T00:10:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_CCC","name":"CronCreate","input":{"cron":"7 * * * *","prompt":"Часовая проверка","recurring":true}}]}}';
+const resHourly = '{"type":"user","timestamp":"2026-09-03T00:10:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_CCC","content":"Scheduled recurring task 9f01ab22 (7 * * * *)."}]}}';
+const mention = '{"type":"assistant","timestamp":"2026-09-03T00:05:00.000Z","message":{"content":[{"type":"text","text":"Могу поставить CronCreate раз в час."}]}}';
+const wakeup = '{"type":"assistant","timestamp":"2026-09-03T04:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W1","name":"ScheduleWakeup","input":{"delaySeconds":1800,"noop":true,"prompt":"/loop 30m проверь почту","reason":"обычный тик"}}]}}';
+const wakeupLater = '{"type":"assistant","timestamp":"2026-09-03T04:30:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W2","name":"ScheduleWakeup","input":{"delaySeconds":1800,"noop":false,"prompt":"/loop 30m проверь почту — есть новое письмо","reason":"следующий тик"}}]}}';
+const wakeupStop = '{"type":"assistant","timestamp":"2026-09-03T05:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W3","name":"ScheduleWakeup","input":{"stop":true}}]}}';
+
+const NOW = Date.parse("2026-09-03T12:00:00Z");
+
+function withDir(run) {
+  const dir = mkdtempSync(join(tmpdir(), "durable-schedule-"));
+  return Promise.resolve(run(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+const transcript = (dir, lines, name = "t.jsonl") => {
+  const file = join(dir, name);
+  writeFileSync(file, `${lines.join("\n")}\n`);
+  return file;
+};
+const job = (extra = {}) => ({ Id: "j1", Cron: "7 * * * *", DueAt: "", Prompt: "п", Recurring: true, CreatedAt: "2026-09-03T00:10:00.000Z", ResultText: "r", LastRunAt: "", ...extra });
+
+test("разбор: только tool_use, упоминание словами — не задание; без транскрипта — незнание", () => withDir((dir) => {
+  const found = readTranscriptCronJobs(transcript(dir, [mention, useHourly, resHourly]));
+  assert.equal(found.known, true);
+  assert.equal(found.jobs.length, 1);
+  assert.deepEqual([found.jobs[0].Cron, found.jobs[0].Prompt, found.jobs[0].Recurring], ["7 * * * *", "Часовая проверка", true]);
+  assert.equal(readTranscriptCronJobs(transcript(dir, [mention], "m.jsonl")).jobs.length, 0);
+  assert.equal(readTranscriptCronJobs(join(dir, "нет-такого.jsonl")).known, false);
+}));
+
+test("разбор: снятие по идентификатору из текста ответа, соседнее уцелело", () => withDir((dir) => {
+  assert.equal(readTranscriptCronJobs(transcript(dir, [useCreate, resCreate, useDelete])).jobs.length, 0);
+  const rest = readTranscriptCronJobs(transcript(dir, [useCreate, resCreate, useHourly, resHourly, useDelete], "b.jsonl")).jobs;
+  assert.deepEqual(rest.map((j) => j.Cron), ["7 * * * *"]);
+}));
+
+test("разбор: вызов без ответа — граница откатывается к нему; повисший дольше мегабайта принимается", () => withDir((dir) => {
+  const partial = readTranscriptCronJobs(transcript(dir, [useHourly]));
+  assert.equal(partial.jobs.length, 0);
+  assert.equal(partial.offset, 0);
+  const filler = Array.from({ length: 900 }, () => `{"type":"assistant","message":{"content":[{"type":"text","text":"${"x".repeat(1200)}"}]}}`);
+  const capped = readTranscriptCronJobs(transcript(dir, [useHourly, ...filler], "c.jsonl"));
+  assert.ok(capped.offset > PENDING_CAP_BYTES);
+  assert.equal(capped.jobs.length, 1);
+}));
+
+test("разбор приращением: граница в байтах, пустое приращение, позднее снятие, укоротившийся файл, недописанная строка", () => withDir((dir) => {
+  const file = transcript(dir, [useHourly, resHourly]);
+  const first = readTranscriptCronJobs(file);
+  assert.equal(first.offset, Buffer.byteLength(`${useHourly}\n${resHourly}\n`), "байты, а не знаки: кириллица");
+  const again = readTranscriptCronJobs(file, first.offset);
+  assert.deepEqual([again.jobs.length, again.offset], [0, first.offset]);
+  assert.equal(mergeDurableSchedule(first.jobs, again.jobs, NOW, { deletes: again.deletes }).length, 1, "сохранённое переживает пустое приращение");
+
+  const later = transcript(dir, [useCreate, resCreate], "d.jsonl");
+  const created = readTranscriptCronJobs(later);
+  const stored = mergeDurableSchedule([], created.jobs, NOW);
+  appendFileSync(later, `${useDelete}\n`);
+  const delta = readTranscriptCronJobs(later, created.offset);
+  assert.deepEqual(delta.deletes, ["2c6ed0f3"]);
+  assert.equal(mergeDurableSchedule(stored, delta.jobs, NOW, { deletes: delta.deletes }).length, 0, "снятие из приращения убирает сохранённое");
+
+  assert.equal(readTranscriptCronJobs(file, 999_999).jobs.length, 1, "слишком большая граница — файл другой, сначала");
+
+  // Claude ещё пишет строку: её дочитает следующий обход, а не потеряет.
+  const growing = join(dir, "g.jsonl");
+  writeFileSync(growing, `${useHourly}\n${resHourly.slice(0, 40)}`);
+  const half = readTranscriptCronJobs(growing);
+  assert.equal(half.jobs.length, 0);
+  assert.equal(half.offset, 0, "вызов ждёт ответа — граница до него");
+  appendFileSync(growing, `${resHourly.slice(40)}\n`);
+  assert.equal(readTranscriptCronJobs(growing, half.offset).jobs.length, 1);
+}));
+
+test("отложенное пробуждение: срок = постановка + задержка, одна цепочка на агента, «стоп» снимает и сохранённое", () => withDir((dir) => {
+  const found = readTranscriptCronJobs(transcript(dir, [wakeup]));
+  assert.deepEqual([found.jobs[0].DueAt, found.jobs[0].Cron, found.jobs[0].Prompt], ["2026-09-03T04:30:00.0000000Z", "", "/loop 30m проверь почту"]);
+  const chain = mergeDurableSchedule([], readTranscriptCronJobs(transcript(dir, [wakeup, wakeupLater], "b.jsonl")).jobs, NOW);
+  assert.deepEqual(chain.map((j) => j.DueAt), ["2026-09-03T05:00:00.0000000Z"]);
+  assert.equal(readTranscriptCronJobs(transcript(dir, [wakeup, wakeupLater, wakeupStop], "c.jsonl")).jobs.length, 0);
+  const delta = readTranscriptCronJobs(transcript(dir, [wakeupStop], "d.jsonl"));
+  assert.equal(mergeDurableSchedule([job({ Id: "toolu_W1", Cron: "", DueAt: "2026-09-03T04:30:00.0000000Z", Recurring: false })], delta.jobs, NOW, { deletes: delta.deletes }).length, 0);
+  const noDelay = '{"type":"assistant","timestamp":"2026-09-03T04:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W9","name":"ScheduleWakeup","input":{"noop":true}}]}}';
+  assert.equal(readTranscriptCronJobs(transcript(dir, [noDelay], "e.jsonl")).jobs.length, 0);
+}));
+
+test("слияние: отметка о запуске живёт, 7 дней срок, разовое после запуска уходит, копии схлопываются", () => {
+  const stored = [job({ Id: "toolu_CCC", LastRunAt: "2026-09-03T11:07:00.000Z" })];
+  assert.equal(mergeDurableSchedule(stored, [job({ Id: "toolu_CCC" })], NOW)[0].LastRunAt, "2026-09-03T11:07:00.000Z");
+  assert.equal(mergeDurableSchedule([], [job()], NOW)[0].LastRunAt, "");
+  assert.equal(mergeDurableSchedule([], [job({ CreatedAt: "2026-08-20T00:00:00.000Z" })], NOW).length, 0);
+  assert.equal(mergeDurableSchedule([], [job({ CreatedAt: "2026-08-30T00:00:00.000Z" })], NOW).length, 1);
+  const once = job({ Id: "z", Cron: "30 14 3 9 *", Recurring: false, CreatedAt: "2026-09-03T00:00:00.000Z" });
+  assert.equal(mergeDurableSchedule([], [once], NOW).length, 1);
+  assert.equal(mergeDurableSchedule([{ ...once, LastRunAt: "2026-09-03T11:30:00.000Z" }], [once], NOW).length, 0);
+
+  const triple = ["2026-08-31T03:20:14.204Z", "2026-09-02T17:13:30.787Z", "2026-09-03T00:29:19.095Z"].map((CreatedAt, i) => job({ Id: "abc"[i], Prompt: "Проверь очередь", CreatedAt }));
+  const collapsed = mergeDurableSchedule([], triple, NOW);
+  assert.deepEqual(collapsed.map((j) => j.Id), ["c"], "осталось самое свежее");
+  assert.equal(mergeDurableSchedule([], [job({ Id: "a", Prompt: "Первое" }), job({ Id: "b", Prompt: "Второе" })], NOW).length, 2);
+  const kept = mergeDurableSchedule([{ ...triple[0], LastRunAt: "2026-09-03T11:07:00.000Z" }], triple, NOW);
+  assert.equal(kept[0].LastRunAt, "2026-09-03T11:07:00.000Z", "время запуска пережило схлопывание");
+  assert.equal(jobKey({ Id: "a", Cron: "7 * * * *", Prompt: "п" }), jobKey({ Id: "b", Cron: "7 * * * *", Prompt: "п" }));
+  assert.notEqual(jobKey({ Cron: "7 * * * *", Prompt: "первое" }), jobKey({ Cron: "7 * * * *", Prompt: "второе" }));
+});
+
+test("срок: вердикт cron тем же разбором, без вердикта и с ошибкой — не выполняем, живое в сессии не дублируем", () => {
+  const [ok, bad, none] = dueVerdicts([
+    { id: "a", cron: "7 * * * *", after: "2026-09-03T10:00:00.000Z" },
+    { id: "b", cron: "кривой", after: "2026-09-03T10:00:00.000Z" },
+    { id: "c", cron: "7 * * * *" },
+  ], { now: NOW, timeZone: "UTC" });
+  assert.deepEqual([ok.due, ok.nextRun], [true, "2026-09-03T10:07:00.000Z"]);
+  assert.equal(bad.due, false);
+  assert.ok(bad.error);
+  assert.ok(none.error);
+  assert.equal(dueVerdicts([{ id: "a", cron: "7 * * * *", after: "2026-09-03T11:07:00.000Z" }], { now: NOW, timeZone: "UTC" })[0].due, false);
+
+  const due = new Map([["j1", { due: true }]]);
+  assert.equal(selectFirableJobs([job()], due, null, NOW).length, 1);
+  assert.equal(selectFirableJobs([job()], new Map([["j1", { due: false }]]), null, NOW).length, 0);
+  assert.equal(selectFirableJobs([job()], new Map(), null, NOW).length, 0);
+  assert.equal(selectFirableJobs([job()], new Map([["j1", { due: false, error: "кривой" }]]), null, NOW).length, 0);
+  assert.equal(selectFirableJobs([job()], due, Date.parse("2026-09-03T00:00:00Z"), NOW).length, 0, "живое в сессии");
+  assert.equal(selectFirableJobs([job()], due, Date.parse("2026-09-03T06:00:00Z"), NOW).length, 1);
+  assert.equal(handledInSession(job(), null), false);
+
+  const past = job({ Id: "w", Cron: "", DueAt: "2026-09-03T11:00:00.0000000Z", Recurring: false, CreatedAt: "2026-09-03T10:30:00.000Z" });
+  const soon = { ...past, DueAt: "2026-09-03T12:30:00.0000000Z" };
+  assert.equal(selectFirableJobs([past], new Map(), null, NOW).length, 1, "пробуждению вердикт cron не нужен");
+  assert.equal(selectFirableJobs([soon], new Map(), null, NOW).length, 0);
+  assert.equal(selectFirableJobs([past], new Map(), Date.parse("2026-09-03T09:00:00Z"), NOW).length, 0);
+});
+
+test("файл расписания: пусто без файла, туда и обратно, битый не роняет, граница рядом с заданиями", () => withDir((dir) => {
+  assert.deepEqual(readStore(dir), []);
+  assert.equal(readScanOffset(dir), 0);
+  assert.equal(writeStore(dir, [job()], 4242), true);
+  assert.deepEqual(readStore(dir), [job()]);
+  assert.equal(readScanOffset(dir), 4242);
+  writeFileSync(storePath(dir), "не json");
+  assert.deepEqual(readStore(dir), []);
+
+  // Отметка ставится по сути задания (номер вызова сменился, пока агент поднимался), граница уцелела.
+  writeStore(dir, [job({ Id: "toolu_НОВЫЙ", Prompt: "Проверь очередь", CreatedAt: "2026-09-03T03:07:36.621Z" })], 10484278);
+  markJobRun(dir, jobKey(job({ Id: "toolu_СТАРЫЙ", Prompt: "Проверь очередь" })), Date.parse("2026-09-03T03:07:22Z"));
+  assert.equal(readStore(dir)[0].LastRunAt, "2026-09-03T03:07:22.0000000Z");
+  assert.equal(readScanOffset(dir), 10484278);
+}));
+
+test("совместимость с PowerShell: файл, записанный agent-schedule.ps1, читается; тот же транскрипт даёт ту же границу и задания", () => withDir((dir) => {
+  copyFileSync(FIXTURE, storePath(dir));
+  assert.equal(readFileSync(FIXTURE)[0], 0xef, "в образце — метка порядка байт, как пишет Set-Content -Encoding UTF8");
+  const fromPs = readStore(dir);
+  assert.equal(readScanOffset(dir), 638);
+  assert.deepEqual(fromPs.map((j) => [j.Id, j.Cron, j.DueAt, j.Prompt, j.Recurring, j.LastRunAt]), [
+    ["toolu_CCC", "7 * * * *", "", "Часовая проверка", true, "2026-09-03T11:07:00.0000000Z"],
+    ["toolu_W1", "", "2026-09-03T04:30:00.0000000Z", "/loop 30m проверь почту", false, ""],
+  ]);
+
+  // Тот же транскрипт, из которого образец собран: Read-TranscriptCronJobs -> Merge-DurableSchedule
+  // -> Write-ScheduleStore -> Set-ScheduleJobRun (часовое задание отмечено в 11:07).
+  const wake = '{"type":"assistant","timestamp":"2026-09-03T04:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W1","name":"ScheduleWakeup","input":{"delaySeconds":1800,"prompt":"/loop 30m проверь почту"}}]}}';
+  const found = readTranscriptCronJobs(transcript(dir, [useHourly, resHourly, wake]));
+  assert.equal(found.offset, 638, "граница в байтах та же, что у PowerShell");
+  const merged = mergeDurableSchedule([], found.jobs, NOW, { deletes: found.deletes });
+  assert.deepEqual(merged, fromPs.map((j) => ({ ...j, LastRunAt: "" })), "задания поле в поле");
+
+  // Обход node поверх файла PowerShell: отметка о запуске сохраняется, граница не сбрасывается.
+  const jobs = refreshAgentSchedule(dir, join(dir, "t.jsonl"), NOW);
+  assert.equal(jobs.find((j) => j.Cron).LastRunAt, "2026-09-03T11:07:00.0000000Z");
+  assert.equal(readScanOffset(dir), 638);
+  assert.equal(isoRoundTrip(Date.parse("2026-09-03T11:07:00Z")), "2026-09-03T11:07:00.0000000Z");
+}));
+
+test("совместимость с PowerShell вживую (только Windows): node пишет — agent-schedule.ps1 читает и отмечает — node читает", { skip: process.platform !== "win32" && "нужен Windows PowerShell" }, () => withDir((dir) => {
+  writeStore(dir, [job({ Id: "toolu_X", Prompt: "Сводка", Recurring: true }), job({ Id: "toolu_W", Cron: "", DueAt: "2026-09-03T04:30:00.0000000Z", Prompt: "/loop", Recurring: false })], 777);
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false",
+    `. '${join(REPO, "panel", "agent-schedule.ps1").replaceAll("'", "''")}'`,
+    `$dir = '${dir.replaceAll("'", "''")}'`,
+    "$jobs = @(Read-ScheduleStore $dir)",
+    "$offset = Read-ScheduleScanOffset $dir",
+    "[void](Set-ScheduleJobRun $dir (Get-JobKey $jobs[0]) ([DateTime]::Parse('2026-09-03T11:07:00Z')))",
+    "[pscustomobject]@{ count = $jobs.Count; offset = $offset; prompt = [string]$jobs[0].Prompt; recurring = [bool]$jobs[1].Recurring; due = [string]$jobs[1].DueAt } | ConvertTo-Json -Compress",
+  ].join("\n");
+  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 120_000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout.trim()), { count: 2, offset: 777, prompt: "Сводка", recurring: false, due: "2026-09-03T04:30:00.0000000Z" });
+  const back = readStore(dir);
+  assert.equal(back[0].LastRunAt, "2026-09-03T11:07:00.0000000Z", "отметку PowerShell node видит");
+  assert.equal(back[0].Prompt, "Сводка");
+  assert.equal(readScanOffset(dir), 777);
+}));
+
+test("транскрипт общей сессии: по session.id; нет сессии — null", () => withDir((dir) => {
+  const state = join(dir, "state");
+  const projects = join(dir, "projects");
+  mkdirSync(join(projects, "-work"), { recursive: true });
+  mkdirSync(state);
+  assert.equal(sharedTranscriptPath(state, projects), null);
+  const id = "0b0b0b0b-1111-2222-3333-444444444444";
+  writeFileSync(join(state, "session.id"), id);
+  assert.equal(sharedTranscriptPath(state, projects), null);
+  writeFileSync(join(projects, "-work", `${id}.jsonl`), "");
+  assert.equal(sharedTranscriptPath(state, projects), join(projects, "-work", `${id}.jsonl`));
+  writeFileSync(join(state, "session.id"), "../чужое");
+  assert.equal(sharedTranscriptPath(state, projects), null);
+}));
+
+/** Исполнитель на подменённых часах и консоли. */
+function runner(dir, lines, extra = {}) {
+  const t = { time: NOW, typed: [], started: [], notices: [], logs: [], startResult: { ok: true }, consoleStart: Date.parse("2026-09-03T06:00:00Z") };
+  mkdirSync(dir, { recursive: true });
+  const file = transcript(dir, lines);
+  const stateDir = join(dir, "agent");
+  mkdirSync(stateDir, { recursive: true });
+  t.agent = { key: "claude:sh", kind: "claude", name: "sh", shared: true, enabled: true, unsupported: false, stateDir };
+  t.row = { agent: t.agent, pid: 0, state: "sleeping" };
+  t.schedule = createDurableSchedule({
+    now: () => t.time, log: (text) => t.logs.push(text), notify: (key) => t.notices.push(key), timeZone: "UTC",
+    transcriptOf: () => file, processStart: () => t.consoleStart, ...extra,
+  });
+  t.deliver = () => t.schedule.deliver([t.row], {
+    start: async (agent) => { t.started.push(agent.key); return t.startResult; },
+    type: (agent, prompt) => t.typed.push([agent.name, prompt]),
+  });
+  return t;
+}
+
+test("исполнитель: спящего поднимает, живому простаивающему набирает, отмечает запуск, второй раз не шлёт", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.pending, 1, "часовое задание с 00:10 к полудню просрочено");
+  assert.deepEqual(t.notices, ["ps.notice.schedule.due"]);
+  await t.deliver();
+  assert.deepEqual(t.started, ["claude:sh"]);
+  await t.deliver();
+  assert.deepEqual(t.started, ["claude:sh"], "повтор подъёма — не раньше чем через 90 с");
+
+  // Поднялся: пока занят — ждём; простаивает — набираем текст задания.
+  t.row = { ...t.row, pid: 4242, state: "working" };
+  t.consoleStart = t.time;
+  t.time += CONSOLE_READY_MS;
+  await t.deliver();
+  assert.deepEqual(t.typed, []);
+  t.row.state = "idle";
+  await t.deliver();
+  assert.deepEqual(t.typed, [["sh", "Часовая проверка"]]);
+  assert.equal(t.schedule.pending, 0);
+  assert.ok(readStore(t.agent.stateDir)[0].LastRunAt, "отметка о запуске на диске");
+
+  // Следующий обход: срок пересчитан от отметки — до 13:07 ничего.
+  t.time += SWEEP_MS;
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.pending, 0);
+  t.time = Date.parse("2026-09-03T13:08:00Z");
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.pending, 1, "через час — снова");
+}));
+
+test("исполнитель: заведённое после старта claude не дублирует; живой с неизвестным стартом — ждёт; экран первую минуту не трогает", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  t.row = { ...t.row, pid: 4242, state: "idle" };
+  t.consoleStart = Date.parse("2026-09-03T00:00:00Z");
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.pending, 0, "агент держит задание в памяти сам");
+
+  const u = runner(join(dir, "u"), [useHourly, resHourly]);
+  u.row = { ...u.row, pid: 4242, state: "idle" };
+  u.consoleStart = null;
+  u.schedule.sweep([u.row]);
+  assert.equal(u.schedule.pending, 0);
+
+  const v = runner(join(dir, "v"), [useHourly, resHourly]);
+  v.row = { ...v.row, pid: 4242, state: "idle" };
+  v.consoleStart = Date.parse("2026-09-03T06:00:00Z");
+  v.schedule.sweep([v.row]);
+  v.consoleStart = v.time - 1000; // перезапущен только что
+  await v.deliver();
+  assert.deepEqual(v.typed, []);
+  v.time += CONSOLE_READY_MS;
+  await v.deliver();
+  assert.equal(v.typed.length, 1);
+}));
+
+test("исполнитель: отказ подъёма сказан один раз, через 15 минут — сдаётся вслух; агент «по чатам» и Codex не трогаются", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  t.startResult = { ok: false, message: "нет доступа" };
+  t.schedule.sweep([t.row]);
+  await t.deliver();
+  t.time += RELAUNCH_MS;
+  await t.deliver();
+  assert.equal(t.started.length, 2);
+  assert.equal(t.notices.filter((k) => k === "ps.notice.schedule.start_failed").length, 1);
+  t.time = NOW + GIVE_UP_MS;
+  await t.deliver();
+  assert.equal(t.schedule.pending, 0);
+  assert.equal(t.notices.at(-1), "ps.notice.schedule.gave_up");
+
+  for (const agent of [{ ...t.agent, key: "claude:chat", shared: false }, { ...t.agent, key: "codex:cx", kind: "codex", shared: false }]) {
+    const other = runner(join(dir, agent.key.replace(":", "-")), [useHourly, resHourly]);
+    other.schedule.sweep([{ agent: { ...agent, stateDir: other.agent.stateDir }, pid: 0, state: "sleeping" }], { force: true });
+    assert.equal(other.schedule.pending, 0, agent.key);
+  }
+}));

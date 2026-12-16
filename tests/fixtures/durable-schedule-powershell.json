@@ -1,0 +1,26 @@
+﻿{
+    "version":  1,
+    "scanOffset":  638,
+    "jobs":  [
+                 {
+                     "Id":  "toolu_CCC",
+                     "Cron":  "7 * * * *",
+                     "DueAt":  "",
+                     "Prompt":  "Часовая проверка",
+                     "Recurring":  true,
+                     "CreatedAt":  "2026-09-03T00:10:00.000Z",
+                     "ResultText":  "Scheduled recurring task 9f01ab22 (7 * * * *).",
+                     "LastRunAt":  "2026-09-03T11:07:00.0000000Z"
+                 },
+                 {
+                     "Id":  "toolu_W1",
+                     "Cron":  "",
+                     "DueAt":  "2026-09-03T04:30:00.0000000Z",
+                     "Prompt":  "/loop 30m проверь почту",
+                     "Recurring":  false,
+                     "CreatedAt":  "2026-09-03T04:00:00.000Z",
+                     "ResultText":  "",
+                     "LastRunAt":  ""
+                 }
+             ]
+}

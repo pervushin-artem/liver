@@ -1,0 +1,486 @@
+// Долговечное расписание Claude-агентов для службы Linux и macOS — то же, что
+// panel/agent-schedule.ps1 у супервизора Windows (docs/ТАЙМЕРЫ.md, «Задания, которые
+// агент ставит себе сам»).
+//
+// Задания, которые агент Claude ставит себе сам (CronCreate, ScheduleWakeup), живут только
+// в памяти сессии и гибнут при каждом перезапуске агента. Служба снимает их копию с
+// транскрипта, держит её на диске и сама поднимает агента к сроку.
+//
+// ФАЙЛ ОДИН НА ОБЕ РЕАЛИЗАЦИИ. panel-schedule.json рядом с состоянием агента, поля — как
+// пишет PowerShell (Id, Cron, DueAt, Prompt, Recurring, CreatedAt, ResultText, LastRunAt;
+// version, scanOffset), моменты — в виде .NET «o» (семь знаков долей секунды). Каталог
+// агента, перенесённый с Windows на Linux (или прочитанный обеими сторонами), не теряет ни
+// заданий, ни отметок о запуске, ни границы разбора. Каждое решение здесь повторяет
+// функцию PowerShell с тем же именем; расходиться им нельзя — проверяет
+// tests/test-durable-schedule.mjs на файле, записанном самим PowerShell.
+//
+// Сроки cron считает codex-bridge/cron-schedule.mjs — тот же разбор, что у моста Codex и
+// у panel/schedule-due.mjs. Второго разбора нет.
+
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { join } from "node:path";
+
+import { nextRun } from "../codex-bridge/cron-schedule.mjs";
+import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { findTranscript } from "./transcript-activity.mjs";
+
+// Как сам Claude Code: «Recurring tasks auto-expire after 7 days».
+export const EXPIRE_DAYS = 7;
+export const STORE_FILE = "panel-schedule.json";
+// Метка конца цепочки ScheduleWakeup: ставит разбор, читает слияние.
+export const WAKEUP_STOP_MARK = "wakeup:stop";
+// Ответ инструмента приходит следующей строкой; повисший вызов дольше мегабайта — навсегда.
+export const PENDING_CAP_BYTES = 1024 * 1024;
+
+const CREATE_TOOLS = new Set(["CronCreate"]);
+const DELETE_TOOLS = new Set(["CronDelete"]);
+const WAKEUP_TOOLS = new Set(["ScheduleWakeup"]);
+const NEWLINE = 0x0a;
+const CHUNK = 1024 * 1024;
+
+/** Момент в виде .NET «o» в UTC (2026-09-03T04:30:00.0000000Z) — так пишет PowerShell. */
+export function isoRoundTrip(ms) {
+  return new Date(ms).toISOString().replace(/\.(\d{3})Z$/, ".$10000Z");
+}
+
+const time = (text) => {
+  const ms = Date.parse(String(text ?? ""));
+  return Number.isNaN(ms) ? null : ms;
+};
+
+// --- файл расписания ------------------------------------------------------------------
+
+export const storePath = (stateDir) => (stateDir ? join(stateDir, STORE_FILE) : "");
+
+/** Файл целиком; нет его или он битый — пусто (битый файл не роняет службу, как и панель). */
+function readStoreFile(stateDir) {
+  const path = storePath(stateDir);
+  if (!path || !existsSync(path)) return null;
+  try {
+    const raw = stripBom(readFileSync(path, "utf8"));
+    return raw.trim() ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+/** Приведение к форме PowerShell: строки — строками, Recurring — логическим. */
+function normalizeJob(job) {
+  return {
+    Id: String(job?.Id ?? ""), Cron: String(job?.Cron ?? ""), DueAt: String(job?.DueAt ?? ""), Prompt: String(job?.Prompt ?? ""),
+    Recurring: Boolean(job?.Recurring), CreatedAt: String(job?.CreatedAt ?? ""), ResultText: String(job?.ResultText ?? ""), LastRunAt: String(job?.LastRunAt ?? ""),
+  };
+}
+
+export function readStore(stateDir) {
+  const jobs = readStoreFile(stateDir)?.jobs;
+  // ConvertTo-Json мог бы записать одиночное задание объектом, а не списком.
+  if (jobs === null || jobs === undefined) return [];
+  return (Array.isArray(jobs) ? jobs : [jobs]).filter((job) => job && typeof job === "object").map(normalizeJob);
+}
+
+/** Докуда транскрипт уже разобран; хранится в том же файле, что и задания. */
+export function readScanOffset(stateDir) {
+  const offset = Number(readStoreFile(stateDir)?.scanOffset ?? 0);
+  return Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+}
+
+/** Через временный файл: обрыв записи оставил бы расписание нечитаемым. */
+export function writeStore(stateDir, jobs, scanOffset = 0) {
+  const path = storePath(stateDir);
+  if (!path) return false;
+  try {
+    writeFileAtomic(path, `${JSON.stringify({ version: 1, scanOffset: Number(scanOffset) || 0, jobs: (jobs ?? []).map(normalizeJob) }, null, 2)}\n`);
+    return true;
+  } catch { return false; }
+}
+
+// --- разбор транскрипта -----------------------------------------------------------------
+
+/**
+ * Приращение транскрипта с байта fromOffset: { known, jobs, deletes, offset }.
+ * Как Read-TranscriptCronJobs: только записи tool_use (а не упоминания слова), удаление
+ * ищется по идентификатору в тексте ответа, граница возвращается БЕЗОПАСНАЯ — до вызова,
+ * чей ответ ещё не пришёл. Разбираются только целые строки: недописанную последнюю
+ * дочитает следующий обход.
+ */
+export function readTranscriptCronJobs(path, fromOffset = 0) {
+  const unknown = (offset) => ({ known: false, jobs: [], deletes: [], offset });
+  if (!path || !existsSync(path)) return unknown(0);
+
+  const pending = new Map(); // tool_use id -> задание, ждущее ответа
+  const jobs = new Map(); // id -> задание
+  const deletes = [];
+  let offset = Math.max(0, Number(fromOffset) || 0);
+  let safeOffset = offset;
+
+  const handle = (record) => {
+    const content = record?.message?.content;
+    if (!Array.isArray(content)) return;
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const input = part.input ?? {};
+      if (part.type === "tool_use" && CREATE_TOOLS.has(String(part.name))) {
+        const id = String(part.id ?? "");
+        pending.set(id, {
+          Id: id, Cron: String(input.cron ?? ""), DueAt: "", Prompt: String(input.prompt ?? ""),
+          Recurring: input.recurring === null || input.recurring === undefined ? true : Boolean(input.recurring),
+          CreatedAt: String(record.timestamp ?? ""), ResultText: "", LastRunAt: "",
+        });
+        continue;
+      }
+      // Отложенное пробуждение: срок — момент постановки плюс задержка.
+      if (part.type === "tool_use" && WAKEUP_TOOLS.has(String(part.name))) {
+        if (input.stop) {
+          for (const [key, job] of jobs) if (job.DueAt) jobs.delete(key);
+          deletes.push(WAKEUP_STOP_MARK);
+          continue;
+        }
+        const delay = Number(input.delaySeconds);
+        if (!delay) continue;
+        const placedAt = time(record.timestamp);
+        if (!record.timestamp || placedAt === null) continue;
+        const id = String(part.id ?? "");
+        jobs.set(id, {
+          Id: id, Cron: "", DueAt: isoRoundTrip(placedAt + delay * 1000), Prompt: String(input.prompt ?? ""),
+          Recurring: false, CreatedAt: String(record.timestamp), ResultText: "", LastRunAt: "",
+        });
+        continue;
+      }
+      if (part.type === "tool_use" && DELETE_TOOLS.has(String(part.name))) {
+        const victim = String(input.id ?? "");
+        if (!victim) continue;
+        // Снятое могло быть заведено в прошлом приращении — снятия возвращаются наружу.
+        deletes.push(victim);
+        for (const [key, job] of jobs) if (mentions(job.ResultText, victim)) jobs.delete(key);
+        continue;
+      }
+      if (part.type === "tool_result") {
+        const useId = String(part.tool_use_id ?? "");
+        if (!useId || !pending.has(useId)) continue;
+        const job = pending.get(useId);
+        pending.delete(useId);
+        job.ResultText = typeof part.content === "string" ? part.content : JSON.stringify(part.content ?? null);
+        jobs.set(useId, job);
+      }
+    }
+  };
+
+  const CRON = Buffer.from("Cron");
+  const WAKEUP = Buffer.from("ScheduleWakeup");
+  /** Предварительный отсев без разбора JSON; пока ждём ответа — и строки с его номером. */
+  const interesting = (line) => {
+    if (line.includes(CRON) || line.includes(WAKEUP)) return true;
+    for (const id of pending.keys()) if (id && line.includes(id)) return true;
+    return false;
+  };
+
+  let fd;
+  try {
+    fd = openSync(path, "r");
+    const length = fstatSync(fd).size;
+    // Файл стал короче — это другой файл: перечитать сначала лучше, чем с середины чужого.
+    if (offset > length) { offset = 0; safeOffset = 0; }
+    let carry = Buffer.alloc(0);
+    let position = offset;
+    const buffer = Buffer.alloc(CHUNK);
+    while (position < length) {
+      const read = readSync(fd, buffer, 0, Math.min(CHUNK, length - position), position);
+      if (read <= 0) break;
+      position += read;
+      let data = carry.length ? Buffer.concat([carry, buffer.subarray(0, read)]) : buffer.subarray(0, read);
+      let start = 0;
+      for (let end = data.indexOf(NEWLINE, start); end !== -1; end = data.indexOf(NEWLINE, start)) {
+        // Граница «всё разобрано» — по итогам ПРЕДЫДУЩИХ строк: строка, создавшая
+        // ожидание ответа, обязана перечитаться в следующий раз.
+        if (pending.size === 0) safeOffset = offset;
+        const line = data.subarray(start, end);
+        offset += end - start + 1; // в байтах: транскрипт русскоязычный
+        start = end + 1;
+        if (!interesting(line)) continue;
+        let record;
+        try { record = JSON.parse(line.toString("utf8")); } catch { continue; }
+        handle(record);
+      }
+      carry = Buffer.from(data.subarray(start));
+      data = null;
+    }
+    if (pending.size === 0) safeOffset = offset;
+  } catch {
+    return unknown(Number(fromOffset) || 0);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+
+  // Предел отката: повисший вызов принимаем заданием, иначе приращение росло бы без конца.
+  if (pending.size > 0 && offset - safeOffset > PENDING_CAP_BYTES) {
+    for (const job of pending.values()) jobs.set(job.Id, job);
+    safeOffset = offset;
+  }
+  return { known: true, jobs: [...jobs.values()], deletes, offset: safeOffset };
+}
+
+/** `-like "*id*"` PowerShell: вхождение без учёта регистра. */
+function mentions(text, id) {
+  return String(text ?? "").toLowerCase().includes(String(id).toLowerCase());
+}
+
+// --- слияние и выбор ----------------------------------------------------------------
+
+/** Тождество задания — что оно делает; у цепочки ScheduleWakeup — одно на агента. */
+export function jobKey(job) {
+  if (String(job?.DueAt ?? "")) return "отложенное-пробуждение";
+  return `${String(job?.Cron ?? "")}||${String(job?.Prompt ?? "")}`;
+}
+
+/**
+ * Найденное в приращении + сохранённое, как Merge-DurableSchedule: снятия касаются и
+ * сохранённого, отметка о запуске живёт по сути задания, истёкшее и выполненное разовое
+ * уходят, копии одного задания схлопываются в самое свежее с самым поздним запуском.
+ */
+export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_DAYS, deletes = [] } = {}) {
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const combined = new Map();
+  for (const job of stored ?? []) if (job?.Id) combined.set(String(job.Id), job);
+
+  for (const victim of deletes ?? []) {
+    if (!victim) continue;
+    if (victim === WAKEUP_STOP_MARK) {
+      for (const [key, job] of combined) if (String(job.DueAt ?? "")) combined.delete(key);
+      continue;
+    }
+    for (const [key, job] of combined) if (mentions(job.ResultText, victim)) combined.delete(key);
+  }
+
+  const lastRuns = new Map();
+  for (const job of stored ?? []) {
+    const key = jobKey(job);
+    const run = String(job.LastRunAt ?? "");
+    if (run > (lastRuns.get(key) ?? "")) lastRuns.set(key, run);
+  }
+  for (const job of found ?? []) combined.set(String(job.Id), job);
+
+  const merged = [];
+  for (const job of combined.values()) {
+    const lastRun = lastRuns.get(jobKey(job)) ?? "";
+    const created = job.CreatedAt ? time(job.CreatedAt) : null;
+    if (created !== null && created + expireDays * 86_400_000 < nowMs) continue;
+    // Разовое после срабатывания больше не наше дело.
+    if (!job.Recurring && lastRun) continue;
+    merged.push({ ...normalizeJob(job), LastRunAt: lastRun });
+  }
+
+  const groups = new Map();
+  for (const job of merged) {
+    const key = jobKey(job);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(job);
+  }
+  const unique = [];
+  for (const group of groups.values()) {
+    const sorted = [...group].sort((a, b) => (a.CreatedAt < b.CreatedAt ? -1 : a.CreatedAt > b.CreatedAt ? 1 : 0));
+    const winner = sorted.at(-1);
+    for (const job of sorted) if (job.LastRunAt > winner.LastRunAt) winner.LastRunAt = job.LastRunAt;
+    unique.push(winner);
+  }
+  return unique;
+}
+
+/** Отметка о срабатывании — по сути задания; граница разбора остаётся прежней. */
+export function markJobRun(stateDir, key, now) {
+  const jobs = readStore(stateDir);
+  const offset = readScanOffset(stateDir);
+  const at = isoRoundTrip(now instanceof Date ? now.getTime() : Number(now));
+  for (const job of jobs) if (jobKey(job) === key) job.LastRunAt = at;
+  return writeStore(stateDir, jobs, offset);
+}
+
+/** От какого момента искать следующий срок. */
+export const jobAfterMoment = (job) => String(job.LastRunAt || "") || String(job.CreatedAt || "");
+
+/** Заведённое после старта текущего процесса агент выполнит сам. processStart — мс или null. */
+export function handledInSession(job, processStart) {
+  if (processStart === null || processStart === undefined) return false;
+  const created = job.CreatedAt ? time(job.CreatedAt) : null;
+  return created !== null && created >= processStart;
+}
+
+export function wakeupDue(job, now) {
+  const due = job.DueAt ? time(job.DueAt) : null;
+  return due !== null && due <= now;
+}
+
+function localTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
+}
+
+/**
+ * Вердикты по cron-заданиям: [{ id, nextRun, due, error }] — те же, что отдаёт
+ * panel/schedule-due.mjs панели Windows. Ошибка одного задания не роняет остальные.
+ */
+export function dueVerdicts(jobs, { now = Date.now(), timeZone = localTimeZone() } = {}) {
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  return (jobs ?? []).map((job) => {
+    const id = String(job?.id ?? "");
+    const after = job?.after ? new Date(job.after) : null;
+    if (!after || Number.isNaN(after.getTime())) return { id, due: false, error: "не задан момент отсчёта" };
+    try {
+      const next = nextRun(String(job.cron ?? ""), timeZone, after);
+      return { id, nextRun: next.toISOString(), due: next.getTime() <= nowMs };
+    } catch (error) {
+      return { id, due: false, error: String(error?.message ?? error) };
+    }
+  });
+}
+
+/**
+ * Что служба берётся выполнить сама, как Select-FirableJobs. dueMap — id -> вердикт;
+ * cron-задание без вердикта или с ошибкой не выполняется: молчание про кривое выражение
+ * хуже несработавшего задания.
+ */
+export function selectFirableJobs(jobs, dueMap, processStart, now) {
+  return (jobs ?? []).filter((job) => {
+    if (job.DueAt) { if (!wakeupDue(job, now)) return false; } else if (!dueMap?.get?.(job.Id)?.due) return false;
+    return !handledInSession(job, processStart);
+  });
+}
+
+/**
+ * Обход одного агента: дочитать транскрипт, слить с сохранённым, записать. Возвращает
+ * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»).
+ */
+export function refreshAgentSchedule(stateDir, transcriptPath, now) {
+  const found = readTranscriptCronJobs(transcriptPath, readScanOffset(stateDir));
+  if (!found.known) return null;
+  const jobs = mergeDurableSchedule(readStore(stateDir), found.jobs, now, { deletes: found.deletes });
+  writeStore(stateDir, jobs, found.offset);
+  return jobs;
+}
+
+const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * Транскрипт общей сессии агента: <stateDir>/session.id -> projects/<папка>/<id>.jsonl, как
+ * Get-AgentTranscriptPath панели Windows. Нет сессии или файла — null.
+ */
+export function sharedTranscriptPath(stateDir, projectsRoot) {
+  let sessionId = "";
+  try { sessionId = stripBom(readFileSync(join(stateDir, "session.id"), "utf8")).trim(); } catch { return null; }
+  if (!SESSION_ID.test(sessionId)) return null;
+  return findTranscript(projectsRoot, sessionId);
+}
+
+// --- исполнение в службе ----------------------------------------------------------------
+
+export const SWEEP_MS = 60_000; // как часто пересматривать расписания
+export const GIVE_UP_MS = 15 * 60_000; // сколько пытаться доставить одно задание
+export const RELAUNCH_MS = 90_000; // выдержка между попытками поднять агента
+// Экран claude в первую минуту ещё не готов принять текст (как у будильника лаунчера).
+export const CONSOLE_READY_MS = 60_000;
+
+/**
+ * Исполнитель для службы Linux и macOS — то же, что Invoke-ScheduleSweep и
+ * Invoke-ScheduleDelivery супервизора Windows.
+ *   transcriptOf(agent) — путь транскрипта общей сессии или null;
+ *   processStart(row)   — когда поднят текущий процесс claude (мс) или null.
+ * Строка (row) — строка присмотра службы: { agent, pid, state }.
+ */
+export function createDurableSchedule({ now = Date.now, log = () => {}, notify = () => {}, transcriptOf, processStart, timeZone } = {}) {
+  const pending = new Map(); // «каталог|задание» -> { stateDir, agentKey, job, since, launchedAt, startFailed }
+  let nextSweep = 0;
+
+  /** Обход раз в минуту: какие задания подошли к сроку. */
+  function sweep(rows, { force = false } = {}) {
+    const at = now();
+    if (!force && at < nextSweep) return;
+    nextSweep = at + SWEEP_MS;
+    const agents = [];
+    const requests = [];
+    for (const row of rows) {
+      const { agent } = row;
+      // Только общий режим: как и на Windows, у агента «сессия на чат» общего
+      // транскрипта нет (session.id отложен), и копию снимать не с чего.
+      if (agent.kind !== "claude" || !agent.shared || !agent.enabled || agent.unsupported || !agent.stateDir) continue;
+      let jobs;
+      try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
+      if (!jobs?.length) continue;
+      let start = null;
+      if (row.pid) {
+        start = processStart(row);
+        // Живой, но неизвестно с какого момента: выдать задание нельзя — агент мог уже
+        // держать его в памяти, и оно сработало бы дважды. Ждём следующего обхода.
+        if (start === null || start === undefined) continue;
+      }
+      agents.push({ row, jobs, start });
+      for (const job of jobs) if (!job.DueAt) requests.push({ id: `${agent.stateDir}|${job.Id}`, cron: job.Cron, after: jobAfterMoment(job) });
+    }
+    const verdicts = new Map(dueVerdicts(requests, { now: at, ...(timeZone ? { timeZone } : {}) }).map((v) => [v.id, v]));
+    for (const { row, jobs, start } of agents) {
+      const dir = row.agent.stateDir;
+      const perJob = new Map(jobs.map((job) => [job.Id, verdicts.get(`${dir}|${job.Id}`)]).filter(([, v]) => v));
+      for (const [id, verdict] of perJob) if (verdict.error) log(`${row.agent.key}: задание ${id} не разобрано: ${verdict.error}`);
+      for (const job of selectFirableJobs(jobs, perJob, start, at)) {
+        const key = `${dir}|${job.Id}`;
+        if (pending.has(key)) continue;
+        pending.set(key, { stateDir: dir, agentKey: row.agent.key, job, since: at, launchedAt: null, startFailed: false });
+        notify("ps.notice.schedule.due", { bot: row.agent.name });
+      }
+    }
+  }
+
+  /**
+   * Доставка: спящего поднять (start — как кнопкой «Запустить»), живому простаивающему
+   * набрать текст задания в консоль (type), занятого не трогать. 15 минут не вышло — сдаться
+   * вслух. Возвращает обещание начатых подъёмов (службе ждать его не обязательно).
+   */
+  function deliver(rows, { start, type }) {
+    const at = now();
+    const launches = [];
+    for (const [key, item] of pending) {
+      const row = rows.find((r) => r.agent.key === item.agentKey);
+      if (!row) { pending.delete(key); continue; }
+      const bot = row.agent.name;
+      if (at - item.since >= GIVE_UP_MS) {
+        pending.delete(key);
+        notify("ps.notice.schedule.gave_up", { bot, minutes: GIVE_UP_MS / 60_000 });
+        log(`${row.agent.key}: задание по расписанию не доставлено за ${GIVE_UP_MS / 60_000} мин`);
+        continue;
+      }
+      if (!row.pid) {
+        if (item.launchedAt !== null && at - item.launchedAt < RELAUNCH_MS) continue;
+        // Попытка отмечается и при отказе: иначе её повторял бы каждый тик.
+        item.launchedAt = at;
+        launches.push(Promise.resolve().then(() => start(row.agent)).then((result) => {
+          if (result?.ok !== false) { notify("ps.notice.schedule.starting", { bot }); return; }
+          if (!item.startFailed) {
+            item.startFailed = true;
+            notify("ps.notice.schedule.start_failed", { bot, reason: result.message });
+          }
+          log(`${row.agent.key}: не поднят к заданию по расписанию: ${result.message}`);
+        }, (error) => {
+          if (!item.startFailed) {
+            item.startFailed = true;
+            notify("ps.notice.schedule.start_failed", { bot, reason: error.message });
+          }
+          log(`${row.agent.key}: не поднят к заданию по расписанию: ${error.message}`);
+        }));
+        continue;
+      }
+      // Занятому задание не суём; только что поднятому — дать экрану claude подняться.
+      if (row.state !== "idle") continue;
+      const since = processStart(row);
+      if (since === null || since === undefined || at - since < CONSOLE_READY_MS) continue;
+      try {
+        type(row.agent, item.job.Prompt);
+      } catch (error) {
+        log(`${row.agent.key}: задание по расписанию не набрано в консоль: ${error.message}`);
+        continue; // повторим на следующем тике, пока не истекут 15 минут
+      }
+      markJobRun(item.stateDir, jobKey(item.job), at);
+      pending.delete(key);
+      notify("ps.notice.schedule.sent", { bot });
+      log(`${row.agent.key}: задание по расписанию доставлено вводом в консоль`);
+    }
+    return Promise.allSettled(launches);
+  }
+
+  return { sweep, deliver, get pending() { return pending.size; } };
+}

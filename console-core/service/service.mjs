@@ -17,6 +17,10 @@
 //   Windows): проснётся на новое сообщение. При выключенном сне спящий — «закрыт».
 // - Будильник при сбое API будит агента общего режима в его лаунчере; служба показывает
 //   «СБОЙ API 2/3» и сообщает владельцу о каждой попытке.
+// - Долговечное расписание (durable-schedule.mjs): задания, которые агент Claude поставил
+//   себе сам (CronCreate, ScheduleWakeup), служба раз в минуту снимает с транскрипта в
+//   panel-schedule.json и к сроку поднимает спящего или набирает задание в консоль
+//   простаивающего — как супервизор Windows, тем же файлом.
 
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -28,10 +32,12 @@ import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statu
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError, messageOf, panelTranslator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
+import { createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
 import { consoleHome } from "../paths.mjs";
 import { hasBackgroundWork, processIdentity, processMemoryMb } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
 import { setAgentModel } from "../provision.mjs";
+import { claudeProjectsRoot } from "../session-state.mjs";
 import { apiBaseFromEnv } from "../../claude-router/telegram-api.mjs";
 import { clearStartRequest, failPending, listStartRequests, loadTimers, markDelivered, readInbox, staleEvents, writePanelState } from "../timers.mjs";
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
@@ -139,6 +145,7 @@ export function createService({
   activity = (agent, pid) => activityOf(agent, pid, { now: now() }), pending = (agent) => pendingWork(agent, { env, now: now() }),
   memory = processMemoryMb, background = hasBackgroundWork, probe = (token) => pendingUpdates(token, { base: apiBaseFromEnv(env) }), token = (agent) => botToken(agent, { env }),
   pause = (ms) => new Promise((done) => setTimeout(done, ms)),
+  transcriptOf = (agent) => sharedTranscriptPath(agent.stateDir, claudeProjectsRoot(env)), scheduleTimeZone,
 } = {}) {
   const startedAt = now();
   const wantedFile = join(consoleHome(env), "service.json");
@@ -580,21 +587,27 @@ export function createService({
   // --- таймеры ---------------------------------------------------------------------------
   const raising = new Set(); // агенты, чью просьбу уже исполняем
 
+  /**
+   * Поднять агента к сроку (таймер, расписание). Решение проверяется в очереди агента: пока
+   * просьба ждала, владелец мог его запустить или остановить, а правила перезапуска — поднять.
+   * Упавшего поднимают правила перезапуска, а не срок. Спящего и закрытого — как кнопкой
+   * «Запустить» (так и на Windows): отказ возвращается с причиной. null — служба выходит.
+   */
+  function raiseForWork(agent) {
+    return exclusive(agent, async () => {
+      if (quitting) return null;
+      const decisions = readDecisions();
+      if (pidOf(agent) || (isWanted(agent, decisions.wanted) && !decisions.sleeping.has(agent.key))) return answer(true, "registry.service.starting", { name: agent.key });
+      if (blocked(agent)) return answer(false, "registry.service.access_blocked", { name: agent.key });
+      return start(agent);
+    });
+  }
+
   /** Просьба планировщика поднять агента. Снимается в конце: упавшая служба её повторит. */
   async function raiseForTimer(id) {
     const agent = fleet().find((a) => a.key === `claude:${id}` || a.key === `codex:${id}`);
     if (agent && timers.waiting(id, env, agent) && !pidOf(agent)) {
-      // Решение проверяется в очереди агента: пока просьба ждала, владелец мог его
-      // запустить или остановить, а правила перезапуска — поднять.
-      const result = await exclusive(agent, async () => {
-        if (quitting) return null;
-        // Упавшего поднимают правила перезапуска, а не таймер. Спящего и закрытого — как
-        // кнопкой «Запустить» (так и на Windows): отказ виден в таймере с причиной.
-        const decisions = readDecisions();
-        if (pidOf(agent) || (isWanted(agent, decisions.wanted) && !decisions.sleeping.has(agent.key))) return answer(true, "registry.service.starting", { name: agent.key });
-        if (blocked(agent)) return answer(false, "registry.service.access_blocked", { name: agent.key });
-        return start(agent);
-      });
+      const result = await raiseForWork(agent);
       if (!result) return; // служба останавливается — просьба остаётся следующей
       if (!result.ok) {
         timers.fail(id, result.message, env);
@@ -646,6 +659,28 @@ export function createService({
     }
   }
 
+  // --- долговечное расписание ------------------------------------------------------------
+  /** Когда поднят текущий claude: консоль (claude-shim), а до её отметки — лаунчер. */
+  function processStart(row) {
+    for (const pid of [row.consolePid, row.pid]) {
+      if (!pid) continue;
+      const created = processes.identity(pid)?.created;
+      if (Number.isFinite(created)) return created;
+    }
+    return null;
+  }
+  const schedule = createDurableSchedule({ now, log, notify, transcriptOf, processStart, timeZone: scheduleTimeZone });
+  function runSchedule(rows) {
+    if (quitting) return;
+    try { schedule.sweep(rows); } catch (error) { log(`расписание: сбой обхода: ${error.message}`); }
+    try {
+      schedule.deliver(rows, {
+        start: (agent) => raiseForWork(agent).then((result) => result ?? answer(false, "registry.service.quit")),
+        type: (agent, prompt) => typeInto(sessionName(agent.name), prompt),
+      }).catch((error) => log(`расписание: сбой доставки: ${error.message}`));
+    } catch (error) { log(`расписание: сбой доставки: ${error.message}`); }
+  }
+
   function publish(rows) {
     const t = panelTranslator(env);
     const at = now();
@@ -690,13 +725,14 @@ export function createService({
       try { timers.reportSleeping(asleep.map((row) => row.agent.name), env, now()); } catch (error) { log(`список спящих для таймеров: ${error.message}`); }
       syncTimers();
       injectStale(rows);
+      runSchedule(rows);
       cleanResults();
     }
     return commands;
   }
 
   return {
-    tick, supervise, syncTimers, pidOf,
+    tick, supervise, syncTimers, pidOf, schedule,
     get quitting() { return quitting; },
     /** Новых подъёмов нет; начатые команды и остановки доводятся до конца. Агенты остаются работать. */
     async finish() {
