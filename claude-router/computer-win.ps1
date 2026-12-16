@@ -631,6 +631,9 @@ public static class LiverDesk {
 
   // Курсор мыши на снимок: CopyFromScreen его не снимает. Значок — тот, что сейчас у системы
   // (пока работает агент — его синий курсор), в точке с учётом «горячей точки».
+  // Не DrawIconEx в снимок: в контекст рисования GDI+ он кладёт значок без прозрачности, и
+  // мягкая тень курсора выходила чёрной рваной каймой (владелец, 16.12.2026: «пиксели
+  // битые»). Icon.ToBitmap прозрачность сохраняет — снимок кладётся как картинка.
   static void DrawCursor(Graphics g, int x, int y) {
     CURSORINFO ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
     if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0 || ci.hCursor == IntPtr.Zero) return;
@@ -641,8 +644,17 @@ public static class LiverDesk {
       if (ii.hbmMask != IntPtr.Zero) DeleteGdiObject(ii.hbmMask);
       if (ii.hbmColor != IntPtr.Zero) DeleteGdiObject(ii.hbmColor);
     }
-    IntPtr dc = g.GetHdc();
-    try { DrawIconEx(dc, ci.pt.X - x - hx, ci.pt.Y - y - hy, ci.hCursor, 0, 0, 0, IntPtr.Zero, 3); } finally { g.ReleaseHdc(dc); }
+    DrawCursorAt(g, ci.hCursor, ci.pt.X - x - hx, ci.pt.Y - y - hy);
+  }
+
+  public static void DrawCursorAt(Graphics g, IntPtr cursor, int left, int top) {
+    try {
+      using (Icon icon = Icon.FromHandle(cursor))
+      using (Bitmap art = icon.ToBitmap()) g.DrawImage(art, left, top, art.Width, art.Height);
+    } catch {
+      IntPtr dc = g.GetHdc();
+      try { DrawIconEx(dc, left, top, cursor, 0, 0, 0, IntPtr.Zero, 3); } finally { g.ReleaseHdc(dc); }
+    }
   }
 
   public static int[] Screenshot(string path, int x, int y, int w, int h, int maxW, int maxH, bool cursor) {

@@ -908,6 +908,7 @@ test("Windows: снимок с курсором и без — код компи�
   const out = mkdtempSync(join(tmpdir(), "liver-cursor-"));
   try {
     const probe = [
+      "$ErrorActionPreference = 'Stop'",
       `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
       "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
       "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
@@ -915,9 +916,17 @@ test("Windows: снимок с курсором и без — код компи�
       "$c = [LiverDesk]::Cursor(); $x = [Math]::Max(0, $c.X - 40); $y = [Math]::Max(0, $c.Y - 40)",
       `[void][LiverDesk]::Screenshot('${join(out, "with.png").replaceAll("'", "''")}', $x, $y, 80, 80, 80, 80, $true)`,
       `[void][LiverDesk]::Screenshot('${join(out, "without.png").replaceAll("'", "''")}', $x, $y, 80, 80, 80, 80, $false)`,
+      // Курсор агента с мягкой тенью: на белом тень — светло-серая, а не чёрная кайма
+      // (владелец, 16.12.2026: «пиксели битые» — DrawIconEx терял прозрачность).
+      "$hx = 0; $hy = 0; $art = [LiverOverlay]::CursorArt('Agent', 1.0, [ref]$hx, [ref]$hy)",
+      "$bg = New-Object Drawing.Bitmap $art.Width, $art.Height, ([Drawing.Imaging.PixelFormat]::Format24bppRgb); $g = [Drawing.Graphics]::FromImage($bg); $g.Clear([Drawing.Color]::White)",
+      "[LiverDesk]::DrawCursorAt($g, $art.GetHicon(), 0, 0); $g.Dispose()",
+      "$dark = 0; for ($i = 0; $i -lt $art.Width; $i++) { for ($j = 0; $j -lt $art.Height; $j++) { $a = $art.GetPixel($i, $j); $p = $bg.GetPixel($i, $j); if ($a.A -gt 0 -and $a.A -lt 80 -and $p.R -lt 120) { $dark++ } } }",
+      "Write-Output $dark",
     ].join("; ");
     const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(existsSync(join(out, "with.png")) && existsSync(join(out, "without.png")));
+    assert.equal(r.stdout.trim().split(/\s+/).at(-1), "0", "полупрозрачная тень не стала тёмной");
   } finally { rmSync(out, { recursive: true, force: true }); }
 });
