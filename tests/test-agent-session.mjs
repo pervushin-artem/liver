@@ -103,3 +103,18 @@ test("со «*» в пути разрешений на команды нет: о
   assert.deepEqual(allow.filter((rule) => !rule.startsWith("Read(") && rule !== "mcp__computer"), []);
   assert.ok(deny.length > 0, "запреты на месте");
 });
+
+// Владелец, 16.12.2026: агенты пишут друг другу и без его поручения. Автоматический режим
+// Claude Code узнаёт об этом из autoMode, встроенные правила остаются ("$defaults").
+test("автоматический режим знает: письмо коллеге и свои таймеры разрешены заранее", () => {
+  const config = { projects: [{ id: "p", name: "P", dir: "C:/p" }], agents: [{ id: "a-bot", engine: "claude", project: "p", enabled: true }] };
+  const { autoMode } = claudeSessionSettings(config, "a-bot", { env: env() });
+  const command = timerCommand({ home: env().AGENT_CONSOLE_HOME });
+  for (const list of [autoMode.environment, autoMode.allow]) {
+    assert.equal(list[0], "$defaults", "встроенные правила Claude Code не заменяются");
+    assert.ok(list[1].includes(`${command} send --to`) || list[1].includes(command), "правило называет ровно команду панели");
+    assert.doesNotMatch(list[1], /[\u0000-\u001f<>]/, "без управляющих знаков и разметки");
+  }
+  assert.match(autoMode.allow[1], /even when the owner did not ask/);
+  assert.match(guide(), /Коллегам пиши сам, без поручения владельца/);
+});

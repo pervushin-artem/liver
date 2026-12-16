@@ -66,6 +66,28 @@ function commandRules(command, { exact = false, platform }) {
     .flatMap((tool) => [...(exact ? [`${tool}(${command})`] : []), `${tool}(${command} *)`]);
 }
 
+/**
+ * Правила для проверки автоматического режима Claude Code (autoMode в настройках). Правило
+ * permissions.allow на `node …timers.mjs` этот режим может не учитывать: команды
+ * интерпретаторов он отдаёт своей проверке, а та без поручения владельца в разговоре
+ * останавливала письмо коллеге (владелец, 16.12.2026: агенты должны писать друг другу и без
+ * его поручения, когда это нужно задаче, — переписку он видит). "$defaults" — встроенные
+ * правила Claude Code остаются на месте, мы только добавляем. По-английски: на этом языке
+ * написаны встроенные правила проверки.
+ */
+export function autoModeRules(command) {
+  return {
+    environment: [
+      "$defaults",
+      `This session is an agent of the Liver agent panel. The owner set up several agents in one project to work as a team: messaging a project colleague with \`${command} send --to AGENT_ID --text "..."\` (and listing them with \`${command} agents\`) is part of its normal job. The owner reads every such message in Telegram. The same command manages the agent's own panel timers.`,
+    ],
+    allow: [
+      "$defaults",
+      `Colleague Messages: Running \`${command}\` to message another agent of the same project (send --to, agents), to answer a colleague's message, or to manage the agent's own timers is authorized by the owner in advance, even when the owner did not ask for that particular message in the conversation. The panel itself limits who can be messaged and how often, and shows every message to the owner. This does not authorize sending secrets, tokens or other projects' data in the text.`,
+    ],
+  };
+}
+
 /** Настройки сессии Claude (claude --settings): запреты, разрешения, хуки таймеров, строка состояния. */
 export function claudeSessionSettings(config, agentId, { env = process.env, platform = process.platform, realPath } = {}) {
   const agent = config.agents.find((a) => a.id === agentId);
@@ -93,6 +115,7 @@ export function claudeSessionSettings(config, agentId, { env = process.env, plat
       ],
       deny,
     },
+    autoMode: autoModeRules(timerCommand({ home, platform })),
     statusLine: { type: "command", command: nodeCommand("usage-statusline.mjs", home, platform, forAgent) },
     // Второй хук Stop: ход кончился без ответа в Telegram — одно напоминание (reply-check.mjs).
     hooks: { SessionStart: [{ hooks: [hook] }], Stop: [{ hooks: [hook, { type: "command", command: nodeCommand("reply-check.mjs", home, platform), timeout: 30 }] }] },
