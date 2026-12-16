@@ -6,5 +6,6 @@
   "computer.ui.notice": "An agent is controlling the computer. Move the mouse to take back control.",
   "computer.ui.banner_named": "Agent “{name}” is controlling the computer",
   "computer.ui.taken_named": "You're in control. Agent “{name}” will wait for your next request",
-  "computer.ui.notice_named": "Agent “{name}” is controlling the computer. Move the mouse to take back control."
+  "computer.ui.notice_named": "Agent “{name}” is controlling the computer. Move the mouse to take back control.",
+  "computer.ui.banner_hint_move": "Ctrl+Esc or move the mouse to take over"
 }

@@ -15,9 +15,10 @@
 //
 // Как владелец забирает управление. Windows: ввод человека перехвачен, на экране плашка,
 // Ctrl+Esc — забрать. Linux и macOS перехватить ввод без прав администратора не дают,
-// поэтому там иначе (ownerGuard): в начале работы — уведомление на экране, а владелец
-// забирает управление, просто двинув мышь: курсор не там, где его оставил агент, — агент
-// остановлен до нового сообщения владельца, как после Ctrl+Esc.
+// поэтому там (ownerGuard) та же плашка, свечение по краям и курсор агента — окном Electron
+// программы Liver (computer-overlay.mjs, с 16.12.2026), Ctrl+Esc тоже забирает управление,
+// а ещё — просто движение мыши: курсор не там, где его оставил агент, — агент остановлен до
+// нового сообщения владельца. Нет Electron (копия из git) — вместо плашки уведомление.
 //
 // Игры (просьба владельца 04.12.2026): относительный сдвиг мыши (computer_move_by — игры
 // читают движение, а не место курсора), удержание клавиш и кнопок между вызовами
@@ -27,7 +28,7 @@
 // управление и когда драйвер или сессия заканчиваются.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -37,6 +38,7 @@ import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 import { configPath } from "../console-core/paths.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { electronBinary } from "../install/install-desktop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -51,9 +53,9 @@ export const STOPPED_TEXT = "владелец забрал управление 
 export function computerInstructions(platform = process.platform) {
   const how = platform === "win32"
     ? "Пока ты работаешь, у владельца мышь и клавиатура не действуют, на экране синяя плашка и синий курсор; закончил — сразу computer_done. Владелец может забрать управление Ctrl+Esc"
-    : "Когда ты начинаешь, владелец видит уведомление на экране; закончил — сразу computer_done. Владелец забирает управление, просто двинув мышь";
+    : "Пока ты работаешь, владелец видит синюю рамку и плашку (или уведомление); закончил — сразу computer_done. Владелец забирает управление Ctrl+Esc или просто двинув мышь";
   const mac = platform === "darwin" ? " На Mac игры могут не видеть computer_move_by." : "";
-  return `Компьютер владельца: экран, мышь, клавиатура — только по его просьбе. Начни с computer_screenshot, координаты — по последнему снимку. Смотри туда, где работаешь: мониторов несколько — сначала screen: "all" (все разом, мельче), потом нужный монитор или одно окно (computer_windows → window), мелкое — через region. Клавиши — любые и любые сочетания (ctrl+c, ctrl+v, ctrl+z, alt+tab, win+left…)${platform === "win32" ? ", кроме Ctrl+Esc" : ""}. Зажать Shift, Ctrl, Alt или Win на время клика, перетаскивания или прокрутки — параметр modifiers (например, перетащить окно с зажатым shift, ctrl+клик для выбора нескольких). Игры и всё, где важно время: computer_hold — нажать и держать клавишу или кнопку мыши (держится, пока смотришь снимки и делаешь другое; отпустить — computer_release), computer_move_by — сдвиг мыши на dx, dy (поворот камеры в игре: игры не видят, куда поставлен курсор), computer_sequence — несколько действий одним вызовом без снимков между ними.${mac} Всё зажатое отпускается само по computer_done, через 30 секунд без действий и когда владелец забирает управление. ${how} — тогда компьютер закрыт до его нового сообщения: не пытайся снова, напиши, на чём остановился.`;
+  return `Компьютер владельца: экран, мышь, клавиатура — только по его просьбе. Начни с computer_screenshot, координаты — по последнему снимку. Смотри туда, где работаешь: мониторов несколько — сначала screen: "all" (все разом, мельче), потом нужный монитор или одно окно (computer_windows → window), мелкое — через region. Клавиши — любые и любые сочетания (ctrl+c, ctrl+v, ctrl+z, alt+tab, win+left…)", кроме Ctrl+Esc". Зажать Shift, Ctrl, Alt или Win на время клика, перетаскивания или прокрутки — параметр modifiers (например, перетащить окно с зажатым shift, ctrl+клик для выбора нескольких). Игры и всё, где важно время: computer_hold — нажать и держать клавишу или кнопку мыши (держится, пока смотришь снимки и делаешь другое; отпустить — computer_release), computer_move_by — сдвиг мыши на dx, dy (поворот камеры в игре: игры не видят, куда поставлен курсор), computer_sequence — несколько действий одним вызовом без снимков между ними.${mac} Всё зажатое отпускается само по computer_done, через 30 секунд без действий и когда владелец забирает управление. ${how} — тогда компьютер закрыт до его нового сообщения: не пытайся снова, напиши, на чём остановился.`;
 }
 const SETTLE_MS = 700;
 
@@ -606,8 +608,20 @@ const IDLE_RELEASE_MS = 30_000;
  */
 const TYPE_CHUNK = 1000;
 
-export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs = 500, timers = { set: setInterval, clear: clearInterval } } = {}) {
+export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Date.now, pollMs = 500, timers = { set: setInterval, clear: clearInterval }, later = { set: setTimeout, clear: clearTimeout } } = {}) {
   let expected = null; // где агент оставил курсор
+  // Плашка и курсор агента (computer-overlay.mjs): видна, пока агент работает; гаснет по
+  // computer_done, остановке и через 30 с без действий — как у Windows.
+  let idleTimer = null;
+  const overlayOff = () => { if (idleTimer) { later.clear(idleTimer); idleTimer = null; } overlay?.hide(); };
+  const overlayOn = (at) => {
+    if (!overlay) return;
+    overlay.show();
+    if (at) overlay.point(at.x, at.y);
+    if (idleTimer) later.clear(idleTimer);
+    idleTimer = later.set(() => { idleTimer = null; overlay.hide(); }, IDLE_RELEASE_MS);
+    idleTimer?.unref?.();
+  };
   let lastAction = 0;
   let stopped = false;
   // Зажато ли что-то (по ответам драйвера). Пока зажато, мышь сверяется и между действиями
@@ -617,6 +631,8 @@ export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs =
   let poll = null;
   let busy = 0;
   const human = () => Object.assign(new Error(STOPPED_TEXT), { stopped: true });
+  // Ctrl+Esc на плашке — то же, что движение мыши владельцем.
+  overlay?.onStop(() => { stopped = true; expected = null; overlayOff(); releaseAll().catch(() => {}); });
   const cursor = async () => {
     const info = await driver.call({ op: "screens" });
     return Number.isFinite(info.cx) && Number.isFinite(info.cy) ? { x: info.cx, y: info.cy, info } : { info };
@@ -643,7 +659,7 @@ export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs =
     try {
       if (now() - lastAction >= IDLE_RELEASE_MS) { expected = null; await releaseAll(); return; }
       if (!expected || stopped) return;
-      if (drifted(await cursor().catch(() => ({})))) { stopped = true; expected = null; await releaseAll(); }
+      if (drifted(await cursor().catch(() => ({})))) { stopped = true; expected = null; overlayOff(); await releaseAll(); }
     } finally { busy--; }
   }
   // Курсор двигают: мышь (точка известна — там его и ждать) и относительный сдвиг (точку
@@ -659,10 +675,11 @@ export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs =
     let at = null;
     if (expected && !stopped) {
       at = await cursor().catch(() => ({}));
-      if (drifted(at)) { stopped = true; expected = null; await releaseAll(); }
+      if (drifted(at)) { stopped = true; expected = null; overlayOff(); await releaseAll(); }
     }
     if (op.op === "release") {
       expected = null; lastAction = 0;
+      overlayOff();
       const r = await driver.call(op);
       holding = false; noteHeld(r);
       return r;
@@ -676,8 +693,14 @@ export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs =
     }
     if (stopped) throw human();
     if (op.op === "screens" && at?.info) return at.info;
+    // Снимок — без плашки: прячется на время снимка и возвращается.
+    if (op.op === "screenshot" && overlay?.visible()) {
+      await overlay.hideForCapture();
+      try { return await driver.call(op); } finally { overlay.show(); }
+    }
     if (!ACTS.has(op.op)) return driver.call(op);
-    if (!active) { try { await notify(); } catch { /* уведомление не обязательно */ } }
+    // Плашки нет или её окно не поднялось (нет графики для Electron) — уведомление.
+    if (!active && (!overlay || overlay.failed?.())) { try { await notify(); } catch { /* уведомление не обязательно */ } }
     const point = op.op === "drag" ? { x: op.toX, y: op.toY } : Number.isFinite(op.x) ? { x: op.x, y: op.y } : null;
     // Печать и клавиши курсор не двигают: ждём его там же, где он был ДО действия. Прочитать
     // после — значило бы принять за «оставленное агентом» место, куда владелец увёл мышь,
@@ -687,6 +710,7 @@ export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs =
     lastAction = now();
     expected = op.op === "moveBy" ? await cursor().catch(() => null) : point ?? before;
     if (expected?.x === undefined) expected = null;
+    overlayOn(expected);
     noteHeld(result);
     return result;
   }
@@ -695,7 +719,59 @@ export function ownerGuard(driver, { notify = () => {}, now = Date.now, pollMs =
       busy++;
       try { return await guarded(op); } finally { busy--; }
     },
-    close() { holding = false; schedule(); driver.close(); },
+    close() { holding = false; schedule(); overlayOff(); overlay?.close(); driver.close(); },
+  };
+}
+
+/**
+ * Плашка, свечение и курсор агента на macOS и Linux: процесс Electron программы Liver
+ * (computer-overlay.mjs). Нет Electron (копия из git без desktop/node_modules) — null, и
+ * остаётся уведомление. Процесс поднимается при первом show и живёт до close.
+ */
+export function overlayProcess({ env = process.env, electron = electronBinary(join(here, "..", "desktop")), exists = existsSync, spawnImpl = spawn, texts = uiTexts(env, undefined, { moveHint: true }) } = {}) {
+  if (!electron || !exists(electron)) return null;
+  let child = null;
+  let shown = false;
+  let stopHandler = () => {};
+  let nextId = 1;
+  let ready = false;
+  let failed = false;
+  const waiting = new Map();
+  const start = () => {
+    if (child) return child;
+    const { ELECTRON_RUN_AS_NODE: _drop, ...clean } = env;
+    // Канал Node, а не stdin: у Electron на Windows stdin закрыт с самого начала.
+    child = spawnImpl(electron, [join(here, "computer-overlay.mjs")], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env: { ...clean, LIVER_COMPUTER_UI: JSON.stringify(texts) } });
+    const mine = child;
+    const gone = () => { if (!ready) failed = true; if (child === mine) { child = null; shown = false; } for (const done of waiting.values()) done(); waiting.clear(); };
+    child.on?.("error", gone);
+    child.on?.("exit", gone);
+    child.on?.("message", (m) => {
+      if (!m || typeof m !== "object") return;
+      if (m.ready) ready = true;
+      if (m.event === "stop") { shown = false; stopHandler(); }
+      if (m.ack !== undefined) { waiting.get(m.ack)?.(); waiting.delete(m.ack); }
+    });
+    return child;
+  };
+  const send = (message) => { try { if (child?.connected !== false) child?.send?.(message, () => {}); } catch { /* процесс ушёл */ } };
+  return {
+    show() { start(); shown = true; send({ cmd: "show" }); },
+    hide() { if (!child || !shown) return; shown = false; send({ cmd: "hide" }); },
+    point(x, y) { if (child) send({ cmd: "point", x, y }); },
+    visible: () => shown && Boolean(child),
+    failed: () => failed,
+    hideForCapture() {
+      if (!child) return Promise.resolve();
+      const id = nextId++;
+      return new Promise((done) => {
+        const timer = setTimeout(() => { waiting.delete(id); done(); }, 1500);
+        waiting.set(id, () => { clearTimeout(timer); done(); });
+        send({ cmd: "hide", id });
+      });
+    },
+    onStop(handler) { stopHandler = handler; },
+    close() { const c = child; child = null; shown = false; try { c?.disconnect?.(); } catch { /* нет */ } try { c?.kill(); } catch { /* вышел */ } },
   };
 }
 
@@ -713,15 +789,18 @@ export function agentDisplayName(env = process.env, load = () => loadConfig(conf
 }
 
 /** Надписи для владельца (плашка, подпись курсора, уведомление) — на языке панели и с именем агента. */
-export function uiTexts(env = process.env, name = agentDisplayName(env)) {
+export function uiTexts(env = process.env, name = agentDisplayName(env), { moveHint = false } = {}) {
   let lang = env.AGENT_CONSOLE_LANG;
   if (!lang) { try { lang = readLanguage(env); } catch { lang = null; } }
   const t = translator(lang ?? FALLBACK);
-  if (!name) return { agent: t("computer.ui.agent_label"), banner: t("computer.ui.banner"), hint: t("computer.ui.banner_hint"), taken: t("computer.ui.taken"), notice: t("computer.ui.notice") };
-  return { agent: name, banner: t("computer.ui.banner_named", { name }), hint: t("computer.ui.banner_hint"), taken: t("computer.ui.taken_named", { name }), notice: t("computer.ui.notice_named", { name }) };
+  if (name === undefined) name = agentDisplayName(env);
+  // macOS и Linux: ввод человека не блокируется, забрать можно и мышью — так и сказано.
+  const hint = t(moveHint ? "computer.ui.banner_hint_move" : "computer.ui.banner_hint");
+  if (!name) return { agent: t("computer.ui.agent_label"), banner: t("computer.ui.banner"), hint, taken: t("computer.ui.taken"), notice: t("computer.ui.notice") };
+  return { agent: name, banner: t("computer.ui.banner_named", { name }), hint, taken: t("computer.ui.taken_named", { name }), notice: t("computer.ui.notice_named", { name }) };
 }
 
-export function platformDriver({ platform = process.platform, env = process.env, command, exec = run } = {}) {
+export function platformDriver({ platform = process.platform, env = process.env, command, exec = run, overlay } = {}) {
   if (command) return processDriver(command, { env });
   if (platform === "win32") {
     const ps = join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -729,11 +808,11 @@ export function platformDriver({ platform = process.platform, env = process.env,
   }
   const notice = uiTexts(env).notice;
   if (platform === "darwin") {
-    return ownerGuard(macDriver({ exec }), { notify: () => exec("osascript", ["-e", `display notification ${JSON.stringify(notice)} with title ${JSON.stringify(NOTICE_TITLE)}`]) });
+    return ownerGuard(macDriver({ exec }), { overlay: overlay === undefined ? overlayProcess({ env }) : overlay, notify: () => exec("osascript", ["-e", `display notification ${JSON.stringify(notice)} with title ${JSON.stringify(NOTICE_TITLE)}`]) });
   }
   const session = graphicalEnv(env);
   const inSession = session === env ? exec : (bin, args, opts = {}) => exec(bin, args, { ...opts, env: session });
-  return ownerGuard(linuxDriver({ env: session, exec: inSession }), { notify: () => inSession("notify-send", ["-u", "critical", "-t", "8000", NOTICE_TITLE, notice]) });
+  return ownerGuard(linuxDriver({ env: session, exec: inSession }), { overlay: overlay === undefined ? overlayProcess({ env: session }) : overlay, notify: () => inSession("notify-send", ["-u", "critical", "-t", "8000", NOTICE_TITLE, notice]) });
 }
 
 /** Уменьшение прямоугольника w x h так, чтобы влезть в max: [ow, oh]. */

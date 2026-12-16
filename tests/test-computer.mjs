@@ -93,7 +93,7 @@ function cursorDriver() {
     d.ops.push(op.op);
     if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 1000, h: 800, primary: true }], cx: d.cursor.x, cy: d.cursor.y };
     if (op.op === "drag") d.cursor = { x: op.toX, y: op.toY };
-    else if (Number.isFinite(op.x)) d.cursor = { x: op.x, y: op.y };
+    else if (Number.isFinite(op.x) && op.op !== "screenshot") d.cursor = { x: op.x, y: op.y };
     return {};
   };
   d.close = () => {};
@@ -163,10 +163,11 @@ test("Linux и macOS: уведомление не мешает работе, е�
   const guard = ownerGuard(cursorDriver(), { notify: () => { throw new Error("нет notify-send"); } });
   await guard.call({ op: "click", x: 1, y: 1, button: "left", count: 1 });
   assert.match(computerInstructions("win32"), /Ctrl\+Esc/);
-  assert.doesNotMatch(computerInstructions("linux"), /Ctrl\+Esc|плашка/);
-  assert.match(computerInstructions("darwin"), /двинув мышь/);
+  assert.match(computerInstructions("linux"), /Ctrl\+Esc или просто двинув мышь/);
+  assert.match(computerInstructions("darwin"), /плашку \(или уведомление\)/);
   const calls = [];
-  const linux = platformDriver({ platform: "linux", env: { DISPLAY: ":0" }, exec: async (bin, args) => {
+  // Без Electron (копия из git) — уведомление вместо плашки.
+  const linux = platformDriver({ platform: "linux", overlay: null, env: { DISPLAY: ":0" }, exec: async (bin, args) => {
     calls.push([bin, ...args].join(" "));
     return bin === "xdotool" && args[0] === "getmouselocation" ? "X=7\nY=8\nSCREEN=0\nWINDOW=1\n" : bin === "xdotool" && args[0] === "getdisplaygeometry" ? "1000 800\n" : "";
   } });
@@ -261,7 +262,8 @@ test("надписи владельцу — на языке панели", () =>
   assert.match(uiTexts({ AGENT_CONSOLE_LANG: "en" }).notice, /Move the mouse/);
   assert.match(computerInstructions("linux"), /modifiers/);
   assert.match(computerInstructions("win32"), /кроме Ctrl\+Esc/);
-  assert.doesNotMatch(computerInstructions("darwin"), /Ctrl\+Esc/);
+  assert.match(computerInstructions("darwin"), /кроме Ctrl\+Esc/, "Ctrl+Esc — кнопка владельца на всех системах");
+  assert.match(uiTexts({ AGENT_CONSOLE_LANG: "ru" }, "", { moveHint: true }).hint, /движение мыши/);
 });
 
 test("надписи называют агента: имя из реестра, как в панели; без реестра — id; длинное обрезано", () => {
@@ -764,4 +766,101 @@ test("Linux: сеанс Wayland — понятный отказ и при DISPLA
   const own = { DISPLAY: ":0" };
   assert.equal(graphicalEnv(own, () => { throw new Error("не звать"); }), own, "свой сеанс есть — systemd не спрашиваем");
   assert.deepEqual(graphicalEnv({}, () => { throw new Error("нет systemd"); }), {});
+});
+
+// macOS и Linux (16.12.2026, аудит систем): плашка, свечение и курсор агента — окном
+// Electron, Ctrl+Esc забирает управление, как на Windows.
+function fakeOverlay() {
+  const log = [];
+  let stop = () => {};
+  let shown = false;
+  return {
+    log, press: () => stop(),
+    show() { shown = true; log.push("show"); }, hide() { shown = false; log.push("hide"); },
+    point(x, y) { log.push(`point ${x},${y}`); }, visible: () => shown,
+    async hideForCapture() { shown = false; log.push("capture"); },
+    onStop(handler) { stop = handler; }, close() { log.push("close"); },
+  };
+}
+
+test("macOS и Linux: плашка видна, пока агент работает, курсор агента следует; Ctrl+Esc — остановка; снимок без плашки", async () => {
+  const overlay = fakeOverlay();
+  const pending = [];
+  let notified = 0;
+  const guard = ownerGuard(cursorDriver(), { overlay, notify: () => { notified++; }, later: { set: (fn) => { pending.push(fn); return pending.length; }, clear: () => {} } });
+  await guard.call({ op: "click", x: 5, y: 6, button: "left", count: 1 });
+  assert.deepEqual(overlay.log, ["show", "point 5,6"]);
+  assert.equal(notified, 0, "плашка вместо уведомления");
+  overlay.log.length = 0;
+  await guard.call({ op: "screenshot", x: 0, y: 0, w: 10, h: 10, ow: 10, oh: 10, path: "x.png" });
+  assert.deepEqual(overlay.log, ["capture", "show"], "на снимке плашки нет, потом она снова на месте");
+  overlay.log.length = 0;
+  await guard.call({ op: "release" });
+  assert.deepEqual(overlay.log, ["hide"], "computer_done гасит плашку");
+  await guard.call({ op: "click", x: 5, y: 6, button: "left", count: 1 });
+  pending.at(-1)();
+  assert.equal(overlay.log.at(-1), "hide", "30 с без действий — плашка гаснет");
+  overlay.press();
+  await assert.rejects(guard.call({ op: "click", x: 5, y: 6, button: "left", count: 1 }), (e) => e.message === STOPPED_TEXT, "Ctrl+Esc — до нового сообщения владельца");
+  await guard.call({ op: "resume" });
+  await guard.call({ op: "click", x: 5, y: 6, button: "left", count: 1 });
+  guard.close();
+  assert.equal(overlay.log.at(-1), "close");
+});
+
+test("плашка: процесс Electron поднимается при первом показе, без ELECTRON_RUN_AS_NODE, Ctrl+Esc и подтверждения доходят", async () => {
+  const { overlayProcess } = await import("../claude-router/computer.mjs");
+  const { EventEmitter } = await import("node:events");
+  assert.equal(overlayProcess({ electron: "/нет/electron", exists: () => false }), null, "без Electron — уведомление");
+  const spawned = [];
+  const written = [];
+  const child = Object.assign(new EventEmitter(), { connected: true, send(m, cb) { written.push(m); cb?.(); }, disconnect() {}, kill() { this.killed = true; } });
+  const overlay = overlayProcess({ env: { ELECTRON_RUN_AS_NODE: "1", PATH: "/bin" }, electron: "/L/electron", exists: () => true, texts: { banner: "B", hint: "H", agent: "A" }, spawnImpl: (bin, args, options) => { spawned.push({ bin, args, options }); return child; } });
+  overlay.hide();
+  assert.equal(spawned.length, 0, "до первого показа процесса нет");
+  overlay.show();
+  overlay.point(3, 4);
+  assert.equal(spawned.length, 1);
+  assert.match(spawned[0].args[0].replaceAll("\\", "/"), /claude-router\/computer-overlay\.mjs$/);
+  assert.equal(spawned[0].options.stdio[3], "ipc", "канал Node: stdin Electron на Windows закрыт");
+  assert.equal(spawned[0].options.env.ELECTRON_RUN_AS_NODE, undefined);
+  assert.deepEqual(JSON.parse(spawned[0].options.env.LIVER_COMPUTER_UI), { banner: "B", hint: "H", agent: "A" });
+  const capture = overlay.hideForCapture();
+  child.emit("message", { ack: written.at(-1).id });
+  await capture;
+  assert.deepEqual(written.map((m) => m.cmd), ["show", "point", "hide"]);
+  let stops = 0;
+  overlay.onStop(() => stops++);
+  child.emit("message", { event: "stop" });
+  assert.equal(stops, 1);
+  assert.equal(overlay.visible(), false);
+  assert.equal(overlay.failed(), false);
+  overlay.close();
+  assert.ok(child.killed);
+  // Окно не поднялось (вышло до «ready») — дальше уведомление вместо плашки.
+  const broken = Object.assign(new EventEmitter(), { connected: true, send() {}, disconnect() {}, kill() {} });
+  const lost = overlayProcess({ env: {}, electron: "/L/electron", exists: () => true, texts: {}, spawnImpl: () => broken });
+  lost.show();
+  broken.emit("exit", 1);
+  assert.equal(lost.failed(), true);
+});
+
+test("плашка: настоящий Electron программы запускает окно и отвечает", { skip: !(await import("../claude-router/pdf-render.mjs")).electronPrinter() ? "нет Electron" : process.platform === "linux" && !process.env.DISPLAY ? "нет графического сеанса" : false, timeout: 60_000 }, async () => {
+  const { spawn } = await import("node:child_process");
+  const { electronPrinter } = await import("../claude-router/pdf-render.mjs");
+  const { ELECTRON_RUN_AS_NODE: _drop, ...env } = process.env;
+  const child = spawn(electronPrinter(), [fileURLToPath(new URL("../claude-router/computer-overlay.mjs", import.meta.url))], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...env, LIVER_COMPUTER_UI: JSON.stringify({ banner: "B", hint: "H", agent: "A" }) } });
+  try {
+    const seen = [];
+    child.on("message", (m) => seen.push(m));
+    const got = (test) => new Promise((done) => { const check = () => { const m = seen.find(test); if (m) done(m); else setTimeout(check, 50); }; check(); });
+    await got((m) => m.ready);
+    // Без show: на экране владельца ничего не появляется; hide с номером подтверждается.
+    child.send({ cmd: "point", x: 1, y: 1 });
+    child.send({ cmd: "hide", id: 7 });
+    assert.equal((await got((m) => m.ack === 7)).ack, 7);
+    const exited = new Promise((done) => child.once("exit", done));
+    child.disconnect();
+    await exited;
+  } finally { child.kill(); }
 });
