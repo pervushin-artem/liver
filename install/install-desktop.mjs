@@ -119,6 +119,28 @@ function installBundle(plan) {
   } catch { /* рабочий стол macOS закрыт для установщика: программа есть в Launchpad */ }
 }
 
+/**
+ * Ubuntu 23.10+ запрещает программам без профиля AppArmor пространства имён, и песочница
+ * Electron не стартует: окно Liver, плашка агента и PDF молчат. Пакет .deb ставит профиль
+ * сам (install/package/linux/apparmor), установке из git нужны права администратора —
+ * вернуть готовые команды. null — ограничения нет или профиль уже есть.
+ */
+export function linuxSandboxFix({ electron, read = (path) => readFileSync(path, "utf8"), exists = existsSync } = {}) {
+  let restricted = "0";
+  try { restricted = read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").trim(); } catch { return null; }
+  if (restricted !== "1") return null;
+  const profile = apparmorProfile(electron);
+  try { if (read("/etc/apparmor.d/liver").includes(profile.split("\n")[3])) return null; } catch { /* профиля нет */ }
+  if (!exists(electron)) return null;
+  return ["sudo tee /etc/apparmor.d/liver >/dev/null <<'LIVER'", ...profile.trimEnd().split("\n"), "LIVER", "sudo apparmor_parser -r /etc/apparmor.d/liver"];
+}
+
+/** Профиль AppArmor для Electron по этому пути — тот же, что в пакете .deb. */
+export function apparmorProfile(electron) {
+  const path = /[\s"]/.test(electron) ? `"${electron.replaceAll('"', '\\"')}"` : electron;
+  return `abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile liver ${path} flags=(unconfined) {\n  userns,\n  include if exists <local/liver>\n}\n`;
+}
+
 export function install({ repo = REPO, platform = process.platform, log = console.log } = {}) {
   const t = panelTranslator();
   const appDir = join(repo, "desktop");
@@ -152,6 +174,10 @@ export function install({ repo = REPO, platform = process.platform, log = consol
     }
   }
   log(t("install.desktop.done", { path: plan.path }));
+  if (platform === "linux") {
+    const fix = linuxSandboxFix({ electron: electronBinary(appDir, platform) });
+    if (fix) log(`${t("install.desktop.apparmor")}\n  ${fix.join("\n  ")}`);
+  }
   return plan;
 }
 

@@ -82,5 +82,6 @@
   "desktop.uninstall.title": "Uninstall Liver from this Mac?",
   "desktop.uninstall.detail": "Agents, the panel and autostart will stop; the program and its icons will be removed. Agents, chats and settings stay in the data folder: install Liver again and everything is back.",
   "desktop.uninstall.confirm": "Uninstall",
-  "desktop.uninstall.cancel": "Cancel"
+  "desktop.uninstall.cancel": "Cancel",
+  "install.desktop.apparmor": "Ubuntu will not start the Liver window without an AppArmor profile (the .deb package installs it itself). Run once:"
 }

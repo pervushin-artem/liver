@@ -124,3 +124,21 @@ test("сборка: у каждой чужой программы адрес htt
   // Путь Electron записан и в профиле AppArmor: разойдутся — окно на Ubuntu не откроется.
   assert.ok(read("install/package/linux/apparmor").includes(`profile liver ${electronBinary("/opt/Liver/app/desktop", "linux").replaceAll("\\", "/")} `));
 });
+
+// Установка из git на Ubuntu 23.10+ (16.12.2026, аудит систем): без профиля AppArmor окно
+// Liver не стартует — установщик выдаёт готовые команды с тем же профилем, что у .deb.
+test("Linux из git: ограничение AppArmor — команды профиля; нет ограничения или профиль есть — молчим", async () => {
+  const { apparmorProfile, linuxSandboxFix } = await import("../install/install-desktop.mjs");
+  const electron = "/home/u/liver/desktop/node_modules/electron/dist/electron";
+  const files = (map) => (path) => { if (!(path in map)) throw new Error("нет"); return map[path]; };
+  // Тот же профиль, что ставит пакет .deb, — со своим путём.
+  assert.equal(apparmorProfile("/opt/Liver/app/desktop/node_modules/electron/dist/electron"), read("install/package/linux/apparmor"));
+  assert.match(apparmorProfile("/home/u/my liver/electron"), /profile liver "\/home\/u\/my liver\/electron" flags/);
+  const fix = linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1\n" }) });
+  assert.equal(fix[0], "sudo tee /etc/apparmor.d/liver >/dev/null <<'LIVER'");
+  assert.equal(fix.slice(1, -2).join("\n") + "\n", apparmorProfile(electron));
+  assert.deepEqual(fix.slice(-2), ["LIVER", "sudo apparmor_parser -r /etc/apparmor.d/liver"]);
+  assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "0" }) }), null);
+  assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({}) }), null, "ядро без этой настройки");
+  assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1", "/etc/apparmor.d/liver": apparmorProfile(electron) }) }), null);
+});
