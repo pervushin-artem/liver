@@ -26,11 +26,14 @@ const BROWSERS = {
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
   ],
   linux: [
     "/usr/bin/google-chrome-stable", "/usr/bin/google-chrome",
     "/usr/bin/microsoft-edge-stable", "/usr/bin/microsoft-edge",
     "/usr/bin/chromium", "/usr/bin/chromium-browser",
+    "/snap/bin/chromium", "/usr/bin/brave-browser", "/usr/bin/vivaldi-stable",
   ],
 };
 

@@ -8,10 +8,10 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import { makeFrameSheet } from "../console-core/motion-frames.mjs";
-import { PDF_CSP, findBrowser, renderPdf } from "../claude-router/pdf-render.mjs";
+import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, renderPdf } from "../claude-router/pdf-render.mjs";
 import { thumbArgs, videoMeta } from "../claude-router/video-meta.mjs";
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { VIDEO_MARK, applyCaptionPatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
@@ -21,9 +21,10 @@ async function withDir(run) {
   try { await run(dir); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
 }
 
-const noBrowser = findBrowser() ? false : "нет браузера";
-
-test("PDF: ни переход, ни вставка не обращаются к чужому адресу — и с CSP, и одним прокси", { skip: noBrowser, timeout: 600_000 }, () => withDir(async (dir) => {
+// Печатают браузер и, если его нет, Electron программы Liver: граница одна для обоих.
+const printers = { "браузер": findBrowser() && { kind: "browser", exe: findBrowser() }, "Electron Liver": electronPrinter() && { kind: "electron", exe: electronPrinter() } };
+for (const [printerName, printer] of Object.entries(printers))
+test(`PDF (${printerName}): ни переход, ни вставка не обращаются к чужому адресу — и с CSP, и одним прокси`, { skip: printer ? false : "нет программы", timeout: 600_000 }, () => withDir(async (dir) => {
   const hits = [];
   const canary = createServer((req, res) => { hits.push(req.url); res.writeHead(200, { "Content-Type": "text/html", Connection: "close" }); res.end("<h1>CANARY</h1>"); });
   await new Promise((done) => canary.listen(0, "127.0.0.1", done));
@@ -41,22 +42,29 @@ test("PDF: ни переход, ни вставка не обращаются к
     for (const [name, html] of Object.entries(attacks)) {
       // Без CSP печать может и не получиться: важно только, что запросов наружу нет.
       for (const csp of [PDF_CSP, ""]) {
-        await renderPdf(page + html, join(dir, "attack.pdf"), { csp }).catch(() => {});
+        await renderPdf(page + html, join(dir, "attack.pdf"), { csp, printer }).catch(() => {});
         assert.deepEqual(hits, [], `${name}, CSP ${csp ? "есть" : "нет"}`);
       }
     }
     const out = join(dir, "good.pdf");
-    await renderPdf(`${page}<style>h1{color:red}</style><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`, out);
+    await renderPdf(`${page}<style>h1{color:red}</style><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`, out, { printer });
     assert.equal(readFileSync(out).subarray(0, 5).toString(), "%PDF-");
     assert.ok(statSync(out).size > 500);
     // Переход заблокирован самой страницей: отчёт печатается, а не страница ошибки прокси.
-    await renderPdf(page + attacks["переход"], out);
+    await renderPdf(page + attacks["переход"], out, { printer });
     assert.ok(existsSync(out));
   } finally {
     canary.closeAllConnections();
     await new Promise((done) => canary.close(done));
   }
 }));
+
+test("PDF: без браузера печатает Electron программы Liver; нет и его — понятная ошибка", async () => {
+  assert.deepEqual(findPdfPrinter({ electron: () => "/L/electron" }).kind, findBrowser() ? "browser" : "electron");
+  assert.equal(findPdfPrinter({ browser: "/нет/такого", electron: () => "/L/electron" }), null, "явный браузер не подменяется");
+  assert.equal(electronPrinter({ desktop: "/d", platform: "darwin", exists: (p) => p.replaceAll("\\", "/").endsWith("Electron.app/Contents/MacOS/Electron") }), "/d/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron".replaceAll("/", sep));
+  await assert.rejects(renderPdf("<p>x</p>", "x.pdf", { printer: null }), /Edge, Chrome или Chromium/);
+});
 
 test("PDF: браузер не запросил страницу — ошибка, а не чужой PDF", () => withDir(async (dir) => {
   // Вместо браузера node: он завершится, страницу не запросив.

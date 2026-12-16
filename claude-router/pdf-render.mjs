@@ -24,9 +24,11 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { browserCandidates } from "../console-core/platform/programs.mjs";
+import { browserCandidates, desktopAppEnv } from "../console-core/platform/programs.mjs";
+import { electronBinary } from "../install/install-desktop.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const PDF_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -35,6 +37,24 @@ const TIMEOUT_MS = 60_000;
 export function findBrowser(explicit) {
   if (explicit) return existsSync(explicit) ? explicit : null;
   return browserCandidates().find((p) => existsSync(p)) ?? null;
+}
+
+const here = dirname(fileURLToPath(import.meta.url));
+const ELECTRON_SCRIPT = join(here, "pdf-electron.mjs");
+
+/** Electron программы Liver — запасной принтер PDF (тот же Chromium внутри). */
+export function electronPrinter({ desktop = join(here, "..", "desktop"), platform = process.platform, exists = existsSync } = {}) {
+  const exe = electronBinary(desktop, platform);
+  return exists(exe) ? exe : null;
+}
+
+/** Чем печатать: браузер, а без него — Electron программы Liver. null — нечем. */
+export function findPdfPrinter({ browser, electron = electronPrinter } = {}) {
+  const exe = findBrowser(browser);
+  if (exe) return { kind: "browser", exe };
+  if (browser) return null;
+  const app = electron();
+  return app ? { kind: "electron", exe: app } : null;
 }
 
 /**
@@ -73,21 +93,26 @@ function servePage(html, csp) {
  * @param {string} outPdf
  */
 /* csp — только для проверки: прокси обязан держать и без него. */
-export async function renderPdf(html, outPdf, { browser, csp = PDF_CSP } = {}) {
-  const exe = findBrowser(browser);
-  if (!exe) throw new Error("на компьютере нет Edge, Chrome или Chromium — PDF собрать нечем");
+export async function renderPdf(html, outPdf, { browser, csp = PDF_CSP, printer = findPdfPrinter({ browser }) } = {}) {
+  if (!printer) throw new Error("на компьютере нет Edge, Chrome или Chromium, а программа Liver без окна (Electron) — PDF собрать нечем");
+  const { exe: program } = printer;
   const profile = mkdtempSync(join(tmpdir(), "chat-pdf-"));
   const srv = await servePage(html, csp);
   try {
     if (existsSync(outPdf)) rmSync(outPdf);
     await new Promise((resolve, reject) => {
-      execFile(exe, [
+      const done = (err) => (err && !existsSync(outPdf) ? reject(new Error(`браузер не напечатал PDF: ${err.message}`)) : resolve());
+      if (printer.kind === "electron") {
+        const env = { ...desktopAppEnv(process.env), LIVER_PDF_URL: srv.url, LIVER_PDF_PROXY: `http://127.0.0.1:${srv.port}`, LIVER_PDF_OUT: outPdf, LIVER_PDF_PROFILE: profile };
+        return execFile(program, [ELECTRON_SCRIPT], { windowsHide: true, timeout: TIMEOUT_MS, env }, done);
+      }
+      execFile(program, [
         "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
         "--disable-extensions", "--disable-sync", "--no-pdf-header-footer", "--disable-background-networking",
         // <-loopback> снимает встроенное исключение: без него localhost шёл бы мимо прокси.
         `--proxy-server=http://127.0.0.1:${srv.port}`, "--proxy-bypass-list=<-loopback>",
         `--user-data-dir=${profile}`, `--print-to-pdf=${outPdf}`, srv.url,
-      ], { windowsHide: true, timeout: TIMEOUT_MS }, (err) => (err && !existsSync(outPdf) ? reject(new Error(`браузер не напечатал PDF: ${err.message}`)) : resolve()));
+      ], { windowsHide: true, timeout: TIMEOUT_MS }, done);
     });
     // Настройки компьютера могут навязать другой прокси — тогда в PDF не наша страница.
     if (!srv.served()) {
