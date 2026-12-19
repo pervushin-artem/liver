@@ -106,7 +106,11 @@ export function processAncestors(pid = process.pid) {
 // python, ffmpeg. MCP-серверы (node, bun) — служебные. Тот же список, что на Windows.
 const WORK = /^-?(bash|sh|zsh|dash|fish|python[\d.]*|ffmpeg|ffprobe)$/;
 
-/** Есть ли у процесса рабочие потомки; text — вывод `ps -A -o pid= -o ppid= -o comm=`. */
+// Слушатель таймеров панели (хук asyncRewake, `sh -c "node timer-listener.mjs"`) живёт всю
+// сессию: это служба, а не работа, — иначе агент Claude не засыпал бы никогда (19.12.2026).
+const SERVICE = /timer-listener\.mjs/;
+
+/** Есть ли у процесса рабочие потомки; text — вывод `ps -A -o pid= -o ppid= -o args=`. */
 export function hasWorkingDescendants(text, pid) {
   const children = new Map();
   for (const line of String(text).split("\n")) {
@@ -114,11 +118,13 @@ export function hasWorkingDescendants(text, pid) {
     if (!m) continue;
     const parent = Number(m[2]);
     if (!children.has(parent)) children.set(parent, []);
-    children.get(parent).push({ pid: Number(m[1]), name: m[3].split("/").at(-1) }); // macOS даёт полный путь
+    // Имя — первое слово команды без пути (macOS даёт полный путь).
+    children.get(parent).push({ pid: Number(m[1]), name: m[3].split(/\s+/)[0].split("/").at(-1), args: m[3] });
   }
   const seen = new Set([pid]);
   for (const current of seen) {
     for (const child of children.get(current) ?? []) {
+      if (SERVICE.test(child.args)) continue;
       if (WORK.test(child.name)) return true;
       seen.add(child.pid);
     }
@@ -129,7 +135,7 @@ export function hasWorkingDescendants(text, pid) {
 /** Идёт ли у агента фоновая работа (Linux и macOS). Не удалось узнать — «да»: усыпить значило бы её оборвать. */
 export function hasBackgroundWork(pid) {
   try {
-    return hasWorkingDescendants(execFileSync("/bin/ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "comm="], {
+    return hasWorkingDescendants(execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], {
       encoding: "utf8", timeout: 15_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
     }), pid);
   } catch { return true; }

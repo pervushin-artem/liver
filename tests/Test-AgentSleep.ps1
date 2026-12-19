@@ -269,6 +269,16 @@ $table[14] = [pscustomobject]@{ ProcessId = 14; ParentProcessId = 11; Name = 'ba
 $table[15] = [pscustomobject]@{ ProcessId = 15; ParentProcessId = 14; Name = 'ffmpeg.exe' }
 $table[16] = [pscustomobject]@{ ProcessId = 16; ParentProcessId = 1;  Name = 'ffmpeg.exe' }
 Assert-Equal 'фоновая команда и её ffmpeg найдены, чужой ffmpeg — нет' ((@(Get-BackgroundWorkProcesses 10 $table) | ForEach-Object { $_.ProcessId } | Sort-Object) -join ',') '14,15'
+# Слушатель таймеров (хук asyncRewake через bash) — служба всей сессии, не работа:
+# иначе агент Claude не засыпает никогда.
+$listenerTable = @{
+    10 = [pscustomobject]@{ ProcessId = 10; ParentProcessId = 1;  Name = 'powershell.exe'; CommandLine = 'powershell.exe -File launch.ps1' }
+    11 = [pscustomobject]@{ ProcessId = 11; ParentProcessId = 10; Name = 'claude.exe'; CommandLine = 'claude.exe' }
+    17 = [pscustomobject]@{ ProcessId = 17; ParentProcessId = 11; Name = 'bash.exe'; CommandLine = '"C:\Program Files\Git\bin\bash.exe" -c "node \"C:/repo/console-core/timer-listener.mjs\" --agent a"' }
+    18 = [pscustomobject]@{ ProcessId = 18; ParentProcessId = 17; Name = 'bash.exe'; CommandLine = 'bash.exe -c "node \"C:/repo/console-core/timer-listener.mjs\" --agent a"' }
+    19 = [pscustomobject]@{ ProcessId = 19; ParentProcessId = 18; Name = 'node.exe'; CommandLine = 'node C:/repo/console-core/timer-listener.mjs --agent a' }
+}
+Assert-Equal 'слушатель таймеров — не фоновая работа' (@(Get-BackgroundWorkProcesses 10 $listenerTable).Count) 0
 
 # Агент вернулся к работе — отсчёт простоя обязан начаться заново, иначе он
 # уснёт посреди работы, едва снова затихнув на секунду.

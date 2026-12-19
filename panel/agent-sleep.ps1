@@ -181,6 +181,10 @@ function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
             $id = [int]$child.ProcessId
             if ($seen.ContainsKey($id)) { continue }
             $seen[$id] = $true
+            # Слушатель таймеров панели (хук asyncRewake: bash -c "node timer-listener.mjs")
+            # живёт всю сессию — это служба, а не работа. Считать его работой значило, что
+            # агент Claude не засыпал никогда (19.12.2026: простаивали сутками).
+            if ([string]$child.CommandLine -match 'timer-listener\.mjs') { continue }
             if ($script:BackgroundWorkProcessNames -contains ([string]$child.Name).ToLowerInvariant()) { $found += $child }
             $queue.Enqueue($id)
         }
