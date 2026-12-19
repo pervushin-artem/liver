@@ -357,7 +357,7 @@ function Test-ConsoleHolderCommandLine([string]$CommandLine) {
 # Запуск в держателе. 'started' — держатель работает (или уже работал); 'failed' — точно НЕ
 # запущен (нет node или библиотек, неверные аргументы), можно открыть вкладку; 'unknown' —
 # ответа не дождались: вкладку НЕ открываем, иначе вышла бы вторая копия (ДУБЛЬ).
-function Start-ConsoleHolder($Tab, [int]$TimeoutSeconds = 10) {
+function Start-ConsoleHolder($Tab, [int]$TimeoutSeconds = 20) {
     $target = Get-ConsoleHolderTarget $Tab
     $node = Get-Command node.exe -ErrorAction SilentlyContinue
     if (-not $target -or -not $node -or -not (Test-Path -LiteralPath $consoleHostStart)) { return 'failed' }

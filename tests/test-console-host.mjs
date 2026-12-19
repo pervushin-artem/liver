@@ -365,3 +365,14 @@ test("сервер: окно ушло, пока шло подключение к
     onClose();
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test("перезапуск: прежний держатель доживает секунды — новый ждёт его ухода, а не отвечает «уже работает»", async () => {
+  const { previousHolderStays } = await import("../console-host/start.mjs");
+  let aliveUntil = Date.now() + 300;
+  const connected = [];
+  const connect = async () => { connected.push(1); return { close() {} }; };
+  assert.equal(await previousHolderStays({ pid: 1 }, { waitMs: 2000, stepMs: 20, isAlive: () => Date.now() < aliveUntil, connect }), false, "ушёл — запускаем");
+  assert.equal(connected.length, 0, "уходящего не спрашивают");
+  assert.equal(await previousHolderStays({ pid: 1 }, { waitMs: 100, stepMs: 20, isAlive: () => true, connect }), true, "не ушёл и отвечает — уже работает");
+  assert.equal(await previousHolderStays({ pid: 1 }, { waitMs: 100, stepMs: 20, isAlive: () => true, connect: async () => { throw new Error("нет"); } }), false, "pid жив, а канал молчит — не держатель");
+});

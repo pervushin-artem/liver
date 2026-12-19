@@ -68,6 +68,26 @@ export function scrubbedEnv(env) {
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
 
+/**
+ * Прежний держатель ещё отвечает — ждём, пока уйдёт, до waitMs. При перезапуске лаунчер
+ * агента доживает секунды после остановки (журнал, уборка), а держатель — вместе с ним:
+ * новый держатель, сразу увидев его, отвечал «уже работает», и перезапуск оставлял агента
+ * выключенным (19.12.2026). Настоящий дубль сюда не доходит: живой экземпляр держит замок,
+ * и супервизор отказывает раньше (Start-AgentFromRow).
+ */
+export async function previousHolderStays(existing, { waitMs = 8000, stepMs = 200, isAlive = alive, connect = connectHolder } = {}) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    if (!isAlive(existing.pid)) return false;
+    if (Date.now() >= deadline) {
+      const client = await connect(existing, { timeoutMs: 3000 }).catch(() => null);
+      if (client) client.close();
+      return Boolean(client);
+    }
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (!options) { process.stderr.write("usage: start.mjs --kind claude|codex|codex-legacy --agent <id|dir> [--title T]\n"); process.exit(EXIT.usage); }
@@ -77,10 +97,7 @@ async function main() {
   // Работает ли уже держатель этого агента — по ответу его канала, а не по pid: файл убитого
   // держателя остаётся, и его pid мог достаться другому процессу.
   const existing = readHolderStatus(join(dir, STATUS_FILE));
-  if (existing && alive(existing.pid)) {
-    const client = await connectHolder(existing, { timeoutMs: 3000 }).catch(() => null);
-    if (client) { client.close(); process.exit(EXIT.running); }
-  }
+  if (existing && await previousHolderStays(existing)) process.exit(EXIT.running);
   const holder = createHolder({
     agentId: options.agent, statusDir: dir, spec: launchSpec(options), runtime, runtimeName: runtimeName(),
     // ConPTY держит цикл событий и после выхода программы — завершаемся сами.
