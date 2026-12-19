@@ -1152,6 +1152,7 @@ function Test-ClaudeTrustPromptLikely([string]$AgentId) {
 $script:sleepState = New-SleepState
 $script:sleepConfig = @{
     IdleMinutes  = $sleepIdleMinutes
+    OutdatedIdleMinutes = 5   # console-core\agent-code.mjs, OUTDATED_IDLE_MINUTES
     ProbeSeconds = $sleepProbeSeconds
     Cooldown     = $sleepWakeCooldown
     MaxProbes    = $sleepMaxProbes
@@ -1182,8 +1183,39 @@ $script:sleepActions = @{
     PollProbe  = { param($handle) Read-TelegramProbe $handle }
 }
 
+# Когда сменился код агентов (console-core\agent-code.mjs) — раз в минуту: агент, поднятый
+# раньше, устарел и засыпает после короткого простоя, чтобы проснуться с новым кодом.
+$script:codeChangedAt = $null
+$script:codeCheckNext = [datetime]::MinValue
+function Update-AgentCodeChangedAt {
+    if ((Get-Date) -lt $script:codeCheckNext) { return }
+    $script:codeCheckNext = (Get-Date).AddMinutes(1)
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $answer = [string](@(& node (Join-Path $repoRoot 'console-core\agent-code.mjs') changed-at 2>$null) -join '').Trim()
+        if ($LASTEXITCODE -eq 0 -and $answer) { $script:codeChangedAt = [DateTimeOffset]::Parse($answer).UtcDateTime }
+    }
+    catch { }
+    finally { $ErrorActionPreference = $savedPreference }
+}
+
+function Set-RowOutdated([object[]]$Rows) {
+    $snapshot = Get-ProcessSnapshot
+    foreach ($row in $Rows) {
+        $outdated = $false
+        if ($script:codeChangedAt -and [int]$row.ProcessId -gt 0) {
+            $process = $snapshot.ById[[int]$row.ProcessId]
+            if ($process -and $process.CreationDate) { $outdated = ($process.CreationDate.ToUniversalTime() -lt $script:codeChangedAt) }
+        }
+        $row | Add-Member -NotePropertyName Outdated -NotePropertyValue $outdated -Force
+    }
+}
+
 function Update-AgentSleep([object[]]$Rows) {
     if (-not $script:sleepEnabled) { return '' }
+    Update-AgentCodeChangedAt
+    Set-RowOutdated $Rows
     $notice = Update-SleepState $script:sleepState $Rows (Get-Date) $script:sleepConfig $script:sleepActions
     # Статус «спит·сбой» читает эту же отметку, поэтому она живёт в состоянии
     # автомата, а не отдельной копией рядом.

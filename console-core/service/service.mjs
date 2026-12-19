@@ -46,6 +46,7 @@ import { ensureDaemon } from "../timers-cli.mjs";
 import { accessBlocked, activityOf, botToken, claimedPid, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pendingWork } from "./fleet.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
 import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt } from "./restart-policy.mjs";
+import { OUTDATED_IDLE_MINUTES, codeChangedAt, isOutdated } from "../agent-code.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const TICK_MS = 1000;
@@ -146,8 +147,17 @@ export function createService({
   memory = processMemoryMb, background = hasBackgroundWork, probe = (token) => pendingUpdates(token, { base: apiBaseFromEnv(env) }), token = (agent) => botToken(agent, { env }),
   pause = (ms) => new Promise((done) => setTimeout(done, ms)),
   transcriptOf = (agent) => sharedTranscriptPath(agent.stateDir, claudeProjectsRoot(env)), scheduleTimeZone,
+  codeChanged = () => codeChangedAt({ env }),
 } = {}) {
   const startedAt = now();
+  // Когда сменился код агентов (console-core/agent-code.mjs): отпечаток — раз в минуту.
+  let codeCheck = { at: -Infinity, value: null };
+  const changedAt = () => {
+    if (now() - codeCheck.at >= 60_000) {
+      try { codeCheck = { at: now(), value: codeChanged() }; } catch (error) { codeCheck = { at: now(), value: null }; log(`отпечаток кода агентов: ${error.message}`); }
+    }
+    return codeCheck.value;
+  };
   const wantedFile = join(consoleHome(env), "service.json");
   const processDir = join(runtimeDir(env), "processes");
   const restarts = new Map(); // key -> состояние перезапусков
@@ -528,7 +538,9 @@ export function createService({
           }
           // Уже засыпающий доводит начатое: второй просьбы не нужно.
           const maySleep = sleepEnabled && agent.kind !== "secretary" && keys.has(agent.key) && !sleeping.has(agent.key) && !busy.has(agent.key);
-          if (watch.idleLongEnough(agent.key, maySleep && row.state === "idle") && !quitting) {
+          // Поднят до смены кода — спит после короткого простоя и проснётся уже с новым.
+          const outdated = isOutdated(processStart(row), changedAt());
+          if (watch.idleLongEnough(agent.key, maySleep && row.state === "idle", outdated ? OUTDATED_IDLE_MINUTES * 60_000 : IDLE_MS) && !quitting) {
             exclusive(agent, () => putToSleep(agent)).catch((error) => log(`${agent.key}: не заснул: ${error.message}`));
           }
           return row;

@@ -61,11 +61,11 @@ export function createSleepWatch({ now = Date.now, probe, log = () => {} }) {
 
   return {
     /** Простаивает ли агент достаточно долго. Зовётся на каждом тике живого агента. */
-    idleLongEnough(key, idle) {
+    idleLongEnough(key, idle, limitMs = IDLE_MS) {
       probes.delete(key); // о живом агенте Telegram не спрашиваем
       if (!idle) { idleSince.delete(key); return false; }
       if (!idleSince.has(key)) idleSince.set(key, now());
-      return now() - idleSince.get(key) >= IDLE_MS;
+      return now() - idleSince.get(key) >= limitMs;
     },
     /** Начать отсчёт простоя заново. */
     resetIdle(key) { idleSince.delete(key); },

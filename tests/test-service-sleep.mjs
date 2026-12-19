@@ -112,14 +112,14 @@ function withWorld(run) {
   const processes = {
     identity: (pid) => t.alive.get(pid) ?? null, exists: (pid) => t.alive.has(pid),
     signal: (pid, signal) => { t.signals.push(signal); t.alive.delete(Math.abs(pid)); },
-    start: async (a) => { t.started.push(a.key); const pid = t.nextPid++; t.alive.set(pid, { stamp: `s${pid}`, commandLine: `node ${a.script} ${a.arg}` }); return pid; },
+    start: async (a) => { t.started.push(a.key); const pid = t.nextPid++; t.alive.set(pid, { stamp: `s${pid}`, commandLine: `node ${a.script} ${a.arg}`, created: t.time }); return pid; },
   };
   t.make = (extra = {}) => createService({
     env, processes, fleet: () => t.fleet, now: () => t.time, log: (x) => t.logs.push(x), tokenReady: () => true, blocked: () => t.blocked,
     stopMs: 2000, pause: async (ms) => { t.time += ms; },
     timers: { ensureDaemon() {}, requests: () => [], waiting: () => false, clear() {}, fail() {}, reportSleeping: (ids) => { t.sleepers = ids; } },
     activity: () => ({ state: t.activity, chats: null, lastActivity: null }), background: () => t.background,
-    probe: async () => { t.probes++; return t.count; }, token: () => TOKEN, ...extra,
+    probe: async () => { t.probes++; return t.count; }, token: () => TOKEN, codeChanged: () => t.codeChangedAt ?? null, ...extra,
   });
   t.command = async (service, action, target, value) => {
     const id = enqueueCommand(env, { action, target, value }, { now: new Date(t.time) });
@@ -146,6 +146,20 @@ async function asleep(t, service) {
   }
   t.started.length = 0;
 }
+
+test("устаревший агент (поднят до смены кода) засыпает после 5 минут простоя, свежий — после 30", () => withWorld(async (t) => {
+  const service = t.make();
+  for (const a of [t.cx, t.chat]) assert.equal((await t.command(service, "start", a.key)).ok, true);
+  t.time += 60_000;
+  t.codeChangedAt = new Date(t.time).toISOString(); // код сменился после их запуска
+  for (const a of [t.cx]) { // Codex перезапущен уже с новым кодом
+    await t.command(service, "restart", a.key);
+  }
+  await t.step(service);
+  await t.step(service, 6 * 60_000);
+  assert.match(readFileSync(t.request(t.chat), "utf8"), /^drain /, "устаревший уснул");
+  assert.equal(existsSync(t.request(t.cx)), false, "свежий не тронут");
+}));
 
 test("простой → мягкая остановка → «спит»; сообщение поднимает один раз; секретарь не спит", () => withWorld(async (t) => {
   const service = t.make();

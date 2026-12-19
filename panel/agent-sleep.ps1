@@ -261,6 +261,13 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
             }
             else { $State.IdleSince.Remove($dir) }
 
+            # Поднят до смены кода агентов (console-core\agent-code.mjs) — спит после
+            # короткого простоя и на следующее сообщение поднимается уже с новым кодом.
+            $idleMinutes = [int]$Config.IdleMinutes
+            if ($row.PSObject.Properties['Outdated'] -and $row.Outdated -and $Config.ContainsKey('OutdatedIdleMinutes') -and [int]$Config.OutdatedIdleMinutes -gt 0) {
+                $idleMinutes = [Math]::Min($idleMinutes, [int]$Config.OutdatedIdleMinutes)
+            }
+
             $token = [string](& $Actions.GetToken $dir)
             # Таймеры спрашиваем только у кандидата на сон: разбор транскрипта
             # стоит заметно дороже остального тика, а простаивает агент редко.
@@ -271,7 +278,7 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
             # дольше живёт агент.
             $timers = $null
             if ((Test-CanSleep $row $token) -and $State.IdleSince[$dir] -and
-                ((($Now - $State.IdleSince[$dir]).TotalMinutes) -ge $Config.IdleMinutes)) {
+                ((($Now - $State.IdleSince[$dir]).TotalMinutes) -ge $idleMinutes)) {
                 $cached = $State.Timers[$dir]
                 if ($cached -and ((($Now - $cached.At).TotalMinutes) -lt $Config.TimersTtlMinutes)) {
                     $timers = $cached.Value
@@ -281,7 +288,7 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
                     $State.Timers[$dir] = @{ Value = $timers; At = $Now }
                 }
             }
-            if (Test-ShouldAutoSleep $row $token $State.IdleSince[$dir] $Now $Config.IdleMinutes $timers) {
+            if (Test-ShouldAutoSleep $row $token $State.IdleSince[$dir] $Now $idleMinutes $timers) {
                 # Идёт фоновая работа — агент не простаивает, а ждёт её: не трогаем,
                 # отсчёт простоя начнётся заново, когда работа кончится.
                 if ($Actions.ContainsKey('HasBackgroundWork') -and (& $Actions.HasBackgroundWork $row)) {
@@ -291,7 +298,7 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
                 & $Actions.StopAgent $row
                 $State.IdleSince.Remove($dir)
                 $State.NextProbeAt[$dir] = $Now.AddSeconds($Config.ProbeSeconds)
-                $notice = Get-PanelText 'ps.notice.sleep.asleep' @{ bot = $row.Бот; minutes = $Config.IdleMinutes }
+                $notice = Get-PanelText 'ps.notice.sleep.asleep' @{ bot = $row.Бот; minutes = $idleMinutes }
             }
             continue
         }

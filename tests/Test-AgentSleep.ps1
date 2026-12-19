@@ -240,6 +240,20 @@ Assert-Equal 'до порога не усыпляем' ($log.Stopped.Count) 0
 [void](Update-SleepState $state @((New-Row 'A' 'простаивает' $true)) $t0.AddMinutes(31) $config $actions)
 Assert-Equal 'за порогом усыпили' (($log.Stopped) -join ',') 'A'
 
+# Устаревший агент (поднят до смены кода) засыпает после короткого простоя: на
+# следующее сообщение он поднимется уже с новым кодом. Без отметки — прежний порог.
+$log = New-Log $tokens
+$state = New-SleepState
+$actions = New-FakeActions $log $empty
+$outdatedConfig = $config.Clone(); $outdatedConfig.OutdatedIdleMinutes = 5
+$old = New-Row 'A' 'простаивает' $true; $old | Add-Member -NotePropertyName Outdated -NotePropertyValue $true
+$fresh = New-Row 'B' 'простаивает' $true; $fresh | Add-Member -NotePropertyName Outdated -NotePropertyValue $false
+[void](Update-SleepState $state @($old, $fresh) $t0 $outdatedConfig $actions)
+[void](Update-SleepState $state @($old, $fresh) $t0.AddMinutes(4) $outdatedConfig $actions)
+Assert-Equal 'устаревший до 5 минут простоя не спит' ($log.Stopped.Count) 0
+[void](Update-SleepState $state @($old, $fresh) $t0.AddMinutes(6) $outdatedConfig $actions)
+Assert-Equal 'устаревший засыпает после 5 минут, свежий — нет' (($log.Stopped) -join ',') 'A'
+
 # Фоновая работа (рендер, расшифровка): по транскрипту агент «простаивает», но
 # ждёт уведомления о конце команды. Усыпить его — убить и команду, и уведомление
 # (06–09.11.2026 монтаж серии простоял ночь). Кончилась работа — снова можно спать.
