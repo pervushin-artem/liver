@@ -12,7 +12,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { addAgent, addProject, emptyConfig, saveConfig } from "../console-core/index.mjs";
-import { claudeJsonPath, ensureProjectTrusted, isAgentWorkDirTrusted, trustKey, trustRefusal } from "../console-core/workspace-trust.mjs";
+import { claudeJsonPath, ensureProjectTrusted, roundTripDifference, isAgentWorkDirTrusted, trustKey, trustRefusal } from "../console-core/workspace-trust.mjs";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "console-core", "workspace-trust.mjs");
 
@@ -192,6 +192,47 @@ test("файл не собирается обратно байт-в-байт и�
       assert.equal(readFileSync(s.file, "utf8"), text);
     } finally { s.done(); }
   }
+});
+
+test("не собирается байт-в-байт, но папка уже доверена — «уже доверена», файл не тронут", () => {
+  const s = sandbox();
+  try {
+    const text = JSON.stringify({ n: 1.5, projects: { [trustKey(s.work)]: { hasTrustDialogAccepted: true } } }, null, 4);
+    writeFileSync(s.file, text, "utf8");
+    assert.equal(ensureProjectTrusted({ agentId: "alpha-dev", env: s.env }).state, "already");
+    assert.equal(readFileSync(s.file, "utf8"), text);
+  } finally { s.done(); }
+});
+
+test("причина «не собирается» — вид отличия и строка, без данных файла", () => {
+  const cases = [['{\n    "secret": 1\n}', /^отступы или пробелы, строка 2$/], ['{\n  "secret": 1.50\n}', /^запись чисел, строка 2$/],
+    ['{\n  "secret": 1,\n  "2": 3\n}', /^порядок или состав ключей, строка 2$/], ['{\n  "secret": "\\u00e9"\n}', /^экранирование символов: не-ASCII символ через \\u в файле, строка 2$/]];
+  for (const [text, expected] of cases) {
+    const reason = roundTripDifference(text, JSON.stringify(JSON.parse(text), null, 2));
+    assert.match(reason, expected, text);
+    assert.doesNotMatch(reason, /secret/);
+  }
+});
+
+test("не собирается байт-в-байт (строки через \\u) — правка одного ключа на месте, остальное байт в байт", () => {
+  const s = sandbox();
+  try {
+    const other = '    "C:/\\u0414\\u043e\\u043c": {\n      "hasTrustDialogAccepted": true\n    }';
+    const text = `{\n  "name": "\\u00e9t\\u00e9",\n  "projects": {\n${other}\n  },\n  "n": 1\n}\n`;
+    writeFileSync(s.file, text, "utf8");
+    assert.equal(ensureProjectTrusted({ agentId: "alpha-dev", env: s.env, dryRun: true }).state, "would-trust");
+    assert.equal(ensureProjectTrusted({ agentId: "alpha-dev", env: s.env }).state, "trusted");
+    const after = readFileSync(s.file, "utf8");
+    assert.equal(JSON.parse(after).projects[trustKey(s.work)].hasTrustDialogAccepted, true);
+    assert.equal(after.replace(/\n {4}"[^\n]*": \{\n {6}"hasTrustDialogAccepted": true\n {4}\},/, ""), text, "чужие строки не тронуты");
+    // Имеющаяся запись с false (ключ записан через \\u) — меняется только флаг.
+    const key = trustKey(s.work);
+    const escaped = JSON.stringify(key).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    const withFalse = `{\n  "name": "\\u00e9",\n  "projects": {\n    ${escaped}: {\n      "allowedTools": [],\n      "hasTrustDialogAccepted": false\n    }\n  }\n}`;
+    writeFileSync(s.file, withFalse, "utf8");
+    assert.equal(ensureProjectTrusted({ agentId: "alpha-dev", env: s.env }).state, "trusted");
+    assert.equal(readFileSync(s.file, "utf8"), withFalse.replace('"hasTrustDialogAccepted": false', '"hasTrustDialogAccepted": true'));
+  } finally { s.done(); }
 });
 
 test("подменённый каталог консоли без своего .claude.json настоящий файл не трогает", () => {

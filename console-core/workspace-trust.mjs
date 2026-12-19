@@ -93,6 +93,38 @@ export function registryWorkDir(config, { agentId = "", projectId = "" } = {}) {
   return { project, workDir: project.workDir };
 }
 
+/**
+ * Чем текст отличается от пересобранного — только вид отличия и номер строки, без самих
+ * данных: причина попадает в журнал лаунчера, а в файле — настройки и история человека.
+ */
+/** Вид символа, который одна сторона экранирует, а другая пишет как есть, — без самого символа. */
+function escapeKind(text, rebuilt, i) {
+  const [escaped, plain, who] = text[i] === "\\" ? [text, rebuilt, "в файле"] : [rebuilt, text, "у JSON.stringify"];
+  const sequence = escaped.slice(i, i + 6);
+  const code = plain.codePointAt(i) ?? -1;
+  const what = /^\\u[dD][89abAB]/.test(sequence) && code > 0xffff ? "символ вне BMP (эмодзи) парой \\uD8xx"
+    : /^\\u[dD][89a-fA-F]/.test(sequence) ? "одиночная суррогатная половина"
+    : code === 0x2028 || code === 0x2029 ? "U+2028/U+2029"
+    : code >= 0 && code < 0x20 ? "управляющий символ"
+    : code >= 0x7f ? "не-ASCII символ через \\u"
+    : `«${sequence.slice(0, 2)}»`;
+  return `${what} ${who}${/[A-F]/.test(sequence.slice(2)) ? ", заглавные hex" : ""}`;
+}
+
+export function roundTripDifference(text, rebuilt) {
+  let i = 0;
+  while (i < text.length && i < rebuilt.length && text[i] === rebuilt[i]) i++;
+  const line = text.slice(0, i).split("\n").length;
+  const a = text[i] ?? "", b = rebuilt[i] ?? "";
+  const numeric = (c) => /[\d.eE+-]/.test(c);
+  const kind = a === "\r" || b === "\r" ? "переводы строк CRLF"
+    : /[\d.]/.test(text[i - 1] ?? "") && (numeric(a) || numeric(b)) ? "запись чисел"
+    : /[ \t\n]/.test(a) || /[ \t\n]/.test(b) ? "отступы или пробелы"
+    : a === "\\" || b === "\\" ? `экранирование символов: ${escapeKind(text, rebuilt, i)}`
+    : "порядок или состав ключей";
+  return `${kind}, строка ${line}`;
+}
+
 function readState(path) {
   const raw = readFileSync(path, "utf8");
   const body = stripBom(raw);
@@ -104,10 +136,58 @@ function readState(path) {
     return { raw, problem: `${path} не разбирается как JSON (${error.message}) — не трогаю` };
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) return { raw, problem: `${path}: не объект — не трогаю` };
-  if (JSON.stringify(data, null, 2) !== trimmed) {
-    return { raw, problem: `${path} не собирается обратно байт-в-байт — переписывать не буду, чтобы не изменить чужие данные` };
+  const rebuilt = JSON.stringify(data, null, 2);
+  // Не собирается байт-в-байт — целиком не переписываем, но правка одного ключа на месте
+  // ещё возможна (trustedText): так и было на настоящем профиле, где часть строк записана
+  // через \uXXXX (19.12.2026).
+  const inexact = rebuilt === trimmed ? "" : `${path} не собирается обратно байт-в-байт (${roundTripDifference(trimmed, rebuilt)}) — переписывать не буду, чтобы не изменить чужие данные`;
+  return { raw, data, inexact, prefix: raw.slice(0, raw.length - body.length), suffix: body.slice(trimmed.length) };
+}
+
+const KEY_FORMS = (key) => {
+  const plain = JSON.stringify(key);
+  const escape = (upper) => plain.replace(/[\u007f-\uffff]/g, (c) => { const hex = c.charCodeAt(0).toString(16).padStart(4, "0"); return `\\u${upper ? hex.toUpperCase() : hex}`; });
+  return [...new Set([plain, escape(false), escape(true)])];
+};
+
+/**
+ * Правка на месте: текст файла остаётся как есть, меняется только запись нашей папки
+ * (новая — вставкой в начало projects, имеющаяся — флагом). Результат принимается, только
+ * если разобранный он равен разобранному исходнику с одним этим ключом: иначе null.
+ * Отступ — 2, как пишет Claude Code; другого вида файл просто не правится.
+ */
+export function trustedText(text, data, key) {
+  const expected = structuredClone(data);
+  if (!expected.projects || typeof expected.projects !== "object" || Array.isArray(expected.projects)) return null;
+  const entry = expected.projects[key];
+  // Новая запись встаёт первой в projects — и в ожидаемом, и в тексте: порядок сверяется тоже.
+  if (entry === undefined) expected.projects = { [key]: { hasTrustDialogAccepted: true }, ...expected.projects };
+  else if (entry && typeof entry === "object" && !Array.isArray(entry)) entry.hasTrustDialogAccepted = true;
+  else return null;
+
+  let next = null;
+  if (entry === undefined) {
+    const head = text.match(/\n {2}"projects": \{(\}|\r?\n)/g);
+    if (head?.length !== 1) return null;
+    const at = text.indexOf(head[0]) + head[0].indexOf("{") + 1;
+    const nl = text.includes("\r\n") ? "\r\n" : "\n";
+    const empty = head[0].endsWith("}");
+    const item = `${nl}    ${JSON.stringify(key)}: {${nl}      "hasTrustDialogAccepted": true${nl}    }`;
+    next = text.slice(0, at) + item + (empty ? `${nl}  ` : ",") + text.slice(at);
+  } else {
+    for (const form of KEY_FORMS(key)) {
+      const open = text.indexOf(`\n    ${form}: {`);
+      if (open < 0) continue;
+      const close = text.indexOf("\n    }", open + 1);
+      if (close < 0) return null;
+      const block = text.slice(open, close);
+      const flag = block.replace(/"hasTrustDialogAccepted": false/, '"hasTrustDialogAccepted": true');
+      next = flag !== block ? text.slice(0, open) + flag + text.slice(close) : null;
+      break;
+    }
   }
-  return { raw, data, prefix: raw.slice(0, raw.length - body.length), suffix: body.slice(trimmed.length) };
+  if (next === null) return null;
+  try { return JSON.stringify(JSON.parse(stripBom(next))) === JSON.stringify(expected) ? next : null; } catch { return null; }
 }
 
 export function isKeyTrusted(data, key) {
@@ -153,6 +233,9 @@ export function ensureProjectTrusted({ agentId = "", projectId = "", env = proce
     if (isKeyTrusted(before.data, key)) {
       return out(attempt === 0 ? "already" : "trusted", attempt === 0 ? `папка ${key} уже доверена` : `папка ${key} отмечена доверенной`, { key, workDir });
     }
+    // Не собирается байт-в-байт — только правка одного ключа на месте, иначе не пишем.
+    const inPlace = before.inexact ? trustedText(before.raw, before.data, key) : null;
+    if (before.inexact && inPlace === null) return out("error", before.inexact, { key, workDir });
     if (dryRun) return out("would-trust", `папка ${key} была бы отмечена доверенной`, { key, workDir });
 
     const data = before.data;
@@ -165,7 +248,7 @@ export function ensureProjectTrusted({ agentId = "", projectId = "", env = proce
     else if (entry === undefined) data.projects[key] = { hasTrustDialogAccepted: true };
     else return out("error", `${path}: запись проекта ${key} — не объект, не трогаю`, { key, workDir });
 
-    const text = `${before.prefix}${JSON.stringify(data, null, 2)}${before.suffix}`;
+    const text = inPlace ?? `${before.prefix}${JSON.stringify(data, null, 2)}${before.suffix}`;
     const tmp = `${path}.agent-console-${process.pid}-${randomBytes(4).toString("hex")}`;
     writeFileSync(tmp, text, { encoding: "utf8" });
     try {
