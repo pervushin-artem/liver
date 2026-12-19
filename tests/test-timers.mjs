@@ -441,6 +441,12 @@ test("Codex реестра: состояние моста в .codex\channels\<id
     updateTimer(timer.id, { whenOffline: "skip" }, { env: s.env });
     fireNow(timer.id, { env: s.env, now: at(minutes(70)) });
     assert.equal(loadTimers(s.env).timers[0].lastResult.status, "delivered", "живой мост — не «пропущено»");
+    // Спящий мост — не «выключен»: таймер с skip его будит, а не пропускается (19.12.2026).
+    rmSync(join(s.env.AGENT_CONSOLE_CODEX_CHANNELS, "artist", "state", "bridge.pid"));
+    writePanelState({ sleeping: ["artist"] }, { env: s.env, now: at(minutes(80)) });
+    fireNow(timer.id, { env: s.env, now: at(minutes(80)) });
+    assert.equal(loadTimers(s.env).timers[0].lastResult.detailKey, "timer.detail.sleeping_wake", "спящий Codex — будят");
+    assert.deepEqual(listStartRequests(s.env).map((r) => r.agent).filter((a) => a === "artist"), ["artist"]);
   } finally { s.done(); }
 });
 

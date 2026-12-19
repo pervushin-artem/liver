@@ -152,7 +152,7 @@ test("простой → мягкая остановка → «спит»; со�
   let states = await t.step(service);
   assert.deepEqual([states["codex:cx"], states["claude:chat"]], ["sleeping", "sleeping"], "сон — не падение");
   assert.deepEqual(t.saved().sleeping, ["claude:chat", "codex:cx"]);
-  assert.deepEqual(t.sleepers, ["chat"], "таймеры знают, кто спит");
+  assert.deepEqual([...t.sleepers].sort(), ["chat", "cx"], "таймеры знают, кто спит, и Codex тоже: письмо коллеги его будит");
   for (let i = 0; i < 5; i++) states = await t.step(service, 10_000);
   assert.deepEqual([states["codex:cx"], t.started], ["sleeping", []]);
   t.count = 1;

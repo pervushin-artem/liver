@@ -130,6 +130,18 @@ test("получатель Codex: разовое пробуждение в ра�
   } finally { done(); }
 });
 
+test("спящий получатель Codex: панель его будит, а не «не запущен»; таймер спящему не пропускается", () => {
+  const { env, done } = sandbox();
+  try {
+    // Настоящий адаптер Codex: пробуждение пишется в расписание его моста (state\\schedule.json).
+    writePanelState({ sleeping: ["artist"] }, { env, now: T0 });
+    assert.equal(sendAgentMessage({ to: "artist", text: "Готово превью" }, { env, caller: agent("buyer"), now: T0 }).status, "waking");
+    assert.deepEqual(listStartRequests(env).map((r) => r.agent), ["artist"]);
+    writePanelState({ sleeping: [] }, { env, now: T0 });
+    assert.equal(sendAgentMessage({ to: "artist", text: "ещё одно" }, { env, caller: agent("buyer"), now: T0 }).status, "offline");
+  } finally { done(); }
+});
+
 test("команда агента: agents — коллеги проекта, send — отправка; флаги с путём по-прежнему закрыты", () => {
   const { env, done } = sandbox();
   try {

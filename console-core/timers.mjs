@@ -797,9 +797,13 @@ export const adapters = {
     // пробуждение «сейчас» мост выполнит сам, а если он выключен — выполнит при
     // подъёме (его планировщик догоняет просроченное), и панель поднимает спящий мост
     // к сроку уже сейчас. Поэтому событие передаётся сразу, без своей очереди.
-    status(agent) {
+    status(agent, env, now) {
       const pid = Number(String(safeRead(join(agent.stateDir, "state", "bridge.pid"))).trim());
-      return pidAlive(pid) ? { state: "online", listening: true } : { state: "offline" };
+      if (pidAlive(pid)) return { state: "online", listening: true };
+      // Спящий — не «выключен»: иначе его таймер с whenOffline=skip пропускался, а письмо
+      // коллеги отвечало «не запущен» (19.12.2026). Список спящих — от панели, как у Claude.
+      if (readPanelState(env, now).sleeping.includes(agent.id)) return { state: "sleeping" };
+      return { state: "offline" };
     },
     deliver(agent, event) {
       // Хранилищем самого моста, а не своей копией формата: разойтись с ним молча

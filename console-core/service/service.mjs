@@ -721,7 +721,7 @@ export function createService({
       publishedAt = now();
       const rows = supervise();
       publish(rows);
-      const asleep = rows.filter((row) => row.agent.kind === "claude" && ["sleeping", "sleep-probe-failed"].includes(row.state));
+      const asleep = rows.filter((row) => ["claude", "codex"].includes(row.agent.kind) && ["sleeping", "sleep-probe-failed"].includes(row.state));
       try { timers.reportSleeping(asleep.map((row) => row.agent.name), env, now()); } catch (error) { log(`список спящих для таймеров: ${error.message}`); }
       syncTimers();
       injectStale(rows);
