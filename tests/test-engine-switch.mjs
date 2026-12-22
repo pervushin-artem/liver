@@ -88,6 +88,7 @@ test("Claude → Codex: тот же бот, люди и история; сесс
     assert.equal(result.approval, "off");
     assert.match(result.handover, /^\[Панель агентов\] Владелец перевёл тебя с движка Claude на Codex/);
     assert.match(result.handover, /Сделай пост про турнир/);
+    assert.match(result.handover, new RegExp(`chat_id ${OWNER}`), "новый движок знает, куда писать владельцу");
     assert.match(result.handover, /0 9 \* \* \* — Проверь комментарии/);
   } finally { s.cleanup(); }
 });

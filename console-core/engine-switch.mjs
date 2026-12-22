@@ -132,11 +132,14 @@ function ownSchedules(engine, dir, now) {
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 /** Письмо новому движку: всегда по-русски, как задания таймеров. */
-export function handoverText({ from, to, recent, schedules }) {
+export function handoverText({ from, to, recent, schedules, owner = "" }) {
   const t = translator("ru");
   const tail = recent.length > HANDOVER_CHARS ? `…\n${recent.slice(-HANDOVER_CHARS)}` : recent;
   return [
     t("registry.engine.handover.head", { from: ENGINE_LABEL[from], to: ENGINE_LABEL[to] }),
+    // Без номера лички новый движок не знает, куда писать: сессия начата письмом панели, а не
+    // сообщением из Telegram (22.12.2026 агент составил ответ и оставил его в консоли).
+    ...(owner ? [t("registry.engine.handover.chat", { chat: owner })] : []),
     "",
     tail ? t("registry.engine.handover.recent") : t("registry.engine.handover.no_recent"),
     ...(tail ? [tail] : []),
@@ -219,7 +222,7 @@ export function switchAgentEngine(id, engine, { model, codex, env = process.env,
   const log = createChatLog({ fileFor: (chat) => join(chatLogRoot(engine, to), CHAT_LOG_DIR, `${chat}.jsonl`) });
   let recent = "";
   if (owner) { try { recent = String(log.page(owner, { limit: HANDOVER_MESSAGES }) ?? ""); } catch { recent = ""; } }
-  const handover = handoverText({ from: before.engine, to: engine, recent, schedules });
+  const handover = handoverText({ from: before.engine, to: engine, recent, schedules, owner });
   return { agent, stateDir: to, approval, handover, enabled: before.enabled, schedules: schedules.length };
 }
 
