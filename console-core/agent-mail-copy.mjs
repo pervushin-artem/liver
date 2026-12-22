@@ -10,7 +10,7 @@
 import { appendFileSync } from "node:fs";
 
 import { mailLogFile, sendAgentMessage } from "./agent-mail.mjs";
-import { chatLogFile, createChatLog } from "./chat-log.mjs";
+import { chatLogFile, chatLogRoot, createChatLog } from "./chat-log.mjs";
 import { openCodexToken } from "./codex-token.mjs";
 import { readBotToken } from "./envfile.mjs";
 import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard.mjs";
@@ -45,7 +45,8 @@ async function show(agent, text, { env, fetchImpl, tokenOf }) {
   const token = tokenOf ? tokenOf(agent) : codex ? openCodexToken(stateDir, { env }) : readBotToken(stateDir);
   if (!token) throw new Error("no token");
   const api = String(env.AGENT_CONSOLE_TELEGRAM_API || "https://api.telegram.org").replace(/\/$/, "");
-  const chatLog = createChatLog({ fileFor: (id) => chatLogFile(stateDir, id) });
+  // Тот же архив, что пишет движок: у Codex он в state — иначе копия не видна агенту в истории чата.
+  const chatLog = createChatLog({ fileFor: (id) => chatLogFile(chatLogRoot(agent.engine, stateDir), id) });
   for (let at = 0; at < text.length; at += TELEGRAM_TEXT) {
     const payload = { chat_id: chat, text: text.slice(at, at + TELEGRAM_TEXT), disable_notification: true, link_preview_options: { is_disabled: true } };
     let response;

@@ -140,7 +140,10 @@ function line(entry, limit = LIST_TEXT) {
 }
 
 /** Файл ленты: один и тот же при любом режиме чатов, поэтому смена режима его не теряет. */
-export const chatLogFile = (stateDir, chatId) => (/^-?\d{1,20}$/.test(String(chatId)) ? join(stateDir, "chat-log", `${chatId}.jsonl`) : null);
+export const CHAT_LOG_DIR = "chat-log";
+export const chatLogFile = (stateDir, chatId) => (/^-?\d{1,20}$/.test(String(chatId)) ? join(stateDir, CHAT_LOG_DIR, `${chatId}.jsonl`) : null);
+/** Где архив чата у движка: Claude — в каталоге агента, мост Codex — в его state. */
+export const chatLogRoot = (engine, agentDir) => (engine === "codex" ? join(agentDir, "state") : agentDir);
 
 /**
  * Лента чатов одного бота. fileFor(chatId) — файл ленты или null, если чат не записывается

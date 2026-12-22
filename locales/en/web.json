@@ -571,5 +571,11 @@
   "isolation.check_details": "Details for the developer",
   "nav.collapse": "Collapse menu",
   "nav.expand": "Expand menu",
-  "terminal.no_project": "Other"
+  "terminal.no_project": "Other",
+  "agent.engine.title": "Engine",
+  "agent.engine.hint": "The agent runs on {engine} now. It can be moved to {target}: the same bot, people, role and chat history. The conversation starts anew — the new engine reads the latest messages and tells you itself that it is online.",
+  "agent.engine.model": "Model on {target}",
+  "agent.engine.button": "Move to {target}",
+  "agent.engine.confirm": "Move “{name}” to {target}? The agent stops for half a minute and wakes up on the new engine.",
+  "agent.engine.busy": "Moving the agent…"
 }

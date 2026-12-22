@@ -591,5 +591,11 @@
   "isolation.check_details": "Подробности для разработчика",
   "nav.collapse": "Свернуть меню",
   "nav.expand": "Развернуть меню",
-  "terminal.no_project": "Другие"
+  "terminal.no_project": "Другие",
+  "agent.engine.title": "Движок",
+  "agent.engine.hint": "Сейчас агент работает на {engine}. Его можно перевести на {target}: тот же бот, те же люди, роль и история чата. Разговор начнётся заново — новый движок прочитает последние сообщения и сам напишет вам, что на связи.",
+  "agent.engine.model": "Модель на {target}",
+  "agent.engine.button": "Перевести на {target}",
+  "agent.engine.confirm": "Перевести «{name}» на {target}? Агент остановится на полминуты и проснётся на новом движке.",
+  "agent.engine.busy": "Переводим агента…"
 }

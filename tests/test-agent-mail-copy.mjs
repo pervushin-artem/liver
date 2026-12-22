@@ -51,6 +51,8 @@ test("владелец видит сообщение дословно в чат�
   assert.deepEqual([by("artist").chat_id, by("artist").text, by("artist").disable_notification], ["42", "📩 Сообщение от агента «Повар»\n\nНарисуй суп", true]);
   assert.equal(by("cook").text, "📤 Сообщение агенту «Художник»\n\nНарисуй суп");
   assert.match(readFileSync(join(dir, "channels", "cook", "chat-log", "42.jsonl"), "utf8"), /Нарисуй суп/);
+  // У Codex архив чата — в state моста: там его читает инструмент истории чата.
+  assert.match(readFileSync(join(dir, "codex", "artist", "state", "chat-log", "42.jsonl"), "utf8"), /Нарисуй суп/);
   assert.doesNotMatch(mailResultText(result), /не вышло/);
 }));
 

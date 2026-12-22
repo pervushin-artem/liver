@@ -41,7 +41,7 @@ export const DEFAULT_CODEX_MODEL = "gpt-5.6-sol";
 // см. codex-models.mjs), поэтому реестр проверяет ФОРМУ имени, а не членство в
 // списке: закрытый список устарел бы с первой новой моделью.
 const CODEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const CODEX_FIELDS = ["effort", "sandbox", "networkAccess", "approvalPolicy", "allowNoIsolation"];
+export const CODEX_FIELDS = ["effort", "sandbox", "networkAccess", "approvalPolicy", "allowNoIsolation"];
 
 // --- Claude: режим «сессия на чат» (docs/ЧАТЫ.md) ------------------------------
 export const CHAT_ROUTING_MODES = ["shared", "per-chat"];
@@ -304,8 +304,8 @@ export function updateAgent(config, id, changes) {
   const index = config.agents.findIndex((a) => a.id === id);
   if (index < 0) throw new TextError("registry.agent.missing", { id });
   const current = config.agents[index];
-  // Движок не меняется: у Claude и Codex разные каталоги состояния и токены, это
-  // другой агент. Смена движка — новый агент.
+  // Движок не меняется правкой: у Claude и Codex разные каталоги состояния, токены и
+  // сессии — их переносит смена движка целиком (engine-switch.mjs).
   if (changes.engine !== undefined && changes.engine !== current.engine) {
     throw new TextError("registry.agent.engine_fixed");
   }

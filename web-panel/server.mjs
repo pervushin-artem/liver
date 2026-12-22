@@ -42,6 +42,8 @@ import {
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
 import { createAccounts } from "../console-core/accounts.mjs";
+import { agentAlive, changeEngine, changeEngineText } from "../console-core/engine-switch.mjs";
+import { defaultModelFor } from "../console-core/config.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
@@ -157,22 +159,8 @@ class HttpError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
 }
 
-/** Живость агента по pid-файлу: у Claude — bot.pid Telegram-плагина, у Codex —
- *  state\bridge.pid моста. Полный статус — в консольной панели. */
-function pluginAlive(stateDir, engine = "claude") {
-  // Режим «сессия на чат»: канал держит роутер чатов, его pid — в router\status.json.
-  if (engine === "claude" && existsSync(join(stateDir, "router", "status.json"))) {
-    try {
-      const pid = Number(JSON.parse(readFileSync(join(stateDir, "router", "status.json"), "utf8")).pid);
-      if (Number.isInteger(pid) && pid > 0) { process.kill(pid, 0); return true; }
-    } catch (error) { if (error.code === "EPERM") return true; }
-  }
-  const file = engine === "codex" ? join(stateDir, "state", "bridge.pid") : join(stateDir, "bot.pid");
-  if (!existsSync(file)) return false;
-  const pid = Number(readFileSync(file, "utf8").trim());
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
-}
+// Жив ли агент — одна проверка на панель и смену движка (console-core/engine-switch.mjs).
+const pluginAlive = agentAlive;
 
 function currentModel(stateDir, fallback) {
   const file = join(stateDir, "model.txt");
@@ -338,6 +326,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       configExists: existsSync(path),
       models: CLAUDE_MODELS,
       engines: ENGINES,
+      defaultModels: Object.fromEntries(ENGINES.map((e) => [e, defaultModelFor(e)])),
       codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
       isolationModes: ISOLATION_MODES,
       projects: config.projects.map((p) => ({
@@ -722,6 +711,15 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (Object.keys(rest).length) saveAgentChanges(loadOrEmpty(), id, rest, { env, path });
       if (defaultModel !== undefined) setAgentModel(id, defaultModel, { env, path });
       return state(session);
+    }],
+    // Сменить движок: тот же бот, люди, роль и история чата (console-core/engine-switch.mjs).
+    // На Claude у агента права пользователя, а не песочница Codex, — при 2FA это по коду.
+    ["POST", /^\/api\/agents\/([a-z0-9-]+)\/engine$/, async (body, [id], session) => {
+      const { agent } = findAgent(id);
+      const engine = String(body?.engine ?? "");
+      if (engine === "claude" && agent.engine !== "claude") elevateIfEnrolled(session);
+      const result = await changeEngine(id, engine, { model: body?.model || undefined, env, path });
+      return { ...state(session), message: changeEngineText(result, panelTranslator(env)) };
     }],
     // Убрать из реестра. Каталог состояния (токен, доступ, история) и роль
     // остаются на диске: удалить их — решение человека, а не кнопки. Живого

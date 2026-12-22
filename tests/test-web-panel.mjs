@@ -412,6 +412,32 @@ test("доступ: группа с людьми лички по умолчан�
 
 // --- второй фактор -------------------------------------------------------------
 
+test("смена движка: туда и обратно — тот же бот и одобренный список; на Claude — по коду", async () => {
+  await withPanel(async ({ port, root, env, otp }) => {
+    const s = await login(port);
+    await agentWithOwner(s, root, otp);
+    const toCodex = await s.send("POST", "/api/agents/home-bot/engine", { engine: "codex" });
+    assert.equal(toCodex.status, 200, toCodex.text);
+    assert.ok(!toCodex.text.includes(TOKEN));
+    const codex = toCodex.json.agents.find((a) => a.id === "home-bot");
+    assert.deepEqual([codex.engine, codex.tokenSet, codex.defaultModel], ["codex", true, "gpt-5.6-sol"]);
+    assert.equal(existsSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "home-bot")), false);
+    assert.equal(accessStatus("codex-registry", "home-bot", { env }).state, "approved", "одобрение перешло: люди те же");
+    assert.match(toCodex.json.message, /Codex/);
+
+    const denied = await s.send("POST", "/api/agents/home-bot/engine", { engine: "claude" });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.json.needs, "code");
+    assert.equal((await s.send("POST", "/api/elevate", { code: otp.code() })).status, 200);
+    const back = await s.send("POST", "/api/agents/home-bot/engine", { engine: "claude", model: "claude-sonnet-5-5" });
+    assert.equal(back.status, 200, back.text);
+    assert.equal(back.json.agents.find((a) => a.id === "home-bot").engine, "claude");
+    assert.equal(readFileSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "home-bot", ".env"), "utf8"), `TELEGRAM_BOT_TOKEN=${TOKEN}\n`, "токен расшифрован обратно тот же");
+    assert.equal(accessStatus("claude", "home-bot", { env }).state, "approved");
+    assert.equal((await s.send("POST", "/api/agents/home-bot/engine", { engine: "claude" })).status, 400, "тот же движок — отказ");
+  }, { enrolled: true });
+});
+
 function accessFile(env, id) {
   return JSON.parse(readFileSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, id, "access.json"), "utf8"));
 }

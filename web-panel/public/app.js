@@ -1326,6 +1326,23 @@ async function viewAgent(id) {
       catch (error) { toast(error.message, true); }
     } }, t("agent.remove.button"))));
 
+  // Смена движка: тот же бот, люди, роль и история чата; разговор начинается заново.
+  const target = codex ? "claude" : "codex";
+  const targetModel = modelSelect(state.defaultModels?.[target] ?? "", "model", target);
+  const engineCard = h("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!confirm(t("agent.engine.confirm", { name: agent.purpose, target: kindLabel(target) }))) return;
+    const button = e.target.querySelector("button");
+    button.disabled = true; button.textContent = t("agent.engine.busy");
+    try {
+      const result = await withCode(() => api("POST", `/api/agents/${id}/engine`, { engine: target, model: targetModel.value }));
+      await refresh(); render(); toast(result.message);
+    } catch (error) { toast(error.message, true); button.disabled = false; button.textContent = t("agent.engine.button", { target: kindLabel(target) }); }
+  } }, h("h2", {}, t("agent.engine.title")),
+  h("p", { class: "hint" }, t("agent.engine.hint", { engine: kindLabel(agent.engine), target: kindLabel(target) })),
+  field(t("agent.engine.model", { target: kindLabel(target) }), targetModel),
+  h("div", { class: "actions" }, h("button", {}, t("agent.engine.button", { target: kindLabel(target) }))));
+
   const promptBox = h("textarea", { name: "prompt", spellcheck: "false" });
   promptBox.value = prompt;
   const promptForm = h("form", { class: "card", onsubmit: async (e) => {
@@ -1350,7 +1367,7 @@ async function viewAgent(id) {
     // Изоляция, из-за которой агент не стартует, — первое, что нужно человеку: сразу под «Сейчас».
     ...(codex && codexIsolationBlocked(agent) ? [agentLiveBlock(agent.key), codexIsolationCard(agent), settings]
       : [agentLiveBlock(agent.key), settings, ...(codex ? [codexIsolationCard(agent)] : [chatsCard(agent), browserCard(agent)])]),
-    timersCard(agent), promptForm, tokenForm, accessCard(agent), removeCard,
+    timersCard(agent), promptForm, tokenForm, accessCard(agent), engineCard, removeCard,
   ];
 }
 
