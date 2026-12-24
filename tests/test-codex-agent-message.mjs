@@ -19,10 +19,11 @@ function sandbox() {
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({
     version: 1,
-    projects: [{ id: "shop", name: "Интернет-магазин", workDir: join(dir, "w") }],
+    projects: [{ id: "shop", name: "Интернет-магазин", workDir: join(dir, "w") }, { id: "home", name: "Дом", workDir: join(dir, "h") }],
     agents: [
       { id: "artist", engine: "codex", project: "shop", purpose: "Художник" },
       { id: "producer", engine: "claude", project: "shop", purpose: "Продюсер", role: "план витрины" },
+      { id: "cook", engine: "claude", project: "home", purpose: "Повар", role: "меню" },
     ],
   }));
   return { env, done: () => rmSync(dir, { recursive: true, force: true }) };
@@ -33,11 +34,16 @@ test("AgentMessage: list — коллеги проекта, send — сообщ�
   try {
     const list = await executeAgentMessage({ action: "list" }, { env, agentId: "artist" });
     assert.equal(list.success, true);
-    assert.match(list.text, /producer — «Продюсер», план витрины/);
+    assert.match(list.text, /producer «Продюсер» — план витрины/);
+    assert.match(list.text, /cook «Повар» — проект «Дом»/, "агент другого проекта — в списке, без роли");
+    assert.doesNotMatch(list.text, /меню/);
     const sent = await executeAgentMessage({ action: "send", to: "producer", text: "Картинки товаров 1–10 готовы" }, { env, agentId: "artist" });
     assert.equal(sent.success, true, sent.text);
     const prompt = formatPrompt(readInbox("producer", env));
     assert.match(prompt, /Пишет «Художник» \(artist\)[^]*Картинки товаров 1–10 готовы[^]*send --to artist/);
+    // И агенту другого проекта.
+    assert.equal((await executeAgentMessage({ action: "send", to: "cook", text: "Ужин в 7" }, { env, agentId: "artist" })).success, true);
+    assert.match(formatPrompt(readInbox("cook", env)), /агент другого проекта — «Интернет-магазин»[^]*Ужин в 7/);
   } finally { done(); }
 });
 

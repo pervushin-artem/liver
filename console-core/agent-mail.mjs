@@ -1,11 +1,11 @@
-// Переписка агентов одного проекта (просьба владельца 08.12.2026: «агенты должны
-// общаться друг с другом, согласовывать»).
+// Переписка агентов панели (просьба владельца 08.12.2026: «агенты должны общаться друг с
+// другом, согласовывать»; 24.12.2026 — любой агент любому, из любого проекта).
 //
 // Агент Claude пишет коллеге командой таймеров панели — она уже разрешена ему в обоих
 // режимах чатов, и новых прав не нужно (агент Codex — инструментом моста AgentMessage,
 // codex-bridge/agent-message-tool.mjs):
 //   node ".../timers.mjs" --home "<дом>" send --to <агент> --text "<текст>"
-//   node ".../timers.mjs" --home "<дом>" agents            — кому можно написать
+//   node ".../timers.mjs" --home "<дом>" agents            — кому можно написать (все агенты панели)
 //
 // Доставка — тем же путём, что срабатывание таймера: подписанное событие в очередь
 // агента-получателя (timers\inbox\<id>\), откуда его берёт слушатель сессии Claude
@@ -13,7 +13,7 @@
 // пробуждение). Спящего получателя панель будит. Событие отличает timerId "mail";
 // текст для агента в нём готов (formatPrompt отдаёт его как есть).
 //
-// Границы: только агент панели и только коллегам своего проекта; сессия чужого чата
+// Границы: только агент панели (любому другому агенту панели); сессия чужого чата
 // (не лички владельца) писать не может; не больше MAIL_LIMITS.perHour сообщений в час
 // от одного агента — два агента не зациклятся в вечной переписке. Коллега — не
 // владелец: это сказано в самом сообщении. Каждое сообщение пишется в журнал
@@ -60,15 +60,29 @@ export function readMailLog(env = process.env) {
   } catch { return []; }
 }
 
-/** Коллеги агента по проекту — кому он может написать. */
+/**
+ * Кому агент может написать: всем агентам панели, свой проект — первым. Роль видна только у
+ * коллег по проекту: роль агента другого проекта — его дело, о ней хватит имени и проекта.
+ */
 export function listColleagues({ env = process.env, caller = callerFromEnv(env) } = {}) {
   const from = senderOf(caller, env);
   const config = loadConfig(configPath(env));
-  const agents = from.project
-    ? (config?.agents ?? []).filter((a) => a.project === from.project && a.id !== from.id)
-      .map((a) => ({ id: a.id, name: a.purpose || a.id, role: a.role || "", engine: a.engine || "claude", enabled: a.enabled !== false }))
-    : [];
+  const agents = (config?.agents ?? []).filter((a) => a.id !== from.id)
+    .map((a) => {
+      const sameProject = Boolean(from.project) && a.project === from.project;
+      return {
+        id: a.id, name: a.purpose || a.id, role: sameProject ? a.role || "" : "", engine: a.engine || "claude",
+        enabled: a.enabled !== false, project: a.project || "", projectName: projectName(config, a.project), sameProject,
+      };
+    })
+    .sort((a, b) => Number(b.sameProject) - Number(a.sameProject));
   return { project: from.project, projectName: projectName(config, from.project), agents };
+}
+
+/** Строка списка: id, имя, роль коллеги или проект чужого агента, выключен ли. */
+export function colleagueLine(a, t = translator("ru"), gap = "  ") {
+  const about = a.sameProject ? (a.role ? ` — ${a.role}` : "") : ` — ${t("mail.list.project", { project: a.projectName })}`;
+  return `${a.id}${gap}«${a.name}»${about}${a.enabled ? "" : ` (${t("mail.list.off")})`}`;
 }
 
 /** Текст, который увидит получатель. Всегда по-русски, как и задание таймера. */
@@ -77,11 +91,12 @@ export function mailPrompt({ from, to, projectTitle, text, home, platform = proc
   const rules = to.engine === "codex"
     ? t("mail.agent_prompt.rules_codex", { id: from.id })
     : t("mail.agent_prompt.rules", { command: timerCommand({ home, platform }), id: from.id });
-  return [t("mail.agent_prompt.head", { name: from.purpose, id: from.id, project: projectTitle }), "", text, "", rules].join("\n");
+  const head = from.project && from.project === to.project ? "mail.agent_prompt.head" : "mail.agent_prompt.head_other";
+  return [t(head, { name: from.purpose, id: from.id, project: projectTitle }), "", text, "", rules].join("\n");
 }
 
 /**
- * Отправить сообщение агенту своего проекта.
+ * Отправить сообщение другому агенту панели — своего проекта или любого другого.
  * → { status: "delivered"|"queued"|"waking"|"offline", text, to }
  */
 export function sendAgentMessage({ to: toId, text: rawText }, { env = process.env, caller = callerFromEnv(env), now = new Date(), adapterSet = adapters, platform = process.platform } = {}) {
@@ -89,7 +104,6 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   const to = resolveAgent(String(toId ?? "").trim(), env);
   if (!to) throw new TextError("mail.error.no_agent", { id: String(toId ?? "") });
   if (to.id === from.id) throw new TextError("mail.error.self");
-  if (!from.project || to.project !== from.project) throw new TextError("mail.error.other_project", { id: to.id });
   if (!to.enabled) throw new TextError("mail.error.disabled", { id: to.id });
   const text = cleanText(rawText);
   const hourAgo = now.getTime() - 60 * 60_000;

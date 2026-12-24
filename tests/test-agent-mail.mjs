@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { MAIL_LIMITS, listColleagues, mailLogFile, sendAgentMessage } from "../console-core/agent-mail.mjs";
+import { MAIL_LIMITS, listColleagues, mailLogFile, readMailLog, sendAgentMessage } from "../console-core/agent-mail.mjs";
 import {
   OPERATOR_CHAT, addTimer, chatsOfEvents, formatPrompt, listStartRequests, readInbox, verifyEvent, agentKey, writePanelState, listenerFile,
 } from "../console-core/timers.mjs";
@@ -77,11 +77,10 @@ test("вместе с таймером: оба текста, таймер — с
   } finally { done(); }
 });
 
-test("границы: чужой проект, сам себе, выключенный, не агент, чужой чат, пустой и длинный текст", () => {
+test("границы: сам себе, выключенный, не агент, чужой чат, пустой и длинный текст", () => {
   const { env, done } = sandbox();
   try {
     const send = (to, text, caller = agent("buyer")) => () => sendAgentMessage({ to, text }, { env, caller, now: T0 });
-    assert.throws(send("boss", "x"), /другого проекта/);
     assert.throws(send("buyer", "x"), /это ты сам/);
     assert.throws(send("off", "x"), /выключен/);
     assert.throws(send("nobody", "x"), /нет агента/);
@@ -150,14 +149,34 @@ test("команда агента: agents — коллеги проекта, sen
     assert.equal(list.status, 0, list.stderr);
     assert.match(list.stdout, /cook  «Повар» — меню/);
     assert.match(list.stdout, /off  «Выключен» \(выключен\)/);
-    assert.doesNotMatch(list.stdout, /boss|buyer  /);
+    // Агенты других проектов — в списке, после своих, с проектом и без роли.
+    assert.match(list.stdout, /boss  «Бухгалтер» — проект «Работа»/);
+    assert.ok(list.stdout.indexOf("boss") > list.stdout.indexOf("cook"), "свой проект — первым");
+    assert.doesNotMatch(list.stdout, /buyer  /);
     const sent = run("send", "--to", "cook", "--text", "Привет, Повар");
     assert.equal(sent.status, 0, sent.stderr);
     assert.equal(readInbox("cook", env).length, 1);
     const bad = run("send", "--to", "cook", "--text", "x", "--prompt-file", join(env.AGENT_CONSOLE_HOME, "config.json"));
     assert.notEqual(bad.status, 0);
     assert.match(bad.stderr, /--prompt-file агенту недоступен/);
-    assert.deepEqual(listColleagues({ env, caller: agent("boss") }).agents, []);
+    const fromWork = listColleagues({ env, caller: agent("boss") }).agents;
+    assert.deepEqual(fromWork.map((a) => a.id).sort(), ["artist", "buyer", "cook", "off"]);
+    assert.ok(fromWork.every((a) => !a.sameProject && a.role === ""), "роль агента другого проекта не раскрывается");
+  } finally { done(); }
+});
+
+// Просьба владельца 24.12.2026: «любой агент любому агенту из моей панели».
+test("сообщение агенту другого проекта: доходит, получатель видит чужой проект", () => {
+  const { env, done } = sandbox();
+  try {
+    const result = sendAgentMessage({ to: "boss", text: "Счёт за хостинг — в notes/bill.md" }, { env, caller: agent("buyer"), now: T0 });
+    assert.equal(result.to, "boss");
+    const [event] = readInbox("boss", env);
+    assert.ok(verifyEvent(event, agentKey("boss", env)), "подпись ключом получателя");
+    const prompt = formatPrompt([event]);
+    assert.match(prompt, /^\[Сообщение от агента панели\] Пишет «Закупки» \(buyer\), агент другого проекта — «Дом»:/);
+    assert.match(prompt, /другой агент панели, а не владелец/);
+    assert.ok(readMailLog(env).some((m) => m.from === "buyer" && m.to === "boss"), "в журнале");
   } finally { done(); }
 });
 

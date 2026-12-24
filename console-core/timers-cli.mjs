@@ -20,7 +20,7 @@ import {
   resolveAgent, staleEvents, tick, timersDir, updateTimer, writePanelState,
 } from "./timers.mjs";
 import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
-import { listColleagues, mailResultText } from "./agent-mail.mjs";
+import { colleagueLine, listColleagues, mailResultText } from "./agent-mail.mjs";
 import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
 import { translator } from "./i18n.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
@@ -44,7 +44,7 @@ const USAGE = `Таймеры панели агентов — долговечн
   history [--agent <id>]                       последние срабатывания
 
 Переписка агентов одного проекта (только для агента):
-  agents                                       кому из своего проекта можно написать
+  agents                                       кому можно написать: все агенты панели
   send --to <id агента> --text "<текст>"       написать агенту своего проекта
 
 Агент видит и меняет только свои таймеры; --agent у него можно не указывать.
@@ -257,8 +257,8 @@ export async function runCli(argv, baseEnv = process.env) {
       case "agents": {
         const t = translator("ru");
         const list = listColleagues({ env, caller });
-        const lines = list.agents.map((a) => `  ${a.id}  «${a.name}»${a.role ? ` — ${a.role}` : ""}${a.enabled ? "" : ` (${t("mail.list.off")})`}`);
-        output(options, list, list.agents.length ? [t("mail.list.head", { project: list.projectName }), ...lines].join("\n") : t("mail.list.none"));
+        const lines = list.agents.map((a) => `  ${colleagueLine(a, t)}`);
+        output(options, list, list.agents.length ? [t("mail.list.head"), ...lines].join("\n") : t("mail.list.none"));
         return 0;
       }
       case "send": {
