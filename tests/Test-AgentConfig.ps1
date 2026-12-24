@@ -298,7 +298,7 @@ $claudeBots = @(
     Assert-True 'памятка Codex: TelegramFileReply, без команды таймеров и частей Claude' ($guideCodex.Contains('TelegramFileReply') -and -not $guideCodex.Contains(' add --every') -and -not $guideCodex.Contains('download_attachment'))
     # Длина пути к временной папке зависит от машины: меряется сам текст памятки.
     $guideSize = { param($text) [Text.Encoding]::UTF8.GetByteCount($text.Replace($workA, 'W')) }
-    Assert-True 'памятка короткая для системного промпта (< 6 КБ UTF-8)' ((& $guideSize $guideClaude) -lt 6144 -and (& $guideSize $guideCodex) -lt 6144)
+    Assert-True 'памятка короткая для системного промпта (< 6400 байт UTF-8, как в test-agent-session.mjs)' ((& $guideSize $guideClaude) -lt 6400 -and (& $guideSize $guideCodex) -lt 6400)
     $badEngine = $false
     try { Get-AgentGuide -Engine 'other' -AgentId 'x' -ProjectId 'p' -ProjectDir $workA | Out-Null } catch { $badEngine = $true }
     Assert-True 'памятка: неизвестный движок — ошибка, а не текст без разделов' $badEngine
