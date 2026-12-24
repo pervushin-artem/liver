@@ -100,6 +100,8 @@ function Read-AgentConsoleConfig([string]$Path = (Get-AgentConsoleConfigPath)) {
             WorkDir   = [string]$p.workDir
             DataDir   = [string]$p.dataDir
             Isolation = $(if ($p.isolation -eq 'separate-user') { 'separate-user' } else { 'shared-user' })
+            # «Только свои файлы» (isolated в console-core\config.mjs): по умолчанию выключено.
+            Isolated  = ($p.isolated -eq $true)
         }
     }
     $agents = @()
@@ -359,6 +361,14 @@ function Get-OutsideAgentProject($Config, $Settings, [string]$AnchorField) {
 # Get-CodexIsolationPlan): project — рабочая папка/папка данных чужого проекта,
 # state-claude / state-codex — каталог состояния агента реестра, prompt — папка роли,
 # outside-codex / outside-secretary — агент вне реестра, console — каталог консоли.
+# Open — другие проекты, открытые агенту. По умолчанию проекты открыты друг другу;
+# закрыт проект, если изолирован он или свой (projectClosed в console-core\isolation.mjs).
+# Уровень «весь компьютер» здесь пока не учитывается.
+function Test-ProjectClosed($Config, [string]$Own, [string]$Other) {
+    if ($Own -eq $Other) { return $false }
+    return (@($Config.Projects | Where-Object { ($_.Id -eq $Own -or $_.Id -eq $Other) -and $_.Isolated -eq $true }).Count -gt 0)
+}
+
 function Get-ProjectIsolationParts($Config, [string]$AgentId) {
     $agent = @($Config.Agents | Where-Object { $_.Id -eq $AgentId })[0]
     if (-not $agent) { throw "в реестре нет агента $AgentId" }
@@ -372,21 +382,24 @@ function Get-ProjectIsolationParts($Config, [string]$AgentId) {
 
     $foreign = New-Object Collections.Generic.List[object]
     $add = { param($path, $kind) if ($path) { $foreign.Add([pscustomobject]@{ Path = $path; Kind = $kind }) } }
+    $open = @()
     foreach ($project in @($Config.Projects | Where-Object { $_.Id -ne $agent.Project })) {
+        if (-not (Test-ProjectClosed $Config $agent.Project $project.Id)) { $open += $project; continue }
         & $add $project.WorkDir 'project'
         & $add $project.DataDir 'project'
     }
-    foreach ($other in @($Config.Agents | Where-Object { $_.Project -ne $agent.Project })) {
+    foreach ($other in @($Config.Agents | Where-Object { $_.Project -ne $agent.Project -and (Test-ProjectClosed $Config $agent.Project $_.Project) })) {
         & $add (Get-AgentStateDir $other) $(if ($other.Engine -eq 'codex') { 'state-codex' } else { 'state-claude' })
         & $add (Split-Path (Resolve-AgentConsolePath $other.PromptFile) -Parent) 'prompt'
     }
     # Агенты вне реестра (Codex, секретарь) — тоже чьи-то: проект выводится из их
-    # собственной настройки. Не свой — закрыт; в том числе «ничей»: у секретаря
-    # сессия личного аккаунта владельца, а проект, которому она не принадлежит,
-    # читать её не должен. Только когда есть от кого изолировать.
+    # собственной настройки. Проект закрыт — закрыт и агент; «ничей» — когда изолирован
+    # свой. Каталог секретаря закрыт всегда отдельным правилом (сессия личного аккаунта).
+    # Только когда есть от кого изолировать.
     if ($foreign.Count -gt 0) {
         foreach ($outside in @(Get-UnregisteredAgentDirs $Config)) {
-            if ((Get-PathOwnerProject $Config $outside.Anchor) -ne $agent.Project) { & $add $outside.Dir $outside.Kind }
+            $owner = Get-PathOwnerProject $Config $outside.Anchor
+            if ($owner -ne $agent.Project -and (Test-ProjectClosed $Config $agent.Project $owner)) { & $add $outside.Dir $outside.Kind }
         }
     }
 
@@ -421,7 +434,7 @@ function Get-ProjectIsolationParts($Config, [string]$AgentId) {
         if (& $isNestedOwn $item.Path) { $skipped += $item.Path; continue }
         $kept += $item
     }
-    return [pscustomobject]@{ Own = $ownPaths; Foreign = $kept; Skipped = $skipped }
+    return [pscustomobject]@{ Own = $ownPaths; Foreign = $kept; Skipped = $skipped; Open = $open }
 }
 
 # Возвращает @{ Deny = [string[]]; Skipped = [string[]] }. Каталог консоли и списки
@@ -486,7 +499,7 @@ function Get-ProjectIsolationRules($Config, [string]$AgentId) {
 # codex-bridge/sandbox-profile.mjs и docs/БЕЗОПАСНОСТЬ.md):
 #
 # - ЗАПИСЬ закрывается песочницей workspace-write для КАЖДОГО агента отдельно:
-#   писать можно только в свои папки. Это граница ОС, а не правило инструмента —
+#   писать можно только в свои папки и в папки открытых ему проектов (не изолированных). Это граница ОС, а не правило инструмента —
 #   сильнее, чем у Claude. Свой каталог агента — только его state\ (outbox моста):
 #   в самом каталоге лежат access.json и token.dpapi, и править собственный список
 #   доступа агенту нельзя так же, как агенту Claude.
@@ -495,13 +508,13 @@ function Get-ProjectIsolationRules($Config, [string]$AgentId) {
 #   на папку, с которой работает другая песочница (агент Codex того проекта, Codex
 #   самого оператора), отрезает от неё и их — посреди работы. Поэтому "none"
 #   ставится только на то, что не нужно ни одной песочнице: каталоги состояния
-#   агентов Claude, папки ролей, секретаря и каталог консоли. Папки чужих проектов
+#   агентов Claude, папки ролей, секретаря и каталог консоли. Папки закрытых проектов
 #   и каталоги чужих агентов Codex остаются ЧИТАЕМЫМИ (их токены зашифрованы DPAPI
 #   учётной записи оператора; песочница работает под своей и расшифровать не может).
 #
-# Отказ запуска (Problems) — только когда есть ДРУГИЕ проекты, а изолировать нечем:
-# это обещание «проекты друг друга не видят». Каталог консоли закрывается и при
-# одном проекте — если песочница это умеет; не умеет (danger-full-access, нет
+# Отказ запуска (Problems) — только когда агенту закрыт хоть один проект, а изолировать
+# нечем: это обещание изолированного проекта. Каталог консоли закрывается и без закрытых
+# проектов — если песочница это умеет; не умеет (danger-full-access, нет
 # elevated) — это Warnings, а не отказ: тот же предел, что у агента Claude, чьи
 # запреты команды оболочки обходят.
 #
@@ -534,6 +547,20 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
     foreach ($path in @((Join-Path $env:USERPROFILE '.claude')) + @($engine.Dirs)) {
         if (-not @($denied | Where-Object { Test-PathInside $path $_ }).Count) { $denied += [IO.Path]::GetFullPath($path) }
     }
+    # Открытые проекты — на запись, как свой (codexIsolationPlan): кроме того, что лежит
+    # внутри закрытого. Закрытый проект внутри открытого — только чтение.
+    $openDirs = @()
+    foreach ($openProject in @($parts.Open)) {
+        foreach ($dir in @($openProject.WorkDir, $openProject.DataDir)) {
+            if (-not $dir) { continue }
+            $full = [IO.Path]::GetFullPath($dir)
+            $key = $full.TrimEnd('\').ToLowerInvariant()
+            $taken = @(@($parts.Own) + @($openDirs) | Where-Object { [IO.Path]::GetFullPath($_).TrimEnd('\').ToLowerInvariant() -eq $key }).Count -gt 0
+            if (-not $taken -and -not @($denied | Where-Object { Test-PathInside $full $_ }).Count) { $openDirs += $full }
+        }
+    }
+    $writable += $openDirs
+    $nestedClosed = @($readable | Where-Object { $r = $_; @($openDirs | Where-Object { (Test-PathInside $r $_) -and ([IO.Path]::GetFullPath($r).TrimEnd('\').ToLowerInvariant() -ne $_.TrimEnd('\').ToLowerInvariant()) }).Count -gt 0 })
     $needed = (@($parts.Foreign | Where-Object { $_.Kind -ne 'console' }).Count -gt 0)
     $problems = @()
     $warnings = @()
@@ -551,16 +578,19 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
         $map.Add(@(':root', 'read'))
         if ($project -and $project.WorkDir) { $map.Add(@($project.WorkDir, $ownMode)) }
         if ($project -and $project.DataDir) { $map.Add(@($project.DataDir, $ownMode)) }
+        foreach ($path in $openDirs) { $map.Add(@($path, $ownMode)) }
         # Из своего state\ — на запись только outbox (кроме read-only). Остальное пишет мост
         # с правами владельца, и подмена ссылкой вывела бы его запись из песочницы. Это папка,
         # из которого модель отправляет файлы (как writableRoots без профиля).
         $map.Add(@((Join-Path (Get-AgentStateDir $agent) 'state\outbox'), $ownMode))
         # Служебные папки проекта — только чтение: тот же список, что PROJECT_READONLY_DIRS
         # в codex-bridge\sandbox-profile.mjs.
-        if ($ownMode -eq 'write' -and $project) {
-            foreach ($path in @($project.WorkDir, $project.DataDir)) {
+        if ($ownMode -eq 'write') {
+            $ownDirs = $(if ($project) { @($project.WorkDir, $project.DataDir) } else { @() })
+            foreach ($path in @($ownDirs) + @($openDirs)) {
                 if ($path) { foreach ($name in @('.git', '.claude', '.codex', '.agents')) { $map.Add(@((Join-Path $path $name), 'read')) } }
             }
+            foreach ($path in $nestedClosed) { $map.Add(@($path, 'read')) }
         }
         foreach ($path in $denied) { $map.Add(@($path, 'none')) }
         $codexProfile = [ordered]@{ filesystem = $map.ToArray(); network = [bool]$agent.NetworkAccess }

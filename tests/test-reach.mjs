@@ -27,7 +27,7 @@ function world({ t0 = T0 } = {}) {
   for (const dir of ["home", "channels", "codex", "secretary", "codex-home", "work/a", "work/b"]) mkdirSync(at(...dir.split("/")), { recursive: true });
   const config = {
     version: 1,
-    projects: [{ id: "a", name: "A", workDir: at("work", "a") }, { id: "b", name: "B", workDir: at("work", "b") }],
+    projects: [{ id: "a", name: "A", workDir: at("work", "a") }, { id: "b", name: "B", workDir: at("work", "b"), isolated: true }],
     agents: [
       { id: "a-bot", engine: "claude", project: "a" }, { id: "a-two", engine: "claude", project: "a" },
       { id: "a-cx", engine: "codex", project: "a", sandbox: "workspace-write" }, { id: "b-bot", engine: "claude", project: "b" },
@@ -95,6 +95,7 @@ test("Codex: чужой проект открыт песочницей, ката
     setReach(["a-cx"], "computer", ok.code, { env: w.env, now: ok.now });
     const after = codexIsolationPlan(w.config, "a-cx", { env: w.env, platform: "linux" });
     assert.ok(!after.readable.includes(w.at("work", "b")) && !after.denied.includes(w.at("work", "b")));
+    assert.ok(after.writableRoots.includes(w.at("work", "b")), "открытое — и на запись, изолированный проект тоже");
     assert.ok(after.denied.includes(w.at("home")));
     assert.ok(after.denied.includes(w.at("channels", "b-bot")), "токен агента Claude лежит открытым текстом");
   } finally { w.cleanup(); }

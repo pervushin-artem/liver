@@ -19,7 +19,7 @@ function withWorld(run) {
   };
   for (const dir of ["home", "channels", "codex", "secretary", "codex-home", "work/a", "work/b", "data/b"]) mkdirSync(at(...dir.split("/")), { recursive: true });
   const config = {
-    projects: [{ id: "a", workDir: at("work", "a") }, { id: "b", workDir: at("work", "b"), dataDir: at("data", "b") }],
+    projects: [{ id: "a", workDir: at("work", "a") }, { id: "b", workDir: at("work", "b"), dataDir: at("data", "b"), isolated: true }],
     agents: [
       { id: "a-bot", engine: "claude", project: "a" }, { id: "a-two", engine: "claude", project: "a" },
       { id: "a-cx", engine: "codex", project: "a", sandbox: "workspace-write" },
@@ -56,7 +56,8 @@ test("запреты — ровным множеством: чужое закр�
   put("secretary/sec/secretary.json", JSON.stringify({ knowledgeDir: at("work", "b") }));
   const { deny, skipped } = claudeDenyRules(config, "a-bot", { env });
   const expected = [];
-  for (const path of [at("home"), at("work", "b"), at("data", "b"), at("channels", "b-bot"), at("codex", "b-cx"), at("codex", "old-none"), at("codex", "old-broken"), at("secretary", "sec")]) {
+  // Ничьи каталоги (old-none, old-broken) закрыты, только когда изолирован свой проект — ниже.
+  for (const path of [at("home"), at("work", "b"), at("data", "b"), at("channels", "b-bot"), at("codex", "b-cx"), at("secretary", "sec")]) {
     expected.push(`Read(${claudeDenyPath(path)}/**)`, `Edit(${claudeDenyPath(path)}/**)`);
   }
   for (const [dir, leaf] of [["channels", ".env"], ["channels", "access.json"], ["codex", "agent.json"], ["codex", "access.json"], ["secretary", "secretary.json"]]) {
@@ -77,12 +78,69 @@ test("запреты — ровным множеством: чужое закр�
   assert.deepEqual(skipped, []);
   for (const rule of deny) assert.match(rule, /^(Read|Edit)\(\/\//, "абсолютный путь — с двух слэшей на любой системе");
   assert.throws(() => claudeDenyRules(config, "нет", { env }), /нет агента/);
+  // Изолированный проект закрыт и сам: его агенту чужие проекты, их агенты и ничьи каталоги.
+  const inside = claudeDenyRules(config, "b-bot", { env }).deny;
+  for (const path of [at("work", "a"), at("channels", "a-bot"), at("channels", "a-two"), at("codex", "a-cx"), at("codex", "old-a"), at("codex", "old-none"), at("codex", "old-broken")]) {
+    assert.ok(closes(inside, path), path);
+  }
+}));
+
+test("по умолчанию проекты открыты друг другу; закрыто только то, что закрыто всегда", () => withWorld(({ at, env, config, put }) => {
+  put("codex/old-none/agent.json", JSON.stringify({ workspace: at("elsewhere") }));
+  put("secretary/sec/secretary.json", JSON.stringify({ knowledgeDir: at("work", "b") }));
+  const open = { ...config, projects: config.projects.map(({ isolated, ...p }) => p) };
+  const solo = claudeDenyRules({ projects: [open.projects[0]], agents: [open.agents[0]] }, "a-bot", { env }).deny;
+  for (const id of ["a-bot", "b-bot"]) {
+    const parts = isolationParts(open, id, { env });
+    assert.deepEqual(parts.foreign, [{ path: at("home"), kind: "console" }], id);
+    assert.equal(parts.isolated, false);
+    assert.deepEqual(parts.open.map((p) => p.id), [id === "a-bot" ? "b" : "a"]);
+  }
+  // Запреты Claude — те же, что при одном проекте: каталог панели, токены и списки
+  // доступа, вход движков; плюс каталог секретаря (сессия личного аккаунта).
+  const { deny } = claudeDenyRules(open, "a-bot", { env });
+  assert.deepEqual([...deny].sort(), [...new Set([...solo, ...["Read", "Edit"].map((tool) => `${tool}(${claudeDenyPath(at("secretary", "sec"))}/**)`)])].sort());
+  assert.ok(!closes(deny, at("work", "b")) && !closes(deny, at("channels", "b-bot")));
+  assert.ok(deny.includes(`Read(${claudeDenyPath(at("channels"))}/*/.env)`), "токены ботов закрыты всегда");
+  // Codex пишет в открытый проект, как в свой; служебные папки там — только чтение.
+  for (const platform of ["linux", "darwin"]) {
+    const plan = codexIsolationPlan(open, "a-cx", { env, platform });
+    const modes = Object.fromEntries(plan.profile.filesystem);
+    for (const dir of [at("work", "b"), at("data", "b")]) {
+      assert.equal(modes[dir], "write", dir);
+      for (const name of [".git", ".claude", ".codex", ".agents"]) assert.equal(modes[join(dir, name)], "read");
+    }
+    assert.deepEqual(plan.writableRoots, [at("work", "b"), at("data", "b")], "и без профиля");
+    assert.deepEqual([plan.needed, plan.problems, plan.readable], [false, [], []]);
+    assert.equal(modes[at("home")], "none");
+    assert.equal(modes[at("channels", "b-bot")], "none", "токен агента Claude — открытым текстом");
+  }
+  // Изолировать можно с любой стороны: результат один.
+  for (const isolatedId of ["a", "b"]) {
+    const world = { ...open, projects: open.projects.map((p) => (p.id === isolatedId ? { ...p, isolated: true } : p)) };
+    assert.ok(closes(claudeDenyRules(world, "a-bot", { env }).deny, at("work", "b")), isolatedId);
+    assert.ok(closes(claudeDenyRules(world, "b-bot", { env }).deny, at("work", "a")), isolatedId);
+    const plan = codexIsolationPlan(world, "a-cx", { env, platform: "linux" });
+    assert.deepEqual(plan.writableRoots, [], isolatedId);
+    assert.ok(!plan.profile.filesystem.some(([path, mode]) => mode === "write" && isPathWithin(at("work", "b"), path)));
+    assert.equal(plan.needed, true);
+  }
+}));
+
+test("Codex: закрытый проект внутри открытого остаётся только для чтения", () => withWorld(({ at, env, config }) => {
+  const world = {
+    projects: [{ id: "a", workDir: at("work", "a") }, { id: "o", workDir: at("work", "o") }, { id: "t", workDir: at("work", "o", "test"), isolated: true }],
+    agents: [config.agents[2], { id: "t-cx", engine: "codex", project: "t" }],
+  };
+  const modes = Object.fromEntries(codexIsolationPlan(world, "a-cx", { env, platform: "linux" }).profile.filesystem);
+  assert.equal(modes[at("work", "o")], "write");
+  assert.equal(modes[at("work", "o", "test")], "read");
 }));
 
 test("один проект: закрыты каталог консоли и списки доступа; чужая папка вокруг своей — пропущена", () => withWorld(({ at, env, config }) => {
   const solo = { projects: [config.projects[0]], agents: [config.agents[0]] };
   assert.deepEqual(isolationParts(solo, "a-bot", { env }).foreign, [{ path: at("home"), kind: "console" }]);
-  const nested = { projects: [{ id: "outer", workDir: at("work") }, { id: "a", workDir: at("work", "a") }], agents: [config.agents[0]] };
+  const nested = { projects: [{ id: "outer", workDir: at("work"), isolated: true }, { id: "a", workDir: at("work", "a") }], agents: [config.agents[0]] };
   assert.deepEqual(isolationParts(nested, "a-bot", { env }).skipped, [at("work")]);
   assert.equal(pathOwnerProject(nested, at("work", "a", "x")), "a", "самый глубокий проект");
   assert.equal(pathOwnerProject(nested, at("work", "x")), "outer");

@@ -70,8 +70,25 @@ export function unregisteredAgentDirs(config, env = process.env) {
 }
 
 /**
- * Что чужое для агента: {own, foreign: [{path, kind}], skipped}. kind — чем это закрывает
- * движок: project, state-claude, state-codex, prompt, outside-codex, outside-secretary, console.
+ * Изолирован ли проект (поле реестра isolated): его агенты работают только со своими
+ * файлами, а агенты других проектов не видят его файлов и не пишут его агентам.
+ */
+export const projectIsolated = (config, projectId) => config.projects.some((p) => p.id === projectId && p.isolated === true);
+
+/**
+ * Закрыт ли проект other агенту проекта own. По умолчанию проекты друг другу открыты;
+ * закрыты, если изолирован любой из двух (симметрично). Уровень «весь компьютер»
+ * (guard.mjs, readReach) открывает и изолированные. Ничей ("") — не изолирован.
+ */
+export function projectClosed(config, own, other, reach = "project") {
+  if (reach === "computer" || own === other) return false;
+  return projectIsolated(config, own) || projectIsolated(config, other);
+}
+
+/**
+ * Что чужое для агента: {own, foreign: [{path, kind}], skipped, reach, isolated, open}.
+ * kind — чем это закрывает движок: project, state-claude, state-codex, prompt,
+ * outside-codex, outside-secretary, console. open — другие проекты, открытые агенту.
  */
 export function isolationParts(config, agentId, { env = process.env, realPath = realPathOf } = {}) {
   const agent = config.agents.find((a) => a.id === agentId);
@@ -79,24 +96,31 @@ export function isolationParts(config, agentId, { env = process.env, realPath = 
   const project = config.projects.find((p) => p.id === agent.project);
   const own = [project?.workDir, project?.dataDir, stateDirOf(agent, env)].filter(Boolean);
   const holdsOwn = (path) => own.some((mine) => isPathWithin(mine, path));
+  // Уровень «весь компьютер»: чужие проекты и агенты открыты, каталог панели — нет.
+  // Токены и списки доступа закрывают отдельные правила (claudeDenyRules, codexIsolationPlan).
+  const reach = readReach(agentId, env);
+  const closed = (projectId) => projectClosed(config, agent.project, projectId, reach);
 
   const found = [];
   const add = (path, kind) => { if (path) found.push({ path: resolve(path), kind }); };
-  for (const other of config.projects.filter((p) => p.id !== agent.project)) {
+  const others = config.projects.filter((p) => p.id !== agent.project);
+  for (const other of others.filter((p) => closed(p.id))) {
     add(other.workDir, "project");
     add(other.dataDir, "project");
   }
-  for (const other of config.agents.filter((a) => a.project !== agent.project)) {
+  for (const other of config.agents.filter((a) => a.project !== agent.project && closed(a.project))) {
     add(stateDirOf(other, env), other.engine === "codex" ? "state-codex" : "state-claude");
     add(dirname(resolveFromHome(other.promptFile || `agents/${other.id}/prompt.md`, env)), "prompt");
   }
-  // Агенты вне реестра закрыты, если их проект не свой (и «ничьи» тоже) — когда есть от
-  // кого изолировать.
+  // Агенты вне реестра закрыты, если их проект закрыт (ничей — когда изолирован свой) —
+  // когда есть от кого изолировать.
   if (found.length) {
     for (const outside of unregisteredAgentDirs(config, env)) {
-      if (pathOwnerProject(config, outside.anchor) !== agent.project) add(outside.dir, outside.kind);
+      const owner = pathOwnerProject(config, outside.anchor);
+      if (owner !== agent.project && closed(owner)) add(outside.dir, outside.kind);
     }
   }
+  const open = others.filter((p) => !closed(p.id));
 
   // Каталог консоли (реестр, 2FA, секрет панели) закрыт всем, даже при одном проекте;
   // то, что лежит внутри него, отдельно не нужно.
@@ -106,11 +130,7 @@ export function isolationParts(config, agentId, { env = process.env, realPath = 
   const inside = [project?.workDir, project?.dataDir].find((dir) => dir && isPathWithin(dir, home));
   if (inside) throw new Error(`папка проекта ${inside} лежит внутри каталога панели ${home}: перенесите проект в другое место`);
   const closeHome = !holdsOwn(home);
-  // Уровень «весь компьютер» (guard.mjs, readReach): чужие проекты и агенты открыты,
-  // каталог панели — нет. Токены и списки доступа закрывают отдельные правила ниже.
-  const reach = readReach(agentId, env);
-  const opened = reach === "computer" ? [] : found;
-  const listed = closeHome ? [{ path: home, kind: "console" }, ...opened.filter((f) => !isPathWithin(f.path, home))] : opened;
+  const listed = closeHome ? [{ path: home, kind: "console" }, ...found.filter((f) => !isPathWithin(f.path, home))] : found;
 
   const seen = new Set();
   const foreign = [];
@@ -130,7 +150,7 @@ export function isolationParts(config, agentId, { env = process.env, realPath = 
     const real = realPath(item.path);
     if (real && !holdsOwn(real) && !own.some((mine) => isPathWithin(real, mine))) keep({ path: real, kind: item.kind });
   }
-  return { own, foreign, skipped, reach };
+  return { own, foreign, skipped, reach, isolated: projectIsolated(config, agent.project), open };
 }
 
 /**
@@ -210,10 +230,12 @@ export function codexElevatedSandbox(env = process.env) {
 }
 
 /**
- * Права агента Codex. Запись закрывает песочница (только свои папки). Чтение — "none", и
- * только на то, что не нужно ни одной песочнице машины: на Windows Codex ставит этот
- * запрет на общую группу всех песочниц. Чужие проекты и каталоги агентов Codex поэтому
- * остаются читаемыми. На Linux это отдельно не проверено, решение то же.
+ * Права агента Codex. Запись — свои папки и папки открытых ему проектов (isolationParts,
+ * open): что агенту открыто, он и правит, как агент Claude. Закрытым проектам — только
+ * чтение, его ограничивает песочница. Чтение — "none", и только на то, что не нужно ни
+ * одной песочнице машины: на Windows Codex ставит этот запрет на общую группу всех
+ * песочниц. Закрытые проекты и каталоги агентов Codex поэтому остаются читаемыми. На
+ * Linux это отдельно не проверено, решение то же.
  *
  * Настоящие пути ссылок сюда НЕ добавляются: каталог состояния агент может подменить
  * ссылкой на папку другого проекта, и оставшийся запрет отрезал бы от неё все песочницы.
@@ -244,6 +266,15 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
   for (const path of [codexClaudeDir(env), ...engine.dirs]) {
     if (!denied.some((d) => isPathWithin(path, d))) denied.push(resolve(path));
   }
+  // Открытые проекты — на запись, кроме того, что лежит внутри закрытого (каталог панели,
+  // токены): запись глубже запрета открыла бы его.
+  const openDirs = [];
+  for (const path of parts.open.flatMap((p) => [p.workDir, p.dataDir]).filter(Boolean).map((dir) => resolve(dir))) {
+    const taken = [...parts.own, ...openDirs].some((dir) => pathKey(dir) === pathKey(path));
+    if (!taken && !denied.some((d) => isPathWithin(path, d))) openDirs.push(path);
+  }
+  // Закрытый проект внутри открытого остаётся только для чтения.
+  const nestedClosed = readable.filter((path) => openDirs.some((dir) => isPathWithin(path, dir) && pathKey(dir) !== pathKey(path)));
   const needed = parts.foreign.some((f) => f.kind !== "console");
   let profile = null;
   // Причина — ключом словаря (locales/*/core-isolation.json): problems/warnings — её
@@ -257,14 +288,15 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
     const ownMode = agent.sandbox === "read-only" ? "read" : "write";
     // Служебные папки проекта — только чтение: хук, дописанный агентом Codex, Claude или
     // git исполнили бы без песочницы. Действует и на ещё не созданные (исполнением, 0.166).
+    const writeDirs = [project?.workDir, project?.dataDir, ...openDirs].filter(Boolean);
     const readOnlyDirs = ownMode === "write"
-      ? [project?.workDir, project?.dataDir].filter(Boolean).flatMap((path) => PROJECT_READONLY_DIRS.map((name) => join(path, name)))
+      ? writeDirs.flatMap((path) => PROJECT_READONLY_DIRS.map((name) => join(path, name)))
       : [];
     profile = {
       filesystem: [
         [":root", "read"],
-        ...[project?.workDir, project?.dataDir, join(stateDirOf(agent, env), "state", "outbox")].filter(Boolean).map((path) => [path, ownMode]),
-        ...readOnlyDirs.map((path) => [path, "read"]),
+        ...[project?.workDir, project?.dataDir, ...openDirs, join(stateDirOf(agent, env), "state", "outbox")].filter(Boolean).map((path) => [path, ownMode]),
+        ...[...readOnlyDirs, ...(ownMode === "write" ? nestedClosed : [])].map((path) => [path, "read"]),
         ...denied.map((path) => [path, "none"]),
       ],
       network: agent.networkAccess === true,
@@ -272,8 +304,9 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
   }
   const reason = reasonKey ? translator("ru")(reasonKey) : "";
   return {
-    needed, profile, writableRoots: project?.dataDir ? [project.dataDir] : [], denied, readable,
-    // Отказ запуска — только когда есть другие проекты; иначе предупреждение.
+    // Без профиля (песочница workspace-write моста) рабочая папка пишется и так.
+    needed, profile, writableRoots: [...(project?.dataDir ? [project.dataDir] : []), ...openDirs], denied, readable,
+    // Отказ запуска — только когда агенту закрыт хоть один проект; иначе предупреждение.
     problems: reasonKey && needed ? [reason] : [], warnings: reasonKey && !needed ? [reason] : [],
     problemKeys: reasonKey && needed ? [reasonKey] : [], warningKeys: reasonKey && !needed ? [reasonKey] : [],
   };

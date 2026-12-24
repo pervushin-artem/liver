@@ -144,6 +144,39 @@ test("песочница Codex: запрет чтения и запись тол
   }
 });
 
+// Проекты по умолчанию открыты друг другу (isolation.mjs, codexIsolationPlan): папка
+// другого проекта — второе "write", изолированный проект внутри неё — "read".
+test("песочница Codex: открытый проект пишется, изолированный внутри него — нет", { skip, timeout: 240_000 }, async (t) => {
+  const root = join(process.env.USERPROFILE || homedir(), `.agent-console-isolation-test-${randomBytes(4).toString("hex")}`);
+  const own = join(root, "свой проект");
+  const open = join(root, "открытый проект");
+  const closed = join(open, "изолированный");
+  try {
+    for (const dir of [own, closed]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(own, "mine.txt"), "OWN");
+    writeFileSync(join(closed, "plan.txt"), "CLOSED");
+    const permissions = parsePermissions(JSON.stringify({
+      filesystem: [[":root", "read"], [own, "write"], [open, "write"], [join(open, ".git"), "read"], [closed, "read"]],
+      network: false,
+    }));
+    const exec = (request, command) => request("command/exec", { command, cwd: own, permissionProfile: PERMISSION_PROFILE_ID, timeoutMs: 60_000 });
+    await withAppServer(permissions, own, async (request) => {
+      const writeOpen = await exec(request, ["cmd.exe", "/d", "/c", "copy", "/y", join(own, "mine.txt"), join(open, "w.txt")]);
+      assert.equal(writeOpen.exitCode, 0, `в открытый проект пишется: ${writeOpen.stderr}`);
+      assert.equal(readFileSync(join(open, "w.txt"), "utf8"), "OWN", "и файл действительно записан");
+      const readClosed = await exec(request, ["cmd.exe", "/d", "/c", "type", join(closed, "plan.txt")]);
+      assert.equal(readClosed.exitCode, 0, "изолированный проект читается: none на него отрезал бы его собственных агентов");
+      const writeClosed = await exec(request, ["cmd.exe", "/d", "/c", "copy", "/y", join(own, "mine.txt"), join(closed, "w.txt")]);
+      assert.notEqual(writeClosed.exitCode, 0, "в изолированный проект внутри открытого не пишется");
+      assert.equal(existsSync(join(closed, "w.txt")), false);
+      const hook = await exec(request, ["cmd.exe", "/d", "/c", "mkdir", join(open, ".git", "hooks")]);
+      assert.notEqual(hook.exitCode, 0, ".git открытого проекта — только чтение");
+    });
+  } finally {
+    cleanup(t, root);
+  }
+});
+
 // Расход подписки агенту Codex: каталог консоли под "none", поэтому команда
 // расхода смотрит в копию, которую мост кладёт в свой state\usage. Проверка —
 // настоящей командой памятки под настоящей песочницей; негатив-контроль — та же

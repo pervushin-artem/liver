@@ -30,7 +30,7 @@
   "state.access-blocked.hint": "the list of who may write to the agent is not approved or was tampered with, so the agent will not start; check it with: node console-core/guard-cli.mjs status",
   "state.access-blocked.fix": "Review access",
   "state.isolation-blocked.label": "NO ISOLATION",
-  "state.isolation-blocked.hint": "Codex agent: there are several projects but nothing to isolate them with (danger-full-access or no elevated sandbox), or the isolation check at start failed, so it will not start; Claude agent in per-chat mode: the chat session failed its settings self-check and gets no messages (router.log); the reason is in launch.log, see docs/НЕПОЛАДКИ.md",
+  "state.isolation-blocked.hint": "Codex agent: an isolated project is closed to it but there is nothing to isolate it with (danger-full-access or no elevated sandbox), or the isolation check at start failed, so it will not start; Claude agent in per-chat mode: the chat session failed its settings self-check and gets no messages (router.log); the reason is in launch.log, see docs/НЕПОЛАДКИ.md",
   "state.isolation-blocked.fix": "Isolation",
   "state.loop-paused.label": "LOOP",
   "state.loop-paused.hint": "the chat is paused: bots kept answering each other without a human for too long; resume with the button next to the chat on the agent page (docs/ЧАТЫ.md)",

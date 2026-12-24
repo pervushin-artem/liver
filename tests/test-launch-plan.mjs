@@ -24,7 +24,7 @@ function withHome(run) {
   writeFileSync(join(root, "codex-home", "config.toml"), "[windows]\nsandbox = \"elevated\"\n");
   const config = {
     version: 1,
-    projects: [{ id: "a", name: "А", workDir: join(root, "a"), dataDir: join(root, "данные") }, { id: "b", name: "Б", workDir: join(root, "b") }],
+    projects: [{ id: "a", name: "А", workDir: join(root, "a"), dataDir: join(root, "данные") }, { id: "b", name: "Б", workDir: join(root, "b"), isolated: true }],
     agents: [
       { id: "a-bot", engine: "claude", project: "a" }, { id: "b-bot", engine: "claude", project: "b" },
       { id: "a-cx", engine: "codex", project: "a", sandbox: "workspace-write" },

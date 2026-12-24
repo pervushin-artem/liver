@@ -34,7 +34,7 @@ function world({ t0 = T0 } = {}) {
   writeFileSync(at("home", "agents", "a-bot", "prompt.md"), "Старая роль\n");
   writeFileSync(at("home", "config.json"), JSON.stringify({
     version: 1,
-    projects: [{ id: "a", name: "Тест", workDir: at("work", "a") }, { id: "b", name: "B", workDir: at("work", "b") }],
+    projects: [{ id: "a", name: "Тест", workDir: at("work", "a") }, { id: "b", name: "B", workDir: at("work", "b"), isolated: true }],
     agents: [{ id: "a-bot", engine: "claude", project: "a", purpose: "chat-test-1" }, { id: "b-bot", engine: "claude", project: "b" }],
   }));
   const { secret } = beginEnrollment(env, { ownerUserId: "1001", now: t0 });
@@ -88,6 +88,29 @@ test("показ: агенту — свой проект, с «весь комп
   } finally { w.cleanup(); }
 });
 
+test("изоляция проекта: включить — без кода, выключить — только кодом; показ следует ей", () => {
+  const w = world();
+  try {
+    const asAgent = { kind: "agent", id: "a-bot" };
+    assert.deepEqual(registryView({ env: w.env, caller: asAgent }).map((p) => p.id), ["a"], "изолированный проект не виден");
+    const before = readFileSync(configPath(w.env), "utf8");
+    assert.throws(() => editProject("b", { isolated: false }, "", { env: w.env, now: w.next().now }), /код/i);
+    assert.throws(() => editProject("b", { isolated: false }, "000000", { env: w.env, now: w.next().now }), /код/i);
+    assert.equal(readFileSync(configPath(w.env), "utf8"), before, "реестр не тронут");
+    const ok = w.next();
+    editProject("b", { isolated: false }, ok.code, { env: w.env, now: ok.now });
+    assert.equal(config(w).projects.find((p) => p.id === "b").isolated, false);
+    assert.deepEqual(registryView({ env: w.env, caller: asAgent }).map((p) => p.id), ["a", "b"], "открытый проект виден");
+    // Сузить — без кода; вместе с другой правкой — уже кодом.
+    assert.throws(() => editProject("a", { isolated: true, name: "Х" }, "", { env: w.env, now: w.next().now }), /код/i);
+    editProject("a", { isolated: true }, "", { env: w.env, now: w.next().now });
+    assert.equal(config(w).projects.find((p) => p.id === "a").isolated, true);
+    assert.deepEqual(registryView({ env: w.env, caller: { kind: "agent", id: "b-bot" } }).map((p) => p.id), ["b"], "симметрично");
+    assert.throws(() => editProject("a", { isolated: true }, "", { env: w.env }), /нет изменений/);
+    assert.throws(() => editProject("a", { isolated: "yes" }, "", { env: w.env, now: w.next().now }), (e) => e.key === "registry.project.bad_isolated");
+  } finally { w.cleanup(); }
+});
+
 test("перенос папки: только при остановленных агентах проекта, разговоры — вместе с папкой", () => {
   const w = world();
   try {
@@ -131,6 +154,14 @@ test("команда registry: show без кода, project и agent — тол
     assert.equal(config(w).projects[0].name, "Дом");
     const noDir = run({}, "registry", "project", "a", "--move", "--code", "123456");
     assert.notEqual(noDir.status, 0);
+    // --isolated on — без кода (stdin закрыт: спроси команда код, она бы упала).
+    const isolate = run({}, "registry", "project", "a", "--isolated", "on");
+    assert.equal(isolate.status, 0, isolate.stderr + isolate.stdout);
+    assert.equal(config(w).projects[0].isolated, true);
+    const open = run({}, "registry", "project", "a", "--isolated", "off", "--code", "000000");
+    assert.notEqual(open.status, 0);
+    assert.equal(config(w).projects[0].isolated, true, "выключить без верного кода нельзя");
+    assert.notEqual(run({}, "registry", "project", "a", "--isolated", "maybe").status, 0);
   } finally { w.cleanup(); }
 });
 

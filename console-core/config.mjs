@@ -158,6 +158,9 @@ export function normalizeConfig(raw) {
       name: text(p?.name) || text(p?.id),
       workDir: text(p?.workDir),
       isolation: ISOLATION_MODES.includes(p?.isolation) ? p.isolation : "shared-user",
+      // Агенты проекта работают только с его файлами, и другим проектам он закрыт
+      // (console-core/isolation.mjs, projectClosed). По умолчанию проекты открыты друг другу.
+      isolated: p?.isolated === true,
     })),
     agents: agents.map((a) => {
       const engine = text(a?.engine) || "claude";
@@ -238,14 +241,14 @@ export function saveConfig(config, path = configPath()) {
 
 // --- Проекты ------------------------------------------------------------------
 
-export function addProject(config, { id, name, workDir, dataDir, isolation }, { createDir = true } = {}) {
+export function addProject(config, { id, name, workDir, dataDir, isolation, isolated }, { createDir = true } = {}) {
   checkId(id);
   if (config.projects.some((p) => p.id === id)) throw new TextError("registry.project.exists", { id });
   const dir = text(workDir);
   if (!dir) throw new TextError("registry.project.no_workdir");
   const absolute = resolve(dir);
   if (createDir) mkdirSync(absolute, { recursive: true });
-  const project = { id, name: text(name) || id, workDir: absolute, isolation: isolation || "shared-user" };
+  const project = { id, name: text(name) || id, workDir: absolute, isolation: isolation || "shared-user", isolated: isolated === true };
   if (text(dataDir)) project.dataDir = resolve(text(dataDir));
   return normalizeConfig({ ...config, projects: [...config.projects, project] });
 }
@@ -254,8 +257,11 @@ export function updateProject(config, id, changes) {
   const index = config.projects.findIndex((p) => p.id === id);
   if (index < 0) throw new TextError("registry.project.missing", { id });
   const allowed = {};
-  for (const key of ["name", "workDir", "dataDir", "isolation"]) {
+  for (const key of ["name", "workDir", "dataDir", "isolation", "isolated"]) {
     if (changes[key] !== undefined) allowed[key] = changes[key];
+  }
+  if (allowed.isolated !== undefined && typeof allowed.isolated !== "boolean") {
+    throw new TextError("registry.project.bad_isolated", { value: String(allowed.isolated) });
   }
   // Как в addProject: относительный путь лаунчер разрешил бы от СВОЕЙ текущей
   // папки, а панель — от своей, и это были бы разные папки.

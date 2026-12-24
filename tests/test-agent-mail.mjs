@@ -180,6 +180,26 @@ test("сообщение агенту другого проекта: доход�
   } finally { done(); }
 });
 
+test("изолированный проект («только свои файлы»): ни туда, ни оттуда, внутри — как обычно", () => {
+  const { env, done } = sandbox();
+  try {
+    const file = join(env.AGENT_CONSOLE_HOME, "config.json");
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    for (const isolatedId of ["work", "life"]) {
+      config.projects = config.projects.map((p) => ({ ...p, isolated: p.id === isolatedId }));
+      writeFileSync(file, JSON.stringify(config));
+      for (const [from, to] of [["buyer", "boss"], ["boss", "cook"]]) {
+        assert.throws(() => sendAgentMessage({ to, text: "привет" }, { env, caller: agent(from), now: T0 }), (e) => e.key === "mail.error.isolated", `${isolatedId}: ${from} → ${to}`);
+      }
+      assert.deepEqual(readInbox("boss", env), [], "ничего не доставлено");
+      assert.deepEqual(listColleagues({ env, caller: agent("boss") }).agents.map((a) => a.id), [], "чужих не видно");
+      assert.deepEqual(listColleagues({ env, caller: agent("buyer") }).agents.map((a) => a.id).sort(), ["artist", "cook", "off"]);
+      assert.equal(sendAgentMessage({ to: "cook", text: "свой проект" }, { env, caller: agent("buyer"), now: T0 }).to, "cook");
+    }
+    assert.ok(!readMailLog(env).some((m) => m.to === "boss" || m.from === "boss"), "отказ не пишется в журнал как сообщение");
+  } finally { done(); }
+});
+
 test("таймер с собственным id не путается с сообщением", () => {
   const { env, done } = sandbox();
   try {

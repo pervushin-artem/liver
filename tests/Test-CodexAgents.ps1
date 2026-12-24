@@ -42,7 +42,7 @@ try {
     $two = [ordered]@{
         projects = @(
             [ordered]@{ id = 'alpha'; workDir = $workA; dataDir = $dataA },
-            [ordered]@{ id = 'beta'; workDir = $workB }
+            [ordered]@{ id = 'beta'; workDir = $workB; isolated = $true }
         )
         agents = @(
             [ordered]@{ id = 'alpha-cx'; engine = 'codex'; project = 'alpha'; purpose = 'Художник'; role = 'картинки'; defaultModel = 'gpt-5.6-terra'; effort = 'medium'; sandbox = 'workspace-write'; networkAccess = $true },
@@ -108,6 +108,21 @@ try {
     Assert-Equal 'свой каталог с access.json — не на запись' $map.ContainsKey((Get-CodexAgentStateDir 'alpha-cx')) $false
     Assert-Equal 'в профиле нет записи для чужого проекта (только чтение через :root)' $map.ContainsKey($workB) $false
     Assert-Equal 'сеть — из реестра' $plan.Profile.network $true
+
+    Write-Host 'Проекты открыты друг другу (по умолчанию):' -ForegroundColor Cyan
+    $two.projects[1].isolated = $false
+    Write-Config $two
+    $openPlan = Get-CodexIsolationPlan (Read-AgentConsoleConfig) 'alpha-cx'
+    $openNode = (& node (Join-Path $repoRoot 'tests\fixtures\isolation-dump.mjs') codex 'alpha-cx') | ConvertFrom-Json
+    Assert-Equal 'открытый проект: права Node и PowerShell совпадают' (& $flat $openNode.profile.filesystem) (& $flat $openPlan.Profile.filesystem)
+    Assert-Equal 'открытый проект: запись без профиля совпадает' ((@($openNode.writableRoots) | Sort-Object) -join ';') ((@($openPlan.WritableRoots) | Sort-Object) -join ';')
+    $openMap = @{}; foreach ($entry in $openPlan.Profile.filesystem) { $openMap[[string]$entry[0]] = [string]$entry[1] }
+    Assert-Equal 'открытый проект — на запись' $openMap[$workB] 'write'
+    Assert-Equal '.git открытого проекта — только чтение' $openMap[(Join-Path $workB '.git')] 'read'
+    Assert-Equal 'токены Claude закрыты и так' $openMap[(Get-ClaudeAgentStateDir 'beta-bot')] 'none'
+    Assert-True 'изолировать не от кого — не отказ' ((-not $openPlan.Needed) -and $openPlan.Problems.Count -eq 0)
+    $two.projects[1].isolated = $true
+    Write-Config $two
 
     Write-Host 'Когда изолировать нечем:' -ForegroundColor Cyan
     Set-Elevated $false

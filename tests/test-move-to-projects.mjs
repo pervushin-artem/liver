@@ -32,7 +32,7 @@ function profile(marker = {}) {
   for (const id of ["one", "two"]) mkdirSync(join(home, "work", id), { recursive: true });
   mkdirSync(join(data, "panel"));
   saveConfig({
-    version: 1, projects: ["one", "two"].map((id) => ({ id, name: id, workDir: join(home, "work", id) })),
+    version: 1, projects: ["one", "two"].map((id) => ({ id, name: id, workDir: join(home, "work", id), ...(id === "two" ? { isolated: true } : {}) })),
     agents: [
       { id: "bot", engine: "claude", project: "one" }, { id: "bot-two", engine: "claude", project: "two" },
       { id: "coder", engine: "codex", project: "one" },

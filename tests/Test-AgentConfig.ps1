@@ -88,7 +88,7 @@ $claudeBots = @(
         panelTitle = 'Мои агенты'
         projects = @(
             [ordered]@{ id = 'alpha'; name = 'Альфа'; workDir = $workA },
-            [ordered]@{ id = 'home'; name = 'Дом'; workDir = $workB; dataDir = (Join-Path $root 'data\home'); isolation = 'separate-user' }
+            [ordered]@{ id = 'home'; name = 'Дом'; workDir = $workB; dataDir = (Join-Path $root 'data\home'); isolation = 'separate-user'; isolated = $true }
         )
         agents = @(
             [ordered]@{ id = 'alpha-dev'; project = 'alpha'; purpose = 'Разработка'; defaultModel = 'claude-opus-5-5' },
@@ -111,6 +111,7 @@ $claudeBots = @(
     Assert-Equal 'заголовок панели из реестра' $config.PanelTitle 'Мои агенты'
     Assert-Equal 'enabled=false прочитан' ($config.Agents | Where-Object Id -eq 'home-bot').Enabled $false
     Assert-Equal 'режим изоляции проекта прочитан' ($config.Projects | Where-Object Id -eq 'home').Isolation 'separate-user'
+    Assert-Equal '«только свои файлы» прочитано' "$(($config.Projects | Where-Object Id -eq 'home').Isolated)|$(($config.Projects | Where-Object Id -eq 'alpha').Isolated)" 'True|False'
 
     # Группа на обзоре для агента вне реестра (секретарь стоял в «Вне реестра», 23.11.2026).
     Assert-Equal 'секретарь — в проекте своей папки' (Get-OutsideAgentProject $config ([pscustomobject]@{ knowledgeDir = (Join-Path $workA 'kb') }) 'knowledgeDir') 'alpha'
@@ -135,10 +136,11 @@ $claudeBots = @(
     $expected = @()
     # Каталог консоли закрыт целиком: реестр и секрет веб-панели — ключи ко всем
     # проектам сразу. Роль чужого агента лежит внутри него и отдельно не нужна.
-    # Codex и секретарь: закрыты чужие и ничьи (в том числе с нечитаемой
-    # настройкой); свои Codex (рабочая папка внутри своего проекта) открыты, секретарь закрыт всегда.
+    # Codex и секретарь: закрыты те, чей проект закрыт; ничьи (в том числе с нечитаемой
+    # настройкой) — только агенту изолированного проекта (home-bot, сверка с Node ниже);
+    # свои Codex (рабочая папка внутри своего проекта) открыты, секретарь закрыт всегда.
     foreach ($p in @($workB, (Join-Path $root 'data\home'), (Get-ClaudeAgentStateDir 'home-bot'), (Get-AgentConsoleHome),
-            (Join-Path $root 'codex\cx-home'), (Join-Path $root 'codex\cx-none'), (Join-Path $root 'codex\cx-broken'))) {
+            (Join-Path $root 'codex\cx-home'))) {
         foreach ($t in @('Read', 'Edit')) { $expected += ('{0}({1}/**)' -f $t, (ConvertTo-ClaudeRulePath $p)) }
     }
     # Списки «кто может командовать агентом» закрыты всем агентам, свой тоже:
@@ -172,6 +174,20 @@ $claudeBots = @(
         $fromPs = Get-ProjectIsolationRules $config $id
         Assert-Equal "запреты ${id}: Node и PowerShell совпадают" ((@($fromNode.deny) | Sort-Object) -join ';') ((@($fromPs.Deny) | Sort-Object) -join ';')
     }
+    # По умолчанию проекты открыты друг другу: чужое не закрыто, закрытое всегда — на месте.
+    $two.projects[1].isolated = $false
+    Write-Utf8NoBomAtomic (Get-AgentConsoleConfigPath) (ConvertTo-Json -InputObject $two -Depth 6)
+    $openConfig = Read-AgentConsoleConfig
+    foreach ($id in @('alpha-dev', 'home-bot')) {
+        $fromNode = (& node $isolationDump claude $id) | ConvertFrom-Json
+        $fromPs = Get-ProjectIsolationRules $openConfig $id
+        Assert-Equal "открытые проекты, ${id}: Node и PowerShell совпадают" ((@($fromNode.deny) | Sort-Object) -join ';') ((@($fromPs.Deny) | Sort-Object) -join ';')
+    }
+    $openRules = Get-ProjectIsolationRules $openConfig 'alpha-dev'
+    Assert-True 'открытый проект не закрыт' (-not @($openRules.Deny | Where-Object { $_ -like "*$homeRule/*" }))
+    Assert-True 'каталог консоли и списки доступа закрыты и так' (($openRules.Deny -contains ('Read({0}/**)' -f (ConvertTo-ClaudeRulePath (Get-AgentConsoleHome)))) -and -not @($accessRules | Where-Object { $openRules.Deny -notcontains $_ }).Count)
+    $two.projects[1].isolated = $true
+    Write-Utf8NoBomAtomic (Get-AgentConsoleConfigPath) (ConvertTo-Json -InputObject $two -Depth 6)
     $homeRules = Get-ProjectIsolationRules $config 'home-bot'
     Assert-True 'секретарь чужого проекта закрыт' ($homeRules.Deny -contains ('Read({0}/**)' -f (ConvertTo-ClaudeRulePath (Join-Path $root 'secretary\sec'))))
     Assert-True 'свой агент Codex открыт' (-not @($homeRules.Deny | Where-Object { $_ -like ('*{0}/*' -f (ConvertTo-ClaudeRulePath (Join-Path $root 'codex\cx-home'))) }))
@@ -181,7 +197,7 @@ $claudeBots = @(
     Assert-Equal 'скобки [ ] в запрете заменены на ?, прочие знаки на месте' (ConvertTo-ClaudeRulePath $bracketDir) `
         ((ConvertTo-ClaudeRulePath (Join-Path $root 'work')) + '/копия ?2? (a) {b} !c')
     $bracketConfig = [pscustomobject]@{
-        Projects = @([pscustomobject]@{ Id = 'a'; WorkDir = $workA; DataDir = '' }, [pscustomobject]@{ Id = 'b'; WorkDir = $bracketDir; DataDir = '' })
+        Projects = @([pscustomobject]@{ Id = 'a'; WorkDir = $workA; DataDir = '' }, [pscustomobject]@{ Id = 'b'; WorkDir = $bracketDir; DataDir = ''; Isolated = $true })
         Agents   = @([pscustomobject]@{ Id = 'a-bot'; Project = 'a'; Engine = 'claude'; PromptFile = 'agents/a-bot/prompt.md' })
     }
     $bracketRules = Get-ProjectIsolationRules $bracketConfig 'a-bot'
@@ -205,7 +221,7 @@ $claudeBots = @(
     Assert-Equal 'PowerShell и Node строят одинаковые пути запретов' (($samples | ForEach-Object { ConvertTo-ClaudeRulePath $_ }) -join '|') (@($fromNode) -join '|')
 
     $nested = [ordered]@{
-        projects = @([ordered]@{ id = 'outer'; workDir = $workA }, [ordered]@{ id = 'inner'; workDir = (Join-Path $workA 'sub') })
+        projects = @([ordered]@{ id = 'outer'; workDir = $workA; isolated = $true }, [ordered]@{ id = 'inner'; workDir = (Join-Path $workA 'sub') })
         agents = @([ordered]@{ id = 'in-bot'; project = 'inner' }, [ordered]@{ id = 'out-bot'; project = 'outer' })
     }
     Write-Utf8NoBomAtomic (Get-AgentConsoleConfigPath) (ConvertTo-Json -InputObject $nested -Depth 6)

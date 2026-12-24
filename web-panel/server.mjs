@@ -126,7 +126,9 @@ export function widensAgent(agent, changes) {
 export function widensProject(project, changes, platform = process.platform) {
   const moved = (key) => changes[key] !== undefined && String(changes[key] ?? "").trim() !== ""
     && pathKey(String(changes[key]).trim(), platform) !== pathKey(String(project[key] ?? ""), platform);
-  return moved("workDir") || moved("dataDir") || (changes.isolation === "shared-user" && project.isolation === "separate-user");
+  // Снять «только свои файлы» — открыть проект агентам других проектов, а его агентам — их.
+  const opened = changes.isolated !== undefined && changes.isolated !== true && project.isolated === true;
+  return moved("workDir") || moved("dataDir") || (changes.isolation === "shared-user" && project.isolation === "separate-user") || opened;
 }
 
 function timerView(timer, t) {

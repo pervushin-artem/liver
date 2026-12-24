@@ -10,7 +10,7 @@ import test from "node:test";
 
 import {
   accessRisks, accessWarnings, addAgent, addProject, createClaudeAgent, emptyConfig, hasBotToken, idFromName, idProblem,
-  isValidId, loadConfig, normalizeGroupId, readAccess, readPrompt, saveConfig, setAgentEnabled,
+  isValidId, loadConfig, normalizeConfig, normalizeGroupId, readAccess, readPrompt, saveConfig, setAgentEnabled,
   updateAccess, updateAgent, updateProject, validateConfig, withAllowedUser, withGroup, withoutAllowedUser,
   withoutGroup, writeBotToken, writePrompt, consoleHome, agentStateDir,
 } from "../console-core/index.mjs";
@@ -171,6 +171,15 @@ test("проект: относительная рабочая папка при 
   const changed = updateProject(config, "p", { workDir: "rel\dir", dataDir: "data" });
   assert.equal(changed.projects[0].workDir, resolve("rel\dir"));
   assert.equal(changed.projects[0].dataDir, resolve("data"));
+});
+
+test("проект: «только свои файлы» (isolated) — по умолчанию выключено, только да или нет", () => {
+  const config = addProject(emptyConfig(), { id: "p", workDir: join(tmpdir(), "abs") }, { createDir: false });
+  assert.equal(config.projects[0].isolated, false);
+  assert.equal(normalizeConfig({ projects: [{ id: "q", workDir: "/q", isolated: "true" }] }).projects[0].isolated, false, "строка — не включение");
+  assert.equal(updateProject(config, "p", { isolated: true }).projects[0].isolated, true);
+  assert.equal(addProject(emptyConfig(), { id: "p", workDir: join(tmpdir(), "abs"), isolated: true }, { createDir: false }).projects[0].isolated, true);
+  assert.throws(() => updateProject(config, "p", { isolated: "on" }), (e) => e.key === "registry.project.bad_isolated");
 });
 
 test("access.json: предупреждения о группах говорят о последствиях", () => {

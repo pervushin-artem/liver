@@ -57,6 +57,21 @@ test("AgentMessage: отказ — текстом модели, без искл�
   } finally { done(); }
 });
 
+test("AgentMessage: изолированный проект закрыт и в списке, и для сообщения", async () => {
+  const { env, done } = sandbox();
+  try {
+    const file = join(env.AGENT_CONSOLE_HOME, "config.json");
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    config.projects[1].isolated = true;
+    writeFileSync(file, JSON.stringify(config));
+    const list = await executeAgentMessage({ action: "list" }, { env, agentId: "artist" });
+    assert.ok(list.text.includes("producer") && !list.text.includes("cook"), list.text);
+    const refused = await executeAgentMessage({ action: "send", to: "cook", text: "Ужин в 7" }, { env, agentId: "artist" });
+    assert.equal(refused.success, false);
+    assert.deepEqual(readInbox("cook", env), []);
+  } finally { done(); }
+});
+
 test("мост: AgentMessage — только у агента реестра, среди инструментов панели", () => {
   const bridge = readFileSync(join(root, "codex-bridge", "bridge.mjs"), "utf8");
   assert.match(bridge, /process\.env\.AGENT_CONSOLE_AGENT_ID\?\.trim\(\) \? \[AGENT_MESSAGE_TOOL, PANEL_TIMERS_TOOL\] : \[\]/);

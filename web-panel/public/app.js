@@ -1925,13 +1925,20 @@ function viewProjects() {
     h("td", {}, h("select", { onchange: async (e) => {
       try { await withCode(() => api("PATCH", `/api/projects/${p.id}`, { isolation: e.target.value })); await refresh(); toast(t("common.saved")); render(); }
       catch (error) { toast(error.message, true); }
-    } }, [["shared-user", t("project.isolation_shared")], ["separate-user", t("project.isolation_separate")]].map(([v, label]) => h("option", { value: v, selected: v === p.isolation }, label))))));
+    } }, [["shared-user", t("project.isolation_shared")], ["separate-user", t("project.isolation_separate")]].map(([v, label]) => h("option", { value: v, selected: v === p.isolation }, label))),
+    // Только свои файлы: включить — без кода (сужение), выключить — кодом владельца.
+    h("label", { style: "display:block;margin-top:8px" }, h("input", { type: "checkbox", checked: p.isolated === true, style: "width:auto;margin-right:8px", onchange: async (e) => {
+      const box = e.currentTarget;
+      try { await withCode(() => api("PATCH", `/api/projects/${p.id}`, { isolated: box.checked })); await refresh(); toast(t("project.isolated_saved")); render(); }
+      catch (error) { box.checked = !box.checked; toast(error.message, true); }
+    } }), t("project.isolated")),
+    h("div", { class: "hint" }, t("project.isolated_hint")))));
 
   const form = h("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(form);
     try {
-      await withCode(() => api("POST", "/api/projects", { id: f.get("id"), name: f.get("name"), workDir: f.get("workDir"), isolation: f.get("isolation") }));
+      await withCode(() => api("POST", "/api/projects", { id: f.get("id"), name: f.get("name"), workDir: f.get("workDir"), isolation: f.get("isolation"), isolated: f.get("isolated") === "on" }));
       await refresh(); toast(t("project.created")); render();
     } catch (error) { toast(error.message, true); }
   } }, h("h2", {}, t("project.new")),
@@ -1939,7 +1946,8 @@ function viewProjects() {
   h("details", { class: "extra" }, h("summary", {}, t("project.advanced")),
     h("div", { class: "two" }, field("id", h("input", { name: "id", placeholder: t("project.id_placeholder"), pattern: "[a-z0-9]+(-[a-z0-9]+)*" })),
       field(t("project.workdir"), h("input", { name: "workDir", placeholder: t("project.workdir_placeholder") }), t("project.workdir_hint"))),
-    field(t("project.isolation"), h("select", { name: "isolation" }, h("option", { value: "shared-user" }, t("project.isolation_shared")), h("option", { value: "separate-user" }, t("project.isolation_separate_recommended"))))),
+    field(t("project.isolation"), h("select", { name: "isolation" }, h("option", { value: "shared-user" }, t("project.isolation_shared")), h("option", { value: "separate-user" }, t("project.isolation_separate_recommended")))),
+    checkbox("isolated", false, t("project.isolated"), t("project.isolated_hint"))),
   h("div", { class: "actions" }, h("button", { class: "primary" }, t("project.create"))));
 
   return [h("h1", {}, t("nav.projects")), h("p", { class: "lead" }, t("project.lead")),

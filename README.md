@@ -37,9 +37,11 @@ Agent types:
 - **Codex**: OpenAI Codex through the bridge in `codex-bridge/`;
 - **secretary**: answers your personal Telegram chats on your behalf, with drafts you approve.
 
-Each project has its own working folder. Agents of one project share its data; agents of
-other projects are kept out, within the limits described honestly in
-[docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md).
+Each project has its own working folder. Agents of one project share its data. By default
+agents of other projects can reach it too; an isolated project (for example, a test one) is
+kept apart in both directions, within the limits described honestly in
+[docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md). The panel folder, bot tokens, and access lists
+are always closed to agents.
 
 The control panel is the **Liver app**: the web panel in its own window (the server listens
 on `127.0.0.1` only). A background service starts agents, puts idle ones to sleep, and wakes
@@ -149,7 +151,7 @@ stopped. Details, including 2FA during the move, are in [docs/КОНФИГУРА
 
 - the panel listens on `127.0.0.1` only, and you enter it with a one-time link;
 - who may write to an agent changes only with a code from your authenticator app;
-- projects are isolated from each other, with honestly documented limits;
+- a project can be isolated from the others, with honestly documented limits;
 - running programs inside chats is switched off until a safe sandbox exists
   ([docs/ПЕСОЧНИЦА.md](docs/ПЕСОЧНИЦА.md)).
 

@@ -11,9 +11,13 @@
 //   - код второго фактора владельца — для всех остальных (и для владельца в консоли).
 // Списки доступа (кто пишет агентам в Telegram) здесь не меняются: они только под кодом.
 //
+// Изоляция проекта (isolated, «только свои файлы»): включить — сузить, без кода; выключить —
+// открыть проект другим, и это только кодом (или уровнем «весь компьютер»).
+//
 // Чтение (show) кода не требует, но видно только то, что агенту и так открыто: свой
-// проект, а с уровнем «весь компьютер» — все. Токены ботов и списки доступа не
-// показываются никогда: их здесь просто нет (они не в реестре).
+// проект и проекты, не закрытые изоляцией (projectClosed), а с уровнем «весь компьютер» —
+// все. Токены ботов и списки доступа не показываются никогда: их здесь просто нет (они не
+// в реестре).
 
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -24,7 +28,7 @@ import { loadConfig, readPrompt, saveConfig, updateAgent, updateProject, writePr
 import { stripBom } from "./fsutil.mjs";
 import { logEvent, readReach, requireOwnerCode } from "./guard.mjs";
 import { TextError } from "./i18n.mjs";
-import { claudeProjectKey } from "./isolation.mjs";
+import { claudeProjectKey, projectClosed } from "./isolation.mjs";
 import { configPath } from "./paths.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
 import { isPathWithin } from "./platform/paths.mjs";
@@ -57,11 +61,16 @@ function authorize(env, code, now, trust) {
   return "code";
 }
 
-/** Какие проекты видит спрашивающий: все — владелец и агент с уровнем «весь компьютер». */
+/**
+ * Какие проекты видит спрашивающий: все — владелец и агент с уровнем «весь компьютер»;
+ * остальной агент — свой и не закрытые изоляцией. Агент не из реестра — ничего.
+ */
 function visibleProjects(config, caller, env) {
-  if (caller.kind !== "agent" || readReach(caller.id, env) === "computer") return config.projects;
-  const own = config.agents.find((a) => a.id === caller.id)?.project;
-  return config.projects.filter((p) => p.id === own);
+  if (caller.kind !== "agent") return config.projects;
+  const agent = config.agents.find((a) => a.id === caller.id);
+  if (!agent) return [];
+  const reach = readReach(caller.id, env);
+  return config.projects.filter((p) => !projectClosed(config, agent.project, p.id, reach));
 }
 
 /**
@@ -108,9 +117,10 @@ function liveAgents(config, projectId, env, fleet) {
  * остановлены: работающий держит папку, и Windows не даст её переместить, а поднявшийся
  * посреди переноса начал бы в старой. Папка разговоров Claude Code (projects/<ключ пути>)
  * переносится вместе с ней: иначе агенты начали бы разговор заново.
+ * isolated — «только свои файлы»: true без кода (сужение), false — кодом.
  * → { project, moved: { from, to } | null, transcripts: bool }
  */
-export function editProject(id, { name, workDir, move = false } = {}, code, { env = process.env, now = Date.now(), fleet = null, trust = {} } = {}) {
+export function editProject(id, { name, workDir, move = false, isolated } = {}, code, { env = process.env, now = Date.now(), fleet = null, trust = {} } = {}) {
   const path = configPath(env);
   const config = loadConfig(path);
   if (!config) throw new TextError("registry.edit.no_config");
@@ -138,10 +148,13 @@ export function editProject(id, { name, workDir, move = false } = {}, code, { en
       changes.workDir = to;
     }
   }
+  if (isolated !== undefined && isolated !== (project.isolated === true)) changes.isolated = isolated;
   if (!Object.keys(changes).length) throw new TextError("guard.change.nothing");
   const next = updateProject(config, id, changes);
   // Код — после всех проверок, перед первой записью: отказ по данным не тратит код.
-  const by = authorize(env, code, now, trust);
+  // Только включить изоляцию — сужение: без кода, как вернуть уровень «свой проект».
+  const narrowing = Object.keys(changes).length === 1 && changes.isolated === true;
+  const by = narrowing ? "narrowing" : authorize(env, code, now, trust);
   let transcripts = false;
   if (moved) {
     renameSync(moved.from, moved.to);

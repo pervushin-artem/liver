@@ -56,7 +56,7 @@ test("непригодный агент отклоняется с причино
     ["a-cx", /нет рабочей папки/, (c) => { c.projects[0].workDir = join(root, "нет"); }],
     ["a-cx", /нет рабочей папки/, (c) => { c.projects[0].workDir = prompt; }],
     ["a-cx", /внутри каталога панели/, (c) => { c.projects[0].workDir = join(root, "home", "agents"); }],
-    ["a-cx", /изоляция проекта невозможна/, (c) => { c.projects.push({ id: "b", workDir: join(root, "b") }); c.agents[0].sandbox = "danger-full-access"; }],
+    ["a-cx", /изоляция проекта невозможна/, (c) => { c.projects.push({ id: "b", workDir: join(root, "b"), isolated: true }); c.agents[0].sandbox = "danger-full-access"; }],
   ];
   const original = structuredClone(config);
   for (const [id, reason, change] of cases) {

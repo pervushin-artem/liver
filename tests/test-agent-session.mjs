@@ -51,7 +51,7 @@ test("памятка: свой движок, все подстановки сд�
 test("памятка Claude: подтверждение опасного — после конца хода; у Codex этой строки нет", () => {
   assert.match(guide(), /подтверждения опасного — закончи ход/);
   assert.doesNotMatch(guide({ engine: "codex", usageHome: "/mirror" }), /закончи ход/);
-  assert.match(guide(), /Написать любому агенту панели, и из других проектов, — команда таймеров с send --to <id>/, "Claude знает, как написать агенту");
+  assert.match(guide(), /Написать другому агенту панели — команда таймеров с send --to <id>/, "Claude знает, как написать агенту");
   assert.match(guide({ engine: "codex", usageHome: "/mirror" }), /инструмент AgentMessage/, "и Codex");
 });
 

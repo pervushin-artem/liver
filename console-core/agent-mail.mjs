@@ -13,7 +13,9 @@
 // пробуждение). Спящего получателя панель будит. Событие отличает timerId "mail";
 // текст для агента в нём готов (formatPrompt отдаёт его как есть).
 //
-// Границы: только агент панели (любому другому агенту панели); сессия чужого чата
+// Границы: только агент панели (любому другому агенту панели, кроме изолированных
+// проектов: агентам проекта с «только свои файлы» другие проекты не пишут, и они другим
+// тоже — projectClosed в isolation.mjs); сессия чужого чата
 // (не лички владельца) писать не может; не больше MAIL_LIMITS.perHour сообщений в час
 // от одного агента — два агента не зациклятся в вечной переписке. Коллега — не
 // владелец: это сказано в самом сообщении. Каждое сообщение пишется в журнал
@@ -28,6 +30,7 @@ import { loadConfig } from "./config.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { timerCommand } from "./agent-session.mjs";
+import { projectClosed } from "./isolation.mjs";
 import { MAIL_TIMER_ID, adapters, callerFromEnv, requestStart, resolveAgent, timersDir } from "./timers.mjs";
 
 export const MAIL_LIMITS = Object.freeze({ maxText: 4000, perHour: 30 });
@@ -61,13 +64,14 @@ export function readMailLog(env = process.env) {
 }
 
 /**
- * Кому агент может написать: всем агентам панели, свой проект — первым. Роль видна только у
- * коллег по проекту: роль агента другого проекта — его дело, о ней хватит имени и проекта.
+ * Кому агент может написать: всем агентам панели, кроме закрытых изоляцией проектов, свой
+ * проект — первым. Роль видна только у коллег по проекту: роль агента другого проекта — его
+ * дело, о ней хватит имени и проекта.
  */
 export function listColleagues({ env = process.env, caller = callerFromEnv(env) } = {}) {
   const from = senderOf(caller, env);
   const config = loadConfig(configPath(env));
-  const agents = (config?.agents ?? []).filter((a) => a.id !== from.id)
+  const agents = (config?.agents ?? []).filter((a) => a.id !== from.id && !projectClosed(config, from.project, a.project))
     .map((a) => {
       const sameProject = Boolean(from.project) && a.project === from.project;
       return {
@@ -104,6 +108,8 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   const to = resolveAgent(String(toId ?? "").trim(), env);
   if (!to) throw new TextError("mail.error.no_agent", { id: String(toId ?? "") });
   if (to.id === from.id) throw new TextError("mail.error.self");
+  const config = loadConfig(configPath(env));
+  if (config && projectClosed(config, from.project, to.project)) throw new TextError("mail.error.isolated", { id: to.id });
   if (!to.enabled) throw new TextError("mail.error.disabled", { id: to.id });
   const text = cleanText(rawText);
   const hourAgo = now.getTime() - 60 * 60_000;
@@ -112,7 +118,6 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
 
   const adapter = adapterSet[to.engine];
   if (!adapter) throw new TextError("mail.error.no_agent", { id: to.id });
-  const config = loadConfig(configPath(env));
   const event = {
     id: `mail-${now.getTime()}-${randomBytes(3).toString("hex")}`,
     agent: to.id, timerId: MAIL_TIMER_ID, title: from.purpose,

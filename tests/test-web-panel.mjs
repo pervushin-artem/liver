@@ -994,6 +994,9 @@ test("2FA включена: настройки, расширяющие дося�
     await s.send("POST", "/api/elevate/end");
     // Сессия на чат — сужение (чужие чаты ограничены): без кода. Обратно в общую — расширение.
     assert.equal((await s.send("PATCH", "/api/agents/home-bot", { chatRouting: { mode: "per-chat" }, confirmModeSwitch: true })).status, 200);
+    // «Только с файлами этого проекта» — включить без кода, выключить — кодом.
+    assert.equal((await s.send("PATCH", "/api/projects/other", { isolated: true })).status, 200);
+    assert.equal((await s.get("/api/state")).json.projects.find((p) => p.id === "other").isolated, true);
     for (const [method, path, body] of [
       ["POST", "/api/projects", { id: "third", name: "Чужой", workDir: root }],
       ["POST", "/api/projects", { name: "По умолчанию" }],
@@ -1004,6 +1007,7 @@ test("2FA включена: настройки, расширяющие дося�
       ["PATCH", "/api/agents/home-bot", { allowNoIsolation: true }],
       ["PATCH", "/api/projects/home", { workDir: join(root, "elsewhere") }],
       ["PATCH", "/api/projects/home", { dataDir: root }],
+      ["PATCH", "/api/projects/other", { isolated: false }],
       ["PUT", "/api/agents/home-bot/token", { token: TOKEN }],
     ]) {
       const res = await s.send(method, path, body);
@@ -1015,11 +1019,14 @@ test("2FA включена: настройки, расширяющие дося�
     assert.equal(state.agents.find((a) => a.id === "home-bot").chatRouting.mode, "per-chat");
     assert.deepEqual(state.projects.map((p) => p.id).sort(), ["home", "other"]);
     assert.equal(state.agents.some((a) => a.id === "new-bot"), false);
+    assert.equal(state.projects.find((p) => p.id === "other").isolated, true, "изоляция не снята");
     // Та же форма без расширения (проект прежний, имя другое) и выключение — без кода.
     assert.equal((await s.send("PATCH", "/api/agents/home-bot", { project: "home", purpose: "Новое имя", browser: false })).status, 200);
     assert.equal((await s.send("PATCH", "/api/projects/home", { name: "Дом 2", workDir: join(root, "w") })).status, 200);
     assert.equal((await s.send("POST", "/api/elevate", { code: otp.code() })).status, 200);
     assert.equal((await s.send("PATCH", "/api/agents/home-bot", { project: "other" })).status, 200, "с кодом — можно");
+    assert.equal((await s.send("PATCH", "/api/projects/other", { isolated: false })).status, 200, "снять изоляцию с кодом — можно");
+    assert.equal((await s.get("/api/state")).json.projects.find((p) => p.id === "other").isolated, false);
   }, { enrolled: true });
 });
 
@@ -1029,6 +1036,10 @@ test("папки проекта сравниваются по правилам �
   assert.equal(widensProject(project, { workDir: "/srv/Work/" }, "linux"), false);
   assert.equal(widensProject({ workDir: "C:\\Work" }, { workDir: "c:\\work\\" }, "win32"), false, "на Windows — та же");
   assert.equal(widensProject({ workDir: "C:\\Work" }, { workDir: "C:\\Other" }, "win32"), true);
+  assert.equal(widensProject({ ...project, isolated: true }, { isolated: false }), true, "снять изоляцию — расширение");
+  assert.equal(widensProject({ ...project, isolated: true }, { name: "x" }), false);
+  assert.equal(widensProject(project, { isolated: true }), false, "включить — сужение");
+  assert.equal(widensProject(project, { isolated: false }), false, "и так открыт");
   assert.equal(widensAgent({ chatRouting: { mode: "per-chat" } }, { chatRouting: { mode: "shared" } }), true);
   assert.equal(widensAgent({ chatRouting: { mode: "shared" } }, { chatRouting: { mode: "per-chat" } }), false);
   assert.equal(widensAgent({ chatRouting: { mode: "per-chat" } }, { chatRouting: { unaddressed: "none" } }), false);

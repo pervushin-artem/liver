@@ -72,6 +72,7 @@
   "mail.error.no_agent": "no agent {id}",
   "mail.error.self": "that is you — write to another agent",
   "mail.error.disabled": "agent {id} is turned off by the owner — message not sent",
+  "mail.error.isolated": "agent {id} is in another project, and your project or theirs is isolated by the owner (\"only this project's files\"): message not sent",
   "mail.error.text_empty": "message text is empty",
   "mail.error.text_too_long": "message text is longer than {max} characters",
   "mail.error.rate": "no more than {max} messages per hour — wait or decide yourself",

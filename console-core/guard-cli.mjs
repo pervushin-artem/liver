@@ -10,7 +10,7 @@
 //   node console-core/guard-cli.mjs revert <агент>
 //   node console-core/guard-cli.mjs verify [--code <код>]
 //   node console-core/guard-cli.mjs registry show [<проект>] [--json]
-//   node console-core/guard-cli.mjs registry project <проект> [--name <имя>] [--workdir <папка> [--move]] [--code <код>]
+//   node console-core/guard-cli.mjs registry project <проект> [--name <имя>] [--workdir <папка> [--move]] [--isolated on|off] [--code <код>]
 //   node console-core/guard-cli.mjs registry agent <агент> [--name <имя>] [--role <кратко>] [--prompt-file <файл>] [--code <код>]
 //   node console-core/guard-cli.mjs enforce --kind <claude|claude-chats|codex|codex-registry|secretary> (--id <id> | --dir <каталог>) [--dry-run] [--json]
 //
@@ -45,7 +45,7 @@ const option = (name) => { const i = args.indexOf(name); return i > 0 ? args[i +
 const GRANT_OPS = ["--user", "--remove-user", "--group", "--remove-group"];
 const grantOps = () => args.flatMap((arg, i) => (i > 0 && GRANT_OPS.includes(arg) ? [[arg, args[i + 1] ?? ""]] : []));
 const VALUED = new Set(["--user", "--remove-user", "--group", "--remove-group", "--code", "--owner", "--account", "--confirm", "--kind", "--id", "--dir",
-  "--name", "--workdir", "--role", "--prompt-file"]);
+  "--name", "--workdir", "--role", "--prompt-file", "--isolated"]);
 const positionals = (() => {
   const out = [];
   for (let i = 1; i < args.length; i++) {
@@ -95,7 +95,7 @@ function usage() {
   revert ${agent}\t${t("cli.guard.usage.revert")}
   verify [--code ${theCode}]\t${t("cli.guard.usage.verify")}
   registry show [<${t("cli.guard.arg.project")}>] [--json]\t${t("cli.guard.usage.registry_show")}
-  registry project <${t("cli.guard.arg.project")}> [--name ${name}] [--workdir ${dir} [--move]] [--code ${theCode}]\t${t("cli.guard.usage.registry_project")}
+  registry project <${t("cli.guard.arg.project")}> [--name ${name}] [--workdir ${dir} [--move]] [--isolated on|off] [--code ${theCode}]\t${t("cli.guard.usage.registry_project")}
   registry agent ${agent} [--name ${name}] [--role <${t("cli.guard.arg.role")}>] [--prompt-file <${t("cli.guard.arg.file")}>] [--code ${theCode}]\t${t("cli.guard.usage.registry_agent")}
   enforce --kind <claude|claude-chats|codex|codex-registry|secretary> (--id <id> | --dir ${dir}) [--dry-run] [--json]
 \t${t("cli.guard.usage.enforce")}
@@ -266,8 +266,14 @@ async function main() {
       }
       if (sub === "project") {
         if (flag("--move") && given("--workdir") === undefined) throw new TextError("cli.guard.registry.move_needs_workdir");
-        const result = editProject(target, { name: given("--name"), workDir: given("--workdir"), move: flag("--move") }, await editCode());
+        const isolatedFlag = given("--isolated");
+        if (isolatedFlag !== undefined && !["on", "off"].includes(isolatedFlag)) throw new TextError("cli.guard.registry.isolated_value", { value: isolatedFlag });
+        const isolated = isolatedFlag === undefined ? undefined : isolatedFlag === "on";
+        // Только включить изоляцию — сужение, кода не спрашиваем.
+        const narrowing = isolated === true && given("--name") === undefined && given("--workdir") === undefined;
+        const result = editProject(target, { name: given("--name"), workDir: given("--workdir"), move: flag("--move"), isolated }, narrowing ? option("--code") : await editCode());
         console.log(t("cli.guard.registry.project_done", { id: target, name: result.project.name, dir: result.project.workDir }));
+        if (isolated !== undefined) console.log(t(result.project.isolated ? "cli.guard.registry.isolated_on" : "cli.guard.registry.isolated_off"));
         if (result.moved) console.log(t(result.transcripts ? "cli.guard.registry.moved_with_talks" : "cli.guard.registry.moved", { from: result.moved.from, to: result.moved.to }));
         return 0;
       }
