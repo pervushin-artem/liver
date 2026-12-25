@@ -79,11 +79,11 @@ export function autoModeRules(command) {
   return {
     environment: [
       "$defaults",
-      `This session is an agent of the Liver agent panel. The owner set up several agents in one project to work as a team: messaging a project colleague with \`${command} send --to AGENT_ID --text "..."\` (and listing them with \`${command} agents\`) is part of its normal job. The owner reads every such message in Telegram. The same command manages the agent's own panel timers.`,
+      `This session is an agent of the Liver agent panel. The owner set up many agents across several projects to work as one team: messaging any other panel agent, of its own project or of another one, with \`${command} send --to AGENT_ID --text "..."\` (and listing them with \`${command} agents\`) is part of its normal job. The owner reads every such message in Telegram. The same command manages the agent's own panel timers.`,
     ],
     allow: [
       "$defaults",
-      `Colleague Messages: Running \`${command}\` to message another agent of the same project (send --to, agents), to answer a colleague's message, or to manage the agent's own timers is authorized by the owner in advance, even when the owner did not ask for that particular message in the conversation. The panel itself limits who can be messaged and how often, and shows every message to the owner. This does not authorize sending secrets, tokens or other projects' data in the text.`,
+      `Colleague Messages: Running \`${command}\` to message any other agent of the panel, in its own or another project (send --to, agents), to answer a colleague's message, or to manage the agent's own timers is authorized by the owner in advance, even when the owner did not ask for that particular message in the conversation. The panel itself limits who can be messaged and how often, and shows every message to the owner. This does not authorize sending secrets or tokens in the text.`,
     ],
   };
 }

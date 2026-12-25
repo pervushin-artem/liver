@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { agentGuide, claudeSessionSettings, shellArg, timerCommand, usageCommand } from "../console-core/agent-session.mjs";
+import { agentGuide, autoModeRules, claudeSessionSettings, shellArg, timerCommand, usageCommand } from "../console-core/agent-session.mjs";
 import { claudeDenyRules } from "../console-core/isolation.mjs";
 
 const HOSTILE = ["простая папка", "a$(echo взлом)b", "a`echo взлом`b", "$HOME", "it's", "a\"b", "a\\b", "a;b&c|d", "*", "'; echo взлом; '"];
@@ -68,6 +68,15 @@ test("памятка Claude: деньги по поручению владель
   const codex = guide({ engine: "codex", usageHome: "/mirror" });
   assert.doesNotMatch(codex, /по поручению владельца в личке|не поручал/);
   assert.match(codex, /действие необратимо или про деньги; подозрение/, "у Codex строка без изменений");
+});
+
+// Агент не смог написать агенту другого проекта: правило проверки автоматического режима
+// разрешало письма только «another agent of the same project», и проверка остановила команду.
+test("правило автоматического режима разрешает письма агентам любых проектов", () => {
+  const rules = autoModeRules("node t.mjs");
+  const text = [...rules.environment, ...rules.allow].join("\n");
+  assert.match(text, /any other agent of the panel, in its own or another project/);
+  assert.doesNotMatch(text, /same project|other projects' data/);
 });
 
 test("имя папки не подставляется в памятку второй раз и не портит её", () => {
