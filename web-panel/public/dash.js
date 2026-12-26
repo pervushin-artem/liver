@@ -313,7 +313,7 @@
       const turn = entry?.turn === undefined || entry?.turn === null || entry?.turn === "" ? null : String(entry.turn);
       if (kind === "turn" && turn !== null) seen.add(turn);
       return {
-        id: entry?.id ?? null, time: entry?.time ?? "", kind, text: String(entry?.text ?? ""),
+        id: entry?.id ?? null, time: entry?.time ?? "", kind, text: String(entry?.text ?? ""), chat: entry?.chat ? String(entry.chat) : "",
         nested: kind !== "turn" && turn !== null && seen.has(turn), alert: kind === "error" || kind === "limit", label: `activity.kind.${kind}`,
       };
     });
@@ -339,6 +339,42 @@
     return { tone: "pick" };
   }
 
+  // --- карточка агента справа (card.js) ------------------------------------------
+  /**
+   * Вкладки карточки агента по порядку. «Переписка» у «сессии на чат» — разговоры чатов
+   * (chatview.js, view: "chats"), у остальных — сообщения из ленты агента (view: "messages").
+   * «Истории» нет, пока нет ленты событий агента: пустую вкладку карточка не показывает.
+   */
+  function cardTabs(agent) {
+    const perChat = Boolean(agent) && agent.engine !== "codex" && agent.chatRouting?.mode === "per-chat";
+    return [{ id: "overview" }, { id: "chat", view: perChat ? "chats" : "messages" }, { id: "timers" }];
+  }
+  /** Esc на обзоре: первый закрывает карточку (выбор и ящик остаются), второй снимает выбор. */
+  function escapeStep({ cardOpen = false, selected = false } = {}) {
+    if (cardOpen) return "close-card";
+    return selected ? "clear" : "";
+  }
+  /**
+   * Раскладка карточки по ширине окна и колонки таблицы, которые прячутся, пока она открыта
+   * (style.css, body.sp-open — те же границы): beside — карточка рядом с таблицей без
+   * «Движка» и «Таймеров»; narrow — у таблицы «агент · состояние»; overlay — карточка поверх
+   * списка; sheet — телефон, лист во весь экран. «Шире» (wide) — только рядом с таблицей:
+   * у таблицы остаются одни имена.
+   */
+  const CARD_LAYOUTS = [
+    { mode: "beside", min: 1440, hide: ["engine", "timers"] },
+    { mode: "narrow", min: 901, hide: ["last_message", "engine", "timers", "actions"] },
+    { mode: "overlay", min: 721, hide: [] },
+    { mode: "sheet", min: 0, hide: [] },
+  ];
+  const CARD_WIDE_HIDE = ["status", "last_message", "engine", "timers", "actions"];
+  function cardLayout(width, { wide = false } = {}) {
+    const layout = CARD_LAYOUTS.find((l) => Number(width) >= l.min) ?? CARD_LAYOUTS[CARD_LAYOUTS.length - 1];
+    const canWiden = layout.mode === "beside" || layout.mode === "narrow";
+    const isWide = Boolean(wide) && canWiden;
+    return { mode: layout.mode, canWiden, wide: isWide, hide: [...(isWide ? CARD_WIDE_HIDE : layout.hide)] };
+  }
+
   /**
    * «Только не спящие»: агент, у которого сейчас есть живая сессия, — на него и нажимают,
    * чтобы смотреть работу и консоль. Не спят все, кроме спящих, остановленных, выключенных
@@ -347,6 +383,6 @@
   const ASLEEP_STATES = new Set(["sleeping", "sleep-probe-failed", "stopped", "closed", "disabled", "need-token", "crashed", "crash-loop", "access-blocked", "isolation-blocked"]);
   function isAwake(state) { return Boolean(state) && !ASLEEP_STATES.has(state); }
 
-  root.AgentDash = { setTranslator, isAwake, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+  root.AgentDash = { setTranslator, isAwake, cardTabs, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);

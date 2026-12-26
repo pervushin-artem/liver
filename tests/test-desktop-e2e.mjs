@@ -194,7 +194,7 @@ test("узкое окно: список агентов без прокрутки
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
-test("выбор агента: щелчок по строке — черта, адрес и ящик; ящик не разворачивается; Esc и «назад» снимают выбор", { skip, timeout: 180_000 }, async () => {
+test("выбор агента: щелчок по строке — черта, адрес, карточка и ящик; ящик не разворачивается; Esc — сначала карточка, потом выбор; «Журнал» — карточка и ящик; «назад» снимает выбор", { skip, timeout: 180_000 }, async () => {
   const agents = [["home-a", "home", "Повар"], ["work-a", "work", "Бухгалтер"]];
   const terminals = fakeTerminals(agents.map(([id, , name]) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: name })));
   const prepare = (env) => prepareAgents(env, agents, [["home", "Дом"], ["work", "Работа"]]);
@@ -211,10 +211,32 @@ test("выбор агента: щелчок по строке — черта, а
     if (!/Работа агента: Бухгалтер/.test(dock.innerText)) fail("ящик: " + dock.innerText.slice(0, 80));
     if (!dock.classList.contains("collapsed")) fail("ящик развернулся от выбора");
     if (dock.querySelector('[role="tab"], [role="tablist"]')) fail("у ящика вкладки");
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const card = document.getElementById("agent-card");
+    if (card.hidden || !/Бухгалтер/.test(card.querySelector("h2")?.textContent ?? "")) fail("карточка не открылась");
+    if (!document.body.classList.contains("sp-open")) fail("таблица не знает о карточке");
+    if (card.querySelectorAll('[role="tablist"] [role="tab"]').length !== 3) fail("вкладок карточки не три");
+    if (!card.contains(document.activeElement)) fail("фокус не в карточке");
+    if (card.getBoundingClientRect().bottom > dock.getBoundingClientRect().top + 1) fail("карточка заходит на строку ящика");
+    const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    esc();
     await pause(300);
-    if (location.hash !== "#/" || document.querySelector(".agent-row.selected")) fail("Esc не снял выбор: " + location.hash);
+    if (!card.hidden) fail("первый Esc не закрыл карточку");
+    if (!/[?&]agent=work-a/.test(location.hash) || !row().classList.contains("selected")) fail("первый Esc снял выбор: " + location.hash);
+    if (!/Работа агента: Бухгалтер/.test(dock.innerText)) fail("ящик после первого Esc: " + dock.innerText.slice(0, 80));
+    if (document.activeElement !== row()) fail("фокус не вернулся на строку");
+    esc();
+    await pause(300);
+    if (location.hash !== "#/" || document.querySelector(".agent-row.selected")) fail("второй Esc не снял выбор: " + location.hash);
     if (!/выберите агента/.test(dock.innerText)) fail("ящик после Esc: " + dock.innerText.slice(0, 80));
+    row().querySelector('button[aria-label="Журнал"]').click();
+    await pause(600);
+    if (!/[?&]agent=work-a/.test(location.hash) || card.hidden) fail("«Журнал»: карточка не открылась");
+    if (dock.classList.contains("collapsed") || !dock.querySelector('[data-view="activity"][aria-pressed="true"]')) fail("«Журнал»: ящик не развернулся на «Что происходит»");
+    if (document.querySelector("dialog[open]")) fail("«Журнал» открыл прежнее окно");
+    dock.querySelector('[data-act="toggle"]').click();
+    await pause(200);
+    row().click();
+    await pause(300);
     row().click();
     await pause(300);
     document.querySelector('.agent-row[data-id="home-a"]').click();

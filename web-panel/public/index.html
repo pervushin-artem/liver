@@ -48,6 +48,8 @@
     </div>
   </aside>
   <main id="view" aria-live="polite"></main>
+  <!-- Карточка выбранного агента справа на обзоре (card.js); подписи — из словаря. -->
+  <aside id="agent-card" class="agent-card" tabindex="-1" hidden></aside>
   <div id="toast" class="toast" role="status" hidden></div>
   <section id="term-dock" class="term-dock" hidden></section>
   <script src="xterm.js"></script>
@@ -58,6 +60,7 @@
   <script src="app.js"></script>
   <script src="chatview.js"></script>
   <script src="activity.js"></script>
+  <script src="card.js"></script>
   <script src="terminals.js"></script>
 </body>
 </html>

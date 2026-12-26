@@ -205,6 +205,9 @@ const ICONS = {
   menu: [["path", { d: "M2.5 4.5h11M2.5 8h11M2.5 11.5h11" }]],
   terminal: [["rect", { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }], ["path", { d: "m4.8 6.4 1.8 1.6-1.8 1.6M8.4 10h2.8", "stroke-linejoin": "round" }]],
   lock: [["rect", { x: 3.5, y: 7, width: 9, height: 6.5, rx: 1.5 }], ["path", { d: "M5.5 7V5a2.5 2.5 0 0 1 5 0v2" }]],
+  close: [["path", { d: "M4 4l8 8M12 4l-8 8" }]],
+  wide: [["path", { d: "M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9.2 6.8M2.5 13.5l4.3-4.3", "stroke-linejoin": "round" }]],
+  back: [["path", { d: "M9.8 3.5 5.3 8l4.5 4.5", "stroke-linejoin": "round" }]],
 };
 
 function icon(name, size = 16) {
@@ -510,13 +513,15 @@ function agentRow(row, item) {
   const entry = row.entry;
   const running = Boolean(fleet?.supervisor.running);
   const alive = isAlive(entry);
-  // Щелчок по строке выбирает агента (его работа — в ящике внизу, повторный щелчок снимает
-  // выбор); страница агента — кнопкой настроек и в меню «⋯». Без реестра — журнал.
+  // Щелчок по строке выбирает агента: справа — его карточка, внизу — его работа в ящике;
+  // повторный щелчок снимает выбор. Страница агента — кнопкой настроек и в меню «⋯».
+  // Без реестра — журнал. «Журнал» агента реестра — карточка и ящик на «Что происходит».
   const open = row.registry ? () => toggleSelection(row.id) : () => openLog(row.key, row.name);
+  const showLog = row.registry ? () => openAgentWork(row.id) : () => openLog(row.key, row.name);
   const settings = row.registry
     ? h("button", { class: "ib", type: "button", title: t("dash.agent_settings"), "aria-label": t("dash.agent_settings"), onclick: (e) => { e.stopPropagation(); navigate(`/agent/${row.id}`); } }, icon("settings"))
     : h("span", { class: "ib-gap" });
-  const log = h("button", { class: "ib", type: "button", title: t("log.title_short"), "aria-label": t("log.title_short"), onclick: (e) => { e.stopPropagation(); openLog(row.key, row.name); } }, icon("log"));
+  const log = h("button", { class: "ib", type: "button", title: t("log.title_short"), "aria-label": t("log.title_short"), onclick: (e) => { e.stopPropagation(); showLog(); } }, icon("log"));
   let main;
   let restart;
   if (!running || !entry) {
@@ -536,7 +541,7 @@ function agentRow(row, item) {
     running && entry && alive ? [actionLabel("restart"), () => runAction("restart", row.key)] : null,
     running && entry && !alive && canStart(entry, row.disabled) ? [actionLabel("start"), () => runAction("start", row.key)] : null,
     item ? [item.fix.action ? actionLabel(item.fix.action) : item.fix.label, () => (item.fix.action ? runAction(item.fix.action, row.key) : open()), "accent"] : null,
-    [t("log.title_short"), () => openLog(row.key, row.name)],
+    [t("log.title_short"), showLog],
     row.registry ? [t("dash.settings"), () => navigate(`/agent/${row.id}`)] : null,
   ];
   const warns = row.registry ? item?.warnings ?? [] : [];
@@ -916,6 +921,8 @@ function updateDashboard() {
   }
   if (!body.length && rows.length) body.push(h("div", { class: "empty-row" }, t("dash.no_match")));
   document.getElementById("dash-body").replaceChildren(...body);
+  // Карточка выбранного агента — по тому же снимку: состояние, плашка «нужно решение», чаты.
+  window.LiverCard?.refresh();
 }
 
 // --- Расписание: запуски сегодня ------------------------------------------------------
@@ -1319,7 +1326,7 @@ async function viewAgent(id) {
   const { prompt } = await api("GET", `/api/agents/${id}/prompt`);
   const codex = agent.engine === "codex";
 
-  const settings = h("form", { class: "card", onsubmit: async (e) => {
+  const settings = h("form", { class: "card", id: "agent-settings", onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     try {
@@ -1475,12 +1482,14 @@ function timerForm(agentId, existing, onDone) {
   return form;
 }
 
+/** Действие с таймером (таблица таймеров и карточка агента): «Сработать сейчас» и «Возобновить» сервер пускает по коду; пауза и удаление — без него. */
+async function timerAction(method, path, body, done, redraw) {
+  try { await withCode(() => api(method, path, body), "guard.instruct_code_prompt"); toast(done); await refresh(); redraw(); } catch (error) { toast(error.message, true); }
+}
+
 /** Таблица таймеров. onEdit — открыть правку (на странице агента), redraw — перерисовать. */
 function timerRows(timers, redraw, { showAgent = false, onEdit = null } = {}) {
-  const act = async (method, path, body, done) => {
-    // «Сработать сейчас» и «Возобновить» сервер пускает по коду; пауза и удаление — без него.
-    try { await withCode(() => api(method, path, body), "guard.instruct_code_prompt"); toast(done); await refresh(); redraw(); } catch (error) { toast(error.message, true); }
-  };
+  const act = (method, path, body, done) => timerAction(method, path, body, done, redraw);
   return h("table", {}, h("thead", {}, h("tr", {}, showAgent ? h("th", {}, t("dash.col.agent")) : null, h("th", {}, t("timer.col.timer")), h("th", {}, t("timer.schedule")),
     h("th", {}, t("timer.col.next")), h("th", {}, t("timer.col.last")), h("th", {}))),
   h("tbody", {}, timers.map((tm) => h("tr", {},
@@ -1497,7 +1506,7 @@ function timerRows(timers, redraw, { showAgent = false, onEdit = null } = {}) {
 }
 
 function timersCard(agent) {
-  const card = h("div", { class: "card" });
+  const card = h("div", { class: "card", id: "agent-timers" });
   let editing = null;   // null — список; {} — новый; таймер — правка
   const draw = async () => {
     let data;
@@ -2138,7 +2147,8 @@ async function viewDisk(refresh = false) {
 // (#/?agent=<id>&chat=<ключ>, AgentDash.selectionFromHash): переживает перезагрузку, «назад»
 // снимает его, Esc — тоже. На странице агента выбран сам этот агент. Ящик «Работа агента»
 // (terminals.js) только читает выбор — LiverDock.show(); своего выбора у него нет. Карточка
-// агента справа будет читать тот же выбор (первый Esc закроет её, второй снимет выбор).
+// агента справа (card.js) читает тот же выбор — LiverCard.show(): первый Esc закрывает её,
+// второй снимает выбор.
 let selection = { agent: "", chat: "" };
 let pageChat = { agent: "", chat: "" };   // чат на странице агента: адрес страницы его не держит
 let shownSelection = null;
@@ -2148,9 +2158,11 @@ function readSelection() {
   if (s.page) return { agent: s.agent, chat: pageChat.agent === s.agent ? pageChat.chat : "" };
   return { agent: s.agent, chat: s.chat };
 }
-/** Выбор из адреса — в строки обзора (черта слева) и в ящик. */
+/** Выбор из адреса — в строки обзора (черта слева), в карточку агента и в ящик. */
 function applySelection() {
   selection = readSelection();
+  // Карточка — только на обзоре: на странице агента всё и так о нём.
+  window.LiverCard?.show(routePathOf() === "/" ? selection : { agent: "", chat: "" });
   for (const el of document.querySelectorAll(".agent-row[data-id]")) {
     const on = el.dataset.id === selection.agent;
     el.classList.toggle("selected", on);
@@ -2185,13 +2197,22 @@ function drawerAttention() {
     .filter((item) => byKey.get(item.key)?.registry)
     .map((item) => ({ id: byKey.get(item.key).id, name: item.name, hint: item.hint }));
 }
+/** «Журнал» агента реестра: выбрать его, открыть карточку и развернуть ящик на «Что происходит». */
+function openAgentWork(id) {
+  window.LiverCard?.reopen();
+  selectAgent(id);
+  window.LiverDock?.expand("activity");
+}
 window.LiverSelection = { get: () => ({ ...selection }), select: selectAgent, clear: clearSelection, attention: drawerAttention };
-// Esc снимает выбор. В ящике Esc нужен консоли агента и полям ввода, в окнах — им самим.
+// Esc: первый закрывает карточку агента (выбор и ящик остаются), второй снимает выбор
+// (AgentDash.escapeStep). В ящике Esc нужен консоли агента и полям ввода, в окнах — им самим.
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
   if (document.querySelector("dialog[open], .row-menu")) return;
   if (e.target instanceof Element && e.target.closest("#term-dock, input, select, textarea")) return;
-  clearSelection();
+  const step = globalThis.AgentDash.escapeStep({ cardOpen: Boolean(window.LiverCard?.isOpen()), selected: routePathOf() === "/" && Boolean(readSelection().agent) });
+  if (step === "close-card") window.LiverCard.close();
+  else if (step === "clear") clearSelection();
 });
 
 // --- Маршрутизация ----------------------------------------------------------------

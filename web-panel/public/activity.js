@@ -3,7 +3,8 @@
 // GET /api/agents/<id>/activity?after=<курсор>&chat=<ключ чата>:
 //   { cursor, reset, entries: [{ id, time, kind, text, chat, turn }], now: { kind, text, since } }
 // Разбор записей — AgentDash.activityRows (dash.js), подписи — activity.kind.<вид>.
-// Опирается на app.js (api, h, t, clock). Опрашивает не сама: когда — решает ящик.
+// Опирается на app.js (api, h, t, clock). Опрашивает не сама: когда — решает ящик (и карточка
+// агента, card.js, для «Переписки» — та же лента, только сообщения: kinds ["in", "out"]).
 "use strict";
 
 (() => {
@@ -13,8 +14,12 @@
 
   const timeText = (iso) => (iso && Number.isFinite(Date.parse(iso)) ? clock(iso) : "");
 
-  /** Лента одного агента (и чата): { el, poll(), destroy(), entries, now, state, lastPoll }. */
-  function create({ agentId, chat = "", onUpdate = () => {} }) {
+  /**
+   * Лента одного агента (и чата): { el, poll(), destroy(), entries, now, state, lastPoll }.
+   * kinds — показывать только эти виды записей; emptyKey — подпись пустой ленты; onOpenChat(chat)
+   * — у сообщения ссылка «→ в Переписке» (карточка агента).
+   */
+  function create({ agentId, chat = "", onUpdate = () => {}, kinds = null, emptyKey = "activity.empty", onOpenChat = null }) {
     const rows = h("ol", { class: "act-log" });
     const note = h("p", { class: "act-note muted" });
     const el = h("div", { class: "act" }, rows, note);
@@ -23,10 +28,12 @@
     let lastPoll = 0;
 
     function row(r) {
+      const toChat = onOpenChat && (r.kind === "in" || r.kind === "out")
+        ? h("button", { type: "button", class: "linkish act-to-chat", "data-act": "to-chat", onclick: () => onOpenChat(r.chat) }, t("activity.to_chat")) : null;
       return h("li", { class: `act-row k-${r.kind}${r.nested ? " nested" : ""}${r.alert ? " alert" : ""}`, "data-kind": r.kind },
         h("time", {}, timeText(r.time)),
         h("b", {}, r.nested ? h("span", { class: "act-tree", "aria-hidden": "true" }, "└") : null, t(r.label)),
-        h("span", { class: "act-text" }, r.text));
+        h("span", { class: "act-text" }, r.text, toChat ? " " : null, toChat));
     }
     function nowRow() {
       if (!now?.text) return null;
@@ -42,11 +49,11 @@
       if (replace) rows.replaceChildren();
       rows.append(...fresh.map(row));
       while (rows.childElementCount > MAX_ROWS) rows.firstElementChild.remove();
-      const current = nowRow();
+      const current = kinds ? null : nowRow();
       if (current) rows.append(current);
       note.textContent = state === "unavailable" ? t("activity.unavailable")
         : state === "error" ? note.textContent
-          : !entries.length && !now?.text ? t("activity.empty") : "";
+          : !entries.length && (kinds || !now?.text) ? t(emptyKey) : "";
       if (replace || atBottom) el.scrollTop = el.scrollHeight;
     }
 
@@ -63,7 +70,7 @@
         if (replace) { entries = []; seen = new Set(); }
         // Запись, уже показанная (тот же id), второй раз не рисуется.
         const known = new Set(entries.map((e) => e.id).filter((id) => id !== undefined && id !== null));
-        const added = (data?.entries ?? []).filter((e) => e?.id === undefined || e?.id === null || !known.has(e.id));
+        const added = (data?.entries ?? []).filter((e) => (e?.id === undefined || e?.id === null || !known.has(e.id)) && (!kinds || kinds.includes(e?.kind)));
         const fresh = window.AgentDash.activityRows(added, seen);
         entries = [...entries, ...added].slice(-MAX_ROWS);
         now = data?.now ?? null;

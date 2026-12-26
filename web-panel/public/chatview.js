@@ -4,7 +4,7 @@
 // что сессия получила, что думала и вызывала (коротко) и что ответила. Только просмотр.
 // Опирается на app.js (api, h, t, clock, ago, statusBadge, chatTitle) и dash.js
 // (AgentDash.chatDefault, AgentDash.chatEntryView). Использует app.js: окно «Смотреть
-// разговор» из карточки «Чаты» страницы агента (потом — «Переписка» карточки агента).
+// разговор» из карточки «Чаты» страницы агента, и card.js: «Переписка» карточки агента.
 "use strict";
 
 (() => {
@@ -13,10 +13,11 @@
   const SELECTED_KEY = "liver.chatview.";
 
   /**
-   * Окно чатов агента: { el, start(), stop(), select(key) }. Опрос идёт между start и stop
-   * и только пока страница на экране.
+   * Окно чатов агента: { el, start(), stop(), select(key), current }. Опрос идёт между start
+   * и stop и только пока страница на экране. onSelect(key) — человек выбрал другой чат
+   * (карточка агента переводит на него выбор, и ящик «Работа агента» идёт следом).
    */
-  function create({ agentId, selected = "" }) {
+  function create({ agentId, selected = "", onSelect = null }) {
     const side = h("div", { class: "chatview-side", role: "listbox" });
     const head = h("div", { class: "chatview-head" });
     const rows = h("ol", { class: "chatview-log" });
@@ -103,7 +104,10 @@
     function select(key, byHuman = false) {
       if (key === current && shown.key === key) return;
       current = key;
-      if (byHuman) localStorage.setItem(SELECTED_KEY + agentId, key);
+      if (byHuman) {
+        localStorage.setItem(SELECTED_KEY + agentId, key);
+        onSelect?.(key);
+      }
       shown = { key: "", sessionId: null, cursor: null };
       rows.replaceChildren();
       note.textContent = t("common.loading");
@@ -123,6 +127,7 @@
         timer = setInterval(tick, POLL_MS);
       },
       stop() { running = false; clearInterval(timer); timer = null; },
+      get current() { return current; },
     };
   }
 

@@ -1,6 +1,9 @@
 // Ящик «Работа агента» внизу окна Liver: что делает ВЫБРАННЫЙ агент. Своего выбора у ящика
 // нет — ни вкладок, ни списка агентов: агента выбирает app.js (щелчок по строке обзора,
 // адрес #/?agent=<id>&chat=<ключ>), а ящик только показывает его — LiverDock.show(id, { chat }).
+// Чат агента «сессия на чат» выбирают в «Переписке» карточки агента (card.js), не здесь.
+// Карточка разворачивает ящик (LiverDock.expand) и берёт «сейчас» из его ленты (событие
+// liver:activity): лента выбранного агента одна на окно.
 // Два вида: «Что происходит» (лента словами, activity.js) и «Консоль» (экран агента и ввод,
 // xterm). Внизу — «Сказать агенту» и замок печати под кодом. Консоли держит не окно:
 // закрытое окно агентов не останавливает.
@@ -274,6 +277,8 @@
     const px = heightPx();
     dock.style.setProperty("--term-height", `${px}px`);
     document.body.style.setProperty("--term-dock", dock.hidden ? "0px" : open ? `${px}px` : `${COLLAPSED_HEIGHT}px`);
+    // «Весь экран» поднимает ящик до шапки: карточке агента над ним места нет (style.css).
+    document.body.classList.toggle("dock-full", !dock.hidden && open && px >= window.innerHeight - topHeight() - 1);
   }
   window.addEventListener("resize", () => applyLayout());
   handle.addEventListener("pointerdown", (e) => {
@@ -346,14 +351,24 @@
     feed?.destroy();
     feed = null;
     feedKey = key;
-    if (!key) { feedBox.replaceChildren(); return; }
-    feed = window.AgentActivity.create({ agentId: c.info.id, chat: sel.chat, onUpdate: () => paintBar() });
+    if (!key) { feedBox.replaceChildren(); announce(); return; }
+    const agentId = c.info.id, chat = sel.chat;
+    feed = window.AgentActivity.create({ agentId, chat, onUpdate: () => { paintBar(); announce(); },
+      onOpenChat: (key) => window.LiverCard?.openChat(agentId, key) });
     feedBox.replaceChildren(feed.el);
     feed.poll();
   }
+  /** Что показывает лента сейчас — карточке агента: { agent, chat, now, state, entries } или null. */
+  function activity() {
+    if (!feed || !feedKey) return null;
+    const [agent, chat] = feedKey.split("|");
+    return { agent, chat, now: feed.now, state: feed.state, entries: feed.entries };
+  }
+  function announce() { document.dispatchEvent(new CustomEvent("liver:activity", { detail: activity() })); }
   setInterval(() => {
     if (!feed || document.visibilityState !== "visible") return;
-    const fast = open && shownView(current()) === "activity";
+    // Карточка агента открыта — её «Сейчас» тоже из этой ленты.
+    const fast = (open && shownView(current()) === "activity") || document.body.classList.contains("sp-open");
     if (Date.now() - feed.lastPoll >= (fast ? FEED_FAST_MS : FEED_SLOW_MS) - 50) feed.poll();
   }, FEED_FAST_MS);
 
@@ -385,17 +400,9 @@
     return null;
   }
 
-  // Чаты агента «сессия на чат» — те же строки, что под агентом в таблице (снимок службы).
+  // Чаты агента «сессия на чат» — те же строки, что под агентом в таблице (снимок службы):
+  // по ним — название выбранного чата в заголовке. Выбирают чат в карточке агента.
   const chatsOf = (c) => (c.info?.perChat && Array.isArray(c.info.entry?.chats) ? c.info.entry.chats : []);
-  // Выбор чата в шапке — только у «сессии на чат» и только до карточки агента: там он
-  // переедет в «Переписку». Ящик и тогда будет только читать чат из выбора.
-  function chatSelect(c) {
-    const chats = chatsOf(c);
-    if (!chats.length) return null;
-    return h("select", { class: "sel term-chat", "aria-label": t("drawer.chat"), onchange: (e) => window.LiverSelection?.select(c.info.id, { chat: e.target.value }) },
-      h("option", { value: "", selected: !sel.chat }, t("drawer.all_chats")),
-      chats.map((chat) => h("option", { value: chat.key, selected: chat.key === sel.chat }, chatName(chat))));
-  }
 
   let barSig = "";
   function paintBar() {
@@ -413,7 +420,7 @@
     const title = c.special
       ? h("span", { class: "term-title" }, h("b", {}, c.special.title))
       : c.info
-        ? h("span", { class: "term-title" }, h("span", { class: "term-pre" }, `${t("drawer.title")}: `), h("b", {}, c.info.name), chat && !open ? h("b", {}, ` · ${chatName(chat)}`) : null)
+        ? h("span", { class: "term-title" }, h("span", { class: "term-pre" }, `${t("drawer.title")}: `), h("b", {}, c.info.name), chat ? h("b", {}, ` · ${chatName(chat)}`) : null)
         : h("span", { class: "term-title" }, h("b", {}, t("drawer.title")), h("span", { class: "dim" }, ` — ${t("drawer.pick")}`));
     const views = open && c.info ? h("span", { class: "seg term-view", role: "group", "aria-label": t("drawer.view") },
       h("button", { type: "button", class: "small", "data-view": "activity", "aria-pressed": pressed(v === "activity"), onclick: () => setView("activity") }, t("drawer.view_activity")),
@@ -425,7 +432,7 @@
       icon("chevron", 14), t(open ? "drawer.collapse" : "drawer.expand"));
     bar.replaceChildren(...[
       h("span", { class: `term-mark${c.info || c.special ? " on" : ""}`, "aria-hidden": "true" }), icon("terminal", 15), title,
-      open ? chatSelect(c) : null, views, summary, h("span", { class: "grow" }), sizes, toggle,
+      views, summary, h("span", { class: "grow" }), sizes, toggle,
     ].filter(Boolean));
   }
 
@@ -522,7 +529,13 @@
     sel = { agent, chat: agent ? String(chat ?? "") : "" };
     paint();
   }
-  window.LiverDock = { show };
+  /** Развернуть ящик на виде view (activity | console): «ход виден внизу ↓» и «Журнал» строки. */
+  function expand(value = "activity") {
+    if (value === "console" || value === "activity") { view = value; localStorage.setItem(VIEW_KEY, view); }
+    if (value === "activity") routerShown = false;
+    setOpen(true);
+  }
+  window.LiverDock = { show, expand, activity };
 
   applyLayout();
   // Страница просит показать консоль без агента (вход в Claude на Linux и macOS): ящик

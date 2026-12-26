@@ -1,0 +1,321 @@
+// Карточка агента справа на обзоре (макет D, как в CRM): кто он и что с ним — состояние и с
+// какого времени, проект, движок и модель, действия пульта; вкладки «Обзор», «Переписка»,
+// «Таймеры». Выбор агента держит app.js (адрес #/?agent=<id>&chat=<ключ>), карточка его только
+// читает — LiverCard.show(selection) из applySelection, как и ящик «Работа агента» внизу
+// (terminals.js). × и первый Esc закрывают карточку, выбор и ящик остаются на агенте; второй
+// Esc снимает выбор (AgentDash.escapeStep). Живая работа — в ящике: «Сейчас» карточка берёт из
+// его ленты (событие liver:activity), «ход виден внизу ↓» разворачивает его (LiverDock.expand).
+// Опирается на app.js (h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
+// cardActions, statusBadge, sinceText, clock, ago, modelLabel, kindLabel, chatTitle,
+// sandboxLabels, timerChips, timerAction, timerState, timerStateLabel, fmtMoment, resultPill,
+// navigate, LiverSelection), dash.js (AgentDash.cardTabs, cardLayout), chatview.js и activity.js.
+"use strict";
+
+(() => {
+  const el = document.getElementById("agent-card");
+  if (!el) return;
+  const WIDE_KEY = "liver.card.wide";
+  const MESSAGES_POLL_MS = 4000;
+  const TIMERS_POLL_MS = 30_000;
+  const MAX_CHATS = 6;
+
+  let sel = { agent: "", chat: "" };
+  let dismissed = "";   // агент, чья карточка закрыта (× или Esc): выбор остаётся
+  let tab = "overview";
+  let wide = localStorage.getItem(WIDE_KEY) === "1";
+  let visible = false;
+  let activity = null;  // «сейчас» из ленты ящика: { agent, chat, now, state, entries }
+  let chat = null, chatFor = "";          // ChatView или лента сообщений выбранного агента
+  let timers = null, timersFor = "", timersAt = 0, timersBusy = false;
+  let headSig = "", tabsSig = "", overviewSig = "";
+
+  // Элементы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
+  const head = h("div", { class: "ac-head" });
+  const tabsEl = h("div", { class: "ac-tabs", role: "tablist" });
+  const panels = {
+    overview: h("div", { class: "ac-panel ac-overview", role: "tabpanel", id: "ac-p-overview", "aria-labelledby": "ac-t-overview", tabindex: "0" }),
+    chat: h("div", { class: "ac-panel ac-chat", role: "tabpanel", id: "ac-p-chat", "aria-labelledby": "ac-t-chat" }),
+    timers: h("div", { class: "ac-panel ac-timers", role: "tabpanel", id: "ac-p-timers", "aria-labelledby": "ac-t-timers", tabindex: "0" }),
+  };
+  el.append(head, tabsEl, ...Object.values(panels));
+  el.setAttribute("aria-labelledby", "ac-title");
+
+  const rowOf = (id) => (typeof state === "object" && state && id ? dashRows().find((r) => r.registry && r.id === id) ?? null : null);
+  const layoutNow = () => window.AgentDash.cardLayout(window.innerWidth, { wide });
+  const chatName = (c) => (c.owner ? t("chatview.owner_dm") : chatTitle(c));
+
+  // --- что открыто -----------------------------------------------------------------------
+  /** Единственный вход выбора: агент (и чат) из app.js; на других страницах — пустой выбор. */
+  function show(next = {}) {
+    const agent = String(next.agent ?? "");
+    const wasVisible = visible;
+    if (agent !== sel.agent) dismissed = "";
+    sel = { agent, chat: agent ? String(next.chat ?? "") : "" };
+    paint();
+    // Фокус — в карточку, когда её открыл человек (щелчок или Enter по строке), а не поле поиска.
+    if (visible && !wasVisible && !(document.activeElement instanceof Element && document.activeElement.closest("input, select, textarea, #term-dock"))) {
+      tabsEl.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+    }
+  }
+  function close() {
+    if (!visible) return;
+    dismissed = sel.agent;
+    paint();
+    // Фокус — обратно на строку агента.
+    document.querySelector(`.agent-row[data-id="${CSS.escape(sel.agent)}"]`)?.focus({ preventScroll: true });
+  }
+  /** Открыть закрытую карточку снова (кнопка «Журнал» строки, «→ в Переписке»). */
+  function reopen() { dismissed = ""; }
+  function setTab(id) {
+    if (tab === id) return;
+    tab = id;
+    tabsSig = "";
+    paint();
+  }
+  /** «→ в Переписке» из ленты ящика: карточка на «Переписке», у «сессии на чат» — на том чате. */
+  function openChat(agentId, key) {
+    reopen();
+    tab = "chat";
+    tabsSig = "";
+    const row = rowOf(agentId);
+    const perChat = window.AgentDash.cardTabs(row?.registry).find((x) => x.id === "chat")?.view === "chats";
+    if (perChat && key && key !== sel.chat) window.LiverSelection?.select(agentId, { chat: key });
+    else paint();
+  }
+  function setWide(value) {
+    wide = value;
+    try { localStorage.setItem(WIDE_KEY, wide ? "1" : "0"); } catch { /* приватный режим */ }
+    headSig = "";
+    paint();
+  }
+
+  // --- рисование -------------------------------------------------------------------------
+  function paint() {
+    const row = rowOf(sel.agent);
+    visible = Boolean(row) && dismissed !== sel.agent;
+    el.hidden = !visible;
+    const layout = layoutNow();
+    document.body.classList.toggle("sp-open", visible);
+    document.body.classList.toggle("sp-wide", visible && layout.wide);
+    if (!visible) { stopChat(); headSig = ""; tabsSig = ""; overviewSig = ""; return; }
+    const tabs = window.AgentDash.cardTabs(row.registry);
+    if (!tabs.some((x) => x.id === tab)) tab = "overview";
+    paintHead(row, layout);
+    paintTabs(tabs);
+    for (const [id, panel] of Object.entries(panels)) panel.hidden = id !== tab;
+    if (tab === "overview") paintOverview(row);
+    if (tab === "chat") paintChat(row, tabs.find((x) => x.id === "chat").view); else pauseChat();
+    if (tab === "timers") loadTimers(row);
+  }
+
+  function paintHead(row, layout) {
+    const entry = row.entry;
+    const running = Boolean(fleet?.supervisor.running);
+    const agent = row.registry;
+    const sig = JSON.stringify([row.id, row.name, row.projectName, row.model, agent.engine, agent.chatRouting?.mode, entry?.state, entry?.label, entry?.since, entry?.sinceApprox, entry?.pid, running, row.disabled, layout.mode, layout.wide, layout.canWiden]);
+    if (sig === headSig) return;
+    headSig = sig;
+    const perChat = window.AgentDash.cardTabs(agent).find((x) => x.id === "chat").view === "chats";
+    const meta = [row.projectName, `${kindLabel(agent.engine)} ${row.model || ""}`.trim(), perChat ? t("card.per_chat") : ""].filter(Boolean).join(" · ");
+    const since = sinceText(entry);
+    head.replaceChildren(
+      h("div", { class: "ac-top" },
+        h("button", { type: "button", class: "ib ac-back", title: t("card.back"), "aria-label": t("card.back"), onclick: close }, icon("back")),
+        h("h2", { id: "ac-title", title: `${row.name} — ${row.id}` }, row.name),
+        layout.canWiden ? h("button", { type: "button", class: "ib ac-wide", "data-act": "wide", "aria-pressed": layout.wide ? "true" : "false",
+          title: t(layout.wide ? "card.narrower" : "card.wider"), "aria-label": t(layout.wide ? "card.narrower" : "card.wider"), onclick: () => setWide(!wide) }, icon("wide")) : null,
+        h("button", { type: "button", class: "ib ac-close", "data-act": "close", title: t("card.close"), "aria-label": t("card.close"), onclick: close }, icon("close"))),
+      h("div", { class: "ac-meta" }, statusBadge(entry, { stale: !running }), since ? h("span", { class: "since" }, since) : null,
+        meta ? h("span", { class: "sep", "aria-hidden": "true" }, "·") : null, meta ? h("span", { class: "dim", title: meta }, meta) : null),
+      h("div", { class: "ac-acts" }, ...cardActions(entry, row.disabled),
+        h("button", { type: "button", class: "small", "data-act": "settings", onclick: () => navigate(`/agent/${row.id}?focus=agent-settings`) }, icon("settings", 14), t("card.settings")),
+        h("button", { type: "button", class: "small ghost", "data-act": "page", onclick: () => navigate(`/agent/${row.id}`) }, t("card.page"))));
+  }
+
+  function paintTabs(tabs) {
+    const sig = `${tabs.map((x) => x.id).join(",")}|${tab}|${t("card.tab.overview")}`;
+    if (sig === tabsSig) return;
+    tabsSig = sig;
+    tabsEl.setAttribute("aria-label", t("card.tabs"));
+    const ids = tabs.map((x) => x.id);
+    tabsEl.replaceChildren(...ids.map((id) => h("button", {
+      type: "button", role: "tab", id: `ac-t-${id}`, "aria-controls": `ac-p-${id}`, "aria-selected": id === tab ? "true" : "false", tabindex: id === tab ? "0" : "-1",
+      "data-tab": id, onclick: () => setTab(id),
+      onkeydown: (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        const to = e.key === "Home" ? ids[0] : e.key === "End" ? ids[ids.length - 1] : step ? ids[(ids.indexOf(id) + step + ids.length) % ids.length] : "";
+        if (!to) return;
+        e.preventDefault();
+        setTab(to);
+        tabsEl.querySelector(`[data-tab="${to}"]`)?.focus();
+      },
+    }, t(`card.tab.${id}`))));
+  }
+
+  // --- «Обзор»: сейчас, что нужно решить, кто пишет, факты ---------------------------------
+  function attentionOf(row) {
+    const running = Boolean(fleet?.supervisor.running);
+    return attentionItems([row], fleet?.states ?? [], { supervisorRunning: running })[0] ?? null;
+  }
+  function nowBlock(row) {
+    const a = activity && activity.agent === row.id && (activity.chat || "") === (sel.chat || "") ? activity : null;
+    const now = a?.now?.text ? a.now : null;
+    const working = now?.kind === "working";
+    const since = now?.since && Number.isFinite(Date.parse(now.since)) ? t("common.since", { time: clock(now.since) }) : sinceText(row.entry);
+    const main = now
+      ? h("div", { class: `ac-now-text${now.kind === "limit" || now.kind === "error" ? " bad" : ""}` }, working ? h("span", { class: "act-dots", "aria-hidden": "true" }, "••• ") : null, now.text)
+      : h("div", { class: "ac-now-text" }, statusBadge(row.entry));
+    return h("section", { class: "ac-now", "aria-labelledby": "ac-now-h" },
+      h("div", { class: "lbl", id: "ac-now-h" }, t("card.now")), main,
+      h("div", { class: "ac-now-sub" }, since ? h("span", {}, since) : null, since ? " · " : null,
+        h("button", { type: "button", class: "linkish", "data-act": "to-drawer", onclick: () => window.LiverDock?.expand("activity") }, t("card.now_below"))));
+  }
+  function noticeBlock(item, row) {
+    return h("section", { class: "ac-notice", role: "status" },
+      h("div", { class: "ac-notice-title" }, item.tag ? h("span", { class: "status tag" }, item.tag) : null, h("b", {}, item.hint)),
+      h("div", { class: "ac-notice-acts" }, fixButton(item, row)));
+  }
+  function chatList(title, chats, row) {
+    if (!chats.length) return null;
+    return h("section", { class: "ac-sec" }, h("div", { class: "lbl" }, title),
+      h("div", { class: "ac-chats" }, chats.slice(0, MAX_CHATS).map((c) => h("button", {
+        type: "button", class: `ac-chat-row${c.key === sel.chat ? " on" : ""}`, "data-chat": c.key,
+        onclick: () => { tab = "chat"; tabsSig = ""; window.LiverSelection?.select(row.id, { chat: c.key }); },
+      }, h("b", {}, chatName(c)),
+      h("span", { class: "ac-chat-meta" }, statusBadge({ state: c.state, label: c.stateLabel }),
+        c.queue ? h("span", { class: "bad" }, ` · ${t("chat.queue", { count: c.queue })}`) : null,
+        c.lastActivity ? ` · ${ago(c.lastActivity)}` : "")))));
+  }
+  function facts(row) {
+    const agent = row.registry;
+    const entry = row.entry;
+    const project = (state.projects ?? []).find((p) => p.id === agent.project);
+    const chips = timerChips(state.timers, row.timerAgent);
+    const mode = agent.engine === "codex"
+      ? [t("codex.sandbox"), sandboxLabels()[agent.sandbox || "workspace-write"] ?? agent.sandbox]
+      : [t("card.fact.mode"), agent.chatRouting?.mode === "per-chat" ? t("chat.mode_per_chat") : t("chat.mode_shared")];
+    const list = [
+      [t("card.fact.model"), `${kindLabel(agent.engine)} ${row.model || ""}`.trim()],
+      mode,
+      [t("dash.col.project"), project?.workDir ? [project.name ?? row.projectName, h("div", { class: "mono ac-path", title: project.workDir }, project.workDir)] : row.projectName],
+      [t("dash.col.last_message"), entry?.lastActivity ? ago(entry.lastActivity) : t("card.never")],
+      [t("card.fact.next_timer"), chips.length ? `${chips[0].when} ${chips[0].title}${chips.length > 1 ? ` · +${chips.length - 1}` : ""}` : t("card.no_timer")],
+      entry?.memoryMb ? [t("card.fact.memory"), t("card.fact.memory_mb", { mb: entry.memoryMb })] : null,
+    ].filter(Boolean);
+    return h("section", { class: "ac-sec" }, h("div", { class: "lbl" }, t("card.facts")),
+      h("dl", { class: "ac-facts" }, list.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+  }
+  function paintOverview(row) {
+    const item = attentionOf(row);
+    const a = activity && activity.agent === row.id ? activity.now : null;
+    const chats = Array.isArray(row.entry?.chats) ? row.entry.chats : [];
+    const sig = JSON.stringify([row.id, sel.chat, row.entry, item, a, state.timers?.filter((x) => x.agent === row.timerAgent), (state.projects ?? []).find((p) => p.id === row.project)]);
+    if (sig === overviewSig) return;
+    overviewSig = sig;
+    const waiting = chats.filter((c) => c.queue > 0);
+    const writing = chats.filter((c) => !(c.queue > 0)).sort((x, y) => String(y.lastActivity ?? "").localeCompare(String(x.lastActivity ?? "")));
+    // Плашка решения уже говорит, что случилось (лимит, сбой): «Сейчас» её не повторяет.
+    const nowRepeats = item && (!a?.text || a.kind === "limit" || a.kind === "error");
+    panels.overview.replaceChildren(...[
+      item ? noticeBlock(item, row) : null,
+      nowRepeats ? null : nowBlock(row),
+      chatList(t("card.waiting"), waiting, row),
+      chatList(t("card.writing"), writing, row),
+      facts(row),
+    ].filter(Boolean));
+  }
+
+  // --- «Переписка» ---------------------------------------------------------------------------
+  // «Сессия на чат» — разговоры чатов (chatview.js) с выбором чата: выбор чата уходит в общий
+  // выбор, ящик идёт следом. Остальные — сообщения из ленты агента: что пришло и что ушло.
+  let messagesTimer = null;
+  function stopChat() {
+    pauseChat();
+    if (chat?.destroy) chat.destroy();
+    chat = null;
+    chatFor = "";
+    panels.chat.replaceChildren();
+  }
+  function pauseChat() {
+    chat?.stop?.();
+    clearInterval(messagesTimer);
+    messagesTimer = null;
+  }
+  function paintChat(row, view) {
+    const key = `${row.id}|${view}`;
+    if (chatFor !== key) {
+      stopChat();
+      chatFor = key;
+      if (view === "chats") {
+        chat = window.ChatView.create({ agentId: row.id, selected: sel.chat, onSelect: (k) => window.LiverSelection?.select(row.id, { chat: k }) });
+        panels.chat.replaceChildren(chat.el);
+      } else {
+        chat = window.AgentActivity.create({ agentId: row.id, kinds: ["in", "out"], emptyKey: "card.messages_empty" });
+        panels.chat.replaceChildren(h("p", { class: "hint ac-chat-hint" }, t("card.messages_hint")), chat.el);
+      }
+    }
+    if (view === "chats") {
+      if (sel.chat && chat.current !== sel.chat) chat.select(sel.chat);
+      chat.start();
+    } else if (!messagesTimer) {
+      chat.poll();
+      messagesTimer = setInterval(() => { if (document.visibilityState === "visible") chat?.poll?.(); }, MESSAGES_POLL_MS);
+    }
+  }
+
+  // --- «Таймеры» ------------------------------------------------------------------------------
+  async function loadTimers(row, force = false) {
+    if (!force && timersFor === row.id && timers && Date.now() - timersAt < TIMERS_POLL_MS) return;
+    if (timersBusy) return;
+    if (timersFor !== row.id) { timers = null; panels.timers.replaceChildren(h("p", { class: "hint" }, t("timer.loading"))); }
+    timersBusy = true;
+    const id = row.id;
+    try {
+      const data = await api("GET", `/api/agents/${encodeURIComponent(id)}/timers`);
+      if (sel.agent !== id) return;
+      timers = data; timersFor = id; timersAt = Date.now();
+      paintTimers(row);
+    } catch (error) {
+      if (sel.agent === id) panels.timers.replaceChildren(h("div", { class: "callout danger" }, error.message));
+    } finally { timersBusy = false; }
+  }
+  function paintTimers(row) {
+    const redraw = () => loadTimers(rowOf(row.id) ?? row, true);
+    const act = (method, path, body, done) => timerAction(method, path, body, done, redraw);
+    const list = timers?.timers ?? [];
+    // Порядок и метка срока — те же, что у колонки «Таймеры» в таблице (timerChips).
+    const chips = new Map(timerChips(list, row.timerAgent).map((c, i) => [c.id, { ...c, order: i }]));
+    const sorted = [...list].sort((a, b) => (chips.get(a.id)?.order ?? 99) - (chips.get(b.id)?.order ?? 99));
+    const toPage = () => navigate(`/agent/${row.id}?focus=agent-timers`);
+    panels.timers.replaceChildren(...[
+      timers && !timers.daemon?.alive ? h("div", { class: "callout danger" }, t("timer.daemon_down_card")) : null,
+      sorted.length ? h("ul", { class: "ac-timer-list" }, sorted.map((tm) => {
+        const chip = chips.get(tm.id);
+        const code = timerState(tm);
+        return h("li", { class: "ac-timer" },
+          h("div", { class: "ac-timer-main" },
+            h("span", { class: `tm${!tm.enabled ? " p" : ""}${tm.lastResult?.status === "failed" ? " f" : ""}` },
+              h("span", { class: "t" }, chip?.when ?? "—"), h("span", { class: "n", title: tm.title }, tm.title)),
+            code !== "on" ? h("span", { class: "pill" }, timerStateLabel(code)) : null),
+          h("div", { class: "hint" }, tm.scheduleText, code === "on" && tm.nextFireAt ? ` · ${t("card.timer_next", { when: fmtMoment(tm.nextFireAt) })}` : ""),
+          h("div", { class: "ac-timer-last" }, resultPill(tm.lastResult)),
+          h("div", { class: "ac-timer-acts" },
+            h("button", { type: "button", class: "small", onclick: () => act("POST", `/api/timers/${tm.id}/fire`, undefined, t("timer.fired")) }, t("timer.fire")),
+            h("button", { type: "button", class: "small", onclick: () => act("PATCH", `/api/timers/${tm.id}`, { enabled: !tm.enabled }, tm.enabled ? t("timer.paused_done") : t("timer.resumed")) }, tm.enabled ? t("timer.pause") : t("timer.resume"))));
+      })) : h("p", { class: "hint" }, t("timer.none")),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "small primary", onclick: toPage }, t("timer.new")),
+        h("button", { type: "button", class: "small ghost", onclick: toPage }, t("card.timers_edit"))),
+    ].filter(Boolean));
+  }
+
+  /** Перерисовать по свежему снимку (опрос статуса и реестра в app.js). */
+  function refresh() { if (sel.agent) paint(); }
+
+  document.addEventListener("liver:activity", (e) => {
+    activity = e.detail ?? null;
+    if (visible && tab === "overview") { const row = rowOf(sel.agent); if (row) paintOverview(row); }
+  });
+  window.addEventListener("resize", () => { if (sel.agent) { headSig = ""; paint(); } });
+
+  window.LiverCard = { show, close, reopen, refresh, openChat, isOpen: () => visible };
+})();

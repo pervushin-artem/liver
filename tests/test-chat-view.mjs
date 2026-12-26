@@ -1,7 +1,8 @@
 // Разговоры чатов в панели (агент Claude в режиме «сессия на чат», docs/ЧАТЫ.md, «Что видно
 // в панели»): разбор транскрипта Claude Code в записи окна, чтение кусками по байту, список
 // чатов из status.json роутера, маршруты настоящего сервера (вход, чужой ключ, обход
-// каталогов, after) и уровни журнала роутера (обычное событие — не error).
+// каталогов, after), выбор чата в окне (onSelect — для «Переписки» карточки агента) и уровни
+// журнала роутера (обычное событие — не error).
 
 import assert from "node:assert/strict";
 import { request } from "node:http";
@@ -9,6 +10,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 import {
@@ -282,4 +284,61 @@ test("журнал роутера: ход работы — info, сбой — er
   for (const error of ["сессия вышла с кодом", "статус не записан", "голосовое не расшифровано", "фото не скачано", "обход чатов"]) {
     assert.match(router, new RegExp(`log\\.error\\(\`[^\`]*${error}`), `error: ${error}`);
   }
+});
+
+// --- окно чатов: выбор чата человеком уходит наружу -------------------------------------
+
+/** chatview.js в изолированном контексте: простые элементы вместо DOM, ответы сервера — заглушка. */
+function loadChatView(answers) {
+  class El {
+    constructor(tag, attrs = {}) { this.tag = tag; this.attrs = { ...attrs }; this.children = []; this.textContent = ""; this.scrollTop = 0; }
+    get scrollHeight() { return 0; }
+    get clientHeight() { return 0; }
+    get childElementCount() { return this.children.length; }
+    get firstElementChild() { return this.children[0]; }
+    append(...c) { this.children.push(...c.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false)); }
+    replaceChildren(...c) { this.children = []; this.append(...c); }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    remove() {}
+    all() { return [this, ...this.children.flatMap((c) => (c instanceof El ? c.all() : []))]; }
+  }
+  const h = (tag, attrs, ...children) => { const el = new El(tag, attrs ?? {}); el.append(...children); return el; };
+  const store = new Map();
+  const sandbox = {
+    h, t: (key) => key, clock: () => "", ago: () => "", statusBadge: () => "", chatTitle: (c) => c.key,
+    api: async (method, path) => answers(path),
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    document: { hidden: false }, setInterval: () => 0, clearInterval: () => {}, Intl,
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  runInNewContext(readFileSync(join(root, "web-panel/public/dash.js"), "utf8"), sandbox, { filename: "dash.js" });
+  runInNewContext(readFileSync(join(root, "web-panel/public/chatview.js"), "utf8"), sandbox, { filename: "chatview.js" });
+  return { ChatView: sandbox.ChatView, store };
+}
+
+test("окно чатов: выбор чата человеком — onSelect(ключ) и память; выбор снаружи и чат по умолчанию onSelect не зовут", async () => {
+  const chats = [{ key: "dm-1", owner: true, state: "idle" }, { key: "grp-2", state: "working" }];
+  const { ChatView, store } = loadChatView((path) => (path.endsWith("/chats") ? { chats } : { key: /chats\/([^/]+)\//.exec(path)[1], available: false }));
+  const picked = [];
+  const view = ChatView.create({ agentId: "a", onSelect: (key) => picked.push(key) });
+  view.start();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(view.current, "dm-1", "по умолчанию — личка владельца");
+  assert.deepEqual(picked, [], "чат по умолчанию — не выбор человека");
+  const button = view.el.all().find((el) => el.tag === "button" && el.attrs.title === "grp-2");
+  button.attrs.onclick();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(picked, ["grp-2"], "щелчок по чату — наружу");
+  assert.equal(view.current, "grp-2");
+  assert.equal(store.get("liver.chatview.a"), "grp-2", "и помнится");
+  view.select("dm-1");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(picked, ["grp-2"], "выбор снаружи (из адреса) не возвращается эхом");
+  assert.equal(view.current, "dm-1");
+  view.stop();
+  // Без onSelect окно работает как прежде (окно «Смотреть разговор» страницы агента).
+  const plain = ChatView.create({ agentId: "b", selected: "grp-2" });
+  plain.select("dm-1", true);
+  assert.equal(plain.current, "dm-1");
 });

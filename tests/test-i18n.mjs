@@ -25,6 +25,7 @@ export const UI_FILES = [
   "web-panel/public/terminals.js",
   "web-panel/public/chatview.js",
   "web-panel/public/activity.js",
+  "web-panel/public/card.js",
   "web-panel/server.mjs",
   "web-panel/restart.mjs",
   "web-panel/open.mjs",

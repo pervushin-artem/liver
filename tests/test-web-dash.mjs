@@ -39,8 +39,8 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "chatview.js", "activity.js", "terminals.js"],
-    "терминал и словарь, вычисления — до кода страницы; лента и ящик «Работа агента» — после app.js, на чьих api/h/t они стоят");
+  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
+    "терминал и словарь, вычисления — до кода страницы; разговоры, лента, карточка агента и ящик «Работа агента» — после app.js, на чьих api/h/t они стоят");
   const app = read("web-panel/public/app.js");
   for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES"]) {
     assert.ok(name in dash, `dash.js не отдаёт ${name}`);
@@ -203,7 +203,7 @@ test("мастер «Новый агент»: порядок шагов и по�
 });
 
 test("страница не зовёт prompt(): в программе Liver (Electron) его нет — код спрашивает своё окно", () => {
-  for (const file of ["app.js", "dash.js", "welcome.js", "i18n.js", "chatview.js", "activity.js", "terminals.js"]) {
+  for (const file of ["app.js", "dash.js", "welcome.js", "i18n.js", "chatview.js", "activity.js", "card.js", "terminals.js"]) {
     const text = read(`web-panel/public/${file}`).replace(/\/\/.*$/gm, "");
     assert.doesNotMatch(text, /(?:window\.|\b)prompt\s*\(/, `${file}: prompt()`);
   }
@@ -223,8 +223,9 @@ test("в узком окне название агента видно: сжим�
   assert.match(cssRule(css, ".nm .id"), /flex: 0 1 auto/, "сжимается id");
   const medium = /@media \(max-width: 1340px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
   assert.match(medium, /\.row > \.nm \.id \{ display: none; \}/, "в средней ширине id спрятан");
-  // «простаивает с вчера 23:59» помещается в колонку состояния.
-  assert.equal((css.match(/minmax\(160px, 1\.3fr\) 190px/g) ?? []).length, 3);
+  // «простаивает с вчера 23:59» помещается в колонку состояния: в полной таблице, в средней
+  // ширине, в узкой и рядом с карточкой агента.
+  assert.equal((css.match(/minmax\(160px, 1\.3fr\) 190px/g) ?? []).length, 4);
 });
 
 test("ящик «Работа агента» не закрывает сообщения и не укорачивает боковое меню; его строка — одной высоты", () => {
@@ -291,7 +292,8 @@ test("выбор агента — один, в адресе обзора; ящи
   for (const s of [{ agent: "a-1" }, { agent: "a-1", chat: "dm-5" }]) assert.deepEqual(sel(dash.selectionHash(s)), { chat: "", ...s }, "туда и обратно");
 
   const terminals = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
-  assert.match(terminals, /window\.LiverDock = \{ show \};/, "у ящика один вход — show");
+  assert.match(terminals, /window\.LiverDock = \{ show, expand, activity \};/, "у ящика один вход выбора — show; expand только разворачивает, activity — «сейчас» для карточки");
+  assert.doesNotMatch(/function expand\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "expand не меняет выбор");
   assert.match(terminals, /function show\(agentId, \{ chat = "" \} = \{\}\)/);
   assert.doesNotMatch(terminals, /role: "tab|tablist|term-tab/, "вкладок нет");
   assert.doesNotMatch(terminals, /localStorage[^\n]*(agent|tab)/i, "ящик не помнит своего агента");
@@ -300,7 +302,10 @@ test("выбор агента — один, в адресе обзора; ящи
   assert.equal((app.match(/LiverDock\.show\(/g) ?? []).length, 1, "app.js зовёт ящик в одном месте");
   assert.match(app, /function applySelection\(\) \{[\s\S]*?window\.LiverDock\.show\(selection\.agent, \{ chat: selection\.chat \}\);/);
   assert.match(app, /const open = row\.registry \? \(\) => toggleSelection\(row\.id\)/, "щелчок по строке выбирает агента");
-  assert.match(app, /e\.key !== "Escape"[\s\S]{0,300}clearSelection\(\);/, "Esc снимает выбор");
+  assert.match(app, /e\.key !== "Escape"[\s\S]{0,500}escapeStep\([\s\S]{0,300}LiverCard\.close\(\);\s*else if \(step === "clear"\) clearSelection\(\);/, "Esc: сначала карточка, потом выбор");
+  assert.equal((app.match(/LiverCard\?\.show\(/g) ?? []).length, 1, "карточку выбор открывает в одном месте");
+  assert.match(app, /function applySelection\(\) \{\s*selection = readSelection\(\);\s*[^\n]*\n\s*window\.LiverCard\?\.show\(routePathOf\(\) === "\/" \? selection : \{ agent: "", chat: "" \}\);/,
+    "карточка — только на обзоре и до проверки «выбор не изменился»: смена страницы её закрывает");
   assert.match(app, /if \(routePathOf\(\) === "\/" && routePath === "\/"\) \{ applySelection\(\); return; \}/, "смена выбора не перерисовывает обзор");
   assert.match(app, /navigate\(`\/agent\/\$\{row\.id\}`\)/, "страница агента — кнопкой настроек");
 });
@@ -437,4 +442,87 @@ test("«Только не спящие»: в списке — агенты с ж
     const web = JSON.parse(read(`locales/${lang}/web.json`));
     assert.ok(web["dash.awake_only"] && web["dash.awake_hint"], `подписи переключателя в ${lang}`);
   }
+});
+
+test("карточка агента: вкладки без пустой «Истории», Esc — сначала карточка, потом выбор; раскладка по ширине и колонки таблицы", () => {
+  const tabs = (agent) => JSON.parse(JSON.stringify(dash.cardTabs(agent)));
+  assert.deepEqual(tabs({ engine: "claude" }), [{ id: "overview" }, { id: "chat", view: "messages" }, { id: "timers" }]);
+  assert.deepEqual(tabs({ engine: "claude", chatRouting: { mode: "per-chat" } })[1], { id: "chat", view: "chats" }, "«сессия на чат» — разговоры чатов");
+  assert.deepEqual(tabs({ engine: "codex", chatRouting: { mode: "per-chat" } })[1], { id: "chat", view: "messages" }, "у Codex сессий чатов нет");
+  assert.ok(!tabs({ engine: "claude" }).some((x) => x.id === "history"), "пустой вкладки «История» нет");
+  for (const lang of ["ru", "en"]) {
+    const tr = translator(lang);
+    for (const { id } of tabs({ engine: "claude" })) assert.ok(tr.has(`card.tab.${id}`), `${lang}: card.tab.${id}`);
+  }
+
+  assert.equal(dash.escapeStep({ cardOpen: true, selected: true }), "close-card", "первый Esc закрывает карточку");
+  assert.equal(dash.escapeStep({ cardOpen: false, selected: true }), "clear", "второй — снимает выбор");
+  assert.equal(dash.escapeStep({}), "");
+
+  const lay = (w, wide) => JSON.parse(JSON.stringify(dash.cardLayout(w, { wide })));
+  assert.deepEqual(lay(1600), { mode: "beside", canWiden: true, wide: false, hide: ["engine", "timers"] });
+  assert.deepEqual(lay(1440).mode, "beside");
+  assert.deepEqual(lay(1180), { mode: "narrow", canWiden: true, wide: false, hide: ["last_message", "engine", "timers", "actions"] }, "1180 px: «агент · состояние»");
+  assert.deepEqual(lay(1180, true).hide, ["status", "last_message", "engine", "timers", "actions"], "«Шире» — одни имена");
+  assert.deepEqual(lay(900, true), { mode: "overlay", canWiden: false, wide: false, hide: [] }, "≤900 px — поверх списка, «Шире» нет");
+  assert.equal(lay(390).mode, "sheet");
+
+  // Те же границы и колонки — в style.css: колонка → ячейка строки и номер заголовка.
+  const css = read("web-panel/public/style.css");
+  const CELL = { status: [".st-cell", 2], last_message: [".when", 3], engine: [".eng", 4], timers: [".tm-cell", 5], actions: [".acts", 6] };
+  const media = (q) => css.split(`@media ${q} {`).slice(1).map((part) => part.split(/\n\}/)[0]).join("\n");
+  for (const [q, width] of [["(min-width: 1440px)", 1600], ["(min-width: 901px) and (max-width: 1439px)", 1180]]) {
+    const block = media(q);
+    assert.ok(block, `нет @media ${q}`);
+    for (const [col, [cell, n]] of Object.entries(CELL)) {
+      const hidden = dash.cardLayout(width).hide.includes(col);
+      assert.equal(block.includes(`body.sp-open .row > ${cell}`), hidden, `${q}: ${col}`);
+      assert.equal(block.includes(`body.sp-open .hd > :nth-child(${n})`), hidden, `${q}: заголовок ${col}`);
+    }
+  }
+  assert.match(media("(min-width: 901px)"), /body\.sp-wide \.row:not\(\.hd\) > :not\(\.nm\)/, "«Шире» — одни имена");
+  assert.match(media("(max-width: 900px)"), /\.agent-card \{ left: var\(--side-w\); width: auto;/, "≤900 px — поверх списка");
+  assert.match(media("(max-width: 720px)"), /\.agent-card \{ top: 0; left: 0; z-index: 50; \}/, "телефон — лист во весь экран");
+  // Карточка кончается над ящиком и его строку не закрывает; «Весь экран» ящика её прячет.
+  const card = cssRule(css, ".agent-card");
+  assert.match(card, /bottom: var\(--term-dock, 0px\)/);
+  assert.ok(Number(/z-index: (\d+)/.exec(card)[1]) < Number(/z-index:\s*(\d+)/.exec(cssRule(css, ".term-dock"))[1]), "строка ящика — поверх карточки");
+  assert.match(css, /body\.dock-full \.agent-card \{ display: none; \}/);
+  assert.match(read("web-panel/public/terminals.js"), /document\.body\.classList\.toggle\("dock-full", /);
+});
+
+test("карточка агента читает общий выбор, не держит своего; чат выбирают в «Переписке», ящик идёт следом", () => {
+  const cardJs = read("web-panel/public/card.js");
+  const code = cardJs.replace(/\/\/.*$/gm, "");
+  assert.match(code, /window\.LiverCard = \{ show, close, reopen, refresh, openChat, isOpen: \(\) => visible \};/);
+  assert.doesNotMatch(code, /location\.hash|history\.(push|replace)State/, "адрес меняет только app.js");
+  assert.doesNotMatch(code, /localStorage[^\n]*(agent|chat|tab)/i, "карточка не помнит своего агента");
+  assert.doesNotMatch(code, /LiverDock\.show/, "ящику выбор передаёт только app.js");
+  // Доступность: настоящие вкладки и фокус в карточку и обратно на строку.
+  assert.match(code, /role: "tab", id: `ac-t-\$\{id\}`, "aria-controls": `ac-p-\$\{id\}`, "aria-selected":/);
+  assert.match(code, /class: "ac-tabs", role: "tablist"/);
+  assert.match(code, /role: "tabpanel"/);
+  assert.match(code, /tabsEl\.querySelector\('\[aria-selected="true"\]'\)\?\.focus\(/, "фокус — в карточку");
+  assert.match(code, /function close\(\) \{[\s\S]*?\.agent-row\[data-id=[\s\S]*?\.focus\(/, "и обратно на строку");
+  // «Переписка»: ChatView как есть, выбор чата — в общий выбор; ящик чат не выбирает.
+  assert.match(code, /window\.ChatView\.create\(\{ agentId: row\.id, selected: sel\.chat, onSelect: \(k\) => window\.LiverSelection\?\.select\(row\.id, \{ chat: k \}\) \}\)/);
+  assert.match(code, /window\.AgentActivity\.create\(\{ agentId: row\.id, kinds: \["in", "out"\]/, "у остальных — сообщения из ленты");
+  const terminals = read("web-panel/public/terminals.js");
+  assert.doesNotMatch(terminals, /term-chat|drawer\.all_chats|drawer\.chat"/, "выбора чата в ящике нет");
+  assert.doesNotMatch(read("web-panel/public/style.css"), /\.term-chat/);
+  for (const lang of ["ru", "en"]) assert.ok(!translator(lang).has("drawer.all_chats"), `${lang}: прежняя подпись удалена`);
+  // Лента ящика: у сообщения — «→ в Переписке», он открывает карточку на «Переписке».
+  assert.match(terminals, /onOpenChat: \(key\) => window\.LiverCard\?\.openChat\(agentId, key\)/);
+  assert.match(read("web-panel/public/activity.js"), /onOpenChat && \(r\.kind === "in" \|\| r\.kind === "out"\)/);
+  assert.equal(dash.activityRows([{ kind: "in", text: "x", chat: "dm-1" }])[0].chat, "dm-1", "строке ленты известен её чат");
+  // «Журнал» строки агента реестра — карточка и ящик на «Что происходит»; без реестра — прежнее окно.
+  const app = read("web-panel/public/app.js");
+  assert.match(app, /const showLog = row\.registry \? \(\) => openAgentWork\(row\.id\) : \(\) => openLog\(row\.key, row\.name\);/);
+  assert.match(app, /function openAgentWork\(id\) \{\s*window\.LiverCard\?\.reopen\(\);\s*selectAgent\(id\);\s*window\.LiverDock\?\.expand\("activity"\);/);
+  // «Сейчас» — из ленты ящика, «ход виден внизу ↓» разворачивает его; действия — те же, что в пульте.
+  assert.match(code, /addEventListener\("liver:activity"/);
+  assert.match(code, /onclick: \(\) => window\.LiverDock\?\.expand\("activity"\) \}, t\("card\.now_below"\)/);
+  assert.match(code, /\.\.\.cardActions\(entry, row\.disabled\)/);
+  assert.match(code, /noticeBlock\(item, row\)[\s\S]*fixButton\(item, row\)|fixButton\(item, row\)[\s\S]*noticeBlock\(item, row\)/, "плашка решения — тем же «Что делать»");
+  assert.match(code, /timerAction\(method, path, body, done, redraw\)/, "кнопки таймеров — те же, что в таблице таймеров");
 });
