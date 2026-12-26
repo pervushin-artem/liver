@@ -39,8 +39,8 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "chatview.js", "terminals.js"],
-    "терминал и словарь, вычисления — до кода страницы; консоли — после app.js, на чьих api/h/t они стоят");
+  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "chatview.js", "activity.js", "terminals.js"],
+    "терминал и словарь, вычисления — до кода страницы; лента и ящик «Работа агента» — после app.js, на чьих api/h/t они стоят");
   const app = read("web-panel/public/app.js");
   for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES"]) {
     assert.ok(name in dash, `dash.js не отдаёт ${name}`);
@@ -203,7 +203,7 @@ test("мастер «Новый агент»: порядок шагов и по�
 });
 
 test("страница не зовёт prompt(): в программе Liver (Electron) его нет — код спрашивает своё окно", () => {
-  for (const file of ["app.js", "dash.js", "welcome.js", "i18n.js", "chatview.js", "terminals.js"]) {
+  for (const file of ["app.js", "dash.js", "welcome.js", "i18n.js", "chatview.js", "activity.js", "terminals.js"]) {
     const text = read(`web-panel/public/${file}`).replace(/\/\/.*$/gm, "");
     assert.doesNotMatch(text, /(?:window\.|\b)prompt\s*\(/, `${file}: prompt()`);
   }
@@ -227,42 +227,155 @@ test("в узком окне название агента видно: сжим�
   assert.equal((css.match(/minmax\(160px, 1\.3fr\) 190px/g) ?? []).length, 3);
 });
 
-test("полоса консолей внизу не закрывает сообщения и боковое меню; её шапка — одной высоты", () => {
+test("ящик «Работа агента» не закрывает сообщения и не укорачивает боковое меню; его строка — одной высоты", () => {
   const css = read("web-panel/public/style.css");
   const zIndex = (rule) => Number(/z-index:\s*(\d+)/.exec(rule)?.[1]);
   const dock = cssRule(css, ".term-dock");
   const toast = cssRule(css, ".toast");
-  assert.match(toast, /bottom: calc\(24px \+ var\(--term-dock, 0px\)\)/, "сообщение — над полосой");
-  assert.ok(zIndex(toast) > zIndex(dock), "и поверх неё");
-  assert.match(cssRule(css, ".side"), /bottom: var\(--term-dock, 0px\)/, "боковое меню кончается над полосой");
-  // Шапка дока не листается вверх-вниз и не сужается (жалоба владельца 04.12.2026): вкладки —
-  // своей полосой, листаемой вбок без полосы прокрутки.
-  assert.match(cssRule(css, ".term-bar"), /height: 44px;[^}]*overflow: hidden/);
-  assert.match(cssRule(css, ".term-tabs"), /overflow-x: auto; overflow-y: hidden; scrollbar-width: none/);
-  assert.match(cssRule(css, ".term-label"), /flex: none/, "подпись «Консоли» не налезает на вкладки");
-  // Высота свёрнутой полосы в terminals.js — та же, что в style.css.
+  assert.match(toast, /bottom: calc\(24px \+ var\(--term-dock, 0px\)\)/, "сообщение — над ящиком");
+  assert.ok(zIndex(toast) > zIndex(dock), "и поверх него");
+  // Меню — во всю высоту окна, ящик — справа от него (макет D, docs/ЭКСПЛУАТАЦИЯ.md).
+  assert.match(cssRule(css, ".side"), /bottom: 0;/, "боковое меню не укорачивается ящиком");
+  assert.doesNotMatch(cssRule(css, ".side"), /--term-dock/);
+  assert.match(dock, /left: var\(--side-w\); right: 0; bottom: 0;/, "ящик — справа от меню");
+  assert.match(cssRule(css, ".term-bar"), /height: 40px;[^}]*overflow: hidden/);
+  // Высота свёрнутого ящика в terminals.js — та же, что в style.css.
   const collapsed = /\.term-dock\.collapsed \{ height: (\d+)px; \}/.exec(css)?.[1];
   assert.match(read("web-panel/public/terminals.js"), new RegExp(`const COLLAPSED_HEIGHT = ${collapsed};`));
+  // Выбранный агент — чёрной чертой слева (класс selected, а не sel: .sel — выбор проекта).
+  assert.match(cssRule(css, ".agent-row.selected"), /box-shadow: inset 3px 0 0 var\(--ink\)/);
+  assert.match(read("web-panel/public/app.js"), /row\.id === selection\.agent \? " selected" : ""/);
+  // Прежних вкладок, групп проектов и плашки замка нет ни в стилях, ни в коде.
+  for (const gone of [".term-tab", ".term-group", ".term-lock {", ".term-lock,", "term-tabs"]) assert.ok(!css.includes(gone), `style.css: ${gone}`);
 });
 
-test("консоли рисуют подписи после загрузки словаря, а не ключами", () => {
+test("ящик рисует подписи после загрузки словаря, а не ключами", () => {
   const terminals = read("web-panel/public/terminals.js");
-  // Элементы полосы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
-  const created = terminals.split("\n").filter((line) => /^\s*const (bar|tabsEl|body|empty|handle) = h\(/.test(line));
-  assert.equal(created.length, 5);
+  // Элементы ящика создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
+  const created = terminals.split("\n").filter((line) => /^\s*const (handle|bar|feedBox|body|note|foot) = h\(/.test(line));
+  assert.equal(created.length, 6);
   for (const line of created) assert.doesNotMatch(line, /\bt\(/, line.trim());
-  assert.match(terminals, /function paintBar\(\) \{\s*tabsEl\.setAttribute\("aria-label", t\("terminal\.title"\)\);\s*handle\.setAttribute\("aria-label", t\("terminal\.resize"\)\);/);
-  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*poll\(\);\s*setInterval\(poll, POLL_MS\);/, "опрос — когда словарь загружен");
+  assert.match(terminals, /function paintBar\(\) \{\s*if \(!ready\) return;/, "строка ящика — только со словарём");
+  assert.match(terminals, /function paint\(\) \{\s*if \(!ready\) return;/);
+  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);\s*setInterval\(poll, POLL_MS\);/, "опрос — когда словарь загружен");
   assert.match(read("web-panel/public/app.js"), /translateStatic\(\);\s*i18nLoaded\(\);/);
 });
 
-test("консоли: «Печать — по коду» — кнопка, что просит код; где открывать агентов — в «Настройках»; пустой экран — с пояснением", () => {
+test("ящик: печать под кодом — строка с объяснением и «Ввести код» у места ввода; где открывать агентов — в «Настройках»; пустой экран — с пояснением", () => {
   const terminals = read("web-panel/public/terminals.js");
-  assert.match(terminals, /class: "small term-lock", type: "button"[^\n]*onclick: \(e\) => unlockTyping/, "замок нажимается");
+  assert.match(terminals, /"data-act": "code", onclick: \(e\) => unlockTyping\(e\.currentTarget\) \}, t\("drawer\.enter_code"\)/, "замок — кнопка «Ввести код»");
+  assert.match(terminals, /class: "term-lock-row" \}[\s\S]{0,200}t\("drawer\.locked_title"\)[^\n]*t\("drawer\.locked_text"\)/, "и объяснение рядом");
   assert.match(terminals, /askCode\(t\("terminal\.code_prompt"\)\)[\s\S]*api\("POST", "\/api\/elevate"/, "код открывает печать");
-  assert.doesNotMatch(terminals, /consoles-mode/, "переключатель режима — не в полосе консолей");
+  assert.doesNotMatch(terminals, /term-lock"|typing_locked/, "прежней плашки «Печать — по коду» в строке нет");
+  assert.doesNotMatch(terminals, /consoles-mode/, "переключатель режима — не в ящике");
   assert.match(read("web-panel/public/app.js"), /api\("PUT", "\/api\/consoles-mode"/, "он в «Настройках»");
   assert.match(terminals, /t\("terminal\.blank"\)/, "пустая консоль — не белое поле");
+  // «Сказать агенту»: текст, потом Enter, тем же входом консоли и под тем же кодом.
+  assert.match(terminals, /await withCode\(\(\) => send\(text\), "terminal\.code_prompt"\);\s*await new Promise\(\(r\) => setTimeout\(r, 200\)\);\s*await send\("\\r"\);/);
+});
+
+test("выбор агента — один, в адресе обзора; ящик его только читает: show(id, { chat }), своих вкладок и выбора агента у ящика нет", () => {
+  const sel = (hash) => JSON.parse(JSON.stringify(dash.selectionFromHash(hash)));
+  assert.deepEqual(sel("#/"), { agent: "", chat: "" });
+  assert.deepEqual(sel(""), { agent: "", chat: "" });
+  assert.deepEqual(sel("#/?agent=shop-bot"), { agent: "shop-bot", chat: "" });
+  assert.deepEqual(sel("#/?agent=shop-bot&chat=dm-42"), { agent: "shop-bot", chat: "dm-42" });
+  assert.deepEqual(sel("#/?chat=dm-42"), { agent: "", chat: "" }, "чат без агента — не выбор");
+  assert.deepEqual(sel("#/?agent=..%2Fx&chat=dm-1"), { agent: "", chat: "" }, "id не по правилам — не выбор");
+  assert.deepEqual(sel("#/?agent=a&chat=..%2F"), { agent: "a", chat: "" });
+  assert.deepEqual(sel("#/timers?agent=a"), { agent: "", chat: "" }, "на других страницах выбора нет");
+  assert.deepEqual(sel("#/agent/shop-bot"), { agent: "shop-bot", chat: "", page: true }, "на странице агента выбран он");
+  assert.equal(dash.selectionHash({ agent: "shop-bot" }), "#/?agent=shop-bot");
+  assert.equal(dash.selectionHash({ agent: "shop-bot", chat: "grp-7" }), "#/?agent=shop-bot&chat=grp-7");
+  assert.equal(dash.selectionHash({}), "#/");
+  for (const s of [{ agent: "a-1" }, { agent: "a-1", chat: "dm-5" }]) assert.deepEqual(sel(dash.selectionHash(s)), { chat: "", ...s }, "туда и обратно");
+
+  const terminals = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
+  assert.match(terminals, /window\.LiverDock = \{ show \};/, "у ящика один вход — show");
+  assert.match(terminals, /function show\(agentId, \{ chat = "" \} = \{\}\)/);
+  assert.doesNotMatch(terminals, /role: "tab|tablist|term-tab/, "вкладок нет");
+  assert.doesNotMatch(terminals, /localStorage[^\n]*(agent|tab)/i, "ящик не помнит своего агента");
+  assert.doesNotMatch(terminals, /\.terminals\.map\(/, "списка консолей на выбор нет");
+  const app = read("web-panel/public/app.js").replace(/\/\/.*$/gm, "");
+  assert.equal((app.match(/LiverDock\.show\(/g) ?? []).length, 1, "app.js зовёт ящик в одном месте");
+  assert.match(app, /function applySelection\(\) \{[\s\S]*?window\.LiverDock\.show\(selection\.agent, \{ chat: selection\.chat \}\);/);
+  assert.match(app, /const open = row\.registry \? \(\) => toggleSelection\(row\.id\)/, "щелчок по строке выбирает агента");
+  assert.match(app, /e\.key !== "Escape"[\s\S]{0,300}clearSelection\(\);/, "Esc снимает выбор");
+  assert.match(app, /if \(routePathOf\(\) === "\/" && routePath === "\/"\) \{ applySelection\(\); return; \}/, "смена выбора не перерисовывает обзор");
+  assert.match(app, /navigate\(`\/agent\/\$\{row\.id\}`\)/, "страница агента — кнопкой настроек");
+});
+
+test("ящик: чья консоль и почему её нет; лента — шаги под ходом, сбой и лимит заметно; свёрнутая строка — что нужно владельцу", () => {
+  const list = { supported: true, platform: "win32", mode: "liver", terminals: [
+    { id: "login-claude", kind: "login", agentId: "" },
+    { id: "claude-a", kind: "claude", agentId: "a" },
+    { id: "codex-c", kind: "codex", agentId: "c" },
+    { id: "claude-p", kind: "claude", agentId: "p", perChat: true },
+  ] };
+  const con = (agent, l = list) => JSON.parse(JSON.stringify(dash.drawerConsole(l, agent)));
+  assert.deepEqual(con({ id: "a", alive: true }), { id: "claude-a", reason: "", readOnly: false, router: "" });
+  assert.deepEqual(con({ id: "c", alive: true }), { id: "codex-c", reason: "", readOnly: false, router: "" }, "Codex на Windows — с вводом");
+  assert.equal(con({ id: "c", alive: true }, { ...list, platform: "linux" }).readOnly, true, "Codex на Linux и macOS — только смотреть");
+  assert.deepEqual(con({ id: "p", perChat: true, alive: true }), { id: "", reason: "per_chat", readOnly: true, router: "claude-p" }, "«сессия на чат»: печатать некуда, роутер — по ссылке");
+  assert.deepEqual(con({ id: "q", perChat: true, alive: true }), { id: "", reason: "per_chat", readOnly: true, router: "" });
+  assert.equal(con({ id: "z", alive: false }).reason, "asleep");
+  assert.equal(con({ id: "z", alive: true }, { ...list, mode: "terminal" }).reason, "outside_wt", "Windows Terminal");
+  assert.equal(con({ id: "z", alive: true }, { ...list, platform: "darwin" }).reason, "elsewhere");
+  assert.equal(con({ id: "z", alive: true }, { ...list, supported: false }).reason, "unsupported");
+  assert.equal(con({ id: "", alive: true }).id, "", "консоль входа — не консоль агента");
+  // Подписи причин есть на всех языках.
+  for (const lang of ["ru", "en"]) {
+    const tr = translator(lang);
+    for (const reason of ["per_chat", "asleep", "elsewhere", "unsupported"]) assert.ok(tr.has(`drawer.console_${reason}`), `${lang}: drawer.console_${reason}`);
+    assert.ok(tr.has("terminal.mode_outside_wt"));
+    for (const size of ["low", "half", "full"]) assert.ok(tr.has(`drawer.size_${size}`), `${lang}: drawer.size_${size}`);
+    for (const kind of dash.ACTIVITY_KINDS) assert.ok(tr.has(`activity.kind.${kind}`), `${lang}: activity.kind.${kind}`);
+  }
+  assert.deepEqual([...dash.ACTIVITY_KINDS], ["turn", "step", "in", "out", "error", "limit", "system"]);
+
+  const seen = new Set();
+  const first = dash.activityRows([
+    { id: 1, kind: "turn", text: "пишет Анна", turn: "t1" },
+    { id: 2, kind: "step", text: "смотрит menu.md", turn: "t1" },
+    { id: 3, kind: "limit", text: "лимит", turn: "t1" },
+    { id: 4, kind: "step", text: "без хода" },
+    { id: 5, kind: "weird", text: "?" },
+  ], seen);
+  assert.deepEqual(JSON.parse(JSON.stringify(first.map((r) => [r.kind, r.nested, r.alert, r.label]))), [
+    ["turn", false, false, "activity.kind.turn"], ["step", true, false, "activity.kind.step"], ["limit", true, true, "activity.kind.limit"],
+    ["step", false, false, "activity.kind.step"], ["system", false, false, "activity.kind.system"],
+  ]);
+  assert.equal(dash.activityRows([{ kind: "out", text: "ответил", turn: "t1" }], seen)[0].nested, true, "ход из прежнего опроса — шаг всё равно под ним");
+  assert.equal(dash.activityRows([{ kind: "out", text: "ответил", turn: "t9" }], seen)[0].nested, false, "ход не показан — не под ним");
+
+  const entries = [{ kind: "turn", turn: 1 }, { kind: "error", text: "упало", time: "t" }, { kind: "step" }];
+  assert.equal(dash.activityAlert(entries)?.text, "упало", "сбой текущего хода — владельцу");
+  assert.equal(dash.activityAlert([...entries, { kind: "turn", turn: 2 }, { kind: "step" }]), null, "новый ход снимает прежний сбой");
+  assert.equal(dash.activityAlert([]), null);
+
+  const sum = (x) => JSON.parse(JSON.stringify(dash.drawerSummary(x)));
+  assert.deepEqual(sum({ selected: true, alert: { time: "T", text: "лимит" }, now: { text: "думает" } }), { tone: "alert", time: "T", text: "лимит", action: "details" });
+  assert.deepEqual(sum({ selected: true, now: { text: "думает", since: "S" } }), { tone: "now", text: "думает", since: "S" });
+  assert.deepEqual(sum({ selected: true }), { tone: "quiet" });
+  assert.deepEqual(sum({ attention: [{ id: "a", name: "А" }, { id: "b", name: "Б" }] }), { tone: "attention", count: 2, first: { id: "a", name: "А" }, action: "show" });
+  assert.deepEqual(sum({}), { tone: "pick" });
+  assert.deepEqual(sum({ selected: true, attention: [{ id: "a" }] }), { tone: "quiet" }, "у выбранного — его дела, не чужие");
+});
+
+test("лента «Что происходит»: опрос с after=<курсор>, reset заменяет, 404 — пояснение, а «Консоль» работает", () => {
+  const activity = read("web-panel/public/activity.js");
+  assert.match(activity, /`\/api\/agents\/\$\{encodeURIComponent\(agentId\)\}\/activity\$\{query \? `\?\$\{query\}` : ""\}`/);
+  assert.match(activity, /cursor !== null \? `after=\$\{encodeURIComponent\(cursor\)\}` : ""/);
+  assert.match(activity, /chat \? `chat=\$\{encodeURIComponent\(chat\)\}` : ""/);
+  assert.match(activity, /const replace = cursor === null \|\| Boolean\(data\?\.reset\);/);
+  assert.match(activity, /if \(error\.status === 404\) \{\s*state = "unavailable";/);
+  assert.match(activity, /t\("activity\.unavailable"\)/);
+  assert.match(read("web-panel/public/app.js"), /error\.status = response\.status;/, "api() отдаёт код ответа");
+  const terminals = read("web-panel/public/terminals.js");
+  assert.match(terminals, /const FEED_FAST_MS = 2000;/, "пока ленту видно — раз в 2 с");
+  assert.match(terminals, /if \(!feed \|\| document\.visibilityState !== "visible"\) return;/, "скрытое окно не спрашивает");
+  // Консоль от ленты не зависит: её кнопка недоступна только без консоли.
+  assert.match(terminals, /"data-view": "console", "aria-pressed": pressed\(v === "console"\), disabled: !c\.con\.id,/);
 });
 
 test("консоль в окне: отчёты фокуса и мыши не ввод человека и не повод спрашивать код", () => {
@@ -282,7 +395,7 @@ test("консоль в окне: отчёты фокуса и мыши не в�
   assert.match(terminals, /human \? withCode\(send, "terminal\.code_prompt"\) : send\(\)/, "код — только на нажатие или вставку человека");
 });
 
-test("разговоры чатов: какой чат показать и как подписать запись; во вкладке — чаты вместо строки роутера", () => {
+test("разговоры чатов: какой чат показать и как подписать запись; разговор — окном со страницы агента", () => {
   const chats = [
     { key: "dm-7", lastActivity: "2026-12-01T12:00:00.000Z" },
     { key: "grp-1", lastActivity: "2026-12-01T13:00:00.000Z" },
@@ -303,10 +416,9 @@ test("разговоры чатов: какой чат показать и ка�
     assert.equal(view.cls, cls, JSON.stringify(entry));
     assert.ok(ru.has(view.key), `подпись ${view.key} есть в словаре`);
   }
-  const terminals = read("web-panel/public/terminals.js");
-  assert.match(terminals, /Boolean\(item\?\.chatsOnly\) \|\| \(Boolean\(item\?\.perChat\) && \(views\.get\(item\.id\) \?\? "chats"\) === "chats"\)/, "у агента «сессия на чат» вкладка по умолчанию — чаты");
-  assert.match(terminals, /window\.ChatView\.create\(\{ agentId: item\.agentId \}\)/);
-  assert.match(terminals, /t\("chatview\.tab_console"\)/, "консоль роутера — по кнопке");
-  assert.match(read("web-panel/public/app.js"), /window\.ChatView\.openDialog\(/, "и из карточки «Чаты» — когда консоли в Windows Terminal");
+  // Разговор чата — окном «Смотреть разговор» со страницы агента; ящик внизу показывает
+  // работу чата лентой, без своего списка чатов.
+  assert.match(read("web-panel/public/app.js"), /window\.ChatView\.openDialog\(/, "разговор — из карточки «Чаты»");
+  assert.doesNotMatch(read("web-panel/public/terminals.js"), /ChatView/, "ящик не держит своих чатов");
   assert.match(read("web-panel/public/chatview.js"), /const POLL_MS = 2000;/);
 });

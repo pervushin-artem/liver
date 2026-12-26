@@ -254,5 +254,91 @@
     return { cls, key: hit[1] };
   }
 
-  root.AgentDash = { setTranslator, chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
+  // --- выбор агента и ящик «Работа агента» (app.js, terminals.js, activity.js) -------
+  // Выбранный агент — один на окно: его держит app.js, адрес обзора его помнит
+  // (#/?agent=<id>&chat=<ключ чата>), ящик внизу только читает (terminals.js, show()).
+  const AGENT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+  const CHAT_KEY = /^[A-Za-z0-9_-]{1,80}$/;
+  const decode = (s) => { try { return decodeURIComponent(String(s).replace(/\+/g, " ")); } catch { return ""; } };
+  /** Выбор из адреса: на обзоре — ?agent=&chat=, на странице агента — сам агент, на прочих — ничего. */
+  function selectionFromHash(hash) {
+    const [rawPath, query = ""] = String(hash ?? "").replace(/^#/, "").split("?");
+    const path = rawPath || "/";
+    if (path.startsWith("/agent/")) {
+      const agent = decode(path.slice(7));
+      return { agent: AGENT_ID.test(agent) ? agent : "", chat: "", page: true };
+    }
+    if (path !== "/") return { agent: "", chat: "" };
+    const params = new Map(query.split("&").filter(Boolean).map((pair) => {
+      const i = pair.indexOf("=");
+      return i < 0 ? [decode(pair), ""] : [decode(pair.slice(0, i)), decode(pair.slice(i + 1))];
+    }));
+    const agent = AGENT_ID.test(params.get("agent") ?? "") ? params.get("agent") : "";
+    const chat = agent && CHAT_KEY.test(params.get("chat") ?? "") ? params.get("chat") : "";
+    return { agent, chat };
+  }
+  /** Адрес обзора с выбором: #/?agent=<id>[&chat=<ключ>]; без выбора — #/. */
+  function selectionHash({ agent = "", chat = "" } = {}) {
+    if (!AGENT_ID.test(agent)) return "#/";
+    return `#/?agent=${encodeURIComponent(agent)}${CHAT_KEY.test(chat) ? `&chat=${encodeURIComponent(chat)}` : ""}`;
+  }
+
+  /**
+   * Консоль выбранного агента в ящике — по списку /api/terminals (agentId, perChat) — и
+   * почему её нет. agent: { id, perChat, alive }. Ответ: { id, reason, readOnly, router }:
+   * reason "" — консоль есть; per_chat — у «сессии на чат» печатать некуда (router — экран
+   * роутера, если он здесь); asleep — агент не запущен; outside_wt — открыт в Windows
+   * Terminal (только Windows); elsewhere — запущен не здесь; unsupported — консолей тут нет.
+   */
+  function drawerConsole(list, agent) {
+    const item = Array.from(list?.terminals ?? []).find((x) => x.agentId === agent?.id && x.kind !== "login" && x.kind !== "chats") ?? null;
+    if (agent?.perChat || item?.perChat) return { id: "", reason: "per_chat", readOnly: true, router: item?.id ?? "" };
+    // Codex на Linux и macOS — журнал моста в tmux: только смотреть.
+    if (item) return { id: item.id, reason: "", readOnly: item.kind === "codex" && Boolean(list?.platform) && list.platform !== "win32", router: "" };
+    if (!list?.supported) return { id: "", reason: "unsupported", readOnly: true, router: "" };
+    if (!agent?.alive) return { id: "", reason: "asleep", readOnly: true, router: "" };
+    if (list.platform === "win32" && list.mode !== "liver") return { id: "", reason: "outside_wt", readOnly: true, router: "" };
+    return { id: "", reason: "elsewhere", readOnly: true, router: "" };
+  }
+
+  /** Виды записей ленты (GET /api/agents/<id>/activity); подписи — activity.kind.<вид>. */
+  const ACTIVITY_KINDS = ["turn", "step", "in", "out", "error", "limit", "system"];
+  /**
+   * Записи ленты → строки: шаг (и всё, кроме самого хода) — под своим ходом, если ход уже
+   * показан; сбой и лимит — заметно. seen — ходы, показанные прежними опросами.
+   */
+  function activityRows(entries, seen = new Set()) {
+    return Array.from(entries ?? []).map((entry) => {
+      const kind = ACTIVITY_KINDS.includes(entry?.kind) ? entry.kind : "system";
+      const turn = entry?.turn === undefined || entry?.turn === null || entry?.turn === "" ? null : String(entry.turn);
+      if (kind === "turn" && turn !== null) seen.add(turn);
+      return {
+        id: entry?.id ?? null, time: entry?.time ?? "", kind, text: String(entry?.text ?? ""),
+        nested: kind !== "turn" && turn !== null && seen.has(turn), alert: kind === "error" || kind === "limit", label: `activity.kind.${kind}`,
+      };
+    });
+  }
+  /** Что из работы нужно владельцу: последний сбой или лимит последнего хода (новый ход его снимает). */
+  function activityAlert(entries) {
+    const list = Array.from(entries ?? []);
+    let start = 0;
+    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.kind === "turn") { start = i; break; }
+    for (let i = list.length - 1; i >= start; i--) if (list[i]?.kind === "error" || list[i]?.kind === "limit") return list[i];
+    return null;
+  }
+  /**
+   * Свёрнутая строка ящика: что сказать одной строкой. selected — выбран ли агент; alert —
+   * activityAlert; now — «сейчас» ленты; attention — агенты, что ждут владельца [{ id, name, hint }].
+   */
+  function drawerSummary({ selected = false, alert = null, now = null, attention = [] } = {}) {
+    if (selected && alert) return { tone: "alert", time: alert.time ?? "", text: String(alert.text ?? ""), action: "details" };
+    if (selected && now?.text) return { tone: "now", text: String(now.text), since: now.since ?? "" };
+    if (selected) return { tone: "quiet" };
+    const list = Array.from(attention ?? []);
+    if (list.length) return { tone: "attention", count: list.length, first: list[0], action: "show" };
+    return { tone: "pick" };
+  }
+
+  root.AgentDash = { setTranslator, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);

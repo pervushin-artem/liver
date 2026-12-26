@@ -80,9 +80,10 @@ svg { display: block; flex: none; }
 .wordmark { font-family: var(--font-mono); font-weight: 700; font-size: 16px; letter-spacing: .16em; line-height: 1; }
 .wordmark i { font-style: normal; color: var(--accent); letter-spacing: 0; }
 .brand-sub { font-weight: 500; font-size: 13px; color: var(--muted); padding-left: 10px; border-left: 1px solid var(--line); }
-/* Боковое меню: разделы со значками; внизу — «Настройки» и «Остановить». */
+/* Боковое меню: разделы со значками; внизу — «Настройки» и «Остановить». Во всю высоту окна:
+   ящик «Работа агента» стоит справа от меню и его не укорачивает. */
 .side {
-  position: fixed; top: var(--top-h); left: 0; bottom: var(--term-dock, 0px); z-index: 20; width: var(--side-w);
+  position: fixed; top: var(--top-h); left: 0; bottom: 0; z-index: 20; width: var(--side-w);
   display: flex; flex-direction: column; justify-content: space-between; gap: 12px; padding: 12px 10px;
   background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto;
 }
@@ -199,7 +200,7 @@ details summary:hover { color: var(--ink); }
 .inline { display: flex; gap: 8px; align-items: center; }
 .inline input { max-width: 440px; }
 
-/* Над полосой консолей (--term-dock — её высота, terminals.js) и поверх неё. */
+/* Над ящиком «Работа агента» (--term-dock — его высота, terminals.js) и поверх него. */
 .toast {
   position: fixed; bottom: calc(24px + var(--term-dock, 0px)); left: 50%; transform: translateX(-50%); z-index: 50;
   background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 8px; box-shadow: var(--shadow-lift); max-width: min(640px, 90vw); font-size: 13px;
@@ -291,6 +292,13 @@ details summary:hover { color: var(--ink); }
 .chat-list { display: grid; gap: 10px; margin-top: 12px; }
 .chat-item { border-top: 1px solid var(--line-soft); padding-top: 10px; }
 .row.al:hover { background: var(--accent-soft-2); }
+/* Выбранный агент — чёрная черта слева; та же черта — в начале строки ящика «Работа агента». */
+.agent-row.selected { background: var(--press); box-shadow: inset 3px 0 0 var(--ink); }
+.agent-row.selected:hover { background: #e6e6e1; }
+.row.al.selected { background: var(--accent-soft-2); }
+.chat-row.pickable { cursor: pointer; }
+.chat-row.pickable:hover { background: var(--hover); }
+.chat-row.selected { background: var(--press); box-shadow: inset 3px 0 0 var(--ink); }
 .hd { height: 30px; border-top: 0; font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .hd .acts { padding-right: 6px; }
 .nm { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; overflow: hidden; }
@@ -627,41 +635,97 @@ button.danger-solid { background: var(--accent); border-color: var(--accent); co
 button.danger-solid:hover { filter: brightness(.94); }
 .stop-path { display: block; margin: 4px 0 14px; padding: 8px 10px; font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 6px; }
 
-/* --- Консоли агентов внизу окна (terminals.js) ------------------------------------ */
+/* --- Ящик «Работа агента» внизу окна (terminals.js, activity.js) -------------------
+   Справа от бокового меню, во всю оставшуюся ширину: консоли нужна ширина. Свёрнут — одна
+   строка со сводкой; развёрнут — «Что происходит» или «Консоль» и строка ввода внизу. */
 body { padding-bottom: var(--term-dock, 0px); }
-.term-dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: flex; flex-direction: column;
-  height: var(--term-height, 300px); background: var(--surface); color: var(--ink); border-top: 1px solid var(--line); box-shadow: 0 -8px 24px -16px rgba(20, 21, 24, .22); }
+.term-dock { position: fixed; left: var(--side-w); right: 0; bottom: 0; z-index: 40; display: flex; flex-direction: column;
+  height: var(--term-height, 50vh); background: var(--surface); color: var(--ink); border-top: 1px solid var(--line); box-shadow: 0 -8px 24px -16px rgba(20, 21, 24, .22); }
 .term-dock[hidden] { display: none; }
-.term-dock.collapsed { height: 44px; }
-.term-dock.collapsed .term-body, .term-dock.collapsed .term-resize { display: none; }
-/* Высота тянется за верхний край — как панель терминала в VS Code. */
-.term-resize { height: 6px; margin-top: -4px; cursor: ns-resize; flex: none; position: relative; z-index: 1; }
-.term-resize:hover, .term-resize:active { background: var(--line-hover); }
-/* Полоса — как навигация в шапке: подпись-метка, вкладки с чертой под выбранной. */
-.term-bar { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px 0 16px; flex: none; overflow: hidden; border-bottom: 1px solid var(--line); font-size: 13px; }
+.term-dock.collapsed { height: 40px; }
+.term-dock.collapsed > :not(.term-bar) { display: none !important; }
+/* Высота тянется за верхний край; посередине — ручка-«таблетка». */
+.term-resize { position: absolute; top: -5px; left: 0; right: 0; height: 10px; cursor: ns-resize; z-index: 1; display: flex; justify-content: center; }
+.term-resize::before { content: ""; width: 40px; height: 8px; margin-top: 1px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line-strong);
+  background-image: linear-gradient(var(--line-hover), var(--line-hover)), linear-gradient(var(--line-hover), var(--line-hover));
+  background-size: 18px 1px; background-repeat: no-repeat; background-position: center 2px, center 4px; }
+.term-resize:hover::before, .term-resize:active::before { border-color: var(--line-hover); }
+.term-bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px 0 12px; flex: none; overflow: hidden; border-bottom: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
 .term-dock.collapsed .term-bar { border-bottom: 0; }
-.term-label { flex: none; white-space: nowrap; }
-/* Вкладки — отдельными «ярлыками» со своей рамкой; полоса листается вбок без полосы прокрутки. */
-.term-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-.term-tabs::-webkit-scrollbar { display: none; }
-.term-tab { flex: none; display: flex; align-items: center; height: 28px; max-width: 220px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-sm);
-  background: var(--surface-2); color: var(--ink-2); font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.term-tab:hover { color: var(--ink); border-color: var(--line-hover); }
-.term-tab.on { background: var(--ink); border-color: var(--ink); color: #fff; }
-.term-group { flex: none; display: flex; align-items: center; height: 28px; padding: 0 4px 0 10px; border-left: 1px solid var(--line); color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-.term-group:first-child { border-left: 0; padding-left: 2px; }
-.term-lock, .term-toggle { flex: none; height: 28px; }
-.term-lock { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); font-weight: 600; }
-.term-lock:hover { border-color: var(--accent); }
-.term-toggle { width: 28px; padding: 0; font-size: 13px; color: var(--muted); }
-.term-body { flex: 1; min-height: 0; padding: 8px 0 0 24px; background: #fafaf8; }
+.term-mark { flex: none; width: 3px; height: 20px; border-radius: 1px; background: var(--line-strong); }
+.term-mark.on { background: var(--ink); }
+.term-bar > svg { color: var(--ink-2); }
+.term-title { flex: 0 1 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
+.term-title b { color: var(--ink); font-weight: 650; }
+/* Свёрнутый: заголовок не сжимается раньше сводки, но не шире половины строки. */
+.term-dock.collapsed .term-title { flex: none; max-width: 50%; }
+.term-bar .seg { flex: none; padding: 2px; gap: 2px; }
+.term-bar .seg button { height: 26px; padding: 0 10px; font-size: 12.5px; }
+.term-bar .seg button:disabled { opacity: .45; cursor: not-allowed; }
+.term-chat { flex: 0 4 auto; height: 28px; min-width: 90px; max-width: 220px; padding: 0 6px; font-size: 12.5px; }
+.term-sum { display: inline-flex; align-items: center; gap: 10px; flex: 0 4 auto; min-width: 0; height: 28px; padding: 0 3px 0 12px; border-radius: 8px; font-size: 12.5px; overflow: hidden; }
+.term-sum.alert { background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent); font-weight: 600; }
+.term-sum.alert button { flex: none; height: 22px; padding: 0 8px; border-color: var(--accent); background: var(--surface); color: var(--accent); font-weight: 600; font-size: 12px; }
+.term-sum.alert button:hover { background: var(--accent); color: #fff; }
+.term-sum.now, .term-sum.quiet { gap: 6px; padding: 0 0 0 12px; border-left: 1px solid var(--line); border-radius: 0; color: var(--ink-2); }
+.term-sum-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.term-toggle { flex: none; height: 28px; gap: 6px; }
+.term-toggle svg { transform: rotate(180deg); }
+.term-dock:not(.collapsed) .term-toggle svg { transform: none; }
+/* «Что происходит»: время · что · подробности; шаги — под своим ходом, сбой и лимит — заметно. */
+.term-feed { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.act { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 8px; }
+.act-log { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
+.act-row { display: grid; grid-template-columns: 44px minmax(120px, 170px) minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
+.act-row:last-child { border-bottom: 0; }
+.act-row time { color: var(--muted); font-family: var(--font-mono); font-size: 11.5px; }
+.act-row b { font-weight: 650; font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-row.nested b, .act-row.act-now b { padding-left: 10px; color: var(--muted); font-weight: 600; }
+.act-tree { margin-right: 5px; color: var(--faint); font-weight: 400; }
+.act-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.act-row.nested .act-text { color: var(--ink-2); }
+.act-row.k-turn { padding-top: 10px; }
+.act-row.alert { margin: 2px -8px; padding: 7px 8px; border-radius: 6px; border-bottom-color: transparent; background: var(--accent-soft); }
+.act-row.alert b, .act-row.alert .act-text { color: var(--accent); font-weight: 600; }
+.act-now .act-text { color: var(--ink); font-weight: 650; }
+.act-dots { color: var(--muted); letter-spacing: .08em; font-weight: 400; }
+.act-note { margin: 12px 0 4px; }
+.act-note:empty { display: none; }
+/* «Консоль»: экран агента (xterm). */
+.term-body { flex: 1; min-height: 0; padding: 8px 0 0 16px; background: #fafaf8; }
 .term-body .xterm { height: 100%; }
 .term-body .xterm-viewport { background: #fafaf8 !important; }
-.term-empty { padding: 14px 0; color: var(--muted); font-size: 12.5px; }
-/* Разговоры чатов агента в режиме «сессия на чат» (chatview.js): слева чаты, справа разговор. */
-.term-view { flex: none; }
-.term-body.chats { padding: 0; background: var(--surface); }
-.term-view button { height: 22px; padding: 0 10px; font-size: 12px; }
+.term-empty { flex: 1; margin: 0; padding: 16px 18px; color: var(--muted); font-size: 12.5px; }
+/* Строка внизу: «Сказать агенту», замок печати под кодом или почему печатать некуда. */
+.term-foot { flex: none; padding: 8px 14px 10px; border-top: 1px solid var(--line); background: var(--surface); }
+.term-say { display: flex; align-items: center; gap: 10px; }
+.term-say-input { flex: 1; min-width: 0; height: 34px; }
+.term-say button { height: 34px; padding: 0 16px; }
+.term-say .hint { white-space: nowrap; }
+.term-info, .term-lock-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 12.5px; color: var(--ink-2); }
+.term-info > span, .term-lock-row > span { flex: 1; min-width: 0; }
+.term-lock-row { padding: 9px 12px; }
+.term-lock-row b { color: var(--ink); font-weight: 650; }
+.term-lock-row > svg { color: var(--ink-2); }
+.term-lock-row button { height: 32px; padding: 0 14px; }
+button.linkish { flex: none; height: auto; padding: 0; border: 0; border-radius: 0; background: none; color: var(--ink); font-size: 12.5px; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
+button.linkish:hover { color: var(--accent); }
+@media (max-width: 960px) and (min-width: 721px) { .term-bar .term-sizes, .term-say .hint { display: none; } }
+/* Телефон: ящик — во всю ширину; развёрнутый — лист во весь экран. */
+@media (max-width: 720px) {
+  .term-dock { left: 0; }
+  .term-dock:not(.collapsed) { top: 0; height: auto; z-index: 55; }
+  .term-resize, .term-bar .term-sizes, .term-bar > svg, .term-say .hint, .term-dock.collapsed .term-pre { display: none; }
+  .term-dock.collapsed .term-title { max-width: 40%; }
+  .term-dock:not(.collapsed) .term-bar { flex-wrap: wrap; height: auto; min-height: 44px; padding: 6px 10px; row-gap: 6px; }
+  .term-dock:not(.collapsed) .term-bar .grow { display: none; }
+  .term-dock:not(.collapsed) .term-toggle { margin-left: auto; }
+  .act-row { grid-template-columns: 40px minmax(0, 1fr); row-gap: 2px; }
+  .act-row .act-text { grid-column: 1 / -1; }
+  .act-row.nested .act-text { padding-left: 10px; }
+}
+
+/* Разговоры чатов агента в режиме «сессия на чат» (chatview.js, окно «Смотреть разговор»): слева чаты, справа разговор. */
 .chatview { display: grid; grid-template-columns: minmax(180px, 240px) 1fr; height: 100%; min-height: 0; background: var(--surface); }
 .chatview-side { overflow: auto; border-right: 1px solid var(--line); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .chatview-chat { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; height: auto; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink); text-align: left; font-size: 12.5px; }

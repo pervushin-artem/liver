@@ -1,45 +1,53 @@
-// Консоли агентов внизу окна Liver — как терминал в VS Code: вкладка на каждого агента с
-// консолью, экран и ввод. Консоли держит не окно: закрытое окно агентов не останавливает.
-// Опирается на app.js (api, withCode, askCode, h, t, toast, i18nReady) и xterm.js (window.Terminal, FitAddon).
-// Подписи — только из словаря: полоса рисуется и опрос начинается, когда он загружен.
+// Ящик «Работа агента» внизу окна Liver: что делает ВЫБРАННЫЙ агент. Своего выбора у ящика
+// нет — ни вкладок, ни списка агентов: агента выбирает app.js (щелчок по строке обзора,
+// адрес #/?agent=<id>&chat=<ключ>), а ящик только показывает его — LiverDock.show(id, { chat }).
+// Два вида: «Что происходит» (лента словами, activity.js) и «Консоль» (экран агента и ввод,
+// xterm). Внизу — «Сказать агенту» и замок печати под кодом. Консоли держит не окно:
+// закрытое окно агентов не останавливает.
+// Опирается на app.js (api, withCode, askCode, h, t, icon, toast, state, fleet, fleetAgent,
+// isAlive, chatTitle, statusBadge, sinceText, clock, i18nReady, LiverSelection), dash.js
+// (AgentDash.drawerConsole, drawerSummary, activityAlert), activity.js и xterm.js.
+// Подписи — только из словаря: ящик рисуется и опрос начинается, когда он загружен.
 "use strict";
 
 (() => {
   const POLL_MS = 4000;
-  const HEIGHT_KEY = "liver.terminals.height";
-  const OPEN_KEY = "liver.terminals.open";
-  const TAB_KEY = "liver.terminals.tab";
-  const MIN_HEIGHT = 140;
-  const COLLAPSED_HEIGHT = 44;   // .term-dock.collapsed в style.css
+  // Лента: пока её видно — раз в 2 с; свёрнутой строке хватает раза в 10 с.
+  const FEED_FAST_MS = 2000;
+  const FEED_SLOW_MS = 10_000;
+  const OPEN_KEY = "liver.drawer.open";
+  const SIZE_KEY = "liver.drawer.size";   // low | half | full | высота в px (ручка)
+  const VIEW_KEY = "liver.drawer.view";   // activity | console
+  const MIN_HEIGHT = 160;
+  const COLLAPSED_HEIGHT = 40;   // .term-dock.collapsed в style.css
+  const SIZES = ["low", "half", "full"];
 
   const dock = document.getElementById("term-dock");
   if (!dock || typeof window.Terminal !== "function") return;
 
-  let list = { mode: "terminal", supported: false, terminals: [], typing: true };
-  let active = localStorage.getItem(TAB_KEY) || "";
-  let open = localStorage.getItem(OPEN_KEY) !== "0";
-  let height = Math.max(MIN_HEIGHT, Number(localStorage.getItem(HEIGHT_KEY)) || 300);
-  let term = null, fit = null, stream = null, streamFor = "";
+  let list = { mode: "terminal", supported: false, platform: "", terminals: [], typing: true };
   let typing = true;
-  // Агент Claude в режиме «сессия на чат» (item.perChat): в консоли — только строка роутера,
-  // поэтому вкладка по умолчанию показывает его чаты и их разговоры (chatview.js), а консоль —
-  // по кнопке «Консоль». Выбор — на вкладку, до перезагрузки страницы.
-  const views = new Map();
-  let chats = null, chatsFor = "";
+  let ready = false;
+  // По умолчанию ящик свёрнут; разворачивает его только человек.
+  let open = localStorage.getItem(OPEN_KEY) === "1";
+  let size = localStorage.getItem(SIZE_KEY) || "half";
+  let view = localStorage.getItem(VIEW_KEY) === "console" ? "console" : "activity";
+  let sel = { agent: "", chat: "" };
+  // Консоль без агента — вход в Claude на Linux и macOS (liver:open-terminal): свой заголовок.
+  let special = "";
+  // «Сессия на чат»: служебная консоль роутера — только по ссылке, для поддержки.
+  let routerShown = false;
+  let feed = null, feedKey = "";
+  let term = null, fit = null, stream = null, streamFor = "";
 
-  const bar = h("div", { class: "term-bar" });
-  // Вкладки — своей полосой: она листается вбок (колесом тоже), а шапка дока остаётся
-  // одной высоты — без вертикальной прокрутки и сужения (жалоба владельца 04.12.2026).
-  const tabsEl = h("div", { class: "term-tabs", role: "tablist" });
-  tabsEl.addEventListener("wheel", (e) => {
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-    tabsEl.scrollLeft += e.deltaY;
-    e.preventDefault();
-  }, { passive: false });
-  const body = h("div", { class: "term-body" });
-  const empty = h("p", { class: "term-empty muted" });
+  // Элементы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
   const handle = h("div", { class: "term-resize", role: "separator", "aria-orientation": "horizontal" });
-  dock.append(handle, bar, body);
+  const bar = h("div", { class: "term-bar" });
+  const feedBox = h("div", { class: "term-feed" });
+  const body = h("div", { class: "term-body" });
+  const note = h("p", { class: "term-empty muted" });
+  const foot = h("div", { class: "term-foot" });
+  dock.append(handle, bar, feedBox, body, note, foot);
 
   // --- xterm ----------------------------------------------------------------------
   // Стили xterm ставит своими элементами <style>: им нужен nonce страницы (CSP, server.mjs).
@@ -125,7 +133,7 @@
   const HUMAN_MS = 1500;
   let pending = "", sending = false, pendingHuman = false, lastHuman = 0;
   function queueInput(data, human) {
-    if (!streamFor) return;
+    if (!streamFor || consoleReadOnly()) return;
     pending += data;
     pendingHuman ||= human;
     if (!sending) flush();
@@ -141,7 +149,7 @@
         const send = () => api("POST", `/api/terminals/${encodeURIComponent(id)}/input`, { data: chunk });
         try {
           await (human ? withCode(send, "terminal.code_prompt") : send());
-          if (!typing) { typing = true; paintBar(); }   // код введён — замок снят
+          if (!typing) { typing = true; paint(); }   // код введён — замок снят
         } catch (error) {
           pending = "";
           if (!human && error.needs === "code") continue;
@@ -151,6 +159,28 @@
     } finally { sending = false; }
   }
 
+  // «Сказать агенту»: текст и Enter — тем же входом консоли и под тем же кодом. Enter — отдельно
+  // и чуть позже: быстрый поток с переводом строки TUI принял бы за вставку многострочного текста.
+  async function say(text, button) {
+    const id = currentConsoleId();
+    if (!id || !text.trim()) return false;
+    const send = (data) => api("POST", `/api/terminals/${encodeURIComponent(id)}/input`, { data });
+    if (button) button.disabled = true;
+    try {
+      await withCode(() => send(text), "terminal.code_prompt");
+      await new Promise((r) => setTimeout(r, 200));
+      await send("\r");
+      if (!typing) typing = true;
+      return true;
+    } catch (error) {
+      toast(error.message, true);
+      return false;
+    } finally {
+      if (button) button.disabled = false;
+      paint();
+    }
+  }
+
   // --- поток экрана ------------------------------------------------------------------
   const decode = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
@@ -158,7 +188,7 @@
     stream?.abort();
     stream = null;
     streamFor = "";
-    // Напечатанное в прежнюю вкладку и ещё не отправленное — не в новую; размер новой
+    // Напечатанное в прежнюю консоль и ещё не отправленное — не в новую; размер новой
     // консоли (после перезапуска агента — снова 120x30) задаётся заново.
     pending = "";
     pendingHuman = false;
@@ -205,7 +235,7 @@
       term.reset();
       term.write(message.data);
       // Пустой экран не должен выглядеть белым полем: агент ещё ничего не вывел.
-      if (!String(message.data ?? "").trim()) term.write(`[90m${t("terminal.blank")}[0m`);
+      if (!String(message.data ?? "").trim()) term.write(`[90m${t("terminal.blank")}[0m`);
       sendSize();
     } else if (message.type === "out") {
       term.write(decode(message.data));
@@ -218,7 +248,7 @@
   // --- размер: окно задаёт размер консоли, пока на неё смотрит -----------------------
   let sizeTimer = null, lastSize = "";
   function sendSize() {
-    if (!term || !fit || !open || !streamFor) return;
+    if (!term || !fit || !open || !streamFor || body.hidden) return;
     try { fit.fit(); } catch { return; }
     const size = `${streamFor}:${term.cols}x${term.rows}`;
     if (size === lastSize) return;
@@ -230,77 +260,237 @@
   }
   new ResizeObserver(() => sendSize()).observe(body);
 
-  // --- высота и сворачивание --------------------------------------------------------
+  // --- высота: «Пониже», «Половина», «Весь экран» или своя — ручкой ---------------------
+  const topHeight = () => document.querySelector(".top")?.offsetHeight || 52;
+  function heightPx() {
+    const max = Math.max(MIN_HEIGHT, window.innerHeight - topHeight());
+    if (size === "low") return Math.min(max, Math.max(MIN_HEIGHT, Math.round(window.innerHeight * 0.3)));
+    if (size === "half") return Math.min(max, Math.max(MIN_HEIGHT, Math.round(window.innerHeight * 0.5)));
+    if (size === "full") return max;
+    return Math.min(max, Math.max(MIN_HEIGHT, Number(size) || 300));
+  }
   function applyLayout() {
     dock.classList.toggle("collapsed", !open);
-    dock.style.setProperty("--term-height", `${height}px`);
-    document.body.style.setProperty("--term-dock", dock.hidden ? "0px" : open ? `${height}px` : `${COLLAPSED_HEIGHT}px`);
+    const px = heightPx();
+    dock.style.setProperty("--term-height", `${px}px`);
+    document.body.style.setProperty("--term-dock", dock.hidden ? "0px" : open ? `${px}px` : `${COLLAPSED_HEIGHT}px`);
   }
+  window.addEventListener("resize", () => applyLayout());
   handle.addEventListener("pointerdown", (e) => {
     if (!open) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
-    const startY = e.clientY, startH = height;
-    const move = (ev) => { height = Math.min(Math.max(MIN_HEIGHT, startH + startY - ev.clientY), Math.round(window.innerHeight * 0.85)); applyLayout(); };
-    const up = () => { handle.removeEventListener("pointermove", move); localStorage.setItem(HEIGHT_KEY, String(height)); sendSize(); };
+    const startY = e.clientY, startH = heightPx();
+    const move = (ev) => { size = String(Math.round(startH + startY - ev.clientY)); applyLayout(); paintBar(); };
+    const up = () => { handle.removeEventListener("pointermove", move); size = String(heightPx()); localStorage.setItem(SIZE_KEY, size); sendSize(); };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up, { once: true });
   });
 
-  // --- вкладки ----------------------------------------------------------------------
-  function select(id) {
-    active = id;
-    localStorage.setItem(TAB_KEY, id);
-    if (!open) { open = true; localStorage.setItem(OPEN_KEY, "1"); }
-    paintBar();
-    applyLayout();
-    applyView();
+  function setOpen(value) {
+    open = value;
+    localStorage.setItem(OPEN_KEY, open ? "1" : "0");
+    paint();
+  }
+  function setView(value) {
+    view = value;
+    if (value === "activity") routerShown = false;
+    localStorage.setItem(VIEW_KEY, view);
+    paint();
+    if (value === "console") sendSize();
+  }
+  function setSize(value) {
+    size = value;
+    localStorage.setItem(SIZE_KEY, size);
+    paint();
+    sendSize();
   }
 
-  // --- чаты или консоль ---------------------------------------------------------------
-  const activeItem = () => list.terminals.find((x) => x.id === active) ?? null;
-  function chatsShown() {
-    const item = activeItem();
-    // chatsOnly — вкладка без консоли (агент работает без неё): только чаты.
-    return Boolean(item?.chatsOnly) || (Boolean(item?.perChat) && (views.get(item.id) ?? "chats") === "chats");
+  // --- что показано: выбранный агент, его консоль и почему её нет ----------------------
+  function agentInfo(id) {
+    const agent = (typeof state === "object" && state?.agents || []).find((a) => a.id === id);
+    if (!agent) return null;
+    const entry = fleetAgent(agent.key);
+    return { id, name: agent.purpose || id, perChat: agent.engine !== "codex" && agent.chatRouting?.mode === "per-chat", alive: isAlive(entry), entry };
   }
-  function unmountChats() {
-    chats?.stop();
-    chats?.el.remove();
-    chats = null;
-    chatsFor = "";
-    body.classList.remove("chats");
-  }
-  /** Показать на вкладке то, что выбрано: разговоры чатов или экран консоли. */
-  function applyView() {
-    if (!open || !active) { chats?.stop(); return; }
-    if (chatsShown()) {
-      const item = activeItem();
-      closeStream();
-      if (term?.element) term.element.hidden = true;
-      if (chatsFor !== item.id) {
-        unmountChats();
-        chats = window.ChatView.create({ agentId: item.agentId });
-        chatsFor = item.id;
-        body.append(chats.el);
-      }
-      body.classList.add("chats");
-      chats.start();
-    } else {
-      unmountChats();
-      if (term?.element) term.element.hidden = false;
-      if (streamFor !== active) openStream(active);
+  /** Что в ящике сейчас: { special } — консоль входа, { info, con } — агент, {} — никто не выбран. */
+  function current() {
+    if (special) {
+      const item = list.terminals.find((x) => x.id === special);
+      if (item) return { special: item };
+      special = "";
     }
+    const info = sel.agent ? agentInfo(sel.agent) : null;
+    if (!info) return {};
+    return { info, con: window.AgentDash.drawerConsole(list, info) };
   }
-  function setView(mode) {
-    views.set(active, mode);
-    paintBar();
-    applyView();
-    if (mode === "console") sendSize();
+  function currentConsoleId() {
+    const c = current();
+    if (c.special) return c.special.id;
+    if (!c.info) return "";
+    return c.con.id || (routerShown ? c.con.router : "");
+  }
+  function consoleReadOnly() {
+    const c = current();
+    return Boolean(c.info && (c.con.readOnly || !c.con.id));
+  }
+  function shownView(c) {
+    if (c.special) return "console";
+    return view === "console" && currentConsoleId() ? "console" : "activity";
   }
 
-  /** Имя агента без движка и модели: «Художник — Codex gpt-5.6» → «Художник»; целиком — в подсказке. */
-  const tabName = (title) => String(title ?? "").split(" — ")[0];
+  // --- лента выбранного агента ---------------------------------------------------------
+  function syncFeed(c) {
+    const key = c.info ? `${c.info.id}|${sel.chat}` : "";
+    if (key === feedKey) return;
+    feed?.destroy();
+    feed = null;
+    feedKey = key;
+    if (!key) { feedBox.replaceChildren(); return; }
+    feed = window.AgentActivity.create({ agentId: c.info.id, chat: sel.chat, onUpdate: () => paintBar() });
+    feedBox.replaceChildren(feed.el);
+    feed.poll();
+  }
+  setInterval(() => {
+    if (!feed || document.visibilityState !== "visible") return;
+    const fast = open && shownView(current()) === "activity";
+    if (Date.now() - feed.lastPoll >= (fast ? FEED_FAST_MS : FEED_SLOW_MS) - 50) feed.poll();
+  }, FEED_FAST_MS);
+
+  // --- рисование ----------------------------------------------------------------------
+  const pressed = (on) => (on ? "true" : "false");
+  const reasonText = (con) => (con.reason === "outside_wt" ? t("terminal.mode_outside_wt") : t(`drawer.console_${con.reason}`));
+  const chatName = (chat) => (chat.owner ? t("chatview.owner_dm") : chatTitle(chat));
+
+  function summaryEl(c) {
+    const attention = c.info || c.special ? [] : (window.LiverSelection?.attention() ?? []);
+    const s = window.AgentDash.drawerSummary({
+      selected: Boolean(c.info), alert: feed ? window.AgentDash.activityAlert(feed.entries) : null, now: feed?.now ?? null, attention,
+    });
+    if (s.tone === "alert") {
+      const time = s.time && Number.isFinite(Date.parse(s.time)) ? `${clock(s.time)} ` : "";
+      return h("span", { class: "term-sum alert", title: s.text }, h("span", { class: "term-sum-text" }, `${time}${s.text}`),
+        h("button", { type: "button", class: "small", "data-act": "details", onclick: () => { view = "activity"; localStorage.setItem(VIEW_KEY, view); setOpen(true); } }, t("drawer.details")));
+    }
+    if (s.tone === "now") return h("span", { class: "term-sum now", title: s.text }, h("span", { class: "act-dots", "aria-hidden": "true" }, "•••"), " ", h("span", { class: "term-sum-text" }, s.text));
+    if (s.tone === "quiet") {
+      const entry = c.info.entry;
+      return entry ? h("span", { class: "term-sum quiet" }, statusBadge(entry), " ", h("span", { class: "dim" }, sinceText(entry))) : null;
+    }
+    if (s.tone === "attention") {
+      const text = `${t("drawer.waiting", { count: s.count })}: ${s.first.name}${s.first.hint ? ` — ${s.first.hint}` : ""}`;
+      return h("span", { class: "term-sum alert", title: text }, h("span", { class: "term-sum-text" }, text),
+        h("button", { type: "button", class: "small", "data-act": "show", onclick: () => { window.LiverSelection?.select(s.first.id); setOpen(true); } }, t("drawer.show")));
+    }
+    return null;
+  }
+
+  // Чаты агента «сессия на чат» — те же строки, что под агентом в таблице (снимок службы).
+  const chatsOf = (c) => (c.info?.perChat && Array.isArray(c.info.entry?.chats) ? c.info.entry.chats : []);
+  // Выбор чата в шапке — только у «сессии на чат» и только до карточки агента: там он
+  // переедет в «Переписку». Ящик и тогда будет только читать чат из выбора.
+  function chatSelect(c) {
+    const chats = chatsOf(c);
+    if (!chats.length) return null;
+    return h("select", { class: "sel term-chat", "aria-label": t("drawer.chat"), onchange: (e) => window.LiverSelection?.select(c.info.id, { chat: e.target.value }) },
+      h("option", { value: "", selected: !sel.chat }, t("drawer.all_chats")),
+      chats.map((chat) => h("option", { value: chat.key, selected: chat.key === sel.chat }, chatName(chat))));
+  }
+
+  let barSig = "";
+  function paintBar() {
+    if (!ready) return;
+    const c = current();
+    const v = shownView(c);
+    handle.setAttribute("aria-label", t("drawer.resize"));
+    const chats = chatsOf(c);
+    const chat = c.info && sel.chat ? chats.find((x) => x.key === sel.chat) : null;
+    const summary = open ? null : summaryEl(c);
+    // Перерисовка — только когда изменилось видимое: открытый выбор чата не захлопывается.
+    const sig = JSON.stringify([open, v, size, c.special?.id, c.info?.id, c.info?.name, c.con?.id, c.con?.reason, routerShown, sel.chat, chats.map((x) => x.key + chatName(x)), summary?.textContent ?? "", typing]);
+    if (sig === barSig) return;
+    barSig = sig;
+    const title = c.special
+      ? h("span", { class: "term-title" }, h("b", {}, c.special.title))
+      : c.info
+        ? h("span", { class: "term-title" }, h("span", { class: "term-pre" }, `${t("drawer.title")}: `), h("b", {}, c.info.name), chat && !open ? h("b", {}, ` · ${chatName(chat)}`) : null)
+        : h("span", { class: "term-title" }, h("b", {}, t("drawer.title")), h("span", { class: "dim" }, ` — ${t("drawer.pick")}`));
+    const views = open && c.info ? h("span", { class: "seg term-view", role: "group", "aria-label": t("drawer.view") },
+      h("button", { type: "button", class: "small", "data-view": "activity", "aria-pressed": pressed(v === "activity"), onclick: () => setView("activity") }, t("drawer.view_activity")),
+      h("button", { type: "button", class: "small", "data-view": "console", "aria-pressed": pressed(v === "console"), disabled: !c.con.id,
+        title: c.con.id ? null : reasonText(c.con), onclick: () => setView("console") }, t("drawer.view_console"))) : null;
+    const sizes = open ? h("span", { class: "seg term-sizes", role: "group", "aria-label": t("drawer.height") },
+      SIZES.map((value) => h("button", { type: "button", class: "small", "data-size": value, "aria-pressed": pressed(size === value), onclick: () => setSize(value) }, t(`drawer.size_${value}`)))) : null;
+    const toggle = h("button", { type: "button", class: "small term-toggle", "data-act": "toggle", "aria-expanded": pressed(open), onclick: () => setOpen(!open) },
+      icon("chevron", 14), t(open ? "drawer.collapse" : "drawer.expand"));
+    bar.replaceChildren(...[
+      h("span", { class: `term-mark${c.info || c.special ? " on" : ""}`, "aria-hidden": "true" }), icon("terminal", 15), title,
+      open ? chatSelect(c) : null, views, summary, h("span", { class: "grow" }), sizes, toggle,
+    ].filter(Boolean));
+  }
+
+  let footSig = "";
+  function paintFoot(c, v) {
+    const consoleId = currentConsoleId();
+    let mode = "";
+    if (!open) mode = "";
+    else if (c.info && c.con.reason === "per_chat") mode = "per_chat";
+    else if (c.info && c.con.readOnly && c.con.id) mode = "read_only";
+    else if (c.info && !c.con.id) mode = "no_console";
+    else if (consoleId && !typing) mode = "locked";
+    else if (consoleId) mode = "say";
+    const sig = `${mode}|${c.con?.reason ?? ""}|${c.con?.router ?? ""}|${v}|${list.platform}`;
+    if (sig === footSig) return;
+    footSig = sig;
+    foot.hidden = !mode;
+    if (mode === "per_chat") {
+      foot.replaceChildren(h("div", { class: "term-info" }, h("span", {}, t("drawer.per_chat")),
+        c.con.router && v !== "console" ? h("button", { type: "button", class: "linkish", onclick: () => { routerShown = true; setView("console"); } }, t("drawer.router_console")) : null));
+    } else if (mode === "read_only") {
+      foot.replaceChildren(h("div", { class: "term-info" }, h("span", {}, t("drawer.read_only"))));
+    } else if (mode === "no_console") {
+      foot.replaceChildren(h("div", { class: "term-info" }, h("span", {}, reasonText(c.con))));
+    } else if (mode === "locked") {
+      // Печать под кодом — объяснение и кнопка у самого места ввода.
+      const button = h("button", { type: "button", class: "small primary", "data-act": "code", onclick: (e) => unlockTyping(e.currentTarget) }, t("drawer.enter_code"));
+      foot.replaceChildren(h("div", { class: "term-lock-row" }, icon("lock", 15),
+        h("span", {}, h("b", {}, t("drawer.locked_title")), " ", t("drawer.locked_text")), button));
+    } else if (mode === "say") {
+      const input = h("input", { type: "text", class: "term-say-input", autocomplete: "off", spellcheck: "false", "aria-label": t("drawer.say_label"), placeholder: t("drawer.say_placeholder") });
+      const send = h("button", { type: "submit", class: "small primary" }, t("drawer.say_send"));
+      foot.replaceChildren(h("form", { class: "term-say", onsubmit: async (e) => {
+        e.preventDefault();
+        if (await say(input.value, send)) input.value = "";
+        input.focus();
+      } }, input, send, h("span", { class: "hint" }, t("drawer.say_hint"))));
+    } else foot.replaceChildren();
+  }
+
+  /** Показать то, что выбрано: ленту или экран консоли, строку ввода, высоту. */
+  function paint() {
+    if (!ready) return;
+    const c = current();
+    const v = shownView(c);
+    // Ящик есть, когда есть агенты (или консоль входа): новичку без агентов он не нужен.
+    const hasAgents = Boolean(typeof state === "object" && state?.agents?.length);
+    dock.hidden = !(hasAgents || c.special);
+    syncFeed(c);
+    paintBar();
+    paintFoot(c, v);
+    applyLayout();
+    const showConsole = open && !dock.hidden && v === "console";
+    const showFeed = open && !dock.hidden && v === "activity" && Boolean(c.info);
+    feedBox.hidden = !showFeed;
+    body.hidden = !showConsole;
+    note.hidden = !(open && !c.info && !c.special);
+    note.textContent = note.hidden ? "" : t("drawer.pick_long");
+    if (showConsole) {
+      const id = currentConsoleId();
+      if (streamFor !== id) openStream(id);
+      if (term?.element) term.element.hidden = false;
+      sendSize();
+    } else if (streamFor) closeStream();
+  }
 
   async function unlockTyping(button) {
     button.disabled = true;
@@ -309,74 +499,11 @@
       if (!code) return;
       await api("POST", "/api/elevate", { code: code.trim() });
       typing = true;
-      paintBar();
-      term?.focus();
+      paint();
+      if (shownView(current()) === "console") term?.focus();
+      else foot.querySelector("input")?.focus();
     } catch (error) { toast(error.message, true); }
     finally { button.disabled = false; }
-  }
-
-  // Вкладка, к которой полоса уже прокручена: перерисовка раз в секунду не должна сбрасывать
-  // прокрутку, которую сделал человек, — к выбранной вкладке листаем только при её смене.
-  let scrolledTo = null;
-  function paintBar() {
-    tabsEl.setAttribute("aria-label", t("terminal.title"));
-    handle.setAttribute("aria-label", t("terminal.resize"));
-    const keepScroll = tabsEl.scrollLeft;
-    // Агенты разных проектов — отдельными группами с коротким названием проекта перед каждой:
-    // так видно, чей агент, без названия проекта на каждой вкладке.
-    const groups = [];
-    for (const item of list.terminals) {
-      const key = item.project ?? "";
-      let group = groups.find((g) => g.key === key);
-      if (!group) groups.push(group = { key, name: item.projectName ?? "", order: item.projectOrder ?? Infinity, items: [] });
-      group.items.push(item);
-    }
-    groups.sort((a, b) => a.order - b.order);
-    const labelled = groups.length > 1;
-    tabsEl.replaceChildren(...groups.flatMap((group) => [
-      ...(labelled ? [h("span", { class: "term-group", role: "presentation" }, group.name || t("terminal.no_project"))] : []),
-      ...group.items.map((item) => h("button", {
-        class: `term-tab${item.id === active ? " on" : ""}`, type: "button", role: "tab", "aria-selected": item.id === active ? "true" : "false",
-        title: item.projectName ? `${item.title} · ${item.projectName}` : item.title, onclick: () => select(item.id),
-      }, tabName(item.title))),
-    ]));
-    const showActive = scrolledTo !== active;
-    // Печать под кодом — кнопка: нажали, ввели код — можно печатать 30 минут.
-    const lock = !typing && list.terminals.length
-      ? h("button", { class: "small term-lock", type: "button", title: t("terminal.typing_locked_title"), onclick: (e) => unlockTyping(e.currentTarget) },
-        h("span", { "aria-hidden": "true" }, "🔒"), t("terminal.typing_locked"))
-      : null;
-    const toggle = h("button", { class: "small term-toggle", type: "button", "aria-expanded": open ? "true" : "false", title: t(open ? "terminal.collapse" : "terminal.expand"),
-      "aria-label": t(open ? "terminal.collapse" : "terminal.expand"),
-      onclick: () => {
-        open = !open;
-        localStorage.setItem(OPEN_KEY, open ? "1" : "0");
-        paintBar(); applyLayout();
-        applyView();
-        if (open && !chatsShown()) sendSize();
-      } }, open ? "▾" : "▴");
-    // Чаты или консоль — у агента в режиме «сессия на чат».
-    const mode = activeItem()?.perChat && !activeItem()?.chatsOnly ? (views.get(active) ?? "chats") : "";
-    const viewSwitch = mode ? h("span", { class: "seg term-view", role: "group" },
-      [["chats", t("chatview.tab_chats")], ["console", t("chatview.tab_console")]].map(([value, label]) => h("button", {
-        type: "button", class: "small", "aria-pressed": value === mode ? "true" : "false", onclick: () => { if (value !== mode) setView(value); },
-      }, label))) : null;
-    bar.replaceChildren(...[h("span", { class: "lbl term-label" }, t("terminal.title")), tabsEl, viewSwitch, lock, toggle].filter(Boolean));
-    tabsEl.scrollLeft = keepScroll;
-    if (showActive) {
-      tabsEl.querySelector(".term-tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-      scrolledTo = active;
-    }
-    if (list.terminals.length) {
-      empty.remove();
-      if (term?.element) term.element.hidden = chatsShown();
-    } else {
-      closeStream();
-      unmountChats();
-      empty.textContent = t(!list.supported ? "terminal.unsupported" : "terminal.none");
-      if (term?.element) term.element.hidden = true;
-      body.append(empty);
-    }
   }
 
   async function poll() {
@@ -384,26 +511,31 @@
       list = await api("GET", "/api/terminals");
     } catch { return; }
     typing = Boolean(list.typing);
-    // Полоса видна, когда агенты открываются здесь или здесь есть консоли. Где открывать
-    // агентов (Windows Terminal или Liver), выбирается в «Настройках».
-    const show = list.mode === "liver" || list.terminals.length > 0;
-    dock.hidden = !show;
-    if (!show) { closeStream(); unmountChats(); applyLayout(); return; }
     if (!list.terminals.length) lastSize = "";
-    if (!list.terminals.some((x) => x.id === active)) active = list.terminals[0]?.id ?? "";
-    paintBar();
-    applyLayout();
-    applyView();
+    paint();
   }
 
+  /** Единственный вход выбора: агент (и чат) из app.js. Ящик от выбора не разворачивается. */
+  function show(agentId, { chat = "" } = {}) {
+    const agent = String(agentId ?? "");
+    if (agent && agent !== sel.agent) { special = ""; routerShown = false; }
+    sel = { agent, chat: agent ? String(chat ?? "") : "" };
+    paint();
+  }
+  window.LiverDock = { show };
+
   applyLayout();
-  // Страница просит показать консоль (вход в Claude на Linux и macOS): открыть её вкладку.
+  // Страница просит показать консоль без агента (вход в Claude на Linux и macOS): ящик
+  // разворачивается на неё со своим заголовком.
   window.addEventListener("liver:open-terminal", async (event) => {
     await poll();
-    if (list.terminals.some((item) => item.id === event.detail)) select(event.detail);
+    if (!list.terminals.some((item) => item.id === event.detail)) return;
+    special = event.detail;
+    setOpen(true);
   });
 
   i18nReady.then(() => {
+    ready = true;
     poll();
     setInterval(poll, POLL_MS);
   });

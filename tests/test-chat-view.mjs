@@ -243,14 +243,15 @@ test("сервер: чаты и разговор — за входом, ключ
     }
     assert.equal((await s.get("/api/agents/nobody/chats")).status, 404);
 
-    // Работающий агент «сессия на чат» без консоли в окне — вкладка только с чатами.
+    // Работающий агент «сессия на чат» без консоли в окне: отдельной «вкладки с чатами» больше
+    // нет — ящик «Работа агента» показывает его работу лентой, консоль у него недоступна.
     const switched = await s.send("PATCH", "/api/agents/helper", { chatRouting: { mode: "per-chat" }, confirmModeSwitch: true });
     assert.equal(switched.status, 200, switched.text);
     mkdirSync(dirname(statusPath(env)), { recursive: true });
     writeFileSync(statusPath(env), JSON.stringify({ writtenAt: new Date().toISOString(), supervisor: { pid: process.pid },
       agents: [{ key: "claude:helper", kind: "claude", name: "helper", state: "idle", pid: process.pid }] }));
     const tabs = (await s.get("/api/terminals")).json.terminals;
-    assert.deepEqual(tabs.map((x) => [x.id, x.agentId, x.perChat, x.chatsOnly, x.project]), [["chats-helper", "helper", true, true, "home"]]);
+    assert.deepEqual(tabs, [], "консолей нет — и списка нет");
     assert.equal((await s.get("/api/agents/..%2Fhelper/chats")).status, 404);
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 });

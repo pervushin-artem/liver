@@ -32,7 +32,7 @@ async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afte
   const home = mkdtempSync(join(tmpdir(), "ac-e2e-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
   if (settings) { mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true }); writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify(settings)); }
-  prepare?.(env);
+  await prepare?.(env);
   const secret = "e2e-secret-0123456789abcdef";
   const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, ...(terminals ? { terminals } : {}) });
   try {
@@ -59,18 +59,28 @@ test("каждая страница панели в окне Liver — без о
   for (const page of pages) assert.ok(page.text.trim().length > 0, `${page.route}: страница пустая`);
 });
 
-test("консоль агента в окне: 24-битные цвета Claude Code показываются без нарушений CSP", { skip, timeout: 180_000 }, async () => {
-  // Консоль подменена: снимок экрана с цветами так, как их рисует Claude Code.
-  const esc = "\x1b";
-  const screen = `${esc}[38;2;215;119;87m╭── ✻ Claude Code ──╮${esc}[0m\r\n${esc}[38;2;220;220;220m> привет${esc}[0m\r\n${esc}[48;2;40;40;40m${esc}[38;2;78;186;101m●${esc}[0m готово`;
+const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+/** Реестр на временных данных: проекты и агенты Claude [[id, проект, название]]. */
+async function prepareAgents(env, agents, projects = [["home", "Дом"]]) {
+  const { addProject, emptyConfig, saveConfig } = await import("../console-core/config.mjs");
+  const { createClaudeAgent } = await import("../console-core/provision.mjs");
+  const { configPath } = await import("../console-core/paths.mjs");
+  const path = configPath(env);
+  let config = emptyConfig();
+  for (const [id, name] of projects) config = addProject(config, { id, name, workDir: join(env.AGENT_CONSOLE_HOME, "..", id) });
+  saveConfig(config, path);
+  for (const [id, project, purpose] of agents) createClaudeAgent({ id, project, purpose, token: TOKEN, allowedUsers: ["42"] }, { env, path });
+}
+/** Подменённые консоли: каждой — снимок screen(id). */
+function fakeTerminals(items, screen = () => "") {
   const open = new Set();
-  const terminals = {
+  return {
     supported: true,
-    list: async () => [{ id: "claude-demo", kind: "claude", agentId: "demo", title: "Демо" }],
+    list: async () => items,
     async stream(id, res) {
       res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" });
-      res.write(`${JSON.stringify({ type: "info", title: "Демо", cols: 100, rows: 20 })}\n`);
-      res.write(`${JSON.stringify({ type: "snapshot", data: screen, cols: 100, rows: 20, title: "Демо" })}\n`);
+      res.write(`${JSON.stringify({ type: "info", title: id, cols: 100, rows: 20 })}\n`);
+      res.write(`${JSON.stringify({ type: "snapshot", data: screen(id), cols: 100, rows: 20, title: id })}\n`);
       open.add(res);
       res.on("close", () => open.delete(res));
       return true;
@@ -78,9 +88,25 @@ test("консоль агента в окне: 24-битные цвета Claude
     async input() {}, async resize() {},
     close() { for (const res of open) res.end(); },
   };
-  // Опрос консолей — раз в 4 с: ждём, пока полоса откроется и покажет снимок.
-  const pages = await inApp(["/"], { terminals, settings: { language: "ru", consoles: "liver" }, waitMs: 6000 });
-  assert.match(pages[0].dock, /Демо/, "вкладка консоли видна");
+}
+// Ящик «Работа агента» свёрнут по умолчанию и консоль в нём — по кнопке: развернуть, «Консоль».
+const OPEN_CONSOLE = `(async () => {
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const dock = document.querySelector(".term-dock");
+  if (dock.classList.contains("collapsed")) dock.querySelector('[data-act="toggle"]')?.click();
+  await pause(300);
+  dock.querySelector('[data-view="console"]')?.click();
+  await pause(1500);
+})()`;
+
+test("консоль агента в окне: 24-битные цвета Claude Code показываются без нарушений CSP", { skip, timeout: 180_000 }, async () => {
+  // Консоль подменена: снимок экрана с цветами так, как их рисует Claude Code.
+  const esc = "\x1b";
+  const screen = `${esc}[38;2;215;119;87m╭── ✻ Claude Code ──╮${esc}[0m\r\n${esc}[38;2;220;220;220m> привет${esc}[0m\r\n${esc}[48;2;40;40;40m${esc}[38;2;78;186;101m●${esc}[0m готово`;
+  const terminals = fakeTerminals([{ id: "claude-demo", kind: "claude", agentId: "demo", title: "Демо" }], () => screen);
+  const pages = await inApp(["/?agent=demo"], { terminals, prepare: (env) => prepareAgents(env, [["demo", "home", "Демо"]]), settings: { language: "ru", consoles: "liver" },
+    waitMs: 5000, afterRoute: OPEN_CONSOLE });
+  assert.match(pages[0].dock, /Работа агента: Демо/, "ящик — у выбранного агента");
   assert.match(pages[0].dock, /Claude Code/, "экран консоли показан");
   assert.deepEqual(problems(pages), [], "ошибки на странице с консолью");
 });
@@ -90,22 +116,10 @@ test("консоль агента в окне: отчёты фокуса и мы
   // на этот «ввод» спрашивала код 2FA — окно с кодом всплывало само (04.12.2026).
   const esc = "\x1b";
   const screen = `${esc}[?1004h${esc}[?1000h${esc}[?1006h${esc}[?25h> готов`;
-  const open = new Set();
   const inputs = [];
-  const terminals = {
-    supported: true,
-    list: async () => [{ id: "claude-demo", kind: "claude", agentId: "demo", title: "Демо" }],
-    async stream(id, res) {
-      res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" });
-      res.write(`${JSON.stringify({ type: "snapshot", data: screen, cols: 100, rows: 20, title: "Демо" })}\n`);
-      open.add(res);
-      res.on("close", () => open.delete(res));
-      return true;
-    },
-    async input(id, data) { inputs.push(data); }, async resize() {},
-    close() { for (const res of open) res.end(); },
-  };
+  const terminals = { ...fakeTerminals([{ id: "claude-demo", kind: "claude", agentId: "demo", title: "Демо" }], () => screen), async input(id, data) { inputs.push(data); } };
   const afterRoute = `(async () => {
+    await ${OPEN_CONSOLE};
     const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     const area = document.querySelector(".term-dock .xterm-helper-textarea");
     const screen = document.querySelector(".term-dock .xterm-screen");
@@ -119,7 +133,7 @@ test("консоль агента в окне: отчёты фокуса и мы
     await pause(800);
     return document.querySelectorAll(".code-dialog").length;
   })()`;
-  const pages = await inApp(["/"], { terminals, settings: { language: "ru", consoles: "liver" }, waitMs: 6000, afterRoute });
+  const pages = await inApp(["/?agent=demo"], { terminals, prepare: (env) => prepareAgents(env, [["demo", "home", "Демо"]]), settings: { language: "ru", consoles: "liver" }, waitMs: 5000, afterRoute });
   assert.match(pages[0].dock, /готов/, "экран консоли показан");
   assert.deepEqual(problems(pages), []);
   assert.match(inputs.join(""), /^a+$/, "агенту — только клавиша; фокус и мышь — нет");
@@ -132,80 +146,39 @@ test("служба запускается: окно пишет «запуска�
   assert.doesNotMatch(pages[0].text, /никто не управляет|Запустить службу|Включить\n/);
 });
 
-test("обзор, «Настройки» и страница агента с консолями — в окне без ошибок; вкладки — по имени агента, пустая консоль — с пояснением", { skip, timeout: 180_000 }, async () => {
-  const { addProject, emptyConfig, saveConfig } = await import("../console-core/config.mjs");
-  const { createClaudeAgent } = await import("../console-core/provision.mjs");
-  const { configPath } = await import("../console-core/paths.mjs");
-  const token = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-  const prepare = (env) => {
-    const path = configPath(env);
-    saveConfig(addProject(emptyConfig(), { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "work") }), path);
-    for (const [id, purpose] of [["home-bot", "Помощник"], ["home-artist", "Художник"]]) createClaudeAgent({ id, project: "home", purpose, token, allowedUsers: ["42"] }, { env, path });
-  };
-  const open = new Set();
-  const terminals = {
-    supported: true,
-    list: async () => [
-      { id: "claude-home-bot", kind: "claude", agentId: "home-bot", title: "Помощник — Claude Opus" },
-      { id: "claude-home-artist", kind: "claude", agentId: "home-artist", title: "Художник — Claude Opus" },
-    ],
-    async stream(id, res) {
-      res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" });
-      res.write(`${JSON.stringify({ type: "snapshot", data: "", cols: 100, rows: 20, title: id })}\n`);
-      open.add(res);
-      res.on("close", () => open.delete(res));
-      return true;
-    },
-    async input() {}, async resize() {},
-    close() { for (const res of open) res.end(); },
-  };
-  const pages = await inApp(["/", "/settings", "/agent/home-bot"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 5000,
-    capture: process.env.LIVER_E2E_SHOTS || undefined });
+test("обзор, «Настройки» и страница агента с консолями — в окне без ошибок; ящик — по имени агента, пустая консоль — с пояснением", { skip, timeout: 180_000 }, async () => {
+  const terminals = fakeTerminals([
+    { id: "claude-home-bot", kind: "claude", agentId: "home-bot", title: "Помощник — Claude Opus" },
+    { id: "claude-home-artist", kind: "claude", agentId: "home-artist", title: "Художник — Claude Opus" },
+  ]);
+  const prepare = (env) => prepareAgents(env, [["home-bot", "home", "Помощник"], ["home-artist", "home", "Художник"]]);
+  const pages = await inApp(["/?agent=home-bot", "/settings", "/agent/home-artist"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 5000,
+    afterRoute: OPEN_CONSOLE, capture: process.env.LIVER_E2E_SHOTS || undefined });
   assert.deepEqual(problems(pages), [], "ошибки на страницах");
-  assert.match(pages[0].dock, /Помощник/);
-  assert.doesNotMatch(pages[0].dock, /Claude Opus/, "во вкладке — имя агента, без движка и модели");
+  assert.match(pages[0].dock, /Работа агента: Помощник/);
+  assert.doesNotMatch(pages[0].dock, /Claude Opus/, "в ящике — имя агента, без движка и модели");
   assert.match(pages[0].dock, /пока ничего не вывел/, "пустая консоль — не белое поле");
   assert.match(pages[1].text, /Настройки[\s\S]*Язык/);
   if (process.platform === "win32") assert.match(pages[1].text, /Где открывать агентов/);
-  assert.match(pages[2].text, /Помощник/);
+  assert.match(pages[1].dock, /выберите агента/, "на других страницах — без выбора");
+  assert.match(pages[2].text, /Художник/);
+  assert.match(pages[2].dock, /Работа агента: Художник/, "на странице агента ящик — его");
 });
 
-test("узкое окно: список агентов без прокрутки вбок, прокрутка вкладок консолей не сбрасывается, меню сворачивается кнопкой", { skip, timeout: 180_000 }, async () => {
-  const { addProject, emptyConfig, saveConfig } = await import("../console-core/config.mjs");
-  const { createClaudeAgent } = await import("../console-core/provision.mjs");
-  const { configPath } = await import("../console-core/paths.mjs");
-  const token = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+test("узкое окно: список агентов без прокрутки вбок, ящик свёрнут и не укорачивает меню, меню сворачивается кнопкой", { skip, timeout: 180_000 }, async () => {
   const ids = Array.from({ length: 10 }, (_, i) => `home-agent-${i}`);
-  const prepare = (env) => {
-    const path = configPath(env);
-    saveConfig(addProject(emptyConfig(), { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "work") }), path);
-    for (const id of ids) createClaudeAgent({ id, project: "home", purpose: `Агент с длинным именем ${id}`, token, allowedUsers: ["42"] }, { env, path });
-  };
-  const open = new Set();
-  const terminals = {
-    supported: true,
-    list: async () => ids.map((id) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: `Агент с длинным именем ${id} — Claude Opus` })),
-    async stream(id, res) {
-      res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" });
-      res.write(`${JSON.stringify({ type: "snapshot", data: "", cols: 100, rows: 20, title: id })}\n`);
-      open.add(res);
-      res.on("close", () => open.delete(res));
-      return true;
-    },
-    async input() {}, async resize() {},
-    close() { for (const res of open) res.end(); },
-  };
-  // Окно владельца ~1070 px: раньше список уходил в рамку с ползунком, а полоса вкладок
-  // каждую секунду прыгала к выбранной вкладке.
+  const terminals = fakeTerminals(ids.map((id) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: `Агент с длинным именем ${id} — Claude Opus` })));
+  const prepare = (env) => prepareAgents(env, ids.map((id) => [id, "home", `Агент с длинным именем ${id}`]));
+  // Окно владельца ~1070 px: раньше список уходил в рамку с ползунком.
   const afterRoute = `(async () => {
     const sc = document.querySelector(".tbl-scroll");
     if (sc && sc.scrollWidth > sc.clientWidth + 1) window.__e2e.push("список шире окна: " + sc.scrollWidth + " > " + sc.clientWidth);
-    const tabs = document.querySelector(".term-tabs");
-    if (!tabs || tabs.scrollWidth <= tabs.clientWidth) { window.__e2e.push("вкладок мало для проверки прокрутки"); return; }
-    tabs.scrollLeft = tabs.scrollWidth;
-    const want = tabs.scrollLeft;
-    await new Promise((r) => setTimeout(r, 3000));
-    if (tabs.scrollLeft !== want) window.__e2e.push("прокрутка вкладок сбросилась: " + tabs.scrollLeft + " вместо " + want);
+    const dock = document.querySelector(".term-dock");
+    if (!dock || dock.hidden || !dock.classList.contains("collapsed")) window.__e2e.push("ящик не свёрнут по умолчанию");
+    else if (Math.round(dock.getBoundingClientRect().height) !== 40) window.__e2e.push("свёрнутый ящик: " + dock.getBoundingClientRect().height + " px");
+    const side = document.getElementById("side").getBoundingClientRect();
+    if (Math.round(side.bottom) !== window.innerHeight) window.__e2e.push("меню кончается на " + side.bottom + " из " + window.innerHeight);
+    if (dock && dock.getBoundingClientRect().left < side.right - 1) window.__e2e.push("ящик заходит под меню");
     // Меню: подписи видны при любой ширине окна, свернуть до значков — кнопкой.
     const label = document.querySelector(".side nav a span");
     if (!label || !label.offsetWidth) window.__e2e.push("подписи меню скрыты без просьбы");
@@ -221,40 +194,38 @@ test("узкое окно: список агентов без прокрутки
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
-test("консоли агентов двух проектов — двумя группами с названием проекта", { skip, timeout: 180_000 }, async () => {
-  const { addProject, emptyConfig, saveConfig } = await import("../console-core/config.mjs");
-  const { createClaudeAgent } = await import("../console-core/provision.mjs");
-  const { configPath } = await import("../console-core/paths.mjs");
-  const token = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-  const agents = [["home-a", "home", "Повар"], ["work-a", "work", "Бухгалтер"], ["home-b", "home", "Садовник"]];
-  const prepare = (env) => {
-    const path = configPath(env);
-    let config = addProject(emptyConfig(), { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "home") });
-    config = addProject(config, { id: "work", name: "Работа", workDir: join(env.AGENT_CONSOLE_HOME, "..", "work") });
-    saveConfig(config, path);
-    for (const [id, project, purpose] of agents) createClaudeAgent({ id, project, purpose, token, allowedUsers: ["42"] }, { env, path });
-  };
-  const open = new Set();
-  const terminals = {
-    supported: true,
-    list: async () => agents.map(([id, , name]) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: `${name} — Claude` })),
-    async stream(id, res) {
-      res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" });
-      res.write(`${JSON.stringify({ type: "snapshot", data: "", cols: 100, rows: 20, title: id })}\n`);
-      open.add(res);
-      res.on("close", () => open.delete(res));
-      return true;
-    },
-    async input() {}, async resize() {},
-    close() { for (const res of open) res.end(); },
-  };
-  const afterRoute = `(() => {
-    const strip = [...document.querySelectorAll(".term-tabs > *")].map((el) => (el.classList.contains("term-group") ? "#" : "") + el.textContent);
-    const want = "#Дом|Повар|Садовник|#Работа|Бухгалтер";
-    if (strip.join("|") !== want) window.__e2e.push("полоса: " + strip.join("|") + " вместо " + want);
+test("выбор агента: щелчок по строке — черта, адрес и ящик; ящик не разворачивается; Esc и «назад» снимают выбор", { skip, timeout: 180_000 }, async () => {
+  const agents = [["home-a", "home", "Повар"], ["work-a", "work", "Бухгалтер"]];
+  const terminals = fakeTerminals(agents.map(([id, , name]) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: name })));
+  const prepare = (env) => prepareAgents(env, agents, [["home", "Дом"], ["work", "Работа"]]);
+  const afterRoute = `(async () => {
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const fail = (what) => window.__e2e.push(what);
+    const row = () => document.querySelector('.agent-row[data-id="work-a"]');
+    const dock = document.querySelector(".term-dock");
+    row().click();
+    await pause(400);
+    if (!/[?&]agent=work-a/.test(location.hash)) fail("адрес без выбора: " + location.hash);
+    if (!row().classList.contains("selected")) fail("строка не отмечена");
+    if (document.querySelectorAll(".agent-row.selected").length !== 1) fail("отмечено не одно");
+    if (!/Работа агента: Бухгалтер/.test(dock.innerText)) fail("ящик: " + dock.innerText.slice(0, 80));
+    if (!dock.classList.contains("collapsed")) fail("ящик развернулся от выбора");
+    if (dock.querySelector('[role="tab"], [role="tablist"]')) fail("у ящика вкладки");
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await pause(300);
+    if (location.hash !== "#/" || document.querySelector(".agent-row.selected")) fail("Esc не снял выбор: " + location.hash);
+    if (!/выберите агента/.test(dock.innerText)) fail("ящик после Esc: " + dock.innerText.slice(0, 80));
+    row().click();
+    await pause(300);
+    document.querySelector('.agent-row[data-id="home-a"]').click();
+    await pause(300);
+    if (!/agent=home-a/.test(location.hash)) fail("второй выбор: " + location.hash);
+    history.back();
+    await pause(800);
+    if (document.querySelector(".agent-row.selected") || /agent=/.test(location.hash)) fail("«назад» не снял выбор: " + location.hash);
   })()`;
   const pages = await inApp(["/"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 4000, afterRoute,
-    capture: process.env.LIVER_E2E_GROUPS || undefined });
+    capture: process.env.LIVER_E2E_SELECT || undefined });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 

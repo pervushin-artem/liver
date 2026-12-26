@@ -107,6 +107,7 @@ async function api(method, path, body) {
   if (!response.ok) {
     const error = new Error(data.error || t("common.error_status", { status: response.status }));
     error.needs = data.needs;
+    error.status = response.status;
     throw error;
   }
   return data;
@@ -202,6 +203,8 @@ const ICONS = {
   moon: [["path", { d: "M12.8 9.6A5.2 5.2 0 1 1 6.4 3.2a4.2 4.2 0 0 0 6.4 6.4z", "stroke-linejoin": "round" }]],
   search: [["circle", { cx: 7, cy: 7, r: 4.3 }], ["path", { d: "m10.3 10.3 3.2 3.2" }]],
   menu: [["path", { d: "M2.5 4.5h11M2.5 8h11M2.5 11.5h11" }]],
+  terminal: [["rect", { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }], ["path", { d: "m4.8 6.4 1.8 1.6-1.8 1.6M8.4 10h2.8", "stroke-linejoin": "round" }]],
+  lock: [["rect", { x: 3.5, y: 7, width: 9, height: 6.5, rx: 1.5 }], ["path", { d: "M5.5 7V5a2.5 2.5 0 0 1 5 0v2" }]],
 };
 
 function icon(name, size = 16) {
@@ -504,7 +507,9 @@ function agentRow(row, item) {
   const entry = row.entry;
   const running = Boolean(fleet?.supervisor.running);
   const alive = isAlive(entry);
-  const open = row.registry ? () => navigate(`/agent/${row.id}`) : () => openLog(row.key, row.name);
+  // Щелчок по строке выбирает агента (его работа — в ящике внизу, повторный щелчок снимает
+  // выбор); страница агента — кнопкой настроек и в меню «⋯». Без реестра — журнал.
+  const open = row.registry ? () => toggleSelection(row.id) : () => openLog(row.key, row.name);
   const settings = row.registry
     ? h("button", { class: "ib", type: "button", title: t("dash.agent_settings"), "aria-label": t("dash.agent_settings"), onclick: (e) => { e.stopPropagation(); navigate(`/agent/${row.id}`); } }, icon("settings"))
     : h("span", { class: "ib-gap" });
@@ -535,7 +540,8 @@ function agentRow(row, item) {
   const activity = entry?.lastActivity ? ago(entry.lastActivity) : "";
   const since = entry?.since ? clock(entry.since) : "";
   return h("div", {
-    class: `row agent-row${item ? " al" : ""}`, role: "row", tabindex: "0", "data-key": row.key,
+    class: `row agent-row${item ? " al" : ""}${row.registry && row.id === selection.agent ? " selected" : ""}`, role: "row", tabindex: "0", "data-key": row.key,
+    "data-id": row.registry ? row.id : null, "aria-selected": row.registry ? (row.id === selection.agent ? "true" : "false") : null,
     onclick: open, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); },
   },
   h("div", { class: "nm", role: "cell", title: `${row.name} — ${row.id}${row.role ? ` · ${row.role}` : ""}${warns.length ? `\n${warns.join("; ")}` : ""}` },
@@ -577,7 +583,11 @@ function chatButtons(agentKey, chat) {
 function chatSubRows(row) {
   const chats = row.entry?.chats;
   if (!Array.isArray(chats) || !chats.length) return [];
-  return chats.map((chat) => h("div", { class: "row chat-row", role: "row", "data-key": `${row.key}/${chat.key}` },
+  // Щелчок по строке чата выбирает агента и этот чат: ящик внизу покажет работу чата.
+  const pick = (chat) => (row.registry ? () => selectAgent(row.id, { chat: chat.key }) : null);
+  const on = (chat) => row.registry && selection.agent === row.id && selection.chat === chat.key;
+  return chats.map((chat) => h("div", { class: `row chat-row${row.registry ? " pickable" : ""}${on(chat) ? " selected" : ""}`, role: "row", "data-key": `${row.key}/${chat.key}`,
+    "data-id": row.registry ? row.id : null, "data-chat": chat.key, onclick: pick(chat) },
     h("div", { class: "nm", role: "cell", title: chat.blocked ?? "" }, h("span", { class: "chat-mark" }, "└"), h("b", {}, chatTitle(chat)),
       h("span", { class: "id mono" }, chat.profile === "full" ? t("chat.profile_full") : t("chat.profile_limited_short"))),
     h("div", { class: "st-cell", role: "cell" }, statusBadge({ state: chat.state, label: chat.stateLabel })),
@@ -2109,7 +2119,69 @@ async function viewDisk(refresh = false) {
     h("div", { class: "callout" }, t("disk.note"))];
 }
 
+// --- Выбранный агент ------------------------------------------------------------------
+// Выбор один на окно: щелчок по строке обзора или «Показать» в ящике. На обзоре он в адресе
+// (#/?agent=<id>&chat=<ключ>, AgentDash.selectionFromHash): переживает перезагрузку, «назад»
+// снимает его, Esc — тоже. На странице агента выбран сам этот агент. Ящик «Работа агента»
+// (terminals.js) только читает выбор — LiverDock.show(); своего выбора у него нет. Карточка
+// агента справа будет читать тот же выбор (первый Esc закроет её, второй снимет выбор).
+let selection = { agent: "", chat: "" };
+let pageChat = { agent: "", chat: "" };   // чат на странице агента: адрес страницы его не держит
+let shownSelection = null;
+const routePathOf = () => (location.hash.slice(1) || "/").split("?")[0];
+function readSelection() {
+  const s = globalThis.AgentDash.selectionFromHash(location.hash);
+  if (s.page) return { agent: s.agent, chat: pageChat.agent === s.agent ? pageChat.chat : "" };
+  return { agent: s.agent, chat: s.chat };
+}
+/** Выбор из адреса — в строки обзора (черта слева) и в ящик. */
+function applySelection() {
+  selection = readSelection();
+  for (const el of document.querySelectorAll(".agent-row[data-id]")) {
+    const on = el.dataset.id === selection.agent;
+    el.classList.toggle("selected", on);
+    el.setAttribute("aria-selected", on ? "true" : "false");
+  }
+  for (const el of document.querySelectorAll(".chat-row[data-id]")) el.classList.toggle("selected", el.dataset.id === selection.agent && el.dataset.chat === selection.chat);
+  const sig = `${selection.agent}|${selection.chat}`;
+  if (sig === shownSelection || !window.LiverDock) return;
+  shownSelection = sig;
+  window.LiverDock.show(selection.agent, { chat: selection.chat });
+}
+/** Выбрать агента (и чат). Первый выбор на обзоре — новой записью истории: «назад» его снимает. */
+function selectAgent(agent, { chat = "" } = {}) {
+  const path = routePathOf();
+  if (path.startsWith("/agent/") && readSelection().agent === agent) { pageChat = { agent, chat }; applySelection(); return; }
+  const hash = globalThis.AgentDash.selectionHash({ agent, chat });
+  if (path === "/" && readSelection().agent) { history.replaceState(null, "", hash); applySelection(); }
+  else location.hash = hash;
+}
+function clearSelection() {
+  if (routePathOf() !== "/" || !readSelection().agent) return;
+  history.replaceState(null, "", "#/");
+  applySelection();
+}
+function toggleSelection(id) { if (selection.agent === id) clearSelection(); else selectAgent(id); }
+/** Кто ждёт владельца — для свёрнутой строки ящика без выбора: { id, name, hint }. */
+function drawerAttention() {
+  if (!state || !fleet) return [];
+  const rows = dashRows();
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  return attentionItems(rows, fleet.states ?? [], { supervisorRunning: Boolean(fleet.supervisor?.running) })
+    .filter((item) => byKey.get(item.key)?.registry)
+    .map((item) => ({ id: byKey.get(item.key).id, name: item.name, hint: item.hint }));
+}
+window.LiverSelection = { get: () => ({ ...selection }), select: selectAgent, clear: clearSelection, attention: drawerAttention };
+// Esc снимает выбор. В ящике Esc нужен консоли агента и полям ввода, в окнах — им самим.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if (document.querySelector("dialog[open], .row-menu")) return;
+  if (e.target instanceof Element && e.target.closest("#term-dock, input, select, textarea")) return;
+  clearSelection();
+});
+
 // --- Маршрутизация ----------------------------------------------------------------
+let routePath = null;
 async function render() {
   const [path, query] = (location.hash.slice(1) || "/").split("?");
   const params = new URLSearchParams(query || "");
@@ -2134,6 +2206,8 @@ async function render() {
   } catch (error) {
     $view.replaceChildren(h("div", { class: "callout danger" }, error.message));
   }
+  routePath = path;
+  applySelection();
 }
 
 // Свернуть меню до значков: выбор человека, запоминается в этом окне.
@@ -2169,7 +2243,10 @@ document.addEventListener("click", (e) => {
 });
 
 window.addEventListener("hashchange", async () => {
-  if (stopped) return; await Promise.all([refresh(), refreshFleet()]).catch(() => {}); render(); });
+  if (stopped) return;
+  // На обзоре сменился только выбор агента — страница не перерисовывается: поиск и прокрутка остаются.
+  if (routePathOf() === "/" && routePath === "/") { applySelection(); return; }
+  await Promise.all([refresh(), refreshFleet()]).catch(() => {}); render(); });
 
 // Опрос статуса: снимок супервизора — маленький файл, чтение дешёвое. Пока
 // вкладка скрыта, страница не спрашивает ничего: панель живёт на машине, где

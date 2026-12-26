@@ -3,8 +3,8 @@
 // здесь слева — его чаты, справа — разговор выбранного, как в консоли обычного агента:
 // что сессия получила, что думала и вызывала (коротко) и что ответила. Только просмотр.
 // Опирается на app.js (api, h, t, clock, ago, statusBadge, chatTitle) и dash.js
-// (AgentDash.chatDefault, AgentDash.chatEntryView). Используют terminals.js (полоса
-// консолей) и app.js (окно из карточки «Чаты»).
+// (AgentDash.chatDefault, AgentDash.chatEntryView). Использует app.js: окно «Смотреть
+// разговор» из карточки «Чаты» страницы агента (потом — «Переписка» карточки агента).
 "use strict";
 
 (() => {

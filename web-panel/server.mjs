@@ -276,31 +276,20 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   let boundPort = expectedPort;
 
   const loadOrEmpty = () => loadConfig(path) ?? emptyConfig();
-  // Консоли — с проектом агента: полоса делит вкладки по проектам, когда их больше одного.
+  // Консоли — с проектом агента и пометкой «сессия на чат»: ящик «Работа агента»
+  // (terminals.js) ищет консоль выбранного агента по agentId.
   const withProjects = (list) => {
     const config = loadOrEmpty();
     const order = new Map(config.projects.map((p, i) => [p.id, i]));
     return list.map((item) => {
       const agent = config.agents.find((a) => a.id === item.agentId);
       const project = agent && config.projects.find((p) => p.id === agent.project);
-      // Агент Claude в режиме «сессия на чат»: в его консоли только строка роутера, а окно
-      // показывает чаты и их разговоры (terminals.js, /api/agents/<id>/chats).
+      // Агент Claude в режиме «сессия на чат»: в его консоли только строка роутера — печатать
+      // туда нечего; ящик показывает её лишь по ссылке «Служебная консоль роутера».
       const perChat = agent?.engine !== "codex" && agent?.chatRouting?.mode === "per-chat";
       const view = perChat ? { ...item, perChat: true } : item;
       return project ? { ...view, project: project.id, projectName: project.name || project.id, projectOrder: order.get(project.id) } : view;
     });
-  };
-
-  // Работающий агент «сессия на чат» без консоли в окне (Linux и macOS — роутер без tmux;
-  // Windows — консоль в Windows Terminal) получает вкладку только с чатами: id chats-<агент>,
-  // экрана и ввода у неё нет, разговоры — через /api/agents/<id>/chats.
-  const withChatTabs = (list) => {
-    const config = loadOrEmpty();
-    const running = new Set(readFleetStatus(env).agents.filter((a) => a.kind === "claude" && a.pid).map((a) => a.name));
-    const extra = config.agents
-      .filter((a) => a.engine !== "codex" && a.chatRouting?.mode === "per-chat" && running.has(a.id) && !list.some((item) => item.agentId === a.id))
-      .map((a) => ({ id: `chats-${a.id}`, kind: "chats", agentId: a.id, title: a.purpose || a.id, chatsOnly: true }));
-    return [...list, ...extra];
   };
 
   function timersOrError() {
@@ -602,7 +591,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["PUT", /^\/api\/update\/auto$/, (body) => ({ auto: autoUpdater.setEnabled(body?.auto === true) })],
     ["GET", /^\/api\/terminals$/, async (_, __, session) => ({
       // На Linux и macOS консоли и так в tmux, без окон, — режим там всегда «в Liver».
-      mode: process.platform === "win32" ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(withChatTabs(await terminals.list())),
+      mode: process.platform === "win32" ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
       typing: !isEnrolled(env) || (session.typingUntil ?? 0) > clock() || (session.elevatedUntil ?? 0) > clock(),
     })],
     ["PUT", /^\/api\/consoles-mode$/, (body) => ({ mode: writeConsolesMode(env, String(body?.mode ?? "")) })],
