@@ -101,6 +101,15 @@ test("предупреждения реестра — полным списко�
   assert.deepEqual([...dash.registryWarnings({ ...healthyRegistry(), access: { ok: true, warnings: ["a", "b", "c"], risks: [] } })], []);
 });
 
+test("лимит подписки: в «Требуют внимания» — строка сервера со сроком, кнопка ведёт на страницу агента", () => {
+  const entry = { state: "limit", label: "ЛИМИТ", limit: { until: "2026-12-28T01:09:00.000Z", engine: "codex", message: "Лимит ChatGPT закончился — агент ответит после 04:09" } };
+  const [item] = dash.attentionItems([{ key: "codex:x", name: "x", entry, registry: healthyRegistry("codex") }], AGENT_STATES);
+  assert.equal(item.hint, entry.limit.message);
+  assert.equal(item.fix.page, "agent");
+  const [plain] = dash.attentionItems([{ key: "codex:x", name: "x", entry: { state: "limit", label: "ЛИМИТ" }, registry: healthyRegistry("codex") }], AGENT_STATES);
+  assert.equal(plain.hint, AGENT_STATES.find((s) => s.code === "limit").hint, "срока нет — подсказка состояния");
+});
+
 test("защита Codex не подтвердилась — кнопка чинит запуском, а не ведёт в настройки", () => {
   const registry = { ...healthyRegistry("codex"), bridge: { isolation: { ok: false } } };
   const [down] = dash.attentionItems([{ key: "codex:x", name: "x", entry: { state: "stopped" }, registry }], AGENT_STATES);

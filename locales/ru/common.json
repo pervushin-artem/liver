@@ -6,5 +6,9 @@
   "welcome.continue": "Продолжить",
   "settings.language": "Язык",
   "settings.language.saved": "Язык изменён",
-  "panel.service_prefix": "⚙️ Панель:"
+  "panel.service_prefix": "⚙️ Панель:",
+  "limit.attention.until": "Лимит {service} закончился — агент ответит после {time}",
+  "limit.attention.unknown": "Лимит {service} закончился — агент ответит, когда лимит восстановится",
+  "limit.telegram.until": "Закончился лимит {service}, поэтому сейчас ответить не могу. Лимит восстановится в {time} — напишите после этого, и я отвечу.",
+  "limit.telegram.unknown": "Закончился лимит {service}, поэтому сейчас ответить не могу. Напишите позже, когда лимит восстановится."
 }

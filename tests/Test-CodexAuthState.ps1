@@ -25,7 +25,8 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
 }
 
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
-foreach ($name in @('Get-CodexAgentState', 'Test-CodexAgentBusy', 'Test-CodexAuthFailure')) {
+$repoRoot = Split-Path $PSScriptRoot -Parent
+foreach ($name in @('Get-CodexAgentState', 'Test-CodexAgentBusy', 'Test-CodexAuthFailure', 'Test-UsageLimitActive', 'ConvertTo-UtcStamp', 'Get-UsageLimitUntil', 'Get-CodexUsageLimit', 'Get-ClaudeTranscriptLimit')) {
     $fn = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)
@@ -68,6 +69,33 @@ try {
 
     $d = New-AgentDir '{ битый json';  $dirs += $d
     Assert-True 'битый state.json -> не падаем'      (-not (Test-CodexAuthFailure $d))
+
+    # Лимит подписки ChatGPT (usageLimit, codex-bridge/bridge.mjs): «ЛИМИТ», а не «простаивает».
+    $iso = { param($t) $t.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ') }
+    $now = Get-Date
+    $future = & $iso $now.AddHours(1)
+    $d = New-AgentDir ('{"activeTurnId":null,"usageLimit":{"at":"' + (& $iso $now) + '","until":"' + $future + '","message":"You''ve hit your usage limit."}}'); $dirs += $d
+    $limit = Get-CodexUsageLimit $d
+    Assert-True 'лимит до срока -> виден' ($null -ne $limit)
+    Assert-True 'лимит -> срок в снимок ISO' ((Get-UsageLimitUntil $limit) -eq $future) (Get-UsageLimitUntil $limit)
+    $d = New-AgentDir ('{"usageLimit":{"at":"' + (& $iso $now.AddHours(-3)) + '","until":"' + (& $iso $now.AddMinutes(-1)) + '"}}'); $dirs += $d
+    Assert-True 'срок прошёл -> лимита нет' ($null -eq (Get-CodexUsageLimit $d))
+    $d = New-AgentDir ('{"usageLimit":{"at":"' + (& $iso $now.AddHours(-1)) + '","until":null}}'); $dirs += $d
+    Assert-True 'срок неизвестен, отказ час назад -> лимит' ($null -ne (Get-CodexUsageLimit $d))
+    Assert-True 'срок неизвестен -> в снимке null' ($null -eq (Get-UsageLimitUntil (Get-CodexUsageLimit $d)))
+    $d = New-AgentDir ('{"usageLimit":{"at":"' + (& $iso $now.AddHours(-7)) + '","until":null}}'); $dirs += $d
+    Assert-True 'срок неизвестен, отказ 7 ч назад -> снят' ($null -eq (Get-CodexUsageLimit $d))
+    $d = New-AgentDir $idle; $dirs += $d
+    Assert-True 'без usageLimit -> лимита нет' ($null -eq (Get-CodexUsageLimit $d))
+
+    # Claude: лимит и срок по транскрипту разбирает node — тот же разбор, что у службы Linux и macOS.
+    $transcript = Join-Path $d 'session.jsonl'
+    $record = '{"type":"assistant","timestamp":"' + (& $iso $now) + '","error":"rate_limit","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"You''ve hit your limit · resets 4:30pm (Europe/Berlin)"}]}}'
+    [IO.File]::WriteAllText($transcript, $record + "`n", (New-Object Text.UTF8Encoding $false))
+    $claudeLimit = Get-ClaudeTranscriptLimit $transcript
+    Assert-True 'транскрипт Claude «hit your limit» -> лимит со сроком' ($claudeLimit -and $claudeLimit.until -and (Test-UsageLimitActive $claudeLimit)) ([string]$claudeLimit.until)
+    [IO.File]::WriteAllText($transcript, ($record -replace 'You''ve hit your limit · resets 4:30pm \(Europe/Berlin\)', 'API Error: 429') + "`n", (New-Object Text.UTF8Encoding $false))
+    Assert-True 'транскрипт Claude «API Error: 429» -> не лимит' ($null -eq (Get-ClaudeTranscriptLimit $transcript))
 }
 finally {
     foreach ($d in $dirs) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }

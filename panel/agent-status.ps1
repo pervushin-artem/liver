@@ -128,7 +128,10 @@ function ConvertTo-AgentStatusSnapshot([object[]]$Rows, $Tracker, $Context) {
             # Режим «сессия на чат»: строки чатов, как их видит роутер (docs/ЧАТЫ.md).
             chats        = $(if ($row.Chats) { @($row.Chats | ForEach-Object {
                 [ordered]@{ key = [string]$_.key; label = [string]$_.label; profile = [string]$_.profile; state = [string]$_.state
-                    queue = [int]$_.queue; lastActivity = [string]$_.lastActivity; blocked = $(if ($_.blocked) { [string]$_.blocked } else { $null }) } }) } else { $null })
+                    queue = [int]$_.queue; lastActivity = [string]$_.lastActivity; blocked = $(if ($_.blocked) { [string]$_.blocked } else { $null })
+                    limitUntil = $(if ($_.limitUntil) { [string]$_.limitUntil } else { $null }) } }) } else { $null })
+            # Лимит подписки (состояние limit): срок или $null и чей — для «Требуют внимания» веба.
+            limit        = $(if ([string]$row.StateCode -eq 'limit') { [ordered]@{ until = $(if ($row.LimitUntil) { [string]$row.LimitUntil } else { $null }); engine = [string]$row.Kind } } else { $null })
         }
     }
     return [ordered]@{

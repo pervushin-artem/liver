@@ -6,5 +6,9 @@
   "welcome.continue": "Continue",
   "settings.language": "Language",
   "settings.language.saved": "Language changed",
-  "panel.service_prefix": "⚙️ Panel:"
+  "panel.service_prefix": "⚙️ Panel:",
+  "limit.attention.until": "{service} usage limit reached — the agent will answer after {time}",
+  "limit.attention.unknown": "{service} usage limit reached — the agent will answer once the limit resets",
+  "limit.telegram.until": "The {service} usage limit is used up, so I can't answer right now. It resets at {time}: write again after that and I will answer.",
+  "limit.telegram.unknown": "The {service} usage limit is used up, so I can't answer right now. Write again later, once the limit resets."
 }

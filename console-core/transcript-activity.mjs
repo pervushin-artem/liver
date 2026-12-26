@@ -5,18 +5,25 @@
 //   записи обвязки появляются с каждым обновлением Claude Code и выдавали бы
 //   простаивающего за работающего;
 // - assistant с isApiErrorMessage — сессию оборвало: разлогин (auth) будить бесполезно,
+//   исчерпанный лимит подписки (limit, console-core/usage-limit.mjs) — до его срока,
 //   остальное (transient) — можно;
 // - assistant с tool_use — инструмент идёт → работает; только текст — ход закончен;
 // - user и queue-operation — мяч у модели → работает.
 
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
 
 const MEANINGFUL = new Set(["assistant", "user", "queue-operation"]);
 const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed"]);
 
-/** Состояние по строкам хвоста: {busy, stall, stallKind}. */
+const textOf = (content) => (typeof content === "string" ? content
+  : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join(" ") : "");
+
+/** Состояние по строкам хвоста: {busy, stall, stallKind, limit?}; limit — {at, until}. */
 export function transcriptActivity(lines) {
   for (let i = lines.length - 1; i >= 0; i--) {
     let record;
@@ -24,8 +31,13 @@ export function transcriptActivity(lines) {
     const type = String(record?.type ?? "");
     if (!MEANINGFUL.has(type)) continue;
     if (type === "assistant" && record.isApiErrorMessage) {
+      const stall = String(record.timestamp ?? "unknown");
+      if (AUTH_ERRORS.has(String(record.error ?? ""))) return { busy: false, stall, stallKind: "auth" };
+      // Лимит подписки — по тексту отказа: error = rate_limit бывает и у разового 429.
+      const limit = parseUsageLimit(textOf(record.message?.content), { at: Date.parse(stall) || Date.now() });
+      if (limit) return { busy: false, stall, stallKind: "limit", limit };
       // Неизвестный код — transient: не разбудить настоящий обрыв дороже, чем разбудить зря.
-      return { busy: false, stall: String(record.timestamp ?? "unknown"), stallKind: AUTH_ERRORS.has(String(record.error ?? "")) ? "auth" : "transient" };
+      return { busy: false, stall, stallKind: "transient" };
     }
     if (type === "assistant") {
       const content = record.message?.content;
@@ -85,18 +97,21 @@ export function claudeLoginAt(env = process.env) {
  * Будильник одного агента: перенос Resolve-AgentWakePlan (panel/agent-wake.ps1). Эпизод —
  * непрерывная полоса сбоя: счётчик сбрасывается только когда агент ожил, иначе каждая
  * новая ошибка обнуляла бы лимит и будильник крутился бы без конца (инцидент 08.2026).
- * Разлогин не будится, пока вход не восстановлен: будить бесполезно, сессия упрётся в ту же
- * стену. Вход восстановлен (loginAt позже ошибки) — будится как обычный обрыв, теми же
+ * Разлогин не будится, пока вход не восстановлен, лимит подписки — до своего срока: будить
+ * бесполезно, сессия упрётся в ту же стену. Вход восстановлен (loginAt позже ошибки) — будится как обычный обрыв, теми же
  * попытками и паузой: иначе после нового входа агент так и стоял бы, забыв задачу.
  */
 export function createWakePlan({ maxAttempts = 3, cooldownMs = 90_000 } = {}) {
   let attempts = 0;
   let last = null;
   return {
-    /** "wake" — будить; иначе причина не будить: null (сбоя нет), auth, cooldown, exhausted. */
+    /** "wake" — будить; иначе причина не будить: null (сбоя нет), auth, limit, cooldown, exhausted. */
     decide(activity, now, { loginAt = null } = {}) {
       if (!activity?.stall) { attempts = 0; last = null; return null; }
       if (activity.stallKind === "auth" && !loginRenewedAfter(activity.stall, loginAt)) return "auth";
+      // Лимит подписки: до срока будить бесполезно, попытки не тратятся. Срок прошёл — это
+      // обычный обрыв: агент просыпается и продолжает прерванное.
+      if (activity.stallKind === "limit" && limitActive(activity.limit, now)) return "limit";
       if (attempts >= maxAttempts) return "exhausted";
       if (last !== null && now - last < cooldownMs) return "cooldown";
       return "wake";
@@ -106,4 +121,13 @@ export function createWakePlan({ maxAttempts = 3, cooldownMs = 90_000 } = {}) {
     /** Ручной будильник: попыток не тратит, но пауза отсчитывается заново — иначе авто следом. */
     touched(now) { last = now; },
   };
+}
+
+// Супервизор Windows (panel/launch-all.ps1) разбирает транскрипт сам, а лимит и его срок
+// спрашивает здесь — один разбор на обе панели: node transcript-activity.mjs limit <файл>
+// печатает {"at","until"} или null.
+const invokedDirectly = Boolean(process.argv[1]) && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+if (invokedDirectly && process.argv[2] === "limit") {
+  const activity = transcriptActivity(process.argv[3] ? tailLines(process.argv[3]) : []);
+  process.stdout.write(`${JSON.stringify(activity.stallKind === "limit" ? activity.limit : null)}\n`);
 }

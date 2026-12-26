@@ -5,6 +5,7 @@
 //   {"perm":"Write","input":{...}}      спросить разрешение (--permission-prompt-tool)
 //   {"recall":true}                     ответить reply всем прошлым текстом ЭТОЙ сессии
 //   {"sleep":ms}                        подумать подольше (ход идёт)
+//   {"limit":"текст"}                   ход кончается отказом лимита подписки (is_error)
 // Поведение, проверенное на настоящем claude в S0, повторено: init на каждом ходу,
 // режим из settings.permissions.defaultMode (неверный блок — режим по умолчанию),
 // запрещённые deny-инструменты исчезают из списка, --resume неизвестной сессии — отказ.
@@ -84,6 +85,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (act.recall) results.push({ call: "reply", ...(await callTool("reply", { text: `RECALL:${prior.replace(/\n/g, " ")}` })) });
     }
     log({ ev: "turn", text, images: blocks.filter((b) => b.type === "image").length, results });
+    const limit = [...text.matchAll(/^DO (\{.*\})$/gm)].map((m) => JSON.parse(m[1]).limit).find(Boolean);
+    if (limit) { out({ type: "result", subtype: "success", is_error: true, session_id: sid, result: limit }); return; }
     out({ type: "assistant", message: { content: [{ type: "text", text: "готово" }] } });
     out({ type: "result", subtype: "success", is_error: false, session_id: sid, result: "готово" });
   });

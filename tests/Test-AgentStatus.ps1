@@ -97,7 +97,13 @@ try {
     Assert-Equal 'подпись в снимке' $back.agents[0].label 'простаивает'
     Assert-Equal 'время в UTC ISO' $back.agents[0].lastActivity ($t0.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
     $fields = @($back.agents[0].PSObject.Properties.Name) -join ','
-    Assert-Equal 'набор полей агента в снимке — равенством' $fields 'key,kind,name,role,model,project,state,label,since,sinceApprox,lastActivity,pid,memoryMb,disabled,outsideTab,chats'
+    Assert-Equal 'набор полей агента в снимке — равенством' $fields 'key,kind,name,role,model,project,state,label,since,sinceApprox,lastActivity,pid,memoryMb,disabled,outsideTab,chats,limit'
+    Assert-Equal 'не лимит — limit null' ($null -eq $back.agents[0].limit) $true
+    # Лимит подписки: срок и движок — для «Требуют внимания» веба (console-core/usage-limit.mjs).
+    $limitRows = @([pscustomobject]@{ Key = 'codex:b'; Kind = 'codex'; Бот = 'b'; StateCode = 'limit'; Статус = 'ЛИМИТ'; ProcessId = 43; LimitUntil = '2026-12-28T01:09:00.000Z' })
+    $limitBack = (ConvertTo-AgentStatusSnapshot $limitRows $tracker ([pscustomobject]@{ Pid = 7; Mode = 'headless'; StartedAt = $t0; Now = $t0 }) | ConvertTo-Json -Depth 6) | ConvertFrom-Json
+    Assert-Equal 'лимит — срок в снимке' ([string]$limitBack.agents[0].limit.until) '2026-12-28T01:09:00.000Z'
+    Assert-Equal 'лимит — чей' $limitBack.agents[0].limit.engine 'codex'
 
     Write-Host 'Команды:' -ForegroundColor Cyan
     $commands = Join-Path $temp 'commands'

@@ -60,7 +60,8 @@
       else fix = { page: "agent", label: tr("dash.open") };
       items.push({
         key: row.key, name: row.name, project: row.projectName ?? "", tag: state ? row.entry.label || state.label : "",
-        hint: state ? state.hint : warnings.join("; "), warnings, fix,
+        // Лимит подписки — своей строкой с ответом «когда» (сервер, console-core/usage-limit.mjs).
+        hint: state ? row.entry.limit?.message || state.hint : warnings.join("; "), warnings, fix,
       });
     }
     return items;

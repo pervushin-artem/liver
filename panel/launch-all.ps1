@@ -647,8 +647,54 @@ function Get-ClaudeAgentActivity([string]$Dir) {
     if ($cached -and $cached.Key -eq $key) { return $cached.Activity }
 
     $activity = Get-TranscriptActivity $transcript
+    # Обрыв ошибкой API может быть исчерпанным лимитом подписки. Это и его срок разбирает
+    # node (console-core/transcript-activity.mjs limit) — один разбор на обе панели. Вызов
+    # редкий: только при новой записи транскрипта, которая к тому же обрыв.
+    if ($activity.Stall -and [string]$activity.StallKind -eq 'transient') {
+        $limit = Get-ClaudeTranscriptLimit $transcript
+        if ($limit) { $activity = [pscustomobject]@{ Busy = $false; Stall = $activity.Stall; StallKind = 'limit'; Limit = $limit } }
+    }
     $script:activityCache[$Dir] = [pscustomobject]@{ Key = $key; Activity = $activity }
     return $activity
+}
+
+# Лимит подписки Claude по хвосту транскрипта: {at, until} или $null.
+function Get-ClaudeTranscriptLimit([string]$Transcript) {
+    $script = Join-Path $repoRoot 'console-core\transcript-activity.mjs'
+    try { $answer = [string](@(& node $script limit $Transcript 2>$null) -join '').Trim() }
+    catch { return $null }
+    if (-not $answer -or $answer -eq 'null') { return $null }
+    try { return ($answer | ConvertFrom-Json) } catch { return $null }
+}
+
+# Действует ли лимит подписки {at, until}: до срока; срок неизвестен — 6 часов после отказа
+# (UNKNOWN_LIMIT_MS в console-core/usage-limit.mjs). Срок прошёл — это уже обычный обрыв.
+function Test-UsageLimitActive($Limit, [datetime]$Now = (Get-Date)) {
+    if (-not $Limit) { return $false }
+    $until = ConvertTo-UtcStamp $Limit.until
+    if ($until) { return ($until -gt $Now.ToUniversalTime()) }
+    $at = ConvertTo-UtcStamp $Limit.at
+    if ($at) { return (($Now.ToUniversalTime() - $at).TotalHours -lt 6) }
+    return $false
+}
+
+# Метка ISO из JSON как UTC или $null. PowerShell 7 сам превращает такие строки в даты —
+# тогда берётся дата, а не её строка в местном виде.
+function ConvertTo-UtcStamp($Value) {
+    if (-not $Value) { return $null }
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    $parsed = [datetime]::MinValue
+    if ([datetime]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) { return $parsed }
+    return $null
+}
+
+# Срок лимита для снимка: ISO или $null (неизвестен).
+function Get-UsageLimitUntil($Limit) {
+    if (-not $Limit) { return $null }
+    $until = ConvertTo-UtcStamp $Limit.until
+    if (-not $until) { return $null }
+    return $until.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
 }
 
 # Эпизод сбоя — это непрерывная полоса, а не конкретная запись: время последней
@@ -779,6 +825,15 @@ function Test-CodexAuthFailure([string]$AgentDir) {
     $state = Get-CodexAgentState $AgentDir
     if (-not $state) { return $false }
     return [bool]$state.authFailure
+}
+
+# Лимит подписки ChatGPT: мост отметил отказ хода «usage limit» (state.usageLimit, см.
+# codex-bridge/bridge.mjs) и срок ещё не прошёл. Возвращает {at, until} или $null.
+function Get-CodexUsageLimit([string]$AgentDir) {
+    $state = Get-CodexAgentState $AgentDir
+    if (-not $state -or -not $state.usageLimit) { return $null }
+    if (-not (Test-UsageLimitActive $state.usageLimit)) { return $null }
+    return $state.usageLimit
 }
 
 # У службы нет вкладки с узнаваемым заголовком, поэтому живость определяется по
@@ -1491,6 +1546,7 @@ function Get-AgentStatusRows {
         $stateArgs = @()
         $apiStall = $null
         $stallKind = $null
+        $limit = $null
         if ($process) { $script:launchRequestedAt.Remove($dir) } else { $script:channelLostAt.Remove($dir) }
         if ($info.Duplicates -gt 0) { $state = 'duplicate'; $stateArgs = @($info.Duplicates + 1) }
         # Выключенный в реестре — не «спит»: сам он не поднимется ни на сообщение,
@@ -1506,6 +1562,12 @@ function Get-AgentStatusRows {
             if ($chatStates -contains 'isolation-blocked') { $state = 'isolation-blocked' }
             elseif ($chatStates -contains 'loop-paused') { $state = 'loop-paused' }
             elseif ($chatStates -contains 'permission-wait') { $state = 'permission-wait' }
+            # Лимит подписки общий для всех чатов агента: упёрся один — упрётся любой.
+            elseif ($chatStates -contains 'limit') {
+                $state = 'limit'
+                $untils = @($info.RouterStatus.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
+                $limit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }
+            }
             elseif ($chatStates -contains 'working') { $state = 'working' }
             elseif ($chatStates -contains 'queued') { $state = 'queued' }
             else { $state = 'idle' }
@@ -1515,6 +1577,12 @@ function Get-AgentStatusRows {
             $apiStall = $activity.Stall
             $stallKind = $activity.StallKind
             if ($activity.Busy) { $state = 'working' }
+            elseif ($apiStall -and $stallKind -eq 'limit' -and (Test-UsageLimitActive $activity.Limit)) {
+                # Лимит подписки: до срока будить бесполезно. Срок прошёл — ветка ниже, обычный
+                # обрыв: будильник поднимет агента, и он продолжит прерванное.
+                $state = 'limit'
+                $limit = $activity.Limit
+            }
             elseif ($apiStall -and $stallKind -eq 'auth' -and -not (Test-LoginRenewedAfter ([string]$apiStall) (Get-ClaudeLoginAt))) {
                 # Разлогин: пока вход не восстановлен, пробуждение не поможет — сессия упрётся
                 # в ту же стену. Оператор входит сам; после входа это обычный обрыв, его будят.
@@ -1558,6 +1626,8 @@ function Get-AgentStatusRows {
             ВнеВкладки = ($process -and -not $info.InTab)
             ApiStall   = $apiStall
             StallKind  = $stallKind
+            LimitActive = ($state -eq 'limit')
+            LimitUntil = $(if ($state -eq 'limit') { Get-UsageLimitUntil $limit } else { $null })
         }
         $agentIndex++
     }
@@ -1575,6 +1645,7 @@ function Get-AgentStatusRows {
         elseif (-not $process) { $state = $(if ($hasToken) { Get-SleepStatusCode $bot.Dir } else { 'need-token' }) }
         elseif (Test-CodexAuthFailure $bot.Dir) { $state = 'need-login' }
         elseif (Test-CodexAgentBusy $bot.Dir) { $state = 'working' }
+        elseif ($codexLimit = Get-CodexUsageLimit $bot.Dir) { $state = 'limit' }
         else { $state = 'idle' }
         $status = Get-AgentStateLabel $state
 
@@ -1604,6 +1675,7 @@ function Get-AgentStatusRows {
             ModelId    = ''
             ВнеВкладки = $false
             ApiStall   = $null
+            LimitUntil = $(if ($state -eq 'limit') { Get-UsageLimitUntil $codexLimit } else { $null })
         }
         $agentIndex++
     }

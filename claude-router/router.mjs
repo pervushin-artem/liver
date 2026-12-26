@@ -54,6 +54,7 @@ import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice-transcriber.mjs";
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { limitActive, limitText, limitUntil, parseUsageLimit } from "../console-core/usage-limit.mjs";
 import { renderPdf } from "./pdf-render.mjs";
 import { sandboxMissing } from "./sandbox.mjs";
 import { isEnrolled, readTotpConfig } from "../console-core/guard.mjs";
@@ -255,10 +256,13 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     else if (loop.paused(key)) state = "loop-paused";
     else if (relay.waiting(key)) state = "permission-wait";
     else if (c.proc && c.inTurn) state = "working";
+    // Ход сессии кончился отказом «лимит подписки» (onResult) — до срока чат ответить не может.
+    else if (limitActive(c.limit)) state = "limit";
     else if (c.proc) state = "idle";
     else if (q) state = "queued";
     return { key, label: labels.get(key) ?? "", profile: profileFor(key, { ownerId, profiles: profiles() }), state, pid: c.proc?.pid ?? null,
-      queue: q, lastActivity: new Date(c.lastActivity).toISOString(), blocked: c.blocked, sessionId: store.sessionId(key), owner: key === ownerKey };
+      queue: q, lastActivity: new Date(c.lastActivity).toISOString(), blocked: c.blocked, sessionId: store.sessionId(key), owner: key === ownerKey,
+      limitUntil: state === "limit" ? limitUntil(c.limit) : null };
   }
   // Повреждённая очередь одного чата не должна останавливать статус всего роутера.
   // Ждущее сообщение не даёт агенту уснуть: Telegram уже считает его доставленным и будить
@@ -707,6 +711,18 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
           c.inTurn = false;
           c.lastActivity = Date.now();
           patchState(key, { started: true, lastResultAt: new Date().toISOString(), fingerprint });
+          // Лимит подписки Claude: ход кончился отказом «limit reached». Человеку — понятное
+          // «до какого времени», а не тишина; напоминание «ответь» только повторило бы отказ.
+          const limit = result?.is_error ? parseUsageLimit(String(result.result ?? "")) : null;
+          if (limit) {
+            c.limit = limit;
+            c.reminded = true;
+            log.warn(`чат ${key}: лимит подписки Claude${limit.until ? ` до ${limit.until}` : ""}`);
+            if (c.turnHuman) {
+              sendService(chatIdOfKey(key), limitText(panelT, { engine: "claude", until: limit.until }, { kind: "telegram", lang: readLanguage(env) ?? FALLBACK }))
+                .catch((e) => log.error(`чат ${key}: о лимите не сказано: ${e.message}`));
+            }
+          } else if (!result?.is_error) c.limit = null;
           // В группе молчаливый ход законен: напоминаем только в личке.
           if (key.startsWith("dm-") && !c.turnDelivered && c.turnHuman && !c.reminded && !c.blocked && proc === c.proc) {
             c.reminded = true;

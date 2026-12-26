@@ -69,6 +69,11 @@ function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 }
 
+const isoOrNull = (value) => {
+  const at = Date.parse(String(value ?? ""));
+  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+};
+
 /** Счёт по состояниям — по ВСЕМ кодам каталога, с нулями: пустой счётчик тоже ответ. */
 export function summarizeStates(agents) {
   const counts = Object.fromEntries(AGENT_STATES.map((s) => [s.code, 0]));
@@ -99,8 +104,11 @@ export function readFleetStatus(env = process.env, { now = Date.now(), isAlive =
       key: c.key, label: String(c.label ?? ""), profile: c.profile === "full" ? "full" : "restricted",
       state: known.has(c.state) ? c.state : "unknown", stateLabel: AGENT_STATES.find((s) => s.code === c.state)?.label ?? String(c.state ?? ""),
       queue: Number(c.queue) || 0, lastActivity: c.lastActivity ?? null, blocked: c.blocked ? String(c.blocked) : null,
+      limitUntil: isoOrNull(c.limitUntil),
     })) : null,
     disabled: Boolean(a.disabled), outsideTab: Boolean(a.outsideTab),
+    // Лимит подписки (состояние limit): срок или null и чей (console-core/usage-limit.mjs).
+    limit: a.state === "limit" ? { until: isoOrNull(a.limit?.until), engine: a.limit?.engine === "codex" || a.kind === "codex" ? "codex" : "claude" } : null,
   }));
   const writtenAt = Date.parse(snapshot.writtenAt ?? "");
   const pid = Number(snapshot.supervisor?.pid);
@@ -285,12 +293,24 @@ function findClaudeTranscript(env, agentId) {
 export { codexChannelsRoot };
 
 function findCodexRollout(env, name) {
-  const stateFile = join(codexAgentStateDir(name, env), "state", "state.json");
+  return findCodexRolloutFile(codexAgentStateDir(name, env), env);
+}
+
+const rolloutCache = new Map();
+
+/** Rollout нынешнего потока агента Codex по каталогу агента (state/state.json → threadId) или null. */
+export function findCodexRolloutFile(agentDir, env = process.env) {
+  const stateFile = join(agentDir, "state", "state.json");
   if (!existsSync(stateFile)) return null;
   let threadId;
   try { threadId = readJson(stateFile).threadId; } catch { return null; }
   if (typeof threadId !== "string" || !/^[0-9a-f-]{16,64}$/i.test(threadId)) return null;
   const sessions = join(userProfile(env), ".codex", "sessions");
+  // Лента панели спрашивает каждые несколько секунд, а поток бывает начат месяцы назад:
+  // найденный файл помнится, пока он есть.
+  const cacheKey = `${sessions}|${threadId}`;
+  const known = rolloutCache.get(cacheKey);
+  if (known && existsSync(known)) return known;
   const newestFirst = (dir) => (existsSync(dir) ? readdirSync(dir).sort().reverse() : []);
   for (const year of newestFirst(sessions)) {
     for (const month of newestFirst(join(sessions, year))) {
@@ -298,7 +318,7 @@ function findCodexRollout(env, name) {
         const dayDir = join(sessions, year, month, day);
         if (!statSync(dayDir).isDirectory()) continue;
         const file = readdirSync(dayDir).find((f) => f.endsWith(`-${threadId}.jsonl`));
-        if (file) return join(dayDir, file);
+        if (file) { rolloutCache.set(cacheKey, join(dayDir, file)); return join(dayDir, file); }
       }
     }
   }

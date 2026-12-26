@@ -16,6 +16,7 @@ import { isolationLaunchPlan } from "../launch-plan.mjs";
 import { configPath, secretaryRoot, stateDirOf } from "../paths.mjs";
 import { createConsoles } from "../platform/consoles.mjs";
 import { readInbox } from "../timers.mjs";
+import { limitActive, limitUntil } from "../usage-limit.mjs";
 
 const launcher = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
 const SCRIPTS = { codex: launcher("launch-codex.mjs"), claude: launcher("launch-claude-chats.mjs"), shared: launcher("launch-claude-shared.mjs"), secretary: launcher("launch-secretary.mjs") };
@@ -172,15 +173,19 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
     const status = readJson(join(agent.stateDir, "shared", "status.json"));
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     const consolePid = Number.isSafeInteger(status.consolePid) && status.consolePid > 0 ? status.consolePid : null;
-    return { state: String(status.state || "idle"), chats: null, lastActivity: status.lastActivity ?? null, wake: status.wake ?? null, consolePid };
+    const state = String(status.state || "idle");
+    return { state, chats: null, lastActivity: status.lastActivity ?? null, wake: status.wake ?? null, consolePid,
+      limit: state === "limit" ? { until: limitUntil(status.limit, now), engine: "claude" } : null };
   }
   if (agent.kind === "claude") {
     const status = readJson(join(agent.stateDir, "router", "status.json"));
     // Чужой или старый файл остался от прошлого запуска.
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     const chats = Array.isArray(status.chats) ? status.chats : [];
-    const worst = ["isolation-blocked", "loop-paused", "permission-wait", "working", "queued"].find((state) => chats.some((c) => c.state === state));
-    return { state: worst ?? "idle", chats, lastActivity: chats.map((c) => c.lastActivity).filter(Boolean).sort().at(-1) ?? null };
+    // Лимит подписки общий для всех чатов агента: один чат упёрся — упрётся и любой другой.
+    const worst = ["isolation-blocked", "loop-paused", "permission-wait", "limit", "working", "queued"].find((state) => chats.some((c) => c.state === state));
+    return { state: worst ?? "idle", chats, lastActivity: chats.map((c) => c.lastActivity).filter(Boolean).sort().at(-1) ?? null,
+      limit: worst === "limit" ? { until: chats.map((c) => (c.state === "limit" ? c.limitUntil : null)).filter(Boolean).sort().at(-1) ?? null, engine: "claude" } : null };
   }
   const own = agent.kind === "codex" ? join(agent.stateDir, "state") : agent.stateDir;
   let bridgePid = 0;
@@ -190,5 +195,8 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
   const state = readJson(join(own, "state.json"));
   // Разлогин должен увидеть человек: со сном он выглядел бы обычным спящим.
   if (state?.authFailure) return { ...starting, state: "need-login" };
-  return { ...starting, state: state?.activeTurnId || state?.startingInput || state?.queuedInputs?.length ? "working" : "idle" };
+  if (state?.activeTurnId || state?.startingInput || state?.queuedInputs?.length) return { ...starting, state: "working" };
+  // Лимит подписки ChatGPT: мост отметил отказ хода (usageLimit), срок ещё не прошёл.
+  if (limitActive(state?.usageLimit, now)) return { ...starting, state: "limit", limit: { until: limitUntil(state.usageLimit, now), engine: "codex" } };
+  return { ...starting, state: "idle" };
 }

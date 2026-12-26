@@ -492,6 +492,24 @@ test("ход без отправки — одно напоминание", async
   } finally { await t.close(); }
 });
 
+test("лимит подписки: чат — «ЛИМИТ» со сроком, человеку — понятное «напишите после», без напоминания; успешный ход снимает", async () => {
+  const t = await setup();
+  try {
+    t.api.push(dm(OWNER, DO({ limit: "You've hit your limit · resets 4:30pm (Europe/Berlin)" })));
+    const note = await waitFor(() => sentTo(t.api, OWNER).find((b) => isServiceText(b.text)), 15_000, "слова о лимите");
+    assert.match(note.text, /Claude/);
+    assert.doesNotMatch(note.text, /hit your limit/, "не сырой текст CLI");
+    const chat = () => JSON.parse(readFileSync(t.router.statusFile, "utf8")).chats.find((c) => c.key === `dm-${OWNER}`);
+    await waitFor(() => chat()?.state === "limit", 15_000, "состояние limit");
+    assert.match(String(chat().limitUntil), /T\d\d:30:00\.000Z$/);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(t.turns().filter((e) => e.ev === "turn" && e.text.includes("Роутер чатов")).length, 0, "напоминание повторило бы отказ");
+    t.api.push(dm(OWNER, DO({ call: "reply", args: { text: "снова работаю" } })));
+    await waitFor(() => sentTo(t.api, OWNER).some((b) => b.text === "снова работаю"), 15_000, "ответ после лимита");
+    await waitFor(() => chat()?.state !== "limit" && chat()?.limitUntil === null, 15_000, "лимит снят");
+  } finally { await t.close(); }
+});
+
 test("простаивающая сессия засыпает, следующее сообщение поднимает её с --resume той же сессии", async () => {
   const t = await setup({ spec: { chatRoutingTest: { idleMinutes: 0.01 } } });
   try {

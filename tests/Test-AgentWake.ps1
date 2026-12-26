@@ -48,6 +48,18 @@ Assert-True 'разлогиненного не будим' ($plan.Wake.Count -eq
 Assert-True 'причина названа явно' (@($plan.Skipped | Where-Object Reason -eq 'auth').Count -eq 1)
 Assert-True 'счётчик попыток не заводится' ($state.Count -eq 0) 'разлогин — не попытка, а стоп-состояние'
 
+Write-Host 'Лимит подписки — до срока не будить, после — как обычный обрыв:' -ForegroundColor Cyan
+$state = @{}
+$limitRow = New-Row 'bot-limit' '2026-08-11T00:05:00.000Z' 'limit'
+$limitRow | Add-Member -NotePropertyName LimitActive -NotePropertyValue $true
+$plan = Resolve-AgentWakePlan -Rows @($limitRow) -State $state -Now $t0
+Assert-True 'лимит до срока -> не будим' ($plan.Wake.Count -eq 0)
+Assert-True 'причина — limit' (@($plan.Skipped | Where-Object Reason -eq 'limit').Count -eq 1)
+Assert-True 'попытки не тратятся' ($state.Count -eq 0)
+$limitRow.LimitActive = $false
+$plan = Resolve-AgentWakePlan -Rows @($limitRow) -State $state -Now $t0
+Assert-True 'срок прошёл -> будим, агент продолжит' ($plan.Wake.Count -eq 1)
+
 # Ключевой сценарий инцидента: время ошибки меняется на каждой итерации.
 Write-Host 'Повторная ошибка НЕ обнуляет счётчик (корень инцидента):' -ForegroundColor Cyan
 $state = @{}

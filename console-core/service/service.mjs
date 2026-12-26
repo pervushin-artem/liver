@@ -697,7 +697,7 @@ export function createService({
     const t = panelTranslator(env);
     const at = now();
     const used = memory(rows.flatMap((row) => [row.pid, row.consolePid]).filter(Boolean));
-    const agents = rows.map(({ agent, pid, consolePid, wake, state, chats, lastActivity }) => {
+    const agents = rows.map(({ agent, pid, consolePid, wake, state, chats, lastActivity, limit }) => {
       const known = since.get(agent.key);
       if (known?.state !== state) since.set(agent.key, { state, at, approx: !known });
       const entry = since.get(agent.key);
@@ -709,6 +709,8 @@ export function createService({
           + (state === "api-stall" && wake?.attempt ? ` ${wake.attempt}/${wake.max}` : ""),
         since: new Date(entry.at).toISOString(), sinceApprox: entry.approx, lastActivity, pid: pid || null, memoryMb: (used.get(pid) ?? 0) + (consolePid ? used.get(consolePid) ?? 0 : 0),
         disabled: !agent.enabled, outsideTab: false, chats,
+        // Лимит подписки: срок и чей (console-core/usage-limit.mjs) — для «Требуют внимания».
+        limit: state === "limit" && limit ? { until: limit.until ?? null, engine: limit.engine } : null,
       };
     });
     writeFileAtomic(statusPath(env), JSON.stringify({

@@ -307,7 +307,7 @@ async function refreshFleet() {
 }
 
 function fleetAgent(key) { return fleet?.agents.find((a) => a.key === key) ?? null; }
-const ALIVE_STATES = new Set(["working", "idle", "online", "no-channel", "trust-prompt", "duplicate", "api-stall", "need-login"]);
+const ALIVE_STATES = new Set(["working", "idle", "online", "no-channel", "trust-prompt", "duplicate", "api-stall", "need-login", "limit"]);
 function isAlive(entry) { return Boolean(entry && (entry.pid || ALIVE_STATES.has(entry.state))); }
 
 function clock(iso) {

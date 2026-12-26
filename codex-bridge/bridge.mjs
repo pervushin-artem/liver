@@ -33,6 +33,7 @@ import { createComputerTools } from "./computer-tools.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { clearUsageLimit, limitText, noteUsageLimit } from "../console-core/usage-limit.mjs";
 import { PANEL_TIMERS_TOOL, executePanelTimers } from "./panel-timers-tool.mjs";
 import { CHAT_TOOLS, executeChatTool } from "./telegram-chat-tools.mjs";
 import { renderPdf } from "../claude-router/pdf-render.mjs";
@@ -791,7 +792,9 @@ async function handleUpdate(update) {
 async function reportSubmitFailure(chatId, messageId, error) {
   console.error(`[submit] ${formatError(error)}`);
   if (noteAuthFailure(error)) await saveState().catch(() => {});
-  await sendText(chatId, errorForOwner(error), messageId).catch(() => {});
+  const limit = noteUsageLimit(state, formatError(error));
+  if (limit) await saveState().catch(() => {});
+  await sendText(chatId, limit ? limitForOwner(limit) : errorForOwner(error), messageId).catch(() => {});
 }
 
 /** Передать сообщение агенту сейчас или поставить в очередь (input-queue.mjs). */
@@ -943,6 +946,8 @@ function handleCodexNotification(message) {
       state.authFailure = null;
       console.log("[auth] Авторизация восстановлена.");
     }
+    // Лимит подписки снимается так же — по успешному ходу (у неудачного его ставит finalizeTurn).
+    if (params.turn.status === "completed" && clearUsageLimit(state)) console.log("[лимит] Лимит ChatGPT восстановился.");
     clearInterval(context.typingTimer);
     trackTurnFinalization(context, params.turn);
     pumpInputs();
@@ -1090,7 +1095,12 @@ async function finalizeTurn(context, turn) {
   if (turn.status === "failed") {
     const failure = turn.error?.message ?? "неизвестная ошибка";
     if (noteAuthFailure(failure)) await saveState().catch(() => {});
-    await sendText(context.chatId, errorForOwner(failure), context.replyTo);
+    const limit = noteUsageLimit(state, failure);
+    if (limit) {
+      console.log(`[лимит] Лимит ChatGPT исчерпан${limit.until ? ` до ${new Date(limit.until).toLocaleString()}` : ""}.`);
+      await saveState().catch(() => {});
+    }
+    await sendText(context.chatId, limit ? limitForOwner(limit) : errorForOwner(failure), context.replyTo);
     return;
   }
 
@@ -1795,6 +1805,8 @@ async function loadState() {
       carryOver: typeof parsed.carryOver === "string" && parsed.carryOver ? parsed.carryOver : null,
       // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
       authFailure: parsed.authFailure && typeof parsed.authFailure === "object" ? parsed.authFailure : null,
+      // Лимит подписки — тоже: {at, until, message}; снимается успешным ходом или сроком.
+      usageLimit: parsed.usageLimit && typeof parsed.usageLimit === "object" ? parsed.usageLimit : null,
       finalizingTurnIds: Array.isArray(parsed.finalizingTurnIds)
         ? [...new Set(parsed.finalizingTurnIds.filter((value) => typeof value === "string" && value))]
         : [],
@@ -1820,6 +1832,7 @@ async function loadState() {
       computerStopped: false,
       carryOver: null,
       authFailure: null,
+      usageLimit: null,
       finalizingTurnIds: [],
       pendingDispatchUpdateIds: [],
       pendingScheduleDispatchIds: [],
@@ -2016,6 +2029,11 @@ function errorForOwner(error) {
   if (now - lastLoginHelpAt < 30 * 60_000) return say("codex.login.still");
   lastLoginHelpAt = now;
   return say("codex.login.telegram");
+}
+
+/** Лимит подписки — человеку по-человечески: до какого времени и что делать (console-core/usage-limit.mjs). */
+function limitForOwner(limit) {
+  return serviceText(limitText(tr, { engine: "codex", until: limit.until }, { kind: "telegram", lang: voiceLanguage() }), tr);
 }
 
 function delay(ms) {

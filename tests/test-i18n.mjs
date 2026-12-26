@@ -53,6 +53,8 @@ export const UI_FILES = [
   "console-core/migrate-codex.mjs",
   "console-core/usage-report.mjs",
   "console-core/service-text.mjs",
+  "console-core/usage-limit.mjs",
+  "console-core/activity-feed.mjs",
 ];
 const HTML_FILES = ["web-panel/public/index.html"];
 const CYRILLIC = /[А-Яа-яЁё]/;

@@ -59,6 +59,8 @@ import {
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
 import { FALLBACK, availableLanguages, loadMessages, messageOf, panelTranslator, readConsolesMode, readLanguage, writeConsolesMode, writeLanguage } from "../console-core/i18n.mjs";
 import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs";
+import { limitText } from "../console-core/usage-limit.mjs";
+import { activityNow, agentActivitySources, buildActivity } from "../console-core/activity-feed.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { createTerminals } from "./terminals.mjs";
 import { createTmuxTerminals } from "./terminals-tmux.mjs";
@@ -442,6 +444,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       })),
       actions: PANEL_ACTIONS.map((a) => ({ ...a, label: t.has(`action.${a.id}.label`) ? t(`action.${a.id}.label`) : a.label })),
       agents: (status.agents ?? []).map((a) => ({ ...a, label: label(a.state, a.label),
+        // Лимит подписки: срок, чей и строка для «Требуют внимания» на языке панели.
+        limit: a.limit ? { ...a.limit, message: limitText(t, a.limit, { lang: readLanguage(env) ?? FALLBACK }) } : null,
         chats: Array.isArray(a.chats) ? a.chats.map((c) => ({ ...c, stateLabel: label(c.state, c.stateLabel) })) : a.chats })),
       summary: summarizeStates(status.agents),
     };
@@ -650,6 +654,22 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const workDirs = [config.projects.find((p) => p.id === agent.project)?.workDir].filter(Boolean);
       const session = String(url.searchParams.get("session") ?? "").toLowerCase() || null;
       return { key, ...chatTranscript({ stateDir, key, projectsRoot: claudeProjectsRoot(env), workDirs, after, session }) };
+    }],
+    // Лента «Что происходит» агента — только чтение (console-core/activity-feed.mjs): ходы,
+    // шаги, сообщения, сбои. after — непрозрачный курсор прошлого ответа, chat — ключ чата.
+    ["GET", /^\/api\/agents\/([a-z0-9-]+)\/activity$/, (_, [id], __, url) => {
+      const { config, agent, stateDir, engine } = findAgent(id);
+      const rawChat = url.searchParams.get("chat");
+      if (rawChat !== null && rawChat !== "" && !/^(dm|grp)-\d{1,20}$/.test(rawChat)) throw new HttpError(400, tr("server.no_chat"));
+      const chat = rawChat || null;
+      const t = panelTranslator(env);
+      const lang = readLanguage(env) ?? FALLBACK;
+      const workDirs = [config.projects.find((p) => p.id === agent.project)?.workDir].filter(Boolean);
+      const sources = agentActivitySources({ engine, stateDir, perChat: engine !== "codex" && agent.chatRouting?.mode === "per-chat", chat, projectsRoot: claudeProjectsRoot(env), workDirs, env });
+      const { cursor, reset, entries, last } = buildActivity({ sources, after: url.searchParams.get("after"), chat, t, lang });
+      const view = fleet();
+      const entry = view.supervisor.running ? view.agents.find((a) => a.key === `${engine}:${id}`) ?? null : null;
+      return { cursor, reset, entries, now: activityNow({ entry, states: view.states, last, chat, t }) };
     }],
     ["GET", /^\/api\/logs\/(claude|codex|secretary)\/([^/]{1,80})$/, (_, [kind, name]) => agentLogTail(env, `${kind}:${name}`, { t: panelTranslator(env) })],
 

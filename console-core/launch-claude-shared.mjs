@@ -33,6 +33,7 @@ import { patchPluginServer } from "./plugin-reply-patch.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { chooseClaudeModel, claudeProjectsRoot, resolveClaudeSession, switchSessionMode } from "./session-state.mjs";
 import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailLines, transcriptActivity } from "./transcript-activity.mjs";
+import { limitActive } from "./usage-limit.mjs";
 import { ensureProjectTrusted, isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 import { authCachePath, clearChannelAuthVeto } from "./channel-veto.mjs";
 
@@ -115,8 +116,12 @@ export function channelProblem(stateDir, agentId, { env = process.env, alive = p
   return trusted({ agentId, env }) === false ? "trust-prompt" : "no-channel";
 }
 
-/** Состояние для службы по транскрипту и будильнику. Вход восстановлен — это уже обрыв, его будят. */
-export function sharedState(activity, { loginAt = null } = {}) {
+/**
+ * Состояние для службы по транскрипту и будильнику. Вход восстановлен — это уже обрыв, его
+ * будят; лимит подписки — «ЛИМИТ» до своего срока, потом тоже обрыв (console-core/usage-limit.mjs).
+ */
+export function sharedState(activity, { loginAt = null, now = Date.now() } = {}) {
+  if (activity.stall && activity.stallKind === "limit" && limitActive(activity.limit, now)) return "limit";
   if (activity.stall) return activity.stallKind === "auth" && !loginRenewedAfter(activity.stall, loginAt) ? "need-login" : "api-stall";
   return activity.busy ? "working" : "idle";
 }
@@ -210,7 +215,7 @@ export async function launchClaudeShared(agentId, {
         let lastActivity = null;
         try { lastActivity = transcript ? statSync(transcript).mtime.toISOString() : null; } catch { /* файл ротируют */ }
         const login = activity.stallKind === "auth" ? loginAt() : null;
-        let state = sharedState(activity, { loginAt: login });
+        let state = sharedState(activity, { loginAt: login, now: now() });
         if (now() - startedAt >= channelGraceMs) state = channel(stateDir, agentId) ?? state;
         if (existsSync(drainFile)) {
           rmSync(drainFile, { force: true });
@@ -224,7 +229,8 @@ export async function launchClaudeShared(agentId, {
           log(`сон отложен: агент ${state}`);
           writeFileAtomic(deferredFile, new Date(now()).toISOString());
         }
-        writeFileAtomic(statusFile(stateDir), JSON.stringify({ pid: process.pid, updatedAt: new Date(now()).toISOString(), state, lastActivity, sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile) }));
+        writeFileAtomic(statusFile(stateDir), JSON.stringify({ pid: process.pid, updatedAt: new Date(now()).toISOString(), state, lastActivity, sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile),
+          limit: state === "limit" ? { at: activity.limit.at, until: activity.limit.until ?? null } : null }));
         // Первую минуту не будим: экран claude ещё не готов принять текст, а сессия,
         // поднятая на обрыве, может и сама продолжить.
         if (existsSync(wakeFile)) {

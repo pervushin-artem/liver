@@ -78,6 +78,12 @@ function Resolve-AgentWakePlan {
             $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'auth' }
             continue
         }
+        # Лимит подписки до срока — тоже стоп: будить бесполезно, попытки не тратятся.
+        # Срок прошёл (LimitActive снят) — обычный обрыв, агент проснётся и продолжит.
+        if ([string]$row.StallKind -eq 'limit' -and $row.LimitActive) {
+            $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'limit' }
+            continue
+        }
 
         # Имя ЛОКАЛЬНОЙ переменной не должно совпадать с параметром $State: PowerShell
         # не различает регистр, и присваивание pscustomobject в параметр [hashtable]

@@ -698,7 +698,7 @@ test("статус флота: за входом и CSRF, без путей и �
     assert.equal(live.summary.working, 1);
     assert.ok(!JSON.stringify(live).includes("C:/secret"), "посторонние поля снимка наружу не идут");
     assert.deepEqual(Object.keys(live.agents[0]).sort(),
-      ["chats", "disabled", "key", "kind", "label", "lastActivity", "memoryMb", "model", "name", "outsideTab", "pid", "project", "role", "since", "sinceApprox", "state"]);
+      ["chats", "disabled", "key", "kind", "label", "lastActivity", "limit", "memoryMb", "model", "name", "outsideTab", "pid", "project", "role", "since", "sinceApprox", "state"]);
     // Чаты агента в режиме «сессия на чат» (docs/ЧАТЫ.md): поля строки чата — равенством,
     // ключ чата — только своего вида, посторонние поля снимка (пути, pid сессии) наружу не идут.
     fakeSnapshot(env, [{ key: "claude:a", kind: "claude", name: "a", state: "working", label: "работает", chats: [
@@ -707,7 +707,7 @@ test("статус флота: за входом и CSRF, без путей и �
     ] }]);
     const withChats = (await s.get("/api/status")).json.agents[0];
     assert.equal(withChats.chats.length, 1, "чужой вид ключа отброшен");
-    assert.deepEqual(Object.keys(withChats.chats[0]).sort(), ["blocked", "key", "label", "lastActivity", "profile", "queue", "state", "stateLabel"]);
+    assert.deepEqual(Object.keys(withChats.chats[0]).sort(), ["blocked", "key", "label", "lastActivity", "limitUntil", "profile", "queue", "state", "stateLabel"]);
     assert.ok(!JSON.stringify(withChats).includes("secret"), "пути чата наружу не идут");
   });
 });
