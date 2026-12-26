@@ -261,3 +261,19 @@ test("тексты панели не говорят «Windows» там, где �
     assert.deepEqual(bad, [], lang);
   }
 });
+
+test("словари: ни один ключ не записан дважды (JSON молча берёт последний)", () => {
+  const dir = join(root, "locales");
+  const found = [];
+  for (const lang of readdirSync(dir)) {
+    for (const file of readdirSync(join(dir, lang)).filter((name) => name.endsWith(".json"))) {
+      const text = read(`locales/${lang}/${file}`);
+      const seen = new Set();
+      for (const match of text.matchAll(/^ {2}"([^"]+)":/gm)) {
+        if (seen.has(match[1])) found.push(`${lang}/${file}: ${match[1]}`);
+        seen.add(match[1]);
+      }
+    }
+  }
+  assert.deepEqual(found, [], "ключ повторяется — оставьте одну запись");
+});

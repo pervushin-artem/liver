@@ -339,6 +339,14 @@
     return { tone: "pick" };
   }
 
-  root.AgentDash = { setTranslator, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+  /**
+   * «Только не спящие»: агент, у которого сейчас есть живая сессия, — на него и нажимают,
+   * чтобы смотреть работу и консоль. Не спят все, кроме спящих, остановленных, выключенных
+   * и тех, кто не поднялся (упал, нет токена, доступ или изоляция не пустили).
+   */
+  const ASLEEP_STATES = new Set(["sleeping", "sleep-probe-failed", "stopped", "closed", "disabled", "need-token", "crashed", "crash-loop", "access-blocked", "isolation-blocked"]);
+  function isAwake(state) { return Boolean(state) && !ASLEEP_STATES.has(state); }
+
+  root.AgentDash = { setTranslator, isAwake, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);

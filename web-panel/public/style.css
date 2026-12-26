@@ -232,6 +232,15 @@ details summary:hover { color: var(--ink); }
 /* --- Обзор: панель инструментов ---------------------------------------------- */
 .tool { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 0; }
 .counts { display: flex; flex-wrap: wrap; gap: 2px; background: #e6e6e1; border-radius: 8px; padding: 2px; }
+#dash-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.awake-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px 0 8px; border: 1px solid #d6d6d0; border-radius: 8px; background: #fff; color: #1a1a1a; font: inherit; font-size: 14px; cursor: pointer; }
+.awake-toggle b { font-weight: 600; color: #555; }
+.awake-toggle .knob { position: relative; width: 30px; height: 18px; border-radius: 9px; background: #c9c9c3; flex: none; transition: background .15s; }
+.awake-toggle .knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; }
+.awake-toggle.on { border-color: #1a1a1a; }
+.awake-toggle.on .knob { background: #1a1a1a; }
+.awake-toggle.on .knob::after { left: 14px; }
+@media (prefers-reduced-motion: reduce) { .awake-toggle .knob, .awake-toggle .knob::after { transition: none; } }
 .cnt { height: auto; border: 0; background: transparent; border-radius: 6px; padding: 6px 8px; display: flex; gap: 6px; align-items: baseline; color: var(--ink-2); font-weight: 500; font-size: 13px; }
 .cnt:hover { color: var(--ink); background: rgba(255, 255, 255, .5); }
 .cnt b { font-family: var(--font-mono); font-weight: 600; color: var(--ink); font-size: 12px; }

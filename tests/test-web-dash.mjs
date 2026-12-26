@@ -422,3 +422,19 @@ test("разговоры чатов: какой чат показать и ка�
   assert.doesNotMatch(read("web-panel/public/terminals.js"), /ChatView/, "ящик не держит своих чатов");
   assert.match(read("web-panel/public/chatview.js"), /const POLL_MS = 2000;/);
 });
+
+test("«Только не спящие»: в списке — агенты с живой сессией; переключатель помнится и сам подписан", () => {
+  const states = JSON.parse(read("console-core/agent-states.json")).states.map((s) => s.code);
+  for (const code of dash.ASLEEP_STATES) assert.ok(states.includes(code), `в каталоге нет состояния ${code}`);
+  for (const code of ["working", "idle", "online", "starting", "limit", "api-stall", "need-login", "queued", "permission-wait"]) assert.equal(dash.isAwake(code), true, code);
+  for (const code of ["sleeping", "stopped", "disabled", "crashed"]) assert.equal(dash.isAwake(code), false, code);
+  assert.equal(dash.isAwake(undefined), false);
+  const app = read("web-panel/public/app.js");
+  assert.match(app, /dash\.awakeOnly && !AgentDash\.isAwake\(row\.entry\?\.state\)/, "фильтр строк учитывает переключатель");
+  assert.match(app, /localStorage\.setItem\(AWAKE_KEY/, "выбор помнится в браузере");
+  assert.match(app, /role: "switch", "aria-checked"/, "переключатель доступен с клавиатуры и экранному чтецу");
+  for (const lang of ["ru", "en"]) {
+    const web = JSON.parse(read(`locales/${lang}/web.json`));
+    assert.ok(web["dash.awake_only"] && web["dash.awake_hint"], `подписи переключателя в ${lang}`);
+  }
+});

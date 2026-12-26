@@ -416,8 +416,10 @@ function canStart(entry, disabled) {
 // прокруток. Группы — проекты, сворачиваются; выбор помнится в браузере.
 const OUTSIDE = "__outside__";
 const COLLAPSED_KEY = "ac_collapsed";
+const AWAKE_KEY = "liver.dash.awake";
 const dash = {
   q: "", project: "", filter: "",
+  awakeOnly: (() => { try { return localStorage.getItem(AWAKE_KEY) === "1"; } catch { return false; } })(),
   collapsed: new Set((() => { try { return JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]"); } catch { return []; } })()),
   attentionOpen: false,
 };
@@ -457,6 +459,7 @@ function dashGroups(rows) {
 
 function rowMatches(row, attentionKeys) {
   if (dash.project && row.project !== dash.project) return false;
+  if (dash.awakeOnly && !AgentDash.isAwake(row.entry?.state)) return false;
   if (dash.filter === "attention" && !attentionKeys.has(row.key)) return false;
   if (dash.filter && dash.filter !== "attention" && row.entry?.state !== dash.filter) return false;
   const q = dash.q.trim().toLowerCase();
@@ -825,6 +828,17 @@ function countsBar(rows, attentionKeys) {
     attentionKeys.size ? seg("attention", t("dash.filter_attention"), attentionKeys.size, " cnt-att") : null);
 }
 
+/** Переключатель «Только не спящие»: в списке остаются те, у кого есть живая сессия. Помнится в браузере. */
+function awakeToggle(rows) {
+  const awake = rows.filter((row) => AgentDash.isAwake(row.entry?.state)).length;
+  return h("button", { class: `awake-toggle${dash.awakeOnly ? " on" : ""}`, type: "button", role: "switch", "aria-checked": dash.awakeOnly ? "true" : "false",
+    title: t("dash.awake_hint"), onclick: () => {
+      dash.awakeOnly = !dash.awakeOnly;
+      try { localStorage.setItem(AWAKE_KEY, dash.awakeOnly ? "1" : "0"); } catch { /* приватный режим */ }
+      updateDashboard();
+    } }, h("span", { class: "knob", "aria-hidden": "true" }), t("dash.awake_only"), h("b", {}, String(awake)));
+}
+
 /** Каркас обзора строится один раз: поиск и фильтры не теряют фокус при обновлении статуса. */
 function viewDashboard() {
   const search = h("input", { type: "search", placeholder: t("dash.search_placeholder"), "aria-label": t("dash.search"), value: dash.q,
@@ -877,7 +891,7 @@ function updateDashboard() {
   const notesEl = document.getElementById("dash-notes");
   const noteList = notes.filter(Boolean);
   if (noteList.length !== notesEl.children.length || noteList.some((n, i) => notesEl.children[i] !== n)) notesEl.replaceChildren(...noteList);
-  document.getElementById("dash-counts").replaceChildren(countsBar(rows, attentionKeys));
+  document.getElementById("dash-counts").replaceChildren(countsBar(rows, attentionKeys), awakeToggle(rows));
   document.getElementById("dash-attn").replaceChildren(...[attentionStrip(items, rows)].filter(Boolean));
 
   const groups = dashGroups(rows);
@@ -894,7 +908,7 @@ function updateDashboard() {
   for (const group of groups) {
     if (dash.project && group.id !== dash.project) continue;
     const visible = group.rows.filter((r) => rowMatches(r, attentionKeys));
-    const filtering = dash.q.trim() || dash.filter;
+    const filtering = dash.q.trim() || dash.filter || dash.awakeOnly;
     if (filtering && visible.length === 0) continue;
     body.push(groupHead(group, visible.length, attentionKeys));
     if (dash.collapsed.has(group.id)) continue;
