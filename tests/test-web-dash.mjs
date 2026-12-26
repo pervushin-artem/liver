@@ -208,6 +208,16 @@ function cssRule(css, selector) {
   return m[1];
 }
 
+test("в узком окне название агента видно: сжимается и прячется id, а не имя", () => {
+  const css = read("web-panel/public/style.css");
+  assert.match(cssRule(css, ".nm b"), /flex: 0 0 auto/, "имя не сжимается");
+  assert.match(cssRule(css, ".nm .id"), /flex: 0 1 auto/, "сжимается id");
+  const medium = /@media \(max-width: 1340px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+  assert.match(medium, /\.row > \.nm \.id \{ display: none; \}/, "в средней ширине id спрятан");
+  // «простаивает с вчера 23:59» помещается в колонку состояния.
+  assert.equal((css.match(/minmax\(160px, 1\.3fr\) 190px/g) ?? []).length, 3);
+});
+
 test("полоса консолей внизу не закрывает сообщения и боковое меню; её шапка — одной высоты", () => {
   const css = read("web-panel/public/style.css");
   const zIndex = (rule) => Number(/z-index:\s*(\d+)/.exec(rule)?.[1]);
