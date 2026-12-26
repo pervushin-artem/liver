@@ -320,3 +320,9 @@ test("сервер: лента за входом, ровно по договор
     assert.equal((await s.send("POST", "/api/agents/helper/activity", {})).status, 404, "только чтение");
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("имя файла в шаге — с путём любой системы, на любой системе", () => {
+  for (const path of ["C:\\work\\notes\\menu.md", ".\\menu.md", "/srv/work/menu.md", "notes/menu.md"]) {
+    assert.equal(stepText("Read", { file_path: path }, ru), ru("activity.step.read", { file: "menu.md" }), path);
+  }
+});

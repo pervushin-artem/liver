@@ -18,7 +18,7 @@
 
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
 import { findCodexRolloutFile } from "./agent-status.mjs";
 import { chatSessionId, findSessionTranscript, routerChats } from "./chat-transcript.mjs";
@@ -43,7 +43,9 @@ const clip = (text, max) => {
   const s = oneLine(text);
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 };
-const fileName = (path) => basename(String(path ?? "").replace(/[\\/]+$/, "")) || String(path ?? "");
+// Имя файла из пути любой системы: на Linux и macOS basename не делит по обратной черте,
+// а в шагах бывают и виндовые пути (Codex на Windows, команда Get-Content).
+const fileName = (path) => String(path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(path ?? "");
 const isoOf = (value) => {
   const ms = typeof value === "number" ? value : Date.parse(String(value ?? ""));
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
