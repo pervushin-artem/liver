@@ -7,6 +7,7 @@ import process from "node:process";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { nextRun } from "./cron-schedule.mjs";
+import { finalFallbackKey } from "./final-reply.mjs";
 import { acquireBridgeInstanceLease } from "./bridge-instance-lease.mjs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -845,6 +846,9 @@ async function submitToCodex(chatId, messageId, input) {
     uncertainDeliveryFiles: new Map(),
     deliveryChain: Promise.resolve(),
     midTurnFileReplyUsed: false,
+    // Агент уже что-то сказал в этом ходу помимо финала: промежуточный текст, письмо
+    // агенту панели, опрос (finalFallbackKey).
+    spoke: false,
     attachmentTasks: [],
     suppressDelivery: false,
     typingTimer: setInterval(() => {
@@ -1010,6 +1014,7 @@ function handleCompletedItem(item) {
       for (const path of commentary.files) activeTurn.files.add(path);
       if (!commentary.message) return;
       console.log(`[Codex → Telegram] ${commentary.message}`);
+      activeTurn.spoke = true;
       void sendLongText(activeTurn.chatId, commentary.message).catch((error) => {
         console.error(`[commentary] ${formatError(error)}`);
       });
@@ -1102,13 +1107,13 @@ async function finalizeTurn(context, turn) {
     context.uncertainDeliveryFiles,
     context.id,
   );
-  let text = response.message || tr(
-    delivery.sent || hadMidTurnDeliveries
-      ? "codex.final.file_sent"
-      : delivery.skipped && !delivery.errors.length
-        ? "codex.final.file_already"
-        : "codex.final.empty",
-  );
+  const fallback = response.message ? null : finalFallbackKey({
+    sent: delivery.sent,
+    skipped: delivery.errors.length ? 0 : delivery.skipped,
+    midTurnDeliveries: hadMidTurnDeliveries,
+    spoke: context.spoke,
+  });
+  let text = response.message || (fallback ? tr(fallback) : "");
   // Предупреждение моста — отдельным сообщением: в разметке агента оно бы её сломало.
   let warning = "";
   if (delivery.errors.length) {
@@ -1117,7 +1122,7 @@ async function finalizeTurn(context, turn) {
     warning = tr("codex.final.not_attached");
   }
 
-  await sendLongText(context.chatId, text, context.replyTo, { format: response.message ? response.format : "text" });
+  if (text) await sendLongText(context.chatId, text, context.replyTo, { format: response.message ? response.format : "text" });
   if (warning) await sendLongText(context.chatId, warning);
   console.log(
     `[Telegram] Ответ отправлен${delivery.sent ? `; новых файлов: ${delivery.sent}` : ""}${delivery.skipped ? `; уже доставлено: ${delivery.skipped}` : ""}.`,
@@ -1614,10 +1619,12 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
       return await executeChatHistory(params.arguments, { chatLog, context, threadId: callThread, inbox: inboxDir, download: fetchTelegramFile });
     }
     if (CHAT_TOOLS.some((tool) => tool.name === name)) {
-      return { success: true, text: await executeChatTool(name, params.arguments, {
+      const text = await executeChatTool(name, params.arguments, {
         context, threadId: callThread, chatLog, telegram, renderPdf, pdfDir: imagesDir,
         readFile: (requestedPath) => validateOutboundFile(requestedPath, null),
-      }) };
+      });
+      if (context) context.spoke = true;
+      return { success: true, text };
     }
     if (computerTools.has(name)) {
       if (!context?.threadId || context.threadId !== callThread || context.suppressDelivery) throw new Error("нет активного Telegram-хода");
@@ -1629,6 +1636,7 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
       return reply;
     }
     const reply = await executeAgentMessage(params.arguments);
+    if (reply.success && args?.action === "send" && context) context.spoke = true;
     console.log(`[AgentMessage] ${args?.action ?? "?"}${args?.to ? ` → ${args.to}` : ""}: ${reply.success ? "ok" : reply.text}`);
     return reply;
   } catch (error) {
