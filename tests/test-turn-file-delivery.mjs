@@ -11,8 +11,10 @@ const end = source.indexOf("async function buildCodexInput", start);
 if (start < 0 || end < 0) throw new Error("finalizeTurn block not found");
 
 const i18nUrl = new URL("../console-core/i18n.mjs", import.meta.url).href;
+const finalReplyUrl = new URL("../codex-bridge/final-reply.mjs", import.meta.url).href;
 const harness = `
 const { translator } = await import(${JSON.stringify(i18nUrl)});
+const { finalFallbackKey } = await import(${JSON.stringify(finalReplyUrl)});
 const tr = (key, params) => translator("ru")(key, params);
 let deliveredArgs = null;
 let nextDelivery = { sent: 0, skipped: 0, uncertain: 0, errors: [] };
