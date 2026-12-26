@@ -462,7 +462,7 @@ function dashGroups(rows) {
 
 function rowMatches(row, attentionKeys) {
   if (dash.project && row.project !== dash.project) return false;
-  if (dash.awakeOnly && !AgentDash.isAwake(row.entry?.state)) return false;
+  if (dash.awakeOnly && !AgentDash.isAwake(row.entry)) return false;
   if (dash.filter === "attention" && !attentionKeys.has(row.key)) return false;
   if (dash.filter && dash.filter !== "attention" && row.entry?.state !== dash.filter) return false;
   const q = dash.q.trim().toLowerCase();
@@ -589,8 +589,10 @@ function chatButtons(agentKey, chat) {
 }
 
 function chatSubRows(row) {
-  const chats = row.entry?.chats;
-  if (!Array.isArray(chats) || !chats.length) return [];
+  const all = row.entry?.chats;
+  if (!Array.isArray(all) || !all.length) return [];
+  // «Только не спящие»: спящие чаты под агентом тоже прячутся.
+  const chats = dash.awakeOnly ? all.filter((chat) => AgentDash.isChatAwake(chat)) : all;
   // Щелчок по строке чата выбирает агента и этот чат: ящик внизу покажет работу чата.
   const pick = (chat) => (row.registry ? () => selectAgent(row.id, { chat: chat.key }) : null);
   const on = (chat) => row.registry && selection.agent === row.id && selection.chat === chat.key;
@@ -649,10 +651,11 @@ function groupHead(group, visible, attentionKeys) {
   const timers = (state.timers ?? []).filter((t) => group.rows.some((r) => r.timerAgent === t.agent)).length;
   const attn = group.rows.filter((r) => attentionKeys.has(r.key)).length;
   const toggle = () => { if (collapsed) dash.collapsed.delete(group.id); else dash.collapsed.add(group.id); saveCollapsed(); updateDashboard(); };
-  const shownNote = visible !== group.rows.length ? ` · ${t("dash.group.shown", { count: visible })}` : "";
+  // Фильтр или поиск скрыли часть: первым — сколько видно из скольких, а не общее число.
+  const countText = visible !== group.rows.length ? t("dash.group.shown_of", { count: visible, total: group.rows.length }) : t("dash.agents_count", { count: group.rows.length });
   return h("div", { class: `grp${collapsed ? " collapsed" : ""}`, role: "row" },
     h("button", { class: "tg", type: "button", "aria-expanded": collapsed ? "false" : "true", title: group.workDir ? t("dash.group.workdir_title", { dir: group.workDir }) : null, onclick: toggle }, icon("chevron"), group.name),
-    h("span", { class: "meta" }, `${t("dash.agents_count", { count: group.rows.length })} · ${t("dash.group.working", { count: working })} · ${t("dash.timers_count", { count: timers })}${shownNote}`,
+    h("span", { class: "meta" }, `${countText} · ${t("dash.group.working", { count: working })} · ${t("dash.timers_count", { count: timers })}`,
       attn ? [" · ", h("b", {}, t("dash.group.attention", { count: attn }))] : null),
     group.note ? h("span", { class: "meta dim" }, group.note) : null,
     group.isolation === "separate-user" ? h("span", { class: "meta" }, `· ${t("project.isolation_separate")}`) : null,
@@ -835,7 +838,7 @@ function countsBar(rows, attentionKeys) {
 
 /** Переключатель «Только не спящие»: в списке остаются те, у кого есть живая сессия. Помнится в браузере. */
 function awakeToggle(rows) {
-  const awake = rows.filter((row) => AgentDash.isAwake(row.entry?.state)).length;
+  const awake = rows.filter((row) => AgentDash.isAwake(row.entry)).length;
   return h("button", { class: `awake-toggle${dash.awakeOnly ? " on" : ""}`, type: "button", role: "switch", "aria-checked": dash.awakeOnly ? "true" : "false",
     title: t("dash.awake_hint"), onclick: () => {
       dash.awakeOnly = !dash.awakeOnly;

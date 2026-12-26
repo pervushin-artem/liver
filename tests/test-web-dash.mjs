@@ -434,9 +434,18 @@ test("«Только не спящие»: в списке — агенты с ж
   for (const code of ["working", "idle", "online", "starting", "limit", "api-stall", "need-login", "queued", "permission-wait"]) assert.equal(dash.isAwake(code), true, code);
   for (const code of ["sleeping", "stopped", "disabled", "crashed"]) assert.equal(dash.isAwake(code), false, code);
   assert.equal(dash.isAwake(undefined), false);
+  // «Сессия на чат»: роутер жив всегда и «простаивает» — не спит агент, только если проснулся чат.
+  const chat = (state) => ({ key: `dm-${state}`, state });
+  assert.equal(dash.isAwake({ state: "idle", chats: [chat("sleeping"), chat("sleeping")] }), false, "все чаты спят — агент спит");
+  assert.equal(dash.isAwake({ state: "idle", chats: [] }), false, "чатов нет — будить в списке некого");
+  assert.equal(dash.isAwake({ state: "idle", chats: [chat("sleeping"), chat("idle")] }), true);
+  assert.equal(dash.isAwake({ state: "working", chats: [chat("working")] }), true);
+  assert.equal(dash.isAwake({ state: "idle", chats: null }), true, "агент с одной сессией — по своему состоянию");
+  assert.equal(dash.isChatAwake(chat("sleeping")), false);
   const app = read("web-panel/public/app.js");
-  assert.match(app, /dash\.awakeOnly && !AgentDash\.isAwake\(row\.entry\?\.state\)/, "фильтр строк учитывает переключатель");
+  assert.match(app, /dash\.awakeOnly && !AgentDash\.isAwake\(row\.entry\)/, "фильтр строк учитывает переключатель и чаты агента");
   assert.match(app, /localStorage\.setItem\(AWAKE_KEY/, "выбор помнится в браузере");
+  assert.match(app, /dash\.awakeOnly \? all\.filter\(\(chat\) => AgentDash\.isChatAwake\(chat\)\)/, "спящие чаты под агентом прячутся");
   assert.match(app, /role: "switch", "aria-checked"/, "переключатель доступен с клавиатуры и экранному чтецу");
   for (const lang of ["ru", "en"]) {
     const web = JSON.parse(read(`locales/${lang}/web.json`));

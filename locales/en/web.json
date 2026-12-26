@@ -213,7 +213,7 @@
     "one": "{count} needs attention",
     "other": "{count} need attention"
   },
-  "dash.group.shown": "{count} shown",
+  "dash.group.shown_of": "{count} of {total} shown",
   "dash.group.workdir_title": "working folder: {dir}",
   "dash.group.working": "{count} working",
   "dash.last_message_title": "last message in the conversation: {time}",

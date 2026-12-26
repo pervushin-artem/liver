@@ -381,8 +381,20 @@
    * и тех, кто не поднялся (упал, нет токена, доступ или изоляция не пустили).
    */
   const ASLEEP_STATES = new Set(["sleeping", "sleep-probe-failed", "stopped", "closed", "disabled", "need-token", "crashed", "crash-loop", "access-blocked", "isolation-blocked"]);
-  function isAwake(state) { return Boolean(state) && !ASLEEP_STATES.has(state); }
+  /**
+   * entry — запись супервизора ({ state, chats }) или просто код состояния. У агента
+   * «сессия на чат» всегда жив лёгкий роутер, и его состояние «простаивает», даже когда
+   * все чаты спят: такой агент не спит, только если проснулся хоть один его чат.
+   */
+  function isAwake(entry) {
+    const state = typeof entry === "string" ? entry : entry?.state;
+    if (!state || ASLEEP_STATES.has(state)) return false;
+    const chats = typeof entry === "object" ? entry?.chats : null;
+    if (Array.isArray(chats)) return chats.some((chat) => isChatAwake(chat));
+    return true;
+  }
+  function isChatAwake(chat) { return Boolean(chat?.state) && !ASLEEP_STATES.has(chat.state); }
 
-  root.AgentDash = { setTranslator, isAwake, cardTabs, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+  root.AgentDash = { setTranslator, isAwake, isChatAwake, cardTabs, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);
