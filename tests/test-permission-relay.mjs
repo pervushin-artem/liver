@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 
 import { MAX_PARTS, createPermissionRelay, visibleText } from "../claude-router/permission-relay.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { serviceText } from "../console-core/service-text.mjs";
 
 const OWNER = "7001";
 
@@ -123,9 +124,12 @@ test("надписи для владельца — на языке панели:
     const t = setup({ t: tr });
     const answer = t.ask({ command: "ls" });
     await t.ready();
-    assert.equal(t.sent[0].text.split("\n")[0], tr("permission.part", { id: t.sent[0].text.slice(3, 8), n: 1, total: 1 }));
+    // Вопрос пишет роутер, а не сессия: каждое его сообщение — с пометкой панели.
+    const id = /([a-km-z]{5}):/.exec(t.sent[0].text)[1];
+    assert.equal(t.sent[0].text.split("\n")[0], serviceText(tr("permission.part", { id, n: 1, total: 1 }), tr));
+    assert.ok(t.sent[0].text.startsWith(`${tr("panel.service_prefix")} `), lang);
     const ask = t.buttons()[0];
-    assert.equal(ask.text, tr("permission.chat_asks", { where: "«Чат» (dm-1)", parts: 1, action: tr("permission.do_command", { command: "ls" }), reason: tr("permission.why_command") }),
+    assert.equal(ask.text, serviceText(tr("permission.chat_asks", { where: "«Чат» (dm-1)", parts: 1, action: tr("permission.do_command", { command: "ls" }), reason: tr("permission.why_command") }), tr),
       "что и почему — человеческими словами, действие целиком — в частях");
     assert.deepEqual(ask.reply_markup.inline_keyboard[0].map((b) => b.text), [tr("permission.allow"), tr("permission.deny")]);
     await t.press("allow");

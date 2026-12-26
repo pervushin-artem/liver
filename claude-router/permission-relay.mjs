@@ -10,6 +10,7 @@
 import { randomInt } from "node:crypto";
 
 import { translator } from "../console-core/i18n.mjs";
+import { serviceText } from "../console-core/service-text.mjs";
 import { describePermission } from "../console-core/permission-summary.mjs";
 
 const ALPHABET = "abcdefghijkmnopqrstuvwxyz"; // без «l», как у плагина
@@ -79,12 +80,13 @@ export function createPermissionRelay({ tg, ownerId, timeoutMs = 10 * 60_000, lo
       const where = name ? `«${name}» (${key})` : key;
       // Что и почему — человеческими словами (как у плагина); само действие — в частях выше.
       const { action, reason } = describePermission(String(args?.tool_name ?? "?"), frozen, dirs, (k, params) => t(`permission.${k}`, params));
-      const text = t("permission.chat_asks", { where, parts: parts.length, action: visibleText(action), reason: visibleText(reason) });
+      // Вопрос и части пишет роутер, а не сессия: с пометкой панели (console-core/service-text.mjs).
+      const text = serviceText(t("permission.chat_asks", { where, parts: parts.length, action: visibleText(action), reason: visibleText(reason) }), t);
       let sent;
       try {
         // Кнопки — последними: не дошла любая часть — кнопок нет и разрешить нельзя.
         for (const [i, part] of parts.entries()) {
-          await tg.call("sendMessage", { chat_id: ownerId, text: `${t("permission.part", { id, n: i + 1, total: parts.length })}\n${part}` });
+          await tg.call("sendMessage", { chat_id: ownerId, text: serviceText(`${t("permission.part", { id, n: i + 1, total: parts.length })}\n${part}`, t) });
         }
         sent = await tg.call("sendMessage", { chat_id: ownerId, text, reply_markup: { inline_keyboard: [[{ text: t("permission.allow"), callback_data: `perm:allow:${id}` }, { text: t("permission.deny"), callback_data: `perm:deny:${id}` }]] } });
       } catch (e) {

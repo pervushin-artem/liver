@@ -7,7 +7,7 @@ import process from "node:process";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { nextRun } from "./cron-schedule.mjs";
-import { finalFallbackKey } from "./final-reply.mjs";
+import { finalFallbackKey, finalReplyText } from "./final-reply.mjs";
 import { acquireBridgeInstanceLease } from "./bridge-instance-lease.mjs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -32,6 +32,7 @@ import { startPanelTools } from "./panel-tools.mjs";
 import { createComputerTools } from "./computer-tools.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { readLanguage, translator } from "../console-core/i18n.mjs";
+import { serviceText } from "../console-core/service-text.mjs";
 import { PANEL_TIMERS_TOOL, executePanelTimers } from "./panel-timers-tool.mjs";
 import { CHAT_TOOLS, executeChatTool } from "./telegram-chat-tools.mjs";
 import { renderPdf } from "../claude-router/pdf-render.mjs";
@@ -287,7 +288,7 @@ async function main() {
   await reportInterruptedDispatches();
   await reportInterruptedScheduleDispatches();
   await reportInterruptedFinalizations();
-  await inputQueue.reportInterrupted((item, text) => sendText(item.chatId, text))
+  await inputQueue.reportInterrupted((item, text) => sendText(item.chatId, serviceText(text, tr)))
     .catch((error) => console.error(`[очередь] ${formatError(error)}`));
   await unlink(stopRequestFile).catch(() => {});
   await writeFile(pidFile, String(process.pid), "ascii");
@@ -368,7 +369,7 @@ async function runBridgeScheduleTick() {
     wake: ({ kind, id, prompt }) => runLifecycleTransition(
       () => dispatchScheduledWake({ kind, id, prompt }),
     ),
-    notifyOperator: (text) => sendText(allowedUserId, text),
+    notifyOperator: (text) => sendText(allowedUserId, serviceText(text, tr)),
     log: (message) => console.log(`[schedule] ${message}`),
     logError: (message) => console.error(`[schedule] ${message}`),
   });
@@ -545,7 +546,7 @@ async function dispatchTelegramUpdate(update) {
     const chatId = update.message?.chat?.id;
     if (chatId) {
       try {
-        await sendText(String(chatId), tr("codex.bridge_error", { error: safeErrorForTelegram(error) }));
+        await sendText(String(chatId), say("codex.bridge_error", { error: safeErrorForTelegram(error) }));
         handlingResolved = true;
       } catch (sendError) {
         console.error(`[Telegram] Не удалось подтвердить error-report: ${formatError(sendError)}`);
@@ -711,7 +712,7 @@ async function handleUpdate(update) {
   if (matchesCommand(text, "/status")) {
     await sendText(
       chatId,
-      tr("codex.status", {
+      say("codex.status", {
         model, effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: threadId,
         network: tr(networkAccess || sandbox === "danger-full-access" ? "codex.status.network_on" : "codex.status.network_off"),
         busy: tr(activeTurn ? "codex.status.busy" : "codex.status.idle"),
@@ -724,7 +725,7 @@ async function handleUpdate(update) {
   if (matchesCommand(text, "/help") || text === "/start") {
     await sendText(
       chatId,
-      tr("codex.help"),
+      say("codex.help"),
       message.message_id,
     );
     return;
@@ -738,13 +739,13 @@ async function handleUpdate(update) {
         await appServer.request("turn/interrupt", { threadId, turnId: interruptedTurn.id });
         await waitForIdle(10000);
         if (interruptedTurn.chatId !== chatId) {
-          await sendText(interruptedTurn.chatId, tr("codex.new.interrupted"), interruptedTurn.replyTo).catch(() => {});
+          await sendText(interruptedTurn.chatId, say("codex.new.interrupted"), interruptedTurn.replyTo).catch(() => {});
         }
       } catch (error) {
         if (activeTurn === interruptedTurn) interruptedTurn.suppressDelivery = false;
         await sendText(
           chatId,
-          tr("codex.new.failed", { error: safeErrorForTelegram(error) }),
+          say("codex.new.failed", { error: safeErrorForTelegram(error) }),
           message.message_id,
         );
         return;
@@ -757,14 +758,14 @@ async function handleUpdate(update) {
     state.lastCompletedTurnId = null;
     state.carryOver = null;
     await initializeCodexThread();
-    await sendText(chatId, tr("codex.new.done"), message.message_id);
+    await sendText(chatId, say("codex.new.done"), message.message_id);
     return;
   }
 
   void telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
   const input = await buildCodexInput(message);
   if (!input.length) {
-    await sendText(chatId, tr("codex.unsupported"), message.message_id);
+    await sendText(chatId, say("codex.unsupported"), message.message_id);
     return;
   }
 
@@ -800,7 +801,7 @@ async function acceptInput(chatId, messageId, input, { scheduled = false } = {})
   await inputQueue.add({ chatId, messageId, input, scheduled });
   console.log(`[очередь] Сообщение #${messageId} ждёт своего хода`);
   if (foreign && !scheduled) {
-    await sendText(chatId, tr("codex.busy_other_chat"), messageId).catch(() => {});
+    await sendText(chatId, say("codex.busy_other_chat"), messageId).catch(() => {});
   }
   pumpInputs();
 }
@@ -1040,7 +1041,7 @@ function trackTurnFinalization(context, turn) {
       try {
         await sendText(
           context.chatId,
-          tr("codex.delivery_error", { error: safeErrorForTelegram(error) }),
+          say("codex.delivery_error", { error: safeErrorForTelegram(error) }),
           context.replyTo,
         );
         deliveryResolved = true;
@@ -1113,13 +1114,13 @@ async function finalizeTurn(context, turn) {
     midTurnDeliveries: hadMidTurnDeliveries,
     spoke: context.spoke,
   });
-  let text = response.message || (fallback ? tr(fallback) : "");
+  let text = finalReplyText({ message: response.message, fallbackKey: fallback, t: tr });
   // Предупреждение моста — отдельным сообщением: в разметке агента оно бы её сломало.
   let warning = "";
   if (delivery.errors.length) {
-    warning = tr("codex.final.files_failed", { count: delivery.errors.length, errors: delivery.errors.join("; ") });
+    warning = say("codex.final.files_failed", { count: delivery.errors.length, errors: delivery.errors.join("; ") });
   } else if (!delivery.sent && !delivery.skipped && !hadMidTurnDeliveries && claimsAttachment(text)) {
-    warning = tr("codex.final.not_attached");
+    warning = say("codex.final.not_attached");
   }
 
   if (text) await sendLongText(context.chatId, text, context.replyTo, { format: response.message ? response.format : "text" });
@@ -1230,6 +1231,12 @@ function voiceLanguage() {
 
 function tr(key, params) {
   return translator(voiceLanguage())(key, params);
+}
+
+// Свой текст моста человеку (ошибка, /status, заглушка хода) — с пометкой «⚙️ Панель:»
+// (console-core/service-text.mjs): иначе его принимают за слова агента. Текст модели — без неё.
+function say(key, params) {
+  return serviceText(tr(key, params), tr);
 }
 
 async function transcribeNote(path, { message_id: messageId, chat }) {
@@ -1907,7 +1914,7 @@ async function waitForFinalizations() {
 async function reportInterruptedDispatches() {
   const interruptedIds = state.pendingDispatchUpdateIds.filter((updateId) => updateId < state.updateOffset);
   if (!interruptedIds.length) return;
-  const text = tr("codex.recover.dispatch", { ids: interruptedIds.join(", ") });
+  const text = say("codex.recover.dispatch", { ids: interruptedIds.join(", ") });
   try {
     await sendText(allowedUserId, text);
     state.pendingDispatchUpdateIds = state.pendingDispatchUpdateIds.filter(
@@ -1922,7 +1929,7 @@ async function reportInterruptedDispatches() {
 async function reportInterruptedScheduleDispatches() {
   if (!state.pendingScheduleDispatchIds.length) return;
   const dispatchIds = [...state.pendingScheduleDispatchIds];
-  const text = tr("codex.recover.schedule", { ids: dispatchIds.join(", ") });
+  const text = say("codex.recover.schedule", { ids: dispatchIds.join(", ") });
   try {
     await sendText(allowedUserId, text);
     state.pendingScheduleDispatchIds = state.pendingScheduleDispatchIds.filter(
@@ -1937,7 +1944,7 @@ async function reportInterruptedScheduleDispatches() {
 async function reportInterruptedFinalizations() {
   if (!state.finalizingTurnIds.length) return;
   const turnIds = [...state.finalizingTurnIds];
-  const text = tr("codex.recover.finalize", { ids: turnIds.join(", ") });
+  const text = say("codex.recover.finalize", { ids: turnIds.join(", ") });
   try {
     await sendText(allowedUserId, text);
     state.finalizingTurnIds = state.finalizingTurnIds.filter((turnId) => !turnIds.includes(turnId));
@@ -2004,11 +2011,11 @@ let lastLoginHelpAt = 0;
 
 /** Текст об ошибке для человека. Разлогин — инструкция (не чаще раза в 30 минут). */
 function errorForOwner(error) {
-  if (!isAuthFailure(error)) return tr("codex.error", { error: safeErrorForTelegram(error) });
+  if (!isAuthFailure(error)) return say("codex.error", { error: safeErrorForTelegram(error) });
   const now = Date.now();
-  if (now - lastLoginHelpAt < 30 * 60_000) return tr("codex.login.still");
+  if (now - lastLoginHelpAt < 30 * 60_000) return say("codex.login.still");
   lastLoginHelpAt = now;
-  return tr("codex.login.telegram");
+  return say("codex.login.telegram");
 }
 
 function delay(ms) {

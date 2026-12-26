@@ -41,6 +41,7 @@ import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, messageOf as messageOfText, panelTranslator, translator } from "./i18n.mjs";
 import { agentStateDir, codexAgentStateDir, codexChannelsRoot, configPath, consoleHome, secretaryRoot, securityDir } from "./paths.mjs";
 import { base32Decode, generateSecret, matchTotp, otpauthUri } from "./totp.mjs";
+import { serviceText } from "./service-text.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const MAX_FAILURES = 5;
@@ -840,7 +841,8 @@ export function accessStatus(kind, id, { env = process.env, dir = "", t = ru() }
 // Через бота ЭТОГО же агента и только владельцу из настроек 2FA, причём лишь если
 // владелец есть в ОДОБРЕННОМ списке агента (значит, он писал этому боту, и бот
 // может ему ответить). Адресата нельзя брать из изменённого файла: тогда
-// предупреждение получил бы как раз тот, кого вписали.
+// предупреждение получил бы как раз тот, кого вписали. Пишет панель, а не агент, — текст
+// с пометкой «⚙️ Панель:» на языке панели (console-core/service-text.mjs).
 
 export async function alertOwner(env, kind, id, message, { token = "", dir = "", fetchImpl = globalThis.fetch, t = ru() } = {}) {
   const owner = String(readTotpConfig(env)?.ownerUserId ?? "");
@@ -856,7 +858,7 @@ export async function alertOwner(env, kind, id, message, { token = "", dir = "",
     const response = await fetchImpl(`${api}/bot${botToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: owner, text: message }),
+      body: JSON.stringify({ chat_id: owner, text: serviceText(message, panelTranslator(env)) }),
       signal: AbortSignal.timeout(10_000),
     });
     return response.ok ? { sent: true } : { sent: false, reason: t("guard.alert.http", { status: response.status }) };

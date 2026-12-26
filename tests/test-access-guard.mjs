@@ -730,7 +730,7 @@ test("язык показа не влияет на отпечаток одобр
     writeLanguage(env, "en");
     const sent = [];
     await enforceAtLaunch("claude", "a", { env, fetchImpl: async (_, init) => { sent.push(JSON.parse(init.body).text); return { ok: true }; } });
-    assert.match(sent[0], /^WARNING\. Agent Claude a:/, "владельцу в Telegram — на языке панели");
+    assert.ok(sent[0].startsWith(`${translator("en")("panel.service_prefix")} WARNING. Agent Claude a:`), `владельцу в Telegram — на языке панели и с пометкой панели: ${sent[0]}`);
     assert.ok(sent[0].includes(`added to DMs: ${STRANGER}`), sent[0]);
     const ru = approvalTarget("claude", "a", { env, t: translator("ru") });
     const en = approvalTarget("claude", "a", { env, t: translator("en") });

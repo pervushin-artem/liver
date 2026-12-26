@@ -9,6 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { translator } from "../console-core/i18n.mjs";
+import { serviceText } from "../console-core/service-text.mjs";
 import { PERMISSION_MARK, PERMISSION_OLD, applyPermissionPatch, permissionDictionary } from "../console-core/plugin-reply-patch.mjs";
 
 // Те же строки-якоря, что в server.ts плагина, вокруг заглушек bot, mcp и InlineKeyboard.
@@ -102,6 +103,30 @@ test("вставка одна, тексты — из словаря, повто�
   }
 });
 
+test("заголовок вопроса — с пометкой панели на каждом языке, остальные надписи — как в словаре", () => {
+  const d = permissionDictionary();
+  for (const lang of Object.keys(d)) {
+    const t = translator(lang);
+    assert.equal(d[lang].title, `${t("panel.service_prefix")} ${t("permission.title")}`, lang);
+    assert.equal(d[lang].allow, t("permission.allow"), lang);
+  }
+});
+
+test("вставка v4 со словарём без пометки обновляется до нынешней", () => {
+  for (const source of [SYNTHETIC, SYNTHETIC.replaceAll("\n", "\r\n")]) {
+    const fresh = applyPermissionPatch(source).text;
+    let v4 = fresh.replace(PERMISSION_MARK, "agent-console: permission v4");
+    for (const lang of ["ru", "en"]) {
+      const t = translator(lang);
+      v4 = v4.replace(JSON.stringify(serviceText(t("permission.title"), t)), JSON.stringify(t("permission.title")));
+    }
+    assert.notEqual(v4, fresh);
+    const r = applyPermissionPatch(v4);
+    assert.equal(r.state, "updated");
+    assert.equal(r.text, fresh);
+  }
+});
+
 test("прежние версии вставки заменяются новой, а не ставятся поверх", () => {
   for (const source of [SYNTHETIC, SYNTHETIC.replaceAll("\n", "\r\n")]) {
     const fresh = applyPermissionPatch(source).text;
@@ -146,7 +171,8 @@ test("язык панели в каждой надписи; без ответа 
       const t = translator(expect);
       const out = runPlugin(dir, lang);
       // Что и почему — словами, без английского описания инструмента (владелец, 04.12.2026).
-      const head = [t("permission.title"),
+      // Вопрос пишет панель, а не агент: заголовок — с пометкой панели.
+      const head = [serviceText(t("permission.title"), t),
         t("permission.action", { action: t("permission.do_grep", { pattern: "TODO", path: "C:/elsewhere/src" }) }),
         t("permission.reason", { reason: t("permission.why_outside", { path: "C:/elsewhere/src", dir: "C:/proj" }) }),
         t("permission.tool_line", { tool: "Grep" })].join("\n");

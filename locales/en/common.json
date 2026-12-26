@@ -1,9 +1,10 @@
 {
-  "_comment": "Language name and the first-run language picker. language.self is the language's own name: it is shown in the picker as is.",
+  "_comment": "Language name and the first-run language picker. language.self is the language's own name: it is shown in the picker as is. panel.service_prefix marks every service message the panel itself sends to Telegram (console-core/service-text.mjs), so people do not take it for the agent's words.",
   "language.self": "English",
   "welcome.title": "Welcome to Liver",
   "welcome.lead": "Choose the language of the panel. You can change it at any time with the language button at the top of the page.",
   "welcome.continue": "Continue",
   "settings.language": "Language",
-  "settings.language.saved": "Language changed"
+  "settings.language.saved": "Language changed",
+  "panel.service_prefix": "⚙️ Panel:"
 }

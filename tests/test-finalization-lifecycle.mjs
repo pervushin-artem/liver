@@ -49,6 +49,7 @@ let sendTextEffect = async () => {};
 async function finalizeTurn(...args) { return finalizeEffect(...args); }
 async function sendText(...args) { return sendTextEffect(...args); }
 const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
+const say = tr; // пометку панели проверяет test-service-text.mjs
 async function delay() {}
 function safeErrorForTelegram(error) { return String(error); }
 function formatError(error) { return String(error); }

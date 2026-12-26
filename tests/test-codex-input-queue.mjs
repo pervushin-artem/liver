@@ -28,6 +28,7 @@ function bridge({ denied = new Set() } = {}) {
     const telegram = async () => ({}), formatError = (e) => e.message, errorForOwner = (e) => "ошибка: " + e.message, noteAuthFailure = () => false;
     const accessGate = { allows: (id) => !t.denied.has(id) };
     const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
+    const say = tr; // пометку панели проверяет test-service-text.mjs
     const console = { log() {}, warn() {}, error() {} };
     // Настоящий таймер «печатает…» потерянного хода подвесил бы тест вместо провала.
     const setInterval = () => 0, clearInterval = () => {};

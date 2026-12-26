@@ -24,6 +24,7 @@ import { availableLanguages, translator } from "./i18n.mjs";
 import { SAFE_INPUT_ARGS } from "./media-input.mjs";
 import { NOTE_EXTS } from "./video-note.mjs";
 import { describePermission } from "./permission-summary.mjs";
+import { serviceText } from "./service-text.mjs";
 
 export const PATCH_MARK = "agent-console: reply context";
 // Версия вставки. Поменялась — старая вставка вырезается и ставится новая: без этого
@@ -273,18 +274,22 @@ export function applyMotionPatch(source) {
 // что агент хочет сделать и почему спрашивает (console-core/permission-summary.mjs, функция
 // вшивается текстом). Владелец: «эти окна должны объяснять, что ты делаешь и почему возник
 // такой вопрос». Имя инструмента — последней строкой, параметры — по «Подробнее».
-export const PERMISSION_MARK = "agent-console: permission v4";
+// v5 (26.12.2026): заголовок вопроса — с пометкой «⚙️ Панель:» (console-core/service-text.mjs):
+// вопрос пишет панель, а не агент, и человек должен это видеть. Код вставки тот же, что у v4,
+// поэтому v4 обновляется на месте: метка и строка вшитого словаря (upgradeV4).
+export const PERMISSION_MARK = "agent-console: permission v5";
+const PERMISSION_V4_MARK = "agent-console: permission v4";
 const PERMISSION_V3_MARK = "agent-console: permission v3";
 const PERMISSION_KEYS = ["title", "action", "reason", "tool_line", "no_answer_hint", "timeout_note", "more", "allow", "deny", "allowed", "denied", "closed", "params",
   "here", "do_command", "do_read", "do_write", "do_edit", "do_grep", "do_glob", "do_fetch", "do_search", "do_agent", "do_mcp", "do_other",
   "why_command", "why_edit", "why_network", "why_rules", "why_outside"];
 
-/** Словарь вопроса о разрешении для плагина: { ru: {...}, en: {...} } из locales. */
+/** Словарь вопроса о разрешении для плагина: { ru: {...}, en: {...} } из locales. Заголовок — с пометкой панели. */
 export function permissionDictionary() {
   const out = {};
   for (const { id } of availableLanguages()) {
     const t = translator(id);
-    out[id] = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, t(`permission.${k}`)]));
+    out[id] = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, k === "title" ? serviceText(t("permission.title"), t) : t(`permission.${k}`)]));
   }
   return out;
 }
@@ -333,8 +338,10 @@ const PERMISSION_BUTTON_EDITS = [
     "  const label = behavior === 'allow' ? agentConsolePermT('allowed') : agentConsolePermT('denied')\n"],
 ];
 
+// Текст функции — с концами строк LF, как в репозитории: при выписке с CRLF (Windows) вставка
+// иначе несла бы \r\n внутрь файла плагина с LF, и следующие правки ошибались бы в концах строк.
 function permissionEdits(dictionary) {
-  const summary = "const agentConsoleDescribe = " + describePermission.toString() + "\n"
+  const summary = "const agentConsoleDescribe = " + describePermission.toString().replaceAll("\r\n", "\n") + "\n"
     + "const agentConsolePermDirs = [process.env.AGENT_PROJECT_DIR, process.env.AGENT_PROJECT_DATA_DIR].filter(Boolean) as string[]\n"
     + "const agentConsolePermText = (tool_name: string, input_preview: string): string => {\n"
     + "  const s = agentConsoleDescribe(tool_name, input_preview, agentConsolePermDirs, agentConsolePermT)\n"
@@ -461,6 +468,14 @@ function applyEdits(source, edits, { reverse = false } = {}) {
   return out;
 }
 
+// v4 → v5: код вставки тот же — меняются метка и строка словаря. Снимать вставку целиком
+// нельзя надёжно: в v4 текст describePermission мог попасть с CRLF (выписка на Windows).
+const DICT_LINE = /(const agentConsolePermDict: Record<string, Record<string, string>> = ).*/g;
+function upgradeV4(source, dictionary) {
+  if (source.split(PERMISSION_V4_MARK).length !== 2 || [...source.matchAll(DICT_LINE)].length !== 1) return null;
+  return source.replace(PERMISSION_V4_MARK, PERMISSION_MARK).replace(DICT_LINE, (_, head) => head + JSON.stringify(dictionary));
+}
+
 /** Прежние версии вставки, новые первыми: [метка, правки или (плагин) => правки]. Тесты собирают из них старый плагин. */
 export const PERMISSION_OLD = [[PERMISSION_V3_MARK, (source) => permissionEditsV3(embeddedDictionary(source))], [PERMISSION_V2_MARK, PERMISSION_V2_EDITS], [PERMISSION_V1_MARK, PERMISSION_V1_EDITS]];
 
@@ -471,6 +486,10 @@ export const PERMISSION_OLD = [[PERMISSION_V3_MARK, (source) => permissionEditsV
  */
 export function applyPermissionPatch(source, { dictionary = permissionDictionary() } = {}) {
   if (source.includes(PERMISSION_MARK)) return { text: source, state: "already" };
+  if (source.includes(PERMISSION_V4_MARK)) {
+    const text = upgradeV4(source, dictionary);
+    return text === null ? { text: source, state: "no-anchor" } : { text, state: "updated" };
+  }
   let base = source;
   for (const [mark, edits] of PERMISSION_OLD) {
     if (!base.includes(mark)) continue;

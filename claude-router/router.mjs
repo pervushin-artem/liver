@@ -53,6 +53,7 @@ import { STOPPED_TEXT, computerInstructions } from "./computer.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice-transcriber.mjs";
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
+import { serviceText } from "../console-core/service-text.mjs";
 import { renderPdf } from "./pdf-render.mjs";
 import { sandboxMissing } from "./sandbox.mjs";
 import { isEnrolled, readTotpConfig } from "../console-core/guard.mjs";
@@ -225,7 +226,10 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   const loop = createLoopGuard({ store, config: chatRouting.botLoop, ownerKey, log, onPause: (key) => writeStatus() });
   // Вопросы о разрешении — на языке панели в момент вопроса (его можно сменить на ходу).
-  const relay = createPermissionRelay({ tg, ownerId, log: log.error, dirs: [workDir, spec.dataDir].filter(Boolean), onChange: () => writeStatus(), t: (key, params) => translator(readLanguage(env) ?? FALLBACK)(key, params) });
+  const panelT = (key, params) => translator(readLanguage(env) ?? FALLBACK)(key, params);
+  // Свой текст роутера человеку (не слова сессии) — с пометкой «⚙️ Панель:» (console-core/service-text.mjs).
+  const sendService = (chatId, text) => tg.call("sendMessage", { chat_id: chatId, text: serviceText(text, panelT) });
+  const relay = createPermissionRelay({ tg, ownerId, log: log.error, dirs: [workDir, spec.dataDir].filter(Boolean), onChange: () => writeStatus(), t: panelT });
   const timers = createTimerBridge({ agentId, consoleHome, env, log,
     route: (chat) => {
       if (chat === OPERATOR_CHAT) return ownerKey ? { key: ownerKey, owner: true } : null;
@@ -935,7 +939,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       const pend = Object.entries(access.pending).find(([, p]) => p.senderId === gated.senderId);
       text = pend ? `Pending pairing — run in Claude Code:\n\n/telegram:access pair ${pend[0]}` : "Not paired. Send me a message to get a pairing code.";
     }
-    await tg.call("sendMessage", { chat_id: chatId, text }).catch(() => {});
+    await sendService(chatId, text).catch(() => {});
   }
 
   async function handleUpdate(update) {
@@ -958,7 +962,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     if (verdict.save) saveAccess(access);
     if (verdict.action === "drop") return;
     if (verdict.action === "pair") {
-      await tg.call("sendMessage", { chat_id: message.chat.id, text: `${verdict.isResend ? "Still pending" : "Pairing required"} — run in Claude Code:\n\n/telegram:access pair ${verdict.code}` }).catch(() => {});
+      await sendService(message.chat.id, `${verdict.isResend ? "Still pending" : "Pairing required"} — run in Claude Code:\n\n/telegram:access pair ${verdict.code}`).catch(() => {});
       return;
     }
     const key = chatKeyOf(message.chat);

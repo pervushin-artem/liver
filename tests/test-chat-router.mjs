@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { runRouter } from "../claude-router/router.mjs";
 import { addTimer, fireNow, loadTimers } from "../console-core/timers.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { isServiceText } from "../console-core/service-text.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const FAKE_CLAUDE = join(here, "fixtures", "fake-claude.mjs");
@@ -93,6 +94,19 @@ test("личка владельца: сессия поднимается, отв
     assert.match(turn.text, /<chat-message [^>]*addressed_to="me"/);
     const status = JSON.parse(readFileSync(t.router.statusFile, "utf8"));
     assert.equal(status.chats.find((c) => c.key === `dm-${OWNER}`).profile, "full");
+  } finally { await t.close(); }
+});
+
+test("свой текст роутера (/status) — с пометкой панели, ответ сессии — без неё", async () => {
+  const t = await setup();
+  try {
+    const status = { message_id: 11, date: 1, chat: { id: OWNER, type: "private" }, from: { id: OWNER, is_bot: false, username: `u${OWNER}` }, text: "/status", entities: [{ type: "bot_command", offset: 0, length: 7 }] };
+    t.api.push({ message: status });
+    const service = await waitFor(() => sentTo(t.api, OWNER)[0], 15_000, "ответ на /status");
+    assert.ok(isServiceText(service.text), `пометка панели: ${service.text}`);
+    t.api.push(dm(OWNER, DO({ call: "reply", args: { text: "слова модели" } })));
+    const reply = await waitFor(() => sentTo(t.api, OWNER).find((b) => String(b.text).includes("слова модели")), 15_000, "ответ сессии");
+    assert.equal(reply.text, "слова модели", "текст модели уходит как есть");
   } finally { await t.close(); }
 });
 

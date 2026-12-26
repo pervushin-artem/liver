@@ -9,7 +9,7 @@ import { translator } from "../console-core/i18n.mjs";
 const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
 
 test("каждый текст tr(...) моста есть по-русски и по-английски, с теми же подстановками", () => {
-  const keys = [...new Set([...bridge.matchAll(/\btr\("([\w.]+)"/g)].map((m) => m[1]))];
+  const keys = [...new Set([...bridge.matchAll(/\b(?:tr|say)\("([\w.]+)"/g)].map((m) => m[1]))];
   assert.ok(keys.length >= 15, `текстов мало: ${keys.length}`);
   for (const key of keys) {
     for (const lang of ["ru", "en"]) {

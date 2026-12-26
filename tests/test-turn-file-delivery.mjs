@@ -3,6 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { translator } from "../console-core/i18n.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
@@ -11,11 +12,14 @@ const end = source.indexOf("async function buildCodexInput", start);
 if (start < 0 || end < 0) throw new Error("finalizeTurn block not found");
 
 const i18nUrl = new URL("../console-core/i18n.mjs", import.meta.url).href;
-const finalReplyUrl = new URL("../codex-bridge/final-reply.mjs", import.meta.url).href;
+const serviceUrl = new URL("../console-core/service-text.mjs", import.meta.url).href;
+const finalUrl = new URL("../codex-bridge/final-reply.mjs", import.meta.url).href;
 const harness = `
 const { translator } = await import(${JSON.stringify(i18nUrl)});
-const { finalFallbackKey } = await import(${JSON.stringify(finalReplyUrl)});
+const { serviceText } = await import(${JSON.stringify(serviceUrl)});
+const { finalFallbackKey, finalReplyText } = await import(${JSON.stringify(finalUrl)});
 const tr = (key, params) => translator("ru")(key, params);
+const say = (key, params) => serviceText(tr(key, params), tr);
 let deliveredArgs = null;
 let nextDelivery = { sent: 0, skipped: 0, uncertain: 0, errors: [] };
 const texts = [];
@@ -123,7 +127,7 @@ console.log("Skipped не является ACK при ошибке:");
   await module.finalizeTurn(current, { id: "turn-4", status: "completed" });
   check(
     "dedupe-skip после ошибки не порождает ложное «Файл отправлен»",
-    !module.texts[0]?.text?.startsWith("Файл отправлен."),
+    !module.texts.some((t) => t.text.includes(translator("ru")("codex.final.file_sent"))),
   );
   check("точная ошибка осталась в ответе", module.texts.map((t) => t.text).join("\n").includes("Bad Request"));
 }
