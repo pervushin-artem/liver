@@ -65,7 +65,7 @@ try {
     $cx = $config.Agents | Where-Object Id -eq 'alpha-cx'
     Assert-Equal 'поля Codex прочитаны' "$($cx.Engine)|$($cx.DefaultModel)|$($cx.Effort)|$($cx.Sandbox)|$($cx.NetworkAccess)|$($cx.ApprovalPolicy)|$($cx.AllowNoIsolation)" 'codex|gpt-5.6-terra|medium|workspace-write|True|never|False'
     $beta = $config.Agents | Where-Object Id -eq 'beta-cx'
-    Assert-Equal 'умолчания Codex совпадают с ядром' "$($beta.DefaultModel)|$($beta.Effort)|$($beta.Sandbox)|$($beta.NetworkAccess)" 'gpt-5.6-sol|high|workspace-write|False'
+    Assert-Equal 'умолчания Codex совпадают с ядром' "$($beta.DefaultModel)|$($beta.Effort)|$($beta.Sandbox)|$($beta.NetworkAccess)" 'gpt-6.2-sol|high|workspace-write|False'
     Assert-Equal 'каталог состояния Codex' (Get-AgentStateDir $cx) (Join-Path $env:AGENT_CONSOLE_CODEX_CHANNELS 'alpha-cx')
 
     Write-Host 'Запреты агента Claude видят агентов Codex реестра:' -ForegroundColor Cyan

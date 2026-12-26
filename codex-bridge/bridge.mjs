@@ -93,7 +93,7 @@ const inboxDir = join(stateDir, "inbox");
 const outboxDir = join(stateDir, "outbox");
 // Картинки, которые сохраняет сам мост. Не в outbox: туда пишет агент (state-safety.mjs).
 const imagesDir = join(stateDir, "images");
-const model = process.env.CODEX_TELEGRAM_MODEL?.trim() || "gpt-5.6-sol";
+const model = process.env.CODEX_TELEGRAM_MODEL?.trim() || "gpt-6.2-sol";
 const effort = process.env.CODEX_TELEGRAM_EFFORT?.trim() || "high";
 const roleFile = process.env.CODEX_TELEGRAM_ROLE_FILE?.trim();
 const agentName = process.env.CODEX_TELEGRAM_AGENT_NAME?.trim() || "Codex Telegram";
@@ -143,7 +143,7 @@ if (permissions && sandbox === "danger-full-access") {
 }
 
 // Лестница усилия рассуждения, которую отдаёт сам Codex: `model/list` возвращает
-// supportedReasoningEfforts для каждой модели. У gpt-5.6-sol это low → medium →
+// supportedReasoningEfforts для каждой модели. У gpt-5.6-sol и gpt-6.2-sol это low → medium →
 // high → xhigh → max → ultra. Верхняя ступень `ultra` — не значение API: сервер
 // принимает только none…max (проверено отказом на заведомо неверном значении,
 // 19.08.2026), а `ultra` Codex разворачивает у себя в максимальную глубину плюс

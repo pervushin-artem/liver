@@ -117,7 +117,7 @@ function Read-AgentConsoleConfig([string]$Path = (Get-AgentConsoleConfigPath)) {
             Project          = [string]$a.project
             Purpose          = $(if ($a.purpose) { [string]$a.purpose } else { $id })
             Role             = [string]$a.role
-            DefaultModel     = $(if ($a.defaultModel) { [string]$a.defaultModel } elseif ($isCodex) { 'gpt-5.6-sol' } else { 'claude-opus-5-5' })
+            DefaultModel     = $(if ($a.defaultModel) { [string]$a.defaultModel } elseif ($isCodex) { 'gpt-6.2-sol' } else { 'claude-opus-5-5' })
             PromptFile       = $(if ($a.promptFile) { [string]$a.promptFile } else { "agents/$id/prompt.md" })
             Enabled          = ($a.enabled -ne $false)
             # Поля агента Codex; у агентов Claude не используются.

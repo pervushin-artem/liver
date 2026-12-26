@@ -12,7 +12,7 @@ Codex берётся из зависимостей моста (`npm ci` в `code
 
 | Поле | Значения | Что значит |
 |---|---|---|
-| `defaultModel` | имя модели Codex, по умолчанию `gpt-5.6-sol` | список в веб-панели берётся из `models_cache.json` самого Codex |
+| `defaultModel` | имя модели Codex, по умолчанию `gpt-6.2-sol` | список в веб-панели берётся из `models_cache.json` самого Codex |
 | `effort` | `minimal` `low` `medium` `high` `xhigh` `max` `ultra`, по умолчанию `high` | ступень рассуждения. Лестницу отдаёт Codex (`model/list`), и она одна и та же в ядре, мосте и лаунчере старой схемы (это пинит тест) |
 | `sandbox` | `workspace-write` (по умолчанию), `read-only`, `danger-full-access` | песочница команд. Она же — изоляция проектов (ниже) |
 | `networkAccess` | `true` / `false` | сеть из команд агента |

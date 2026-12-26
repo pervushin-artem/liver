@@ -71,7 +71,7 @@ test("Claude → Codex: тот же бот, люди и история; сесс
     const result = switchAgentEngine("smm", "codex", { env: s.env, now: new Date(T0), ...s.tokens });
     const agent = loadConfig(join(s.env.AGENT_CONSOLE_HOME, "config.json")).agents[0];
     assert.equal(agent.engine, "codex");
-    assert.equal(agent.defaultModel, "gpt-5.6-sol");
+    assert.equal(agent.defaultModel, "gpt-6.2-sol");
     assert.equal(agent.enabled, true);
     assert.equal(agent.purpose, "СММщик");
     assert.equal(agent.chatRouting, undefined);
@@ -187,7 +187,7 @@ test("целиком: письмо новому движку в его очер�
 
 test("запись на новом движке: модель по умолчанию нового, поля Codex — только у Codex", () => {
   const codex = switchedRecord({ id: "a", engine: "claude", defaultModel: "claude-opus-5-5", chatRouting: {}, browser: false, extra: 1 }, "codex", { codex: { effort: "low" } });
-  assert.deepEqual([codex.engine, codex.defaultModel, codex.effort, codex.extra, "chatRouting" in codex], ["codex", "gpt-5.6-sol", "low", 1, false]);
+  assert.deepEqual([codex.engine, codex.defaultModel, codex.effort, codex.extra, "chatRouting" in codex], ["codex", "gpt-6.2-sol", "low", 1, false]);
   const claude = switchedRecord({ id: "a", engine: "codex", defaultModel: "gpt-5.6-sol", effort: "high", sandbox: "read-only" }, "claude", { model: "claude-sonnet-5-5" });
   assert.deepEqual([claude.engine, claude.defaultModel, "effort" in claude, "sandbox" in claude], ["claude", "claude-sonnet-5-5", false, false]);
 });

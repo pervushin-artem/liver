@@ -85,7 +85,7 @@ function writeStatus() {
       const [state, minutes] = states[a.id];
       const kind = a.engine === "codex" ? "codex" : "claude";
       return {
-        key: `${kind}:${a.id}`, kind, name: a.id, role: names[a.name], model: a.defaultModel ?? "gpt-5.6-sol", project: a.project, state, label: state,
+        key: `${kind}:${a.id}`, kind, name: a.id, role: names[a.name], model: a.defaultModel ?? "gpt-6.2-sol", project: a.project, state, label: state,
         since: ago(minutes), sinceApprox: false, lastActivity: ago(minutes), pid: state === "sleeping" ? null : 4000 + agents.indexOf(a), memoryMb: state === "sleeping" ? 0 : 420,
         disabled: false, outsideTab: false,
         chats: a.chatRouting ? [{ key: `dm-${OWNER}`, label: names.you, profile: "full", state: "idle", queue: 0, lastActivity: ago(12) }] : null,

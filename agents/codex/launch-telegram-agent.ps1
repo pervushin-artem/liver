@@ -105,7 +105,7 @@ else {
 }
 
 $env:CODEX_TELEGRAM_STATE_DIR = $stateDir
-$env:CODEX_TELEGRAM_MODEL = if ($config.model) { [string]$config.model } else { 'gpt-5.6-sol' }
+$env:CODEX_TELEGRAM_MODEL = if ($config.model) { [string]$config.model } else { 'gpt-6.2-sol' }
 $effort = if ($config.effort) { [string]$config.effort } else { 'high' }
 # The ladder comes from Codex itself (app-server `model/list`,
 # supportedReasoningEfforts). The top rung, 'ultra', is maximum reasoning depth

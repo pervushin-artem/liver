@@ -420,7 +420,7 @@ test("смена движка: туда и обратно — тот же бот
     assert.equal(toCodex.status, 200, toCodex.text);
     assert.ok(!toCodex.text.includes(TOKEN));
     const codex = toCodex.json.agents.find((a) => a.id === "home-bot");
-    assert.deepEqual([codex.engine, codex.tokenSet, codex.defaultModel], ["codex", true, "gpt-5.6-sol"]);
+    assert.deepEqual([codex.engine, codex.tokenSet, codex.defaultModel], ["codex", true, "gpt-6.2-sol"]);
     assert.equal(existsSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "home-bot")), false);
     assert.equal(accessStatus("codex-registry", "home-bot", { env }).state, "approved", "одобрение перешло: люди те же");
     assert.match(toCodex.json.message, /Codex/);

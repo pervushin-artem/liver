@@ -76,7 +76,7 @@ test("реестр: агент Codex — свои поля, умолчания, 
     const cx = config.agents.find((a) => a.id === "alpha-cx");
     assert.deepEqual(
       { model: cx.defaultModel, effort: cx.effort, sandbox: cx.sandbox, net: cx.networkAccess, approval: cx.approvalPolicy, allow: cx.allowNoIsolation },
-      { model: "gpt-5.6-sol", effort: "high", sandbox: "workspace-write", net: false, approval: "never", allow: false },
+      { model: "gpt-6.2-sol", effort: "high", sandbox: "workspace-write", net: false, approval: "never", allow: false },
     );
     config = addAgent(config, { id: "alpha-dev", project: "alpha" });
     assert.equal("sandbox" in config.agents.find((a) => a.id === "alpha-dev"), false, "у агента Claude полей Codex нет");
@@ -228,7 +228,7 @@ test("доступ Codex: ни спаривания, ни групп — иск�
 test("модели Codex — из кэша самого Codex; без кэша — модель по умолчанию", () => {
   const s = sandbox();
   try {
-    assert.deepEqual(codexModels(s.env).map((m) => m.id), ["gpt-5.6-sol"]);
+    assert.deepEqual(codexModels(s.env).map((m) => m.id), ["gpt-6.2-sol"]);
     mkdirSync(s.env.CODEX_HOME, { recursive: true });
     writeFileSync(join(s.env.CODEX_HOME, "models_cache.json"), JSON.stringify({ models: [
       { slug: "gpt-a", display_name: "GPT A", visibility: "list", supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }, { effort: "weird" }] },
@@ -236,7 +236,7 @@ test("модели Codex — из кэша самого Codex; без кэша �
     ] }));
     assert.deepEqual(codexModels(s.env), [{ id: "gpt-a", label: "GPT A", efforts: ["low", "high"] }]);
     writeFileSync(join(s.env.CODEX_HOME, "models_cache.json"), "{испорчен");
-    assert.deepEqual(codexModels(s.env).map((m) => m.id), ["gpt-5.6-sol"], "испорченный кэш — не падение панели");
+    assert.deepEqual(codexModels(s.env).map((m) => m.id), ["gpt-6.2-sol"], "испорченный кэш — не падение панели");
   } finally { s.done(); }
 });
 

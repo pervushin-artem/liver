@@ -36,7 +36,7 @@ export const DEFAULT_PANEL_TITLE = "\u0410\u0433\u0435\u043d\u0442\u044b";
 export const CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 export const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
 export const CODEX_APPROVAL_POLICIES = ["untrusted", "on-request", "never"];
-export const DEFAULT_CODEX_MODEL = "gpt-5.6-sol";
+export const DEFAULT_CODEX_MODEL = "gpt-6.2-sol";
 // Список моделей Codex меняется на стороне OpenAI (его отдаёт models_cache.json,
 // см. codex-models.mjs), поэтому реестр проверяет ФОРМУ имени, а не членство в
 // списке: закрытый список устарел бы с первой новой моделью.
