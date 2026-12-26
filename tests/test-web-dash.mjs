@@ -39,7 +39,7 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "terminals.js"],
+  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "chatview.js", "terminals.js"],
     "терминал и словарь, вычисления — до кода страницы; консоли — после app.js, на чьих api/h/t они стоят");
   const app = read("web-panel/public/app.js");
   for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES"]) {
@@ -194,7 +194,7 @@ test("мастер «Новый агент»: порядок шагов и по�
 });
 
 test("страница не зовёт prompt(): в программе Liver (Electron) его нет — код спрашивает своё окно", () => {
-  for (const file of ["app.js", "dash.js", "welcome.js", "i18n.js", "terminals.js"]) {
+  for (const file of ["app.js", "dash.js", "welcome.js", "i18n.js", "chatview.js", "terminals.js"]) {
     const text = read(`web-panel/public/${file}`).replace(/\/\/.*$/gm, "");
     assert.doesNotMatch(text, /(?:window\.|\b)prompt\s*\(/, `${file}: prompt()`);
   }
@@ -261,4 +261,33 @@ test("консоль в окне: отчёты фокуса и мыши не в�
   assert.match(terminals, /registerCsiHandler\(\{ prefix: "\?", final \}/, "режимы отчётов окно не включает");
   assert.match(terminals, /stripTerminalReports\(data\)/);
   assert.match(terminals, /human \? withCode\(send, "terminal\.code_prompt"\) : send\(\)/, "код — только на нажатие или вставку человека");
+});
+
+test("разговоры чатов: какой чат показать и как подписать запись; во вкладке — чаты вместо строки роутера", () => {
+  const chats = [
+    { key: "dm-7", lastActivity: "2026-12-01T12:00:00.000Z" },
+    { key: "grp-1", lastActivity: "2026-12-01T13:00:00.000Z" },
+    { key: "dm-42", owner: true, lastActivity: "2026-12-01T09:00:00.000Z" },
+  ];
+  assert.equal(dash.chatDefault(chats, ""), "dm-42", "по умолчанию — личка владельца");
+  assert.equal(dash.chatDefault(chats, "dm-7"), "dm-7", "выбранный чат остаётся");
+  assert.equal(dash.chatDefault(chats, "dm-gone"), "dm-42", "пропавший — снова по умолчанию");
+  assert.equal(dash.chatDefault(chats.filter((c) => !c.owner), ""), "grp-1", "без лички владельца — самый свежий");
+  assert.equal(dash.chatDefault([], "dm-7"), "");
+  const ru = translator("ru");
+  for (const [entry, cls] of [
+    [{ role: "user", kind: "text" }, "in"], [{ role: "assistant", kind: "reply" }, "reply"], [{ role: "assistant", kind: "tool" }, "tool"],
+    [{ role: "user", kind: "result" }, "result"], [{ role: "user", kind: "result", error: true }, "err"], [{ role: "assistant", kind: "thinking" }, "thinking"],
+    [{ role: "assistant", kind: "error" }, "err"], [{ role: "system", kind: "system" }, "system"], [{ role: "x", kind: "y" }, "system"],
+  ]) {
+    const view = dash.chatEntryView(entry);
+    assert.equal(view.cls, cls, JSON.stringify(entry));
+    assert.ok(ru.has(view.key), `подпись ${view.key} есть в словаре`);
+  }
+  const terminals = read("web-panel/public/terminals.js");
+  assert.match(terminals, /Boolean\(item\?\.chatsOnly\) \|\| \(Boolean\(item\?\.perChat\) && \(views\.get\(item\.id\) \?\? "chats"\) === "chats"\)/, "у агента «сессия на чат» вкладка по умолчанию — чаты");
+  assert.match(terminals, /window\.ChatView\.create\(\{ agentId: item\.agentId \}\)/);
+  assert.match(terminals, /t\("chatview\.tab_console"\)/, "консоль роутера — по кнопке");
+  assert.match(read("web-panel/public/app.js"), /window\.ChatView\.openDialog\(/, "и из карточки «Чаты» — когда консоли в Windows Terminal");
+  assert.match(read("web-panel/public/chatview.js"), /const POLL_MS = 2000;/);
 });

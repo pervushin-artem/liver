@@ -119,6 +119,10 @@ export function buildChatSettings({ base = {}, profile, key, store, stateDir, si
     disableAllHooks: true,
   };
   if (profile === "full") settings.autoMemoryDirectory = p.memory;
+  // Правила автоматического режима от лаунчера (письма агентам панели, свои таймеры): без них
+  // проверка Claude Code останавливала письмо коллеге из лички владельца (живой случай
+  // 26.12.2026). Только лички владельца: из чужих чатов писать коллегам нельзя (agent-mail.mjs).
+  if (profile === "full" && owner && base.autoMode) settings.autoMode = base.autoMode;
   return settings;
 }
 

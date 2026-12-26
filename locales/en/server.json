@@ -40,5 +40,6 @@
   "server.terminal_busy": "Too many consoles are open; close some tabs.",
   "server.terminal_unreachable": "The agent console is not responding.",
   "server.shutdown_no_service": "The background service was not running, so nothing could stop the agents. Only the consoles in the Liver window were closed; agents in Windows Terminal tabs and in tmux may keep answering in Telegram. Start Liver and choose \"Stop\" → \"All agents\".",
-  "server.shutdown_no_answer": "the service did not answer in time, so agents may still be running"
+  "server.shutdown_no_answer": "the service did not answer in time, so agents may still be running",
+  "server.no_chat": "the agent has no such chat"
 }

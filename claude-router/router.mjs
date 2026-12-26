@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 
-import { attachLogFile } from "../codex-bridge/bridge-log.mjs";
+import { attachLogFile, createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { acquireBridgeInstanceLease } from "../codex-bridge/bridge-instance-lease.mjs";
 import { isPathInside, snapshotOutboundFile, fixedRoot } from "../codex-bridge/outbound-file-snapshot.mjs";
 import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
@@ -113,12 +113,14 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const chatRouting = { ...normalizeChatRouting(spec.chatRouting), ...(env.AGENT_CONSOLE_TEST === "1" ? spec.chatRoutingTest ?? {} : {}) };
   const store = createChatStore({ stateDir, consoleHome, agentId });
   const logFile = join(store.routerDir, "router.log");
+  // Непредвиденный console.error (из библиотек) — сбой; свои события роутер пишет с уровнем:
+  // «сессия поднята» и «засыпает» — info, а не error (docs/ЧАТЫ.md, «Где что лежит»).
   attachLogFile(logFile);
-  const log = (m) => console.error(`[router ${agentId}] ${m}`);
+  const log = createLevelLog(logFile, `[router ${agentId}]`);
 
   const lease = await acquireBridgeInstanceLease(store.routerDir);
   const token = readToken(stateDir);
-  const chatLog = createChatLog({ fileFor: (id) => (chatAllowed(loadAccess(), id) ? chatLogFile(stateDir, id) : null), log });
+  const chatLog = createChatLog({ fileFor: (id) => (chatAllowed(loadAccess(), id) ? chatLogFile(stateDir, id) : null), log: log.error });
   const tg = createTelegramApi(token, { base: apiBaseFromEnv(env), fetchImpl, onResult: chatLog.called });
   const home = env.USERPROFILE || homedir();
   // Владелец — Telegram id из 2FA, и только оттуда: файл спецификации пишет лаунчер, но
@@ -134,12 +136,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const accessFile = join(stateDir, "access.json");
   const readAccessFile = () => {
     try { return normalizeAccess(JSON.parse(stripBom(readFileSync(accessFile, "utf8")))); }
-    catch (e) { if (e.code === "ENOENT") return normalizeAccess({}); log("access.json не читается — никого"); return normalizeAccess({ dmPolicy: "disabled" }); }
+    catch (e) { if (e.code === "ENOENT") return normalizeAccess({}); log.error("access.json не читается — никого"); return normalizeAccess({ dmPolicy: "disabled" }); }
   };
   // Кто допущен — из сверки лаунчера, а не из файла: его могли поправить после неё.
   function approvedAccess() {
     const approved = readApproved(APPROVED_ACCESS, env);
-    if (!approved) log("одобренный список доступа не передан — никого");
+    if (!approved) log.error("одобренный список доступа не передан — никого");
     return normalizeAccess({ ...readAccessFile(), ...(approved ?? { dmPolicy: "disabled", allowFrom: [], groups: {} }) });
   }
   const bootAccess = staticAccess ? staticSnapshot(approvedAccess()) : null;
@@ -202,7 +204,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       abort.abort();
     }
     for (const [key, c] of chats) {
-      try { dequeueSent(c); } catch (e) { log(`чат ${key}: ${e.message}`); }
+      try { dequeueSent(c); } catch (e) { log.error(`чат ${key}: ${e.message}`); }
     }
     writeStatus();
     if (pollStopped && ![...chats.values()].some((c) => c.preparing || c.inTurn)) reportDrained();
@@ -223,7 +225,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   const loop = createLoopGuard({ store, config: chatRouting.botLoop, ownerKey, log, onPause: (key) => writeStatus() });
   // Вопросы о разрешении — на языке панели в момент вопроса (его можно сменить на ходу).
-  const relay = createPermissionRelay({ tg, ownerId, log, dirs: [workDir, spec.dataDir].filter(Boolean), onChange: () => writeStatus(), t: (key, params) => translator(readLanguage(env) ?? FALLBACK)(key, params) });
+  const relay = createPermissionRelay({ tg, ownerId, log: log.error, dirs: [workDir, spec.dataDir].filter(Boolean), onChange: () => writeStatus(), t: (key, params) => translator(readLanguage(env) ?? FALLBACK)(key, params) });
   const timers = createTimerBridge({ agentId, consoleHome, env, log,
     route: (chat) => {
       if (chat === OPERATOR_CHAT) return ownerKey ? { key: ownerKey, owner: true } : null;
@@ -252,7 +254,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     else if (c.proc) state = "idle";
     else if (q) state = "queued";
     return { key, label: labels.get(key) ?? "", profile: profileFor(key, { ownerId, profiles: profiles() }), state, pid: c.proc?.pid ?? null,
-      queue: q, lastActivity: new Date(c.lastActivity).toISOString(), blocked: c.blocked, sessionId: store.sessionId(key) };
+      queue: q, lastActivity: new Date(c.lastActivity).toISOString(), blocked: c.blocked, sessionId: store.sessionId(key), owner: key === ownerKey };
   }
   // Повреждённая очередь одного чата не должна останавливать статус всего роутера.
   // Ждущее сообщение не даёт агенту уснуть: Telegram уже считает его доставленным и будить
@@ -265,7 +267,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       const waiting = aside.get(key) ?? 0;
       let view;
       try { view = chatView(key); } catch {
-        view = { key, label: labels.get(key) ?? "", profile: "restricted", state: "queued", pid: chats.get(key)?.proc?.pid ?? null, queue: 0, lastActivity: null, blocked: null, sessionId: null };
+        view = { key, label: labels.get(key) ?? "", profile: "restricted", state: "queued", pid: chats.get(key)?.proc?.pid ?? null, queue: 0, lastActivity: null, blocked: null, sessionId: null, owner: key === ownerKey };
       }
       return { ...view, queue: view.queue + waiting, state: waiting && ["sleeping", "idle"].includes(view.state) ? "queued" : view.state };
     });
@@ -283,7 +285,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       lastStatus = text;
       lastStatusAt = Date.now();
       writeJson(statusFile, { ...body, updatedAt: new Date().toISOString() });
-    } catch (e) { log(`статус не записан: ${e.message}`); }
+    } catch (e) { log.error(`статус не записан: ${e.message}`); }
   }
 
   // --- канал инструментов ------------------------------------------------------------
@@ -303,7 +305,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         try { msg = JSON.parse(line); } catch { continue; }
         if (!bound) {
           bound = bindSecret(msg.hello);
-          if (!bound) { log("отклонено подключение с неизвестным секретом"); socket.destroy(); return; }
+          if (!bound) { log.warn("отклонено подключение с неизвестным секретом"); socket.destroy(); return; }
           continue;
         }
         const answer = await callTool(bound, msg.tool, msg.args ?? {}).catch((e) => ({ error: e.message }));
@@ -646,7 +648,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   // Для обработчиков событий сессии: исключение в них завершило бы весь роутер.
   function patchState(key, patch) {
-    try { store.patchState(key, patch); } catch (e) { log(`чат ${key}: состояние не записано: ${e.message}`); }
+    try { store.patchState(key, patch); } catch (e) { log.error(`чат ${key}: состояние не записано: ${e.message}`); }
   }
 
   function spawnChat(key) {
@@ -694,7 +696,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
           c.blocked = `самопроверка не прошла: ${problems.join("; ")}`;
           proc.kill(); // первым: сбой записи ниже не должен оставить сессию живой
           patchState(key, { blocked: c.blocked });
-          log(`чат ${key}: ${c.blocked}`);
+          log.error(`чат ${key}: ${c.blocked}`);
           writeStatus();
         },
         onResult: (result) => {
@@ -714,12 +716,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
           if (c.proc === proc) { c.proc = null; c.inTurn = false; }
           patchState(key, { pid: null, live: false });
           if (resume && /No conversation found/i.test(stderr)) {
-            log(`чат ${key}: сессия ${sessionId} не найдена — начинаю новую`);
+            log.warn(`чат ${key}: сессия ${sessionId} не найдена — начинаю новую`);
             patchState(key, { started: false });
           }
           if (code && !stopping && !c.blocked) {
             c.crashes = [...c.crashes.filter((t) => Date.now() - t < 5 * 60_000), Date.now()];
-            log(`чат ${key}: сессия вышла с кодом ${code}: ${String(stderr).trim().slice(-300)}`);
+            log.error(`чат ${key}: сессия вышла с кодом ${code}: ${String(stderr).trim().slice(-300)}`);
             if (c.crashes.length >= 3) {
               c.blocked = "сессия падает раз за разом — нужен человек (см. router.log)";
               patchState(key, { blocked: c.blocked });
@@ -767,13 +769,13 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
           // Лист кадров — картинкой, сам ролик — путём в тексте (motion-note.mjs, как у плагина и Codex).
           const motion = await prepareMotion(clip, { ffmpeg: spec.ffmpeg ?? "ffmpeg", ffprobe: spec.ffprobe ?? "ffprobe" });
           if (motion.sheet) item.imagePath = motion.sheet;
-          else log(`кадры ролика не собраны — остаётся превью`);
+          else log.warn(`кадры ролика не собраны — остаётся превью`);
           item.text = `${item.text}\n${motion.note}`;
-        } catch (e) { log(`ролик не скачан: ${e.message}`); }
+        } catch (e) { log.error(`ролик не скачан: ${e.message}`); }
       }
     }
     if (item.photo && !item.imagePath) {
-      try { item.imagePath = await downloadInto(key, item.photo.file_id); } catch (e) { log(`фото не скачано: ${e.message}`); }
+      try { item.imagePath = await downloadInto(key, item.photo.file_id); } catch (e) { log.error(`фото не скачано: ${e.message}`); }
     }
     // Голосовое и речь из кружка агент получает текстом, как у Codex и плагина; файл остаётся (download_attachment).
     const voice = item.attachment && SPOKEN_KINDS.includes(item.attachment.kind) ? item.attachment : null;
@@ -798,7 +800,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       log(`чат ${key}: голосовое расшифровано (${text.length} знаков)`);
       return voiceNote({ text, path });
     } catch (e) {
-      log(`чат ${key}: голосовое не расшифровано: ${e.message}`);
+      log.error(`чат ${key}: голосовое не расшифровано: ${e.message}`);
       transcripts.delete(voice.file_id); // в следующий раз попробовать снова
       return voiceNote({ path, error: e.message });
     }
@@ -812,7 +814,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     c.failures += 1;
     const wait = Math.min(RETRY_MS * 2 ** Math.min(c.failures - 1, 10), 60_000);
     c.retryAt = Date.now() + wait;
-    log(`чат ${key}: сбой: ${error.message}; повтор через ${wait / 1000} с`);
+    log.error(`чат ${key}: сбой: ${error.message}; повтор через ${wait / 1000} с`);
   }
 
   // Убрать из очереди отправленное. Не удалилось — файл остаётся в c.sent: второй раз это
@@ -873,7 +875,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   async function dispatch() {
     if (stopping || drain()) return;
-    try { restoreAside(); } catch (e) { log(`отложенные сообщения: ${e.message}`); }
+    try { restoreAside(); } catch (e) { log.error(`отложенные сообщения: ${e.message}`); }
     try {
       timers.poll();
       for (const key of store.listKeys()) {
@@ -881,7 +883,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       }
       writeStatus();
     } catch (e) {
-      log(`обход чатов: ${e.message}`);
+      log.error(`обход чатов: ${e.message}`);
     }
   }
 
@@ -913,7 +915,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         loop.resume(key);
         break;
       default:
-        log(`чат ${key}: неизвестная команда ${cmd.action}`);
+        log.warn(`чат ${key}: неизвестная команда ${cmd.action}`);
     }
   }
 
@@ -994,13 +996,13 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       storeInbound(key, item, owned);
     }
     catch (e) {
-      log(`чат ${key}: сообщение ${item.messageId} не легло в очередь (${e.message}) — отложено`);
+      log.error(`чат ${key}: сообщение ${item.messageId} не легло в очередь (${e.message}) — отложено`);
       try { store.saveAside(key, { ...item, owned }); }
       catch (e2) { throw new NotStored(e2.message); }
     }
     // Лента — только подсказка новой сессии: её сбой сообщение не задерживает.
     try { store.appendHistory(key, { id: item.messageId, ts: item.ts, user: item.user || item.userId, ...(fromBot ? { bot: true } : {}), text: String(item.text ?? "").slice(0, 600) }); }
-    catch (e) { log(`чат ${key}: лента не записана: ${e.message}`); }
+    catch (e) { log.error(`чат ${key}: лента не записана: ${e.message}`); }
     if (!answerable) return;
     void tg.call("sendChatAction", { chat_id: message.chat.id, action: "typing" }).catch(() => {});
     if (access.ackReaction) void tg.call("setMessageReaction", { chat_id: message.chat.id, message_id: message.message_id, reaction: [{ type: "emoji", emoji: access.ackReaction }] }).catch(() => {});
@@ -1072,7 +1074,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
           try { writeJson(offsetFile, { offset }); } catch { /* диск не пишет */ }
           throw e;
         }
-        log(`обновление ${update.update_id} не разобрано: ${e.message}`);
+        log.error(`обновление ${update.update_id} не разобрано: ${e.message}`);
       }
       offset = Math.max(offset, Number(update.update_id) + 1);
     }
@@ -1092,7 +1094,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       try { await pollOnce(abort.signal); backoff = 1000; }
       catch (e) {
         if (stopping || draining) break;
-        log(`опрос: ${e.message}, повтор через ${backoff / 1000} с`);
+        log.error(`опрос: ${e.message}, повтор через ${backoff / 1000} с`);
         await new Promise((r) => setTimeout(r, backoff));
         backoff = Math.min(backoff * 2, 15_000);
       }

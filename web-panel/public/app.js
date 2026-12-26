@@ -618,7 +618,9 @@ function chatsCard(agent) {
         h("div", {}, h("b", {}, chatTitle(chat)), " ", statusBadge({ state: chat.state, label: chat.stateLabel }),
           h("span", { class: "hint" }, ` · ${chat.profile === "full" ? t("chat.profile_full") : t("chat.profile_limited")}${chat.queue ? ` · ${t("chat.queue", { count: chat.queue })}` : ""}${chat.lastActivity ? ` · ${ago(chat.lastActivity)}` : ""}`)),
         chat.blocked ? h("p", { class: "hint" }, chat.blocked) : null,
-        h("div", { class: "actions" }, fleet?.supervisor.running ? chatButtons(agent.key, chat) : null))))
+        // Разговор чата — тот же, что во вкладке консоли (chatview.js): и когда агенты открываются в Windows Terminal.
+        h("div", { class: "actions" }, h("button", { class: "small", type: "button", onclick: () => window.ChatView.openDialog({ agentId: agent.id, title: t("chatview.title", { name: agent.purpose || agent.id }), key: chat.key }) }, t("chatview.watch")),
+          fleet?.supervisor.running ? chatButtons(agent.key, chat) : null))))
       : h("p", { class: "hint" }, t("chat.none")))
       : null);
 }

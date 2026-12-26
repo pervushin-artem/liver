@@ -21,6 +21,11 @@
   let height = Math.max(MIN_HEIGHT, Number(localStorage.getItem(HEIGHT_KEY)) || 300);
   let term = null, fit = null, stream = null, streamFor = "";
   let typing = true;
+  // Агент Claude в режиме «сессия на чат» (item.perChat): в консоли — только строка роутера,
+  // поэтому вкладка по умолчанию показывает его чаты и их разговоры (chatview.js), а консоль —
+  // по кнопке «Консоль». Выбор — на вкладку, до перезагрузки страницы.
+  const views = new Map();
+  let chats = null, chatsFor = "";
 
   const bar = h("div", { class: "term-bar" });
   // Вкладки — своей полосой: она листается вбок (колесом тоже), а шапка дока остаётся
@@ -249,7 +254,49 @@
     if (!open) { open = true; localStorage.setItem(OPEN_KEY, "1"); }
     paintBar();
     applyLayout();
-    if (streamFor !== id) openStream(id);
+    applyView();
+  }
+
+  // --- чаты или консоль ---------------------------------------------------------------
+  const activeItem = () => list.terminals.find((x) => x.id === active) ?? null;
+  function chatsShown() {
+    const item = activeItem();
+    // chatsOnly — вкладка без консоли (агент работает без неё): только чаты.
+    return Boolean(item?.chatsOnly) || (Boolean(item?.perChat) && (views.get(item.id) ?? "chats") === "chats");
+  }
+  function unmountChats() {
+    chats?.stop();
+    chats?.el.remove();
+    chats = null;
+    chatsFor = "";
+    body.classList.remove("chats");
+  }
+  /** Показать на вкладке то, что выбрано: разговоры чатов или экран консоли. */
+  function applyView() {
+    if (!open || !active) { chats?.stop(); return; }
+    if (chatsShown()) {
+      const item = activeItem();
+      closeStream();
+      if (term?.element) term.element.hidden = true;
+      if (chatsFor !== item.id) {
+        unmountChats();
+        chats = window.ChatView.create({ agentId: item.agentId });
+        chatsFor = item.id;
+        body.append(chats.el);
+      }
+      body.classList.add("chats");
+      chats.start();
+    } else {
+      unmountChats();
+      if (term?.element) term.element.hidden = false;
+      if (streamFor !== active) openStream(active);
+    }
+  }
+  function setView(mode) {
+    views.set(active, mode);
+    paintBar();
+    applyView();
+    if (mode === "console") sendSize();
   }
 
   /** Имя агента без движка и модели: «Художник — Codex gpt-5.6» → «Художник»; целиком — в подсказке. */
@@ -305,9 +352,16 @@
         open = !open;
         localStorage.setItem(OPEN_KEY, open ? "1" : "0");
         paintBar(); applyLayout();
-        if (open && active && streamFor !== active) openStream(active); else if (open) sendSize();
+        applyView();
+        if (open && !chatsShown()) sendSize();
       } }, open ? "▾" : "▴");
-    bar.replaceChildren(...[h("span", { class: "lbl term-label" }, t("terminal.title")), tabsEl, lock, toggle].filter(Boolean));
+    // Чаты или консоль — у агента в режиме «сессия на чат».
+    const mode = activeItem()?.perChat && !activeItem()?.chatsOnly ? (views.get(active) ?? "chats") : "";
+    const viewSwitch = mode ? h("span", { class: "seg term-view", role: "group" },
+      [["chats", t("chatview.tab_chats")], ["console", t("chatview.tab_console")]].map(([value, label]) => h("button", {
+        type: "button", class: "small", "aria-pressed": value === mode ? "true" : "false", onclick: () => { if (value !== mode) setView(value); },
+      }, label))) : null;
+    bar.replaceChildren(...[h("span", { class: "lbl term-label" }, t("terminal.title")), tabsEl, viewSwitch, lock, toggle].filter(Boolean));
     tabsEl.scrollLeft = keepScroll;
     if (showActive) {
       tabsEl.querySelector(".term-tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -315,9 +369,10 @@
     }
     if (list.terminals.length) {
       empty.remove();
-      if (term?.element) term.element.hidden = false;
+      if (term?.element) term.element.hidden = chatsShown();
     } else {
       closeStream();
+      unmountChats();
       empty.textContent = t(!list.supported ? "terminal.unsupported" : "terminal.none");
       if (term?.element) term.element.hidden = true;
       body.append(empty);
@@ -333,12 +388,12 @@
     // агентов (Windows Terminal или Liver), выбирается в «Настройках».
     const show = list.mode === "liver" || list.terminals.length > 0;
     dock.hidden = !show;
-    if (!show) { closeStream(); applyLayout(); return; }
+    if (!show) { closeStream(); unmountChats(); applyLayout(); return; }
     if (!list.terminals.length) lastSize = "";
     if (!list.terminals.some((x) => x.id === active)) active = list.terminals[0]?.id ?? "";
     paintBar();
     applyLayout();
-    if (open && active && streamFor !== active) openStream(active);
+    applyView();
   }
 
   applyLayout();

@@ -580,5 +580,22 @@
   "agent.engine.model": "Model on {target}",
   "agent.engine.button": "Move to {target}",
   "agent.engine.confirm": "Move “{name}” to {target}? The agent stops for half a minute and wakes up on the new engine.",
-  "agent.engine.busy": "Moving the agent…"
+  "agent.engine.busy": "Moving the agent…",
+  "chatview.tab_chats": "Chats",
+  "chatview.tab_console": "Console",
+  "chatview.owner_dm": "Owner's DM",
+  "chatview.read_only": "view only: write to the agent in Telegram",
+  "chatview.no_session": "This chat has no conversation on this computer yet: it starts with the first message.",
+  "chatview.empty": "The conversation has no entries yet.",
+  "chatview.image": "[image]",
+  "chatview.watch": "View conversation",
+  "chatview.title": "Chat conversations: {name}",
+  "chatview.who.in": "received",
+  "chatview.who.agent": "agent",
+  "chatview.who.reply": "reply",
+  "chatview.who.tool": "tool",
+  "chatview.who.result": "result",
+  "chatview.who.thinking": "thinking",
+  "chatview.who.error": "error",
+  "chatview.who.system": "system"
 }

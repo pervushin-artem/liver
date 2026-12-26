@@ -16,6 +16,7 @@ import { writeFileAtomic } from "../console-core/fsutil.mjs";
 
 export function createTimerBridge({ agentId, consoleHome, env = process.env, route, deliver, log = () => {}, pollMs = 1000 }) {
   const tenv = { ...env, AGENT_CONSOLE_HOME: consoleHome };
+  const fail = typeof log.error === "function" ? log.error : log; // сбой — с уровнем error (bridge-log.mjs)
   let last = 0;
   let enabled = true;
   let beatAt = 0;
@@ -34,7 +35,7 @@ export function createTimerBridge({ agentId, consoleHome, env = process.env, rou
     });
   }
 
-  try { claim(); } catch (e) { enabled = false; log(`таймеры не подключены: ${e.message}`); }
+  try { claim(); } catch (e) { enabled = false; fail(`таймеры не подключены: ${e.message}`); }
 
   return {
     poll() {
@@ -55,15 +56,15 @@ export function createTimerBridge({ agentId, consoleHome, env = process.env, rou
             if (!to) continue;
             if (to.reject) {
               rejectEvents(agentId, ids, to.reject, { env: tenv });
-              log(`таймеры не доставлены (чат ${to.reject === "gone" ? "не допущен" : "неизвестен"}): ${ids.join(", ")}`);
+              fail(`таймеры не доставлены (чат ${to.reject === "gone" ? "не допущен" : "неизвестен"}): ${ids.join(", ")}`);
               continue;
             }
             if (!deliver(to.key, formatPrompt(events, { foreignChat: !to.owner }))) continue;
             markDelivered(agentId, ids, { env: tenv, via: "hook" });
             log(`таймеры доставлены в чат ${to.key}: ${ids.join(", ")}`);
-          } catch (e) { log(`таймеры ${ids.join(", ")}: ${e.message}`); }
+          } catch (e) { fail(`таймеры ${ids.join(", ")}: ${e.message}`); }
         }
-      } catch (e) { log(`таймеры: ${e.message}`); }
+      } catch (e) { fail(`таймеры: ${e.message}`); }
     },
     release() {
       try { withStoreLock(tenv, () => { if (readListener(agentId, tenv)?.pid === process.pid) rmSync(listenerFile(agentId, tenv), { force: true }); }); } catch { /* ignore */ }

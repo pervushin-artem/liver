@@ -58,6 +58,8 @@ import {
 } from "../console-core/timers.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
 import { FALLBACK, availableLanguages, loadMessages, messageOf, panelTranslator, readConsolesMode, readLanguage, writeConsolesMode, writeLanguage } from "../console-core/i18n.mjs";
+import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs";
+import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { createTerminals } from "./terminals.mjs";
 import { createTmuxTerminals } from "./terminals-tmux.mjs";
 
@@ -279,8 +281,24 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return list.map((item) => {
       const agent = config.agents.find((a) => a.id === item.agentId);
       const project = agent && config.projects.find((p) => p.id === agent.project);
-      return project ? { ...item, project: project.id, projectName: project.name || project.id, projectOrder: order.get(project.id) } : item;
+      // Агент Claude в режиме «сессия на чат»: в его консоли только строка роутера, а окно
+      // показывает чаты и их разговоры (terminals.js, /api/agents/<id>/chats).
+      const perChat = agent?.engine !== "codex" && agent?.chatRouting?.mode === "per-chat";
+      const view = perChat ? { ...item, perChat: true } : item;
+      return project ? { ...view, project: project.id, projectName: project.name || project.id, projectOrder: order.get(project.id) } : view;
     });
+  };
+
+  // Работающий агент «сессия на чат» без консоли в окне (Linux и macOS — роутер без tmux;
+  // Windows — консоль в Windows Terminal) получает вкладку только с чатами: id chats-<агент>,
+  // экрана и ввода у неё нет, разговоры — через /api/agents/<id>/chats.
+  const withChatTabs = (list) => {
+    const config = loadOrEmpty();
+    const running = new Set(readFleetStatus(env).agents.filter((a) => a.kind === "claude" && a.pid).map((a) => a.name));
+    const extra = config.agents
+      .filter((a) => a.engine !== "codex" && a.chatRouting?.mode === "per-chat" && running.has(a.id) && !list.some((item) => item.agentId === a.id))
+      .map((a) => ({ id: `chats-${a.id}`, kind: "chats", agentId: a.id, title: a.purpose || a.id, chatsOnly: true }));
+    return [...list, ...extra];
   };
 
   function timersOrError() {
@@ -580,7 +598,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["PUT", /^\/api\/update\/auto$/, (body) => ({ auto: autoUpdater.setEnabled(body?.auto === true) })],
     ["GET", /^\/api\/terminals$/, async (_, __, session) => ({
       // На Linux и macOS консоли и так в tmux, без окон, — режим там всегда «в Liver».
-      mode: process.platform === "win32" ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
+      mode: process.platform === "win32" ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(withChatTabs(await terminals.list())),
       typing: !isEnrolled(env) || (session.typingUntil ?? 0) > clock() || (session.elevatedUntil ?? 0) > clock(),
     })],
     ["PUT", /^\/api\/consoles-mode$/, (body) => ({ mode: writeConsolesMode(env, String(body?.mode ?? "")) })],
@@ -616,6 +634,23 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       return result ? { id, done: true, ok: Boolean(result.ok), message: String(result.message ?? "") } : { id, done: false };
     }],
     ["POST", /^\/api\/supervisor\/start$/, async () => ({ result: await startSupervisor({ env }) })],
+    // Чаты агента Claude в режиме «сессия на чат» и разговор одного из них — только чтение
+    // (console-core/chat-transcript.mjs). Ключ — только из списка чатов агента; after — байт,
+    // до которого окно уже показало разговор.
+    ["GET", /^\/api\/agents\/([a-z0-9-]+)\/chats$/, (_, [id]) => {
+      const { stateDir } = claudeChatAgent(id);
+      const t = panelTranslator(env);
+      return { chats: routerChats(stateDir, { ownerUserId: ownerUserIdOf() }).map((c) => ({ ...c, stateLabel: t.has(`state.${c.state}.label`) ? t(`state.${c.state}.label`) : c.state })) };
+    }],
+    ["GET", /^\/api\/agents\/([a-z0-9-]+)\/chats\/([^/]{1,80})\/transcript$/, (_, [id, key], __, url) => {
+      const { config, agent, stateDir } = claudeChatAgent(id);
+      if (!routerChats(stateDir).some((c) => c.key === key)) throw new HttpError(404, tr("server.no_chat"));
+      const raw = url.searchParams.get("after");
+      const after = raw !== null && /^\d{1,15}$/.test(raw) ? Number(raw) : null;
+      const workDirs = [config.projects.find((p) => p.id === agent.project)?.workDir].filter(Boolean);
+      const session = String(url.searchParams.get("session") ?? "").toLowerCase() || null;
+      return { key, ...chatTranscript({ stateDir, key, projectsRoot: claudeProjectsRoot(env), workDirs, after, session }) };
+    }],
     ["GET", /^\/api\/logs\/(claude|codex|secretary)\/([^/]{1,80})$/, (_, [kind, name]) => agentLogTail(env, `${kind}:${name}`, { t: panelTranslator(env) })],
 
     ["POST", /^\/api\/elevate$/, (body, _, session) => {
@@ -857,6 +892,16 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     }
   }
 
+  /** Агент, у которого есть чаты роутера: Claude. У Codex их нет — 404, а не пустой список. */
+  function claudeChatAgent(id) {
+    const found = findAgent(id);
+    if (found.engine === "codex") throw new HttpError(404, tr("server.no_chat"));
+    return found;
+  }
+  function ownerUserIdOf() {
+    return isEnrolled(env) ? String(readTotpConfig(env)?.ownerUserId ?? "") : "";
+  }
+
   function findAgent(id) {
     const config = loadOrEmpty();
     const agent = config.agents.find((a) => a.id === id);
@@ -1020,7 +1065,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
           if (!match) continue;
           const body = method === "GET" || method === "DELETE" ? {} : await readBody(req);
           try {
-            return send(res, 200, await handler(body, match.slice(1).map(decodeURIComponent), session));
+            return send(res, 200, await handler(body, match.slice(1).map(decodeURIComponent), session, url));
           } catch (error) {
             if (error instanceof HttpError) throw error;
             return send(res, 400, { error: messageOf(error, panelTranslator(env)) });

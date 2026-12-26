@@ -818,3 +818,17 @@ test("опрос: send_poll уходит в этот чат с варианта�
     assert.match(result.results[0].text, /опрос закрыт[\s\S]*1\. да \(голосов: 2\)[\s\S]*2\. нет \(голосов: 1\)/);
   } finally { await t.close(); }
 });
+
+test("сессия лички владельца получает правила автоматического режима лаунчера, чужой чат — нет", async () => {
+  const { buildChatSettings } = await import("../claude-router/session-runner.mjs");
+  const { createChatStore } = await import("../claude-router/chat-store.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ac-automode-"));
+  try {
+    const store = createChatStore({ stateDir: join(root, "s"), consoleHome: join(root, "c"), agentId: "a" });
+    const base = { permissions: { allow: [], deny: [] }, autoMode: { environment: ["$defaults", "x"], allow: ["$defaults", "y"] } };
+    const args = { base, store, stateDir: join(root, "s"), workDir: join(root, "w"), home: root };
+    assert.deepEqual(buildChatSettings({ ...args, profile: "full", key: "dm-1", owner: true }).autoMode, base.autoMode);
+    assert.equal(buildChatSettings({ ...args, profile: "full", key: "dm-2", owner: false }).autoMode, undefined);
+    assert.equal(buildChatSettings({ ...args, profile: "restricted", key: "grp-1" }).autoMode, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

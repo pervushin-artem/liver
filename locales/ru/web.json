@@ -600,5 +600,22 @@
   "agent.engine.model": "Модель на {target}",
   "agent.engine.button": "Перевести на {target}",
   "agent.engine.confirm": "Перевести «{name}» на {target}? Агент остановится на полминуты и проснётся на новом движке.",
-  "agent.engine.busy": "Переводим агента…"
+  "agent.engine.busy": "Переводим агента…",
+  "chatview.tab_chats": "Чаты",
+  "chatview.tab_console": "Консоль",
+  "chatview.owner_dm": "Личка владельца",
+  "chatview.read_only": "только просмотр: писать агенту — в Telegram",
+  "chatview.no_session": "У этого чата ещё нет разговора на этом компьютере: он начнётся с первым сообщением.",
+  "chatview.empty": "В разговоре пока нет записей.",
+  "chatview.image": "[картинка]",
+  "chatview.watch": "Смотреть разговор",
+  "chatview.title": "Разговоры чатов: {name}",
+  "chatview.who.in": "получено",
+  "chatview.who.agent": "агент",
+  "chatview.who.reply": "ответ",
+  "chatview.who.tool": "инструмент",
+  "chatview.who.result": "итог",
+  "chatview.who.thinking": "думает",
+  "chatview.who.error": "сбой",
+  "chatview.who.system": "служебное"
 }

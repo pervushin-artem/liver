@@ -226,5 +226,32 @@
     return String(data ?? "").replace(/\x1b\[(?:I|O|<\d+;\d+;\d+[Mm])/g, "").replace(/\x1b\[M[\s\S]{3}/g, "");
   }
 
-  root.AgentDash = { setTranslator, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
+  // --- разговоры чатов (chatview.js) ---------------------------------------------
+  /**
+   * Какой чат показать: прежний выбор, пока такой чат есть; иначе личка владельца; иначе
+   * чат с самой свежей активностью; чатов нет — пусто.
+   */
+  function chatDefault(chats, current) {
+    const list = Array.from(chats ?? []);
+    if (current && list.some((c) => c.key === current)) return current;
+    const owner = list.find((c) => c.owner);
+    if (owner) return owner.key;
+    const recent = list.filter((c) => c.lastActivity).sort((a, b) => String(b.lastActivity).localeCompare(String(a.lastActivity)))[0];
+    return (recent ?? list[0])?.key ?? "";
+  }
+  /** Запись разговора (console-core/chat-transcript.mjs) → класс строки и ключ подписи. */
+  const CHAT_ENTRY_VIEWS = {
+    "user:text": ["in", "chatview.who.in"], "user:image": ["in", "chatview.who.in"],
+    "user:result": ["result", "chatview.who.result"], "assistant:text": ["agent", "chatview.who.agent"],
+    "assistant:reply": ["reply", "chatview.who.reply"], "assistant:tool": ["tool", "chatview.who.tool"],
+    "assistant:thinking": ["thinking", "chatview.who.thinking"], "assistant:error": ["err", "chatview.who.error"],
+    "system:system": ["system", "chatview.who.system"],
+  };
+  function chatEntryView(entry) {
+    const hit = CHAT_ENTRY_VIEWS[`${entry?.role}:${entry?.kind}`] ?? ["system", "chatview.who.system"];
+    const cls = entry?.kind === "result" && entry.error ? "err" : hit[0];
+    return { cls, key: hit[1] };
+  }
+
+  root.AgentDash = { setTranslator, chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);
