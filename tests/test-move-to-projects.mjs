@@ -157,7 +157,9 @@ test("новый агент — сразу в папке проекта; сме�
 
 test("запреты и закрытые каталоги охватывают папки всех проектов", () => withProfile({ layout: 2 }, (p) => {
   const { deny } = claudeDenyRules(loadConfig(configPath(p.env)), "bot", { env: p.env });
-  for (const leaf of [".env", "access.json", "agent.json"]) assert.ok(deny.some((r) => r.startsWith("Read(") && r.endsWith(`/data/projects/*/*/${leaf})`)), leaf);
+  for (const leaf of [".env", "access.json", "agent.json"]) assert.ok(deny.some((r) => r.startsWith("Edit(") && r.endsWith(`/data/projects/*/*/${leaf})`)), leaf);
+  assert.ok(deny.some((r) => r.startsWith("Read(") && r.endsWith("/data/projects/*/*/.env)")), "токены закрыты и на чтение");
+  for (const leaf of ["access.json", "agent.json"]) assert.ok(!deny.some((r) => r.startsWith("Read(") && r.endsWith(`/data/projects/*/*/${leaf})`)), `${leaf} читается`);
   assert.ok(deny.some((r) => r.endsWith("/projects/two/bot-two/**)")), "чужой проект закрыт целиком");
   assert.ok(!deny.some((r) => r.endsWith("/projects/one/coder/**)")), "свой проект — как прежде");
   assert.ok(privateRoots(p.env).includes(join(p.data, "projects")));

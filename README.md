@@ -40,8 +40,8 @@ Agent types:
 Each project has its own working folder. Agents of one project share its data. By default
 agents of other projects can reach it too; an isolated project (for example, a test one) is
 kept apart in both directions, within the limits described honestly in
-[docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md). The panel folder, bot tokens, and access lists
-are always closed to agents.
+[docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md). The panel folder and bot tokens
+are always closed to agents; access lists are read-only to them.
 
 The control panel is the **Liver app**: the web panel in its own window (the server listens
 on `127.0.0.1` only). A background service starts agents, puts idle ones to sleep, and wakes

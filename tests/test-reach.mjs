@@ -61,7 +61,8 @@ test("весь компьютер — только кодом: чужой про
     assert.ok(!closes(deny, w.at("channels", "b-bot")), "папка другого агента открыта");
     assert.ok(closes(deny, w.at("home")), "каталог панели (2FA, реестр) закрыт");
     assert.ok(deny.includes(`Read(${claudeDenyPath(w.at("channels"))}/*/.env)`), "токены ботов закрыты");
-    assert.ok(deny.includes(`Read(${claudeDenyPath(w.at("channels"))}/*/access.json)`), "списки доступа закрыты");
+    assert.ok(deny.includes(`Edit(${claudeDenyPath(w.at("channels"))}/*/access.json)`), "списки доступа не правятся");
+    assert.ok(!deny.includes(`Read(${claudeDenyPath(w.at("channels"))}/*/access.json)`), "списки доступа читаются");
     assert.ok(closes(claudeDenyRules(w.config, "b-bot", { env: w.env }).deny, w.at("work", "a")), "у других агентов всё как было");
     // Сузить можно без кода.
     setReach(["a-bot"], "project", "", { env: w.env, now: ok.now + 1 });

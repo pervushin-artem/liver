@@ -471,18 +471,19 @@ function Get-ProjectIsolationRules($Config, [string]$AgentId) {
     $engine = Get-EngineSecretPaths
     foreach ($file in $engine.Files) { & $both (ConvertTo-ClaudeRulePath $file) }
     foreach ($dir in $engine.Dirs) { & $both ('{0}/**' -f (ConvertTo-ClaudeRulePath $dir)) }
-    # Списки «кто может командовать агентом» — у ВСЕХ агентов, своего проекта и
-    # собственный тоже. Плагин Telegram прямо говорит агенту не править
-    # access.json по просьбе из чата; запрет делает это невозможным для его
-    # инструментов, а правку в обход лаунчер увидит и откатит (console-core\guard.mjs).
+    # Токены ботов (.env) и файлы секретарей закрыты всем, свои тоже. Списки «кто может
+    # командовать агентом» агент читает (владелец просит их проверить), но не правит: у ВСЕХ
+    # агентов, свой тоже. Менять их можно только кодом владельца, правку в обход лаунчер
+    # увидит и откатит (console-core\guard.mjs).
     # У агентов Codex реестра список — access.json их каталога, у старой схемы — agent.json.
-    $leaves = @{ claude = @('.env', 'access.json'); codex = @('agent.json', 'access.json') }
-    $sources = @(foreach ($place in @(Get-AgentRoots)) { foreach ($leaf in $leaves[$place.Engine]) { @{ Root = $place.Root; Leaf = $leaf; Depth = $place.Depth } } })
-    $sources += @{ Root = (Get-SecretaryRoot); Leaf = 'secretary.json'; Depth = 1 }
+    $leaves = @{ claude = @(@('.env', $true), @('access.json', $false)); codex = @(@('agent.json', $false), @('access.json', $false)) }
+    $sources = @(foreach ($place in @(Get-AgentRoots)) { foreach ($leaf in $leaves[$place.Engine]) { @{ Root = $place.Root; Leaf = $leaf[0]; Read = $leaf[1]; Depth = $place.Depth } } })
+    $sources += @{ Root = (Get-SecretaryRoot); Leaf = 'secretary.json'; Read = $true; Depth = 1 }
     foreach ($source in $sources) {
         # Последний «/*» добавляет формат ниже.
         $parent = (ConvertTo-ClaudeRulePath $source.Root) + ('/*' * ($source.Depth - 1))
-        foreach ($tool in @('Read', 'Edit')) { $deny.Add(('{0}({1}/*/{2})' -f $tool, $parent, $source.Leaf)) }
+        $tools = if ($source.Read) { @('Read', 'Edit') } else { @('Edit') }
+        foreach ($tool in $tools) { $deny.Add(('{0}({1}/*/{2})' -f $tool, $parent, $source.Leaf)) }
     }
     # Без повторов (как Set в isolation.mjs): каталог секретаря бывает и чужим, и «всегда».
     $unique = New-Object Collections.Generic.List[string]

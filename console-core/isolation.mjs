@@ -203,13 +203,18 @@ export function claudeDenyRules(config, agentId, { env = process.env, realPath =
   const engine = engineSecretPaths(env);
   for (const file of engine.files) both(claudeDenyPath(file));
   for (const dir of engine.dirs) both(`${claudeDenyPath(dir)}/**`);
-  // Токены ботов и списки «кто командует агентом» закрыты всем, свои тоже (console-core/guard.mjs).
-  const leaves = { claude: [".env", "access.json"], codex: ["agent.json", "access.json"] };
-  for (const [root, leaf, depth] of [
-    ...agentRoots(env).flatMap(({ engine: name, root, depth }) => leaves[name].map((leaf) => [root, leaf, depth])),
-    [secretaryRoot(env), "secretary.json", 1],
+  // Токены ботов и файлы секретарей закрыты всем, свои тоже. Списки «кто командует агентом»
+  // агент читает (владелец просит их проверить), но не правит: менять их можно только кодом
+  // владельца, правку в обход лаунчер видит и откатывает (console-core/guard.mjs).
+  const leaves = { claude: [[".env", true], ["access.json", false]], codex: [["agent.json", false], ["access.json", false]] };
+  for (const [root, leaf, depth, read] of [
+    ...agentRoots(env).flatMap(({ engine: name, root, depth }) => leaves[name].map(([leaf, read]) => [root, leaf, depth, read])),
+    [secretaryRoot(env), "secretary.json", 1, true],
   ]) {
-    for (const path of new Set([root, realPath(root) ?? root].map((p) => claudeDenyPath(p)))) both(`${path}${"/*".repeat(depth)}/${leaf}`);
+    for (const path of new Set([root, realPath(root) ?? root].map((p) => claudeDenyPath(p)))) {
+      const pattern = `${path}${"/*".repeat(depth)}/${leaf}`;
+      if (read) both(pattern); else deny.push(`Edit(${pattern})`);
+    }
   }
   return { deny: [...new Set(deny)], skipped: parts.skipped };
 }

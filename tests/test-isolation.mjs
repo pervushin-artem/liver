@@ -60,8 +60,10 @@ test("запреты — ровным множеством: чужое закр�
   for (const path of [at("home"), at("work", "b"), at("data", "b"), at("channels", "b-bot"), at("codex", "b-cx"), at("secretary", "sec")]) {
     expected.push(`Read(${claudeDenyPath(path)}/**)`, `Edit(${claudeDenyPath(path)}/**)`);
   }
-  for (const [dir, leaf] of [["channels", ".env"], ["channels", "access.json"], ["codex", "agent.json"], ["codex", "access.json"], ["secretary", "secretary.json"]]) {
-    expected.push(`Read(${claudeDenyPath(at(dir))}/*/${leaf})`, `Edit(${claudeDenyPath(at(dir))}/*/${leaf})`);
+  // Токены и файлы секретарей закрыты целиком; списки доступа агент читает, но не правит.
+  for (const [dir, leaf, read] of [["channels", ".env", true], ["channels", "access.json", false], ["codex", "agent.json", false], ["codex", "access.json", false], ["secretary", "secretary.json", true]]) {
+    if (read) expected.push(`Read(${claudeDenyPath(at(dir))}/*/${leaf})`);
+    expected.push(`Edit(${claudeDenyPath(at(dir))}/*/${leaf})`);
   }
   // Разговоры агентов чужих проектов в ~/.claude/projects — сама папка и подпапки проекта.
   for (const path of [at("work", "b"), at("data", "b")]) {

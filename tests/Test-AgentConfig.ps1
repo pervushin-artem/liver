@@ -143,11 +143,13 @@ $claudeBots = @(
             (Join-Path $root 'codex\cx-home'))) {
         foreach ($t in @('Read', 'Edit')) { $expected += ('{0}({1}/**)' -f $t, (ConvertTo-ClaudeRulePath $p)) }
     }
-    # Списки «кто может командовать агентом» закрыты всем агентам, свой тоже:
-    # агент не впишет никого ни себе, ни соседу (console-core\guard.mjs).
+    # Токены и файлы секретарей закрыты всем; списки «кто может командовать агентом» всем
+    # агентам открыты на чтение и закрыты на правку, свой тоже: агент не впишет никого ни
+    # себе, ни соседу (console-core\guard.mjs).
     $accessRules = @()
-    foreach ($pair in @(@('channels', '.env'), @('channels', 'access.json'), @('codex', 'agent.json'), @('codex', 'access.json'), @('secretary', 'secretary.json'))) {
-        foreach ($t in @('Read', 'Edit')) { $accessRules += ('{0}({1}/*/{2})' -f $t, (ConvertTo-ClaudeRulePath (Join-Path $root $pair[0])), $pair[1]) }
+    foreach ($pair in @(@('channels', '.env', $true), @('channels', 'access.json', $false), @('codex', 'agent.json', $false), @('codex', 'access.json', $false), @('secretary', 'secretary.json', $true))) {
+        $tools = if ($pair[2]) { @('Read', 'Edit') } else { @('Edit') }
+        foreach ($t in $tools) { $accessRules += ('{0}({1}/*/{2})' -f $t, (ConvertTo-ClaudeRulePath (Join-Path $root $pair[0])), $pair[1]) }
     }
     $expected += $accessRules
     # Вход и история движков — всем агентам (engineSecretPaths).
@@ -284,9 +286,13 @@ $claudeBots = @(
     foreach ($denyRule in @($settings.permissions.deny | Where-Object { $_ -like 'Read(*' })) {
         Assert-True ("inbox: не закрыт запретом {0}" -f $denyRule) (-not ((ConvertTo-ClaudeRulePath (Join-Path $stateDirA 'inbox\photo.jpg')) -match (& $ruleToRegex $denyRule)))
     }
-    # Сопоставление само по себе проверено: запрет списков доступа ловит свой access.json.
-    $accessDeny = @($settings.permissions.deny | Where-Object { $_ -like 'Read(*/access.json)' -and $_ -like '*channels*' })[0]
-    Assert-True 'inbox: сопоставление правил работает (негатив-контроль)' ((ConvertTo-ClaudeRulePath (Join-Path $stateDirA 'access.json')) -match (& $ruleToRegex $accessDeny))
+    # Сопоставление само по себе проверено: запрет токенов ловит свой .env.
+    $tokenDeny = @($settings.permissions.deny | Where-Object { $_ -like 'Read(*/.env)' -and $_ -like '*channels*' })[0]
+    Assert-True 'inbox: сопоставление правил работает (негатив-контроль)' ((ConvertTo-ClaudeRulePath (Join-Path $stateDirA '.env')) -match (& $ruleToRegex $tokenDeny))
+    # Список доступа агент читает, но не правит.
+    Assert-True 'список доступа: чтение открыто' (-not @($settings.permissions.deny | Where-Object { $_ -like 'Read(*/access.json)' }))
+    $accessDeny = @($settings.permissions.deny | Where-Object { $_ -like 'Edit(*/access.json)' -and $_ -like '*channels*' })[0]
+    Assert-True 'список доступа: правка закрыта' ((ConvertTo-ClaudeRulePath (Join-Path $stateDirA 'access.json')) -match (& $ruleToRegex $accessDeny))
     # Памятка агенту (console-core\agent-guide.md): та же команда, все подстановки сделаны,
     # блоки чужого движка выпали.
     $guideClaude = Get-AgentGuide -Engine claude -AgentId 'alpha-dev' -ProjectId 'alpha' -ProjectDir $workA -TimerCommand 'node "t.mjs"'
