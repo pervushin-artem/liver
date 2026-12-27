@@ -467,9 +467,14 @@ function noteTimer(timer, change, caller, env, now = new Date()) {
 export function updateTimer(id, changes, { env = process.env, caller = callerFromEnv(env), now = new Date() } = {}) {
   const limits = limitsFor(caller);
   let wasEnabled = null;
+  let before = "";
+  // Что считается «изменён» в истории: сами поля, а не то, что форма их прислала.
+  // Точка отсчёта интервала (anchor) форма не присылает — её смена не правка.
+  const editable = (t) => JSON.stringify([{ ...t.schedule, anchor: undefined }, t.prompt, t.title, t.until ?? null, t.whenOffline ?? null]);
   const updated = mutate(env, (data) => {
     const timer = findTimer(data, id, caller);
     wasEnabled = timer.enabled;
+    before = editable(timer);
     if (changes.agent !== undefined && changes.agent !== timer.agent) throw new TextError("timer.error.agent_fixed");
     let rescheduled = false;
     if (changes.schedule !== undefined) {
@@ -511,7 +516,7 @@ export function updateTimer(id, changes, { env = process.env, caller = callerFro
     return timer;
   });
   const toggled = updated.enabled !== wasEnabled;
-  const other = Object.keys(changes).some((k) => k !== "enabled" && changes[k] !== undefined);
+  const other = editable(updated) !== before;
   if (toggled) noteTimer(updated, updated.enabled ? "resumed" : "paused", caller, env, now);
   if (other) noteTimer(updated, "changed", caller, env, now);
   return updated;

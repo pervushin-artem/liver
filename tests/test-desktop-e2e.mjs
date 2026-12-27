@@ -214,7 +214,7 @@ test("выбор агента: щелчок по строке — черта, а
     const card = document.getElementById("agent-card");
     if (card.hidden || !/Бухгалтер/.test(card.querySelector("h2")?.textContent ?? "")) fail("карточка не открылась");
     if (!document.body.classList.contains("sp-open")) fail("таблица не знает о карточке");
-    if (card.querySelectorAll('[role="tablist"] [role="tab"]').length !== 3) fail("вкладок карточки не три");
+    if (card.querySelectorAll('[role="tablist"] [role="tab"]').length !== 4) fail("вкладок карточки не четыре (Обзор, Переписка, Таймеры, История)");
     if (!card.contains(document.activeElement)) fail("фокус не в карточке");
     if (card.getBoundingClientRect().bottom > dock.getBoundingClientRect().top + 1) fail("карточка заходит на строку ящика");
     const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

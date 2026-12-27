@@ -97,7 +97,9 @@ function Update-AgentStateTracker($Tracker, [object[]]$Rows, [datetime]$Now) {
 
 function ConvertTo-IsoTime($Value) {
     if (-not $Value) { return $null }
-    return ([datetime]$Value).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    # Без InvariantCulture «:» — разделитель времени текущей культуры (fi-FI даёт «10.30.00»),
+    # и Date.parse на стороне Node такую строку не прочтёт.
+    return ([datetime]$Value).ToUniversalTime().ToString("yyyy-MM-dd'T'HH':'mm':'ss'.'fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
 }
 
 # --- Снимок для веб-панели ---------------------------------------------------
@@ -168,7 +170,7 @@ function Add-AgentHistoryEvent([string]$AgentId, [string]$Kind, $Params, [dateti
         $dir = Get-AgentHistoryDir
         if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
         $path = Join-Path $dir ($AgentId + '.jsonl')
-        if ([IO.File]::Exists($path) -and (New-Object IO.FileInfo $path).Length -gt $script:agentHistoryMaxBytes) { Move-Item -LiteralPath $path -Destination "$path.1" -Force }
+        if ([IO.File]::Exists($path) -and (New-Object IO.FileInfo $path).Length -gt $script:agentHistoryMaxBytes) { Move-Item -LiteralPath $path -Destination "$path.1" -Force -ErrorAction Stop }
         $ms = [DateTimeOffset]::new($Now.ToUniversalTime()).ToUnixTimeMilliseconds()
         $entry = [ordered]@{
             id     = '{0}-{1}' -f (ConvertTo-HistoryBase36 $ms), [guid]::NewGuid().ToString('N').Substring(0, 6)
@@ -188,8 +190,11 @@ function Get-AgentHistoryLastState([string]$AgentId) {
     $path = Join-Path (Get-AgentHistoryDir) ($AgentId + '.jsonl')
     foreach ($file in @($path, "$path.1")) {
         if (-not [IO.File]::Exists($file)) { continue }
-        $lines = @([IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8))
+        # Файл может держать на дописывании другой процесс — тогда «не знаем», а не сбой обхода.
+        try { $lines = @([IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8)) } catch { return $null }
         for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            # ConvertFrom-Json в PowerShell 5.1 медленный: разбираем только строки состояния.
+            if ($lines[$i] -notlike '*"kind":"state"*') { continue }
             try { $entry = $lines[$i] | ConvertFrom-Json } catch { continue }
             if ($entry -and [string]$entry.kind -eq 'state' -and $entry.params -and $entry.params.state) { return [string]$entry.params.state }
         }

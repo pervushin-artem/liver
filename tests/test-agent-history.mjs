@@ -178,6 +178,8 @@ test("таймеры: заведён, пауза, возобновлён, изм
     updateTimer(timer.id, { enabled: false }, { env, caller: operator, now: at(1) });
     updateTimer(timer.id, { enabled: true }, { env, caller: operator, now: at(2) });
     updateTimer(timer.id, { title: "Сводка утром" }, { env, caller: operator, now: at(3) });
+    // Форма прислала всё как есть — это не правка.
+    updateTimer(timer.id, { title: "Сводка утром", prompt: "собери сводку", schedule: { kind: "interval", everyMinutes: 60 }, enabled: true }, { env, caller: operator, now: at(4) });
     deleteTimer(timer.id, { env, caller: operator });
     const rows = readEvents("mail", { env }).entries.reverse().map((e) => [e.kind, e.params.change, e.params.title, e.params.by]);
     assert.deepEqual(rows, [
@@ -370,4 +372,14 @@ test("сервер: история за входом, ровно по догов
     assert.equal((await s.get("/api/agents/..%2Fhelper/history")).status, 404);
     assert.equal((await s.send("POST", "/api/agents/helper/history", {})).status, 404, "только чтение");
   } finally { server.close(); done(); }
+});
+
+test("история таймеров: сохранение формы без изменений — не «изменён»; разбор строк PowerShell — без культуры", async () => {
+  const { readFileSync } = await import("node:fs");
+  const timers = readFileSync(new URL("../console-core/timers.mjs", import.meta.url), "utf8");
+  assert.match(timers, /const other = editable\(updated\) !== before;/);
+  const ps = readFileSync(new URL("../panel/agent-status.ps1", import.meta.url), "utf8");
+  assert.match(ps, /\[Globalization\.CultureInfo\]::InvariantCulture\)/, "время в истории и снимке — не в формате культуры");
+  assert.match(ps, /-notlike '\*"kind":"state"\*'/, "первый проход не разбирает каждую строку");
+  assert.match(ps, /Move-Item [^\n]*-ErrorAction Stop/);
 });

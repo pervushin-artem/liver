@@ -30,7 +30,7 @@
   let chat = null, chatFor = "";          // ChatView или лента сообщений выбранного агента
   let timers = null, timersFor = "", timersAt = 0, timersBusy = false;
   // «История»: { agent, entries, more, at, error } — грузится, когда вкладку открыли.
-  let history = null, historyBusy = false, historySig = "";
+  let history = null, historyBusy = false, historySig = "", historyWant = null;
   let headSig = "", tabsSig = "", overviewSig = "";
 
   // Элементы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
@@ -321,7 +321,8 @@
     const id = row.id;
     const same = history?.agent === id;
     if (!more && same && Date.now() - history.at < HISTORY_FRESH_MS) return;
-    if (historyBusy) return;
+    // Занято обновлением: «Показать ещё» дождётся его и сработает, а не останется серой.
+    if (historyBusy) { if (more) historyWant = row; return; }
     if (!same) { history = { agent: id, entries: [], more: false, at: 0, error: "", loaded: false }; historySig = ""; paintHistory(); }
     historyBusy = true;
     const last = more ? history.entries[history.entries.length - 1] : null;
@@ -342,8 +343,9 @@
       history.at = Date.now();
     } catch (error) {
       if (history?.agent === id) { history.error = error.message; history.at = Date.now(); }
-    } finally { historyBusy = false; }
+    } finally { historyBusy = false; historySig = ""; }
     if (sel.agent === id && tab === "history") paintHistory();
+    if (historyWant) { const next = historyWant; historyWant = null; if (next.id === id) loadHistory(next, { more: true }); }
   }
   function paintHistory() {
     const sig = JSON.stringify([history?.agent, history?.loaded, history?.error, history?.more, history?.entries.map((e) => e.id)]);
