@@ -47,6 +47,12 @@ const ROWS = [
   [cron("5 * * * *"), "каждый час в :05", "every hour at :05"],
   [cron("*/15 * * * *"), "каждые 15 минут", "every 15 minutes"],
   [cron("0 */3 * * *"), "каждые 3 часа", "every 3 hours"],
+  // Шаг, который не делит час или сутки, — не «каждые N»: после :56 следующий через 4 минуты.
+  [cron("*/7 * * * *"), "по особому расписанию", "on a custom schedule"],
+  [cron("*/40 9-18 * * 1-5"), "по особому расписанию", "on a custom schedule"],
+  [cron("0 */5 * * *"), "каждый день в 0:00, 5:00, 10:00, 15:00 и 20:00", "every day at 12:00 AM, 5:00 AM, 10:00 AM, 3:00 PM and 8:00 PM"],
+  [cron("30 */7 * * 1-5"), "по будням в 0:30, 7:30, 14:30 и 21:30", "on weekdays at 12:30 AM, 7:30 AM, 2:30 PM and 9:30 PM"],
+  [cron("*/5 */5 * * *"), "по особому расписанию", "on a custom schedule"],
   [cron("*/15 9-18 * * 1-5"), "каждые 15 минут с 9:00 до 19:00 по будням", "every 15 minutes from 9:00 AM to 7:00 PM on weekdays"],
   [cron("0 9 5 * *"), "каждый месяц 5-го числа в 9:00", "every month on the 5th at 9:00 AM"],
   [cron("0 9 1 * *"), "каждый месяц 1-го числа в 9:00", "every month on the 1st at 9:00 AM"],
@@ -84,6 +90,21 @@ test("пояс: свой — ничего, другой — сдвиг слов�
   assert.equal(zoneOffset("UTC", NOW), "UTC");
   assert.equal(clockText(13, 5, "ru"), "13:05");
   assert.equal(clockText(13, 5, "en").replace(/\u00a0/g, " "), "1:05 PM");
+});
+
+test("интервал в целые сутки в поясе с переводом часов: время дня — от ближайшего срока, не от начала отсчёта", () => {
+  // Начало отсчёта — 9:00 по Нью-Йорку зимой (UTC-5); после перевода на летнее (8.03.2026)
+  // сетка UTC срабатывает в 10:00. Текст обязан это сказать, а не «в 9:00».
+  const t = (lang) => translator(lang);
+  const ny = "America/New_York";
+  const daily = { kind: "interval", everyMinutes: 1440, anchor: "2026-01-05T14:00:00.000Z" };
+  const say = (lang, nextFireAt) => scheduleWords(daily, t(lang), { localZone: ny, now: NOW, nextFireAt }).replace(/\u00a0/g, " ");
+  assert.equal(say("ru", "2026-03-07T14:00:00.000Z"), "каждый день в 9:00");
+  assert.equal(say("ru", "2026-03-09T14:00:00.000Z"), "каждый день в 10:00");
+  assert.equal(say("en", "2026-03-09T14:00:00.000Z"), "every day at 10:00 AM");
+  assert.equal(say("ru", null), "каждый день в 9:00", "без срока — от начала отсчёта");
+  const weekly = { kind: "interval", everyMinutes: 10080, anchor: "2026-01-05T14:00:00.000Z" };
+  assert.equal(scheduleWords(weekly, t("ru"), { localZone: ny, now: NOW, nextFireAt: "2026-03-09T14:00:00.000Z" }).replace(/\u00a0/g, " "), "каждую неделю: в понедельник в 10:00");
 });
 
 test("расписание как хранится — для «Подробнее»", () => {

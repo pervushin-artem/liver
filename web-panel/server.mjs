@@ -226,7 +226,7 @@ export function timerViews(timers, { env = process.env, t, config, now = new Dat
     const state = timerEnded(timer, now) ? "ended" : !timer.enabled ? "paused" : !agent ? "agent_gone" : !agent.enabled ? "agent_off" : "on";
     return {
       ...timer, agentName: agent?.purpose || timer.agent, project: agent?.project ?? "", projectName: projects.get(agent?.project)?.name || agent?.project || "",
-      scheduleText: scheduleWords(timer.schedule, t, { now }), scheduleRaw: scheduleRaw(timer.schedule), state,
+      scheduleText: scheduleWords(timer.schedule, t, { now, nextFireAt: timer.nextFireAt }), scheduleRaw: scheduleRaw(timer.schedule), state,
       agentRunning: where === "online", agentAsleep: where === "sleeping",
       lastResult: localizeResult(timer.lastResult, t), lastRun: localizeResult(lastRunOf(timer), t),
     };
@@ -252,7 +252,7 @@ export function timerPreview(body, t, now = new Date()) {
       next.push(at.toISOString());
       at = computeNext(schedule, at);
     }
-    return { text: scheduleWords(schedule, t, { now }), next, error: null };
+    return { text: scheduleWords(schedule, t, { now, nextFireAt: next[0] }), next, error: null };
   } catch (error) {
     return { text: "", next: [], error: messageOf(error, t) };
   }

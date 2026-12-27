@@ -356,6 +356,10 @@
     "one": "\"{title}\" ({agent}) will run {count} more time today; not shown in the list.",
     "other": "\"{title}\" ({agent}) will run {count} more times today; not shown in the list."
   },
+  "schedule.truncated_capped": {
+    "one": "\"{title}\" ({agent}) will run {count}+ more time today; not shown in the list.",
+    "other": "\"{title}\" ({agent}) will run {count}+ more times today; not shown in the list."
+  },
   "status.no_data": "no data",
   "status.no_data_title": "the background service has not reported a state yet",
   "status.stale_title": "last known state: the background service is not updating it",
@@ -820,6 +824,7 @@
   "timer.f.weekdays": "Weekdays",
   "timer.f.weekends": "Weekends",
   "timer.f.every": "Every",
+  "timer.f.no_agent": "Choose an agent.",
   "timer.f.first": "Starting at",
   "timer.f.first_hint": "empty — counted from saving",
   "timer.f.day": "Day of the month",
@@ -843,6 +848,7 @@
   "timer.unit.days": "days",
   "timer.kind.daily": "Every day",
   "timer.kind.weekly": "On certain days",
+  "timer.need_agent": "create an agent first",
   "timer.kind.every": "Every N…",
   "timer.kind.monthly": "Monthly",
   "timer.kind.cron": "Custom (cron)",
@@ -855,6 +861,7 @@
   "when.date": "{date} at {time}",
   "when.short_tomorrow": "tomorrow {time}",
   "card.next_timer": "{when} — “{title}”",
+  "card.next_timer_paused": "paused",
   "card.next_timer_more": {
     "one": "{when} — “{title}” (+{count} more)",
     "other": "{when} — “{title}” (+{count} more)"

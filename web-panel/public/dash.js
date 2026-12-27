@@ -171,6 +171,17 @@
     }));
   }
 
+  /**
+   * «Следующий таймер» карточки агента: первый не на паузе (у таймера на паузе срок прежний,
+   * он не наступит); все на паузе — «на паузе»; нет таймеров — none. more — сколько ещё таймеров.
+   */
+  function nextTimerOf(chips) {
+    const list = chips ?? [];
+    const next = list.find((c) => !c.paused);
+    if (next) return { kind: "next", chip: next, more: list.length - 1 };
+    return list.length ? { kind: "paused", more: list.length } : { kind: "none", more: 0 };
+  }
+
   // --- Таймер: метка, действия, порядок, строка последнего запуска --------------------------
   //
   // Состояние таймера (state) считает сервер: on | paused | ended | agent_off | agent_gone
@@ -260,8 +271,11 @@
     if (s.kind === "interval") {
       const m = Number(s.everyMinutes);
       Object.assign(form, m % 1440 === 0 ? { n: m / 1440, unit: "days" } : m % 60 === 0 ? { n: m / 60, unit: "hours" } : { n: m, unit: "minutes" }, { kind: "every" });
+      // «Начать с» — время начала отсчёта. Его же точный момент (anchor) уходит на сервер, пока
+      // «Начать с» не тронули (timerBodyOf): иначе «ЧЧ:ММ» значило бы «ближайшие ЧЧ:ММ», и
+      // правка шага у таймера, заведённого вчера в 1:26, сдвинула бы запуск на завтра.
       const a = s.anchor ? new Date(s.anchor) : null;
-      if (a && !Number.isNaN(a.getTime())) form.first = hhmm(a.getHours(), a.getMinutes());
+      if (a && !Number.isNaN(a.getTime())) Object.assign(form, { first: hhmm(a.getHours(), a.getMinutes()), anchor: a.toISOString(), anchorTime: hhmm(a.getHours(), a.getMinutes()) });
       return form;
     }
     form.cron = String(s.expression ?? "");
@@ -286,8 +300,27 @@
     return form;
   }
 
-  /** Поля окна → тело запроса ({every, first} или {cron, tz}, until, whenOffline); error — ключ словаря. */
-  function timerBodyOf(form) {
+  /**
+   * Первый запуск «каждые N дней»: сохранённое начало отсчёта, пока «Начать с» не тронули;
+   * иначе «Начать с» сегодня или завтра (как parseMoment сервера); пусто — сейчас.
+   */
+  function firstDayRun(form, now) {
+    if (form.anchor && form.first === form.anchorTime) return new Date(form.anchor);
+    const m = TIME_RE.exec(String(form.first ?? ""));
+    if (!m) return new Date(now.getTime());
+    const d = new Date(now.getTime());
+    d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+    if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
+    return d;
+  }
+
+  /**
+   * Поля окна → тело запроса ({every, first} или {cron, tz}, until, whenOffline); error — ключ словаря.
+   * «Каждый день» и «каждую неделю» из «каждые N дней» — cron в поясе таймера: интервал в
+   * сутки по сетке UTC после перевода часов ушёл бы на час («в 9:00» стало бы 10:00). «*\/N»
+   * в поле дня месяца не годится (31-го и 1-го подряд), поэтому прочие N дней остаются интервалом.
+   */
+  function timerBodyOf(form, { now = new Date() } = {}) {
     const out = { whenOffline: form.whenOffline === "start" ? "start" : "skip" };
     const time = TIME_RE.exec(String(form.time ?? ""));
     const cronAt = (rest) => (time ? { cron: `${Number(time[2])} ${Number(time[1])} ${rest}`, tz: form.tz || undefined } : null);
@@ -305,7 +338,13 @@
       const count = Number(form.n);
       if (!Number.isInteger(count) || count < 1) return { error: "timer.f.bad_every" };
       if (form.first && !TIME_RE.test(form.first)) return { error: "timer.f.bad_time" };
-      schedule = { every: `${count}${form.unit === "days" ? "d" : form.unit === "minutes" ? "m" : "h"}`, ...(form.first ? { first: form.first } : {}) };
+      const keepAnchor = Boolean(form.anchor) && form.first === form.anchorTime;
+      if (form.unit === "days" && (count === 1 || count === 7)) {
+        const at = firstDayRun(form, now);
+        schedule = { cron: `${at.getMinutes()} ${at.getHours()} * * ${count === 1 ? "*" : at.getDay()}`, tz: form.tz || undefined };
+      } else {
+        schedule = { every: `${count}${form.unit === "days" ? "d" : form.unit === "minutes" ? "m" : "h"}`, ...(form.first ? { first: keepAnchor ? form.anchor : form.first } : {}) };
+      }
     } else {
       if (!String(form.cron ?? "").trim()) return { error: "timer.f.no_cron" };
       schedule = { cron: String(form.cron).trim(), tz: form.tz || undefined };
@@ -738,7 +777,7 @@
   }
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
     relWhen, exactWhen, clockOf, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

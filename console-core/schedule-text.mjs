@@ -140,8 +140,9 @@ function cronWords(expression, t) {
   // Каждый час: «каждый час», «каждый час в :05».
   if (minute !== null && ho === "*") return withDays(minute === 0 ? t("timer.when.every_hour") : t("timer.when.every_hour_at", { minute: pad2(minute) }));
   // Каждые N минут — весь день или в часы «с 9:00 до 19:00» (конец — час после последнего).
+  // Только когда N делит час: «*/7» — это :00, :07 … :56 и снова :00 через 4 минуты, не «каждые 7».
   const everyMin = mi === "*" ? 1 : stepOf(mi, 59);
-  if (everyMin !== null) {
+  if (everyMin !== null && 60 % everyMin === 0) {
     const what = everyMin === 1 ? t("timer.when.every_minute") : t("timer.when.every_minutes", { count: everyMin });
     if (ho === "*") return withDays(what);
     const range = /^(\d+)-(\d+)$/.exec(ho);
@@ -149,25 +150,38 @@ function cronWords(expression, t) {
     if (from === null || to === null || from > to) return null;
     return withDays(t("timer.when.between", { what, from: clockText(from, 0, lang), to: clockText((to + 1) % 24, 0, lang) }));
   }
-  // Каждые N часов ровно: «каждые 3 часа».
+  // Каждые N часов ровно: «каждые 3 часа» — только когда N делит сутки; иначе («*/5»: 0, 5, 10,
+  // 15, 20 и снова 0 через 4 часа) — списком часов: «каждый день в 0:00, 5:00 … и 20:00».
   const everyHours = stepOf(ho, 23);
+  if (minute !== null && everyHours !== null && 24 % everyHours !== 0) {
+    const list = Array.from({ length: Math.ceil(24 / everyHours) }, (_, i) => i * everyHours);
+    const times = joinList(list.map((h) => clockText(h, minute, lang)), t);
+    return days ? t("timer.when.days_at", { days: daysPhrase(days, t, true), time: times }) : t("timer.when.daily_at", { time: times });
+  }
   if (minute === 0 && everyHours !== null) return withDays(everyHours === 1 ? t("timer.when.every_hour") : t("timer.when.every_hours", { count: everyHours }));
   return null;
 }
 
 // --- интервал ---------------------------------------------------------------------------
 
-function intervalWords(schedule, t, localZone) {
+// Интервал в целые сутки идёт по сетке UTC: в поясе с переводом часов он после перевода
+// срабатывает часом раньше или позже, и «каждый день в 9:00» от начала отсчёта было бы
+// неправдой. Поэтому время дня у него — от ближайшего срока (nextFireAt), а окно таймера
+// «каждый день» и «каждую неделю» заводит cron в поясе (dash.js, timerBodyOf).
+function intervalWords(schedule, t, localZone, nextFireAt) {
   const m = Number(schedule.everyMinutes);
   const lang = langOf(t);
   const anchor = schedule.anchor ? new Date(schedule.anchor) : null;
   const at = anchor && !Number.isNaN(anchor.getTime()) ? zoned(anchor, localZone) : null;
   const time = at ? clockText(at.hour, at.minute, lang) : null;
-  if (m % 1440 === 0 && time) {
+  const next = nextFireAt ? new Date(nextFireAt) : null;
+  const dayAt = next && !Number.isNaN(next.getTime()) ? zoned(next, localZone) : at;
+  if (m % 1440 === 0 && dayAt) {
     const days = m / 1440;
-    if (days === 1) return t("timer.when.daily_at", { time });
-    if (days === 7) return t("timer.when.weekly", { day: t(`timer.when.dow_acc.${at.weekday}`), time });
-    return t("timer.when.every_days_at", { count: days, time });
+    const dayTime = clockText(dayAt.hour, dayAt.minute, lang);
+    if (days === 1) return t("timer.when.daily_at", { time: dayTime });
+    if (days === 7) return t("timer.when.weekly", { day: t(`timer.when.dow_acc.${dayAt.weekday}`), time: dayTime });
+    return t("timer.when.every_days_at", { count: days, time: dayTime });
   }
   let text;
   if (m === 1) text = t("timer.when.every_minute");
@@ -183,12 +197,12 @@ function intervalWords(schedule, t, localZone) {
 /**
  * Расписание словами (язык — переводчик t, console-core/i18n.mjs).
  * localZone — пояс машины панели: интервал показан в нём, а у cron в другом поясе
- * добавлено « (время UTC+3)».
+ * добавлено « (время UTC+3)». nextFireAt — ближайший срок: время дня интервала в целые сутки.
  */
-export function scheduleWords(schedule, t, { localZone = machineZone(), now = new Date() } = {}) {
+export function scheduleWords(schedule, t, { localZone = machineZone(), now = new Date(), nextFireAt = null } = {}) {
   if (!schedule || typeof schedule !== "object") return t("timer.when.custom");
   if (schedule.kind === "interval" && Number.isInteger(Number(schedule.everyMinutes)) && Number(schedule.everyMinutes) > 0) {
-    return intervalWords(schedule, t, localZone);
+    return intervalWords(schedule, t, localZone, nextFireAt);
   }
   if (schedule.kind !== "cron") return t("timer.when.custom");
   const text = cronWords(schedule.expression, t) ?? t("timer.when.custom");

@@ -663,6 +663,8 @@ export function readHistory(agentId, { env = process.env, limit = 20, t = null }
 
 /** Сколько предстоящих запусков одного таймера показывать за день: таймер «каждую минуту» не должен заслонить остальные. */
 export const DAY_RUNS_PER_TIMER = 48;
+/** Сколько ещё запусков cron досчитывать за пределом DAY_RUNS_PER_TIMER; дальше — «ещё 48+». */
+export const DAY_RUNS_MORE_CAP = 48;
 
 /** Начало и конец местных суток, в которые попадает `now`. */
 export function localDay(now = new Date()) {
@@ -677,7 +679,8 @@ export function localDay(now = new Date()) {
  * Запуски таймеров за сутки: прошедшие (по истории) и предстоящие (по расписанию).
  * @param timers   таймеры из timers.json
  * @param history  { [agentId]: строки истории в любом порядке }
- * @returns {{ runs: Array<{ at, timerId, agent, title, status, detail, manual }>, truncated: Array<{ timerId, agent, title, more }> }}
+ * @returns {{ runs: Array<{ at, timerId, agent, title, status, detail, manual }>, truncated: Array<{ timerId, agent, title, more, capped }> }}
+ *   truncated.capped — запусков cron больше, чем more (досчитано до DAY_RUNS_MORE_CAP).
  *   status: delivered | queued | skipped | failed — прошедшие; upcoming — предстоящий; paused — предстоящий у таймера на паузе.
  */
 export function dayRuns(timers, history, { now = new Date(), day = localDay(now), perTimer = DAY_RUNS_PER_TIMER, t = null, horizonMs = 0 } = {}) {
@@ -720,21 +723,36 @@ export function dayRuns(timers, history, { now = new Date(), day = localDay(now)
     }
     if (!Number.isFinite(next)) continue;
     const status = timer.enabled ? "upcoming" : "paused";
+    const last = Math.min(to - 1, until);
+    // Просроченный срок до начала суток не показывается: следующий — от начала суток.
+    if (next < from) { try { next = computeNext(timer.schedule, new Date(from - 1)).getTime(); } catch { continue; } }
     let count = 0;
-    let more = 0;
-    while (next < to && next <= until) {
-      if (next >= from) {
-        if (count < perTimer) {
-          runs.push({ at: new Date(next).toISOString(), timerId: timer.id, agent: timer.agent, title: timer.title, status, detail: "", manual: false });
-          count += 1;
-        } else more += 1;
-      }
+    while (next <= last && count < perTimer) {
+      runs.push({ at: new Date(next).toISOString(), timerId: timer.id, agent: timer.agent, title: timer.title, status, detail: "", manual: false });
+      count += 1;
       let following;
-      try { following = computeNext(timer.schedule, new Date(next)).getTime(); } catch { break; }
-      if (!(following > next)) break;
-      next = following;
+      try { following = computeNext(timer.schedule, new Date(next)).getTime(); } catch { following = NaN; }
+      next = following > next ? following : NaN;
     }
-    if (more) truncated.push({ timerId: timer.id, agent: timer.agent, title: timer.title, more });
+    // Сколько ещё не показано — без перебора до конца суток: таймер «каждую минуту» иначе
+    // считал бы 1440 сроков, а 50 таких в Нью-Йорке держали страницу 48 секунд (28.12.2026).
+    // Интервал — арифметикой по сетке; cron — перебором не дальше DAY_RUNS_MORE_CAP, а
+    // больше — «ещё 48+» (capped).
+    let more = 0;
+    let capped = false;
+    if (count === perTimer && next <= last) {
+      if (timer.schedule?.kind === "interval") more = Math.floor((last - next) / (timer.schedule.everyMinutes * 60_000)) + 1;
+      else {
+        while (next <= last && more < DAY_RUNS_MORE_CAP) {
+          more += 1;
+          let following;
+          try { following = computeNext(timer.schedule, new Date(next)).getTime(); } catch { following = NaN; }
+          next = following > next ? following : NaN;
+        }
+        capped = more === DAY_RUNS_MORE_CAP && next <= last;
+      }
+    }
+    if (more) truncated.push({ timerId: timer.id, agent: timer.agent, title: timer.title, more, capped });
   }
   runs.sort((a, b) => a.at.localeCompare(b.at) || a.agent.localeCompare(b.agent) || a.title.localeCompare(b.title));
   return { runs, truncated };

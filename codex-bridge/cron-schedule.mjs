@@ -125,6 +125,17 @@ const HORIZON_DAYS = 41 * 366;
 // заканчиваются не позже чем через 12 часов после её конца; час — запас на перевод часов.
 const BEFORE = 15 * 60 * MINUTE;
 const AFTER = 13 * 60 * MINUTE;
+// Местная дата почти всегда только растёт, но не всегда: перевод часов назад в 0:01
+// (America/St_Johns до 2011, Moncton, Goose_Bay) или на 3 часа (Antarctica/Casey, 2010)
+// возвращает вчерашнюю дату на время сдвига. Сдвиг назад больше 6 часов не бывал: дальше
+// 6 часов чужой даты эти сутки не ищем.
+const BACK = 6 * 60 * MINUTE;
+
+/** Сдвиг пояса в момент t, мс (местное минус UTC). */
+function offsetAt(t, timeZone) {
+  const p = zonedParts(new Date(t), timeZone);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(t / MINUTE) * MINUTE;
+}
 
 /**
  * Ближайший запуск СТРОГО после `after`.
@@ -134,6 +145,12 @@ const AFTER = 13 * 60 * MINUTE;
  * подходят, ничего не стоят. Прежний перебор всех минут года занимал на «31 февраля»
  * 26 секунд и на это время останавливал панель и таймеры всех агентов, а «29 февраля»
  * отвергал: искал только на год вперёд (замер 30.11.2026).
+ *
+ * Перебор дат начинается с МЕСТНОЙ даты `first`, а не с даты UTC за 13 часов до него:
+ * иначе «* * * * *» в Нью-Йорке перебирал до 480 минут вчерашней даты на каждый запуск,
+ * и страница «Расписание» с 50 такими таймерами считалась 48 секунд (замер 28.12.2026).
+ * Минуты чужой даты перед сутками тоже не перебираются заново: сутки начинают с минуты,
+ * где кончились прошлые. Результат тот же, что у прежнего перебора (tests/test-cron-schedule.mjs).
  */
 export function nextRun(expression, timeZone, after = new Date()) {
   const parsed = parseCron(expression);
@@ -145,17 +162,35 @@ export function nextRun(expression, timeZone, after = new Date()) {
   }
 
   const first = Math.floor(after.getTime() / MINUTE) * MINUTE + MINUTE;
-  const firstDay = Math.floor((first - AFTER) / DAY) * DAY;
+  const local = zonedParts(new Date(first), timeZone);
+  let firstDay = Date.UTC(local.year, local.month - 1, local.day);
+  // Вскоре после местной полуночи часы могут уйти назад, во вчерашнюю дату: начинаем с неё.
+  if (local.hour * 60 * MINUTE < BACK && offsetAt(first + BACK, timeZone) < offsetAt(first, timeZone)) firstDay -= DAY;
+  // Первая минута прошлых суток, где дата уже была позже их: раньше неё минут этих суток нет.
+  let resume = null;
   for (let step = 0; step < HORIZON_DAYS; step++) {
     const midnight = firstDay + step * DAY;
     const date = new Date(midnight);
     const day = date.getUTCDate();
-    if (!parsed.day.has(day) || !parsed.month.has(date.getUTCMonth() + 1) || !parsed.weekday.has(date.getUTCDay())) continue;
-    for (let at = Math.max(first, midnight - BEFORE); at < midnight + DAY + AFTER; at += MINUTE) {
+    if (!parsed.day.has(day) || !parsed.month.has(date.getUTCMonth() + 1) || !parsed.weekday.has(date.getUTCDay())) {
+      resume = null;
+      continue;
+    }
+    const end = midnight + DAY + AFTER;
+    let later = null;
+    for (let at = Math.max(first, midnight - BEFORE, resume ?? -Infinity); at < end; at += MINUTE) {
       const parts = zonedParts(new Date(at), timeZone);
       // Соседние сутки — не здесь: у них свой шаг, иначе сбился бы порядок.
-      if (parts.day === day && matches(parsed, parts)) return new Date(at);
+      if (parts.day === day) {
+        if (matches(parsed, parts)) return new Date(at);
+        continue;
+      }
+      const ahead = Date.UTC(parts.year, parts.month - 1, parts.day) > midnight;
+      if (!ahead) continue;
+      if (later === null) later = at;
+      if (at - later >= BACK) break;
     }
+    resume = later;
   }
   throw new CronError(`Выражение «${expression}» не даёт ни одного запуска: такой даты не бывает`);
 }

@@ -243,7 +243,8 @@
     const agent = row.registry;
     const entry = row.entry;
     const project = (state.projects ?? []).find((p) => p.id === agent.project);
-    const chips = timerChips(state.timers, row.timerAgent);
+    // Первый не на паузе: срок таймера на паузе — прежний, он не наступит.
+    const nextTimer = window.AgentDash.nextTimerOf(timerChips(state.timers, row.timerAgent));
     const mode = engineCaps(agent.engine)?.harness === "codex"
       ? [t("codex.sandbox"), sandboxLabels()[agent.sandbox || "workspace-write"] ?? agent.sandbox]
       : [t("card.fact.mode"), agent.chatRouting?.mode === "per-chat" ? t("chat.mode_per_chat") : t("chat.mode_shared")];
@@ -262,9 +263,10 @@
       mode,
       [t("dash.col.project"), project?.name ?? row.projectName],
       [t("dash.col.last_message"), entry?.lastActivity ? ago(entry.lastActivity) : t("card.never")],
-      [t("card.fact.next_timer"), chips.length ? (chips.length > 1
-        ? t("card.next_timer_more", { when: relWhen(chips[0].at), title: chips[0].title, count: chips.length - 1 })
-        : t("card.next_timer", { when: relWhen(chips[0].at), title: chips[0].title })) : t("card.no_timer")],
+      [t("card.fact.next_timer"), nextTimer.kind === "next" ? (nextTimer.more
+        ? t("card.next_timer_more", { when: relWhen(nextTimer.chip.at), title: nextTimer.chip.title, count: nextTimer.more })
+        : t("card.next_timer", { when: relWhen(nextTimer.chip.at), title: nextTimer.chip.title }))
+        : nextTimer.kind === "paused" ? t("card.next_timer_paused") : t("card.no_timer")],
       entry?.memoryMb ? [t("card.fact.memory"), t("card.fact.memory_mb", { mb: entry.memoryMb })] : null,
       pc ? [t("card.fact.computer"), `${t("card.fact.computer_on", { since: clock(pc.since) })}${pc.task ? ` · ${pc.task}` : ""}`] : null,
     ].filter(Boolean);

@@ -366,6 +366,12 @@
     "many": "«{title}» ({agent}) сегодня сработает ещё {count} раз — в списке не показаны.",
     "other": "«{title}» ({agent}) сегодня сработает ещё {count} раза — в списке не показаны."
   },
+  "schedule.truncated_capped": {
+    "one": "«{title}» ({agent}) сегодня сработает ещё {count}+ раз — в списке не показаны.",
+    "few": "«{title}» ({agent}) сегодня сработает ещё {count}+ раза — в списке не показаны.",
+    "many": "«{title}» ({agent}) сегодня сработает ещё {count}+ раз — в списке не показаны.",
+    "other": "«{title}» ({agent}) сегодня сработает ещё {count}+ раза — в списке не показаны."
+  },
   "status.no_data": "нет данных",
   "status.no_data_title": "фоновая служба ещё не прислала состояние",
   "status.stale_title": "последнее известное состояние: фоновая служба не обновляет его",
@@ -842,6 +848,7 @@
   "timer.f.weekdays": "Будни",
   "timer.f.weekends": "Выходные",
   "timer.f.every": "Каждые",
+  "timer.f.no_agent": "Выберите агента.",
   "timer.f.first": "Начать с",
   "timer.f.first_hint": "пусто — отсчёт от сохранения",
   "timer.f.day": "Число месяца",
@@ -865,6 +872,7 @@
   "timer.unit.days": "дней",
   "timer.kind.daily": "Каждый день",
   "timer.kind.weekly": "По дням недели",
+  "timer.need_agent": "сначала создайте агента",
   "timer.kind.every": "Каждые N…",
   "timer.kind.monthly": "Раз в месяц",
   "timer.kind.cron": "Своё расписание (cron)",
@@ -877,6 +885,7 @@
   "when.date": "{date} в {time}",
   "when.short_tomorrow": "завтра {time}",
   "card.next_timer": "{when} — «{title}»",
+  "card.next_timer_paused": "на паузе",
   "card.next_timer_more": {
     "one": "{when} — «{title}» (и ещё {count})",
     "few": "{when} — «{title}» (и ещё {count})",

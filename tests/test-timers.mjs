@@ -619,7 +619,46 @@ test("запуски за день: прошедшие — по истории �
   const busy = [{ id: "t-b", agent: "mail", title: "Часто", enabled: true, schedule: { kind: "interval", everyMinutes: 5, anchor: "2026-10-31T00:00:00.000Z" }, nextFireAt: "2026-10-31T15:05:00.000Z" }];
   const many = dayRuns(busy, {}, { now, day, perTimer: 10 });
   assert.equal(many.runs.length, 10);
-  assert.deepEqual(many.truncated, [{ timerId: "t-b", agent: "mail", title: "Часто", more: 107 - 10 }]);
+  assert.deepEqual(many.truncated, [{ timerId: "t-b", agent: "mail", title: "Часто", more: 107 - 10, capped: false }]);
+});
+
+test("запуски за день: «ещё N» без перебора — интервал арифметикой (и до until), cron — не дальше предела, «48+»", () => {
+  const day = { start: new Date("2026-10-31T00:00:00.000Z"), end: new Date("2026-11-01T00:00:00.000Z") };
+  const now = new Date("2026-10-31T15:00:00.000Z");
+  const every = (id, minutes, extra = {}) => ({ id, agent: "mail", title: id, enabled: true, schedule: { kind: "interval", everyMinutes: minutes, anchor: "2026-10-31T00:02:00.000Z" }, nextFireAt: "2026-10-31T15:02:00.000Z", ...extra });
+  // Полный счёт — тем же расписанием с пределом показа больше любого числа запусков.
+  for (const timer of [every("t-1", 1), every("t-7", 7, { nextFireAt: "2026-10-31T15:09:00.000Z" }), every("t-u", 3, { until: "2026-10-31T20:30:00.000Z" })]) {
+    const full = dayRuns([timer], {}, { now, day, horizonMs: 24 * 3_600_000, perTimer: 100_000 }).runs.length;
+    const cut = dayRuns([timer], {}, { now, day, horizonMs: 24 * 3_600_000 });
+    assert.equal(cut.runs.length, 48, timer.id);
+    assert.deepEqual(cut.truncated.map((x) => [x.more, x.capped]), [[full - 48, false]], timer.id);
+  }
+  const cron = (id, expression) => ({ id, agent: "mail", title: id, enabled: true, schedule: { kind: "cron", expression, timeZone: "America/New_York" }, nextFireAt: "2026-10-31T15:01:00.000Z" });
+  // Cron «каждую минуту»: 48 показаны, ещё 48 досчитаны, дальше — «48+».
+  const minutely = dayRuns([cron("t-m", "* * * * *")], {}, { now, day, horizonMs: 24 * 3_600_000 });
+  assert.equal(minutely.runs.length, 48);
+  assert.deepEqual(minutely.truncated.map((x) => [x.more, x.capped]), [[48, true]]);
+  // Чуть больше предела показа — точное число, без «+».
+  const few = dayRuns([cron("t-f", "*/20 * * * *")], {}, { now, day });
+  assert.deepEqual(few.truncated.map((x) => [x.more, x.capped]), [[(24 - 15) * 3 - 48, false]].filter(([n]) => n > 0));
+  const some = dayRuns([cron("t-s", "*/10 * * * *")], {}, { now, day });
+  assert.deepEqual(some.truncated.map((x) => [x.more, x.capped]), [[(24 - 15) * 6 - 48, false]]);
+});
+
+test("запуски за день быстрые: 50 таймеров «* * * * *» в Нью-Йорке — меньше секунды", () => {
+  // 0:31 в Нью-Йорке: прежний nextRun начинал с даты UTC за 13 часов — с вчерашней — и
+  // перебирал по ~450 минут на каждый запуск.
+  const now = new Date("2026-12-28T05:31:00.000Z");
+  const timers = Array.from({ length: 50 }, (_, i) => ({
+    id: `t-${String(i).padStart(8, "0")}`, agent: "mail", title: `t${i}`, enabled: i % 5 !== 0,
+    schedule: { kind: "cron", expression: "* * * * *", timeZone: "America/New_York" }, nextFireAt: "2026-12-28T05:32:00.000Z",
+  }));
+  const began = performance.now();
+  const { runs, truncated } = dayRuns(timers, {}, { now, horizonMs: 24 * 3_600_000 });
+  const took = performance.now() - began;
+  assert.equal(runs.length, 50 * 48);
+  assert.ok(truncated.every((x) => x.capped && x.more === 48));
+  assert.ok(took < 1000, `${Math.round(took)} мс`);
 });
 
 test("запуски за день по живым файлам: сработавший и доставленный таймер виден одной прошедшей строкой", () => {

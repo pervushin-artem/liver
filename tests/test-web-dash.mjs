@@ -13,6 +13,8 @@ import test from "node:test";
 import { AGENT_STATES } from "../console-core/index.mjs";
 import { engineTableForPage } from "../console-core/engines.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { computeNext, scheduleFromInput, validateSchedule } from "../console-core/timers.mjs";
+import { nextRun, zonedParts } from "../codex-bridge/cron-schedule.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
@@ -929,6 +931,84 @@ test("окно таймера: поля ↔ расписание туда и о�
   const errors = [body({ kind: "weekly", days: [] }), body({ kind: "monthly", day: 31 }), body({ kind: "every", n: 0 }), body({ kind: "daily", time: "" }), body({ kind: "cron", cron: " " }), body({ keep: "until", untilDate: "" })].map((b) => b.error);
   assert.deepEqual(errors, ["timer.f.no_days", "timer.f.bad_day", "timer.f.bad_every", "timer.f.bad_time", "timer.f.no_cron", "timer.f.no_until"]);
   for (const lang of ["ru", "en"]) for (const key of errors) assert.ok(translator(lang).has(key), `${lang}: ${key}`);
+});
+
+test("«Новый таймер» без агентов: кнопка выключена с подсказкой, окно не шлёт запрос без агента", () => {
+  const timers = read("web-panel/public/timers.js");
+  const source = /^function newTimerButton[\s\S]*?^}/m.exec(timers)?.[0];
+  assert.ok(source, "newTimerButton в timers.js");
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat() });
+  const make = (agents) => runInNewContext(`${source}; newTimerButton(() => {})`, { h, icon: () => null, t: (k) => k, state: { agents } });
+  const off = make([]);
+  const button = off.tag === "button" ? off : off.children.find((c) => c?.tag === "button");
+  assert.equal(button.attrs.disabled, true);
+  assert.ok(JSON.stringify(off).includes("timer.need_agent"), "рядом — «сначала создайте агента»");
+  const on = make([{ id: "a" }]);
+  assert.deepEqual([on.tag, on.attrs.disabled], ["button", false]);
+  for (const lang of ["ru", "en"]) for (const key of ["timer.need_agent", "timer.f.no_agent"]) assert.ok(translator(lang).has(key), `${lang}: ${key}`);
+  // Проверка агента — до запроса: пустой выбор ушёл бы на /api/agents//timers.
+  const submit = /onsubmit: async[\s\S]*?api\("POST", `\/api\/agents\//.exec(timers)?.[0] ?? "";
+  assert.match(submit, /!state\.agents\.some\(\(a\) => a\.id === agentSelect\.value\)[\s\S]*?return;/);
+});
+
+test("карточка: «Следующий таймер» — первый не на паузе; все на паузе — «на паузе», а не прежний срок", () => {
+  const now = new Date(2026, 11, 28, 12, 0);
+  const tm = (id, enabled, at) => ({ id, agent: "a", title: id, enabled, state: enabled ? "on" : "paused", nextFireAt: new Date(at).toISOString() });
+  // Таймер на паузе со сроком раньше всех — не «следующий».
+  const mixed = dash.nextTimerOf(dash.timerChips([tm("p", false, new Date(2026, 11, 28, 9, 0)), tm("on", true, new Date(2026, 11, 28, 18, 0))], "a", now));
+  assert.deepEqual([mixed.kind, mixed.chip.id, mixed.more], ["next", "on", 1]);
+  const paused = dash.nextTimerOf(dash.timerChips([tm("p1", false, new Date(2026, 11, 28, 9, 0)), tm("p2", false, new Date(2026, 11, 29, 9, 0))], "a", now));
+  assert.deepEqual([paused.kind, paused.more], ["paused", 2]);
+  assert.equal(dash.nextTimerOf([]).kind, "none");
+  for (const lang of ["ru", "en"]) assert.ok(translator(lang).has("card.next_timer_paused"), lang);
+  const card = read("web-panel/public/card.js");
+  assert.match(card, /nextTimerOf\(timerChips\(/, "карточка берёт следующий таймер из nextTimerOf");
+  assert.match(card, /card\.next_timer_paused/);
+});
+
+test("окно таймера: правка интервала, «Начать с» не тронуто — сетка прежняя, запуск не уезжает на сутки", () => {
+  // Таймер заведён вчера в 1:26 «каждый час» (начало отсчёта — момент создания). Сегодня в 1:31
+  // владелец ставит «каждые 30 минут». «Начать с» показывает 01:26, но уходить должно точное
+  // начало отсчёта: «01:26» значило бы «ближайшие 1:26», то есть завтра.
+  const anchor = new Date(2026, 11, 27, 1, 26).toISOString();
+  const now = new Date(2026, 11, 28, 1, 31);
+  const timer = { schedule: { kind: "interval", everyMinutes: 60, anchor }, whenOffline: "skip" };
+  const form = dash.timerFormOf(timer, { localZone: "Europe/Moscow" });
+  assert.equal(form.first, "01:26", "«Начать с» показывает время начала отсчёта");
+  const before = dash.timerBodyOf(form, { now });
+  const after = dash.timerBodyOf({ ...form, n: 30, unit: "minutes" }, { now });
+  assert.notEqual(JSON.stringify(after), JSON.stringify(before), "шаг изменился — расписание уходит на сервер");
+  assert.equal(after.first, anchor, "уходит начало отсчёта целиком, а не «ЧЧ:ММ»");
+  const next = computeNext(validateSchedule(scheduleFromInput(after, now)), now).getTime();
+  assert.ok(next > now.getTime() && next - now.getTime() <= 30 * 60_000, `следующий запуск ${new Date(next).toISOString()}`);
+  // Владелец сам сменил «Начать с» — уходит его «ЧЧ:ММ», как раньше.
+  assert.equal(dash.timerBodyOf({ ...form, n: 30, unit: "minutes", first: "07:00" }, { now }).first, "07:00");
+  assert.equal(dash.timerBodyOf({ ...form, n: 30, unit: "minutes", first: "" }, { now }).first, undefined, "пусто — отсчёт от сохранения");
+});
+
+test("окно таймера: «каждые 1 и 7 дней» — cron в поясе, время не уходит после перевода часов; прочие N дней — интервал", () => {
+  const ny = "America/New_York";
+  const now = new Date(2026, 2, 6, 12, 0);
+  const fresh = (f) => dash.timerBodyOf({ ...dash.timerFormOf(null, { localZone: ny }), kind: "every", unit: "days", ...f }, { now });
+  const daily = fresh({ n: 1, first: "09:00" });
+  assert.deepEqual([daily.cron, daily.tz, daily.every], ["0 9 * * *", ny, undefined]);
+  const weekly = fresh({ n: 7, first: "09:00" });
+  assert.equal(weekly.cron, `0 9 * * ${new Date(2026, 2, 7, 9, 0).getDay()}`, "день недели — первого запуска (завтра в 9:00)");
+  assert.deepEqual([fresh({ n: 2, first: "09:00" }).every, fresh({ n: 2, first: "09:00" }).cron], ["2d", undefined], "*/2 в поле дня — 31-го и 1-го подряд: остаётся интервалом");
+  const blank = fresh({ n: 1, first: "" });
+  assert.equal(blank.cron, `${now.getMinutes()} ${now.getHours()} * * *`, "пусто — с времени сохранения");
+  // Нью-Йорк переходит на летнее время 8.03.2026: cron держит 9:00, интервал в сутки уходит на 10:00.
+  let at = new Date("2026-03-06T15:00:00Z");
+  const cronHours = [];
+  for (let i = 0; i < 4; i++) { at = nextRun(daily.cron, ny, at); cronHours.push(zonedParts(at, ny).hour); }
+  assert.deepEqual(cronHours, [9, 9, 9, 9]);
+  const interval = { kind: "interval", everyMinutes: 1440, anchor: "2026-03-07T14:00:00.000Z" };
+  assert.equal(zonedParts(computeNext(interval, new Date("2026-03-09T00:00:00Z")), ny).hour, 10, "прежний путь — интервал — после перевода в 10:00");
+  // Сохранённый интервал «каждый день» открывается полями «каждые 1 дней» и с нетронутым «Начать с»
+  // уходит cron того же времени, что у начала отсчёта.
+  const stored = dash.timerFormOf({ schedule: { kind: "interval", everyMinutes: 1440, anchor: new Date(2026, 2, 1, 8, 15).toISOString() } }, { localZone: ny });
+  assert.deepEqual([stored.kind, stored.n, stored.unit], ["every", 1, "days"]);
+  assert.equal(dash.timerBodyOf(stored, { now }).cron, "15 8 * * *");
 });
 
 test("расписание на сутки вперёд: завтрашние часы помечены, перед первым — разделитель «Завтра»", () => {

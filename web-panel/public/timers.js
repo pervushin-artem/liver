@@ -171,9 +171,12 @@ function timerList(timers, { showAgent = false, compact = false, daemonAlive = t
   return h("div", { class: `tmr-list${compact ? " compact" : ""}` }, h("div", { class: "tmr-grid", role: "table", "aria-label": t("nav.timers") }, head, items));
 }
 
-/** Кнопка «+ Новый таймер». */
+/** Кнопка «+ Новый таймер». Агентов нет — кнопка выключена, рядом сказано, что сделать сначала. */
 function newTimerButton(open, { small = false } = {}) {
-  return h("button", { type: "button", class: `primary${small ? " small" : ""}`, "data-act": "new-timer", onclick: open }, icon("plus", 14), t("timer.new"));
+  const none = !(state.agents ?? []).length;
+  const button = h("button", { type: "button", class: `primary${small ? " small" : ""}`, "data-act": "new-timer", disabled: none,
+    title: none ? t("timer.need_agent") : null, onclick: open }, icon("plus", 14), t("timer.new"));
+  return none ? h("span", { class: "tmr-new-off" }, button, " ", h("span", { class: "hint" }, t("timer.need_agent"))) : button;
 }
 
 /** Плашка «планировщик не запущен» с кнопкой «Перезапустить Liver». */
@@ -403,6 +406,10 @@ function openTimerDialog({ agentId = "", timer = null, focus = "", onDone } = {}
     error.hidden = true;
     const body = timerBodyOf(read());
     if (body.error) { error.textContent = t(body.error); error.hidden = false; return; }
+    // Таймер заводится на агента из списка: пустой выбор ушёл бы запросом на /api/agents//timers.
+    if (!editing && !state.agents.some((a) => a.id === agentSelect.value)) {
+      error.textContent = t(state.agents.length ? "timer.f.no_agent" : "timer.need_agent"); error.hidden = false; return;
+    }
     if (!prompt.value.trim()) { error.textContent = t("timer.f.no_task"); error.hidden = false; prompt.focus(); return; }
     let request = { ...body, prompt: prompt.value, title: title.value.trim() };
     if (editing) {
@@ -514,7 +521,7 @@ async function viewSchedule() {
       ]), block.nowAfter ? nowLine() : null)),
   ])));
   for (const cut of data.truncated ?? []) {
-    out.push(h("p", { class: "hint" }, t("schedule.truncated", { title: cut.title, agent: names.get(cut.agent) ?? cut.agent, count: cut.more })));
+    out.push(h("p", { class: "hint" }, t(cut.capped ? "schedule.truncated_capped" : "schedule.truncated", { title: cut.title, agent: names.get(cut.agent) ?? cut.agent, count: cut.more })));
   }
   return out;
 }

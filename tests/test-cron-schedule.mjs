@@ -126,6 +126,74 @@ for (const [zone, start] of moments) {
 }
 check(`расхождений нет (${compared} случаев, запуск найден в ${found})`, wrong.length === 0 && found > compared / 2, wrong.slice(0, 5).join("; "));
 
+
+// Прежний nextRun (до 28.12.2026: перебор дат с даты UTC за 13 часов до first) — дословно.
+// Новый начинает с местной даты first и не перебирает заново минуты прошлых суток; ответ
+// обязан совпасть всегда, в том числе в поясах, где местная дата при переводе назад
+// возвращается во вчера (St_Johns до 2011, Moncton, Goose_Bay — в 0:01, Casey — на 3 часа).
+console.log("Совпадение с прежним nextRun:");
+const previousNextRun = (expression, timeZone, after) => {
+  const parsed = parseCron(expression);
+  const MIN = 60_000, D = 24 * 60 * MIN, BEFORE = 15 * 60 * MIN, AFTER = 13 * 60 * MIN;
+  const firstMinute = Math.floor(after.getTime() / MIN) * MIN + MIN;
+  const firstDay = Math.floor((firstMinute - AFTER) / D) * D;
+  for (let step = 0; step < 41 * 366; step++) {
+    const midnight = firstDay + step * D;
+    const date = new Date(midnight);
+    const day = date.getUTCDate();
+    if (!parsed.day.has(day) || !parsed.month.has(date.getUTCMonth() + 1) || !parsed.weekday.has(date.getUTCDay())) continue;
+    for (let at = Math.max(firstMinute, midnight - BEFORE); at < midnight + D + AFTER; at += MIN) {
+      const q = zonedParts(new Date(at), timeZone);
+      if (q.day === day && parsed.minute.has(q.minute) && parsed.hour.has(q.hour) && parsed.day.has(q.day) && parsed.month.has(q.month) && parsed.weekday.has(q.weekday)) return at;
+    }
+  }
+  return null;
+};
+const dstMoments = [
+  ...moments,
+  ["America/New_York", "2026-03-08T04:00:00Z"], ["America/New_York", "2026-11-01T04:00:00Z"], ["America/New_York", "2026-12-28T04:30:00Z"],
+  ["America/Los_Angeles", "2026-03-08T09:00:00Z"], ["Europe/London", "2026-10-25T00:00:00Z"], ["Australia/Sydney", "2026-04-04T14:00:00Z"],
+  ["America/Santiago", "2026-04-05T02:00:00Z"], ["America/Havana", "2026-11-01T04:00:00Z"], ["Asia/Beirut", "2026-10-24T20:00:00Z"],
+  ["Africa/Cairo", "2026-10-29T20:00:00Z"], ["America/Asuncion", "2024-03-23T23:00:00Z"],
+  // Местная дата уходит назад: перевод в 0:01 и сдвиг на 3 часа.
+  ["America/St_Johns", "2010-11-07T01:30:00Z"], ["America/Moncton", "2006-10-29T02:00:00Z"], ["America/Goose_Bay", "2009-11-01T02:30:00Z"],
+  ["Antarctica/Casey", "2010-03-04T13:00:00Z"],
+];
+let comparedOld = 0;
+const differs = [];
+for (const [zone, start] of dstMoments) {
+  for (let n = 0; n < 40; n++) {
+    const after = new Date(Date.parse(start) + pick([0, 1, 29, 31, 59, 61, 90, 120, 179, 181, 600, 1439]) * 60_000 + pick([0, 30_000]));
+    const expression = [pick(["*", "0", "1", "30", "59", "*/15", "1-5"]), pick(["*", "0", "1", "2", "3", "22", "23", "0-3", "*/4"]),
+      pick(["*", "*", "1", "15", "29-31"]), pick(["*", "*", "2,3", "10,11"]), pick(["*", "*", "0", "1-5", "6"])].join(" ");
+    let expected;
+    let actual;
+    try { expected = previousNextRun(expression, zone, after); } catch { expected = null; }
+    try { actual = nextRun(expression, zone, after).getTime(); } catch { actual = null; }
+    comparedOld++;
+    if (expected !== actual) differs.push(`${expression} ${zone} после ${after.toISOString()}: ${actual && new Date(actual).toISOString()}, прежде ${expected && new Date(expected).toISOString()}`);
+  }
+}
+// Каждая минута двух суток вокруг возврата даты — тем же «* * * * *» и «каждый час».
+for (const [zone, start] of [["America/St_Johns", "2010-11-07T01:00:00Z"], ["Antarctica/Casey", "2010-03-04T12:00:00Z"], ["America/New_York", "2026-11-01T03:00:00Z"]]) {
+  for (let m = 0; m < 6 * 60; m += 7) {
+    for (const expression of ["* * * * *", "0 * * * *", "30 23 * * *", "1 0 * * *"]) {
+      const after = new Date(Date.parse(start) + m * 60_000);
+      const expected = previousNextRun(expression, zone, after);
+      const actual = nextRun(expression, zone, after).getTime();
+      comparedOld++;
+      if (expected !== actual) differs.push(`${expression} ${zone} после ${after.toISOString()}: ${new Date(actual).toISOString()}, прежде ${new Date(expected).toISOString()}`);
+    }
+  }
+}
+check(`ответ прежний (${comparedOld} случаев)`, differs.length === 0, differs.slice(0, 5).join("; "));
+
+// «* * * * *» в поясе западнее UTC: прежний перебор шёл до 480 минут вчерашней даты на каждый запуск.
+const fastFrom = Date.now();
+let cursor = new Date("2026-12-28T17:00:00Z");
+for (let i = 0; i < 2400; i++) cursor = nextRun("* * * * *", "America/New_York", cursor);
+check("2400 запусков «* * * * *» в Нью-Йорке подряд — меньше чем за 1 с", Date.now() - fastFrom < 1000, `${Date.now() - fastFrom} мс`);
+
 console.log("");
 if (failed > 0) {
   console.log(`ПРОВАЛЕНО: ${failed}, пройдено: ${passed}`);
