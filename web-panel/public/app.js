@@ -259,6 +259,7 @@ const ICONS = {
   close: [["path", { d: "M4 4l8 8M12 4l-8 8" }]],
   wide: [["path", { d: "M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9.2 6.8M2.5 13.5l4.3-4.3", "stroke-linejoin": "round" }]],
   back: [["path", { d: "M9.8 3.5 5.3 8l4.5 4.5", "stroke-linejoin": "round" }]],
+  plus: [["path", { d: "M8 3.5v9M3.5 8h9" }]],
   folder: [["path", { d: "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z", "stroke-linejoin": "round" }]],
 };
 
@@ -1119,54 +1120,7 @@ function updateDashboard() {
   window.LiverCard?.refresh();
 }
 
-// --- Расписание: запуски сегодня ------------------------------------------------------
-// Прошедшие запуски — из истории таймеров (что случилось на деле), предстоящие — из
-// расписания (console-core/timers.mjs, dayRuns). Страница только раскладывает их по часам.
-async function viewSchedule() {
-  const data = await api("GET", "/api/timers/today");
-  const now = new Date(data.now);
-  const names = new Map(state.agents.map((a) => [a.id, a.purpose]));
-  for (const a of fleet?.agents ?? []) { const id = a.key.split(":").slice(1).join(":"); if (!names.has(id)) names.set(id, a.name || id); }
-  const s = scheduleSummary(data.runs);
-  const hours = scheduleByHour(data.runs, now);
-  const dateText = now.toLocaleDateString(uiLocale(), { weekday: "long", day: "numeric", month: "long" });
-  const nowLine = () => h("div", { class: "now" }, t("schedule.now", { time: `${pad2(now.getHours())}:${pad2(now.getMinutes())}` }));
-  const openAgent = (id) => (state.agents.some((a) => a.id === id) ? navigate(`/agent/${id}`) : null);
-
-  const out = [h("div", { class: "page-head" }, h("h1", {}, t("nav.schedule")),
-    h("p", { class: "lead" }, t("schedule.lead"))),
-  ];
-  if (state.timersError) out.push(h("div", { class: "callout danger" }, state.timersError));
-  if (!data.daemon?.alive) out.push(h("div", { class: "callout danger" }, h("strong", {}, t("schedule.daemon_down_title")), t("schedule.daemon_down_text")));
-  out.push(h("div", { class: "sched-sum" },
-    h("div", {}, h("b", {}, String(s.done + s.failed + s.skipped)), h("span", {}, t("schedule.sum.past"))),
-    h("div", {}, h("b", { class: s.failed ? "bad" : "" }, String(s.failed)), h("span", {}, t("schedule.sum.failed"))),
-    h("div", {}, h("b", {}, String(s.upcoming)), h("span", {}, t("schedule.sum.upcoming"))),
-    s.paused ? h("div", {}, h("b", {}, String(s.paused)), h("span", {}, t("schedule.sum.paused"))) : null,
-    h("div", { class: "grow" }), h("div", { class: "dim date" }, dateText)));
-
-  if (!hours.length) {
-    out.push(h("div", { class: "card empty" }, `${t("schedule.empty")} `, h("a", { href: "#/timers" }, t("nav.timers"))));
-    return out;
-  }
-  out.push(h("section", { class: "timeline", "aria-label": t("schedule.timeline") }, hours.map((block) => h("div", { class: "hour" },
-    h("div", { class: "hl mono" }, block.label),
-    h("div", { class: "evs" }, block.runs.map((run) => [
-      run.nowBefore ? nowLine() : null,
-      h("div", {
-        class: `ev${run.past ? " past" : ""}${run.status === "failed" ? " f" : ""}${run.status === "paused" ? " p" : ""}${run.status === "skipped" ? " s" : ""}`,
-        title: [run.time, names.get(run.agent) ?? run.agent, run.title, RUN_NOTES[run.status], run.manual ? t("schedule.manual") : "", run.detail].filter(Boolean).join(" · "),
-        onclick: () => openAgent(run.agent),
-      },
-      h("span", { class: "t mono" }, run.time),
-      h("span", { class: "w" }, h("b", {}, names.get(run.agent) ?? run.agent), h("i", {}, ` · ${run.title}`)),
-      h("span", { class: "x" }, [run.manual ? t("schedule.manual") : "", RUN_NOTES[run.status] ?? run.status].filter(Boolean).join(" · "))),
-    ]), block.nowAfter ? nowLine() : null)))));
-  for (const cut of data.truncated ?? []) {
-    out.push(h("p", { class: "hint" }, t("schedule.truncated", { title: cut.title, agent: names.get(cut.agent) ?? cut.agent, count: cut.more })));
-  }
-  return out;
-}
+// --- Расписание — timers.js (viewSchedule) ---------------------------------------------
 
 // --- Журнал агента -------------------------------------------------------------
 // Кто говорит — в записи журнала приходит словом ядра (console-core/agent-status.mjs:
@@ -1702,163 +1656,7 @@ async function viewAgent(id) {
 }
 
 // --- Таймеры панели -------------------------------------------------------------
-// Долговечные расписания: не истекают, переживают перезапуск агента и компьютера.
-// Хранит и исполняет их планировщик панели (console-core/timers.mjs), здесь — управление.
-
-function fmtMoment(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString(uiLocale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-}
-
-const RESULT_STATUSES = new Set(["delivered", "queued", "skipped", "failed", "finished"]);
-const resultLabel = (status) => (RESULT_STATUSES.has(status) ? t(`timer.result.${status}`) : status);
-
-function resultPill(result) {
-  if (!result) return h("span", { class: "hint" }, t("timer.never_fired"));
-  const cls = result.status === "delivered" ? "pill ok" : result.status === "failed" ? "pill danger" : result.status === "skipped" ? "pill warn" : "pill";
-  return h("span", {}, h("span", { class: cls }, resultLabel(result.status)), ` ${fmtMoment(result.at)}`,
-    result.detail ? h("div", { class: "hint" }, result.detail) : null);
-}
-
-/** Состояние таймера кодом: "on", "paused", "finished"; подпись — timerStateLabel. */
-function timerState(timer) {
-  if (!timer.enabled) return "paused";
-  if (timer.lastResult?.status === "finished") return "finished";
-  return "on";
-}
-const timerStateLabel = (code) => (code === "paused" ? t("timer.paused") : code === "finished" ? t("timer.result.finished") : t("timer.state_on"));
-
-function everyText(minutes) {
-  return minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
-}
-
-function timerForm(agentId, existing, onDone) {
-  const isCron = existing?.schedule?.kind === "cron";
-  const kind = h("select", { name: "kind" }, h("option", { value: "interval", selected: !isCron }, t("timer.kind_interval")), h("option", { value: "cron", selected: isCron }, t("timer.kind_cron")));
-  const everyInput = h("input", { name: "every", value: existing?.schedule?.kind === "interval" ? everyText(existing.schedule.everyMinutes) : "1h", placeholder: "30m, 1h, 2h30m, 1d" });
-  const cronInput = h("input", { name: "cron", value: isCron ? existing.schedule.expression : "0 9 * * 1-5", placeholder: t("timer.cron_placeholder") });
-  const tzInput = h("input", { name: "tz", value: isCron ? existing.schedule.timeZone : Intl.DateTimeFormat().resolvedOptions().timeZone });
-  const everyField = field(t("timer.interval"), everyInput, t("timer.interval_hint"));
-  const cronFields = h("div", { class: "two" }, field("cron", cronInput, t("timer.cron_hint")), field(t("timer.timezone"), tzInput));
-  const sync = () => { everyField.hidden = kind.value !== "interval"; cronFields.hidden = kind.value !== "cron"; };
-  kind.addEventListener("change", sync);
-  sync();
-  const prompt = h("textarea", { name: "prompt", spellcheck: "false", required: true, placeholder: t("timer.prompt_placeholder") });
-  prompt.value = existing?.prompt ?? "";
-  // datetime-local показывает местное время без пояса — переводим из ISO сами.
-  const untilValue = existing?.until ? new Date(new Date(existing.until).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
-  const form = h("form", { class: "timer-form", onsubmit: async (e) => {
-    e.preventDefault();
-    const f = new FormData(form);
-    const body = {
-      title: f.get("title"), prompt: prompt.value, whenOffline: f.get("whenOffline"),
-      until: f.get("until") ? new Date(f.get("until")).toISOString() : null,
-      ...(kind.value === "interval" ? { every: f.get("every") } : { cron: f.get("cron"), tz: f.get("tz") }),
-    };
-    try {
-      // Задание таймера — указание агенту: при 2FA сервер спросит код (на 30 минут).
-      if (existing) await withCode(() => api("PATCH", `/api/timers/${existing.id}`, body), "guard.instruct_code_prompt");
-      else await withCode(() => api("POST", `/api/agents/${agentId}/timers`, body), "guard.instruct_code_prompt");
-      toast(existing ? t("timer.changed") : t("timer.created"));
-      await refresh();
-      onDone();
-    } catch (error) { toast(error.message, true); }
-  } },
-  h("h2", {}, existing ? t("timer.edit_title", { title: existing.title }) : t("timer.new")),
-  h("div", { class: "two" }, field(t("agent.name"), h("input", { name: "title", value: existing?.title ?? "", required: true, placeholder: t("timer.title_placeholder") })), field(t("timer.schedule"), kind)),
-  everyField, cronFields,
-  field(t("timer.task"), prompt, t("timer.task_hint")),
-  h("div", { class: "two" },
-    field(t("timer.when_offline"), h("select", { name: "whenOffline" },
-      h("option", { value: "skip", selected: existing?.whenOffline !== "start" }, t("timer.offline_skip")),
-      h("option", { value: "start", selected: existing?.whenOffline === "start" }, t("timer.offline_start")))),
-    field(t("timer.until"), h("input", { type: "datetime-local", name: "until", value: untilValue }), t("timer.until_hint"))),
-  h("div", { class: "actions" }, h("button", { class: "primary" }, existing ? t("common.save") : t("timer.create")),
-    h("button", { type: "button", onclick: onDone }, t("common.cancel"))));
-  return form;
-}
-
-/** Действие с таймером (таблица таймеров и карточка агента): «Сработать сейчас» и «Возобновить» сервер пускает по коду; пауза и удаление — без него. */
-async function timerAction(method, path, body, done, redraw) {
-  try { await withCode(() => api(method, path, body), "guard.instruct_code_prompt"); toast(done); await refresh(); redraw(); } catch (error) { toast(error.message, true); }
-}
-
-/** Кто был рядом, когда агент завёл таймер (поле origin, console-core/foreign-log.mjs), — словами. */
-function timerOriginNote(tm) {
-  const origin = tm.origin;
-  const list = Array.isArray(origin?.foreignRecent) ? origin.foreignRecent : [];
-  if (!list.length && !origin?.unknown) return null;
-  const who = list.map((e) => (e.chatType === "private" ? t("timer.origin.who_dm", { sender: e.sender || "?" }) : t("timer.origin.who_group", { chat: e.chatName || e.chat || "?", sender: e.sender || "?" }))).join("; ");
-  return h("div", { class: "hint warn", title: t("timer.origin_hint") }, who ? t("timer.origin_foreign", { who }) : t("timer.origin_unknown"));
-}
-
-/** Таблица таймеров. onEdit — открыть правку (на странице агента), redraw — перерисовать. */
-function timerRows(timers, redraw, { showAgent = false, onEdit = null } = {}) {
-  const act = (method, path, body, done) => timerAction(method, path, body, done, redraw);
-  return h("table", {}, h("thead", {}, h("tr", {}, showAgent ? h("th", {}, t("dash.col.agent")) : null, h("th", {}, t("timer.col.timer")), h("th", {}, t("timer.schedule")),
-    h("th", {}, t("timer.col.next")), h("th", {}, t("timer.col.last")), h("th", {}))),
-  h("tbody", {}, timers.map((tm) => h("tr", {},
-    showAgent ? h("td", {}, h("a", { href: `#/agent/${tm.agent}` }, tm.agent)) : null,
-    h("td", {}, h("strong", {}, tm.title), h("div", { class: "mono hint" }, tm.id), tm.createdBy?.startsWith("agent:") ? h("div", { class: "hint" }, t("timer.by_agent")) : null, timerOriginNote(tm)),
-    h("td", {}, tm.scheduleText, h("div", { class: "hint" }, tm.until ? t("usage.until", { when: fmtMoment(tm.until) }) : t("timer.forever"), " · ", tm.whenOffline === "start" ? t("timer.will_start") : t("timer.will_skip"))),
-    h("td", {}, timerState(tm) === "on" ? fmtMoment(tm.nextFireAt) : h("span", { class: "pill" }, timerStateLabel(timerState(tm)))),
-    h("td", {}, resultPill(tm.lastResult)),
-    h("td", { class: "row-actions" },
-      h("button", { type: "button", class: "small", onclick: () => act("POST", `/api/timers/${tm.id}/fire`, undefined, t("timer.fired")) }, t("timer.fire")),
-      h("button", { type: "button", class: "small", onclick: () => act("PATCH", `/api/timers/${tm.id}`, { enabled: !tm.enabled }, tm.enabled ? t("timer.paused_done") : t("timer.resumed")) }, tm.enabled ? t("timer.pause") : t("timer.resume")),
-      onEdit ? h("button", { type: "button", class: "small", onclick: () => onEdit(tm) }, t("common.edit")) : null,
-      h("button", { type: "button", class: "small danger", onclick: () => { if (confirm(t("timer.delete_confirm", { title: tm.title }))) act("DELETE", `/api/timers/${tm.id}`, undefined, t("timer.deleted")); } }, t("common.delete")))))));
-}
-
-function timersCard(agent) {
-  const card = h("div", { class: "card", id: "agent-timers" });
-  let editing = null;   // null — список; {} — новый; таймер — правка
-  const draw = async () => {
-    let data;
-    try { data = await api("GET", `/api/agents/${agent.id}/timers`); }
-    catch (error) { card.replaceChildren(h("h2", {}, t("nav.timers")), h("div", { class: "callout danger" }, error.message)); return; }
-    card.replaceChildren(h("h2", {}, t("nav.timers")),
-      h("p", { class: "hint" }, t("timer.card_hint")));
-    if (!data.daemon.alive) card.append(h("div", { class: "callout danger" }, t("timer.daemon_down_card")));
-    if (engineCaps(agent.engine)?.timerInbox && agent.alive && !data.listener?.alive && data.timers.length) {
-      card.append(h("div", { class: "callout" }, t("timer.no_listener")));
-    }
-    if (editing) { card.append(timerForm(agent.id, editing.id ? editing : null, () => { editing = null; draw(); })); return; }
-    if (data.timers.length) card.append(timerRows(data.timers, draw, { onEdit: (tm) => { editing = tm; draw(); } }));
-    else card.append(h("p", { class: "hint" }, t("timer.none")));
-    card.append(h("div", { class: "actions" }, h("button", { type: "button", class: "primary", onclick: () => { editing = {}; draw(); } }, t("timer.new")),
-      // Супервизор обработает таймеры агента сейчас, а не на очередном обходе (до 30 с):
-      // поднимет к сроку, доставит ждущее. Кнопка — действие пульта (panel-actions.json).
-      fleet?.supervisor.running ? actionButton("timers", agent.key, { value: "sync" }) : null));
-    if (data.history.length) {
-      // Срабатывания таймеров с пометкой «заведён, когда писали не владельцы» — с той же пометкой.
-      const marked = new Set(data.timers.filter((tm) => timerOriginNote(tm)).map((tm) => tm.id));
-      card.append(h("details", {}, h("summary", {}, t("timer.history")),
-        h("ul", {}, data.history.map((i) => h("li", {}, t("timer.history_line", { at: fmtMoment(i.at), title: i.title, result: resultLabel(i.status) }) + (i.detail ? `: ${i.detail}` : "")
-          + (marked.has(i.timerId) ? t("timer.history_origin") : ""))))));
-    }
-  };
-  card.append(h("h2", {}, t("nav.timers")), h("p", { class: "hint" }, t("timer.loading")));
-  draw();
-  return card;
-}
-
-async function viewTimers() {
-  const container = h("div", { class: "card" });
-  const out = [h("h1", {}, t("nav.timers")), h("p", { class: "lead" },
-    t("timer.page_lead"))];
-  const draw = async () => {
-    const data = await api("GET", "/api/timers");
-    const notes = [];
-    if (state.timersError) notes.push(h("div", { class: "callout danger" }, state.timersError));
-    if (!data.daemon.alive) notes.push(h("div", { class: "callout danger" }, t("timer.daemon_down_page")));
-    container.replaceChildren(...notes, data.timers.length ? timerRows(data.timers, draw, { showAgent: true }) : h("p", { class: "hint" }, t("timer.none_page")));
-  };
-  await draw();
-  out.push(container);
-  return out;
-}
+// Страница «Таймеры», блок на странице агента, окно таймера и «Расписание» — timers.js.
 
 function accessCard(agent) {
   const card = h("div", { class: "card", id: "access" });
@@ -3178,6 +2976,8 @@ async function render() {
     else content = viewDashboard();
     $view.replaceChildren(...content.flat().filter(Boolean));
     document.body.classList.toggle("on-dash", path === "/");
+    // Таймеры и расписание — во всю ширину: пять колонок таблицы и строки запусков не жмутся.
+    document.body.classList.toggle("wide-main", path === "/timers" || path === "/schedule");
     document.body.classList.remove("nav-open");
     if (path === "/") updateDashboard();
   } catch (error) {

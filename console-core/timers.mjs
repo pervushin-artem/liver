@@ -306,6 +306,19 @@ export function validateSchedule(schedule, limits = OPERATOR_LIMITS) {
   throw new TextError("timer.error.bad_kind");
 }
 
+/**
+ * Таймер закончился: срок окончания прошёл или следующий запуск уже после него. Решает по
+ * `until`, а не по итогу «закончился»: ручной запуск переписывает итог, и закончившийся
+ * таймер выглядел бы снова действующим (найдено 28.12.2026).
+ */
+export function timerEnded(timer, now = new Date()) {
+  if (!timer?.until) return false;
+  const until = Date.parse(timer.until);
+  if (!Number.isFinite(until)) return false;
+  const next = Date.parse(timer.nextFireAt);
+  return until < now.getTime() || (Number.isFinite(next) && next > until);
+}
+
 /** Первый срок СТРОГО после `after`. */
 export function computeNext(schedule, after) {
   const t = after.getTime();
@@ -403,6 +416,9 @@ function cleanText(value, max, field) {
   return text;
 }
 
+/** Имя таймера по умолчанию — начало задания. */
+const defaultTitle = (prompt) => prompt.split("\n")[0].slice(0, 60);
+
 function newTimerId(data) {
   for (;;) {
     const id = `t-${randomBytes(4).toString("hex")}`;
@@ -440,7 +456,7 @@ export function addTimer(input, { env = process.env, caller = callerFromEnv(env)
     const timer = {
       id: newTimerId(data),
       agent: agentId,
-      title: input.title ? cleanText(input.title, 120, "title") : prompt.split("\n")[0].slice(0, 60),
+      title: input.title && String(input.title).trim() ? cleanText(input.title, 120, "title") : defaultTitle(prompt),
       schedule,
       prompt,
       enabled: input.enabled !== false,
@@ -503,7 +519,8 @@ export function updateTimer(id, changes, { env = process.env, caller = callerFro
       }
       timer.chat = chatOfCaller(caller);
     }
-    if (changes.title !== undefined) timer.title = cleanText(changes.title, 120, "title");
+    // Пустое имя — начало задания, как при создании.
+    if (changes.title !== undefined) timer.title = String(changes.title ?? "").trim() ? cleanText(changes.title, 120, "title") : defaultTitle(timer.prompt);
     // Правка задания агентом (не пауза), когда рядом писали не владельцы, — к пометке; владелец, сохранивший
     // текст задания в панели, его проверил — пометка снимается.
     if (caller.kind === "agent" && ["schedule", "prompt", "title", "until", "whenOffline"].some((k) => changes[k] !== undefined)) {
@@ -663,9 +680,11 @@ export function localDay(now = new Date()) {
  * @returns {{ runs: Array<{ at, timerId, agent, title, status, detail, manual }>, truncated: Array<{ timerId, agent, title, more }> }}
  *   status: delivered | queued | skipped | failed — прошедшие; upcoming — предстоящий; paused — предстоящий у таймера на паузе.
  */
-export function dayRuns(timers, history, { now = new Date(), day = localDay(now), perTimer = DAY_RUNS_PER_TIMER, t = null } = {}) {
+export function dayRuns(timers, history, { now = new Date(), day = localDay(now), perTimer = DAY_RUNS_PER_TIMER, t = null, horizonMs = 0 } = {}) {
   const from = day.start.getTime();
-  const to = day.end.getTime();
+  // horizonMs — предстоящие не до полуночи, а на столько вперёд от «сейчас» (страница
+  // «Расписание» — на сутки: поздно вечером до полуночи почти пусто).
+  const to = Math.max(day.end.getTime(), now.getTime() + horizonMs);
   const byId = new Map(timers.map((t) => [t.id, t]));
   const runs = [];
   const truncated = [];
@@ -692,7 +711,7 @@ export function dayRuns(timers, history, { now = new Date(), day = localDay(now)
 
   // Предстоящие: от nextFireAt (просроченный срок — тоже предстоящий: его исполнит следующий обход).
   for (const timer of timers) {
-    if (timer.lastResult?.status === "finished") continue;
+    if (timerEnded(timer, now)) continue;
     const until = timer.until ? Date.parse(timer.until) : Infinity;
     let next = Date.parse(timer.nextFireAt);
     if (!timer.enabled) {
@@ -723,7 +742,7 @@ export function dayRuns(timers, history, { now = new Date(), day = localDay(now)
 
 /** dayRuns по живым файлам: таймеры и история каждого агента, у которого они есть. */
 // t — переводчик веб-панели для detail прошедших запусков (как в readHistory).
-export function readDayRuns({ env = process.env, caller = callerFromEnv(env), now = new Date(), t = null } = {}) {
+export function readDayRuns({ env = process.env, caller = callerFromEnv(env), now = new Date(), t = null, horizonMs = 0 } = {}) {
   const timers = listTimers({ env, caller });
   const agents = new Set(timers.map((t) => t.agent));
   const dir = join(timersDir(env), "history");
@@ -735,7 +754,8 @@ export function readDayRuns({ env = process.env, caller = callerFromEnv(env), no
   }
   const history = Object.fromEntries([...agents].map((id) => [id, readHistory(id, { env, limit: HISTORY_KEEP * 2 })]));
   const day = localDay(now);
-  return { now: now.toISOString(), dayStart: day.start.toISOString(), dayEnd: day.end.toISOString(), ...dayRuns(timers, history, { now, day, t }) };
+  const end = new Date(Math.max(day.end.getTime(), now.getTime() + horizonMs));
+  return { now: now.toISOString(), dayStart: day.start.toISOString(), dayEnd: end.toISOString(), ...dayRuns(timers, history, { now, day, t, horizonMs }) };
 }
 
 /** Отметка доставки — её ставит слушатель в сессии (или запасной путь панели). */
@@ -860,6 +880,13 @@ export const adapters = {
 };
 
 function safeRead(path) { try { return readFileSync(path, "utf8"); } catch { return ""; } }
+
+/** Где агент сейчас для таймеров: "online" | "sleeping" | "offline"; null — движок без адаптера. */
+export function agentWhere(agent, { env = process.env, now = new Date(), adapterSet = adapters } = {}) {
+  const adapter = agent ? adapterSet[knownEngine(agent.engine)?.harness ?? agent.engine] : null;
+  if (!adapter || !agent.stateDir) return null;
+  try { return adapter.status(agent, env, now).state; } catch { return null; }
+}
 
 // --- текст, который увидит агент ------------------------------------------------------------
 
@@ -1035,10 +1062,12 @@ function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
   return { bucket: "fired", startRequest };
 }
 
-/** «Сработать сейчас» — вне расписания; следующий срок не сдвигается. */
+/** «Запустить сейчас» — вне расписания; следующий срок не сдвигается. */
 export function fireNow(id, { env = process.env, caller = callerFromEnv(env), now = new Date(), adapterSet = adapters } = {}) {
   return mutate(env, (data) => {
     const timer = findTimer(data, id, caller);
+    // Закончившийся таймер не запускается: сначала продлить (новый срок окончания).
+    if (timerEnded(timer, now)) throw new TextError("timer.error.ended");
     fire(timer, now.toISOString(), { env, now, adapterSet, manual: true });
     timer.lastFiredAt = now.toISOString();
     return timer;

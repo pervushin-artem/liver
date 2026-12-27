@@ -42,6 +42,13 @@
   --accent-border: #e9c9ba;
   --accent-soft: #fcf1eb;
   --accent-soft-2: #f9e9e0;
+  /* Только метки таймеров: «работает» — зелёная точка, «ждёт» и «агент выключен» — янтарь. */
+  --green: #1f6b3a;
+  --green-line: #bfdfc9;
+  --green-soft: #f1f9f3;
+  --amber: #8a5300;
+  --amber-line: #ead4a8;
+  --amber-soft: #fcf6e9;
 
   --radius: 10px;
   --radius-sm: 8px;
@@ -384,19 +391,21 @@ details summary:hover { color: var(--ink); }
 .sched-sum b { font-size: 26px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
 .sched-sum span { color: var(--muted); font-size: 12px; }
 .sched-sum .date { font-size: 12.5px; padding-bottom: 2px; }
-.timeline {
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 16px 10px;
-  column-width: 340px; column-gap: 32px; column-rule: 1px solid var(--line-soft);
-}
-.hour { display: grid; grid-template-columns: 46px minmax(0, 1fr); break-inside: avoid; padding: 8px 0 6px; border-bottom: 1px solid var(--line-soft); }
-.hl { color: var(--muted); font-size: 11.5px; line-height: 26px; }
-.ev { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 6px; align-items: center; height: 26px; font-size: 12.5px; cursor: pointer; border-radius: 4px; }
-.ev:hover { background: var(--hover); }
-.ev .t { font-weight: 600; font-size: 11.5px; }
+/* Час — заголовок группы, в строке — точное время; строки во всю ширину. */
+.timeline { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 16px 10px; }
+.hour { padding: 8px 0 6px; border-bottom: 1px solid var(--line-soft); }
+.hour:last-child { border-bottom: 0; }
+.hl { color: var(--muted); font-size: 11.5px; font-weight: 600; line-height: 22px; }
+.day-split { display: flex; align-items: baseline; gap: 10px; padding: 16px 0 6px; border-bottom: 2px solid var(--line); }
+.day-split b { font-size: 14px; }
+button.ev { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 10px; align-items: center; justify-content: stretch; width: 100%; height: auto; min-height: 30px;
+  padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); font-size: 13px; font-weight: 400; text-align: left; white-space: normal; }
+button.ev:hover { background: var(--hover); }
+.ev .t { font-weight: 600; font-size: 12px; }
 .ev .w { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev .w b { font-weight: 500; }
 .ev .w i { font-style: normal; color: var(--muted); }
-.ev .x { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.ev .x { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .ev.past, .ev.past .w i { color: var(--faint); }
 .ev.past .t { font-weight: 500; }
 .ev.f .t, .ev.f .x { color: var(--accent); font-weight: 600; }
@@ -817,13 +826,6 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .ac-chat .act-row { grid-template-columns: 40px 76px minmax(0, 1fr); }
 .act-to-chat { font-size: 12px; color: var(--ink-2); white-space: nowrap; }
 /* «Таймеры»: срок и название — как в колонке таблицы, под ними расписание, итог и кнопки. */
-.ac-timer-list { list-style: none; margin: 0; padding: 0; }
-.ac-timer { display: grid; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
-.ac-timer-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.ac-timer-main .tm { font-size: 13px; }
-.ac-timer-main .n { font-weight: 600; color: var(--ink); }
-.ac-timer-acts { display: flex; gap: 6px; margin-top: 2px; }
-.ac-timer-acts button { height: 28px; }
 .ac-timers .actions { margin-top: 14px; }
 .ac-hist-hint { margin: 0 0 6px; }
 .ac-hist-list { list-style: none; margin: 0; padding: 0; }
@@ -1087,4 +1089,116 @@ button.copy { height: 22px; padding: 0 6px; font-size: 11.5px; vertical-align: b
   .card.phone-only { display: block; }
   #settings-usage .usage { flex-direction: column; align-items: flex-start; gap: 10px; }
   #settings-usage .acct + .acct { padding-left: 0; border-left: 0; }
+}
+
+/* --- Таймеры (timers.js) --------------------------------------------------- */
+/* Страницы «Таймеры» и «Расписание» — шире обычной: пять колонок и строки запусков не жмутся. */
+body.wide-main main { max-width: 1440px; }
+.tmr-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.tmr-head-row h1 { margin: 0; }
+.tmr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 12px; }
+.tmr-bar select { width: auto; min-width: 200px; max-width: 100%; }
+.tmr-filter { flex-wrap: wrap; }
+.tmr-filter b { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--muted); }
+.tmr-card { padding: 4px 16px; }
+.tmr-empty p, .empty p { margin: 0 auto 14px; max-width: 560px; }
+/* Список сам решает, таблица он или карточки: по своей ширине (страница, карточка, телефон). */
+.tmr-list { container: tmr / inline-size; }
+/* Колонки — общие на весь список (subgrid): строки разной длины не сдвигают колонки. */
+.tmr-grid { display: grid; grid-template-columns: minmax(200px, 2fr) minmax(170px, 1.5fr) 150px minmax(170px, 1.5fr) auto; column-gap: 12px; }
+.tmr-item { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.tmr-more { grid-column: 1 / -1; }
+.tmr { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: start; padding: 11px 4px; }
+.tmr-head { padding: 8px 4px; color: var(--muted); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; border-bottom: 1px solid var(--line-soft); }
+.tmr-item { border-bottom: 1px solid var(--line-soft); }
+.tmr-item:last-child { border-bottom: 0; }
+.tmr-item > .tmr { cursor: pointer; border-radius: 6px; }
+.tmr-item > .tmr:hover { background: var(--hover); }
+.tmr-item.ended > .tmr { opacity: .6; }
+.tmr-task { display: grid; gap: 2px; min-width: 0; }
+.tmr-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tmr-title strong { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmr-title .tmr-badge { display: none; }
+.tmr-tag { flex: none; font-size: 11px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
+.tmr-agent { color: var(--muted); text-decoration: none; font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmr-agent:hover { text-decoration: underline; }
+.tmr-origin { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 2px; font-size: 12px; color: var(--accent); }
+.tmr-origin button { height: 24px; }
+.tmr-when { min-width: 0; }
+.tmr-when .hint.warn { color: var(--amber); }
+.tmr-next { white-space: nowrap; }
+.tmr-lbl { display: none; color: var(--muted); margin-right: 4px; }
+.tmr-last { min-width: 0; color: var(--ink-2); }
+.tmr-last.l-none { color: var(--muted); }
+.tmr-last.l-wait, .tmr-last.l-warn { color: var(--amber); }
+.tmr-last.l-bad { color: var(--accent); }
+.tmr-acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.tmr-kebab { width: 30px; padding: 0; }
+.tmr-toggle { justify-self: start; height: 24px; margin-top: 2px; padding: 0 2px; border: 0; background: transparent; color: var(--muted); font-size: 12px; gap: 2px; }
+.tmr-toggle:hover { color: var(--ink); }
+.tmr-toggle svg { transition: transform .15s; }
+.tmr-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.tmr-more { padding: 0 4px 14px; }
+.tmr-info { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; padding: 10px 12px; font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: var(--radius-sm); }
+.tmr-info dt { color: var(--muted); }
+.tmr-info dd { margin: 0; min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.tmr-info dd button { height: 24px; }
+.tmr-prompt { white-space: pre-wrap; }
+/* Метка состояния: слово и цвет. Работает — зелёная точка, ждёт и выключен — янтарь, ошибка — акцент, пауза и конец — серые. */
+.tmr-badge { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--ink-2); font-size: 11.5px; font-weight: 600; line-height: 1.6; white-space: nowrap; }
+.tmr-badge.b-on { color: var(--green); border-color: var(--green-line); background: var(--green-soft); }
+.tmr-badge.b-on::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.tmr-badge.b-agent_off, .tmr-badge.b-queued { color: var(--amber); border-color: var(--amber-line); background: var(--amber-soft); }
+.tmr-badge.b-agent_gone, .tmr-badge.b-failed { color: #fff; border-color: var(--accent); background: var(--accent); }
+/* Узко (телефон, карточка агента, окно уже ~1040 px): каждая строка — карточка. */
+@container tmr (max-width: 1039px) {
+  .tmr-head { display: none; }
+  .tmr-grid { display: block; }
+  .tmr-item { display: block; }
+  .tmr { grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 12px 2px; }
+  .tmr-title .tmr-badge { display: inline-flex; margin-left: auto; }
+  .tmr-acts .tmr-badge { display: none; }
+  .tmr-next { white-space: normal; }
+  .tmr-lbl { display: inline; }
+  .tmr-acts { justify-content: flex-start; flex-wrap: wrap; margin-top: 6px; }
+  /* «Подробнее» — внизу карточки, под временем и итогом, а не между названием и расписанием. */
+  .tmr-task { display: contents; }
+  .tmr-title, .tmr-agent, .tmr-origin { grid-column: 1; }
+  .tmr-toggle { order: 1; }
+  .tmr-acts { order: 2; }
+}
+@media (max-width: 720px) {
+  .tmr-acts button { height: 36px; }
+  .tmr-kebab { width: 40px; }
+  .tmr-bar select { min-width: 0; width: 100%; }
+}
+
+/* Окно «Новый таймер» / «Изменить таймер»: на компьютере — окно, на телефоне — весь экран. */
+.timer-dialog { width: min(640px, 94vw); }
+.timer-form h2 { margin-top: 0; }
+.timer-form textarea.plain { min-height: 92px; }
+.timer-form input[type="time"], .timer-form input[type="date"], .timer-form select { width: auto; }
+.timer-form input.num { width: 90px; }
+/* Сырой cron — моноширинным: в Onest звёздочки съезжают («0 12  *»). */
+.timer-form .mono, .tmr-info code { font-family: var(--font-mono); }
+.tmr-ro { padding: 6px 0; font-weight: 600; }
+.tmr-kinds { flex-wrap: wrap; margin-bottom: 10px; }
+.tmr-kind[hidden], .tmr-time[hidden] { display: none; }
+.tmr-days { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.tmr-days .day { width: 46px; padding: 0; text-transform: capitalize; }
+.tmr-days .day[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.tmr-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.tmr-row .field { margin-bottom: 10px; }
+.tmr-adv summary { margin-top: 4px; }
+.tmr-adv .field:first-of-type { margin-top: 10px; }
+.tmr-preview { margin: 0 0 14px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--ink-2); font-size: 13px; }
+.tmr-preview:empty { display: none; }
+.tmr-preview.bad { color: var(--accent); background: var(--accent-soft); }
+.tmr-fs { display: grid; gap: 6px; margin: 0 0 14px; padding: 0; border: 0; min-width: 0; }
+.tmr-fs legend { padding: 0; margin-bottom: 6px; font-weight: 600; font-size: 12.5px; color: var(--ink-2); }
+.tmr-radio { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; font-size: 13px; color: var(--ink); }
+.tmr-fs .tmr-row { align-items: center; }
+.tmr-log { margin: 8px 0 0 18px; padding: 0; }
+@media (max-width: 720px) {
+  .timer-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
 }

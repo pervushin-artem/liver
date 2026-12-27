@@ -108,34 +108,222 @@
     return { ...base, text: ["voice.state.missing"], install: "voice.install_first", remove: false };
   }
 
-  /** Короткая метка срока: сегодня — «15:00», в ближайшую неделю — «пн 10:00», дальше — «12.11». */
+  /** Короткая метка срока: сегодня — «15:00», завтра — «завтра 09:00», в ближайшую неделю — «пн 10:00», дальше — «12.11». */
   function shortWhen(iso, now = new Date()) {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "—";
     if (sameDay(d, now)) return hm(d);
+    if (dayNumber(d) - dayNumber(now) === 1) return tr("when.short_tomorrow", { time: hm(d) });
     const days = (d.getTime() - now.getTime()) / 86_400_000;
     if (days > -1 && days < 6) return `${weekday(d)} ${hm(d)}`;
     return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`;
   }
 
+  // --- Время словами (таймеры, карточка, расписание) -------------------------------------
+  //
+  // «сегодня в 12:00», «завтра в 8:30», «вчера в 22:48», «в пятницу в 18:00», «1 янв. в 18:00»;
+  // по-английски «today at 12:00 PM». Точное время — в подсказке (exactWhen). Падеж дня недели —
+  // ключом словаря (timer.when.dow_acc.*: «в пятницу», «во вторник»), а не правилом в коде.
+
+  const lang = () => tr.lang || "en";
+  /** Номер местных суток: разница двух — сколько календарных дней между ними (с переходом на летнее время). */
+  const dayNumber = (d) => Math.round(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 86_400_000);
+  /** Время суток по правилам языка: «9:05», «9:05 AM» (пробел неразрывный — время не переносится). */
+  function clockOf(d) {
+    try { return new Intl.DateTimeFormat(lang(), { hour: "numeric", minute: "2-digit" }).format(d).replace(/[\u202f ]/g, "\u00a0"); }
+    catch { return hm(d); }
+  }
+  function relWhen(iso, now = new Date()) {
+    const d = new Date(iso ?? NaN);
+    if (Number.isNaN(d.getTime())) return "—";
+    const time = clockOf(d);
+    const diff = dayNumber(d) - dayNumber(now);
+    if (diff === 0) return tr("when.today", { time });
+    if (diff === 1) return tr("when.tomorrow", { time });
+    if (diff === -1) return tr("when.yesterday", { time });
+    if (diff > 1 && diff <= 6) return tr("when.weekday", { day: tr(`timer.when.dow_acc.${d.getDay()}`), time });
+    let date;
+    try { date = new Intl.DateTimeFormat(lang(), { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) }).format(d); }
+    catch { date = `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`; }
+    return tr("when.date", { date, time });
+  }
+  /** Точный момент для подсказки. */
+  function exactWhen(iso) {
+    const d = new Date(iso ?? NaN);
+    if (Number.isNaN(d.getTime())) return "";
+    try { return new Intl.DateTimeFormat(lang(), { dateStyle: "long", timeStyle: "medium" }).format(d); } catch { return d.toISOString(); }
+  }
+
   /**
    * Таймеры агента для колонки обзора: сначала действующие по ближайшему сроку, потом на паузе.
-   * Закончившиеся (until) не показываются: срока у них больше нет.
+   * Закончившиеся не показываются: срока у них больше нет (state считает сервер, по until).
    */
   function timerChips(timers, agentId, now = new Date()) {
-    const own = (timers ?? []).filter((t) => t.agent === agentId && t.status !== "finished");
+    const own = (timers ?? []).filter((t) => t.agent === agentId && t.state !== "ended");
     const order = (t) => (t.enabled ? 0 : 1);
     own.sort((a, b) => order(a) - order(b) || String(a.nextFireAt).localeCompare(String(b.nextFireAt)));
     return own.map((t) => ({
-      id: t.id, title: t.title, when: shortWhen(t.nextFireAt, now), paused: !t.enabled, failed: t.status === "failed",
+      id: t.id, title: t.title, when: shortWhen(t.nextFireAt, now), at: t.nextFireAt, paused: !t.enabled, failed: t.status === "failed",
       scheduleText: t.scheduleText ?? "",
     }));
   }
 
+  // --- Таймер: метка, действия, порядок, строка последнего запуска --------------------------
+  //
+  // Состояние таймера (state) считает сервер: on | paused | ended | agent_off | agent_gone
+  // (web-panel/server.mjs, timerViews). Метка строки — одна, первая подходящая по порядку:
+  // закончился, на паузе, агент удалён, агент выключен, последний запуск — ошибка, ждёт агента, работает.
+
+  function timerBadge(tm) {
+    if (["ended", "paused", "agent_gone", "agent_off"].includes(tm?.state)) return tm.state;
+    const status = tm?.lastRun?.status ?? tm?.lastResult?.status;
+    if (status === "failed") return "failed";
+    if (status === "queued") return "queued";
+    return "on";
+  }
+  /** Группа фильтра страницы: active | paused | ended | failed. */
+  function timerGroup(tm) {
+    const badge = timerBadge(tm);
+    if (badge === "ended" || badge === "paused") return badge;
+    return badge === "failed" || badge === "agent_gone" ? "failed" : "active";
+  }
+  function timerCounts(timers) {
+    const counts = { all: 0, active: 0, paused: 0, ended: 0, failed: 0 };
+    for (const tm of timers ?? []) { counts.all += 1; counts[timerGroup(tm)] += 1; }
+    return counts;
+  }
+  /** Порядок списка: действующие по ближайшему запуску, потом с ошибкой, на паузе, закончившиеся. */
+  function sortTimers(timers) {
+    const rank = { active: 0, failed: 1, paused: 2, ended: 3 };
+    return [...(timers ?? [])].sort((a, b) => rank[timerGroup(a)] - rank[timerGroup(b)]
+      || (timerGroup(a) === "active" ? String(a.nextFireAt ?? "~").localeCompare(String(b.nextFireAt ?? "~")) : 0)
+      || String(a.title).localeCompare(String(b.title)));
+  }
   /**
-   * Расписание дня по часам. Возвращает блоки часов по порядку; в блоке — запуски,
+   * Действия по состоянию: primary — кнопка в строке, menu — меню «⋯». Одни и те же на
+   * странице «Таймеры», на странице агента и во вкладке карточки.
+   */
+  function timerActions(tm) {
+    const badge = timerBadge(tm);
+    if (badge === "ended") return { primary: "extend", menu: ["delete"] };
+    if (badge === "paused") return { primary: "resume", menu: ["fire_once", "edit", "delete"] };
+    if (badge === "agent_gone") return { primary: "delete", menu: [] };
+    if (badge === "agent_off") return { primary: "open_agent", menu: ["edit", "delete"] };
+    const result = tm.lastRun ?? tm.lastResult;
+    if (badge === "failed" && result?.detailKey === "timer.detail.bad_schedule") return { primary: "fix_schedule", menu: ["pause", "edit", "delete"] };
+    return { primary: "fire", menu: ["pause", "edit", "delete"] };
+  }
+  /**
+   * Последний запуск одной строкой: значок, когда и причина, только если она что-то добавляет.
+   * cls — ok | wait | warn | bad | none (цвет строки). «Закончился» запуском не считается:
+   * сервер отдаёт вместо него прошлый настоящий запуск (lastRun).
+   */
+  function lastRunLine(result, now = new Date()) {
+    if (!result || result.status === "finished") return { cls: "none", text: tr("timer.last.none") };
+    const when = relWhen(result.at, now);
+    const reason = String(result.detail ?? "").trim();
+    if (result.status === "delivered") return { cls: "ok", text: tr("timer.last.delivered", { when }) };
+    if (result.status === "queued") {
+      const at = new Date(result.at);
+      const time = sameDay(at, now) ? clockOf(at) : when;
+      return { cls: "wait", text: reason ? tr("timer.last.queued", { time, reason }) : tr("timer.last.queued_plain", { time }) };
+    }
+    if (result.status === "skipped") return { cls: "warn", text: reason ? tr("timer.last.skipped", { when, reason }) : tr("timer.last.skipped_plain", { when }) };
+    if (result.status === "failed") return { cls: "bad", text: reason ? tr("timer.last.failed", { when, reason }) : tr("timer.last.failed_plain", { when }) };
+    return { cls: "none", text: reason ? `${when} — ${reason}` : when };
+  }
+
+  // --- Окно таймера: расписание ↔ поля --------------------------------------------------
+  //
+  // Поля окна: kind — daily | weekly | every | monthly | cron (своё, под «Дополнительно»),
+  // time «ЧЧ:ММ», days — дни недели 0–6, n и unit (minutes | hours | days), first — «Начать с»,
+  // day — число месяца, cron и tz, keep — forever | until, untilDate и untilTime, whenOffline.
+  // Сохранённый cron, который окно не умеет показать полями, открывается своим выражением.
+
+  const TIME_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+  const hhmm = (h, m) => `${pad2(h)}:${pad2(m)}`;
+  const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+  function timerFormOf(timer, { localZone = "" } = {}) {
+    const form = { kind: "daily", time: "09:00", days: [1, 2, 3, 4, 5], n: 1, unit: "hours", first: "", day: 1, cron: "", tz: localZone,
+      keep: "forever", untilDate: "", untilTime: "23:59", whenOffline: "skip", advanced: false };
+    if (!timer) return form;
+    form.whenOffline = timer.whenOffline === "start" ? "start" : "skip";
+    if (timer.until) {
+      const u = new Date(timer.until);
+      if (!Number.isNaN(u.getTime())) Object.assign(form, { keep: "until", untilDate: isoDate(u), untilTime: hhmm(u.getHours(), u.getMinutes()) });
+    }
+    const s = timer.schedule ?? {};
+    if (s.kind === "interval") {
+      const m = Number(s.everyMinutes);
+      Object.assign(form, m % 1440 === 0 ? { n: m / 1440, unit: "days" } : m % 60 === 0 ? { n: m / 60, unit: "hours" } : { n: m, unit: "minutes" }, { kind: "every" });
+      const a = s.anchor ? new Date(s.anchor) : null;
+      if (a && !Number.isNaN(a.getTime())) form.first = hhmm(a.getHours(), a.getMinutes());
+      return form;
+    }
+    form.cron = String(s.expression ?? "");
+    form.tz = s.timeZone || localZone;
+    form.advanced = Boolean(s.timeZone && localZone && s.timeZone !== localZone);
+    const f = form.cron.trim().split(/\s+/);
+    const n = (v, lo, hi) => (/^\d+$/.test(v ?? "") && Number(v) >= lo && Number(v) <= hi ? Number(v) : null);
+    const minute = n(f[0], 0, 59), hour = n(f[1], 0, 23);
+    if (f.length === 5 && minute !== null && hour !== null && f[3] === "*") {
+      form.time = hhmm(hour, minute);
+      if (f[2] === "*" && f[4] === "*") { form.kind = "daily"; return form; }
+      const days = f[2] === "*" && /^[0-7](,[0-7])*$|^[0-7]-[0-7]$/.test(f[4]) ? (() => {
+        const r = /^([0-7])-([0-7])$/.exec(f[4]);
+        const list = r ? Array.from({ length: Math.max(0, Number(r[2]) - Number(r[1]) + 1) }, (_, i) => Number(r[1]) + i) : f[4].split(",").map(Number);
+        return [...new Set(list.map((d) => d % 7))].sort((a, b) => a - b);
+      })() : null;
+      if (days?.length) { Object.assign(form, { kind: "weekly", days }); return form; }
+      const day = n(f[2], 1, 28);
+      if (day !== null && f[4] === "*") { Object.assign(form, { kind: "monthly", day }); return form; }
+    }
+    Object.assign(form, { kind: "cron", advanced: true });
+    return form;
+  }
+
+  /** Поля окна → тело запроса ({every, first} или {cron, tz}, until, whenOffline); error — ключ словаря. */
+  function timerBodyOf(form) {
+    const out = { whenOffline: form.whenOffline === "start" ? "start" : "skip" };
+    const time = TIME_RE.exec(String(form.time ?? ""));
+    const cronAt = (rest) => (time ? { cron: `${Number(time[2])} ${Number(time[1])} ${rest}`, tz: form.tz || undefined } : null);
+    let schedule = null;
+    if (form.kind === "daily") schedule = cronAt("* * *");
+    else if (form.kind === "weekly") {
+      const days = [...new Set((form.days ?? []).map(Number).filter((d) => d >= 0 && d <= 6))].sort((a, b) => a - b);
+      if (!days.length) return { error: "timer.f.no_days" };
+      schedule = cronAt(`* * ${days.join(",")}`);
+    } else if (form.kind === "monthly") {
+      const day = Number(form.day);
+      if (!Number.isInteger(day) || day < 1 || day > 28) return { error: "timer.f.bad_day" };
+      schedule = cronAt(`${day} * *`);
+    } else if (form.kind === "every") {
+      const count = Number(form.n);
+      if (!Number.isInteger(count) || count < 1) return { error: "timer.f.bad_every" };
+      if (form.first && !TIME_RE.test(form.first)) return { error: "timer.f.bad_time" };
+      schedule = { every: `${count}${form.unit === "days" ? "d" : form.unit === "minutes" ? "m" : "h"}`, ...(form.first ? { first: form.first } : {}) };
+    } else {
+      if (!String(form.cron ?? "").trim()) return { error: "timer.f.no_cron" };
+      schedule = { cron: String(form.cron).trim(), tz: form.tz || undefined };
+    }
+    if (!schedule) return { error: "timer.f.bad_time" };
+    Object.assign(out, schedule);
+    if (form.keep === "until") {
+      const until = new Date(`${form.untilDate}T${TIME_RE.test(form.untilTime ?? "") ? form.untilTime : "23:59"}`);
+      if (!form.untilDate || Number.isNaN(until.getTime())) return { error: "timer.f.no_until" };
+      out.until = until.toISOString();
+    } else out.until = null;
+    return out;
+  }
+
+  /**
+   * Расписание по часам. Возвращает блоки часов по порядку; в блоке — запуски,
    * у каждого past (уже было) и флаг nowBefore у первого предстоящего запуска,
-   * перед которым рисуется линия «сейчас». Если всё уже было — nowAfter у последнего блока.
+   * перед которым рисуется линия «сейчас»; если этот запуск открывает час позже текущего —
+   * вместо него nowAbove у блока (линия над заголовком часа). Всё уже было — nowAfter у последнего блока.
+   * Запуски идут на сутки вперёд: блок другого дня помечен later, первый такой — newDay
+   * (перед ним — разделитель «Завтра»).
    */
   function scheduleByHour(runs, now = new Date()) {
     const t = now.getTime();
@@ -145,10 +333,20 @@
       const at = new Date(run.at);
       const past = !["upcoming", "paused"].includes(run.status);
       const item = { ...run, time: hm(at), past, nowBefore: false };
-      if (!placed && !past && at.getTime() >= t) { item.nowBefore = true; placed = true; }
       const hour = at.getHours();
+      const day = dayNumber(at);
       let block = hours[hours.length - 1];
-      if (!block || block.hour !== hour) { block = { hour, label: `${pad2(hour)}:00`, runs: [] }; hours.push(block); }
+      if (!block || block.hour !== hour || block.day !== day) {
+        const later = day !== dayNumber(now);
+        block = { hour, day, label: `${pad2(hour)}:00`, later, newDay: later && (!hours.length || hours[hours.length - 1].day !== day), nowAbove: false, runs: [] };
+        hours.push(block);
+      }
+      if (!placed && !past && at.getTime() >= t) {
+        placed = true;
+        // «Сейчас» в другом часе, чем этот запуск, и запуск первый в часе — линия над заголовком часа.
+        if (!block.runs.length && (hour !== now.getHours() || day !== dayNumber(now))) block.nowAbove = true;
+        else item.nowBefore = true;
+      }
       block.runs.push(item);
     }
     // Просроченный предстоящий запуск (обход ещё не прошёл) стоит раньше «сейчас»: линия — после него.
@@ -538,5 +736,6 @@
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
+    relWhen, exactWhen, clockOf, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

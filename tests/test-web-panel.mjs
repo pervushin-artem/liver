@@ -388,7 +388,12 @@ test("таймеры: завести, изменить, пауза, сработ
     assert.equal(created.status, 200, created.text);
     const id = created.json.timer.id;
     assert.match(id, /^t-[0-9a-f]{8}$/);
-    assert.equal(created.json.timer.scheduleText, "every hour", "язык не выбран — английский");
+    // Язык не выбран — английский; сетка от момента создания — с «from».
+    assert.match(created.json.timer.scheduleText, /^every hour(, from \d{1,2}:\d\d\s?[AP]M)?$/);
+    assert.match(created.json.timer.scheduleRaw, /^60m · \d{4}-/, "сырое расписание — для «Подробнее»");
+    assert.equal(created.json.timer.state, "on");
+    assert.equal(created.json.timer.agentName, "Дом");
+    assert.equal(created.json.timer.project, "home");
     assert.equal(created.json.timer.until, null, "бессрочный по умолчанию");
 
     const unauthorized = await call(port, "POST", "/api/agents/home-bot/timers", { body: { title: "x", every: "1h", prompt: "x" }, headers: { Cookie: s.cookie, Origin: `http://127.0.0.1:${port}` } });
@@ -411,7 +416,8 @@ test("таймеры: завести, изменить, пауза, сработ
     const state = await s.get("/api/state");
     assert.equal(state.json.agents[0].timers.total, 1);
     // Колонка «Таймеры» обзора: коротко и без текста задания — набор полей равенством.
-    assert.deepEqual(Object.keys(state.json.timers[0]).sort(), ["agent", "enabled", "id", "nextFireAt", "scheduleText", "status", "title"]);
+    assert.deepEqual(Object.keys(state.json.timers[0]).sort(), ["agent", "agentName", "enabled", "id", "nextFireAt", "scheduleText", "state", "status", "title"]);
+    assert.equal(state.json.timers[0].state, "paused");
     assert.equal(state.json.timers[0].status, "queued");
     assert.equal((await s.get("/api/timers")).json.timers.length, 1);
     // Расписание дня: сработавший вручную виден прошедшим запуском с пометкой.
@@ -421,6 +427,15 @@ test("таймеры: завести, изменить, пауза, сработ
     assert.deepEqual(manual.map((r) => r.status), ["queued"]);
     assert.ok(today.json.runs.every((r) => r.at >= today.json.dayStart && r.at < today.json.dayEnd));
     assert.ok(!today.json.runs.some((r) => "prompt" in r), "текст задания в расписание не уходит");
+
+    // Срок прошёл — «закончился» (по сроку, не по последнему итогу); «Запустить сейчас» — отказ.
+    const ended = await s.send("PATCH", `/api/timers/${id}`, { enabled: true, until: "2020-01-01T00:00:00.000Z" });
+    assert.equal(ended.status, 200, ended.text);
+    assert.equal(ended.json.timer.state, "ended");
+    const refused = await s.send("POST", `/api/timers/${id}/fire`);
+    assert.equal(refused.status, 400, refused.text);
+    assert.match(refused.json.error, /ended/);
+    assert.equal((await s.get("/api/state")).json.agents[0].timers.active, 0, "закончившийся не считается действующим");
 
     assert.equal((await s.send("DELETE", `/api/timers/${id}`)).json.deleted, id);
     assert.equal((await s.get("/api/timers")).json.timers.length, 0);
@@ -1456,5 +1471,30 @@ test("лицензии: /api/notices отдаёт хотя бы лицензию
     const res = await s.get("/api/notices");
     assert.equal(res.status, 200, res.text);
     assert.equal(res.json.notices[0].name, "Liver");
+  });
+});
+
+test("предпросмотр расписания: слова и три ближайших запуска; ошибка — словами; без входа — отказ", async () => {
+  await withPanel(async ({ port }) => {
+    const s = await login(port);
+    const daily = await s.send("POST", "/api/timers/preview", { cron: "0 9 * * 1-5", tz: "UTC" });
+    assert.equal(daily.status, 200, daily.text);
+    assert.match(daily.json.text, /^on weekdays at 9:00\sAM/);
+    assert.equal(daily.json.next.length, 3);
+    assert.equal(daily.json.error, null);
+    for (const at of daily.json.next) {
+      const d = new Date(at);
+      assert.deepEqual([d.getUTCHours(), d.getUTCMinutes()], [9, 0]);
+      assert.ok(d.getUTCDay() >= 1 && d.getUTCDay() <= 5, "только будни");
+    }
+    const first = await s.send("POST", "/api/timers/preview", { every: "2h", first: "07:00" });
+    assert.equal(new Date(first.json.next[1]) - new Date(first.json.next[0]), 2 * 3_600_000);
+    const bad = await s.send("POST", "/api/timers/preview", { cron: "61 * * * *" });
+    assert.equal(bad.status, 200);
+    assert.ok(bad.json.error && bad.json.next.length === 0, "ошибка — в ответе, не исключением");
+    const short = await s.send("POST", "/api/timers/preview", { every: "1d", until: new Date(Date.now() + 3_600_000).toISOString() });
+    assert.ok(short.json.next.length <= 1, "после срока окончания запусков нет");
+    const anonymous = await call(port, "POST", "/api/timers/preview", { body: { every: "1h" }, headers: { Origin: `http://127.0.0.1:${port}` } });
+    assert.equal(anonymous.status, 401, "без входа — отказ");
   });
 });

@@ -12,8 +12,9 @@
 // отдельной полосы внизу нет.
 // Опирается на app.js (h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
 // cardActions, chatButtons, statusBadge, sinceText, clock, ago, engineModelText, techDetails, chatTitle, localServerCode,
-// sandboxLabels, timerChips, timerAction, timerState, timerStateLabel, fmtMoment, resultPill,
-// navigate, LiverSelection), dash.js (AgentDash.cardTabs, cardLayout), chatview.js и activity.js.
+// sandboxLabels, timerChips, navigate, LiverSelection), timers.js (timerList, openTimerDialog, newTimerButton,
+// daemonDownNote — тот же список и то же окно таймера, что на страницах), dash.js (relWhen, exactWhen —
+// время словами; AgentDash.cardTabs, cardLayout), chatview.js и activity.js.
 "use strict";
 
 (() => {
@@ -261,7 +262,9 @@
       mode,
       [t("dash.col.project"), project?.name ?? row.projectName],
       [t("dash.col.last_message"), entry?.lastActivity ? ago(entry.lastActivity) : t("card.never")],
-      [t("card.fact.next_timer"), chips.length ? `${chips[0].when} ${chips[0].title}${chips.length > 1 ? ` · +${chips.length - 1}` : ""}` : t("card.no_timer")],
+      [t("card.fact.next_timer"), chips.length ? (chips.length > 1
+        ? t("card.next_timer_more", { when: relWhen(chips[0].at), title: chips[0].title, count: chips.length - 1 })
+        : t("card.next_timer", { when: relWhen(chips[0].at), title: chips[0].title })) : t("card.no_timer")],
       entry?.memoryMb ? [t("card.fact.memory"), t("card.fact.memory_mb", { mb: entry.memoryMb })] : null,
       pc ? [t("card.fact.computer"), `${t("card.fact.computer_on", { since: clock(pc.since) })}${pc.task ? ` · ${pc.task}` : ""}`] : null,
     ].filter(Boolean);
@@ -402,32 +405,16 @@
       if (sel.agent === id) panels.timers.replaceChildren(h("div", { class: "callout danger" }, error.message));
     } finally { timersBusy = false; }
   }
+  // Тот же список, что на страницах «Таймеры» и агента (timerList, всегда карточками), и то же
+  // окно таймера: «Новый таймер» и «Изменить» открываются здесь, без перехода на страницу агента.
   function paintTimers(row) {
     const redraw = () => loadTimers(rowOf(row.id) ?? row, true);
-    const act = (method, path, body, done) => timerAction(method, path, body, done, redraw);
     const list = timers?.timers ?? [];
-    // Порядок и метка срока — те же, что у колонки «Таймеры» в таблице (timerChips).
-    const chips = new Map(timerChips(list, row.timerAgent).map((c, i) => [c.id, { ...c, order: i }]));
-    const sorted = [...list].sort((a, b) => (chips.get(a.id)?.order ?? 99) - (chips.get(b.id)?.order ?? 99));
-    const toPage = () => navigate(`/agent/${row.id}?focus=agent-timers`);
+    const alive = timers?.daemon?.alive !== false;
     panels.timers.replaceChildren(...[
-      timers && !timers.daemon?.alive ? h("div", { class: "callout danger" }, t("timer.daemon_down_card")) : null,
-      sorted.length ? h("ul", { class: "ac-timer-list" }, sorted.map((tm) => {
-        const chip = chips.get(tm.id);
-        const code = timerState(tm);
-        return h("li", { class: "ac-timer" },
-          h("div", { class: "ac-timer-main" },
-            h("span", { class: `tm${!tm.enabled ? " p" : ""}${tm.lastResult?.status === "failed" ? " f" : ""}` },
-              h("span", { class: "t" }, chip?.when ?? "—"), h("span", { class: "n", title: tm.title }, tm.title)),
-            code !== "on" ? h("span", { class: "pill" }, timerStateLabel(code)) : null),
-          h("div", { class: "hint" }, tm.scheduleText, code === "on" && tm.nextFireAt ? ` · ${t("card.timer_next", { when: fmtMoment(tm.nextFireAt) })}` : ""),
-          h("div", { class: "ac-timer-last" }, resultPill(tm.lastResult)),
-          h("div", { class: "ac-timer-acts" },
-            h("button", { type: "button", class: "small", onclick: () => act("POST", `/api/timers/${tm.id}/fire`, undefined, t("timer.fired")) }, t("timer.fire")),
-            h("button", { type: "button", class: "small", onclick: () => act("PATCH", `/api/timers/${tm.id}`, { enabled: !tm.enabled }, tm.enabled ? t("timer.paused_done") : t("timer.resumed")) }, tm.enabled ? t("timer.pause") : t("timer.resume"))));
-      })) : h("p", { class: "hint" }, t("timer.none")),
-      h("div", { class: "actions" }, h("button", { type: "button", class: "small primary", onclick: toPage }, t("timer.new")),
-        h("button", { type: "button", class: "small ghost", onclick: toPage }, t("card.timers_edit"))),
+      timers && !alive ? daemonDownNote("timer.daemon_down_card") : null,
+      list.length ? timerList(list, { compact: true, daemonAlive: alive, redraw }) : h("p", { class: "hint" }, t("timer.none")),
+      h("div", { class: "actions" }, newTimerButton(() => openTimerDialog({ agentId: row.id, onDone: redraw }), { small: true })),
     ].filter(Boolean));
   }
 
@@ -475,7 +462,7 @@
       h("p", { class: "hint ac-hist-hint" }, t("card.history_hint")),
       history.error ? h("div", { class: "callout danger" }, history.error) : null,
       list.length ? h("ol", { class: "ac-hist-list" }, list.map((e) => h("li", { class: `ac-hist${e.tone ? ` ${e.tone}` : ""}`, "data-kind": e.kind },
-        h("time", { class: "ac-hist-time", datetime: e.time, title: fmtMoment(e.time) }, clock(e.time)),
+        h("time", { class: "ac-hist-time", datetime: e.time, title: exactWhen(e.time) }, clock(e.time)),
         h("div", { class: "ac-hist-main" }, h("div", { class: "ac-hist-text" }, e.text), e.detail ? h("div", { class: "ac-hist-detail" }, e.detail) : null))))
         : history.loaded ? h("p", { class: "hint" }, t("card.history_empty")) : null,
       history.more && row ? h("div", { class: "actions" }, h("button", { type: "button", class: "small", "data-act": "history-more",

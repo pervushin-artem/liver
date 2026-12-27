@@ -42,12 +42,12 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
-    "терминал и словарь, вычисления — до кода страницы; разговоры, лента, карточка агента и ящик «Работа агента» — после app.js, на чьих api/h/t они стоят");
-  const app = read("web-panel/public/app.js");
-  for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES"]) {
+  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
+    "терминал и словарь, вычисления — до кода страницы; таймеры, разговоры, лента, карточка агента и ящик «Работа агента» — после app.js, на чьих api/h/t они стоят");
+  const page = read("web-panel/public/app.js") + read("web-panel/public/timers.js");
+  for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES", "relWhen", "timerActions", "lastRunLine", "timerFormOf", "timerBodyOf"]) {
     assert.ok(name in dash, `dash.js не отдаёт ${name}`);
-    assert.match(app, new RegExp(`\\b${name}\\b`));
+    assert.match(page, new RegExp(`\\b${name}\\b`));
   }
 });
 
@@ -168,13 +168,14 @@ test("колонка таймеров: действующие по сроку, �
     { id: "t-1", agent: "a", title: "поздний", enabled: true, nextFireAt: at(31, 18, 0) },
     { id: "t-2", agent: "a", title: "пауза", enabled: false, nextFireAt: at(31, 9, 0) },
     { id: "t-3", agent: "a", title: "ранний", enabled: true, nextFireAt: at(31, 15, 5), status: "failed" },
-    { id: "t-4", agent: "a", title: "кончился", enabled: true, nextFireAt: at(31, 10, 0), status: "finished" },
+    { id: "t-4", agent: "a", title: "кончился", enabled: true, nextFireAt: at(31, 10, 0), status: "finished", state: "ended" },
     { id: "t-5", agent: "b", title: "чужой", enabled: true, nextFireAt: at(31, 11, 0) },
     { id: "t-6", agent: "a", title: "завтра", enabled: true, nextFireAt: at(32, 9, 0) },
   ];
   const chips = dash.timerChips(timers, "a", now);
   assert.deepEqual(chips.map((c) => `${c.when} ${c.title}${c.paused ? " p" : ""}${c.failed ? " f" : ""}`),
-    ["15:05 ранний f", "18:00 поздний", "вс 09:00 завтра", "09:00 пауза p"]);
+    ["15:05 ранний f", "18:00 поздний", "завтра 09:00 завтра", "09:00 пауза p"]);
+  assert.equal(chips[0].at, at(31, 15, 5), "точный срок — для «сегодня в 15:05» в карточке");
   assert.equal(dash.shortWhen(at(20, 9, 0), now), "20.10");
   assert.equal(dash.shortWhen("не дата", now), "—");
 });
@@ -191,8 +192,11 @@ test("расписание дня: блоки по часам, линия «се
     { at: at(23, 30), status: "upcoming", title: "f" },
   ];
   const hours = dash.scheduleByHour(runs, now);
-  assert.deepEqual([...hours].map((b) => `${b.label}:${b.runs.map((r) => `${r.title}${r.past ? "-" : "+"}${r.nowBefore ? "|" : ""}`).join(",")}`),
-    ["09:00:a-,b-", "14:00:c-", "15:00:d+|,e+", "23:00:f+"]);
+  const shape = (list) => [...list].map((b) => `${b.nowAbove ? "|" : ""}${b.label}:${b.runs.map((r) => `${r.title}${r.past ? "-" : "+"}${r.nowBefore ? "|" : ""}`).join(",")}`);
+  // Сейчас 14:58, первый предстоящий — в 15:00: линия над заголовком «15:00», а не под ним.
+  assert.deepEqual(shape(hours), ["09:00:a-,b-", "14:00:c-", "|15:00:d+,e+", "23:00:f+"]);
+  // Предстоящий в том же часе — линия перед ним, внутри часа.
+  assert.deepEqual(shape(dash.scheduleByHour([...runs.slice(0, 3), { at: at(14, 59), status: "upcoming", title: "g" }], now)), ["09:00:a-,b-", "14:00:c-,g+|"]);
   assert.ok(!hours.some((b) => b.nowAfter));
   // Всё уже было — линия после последнего блока.
   const done = dash.scheduleByHour(runs.slice(0, 3), now);
@@ -625,7 +629,9 @@ test("карточка агента читает общий выбор, не д�
   assert.match(code, /onclick: \(\) => window\.LiverDock\?\.expand\("activity"\) \}, t\(layoutNow\(\)\.mode === "sheet" \? "card\.now_work" : "card\.now_below"\)/);
   assert.match(code, /\.\.\.cardActions\(entry, row\.disabled\)/);
   assert.match(code, /noticeBlock\(item, row\)[\s\S]*fixButton\(item, row\)|fixButton\(item, row\)[\s\S]*noticeBlock\(item, row\)/, "плашка решения — тем же «Что делать»");
-  assert.match(code, /timerAction\(method, path, body, done, redraw\)/, "кнопки таймеров — те же, что в таблице таймеров");
+  assert.match(code, /timerList\(list, \{ compact: true, daemonAlive: alive, redraw \}\)/, "список таймеров — тот же, что на страницах");
+  assert.match(code, /openTimerDialog\(\{ agentId: row\.id, onDone: redraw \}\)/, "и то же окно таймера, прямо в карточке");
+  assert.doesNotMatch(code, /card\.timers_edit/, "без перехода на страницу агента");
 });
 
 test("обзор: проект — карточка-раздел с папкой и счётчиками, его агенты — строки внутри", () => {
@@ -807,4 +813,135 @@ test("«Подробнее» карточки не схлопывается пр
     assert.doesNotMatch(dict["account.connected_plan"], /^·/, `${lang}: строка мастера начинается с «·»`);
     assert.match(dict["account.header_plan"], /\{plan\}/);
   }
+});
+
+// --- Таймеры: время словами, метки, действия, последний запуск, окно ------------------------
+
+test("время словами: сегодня, завтра, вчера, день недели, дата; в en — свои слова", () => {
+  const now = new Date(2026, 9, 28, 14, 0); // среда
+  const at = (d, h, m) => new Date(2026, 9, d, h, m).toISOString();
+  assert.equal(dash.relWhen(at(28, 9, 5), now), "сегодня в 9:05");
+  assert.equal(dash.relWhen(at(29, 9, 0), now), "завтра в 9:00");
+  assert.equal(dash.relWhen(at(27, 23, 31), now), "вчера в 23:31");
+  assert.equal(dash.relWhen(at(30, 18, 0), now), "в пятницу в 18:00", "до недели вперёд — днём недели");
+  assert.equal(dash.relWhen(at(31, 18, 0), now), "в субботу в 18:00");
+  assert.match(dash.relWhen(at(10, 8, 0), now), /^10 окт\.? в 8:00$/, "дальше — датой");
+  assert.match(dash.relWhen(new Date(2027, 0, 3, 8, 0).toISOString(), now), /2027/, "другой год — с годом");
+  assert.equal(dash.relWhen("не дата", now), "—");
+  assert.match(dash.exactWhen(at(28, 9, 5)), /2026/, "подсказка — точный момент");
+  try {
+    dash.setTranslator(translator("en"));
+    assert.equal(dash.relWhen(at(29, 9, 0), now), "tomorrow at 9:00\u00a0AM");
+    assert.equal(dash.relWhen(at(30, 18, 0), now), "Friday at 6:00\u00a0PM");
+  } finally { dash.setTranslator(translator("ru")); }
+});
+
+test("таймер: метка и действия по состоянию — закончившийся не «запускают», выключенного агента открывают", () => {
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  const cases = [
+    [{ state: "ended" }, "ended", "ended", { primary: "extend", menu: ["delete"] }],
+    [{ state: "paused" }, "paused", "paused", { primary: "resume", menu: ["fire_once", "edit", "delete"] }],
+    [{ state: "agent_gone" }, "agent_gone", "failed", { primary: "delete", menu: [] }],
+    [{ state: "agent_off" }, "agent_off", "active", { primary: "open_agent", menu: ["edit", "delete"] }],
+    [{ state: "on", lastRun: { status: "failed", detailKey: "timer.detail.bad_schedule" } }, "failed", "failed", { primary: "fix_schedule", menu: ["pause", "edit", "delete"] }],
+    [{ state: "on", lastRun: { status: "failed" } }, "failed", "failed", { primary: "fire", menu: ["pause", "edit", "delete"] }],
+    [{ state: "on", lastRun: { status: "queued" } }, "queued", "active", { primary: "fire", menu: ["pause", "edit", "delete"] }],
+    [{ state: "on", lastRun: { status: "delivered" } }, "on", "active", { primary: "fire", menu: ["pause", "edit", "delete"] }],
+    // Закончился, а потом его «запустили»: последний итог delivered, но таймер всё равно закончился.
+    [{ state: "ended", lastResult: { status: "delivered" }, lastRun: { status: "delivered" } }, "ended", "ended", { primary: "extend", menu: ["delete"] }],
+  ];
+  for (const [tm, badge, group, actions] of cases) {
+    assert.equal(dash.timerBadge(tm), badge, JSON.stringify(tm));
+    assert.equal(dash.timerGroup(tm), group, JSON.stringify(tm));
+    assert.deepEqual(plain(dash.timerActions(tm)), actions, JSON.stringify(tm));
+  }
+  for (const lang of ["ru", "en"]) {
+    const tr = translator(lang);
+    for (const [tm] of cases) {
+      assert.ok(tr.has(`timer.badge.${dash.timerBadge(tm)}`), `${lang}: метка ${dash.timerBadge(tm)}`);
+      for (const id of [dash.timerActions(tm).primary, ...dash.timerActions(tm).menu]) assert.ok(tr.has(["edit", "delete"].includes(id) ? `common.${id}` : `timer.${id}`), `${lang}: действие ${id}`);
+    }
+  }
+  const list = [
+    { title: "б", state: "ended" }, { title: "в", state: "paused" }, { title: "г", state: "on", nextFireAt: "2026-10-28T18:00:00Z" },
+    { title: "д", state: "on", nextFireAt: "2026-10-28T09:00:00Z" }, { title: "е", state: "agent_gone" },
+  ];
+  assert.deepEqual([...dash.sortTimers(list)].map((x) => x.title), ["д", "г", "е", "в", "б"], "действующие по сроку, ошибка, пауза, закончившиеся");
+  assert.deepEqual({ ...dash.timerCounts(list) }, { all: 5, active: 2, paused: 1, ended: 1, failed: 1 });
+});
+
+test("последний запуск — одной строкой: значок, когда и причина; «закончился» запуском не считается", () => {
+  const now = new Date(2026, 9, 28, 14, 0);
+  const at = (d, h, m) => new Date(2026, 9, d, h, m).toISOString();
+  const line = (r) => ({ ...dash.lastRunLine(r, now) });
+  assert.deepEqual(line(null), { cls: "none", text: "ещё не запускался" });
+  assert.deepEqual(line({ status: "finished", at: at(28, 9, 0) }), { cls: "none", text: "ещё не запускался" });
+  assert.deepEqual(line({ status: "delivered", at: at(27, 23, 31) }), { cls: "ok", text: "✓ вчера в 23:31 — передано агенту" });
+  assert.deepEqual(line({ status: "queued", at: at(28, 13, 50), detail: "агент спит — панель будит его" }), { cls: "wait", text: "⏳ ждёт агента с 13:50: агент спит — панель будит его" });
+  assert.deepEqual(line({ status: "skipped", at: at(28, 9, 0), detail: "агент был выключен" }), { cls: "warn", text: "⚠ сегодня в 9:00 — пропущен: агент был выключен" });
+  assert.deepEqual(line({ status: "failed", at: at(28, 9, 0) }), { cls: "bad", text: "✕ сегодня в 9:00 — не сработал" });
+});
+
+test("окно таймера: поля ↔ расписание туда и обратно; ошибки — ключами словаря", () => {
+  const form = (timer) => ({ ...dash.timerFormOf(timer, { localZone: "Europe/Moscow" }) });
+  const body = (f) => ({ ...dash.timerBodyOf({ ...form(null), ...f }) });
+  const fresh = form(null);
+  assert.equal(fresh.kind, "daily");
+  assert.equal(fresh.whenOffline, "skip", "по умолчанию — пропустить, если агент выключен");
+  const round = [
+    [{ kind: "daily", time: "09:00" }, { cron: "0 9 * * *" }],
+    [{ kind: "weekly", time: "08:30", days: [5, 1, 3] }, { cron: "30 8 * * 1,3,5" }],
+    [{ kind: "monthly", time: "10:15", day: 5 }, { cron: "15 10 5 * *" }],
+    [{ kind: "every", n: 90, unit: "minutes" }, { every: "90m" }],
+    [{ kind: "every", n: 2, unit: "hours", first: "07:00" }, { every: "2h", first: "07:00" }],
+    [{ kind: "cron", cron: "*/15 9-18 * * 1-5", tz: "UTC" }, { cron: "*/15 9-18 * * 1-5", tz: "UTC" }],
+  ];
+  for (const [fields, schedule] of round) {
+    const b = body(fields);
+    assert.equal(b.error, undefined, JSON.stringify(fields));
+    for (const [k, v] of Object.entries(schedule)) assert.equal(b[k], v, `${JSON.stringify(fields)}: ${k}`);
+    assert.equal(b.until, null);
+    assert.equal(b.whenOffline, "skip");
+  }
+  // Сохранённое расписание открывается теми же полями.
+  assert.deepEqual([form({ schedule: { kind: "cron", expression: "30 8 * * 1-5", timeZone: "Europe/Moscow" } })].map((f) => [f.kind, f.time, f.days.join(","), f.advanced]), [["weekly", "08:30", "1,2,3,4,5", false]]);
+  assert.equal(form({ schedule: { kind: "cron", expression: "0 9 5 * *" } }).kind, "monthly");
+  assert.equal(form({ schedule: { kind: "cron", expression: "0 9 * * *", timeZone: "UTC" } }).advanced, true, "чужой пояс — «Дополнительно» раскрыто");
+  assert.equal(form({ schedule: { kind: "cron", expression: "*/15 9-18 * * 1-5" } }).kind, "cron", "сложное — своим выражением");
+  const iv = form({ schedule: { kind: "interval", everyMinutes: 120, anchor: new Date(2026, 9, 28, 7, 0).toISOString() }, whenOffline: "start" });
+  assert.deepEqual([iv.kind, iv.n, iv.unit, iv.first, iv.whenOffline], ["every", 2, "hours", "07:00", "start"]);
+  const until = form({ schedule: { kind: "cron", expression: "0 9 * * *" }, until: new Date(2026, 11, 31, 23, 59).toISOString() });
+  assert.deepEqual([until.keep, until.untilDate, until.untilTime], ["until", "2026-12-31", "23:59"]);
+  assert.equal(body({ keep: "until", untilDate: "2026-12-31", untilTime: "23:59" }).until, new Date(2026, 11, 31, 23, 59).toISOString());
+  // Ошибки — ключами словаря, они есть на обоих языках.
+  const errors = [body({ kind: "weekly", days: [] }), body({ kind: "monthly", day: 31 }), body({ kind: "every", n: 0 }), body({ kind: "daily", time: "" }), body({ kind: "cron", cron: " " }), body({ keep: "until", untilDate: "" })].map((b) => b.error);
+  assert.deepEqual(errors, ["timer.f.no_days", "timer.f.bad_day", "timer.f.bad_every", "timer.f.bad_time", "timer.f.no_cron", "timer.f.no_until"]);
+  for (const lang of ["ru", "en"]) for (const key of errors) assert.ok(translator(lang).has(key), `${lang}: ${key}`);
+});
+
+test("расписание на сутки вперёд: завтрашние часы помечены, перед первым — разделитель «Завтра»", () => {
+  const now = new Date(2026, 9, 28, 22, 10);
+  const runs = [
+    { at: new Date(2026, 9, 28, 23, 0).toISOString(), status: "upcoming", title: "a" },
+    { at: new Date(2026, 9, 29, 0, 30).toISOString(), status: "upcoming", title: "b" },
+    { at: new Date(2026, 9, 29, 9, 0).toISOString(), status: "upcoming", title: "c" },
+  ];
+  const blocks = dash.scheduleByHour(runs, now);
+  assert.deepEqual([...blocks].map((b) => `${b.label}${b.later ? " later" : ""}${b.newDay ? " new" : ""}`), ["23:00", "00:00 later new", "09:00 later"]);
+});
+
+test("страница «Таймеры»: одно окно таймера со всех трёх мест, тексты пользователя — только текстом", () => {
+  const timers = read("web-panel/public/timers.js").replace(/\/\/.*$/gm, "");
+  const app = read("web-panel/public/app.js").replace(/\/\/.*$/gm, "");
+  // Создают и меняют таймер только через openTimerDialog: на странице «Таймеры», агента, в «Расписании» и в карточке.
+  assert.match(timers, /function viewTimers\(\)[\s\S]*?openTimerDialog\(/);
+  assert.match(timers, /function timersCard\(agent\)[\s\S]*?openTimerDialog\(\{ agentId: agent\.id/);
+  assert.match(timers, /function viewSchedule\(\)[\s\S]*?openTimerById\(run\.timerId\)/);
+  assert.doesNotMatch(app, /function (timerForm|timerRows|viewTimers|viewSchedule)\b/, "прежние формы удалены");
+  // Название и задание пишут люди и агенты: на страницу — только через h() (текстовые узлы), без innerHTML.
+  assert.doesNotMatch(timers, /innerHTML|insertAdjacentHTML|outerHTML/);
+  // Окно спрашивает код защиты, когда таймер даёт агенту работу, — как прежде.
+  assert.match(timers, /guard\.instruct_code_prompt/);
+  // Подробности (номер, сырое расписание, пояс) — под «Подробнее», не в строке.
+  assert.match(timers, /class: "tmr-more", role: "region", hidden: true/);
 });

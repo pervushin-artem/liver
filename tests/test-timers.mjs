@@ -15,7 +15,7 @@ import {
   addTimer, computeNext, deleteTimer, fireNow, inboxDir, listStartRequests, listTimers, listenerFile, loadTimers,
   markDelivered, parseEvery, readHistory, readInbox, chatsOfEvents, signEvent, staleEvents, tick, timersFile, updateTimer,
   verifyEvent, writePanelState, agentKey, DELIVERY_GIVE_UP_MS, failPending, dayRuns, readDayRuns, localDay,
-  beatFresh, claimDaemon, daemonFile, readDaemon, readListener, stopDaemon,
+  beatFresh, claimDaemon, daemonFile, readDaemon, readListener, stopDaemon, timerEnded,
 } from "../console-core/timers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -141,7 +141,7 @@ test("агент не запущен: skip — видно «пропущено»
     assert.deepEqual(summary.fired, [start.id]);
     const stored = Object.fromEntries(loadTimers(s.env).timers.map((t) => [t.id, t]));
     assert.equal(stored[skip.id].lastResult.status, "skipped");
-    assert.equal(stored[skip.id].lastResult.detail, "агент не запущен");
+    assert.equal(stored[skip.id].lastResult.detail, "агент был выключен");
     assert.equal(readInbox("mail", s.env).length, 0);
     assert.equal(stored[start.id].lastResult.status, "queued");
     assert.deepEqual(listStartRequests(s.env).map((r) => r.agent), ["other"]);
@@ -153,7 +153,7 @@ test("агент не запущен: skip — видно «пропущено»
     // Выключенный в реестре — не поднимается и не будится.
     const off = addTimer(hourly("off"), { env: s.env, caller: OPERATOR, now: T0 });
     tick({ env: s.env, now: at(minutes(125)) });
-    assert.equal(loadTimers(s.env).timers.find((t) => t.id === off.id).lastResult.detail, "агент выключен в реестре");
+    assert.equal(loadTimers(s.env).timers.find((t) => t.id === off.id).lastResult.detail, "агент выключен на своей странице");
   } finally { s.done(); }
 });
 
@@ -274,11 +274,11 @@ test("недоставленное не копится: второе сраба�
     tick({ env: s.env, now: at(minutes(20)) });
     assert.equal(readInbox("mail", s.env).length, 1, "пока прошлое не доставлено, новое не ставится");
     assert.equal(loadTimers(s.env).timers[0].lastResult.eventId, firstEvent, "«в очереди» прошлого не затёрто");
-    assert.equal(readHistory("mail", { env: s.env })[0].detail, "прошлое срабатывание ещё не доставлено");
+    assert.equal(readHistory("mail", { env: s.env })[0].detail, "прошлый запуск ещё не дошёл до агента");
     tick({ env: s.env, now: at(minutes(10) + DELIVERY_GIVE_UP_MS + 1) });
     const stored = loadTimers(s.env).timers[0];
     assert.equal(stored.lastResult.status, "failed");
-    assert.match(stored.lastResult.detail, /не доставлено за 30 мин/);
+    assert.match(stored.lastResult.detail, /не дошёл до агента за 30 мин/);
     assert.equal(readInbox("mail", s.env).filter((e) => e.id === firstEvent).length, 0, "протухшее убрано");
     assert.ok(timer.id);
   } finally { s.done(); }
@@ -404,7 +404,7 @@ test("сессия без слушателя: событие отдаётся к
     writeFileSync(join(s.env.AGENT_CONSOLE_CLAUDE_CHANNELS, "mail", "bot.pid"), String(process.pid));
     const timer = addTimer(hourly(), { env: s.env, caller: OPERATOR, now: T0 });
     tick({ env: s.env, now: at(minutes(61)) });
-    assert.match(loadTimers(s.env).timers[0].lastResult.detail, /без слушателя/);
+    assert.match(loadTimers(s.env).timers[0].lastResult.detail, /запущен до обновления/);
     const stale = staleEvents({ env: s.env, now: at(minutes(63)) });
     assert.equal(stale.length, 1);
     assert.equal(stale[0].agent, "mail");
@@ -587,7 +587,7 @@ test("запуски за день: прошедшие — по истории �
     { id: "t-a", agent: "mail", title: "Почта", enabled: true, schedule: { kind: "interval", everyMinutes: 240, anchor: "2026-10-31T01:00:00.000Z" }, nextFireAt: "2026-10-31T17:00:00.000Z" },
     { id: "t-p", agent: "mail", title: "На паузе", enabled: false, schedule: { kind: "interval", everyMinutes: 360, anchor: "2026-10-31T00:00:00.000Z" }, nextFireAt: "2026-10-31T06:00:00.000Z" },
     { id: "t-u", agent: "other", title: "До вечера", enabled: true, until: "2026-10-31T19:00:00.000Z", schedule: { kind: "interval", everyMinutes: 120, anchor: "2026-10-31T00:00:00.000Z" }, nextFireAt: "2026-10-31T16:00:00.000Z" },
-    { id: "t-f", agent: "other", title: "Закончился", enabled: true, lastResult: { status: "finished" }, schedule: { kind: "interval", everyMinutes: 60 }, nextFireAt: "2026-10-31T16:00:00.000Z" },
+    { id: "t-f", agent: "other", title: "Закончился", enabled: true, until: "2026-10-31T02:00:00.000Z", lastResult: { status: "finished" }, schedule: { kind: "interval", everyMinutes: 60 }, nextFireAt: "2026-10-31T16:00:00.000Z" },
   ];
   const history = {
     mail: [
@@ -698,4 +698,62 @@ test("агент завёл бессрочный таймер — спокойн
   assert.equal(foreverHint({ id: "t-1", until: null }, { kind: "operator" }), "");
   const guide = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "console-core", "agent-guide.md"), "utf8");
   assert.equal((guide.match(/для временной задачи/g) ?? []).length, 2, "памятка Claude и Codex — одной строкой про срок, без крайностей");
+});
+
+// --- закончившийся таймер ------------------------------------------------------------------
+
+test("закончился — по сроку until, а не по последнему итогу: «запустили» после конца — всё равно закончился", () => {
+  const now = new Date("2026-10-31T12:00:00.000Z");
+  assert.equal(timerEnded({ until: "2026-10-31T11:00:00.000Z", nextFireAt: "2026-10-31T13:00:00.000Z" }, now), true, "срок прошёл");
+  assert.equal(timerEnded({ until: "2026-10-31T12:30:00.000Z", nextFireAt: "2026-10-31T13:00:00.000Z" }, now), true, "следующий запуск — уже после срока");
+  assert.equal(timerEnded({ until: "2026-10-31T14:00:00.000Z", nextFireAt: "2026-10-31T13:00:00.000Z" }, now), false);
+  assert.equal(timerEnded({ nextFireAt: "2026-10-31T13:00:00.000Z", lastResult: { status: "finished" } }, now), false, "без срока не кончается");
+  // Ошибка, которую чинит этот признак: lastResult «delivered» после конца срока.
+  assert.equal(timerEnded({ until: "2026-10-31T11:00:00.000Z", lastResult: { status: "delivered" } }, now), true);
+});
+
+test("«Запустить сейчас» у закончившегося — отказ с понятной причиной; продлённый — запускается", () => {
+  const s = sandbox();
+  try {
+    fakeListening(s.env, "mail");
+    const timer = addTimer(hourly("mail", { until: at(minutes(90)).toISOString() }), { env: s.env, caller: OPERATOR, now: T0 });
+    const late = at(minutes(120));
+    tick({ env: s.env, now: late });
+    assert.equal(timerEnded(loadTimers(s.env).timers[0], late), true);
+    // Прошлый запуск доставлен — иначе новый не встанет (недоставленное не копится).
+    markDelivered("mail", readInbox("mail", s.env).map((e) => e.id), { env: s.env, now: late });
+    const before = readInbox("mail", s.env).length;
+    const result = JSON.stringify(loadTimers(s.env).timers[0].lastResult);
+    assert.throws(() => fireNow(timer.id, { env: s.env, caller: OPERATOR, now: late }), (e) => e.key === "timer.error.ended" && /закончился/.test(e.message));
+    assert.equal(readInbox("mail", s.env).length, before, "событие не поставлено");
+    assert.equal(JSON.stringify(loadTimers(s.env).timers[0].lastResult), result, "итог не переписан");
+    updateTimer(timer.id, { until: at(minutes(600)).toISOString() }, { env: s.env, caller: OPERATOR, now: late });
+    assert.equal(timerEnded(loadTimers(s.env).timers[0], late), false, "продлили — снова работает");
+    fireNow(timer.id, { env: s.env, caller: OPERATOR, now: late });
+    assert.equal(readInbox("mail", s.env).length, before + 1);
+  } finally { s.done(); }
+});
+
+test("пустое название — начало задания, и при создании, и при изменении", () => {
+  const s = sandbox();
+  try {
+    const timer = addTimer(hourly("mail", { title: "" }), { env: s.env, caller: OPERATOR, now: T0 });
+    assert.equal(timer.title, "Проверь почту и доложи");
+    const changed = updateTimer(timer.id, { title: "  ", prompt: "Собери новости за утро" }, { env: s.env, caller: OPERATOR, now: T0 });
+    assert.equal(changed.title, "Собери новости за утро");
+  } finally { s.done(); }
+});
+
+test("запуски на сутки вперёд: horizonMs продлевает предстоящие за полночь; закончившиеся — не предстоят", () => {
+  const day = { start: new Date("2026-10-31T00:00:00.000Z"), end: new Date("2026-11-01T00:00:00.000Z") };
+  const now = new Date("2026-10-31T22:00:00.000Z");
+  const timers = [
+    { id: "t-n", agent: "mail", title: "Ночной", enabled: true, schedule: { kind: "interval", everyMinutes: 180, anchor: "2026-10-31T00:00:00.000Z" }, nextFireAt: "2026-11-01T00:00:00.000Z" },
+    { id: "t-e", agent: "mail", title: "Кончился", enabled: true, until: "2026-10-31T20:00:00.000Z", schedule: { kind: "interval", everyMinutes: 60 }, nextFireAt: "2026-10-31T23:00:00.000Z" },
+  ];
+  const short = dayRuns(timers, {}, { now, day });
+  assert.deepEqual(short.runs.map((r) => r.at), [], "до полуночи — ничего");
+  const ahead = dayRuns(timers, {}, { now, day, horizonMs: 24 * 3_600_000 });
+  assert.deepEqual(ahead.runs.map((r) => `${r.timerId} ${r.at.slice(5, 16)}`),
+    ["t-n 11-01T00:00", "t-n 11-01T03:00", "t-n 11-01T06:00", "t-n 11-01T09:00", "t-n 11-01T12:00", "t-n 11-01T15:00", "t-n 11-01T18:00", "t-n 11-01T21:00"]);
 });
