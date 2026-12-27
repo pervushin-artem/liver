@@ -14,7 +14,7 @@
 //
 // Протокол MCP — вручную, как у chat-mcp.mjs. STDOUT — только протокол.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -33,10 +33,14 @@ mkdirSync(DIR, { recursive: true });
 
 const readNumber = (path) => { try { const n = Number(readFileSync(path, "utf8").trim()); return Number.isFinite(n) ? n : null; } catch { return null; } };
 const ownerSeq = () => readNumber(SEQ) ?? 0;
+// Когда владелец последний раз написал: плагин переписывает owner-seq с каждым его сообщением.
+const ownerWroteAt = () => { try { return statSync(SEQ).mtimeMs; } catch { return null; } };
 
 const fake = process.env.AGENT_CONSOLE_TEST === "1" && process.env.COMPUTER_DRIVER ? JSON.parse(process.env.COMPUTER_DRIVER) : null;
 // Аренда — общая с другими агентами панели: компьютер один (console-core/computer-lease.mjs).
-const computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}), lease: computerLease() });
+const computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}), lease: computerLease(), ownerAt: ownerWroteAt,
+  // Владелец забрал управление во время резерва (computer_reserve), без вызова агента.
+  onStopped: () => writeFileSync(STOP, String(ownerSeq())) });
 // Конец сессии — зажатые агентом клавиши отпустить (close); сигнал — тоже конец, а не обрыв.
 process.on("exit", () => computer.close());
 for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(signal, () => process.exit(0));

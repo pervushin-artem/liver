@@ -92,11 +92,15 @@ if (process.env.CHAT_OWNER_TOOLS === "1") {
 // Перед каждым действием роутер ещё раз подтверждает по каналу (computer_gate), а само
 // действие выполняется здесь: снимки экрана не гоняются через канал.
 let computer = null;
+// Когда агент получил последнее сообщение владельца (по ответу роутера на computer_gate).
+let ownerAt = null;
 if (process.env.CHAT_COMPUTER_TOOLS === "1") {
   TOOLS.push(...COMPUTER_TOOL_DEFS);
   const fake = process.env.AGENT_CONSOLE_TEST === "1" && process.env.CHAT_COMPUTER_DRIVER ? JSON.parse(process.env.CHAT_COMPUTER_DRIVER) : null;
   // Аренда — общая с другими агентами панели: компьютер один (console-core/computer-lease.mjs).
-  computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}), lease: computerLease() });
+  computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}), lease: computerLease(), ownerAt: () => ownerAt,
+    // Владелец забрал управление во время резерва (computer_reserve): роутер закрывает компьютер.
+    onStopped: () => ask("computer_stopped", {}) });
   // Конец сессии — зажатые агентом клавиши отпустить (close); сигнал — тоже конец, а не обрыв.
   process.on("exit", () => computer.close());
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(signal, () => process.exit(0));
@@ -174,6 +178,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       let result;
       try {
         if (gate.error) throw new Error(gate.error);
+        if (Number.isFinite(gate.ownerAt)) ownerAt = gate.ownerAt;
         if (gate.text === "fresh") await computer.resume();
         result = await computer.call(name, msg.params?.arguments ?? {});
       } catch (error) {

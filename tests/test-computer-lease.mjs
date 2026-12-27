@@ -4,7 +4,7 @@
 // computer_status; двое одновременно не выигрывают; MCP-сервер Claude и инструменты моста
 // Codex делят одну аренду. Всё — во временном каталоге консоли и с поддельным драйвером.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,15 +12,18 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
-import { createComputer, processDriver } from "../claude-router/computer.mjs";
+import { createComputer, ownerGuard, ownerIdleReader, processDriver } from "../claude-router/computer.mjs";
 import { createComputerTools } from "../codex-bridge/computer-tools.mjs";
 import { takeApprovedAccess } from "../codex-bridge/child-env.mjs";
-import { LEASE_IDLE_MS, cleanTask, computerLease, createLease, leaseFile, readLeaseFile } from "../console-core/computer-lease.mjs";
+import { LEASE_IDLE_MS, OWNER_FALLBACK_MS, OWNER_IDLE_MS, cleanTask, computerLease, createLease, leaseFile, readLeaseFile } from "../console-core/computer-lease.mjs";
 import { formatPrompt, listStartRequests, readInbox, writePanelState } from "../console-core/timers.mjs";
 import { computerForPage } from "../web-panel/server.mjs";
+import { computerStatus } from "../console-core/computer-status.mjs";
 
 const SERVER = fileURLToPath(new URL("../claude-router/computer-mcp.mjs", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));
+const STATUS_CLI = fileURLToPath(new URL("../console-core/computer-status.mjs", import.meta.url));
+const statusCli = (env, agent, ...extra) => spawnSync(process.execPath, [STATUS_CLI, "--home", env.AGENT_CONSOLE_HOME, "--agent", agent, ...extra], { encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_HOME: "" } });
 const LEASE_MODULE = pathToFileURL(fileURLToPath(new URL("../console-core/computer-lease.mjs", import.meta.url))).href;
 const T0 = Date.parse("2026-12-27T10:00:00.000Z");
 
@@ -168,15 +171,17 @@ test("простой и смерть держателя: аренда ничья
   } finally { done(); }
 });
 
-test("createComputer: занято — отказ до драйвера; владелец забрал управление и computer_done — аренда отдана", async () => {
+test("createComputer: занято — отказ до драйвера; Ctrl+Esc — компьютер у владельца до его простоя; computer_done — аренда отдана", async () => {
   const { dir, env, done } = sandbox();
   const log = join(dir, "ops.log");
   const stop = join(dir, "stop");
   const mail = [];
   const clock = { now: T0 };
   const drv = () => processDriver([process.execPath, FAKE], { env: { ...env, FAKE_COMPUTER_LOG: log, FAKE_COMPUTER_STOP_FILE: stop } });
-  const a = createComputer({ driver: drv(), env, dir: join(dir, "shots-a"), wait: async () => {}, lease: leaseFor(env, selfOf("alpha", "claude", "Альфа", 101), { clock, mail }) });
-  const b = createComputer({ driver: drv(), env, dir: join(dir, "shots-b"), wait: async () => {}, lease: leaseFor(env, selfOf("beta", "codex", "Бета", 102), { clock, mail }) });
+  const idle = { a: null, b: null };
+  const wrote = { a: null, b: null };
+  const a = createComputer({ driver: drv(), env, dir: join(dir, "shots-a"), wait: async () => {}, ownerIdle: async () => idle.a, ownerAt: () => wrote.a, lease: leaseFor(env, selfOf("alpha", "claude", "Альфа", 101), { clock, mail }) });
+  const b = createComputer({ driver: drv(), env, dir: join(dir, "shots-b"), wait: async () => {}, ownerIdle: async () => idle.b, ownerAt: () => wrote.b, lease: leaseFor(env, selfOf("beta", "codex", "Бета", 102), { clock, mail }) });
   try {
     await a.call("computer_screenshot", { task: "письмо" });
     const before = readFileSync(log, "utf8");
@@ -189,8 +194,37 @@ test("createComputer: занято — отказ до драйвера; вла�
     assert.match((await b.call("computer_status")).text, /Ждут: «Бета»/);
     writeFileSync(stop, "1");
     await assert.rejects(a.call("computer_click", { x: 10, y: 10 }), (error) => error.stopped === true);
-    assert.equal(readLeaseFile(env).holder, null, "Ctrl+Esc владельца освобождает компьютер");
-    assert.match(mail.at(-1).text, /владелец забрал управление у агента «Альфа»/);
+    // Ctrl+Esc: компьютер не свободен, а у владельца — иначе Бета тут же снова перехватила бы ввод.
+    assert.deepEqual([readLeaseFile(env).holder.owner, readLeaseFile(env).holder.from], [true, "alpha"]);
+    assert.equal(mail.length, 0, "ждущим пока ничего");
+    const ownerText = /Компьютером сейчас пользуется владелец \(забрал управление в \d\d:\d\d\)\. Не начинай\. Встань в очередь computer_wait/;
+    await assert.rejects(b.call("computer_screenshot"), ownerText);
+    assert.match((await b.call("computer_status")).text, /пользуется владелец[^]*Ждут: «Бета»/);
+    assert.match((await b.call("computer_wait")).text, /Компьютером пользуется владелец; когда он закончит/);
+    // Владелец ещё за компьютером: 4 минуты простоя — мало.
+    clock.now += 4 * 60_000;
+    idle.b = 4 * 60_000;
+    await assert.rejects(b.call("computer_screenshot"), ownerText);
+    // Сообщение владельца другому агенту (до Ctrl+Esc) его не пропускает, а новое Альфе — пропускает Альфу.
+    wrote.b = T0;
+    await assert.rejects(b.call("computer_screenshot"), ownerText);
+    wrote.a = clock.now;
+    await a.resume();
+    await a.call("computer_screenshot", { task: "доделываю" });
+    assert.equal(readLeaseFile(env).holder.agentId, "alpha");
+    assert.deepEqual(readLeaseFile(env).waiters.map((w) => w.agentId), ["beta"], "очередь ждёт дальше");
+    await a.call("computer_done");
+    assert.match(mail.at(-1).text, /агент «Альфа» закончил/);
+    // Снова Ctrl+Esc — и владелец 5 минут не трогает ввод: свободно, ждущим письмо.
+    await a.call("computer_screenshot");
+    writeFileSync(stop, "1");
+    await assert.rejects(a.call("computer_click", { x: 10, y: 10 }), (error) => error.stopped === true);
+    await b.call("computer_wait");
+    const before2 = mail.length;
+    idle.b = 5 * 60_000;
+    assert.match((await b.call("computer_status")).text, /^Компьютер свободен/);
+    assert.equal(mail.length, before2 + 1);
+    assert.deepEqual([mail.at(-1).to, mail.at(-1).text.split(" Ты просил")[0]], ["beta", "[Панель] Компьютер свободен: владелец закончил."]);
     await b.call("computer_screenshot", { task: "отчёт" });
     assert.equal(readLeaseFile(env).holder.agentId, "beta");
     await b.call("computer_wait");
@@ -205,6 +239,184 @@ test("createComputer: занято — отказ до драйвера; вла�
     a.close(); b.close();
     done();
   }
+});
+
+test("аренда «владелец»: простой не узнать — 10 минут от Ctrl+Esc; читатель упал — так же; перезагрузка снимает", async () => {
+  const { env, done } = sandbox();
+  try {
+    const clock = { now: T0 };
+    const mail = [];
+    const a = leaseFor(env, selfOf("alpha", "claude", "Альфа", 101), { clock, mail });
+    const b = leaseFor(env, selfOf("beta", "codex", "Бета", 102), { clock, mail });
+    a.acquire();
+    b.wait();
+    assert.equal(a.ownerTook(), true);
+    assert.equal(b.ownerTook(), false, "чужую аренду владельцу не отдать: забрал он у держателя");
+    assert.throws(() => a.acquire(), /пользуется владелец/, "и у того, у кого забрал, — до нового сообщения ему");
+    assert.throws(() => b.acquire({ ownerAt: T0 - 1 }), /пользуется владелец/, "сообщение до Ctrl+Esc не в счёт");
+    b.useIdleReader(async () => null);
+    clock.now = T0 + OWNER_FALLBACK_MS - 1000;
+    assert.equal(await b.checkOwner(), false);
+    clock.now = T0 + OWNER_FALLBACK_MS;
+    assert.equal(await b.checkOwner(), true);
+    assert.equal(mail.at(-1).to, "beta");
+    assert.match(mail.at(-1).text, /^\[Панель\] Компьютер свободен: владелец закончил\./);
+    // Читатель простоя упал — запасные 10 минут.
+    a.acquire();
+    a.ownerTook();
+    a.useIdleReader(async () => { throw new Error("нет"); });
+    clock.now += OWNER_IDLE_MS;
+    assert.equal(await a.checkOwner(), false);
+    clock.now += OWNER_FALLBACK_MS;
+    assert.equal(await a.checkOwner(), true);
+    // Аренда владельца до загрузки машины — ничья.
+    writeFileSync(leaseFile(env), JSON.stringify({ holder: { owner: true, agentId: "", name: "владелец", since: "2000-01-01T00:00:00.000Z" }, waiters: [] }));
+    assert.doesNotThrow(() => b.acquire());
+  } finally { done(); }
+});
+
+test("простой ввода владельца на трёх системах и запасной путь", async () => {
+  // Windows — через помощник (команда idle): поддельный отвечает FAKE_COMPUTER_IDLE_MS.
+  const win = processDriver([process.execPath, FAKE], { env: { ...process.env, FAKE_COMPUTER_IDLE_MS: "123456" } });
+  try { assert.equal(await ownerIdleReader({ platform: "win32", driver: win })(), 123456); } finally { win.close(); }
+  const mute = processDriver([process.execPath, FAKE], { env: { ...process.env, FAKE_COMPUTER_IDLE_MS: "" } });
+  try { assert.equal(await ownerIdleReader({ platform: "win32", driver: mute })(), null, "помощник не знает — null"); } finally { mute.close(); }
+  assert.equal(await ownerIdleReader({ platform: "win32", driver: { call: async () => { throw new Error("упал"); } } })(), null);
+  // macOS: HIDIdleTime в наносекундах.
+  const calls = [];
+  const mac = ownerIdleReader({ platform: "darwin", exec: async (bin, args) => { calls.push([bin, ...args]); return '  | |   "HIDIdleTime" = 301500000000\n'; } });
+  assert.equal(await mac(), 301500);
+  assert.deepEqual(calls, [["ioreg", "-c", "IOHIDSystem"]]);
+  assert.equal(await ownerIdleReader({ platform: "darwin", exec: async () => "нет такого" })(), null);
+  // Linux: xprintidle, нет его — xssstate -i, нет и его — null; окружение графического сеанса.
+  const seen = [];
+  const linux = (answers) => ownerIdleReader({ platform: "linux", env: { DISPLAY: ":0" }, session: () => ({ DISPLAY: ":1" }),
+    exec: async (bin, args, opts) => { seen.push([bin, opts.env?.DISPLAY]); if (!(bin in answers)) throw new Error(`нет программы ${bin}`); return answers[bin]; } });
+  assert.equal(await linux({ xprintidle: "4200\n" })(), 4200);
+  assert.deepEqual(seen.splice(0), [["xprintidle", ":1"]]);
+  assert.equal(await linux({ xssstate: "777\n" })(), 777);
+  assert.deepEqual(seen.splice(0).map((s) => s[0]), ["xprintidle", "xssstate"]);
+  assert.equal(await linux({})(), null);
+  assert.equal(await linux({ xprintidle: "мусор", xssstate: "" })(), null);
+});
+
+test("Windows: GetLastInputInfo в помощнике компилируется и отвечает числом", { skip: process.platform !== "win32" }, () => {
+  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const probe = [
+    "$ErrorActionPreference = 'Stop'",
+    `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
+    "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
+    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+    "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
+    "Write-Output ([LiverDesk]::IdleMs())",
+  ].join("; ");
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(Number(r.stdout.trim()) >= 0, r.stdout);
+  // Команда idle не требует свободного рабочего стола и не включает перехват.
+  const ps = readFileSync(script, "utf8");
+  assert.match(ps, /@\('release', 'up', 'unstick', 'idle'\) -notcontains/);
+  assert.doesNotMatch(ps.match(/@\('screenshot'[^)]*\)/)[0], /idle/);
+});
+
+test("резерв: держится дольше 30 с и 3 минут без действий, продлевается, кончается сроком — ждущим письмо", () => {
+  const { env, done } = sandbox();
+  try {
+    const clock = { now: T0 };
+    const mail = [];
+    const a = leaseFor(env, selfOf("alpha", "claude", "Альфа", process.pid), { clock, mail });
+    const b = leaseFor(env, selfOf("beta", "codex", "Бета", 102), { clock, mail });
+    const until = a.reserve(10, { task: "долгая запись" }).reservedUntil;
+    assert.equal(until, new Date(T0 + 10 * 60_000).toISOString());
+    b.wait();
+    clock.now += 9 * 60_000;
+    assert.equal(b.sweep(), false, "9 минут без действий — резерв держится");
+    assert.throws(() => b.acquire(), /агент «Альфа»[^]*задача: долгая запись[^]*Зарезервирован до \d\d:\d\d\./);
+    assert.match(a.status(), /^Компьютер у тебя[^]*Зарезервирован до/);
+    assert.deepEqual(computerStatus("alpha", { env, now: clock.now }), { code: 0, state: "mine", since: new Date(T0).toISOString(), reservedUntil: until });
+    assert.equal(computerStatus("beta", { env, now: clock.now }).code, 3);
+    // Действие во время резерва срок не сбрасывает; вызов снова — продлевает от сейчас.
+    a.acquire();
+    assert.equal(readLeaseFile(env).holder.reservedUntil, until);
+    a.reserve(30);
+    assert.equal(readLeaseFile(env).holder.reservedUntil, new Date(clock.now + 30 * 60_000).toISOString());
+    assert.equal(readLeaseFile(env).holder.task, "долгая запись", "без task задача остаётся");
+    clock.now += 30 * 60_000;
+    assert.equal(computerStatus("alpha", { env, now: clock.now }).code, 3, "срок вышел — скрипту пауза");
+    assert.equal(b.sweep(), true);
+    assert.match(mail.at(-1).text, /^\[Панель\] Компьютер освободился: резерв агента «Альфа» кончился\./);
+    assert.doesNotThrow(() => b.acquire());
+  } finally { done(); }
+});
+
+test("команда для скриптов: код 0 — у этого агента, 3 — у другого, свободно, у владельца, 4 — не прочесть; файл аренды не меняет", () => {
+  const { env, done } = sandbox();
+  try {
+    const clock = { now: Date.now() };
+    const a = leaseFor(env, selfOf("alpha", "claude", "Альфа", process.pid), { clock });
+    assert.equal(statusCli(env, "alpha").status, 3, "свободно");
+    a.reserve(5);
+    const before = readFileSync(leaseFile(env), "utf8");
+    const mine = statusCli(env, "alpha", "--json");
+    assert.equal(mine.status, 0, mine.stderr);
+    assert.equal(JSON.parse(mine.stdout).state, "mine");
+    const other = statusCli(env, "beta");
+    assert.deepEqual([other.status, other.stdout.trim()], [3, "other"]);
+    assert.equal(spawnSync(process.execPath, [STATUS_CLI, "status", "--home", env.AGENT_CONSOLE_HOME], { encoding: "utf8" }).status, 2, "без --agent — ошибка");
+    assert.equal(readFileSync(leaseFile(env), "utf8"), before, "только чтение");
+    a.ownerTook();
+    assert.deepEqual([statusCli(env, "alpha").status, statusCli(env, "alpha").stdout.trim()], [3, "owner"]);
+    // Файл не прочесть (нет прав, не файл) — пауза с другой причиной: 4, а не «свободно».
+    const odd = sandbox();
+    try {
+      mkdirSync(join(odd.env.AGENT_CONSOLE_HOME, "computer", "lease.json"), { recursive: true });
+      assert.deepEqual([statusCli(odd.env, "alpha").status, statusCli(odd.env, "alpha").stdout.trim()], [4, "unreadable"]);
+    } finally { odd.done(); }
+    assert.match(a.statusCommand(), /computer-status\.mjs"? --home "?[^ ]+"? --agent "?alpha"?$/);
+  } finally { done(); }
+});
+
+test("computer_reserve: напоминания драйверу держат плашку; Ctrl+Esc — аренда владельцу, скрипту код 3, обёртке остановка", async () => {
+  const { dir, env, done } = sandbox();
+  const log = join(dir, "ops.log");
+  const stop = join(dir, "stop");
+  const stopped = [];
+  const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
+  const c = createComputer({ driver: processDriver([process.execPath, FAKE], { env: { ...env, FAKE_COMPUTER_LOG: log, FAKE_COMPUTER_STOP_FILE: stop } }), env, lease, keepMs: 30, onStopped: () => { stopped.push(1); }, dir: join(dir, "shots"), wait: async () => {} });
+  try {
+    await assert.rejects(c.call("computer_reserve", { minutes: 0 }), /minutes: от 1 до 240/);
+    await assert.rejects(c.call("computer_reserve", { minutes: 241 }), /minutes: от 1 до 240/);
+    const r = await c.call("computer_reserve", { minutes: 60, task: "скрипт шлёт клавиши" });
+    assert.match(r.text, /^Компьютер зарезервирован за тобой до \d\d:\d\d \(60 мин\)[^]*computer-status\.mjs[^]*--agent[^]*код 0[^]*код 3[^]*computer_done/);
+    const keeps = async (n) => { for (let i = 0; i < 100 && (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.includes('"op":"keep"')).length : 0) < n; i++) await new Promise((res) => setTimeout(res, 20)); };
+    await keeps(3);
+    assert.ok(readFileSync(log, "utf8").split("\n").filter((l) => l.includes('"op":"keep"')).length >= 3, "напоминания идут без действий агента");
+    assert.equal(statusCli(env, "alpha").status, 0);
+    writeFileSync(stop, "1");
+    for (let i = 0; i < 100 && !stopped.length; i++) await new Promise((res) => setTimeout(res, 20));
+    assert.equal(stopped.length, 1, "обёртка узнала об остановке (файл stopped, state.json моста, роутер)");
+    assert.equal(readLeaseFile(env).holder.owner, true, "владелец забрал — аренда ему");
+    assert.deepEqual([statusCli(env, "alpha").status, statusCli(env, "alpha").stdout.trim()], [3, "owner"]);
+    const count = readFileSync(log, "utf8").split("\n").filter((l) => l.includes('"op":"keep"')).length;
+    await new Promise((res) => setTimeout(res, 120));
+    assert.equal(readFileSync(log, "utf8").split("\n").filter((l) => l.includes('"op":"keep"')).length, count, "после остановки напоминаний нет");
+  } finally { c.close(); done(); }
+});
+
+test("ownerGuard (Linux, macOS): keep держит плашку дольше 30 с без действий и замечает мышь владельца", async () => {
+  let t = 0;
+  let cursorAt = { x: 100, y: 100 };
+  const shown = [];
+  const pending = [];
+  const overlay = { show: () => shown.push("show"), hide: () => shown.push("hide"), point() {}, onStop() {}, visible: () => true, failed: () => false, close() {} };
+  const driver = { call: async (op) => (op.op === "screens" ? { cx: cursorAt.x, cy: cursorAt.y, screens: [] } : {}), close() {} };
+  const g = ownerGuard(driver, { overlay, now: () => t, later: { set: (fn, ms) => { pending.push({ fn, at: t + ms }); return pending.length; }, clear: () => {} } });
+  await g.call({ op: "keep" });
+  for (const step of [20_000, 40_000, 60_000]) { t = step; await g.call({ op: "keep" }); }
+  assert.ok(!shown.includes("hide"), "плашка не гасла");
+  cursorAt = { x: 400, y: 100 };
+  t = 70_000;
+  await assert.rejects(g.call({ op: "keep" }), (error) => error.stopped === true, "мышь владельца — остановка");
 });
 
 test("без подставного каталога консоли проверка аренды не берёт; без id агента — тоже", () => {

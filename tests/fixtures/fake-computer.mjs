@@ -24,6 +24,8 @@ rl.on("line", (line) => {
   if (cmd.op === "screens") return out({ id: cmd.id, ok: true, cx: 100, cy: -500, screens: [{ x: 16, y: -1080, w: 2560, h: 1080, primary: false }, { x: 0, y: 0, w: 5120, h: 1440, primary: true }] });
   if (cmd.op === "screenshot") { writeFileSync(cmd.path, Buffer.from([0x89, 0x50, 0x4e, 0x47])); return out({ id: cmd.id, ok: true, ow: cmd.ow, oh: cmd.oh, cx: 100, cy: -500 }); }
   if (cmd.op === "resume") return out({ id: cmd.id, ok: true });
+  // Простой ввода человека (computer-win.ps1, команда idle): FAKE_COMPUTER_IDLE_MS, без него — не узнать.
+  if (cmd.op === "idle") return out({ id: cmd.id, ok: true, ...(process.env.FAKE_COMPUTER_IDLE_MS ? { idleMs: Number(process.env.FAKE_COMPUTER_IDLE_MS) } : {}) });
   // Окна: FAKE_COMPUTER_WINDOWS — JSON-список, иначе два окна на основном мониторе.
   if (cmd.op === "windows") return out({ id: cmd.id, ok: true, windows: JSON.parse(process.env.FAKE_COMPUTER_WINDOWS || '[{"id":"11","title":"Документ — Word","app":"WINWORD","x":100,"y":200,"w":1600,"h":900},{"id":"22","title":"Почта","app":"chrome","x":-200,"y":-1300,"w":800,"h":600}]') });
   const stop = process.env.FAKE_COMPUTER_STOP_FILE;

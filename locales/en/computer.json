@@ -26,9 +26,15 @@
   "computer.lease.not_mine": "You do not have the computer right now: nothing to release.",
   "computer.lease.notice_title": "Panel",
   "computer.lease.freed_done": "[Panel] The computer is free: agent “{name}” has finished (computer_done).",
-  "computer.lease.freed_owner": "[Panel] The computer is free: the owner took control back from agent “{name}” — they may be using the computer themselves right now.",
   "computer.lease.freed_idle": "[Panel] The computer is free: agent “{name}” did nothing on it for {minutes} min.",
   "computer.lease.freed_dead": "[Panel] The computer is free: agent “{name}”’s session has ended.",
   "computer.lease.freed_exit": "[Panel] The computer is free: agent “{name}”’s session has ended.",
-  "computer.lease.freed_tail": "You asked to be told (computer_wait). If computer work is still needed and the owner asked for it, start with computer_screenshot; busy again — computer_wait."
+  "computer.lease.freed_tail": "You asked to be told (computer_wait). If computer work is still needed and the owner asked for it, start with computer_screenshot; busy again — computer_wait.",
+  "computer.lease.owner_name": "the owner",
+  "computer.lease.owner_busy": "The owner is using the computer right now (took back control at {time}). Do not start. Join the queue with computer_wait — you will be told when they are done.",
+  "computer.lease.wait_queued_owner": "You are in the queue (position {place}). The owner is using the computer; when they are done (5 minutes without touching the mouse and keyboard), the panel will send you a message “[Panel] The computer is free: the owner is done”. Until then do not touch the computer.",
+  "computer.lease.freed_owner_done": "[Panel] The computer is free: the owner is done.",
+  "computer.lease.reserved": "The computer is reserved for you until {time} ({minutes} min): it will not be freed for inactivity, the banner and the owner's guard stay on. Before each input (once a second is fine) your scripts check: {command} — exit code 0: you have the computer, input may be sent; exit code 3: you do not (the owner took control, the reservation ended) — pause, press nothing. To extend — computer_reserve again. When done — computer_done.",
+  "computer.lease.reserved_until": "Reserved until {time}.",
+  "computer.lease.freed_expired": "[Panel] The computer is free: agent “{name}”’s reservation has ended."
 }

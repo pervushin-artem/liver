@@ -61,11 +61,11 @@ export function computerInstructions(platform = process.platform) {
     ? "Пока ты работаешь, у владельца мышь и клавиатура не действуют, на экране синяя плашка и синий курсор; закончил — сразу computer_done. Владелец может забрать управление Ctrl+Esc"
     : "Пока ты работаешь, владелец видит синюю рамку и плашку (или уведомление); закончил — сразу computer_done. Владелец забирает управление Ctrl+Esc или просто двинув мышь";
   const mac = platform === "darwin" ? " На Mac игры могут не видеть computer_move_by." : "";
-  return `Компьютер владельца: экран, мышь, клавиатура — только по его просьбе. Начни с computer_screenshot, координаты — по последнему снимку. Смотри туда, где работаешь: мониторов несколько — сначала screen: "all" (все разом, мельче), потом нужный монитор или одно окно (computer_windows → window), мелкое — через region. Клавиши — любые и любые сочетания (ctrl+c, ctrl+v, ctrl+z, alt+tab, win+left…)", кроме Ctrl+Esc". Зажать Shift, Ctrl, Alt или Win на время клика, перетаскивания или прокрутки — параметр modifiers (например, перетащить окно с зажатым shift, ctrl+клик для выбора нескольких). Игры и всё, где важно время: computer_hold — нажать и держать клавишу или кнопку мыши (держится, пока смотришь снимки и делаешь другое; отпустить — computer_release), computer_move_by — сдвиг мыши на dx, dy (поворот камеры в игре: игры не видят, куда поставлен курсор), computer_sequence — несколько действий одним вызовом без снимков между ними.${mac} Всё зажатое отпускается само по computer_done, через 30 секунд без действий и когда владелец забирает управление. Компьютер один на всех агентов панели: первое действие занимает его за тобой (в первом computer_screenshot укажи task — коротко, что делаешь: это видят другие агенты), computer_done освобождает, ${Math.round(LEASE_IDLE_MS / 60_000)} минуты без действий — освобождается сам. Занят другим агентом — отказ скажет кто, с какого времени и как спросить его самого; не перехватывай: спроси его или встань в очередь computer_wait — панель напишет, когда освободится. Кто за компьютером сейчас — computer_status. ${how} — тогда компьютер закрыт до его нового сообщения: не пытайся снова, напиши, на чём остановился.`;
+  return `Компьютер владельца: экран, мышь, клавиатура — только по его просьбе. Начни с computer_screenshot, координаты — по последнему снимку. Смотри туда, где работаешь: мониторов несколько — сначала screen: "all" (все разом, мельче), потом нужный монитор или одно окно (computer_windows → window), мелкое — через region. Клавиши — любые и любые сочетания (ctrl+c, ctrl+v, ctrl+z, alt+tab, win+left…)", кроме Ctrl+Esc". Зажать Shift, Ctrl, Alt или Win на время клика, перетаскивания или прокрутки — параметр modifiers (например, перетащить окно с зажатым shift, ctrl+клик для выбора нескольких). Игры и всё, где важно время: computer_hold — нажать и держать клавишу или кнопку мыши (держится, пока смотришь снимки и делаешь другое; отпустить — computer_release), computer_move_by — сдвиг мыши на dx, dy (поворот камеры в игре: игры не видят, куда поставлен курсор), computer_sequence — несколько действий одним вызовом без снимков между ними.${mac} Всё зажатое отпускается само по computer_done, через 30 секунд без действий и когда владелец забирает управление. Компьютер один на всех агентов панели: первое действие занимает его за тобой (в первом computer_screenshot укажи task — коротко, что делаешь: это видят другие агенты), computer_done освобождает, ${Math.round(LEASE_IDLE_MS / 60_000)} минуты без действий — освобождается сам. Занят другим агентом — отказ скажет кто, с какого времени и как спросить его самого; не перехватывай: спроси его или встань в очередь computer_wait — панель напишет, когда освободится. Владелец забрал управление у любого агента — компьютер у владельца, пока он 5 минут не трогает мышь и клавиатуру: не начинай, встань в очередь computer_wait (сразу можно, только если после этого владелец написал именно тебе). Кто за компьютером сейчас — computer_status. Долгая работа, где ввод шлют твои скрипты (час и больше): computer_reserve с minutes и task → скрипты перед каждым вводом проверяют команду из ответа (код 0 — можно, 3 — пауза) → computer_done в конце; не держи компьютер действиями «для поддержки». ${how} — тогда компьютер закрыт до его нового сообщения: не пытайся снова, напиши, на чём остановился.`;
 }
 const SETTLE_MS = 700;
 
-export const COMPUTER_TOOLS = ["computer_screenshot", "computer_windows", "computer_click", "computer_move", "computer_drag", "computer_scroll", "computer_type", "computer_key", "computer_move_by", "computer_hold", "computer_release", "computer_sequence", "computer_done", "computer_status", "computer_wait"];
+export const COMPUTER_TOOLS = ["computer_screenshot", "computer_windows", "computer_click", "computer_move", "computer_drag", "computer_scroll", "computer_type", "computer_key", "computer_move_by", "computer_hold", "computer_release", "computer_sequence", "computer_done", "computer_status", "computer_wait", "computer_reserve"];
 /** Не трогают экран и ввод: ни аренды, ни проверки остановки владельцем. */
 export const LEASE_TOOLS = ["computer_status", "computer_wait"];
 
@@ -75,6 +75,10 @@ export const MAX_MOVE_MS = 5000;
 export const MAX_DELTA = 10_000;
 export const MAX_SEQ_STEPS = 50;
 export const MAX_SEQ_MS = 10_000;
+// Резерв для долгой работы своих скриптов (computer_reserve): до 4 часов; плашка и защита
+// владельца держатся напоминанием драйверу раз в KEEP_MS (меньше его 30 с простоя).
+export const MAX_RESERVE_MIN = 240;
+export const KEEP_MS = 10_000;
 // Короткое нажатие в серии: игра опрашивает клавиши раз в кадр, нажатие без паузы она пропустит.
 const TAP_MS = 50;
 const BUTTONS = ["left", "right", "middle"];
@@ -112,6 +116,8 @@ export const COMPUTER_TOOL_DEFS = [
     inputSchema: { type: "object", properties: {} } },
   { name: "computer_wait", description: "Компьютер занят другим агентом — встать в очередь: когда он освободится (computer_done, владелец забрал управление, простой, конец сессии), панель пришлёт тебе письмо «[Панель] Компьютер освободился». Сразу после вызова компьютер не трогай: займись другим или закончи ход.",
     inputSchema: { type: "object", properties: {} } },
+  { name: "computer_reserve", description: "Долгая работа, где ввод в программу шлют твои собственные скрипты, а не computer_* (например, скрипт час жмёт клавиши и пишет экран). Держит компьютер за тобой minutes минут (1–240) без действий: не освобождается через 3 минуты простоя, плашка и защита владельца не гаснут через 30 секунд — без computer_move «для поддержки». Ответ даёт команду для твоих скриптов: перед вводом они проверяют её (код 0 — компьютер у тебя, слать можно; 3 — нет: пауза, владелец забрал управление или резерв кончился). Продлить — вызови снова (срок — от сейчас). Конец — computer_done (вызови, как закончишь), срок, Ctrl+Esc или ввод владельца, конец сессии. task — что делаешь (видят другие агенты).",
+    inputSchema: { type: "object", properties: { minutes: { type: "number", description: "на сколько минут, от 1 до 240" }, task: { type: "string", description: "коротко, что делаешь (до 120 знаков)" } }, required: ["minutes"] } },
 ];
 
 const MODIFIER_NAMES = { shift: "shift", ctrl: "ctrl", control: "ctrl", alt: "alt", option: "alt", win: "win", cmd: "win", super: "win", meta: "win" };
@@ -729,6 +735,15 @@ export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Da
       return r;
     }
     if (stopped) throw human();
+    // Резерв (computer_reserve): ввод шлют скрипты агента — плашка и сверка мыши держатся без
+    // действий; курсор сверяется, как перед любым действием (выше).
+    if (op.op === "keep") {
+      if (!active && (!overlay || overlay.failed?.())) { try { await notify(); } catch { /* уведомление не обязательно */ } }
+      if (!expected) { const c = await cursor().catch(() => ({})); expected = c.x === undefined ? null : { x: c.x, y: c.y }; }
+      lastAction = now();
+      overlayOn(expected);
+      return {};
+    }
     if (op.op === "screens" && at?.info) return at.info;
     // Снимок — без плашки: прячется на время снимка и возвращается.
     if (op.op === "screenshot" && overlay?.visible()) {
@@ -852,6 +867,40 @@ export function platformDriver({ platform = process.platform, env = process.env,
   return ownerGuard(linuxDriver({ env: session, exec: inSession }), { overlay: overlay === undefined ? overlayProcess({ env: session }) : overlay, notify: () => inSession("notify-send", ["-u", "critical", "-t", "8000", NOTICE_TITLE, notice]) });
 }
 
+/**
+ * Сколько миллисекунд владелец не трогал мышь и клавиатуру: async () => мс | null (не узнать).
+ * Нужно аренде компьютера: после Ctrl+Esc он «владелец», пока 5 минут не простоит
+ * (console-core/computer-lease.mjs). Windows — GetLastInputInfo через помощник computer-win.ps1
+ * (команда idle, ничего не нажимает); macOS — HIDIdleTime из ioreg (наносекунды); Linux (X11) —
+ * xprintidle, нет его — xssstate -i; ни того, ни другого — null.
+ */
+export function ownerIdleReader({ platform = process.platform, env = process.env, exec = run, driver = null, session = () => graphicalEnv(env) } = {}) {
+  // Только число: пустой ответ — «не узнать», а не «владелец только что трогал мышь».
+  const number = (text) => { const t = String(text ?? "").trim(); return /^\d+$/.test(t) ? Number(t) : null; };
+  if (platform === "win32") {
+    return async () => {
+      if (!driver) return null;
+      try { const r = await driver.call({ op: "idle" }); return Number.isFinite(r?.idleMs) && r.idleMs >= 0 ? r.idleMs : null; } catch { return null; }
+    };
+  }
+  if (platform === "darwin") {
+    return async () => {
+      try {
+        const m = /"HIDIdleTime"\s*=\s*(\d+)/.exec(await exec("ioreg", ["-c", "IOHIDSystem"]));
+        return m ? Math.round(Number(m[1]) / 1e6) : null;
+      } catch { return null; }
+    };
+  }
+  return async () => {
+    let opts = {};
+    try { const g = session(); if (g !== env) opts = { env: g }; } catch { /* без systemctl — своё окружение */ }
+    for (const [bin, args] of [["xprintidle", []], ["xssstate", ["-i"]]]) {
+      try { const n = number(await exec(bin, args, opts)); if (n !== null) return n; } catch { /* нет программы — следующая */ }
+    }
+    return null;
+  };
+}
+
 /** Уменьшение прямоугольника w x h так, чтобы влезть в max: [ow, oh]. */
 export function fit(w, h, max) {
   const k = Math.min(1, max.w / w, max.h / h);
@@ -862,7 +911,7 @@ export function fit(w, h, max) {
  * Управление компьютером одной сессии. call(tool, args) → { text, image?: Buffer(PNG) }.
  * driver — { call(op), close() }; wait(ms) и dir — для проверок.
  */
-export function createComputer({ driver = platformDriver(), lease = null, env = process.env, dir = null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), rand = Math.random, now = Date.now } = {}) {
+export function createComputer({ driver = platformDriver(), lease = null, env = process.env, ownerIdle = ownerIdleReader({ driver, env }), ownerAt = () => null, onStopped = () => {}, keepMs = KEEP_MS, dir = null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), rand = Math.random, now = Date.now } = {}) {
   let last = null; // { index, bounds, k } последнего полного снимка
   let seq = 0;
 
@@ -1206,29 +1255,60 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
       }
   }
 
+  // ownerAt() — когда владелец последний раз писал этому агенту (мс): после Ctrl+Esc пропускает
+  // только того, кому он написал позже (аренда «владелец», console-core/computer-lease.mjs).
+  lease?.useIdleReader(ownerIdle);
+  const ownerMessageAt = () => { try { const at = ownerAt(); return Number.isFinite(at) ? at : null; } catch { return null; } };
+  // Резерв (computer_reserve): раз в keepMs напоминание драйверу — плашка и защита владельца
+  // не гаснут; владелец забрал управление — аренда ему, обёртка помнит остановку (onStopped).
+  let keepTimer = null;
+  let reservedUntil = 0;
+  const stopKeep = () => { if (keepTimer) { clearInterval(keepTimer); keepTimer = null; } reservedUntil = 0; };
+  const ownerTookOver = async () => {
+    stopKeep();
+    try { lease?.ownerTook(); } catch { /* каталог консоли недоступен */ }
+    try { await onStopped(); } catch { /* обёртка узнает при следующем действии */ }
+  };
+  async function keepAlive() {
+    if (now() >= reservedUntil) { stopKeep(); return; }
+    try { await call({ op: "keep" }); } catch (error) { if (error.stopped) await ownerTookOver(); }
+  }
   const leaseText = (key) => translator(env.AGENT_CONSOLE_LANG || (() => { try { return readLanguage(env); } catch { return null; } })() || FALLBACK)(key);
 
   return {
     async call(tool, args = {}) {
       // Аренда компьютера: кто держит — тот и работает (console-core/computer-lease.mjs).
+      await lease?.checkOwner().catch(() => false);
       if (tool === "computer_status") return { text: lease ? lease.status() : leaseText("computer.lease.off") };
       if (tool === "computer_wait") return { text: lease ? lease.wait() : leaseText("computer.lease.off") };
+      if (tool === "computer_reserve") {
+        const minutes = num(args.minutes, "minutes");
+        if (minutes < 1 || minutes > MAX_RESERVE_MIN) throw new Error(`minutes: от 1 до ${MAX_RESERVE_MIN}`);
+        if (!lease) throw new Error(leaseText("computer.lease.off"));
+        const holder = lease.reserve(minutes, { task: args.task, ownerAt: ownerMessageAt() });
+        try { await call({ op: "keep" }); } catch (error) { if (error.stopped) await ownerTookOver(); throw error; }
+        reservedUntil = Date.parse(holder.reservedUntil);
+        if (!keepTimer) { keepTimer = setInterval(() => { keepAlive().catch(() => {}); }, keepMs); keepTimer.unref?.(); }
+        const until = new Date(reservedUntil);
+        return { text: lease.reservedText(until, minutes) };
+      }
       if (tool === "computer_done") {
+        stopKeep();
         // Компьютер у другого агента — его ввод не трогать: отпускать здесь нечего.
         if (lease?.other()) return { text: leaseText("computer.lease.not_mine") };
         try { return await run(tool, args); } finally { lease?.release("done"); }
       }
-      lease?.acquire(tool === "computer_screenshot" ? { task: args.task } : {});
+      lease?.acquire({ ownerAt: ownerMessageAt(), ...(tool === "computer_screenshot" ? { task: args.task } : {}) });
       try {
         return await run(tool, args);
       } catch (error) {
-        // Владелец забрал управление — компьютер свободен и для других агентов.
-        if (error.stopped) lease?.release("owner");
+        // Владелец забрал управление — компьютер его, а не следующего агента: аренда «владелец».
+        if (error.stopped) { stopKeep(); try { lease?.ownerTook(); } catch { /* каталог консоли недоступен */ } }
         throw error;
       }
     },
     /** Владелец снова попросил: снять остановку, ввод до этой минуты перехватом не считать. */
     async resume() { await driver.call({ op: "resume" }); },
-    close() { lease?.close(); driver.close(); if (shots) rmSync(shots, { recursive: true, force: true }); },
+    close() { stopKeep(); lease?.close(); driver.close(); if (shots) rmSync(shots, { recursive: true, force: true }); },
   };
 }

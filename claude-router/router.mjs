@@ -348,7 +348,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       st.stoppedAt = null;
       const fresh = st.ownerSeq !== st.resumedAt;
       st.resumedAt = st.ownerSeq;
-      return { text: fresh ? "fresh" : "ok" };
+      return { text: fresh ? "fresh" : "ok", ownerAt: st.ownerAt ?? null };
     }
     const owned = store.owned(key);
     const ownMessage = (id) => id !== undefined && id !== null && owned.messages.includes(String(id));
@@ -761,7 +761,9 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     // получил, — а не пришедшее: иначе «стоп, не трогай» владельца, пока агент доделывал
     // ход, само открывало бы компьютер агенту, ещё не прочитавшему его (аудит 03.12.2026).
     const fromOwner = items.filter((i) => i.fromOwner && !i.contextOnly && !i.system).length;
-    if (fromOwner) computerState(key).ownerSeq += fromOwner;
+    // ownerAt — когда агент получил сообщение владельца: после Ctrl+Esc у другого агента
+    // компьютер «у владельца», и пропускает только того, кому он написал позже (computer-lease.mjs).
+    if (fromOwner) { const st = computerState(key); st.ownerSeq += fromOwner; st.ownerAt = Date.now(); }
     c.inTurn = true;
     c.turnDelivered = false;
     // Напоминание «ты не ответил» — только после хода с сообщением человека или бота, и
@@ -1025,7 +1027,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   // не напишет в личку. Номер его последнего сообщения, а не время: часы тут ни при чём.
   const computerStates = new Map();
   function computerState(key) {
-    if (!computerStates.has(key)) computerStates.set(key, { ownerSeq: 0, stoppedAt: null, resumedAt: null });
+    if (!computerStates.has(key)) computerStates.set(key, { ownerSeq: 0, ownerAt: null, stoppedAt: null, resumedAt: null });
     return computerStates.get(key);
   }
 

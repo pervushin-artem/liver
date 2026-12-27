@@ -470,6 +470,17 @@ public static class LiverDesk {
 
   public static POINT Cursor() { POINT p; GetCursorPos(out p); return p; }
 
+  // Сколько миллисекунд без ввода человека (GetLastInputInfo): аренда «владелец» снимается,
+  // когда он 5 минут не трогал мышь и клавиатуру (console-core/computer-lease.mjs).
+  [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+  public static long IdleMs() {
+    LASTINPUTINFO info = new LASTINPUTINFO();
+    info.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+    if (!GetLastInputInfo(ref info)) return -1;
+    return (long)unchecked((uint)Environment.TickCount - info.dwTime);
+  }
+
   static void Send(INPUT[] list) {
     if (SendInput((uint)list.Length, list, Marshal.SizeOf(typeof(INPUT))) != list.Length)
       throw new Exception("Windows не принял ввод: экран заблокирован или окно с правами администратора");
@@ -733,8 +744,8 @@ function Invoke-Glide($cmd) {
 
 function Invoke-Op($cmd) {
   # Отпустить можно всегда, даже на заблокированном экране и после Ctrl+Esc.
-  if (@('release', 'up', 'unstick') -notcontains $cmd.op -and -not [LiverDesk]::DesktopAvailable()) { throw 'экран заблокирован: разблокируйте компьютер' }
-  if (@('screenshot', 'windows', 'move', 'click', 'drag', 'scroll', 'type', 'keys', 'down', 'moveBy') -contains $cmd.op) { Assert-Free }
+  if (@('release', 'up', 'unstick', 'idle') -notcontains $cmd.op -and -not [LiverDesk]::DesktopAvailable()) { throw 'экран заблокирован: разблокируйте компьютер' }
+  if (@('screenshot', 'windows', 'move', 'click', 'drag', 'scroll', 'type', 'keys', 'down', 'moveBy', 'keep') -contains $cmd.op) { Assert-Free }
   switch ($cmd.op) {
     'screens' {
       $c = [LiverDesk]::Cursor()
@@ -751,6 +762,10 @@ function Invoke-Op($cmd) {
       return @{ windows = $list }
     }
     'resume' { [LiverOverlay]::StopRequested = $false; return @{} }
+    # Резерв (computer_reserve): плашка и перехват держатся без действий; после Ctrl+Esc — STOPPED (Assert-Free).
+    'keep' { return @{} }
+    # Простой ввода человека — и на заблокированном экране: ничего не нажимает и не перехватывает.
+    'idle' { $ms = [LiverDesk]::IdleMs(); if ($ms -lt 0) { return @{} }; return @{ idleMs = $ms } }
     'release' { [LiverOverlay]::Release(); return @{} }
     'move' { Invoke-Held $cmd { Invoke-Glide $cmd; [LiverDesk]::Move([int]$cmd.x, [int]$cmd.y) }; return @{} }
     'click' { Invoke-Held $cmd { Invoke-Glide $cmd; [LiverDesk]::Click([int]$cmd.x, [int]$cmd.y, [string]$cmd.button, [int]$cmd.count) }; return @{} }

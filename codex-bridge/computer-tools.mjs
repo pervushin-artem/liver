@@ -20,6 +20,8 @@ export function createComputerTools({ approved, ownerId, accessStatic, stopped, 
   let computer = null;
   // Новое сообщение владельца снимает остановку и у драйвера: он помнит её сам.
   let fresh = true;
+  // Когда владелец последний раз написал: после Ctrl+Esc у другого агента пропускает этого.
+  let ownerAt = null;
   return {
     enabled: true,
     reason: access.reason,
@@ -28,13 +30,15 @@ export function createComputerTools({ approved, ownerId, accessStatic, stopped, 
     has: (name) => COMPUTER_TOOLS.includes(name),
     async ownerMessage() {
       fresh = true;
+      ownerAt = Date.now();
       if (stopped()) await setStopped(false);
     },
     async call(name, args) {
       // Кто за компьютером и очередь — экрана не трогают: и после остановки владельцем.
       const acts = name !== "computer_done" && !LEASE_TOOLS.includes(name);
       if (acts && stopped()) return { success: false, text: `${name}: ${STOPPED_TEXT}` };
-      computer ??= create({ lease: lease === undefined ? computerLease() : lease });
+      // onStopped — владелец забрал управление во время резерва (computer_reserve), без вызова.
+      computer ??= create({ lease: lease === undefined ? computerLease() : lease, ownerAt: () => ownerAt, onStopped: () => setStopped(true) });
       try {
         if (acts && fresh) { fresh = false; await computer.resume(); }
         const result = await computer.call(name, args ?? {});

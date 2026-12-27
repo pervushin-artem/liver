@@ -41,6 +41,10 @@ export function usageCommand({ home = consoleHome(), platform = process.platform
 export function timerCommand({ home = consoleHome(), platform = process.platform } = {}) {
   return nodeCommand("timers.mjs", home, platform);
 }
+/** Скриптам агента: за компьютером ли он (console-core/computer-status.mjs, код 0 или 3). */
+export function computerStatusCommand({ home = consoleHome(), platform = process.platform, agentId } = {}) {
+  return `${nodeCommand("computer-status.mjs", home, platform)} --agent ${shellArg(agentId, platform)}`;
+}
 
 /** Памятка для claude или codex. usageHome — где смотреть расход (у Codex — копия моста). */
 export function agentGuide({ engine, agentId, projectId, projectDir, dataDir, usageHome = consoleHome(), home = consoleHome(), platform = process.platform }) {
