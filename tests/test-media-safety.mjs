@@ -6,12 +6,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
 import { makeFrameSheet } from "../console-core/motion-frames.mjs";
-import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, renderPdf } from "../claude-router/pdf-render.mjs";
+import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, renderPdf, renderPdfInto } from "../claude-router/pdf-render.mjs";
 import { thumbArgs, videoMeta } from "../claude-router/video-meta.mjs";
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { VIDEO_MARK, applyCaptionPatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
@@ -70,6 +70,31 @@ test("PDF: браузер не запросил страницу — ошибк�
   // Вместо браузера node: он завершится, страницу не запросив.
   await assert.rejects(renderPdf("<p>x</p>", join(dir, "o.pdf"), { browser: process.execPath }), /браузер/);
   assert.equal(existsSync(join(dir, "o.pdf")), false);
+}));
+
+test("PDF в outbox: браузер печатает в свою папку, подложенная ссылка на месте PDF не ведёт запись в чужой файл", () => withDir(async (dir) => {
+  const outbox = join(dir, "outbox");
+  mkdirSync(outbox);
+  const victim = join(dir, "victim.txt");
+  let printedTo = null;
+  const render = async (html, out) => { printedTo = out; writeFileSync(out, `%PDF-${html}`); return out; };
+  let planted = true;
+  try { symlinkSync(victim, join(outbox, "otvet.pdf"), "file"); } catch { planted = false; /* Windows без права на ссылки */ }
+  const out = await renderPdfInto("x", outbox, "otvet", { render });
+  assert.equal(out, join(outbox, "otvet.pdf"));
+  assert.ok(!printedTo.startsWith(outbox), `браузер печатает не в outbox: ${printedTo}`);
+  assert.equal(existsSync(printedTo), false, "временная папка печати убрана");
+  assert.equal(readFileSync(out, "utf8"), "%PDF-x");
+  assert.equal(lstatSync(out).isSymbolicLink(), false, "в outbox — свой файл, не ссылка");
+  if (planted) assert.equal(existsSync(victim), false, "файл по ссылке не создан");
+  // Тот же PDF ещё раз — заменяется, а не «уже есть».
+  assert.equal(await renderPdfInto("y", outbox, "otvet", { render }), out);
+  assert.equal(readFileSync(out, "utf8"), "%PDF-y");
+  // Печать не удалась — в outbox ничего, временной папки нет.
+  await assert.rejects(renderPdfInto("z", outbox, "net", { render: async (_h, o) => { printedTo = o; throw new Error("сбой"); } }), /сбой/);
+  assert.equal(existsSync(join(outbox, "net.pdf")), false);
+  assert.equal(existsSync(join(printedTo, "..")), false);
+  assert.match(readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8"), /renderPdfInto\(snap\.bytes, store\.paths\(key\)\.outbox, base,/, "make_pdf роутера печатает через renderPdfInto");
 }));
 
 test("защита ffmpeg стоит перед входным файлом во всех местах, и у плагина тоже", () => {

@@ -59,7 +59,7 @@ import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { limitActive, limitText, limitUntil, parseUsageLimit } from "../console-core/usage-limit.mjs";
-import { renderPdf } from "./pdf-render.mjs";
+import { renderPdfInto } from "./pdf-render.mjs";
 import { sandboxMissing } from "./sandbox.mjs";
 import { isEnrolled, readTotpConfig } from "../console-core/guard.mjs";
 import { normalizeChatRouting } from "../console-core/config.mjs";
@@ -504,15 +504,11 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       }
       case "make_pdf": {
         // HTML читается так же, как исходящий файл (те же корни и запреты), а PDF ложится
-        // только в папку файлов этого чата.
+        // только в папку файлов этого чата, новым файлом (pdf-render.mjs renderPdfInto).
         const snap = await snapshotFor(key, String(args.html_file ?? ""));
         if (!/\.html?$/i.test(snap.fileName)) return { error: "нужен файл .html" };
         const base = String(args.name ?? "").replace(/[^\p{L}\p{N}._ -]/gu, "_").replace(/^\.+/, "").slice(0, 80).replace(/\.pdf$/i, "") || snap.fileName.replace(/\.html?$/i, "");
-        const outbox = store.paths(key).outbox;
-        mkdirSync(outbox, { recursive: true });
-        const out = join(outbox, `${base}.pdf`);
-        await renderPdf(snap.bytes, out, { browser: spec.browser });
-        return { text: out };
+        return { text: await renderPdfInto(snap.bytes, store.paths(key).outbox, base, { browser: spec.browser }) };
       }
       case "run":
         return { error: sandboxMissing() };

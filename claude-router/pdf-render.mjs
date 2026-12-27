@@ -22,7 +22,7 @@
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -124,5 +124,25 @@ export async function renderPdf(html, outPdf, { browser, csp = PDF_CSP, printer 
   } finally {
     await srv.close();
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* профиль браузера ещё занят — уберёт система */ }
+  }
+}
+
+/**
+ * PDF в папку, куда пишет и сам агент (outbox чата). Браузер печатает в свою временную папку,
+ * а не в outbox: подложенная агентом ссылка на месте <имя>.pdf повела бы запись браузера в
+ * чужой файл. В outbox PDF ложится новым файлом (флаг wx ссылку не проходит: появилась
+ * снова — отказ, а не запись мимо). Возвращает путь PDF в dir.
+ */
+export async function renderPdfInto(html, dir, name, { render = renderPdf, ...options } = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), "chat-pdf-out-"));
+  try {
+    const bytes = readFileSync(await render(html, join(tmp, "out.pdf"), options));
+    mkdirSync(dir, { recursive: true });
+    const out = join(dir, `${name}.pdf`);
+    rmSync(out, { force: true });
+    writeFileSync(out, bytes, { flag: "wx" });
+    return out;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 }
