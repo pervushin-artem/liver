@@ -21,6 +21,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ENGINES, ENGINE_TABLE, dirEngineOf, engineIdOf } from "./engines.mjs";
+import { checkId } from "./ids.mjs";
 
 export const LIVER_MARKER = "liver-data.json";
 
@@ -176,6 +177,10 @@ function channelsRoot(env, engine) {
 function stateDir(engine, agentId, env, project) {
   const projects = channelsOverride(env, engine) ? null : projectsRoot(env);
   const owner = projects ? project || registeredProject(agentId, env) : "";
+  // id проекта проверяется и здесь, а не только при записи реестра: «..\\..\\x», вписанный в
+  // config.json руками, вывел бы каталог с токеном за пределы projects. Негодный — исключение,
+  // как нечитаемый реестр.
+  if (owner) checkId(owner);
   return projects && owner ? join(projects, owner, agentId) : join(channelsRoot(env, engine), agentId);
 }
 

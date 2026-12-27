@@ -128,6 +128,19 @@ test("новому агенту другого движка не достают�
   assert.ok(!existsSync(join(stateDir, ".env")) && p.has("projects/_outside/reborn_claude/.env"));
 }));
 
+test("id проекта из реестра проверяется при чтении: «..» не выводит каталог агента за пределы projects", () => withProfile({ layout: 2 }, (p) => {
+  assert.equal(agentStateDir("bot", p.env), join(p.data, "projects", "one", "bot"));
+  // config.json правили руками, мимо проверки записи (saveConfig).
+  const registry = JSON.parse(readFileSync(configPath(p.env), "utf8"));
+  for (const bad of ["..\\..\\x", "../../x", "..", "One", "a/b"]) {
+    registry.agents.find((a) => a.id === "bot").project = bad;
+    writeFileSync(configPath(p.env), JSON.stringify(registry));
+    assert.throws(() => agentStateDir("bot", p.env), (e) => e.key === "registry.id.charset" || e.key === "registry.id.reserved", bad);
+    assert.throws(() => codexAgentStateDir("coder", p.env, bad), (e) => Boolean(e.key), `${bad}: и названный явно`);
+  }
+  assert.equal(agentStateDir("bot-two", p.env), join(p.data, "projects", "two", "bot-two"), "годные проекты других агентов читаются как прежде");
+}));
+
 test("пути: удвоенные, прямые черты; похожее имя не задето", () => {
   const pairs = [["C:\\d\\agents\\claude\\bot", "C:\\d\\projects\\one\\bot"]];
   assert.equal(rewritePaths('{"a":"C:\\\\d\\\\agents\\\\claude\\\\bot\\\\x","b":"C:/d/agents/claude/bot/y","c":"C:/d/agents/claude/bot-two/y"}', pairs),
