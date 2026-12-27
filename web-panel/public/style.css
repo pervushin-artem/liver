@@ -63,8 +63,10 @@
 * { box-sizing: border-box; }
 /* Место под полосу прокрутки страницы занято всегда: ящик «Работа агента» выше — страница
    длиннее, и появившаяся полоса сужала бы окно, а с ним консоль агента: смена ширины — полная
-   перерисовка у Claude Code (terminals.js). */
-html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
+   перерисовка у Claude Code (terminals.js). Только шире телефона: там ящика на страницах нет, а
+   пустая полоса справа была бы видна под карточкой-листом во весь экран. */
+html { -webkit-text-size-adjust: 100%; }
+@media (min-width: 721px) { html { scrollbar-gutter: stable; } }
 body { margin: 0; background: var(--bg); color: var(--ink); font-size: 13px; line-height: 1.4; -webkit-font-smoothing: antialiased; }
 a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
 a:hover { color: var(--accent); text-decoration-color: currentColor; }
