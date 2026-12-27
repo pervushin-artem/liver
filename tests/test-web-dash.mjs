@@ -616,6 +616,8 @@ test("«Кто отвечает»: варианты — вся таблица д
   assert.equal(dash.engineSwitchProblem({ engine: "" }), "Выберите, кто будет отвечать.");
   assert.equal(dash.engineSwitchProblem({ engine: "claude" }, { localNeedsConsent: true }), "", "у Claude галочек нет");
   assert.match(dash.engineSwitchProblem({ engine: "local" }, { localNeedsConsent: true }), /понимаете риск/);
+  // Те же условия, что у мастера: на неподключённый ChatGPT агента не перевести.
+  assert.match(dash.engineSwitchProblem({ engine: "codex" }, { accounts: { claude: { connected: true }, codex: { connected: false } } }), /подключите ChatGPT/);
   assert.equal(dash.engineSwitchProblem({ engine: "local" }, { localNeedsConsent: false }), "", "не Windows — без галочки");
   assert.match(dash.engineSwitchProblem({ engine: "deepseek", localRisk: true }, { localNeedsConsent: true }), /Отметьте согласие/);
   assert.equal(dash.engineSwitchProblem({ engine: "deepseek", localRisk: true, cloudConsent: true }, { localNeedsConsent: true }), "");

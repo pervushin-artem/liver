@@ -230,7 +230,7 @@
   /** Что мешает перевести (пустая строка — можно): выбор и те же галочки, что у мастера. */
   function engineSwitchProblem(pick, ctx = {}) {
     if (!pick?.engine || !caps(pick.engine)) return tr("agent.engine.pick_problem");
-    return wizardProblem("engine", { engine: pick.engine, localRisk: pick.localRisk, cloudConsent: pick.cloudConsent }, { localNeedsConsent: ctx.localNeedsConsent === true });
+    return wizardProblem("engine", { engine: pick.engine, localRisk: pick.localRisk, cloudConsent: pick.cloudConsent }, { localNeedsConsent: ctx.localNeedsConsent === true, accounts: ctx.accounts });
   }
 
   function wizardUsers(text) {

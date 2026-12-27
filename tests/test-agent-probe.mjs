@@ -15,7 +15,7 @@ import { join } from "node:path";
 
 import { createModelGateway, newGatewayKey } from "../console-core/model-gateway/index.mjs";
 import { CONSENT_VERSION, configFile, stopModelServer } from "../console-core/model-server/index.mjs";
-import { probeAnswer, probeGateway, runDaemon } from "../console-core/model-server/daemon.mjs";
+import { askGateway, probeAnswer, probeGateway, runDaemon } from "../console-core/model-server/daemon.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startFakeDeepseek } from "./fixtures/fake-deepseek.mjs";
 import { startFakeLlama } from "./fixtures/fake-llama.mjs";
@@ -218,4 +218,19 @@ test("сервер моделей не запущен — 409 с текстом,
   const res = await raw("POST", "/api/agents/helper/probe", { headers, body: {} });
   assert.equal(res.status, 409);
   assert.match((await res.json()).error, /Сервер моделей не запущен/);
+});
+
+test("вопрос шлюзу: общий срок — поток с «: keepalive» не держит вопрос дольше срока", async (t) => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const beat = setInterval(() => res.write(": keepalive\n\n"), 50);
+    req.on("close", () => clearInterval(beat));
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(() => { server.closeAllConnections?.(); server.close(); });
+  const started = Date.now();
+  const result = await askGateway(server.address().port, "k".repeat(40), { input: "x" }, 400);
+  assert.ok(Date.now() - started < 3000, "уложился в срок");
+  assert.equal(result.timeout, true);
+  assert.equal(probeAnswer(result).kind, "timeout");
 });

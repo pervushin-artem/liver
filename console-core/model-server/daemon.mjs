@@ -76,9 +76,15 @@ export const PROBE_MAX_OUTPUT = 256;
 const PROBE_ANSWER_CHARS = 300;
 
 /** Запрос к своему шлюзу потоком, как у Codex. → { status, text, timeout? } */
-function askGateway(port, key, body, timeoutMs) {
+export function askGateway(port, key, body, timeoutMs) {
   return new Promise((resolve) => {
     const payload = Buffer.from(JSON.stringify(body), "utf8");
+    // Общий срок: timeout у http.request — только тишина сокета, а шлюз шлёт «: keepalive»
+    // каждые 10 с — без общего срока вопрос держал бы «занято» до пределов шлюза (15 мин).
+    let expired = false;
+    let done = false;
+    const finish = (value) => { if (done) return; done = true; clearTimeout(timer); resolve(value); };
+    const timer = setTimeout(() => { expired = true; req.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })); }, timeoutMs);
     const req = http.request({
       host: "127.0.0.1", port, method: "POST", path: RESPONSES_PATH, timeout: timeoutMs,
       headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${key}`, accept: "text/event-stream", "content-type": "application/json", "content-length": payload.length },
@@ -86,11 +92,12 @@ function askGateway(port, key, body, timeoutMs) {
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (c) => { if (text.length < 1_000_000) text += c; });
-      res.on("end", () => resolve({ status: res.statusCode, text }));
-      res.on("error", () => resolve({ status: 0, text }));
+      res.on("end", () => finish({ status: res.statusCode, text, timeout: expired }));
+      res.on("error", () => finish({ status: 0, text, timeout: expired }));
+      res.on("aborted", () => finish({ status: 0, text, timeout: expired }));
     });
-    req.on("timeout", () => req.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })));
-    req.on("error", (error) => resolve({ status: 0, text: "", timeout: error?.code === "ETIMEDOUT" }));
+    req.on("timeout", () => { expired = true; req.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })); });
+    req.on("error", (error) => finish({ status: 0, text: "", timeout: expired || error?.code === "ETIMEDOUT" }));
     req.end(payload);
   });
 }

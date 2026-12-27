@@ -1400,7 +1400,7 @@ function engineSwitchCard(agent) {
     draw();
   };
   const submit = async () => {
-    const problem = AgentDash.engineSwitchProblem(pick, { localNeedsConsent: windows });
+    const problem = AgentDash.engineSwitchProblem(pick, { localNeedsConsent: windows, accounts });
     if (problem) { pick.error = problem; draw(); return; }
     if (!confirm(t("agent.engine.confirm", { name: agent.purpose, target: engineTitle(pick.engine) }))) return;
     pick.busy = true; pick.error = ""; draw();

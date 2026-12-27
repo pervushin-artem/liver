@@ -240,7 +240,7 @@
       r ? h("p", { class: r.ok ? "ac-probe-ok" : "ac-probe-bad", "data-probe": r.ok ? "ok" : "error", role: "status" },
         r.ok ? t("probe.ok", { answer: r.answer }) : t("probe.failed", { error: r.error }), took, when)
         : h("p", { class: "hint" }, t("probe.hint", { question: t("probe.prompt") }), cloud ? ` ${t("probe.cost_cloud")}` : ""),
-      h("div", { class: "actions" }, h("button", { type: "button", class: "small", "data-act": "probe", disabled: Boolean(p?.busy), onclick: () => runProbe(row.id) },
+      h("div", { class: "actions" }, h("button", { type: "button", class: "small", "data-act": "probe", disabled: Boolean(probe?.busy), onclick: () => runProbe(row.id) },
         p?.busy ? t("probe.busy") : t("probe.button"))));
   }
   async function runProbe(id) {
