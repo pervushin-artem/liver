@@ -16,7 +16,7 @@ import { readReach } from "./guard.mjs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { PROJECT_READONLY_DIRS } from "../codex-bridge/sandbox-profile.mjs";
-import { engineIdOf, engineOf, isEngine } from "./engines.mjs";
+import { engineOf, isEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
 import { agentRoots, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf } from "./paths.mjs";
@@ -50,7 +50,7 @@ export function pathOwnerProject(config, path) {
 
 /** Каталоги агентов вне реестра: Codex старой схемы и секретари. Настройка не читается — ничей. */
 export function unregisteredAgentDirs(config, env = process.env) {
-  const registered = new Set(config.agents.filter((a) => a.engine === "codex").map((a) => a.id));
+  const registered = new Set(config.agents.filter((a) => isEngine(a.engine) && engineOf(a.engine).harness === "codex").map((a) => a.id));
   const found = [];
   for (const { root, file, field, kind } of [
     { root: codexChannelsRoot(env), file: "agent.json", field: "workspace", kind: "outside-codex" },
@@ -112,7 +112,7 @@ export function isolationParts(config, agentId, { env = process.env, realPath = 
   // Агент движка, которого эта версия не знает (реестр от более новой панели), здесь не
   // запускается и где держит состояние — неизвестно: его пропускаем, а не роняем изоляцию всех.
   for (const other of config.agents.filter((a) => isEngine(a.engine) && a.project !== agent.project && closed(a.project))) {
-    add(stateDirOf(other, env), `state-${engineIdOf(other)}`);
+    add(stateDirOf(other, env), `state-${engineOf(other.engine).harness}`); // каталог local устроен как у Codex
     add(dirname(resolveFromHome(other.promptFile || `agents/${other.id}/prompt.md`, env)), "prompt");
   }
   // Агенты вне реестра закрыты, если их проект закрыт (ничей — когда изолирован свой) —
@@ -288,11 +288,17 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
   // Причина — ключом словаря (locales/*/core-isolation.json): problems/warnings — её
   // русский текст для журналов, problemKeys/warningKeys — для окна и панели на их языке.
   let reasonKey = "";
+  // Агент на локальной модели — всегда в песочнице без elevated (её задаёт мост): запись она
+  // закрывает по профилю, а запрет чтения ("none") в ней не исполняется вовсе — Codex с таким
+  // профилем команды не запускает («cannot enforce deny-read restrictions», исполнением
+  // 0.179). Поэтому профиль — тот же, но без запретов чтения. Elevated владельца ему не дают.
+  const unelevated = platform === "win32" && engineOf(agent.engine).windowsSandbox === "unelevated";
   if (agent.sandbox === "danger-full-access") {
     reasonKey = "isolation.problem.danger_full_access";
-  } else if (denied.length && platform === "win32" && !codexElevatedSandbox(env)) {
+  } else if (denied.length && platform === "win32" && !unelevated && !codexElevatedSandbox(env)) {
     reasonKey = "isolation.problem.needs_elevated";
   } else if (denied.length) {
+    if (unelevated) reasonKey = "isolation.problem.unelevated_reads";
     const ownMode = agent.sandbox === "read-only" ? "read" : "write";
     // Служебные папки проекта — только чтение: хук, дописанный агентом Codex, Claude или
     // git исполнили бы без песочницы. Действует и на ещё не созданные (исполнением, 0.166).
@@ -305,7 +311,7 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
         [":root", "read"],
         ...[project?.workDir, project?.dataDir, ...openDirs, join(stateDirOf(agent, env), "state", "outbox")].filter(Boolean).map((path) => [path, ownMode]),
         ...[...readOnlyDirs, ...(ownMode === "write" ? nestedClosed : [])].map((path) => [path, "read"]),
-        ...denied.map((path) => [path, "none"]),
+        ...(unelevated ? [] : denied.map((path) => [path, "none"])),
       ],
       network: agent.networkAccess === true,
     };

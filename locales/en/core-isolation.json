@@ -8,5 +8,6 @@
   "isolation.problem.deny_check_failed": "the ban check did not run ({path}): {error}",
   "isolation.problem.protected_writable": "the agent can write to a service folder: {path}",
   "isolation.problem.write_check_failed": "the write check did not run ({path}): {error}",
-  "isolation.problem.outbox_not_writable": "the agent cannot write to the outgoing folder: {path}"
+  "isolation.problem.outbox_not_writable": "the agent cannot write to the outgoing folder: {path}",
+  "isolation.problem.unelevated_reads": "the local-model agent runs in the unelevated sandbox: it blocks writes but not reads, so other projects, Claude bot tokens and the console folder are readable to its commands"
 }

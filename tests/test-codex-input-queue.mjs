@@ -23,6 +23,7 @@ function bridge({ denied = new Set() } = {}) {
     let state = { queuedInputs: [], startingInput: null, activeTurnId: null, finalizingTurnIds: [], authFailure: null };
     let activeTurn = null, stopping = false, shutdownMode = null, chain = Promise.resolve(), turns = 0;
     const threadId = "th", workspace = "w", approvalPolicy = "never", model = "m", effort = "low", permissions = null;
+    const localModel = null, turnModel = () => model; // мост агента Codex
     const PERMISSION_PROFILE_ID = "", telegramResponseSchema = {};
     const buildSandboxPolicy = () => ({}), refreshUsageMirror = () => {}, endConsoleStream = () => {};
     const telegram = async () => ({}), formatError = (e) => e.message, errorForOwner = (e) => "ошибка: " + e.message, noteAuthFailure = () => false;

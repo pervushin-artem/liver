@@ -23,6 +23,7 @@ import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
 import { mirrorUsage } from "./usage-mirror.mjs";
 import { createAccessGate } from "./telegram-access.mjs";
 import { appServerPermissionArgs, checkIsolation, issueText, parsePermissions, PERMISSION_PROFILE_ID, PROJECT_READONLY_DIRS } from "./sandbox-profile.mjs";
+import { PANEL_SERVER } from "./panel-tools.mjs";
 import { snapshotAgentFile } from "./agent-send-file.mjs";
 import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
@@ -39,6 +40,7 @@ import { CHAT_TOOLS, executeChatTool } from "./telegram-chat-tools.mjs";
 import { renderPdf } from "../claude-router/pdf-render.mjs";
 import { sendVideoChecked, videoMeta } from "../claude-router/video-meta.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
+import { engineOf } from "../console-core/engines.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 import { TelegramFileReceiptStore } from "./telegram-receipt-store.mjs";
@@ -153,6 +155,19 @@ if (!EFFORT_LADDER.includes(effort)) {
   throw new Error(`Unsupported CODEX_TELEGRAM_EFFORT: ${effort}`);
 }
 
+// Движок под мостом (таблица движков): codex — модели OpenAI, local — модель на этой машине за
+// шлюзом сервера моделей (local-model.mjs). Модули локальной модели грузятся только для local:
+// у агента Codex мост тот же, что был.
+const engineCaps = engineOf(process.env.CODEX_TELEGRAM_ENGINE?.trim() || "codex");
+if (engineCaps.harness !== "codex") throw new Error(`движок ${engineCaps.id} работает не под мостом Codex`);
+const localModel = engineCaps.modelServer ? await import("./local-model.mjs") : null;
+const localServer = engineCaps.modelServer ? await import("../console-core/model-server/index.mjs") : null;
+// Без песочницы агента на слабой модели не поднимаем: её команды исполнились бы с правами владельца.
+if (localModel && sandbox === "danger-full-access") throw new Error("агент на локальной модели без песочницы (danger-full-access) не запускается");
+const localAgentId = process.env.AGENT_CONSOLE_AGENT_ID?.trim() || process.env.CODEX_AGENT_OWNER?.trim() || "";
+// Ключ к шлюзу — только здесь, в памяти, и в окружении app-server (local-model.mjs).
+const local = { port: null, key: null, keyStale: false, gateway: null };
+
 // До первой записи: раньше агент мог писать во весь state и оставить там ссылки.
 assertNoPlantedLinks(stateDir);
 await Promise.all([
@@ -187,10 +202,19 @@ const deliveryInstructions = `
 // Служебные знания от консоли (сейчас — как узнать расход подписки Claude):
 // лаунчер кладёт общий для всех видов агентов текст, console-core/usage-instructions.md.
 const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim() ?? "";
-const developerInstructions = [roleInstructions, deliveryInstructions, consoleInstructions].filter(Boolean).join("\n\n");
+// Агент на локальной модели: вместо правил доставки и памятки — короткая памятка (спайк 2:
+// полный промпт 13,4k токенов слабая модель не тянет, урезанный — 3,5k).
+const developerInstructions = (localModel
+  ? [roleInstructions, localModel.localMemo({
+    agentId: localAgentId, projectId: process.env.AGENT_CONSOLE_PROJECT_ID?.trim(), projectDir: workspace, outboxDir,
+  })]
+  : [roleInstructions, deliveryInstructions, consoleInstructions]).filter(Boolean).join("\n\n");
 // Переписка с агентами проекта и таймеры панели — только у агента реестра (его id ставит лаунчер).
+// У агента на локальной модели — три инструмента панели (SLIM_PANEL_TOOLS): остальные — лишние
+// токены и лишние ошибки слабой модели.
 const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL, ...CHAT_TOOLS,
-  ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL, PANEL_TIMERS_TOOL] : [])];
+  ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL, PANEL_TIMERS_TOOL] : [])]
+  .filter((tool) => !localModel || localModel.SLIM_PANEL_TOOLS.includes(tool.name));
 
 // Отпечаток инструкций. По нему видно, что роль, памятка или правила доставки изменились с
 // прошлого запуска: thread хранит те developerInstructions, с которыми был СОЗДАН, а
@@ -225,8 +249,10 @@ const computerTools = createComputerTools({
   stopped: () => state.computerStopped,
   setStopped: (value) => { state.computerStopped = value; return saveState(); },
 });
-panelTools.push(...computerTools.tools);
-if (!computerTools.enabled) console.log(`[компьютер] управление выключено: ${computerTools.reason}`);
+// Управления компьютером у агента на локальной модели нет (engines.json: слабая модель).
+if (!localModel) panelTools.push(...computerTools.tools);
+if (localModel) console.log("[компьютер] управление выключено: агент на локальной модели");
+else if (!computerTools.enabled) console.log(`[компьютер] управление выключено: ${computerTools.reason}`);
 // Конец моста — зажатые агентом клавиши отпустить.
 process.on("exit", () => computerTools.close());
 let stopping = false;
@@ -276,14 +302,20 @@ async function main() {
   // Node itself and prevents a replacement bridge from polling the same bot.
   bridgeInstanceLease = await acquireBridgeInstanceLease(stateDir);
   telegramReceiptStore = await TelegramFileReceiptStore.open(stateDir);
-  panelServer = await startPanelTools({ stateDir, tools: panelTools, call: runPanelTool, instructions: computerTools.instructions });
-  appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, [
-    ...commandEnvArgs({ network: permissions ? permissions.network === true : networkAccess || sandbox === "danger-full-access" }),
-    ...appServerPermissionArgs(permissions),
-  ]);
-  await appServer.start();
-  await checkIsolationOrStop();
-  await initializeCodexThread();
+  panelServer = await startPanelTools({ stateDir, tools: panelTools, call: runPanelTool, instructions: localModel ? "" : computerTools.instructions });
+  if (localModel) {
+    // Сервер моделей выключен или ещё не поднялся — мост всё равно слушает Telegram и отвечает
+    // «локальные модели выключены», а не падает по кругу; app-server поднимется к первому ходу.
+    try { await ensureLocalBackend(); } catch (error) {
+      if (!error?.localNotice) throw error;
+      console.warn(`[модель] ${error.message} Агент отвечает об этом и ждёт сервер моделей.`);
+    }
+  } else {
+    appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, appServerArgs());
+    await appServer.start();
+    await checkIsolationOrStop();
+    await initializeCodexThread();
+  }
 
   const me = await telegram("getMe");
   await reportInterruptedDispatches();
@@ -331,16 +363,21 @@ async function main() {
 // которого нет на деле, не должен выглядеть включённым. Провал — мост не стартует,
 // а причина остаётся в launch.log и в state.isolation для панели.
 async function checkIsolationOrStop() {
-  if (!permissions) {
+  // Агент на локальной модели проверяется всегда: без профиля (Windows, песочница без
+  // elevated) — песочницей хода, той же, что получат его команды.
+  if (!permissions && !localModel) {
     state.isolation = null;
     return;
   }
-  const existingPaths = new Set(permissions.filesystem.map(([path]) => path).filter((path) => path !== ":root" && existsSync(path)));
-  const result = await checkIsolation({ request: (method, params) => appServer.request(method, params), permissions, workspace, existingPaths });
+  const existingPaths = new Set((permissions?.filesystem ?? []).map(([path]) => path).filter((path) => path !== ":root" && existsSync(path)));
+  const result = permissions
+    ? await checkIsolation({ request: (method, params) => appServer.request(method, params), permissions, workspace, existingPaths })
+    : { ok: true, checked: 0, issues: [] };
   result.issues.push(...await checkWriteLimits({
     request: (method, params) => appServer.request(method, params), workspace,
-    protectedDirs: [stateDir, inboxDir, imagesDir, dirname(stateDir), ...PROJECT_READONLY_DIRS.map((name) => join(workspace, name))],
+    protectedDirs: [stateDir, inboxDir, imagesDir, dirname(stateDir), ...PROJECT_READONLY_DIRS.map((name) => join(workspace, name)), ...localProtectedDirs()],
     writableDir: sandbox === "read-only" ? "" : outboxDir,
+    sandboxPolicy: permissions ? null : buildSandboxPolicy(),
   }));
   result.ok = result.issues.length === 0;
   result.problems = result.issues.map((item) => issueText(item));
@@ -351,7 +388,120 @@ async function checkIsolationOrStop() {
     await appServer.stop().catch(() => {});
     throw new Error(`изоляция проекта не подтвердилась — агент не запущен: ${result.problems.join("; ")}`);
   }
-  console.log(`[изоляция] профиль ${PERMISSION_PROFILE_ID}: проверено запретов ${result.checked}, рабочая папка доступна.`);
+  console.log(permissions
+    ? `[изоляция] профиль ${PERMISSION_PROFILE_ID}: проверено запретов ${result.checked}, рабочая папка доступна.`
+    : "[изоляция] песочница хода: запись в служебные папки, движок и модели закрыта, outbox доступен.");
+}
+
+/** Аргументы `codex app-server`: окружение команд, профиль изоляции, у local — провайдер. */
+function appServerArgs(extra = []) {
+  return [
+    ...commandEnvArgs({ network: permissions ? permissions.network === true : networkAccess || sandbox === "danger-full-access" }),
+    ...appServerPermissionArgs(permissions),
+    ...extra,
+  ];
+}
+
+// --- агент на локальной модели (local-model.mjs) ---------------------------------------------
+
+/** Папки, запись в которые агенту на локальной модели проверяется отдельно: движок, веса,
+ *  сервер моделей, свой CODEX_HOME. Нет на диске — проверять нечего. */
+function localProtectedDirs() {
+  if (!localModel) return [];
+  return [localServer.modelServerDir(), localServer.enginesRoot(), localServer.modelsRoot(process.env, localServer.readConfig()), localModel.localCodexHome(stateDir)]
+    .filter((dir, i, all) => existsSync(dir) && all.indexOf(dir) === i);
+}
+
+/** Папки, которые агенту можно писать (кроме outbox): по профилю или workspace-write. */
+function writableDirs() {
+  const dirs = permissions
+    ? permissions.filesystem.filter(([path, mode]) => mode === "write" && path !== ":root").map(([path]) => resolve(path))
+    : [workspace, ...extraWritableRoots];
+  return [...new Set([resolve(workspace), ...dirs])].filter((dir) => dir !== resolve(outboxDir));
+}
+
+/** Отказ «локальная модель недоступна»: текст — на языке панели, мост не падает. */
+function localOffError(reason) {
+  const error = new Error(tr(`codex.local.off.${reason}`));
+  error.localNotice = true;
+  return error;
+}
+
+/**
+ * Шлюз готов и app-server смотрит в него: сервер выключен — отказ; порт сменился (демон
+ * перезапустился на другом) или ключ отозван — app-server заново, с прежним разговором.
+ * Звать только между ходами: перезапуск посреди хода оборвал бы его.
+ */
+async function ensureLocalBackend() {
+  const gateway = localModel.readLocalGateway();
+  const mark = gateway.ok ? null : gateway.reason;
+  if ((state.localModels?.reason ?? null) !== mark || !state.localModels) {
+    state.localModels = { at: new Date().toISOString(), ok: gateway.ok, reason: mark };
+    await saveState().catch(() => {});
+  }
+  if (!gateway.ok) throw localOffError(gateway.reason);
+  if (appServer && local.port === gateway.port && !local.keyStale) { local.gateway = gateway; return gateway; }
+  if (appServer) {
+    console.log(`[модель] шлюз ${local.port === gateway.port ? "тот же, ключ новый" : `переехал на порт ${gateway.port}`} — app-server заново`);
+    const previous = appServer;
+    appServer = null;
+    await previous.stop().catch(() => {});
+  }
+  if (!local.key || local.keyStale) {
+    try { local.key = await localServer.issueAgentKey(localAgentId); } catch (error) {
+      if (error?.kind === "not_running") throw localOffError("not_running");
+      throw error;
+    }
+    local.keyStale = false;
+  }
+  const codexHome = localModel.localCodexHome(stateDir);
+  // Windows без elevated: несуществующую .codex песочница создала бы открытой (local-model.mjs).
+  if (process.platform === "win32" && engineCaps.windowsSandbox === "unelevated") {
+    for (const path of localModel.ensureCodexDirs(writableDirs())) console.log(`[изоляция] создана пустая ${path}: иначе песочница открыла бы её на запись`);
+  }
+  const instructionsFile = localModel.writeLocalBaseInstructions(codexHome);
+  const client = new AppServerClient(codexExecutable, workspace, handleCodexNotification,
+    appServerArgs(localModel.localAppServerArgs({ port: gateway.port, contextWindow: gateway.contextWindow, instructionsFile })),
+    { extraEnv: localModel.localAppServerEnv({ codexHome, key: local.key }) });
+  appServer = client;
+  await client.start();
+  local.port = gateway.port;
+  local.gateway = gateway;
+  try {
+    await checkIsolationOrStop();
+  } catch (error) {
+    if (appServer === client) appServer = null;
+    throw error;
+  }
+  await initializeCodexThread();
+  console.log(`[модель] ${gateway.modelId || model} через шлюз 127.0.0.1:${gateway.port}${gateway.backend ? ` (${gateway.backend})` : ""}`);
+  return gateway;
+}
+
+/** Модель хода: у local — та, что стоит на сервере моделей (одна на машину). */
+const turnModel = () => (localModel && local.gateway?.modelId) || model;
+
+/** Предел хода превышен: прервать ход; что сказать в чат — решит finalizeTurn. */
+function limitStop(context, kind) {
+  if (!context?.id || context.limitStopped) return;
+  context.limitStopped = kind;
+  console.warn(`[пределы] ход ${context.id} остановлен (${kind}): ${JSON.stringify(context.limits.counts)}`);
+  void appServer?.request("turn/interrupt", { threadId, turnId: context.id })
+    .catch((error) => console.warn(`[пределы] прервать ход не вышло: ${formatError(error)}`));
+}
+
+/** Ответ счётчиков (createTurnLimits) — в действие. */
+function applyLimit(context, verdict) {
+  if (!verdict || !context) return verdict;
+  if (verdict.stop) limitStop(context, verdict.stop);
+  else if (verdict.hint !== undefined && context.id) {
+    // Подсказка модели — по-русски, как памятка: «осталось N действий, заканчивай».
+    void appServer?.request("turn/steer", {
+      threadId, expectedTurnId: context.id, clientUserMessageId: `limits-${context.id}`,
+      input: [textInput(translator("ru")("codex.local.limit.hint", { left: verdict.hint }))],
+    }).catch(() => {});
+  }
+  return verdict;
 }
 
 // Планировщик пробуждений живёт в schedule-runner.mjs (там же обоснование выноса):
@@ -469,7 +619,7 @@ function requestShutdown(reason, mode = "drain") {
         unlink(pidFile).catch(() => {}),
         unlink(stopRequestFile).catch(() => {}),
       ]);
-      await appServer.stop();
+      await appServer?.stop();
       await panelServer?.close();
       await bridgeInstanceLease?.release();
       process.exit(0);
@@ -614,7 +764,7 @@ async function initializeCodexThread() {
   // Профиль изоляции и sandbox взаимоисключающие (схема app-server): с профилем
   // песочницу задаёт он, без него — прежний режим из реестра/agent.json.
   const common = {
-    model,
+    model: turnModel(),
     cwd: workspace,
     approvalPolicy,
     ...(permissions ? { permissions: PERMISSION_PROFILE_ID } : { sandbox }),
@@ -714,7 +864,7 @@ async function handleUpdate(update) {
     await sendText(
       chatId,
       say("codex.status", {
-        model, effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: threadId,
+        model: turnModel(), effort: localModel ? "—" : effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: threadId,
         network: tr(networkAccess || sandbox === "danger-full-access" ? "codex.status.network_on" : "codex.status.network_off"),
         busy: tr(activeTurn ? "codex.status.busy" : "codex.status.idle"),
       }),
@@ -733,6 +883,12 @@ async function handleUpdate(update) {
   }
 
   if (matchesCommand(text, "/new")) {
+    if (localModel && !activeTurn) {
+      try { await ensureLocalBackend(); } catch (error) {
+        await sendText(chatId, errorForOwner(error), message.message_id);
+        return;
+      }
+    }
     if (activeTurn?.id) {
       const interruptedTurn = activeTurn;
       interruptedTurn.suppressDelivery = true;
@@ -835,6 +991,14 @@ async function submitToCodex(chatId, messageId, input) {
     }
   }
 
+  // Агент на локальной модели: шлюз жив и app-server смотрит в него (перезапуск — только
+  // здесь, между ходами); классом хода шлюз ставит личку первой в очередь модели.
+  if (localModel) {
+    await ensureLocalBackend();
+    const cls = localModel.turnClassOf(messageId);
+    if (!(await localModel.postTurnClass({ port: local.port, key: local.key, cls }))) console.warn(`[модель] класс хода (${cls}) шлюзу не передан`);
+  }
+
   const context = {
     id: null,
     threadId,
@@ -855,6 +1019,10 @@ async function submitToCodex(chatId, messageId, input) {
     spoke: false,
     attachmentTasks: [],
     suppressDelivery: false,
+    // Пределы хода агента на локальной модели (engines.json, turnLimits); у Codex — нет.
+    limits: localModel ? localModel.createTurnLimits(engineCaps.turnLimits) : null,
+    limitStopped: null,
+    limitTimer: null,
     typingTimer: setInterval(() => {
       telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
     }, 4000),
@@ -872,18 +1040,24 @@ async function submitToCodex(chatId, messageId, input) {
       cwd: workspace,
       approvalPolicy,
       ...(permissions ? { permissions: PERMISSION_PROFILE_ID } : { sandboxPolicy: buildSandboxPolicy() }),
-      model,
-      effort,
-      summary: "detailed",
+      model: turnModel(),
+      // llama-server ступени и сводки рассуждений не знает (спайк 2): у local их нет.
+      ...(localModel ? {} : { effort, summary: "detailed" }),
       outputSchema: telegramResponseSchema,
     });
     context.id = response.turn.id;
+    if (context.limits) {
+      const seconds = localModel.turnSeconds(engineCaps.turnLimits, local.gateway?.backend);
+      context.limitTimer = setTimeout(() => applyLimit(context, context.limits.timedOut()), seconds * 1000);
+      context.limitTimer.unref?.();
+    }
     state.activeTurnId = context.id;
     if (carried && state.carryOver === carried) state.carryOver = null;
     await saveState();
     console.log(`[turn] Начат ${context.id}`);
   } catch (error) {
     clearInterval(context.typingTimer);
+    clearTimeout(context.limitTimer);
     if (activeTurn === context) activeTurn = null;
     throw error;
   }
@@ -915,9 +1089,20 @@ function handleCodexNotification(message) {
     return;
   }
 
+  if (method === "thread/tokenUsage/updated") {
+    // Одно на ответ модели (проверено исполнением, Codex 0.179): счётчик запросов хода.
+    if (activeTurn?.limits) applyLimit(activeTurn, activeTurn.limits.modelRequest());
+    return;
+  }
+
   if (method === "item/started") {
     endConsoleStream();
     const item = params.item;
+    // Инструменты панели считает runPanelTool (там же отказ повтору), остальное — здесь.
+    if (activeTurn?.limits && !(item.type === "mcpToolCall" && item.server === PANEL_SERVER)) {
+      const key = localModel.itemCallKey(item);
+      if (key) applyLimit(activeTurn, activeTurn.limits.toolCall(key));
+    }
     if (item.type === "commandExecution") console.log(`[команда] ${item.command}`);
     else if (item.type === "fileChange") console.log("[файлы] Codex применяет изменения…");
     else if (item.type === "mcpToolCall") console.log(`[инструмент] ${item.server}.${item.tool}`);
@@ -949,6 +1134,7 @@ function handleCodexNotification(message) {
     // Лимит подписки снимается так же — по успешному ходу (у неудачного его ставит finalizeTurn).
     if (params.turn.status === "completed" && clearUsageLimit(state)) console.log("[лимит] Лимит ChatGPT восстановился.");
     clearInterval(context.typingTimer);
+    clearTimeout(context.limitTimer);
     trackTurnFinalization(context, params.turn);
     pumpInputs();
     return;
@@ -980,6 +1166,7 @@ function handleCompletedItem(item) {
 
   if (item.type === "commandExecution") {
     console.log(`[команда] ${item.status}; exit=${item.exitCode ?? "—"}`);
+    if (activeTurn?.limits && Number.isInteger(item.exitCode) && item.exitCode !== 0) applyLimit(activeTurn, activeTurn.limits.toolFailed(localModel.itemCallKey(item)));
     return;
   }
 
@@ -1019,6 +1206,8 @@ function handleCompletedItem(item) {
       const commentary = parseCodexResponse(item.text);
       for (const path of commentary.files) activeTurn.files.add(path);
       if (!commentary.message) return;
+      // Предел сообщений хода (local): одно место остаётся финальному ответу.
+      if (activeTurn.limits && !activeTurn.limits.mayMessage()) { console.warn(`[пределы] промежуточное сообщение не отправлено: ${commentary.message.slice(0, 120)}`); return; }
       console.log(`[Codex → Telegram] ${commentary.message}`);
       activeTurn.spoke = true;
       void sendLongText(activeTurn.chatId, commentary.message).catch((error) => {
@@ -1091,6 +1280,11 @@ async function finalizeTurn(context, turn) {
   await context.deliveryChain.catch(() => {});
   console.log(`[turn] ${turn.id}: ${turn.status}`);
   if (context.suppressDelivery) return;
+  // Ход остановлен пределом (local): вместо обрывка ответа — что случилось.
+  if (context.limitStopped) {
+    await sendText(context.chatId, say(`codex.local.limit.${context.limitStopped}`, engineCaps.turnLimits), context.replyTo);
+    return;
+  }
 
   if (turn.status === "failed") {
     const failure = turn.error?.message ?? "неизвестная ошибка";
@@ -1437,9 +1631,11 @@ async function downloadTelegramFile(fileId, suffix) {
 }
 
 class AppServerClient {
-  constructor(executable, cwd, notificationHandler, extraArgs = []) {
+  constructor(executable, cwd, notificationHandler, extraArgs = [], { extraEnv = {} } = {}) {
     this.executable = executable;
     this.extraArgs = extraArgs;
+    // Добавка к окружению моста (агент на локальной модели: CODEX_HOME и ключ шлюза).
+    this.extraEnv = extraEnv;
     this.cwd = cwd;
     this.notificationHandler = notificationHandler;
     this.nextId = 1;
@@ -1454,7 +1650,7 @@ class AppServerClient {
       cwd: this.cwd,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-      env: childEnv(),
+      env: childEnv(process.env, this.extraEnv),
       // Своя группа: не уложился в срок — снимается вместе с запущенными командами.
       ...TREE_SPAWN,
     });
@@ -1478,7 +1674,7 @@ class AppServerClient {
       const error = new Error(`Codex app-server stopped: code=${code}, signal=${signal}`);
       for (const pending of this.pending.values()) pending.reject(error);
       this.pending.clear();
-      if (!stopping) console.error(error.message);
+      if (!stopping && !this.stopRequested) console.error(error.message);
     });
 
     const lines = readline.createInterface({ input: this.child.stdout });
@@ -1585,6 +1781,7 @@ class AppServerClient {
   }
 
   async stop(timeoutMs = 5000) {
+    this.stopRequested = true;
     if (!this.child || this.child.exitCode !== null) return;
     const child = this.child;
     const exited = new Promise((resolveExit) => child.once("exit", resolveExit));
@@ -1606,6 +1803,14 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
   const params = { arguments: args ?? {}, threadId: callThread };
   try {
     if (!panelTools.some((tool) => tool.name === name)) throw new Error(`инструмента ${name ?? "unknown"} у моста Telegram нет`);
+    // Пределы хода (local): повтор того же вызова — отказ, дальше — остановка хода; сообщений
+    // в Telegram за ход — не больше turnLimits.telegramMessages. Тексты — модели, по-русски.
+    if (context?.limits) {
+      const verdict = applyLimit(context, context.limits.toolCall(localModel.callKey(name, args), { panel: true }));
+      if (verdict?.stop) return { success: false, text: translator("ru")("codex.local.tool.stopped") };
+      if (verdict?.refuse) return { success: false, text: translator("ru")("codex.local.tool.repeat") };
+      if (name === TELEGRAM_FILE_REPLY_TOOL.name && !context.limits.mayMessage()) return { success: false, text: translator("ru")("codex.local.tool.messages") };
+    }
     if (name === TELEGRAM_FILE_REPLY_TOOL.name) {
       const ack = await executeTelegramFileReply({
         params,
@@ -1998,6 +2203,12 @@ function isAuthFailure(error) {
 
 // Отметить/снять разлогин в state. Возвращает true, если состояние изменилось.
 function noteAuthFailure(error) {
+  // Агент на локальной модели входа не имеет: 401 — это отозванный ключ шлюза. Новый ключ мост
+  // возьмёт к следующему ходу сам; метки «нужен вход» для панели нет.
+  if (localModel) {
+    if (isAuthFailure(error)) local.keyStale = true;
+    return false;
+  }
   const failed = isAuthFailure(error);
   const already = Boolean(state.authFailure);
   if (failed) {
@@ -2024,6 +2235,8 @@ let lastLoginHelpAt = 0;
 
 /** Текст об ошибке для человека. Разлогин — инструкция (не чаще раза в 30 минут). */
 function errorForOwner(error) {
+  if (error?.localNotice) return serviceText(formatError(error), tr);
+  if (localModel && isAuthFailure(error)) return say("codex.local.key_renewed");
   if (!isAuthFailure(error)) return say("codex.error", { error: safeErrorForTelegram(error) });
   const now = Date.now();
   if (now - lastLoginHelpAt < 30 * 60_000) return say("codex.login.still");

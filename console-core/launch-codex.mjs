@@ -50,6 +50,8 @@ export function codexBridgeEnv({ agent, project, promptFile, plan, agentDir }, {
   const home = consoleHome(env);
   return {
     CODEX_TELEGRAM_STATE_DIR: stateDir,
+    // Движок агента под мостом: codex или local (модель на этой машине, сервер моделей).
+    CODEX_TELEGRAM_ENGINE: agent.engine,
     CODEX_TELEGRAM_MODEL: agent.defaultModel,
     CODEX_TELEGRAM_EFFORT: agent.effort,
     CODEX_TELEGRAM_WORKSPACE: project.workDir,

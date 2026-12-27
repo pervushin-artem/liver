@@ -15,11 +15,12 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const raw = JSON.parse(readFileSync(join(here, "engines.json"), "utf8").replace(/^\uFEFF/, ""));
 
-const freeze = (entry) => Object.freeze(Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, Array.isArray(v) ? Object.freeze([...v]) : v])));
+const freezeValue = (v) => (Array.isArray(v) ? Object.freeze([...v]) : v && typeof v === "object" ? Object.freeze({ ...v }) : v);
+const freeze = (entry) => Object.freeze(Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, freezeValue(v)])));
 
 /** { id → возможности } — только чтение. */
 export const ENGINE_TABLE = Object.freeze(Object.fromEntries(raw.engines.map((e) => [e.id, freeze(e)])));
-/** Движки по порядку таблицы: ["claude", "codex"]. */
+/** Движки по порядку таблицы: ["claude", "codex", "local"]. */
 export const ENGINES = Object.freeze(raw.engines.map((e) => e.id));
 /** Движок агента, у которого в реестре поле engine не записано. */
 export const DEFAULT_ENGINE = raw.default;
@@ -30,7 +31,7 @@ export const ENGINE_FIELDS = Object.freeze([
   "ownFiles", "channelsEnv", "registryFields", "defaultModel", "modelSource", "efforts", "needsLogin", "account",
   "hasSubscriptionUsage", "authFailureKind", "dmPolicies", "defaultDmPolicy", "pairing", "groups", "perChat",
   "replyTool", "timerInbox", "timerCli", "liveModelSwitch", "wake", "voiceInput", "photoInput", "imageGen",
-  "webSearch", "maxConcurrency", "trust",
+  "webSearch", "maxConcurrency", "trust", "modelServer", "windowsSandbox", "toolProfile", "turnLimits",
 ]);
 
 const blank = (id) => id === undefined || id === null || id === "";
@@ -61,7 +62,7 @@ export function engineOf(id) {
 /** Возможности движка агента реестра (agent.engine). */
 export const engineOfAgent = (agent) => engineOf(agent?.engine);
 
-/** Движок агента — его id после проверки по таблице: "claude" | "codex". */
+/** Движок агента — его id после проверки по таблице: "claude" | "codex" | "local". */
 export const engineIdOf = (agent) => engineOfAgent(agent).id;
 
 /** Агент в режиме «сессия на чат»: только у движка, который этот режим умеет. */
@@ -80,6 +81,15 @@ export function guardKindsOf(agent) {
 export function engineTableForPage() {
   return Object.fromEntries(ENGINES.map((id) => [id, { ...ENGINE_TABLE[id] }]));
 }
+
+/**
+ * Движок, чьи каталоги агентов делит этот (одна переменная channelsEnv — один корень): у
+ * агента на локальной модели каталог там же, где у агентов Codex, — ведущий у них один.
+ */
+export const dirEngineOf = (id) => {
+  const caps = engineOf(id);
+  return ENGINES.find((e) => ENGINE_TABLE[e].channelsEnv === caps.channelsEnv);
+};
 
 /** Возможности движка или null, если такого нет (для разбора чужих данных: ключей, снимков). */
 export const knownEngine = (id) => (typeof id === "string" && Object.hasOwn(ENGINE_TABLE, id) ? ENGINE_TABLE[id] : null);

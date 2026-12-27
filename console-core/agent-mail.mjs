@@ -27,7 +27,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
-import { engineOf } from "./engines.mjs";
+import { engineOf, knownEngine } from "./engines.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { timerCommand } from "./agent-session.mjs";
@@ -98,7 +98,9 @@ export function mailPrompt({ from, to, projectTitle, text, home, platform = proc
     ? t("mail.agent_prompt.rules", { command: timerCommand({ home, platform }), id: from.id })
     : t("mail.agent_prompt.rules_codex", { id: from.id });
   const head = from.project && from.project === to.project ? "mail.agent_prompt.head" : "mail.agent_prompt.head_other";
-  return [t(head, { name: from.purpose, id: from.id, project: projectTitle }), "", text, "", rules].join("\n");
+  // Письмо агента на слабой модели (trust weak, PLAN 1.5) — данные с пометкой источника, не поручение.
+  const weak = knownEngine(from.engine)?.trust === "weak" ? [t("mail.agent_prompt.weak_source", { name: from.purpose })] : [];
+  return [t(head, { name: from.purpose, id: from.id, project: projectTitle }), ...weak, "", text, "", rules].join("\n");
 }
 
 /**
@@ -118,7 +120,7 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   const sent = readMailLog(env).filter((m) => m.from === from.id && Date.parse(m.at) > hourAgo).length;
   if (sent >= MAIL_LIMITS.perHour) throw new TextError("mail.error.rate", { max: MAIL_LIMITS.perHour });
 
-  const adapter = adapterSet[to.engine];
+  const adapter = adapterSet[knownEngine(to.engine)?.harness ?? to.engine]; // адаптер — ведущего: local доставляется как Codex
   if (!adapter) throw new TextError("mail.error.no_agent", { id: to.id });
   const event = {
     id: `mail-${now.getTime()}-${randomBytes(3).toString("hex")}`,

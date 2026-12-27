@@ -53,7 +53,8 @@ $config = Read-AgentConsoleConfig
 if (-not $config) { Stop-WithMessage 'ps.launcher.no_registry' @{ path = (Get-AgentConsoleConfigPath) } }
 $agent = @($config.Agents | Where-Object { $_.Id -eq $AgentId })[0]
 if (-not $agent) { Stop-WithMessage 'ps.launcher.no_agent' @{ id = $AgentId } }
-if ($agent.Engine -ne 'codex') { Stop-WithMessage 'ps.launcher.wrong_engine' @{ id = $AgentId; expected = 'Codex'; engine = $agent.Engine } }
+# Лаунчер ведущего Codex: и агент Codex, и агент на локальной модели (движок local, тот же мост).
+if (-not (Test-EngineKnown $agent.Engine) -or (Get-EngineInfo $agent.Engine).harness -ne 'codex') { Stop-WithMessage 'ps.launcher.wrong_engine' @{ id = $AgentId; expected = 'Codex'; engine = $agent.Engine } }
 if (-not $agent.Enabled) { Stop-WithMessage 'ps.launcher.disabled' @{ id = $AgentId } }
 $project = @($config.Projects | Where-Object { $_.Id -eq $agent.Project })[0]
 if (-not $project -or -not $project.WorkDir) { Stop-WithMessage 'ps.launcher.no_project' @{ id = $AgentId } }
@@ -68,7 +69,7 @@ $stateDir = Join-Path $agentDir 'state'
 $script:launchLog = Join-Path $agentDir 'launch.log'
 $accessFile = Join-Path $agentDir 'access.json'
 
-try { $plan = Get-AgentIsolationLaunchPlan $AgentId 'codex' }
+try { $plan = Get-AgentIsolationLaunchPlan $AgentId ([string](Get-EngineInfo $agent.Engine).id) }
 catch { Stop-WithMessage 'ps.launcher.isolation_failed' @{ error = $_.Exception.Message } }
 # Причины — ключами словаря (problemKeys/warningKeys плана, console-core\isolation.mjs):
 # по-русски для launch.log, на языке панели для окна. Нет ключей — сам текст.
@@ -154,6 +155,8 @@ if ($allowFrom.Count -eq 0) { Exit-AgentInstanceLock $instanceLock; Stop-WithMes
 # мост один на обе схемы.
 $bridgeEnv = [ordered]@{
     CODEX_TELEGRAM_STATE_DIR         = $stateDir
+    # Движок под мостом: codex или local (модель на этой машине, сервер моделей).
+    CODEX_TELEGRAM_ENGINE            = [string](Get-EngineInfo $agent.Engine).id
     CODEX_TELEGRAM_MODEL             = $agent.DefaultModel
     CODEX_TELEGRAM_EFFORT            = $agent.Effort
     CODEX_TELEGRAM_WORKSPACE         = $project.WorkDir
@@ -198,7 +201,7 @@ if ($DryRun) {
 $exitCode = 0
 try {
     "[$(Get-Date -Format s)] launcher start" | Out-File -Encoding utf8 -Append $script:launchLog
-    $host.UI.RawUI.WindowTitle = "$($agent.Purpose) - Codex $($agent.DefaultModel)"
+    $host.UI.RawUI.WindowTitle = "$($agent.Purpose) - $((Get-EngineInfo $agent.Engine).label) $($agent.DefaultModel)"
     $env:TELEGRAM_BOT_TOKEN = $token
     Set-AgentApprovedAccess 'TELEGRAM_APPROVED_ACCESS' $accessGate
     foreach ($name in $bridgeEnv.Keys) {

@@ -956,7 +956,7 @@ function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
     record(timer, { ...base, status: "skipped", ...detailOf("timer.detail.agent_disabled") }, env);
     return { bucket: "skipped" };
   }
-  const adapter = adapterSet[agent.engine];
+  const adapter = adapterSet[knownEngine(agent.engine)?.harness ?? agent.engine]; // адаптер — ведущего: local доставляется как Codex
   if (!adapter) {
     record(timer, { ...base, status: "failed", ...detailOf("timer.detail.no_adapter", { engine: agent.engine }) }, env);
     return { bucket: "failed" };

@@ -110,7 +110,7 @@ test("права агента: на запись только outbox; мост �
   const image = bridge.slice(bridge.indexOf("async function materializeGeneratedImage"), bridge.indexOf("async function deliverFiles"));
   assert.match(image, /join\(imagesDir, `\$\{randomUUID\(\)\}\.png`\)/);
   assert.match(image, /flag: "wx"/);
-  assert.match(bridge, /protectedDirs: \[stateDir, inboxDir, imagesDir, dirname\(stateDir\), \.\.\.PROJECT_READONLY_DIRS\.map\(\(name\) => join\(workspace, name\)\)\]/);
+  assert.match(bridge, /protectedDirs: \[stateDir, inboxDir, imagesDir, dirname\(stateDir\), \.\.\.PROJECT_READONLY_DIRS\.map\(\(name\) => join\(workspace, name\)\), \.\.\.localProtectedDirs\(\)\]/);
 });
 
 // --- настоящая песочница ---------------------------------------------------------------

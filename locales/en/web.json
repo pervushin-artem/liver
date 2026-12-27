@@ -702,5 +702,7 @@
   "activity.message.empty": "[empty]",
   "activity.now.working": "working",
   "activity.now.idle": "waiting for a message",
-  "activity.now.sleeping": "asleep, wakes on a message or when a timer is due"
+  "activity.now.sleeping": "asleep, wakes on a message or when a timer is due",
+  "engine.local": "Model on this computer",
+  "wizard.engine.local_note": "A local model through the panel's model server: no subscription and no internet, but weaker, for simple tasks."
 }

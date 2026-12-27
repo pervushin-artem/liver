@@ -73,13 +73,16 @@ export async function verifyWriteLimits(options) {
 }
 
 /** То же, что verifyWriteLimits, но проблемы — ключами словаря ({ key, params }). */
-export async function checkWriteLimits({ request, workspace, protectedDirs, writableDir }) {
+export async function checkWriteLimits({ request, workspace, protectedDirs, writableDir, sandboxPolicy = null }) {
   const problems = [];
   const errorText = (error) => (error instanceof Error ? error.message : String(error));
+  // Песочница проверки — та же, что у ходов: профиль изоляции или, без него, sandboxPolicy
+  // хода (агент на локальной модели на Windows: профиль с запретом чтения там не исполняется).
+  const sandbox = sandboxPolicy ? { sandboxPolicy } : { permissionProfile: PERMISSION_PROFILE_ID };
   const attempt = async (dir) => {
     const probe = join(dir, `.write-check-${randomBytes(8).toString("hex")}`);
     try {
-      const result = await request("command/exec", { command: makeDirCommand(probe), cwd: workspace, permissionProfile: PERMISSION_PROFILE_ID, timeoutMs: 30_000 });
+      const result = await request("command/exec", { command: makeDirCommand(probe), cwd: workspace, ...sandbox, timeoutMs: 30_000 });
       return { written: existsSync(probe), exitCode: result?.exitCode };
     } finally {
       // Пустая папка со случайным именем; rmdir по ссылке не идёт.

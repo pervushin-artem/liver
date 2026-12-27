@@ -32,5 +32,18 @@
   "codex.final.file_already": "This file was already sent, not sending it again.",
   "codex.final.empty": "Codex finished the task without a text answer.",
   "codex.final.files_failed": "⚠️ Could not send attachments ({count}): {errors}",
-  "codex.final.not_attached": "⚠️ The file was not handed to the Telegram bridge, so it was not actually sent."
+  "codex.final.not_attached": "⚠️ The file was not handed to the Telegram bridge, so it was not actually sent.",
+  "codex.local.off.disabled": "Local models are off in the panel settings, so the agent has nothing to run on. Turn the model server on or change the agent's engine.",
+  "codex.local.off.config": "The model server settings are broken, so the agent cannot work. Check the local model settings in the panel.",
+  "codex.local.off.not_running": "The model server is not running yet. Try again in a minute.",
+  "codex.local.key_renewed": "The model server key was renewed. Please send the message again.",
+  "codex.local.limit.tool_calls": "the agent was stopped: more than {toolCalls} actions in one turn. Split the task into simpler steps.",
+  "codex.local.limit.identical": "the agent was stopped: it kept repeating the same action with no result. Try putting it differently.",
+  "codex.local.limit.failing": "the agent was stopped: the same command failed {failedRepeats} times.",
+  "codex.local.limit.model_requests": "the agent was stopped: too many steps in one turn (more than {modelRequests} model requests).",
+  "codex.local.limit.time": "the agent was stopped: the turn ran longer than allowed.",
+  "codex.local.limit.hint": "[Agent panel] Actions left in this turn: {left}. Wrap up: answer the owner with what you have.",
+  "codex.local.tool.repeat": "Repeat refused: this call was already made twice. Do not repeat it; tell the owner what did not work and why.",
+  "codex.local.tool.stopped": "The panel stopped the turn: the action limit is used up.",
+  "codex.local.tool.messages": "The message limit for this turn is used up. Finish the turn with your final answer."
 }

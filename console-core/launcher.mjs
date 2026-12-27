@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { AgentAlreadyRunningError, acquireAgentLease } from "./agent-lease.mjs";
 import { loadConfig } from "./config.mjs";
-import { engineOf } from "./engines.mjs";
+import { engineOf, isEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { enforceAtLaunch } from "./guard.mjs";
 import { idProblem } from "./ids.mjs";
@@ -25,7 +25,8 @@ export function resolveLaunchAgent(agentId, engine, { env = process.env } = {}) 
   const config = loadConfig(configPath(env));
   const agent = config?.agents.find((a) => a.id === agentId);
   if (!agent) throw new Error(`в реестре нет агента ${agentId}`);
-  if (agent.engine !== engine) throw new Error(`агент ${agentId} — не ${engineOf(engine).label} (${agent.engine})`);
+  // Лаунчер — ведущего (harness): агента на локальной модели поднимает лаунчер Codex.
+  if (!isEngine(agent.engine) || engineOf(agent.engine).harness !== engineOf(engine).harness) throw new Error(`агент ${agentId} — не ${engineOf(engine).label} (${agent.engine})`);
   if (!agent.enabled) throw new Error(`агент ${agentId} выключен в реестре`);
   const project = config.projects.find((p) => p.id === agent.project);
   if (!project?.workDir || !existsSync(project.workDir) || !statSync(project.workDir).isDirectory()) {

@@ -58,9 +58,9 @@ export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
     const guard = guardKindsOf(agent);
     return {
       key: `${kind}:${agent.id}`, kind, name: agent.id, role: agent.role || agent.purpose, model: agent.defaultModel,
-      project: agent.project || null, enabled: agent.enabled, stateDir: stateDirOf(agent, env), script: SCRIPTS[shared ? "shared" : kind], arg: agent.id,
+      project: agent.project || null, enabled: agent.enabled, stateDir: stateDirOf(agent, env), script: SCRIPTS[shared ? "shared" : caps.harness], arg: agent.id,
       checks: guard.map((name) => ({ kind: name, id: agent.id })), shared,
-      scripts: caps.harness === "claude" ? [SCRIPTS.claude, SCRIPTS.shared] : [SCRIPTS[kind]],
+      scripts: caps.harness === "claude" ? [SCRIPTS.claude, SCRIPTS.shared] : [SCRIPTS[caps.harness]],
       unsupported: shared && !consoles(),
     };
   });

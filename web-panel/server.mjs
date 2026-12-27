@@ -59,7 +59,7 @@ import {
   scheduleFromInput, stopDaemon, updateTimer,
 } from "../console-core/timers.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
-import { stopModelServer } from "../console-core/model-server/index.mjs";
+import { readConfig as readModelServerConfig, stopModelServer } from "../console-core/model-server/index.mjs";
 import { FALLBACK, availableLanguages, loadMessages, messageOf, panelTranslator, readConsolesMode, readLanguage, writeConsolesMode, writeLanguage } from "../console-core/i18n.mjs";
 import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs";
 import { limitText } from "../console-core/usage-limit.mjs";
@@ -98,6 +98,14 @@ export function qrSvg(text) {
   }
   const size = count + quiet * 2;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img"><rect width="${size}" height="${size}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+}
+
+/** Сервер моделей для страницы: включён ли и какая модель стоит (одна на машину). */
+function localModelsForPage(env) {
+  let config = null;
+  try { config = readModelServerConfig(env); } catch { config = null; }
+  const enabled = config?.enabled === true;
+  return { enabled, models: enabled && config.modelId ? [{ id: config.modelId, label: config.modelId }] : [] };
 }
 
 /** Поля формы таймера → изменения для ядра (только заданные). */
@@ -350,6 +358,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       engineCaps: engineTableForPage(),
       defaultModels: Object.fromEntries(ENGINES.map((e) => [e, defaultModelFor(e)])),
       codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
+      // Модель этой машины (сервер моделей): агента на ней мастер предлагает, только когда он включён.
+      localModels: localModelsForPage(env),
       isolationModes: ISOLATION_MODES,
       projects: config.projects.map((p) => ({
         ...p, agentCount: agents.filter((a) => a.project === p.id).length,

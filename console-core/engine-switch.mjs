@@ -37,6 +37,7 @@ import { configPath, stateDirOf } from "./paths.mjs";
 import { MAIL_TIMER_ID, adapters, requestStart } from "./timers.mjs";
 import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-status.mjs";
 import { ownerChatOf } from "./agent-mail-copy.mjs";
+import { localAgentModel } from "./provision.mjs";
 
 /** Вид агента в 2FA и в командах панели (таблица движков, engines.mjs). */
 export { guardKindOf };
@@ -159,6 +160,7 @@ export function switchAgentEngine(id, engine, { model, codex, env = process.env,
   if (!config) throw new TextError("registry.provision.no_registry");
   const before = config.agents.find((a) => a.id === id);
   if (!before) throw new TextError("registry.agent.missing", { id });
+  if (knownEngine(engine)?.modelServer) model = localAgentModel(model, env);
   const after = switchedRecord(before, engine, { model, codex });
   const from = stateDirOf(before, env);
   const to = stateDirOf(after, env);
@@ -247,7 +249,7 @@ export function deliverHandover(agent, text, { env = process.env, now = new Date
     id: `engine-${now.getTime()}`, agent: agent.id, timerId: MAIL_TIMER_ID, title: "Панель агентов",
     prompt: text, scheduledFor: now.toISOString(), createdAt: now.toISOString(),
   };
-  adapters[agent.engine].deliver({ ...agent, stateDir: stateDirOf(agent, env) }, event, env);
+  adapters[engineOf(agent.engine).harness].deliver({ ...agent, stateDir: stateDirOf(agent, env) }, event, env);
   if (wake) requestStart(agent.id, env, now);
 }
 
@@ -268,6 +270,8 @@ export async function changeEngine(id, engine, { model, codex, env = process.env
   const config = loadConfig(path);
   const before = config?.agents.find((a) => a.id === id);
   if (!before) throw new TextError("registry.agent.missing", { id });
+  // На модель этой машины — только при включённом сервере моделей, и модель — его.
+  if (knownEngine(engine)?.modelServer) model = localAgentModel(model, env);
   switchedRecord(before, engine, { model, codex }); // отказ до остановки
   const dir = stateDirOf(before, env);
   if (alive(dir, before.engine)) {

@@ -935,7 +935,8 @@ function Get-CodexBotsFromConfig($Config) {
                 Dir        = (Get-CodexAgentStateDir $agent.Id)
                 Name       = $agent.Id
                 Role       = $(if ($agent.Role) { $agent.Role } else { $agent.Purpose })
-                Title      = ('{0} — Codex {1}' -f $agent.Purpose, $agent.DefaultModel)
+                Engine     = [string](Get-EngineInfo $agent.Engine).id
+                Title      = ('{0} — {1} {2}' -f $agent.Purpose, (Get-EngineInfo $agent.Engine).label, $agent.DefaultModel)
                 ModelLabel = $agent.DefaultModel
                 Effort     = $agent.Effort
                 Enabled    = [bool]$agent.Enabled
@@ -1655,17 +1656,21 @@ function Get-AgentStatusRows {
         elseif ($codexLimit = Get-CodexUsageLimit $bot.Dir) { $state = 'limit' }
         else { $state = 'idle' }
         $status = Get-AgentStateLabel $state
+        # Бот старой схемы (без реестра) — Codex.
+        $botEngine = [string]$bot.Engine
+        if (-not $botEngine) { $botEngine = 'codex' }
 
         $statusRows += [pscustomobject]@{
             Индекс     = $agentIndex
-            Kind       = 'codex'
-            Key        = ('codex:{0}' -f (Split-Path $bot.Dir -Leaf))
+            # Движок строки: codex или local (агент на локальной модели — тот же мост Codex).
+            Kind       = $botEngine
+            Key        = ('{0}:{1}' -f $botEngine, (Split-Path $bot.Dir -Leaf))
             StateCode  = $state
             LastActivity = (Get-NewestFileTime @((Join-Path $bot.Dir 'state\state.json')))
-            Провайдер  = 'Codex'
+            Провайдер  = [string](Get-EngineInfo $botEngine).label
             Бот        = $bot.Name
             Роль       = $bot.Role
-            Модель     = ('{0} · {1}' -f $(if ($bot.ModelLabel) { $bot.ModelLabel } else { 'GPT' }), $bot.Effort)
+            Модель     = $(if (-not $bot.Effort) { [string]$bot.ModelLabel } else { ('{0} · {1}' -f $(if ($bot.ModelLabel) { $bot.ModelLabel } else { 'GPT' }), $bot.Effort) })
             Статус     = $status
             PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
             Действие   = (Get-RowActionText ([bool]$process) ([bool]$bot.Enabled))

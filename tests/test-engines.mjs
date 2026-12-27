@@ -44,8 +44,8 @@ const unsupported = (engine) => (error) => error?.key === "registry.agent.engine
 
 // --- 1. форма -------------------------------------------------------------------------------
 
-test("таблица: движки claude и codex, у каждого все поля и только они", () => {
-  assert.deepEqual(ENGINES, ["claude", "codex"]);
+test("таблица: движки claude, codex и local, у каждого все поля и только они", () => {
+  assert.deepEqual(ENGINES, ["claude", "codex", "local"]);
   assert.deepEqual(CONFIG_ENGINES, ENGINES, "config.mjs отдаёт тот же список");
   assert.equal(DEFAULT_ENGINE, "claude", "агент без поля engine — Claude, как в реестрах первых версий");
   const raw = JSON.parse(read("console-core/engines.json"));
@@ -136,9 +136,9 @@ test("claude и codex: значения таблицы — прежнее пов
   assert.equal(config.agents[1].effort, "high");
   assert.ok(!("chatRouting" in config.agents[1]));
   // Виды строк флота.
-  assert.deepEqual([...AGENT_KINDS], ["claude", "codex", "secretary"]);
+  assert.deepEqual([...AGENT_KINDS], ["claude", "codex", "local", "secretary"]);
   assert.deepEqual(parseAgentKey("codex:a"), { kind: "codex", name: "a" });
-  assert.equal(parseAgentKey("local:a"), null);
+  assert.equal(parseAgentKey("nova:a"), null);
 });
 
 // --- 3. неизвестный движок — отказ -----------------------------------------------------------
@@ -158,39 +158,39 @@ function tempRegistry() {
 }
 
 test("неизвестный движок отвергается во входных точках, а не становится Claude", () => {
-  assert.throws(() => engineOf("local"), unsupported("local"));
-  assert.throws(() => engineOf("local"), { message: translator("ru")("registry.agent.engine_unsupported", { engine: "local" }) }, "текст отказа — из словаря");
-  assert.equal(messageOf(new EngineError("local"), translator("en")), translator("en")("registry.agent.engine_unsupported", { engine: "local" }));
-  assert.equal(isEngine("local"), false);
-  assert.equal(knownEngine("local"), null);
+  assert.throws(() => engineOf("nova"), unsupported("nova"));
+  assert.throws(() => engineOf("nova"), { message: translator("ru")("registry.agent.engine_unsupported", { engine: "nova" }) }, "текст отказа — из словаря");
+  assert.equal(messageOf(new EngineError("nova"), translator("en")), translator("en")("registry.agent.engine_unsupported", { engine: "nova" }));
+  assert.equal(isEngine("nova"), false);
+  assert.equal(knownEngine("nova"), null);
   assert.equal(knownEngine(""), null, "в разборе чужих данных пустой — не движок");
   assert.equal(engineOf("").id, "claude", "в реестре пустой — Claude");
   assert.equal(engineOf(undefined).id, "claude");
   assert.throws(() => engineOf("toString"), unsupported("toString"), "свойства объекта — не движки");
-  assert.throws(() => engineIdOf({ engine: "local" }), unsupported("local"));
-  assert.throws(() => stateDirOf({ id: "a", engine: "local" }), unsupported("local"), "каталог неизвестного движка — не каталог Claude");
-  assert.throws(() => modelIssue("local", "m"), unsupported("local"));
-  assert.throws(() => defaultModelFor("local"), unsupported("local"));
-  assert.throws(() => checkAccessForEngine("local", { dmPolicy: "allowlist", groups: {} }), unsupported("local"));
-  assert.throws(() => limitService("local"), unsupported("local"));
-  assert.throws(() => guardKindOf("local"), unsupported("local"));
+  assert.throws(() => engineIdOf({ engine: "nova" }), unsupported("nova"));
+  assert.throws(() => stateDirOf({ id: "a", engine: "nova" }), unsupported("nova"), "каталог неизвестного движка — не каталог Claude");
+  assert.throws(() => modelIssue("nova", "m"), unsupported("nova"));
+  assert.throws(() => defaultModelFor("nova"), unsupported("nova"));
+  assert.throws(() => checkAccessForEngine("nova", { dmPolicy: "allowlist", groups: {} }), unsupported("nova"));
+  assert.throws(() => limitService("nova"), unsupported("nova"));
+  assert.throws(() => guardKindOf("nova"), unsupported("nova"));
   assert.throws(() => validateCommand({ action: "chat-stop", target: "codex:a", value: "dm-1" }), (e) => e.key === "registry.command.need_claude_agent");
 
   const { dir, env, path, config } = tempRegistry();
   try {
-    assert.throws(() => addAgent(config, { id: "x", engine: "local", project: "alpha" }), unsupported("local"));
-    assert.throws(() => createAgent({ id: "x", engine: "local", project: "alpha", token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }, { env, path }), unsupported("local"));
+    assert.throws(() => addAgent(config, { id: "x", engine: "nova", project: "alpha" }), unsupported("nova"));
+    assert.throws(() => createAgent({ id: "x", engine: "nova", project: "alpha", token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }, { env, path }), unsupported("nova"));
     assert.equal(JSON.parse(readFileSync(path, "utf8")).agents.length, 0, "ничего не заведено");
     const claudeAgent = addAgent(config, { id: "c", engine: "claude", project: "alpha" }).agents[0];
-    assert.throws(() => switchedRecord(claudeAgent, "local"), unsupported("local"));
+    assert.throws(() => switchedRecord(claudeAgent, "nova"), unsupported("nova"));
     assert.throws(() => switchedRecord(claudeAgent, ""), unsupported(""), "смена движка — только на названный движок");
-    assert.throws(() => updateAgent(normalizeConfig({ ...config, agents: [{ id: "u", engine: "local", project: "alpha" }] }), "u", { role: "r" }), unsupported("local"));
+    assert.throws(() => updateAgent(normalizeConfig({ ...config, agents: [{ id: "u", engine: "nova", project: "alpha" }] }), "u", { role: "r" }), unsupported("nova"));
     // Реестр из более новой версии читается, но сохранить его нельзя: проблема названа.
-    const newer = normalizeConfig({ ...config, agents: [{ id: "n", engine: "local", project: "alpha" }] });
-    assert.equal(newer.agents[0].engine, "local");
+    const newer = normalizeConfig({ ...config, agents: [{ id: "n", engine: "nova", project: "alpha" }] });
+    assert.equal(newer.agents[0].engine, "nova");
     assert.ok(!("chatRouting" in newer.agents[0]) && !("effort" in newer.agents[0]), "полей чужого движка у него нет");
     assert.equal(newer.agents[0].defaultModel, "");
-    assert.ok(validateConfig(newer).some((p) => p.includes("local")));
+    assert.ok(validateConfig(newer).some((p) => p.includes("nova")));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -202,13 +202,13 @@ test("агент неизвестного движка в реестре не р
   try {
     const betaDir = join(dir, "beta"); mkdirSync(betaDir, { recursive: true });
     const raw = { ...config, projects: [{ ...config.projects[0], isolated: true }, { id: "beta", name: "B", workDir: betaDir, isolated: true }],
-      agents: [{ id: "cx", engine: "codex", project: "alpha" }, { id: "cl", engine: "claude", project: "alpha" }, { id: "nw", engine: "local", project: "beta" }] };
+      agents: [{ id: "cx", engine: "codex", project: "alpha" }, { id: "cl", engine: "claude", project: "alpha" }, { id: "nw", engine: "nova", project: "beta" }] };
     writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify(raw));
     const newer = normalizeConfig(raw);
     assert.doesNotThrow(() => codexIsolationPlan(newer, "cx", { env }), "Codex соседнего проекта запускается");
     assert.doesNotThrow(() => claudeDenyRules(newer, "cl", { env }), "Claude соседнего проекта запускается");
     const agent = resolveAgent("nw", env);
-    assert.equal(agent.engine, "local");
+    assert.equal(agent.engine, "nova");
     assert.equal(agent.stateDir, null, "каталога нет — срабатывание запишет «нет адаптера», обход таймеров идёт дальше");
     assert.doesNotThrow(() => registryView({ env, caller: { kind: "operator" } }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -233,20 +233,20 @@ test("веб-панель: агент с неизвестным движком �
     const headers = { Cookie: cookie, "X-CSRF-Token": csrf, Origin: `http://127.0.0.1:${port}` };
     const state = await call(port, "GET", "/api/state", { headers });
     assert.deepEqual(state.json.engineCaps, engineTableForPage());
-    const created = await call(port, "POST", "/api/agents", { headers, body: { id: "x", engine: "local", project: "alpha", token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } });
+    const created = await call(port, "POST", "/api/agents", { headers, body: { id: "x", engine: "nova", project: "alpha", token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } });
     assert.equal(created.status, 400);
-    assert.match(created.json.error, /local/);
+    assert.match(created.json.error, /nova/);
     assert.equal((await call(port, "GET", "/api/state", { headers })).json.agents.length, 0);
     // Реестр более новой версии с незнакомым движком: панель работает, агента не показывает
     // и действий с ним не принимает; служба Linux и macOS его не поднимает.
     const path = join(env.AGENT_CONSOLE_HOME, "config.json");
-    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), agents: [{ id: "n", engine: "local", project: "alpha" }] }));
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), agents: [{ id: "n", engine: "nova", project: "alpha" }] }));
     const newer = await call(port, "GET", "/api/state", { headers });
     assert.equal(newer.status, 200);
     assert.deepEqual(newer.json.agents, []);
     const action = await call(port, "PUT", "/api/agents/n/token", { headers, body: { token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } });
     assert.equal(action.status, 400);
-    assert.match(action.json.error, /local/);
+    assert.match(action.json.error, /nova/);
     assert.deepEqual(listFleet({ env, consoles: () => true }).filter((a) => a.name === "n"), []);
     assert.deepEqual(listGuardedAgents(env).filter((a) => a.id === "n"), []);
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -259,7 +259,7 @@ test("PowerShell: panel/engines.ps1 отвечает той же таблице�
   try {
     writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({
       projects: [{ id: "alpha", name: "A", workDir: join(dir, "work") }],
-      agents: [{ id: "c", project: "alpha" }, { id: "x", engine: "codex", project: "alpha" }, { id: "n", engine: "local", project: "alpha" }],
+      agents: [{ id: "c", project: "alpha" }, { id: "x", engine: "codex", project: "alpha" }, { id: "n", engine: "nova", project: "alpha" }],
     }));
     const script = join(dir, "probe.ps1");
     // Подписи строк — кодами: файл пишется без опоры на кодировку консоли.
@@ -270,8 +270,8 @@ $out = [ordered]@{}
 $out.ids = @(Get-EngineIds)
 $out.table = @(Get-EngineIds | ForEach-Object { Get-EngineInfo $_ })
 $out.defaultId = [string](Get-EngineInfo '').id
-$out.knownLocal = [bool](Test-EngineKnown 'local')
-try { Get-EngineInfo 'local' | Out-Null; $out.localError = '' } catch { $out.localError = [string]$_.Exception.Message }
+$out.knownLocal = [bool](Test-EngineKnown 'nova')
+try { Get-EngineInfo 'nova' | Out-Null; $out.localError = '' } catch { $out.localError = [string]$_.Exception.Message }
 $config = Read-AgentConsoleConfig
 $out.models = @($config.Agents | ForEach-Object { [string]$_.DefaultModel })
 $out.engines = @($config.Agents | ForEach-Object { [string]$_.Engine })
@@ -303,10 +303,10 @@ $out | ConvertTo-Json -Depth 6 -Compress
     }
     assert.equal(out.defaultId, DEFAULT_ENGINE);
     assert.equal(out.knownLocal, false);
-    assert.match(out.localError, /local/);
-    assert.deepEqual(out.engines, ["claude", "codex", "local"]);
+    assert.match(out.localError, /nova/);
+    assert.deepEqual(out.engines, ["claude", "codex", "nova"]);
     assert.deepEqual(out.models, [defaultModelFor("claude"), defaultModelFor("codex"), ""], "модель по умолчанию — из таблицы, у неизвестного — никакой");
-    assert.match(out.stateDirError, /local/, "каталог неизвестного движка — отказ, а не каталог Claude");
+    assert.match(out.stateDirError, /nova/, "каталог неизвестного движка — отказ, а не каталог Claude");
     assert.deepEqual(out.rows, ["codex", "claude", ""]);
     assert.deepEqual(out.timers, [true, true, false]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -340,7 +340,6 @@ const JS_ALLOWED = [
   { file: "console-core/guard.mjs", text: 'if (kind === "claude") {', why: "виды списков 2FA, не движки" },
   { file: "console-core/guard.mjs", text: 'kind === "codex" && registeredCodex', why: "вид «Codex старой схемы» 2FA" },
   { file: "console-core/guard.mjs", text: 'kind !== "claude" && kind !== "codex-registry"', why: "виды списков 2FA, не движки" },
-  { file: "console-core/isolation.mjs", text: 'a.engine === "codex").map((a) => a.id)', why: "папки в корне каналов Codex — по имени движка" },
   { file: "console-core/migrate-codex.mjs", text: 'existing.engine === "codex" ? t("cli.migrate.in_registry")', why: "перенос агентов Codex старой схемы" },
   { file: "web-panel/public/app.js", text: 'kind === "codex" && acc.available === false', why: "аккаунт поставщика: программа Codex не найдена" },
   { file: "web-panel/public/app.js", text: 'kind === "codex" && acc?.available === false', why: "аккаунт поставщика: программа Codex не найдена" },
@@ -356,8 +355,6 @@ const JS_RE = /\b(engine|kind)\b\s*[!=]==\s*["'](claude|codex)["']|["'](claude|c
 
 const PS_ALLOWED = [
   { file: "agents/claude/launch.ps1", text: "$agent.Engine -ne 'claude'", why: "лаунчер Claude проверяет, что агент — его" },
-  { file: "agents/codex/launch.ps1", text: "$agent.Engine -ne 'codex'", why: "лаунчер Codex проверяет, что агент — его" },
-  { file: "panel/agent-config.ps1", text: "$_.Engine -eq 'codex' })) { $registeredCodex", why: "папки в корне каналов Codex — по имени движка" },
   { file: "panel/launch-all.ps1", text: "$(if ($item.Kind -eq 'Claude') { $item.Bot.Dir }", why: "ключ строки запуска: у записей Claude и Codex разная форма" },
 ];
 const PS_RE = /\b(Engine|Kind|Провайдер)\s+-c?(eq|ne)\s+'(claude|codex)'/i;

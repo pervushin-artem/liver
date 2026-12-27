@@ -346,7 +346,7 @@ check("schedule submit завершён до shutdown lifecycle",
 console.log("Порядок shutdown и /new:");
 const shutdown = source.slice(shutdownStart, shutdownEnd);
 check("shutdown дренирует finalization до app-server stop",
-  shutdown.indexOf("await waitForFinalizations()") < shutdown.indexOf("await appServer.stop()"));
+  shutdown.indexOf("await waitForFinalizations()") < shutdown.indexOf("await appServer?.stop()"));
 // "drain by default never interrupts an accepted turn" is checked by EXECUTION
 // above (requestShutdown without a mode, the turn completes naturally); the
 // interrupt branch exists on purpose for the operator's Stop, so a text search

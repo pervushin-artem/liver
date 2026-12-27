@@ -44,6 +44,8 @@ export const DEFAULT_CODEX_MODEL = ENGINE_TABLE.codex.defaultModel;
 // списке: закрытый список устарел бы с первой новой моделью.
 const CODEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const CODEX_FIELDS = ENGINE_TABLE.codex.registryFields;
+// id модели сервера моделей — та же форма, что принимает его настройка (readConfig, modelId).
+const LOCAL_MODEL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 // --- Claude: режим «сессия на чат» (docs/ЧАТЫ.md) ------------------------------
 export const CHAT_ROUTING_MODES = ["shared", "per-chat"];
@@ -102,6 +104,8 @@ export function modelIssue(engine, model) {
   // Модели из кэша движка (Codex: models_cache.json) проверяются по форме имени, из
   // каталога панели — членством в нём.
   if (engineOf(engine).modelSource === "cache") return CODEX_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_codex", params: { model } };
+  // Модель на этой машине: id из настройки сервера моделей (model-server/index.mjs, modelId).
+  if (engineOf(engine).modelSource === "installed") return LOCAL_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_local", params: { model } };
   return CLAUDE_MODELS.some((m) => m.id === model) ? null : { key: "registry.model.unknown", params: { model } };
 }
 

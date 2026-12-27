@@ -39,6 +39,8 @@ let instructionsFingerprint = "";
 const calls = [];
 const saved = [];
 const model = "gpt-test";
+// Мост агента Codex: модулей локальной модели нет (codex-bridge/local-model.mjs).
+const localModel = null, turnModel = () => model;
 const workspace = "C:/workspace";
 const approvalPolicy = "never";
 const sandbox = "workspace-write";

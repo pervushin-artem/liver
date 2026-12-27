@@ -190,7 +190,8 @@ function Get-AgentStateDirIn([string]$Engine, [string]$AgentId, [string]$Project
         if (-not $Project) { $Project = Get-RegisteredAgentProject $AgentId }
         if ($Project) { return (Join-Path (Join-Path $projects $Project) $AgentId) }
     }
-    return (Join-Path $(if ($caps.id -eq 'codex') { Get-CodexChannelsRoot } else { Get-ClaudeChannelsRoot }) $AgentId)
+    # Корень — по channelsEnv: агент на локальной модели делит его с агентами Codex (dirEngineOf).
+    return (Join-Path $(if ([string]$caps.channelsEnv -eq [string](Get-EngineInfo 'codex').channelsEnv) { Get-CodexChannelsRoot } else { Get-ClaudeChannelsRoot }) $AgentId)
 }
 function Get-ClaudeAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'claude' $AgentId) }
 function Get-CodexAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'codex' $AgentId) }
@@ -313,7 +314,7 @@ function Test-PathInside([string]$Child, [string]$Parent) {
 # известен из реестра, а прежний agent.json мог остаться от старой схемы.
 function Get-UnregisteredAgentDirs($Config = $null) {
     $registeredCodex = @{}
-    foreach ($agent in @($(if ($Config) { $Config.Agents } else { @() }) | Where-Object { $_.Engine -eq 'codex' })) { $registeredCodex[$agent.Id] = $true }
+    foreach ($agent in @($(if ($Config) { $Config.Agents } else { @() }) | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).harness -eq 'codex' })) { $registeredCodex[$agent.Id] = $true }
     $found = @()
     foreach ($source in @(
         @{ Root = (Get-CodexChannelsRoot); File = 'agent.json'; Field = 'workspace'; Kind = 'outside-codex' },
@@ -394,7 +395,8 @@ function Get-ProjectIsolationParts($Config, [string]$AgentId) {
     }
     # Агент неизвестного этой версии движка не запускается здесь, его каталог неизвестен — пропуск (как isolationParts).
     foreach ($other in @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and $_.Project -ne $agent.Project -and (Test-ProjectClosed $Config $agent.Project $_.Project) })) {
-        & $add (Get-AgentStateDir $other) ('state-' + [string](Get-EngineInfo $other.Engine).id)
+        # Вид — по ведущему: каталог агента на локальной модели устроен как у Codex.
+        & $add (Get-AgentStateDir $other) ('state-' + [string](Get-EngineInfo $other.Engine).harness)
         & $add (Split-Path (Resolve-AgentConsolePath $other.PromptFile) -Parent) 'prompt'
     }
     # Агенты вне реестра (Codex, секретарь) — тоже чьи-то: проект выводится из их
@@ -572,13 +574,17 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
     $warnings = @()
     $codexProfile = $null
     $reason = ''
+    # Агент на локальной модели — всегда в песочнице без elevated (её задаёт мост): запись она
+    # закрывает по профилю, запрет чтения не исполняет — профиль без 'none' (isolation.mjs).
+    $unelevated = ([string](Get-EngineInfo $agent.Engine).windowsSandbox -eq 'unelevated')
     if ($agent.Sandbox -eq 'danger-full-access') {
         $reason = 'песочница danger-full-access: команды агента выполняются без песочницы, закрыть чужие проекты и каталог консоли нечем'
     }
-    elseif ($denied.Count -gt 0 -and -not (Test-CodexElevatedSandbox)) {
+    elseif ($denied.Count -gt 0 -and -not $unelevated -and -not (Test-CodexElevatedSandbox)) {
         $reason = 'запрет чтения токенов и каталога консоли требует elevated-песочницы Codex ([windows] sandbox = "elevated" в config.toml Codex)'
     }
     elseif ($denied.Count -gt 0) {
+        if ($unelevated) { $reason = Get-PanelText 'isolation.problem.unelevated_reads' -Lang ru }
         $ownMode = $(if ($agent.Sandbox -eq 'read-only') { 'read' } else { 'write' })
         $map = New-Object Collections.Generic.List[object]
         $map.Add(@(':root', 'read'))
@@ -598,7 +604,7 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
             }
             foreach ($path in $nestedClosed) { $map.Add(@($path, 'read')) }
         }
-        foreach ($path in $denied) { $map.Add(@($path, 'none')) }
+        if (-not $unelevated) { foreach ($path in $denied) { $map.Add(@($path, 'none')) } }
         $codexProfile = [ordered]@{ filesystem = $map.ToArray(); network = [bool]$agent.NetworkAccess }
     }
     if ($reason) {

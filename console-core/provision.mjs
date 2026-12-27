@@ -12,6 +12,7 @@ import { accessPath, readAccess, withAllowedUser, writeAccess } from "./access.m
 import { hasCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { hasBotToken, isPlausibleBotToken, writeBotToken } from "./envfile.mjs";
 import { engineOf } from "./engines.mjs";
+import { readConfig as readModelServerConfig } from "./model-server/index.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { normalizeUserId } from "./ids.mjs";
 import { placeNewAgent } from "./agent-place.mjs";
@@ -66,7 +67,10 @@ export function createCodexAgent(input, { env = process.env, path = configPath(e
   const config = loadConfig(path);
   if (!config) throw new TextError("registry.provision.no_registry");
 
-  const next = addAgent(config, { ...input, engine: "codex" });
+  // Движок под мостом Codex: сам Codex или модель на этой машине (local).
+  const engine = input.engine && engineOf(input.engine).harness === "codex" ? engineOf(input.engine).id : "codex";
+  const defaultModel = engineOf(engine).modelServer ? localAgentModel(input.defaultModel, env) : input.defaultModel;
+  const next = addAgent(config, { ...input, engine, defaultModel });
   const project = next.projects.find((p) => p.id === input.project);
   const stateDir = placeNewAgent(next.agents.find((a) => a.id === input.id), env);
   const token = String(input.token ?? "").trim();
@@ -93,6 +97,16 @@ export function createCodexAgent(input, { env = process.env, path = configPath(e
   }, stateDir);
 
   return { config: saveConfig(next, path), stateDir };
+}
+
+/**
+ * Агента на локальной модели заводят, только когда сервер моделей включён: без него агент
+ * не ответил бы ни на одно сообщение. Модель — та, что стоит на сервере (одна на машину).
+ */
+export function localAgentModel(model, env = process.env) {
+  const config = readModelServerConfig(env);
+  if (config?.enabled !== true) throw new TextError("registry.provision.local_disabled");
+  return String(model ?? "").trim() || config.modelId || "";
 }
 
 // Заведение агента — по ведущему движка (harness в engines.json).

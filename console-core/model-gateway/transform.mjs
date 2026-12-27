@@ -38,6 +38,13 @@ export class GatewayRequestError extends Error {
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /**
+ * Функции Codex, которые модели панели не нужны: ресурсы MCP (у сервера panel их нет) и вопрос
+ * владельцу формой (мост его отклоняет: в Telegram её не показать). Это ≈ 650 токенов промпта
+ * на каждом запросе слабой модели (спайк 2), поэтому шлюз их убирает.
+ */
+export const DROPPED_FUNCTIONS = Object.freeze(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "message_user__request_user_input"]);
+
+/**
  * Готовит тело запроса Codex для llama-server. Вход не меняется.
  * @returns {{ body: object, ctx: { names: Map<string,{namespace:string,name:string}>, wrap: boolean, model: string|null, droppedTools: number, images: number } }}
  */
@@ -69,6 +76,10 @@ export function prepareRequest(input, { maxOutputTokens = 1024, model = null, vi
     }
     // Плоское имя совпало с обычной функцией — ответ нельзя было бы разобрать однозначно.
     for (const name of ctx.names.keys()) if (plain.has(name)) throw new GatewayRequestError("tool name collision after flattening namespaces");
+    const kept = flat.filter((tool) => !DROPPED_FUNCTIONS.includes(tool.name));
+    ctx.droppedTools += flat.length - kept.length;
+    flat.length = 0;
+    flat.push(...kept);
     if (flat.length) body.tools = flat; else { delete body.tools; delete body.tool_choice; delete body.parallel_tool_calls; }
   }
   if (isObject(body.tool_choice) && typeof body.tool_choice.namespace === "string") {

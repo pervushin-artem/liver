@@ -176,7 +176,10 @@ function engineCaps(engine) {
 }
 /** Модели движка: из кэша Codex (modelSource "cache") или из каталога панели. */
 function modelsFor(engine) {
-  return engineCaps(engine)?.modelSource === "cache" ? state.codex.models : state.models;
+  const source = engineCaps(engine)?.modelSource;
+  // «installed» — модель, что стоит на сервере моделей этой машины (одна на машину).
+  if (source === "installed") return state.localModels?.models ?? [];
+  return source === "cache" ? state.codex.models : state.models;
 }
 
 function modelLabel(id, engine = "claude") {
@@ -299,7 +302,7 @@ function navigate(path) { location.hash = `#${path}`; }
 // panel-actions.json.
 let fleet = null;
 
-const kindLabel = (kind) => ({ claude: "Claude", codex: "Codex", secretary: t("kind.secretary") })[kind] ?? kind;
+const kindLabel = (kind) => ({ claude: "Claude", codex: "Codex", secretary: t("kind.secretary") })[kind] ?? (kind === "local" ? t("engine.local") : kind);
 
 // Где на странице живёт каждое действие пульта. Набор ключей держит тест
 // tests/test-agent-status.mjs РАВЕНСТВОМ с console-core/panel-actions.json:
@@ -1790,7 +1793,9 @@ function stepEngine(draw) {
   return [...wzQuestion(t("wizard.engine.title"), t("wizard.engine.text")),
     h("div", { class: "choices", role: "radiogroup" },
       choice({ selected: wizard.draft.engine === "claude", title: "Claude", note: t("wizard.engine.claude_note"), extra: accountLine("claude", draw), onpick: () => pick("claude") }),
-      choice({ selected: wizard.draft.engine === "codex", title: "ChatGPT", note: t("wizard.engine.codex_note"), extra: accountLine("codex", draw), onpick: () => pick("codex") }))];
+      choice({ selected: wizard.draft.engine === "codex", title: "ChatGPT", note: t("wizard.engine.codex_note"), extra: accountLine("codex", draw), onpick: () => pick("codex") }),
+      // Модель этой машины — только при включённом сервере моделей (настройки панели).
+      state.localModels?.enabled && engineCaps("local") ? choice({ selected: wizard.draft.engine === "local", title: t("engine.local"), note: t("wizard.engine.local_note"), onpick: () => pick("local") }) : null)];
 }
 
 function stepName() {
@@ -1893,7 +1898,7 @@ function stepReview(draw) {
     h("form", { class: "wz-codex", onchange: (e) => { d.codex = codexFieldValues(new FormData(e.currentTarget)); } }, codexFields({}))) : null;
   return [...wzQuestion(t("wizard.review.title"), t("wizard.review.text")),
     h("dl", { class: "sum" },
-      row("engine", d.engine === "codex" ? "ChatGPT (Codex)" : "Claude"),
+      row("engine", d.engine === "codex" ? "ChatGPT (Codex)" : d.engine === "local" ? t("engine.local") : "Claude"),
       row("name", d.purpose + (d.role ? ` — ${d.role}` : "")),
       row("project", project),
       row("bot", bot),

@@ -20,7 +20,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ENGINES, ENGINE_TABLE, engineIdOf } from "./engines.mjs";
+import { ENGINES, ENGINE_TABLE, dirEngineOf, engineIdOf } from "./engines.mjs";
 
 export const LIVER_MARKER = "liver-data.json";
 
@@ -164,11 +164,13 @@ function registeredProject(agentId, env) {
 
 const channelsOverride = (env, engine) => String(env[ENGINE_TABLE[engine].channelsEnv] ?? "").trim();
 
+// Корень каталогов — общий у движков с одной channelsEnv (агент на локальной модели живёт
+// рядом с агентами Codex: ведущий тот же): папка data/agents/<движок> — первого из них.
 function channelsRoot(env, engine) {
   const override = channelsOverride(env, engine);
   if (override) return resolve(override);
   const projects = projectsRoot(env);
-  return projects ? join(projects, OUTSIDE_PROJECT) : resolve(dataDir(env, engine));
+  return projects ? join(projects, OUTSIDE_PROJECT) : resolve(dataDir(env, dirEngineOf(engine)));
 }
 
 function stateDir(engine, agentId, env, project) {
@@ -184,7 +186,8 @@ export const codexChannelsRoot = (env = process.env) => channelsRoot(env, "codex
 /** Корни, внутри которых лежат каталоги агентов, и глубина каталога агента в каждом. */
 export function agentRoots(env = process.env) {
   const projects = projectsRoot(env);
-  return ENGINES.map((engine) => (projects && !channelsOverride(env, engine)
+  // По корню на движок со своими каталогами: делящий чужой корень (local) — не второй раз.
+  return ENGINES.filter((engine) => dirEngineOf(engine) === engine).map((engine) => (projects && !channelsOverride(env, engine)
     ? { engine, root: projects, depth: 2 } : { engine, root: channelsRoot(env, engine), depth: 1 }));
 }
 

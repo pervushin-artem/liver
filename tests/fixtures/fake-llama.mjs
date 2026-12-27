@@ -120,6 +120,10 @@ export function startFakeLlama({ apiKey, port = 0, script = () => ({ text: "ok" 
 // FAKE_LLAMA_CRASH_MS упасть через столько после старта (код 1)
 // FAKE_LLAMA_OOM      упасть сразу со строкой нехватки видеопамяти
 // FAKE_LLAMA_SLEEP_MS «уснуть» через столько (строка журнала), FAKE_LLAMA_WAKE_MS — проснуться
+// FAKE_LLAMA_SCRIPT   JSON-массив ответов по номеру запроса (как у script; кончился — «ok») или
+//                     объект { "<слово из сообщения>": [ответы по шагам хода] }: шаг — сколько
+//                     результатов инструментов пришло после последнего сообщения человека
+// FAKE_LLAMA_REQUESTS файл: строка JSON на запрос — имена инструментов, max_output_tokens, ввод
 if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFileURL(process.argv[1]).href) {
   const { appendFileSync } = await import("node:fs");
   const argv = process.argv.slice(2);
@@ -139,7 +143,20 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   }
   if (!key) { process.stderr.write("fake: no LLAMA_API_KEY\n"); process.exit(3); }
   await new Promise((r) => setTimeout(r, Number(env.FAKE_LLAMA_LOAD_MS || 0)));
-  const server = await startFakeLlama({ apiKey: key, port: Number(arg("--port")) });
+  const plans = env.FAKE_LLAMA_SCRIPT ? JSON.parse(env.FAKE_LLAMA_SCRIPT) : [];
+  const script = (body, n) => {
+    if (env.FAKE_LLAMA_REQUESTS) {
+      appendFileSync(env.FAKE_LLAMA_REQUESTS, `${JSON.stringify({ n, tools: (body.tools ?? []).map((t) => t.name ?? t.type), maxOutputTokens: body.max_output_tokens ?? null, instructions: body.instructions ?? "", input: body.input })}\n`);
+    }
+    if (Array.isArray(plans)) return plans[n - 1] ?? { text: "ok" };
+    const input = Array.isArray(body.input) ? body.input : [];
+    const last = input.findLastIndex((item) => item.role === "user");
+    const said = last >= 0 ? JSON.stringify(input[last].content ?? "") : "";
+    const marker = Object.keys(plans).find((word) => said.includes(word));
+    const step = input.slice(last + 1).filter((item) => item.type === "function_call_output").length;
+    return (marker && plans[marker][step]) || { text: "ok" };
+  };
+  const server = await startFakeLlama({ apiKey: key, port: Number(arg("--port")), script });
   process.stderr.write(`main: model loaded\nmain: server is listening on http://127.0.0.1:${server.port}\n`);
   if (env.FAKE_LLAMA_CRASH_MS) setTimeout(() => { process.stderr.write("fake: crash\n"); process.exit(1); }, Number(env.FAKE_LLAMA_CRASH_MS));
   if (env.FAKE_LLAMA_SLEEP_MS) {

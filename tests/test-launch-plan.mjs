@@ -79,6 +79,7 @@ test("лаунчеры берут изоляцию только из плана 
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const claude = read("agents/claude/launch.ps1");
   assert.doesNotMatch(claude + read("agents/codex/launch.ps1"), /Get-ProjectIsolationRules|= Get-CodexIsolationPlan/);
-  assert.match(read("agents/codex/launch.ps1"), /\$plan = Get-AgentIsolationLaunchPlan \$AgentId 'codex'/);
+  // Движок плана — движок агента (codex или local, оба под мостом Codex).
+  assert.match(read("agents/codex/launch.ps1"), /\$plan = Get-AgentIsolationLaunchPlan \$AgentId \(\[string\]\(Get-EngineInfo \$agent\.Engine\)\.id\)/);
   assert.doesNotMatch(claude, /запускаю без них/);
 });

@@ -156,5 +156,7 @@
   "registry.engine.handover.no_recent": "Open the conversation with the owner with the chat history tool.",
   "registry.engine.handover.schedules": "Tasks the previous engine scheduled for itself; the new one does not have them — schedule again those still needed:",
   "registry.engine.handover.task": "Restore the context: open the chat history and project files if needed. Then briefly tell the owner in the direct chat that you are online on the new engine and where you left off.",
-  "registry.engine.handover.chat": "The owner's direct chat in Telegram is chat_id {chat}: reply there with the Telegram reply tool."
+  "registry.engine.handover.chat": "The owner's direct chat in Telegram is chat_id {chat}: reply there with the Telegram reply tool.",
+  "registry.model.bad_local": "invalid local model name {model}",
+  "registry.provision.local_disabled": "local models are off: an agent on this computer's model can be created once the model server is on"
 }
