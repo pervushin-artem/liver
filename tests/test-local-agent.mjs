@@ -363,6 +363,13 @@ test("мост: ход в личке через шлюз демона — инс
       t.skip("песочница Codex на этой машине не исполняется");
       return;
     }
+    // Windows без прав на песочницу с раздельной записью (так на машинах CI GitHub): мост
+    // честно отказывается запускать агента — это и проверяем, а сквозной ход пропускаем.
+    if (bridge.child.exitCode !== null && process.platform === "win32" && /cannot enforce split/.test(bridge.output())) {
+      assert.match(bridge.output(), /изоляция проекта не подтвердилась — агент не запущен/);
+      t.skip("песочница Codex без elevated не может раздельно закрыть запись на этой машине — мост отказал, как и должен");
+      return;
+    }
     assert.equal(bridge.child.exitCode, null, bridge.output());
 
     dm(bot, "Покажи таймеры");
