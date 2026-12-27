@@ -258,6 +258,8 @@ process.on("exit", () => computerTools.close());
 let stopping = false;
 let threadId = null;
 let activeTurn = null;
+// Агент на локальной модели: идёт подготовка шлюза перед ходом (submitToCodex).
+let localPreparing = false;
 let submitChain = Promise.resolve();
 const streamItems = new Set();
 const streamedItemsEver = new Set();
@@ -473,7 +475,14 @@ async function ensureLocalBackend() {
     if (appServer === client) appServer = null;
     throw error;
   }
-  await initializeCodexThread();
+  try {
+    await initializeCodexThread();
+  } catch (error) {
+    // Иначе следующие ходы сочли бы app-server готовым и падали бы до смены порта или ключа.
+    if (appServer === client) { appServer = null; local.port = null; }
+    await client.stop().catch(() => {});
+    throw error;
+  }
   console.log(`[модель] ${gateway.modelId || model} через шлюз 127.0.0.1:${gateway.port}${gateway.backend ? ` (${gateway.backend})` : ""}`);
   return gateway;
 }
@@ -993,10 +1002,21 @@ async function submitToCodex(chatId, messageId, input) {
 
   // Агент на локальной модели: шлюз жив и app-server смотрит в него (перезапуск — только
   // здесь, между ходами); классом хода шлюз ставит личку первой в очередь модели.
+  // Пока готовим шлюз (ожидания ниже), activeTurn ещё пуст: второе сообщение не должно
+  // начать параллельный ход и второй перезапуск app-server — оно ждёт в очереди.
   if (localModel) {
-    await ensureLocalBackend();
-    const cls = localModel.turnClassOf(messageId);
-    if (!(await localModel.postTurnClass({ port: local.port, key: local.key, cls }))) console.warn(`[модель] класс хода (${cls}) шлюзу не передан`);
+    if (localPreparing) return false;
+    localPreparing = true;
+    let prepared = false;
+    try {
+      await ensureLocalBackend();
+      const cls = localModel.turnClassOf(messageId);
+      if (!(await localModel.postTurnClass({ port: local.port, key: local.key, cls }))) console.warn(`[модель] класс хода (${cls}) шлюзу не передан`);
+      prepared = true;
+    } finally {
+      localPreparing = false;
+      if (!prepared) setImmediate(pumpInputs);
+    }
   }
 
   const context = {

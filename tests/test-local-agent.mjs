@@ -411,3 +411,13 @@ test("мост: ход в личке через шлюз демона — инс
       assert.equal(existsSync(join(s.work, ".codex", "hooks.json")), false, `хук не записан\n${bridge.output().slice(-2000)}`);
     }
   });
+
+test("мост: пока готовится шлюз, второе сообщение ждёт в очереди; сбой подготовки потока не оставляет app-server «готовым»", () => {
+  const src = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  const submit = src.slice(src.indexOf("async function submitToCodex"), src.indexOf("activeTurn = context;"));
+  assert.match(submit, /if \(localPreparing\) return false;\s*localPreparing = true;/);
+  assert.ok(submit.indexOf("localPreparing = true") < submit.indexOf("await ensureLocalBackend()"));
+  assert.match(submit, /finally \{\s*localPreparing = false;/);
+  const ensure = src.slice(src.indexOf("async function ensureLocalBackend"), src.indexOf("async function ensureLocalBackend") + 3000);
+  assert.match(ensure, /await initializeCodexThread\(\);\s*\} catch \(error\) \{[\s\S]*?appServer = null; local\.port = null;/);
+});
