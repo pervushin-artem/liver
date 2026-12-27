@@ -295,7 +295,7 @@ test("выбор агента — один, в адресе обзора; ящи
   for (const s of [{ agent: "a-1" }, { agent: "a-1", chat: "dm-5" }]) assert.deepEqual(sel(dash.selectionHash(s)), { chat: "", ...s }, "туда и обратно");
 
   const terminals = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
-  assert.match(terminals, /window\.LiverDock = \{ show, expand, embed, activity \};/, "у ящика один вход выбора — show; expand только разворачивает, embed — место на телефоне, activity — «сейчас» для карточки");
+  assert.match(terminals, /window\.LiverDock = \{ show, expand, embed, activity, snapshot, restore \};/, "у ящика один вход выбора — show; expand только разворачивает, embed — место на телефоне, activity — «сейчас» для карточки, snapshot/restore — возврат на обзор как был");
   assert.doesNotMatch(/function expand\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "expand не меняет выбор");
   assert.doesNotMatch(/function embed\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "embed не меняет выбор");
   assert.match(terminals, /function show\(agentId, \{ chat = "" \} = \{\}\)/);
@@ -556,7 +556,7 @@ test("действия чата «сессии на чат»: одни на ст
 test("карточка агента читает общий выбор, не держит своего; чат выбирают в «Переписке», ящик идёт следом", () => {
   const cardJs = read("web-panel/public/card.js");
   const code = cardJs.replace(/\/\/.*$/gm, "");
-  assert.match(code, /window\.LiverCard = \{ show, close, reopen, refresh, openChat, showWork, isOpen: \(\) => visible \};/);
+  assert.match(code, /window\.LiverCard = \{ show, close, reopen, refresh, openChat, showWork, snapshot, restore, isOpen: \(\) => visible \};/);
   assert.doesNotMatch(code, /location\.hash|history\.(push|replace)State/, "адрес меняет только app.js");
   assert.doesNotMatch(code, /localStorage[^\n]*(agent|chat|tab)/i, "карточка не помнит своего агента");
   assert.doesNotMatch(code, /LiverDock\.show/, "ящику выбор передаёт только app.js");

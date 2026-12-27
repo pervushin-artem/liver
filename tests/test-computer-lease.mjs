@@ -82,7 +82,7 @@ test("второй агент получает отказ: кто держит, 
       return true;
     });
     assert.throws(() => g.acquire(), (error) => {
-      assert.match(error.message, /timers\.mjs" --home "[^"]+" send --to alpha --text "/, "агенту Claude — команда таймеров");
+      assert.match(error.message, /timers\.mjs["'] --home (["'])[^"']+\1 send --to alpha --text "/, "агенту Claude — команда таймеров");
       return true;
     });
     // Тот же агент — без отказа, «с» не меняется, последнее действие — сейчас.
@@ -407,7 +407,7 @@ test("команда для скриптов: код 0 — у этого аге�
       mkdirSync(join(odd.env.AGENT_CONSOLE_HOME, "computer", "lease.json"), { recursive: true });
       assert.deepEqual([statusCli(odd.env, "alpha").status, statusCli(odd.env, "alpha").stdout.trim()], [4, "unreadable"]);
     } finally { odd.done(); }
-    assert.match(a.statusCommand(), /computer-status\.mjs"? --home "?[^ ]+"? --agent "?alpha"?$/);
+    assert.match(a.statusCommand(), /computer-status\.mjs["']? --home ["']?[^ ]+["']? --agent ["']?alpha["']?$/);
   } finally { done(); }
 });
 
