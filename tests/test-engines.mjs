@@ -384,16 +384,23 @@ const JS_ALLOWED = [
   { file: "web-panel/public/app.js", text: 'kind === "codex" ? t("account.connected_chatgpt")', why: "подпись входа поставщика" },
   { file: "web-panel/public/app.js", text: 'selected: wizard.draft.engine === "claude"', why: "выбор движка в мастере — по имени" },
   { file: "web-panel/public/app.js", text: 'selected: wizard.draft.engine === "codex"', why: "выбор движка в мастере — по имени" },
-  { file: "web-panel/public/app.js", text: 'd.engine === "codex" ? "ChatGPT (Codex)"', why: "подпись движка в сводке мастера" },
+  { file: "web-panel/public/app.js", text: 'd.engine === "codex" ? "ChatGPT (Codex)"', why: "подпись движка в сводке мастера (и Codex, и Local — одна строка)" },
+  { file: "web-panel/public/app.js", text: 'const selected = d.engine === "deepseek";', why: "выбор движка в мастере — по имени" },
+  { file: "web-panel/public/app.js", text: 'const selected = d.engine === "local";', why: "выбор движка в мастере — по имени" },
+  { file: "codex-bridge/local-model.mjs", text: 'if (engine === "deepseek") {', why: "формат своего файла: облачный шлюз DeepSeek — свой раздел в состоянии сервера моделей" },
   { file: "web-panel/public/dash.js", text: 'd.engine === "codex" ? "wizard.problem.connect_codex"', why: "подпись входа поставщика" },
 ];
-const JS_RE = /\b(engine|kind)\b\s*[!=]==\s*["'](claude|codex)["']|["'](claude|codex)["']\s*[!=]==\s*[\w.?]*\b(engine|kind)\b/;
+// Имена движков — из таблицы: новый движок попадает в проверку сам.
+const ENGINE_NAMES = ENGINES.map((id) => id.replace(/[^a-z0-9-]/g, "")).join("|");
+const JS_RE = new RegExp(`\\b(engine|kind)\\b\\s*[!=]==\\s*["'](${ENGINE_NAMES})["']|["'](${ENGINE_NAMES})["']\\s*[!=]==\\s*[\\w.?]*\\b(engine|kind)\\b`);
 
 const PS_ALLOWED = [
   { file: "agents/claude/launch.ps1", text: "$agent.Engine -ne 'claude'", why: "лаунчер Claude проверяет, что агент — его" },
   { file: "panel/launch-all.ps1", text: "$(if ($item.Kind -eq 'Claude') { $item.Bot.Dir }", why: "ключ строки запуска: у записей Claude и Codex разная форма" },
 ];
-const PS_RE = /\b(Engine|Kind|Провайдер)\s+-c?(eq|ne)\s+'(claude|codex)'/i;
+const PS_RE = new RegExp(`\\b(Engine|Kind|Провайдер)\\s+-c?(eq|ne)\\s+'(${ENGINE_NAMES})'`, "i");
+
+const LIST_RE = new RegExp(`\\[\\s*["'](${ENGINE_NAMES})["'](\\s*,\\s*["'](${ENGINE_NAMES})["'])+\\s*\\]`);
 
 function strayComparisons(files, re, allowed) {
   const used = new Set();
@@ -412,11 +419,17 @@ function strayComparisons(files, re, allowed) {
 test("нет сравнений с именем движка мимо таблицы (JS)", () => {
   const files = SCAN_DIRS.flatMap((d) => codeFiles(d, /\.(mjs|js)$/)).filter((f) => f !== "console-core/engines.mjs");
   assert.ok(files.includes("web-panel/server.mjs") && files.includes("web-panel/public/app.js"));
+  // Негатив-контроль: каждое имя из таблицы ловится, не только первые два.
+  for (const id of ENGINES) {
+    assert.ok(JS_RE.test(`if (agent.engine === "${id}")`) && JS_RE.test(`"${id}" !== kind`), id);
+    assert.ok(PS_RE.test(`if ($agent.Engine -eq '${id}')`), id);
+  }
+  assert.ok(LIST_RE.test(`const all = [${ENGINES.map((id) => `"${id}"`).join(", ")}];`));
   const { stray, stale } = strayComparisons(files, JS_RE, JS_ALLOWED);
   assert.deepEqual(stray, [], "решение по движку — полем console-core/engines.json, а не сравнением с его именем");
   assert.deepEqual(stale, [], "запись списка исключений больше ничего не находит — убрать её");
   // И списков движков, набранных руками.
-  const lists = files.filter((f) => f !== "install/move-to-projects.mjs").filter((f) => read(f).split(/\r?\n/).some((l) => !isComment(l) && /\[\s*["'](claude|codex)["'],\s*["'](claude|codex)["']\s*\]/.test(l)));
+  const lists = files.filter((f) => f !== "install/move-to-projects.mjs").filter((f) => read(f).split(/\r?\n/).some((l) => !isComment(l) && LIST_RE.test(l)));
   assert.deepEqual(lists, [], "список движков — ENGINES из engines.mjs");
 });
 

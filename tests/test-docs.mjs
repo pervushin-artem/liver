@@ -292,6 +292,25 @@ test("список тестов в РАЗРАБОТКА.md = файлы тест
   assert.ok(onDisk.includes("tests/test-docs.mjs") && onDisk.includes("tests/Test-AgentConfig.ps1"), "вывод с диска не сломан");
 });
 
+/** Пути tests/… в тексте: `tests/x.mjs`, `tests/Test-X.ps1`, шаблон `tests/test-x-*.mjs`. */
+export function testPathsIn(text) {
+  return [...new Set([...text.matchAll(/tests\/[A-Za-z0-9_.*\/-]+\.(?:mjs|ps1|json)/g)].map((m) => m[0]))];
+}
+const testPathExists = (path) => {
+  if (!path.includes("*")) return existsSync(join(root, path));
+  const dir = path.slice(0, path.lastIndexOf("/"));
+  const re = new RegExp(`^${path.slice(dir.length + 1).replace(/[.]/g, "\\.").replace(/\*/g, ".*")}$`);
+  return existsSync(join(root, dir)) && readdirSync(join(root, dir)).some((f) => re.test(f));
+};
+
+test("каждый тест, названный в ЭТАЛОН-КОДА.md, существует", () => {
+  const named = testPathsIn(read("docs/ЭТАЛОН-КОДА.md"));
+  assert.ok(named.includes("tests/test-docs.mjs") && named.length > 10, "разбор не сломан");
+  assert.deepEqual(named.filter((p) => !testPathExists(p)), [], "правило держит несуществующий тест");
+  assert.deepEqual(testPathsIn("держат `tests/test-docs.mjs` и tests/test-gone.mjs").filter((p) => !testPathExists(p)), ["tests/test-gone.mjs"], "негатив-контроль");
+  assert.ok(testPathExists("tests/test-platform-*.mjs") && !testPathExists("tests/test-nothing-*.mjs"), "шаблон");
+});
+
 // --- памятка агенту ----------------------------------------------------------------
 
 test("памятка агенту: подстановки шаблона = подстановки Get-AgentGuide, блоки — только claude/codex", () => {

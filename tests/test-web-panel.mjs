@@ -8,6 +8,7 @@ import { createServer, request } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { startServer, timerGivesWork, widensAgent, widensProject } from "../web-panel/server.mjs";
@@ -346,6 +347,51 @@ test("изменения: без CSRF-токена и с чужим Origin — �
     assert.equal((await s.get("/api/state")).json.projects.length, 0, "ничего не изменилось");
     assert.equal((await s.send("POST", "/api/projects", body)).status, 200);
     assert.equal((await s.get("/api/state")).json.projects[0].id, "home");
+  });
+});
+
+// Маршруты API — из таблицы routes сервера (web-panel/server.mjs) и поток консоли: каждый,
+// а не один для примера. Пример пути строится из регулярного выражения маршрута.
+const ROUTE_SAMPLES = ["home-bot", "42", "-42", "t-0123abcd", "en", "claude"];
+function apiRoutes() {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "web-panel", "server.mjs"), "utf8");
+  const routes = [...src.matchAll(/^\s*\["(GET|POST|PUT|PATCH|DELETE)", \/(\^\\\/api\\\/[^\n]*?\$)\/,/gm)].map((m) => {
+    const re = new RegExp(m[2]);
+    // Необязательные части (?:…)? опускаются, каждая группа (…) — подходящим примером.
+    const path = m[2].slice(1, -1).replace(/\\\//g, "/").replace(/\(\?:[^()]*\)\?/g, "").replace(/\(([^()]+)\)/g, (group) => {
+      const part = new RegExp(`^${group}$`);
+      const sample = ROUTE_SAMPLES.find((x) => part.test(x));
+      assert.ok(sample, `${m[2]}: нет примера для ${group}`);
+      return sample;
+    });
+    assert.match(path, re, `${m[1]} ${m[2]}: пример пути не подходит маршруту`);
+    return [m[1], path];
+  });
+  const entries = src.match(/^\s*\["(GET|POST|PUT|PATCH|DELETE)", \//gm).length;
+  assert.equal(routes.length, entries, "каждая строка таблицы routes разобрана (маршрут другой формы — допишите разбор)");
+  routes.push(["GET", "/api/terminals/home-bot/stream"]);
+  // До проверки сессии — только выдача ссылки входа (подпись секретом) и здоровье (подпись над nonce).
+  const open = [...src.matchAll(/url\.pathname === "(\/api\/[^"]+)"/g)].map((m) => m[1]).sort();
+  return { routes, open };
+}
+
+test("каждый маршрут /api/*: без входа — 401, без токена вкладки — 403, изменяющий с чужим Origin — 403", async () => {
+  const { routes, open } = apiRoutes();
+  assert.ok(routes.length > 60, `маршруты находятся (${routes.length})`);
+  assert.deepEqual(open, ["/api/health", "/api/launch-code"], "новый маршрут мимо сессии — только осознанно");
+  await withPanel(async ({ port }) => {
+    const s = await login(port);
+    const origin = `http://127.0.0.1:${port}`;
+    for (const [method, path] of routes) {
+      const body = method === "GET" || method === "DELETE" ? undefined : {};
+      assert.equal((await call(port, method, path, { body, headers: { Origin: origin } })).status, 401, `${method} ${path}: без cookie`);
+      assert.equal((await call(port, method, path, { body, headers: { Cookie: s.cookie, Origin: origin } })).status, 403, `${method} ${path}: без X-CSRF-Token`);
+      assert.equal((await call(port, method, path, { body, headers: { Cookie: s.cookie, Origin: origin, "X-CSRF-Token": "x".repeat(32) } })).status, 403, `${method} ${path}: чужой токен`);
+      if (method !== "GET") {
+        assert.equal((await call(port, method, path, { body, headers: { Cookie: s.cookie, "X-CSRF-Token": s.csrf } })).status, 403, `${method} ${path}: без Origin`);
+        assert.equal((await call(port, method, path, { body, headers: { Cookie: s.cookie, Origin: "http://evil.example", "X-CSRF-Token": s.csrf } })).status, 403, `${method} ${path}: чужой Origin`);
+      }
+    }
   });
 });
 

@@ -15,6 +15,7 @@ import { engineTableForPage } from "../console-core/engines.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { computeNext, scheduleFromInput, validateSchedule } from "../console-core/timers.mjs";
 import { nextRun, zonedParts } from "../codex-bridge/cron-schedule.mjs";
+import { pageScripts } from "./helpers/page-scripts.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
@@ -1044,7 +1045,9 @@ test("страница «Таймеры»: одно окно таймера со
 test("страница: имена верхнего уровня в разных файлах не совпадают — поздний файл молча подменил бы функцию раннего", () => {
   // Классические скрипты делят одно глобальное пространство: function copyButton в timers.js
   // заменила бы copyButton из app.js во всей странице (так и было при слиянии 28.12).
-  const files = ["i18n.js", "dash.js", "welcome.js", "app.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"];
+  // Файлы — из index.html: новый скрипт страницы проверяется сам.
+  const files = pageScripts();
+  assert.ok(files.includes("app.js") && files.includes("dash.js"), "разбор index.html не сломан");
   const owner = new Map();
   for (const file of files) {
     for (const m of read(`web-panel/public/${file}`).matchAll(/^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)|^(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) {
@@ -1053,4 +1056,27 @@ test("страница: имена верхнего уровня в разных
       owner.set(name, file);
     }
   }
+});
+
+/**
+ * Места, где страница вставила бы разметку строкой: запись innerHTML/outerHTML,
+ * insertAdjacentHTML, document.write, createContextualFragment. Чтение outerHTML для
+ * сравнения — можно. Комментарии не считаются.
+ */
+function htmlSinks(src) {
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, "")).split(/\r?\n/).map((l) => (/^\s*\/\//.test(l) ? "" : l.replace(/\s\/\/\s.*$/, "")));
+  const out = [];
+  code.forEach((line, i) => {
+    if (/\.innerHTML\b|\.outerHTML\s*(\+?=)(?!=)|\binsertAdjacentHTML\b|\bdocument\.write(ln)?\s*\(|\bcreateContextualFragment\b/.test(line)) out.push(`${i + 1}: ${line.trim()}`);
+  });
+  return out;
+}
+
+test("страница: разметка — только через h(), ни одного innerHTML и родственников ни в одном своём скрипте", () => {
+  for (const file of pageScripts()) assert.deepEqual(htmlSinks(read(`web-panel/public/${file}`)), [], file);
+  // Негатив-контроль: каждая форма ловится, сравнение outerHTML и комментарий — нет.
+  for (const bad of ["el.innerHTML = x;", "el.innerHTML += x;", "el.outerHTML = x;", "el.insertAdjacentHTML('beforeend', x);", "document.write(x);", "range.createContextualFragment(x);"]) {
+    assert.equal(htmlSinks(bad).length, 1, bad);
+  }
+  assert.deepEqual(htmlSinks("if (old.outerHTML === next.outerHTML) return false;\n// el.innerHTML = x"), []);
 });

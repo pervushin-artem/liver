@@ -15,6 +15,7 @@ import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { ENGINES, ENGINE_TABLE } from "../engines.mjs";
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
@@ -493,8 +494,8 @@ export async function issueAgentKey(agentId, env = process.env, engine = "local"
   return key;
 }
 
-/** Шлюзы демона — по движку агента: модель этой машины и DeepSeek. */
-export const GATEWAY_ENGINES = Object.freeze(["local", "deepseek"]);
+/** Шлюзы демона — по движку агента: у кого в таблице движков `modelServer` (модель этой машины, DeepSeek). */
+export const GATEWAY_ENGINES = Object.freeze(ENGINES.filter((id) => ENGINE_TABLE[id].modelServer === true));
 
 /** Остановить демона: просьбой по каналу, не ответил — сигналом живому по пульсу. */
 export async function stopModelServer(env = process.env, { timeoutMs = 20_000, kill = (pid) => process.kill(pid) } = {}) {

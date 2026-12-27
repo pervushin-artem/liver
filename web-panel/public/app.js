@@ -872,8 +872,10 @@ function enrollBlock(redraw, onDone = null) {
       enrollment = null; toast(t("onboard.guard.enabled")); updateDashboard(); onDone?.();
     } catch (error) { toast(error.message, true); code.select(); }
   };
-  const qr = h("div", { class: "qr" });
-  qr.innerHTML = enrollment.qr; // SVG собран сервером из одних путей, без текста от пользователя
+  // QR — картинкой: SVG сервера идёт адресом data:, как файл изображения, и разметкой
+  // страницы не становится (скрипты и ссылки в <img> не исполняются). Секрет тем же
+  // текстом — в шаге «Отсканируйте», поэтому подпись картинке не нужна.
+  const qr = h("img", { class: "qr", alt: "", src: `data:image/svg+xml,${encodeURIComponent(enrollment.qr)}` });
   return h("div", { class: "ob-enroll" }, qr,
     h("div", {},
       h("ol", { class: "ob-howto" },

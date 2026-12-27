@@ -12,21 +12,15 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { availableLanguages, createTranslator, loadMessages, placeholders } from "../console-core/i18n.mjs";
+import { pageScripts } from "./helpers/page-scripts.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
 
 /** Файлы, в которых весь видимый текст — только через словарь. */
 export const UI_FILES = [
-  "web-panel/public/app.js",
-  "web-panel/public/dash.js",
-  "web-panel/public/i18n.js",
-  "web-panel/public/welcome.js",
-  "web-panel/public/terminals.js",
-  "web-panel/public/chatview.js",
-  "web-panel/public/activity.js",
-  "web-panel/public/card.js",
-  "web-panel/public/timers.js",
+  // Скрипты страницы — из web-panel/public/index.html: новый файл страницы проверяется сам.
+  ...pageScripts().map((name) => `web-panel/public/${name}`),
   "web-panel/server.mjs",
   "web-panel/restart.mjs",
   "web-panel/open.mjs",
