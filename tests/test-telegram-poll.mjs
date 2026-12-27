@@ -2,13 +2,14 @@
 // исполнением в bun) и мост Codex. Роутер чатов — в test-chat-router.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { POLL_MARK, applyPollPatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { POLL_MARK, applyPollPatch } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 import { pollPayload, pollResultText } from "../console-core/telegram-poll.mjs";
 import { executeChatTool } from "../codex-bridge/telegram-chat-tools.mjs";
 import { chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
@@ -62,12 +63,8 @@ test("Codex: TelegramPoll в чат хода; TelegramStopPoll — только 
 });
 
 // Плагин: настоящий server.ts после правки, ветки send_poll/stop_poll исполняются в bun.
-const installed = pluginServerFiles(homedir())[0];
-const hasPlugin = Boolean(installed && existsSync(installed));
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
+const installed = PLUGIN_SERVER;
+const bun = BUN;
 
 function patched() {
   const src = readFileSync(installed, "utf8");
@@ -76,7 +73,7 @@ function patched() {
   return r.text.replaceAll("\r\n", "\n");
 }
 
-test("плагин: правка ставится один раз, инструменты описаны и всегда перед агентом", { skip: hasPlugin ? false : "плагин не установлен" }, () => {
+test("плагин: правка ставится один раз, инструменты описаны и всегда перед агентом", { skip: pluginSkip() }, () => {
   const out = patched();
   assert.equal((out.match(new RegExp(POLL_MARK, "g")) ?? []).length, 1);
   assert.match(out, /name: 'send_poll',\n {6}_meta: \{ 'anthropic\/alwaysLoad': true \}/);
@@ -120,7 +117,7 @@ console.log(JSON.stringify({ calls, out }))
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test("плагин: send_poll и stop_poll исполняются; чужой чат и неверные варианты — отказ", { skip: !hasPlugin ? "плагин не установлен" : !bun ? "нет bun" : false }, () => {
+test("плагин: send_poll и stop_poll исполняются; чужой чат и неверные варианты — отказ", { skip: pluginSkip({ bun: true }) }, () => {
   const r = runPlugin(patched(), [
     { name: "send_poll", arguments: { chat_id: "1", question: "Q", options: ["a", "b"], multiple: true } },
     { name: "send_poll", arguments: { chat_id: "2", question: "Q", options: ["a", "b"] } },

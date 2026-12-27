@@ -6,21 +6,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ACCESS_MARK, INBOUND_MARK, applyAccessPatch, applyInboundPatch, patchPluginServer, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
-// PLUGIN_SERVER_TS — проверить другую копию, например свежую из репозитория плагина.
-const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
-const skip = !installed ? "плагин не установлен" : false;
-// Копия задана явно (CI) — без bun проверка обязана упасть, а не пропуститься.
-const skipRun = skip || (bun || process.env.PLUGIN_SERVER_TS ? false : "нет bun");
+const installed = PLUGIN_SERVER;
+const bun = BUN;
+const skip = pluginSkip();
+const skipRun = pluginSkip({ bun: true });
 
 const SYNTHETIC = [
   "type AttachmentMeta = {", "  kind: string", "}",

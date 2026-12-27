@@ -4,10 +4,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { VOICE_MARK, applyAccessPatch, applyPermissionPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { VOICE_MARK, applyAccessPatch, applyPermissionPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const SYNTHETIC = [
   "  const imagePath = downloadImage ? await downloadImage() : undefined",
@@ -31,13 +32,10 @@ test("голосовые: вставка одна, повтор ничего н�
   }
 });
 
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
-const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
+const bun = BUN;
+const installed = PLUGIN_SERVER;
 
-test("настоящий плагин со всеми правками разбирается bun", { skip: !installed ? "плагин не установлен" : !bun && !process.env.PLUGIN_SERVER_TS ? "нет bun" : false }, () => {
+test("настоящий плагин со всеми правками разбирается bun", { skip: pluginSkip({ bun: true }) }, () => {
   const source = readFileSync(installed, "utf8");
   let text = source;
   for (const apply of [applyReplyPatch, applyCaptionPatch, applyVideoPatch, applyAlbumPatch, applyFloodPatch, applyAccessPatch, applyInboundPatch]) text = apply(text).text;

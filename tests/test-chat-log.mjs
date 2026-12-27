@@ -4,12 +4,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES, PAGE_CHARS, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
-import { CHATLOG_MARK, applyChatLogPatch, patchPluginServer, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { CHATLOG_MARK, applyChatLogPatch, patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN } from "./helpers/plugin.mjs";
 import { executeChatHistory } from "../codex-bridge/chat-history-tool.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 
@@ -129,11 +130,8 @@ test("лаунчеры передают плагину модуль перепи
   assert.match(read("../console-core/launch-claude-shared.mjs"), /out\.AGENT_CONSOLE_CHAT_LOG_MODULE = join\(REPO, "console-core", "chat-log\.mjs"\)/);
 });
 
-let bun = null;
-for (const candidate of [join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun"), "bun"]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
-const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
+const bun = BUN;
+const installed = PLUGIN_SERVER;
 const modules = installed ? join(dirname(installed), "node_modules") : "";
 const hasFfmpeg = (() => { try { for (const p of ["ffmpeg", "ffprobe"]) execFileSync(p, ["-version"], { stdio: "ignore", windowsHide: true }); return true; } catch { return false; } })();
 

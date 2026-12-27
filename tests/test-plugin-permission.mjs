@@ -5,12 +5,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { PERMISSION_MARK, PERMISSION_OLD, applyPermissionPatch, permissionDictionary } from "../console-core/plugin-reply-patch.mjs";
+import { BUN, bunSkip } from "./helpers/plugin.mjs";
 
 // Те же строки-якоря, что в server.ts плагина, вокруг заглушек bot, mcp и InlineKeyboard.
 const SYNTHETIC = [
@@ -140,10 +141,7 @@ test("прежние версии вставки заменяются новой
   }
 });
 
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
+const bun = BUN;
 
 function runPlugin(dir, lang) {
   const script = join(dir, `server-${lang ?? "none"}.ts`);
@@ -164,7 +162,7 @@ console.log(JSON.stringify({ notes, sent, edits, more, label: labelFor('allow'),
   return JSON.parse(execFileSync(bun, [script], { env, encoding: "utf8" }));
 }
 
-test("язык панели в каждой надписи; без ответа запрос закрывается сам; ответ текстом снимает срок", { skip: bun ? false : "нет bun" }, () => {
+test("язык панели в каждой надписи; без ответа запрос закрывается сам; ответ текстом снимает срок", { skip: bunSkip() }, () => {
   const dir = mkdtempSync(join(tmpdir(), "plugin-perm-"));
   try {
     for (const [lang, expect] of [["ru", "ru"], ["en", "en"], [null, "en"], ["xx", "en"]]) {

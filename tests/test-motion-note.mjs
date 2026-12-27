@@ -5,15 +5,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { MOTION_KINDS, SPOKEN_KINDS, motionNote, prepareMotion, sheetPathFor } from "../console-core/motion-note.mjs";
 import {
-  MOTION_MARK, applyAccessPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyMotionPatch,
-  applyPermissionPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch, pluginServerFiles,
+  MOTION_MARK, applyAccessPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyMotionPatch, applyPermissionPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch,
 } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const CLI = fileURLToPath(new URL("../console-core/motion-note.mjs", import.meta.url));
 const hasFfmpeg = (() => { try { for (const p of ["ffmpeg", "ffprobe"]) execFileSync(p, ["-version"], { stdio: "ignore", windowsHide: true }); return true; } catch { return false; } })();
@@ -85,13 +85,10 @@ test("лаунчеры передают плагину скрипт ролико
   assert.match(shared, /out\.AGENT_CONSOLE_MOTION_SCRIPT = join\(REPO, "console-core", "motion-note\.mjs"\)/);
 });
 
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
-const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
+const bun = BUN;
+const installed = PLUGIN_SERVER;
 
-test("настоящий плагин со всеми правками, включая motion, разбирается bun", { skip: !installed ? "плагин не установлен" : !bun ? "нет bun" : false }, () => {
+test("настоящий плагин со всеми правками, включая motion, разбирается bun", { skip: pluginSkip({ bun: true }) }, () => {
   let text = readFileSync(installed, "utf8");
   for (const apply of [applyReplyPatch, applyCaptionPatch, applyVideoPatch, applyAlbumPatch, applyFloodPatch, applyAccessPatch, applyInboundPatch, applyVoicePatch]) text = apply(text).text;
   const motion = applyMotionPatch(text);

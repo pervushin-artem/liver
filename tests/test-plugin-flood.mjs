@@ -4,21 +4,18 @@
 // из установленного server.ts после правок панели гоняется в bun с подставным bot.start.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  FLOOD_MARK, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyReplyPatch, applyVideoPatch, pluginServerFiles,
+  FLOOD_MARK, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyReplyPatch, applyVideoPatch,
 } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
-const installed = pluginServerFiles(homedir())[0];
-const hasPlugin = Boolean(installed && existsSync(installed));
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
+const installed = PLUGIN_SERVER;
+const bun = BUN;
 
 function patchedSource() {
   const src = readFileSync(installed, "utf8");
@@ -27,7 +24,7 @@ function patchedSource() {
   return all.text.replaceAll("\r\n", "\n");
 }
 
-test("пауза по 429: якорь находится, правка одна, повтор не дублирует", { skip: hasPlugin ? false : "плагин не установлен" }, () => {
+test("пауза по 429: якорь находится, правка одна, повтор не дублирует", { skip: pluginSkip() }, () => {
   const out = patchedSource();
   assert.equal((out.match(new RegExp(FLOOD_MARK, "g")) ?? []).length, 1);
   assert.equal(applyFloodPatch(out).state, "already");
@@ -81,7 +78,7 @@ console.log(JSON.stringify({ delays }))
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-const skipRun = !hasPlugin ? "плагин не установлен" : !bun ? "нет bun" : false;
+const skipRun = pluginSkip({ bun: true });
 
 test("пауза по 429: ждёт retry_after + 1 с, прочие ошибки — прежний разгон", { skip: skipRun }, () => {
   const { delays } = runLoop(patchedSource(), [

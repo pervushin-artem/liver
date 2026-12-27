@@ -4,16 +4,17 @@
 // в test-chat-router.mjs, мост Codex — в test-codex-groups.mjs, карточка панели — в test-web-panel.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   SEEN_KEEP, SEEN_STORE, SEEN_MAX_AGE_MS, SEEN_REFRESH_MS, noteSeenGroup, readSeenGroups, seenGroupsDirOf, seenGroupsFile, unallowedSeenGroups,
 } from "../console-core/seen-groups.mjs";
-import { SEEN_GROUPS_MARK, applySeenGroupsPatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { SEEN_GROUPS_MARK, applySeenGroupsPatch } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const MODULE = join(root, "console-core", "seen-groups.mjs");
@@ -95,12 +96,9 @@ test("лаунчеры Claude передают плагину путь моду�
 
 // --- настоящая проверка доступа плагина ---------------------------------------------
 
-const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
-let bun = null;
-for (const candidate of [join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun"), "bun"]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
-const skipRun = !installed ? "плагин не установлен" : bun ? false : "нет bun";
+const installed = PLUGIN_SERVER;
+const bun = BUN;
+const skipRun = pluginSkip({ bun: true });
 
 /** gate() установленного server.ts (копия текста, сам файл не меняется) под bun: решения по сообщениям. */
 function runGate(stateDir, moduleEnv) {

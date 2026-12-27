@@ -4,12 +4,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
-import { NOTE_MARK, applyCaptionPatch, applyNotePatch, applyReplyPatch, applyVideoPatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { NOTE_MARK, applyCaptionPatch, applyNotePatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_FORCED, PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 import { isNoteSource, isReadyHdr, noteArgs, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 
 const CLI = fileURLToPath(new URL("../console-core/video-note.mjs", import.meta.url));
@@ -102,13 +103,10 @@ test("лаунчеры передают плагину скрипт кружко
   assert.match(readFileSync(new URL("../console-core/launch-claude-shared.mjs", import.meta.url), "utf8"), /out\.AGENT_CONSOLE_VIDEO_NOTE_SCRIPT = join\(REPO, "console-core", "video-note\.mjs"\)/);
 });
 
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
-const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
+const bun = BUN;
+const installed = PLUGIN_SERVER;
 
-test("настоящий плагин: вставка одна, повтор ничего не меняет, CRLF цел, без якоря не трогается, bun разбирает", { skip: !installed ? "плагин не установлен" : false }, () => withDir((dir) => {
+test("настоящий плагин: вставка одна, повтор ничего не меняет, CRLF цел, без якоря не трогается, bun разбирает", { skip: pluginSkip() }, () => withDir((dir) => {
   const base = [applyReplyPatch, applyCaptionPatch, applyVideoPatch].reduce((text, apply) => apply(text).text, readFileSync(installed, "utf8"));
   const { text, state } = applyNotePatch(base);
   assert.ok(["patched", "updated", "already"].includes(state), state);
@@ -125,7 +123,7 @@ test("настоящий плагин: вставка одна, повтор н�
     const broken = base.replace("i < (captionFirst ? 0", "i < (other ? 0");
     assert.deepEqual(applyNotePatch(broken), { text: broken, state: "no-anchor" });
   }
-  if (!bun) return;
+  if (!bun && !PLUGIN_FORCED) return;
   writeFileSync(join(dir, "server.ts"), text);
   execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { stdio: "ignore" });
 }));

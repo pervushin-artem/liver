@@ -66,6 +66,20 @@ test("push пропускает проверки, только если ручн
   }
 });
 
+// Плагин и bun для тестов правок плагина — одна находка (tests/helpers/plugin.mjs), и задание
+// plugin гоняет все такие тесты на свежем server.ts: копия в каждом файле расходилась и
+// не знала PLUGIN_SERVER_TS, так что правки плагина проверялись только у владельца.
+test("тесты плагина находят его и bun только через tests/helpers/plugin.mjs, задание plugin гоняет их все", () => {
+  const dir = join(ROOT, "tests");
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".mjs"))) {
+    const text = readFileSync(join(dir, file), "utf8");
+    assert.doesNotMatch(text, /pluginServerFiles\(homedir\(\)\)/, `${file}: установленный плагин — через PLUGIN_SERVER`);
+    assert.doesNotMatch(text, /for \(const candidate of \[[^\]]*\.bun/, `${file}: bun — через BUN`);
+  }
+  const workflow = readFileSync(join(workflowsDir, "checks.yml"), "utf8");
+  assert.match(workflow, /PLUGIN_SERVER_TS="\$RUNNER_TEMP\/server\.ts" node --test --test-concurrency=1 \$\(grep -l 'helpers\/plugin\.mjs' tests\/\*\.mjs\)/);
+});
+
 // Установка запускает powershell.exe и с правами администратора: по имени его нашёл бы PATH.
 test("установка зовёт powershell и icacls полным путём из System32, а не по имени", () => {
   const dir = join(ROOT, "install");

@@ -135,11 +135,12 @@ jobs:
   # Правки панели в Telegram-плагине (console-core/plugin-reply-patch.mjs) на СВЕЖЕМ
   # server.ts из репозитория плагина: красная проверка — плагин переписали, и правки
   # пропадут у агентов после его обновления. Чужой код меняется сам по себе, поэтому
-  # проверка идёт по расписанию и вручную, а не на каждый push.
+  # проверка идёт по расписанию и вручную, а не на каждый push. Идут все тесты, которые берут
+  # плагин через tests/helpers/plugin.mjs: с PLUGIN_SERVER_TS они не пропускаются.
   plugin:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,7 +154,7 @@ jobs:
       - name: Telegram plugin (latest)
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/server.ts" https://raw.githubusercontent.com/anthropics/claude-plugins-official/main/external_plugins/telegram/server.ts
-          PLUGIN_SERVER_TS="$RUNNER_TEMP/server.ts" node --test tests/test-plugin-inbound.mjs tests/test-media-safety.mjs
+          PLUGIN_SERVER_TS="$RUNNER_TEMP/server.ts" node --test --test-concurrency=1 $(grep -l 'helpers/plugin.mjs' tests/*.mjs) tests/test-media-safety.mjs
 
   test:
     needs: gate

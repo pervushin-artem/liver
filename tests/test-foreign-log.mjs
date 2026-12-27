@@ -4,9 +4,9 @@
 // Всё — на временных каталогах через AGENT_CONSOLE_*; настоящий плагин только читается.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -20,7 +20,8 @@ import { SCHEDULE_HOOK_MATCHER, claudeSessionSettings } from "../console-core/ag
 import { jobPrompt, mergeDurableSchedule, readStore, refreshAgentSchedule } from "../console-core/durable-schedule.mjs";
 import { addTimer, fireNow, formatPrompt, listTimers, updateTimer } from "../console-core/timers.mjs";
 import { sendAgentMessage } from "../console-core/agent-mail.mjs";
-import { FOREIGN_LOG_MARK, applyChatLogPatch, applyForeignLogPatch, applyInboundPatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { FOREIGN_LOG_MARK, applyChatLogPatch, applyForeignLogPatch, applyInboundPatch } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -387,12 +388,9 @@ test("вставка «foreign log»: одна, повтор ничего не �
   for (const source of ["", src.replace("writeFileSync(PID_FILE", "write(PID_FILE"), src + src]) assert.deepEqual(applyForeignLogPatch(source), { text: source, state: "no-anchor" });
 });
 
-const installed = process.env.PLUGIN_SERVER_TS || pluginServerFiles(homedir())[0];
-let bun = null;
-for (const candidate of [join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun"), "bun"]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
-const skipRun = !installed ? "плагин не установлен" : bun ? false : "нет bun";
+const installed = PLUGIN_SERVER;
+const bun = BUN;
+const skipRun = pluginSkip({ bun: true });
 
 /**
  * Настоящие проверка доступа и handleInbound плагина (копия текста установленного server.ts,

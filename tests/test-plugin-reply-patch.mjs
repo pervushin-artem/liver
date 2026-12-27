@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { PATCH_MARK, applyReplyPatch } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, pluginSkip } from "./helpers/plugin.mjs";
 
 const SRC = [
   "function safeName(s) { return s }",
@@ -44,11 +45,10 @@ test("старая вставка (v1, без строки конца) заме�
 });
 
 // Подпись к файлу в плагине: на настоящем server.ts, если он установлен.
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { pluginServerFiles, applyCaptionPatch, CAPTION_MARK } from "../console-core/plugin-reply-patch.mjs";
-const installed = pluginServerFiles(homedir())[0];
-test("подпись: все якоря в установленном плагине находятся, правка одна", { skip: installed && existsSync(installed) ? false : "плагин не установлен" }, () => {
+import { readFileSync } from "node:fs";
+import { applyCaptionPatch, CAPTION_MARK } from "../console-core/plugin-reply-patch.mjs";
+const installed = PLUGIN_SERVER;
+test("подпись: все якоря в установленном плагине находятся, правка одна", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
   const clean = src.includes(CAPTION_MARK) ? null : src;
   const r = clean ? applyCaptionPatch(clean) : { state: "patched", text: src };
@@ -61,7 +61,7 @@ test("подпись: все якоря в установленном плаги
 
 // Видео по выбору агента (09.11.2026): параметр video в схеме, ветка sendVideo, описание.
 import { applyVideoPatch, VIDEO_MARK } from "../console-core/plugin-reply-patch.mjs";
-test("видео: якоря в установленном плагине находятся, правка одна; без подписи — не трогает", { skip: installed && existsSync(installed) ? false : "плагин не установлен" }, () => {
+test("видео: якоря в установленном плагине находятся, правка одна; без подписи — не трогает", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
   if (src.includes(VIDEO_MARK)) { assert.equal(applyVideoPatch(src).state, "already"); return; }
   const base = src.includes(CAPTION_MARK) ? src : applyCaptionPatch(src).text;
@@ -77,7 +77,7 @@ test("видео: якоря в установленном плагине нах
 
 // Правка подписи и снятие реакции — как у моста Codex (16.12.2026).
 import { applyEditPatch, EDIT_MARK } from "../console-core/plugin-reply-patch.mjs";
-test("правка: подпись своего фото правится editMessageCaption, пустой emoji снимает реакцию", { skip: installed && existsSync(installed) ? false : "плагин не установлен" }, () => {
+test("правка: подпись своего фото правится editMessageCaption, пустой emoji снимает реакцию", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
   const r = src.includes(EDIT_MARK) ? { state: "already", text: src } : applyEditPatch(src);
   assert.ok(["patched", "already"].includes(r.state), r.state);

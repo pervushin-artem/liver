@@ -3,21 +3,18 @@
 // всех правок панели гоняется в bun с подставным bot.api.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  ALBUM_MARK, applyAlbumPatch, applyCaptionPatch, applyReplyPatch, applyVideoPatch, pluginServerFiles,
+  ALBUM_MARK, applyAlbumPatch, applyCaptionPatch, applyReplyPatch, applyVideoPatch,
 } from "../console-core/plugin-reply-patch.mjs";
+import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
-const installed = pluginServerFiles(homedir())[0];
-const hasPlugin = Boolean(installed && existsSync(installed));
-let bun = null;
-for (const candidate of ["bun", join(homedir(), ".bun", "bin", "bun.exe"), join(homedir(), ".bun", "bin", "bun")]) {
-  try { execFileSync(candidate, ["--version"], { stdio: "ignore" }); bun = candidate; break; } catch { /* дальше */ }
-}
+const installed = PLUGIN_SERVER;
+const bun = BUN;
 
 /** Плагин после всех правок панели (с нуля или поверх уже применённых). */
 function patchedSource() {
@@ -27,7 +24,7 @@ function patchedSource() {
   return text.text.replaceAll("\r\n", "\n");
 }
 
-test("альбом: якоря в установленном плагине находятся, правка одна", { skip: hasPlugin ? false : "плагин не установлен" }, () => {
+test("альбом: якоря в установленном плагине находятся, правка одна", { skip: pluginSkip() }, () => {
   const out = patchedSource();
   assert.equal((out.match(new RegExp(ALBUM_MARK, "g")) ?? []).length, 1);
   assert.ok(out.includes("bot.api.sendMediaGroup("));
@@ -85,7 +82,7 @@ ${source.slice(start, end)}
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-const skipRun = !hasPlugin ? "плагин не установлен" : !bun ? "нет bun" : false;
+const skipRun = pluginSkip({ bun: true });
 
 test("альбом: картинки подряд — одно сообщение, порядок и подпись сохранены", { skip: skipRun }, () => {
   const src = patchedSource();
