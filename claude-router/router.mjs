@@ -310,8 +310,10 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       const run = () => callTool(bound, msg.tool, msg.args ?? {}).catch((e) => ({ error: e.message })).then((answer) => {
         if (!socket.destroyed) socket.write(`${JSON.stringify({ id: msg.id, ...answer })}\n`);
       });
-      if (msg.tool === "permission") void run();
-      else queue = queue.then(run);
+      // Сбой одного вызова не останавливает очередь: следующие идут дальше.
+      const settled = () => run().catch((e) => log.warn(`ответ инструмента ${msg.tool} не отдан: ${e.message}`));
+      if (msg.tool === "permission") void settled();
+      else queue = queue.then(settled);
     });
   });
   await new Promise((ok, fail) => { toolServer.once("error", fail); toolServer.listen(pipeName, ok); });
