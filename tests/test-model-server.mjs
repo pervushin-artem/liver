@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -238,7 +238,7 @@ test("демон: движок готов, ключ шлюза — переме�
   const [run] = s.record();
   assert.ok(run.keyInEnv, "ключ к движку пришёл переменной LLAMA_API_KEY");
   assert.equal(run.keyInArgv, false, "и не командной строкой");
-  assert.equal(run.cwd.toLowerCase(), s.engineDir.toLowerCase(), "рабочая папка — папка движка");
+  assert.equal(realpathSync(run.cwd).toLowerCase(), realpathSync(s.engineDir).toLowerCase(), "рабочая папка — папка движка");
   const argv = run.argv.join(" ");
   assert.match(argv, /--device Vulkan0/, "устройство — дискретная по имени из --list-devices, не встроенная");
   assert.match(argv, /-t 3 /);
