@@ -18,7 +18,7 @@ import {
 import { startServer } from "../web-panel/server.mjs";
 import { PANEL_ACTIONS, validateCommand } from "../console-core/agent-status.mjs";
 import {
-  accessStatus, beginEnrollment, carryCodexApproval, confirmEnrollment, enforceAtLaunch, listGuardedAgents, readProjection, writeApproval,
+  KINDS, accessStatus, beginEnrollment, carryCodexApproval, confirmEnrollment, enforceAtLaunch, listGuardedAgents, readProjection, writeApproval,
 } from "../console-core/guard.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -517,6 +517,29 @@ test("сверка доступа: Codex реестра — вид codex-registr
     const groupDrift = await enforceAtLaunch("codex-registry", "alpha-cx", { env: s.env, fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }) });
     assert.equal(groupDrift.state, "drift");
     assert.deepEqual(readAccess(dir).groups, {}, "группа убрана из файла до запуска моста");
+  } finally { s.done(); }
+});
+
+test("сверка доступа: профили чатов (claude-chats) — строка и токен по движку агента, а не всегда Claude", () => {
+  const s = sandbox();
+  try {
+    let config = withProject(s);
+    config = addAgent(config, { id: "alpha-cx", engine: "codex", project: "alpha", chatRouting: { mode: "per-chat" } });
+    config = addAgent(config, { id: "alpha-cl", engine: "claude", project: "alpha" });
+    saveConfig(config, s.path);
+    // .env Claude с тем же id у агента Codex — остаток прежнего движка: его бот агенту уже не принадлежит.
+    for (const [id, token] of [["alpha-cx", "1:STALE"], ["alpha-cl", "2:OWN"]]) {
+      mkdirSync(join(s.root, "claude", id), { recursive: true });
+      writeFileSync(join(s.root, "claude", id, ".env"), `TELEGRAM_BOT_TOKEN=${token}\n`);
+    }
+    const rows = Object.fromEntries(listGuardedAgents(s.env).map((a) => [`${a.kind}:${a.id}`, a.rowKind]));
+    assert.equal(rows["claude-chats:alpha-cx"], "codex-registry", "тревога профилей чатов агента Codex — на его строку");
+    assert.equal(rows["claude-chats:alpha-cl"], "claude");
+    assert.equal(rows["codex-registry:alpha-cx"], "codex-registry");
+    const chatsFile = (id) => join(s.env.AGENT_CONSOLE_HOME, "agents", id, "chats.json");
+    assert.equal(KINDS["claude-chats"].tokenFrom(chatsFile("alpha-cx"), s.env), "", "токен агента Codex передаёт лаунчер, чужой .env не берётся");
+    assert.equal(KINDS["claude-chats"].tokenFrom(chatsFile("alpha-cl"), s.env), "2:OWN");
+    assert.equal(KINDS["claude-chats"].tokenFrom(chatsFile("nobody"), s.env), "", "агента нет в реестре — токена нет");
   } finally { s.done(); }
 });
 

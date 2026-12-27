@@ -177,11 +177,13 @@ export function turnClassOf(messageId, { chatKey = "", ownerKey = "" } = {}) {
 }
 
 /**
- * Сказать шлюзу, чей сейчас ход: POST /liver/v1/turn-class своим ключом. Сбой — не повод не
- * начать ход: очередь просто обслужит его по порядку. → true | false, без исключений.
+ * Сказать шлюзу, чей сейчас ход: POST /liver/v1/turn-class своим ключом. thread — поток хода:
+ * в «сессии на чат» ходы чатов идут разом, и класс — у каждого потока свой (шлюз узнаёт поток
+ * по заголовку thread-id запросов Codex); без него — класс всего агента, как в общем режиме.
+ * Сбой — не повод не начать ход: очередь просто обслужит его по порядку. → true | false, без исключений.
  */
-export function postTurnClass({ port, key, cls, timeoutMs = 2000 }) {
-  const body = Buffer.from(JSON.stringify({ class: cls }), "utf8");
+export function postTurnClass({ port, key, cls, thread = null, timeoutMs = 2000 }) {
+  const body = Buffer.from(JSON.stringify({ class: cls, ...(thread ? { thread } : {}) }), "utf8");
   return new Promise((done) => {
     const req = http.request({
       host: "127.0.0.1", port, path: TURN_CLASS_PATH, method: "POST", timeout: timeoutMs,

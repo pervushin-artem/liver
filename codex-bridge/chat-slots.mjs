@@ -41,6 +41,18 @@ export function parseThreadRecord(parsed = {}) {
   };
 }
 
+/**
+ * Лимит подписки, в который упёрся чат ({ at, until }): в thread.json чата, чтобы после перезапуска
+ * моста чат по-прежнему был «ЛИМИТ», пока срок не прошёл. Неверное — null. У общего слота поля нет:
+ * там лимит — state.usageLimit, как было всегда.
+ */
+export function parseChatLimit(value) {
+  if (!value || typeof value !== "object") return null;
+  const at = typeof value.at === "string" && Number.isFinite(Date.parse(value.at)) ? value.at : null;
+  const until = typeof value.until === "string" && Number.isFinite(Date.parse(value.until)) ? value.until : null;
+  return at || until ? { at, until } : null;
+}
+
 /** Чей слот у сообщения чата chat ({ id, type }): в общем режиме — общий, иначе — ключ чата (или null). */
 export function slotKeyOf(chat, { perChat = false } = {}) {
   return perChat ? chatKeyOf(chat) : SHARED_SLOT;
@@ -54,6 +66,17 @@ export const threadFileOf = (stateDir, key) => join(chatDirOf(stateDir, key), "t
 
 /** Сколько отложенных навсегда потоков помнить (state.retiredThreadIds): их записи на диске — агенту. */
 export const RETIRED_KEEP = 20;
+
+/**
+ * Потоки, к которым агент уже не вернётся (общий поток, который не вернуть; прежний поток чата
+ * после «Начать заново» и /new), — в state.retiredThreadIds: их записи на диске остаются этого
+ * агента (console-core/disk-usage.mjs), а не «прочим». Последние RETIRED_KEEP.
+ */
+export function retireThreads(state, ids) {
+  const own = (Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && id);
+  if (!own.length) return;
+  state.retiredThreadIds = [...new Set([...(Array.isArray(state.retiredThreadIds) ? state.retiredThreadIds : []), ...own])].slice(-RETIRED_KEEP);
+}
 
 /**
  * Сколько ходов разных чатов идёт одновременно: в «сессии на чат» — min(maxLiveChats реестра,
@@ -77,10 +100,12 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {},
   const slots = new Map();
 
   function load(key) {
-    try { return parseThreadRecord(JSON.parse(stripBom(readFileSync(threadFileOf(stateDir, key), "utf8")))); }
-    catch (error) {
+    try {
+      const parsed = JSON.parse(stripBom(readFileSync(threadFileOf(stateDir, key), "utf8")));
+      return { ...parseThreadRecord(parsed), limit: parseChatLimit(parsed?.limit) };
+    } catch (error) {
       if (error?.code !== "ENOENT") log(`слот ${key}: thread.json не читается — поток с чистого листа (${error.message})`);
-      return parseThreadRecord();
+      return { ...parseThreadRecord(), limit: null };
     }
   }
 
@@ -149,8 +174,7 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {},
       const state = getState();
       const fields = (from) => Object.fromEntries(THREAD_FIELDS.map((name) => [name, from[name] ?? null]));
       const retire = (record) => {
-        const ids = [record?.threadId, record?.previousThreadId].filter((id) => typeof id === "string" && id);
-        state.retiredThreadIds = [...new Set([...(Array.isArray(state.retiredThreadIds) ? state.retiredThreadIds : []), ...ids])].slice(-RETIRED_KEEP);
+        retireThreads(state, [record?.threadId, record?.previousThreadId]);
         log(`отложенный общий поток ${record?.threadId ?? "—"} уже не вернуть: он остаётся на диске, агент продолжает нынешний`);
       };
       if (perChat && state.threadId) {

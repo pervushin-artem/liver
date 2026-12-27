@@ -15,7 +15,7 @@ import { childEnv, commandEnvArgs, takeApprovedAccess, takeApprovedChats, takeBo
 import { defaultPython, transcribeVoice, voiceNote } from "./voice-transcriber.mjs";
 import { assertNoPlantedLinks, checkWriteLimits } from "./state-safety.mjs";
 import { createInputQueue, parseItem, parseQueued } from "./input-queue.mjs";
-import { SHARED_SLOT, chatDirOf, concurrencyLimit, createChatSlots, parseThreadRecord, slotKeyOf } from "./chat-slots.mjs";
+import { SHARED_SLOT, chatDirOf, concurrencyLimit, createChatSlots, parseThreadRecord, retireThreads, slotKeyOf } from "./chat-slots.mjs";
 import { chatKeysOnDisk, chatState, createChatStatus, takeChatControls } from "./chat-router-status.mjs";
 import { profileFor, readProfiles } from "../claude-router/chat-profiles.mjs";
 import { chatIdOfKey, isChatKey } from "../console-core/telegram-gate.mjs";
@@ -191,7 +191,7 @@ const localServer = engineCaps.modelServer ? await import("../console-core/model
 if (localModel && sandbox === "danger-full-access") throw new Error("агент на локальной модели без песочницы (danger-full-access) не запускается");
 const localAgentId = process.env.AGENT_CONSOLE_AGENT_ID?.trim() || process.env.CODEX_AGENT_OWNER?.trim() || "";
 // Ключ к шлюзу — только здесь, в памяти, и в окружении app-server (local-model.mjs).
-const local = { port: null, key: null, keyStale: false, gateway: null };
+const local = { port: null, key: null, keyStale: false, gateway: null, restartWaiting: false };
 
 // До первой записи: раньше агент мог писать во весь state и оставить там ссылки.
 assertNoPlantedLinks(stateDir);
@@ -358,7 +358,9 @@ let chatTimer = null;
  * одного чата другому не отправить, а песочница его хода — только на чтение.
  */
 function decorateSlot(slot) {
-  Object.assign(slot, { profile: profileOf(slot.key), label: "", lastActivity: null, idleTimer: null, after: null, limit: null, blocked: null, limited: null });
+  // limit — лимит подписки, в который упёрся чат (thread.json: переживает перезапуск моста);
+  // blocked — самопроверка потока гостя не прошла (checkGuestThread): ходов нет до «Перезапустить».
+  Object.assign(slot, { profile: profileOf(slot.key), label: "", lastActivity: null, idleTimer: null, after: null, limit: slot.key === SHARED_SLOT ? null : slot.record.limit ?? null, blocked: null, limited: null });
   if (!perChat || slot.key === SHARED_SLOT) return;
   const dir = chatDirOf(stateDir, slot.key);
   mkdirSync(dir, { recursive: true });
@@ -436,6 +438,9 @@ async function applyChatAction(slot, action) {
   if (slot.activeTurn) { slot.after = action; return; }
   await unloadSlot(slot);
   if (action === "reset-context") {
+    // Прежний поток чата — агенту и дальше (место на диске), а не «прочему».
+    retireThreads(state, [slot.record.threadId, slot.record.previousThreadId]);
+    await saveState();
     Object.assign(slot.record, parseThreadRecord());
     await slots.save(slot);
     console.log(`[чаты] ${slot.key}: разговор начнётся заново`);
@@ -521,7 +526,7 @@ async function main() {
       console.warn(`[модель] ${error.message} Агент отвечает об этом и ждёт сервер моделей.`);
     }
   } else {
-    appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, appServerArgs());
+    appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, appServerArgs(), { onExit: handleAppServerExit });
     await appServer.start();
     await checkIsolationOrStop();
     // В «сессии на чат» потоки чатов продолжаются лениво — перед первым ходом своего чата.
@@ -669,7 +674,12 @@ function writableDirs() {
 
 /** Отказ «локальная модель недоступна»: текст — на языке панели, мост не падает. */
 function localOffError(reason) {
-  const error = new Error(tr(`codex.local.off.${reason}`));
+  return localNoticeError(`codex.local.off.${reason}`);
+}
+
+/** Отказ со своим текстом для человека (ключ словаря, на языке панели): errorForOwner помечает его как служебный (serviceText). */
+function localNoticeError(key) {
+  const error = new Error(tr(key));
   error.localNotice = true;
   return error;
 }
@@ -677,7 +687,9 @@ function localOffError(reason) {
 /**
  * Шлюз готов и app-server смотрит в него: сервер выключен — отказ; порт сменился (демон
  * перезапустился на другом) или ключ отозван — app-server заново, с прежним разговором.
- * Звать только между ходами: перезапуск посреди хода оборвал бы его.
+ * Перезапуск посреди хода оборвал бы его: в «сессии на чат» ходы других чатов идут, пока этот
+ * чат готовится, — тогда app-server не трогается и ответ null: сообщение ждёт в очереди, а
+ * перезапуск — конца последнего хода (turn/completed запускает очередь).
  */
 async function ensureLocalBackend() {
   const gateway = localModel.readLocalGateway(process.env, engineCaps.id);
@@ -688,6 +700,12 @@ async function ensureLocalBackend() {
   }
   if (!gateway.ok) throw localOffError(gateway.reason);
   if (appServer && local.port === gateway.port && !local.keyStale) { local.gateway = gateway; return gateway; }
+  if (appServer && anyActiveTurn()) {
+    if (!local.restartWaiting) console.log(`[модель] шлюз ${local.port === gateway.port ? "тот же, ключ новый" : `переехал на порт ${gateway.port}`} — app-server заново после идущих ходов (${slots.active().length})`);
+    local.restartWaiting = true;
+    return null;
+  }
+  local.restartWaiting = false;
   if (appServer) {
     console.log(`[модель] шлюз ${local.port === gateway.port ? "тот же, ключ новый" : `переехал на порт ${gateway.port}`} — app-server заново`);
     const previous = appServer;
@@ -711,7 +729,7 @@ async function ensureLocalBackend() {
   if (!slimProfile) mkdirSync(codexHome, { recursive: true });
   const client = new AppServerClient(codexExecutable, workspace, handleCodexNotification,
     appServerArgs(localModel.localAppServerArgs({ port: gateway.port, contextWindow: gateway.contextWindow, instructionsFile, engine: engineCaps.id, profile: engineCaps.toolProfile })),
-    { extraEnv: localModel.localAppServerEnv({ codexHome, key: local.key }) });
+    { extraEnv: localModel.localAppServerEnv({ codexHome, key: local.key }), onExit: handleAppServerExit });
   appServer = client;
   await client.start();
   local.port = gateway.port;
@@ -734,6 +752,35 @@ async function ensureLocalBackend() {
   }
   console.log(`[модель] ${gateway.modelId || model} через шлюз 127.0.0.1:${gateway.port}${gateway.backend ? ` (${gateway.backend})` : ""}`);
   return gateway;
+}
+
+/**
+ * app-server завершился сам, не по просьбе моста: turn/completed идущих ходов уже не придёт, и без
+ * этого их чаты «печатали» бы вечно, отметка «не владельца» висела бы, а очередь стояла. Каждый
+ * ход с номером снимается: «печатает» гаснет, его чату — что ход оборван, отметка хода — по
+ * оставшимся. Ход без номера (turn/start ещё в пути) сообщит о себе сам: его запрос отклонён.
+ * Номер оборванного хода остаётся в записи потока: поток продолжится веткой до последнего целого
+ * хода, как после обрыва моста. У local и deepseek app-server поднимется к следующему ходу.
+ */
+function handleAppServerExit(client) {
+  if (stopping || client !== appServer) return;
+  if (localModel) { appServer = null; local.port = null; local.restartWaiting = false; }
+  const cut = [];
+  for (const slot of slots.all()) {
+    const context = slot.activeTurn;
+    if (!context?.id) continue;
+    slot.activeTurn = null;
+    clearInterval(context.typingTimer);
+    clearTimeout(context.limitTimer);
+    cut.push(slot.key);
+    if (slot.key !== SHARED_SLOT) void slots.save(slot).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
+    if (!context.suppressDelivery) void reportTrouble(context.chatId, context.replyTo, say("codex.appserver.stopped")).catch((error) => console.warn(`[app-server] чату ${context.chatId} не сообщено: ${formatError(error)}`));
+  }
+  console.error(`[app-server] завершился посреди работы; оборваны ходы: ${cut.join(", ") || "нет"}`);
+  try { writeTurnOrigin(stateDir, slots.active().some((slot) => slot.activeTurn?.foreign)); } catch (error) { console.warn(`[ход] отметка хода не снята: ${formatError(error)}`); }
+  void saveState().catch(() => {});
+  chatStatus?.write();
+  pumpInputs();
 }
 
 /** Модель хода: у local — та, что стоит на сервере моделей (одна на машину). */
@@ -1036,6 +1083,28 @@ async function applyInstructions(slot) {
   record.instructionsFingerprint = fingerprint;
 }
 
+/**
+ * Самопроверка потока гостя: ответ thread/start, resume и fork называет песочницу потока, и у
+ * ограниченного чата она должна быть «только чтение». Иначе поток не берётся: чат помечается
+ * isolation-blocked (slot.blocked), его ходы отклоняются до «Перезапустить» в панели, а поток
+ * отписывается. Команды и картинки гостю выключает config потока: его app-server сам не помнит,
+ * поэтому мост передаёт его при каждом start, resume и fork (проверено исполнением, B10).
+ */
+async function checkGuestThread(slot, response, how) {
+  if (!slot.limited) return;
+  const type = response?.sandbox?.type ?? null;
+  if (type === "readOnly") return;
+  slot.blocked = `sandbox:${type ?? "none"}`;
+  console.error(`[изоляция] ${slot.key}: поток после ${how} — песочница ${type ?? "не названа"}, а не «только чтение»: чат закрыт до «Перезапустить»`);
+  const threadId = response?.thread?.id;
+  if (threadId) await appServer.request("thread/unsubscribe", { threadId }).catch(() => {});
+  // Новый поток (start, fork) не берётся, но его запись на диске — этого агента.
+  if (threadId && threadId !== slot.record.threadId) retireThreads(state, [threadId]);
+  slot.threadId = null;
+  chatStatus?.write();
+  throw localNoticeError("codex.chat.blocked");
+}
+
 /** Поток слота: прежний (resume), ветка после обрыва (fork) или новый (start). */
 async function initializeCodexThread(slot) {
   const record = slot.record;
@@ -1053,8 +1122,12 @@ async function initializeCodexThread(slot) {
   };
   // Профиль чата сменился (chats.json одобрен или отозван): поток прежнего профиля помнит свой
   // набор инструментов и права — чат начинается с чистого листа, без переноса.
-  if (record.threadId && record.profile && slot.profile && record.profile !== slot.profile) {
-    console.warn(`[Codex] ${slot.key}: профиль чата ${record.profile} → ${slot.profile}, разговор начинается заново`);
+  // Ограниченному чату — только поток, начатый ограниченным: поток без отметки профиля не берётся.
+  const profileChanged = slot.key !== SHARED_SLOT && record.threadId && slot.profile
+    && (slot.limited ? record.profile !== slot.profile : record.profile && record.profile !== slot.profile);
+  if (profileChanged) {
+    console.warn(`[Codex] ${slot.key}: профиль чата ${record.profile ?? "—"} → ${slot.profile}, разговор начинается заново`);
+    retireThreads(state, [record.previousThreadId]);
     record.previousThreadId = record.threadId;
     record.threadId = null;
     record.activeTurnId = null;
@@ -1073,6 +1146,7 @@ async function initializeCodexThread(slot) {
           lastTurnId: record.lastCompletedTurnId,
           ...common,
         });
+        await checkGuestThread(slot, recovered, "thread/fork");
         record.previousThreadId = record.threadId;
         slot.threadId = recovered.thread.id;
         record.threadId = slot.threadId;
@@ -1085,6 +1159,7 @@ async function initializeCodexThread(slot) {
         console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${slot.threadId}`);
         return;
       } catch (error) {
+        if (slot.blocked) throw error;
         console.warn(`[Codex] Не удалось создать безопасную ветку истории: ${formatError(error)}`);
       }
     }
@@ -1100,12 +1175,14 @@ async function initializeCodexThread(slot) {
         threadId: record.threadId,
         ...common,
       });
+      await checkGuestThread(slot, resumed, "thread/resume");
       slot.threadId = resumed.thread.id;
       await applyInstructions(slot);
       await slots.save(slot);
       console.log(`[Codex] Продолжен thread ${slot.threadId}`);
       return;
     } catch (error) {
+      if (slot.blocked) throw error;
       console.warn(`[Codex] Не удалось продолжить прежний thread: ${formatError(error)}`);
       record.previousThreadId = record.threadId;
       carryFrom = record.threadId;
@@ -1116,6 +1193,7 @@ async function initializeCodexThread(slot) {
     ...common,
     serviceName: "telegram_codex_bridge",
   });
+  await checkGuestThread(slot, started, "thread/start");
   slot.threadId = started.thread.id;
   record.threadId = slot.threadId;
   record.initialized = true;
@@ -1172,12 +1250,18 @@ async function handleUpdate(update) {
   }
   const slot = slots.ensure(slotKeyFor(chatId, chatType));
   if (matchesCommand(text, "/status")) {
+    // Чат «сессии на чат» видит своё: песочницу своего потока (у гостя — только чтение), свою
+    // очередь и свой ход; о других чатах агента ему знать нечего.
+    const own = perChat && slot.key !== SHARED_SLOT;
+    const access = slot.limited ? "read-only" : sandbox;
     await sendText(
       chatId,
       say("codex.status", {
-        model: localModel ? `${turnModel()} · ${tr(`codex.status.provider.${engineCaps.id}`)}` : turnModel(), effort: localModel ? "—" : effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: slot.threadId,
-        network: tr(networkAccess || sandbox === "danger-full-access" ? "codex.status.network_on" : "codex.status.network_off"),
-        busy: tr(anyActiveTurn() ? "codex.status.busy" : "codex.status.idle"),
+        model: localModel ? `${turnModel()} · ${tr(`codex.status.provider.${engineCaps.id}`)}` : turnModel(), effort: localModel ? "—" : effort, sandbox: access, approvals: approvalPolicy,
+        queued: own ? state.queuedInputs.filter((item) => slotKeyFor(item.chatId, item.chatType) === slot.key).length : state.queuedInputs.length,
+        thread: slot.threadId ?? slot.record.threadId,
+        network: tr(!slot.limited && (networkAccess || sandbox === "danger-full-access") ? "codex.status.network_on" : "codex.status.network_off"),
+        busy: tr((own ? slot.activeTurn : anyActiveTurn()) ? "codex.status.busy" : "codex.status.idle"),
       }),
       message.message_id,
     );
@@ -1223,6 +1307,9 @@ async function handleUpdate(update) {
     await waitForFinalizations();
     // «Сессия на чат»: прежний поток этого чата отписывается (B5), соседние чаты не трогаются.
     if (perChat) await unloadSlot(slot);
+    // Прежний поток — агенту и дальше (место на диске), а не «прочему».
+    retireThreads(state, [slot.record.threadId, slot.record.previousThreadId]);
+    if (slot.key !== SHARED_SLOT) await saveState();
     slot.record.threadId = null;
     slot.record.initialized = false;
     slot.record.activeTurnId = null;
@@ -1377,6 +1464,8 @@ async function acceptInput(chatId, messageId, input, { scheduled = false, chatTy
 /** false — идущий ход только что закончился, сообщение не передано: ему нужен следующий. */
 async function submitToCodex(slot, chatId, messageId, input, { foreign = false } = {}) {
   refreshUsageMirror();
+  // Самопроверка потока гостя не прошла: ходов в этом чате нет, пока панель не нажмёт «Перезапустить».
+  if (slot.blocked) throw localNoticeError("codex.chat.blocked");
   // Пока идёт запрос, ход может завершиться и ход слота — смениться.
   const turn = slot.activeTurn;
   if (turn?.id) {
@@ -1411,15 +1500,16 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     if (localPreparing) return false;
     localPreparing = true;
     let prepared = false;
+    let waiting = false;
     try {
-      await ensureLocalBackend();
-      const cls = localModel.turnClassOf(messageId, { chatKey: chatKeyOfId(chatId) ?? "", ownerKey });
-      if (!(await localModel.postTurnClass({ port: local.port, key: local.key, cls }))) console.warn(`[модель] класс хода (${cls}) шлюзу не передан`);
-      prepared = true;
+      // null — app-server перезапустится после идущих ходов других чатов: сообщение ждёт.
+      waiting = (await ensureLocalBackend()) === null;
+      prepared = !waiting;
     } finally {
       localPreparing = false;
-      if (!prepared) setImmediate(pumpInputs);
+      if (!prepared && !waiting) setImmediate(pumpInputs);
     }
+    if (waiting) return false;
   }
 
   clearTimeout(slot.idleTimer);
@@ -1467,6 +1557,12 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
       await initializeCodexThread(slot);
       context.threadId = slot.threadId;
     }
+    if (localModel) {
+      // Класс хода — по потоку (заголовок thread-id запросов Codex): ходы чатов идут разом, и
+      // личка владельца в очереди модели первой, пока идёт её ход, а не пока не начался чужой.
+      const cls = localModel.turnClassOf(messageId, { chatKey: chatKeyOfId(chatId) ?? "", ownerKey });
+      if (!(await localModel.postTurnClass({ port: local.port, key: local.key, cls, thread: slot.threadId }))) console.warn(`[модель] класс хода (${cls}) шлюзу не передан`);
+    }
     markTurnOrigin(context);
     // Перенесённая переписка — перед первым сообщением нового потока (не в turn/steer:
     // туда она попала бы посреди хода).
@@ -1493,6 +1589,9 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     if (carried && slot.record.carryOver === carried) slot.record.carryOver = null;
     await slots.save(slot);
     console.log(`[turn] Начат ${context.id}`);
+    // «Сессия на чат»: место для ходов ещё есть — ждущие сообщения других чатов начинаются сразу,
+    // а не после конца этого хода.
+    if (perChat && state.queuedInputs.length) setImmediate(pumpInputs);
   } catch (error) {
     clearInterval(context.typingTimer);
     clearTimeout(context.limitTimer);
@@ -1567,7 +1666,10 @@ function handleCodexNotification(message) {
     slot.record.lastCompletedTurnId = params.turn.id;
     // Отметка «не владельца» снимается, когда таких ходов не осталось (ходы других чатов идут дальше).
     try { writeTurnOrigin(stateDir, slots.active().some((other) => other.activeTurn?.foreign)); } catch (error) { console.warn(`[ход] отметка хода не снята: ${formatError(error)}`); }
-    if (params.turn.status === "completed") slot.limit = null;
+    if (params.turn.status === "completed") {
+      slot.limit = null;
+      if (slot.key !== SHARED_SLOT) slot.record.limit = null;
+    }
     if (perChat) afterChatTurn(slot);
     // Общий слот записывается с состоянием моста ниже, слот чата — своим файлом.
     if (slot.key !== SHARED_SLOT) void slots.save(slot).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
@@ -1749,6 +1851,11 @@ async function finalizeTurn(context, turn) {
       // Чат «сессии на чат» — «ЛИМИТ» до срока (status.json), как у роутера Claude.
       const limited = slots.get(context.slotKey);
       if (limited) limited.limit = limit;
+      // Чат помнит свой лимит и после перезапуска моста (thread.json).
+      if (limited && limited.key !== SHARED_SLOT) {
+        limited.record.limit = { at: limit.at ?? null, until: limit.until ?? null };
+        await slots.save(limited).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
+      }
       console.log(`[лимит] Лимит ChatGPT исчерпан${limit.until ? ` до ${new Date(limit.until).toLocaleString()}` : ""}.`);
       await saveState().catch(() => {});
     }
@@ -2114,13 +2221,15 @@ async function downloadTelegramFile(fileId, suffix, dir = inboxDir) {
 }
 
 class AppServerClient {
-  constructor(executable, cwd, notificationHandler, extraArgs = [], { extraEnv = {} } = {}) {
+  constructor(executable, cwd, notificationHandler, extraArgs = [], { extraEnv = {}, onExit = null } = {}) {
     this.executable = executable;
     this.extraArgs = extraArgs;
     // Добавка к окружению моста (агент на локальной модели: CODEX_HOME и ключ шлюза).
     this.extraEnv = extraEnv;
     this.cwd = cwd;
     this.notificationHandler = notificationHandler;
+    // Завершился сам, не по stop(): мосту — снять идущие ходы (handleAppServerExit).
+    this.onExit = onExit;
     this.nextId = 1;
     this.pending = new Map();
     this.child = null;
@@ -2158,6 +2267,7 @@ class AppServerClient {
       for (const pending of this.pending.values()) pending.reject(error);
       this.pending.clear();
       if (!stopping && !this.stopRequested) console.error(error.message);
+      if (!this.stopRequested) this.onExit?.(this);
     });
 
     const lines = readline.createInterface({ input: this.child.stdout });

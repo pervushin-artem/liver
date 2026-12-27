@@ -113,7 +113,8 @@ test("обновили инструменты и роль — разговор �
     assert.deepEqual(toolsOf(last), [["Send", ["new"]]], "описание инструмента — нынешнее");
     assert.match(textOf(last), /ананас[^]*ДОПИСАНО: РОЛЬ new[^]*отправь[^]*сделано new/, "разговор целый, роль дописана после него, вызов исполнен");
     assert.match(textOf(last), /"input_image"/, "картинку инструмента (снимок экрана) модель видит");
-    assert.deepEqual(calls, [{ tool: "Send", args: { new: "1" }, context: { threadId: thread.id } }]);
+    // Мост узнаёт и поток вызова, и профиль канала (panel-tools.mjs: без profiles — один профиль full).
+    assert.deepEqual(calls, [{ tool: "Send", args: { new: "1" }, context: { threadId: thread.id, profile: "full" } }]);
 
     await now.app.compact(thread.id);
     await now.app.turn(thread.id, "дальше");

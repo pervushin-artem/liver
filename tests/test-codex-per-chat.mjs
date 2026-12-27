@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +25,7 @@ import { chatSessionId, chatTranscript, codexTranscriptEntries, routerChats } fr
 import { codexThreadIds } from "../console-core/disk-usage.mjs";
 import { agentActivitySources, buildActivity } from "../console-core/activity-feed.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { CONSENT_VERSION } from "../console-core/model-server/index.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -159,6 +161,12 @@ test("статус чатов: состояние по слоту, формат 
   snapshot = { live: 0, maxLiveChats: 3, chats: [{ key: "dm-1", state: "sleeping" }] };
   status.write();
   assert.equal(activityOf(agent, 4242, { now: clock }).state, "idle");
+  // Лимит подписки общий для чатов: ни один чат его не показывает (мост перезапущен, чат ещё не
+  // упирался), а state.usageLimit действует — агент «ЛИМИТ».
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify({ usageLimit: { at: new Date(clock).toISOString(), until: "2026-12-27T12:00:00.000Z" } }));
+  const limited = activityOf(agent, 4242, { now: clock });
+  assert.deepEqual([limited.state, limited.limit?.until, limited.chats.length], ["limit", "2026-12-27T12:00:00.000Z", 1]);
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify({}));
   assert.equal(activityOf(agent, 4242, { now: clock + 31_000 }).state, "idle", "устаревший статус — запасной путь по state.json");
   assert.deepEqual(routerChats(agentDir, { engine: "codex" }).map((chat) => chat.key), ["dm-1"], "веб-панель видит чаты");
   status.remove();
@@ -515,4 +523,174 @@ test("мост: простой чата — поток выгружается (t
     await until(() => textsTo(bot, GUEST).length >= 2, { what: "ответ после простоя" });
     assert.ok(requests(s, "thread/resume").some((p) => p.threadId === thread), "тот же разговор продолжен");
     assert.equal(requests(s, "thread/start").length, 1);
+  });
+
+// Текст моста — на языке панели (ru у владельца, en на машинах CI): годится любой из двух.
+const said = (texts, key) => texts.some((text) => ["ru", "en"].some((lang) => text.includes(translator(lang)(key))));
+
+test("мост: самопроверка потока гостя, /status гостя, «Начать заново» и /new — прежний поток агенту, лимит чата переживает перезапуск",
+  { timeout: 180_000 }, async (t) => {
+    const s = setup(t);
+    const bot = await startFakeBotApi({ username: ME });
+    // 1. Ответ app-server называет у потока гостя не «только чтение» — поток не берётся, чат закрыт.
+    let bridge = startBridge(s, bot, [{ threadSandbox: { type: "workspaceWrite" } }]);
+    await up(s, bridge);
+    dm(bot, GUEST, "привет");
+    await until(() => said(textsTo(bot, GUEST), "codex.chat.blocked"), { what: () => `гостю — чат закрыт\n${bridge.output()}` });
+    await until(() => chatOf(s, `dm-${GUEST}`)?.state === "isolation-blocked", { what: () => `статус гостя\n${JSON.stringify(status(s))}` });
+    assert.match(String(chatOf(s, `dm-${GUEST}`).blocked), /sandbox:workspaceWrite/);
+    assert.equal(requests(s, "turn/start").length, 0, "ход гостя не начат");
+    assert.equal(existsSync(join(s.stateDir, "chats", `dm-${GUEST}`, "thread.json")) ? threadRecord(s, `dm-${GUEST}`).threadId : null, null, "чужой песочницы поток гостю не записан");
+    const orphan = requests(s, "thread/unsubscribe").at(-1)?.threadId;
+    assert.ok(orphan && bridgeState(s).retiredThreadIds.includes(orphan), "отвергнутый поток — отписан и остаётся агенту");
+    const starts = requests(s, "thread/start").length;
+    dm(bot, GUEST, "ещё раз");
+    await until(() => textsTo(bot, GUEST).filter((text) => said([text], "codex.chat.blocked")).length >= 2, { what: "второй отказ" });
+    assert.equal(requests(s, "thread/start").length, starts, "закрытый чат потоков не начинает");
+    dm(bot, OWNER, "владелец");
+    await until(() => textsTo(bot, OWNER).includes("ok"), { what: "владелец отвечает как обычно" });
+    control(s, `dm-${GUEST}`, "restart");
+    await until(() => chatOf(s, `dm-${GUEST}`)?.state !== "isolation-blocked", { what: "«Перезапустить» снимает закрытие" });
+    await bridge.stop();
+
+    // 2. Обычный app-server: /status гостя — его песочница и его очередь.
+    const LIMIT = "You've hit your usage limit.";
+    bridge = startBridge(s, bot, [{ match: "ЛИМИТ", steps: [{ fail: LIMIT }] }]);
+    await up(s, bridge);
+    dm(bot, GUEST, "первое");
+    await until(() => textsTo(bot, GUEST).includes("ok"), { what: () => `ответ гостю\n${bridge.output()}` });
+    dm(bot, GUEST, "/status");
+    dm(bot, OWNER, "/status");
+    await until(() => textsTo(bot, GUEST).some((text) => text.includes("read-only")) && textsTo(bot, OWNER).some((text) => text.includes("workspace-write")), { what: "статус гостя и владельца" });
+    const guestStatus = textsTo(bot, GUEST).find((text) => text.includes("read-only"));
+    assert.ok(!guestStatus.includes("workspace-write"), guestStatus);
+    assert.ok(guestStatus.includes(threadRecord(s, `dm-${GUEST}`).threadId), "свой разговор");
+
+    // 3. «Начать заново» и /new: прежний поток чата — в retiredThreadIds (место на диске — агенту).
+    const guestThread = threadRecord(s, `dm-${GUEST}`).threadId;
+    control(s, `dm-${GUEST}`, "reset-context");
+    await until(() => threadRecord(s, `dm-${GUEST}`).threadId === null, { what: "сброс гостя" });
+    assert.ok(bridgeState(s).retiredThreadIds.includes(guestThread));
+    dm(bot, OWNER, "до new");
+    await until(() => threadRecord(s, `dm-${OWNER}`)?.threadId, { what: "поток владельца" });
+    const ownerThread = threadRecord(s, `dm-${OWNER}`).threadId;
+    dm(bot, OWNER, "/new");
+    await until(() => threadRecord(s, `dm-${OWNER}`).threadId !== ownerThread, { what: "/new владельца" });
+    assert.ok(bridgeState(s).retiredThreadIds.includes(ownerThread));
+
+    // 4. Лимит подписки в чате гостя — в его thread.json: после перезапуска моста чат по-прежнему «ЛИМИТ».
+    dm(bot, GUEST, "ЛИМИТ");
+    await until(() => threadRecord(s, `dm-${GUEST}`).limit, { what: () => `лимит гостя записан\n${bridge.output()}` });
+    await until(() => chatOf(s, `dm-${GUEST}`)?.state === "limit", { what: "гость — ЛИМИТ" });
+    await bridge.stop();
+    bridge = startBridge(s, bot, []);
+    await up(s, bridge);
+    await until(() => status(s)?.pid === bridge.child.pid, { what: "статус нового моста" });
+    assert.equal(chatOf(s, `dm-${GUEST}`).state, "limit", "лимит чата пережил перезапуск");
+    assert.notEqual(chatOf(s, `dm-${OWNER}`).state, "limit", "чат, не упиравшийся в лимит, — без отметки");
+    assert.equal(activityOf({ kind: "codex", stateDir: s.agentDir, perChat: true }, bridge.child.pid).state, "limit", "агент — ЛИМИТ (state.usageLimit)");
+    dm(bot, GUEST, "снова");
+    await until(() => textsTo(bot, GUEST).filter((text) => text === "ok").length >= 2, { what: "успешный ход гостя" });
+    await until(() => chatOf(s, `dm-${GUEST}`)?.state !== "limit" && threadRecord(s, `dm-${GUEST}`).limit === null, { what: "успешный ход снимает лимит чата" });
+  });
+
+/**
+ * Поддельный сервер моделей для агента DeepSeek: daemon.json (жив — этот процесс), канал
+ * управления (issue-key) и шлюзы, которые только записывают класс хода. moveGateway() —
+ * демон перезапустил шлюз на другом порту.
+ */
+async function fakeModelServer(s) {
+  const dir = join(s.home, "model-server");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: false, deepseek: { enabled: true, consentAt: new Date().toISOString(), consentVersion: CONSENT_VERSION } }));
+  writeFileSync(join(dir, "control.key"), "c".repeat(43));
+  const servers = [];
+  const d = { classes: [], keys: 0 };
+  const serve = async (handler) => {
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => handler(req, res, body));
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    servers.push(server);
+    return server.address().port;
+  };
+  const gateway = () => serve((req, res, body) => {
+    if (req.url === "/liver/v1/turn-class") d.classes.push({ port: req.socket.localPort, ...JSON.parse(body) });
+    res.writeHead(204);
+    res.end();
+  });
+  const controlPort = await serve((req, res) => {
+    if (req.url !== "/control/issue-key") { res.writeHead(404); res.end("{}"); return; }
+    d.keys++;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ key: `k${d.keys}`.padEnd(43, "x") }));
+  });
+  d.state = { pid: process.pid, beatMs: 600_000, controlPort, deepseekPort: await gateway() };
+  const save = () => writeFileSync(join(dir, "daemon.json"), JSON.stringify(d.state));
+  save();
+  d.moveGateway = async () => { d.state.deepseekPort = await gateway(); save(); return d.state.deepseekPort; };
+  d.close = () => Promise.all(servers.map((server) => new Promise((done) => { server.closeAllConnections(); server.close(done); })));
+  return d;
+}
+
+test("мост DeepSeek в «сессии на чат»: шлюз переехал — app-server не перезапускается под чужим ходом; класс хода — по потоку; app-server упал — сняты ходы всех чатов",
+  { timeout: 180_000 }, async (t) => {
+    const s = setup(t);
+    const daemon = await fakeModelServer(s);
+    t.after(() => daemon.close());
+    const [r1, r2] = [join(s.root, "r1"), join(s.root, "r2")];
+    const script = [
+      { match: "ЖДИ-1", steps: [{ waitFile: r1 }, { final: { message: "дождался" } }] },
+      { match: "ЖДИ-2", steps: [{ waitFile: r2 }, { final: { message: "не дождётся" } }] },
+      { match: "ВЫХОД", steps: [{ exit: 1 }] },
+      { match: "ПОТОМ", steps: [{ final: { message: "потом" } }] },
+    ];
+    const bot = await startFakeBotApi({ username: ME });
+    const bridge = startBridge(s, bot, script, { engine: "deepseek" });
+    await up(s, bridge);
+    const appServers = () => requests(s, "initialize").length;
+    await until(() => appServers() === 1, { what: () => `app-server на шлюзе\n${bridge.output()}` });
+    const firstPort = daemon.state.deepseekPort;
+
+    // 1. Ход владельца идёт; демон перенёс шлюз — сообщения гостей ждут, app-server не трогается.
+    dm(bot, OWNER, "ЖДИ-1");
+    await until(() => readLog(s).some((e) => e.turnStart), { what: () => `ход владельца\n${bridge.output()}` });
+    const ownerThread = threadRecord(s, `dm-${OWNER}`).threadId;
+    assert.deepEqual(daemon.classes.at(-1), { port: firstPort, class: "dm", thread: ownerThread }, "класс хода — у потока владельца");
+    const secondPort = await daemon.moveGateway();
+    dm(bot, GUEST, "ПОТОМ гость");
+    dm(bot, GUEST2, "ПОТОМ гость2");
+    await until(() => chatOf(s, `dm-${GUEST}`)?.state === "queued" && chatOf(s, `dm-${GUEST2}`)?.state === "queued", { what: () => `гости ждут\n${JSON.stringify(status(s))}\n${bridge.output()}` });
+    await sleep(500);
+    assert.equal(appServers(), 1, "под идущим ходом app-server не перезапущен");
+    assert.equal(chatOf(s, `dm-${OWNER}`).state, "working");
+
+    // 2. Ход кончился — app-server заново на новом шлюзе, гости идут, класс — у их потоков.
+    writeFileSync(r1, "");
+    await until(() => textsTo(bot, OWNER).includes("дождался"), { what: () => `ответ владельцу\n${bridge.output()}` });
+    await until(() => textsTo(bot, GUEST).includes("потом") && textsTo(bot, GUEST2).includes("потом"), { what: () => `гостям после перезапуска\n${bridge.output()}` });
+    assert.equal(appServers(), 2, "app-server перезапущен один раз — после хода");
+    for (const key of [`dm-${GUEST}`, `dm-${GUEST2}`]) {
+      assert.ok(daemon.classes.some((c) => c.port === secondPort && c.class === "other" && c.thread === threadRecord(s, key).threadId), `класс хода ${key}: ${JSON.stringify(daemon.classes)}`);
+    }
+
+    // 3. app-server завершился посреди хода гостя и хода владельца: обоим — что ход оборван,
+    // «печатает» гаснет, отметка «не владельца» снята, следующий ход поднимает app-server заново.
+    dm(bot, GUEST, "ЖДИ-2");
+    await until(() => existsSync(join(s.stateDir, "turn-origin.json")) && chatOf(s, `dm-${GUEST}`)?.state === "working", { what: "ход гостя идёт" });
+    dm(bot, OWNER, "ВЫХОД");
+    await until(() => said(textsTo(bot, GUEST), "codex.appserver.stopped") && said(textsTo(bot, OWNER), "codex.appserver.stopped"), { what: () => `обоим — ход оборван\n${bridge.output()}` });
+    assert.equal(existsSync(join(s.stateDir, "turn-origin.json")), false, "отметка хода снята");
+    await until(() => ![`dm-${OWNER}`, `dm-${GUEST}`].some((key) => chatOf(s, key)?.state === "working"), { what: () => `никто не «работает»\n${JSON.stringify(status(s))}` });
+    const typing = () => bot.sent("sendChatAction").filter((b) => String(b.chat_id) === GUEST).length;
+    const before = typing();
+    await sleep(5000);
+    assert.equal(typing(), before, "«печатает» больше не шлётся");
+    dm(bot, GUEST, "ПОТОМ после сбоя");
+    await until(() => textsTo(bot, GUEST).filter((text) => text === "потом").length >= 2, { what: () => `гость после сбоя\n${bridge.output()}` });
+    assert.equal(appServers(), 3, "app-server поднят заново к ходу");
+    assert.ok(requests(s, "thread/fork").length >= 1, "оборванный поток гостя — веткой до последнего целого хода");
+    assert.equal(bridge.child.exitCode, null, "мост жив");
   });

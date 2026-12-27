@@ -432,3 +432,58 @@ test("B9: модель этой машины — два потока при conc
   assert.equal(llama.requests.length, 2, "без повторов");
   assert.ok(!JSON.stringify(gw.status()).includes("queue_full") && !JSON.stringify(gw.status()).includes("queue_timeout"), "очередь без отказов");
 });
+
+test("B10: поток гостя без команд и картинок и только на чтение — и после thread/resume, и после thread/fork", { skip, timeout: 300_000 }, async (t) => {
+  // Как у моста (bridge.mjs, restrictedThreadConfig): свой канал panel профиля restricted и выключенные команды и картинки.
+  const OFF = { "features.shell_tool": false, "features.unified_exec": false, "features.view_image": false };
+  const SHELL = ["exec_command", "write_stdin", "shell", "view_image"];
+  const model = await fakeModel();
+  const dir = makeRoot(model.port);
+  const send = [{ name: "Send", description: "send", inputSchema: { type: "object", properties: {} } }];
+  const panel = await startPanelTools({ stateDir: join(dir.root, "state"), log: QUIET, tools: send, profiles: { full: ["Send"], restricted: ["Send"] }, call: async () => ({ success: true, text: "ok" }) });
+  let app = await startCodex(dir);
+  t.after(async () => { await app?.stop(); await panel.close(); await model.close(); await dir.remove(); });
+  const guestParams = threadParams(dir.cwd, { sandbox: "read-only", config: { ...panel.configFor("restricted"), ...OFF } });
+  const ownerParams = threadParams(dir.cwd, { config: panel.config });
+  const RO = { sandboxPolicy: { type: "readOnly" } };
+  const started = await app.request("thread/start", guestParams);
+  // По ответу мост сверяет песочницу потока гостя (bridge.mjs, checkGuestThread).
+  assert.equal(started.sandbox?.type, "readOnly", "thread/start: ответ называет песочницу потока");
+  const guest = started.thread.id;
+  const owner = (await app.request("thread/start", ownerParams)).thread.id;
+  const lastGuestTurn = (await app.turn(guest, "гость-1", RO)).id;
+  await app.turn(owner, "владелец-1");
+  const check = (id, what) => {
+    const request = model.of(id).at(-1);
+    const names = toolNames(request.body);
+    for (const name of SHELL) assert.ok(!names.includes(name), `${what}: у гостя нет ${name} (${names.join(", ")})`);
+    assert.ok(names.includes("mcp__panel.Send"), `${what}: инструменты panel на месте (${names.join(", ")})`);
+    assert.equal(request.meta.sandbox_mode, "read-only", `${what}: песочница только на чтение`);
+  };
+  check(guest, "thread/start");
+  assert.ok(toolNames(model.of(owner).at(-1).body).includes("exec_command"), "негатив-контроль: у владельца команды есть");
+
+  // Мост перезапущен: поток гостя продолжается теми же параметрами (initializeCodexThread, common).
+  await app.stop();
+  app = await startCodex(dir);
+  const resumed = await app.request("thread/resume", { threadId: guest, ...guestParams });
+  assert.equal(resumed.sandbox?.type, "readOnly", "thread/resume: ответ называет песочницу потока");
+  await app.turn(guest, "гость-2", RO);
+  check(guest, "thread/resume");
+  // Обрыв посреди хода: ветка до последнего целого хода — с теми же параметрами.
+  const forked = await app.request("thread/fork", { threadId: guest, lastTurnId: lastGuestTurn, ...guestParams });
+  assert.equal(forked.sandbox?.type, "readOnly", "thread/fork: ответ называет песочницу потока");
+  await app.turn(forked.thread.id, "гость-ветка", RO);
+  check(forked.thread.id, "thread/fork");
+
+  // Почему мост передаёт их при каждом resume и fork: выключенные команды и картинки поток сам
+  // не помнит (config — не часть потока), помнит только песочницу.
+  await app.stop();
+  app = await startCodex(dir);
+  await app.request("thread/resume", { threadId: guest, cwd: dir.cwd });
+  await app.turn(guest, "гость-3");
+  const bare = model.of(guest).at(-1);
+  t.diagnostic(`resume без параметров: команды ${toolNames(bare.body).filter((n) => SHELL.includes(n)).join(",") || "нет"}; песочница ${bare.meta.sandbox_mode}`);
+  assert.ok(toolNames(bare.body).includes("exec_command"), "без config поток гостя снова с командами — значит, config нужен на каждом resume и fork");
+  assert.equal(bare.meta.sandbox_mode, "read-only", "песочницу поток помнит");
+});

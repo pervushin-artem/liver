@@ -428,6 +428,36 @@ test("очередь через шлюз: пока модель занята, л
   assert.deepEqual(llama.requests.map((r) => r.input[0].content[0].text), ["first", "dm", "other"]);
 });
 
+test("очередь через шлюз: класс хода — у потока (заголовок thread-id): ходы чатов одного агента идут разом, личка — первой", async (t) => {
+  // «Сессия на чат» у моста Codex: у агента a два потока, личка владельца — поток T-DM.
+  let releaseFirst;
+  const gate = new Promise((r) => { releaseFirst = r; });
+  const { call, keys, llama, gw, port, events } = await setup(t, { fake: { script: async (body, n) => { if (n === 1) await gate; return { text: body.input[0].content[0].text }; } } });
+  const mark = (body) => request(port, { path: TURN_CLASS_PATH, body, headers: { authorization: `Bearer ${keys.a}` } });
+  assert.equal((await mark({ class: "dm", thread: "T-DM" })).status, 204);
+  assert.equal((await mark({ class: "other", thread: "T-GUEST" })).status, 204);
+  assert.equal((await mark({ class: "dm", thread: "../x" })).status, 400, "поток — только номер");
+  const busy = call(codexRequest([userMsg("first")]), { key: keys.b });
+  await until(() => llama.state.hits >= 1);
+  const guest = call(codexRequest([userMsg("guest")]), { headers: { "thread-id": "T-GUEST" } });
+  await until(() => gw.status().waiting >= 1);
+  const dm = call(codexRequest([userMsg("dm")]), { headers: { "thread-id": "T-DM" } });
+  await until(() => gw.status().waiting >= 2);
+  assert.equal(gw.status().waitingDm, 1, "отметка гостя не сняла отметку лички того же агента");
+  releaseFirst();
+  await Promise.all([busy, guest, dm]);
+  assert.deepEqual(llama.requests.map((r) => r.input[0].content[0].text), ["first", "dm", "guest"]);
+  const byThread = events.filter((e) => e.event === "request" && e.agent === "a").map((e) => e.cls).sort();
+  assert.deepEqual(byThread, ["dm", "other"]);
+  // Поток без своей отметки — по отметке агента (общий режим, прежние мосты).
+  gw.setTurnClass("a", "dm");
+  gw.setTurnClass("a", "other", "T-OTHER");
+  await call(codexRequest([userMsg("plain")]), { headers: { "thread-id": "T-NEW" } });
+  await call(codexRequest([userMsg("own")]), { headers: { "thread-id": "T-OTHER" } });
+  assert.deepEqual(events.filter((e) => e.event === "request" && e.agent === "a").slice(-2).map((e) => e.cls), ["dm", "other"]);
+  assert.throws(() => gw.setTurnClass("a", "dm", "a b"), /thread/);
+});
+
 test("очередь через шлюз: отметка лички истекает", async (t) => {
   let release;
   const gate = new Promise((r) => { release = r; });

@@ -50,7 +50,8 @@ test("мост Codex: каждый свой текст человеку идёт
   // Голым tr("…") не уходит ни один текст: tr() остаётся для частей помеченного codex.status
   // (tr(условие ? "…" : "…")) и для перевода внутри say().
   assert.deepEqual([...bridge.matchAll(/\btr\("([\w.]+)"/g)].map((m) => m[1]), []);
-  assert.match(bridge, /busy: tr\(anyActiveTurn\(\) \? "codex\.status\.busy" : "codex\.status\.idle"\)/);
+  // «Сессия на чат»: занятость своего чата (own), в общем режиме — моста.
+  assert.match(bridge, /busy: tr\(\(own \? slot\.activeTurn : anyActiveTurn\(\)\) \? "codex\.status\.busy" : "codex\.status\.idle"\)/);
   for (const key of ["codex.bridge_error", "codex.status", "codex.help", "codex.new.done", "codex.unsupported", "codex.busy_other_chat",
     "codex.delivery_error", "codex.recover.dispatch", "codex.error", "codex.login.telegram", "codex.final.files_failed", "codex.final.not_attached"]) {
     assert.ok(bridge.includes(`say("${key}"`), key);

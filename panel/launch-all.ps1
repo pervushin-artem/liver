@@ -829,6 +829,35 @@ function Test-CodexAuthFailure([string]$AgentDir) {
     return [bool]$state.authFailure
 }
 
+# Состояние агента Codex в «сессии на чат» по статусу чатов моста (state\router\status.json):
+# худшее из состояний чатов, как у роутера Claude. Лимит подписки общий для всех чатов
+# (state.usageLimit): чат, ещё не упиравшийся в него, его не показывает, а агент всё равно
+# «ЛИМИТ» — как у службы (console-core/service/fleet.mjs, activityOf). → { State, Limit }.
+function Get-CodexChatsState($Router, [string]$AgentDir) {
+    $chatStates = @($Router.chats | ForEach-Object { [string]$_.state })
+    $state = 'idle'
+    $limit = $null
+    foreach ($worst in @('isolation-blocked', 'loop-paused', 'limit', 'working', 'queued')) { if ($chatStates -contains $worst) { $state = $worst; break } }
+    if ($state -eq 'limit') {
+        $untils = @($Router.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
+        $limit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }
+    }
+    elseif ($state -in @('working', 'queued', 'idle')) {
+        $limit = Get-CodexUsageLimit $AgentDir
+        if ($limit) { $state = 'limit' }
+    }
+    return [pscustomobject]@{ State = $state; Limit = $limit }
+}
+
+# Строка панели, которую задевает неодобренный список доступа (guard-cli status --json): «вид:id».
+# Профили чатов (claude-chats) — того же агента, что его общий список: вид строки — rowKind
+# (claude у агента Claude, codex-registry у агента под мостом Codex); прежний guard-cli без
+# rowKind — claude, как было.
+function Get-AccessGuardRowKey($Agent) {
+    $kind = $(if ($Agent.rowKind) { [string]$Agent.rowKind } elseif ([string]$Agent.kind -eq 'claude-chats') { 'claude' } else { [string]$Agent.kind })
+    return ('{0}:{1}' -f $kind, $Agent.id)
+}
+
 # Лимит подписки ChatGPT: мост отметил отказ хода «usage limit» (state.usageLimit, см.
 # codex-bridge/bridge.mjs) и срок ещё не прошёл. Возвращает {at, until} или $null.
 function Get-CodexUsageLimit([string]$AgentDir) {
@@ -875,8 +904,8 @@ function Update-AccessGuardLine([switch]$Force) {
     finally { $ErrorActionPreference = $savedPreference }
     if (-not $status) { $script:accessGuardLine = Get-PanelText 'ps.access.check_failed'; $script:accessGuardAlarm = $true; return }
     $blocked = @{}
-    # Профили чатов (claude-chats) — тот же агент Claude: неодобренные не дают поднять его строку.
-    foreach ($agent in @($status.agents | Where-Object { $_.state -in @('unapproved', 'tampered', 'error') })) { $blocked[('{0}:{1}' -f $(if ($agent.kind -eq 'claude-chats') { 'claude' } else { $agent.kind }), $agent.id)] = [string]$agent.state }
+    # Профили чатов (claude-chats) — строка своего агента (Get-AccessGuardRowKey): неодобренные не дают поднять её.
+    foreach ($agent in @($status.agents | Where-Object { $_.state -in @('unapproved', 'tampered', 'error') })) { $blocked[(Get-AccessGuardRowKey $agent)] = [string]$agent.state }
     $script:accessBlocked = $blocked
     if (-not $status.enrolled -and @($status.agents | Where-Object { $_.state -eq 'tampered' }).Count -eq 0) {
         $script:accessGuardLine = (Get-PanelText 'ps.access.no_2fa')
@@ -1660,14 +1689,9 @@ function Get-AgentStatusRows {
         elseif (-not $process) { $state = $(if ($hasToken) { Get-SleepStatusCode $bot.Dir } else { 'need-token' }) }
         elseif (Test-CodexAuthFailure $bot.Dir) { $state = 'need-login' }
         elseif ($codexRouter) {
-            # Худшее из состояний чатов, как у роутера Claude.
-            $chatStates = @($codexRouter.chats | ForEach-Object { [string]$_.state })
-            $state = 'idle'
-            foreach ($worst in @('isolation-blocked', 'loop-paused', 'limit', 'working', 'queued')) { if ($chatStates -contains $worst) { $state = $worst; break } }
-            if ($state -eq 'limit') {
-                $untils = @($codexRouter.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
-                $codexLimit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }
-            }
+            $chatsState = Get-CodexChatsState $codexRouter $bot.Dir
+            $state = $chatsState.State
+            $codexLimit = $chatsState.Limit
         }
         elseif (Test-CodexAgentBusy $bot.Dir) { $state = 'working' }
         elseif ($codexLimit = Get-CodexUsageLimit $bot.Dir) { $state = 'limit' }

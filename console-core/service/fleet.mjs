@@ -220,7 +220,15 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
   // «Сессия на чат» у моста Codex: чаты и их состояния — в status.json моста, формат роутера Claude.
   if (agent.perChat) {
     const status = readJson(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
-    if (status?.pid === pid && now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS) return chatsActivity(status, "codex");
+    if (status?.pid === pid && now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS) {
+      const activity = chatsActivity(status, "codex");
+      // Лимит подписки общий для всех чатов агента (state.usageLimit): чат, ещё не упиравшийся в
+      // него, и чаты прошлого запуска моста его не показывают, а агент всё равно «ЛИМИТ».
+      if (["working", "queued", "idle"].includes(activity.state) && limitActive(state?.usageLimit, now)) {
+        return { ...activity, state: "limit", limit: { until: limitUntil(state.usageLimit, now), engine: "codex" } };
+      }
+      return activity;
+    }
   }
   if (state?.activeTurnId || state?.startingInput || state?.queuedInputs?.length) return { ...starting, state: "working" };
   // Лимит подписки ChatGPT: мост отметил отказ хода (usageLimit), срок ещё не прошёл.

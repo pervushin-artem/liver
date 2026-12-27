@@ -158,7 +158,7 @@ async function main() {
     }
     case "status": {
       // JSON читает консольная панель: тексты в нём — по-русски, как отдаёт ядро.
-      if (flag("--json")) { printJson({ enrolled: isEnrolled(), agents: listGuardedAgents().map(({ kind, id }) => accessStatus(kind, id)) }); return 0; }
+      if (flag("--json")) { printJson({ enrolled: isEnrolled(), agents: listGuardedAgents().map(({ kind, id, rowKind }) => ({ ...accessStatus(kind, id), rowKind })) }); return 0; }
       const rows = listGuardedAgents().map(({ kind, id }) => accessStatus(kind, id, { t }));
       console.log(isEnrolled() ? t("cli.guard.status.enrolled") : t("cli.guard.status.not_enrolled"));
       for (const item of rows) {

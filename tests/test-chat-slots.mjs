@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { SHARED_SLOT, THREAD_FIELDS, concurrencyLimit, createChatSlots, parseThreadRecord, slotKeyOf, threadFileOf } from "../codex-bridge/chat-slots.mjs";
+import { RETIRED_KEEP, SHARED_SLOT, THREAD_FIELDS, concurrencyLimit, createChatSlots, parseChatLimit, parseThreadRecord, retireThreads, slotKeyOf, threadFileOf } from "../codex-bridge/chat-slots.mjs";
 
 function setup(t, state = {}) {
   const dir = mkdtempSync(join(tmpdir(), "chat-slots-"));
@@ -61,6 +61,36 @@ test("слот чата — chats/<ключ>/thread.json: пишется ато�
   assert.match(box.logs.join("\n"), /grp-5/);
   assert.throws(() => slots.ensure("../evil"), /неверный ключ/);
   assert.equal(existsSync(join(dir, "evil")), false);
+});
+
+test("лимит подписки чата — в thread.json: переживает перезапуск моста; у общего слота поля нет", async (t) => {
+  const { dir, box, slots } = setup(t);
+  const dm = slots.ensure("dm-7");
+  assert.equal(dm.record.limit, null);
+  dm.record.limit = { at: "2026-12-27T10:00:00.000Z", until: "2026-12-27T12:00:00.000Z" };
+  await slots.save(dm);
+  const again = createChatSlots({ stateDir: dir, getState: () => ({}), saveState: async () => {} });
+  assert.deepEqual(again.ensure("dm-7").record.limit, { at: "2026-12-27T10:00:00.000Z", until: "2026-12-27T12:00:00.000Z" });
+  assert.deepEqual(parseChatLimit({ at: "вчера", until: "2026-12-27T12:00:00.000Z" }), { at: null, until: "2026-12-27T12:00:00.000Z" });
+  assert.equal(parseChatLimit({ at: 5 }), null);
+  assert.equal(parseChatLimit("лимит"), null);
+  // Сброс разговора чата (parseThreadRecord) лимит не снимает: он общий для подписки.
+  Object.assign(dm.record, parseThreadRecord());
+  assert.ok(dm.record.limit);
+  assert.equal(slots.ensure(SHARED_SLOT).record.limit, undefined, "общий слот — state.json, лимит там state.usageLimit");
+  assert.equal(THREAD_FIELDS.includes("limit"), false, "при переходе режимов лимит в state.json не переносится");
+  assert.equal(box.saves, 0);
+});
+
+test("отложенные навсегда потоки: в state.retiredThreadIds без повторов и пустых, последние RETIRED_KEEP", () => {
+  const state = {};
+  retireThreads(state, ["a", null, "", "b", "a"]);
+  assert.deepEqual(state.retiredThreadIds, ["a", "b"]);
+  retireThreads(state, Array.from({ length: RETIRED_KEEP + 5 }, (_, i) => `t${i}`));
+  assert.equal(state.retiredThreadIds.length, RETIRED_KEEP);
+  assert.equal(state.retiredThreadIds.at(-1), `t${RETIRED_KEEP + 4}`);
+  retireThreads(state, []);
+  assert.equal(state.retiredThreadIds.length, RETIRED_KEEP);
 });
 
 test("чей поток: по нынешнему потоку слота или по потоку идущего хода; без номера — единственный слот", (t) => {

@@ -594,8 +594,10 @@ export const KINDS = {
     ownerReachable: (projection, owner) => projection.allowFrom.includes(owner),
   },
   // Кому из чатов агента расширен профиль инструментов (режим «сессия на чат»: роутер Claude и
-  // мост Codex). Токен бота Codex лаунчер передаёт сам: здесь — только .env агента Claude.
-  // Нет файла — расширений нет: личка владельца full и без него, остальные restricted.
+  // мост Codex). Токен — по движку агента в реестре: у агента Claude — его .env, у агента под
+  // мостом Codex токен зашифрован, и его передаёт лаунчер (.env Claude с тем же id — чужой бот:
+  // остался от прежнего движка). Нет файла — расширений нет: личка владельца full и без него,
+  // остальные restricted.
   "claude-chats": {
     labelKey: "guard.kind.claude_chats",
     source: (id, env) => join(consoleHome(env), "agents", id, "chats.json"),
@@ -605,9 +607,10 @@ export const KINDS = {
     apply: applyChatProfiles,
     compare: compareChatProfiles,
     meet: meetChatProfiles,
-    tokenFrom: (path) => {
+    tokenFrom: (path, env = process.env) => {
       const id = resolve(path, "..").split(/[\\/]/).pop();
-      const envFile = join(agentStateDir(id), ".env");
+      if (registryGuardKind(id, env) !== "claude") return "";
+      const envFile = join(agentStateDir(id, env), ".env");
       if (!existsSync(envFile)) return "";
       const line = stripBom(readFileSync(envFile, "utf8")).split(/\r?\n/).find((l) => l.startsWith("TELEGRAM_BOT_TOKEN="));
       return line ? line.slice("TELEGRAM_BOT_TOKEN=".length).trim() : "";
@@ -853,7 +856,7 @@ export async function alertOwner(env, kind, id, message, { token = "", dir = "",
   if (!approval?.valid || !kindOf(kind).ownerReachable(approval.projection, owner)) {
     return { sent: false, reason: t("guard.alert.owner_not_approved") };
   }
-  const botToken = token || kindOf(kind).tokenFrom(sourcePath(kind, id, env, dir));
+  const botToken = token || kindOf(kind).tokenFrom(sourcePath(kind, id, env, dir), env);
   if (!botToken) return { sent: false, reason: t("guard.alert.no_token") };
   const api = String(env.AGENT_CONSOLE_TELEGRAM_API || "https://api.telegram.org").replace(/\/$/, "");
   try {
@@ -1023,7 +1026,19 @@ export function projectionHash(projection) {
   return createHmac("sha256", "agent-console-projection").update(canonical(projection)).digest("hex").slice(0, 24);
 }
 
-/** Все агенты, у которых есть поверхность доступа: реестр + Codex + секретари. */
+/** Вид общего списка агента реестра (guardKind его движка) или null — агента нет. */
+function registryGuardKind(id, env = process.env) {
+  let agents = [];
+  try { agents = readJson(configPath(env))?.agents; } catch { agents = []; }
+  const agent = (Array.isArray(agents) ? agents : []).find((a) => String(a?.id) === String(id));
+  return agent && isEngine(agent.engine) ? engineOf(agent.engine).guardKind : null;
+}
+
+/**
+ * Все агенты, у которых есть поверхность доступа: реестр + Codex + секретари. rowKind — вид, по
+ * которому агент стоит строкой в панели: у профилей чатов (claude-chats) — вид общего списка его
+ * движка (claude у агента Claude, codex-registry у агента под мостом Codex), у остальных — свой.
+ */
 export function listGuardedAgents(env = process.env) {
   const agents = [];
   const registry = readJson(configPath(env));
@@ -1037,14 +1052,14 @@ export function listGuardedAgents(env = process.env) {
     // Агента незнакомого движка не поднимет ни один лаунчер — сверять у него нечего.
     if (!isEngine(agent.engine)) continue;
     const caps = engineOf(agent.engine);
-    for (const kind of [caps.guardKind, caps.chatsGuardKind].filter(Boolean)) agents.push({ kind, id: String(agent.id) });
+    for (const kind of [caps.guardKind, caps.chatsGuardKind].filter(Boolean)) agents.push({ kind, id: String(agent.id), rowKind: caps.guardKind });
     if (caps.guardKind === "codex-registry") registeredCodex.add(String(agent.id));
   }
   for (const [kind, root, name] of [["codex", codexChannelsRoot(env), "agent.json"], ["secretary", secretaryRoot(env), "secretary.json"]]) {
     if (!existsSync(root)) continue;
     for (const entry of readdirSync(root, { withFileTypes: true })) {
       if (kind === "codex" && registeredCodex.has(entry.name)) continue;
-      if (entry.isDirectory() && existsSync(join(root, entry.name, name))) agents.push({ kind, id: entry.name });
+      if (entry.isDirectory() && existsSync(join(root, entry.name, name))) agents.push({ kind, id: entry.name, rowKind: kind });
     }
   }
   return agents;

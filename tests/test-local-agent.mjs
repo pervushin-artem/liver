@@ -235,12 +235,16 @@ test("класс хода: POST /liver/v1/turn-class своим ключом; ч
   const port = capture.address().port;
   assert.equal(await postTurnClass({ port, key: "k".repeat(43), cls: "dm" }), true);
   assert.deepEqual(seen, [{ method: "POST", url: "/liver/v1/turn-class", host: `127.0.0.1:${port}`, auth: `Bearer ${"k".repeat(43)}`, body: '{"class":"dm"}' }]);
+  // «Сессия на чат»: класс — у потока хода.
+  assert.equal(await postTurnClass({ port, key: "k".repeat(43), cls: "other", thread: "00000000-0000-4000-8000-000000000002" }), true);
+  assert.equal(seen.at(-1).body, '{"class":"other","thread":"00000000-0000-4000-8000-000000000002"}');
 
   const key = newGatewayKey();
   const gw = createModelGateway({ upstream: "http://127.0.0.1:9", upstreamKey: newGatewayKey(), agents: { helper: key }, model: "m", keepaliveMs: 0 });
   await gw.listen();
   t.after(() => gw.close());
   assert.equal(await postTurnClass({ port: gw.port, key, cls: "other" }), true, "настоящий шлюз принимает класс");
+  assert.equal(await postTurnClass({ port: gw.port, key, cls: "dm", thread: "00000000-0000-4000-8000-000000000002" }), true, "и класс потока");
   assert.equal(await postTurnClass({ port: gw.port, key: newGatewayKey(), cls: "dm" }), false, "чужой ключ — отказ");
   await new Promise((r) => capture.close(r));
   assert.equal(await postTurnClass({ port, key, cls: "dm", timeoutMs: 500 }), false, "нет шлюза — false");
@@ -433,6 +437,9 @@ test("мост: пока готовится шлюз, второе сообще�
   assert.match(submit, /if \(localPreparing\) return false;\s*localPreparing = true;/);
   assert.ok(submit.indexOf("localPreparing = true") < submit.indexOf("await ensureLocalBackend()"));
   assert.match(submit, /finally \{\s*localPreparing = false;/);
-  const ensure = src.slice(src.indexOf("async function ensureLocalBackend"), src.indexOf("async function ensureLocalBackend") + 3000);
+  const ensure = src.slice(src.indexOf("async function ensureLocalBackend"), src.indexOf("function handleAppServerExit"));
+  // «Сессия на чат»: под идущими ходами других чатов app-server не перезапускается — сообщение ждёт.
+  assert.match(ensure, /if \(appServer && anyActiveTurn\(\)\) \{[\s\S]*?return null;/);
+  assert.ok(ensure.indexOf("anyActiveTurn()") < ensure.indexOf("previous.stop()"), "проверка — до остановки прежнего app-server");
   assert.match(ensure, /await initializeCodexThread\(slot\);\s*\} catch \(error\) \{[\s\S]*?appServer = null; local\.port = null;/);
 });

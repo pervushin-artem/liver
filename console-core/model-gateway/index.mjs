@@ -36,6 +36,9 @@ export const CHAT_PATH = "/chat/completions";
 export const BALANCE_PATH = "/user/balance";
 export const UPSTREAM_KINDS = Object.freeze(["responses", "chat"]);
 export const TURN_CLASS_PATH = "/liver/v1/turn-class";
+const THREAD_SEP = "\u0000";
+/** Номер потока Codex (заголовок thread-id, поле thread класса хода) или null. */
+const threadOf = (value) => (typeof value === "string" && /^[A-Za-z0-9-]{1,64}$/.test(value) ? value : null);
 export const MIN_KEY_LENGTH = 32;
 
 export const GATEWAY_DEFAULTS = Object.freeze({
@@ -112,7 +115,15 @@ export function createModelGateway(options) {
   const log = (event) => { try { opts.log?.({ at: Date.now(), ...event }); } catch {} };
 
   let agents = [];
+  // Класс хода: ключ — агент (общий режим) или агент и поток (THREAD_SEP; «сессия на чат»: ходы
+  // чатов агента идут разом, у каждого свой класс). Поток запроса — заголовок thread-id Codex.
   const turnClass = new Map();
+  const classKey = (agentId, thread) => (thread ? `${agentId}${THREAD_SEP}${thread}` : agentId);
+  const noteClass = (agentId, cls, thread) => {
+    const now = Date.now();
+    for (const [key, mark] of turnClass) if (mark.until <= now) turnClass.delete(key);
+    turnClass.set(classKey(String(agentId), thread), { cls, until: now + opts.turnClassTtlMs });
+  };
   function setAgents(map) {
     const entries = map instanceof Map ? [...map] : Object.entries(map ?? {});
     const seen = new Set();
@@ -127,7 +138,7 @@ export function createModelGateway(options) {
       return { id: String(id), digest: d };
     });
     agents = next;
-    for (const id of [...turnClass.keys()]) if (!agents.some((a) => a.id === id)) turnClass.delete(id);
+    for (const key of [...turnClass.keys()]) if (!agents.some((a) => a.id === key.split(THREAD_SEP)[0])) turnClass.delete(key);
   }
   setAgents(opts.agents);
 
@@ -433,7 +444,8 @@ export function createModelGateway(options) {
     const flight = { abort };
     inflight.add(flight);
     res.on("close", () => { if (!res.writableFinished) abort.abort(); });
-    const mark = probe ? null : turnClass.get(agentId);
+    const thread = threadOf(req.headers["thread-id"]);
+    const mark = probe ? null : (thread && turnClass.get(classKey(agentId, thread))) || turnClass.get(agentId);
     const cls = mark && mark.until > Date.now() ? mark.cls : "other";
     let release = null;
     let reservation = null;
@@ -591,9 +603,11 @@ export function createModelGateway(options) {
     let raw;
     try { raw = await readBody(req); } catch { return reject(req, res, 413, "request_too_large", "request body is too large"); }
     let cls = null;
-    try { cls = JSON.parse(raw.toString("utf8"))?.class; } catch {}
+    let thread;
+    try { ({ class: cls, thread } = JSON.parse(raw.toString("utf8")) ?? {}); } catch {}
     if (!TURN_CLASSES.includes(cls)) return reject(req, res, 400, "invalid_request_error", `class must be one of: ${TURN_CLASSES.join(", ")}`);
-    turnClass.set(agentId, { cls, until: Date.now() + opts.turnClassTtlMs });
+    if (thread !== undefined && thread !== null && !threadOf(thread)) return reject(req, res, 400, "invalid_request_error", "thread must be a thread id");
+    noteClass(agentId, cls, threadOf(thread));
     res.writeHead(204);
     res.end();
   }
@@ -673,10 +687,11 @@ export function createModelGateway(options) {
         return { ok: true, available: json?.is_available === true, balances };
       } finally { clearTimeout(timer); }
     },
-    /** Чей ход сейчас у агента: "dm" — личка владельца (первым в очереди), "other". */
-    setTurnClass(agentId, cls) {
+    /** Чей ход сейчас у агента (thread — у его потока): "dm" — личка владельца (первым в очереди), "other". */
+    setTurnClass(agentId, cls, thread = null) {
       if (!TURN_CLASSES.includes(cls)) throw new TypeError(`class must be one of: ${TURN_CLASSES.join(", ")}`);
-      turnClass.set(String(agentId), { cls, until: Date.now() + opts.turnClassTtlMs });
+      if (thread !== null && !threadOf(thread)) throw new TypeError("thread must be a thread id");
+      noteClass(agentId, cls, threadOf(thread));
     },
     /** Здоровье для демона: без ключей и без текстов. */
     status() {

@@ -26,7 +26,7 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
 
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
 $repoRoot = Split-Path $PSScriptRoot -Parent
-foreach ($name in @('Get-CodexAgentState', 'Test-CodexAgentBusy', 'Test-CodexAuthFailure', 'Test-UsageLimitActive', 'ConvertTo-UtcStamp', 'Get-UsageLimitUntil', 'Get-CodexUsageLimit', 'Get-ClaudeTranscriptLimit')) {
+foreach ($name in @('Get-CodexAgentState', 'Test-CodexAgentBusy', 'Test-CodexAuthFailure', 'Test-UsageLimitActive', 'ConvertTo-UtcStamp', 'Get-UsageLimitUntil', 'Get-CodexUsageLimit', 'Get-ClaudeTranscriptLimit', 'Get-CodexChatsState', 'Get-AccessGuardRowKey')) {
     $fn = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)
@@ -87,6 +87,26 @@ try {
     Assert-True 'срок неизвестен, отказ 7 ч назад -> снят' ($null -eq (Get-CodexUsageLimit $d))
     $d = New-AgentDir $idle; $dirs += $d
     Assert-True 'без usageLimit -> лимита нет' ($null -eq (Get-CodexUsageLimit $d))
+
+    # «Сессия на чат» у моста Codex: худшее из чатов; лимит подписки общий — по state.usageLimit,
+    # даже если ни один чат прошлого запуска его не показывает.
+    $router = [pscustomobject]@{ chats = @([pscustomobject]@{ state = 'working' }, [pscustomobject]@{ state = 'idle' }) }
+    $d = New-AgentDir $idle; $dirs += $d
+    Assert-True 'чаты: худшее — работает' ((Get-CodexChatsState $router $d).State -eq 'working')
+    $d = New-AgentDir ('{"usageLimit":{"at":"' + (& $iso $now) + '","until":"' + $future + '"}}'); $dirs += $d
+    $chats = Get-CodexChatsState $router $d
+    Assert-True 'чаты без отметки лимита, state.usageLimit действует -> ЛИМИТ' ($chats.State -eq 'limit') $chats.State
+    Assert-True 'чаты: срок лимита — из state.json' ((Get-UsageLimitUntil $chats.Limit) -eq $future)
+    $paused = [pscustomobject]@{ chats = @([pscustomobject]@{ state = 'loop-paused' }) }
+    Assert-True 'пауза петли важнее лимита' ((Get-CodexChatsState $paused $d).State -eq 'loop-paused')
+    $limited = [pscustomobject]@{ chats = @([pscustomobject]@{ state = 'limit'; limitUntil = $future }) }
+    Assert-True 'чат «ЛИМИТ» -> срок из статуса' ((Get-CodexChatsState $limited $d).Limit.until -eq $future)
+
+    # Строка неодобренных профилей чатов — строка своего агента: Codex — codex-registry, Claude — claude.
+    Assert-True 'профили чатов агента Codex -> строка codex-registry' ((Get-AccessGuardRowKey ([pscustomobject]@{ kind = 'claude-chats'; id = 'cx'; rowKind = 'codex-registry' })) -eq 'codex-registry:cx')
+    Assert-True 'профили чатов агента Claude -> строка claude' ((Get-AccessGuardRowKey ([pscustomobject]@{ kind = 'claude-chats'; id = 'cl'; rowKind = 'claude' })) -eq 'claude:cl')
+    Assert-True 'прежний guard-cli без rowKind -> claude' ((Get-AccessGuardRowKey ([pscustomobject]@{ kind = 'claude-chats'; id = 'cl' })) -eq 'claude:cl')
+    Assert-True 'общий список -> свой вид' ((Get-AccessGuardRowKey ([pscustomobject]@{ kind = 'codex-registry'; id = 'cx' })) -eq 'codex-registry:cx')
 
     # Claude: лимит и срок по транскрипту разбирает node — тот же разбор, что у службы Linux и macOS.
     $transcript = Join-Path $d 'session.jsonl'

@@ -69,6 +69,8 @@ const PERMISSION_PROFILE_ID = "agentconsole";
 const model = "gpt-test";
 // Мост агента Codex: модулей локальной модели нет (codex-bridge/local-model.mjs).
 const localModel = null, turnModel = () => model;
+// Общий режим: ждущих сообщений других чатов нет (submitToCodex зовёт очередь только в «сессии на чат»).
+const perChat = false;
 const telegramResponseSchema = { type: "object" };
 function buildSandboxPolicy() { return { type: "readOnly" }; }
 function telegram() { return Promise.resolve(); }
