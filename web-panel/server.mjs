@@ -48,7 +48,7 @@ import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perCh
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
 import { cleanPartial, ensureVoice, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { detectHardware, effectiveRam } from "../console-core/hardware.mjs";
-import { disableModelServer, findExternalModels, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel } from "../console-core/model-install.mjs";
+import { accelerationView, disableModelServer, findExternalModels, installAcceleration, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel } from "../console-core/model-install.mjs";
 import { modelServerStatus } from "../console-core/model-server/index.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
@@ -309,6 +309,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   localModels = {
     catalog: readCatalog, recommend, status: localModelsStatus, install: installLocalModel, remove: removeLocalModel,
     external: findExternalModels, detect: detectHardware, server: modelServerStatus, needs: installNeeds, disable: disableModelServer,
+    accelerate: installAcceleration, acceleration: accelerationView,
   },
   deepseekRoutes = {
     hasKey: hasDeepseekKey, writeKey: writeDeepseekKey, removeKey: removeDeepseekKey,
@@ -691,6 +692,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         id, name, role, quant, file, size, license, repo, downloadBytes: need(id)?.downloadBytes ?? null, diskBytes: need(id)?.diskBytes ?? null,
       })),
       recommendation,
+      // Ускорение CUDA: null — не предлагается; иначе {cuda, state: none|idle|active, downloadBytes, diskBytes, installedBytes}.
+      acceleration: (() => { try { return (localModels.acceleration ?? accelerationView)({ env, catalog, rec: recommendation }); } catch { return null; } })(),
       installed: localModels.status({ env, catalog }),
       external: localExternal.list.map(({ source, name, size, catalogId, verified }) => ({ source, name, size, catalogId, verified })),
       server: localModels.server(env),
@@ -751,6 +754,24 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     })
       .then((result) => { localJob = { running: false, model, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result }; })
       .catch((error) => { localJob = { running: false, model, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
+      .finally(() => { if (localAbort === abort) localAbort = null; });
+    return localModelsView();
+  }
+
+  // Ускорение CUDA — та же фоновая работа, что установка (один ход за раз, отмена, ход в job).
+  async function startAcceleration() {
+    if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
+    const hardware = await localHardware(false);
+    const abort = new AbortController();
+    localAbort = abort;
+    const base = { kind: "acceleration", model: null };
+    localJob = { running: true, ...base, step: "acceleration", done: 0, total: 0, speed: 0, eta: null, error: null, result: null };
+    localModels.accelerate({
+      env, hardware, signal: abort.signal,
+      onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
+    })
+      .then((result) => { localJob = { running: false, ...base, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result }; })
+      .catch((error) => { localJob = { running: false, ...base, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
       .finally(() => { if (localAbort === abort) localAbort = null; });
     return localModelsView();
   }
@@ -863,6 +884,14 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["GET", /^\/api\/local-models$/, () => localModelsView(false)],
     ["POST", /^\/api\/local-models\/refresh$/, () => localModelsView(true)],
     ["POST", /^\/api\/local-models\/install$/, (body) => startLocalInstall(body)],
+    // Ускорение CUDA: {enabled: true} — скачать и включить в фоне; {enabled: false} — убрать (снова Vulkan, файлы CUDA стёрты).
+    ["POST", /^\/api\/local-models\/acceleration$/, async (body) => {
+      if (body?.enabled === true) return startAcceleration();
+      if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
+      try { await localModels.remove({ env, what: "acceleration" }); } catch (error) { throw new HttpError(400, localError(error)); }
+      localJob = null;
+      return localModelsView();
+    }],
     ["POST", /^\/api\/local-models\/cancel$/, () => {
       if (!localJob?.running || !localAbort) throw new HttpError(409, tr("models.install.error.not_running"));
       localAbort.abort();

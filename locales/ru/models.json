@@ -37,5 +37,10 @@
   "models.install.step.cancelled": "Установка отменена. Скачанное сохранено.",
   "models.install.error.nothing_installed": "Модель ещё не установлена — сначала нажмите «Установить».",
   "models.server.error.local_disabled": "Модели на этом компьютере выключены в настройках панели.",
-  "models.server.error.probe_busy": "Модель уже отвечает на тестовый вопрос — подождите."
+  "models.server.error.probe_busy": "Модель уже отвечает на тестовый вопрос — подождите.",
+  "models.install.step.acceleration": "Скачиваю ускорение CUDA…",
+  "models.install.error.no_acceleration": "Ускорение CUDA этому компьютеру не подходит: нужна видеокарта NVIDIA с драйвером 550 или новее.",
+  "models.install.error.acceleration_needs_gpu": "Ускорение включается, когда модель уже установлена и работает на видеокарте (Vulkan).",
+  "models.install.error.acceleration_busy": "Файлы CUDA ещё заняты сервером моделей — выключите его и нажмите ещё раз.",
+  "models.server.error.cuda_device_missing": "Движок CUDA не видит видеокарту NVIDIA — модель работает на Vulkan."
 }

@@ -68,5 +68,16 @@
   "probe.error.warming": "Модель ещё загружается — спросите через минуту.",
   "probe.error.timeout": "Модель не ответила вовремя.",
   "probe.error.empty": "Модель ответила пустым текстом.",
-  "probe.error.failed": "Сервер моделей не получил ответа модели."
+  "probe.error.failed": "Сервер моделей не получил ответа модели.",
+  "local.accel.title": "Ускорение CUDA",
+  "local.accel.offer": "Для видеокарты NVIDIA есть сборка CUDA {cuda}: модель отвечает быстрее, чем на Vulkan. Скачать: {download}, места нужно {need} с запасом. Не запустится — панель сама вернётся к Vulkan.",
+  "local.accel.install": "Включить ускорение CUDA ({size})",
+  "local.accel.active": "Включено: CUDA {cuda}. Если CUDA не запустится, модель сама перейдёт на Vulkan.",
+  "local.accel.idle": "Сборка CUDA {cuda} скачана, но модель сейчас работает на Vulkan.",
+  "local.accel.enable": "Включить ускорение",
+  "local.accel.fallback": "CUDA не запустилась — модель работает на Vulkan. Обновите драйвер NVIDIA или уберите ускорение.",
+  "local.accel.remove": "Убрать ускорение ({size})",
+  "local.accel.remove_confirm": "Убрать ускорение CUDA? Модель вернётся на Vulkan, файлы CUDA ({size}) будут удалены.",
+  "local.accel.failed": "Ускорение не включилось — модель работает на Vulkan, как раньше.",
+  "local.accel.retry": "Попробовать ещё раз"
 }

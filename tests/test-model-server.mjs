@@ -353,6 +353,66 @@ test("падение движка — перезапуск с растущей �
   assert.equal(d2.status().state, "backoff");
 });
 
+/** Вторая папка движка рядом (b1-<backend>) — копия поддельного движка с отметкой. */
+function addEngine(s, backend) {
+  const dir = join(s.data, "runtime", "llama", `b1-${backend}`);
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(FAKE, join(dir, "llama-server.mjs"));
+  writeFileSync(join(dir, "installed.json"), JSON.stringify({ version: 1, build: "b1", backend, target: "test", server: "llama-server.mjs", files: { "llama-server.mjs": sha(readFileSync(FAKE)) } }));
+  return dir;
+}
+
+test("ускорение CUDA: работает — CUDA0; не видит устройство, падает при запуске или файлы пропали — сам откат на Vulkan; reload пробует CUDA снова", { timeout: 90_000 }, async (t) => {
+  const argvOf = (s) => s.record().at(-1)?.argv.join(" ") ?? "";
+  // CUDA видит NVIDIA — запуск на CUDA0, отката нет.
+  const ok = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1" } });
+  const okCuda = addEngine(ok, "cuda");
+  ok.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan", device: "Vulkan0" });
+  const d1 = await daemon(ok);
+  await until(() => d1.status().state === "ready", { what: "CUDA готова" });
+  assert.match(argvOf(ok), /--device CUDA0/, "устройство Vulkan из настройки сборке CUDA не передаётся — своё, по имени");
+  assert.deepEqual([d1.status().engine.backend, d1.status().fallback], ["cuda", null]);
+  assert.ok(realpathSync(ok.record().at(-1).cwd).toLowerCase() === realpathSync(okCuda).toLowerCase());
+  await d1.stop();
+
+  // Сборка CUDA не нашла видеокарту среди устройств CUDA — без запуска вслепую, сразу Vulkan.
+  const blind = setup(t);
+  addEngine(blind, "cuda");
+  blind.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });
+  const d2 = await daemon(blind);
+  await until(() => d2.status().state === "ready", { what: "откат на Vulkan готов" });
+  assert.deepEqual([d2.status().engine.backend, d2.status().fallback?.from, d2.status().fallback?.kind], ["vulkan", "cuda", "cuda_device_missing"]);
+  assert.match(argvOf(blind), /--device Vulkan0/);
+  assert.equal(blind.record().length, 1, "CUDA не запускалась вовсе");
+  await d2.stop();
+
+  // CUDA падает при запуске (драйвер старше runtime) — откат сразу, без выдержки; reload — снова CUDA.
+  const crash = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1", FAKE_LLAMA_CUDA_CRASH: "1" } });
+  const crashCuda = addEngine(crash, "cuda");
+  crash.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });
+  const d3 = await daemon(crash, { engineOptions: { backoffMs: [60_000] } });
+  await until(() => d3.status().state === "ready", { what: "Vulkan после падения CUDA" });
+  const runs = crash.record();
+  assert.deepEqual(runs.map((r) => /CUDA0/.test(r.argv.join(" ")) ? "cuda" : "vulkan"), ["cuda", "vulkan"], "одна попытка CUDA, затем Vulkan без минутной выдержки");
+  assert.deepEqual([d3.status().fallback.from, d3.status().engine.backend, d3.status().restarts], ["cuda", "vulkan", 0]);
+  // Файлы CUDA пропали (антивирус) и настройка сменилась — reload пробует CUDA снова, проверка
+  // не проходит — снова Vulkan.
+  rmSync(join(crashCuda, "llama-server.mjs"));
+  crash.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan", threads: 2 });
+  await controlRequest(crash.env, "reload");
+  await until(() => d3.status().state === "ready" && d3.status().fallback?.kind === "engine_file_missing", { what: "снова откат" });
+  assert.equal(d3.status().engine.threads, 2);
+  await d3.stop();
+
+  // Без запасного движка CUDA ведёт себя как любой движок: ошибка и выдержка, не подмена.
+  const alone = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1", FAKE_LLAMA_CUDA_CRASH: "1" } });
+  addEngine(alone, "cuda");
+  alone.writeConfig({ engine: "b1-cuda" });
+  const d4 = await daemon(alone, { engineOptions: { backoffMs: [60_000] } });
+  await until(() => d4.status().state === "backoff", { what: "выдержка" });
+  assert.equal(d4.status().fallback, null);
+});
+
 test("сон и пробуждение модели видны в здоровье", { timeout: 60_000 }, async (t) => {
   const s = setup(t, { extraEnv: { FAKE_LLAMA_SLEEP_MS: "600", FAKE_LLAMA_WAKE_MS: "1800" } });
   s.writeConfig({ device: "Vulkan0", sleepIdleSeconds: 60 });

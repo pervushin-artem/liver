@@ -122,6 +122,9 @@ export function readConfig(env = process.env) {
   const config = {
     enabled: raw.enabled === true,
     engine: name(raw.engine),
+    // Ускорение CUDA (model-install.mjs installAcceleration): engine — сборка CUDA, а это — Vulkan,
+    // на который демон откатывается сам, если CUDA не запустилась.
+    fallbackEngine: name(raw.fallbackEngine),
     model: name(raw.model),
     modelId: typeof raw.modelId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.modelId) ? raw.modelId : null,
     modelSha256: typeof raw.modelSha256 === "string" && /^[0-9a-f]{64}$/i.test(raw.modelSha256) ? raw.modelSha256.toLowerCase() : null,
@@ -163,6 +166,16 @@ export function modelServerWanted(env = process.env) {
 // сверяются sha256 всех файлов (PLAN 1.5): подменённую библиотеку движок загрузил бы сам.
 
 export const BACKENDS = Object.freeze(["vulkan", "cuda", "cpu", "metal"]);
+
+/**
+ * Окружение программы движка: на Linux у сборки CUDA библиотеки cudart лежат в её папке —
+ * папка программы первой в LD_LIBRARY_PATH (у ubuntu-сборок RPATH $ORIGIN, это — на случай, если
+ * библиотека CUDA ищет cudart иначе). Остальным — как есть.
+ */
+export function engineLibraryEnv(env, { platform = process.platform, backend = null, serverPath = null } = {}) {
+  if (platform !== "linux" || backend !== "cuda" || !serverPath) return env;
+  return { ...env, LD_LIBRARY_PATH: [dirname(serverPath), env.LD_LIBRARY_PATH].filter(Boolean).join(":") };
+}
 
 export function readEngineMarker(dir) {
   const marker = join(dir, ENGINE_MARKER);

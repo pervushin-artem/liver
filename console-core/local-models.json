@@ -9,14 +9,30 @@
     "targets": {
       "win32-x64": {
         "vulkan": [["llama-b13368-bin-win-vulkan-x64.zip", "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07", 30696248]],
-        "cpu": [["llama-b13368-bin-win-cpu-x64.zip", "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f", 27446602]]
+        "cpu": [["llama-b13368-bin-win-cpu-x64.zip", "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f", 27446602]],
+        "cuda-13": [
+          ["llama-b13368-bin-win-cuda-13.5-x64.zip", "587ec596e095bfdfa796197e47a8cd7116e580bf654d853f46fa5dd6e4efe70e", 229711961],
+          ["cudart-llama-bin-win-cuda-13.5-x64.zip", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba", 426314199]
+        ],
+        "cuda-12": [
+          ["llama-b13368-bin-win-cuda-12.4-x64.zip", "3295675782a69300436556f588fc56c3bd09200c6c9a259aca1114c0bcd56654", 389543210],
+          ["cudart-llama-bin-win-cuda-12.4-x64.zip", "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", 391443627]
+        ]
       },
       "win32-arm64": {
         "cpu": [["llama-b13368-bin-win-cpu-arm64.zip", "657c75770f99e64ad1be8714244af0889e68fa77cb12fc080867e497286c7598", 15285060]]
       },
       "linux-x64": {
         "vulkan": [["llama-b13368-bin-ubuntu-vulkan-x64.tar.gz", "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5", 29003767]],
-        "cpu": [["llama-b13368-bin-ubuntu-x64.tar.gz", "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83", 24501903]]
+        "cpu": [["llama-b13368-bin-ubuntu-x64.tar.gz", "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83", 24501903]],
+        "cuda-13": [
+          ["llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz", "5e02a5c20816617e12a1a80bccb28adb796effd60a277280bedece458d7f3ebd", 227579048],
+          ["cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz", "23b3f4a151e762dc15690450a4504b6d0e32cce441a6b6fbe9ae9c5cb3cb875d", 444080035, {"strip": 1, "into": "llama-b13368"}]
+        ],
+        "cuda-12": [
+          ["llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz", "ded84158a9ea5af84349398dee449a17ab266584a2aa77ddfd1cf8dd7729cf82", 242645820],
+          ["cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz", "c9bd3c9415eecbd5295e160845264d153e6715977be83b3469130d2900f5bc22", 594379620, {"strip": 1, "into": "llama-b13368"}]
+        ]
       },
       "linux-arm64": {
         "cpu": [["llama-b13368-bin-ubuntu-arm64.tar.gz", "d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580", 19904357]]

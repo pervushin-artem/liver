@@ -382,7 +382,7 @@ test("Linux WSL: nvidia-smi из /usr/lib/wsl/lib без /sys/class/drm", async 
   const hw = await detectHardware(sys.options);
   assert.equal(hw.wsl, true);
   assert.equal(hw.gpus[0].name, "NVIDIA GeForce RTX 3060");
-  assert.deepEqual(pickBackend(hw).acceleration, { backend: "cuda", cuda: "12.4" }, "566 < 580 — CUDA 12.4");
+  assert.deepEqual(pickBackend(hw).acceleration, { backend: "cuda", cuda: "12" }, "566 < 580 — линия CUDA 12");
 });
 
 // --- зависшие и упавшие пробы --------------------------------------------------------------
@@ -405,7 +405,7 @@ test("зависшая проба: предел времени соблюдён,
   assert.ok(hw.notes.some((n) => n.probe === "powershell" && /timeout/.test(n.message)));
   assert.equal(hw.cpu.physicalCores, null);
   assert.deepEqual(hw.gpus.map((g) => [g.name, g.driver, g.vramBytes, g.source]), [["NVIDIA GeForce RTX 5080", "617.14", 0x3faf00000, "registry"]], "NVIDIA из реестра, драйвер переведён в номер NVIDIA");
-  assert.deepEqual(pickBackend(hw).acceleration, { backend: "cuda", cuda: "12.4" }, "без compute_cap — только CUDA, что подходит всем картам, не 13");
+  assert.deepEqual(pickBackend(hw).acceleration, { backend: "cuda", cuda: "12" }, "без compute_cap — только CUDA, что подходит всем картам, не 13");
 });
 
 test("общий предел: даже если все пробы висят дольше, ответ приходит вовремя и не меняется потом", async () => {
@@ -437,17 +437,17 @@ test("упавшая проба: null и заметка, detectHardware не б�
 
 const nv = (driver, computeCap, vramMiB = 8192) => ({ vendor: "nvidia", name: "NVIDIA Test", driver, computeCap, vramBytes: vramMiB * MiB, integrated: false });
 
-test("CUDA по драйверу и compute capability: ≥580 и cc≥7.5 → 13; ≥550 → 12.4; иначе — совет обновить драйвер", () => {
+test("CUDA по драйверу и compute capability: ≥580 и cc≥7.5 → 13; ≥550 → 12 (сборки 12.4 и 12.8); иначе — совет обновить драйвер", () => {
   const cases = [
     [["617.14", "12.0", "win32"], "13"],
     [["580.00", "7.5", "win32"], "13"],
-    [["580.95.05", "7.0", "linux"], "12.4"],
-    [["590.10", "6.1", "win32"], "12.4"],
-    [["579.99", "8.6", "win32"], "12.4"],
-    [["550.54", "8.6", "linux"], "12.4"],
+    [["580.95.05", "7.0", "linux"], "12"],
+    [["590.10", "6.1", "win32"], "12"],
+    [["579.99", "8.6", "win32"], "12"],
+    [["550.54", "8.6", "linux"], "12"],
     [["549.99", "8.6", "win32"], null],
     [["472.12", null, "win32"], null],
-    [["600.10", null, "win32"], "12.4"],
+    [["600.10", null, "win32"], "12"],
     [["550.10", "3.5", "win32"], null],
   ];
   for (const [[driver, cc, platform], want] of cases) {

@@ -2288,6 +2288,28 @@ async function localModelsCard() {
     try { const v = await api("POST", path, body); paint(v); follow(v); return v; } catch (error) { toast(error.message, true); if (button) button.disabled = false; return null; }
   };
   const install = (model, anyway = false) => (e) => call("/api/local-models/install", { model: model.id, enable: true, anyway }, e.currentTarget);
+  const accelerate = (e) => call("/api/local-models/acceleration", { enabled: true }, e.currentTarget);
+
+  // Ускорение CUDA (только когда сервер говорит, что железо подходит и модель стоит на видеокарте):
+  // предложение с размером, включено (и откат на Vulkan, если CUDA не запустилась), скачано, но не в работе.
+  const accelBlock = (accel, status) => {
+    if (!accel) return null;
+    const cuda = accel.cuda ?? "";
+    const size = sizeText(accel.installedBytes);
+    return h("div", { class: "lm-accel", "data-accel": accel.state },
+      h("h3", {}, t("local.accel.title")),
+      accel.state === "none" ? h("p", {}, t("local.accel.offer", { cuda, download: sizeText(accel.downloadBytes), need: sizeText(accel.diskBytes) })) : null,
+      accel.state === "active" ? h("p", {}, t("local.accel.active", { cuda })) : null,
+      accel.state === "active" && status?.fallback ? h("p", { class: "callout danger", "data-warn": "cuda-fallback" }, t("local.accel.fallback")) : null,
+      accel.state === "idle" ? h("p", {}, t("local.accel.idle", { cuda })) : null,
+      h("div", { class: "actions" },
+        accel.state !== "active" ? h("button", { type: "button", class: accel.state === "none" ? "primary" : "", "data-act": "accel-on", onclick: accelerate },
+          accel.state === "none" ? t("local.accel.install", { size: sizeText(accel.downloadBytes) }) : t("local.accel.enable")) : null,
+        accel.state !== "none" ? h("button", { type: "button", class: "ghost", "data-act": "accel-off", onclick: (e) => {
+          if (!confirm(t("local.accel.remove_confirm", { size }))) return;
+          call("/api/local-models/acceleration", { enabled: false }, e.currentTarget);
+        } }, t("local.accel.remove", { size })) : null));
+  };
 
   const paint = (v) => {
     const head = [h("h2", {}, t("local.title")), h("p", { class: "muted" }, t("local.text"))];
@@ -2328,6 +2350,9 @@ async function localModelsCard() {
         h("div", { class: "muted" }, [`${percent}%`, ...bits].join(" · ")),
         h("p", { class: "muted" }, t("local.progress.close_ok")),
         h("div", { class: "actions" }, h("button", { type: "button", "data-act": "cancel", onclick: (e) => call("/api/local-models/cancel", {}, e.currentTarget).then(() => load()) }, t("local.cancel")))));
+    } else if (job?.step === "failed" && job.kind === "acceleration") {
+      parts.push(h("div", { class: "callout danger", role: "alert", "data-warn": "accel-failed" }, h("strong", {}, t("local.accel.failed")), " ", job.error),
+        h("div", { class: "actions" }, h("button", { type: "button", "data-act": "accel-retry", onclick: accelerate }, t("local.accel.retry"))));
     } else if (job?.step === "failed") {
       const model = byId(job.model);
       parts.push(h("div", { class: "callout danger", role: "alert" }, h("strong", {}, t("local.failed")), job.error),
@@ -2357,7 +2382,8 @@ async function localModelsCard() {
           h("button", { type: "button", class: "ghost", "data-act": "remove", onclick: (e) => {
             if (!confirm(t("local.remove_confirm", { model: current.name, size: sizeText(current.size), count: v.agents ?? 0 }))) return;
             call("/api/local-models/remove", { what: "model", model: current.id }, e.currentTarget);
-          } }, t("local.remove", { size: sizeText(current.size) })))));
+          } }, t("local.remove", { size: sizeText(current.size) }))),
+        accelBlock(v.acceleration, status)));
     } else if (!running && rec.available && main) {
       const recommended = rec.recommended?.model === main.id;
       const partial = stateOf(main.id)?.state === "partial";

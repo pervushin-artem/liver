@@ -11,7 +11,10 @@
 // DeepSeek (раздел deepseek настройки, console-core/deepseek.mjs): второй шлюз в том же демоне,
 // на своём порту, перед облаком. Ключ DeepSeek читает только демон (openDeepseekKeyAsync) и держит
 // в памяти; агент на DeepSeek получает свой ключ шлюза, как агент на локальной модели, и только
-// с согласием владельца на этого агента. Расход — в spend.json (токены и оценка в долларах за
+// с согласием владельца на этого агента. Ускорение CUDA: в настройке engine — сборка CUDA и
+// fallbackEngine — Vulkan; CUDA не дошла до «готов» (файлы не сошлись, движок не видит устройство
+// CUDA, упал или не ответил при загрузке) — демон сам запускает fallbackEngine и показывает в
+// здоровье fallback (откуда и почему). Следующая смена настройки (reload) пробует CUDA снова. Расход — в spend.json (токены и оценка в долларах за
 // сутки, по агентам), предел расходов агента в день — отказ шлюза до запроса в облако. Демон
 // работает, если включено хоть одно: локальные модели или DeepSeek.
 
@@ -37,7 +40,7 @@ import { createEngine } from "./engine.mjs";
 import {
   BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
   enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
-  newControlPipe, tokenFile, verifyEngine, PROBE_TIMEOUT_MS,
+  newControlPipe, tokenFile, verifyEngine, PROBE_TIMEOUT_MS, engineLibraryEnv,
 } from "./index.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../platform/is-main.mjs";
@@ -46,7 +49,7 @@ const run = promisify(execFile);
 const LOG_MAX_BYTES = 1024 * 1024;
 const MAX_CONTROL_BODY = 64 * 1024;
 // Что в настройке меняет командную строку движка — после reload движок перезапускается.
-const ENGINE_FIELDS = ["engine", "model", "modelSha256", "modelsDir", "template", "contextSize", "parallel", "threads", "device", "sleepIdleSeconds", "cacheRamMiB"];
+const ENGINE_FIELDS = ["engine", "fallbackEngine", "model", "modelSha256", "modelsDir", "template", "contextSize", "parallel", "threads", "device", "sleepIdleSeconds", "cacheRamMiB"];
 
 const readJson = (path, fallback) => { try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; } };
 const digest = (value) => createHash("sha256").update(String(value)).digest();
@@ -250,6 +253,9 @@ export async function runDaemon({
   let modelInfo = null;
   let engineInfo = null;
   let launchInfo = null;
+  // Откат CUDA → Vulkan этого демона: {from, kind, at} или null. Снимается reload с новой настройкой.
+  let fallback = null;
+  let trying = null; // папка движка, с которой идёт текущий запуск
   const needsHardware = (c) => c.threads == null || c.sleepIdleSeconds == null || c.cacheRamMiB == null || c.device == null;
   const runner = engineRunner === "node" ? "node" : null;
   const command = (serverPath) => (runner ? { file: process.execPath, pre: [serverPath] } : { file: serverPath, pre: [] });
@@ -260,7 +266,7 @@ export async function runDaemon({
     let id = null;
     try {
       const { file, pre } = command(engine.serverPath);
-      const { stdout, stderr } = await run(file, [...pre, "--list-devices"], { cwd: engine.dir, env: engineEnv(env, upstreamKey), windowsHide: true, timeout: 60_000 });
+      const { stdout, stderr } = await run(file, [...pre, "--list-devices"], { cwd: engine.dir, env: engineLibraryEnv(engineEnv(env, upstreamKey), { backend: engine.backend, serverPath: engine.serverPath }), windowsHide: true, timeout: 60_000 });
       id = listedDevice(`${stdout}\n${stderr}`, pickDevice(hw), { prefix: engine.backend === "cuda" ? "CUDA" : "Vulkan" });
     } catch (error) { log({ event: "list_devices_failed", code: error.code ?? null }); }
     if (!id) log({ event: "device_not_found" });
@@ -270,17 +276,24 @@ export async function runDaemon({
 
   async function prepare(port) {
     const c = config;
-    const engine = await verifyEngine(join(enginesRoot(env), c.engine));
+    const name = fallback && c.fallbackEngine ? c.fallbackEngine : c.engine;
+    trying = name;
+    const engine = await verifyEngine(join(enginesRoot(env), name));
     const model = await checkModel(c, env);
     const template = templatePath(c.template);
     if (!hw && needsHardware(c)) { try { hw = await detect({ env }); } catch { hw = null; } }
     const ram = effectiveRam(hw);
+    // Устройство владельца — только своего вида: «Vulkan0» сборке CUDA не годится, и наоборот.
+    const own = c.device && (c.device === "none" || c.device.startsWith(engine.backend === "cuda" ? "CUDA" : "Vulkan") || !["vulkan", "cuda"].includes(engine.backend)) ? c.device : null;
+    const device = own ?? await deviceFor(engine);
+    // Проба CUDA: движок не нашёл свою видеокарту среди устройств CUDA — не запускать вслепую.
+    if (engine.backend === "cuda" && !device) throw new ModelServerError("cuda_device_missing");
     const launch = {
       backend: engine.backend, build: engine.build ?? null,
       threads: c.threads ?? threadsFor(hw),
       sleepIdleSeconds: c.sleepIdleSeconds ?? sleepSecondsFor(ram),
       cacheRamMiB: c.cacheRamMiB ?? (ram == null ? null : cacheRamFor(ram)),
-      device: c.device ?? await deviceFor(engine),
+      device,
       contextSize: c.contextSize, parallel: c.parallel,
     };
     engineInfo = engine;
@@ -290,7 +303,15 @@ export async function runDaemon({
     const { file, pre } = command(engine.serverPath);
     writeFileAtomic(engineFile(env), JSON.stringify({ server: engine.serverPath, guard: null, engine: null }));
     log({ event: "prepared", backend: launch.backend, device: launch.device, threads: launch.threads, verified: model.verified });
-    return { command: file, args: [...pre, ...args], cwd: engine.dir, env: engineEnv(env, upstreamKey), match: engine.serverPath };
+    return { command: file, args: [...pre, ...args], cwd: engine.dir, env: engineLibraryEnv(engineEnv(env, upstreamKey), { backend: engine.backend, serverPath: engine.serverPath }), match: engine.serverPath };
+  }
+
+  /** Движок не дошёл до «готов»: с CUDA и запасным Vulkan — откат (один раз до новой настройки). */
+  function onStartFailed(kind) {
+    if (fallback || !config.fallbackEngine || trying !== config.engine || config.fallbackEngine === config.engine) return false;
+    fallback = { from: "cuda", kind, at: new Date().toISOString() };
+    log({ event: "cuda_fallback", kind });
+    return true;
   }
 
   // --- расход DeepSeek ----------------------------------------------------------------------
@@ -453,7 +474,7 @@ export async function runDaemon({
   }
 
   const engine = createEngine({
-    prepare, log: (event) => log({ ...event, source: "engine" }),
+    prepare, onStartFailed, log: (event) => log({ ...event, source: "engine" }),
     onPort: (port) => { gateway?.setUpstream(`http://127.0.0.1:${port}`); },
     onPids: (pids) => {
       // Сбой записи (антивирус, диск полон) не должен ронять демона вместе с моделью.
@@ -481,6 +502,7 @@ export async function runDaemon({
       model: { id: config.modelId, file: config.model, sizeBytes: modelInfo?.size ?? null, verified: modelInfo?.verified ?? null },
       engine: launchInfo ? { build: launchInfo.build, backend: launchInfo.backend, device: launchInfo.device, threads: launchInfo.threads,
         contextSize: launchInfo.contextSize, parallel: launchInfo.parallel, sleepIdleSeconds: launchInfo.sleepIdleSeconds } : null,
+      fallback: fallback ? { ...fallback } : null,
       memory: e.memory,
       queue: { concurrency: g.concurrency ?? null, running: g.running ?? 0, waiting: g.waiting ?? 0, waitingDm: g.waitingDm ?? 0 },
       agents: Object.keys(agentDigests).length,
@@ -525,6 +547,7 @@ export async function runDaemon({
     // Модель и адрес — в самом шлюзе; предел расходов и согласия читаются на ходу.
     const cloudChanged = next.deepseek?.model !== config.deepseek?.model || next.deepseek?.baseUrl !== config.deepseek?.baseUrl;
     config = next;
+    if (engineChanged) fallback = null; // новая настройка — CUDA пробуется снова
     gateway.setAgents(gatewayAgents());
     if (gatewayChanged) { const old = gateway; const port = gatewayPort; await old.close(); await openGateway(port); }
     if (next.enabled !== true) { if (localWas) await engine.stop().catch(() => {}); }

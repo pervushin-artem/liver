@@ -68,5 +68,16 @@
   "probe.error.warming": "The model is still loading — ask again in a minute.",
   "probe.error.timeout": "The model did not answer in time.",
   "probe.error.empty": "The model answered with empty text.",
-  "probe.error.failed": "The model server did not get an answer from the model."
+  "probe.error.failed": "The model server did not get an answer from the model.",
+  "local.accel.title": "CUDA acceleration",
+  "local.accel.offer": "Your NVIDIA graphics card can use the CUDA {cuda} build: the model answers faster than on Vulkan. Download: {download}, disk space needed {need} with a margin. If it does not start, the panel goes back to Vulkan by itself.",
+  "local.accel.install": "Turn on CUDA acceleration ({size})",
+  "local.accel.active": "On: CUDA {cuda}. If CUDA does not start, the model switches to Vulkan by itself.",
+  "local.accel.idle": "The CUDA {cuda} build is downloaded, but the model is running on Vulkan now.",
+  "local.accel.enable": "Turn on acceleration",
+  "local.accel.fallback": "CUDA did not start — the model runs on Vulkan. Update the NVIDIA driver or remove the acceleration.",
+  "local.accel.remove": "Remove acceleration ({size})",
+  "local.accel.remove_confirm": "Remove CUDA acceleration? The model goes back to Vulkan and the CUDA files ({size}) are deleted.",
+  "local.accel.failed": "Acceleration was not turned on — the model runs on Vulkan as before.",
+  "local.accel.retry": "Try again"
 }

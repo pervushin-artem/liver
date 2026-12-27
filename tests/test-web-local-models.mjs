@@ -41,7 +41,7 @@ const HW_GPU = {
 const HW_WEAK = { ...HW_GPU, memory: { totalBytes: 8 * GiB, availableBytes: 4 * GiB, limitBytes: null }, gpus: [] };
 
 /** Подменённый установщик: что «стоит», что с сервером, как идёт установка. */
-function fakeLocal({ hw = HW_GPU, detectMs = 0, installed = {}, enabled = false, server = null, install = null, external = [], calls = [] } = {}) {
+function fakeLocal({ hw = HW_GPU, detectMs = 0, installed = {}, enabled = false, server = null, install = null, external = [], calls = [], acceleration = null, accelerate = null } = {}) {
   const status = () => ({
     engines: Object.keys(installed).length ? [{ dir: "b13368-vulkan", build: "b13368", backend: "vulkan", current: true }] : [],
     models: CATALOG.models.map((m) => ({ id: m.id, file: m.file, state: installed[m.id] ?? "none", bytes: installed[m.id] === "partial" ? 1 * GiB : installed[m.id] ? m.size : 0, size: m.size, active: enabled && installed[m.id] === "installed" })),
@@ -58,6 +58,8 @@ function fakeLocal({ hw = HW_GPU, detectMs = 0, installed = {}, enabled = false,
     disable: async () => { calls.push({ disable: true }); },
     remove: async (o) => { calls.push({ remove: o.what, model: o.model }); return status(); },
     install: (o) => { calls.push({ install: o.model, enable: o.enable, anyway: o.anyway }); return install ? install(o) : Promise.resolve({ model: o.model }); },
+    acceleration: () => acceleration,
+    accelerate: (o) => { calls.push({ accelerate: true }); return accelerate ? accelerate(o) : Promise.resolve({ backend: "cuda" }); },
   };
 }
 
@@ -226,6 +228,57 @@ test("Настройки: сервер готов (память) и сервер
     if (!card().querySelector('[data-act="retry"]')) fail("нет «Скачать заново» при ошибке сервера");
   })()` });
   assert.deepEqual(problems(errPages), [], "ошибка сервера");
+});
+
+test("Настройки: ускорение CUDA — предложение с размером и ходом; включено с откатом на Vulkan и «Убрать»; не встало — понятно и «ещё раз»", { skip, timeout: 180_000 }, async () => {
+  const rec = recommend(HW_GPU, CATALOG);
+  const offer = { cuda: rec.acceleration.cuda, state: "none", downloadBytes: rec.acceleration.downloadBytes, diskBytes: 12 * GiB, installedBytes: 0 };
+  const calls = [];
+  const pending = ({ onProgress }) => new Promise(() => { onProgress({ step: "acceleration", done: 100 * 1024 ** 2, total: rec.acceleration.downloadBytes, speed: 20 * 1024 ** 2, eta: 30 }); });
+  const ready = { enabled: true, running: true, status: { state: "ready", memory: { rssMb: 7100 } } };
+  const pages = await inApp(["/settings"], { localModels: fakeLocal({ calls, installed: { [BIG.id]: "installed" }, enabled: true, server: ready, acceleration: offer, accelerate: pending }), waitMs: 600, shot: "cuda-offer",
+    prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-accel="none"]'))) { fail("нет предложения ускорения: " + text().slice(0, 400)); return; }
+    has(/Ускорение CUDA Для видеокарты NVIDIA есть сборка CUDA 13: модель отвечает быстрее, чем на Vulkan\\. Скачать: \\d+ МБ, места нужно 12 ГБ с запасом\\. Не запустится — панель сама вернётся к Vulkan/, "предложение");
+    has(/Включить ускорение CUDA \\(\\d+ МБ\\)/, "кнопка с размером");
+    noOverflow("ускорение — предложение");
+    card().querySelector('[data-act="accel-on"]').click();
+    if (!await until(() => card().querySelector(".lm-progress"))) { fail("нет хода: " + text().slice(0, 300)); return; }
+    has(/Скачиваю ускорение CUDA…/, "шаг ускорения");
+    has(/Окно можно закрыть/, "можно закрыть окно");
+  })()` });
+  assert.deepEqual(problems(pages), [], "предложение");
+  assert.deepEqual(calls.filter((c) => c.accelerate), [{ accelerate: true }]);
+
+  const active = { cuda: "13", state: "active", downloadBytes: 0, diskBytes: 0, installedBytes: 1.2 * GiB };
+  const fellBack = { enabled: true, running: true, status: { state: "ready", memory: { rssMb: 7100 }, fallback: { from: "cuda", kind: "engine_exited", at: new Date().toISOString() } } };
+  const removeCalls = [];
+  const on = await inApp(["/settings"], { localModels: fakeLocal({ calls: removeCalls, installed: { [BIG.id]: "installed" }, enabled: true, server: fellBack, acceleration: active }), waitMs: 600, shot: "cuda-fallback",
+    prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-accel="active"]'))) { fail("нет блока ускорения: " + text().slice(0, 400)); return; }
+    has(/Включено: CUDA 13/, "включено");
+    if (!card().querySelector('[data-warn="cuda-fallback"]')) fail("нет предупреждения об откате");
+    has(/CUDA не запустилась — модель работает на Vulkan/, "откат словами");
+    has(/Убрать ускорение \\(1\\.2 ГБ\\)/, "убрать с размером");
+    if (card().querySelector('[data-act="accel-on"]')) fail("«Включить» при включённом");
+    noOverflow("ускорение — откат");
+    window.confirm = () => true;
+    card().querySelector('[data-act="accel-off"]').click();
+    await pause(800);
+  })()` });
+  assert.deepEqual(problems(on), [], "включено");
+  assert.deepEqual(removeCalls.filter((c) => c.remove), [{ remove: "acceleration", model: undefined }]);
+
+  const failed = await inApp(["/settings"], { localModels: fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: ready, acceleration: offer, accelerate: () => Promise.reject(new InstallError("no_device", { backend: "cuda" })) }), waitMs: 600,
+    prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector('[data-act="accel-on"]'));
+    card().querySelector('[data-act="accel-on"]').click();
+    if (!await until(() => card().querySelector('[data-act="accel-retry"]'))) { fail("нет «Попробовать ещё раз»: " + text().slice(0, 300)); return; }
+    has(/Ускорение не включилось — модель работает на Vulkan, как раньше\\. движок не видит видеокарту \\(cuda\\)/, "причина");
+    has(/Сервер моделей: готов/, "модель работает дальше");
+    noOverflow("ускорение — ошибка");
+  })()` });
+  assert.deepEqual(problems(failed), [], "не встало");
 });
 
 test("Настройки: слабый компьютер — маленькая модель только за галочкой, с цифрами памяти; Linux — без предупреждения Windows", { skip, timeout: 120_000 }, async () => {

@@ -119,6 +119,8 @@ export function startFakeLlama({ apiKey, port = 0, script = () => ({ text: "ok" 
 // FAKE_LLAMA_LOAD_MS  «грузит модель»: столько порт закрыт
 // FAKE_LLAMA_CRASH_MS упасть через столько после старта (код 1)
 // FAKE_LLAMA_OOM      упасть сразу со строкой нехватки видеопамяти
+// FAKE_LLAMA_CUDA     из папки с «cuda» в имени --list-devices называет CUDA0 (сборка CUDA)
+// FAKE_LLAMA_CUDA_CRASH  с --device CUDA0 упасть сразу (драйвер старше runtime CUDA)
 // FAKE_LLAMA_SLEEP_MS «уснуть» через столько (строка журнала), FAKE_LLAMA_WAKE_MS — проснуться
 // FAKE_LLAMA_SCRIPT   JSON-массив ответов по номеру запроса (как у script; кончился — «ok») или
 //                     объект { "<слово из сообщения>": [ответы по шагам хода] }: шаг — сколько
@@ -139,12 +141,18 @@ if (await asMain()) {
   const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const env = process.env;
   if (argv.includes("--list-devices")) {
-    process.stdout.write("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 5080 (16302 MiB, 15000 MiB free)\n  Vulkan1: Intel(R) UHD Graphics 770 (16270 MiB, 16000 MiB free)\n");
+    // Сборка CUDA видит только NVIDIA (CUDA0); без FAKE_LLAMA_CUDA — как сборка Vulkan.
+    if (env.FAKE_LLAMA_CUDA && /cuda/i.test(process.cwd())) process.stdout.write("Available devices:\n  CUDA0: NVIDIA GeForce RTX 5080 (16303 MiB, 15022 MiB free)\n");
+    else process.stdout.write("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 5080 (16302 MiB, 15000 MiB free)\n  Vulkan1: Intel(R) UHD Graphics 770 (16270 MiB, 16000 MiB free)\n");
     process.exit(0);
   }
   const key = env.LLAMA_API_KEY ?? "";
   if (env.FAKE_LLAMA_RECORD) {
     appendFileSync(env.FAKE_LLAMA_RECORD, `${JSON.stringify({ pid: process.pid, at: Date.now(), argv, cwd: process.cwd(), keyInEnv: key.length >= 32, keyInArgv: Boolean(key) && argv.some((a) => a.includes(key)) })}\n`);
+  }
+  if (env.FAKE_LLAMA_CUDA_CRASH && argv.includes("CUDA0")) {
+    process.stderr.write("ggml_cuda_init: failed to initialize CUDA: CUDA driver version is insufficient for CUDA runtime version\n");
+    process.exit(1);
   }
   if (env.FAKE_LLAMA_OOM) {
     process.stderr.write("ggml_vulkan: Device memory allocation of size 6000000000 failed.\nggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n");

@@ -9,6 +9,13 @@
 // файла — её сверяет сервер моделей перед каждым запуском (model-server/index.mjs verifyEngine).
 // Не вышла проба Vulkan (нет драйвера, нет устройства) — тот же путь с CPU-сборкой.
 //
+// Ускорение CUDA (installAcceleration) — отдельный шаг поверх установленной модели на Vulkan, только
+// когда hardware.mjs pickBackend даёт acceleration (NVIDIA, драйвер и compute capability): два
+// архива (сборка llama.cpp и cudart) тем же путём, проба должна увидеть устройство CUDA. В настройке
+// сервера моделей engine становится CUDA-сборкой, fallbackEngine — прежней Vulkan: не запустилась
+// CUDA у демона — он сам откатывается на fallbackEngine (daemon.mjs). Убрать ускорение
+// (removeLocalModel what: "acceleration") — engine снова Vulkan, папка CUDA стирается.
+//
 // Модель — тоже через .part с докачкой: обрыв связи посреди 6 ГБ продолжается с места обрыва,
 // каждая попытка — по исходному адресу Hugging Face (свежая подписанная ссылка). .part между
 // запусками панели остаётся: следующая установка продолжит.
@@ -27,10 +34,10 @@ import { fileURLToPath } from "node:url";
 
 import { download, sha256File } from "./download.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
-import { detectHardware, findProgram, GiB, memoryBudget, parseListDevices, pickBackend } from "./hardware.mjs";
+import { cudaVariant, detectHardware, findProgram, GiB, memoryBudget, parseListDevices, pickBackend } from "./hardware.mjs";
 import { TextError } from "./i18n.mjs";
 import {
-  checkModel, configFile, controlRequest, ENGINE_MARKER, enginesRoot, ensureModelServer, modelCheckFile, modelServerStatus,
+  checkModel, configFile, controlRequest, ENGINE_MARKER, engineLibraryEnv, enginesRoot, ensureModelServer, modelCheckFile, modelServerStatus,
   modelsRoot, readEngineMarker, readModelServer, stopModelServer, verifyEngine,
 } from "./model-server/index.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
@@ -71,12 +78,13 @@ export const diskNeed = (bytes) => (bytes > 0 ? Math.ceil(bytes + bytes / 10) + 
  * никогда — только «всё равно маленькую» с предупреждением, и ставится лишь с anyway: true.
  *
  * {available, reason, target, backends, device, recommended: {model, backend} | null,
- *  models: [{id, role, backend, fits, memoryBytes, budgetBytes}], advice}
+ *  models: [{id, role, backend, fits, memoryBytes, budgetBytes}], advice,
+ *  acceleration: {backend: "cuda", cuda, variant, downloadBytes} | null — сборка CUDA есть в каталоге}
  */
 export function recommend(hw, catalog = readCatalog()) {
   const choice = pickBackend(hw);
   const target = targetOf(hw);
-  const base = { available: false, reason: null, target, backends: [], device: choice.device ?? null, recommended: null, models: [], advice: choice.advice ?? [] };
+  const base = { available: false, reason: null, target, backends: [], device: choice.device ?? null, recommended: null, models: [], advice: choice.advice ?? [], acceleration: null };
   if (!choice.available) return { ...base, reason: choice.reason };
   const builds = catalog.engine?.targets?.[target] ?? {};
   const backends = [...new Set([choice.backend, "cpu"])].filter((b) => builds[b]?.length);
@@ -88,7 +96,10 @@ export function recommend(hw, catalog = readCatalog()) {
     return { id: model.id, role: model.role, backend, fits: budgets[backend] >= need, memoryBytes: need, budgetBytes: budgets[backend] };
   });
   const best = models.find((m) => m.role === "default" && m.fits);
-  return { ...base, available: true, backends, models, recommended: best ? { model: best.id, backend: best.backend } : null };
+  const variant = choice.acceleration ? cudaVariant(choice.acceleration.cuda) : null;
+  const acceleration = variant && builds[variant]?.length
+    ? { backend: "cuda", cuda: choice.acceleration.cuda, variant, downloadBytes: archiveBytes(builds[variant]) } : null;
+  return { ...base, available: true, backends, models, recommended: best ? { model: best.id, backend: best.backend } : null, acceleration };
 }
 
 // --- что стоит ----------------------------------------------------------------------------
@@ -128,7 +139,7 @@ export function localModelsStatus({ env = process.env, catalog = readCatalog() }
     }
     return { id: model.id, file: model.file, state, bytes, size: model.size, active: config?.enabled === true && config.model === model.file };
   });
-  return { engines, models, config: config ? { enabled: config.enabled === true, engine: config.engine ?? null, model: config.model ?? null } : null };
+  return { engines, models, config: config ? { enabled: config.enabled === true, engine: config.engine ?? null, fallbackEngine: config.fallbackEngine ?? null, model: config.model ?? null } : null };
 }
 
 /** Стереть папки движков без отметки (обрыв посередине прошлой установки). .part — оставить. */
@@ -247,11 +258,19 @@ const run = (program, args, options = {}) => new Promise((ok, fail) => {
   });
 });
 
-async function extract(archive, into, platform) {
-  mkdirSync(into, { recursive: true });
+/**
+ * Распаковать архив в папку движка. options (четвёртый элемент записи каталога): into — подпапка,
+ * strip — сколько верхних папок архива срезать. Так cudart Linux (своя верхняя папка) ложится
+ * рядом с llama-server: библиотеки движок ищет в своей папке.
+ */
+async function extract(archive, into, platform, { into: sub = null, strip = 0 } = {}) {
+  if (sub != null && (typeof sub !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(sub) || sub.includes(".."))) throw new InstallError("broken_archive");
+  const dest = sub ? join(into, sub) : into;
+  mkdirSync(dest, { recursive: true });
   // bsdtar Windows (System32) распаковывает и zip; на Linux и macOS сборки — tar.gz.
   const tar = platform === "win32" ? windowsProgram("tar.exe", { platform }) : "tar";
-  await run(tar, ["-xf", archive, "-C", into]);
+  const n = Number.isInteger(strip) && strip > 0 && strip < 4 ? strip : 0;
+  await run(tar, ["-xf", archive, "-C", dest, ...(n ? [`--strip-components=${n}`] : [])]);
 }
 
 function findFile(root, name) {
@@ -286,8 +305,8 @@ async function engineFiles(dir) {
 }
 
 /** Проба по умолчанию: программа запускается в своей папке, называет сборку и устройства. */
-export async function defaultProbe({ server, dir, env = process.env }) {
-  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^LLAMA_/i.test(name) && !/^LIVER_LOCAL_KEY$/i.test(name)));
+export async function defaultProbe({ server, dir, env = process.env, backend = null, platform = process.platform }) {
+  const clean = engineLibraryEnv(Object.fromEntries(Object.entries(env).filter(([name]) => !/^LLAMA_/i.test(name) && !/^LIVER_LOCAL_KEY$/i.test(name))), { platform, backend, serverPath: server });
   const version = await run(server, ["--version"], { cwd: dir, env: clean, timeout: 60_000 });
   let devices = "";
   try { devices = await run(server, ["--list-devices"], { cwd: dir, env: clean, timeout: 60_000 }); } catch (error) { devices = String(error?.stderr ?? ""); }
@@ -320,29 +339,33 @@ async function firstOk(urls, fn) {
 
 /**
  * Поставить движок под бэкенд: скачать архивы, распаковать на место, пробу, отметку последней.
- * Стоит целый (отметка и sha всех файлов сходятся) — ничего не качает.
+ * Стоит целый (отметка и sha всех файлов сходятся) — ничего не качает. variant — ключ каталога,
+ * если он не равен бэкенду (cuda-13, cuda-12: папка одна — b13368-cuda, в отметке variant).
  */
-async function installEngine({ env, catalog, target, backend, platform, fetchImpl, signal, progress, probe, retries, retryDelayMs }) {
+async function installEngine({ env, catalog, target, backend, variant = backend, step = "engine", platform, fetchImpl, signal, progress, probe, retries, retryDelayMs }) {
   const build = catalog.engine.build;
   const dir = join(enginesRoot(env), engineDirName(build, backend));
   if (existsSync(join(dir, ENGINE_MARKER))) {
-    try { return { ...(await verifyEngine(dir)), reused: true }; } catch { /* битый — ставим заново */ }
+    try {
+      const have = await verifyEngine(dir);
+      if ((have.variant ?? have.backend) === variant) return { ...have, reused: true };
+    } catch { /* битый — ставим заново */ }
   }
-  const archives = catalog.engine.targets?.[target]?.[backend];
+  const archives = catalog.engine.targets?.[target]?.[variant];
   if (!archives?.length) throw new InstallError("no_build", { target });
   rmSync(dir, { recursive: true, force: true });
   const downloads = join(enginesRoot(env), "downloads");
   const total = archives.reduce((sum, a) => sum + Number(a[2] ?? 0), 0);
   let before = 0;
-  for (const [file, sha, size] of archives) {
+  for (const [file, sha, size, options] of archives) {
     const archive = join(downloads, file);
     try {
       await firstOk(catalog.engine.base.map((b) => b + file), (url) => download(url, archive, sha, {
         fetchImpl, signal, size, retries, retryDelayMs,
-        onProgress: (done, _t, rate) => progress({ step: "engine", backend, file, done: before + done, total, ...rate }),
+        onProgress: (done, _t, rate) => progress({ step, backend, file, done: before + done, total, ...rate }),
       }));
     } catch (error) { throw wrapDownload(error); }
-    await extract(archive, dir, platform);
+    await extract(archive, dir, platform, options ?? {});
     rmSync(archive, { force: true });
     before += Number(size ?? 0);
   }
@@ -363,7 +386,7 @@ async function installEngine({ env, catalog, target, backend, platform, fetchImp
   if (!probeAccepts(backend, probed?.devices)) throw new InstallError("no_device", { backend });
   const files = await engineFiles(dir);
   const marker = {
-    version: 1, build, backend, target, installedAt: new Date().toISOString(),
+    version: 1, build, backend, ...(variant !== backend ? { variant } : {}), target, installedAt: new Date().toISOString(),
     server: relative(dir, server).split(sep).join(posix.sep), files,
     probe: { version: versionLine(probed?.version), devices: parseListDevices(probed?.devices).map(({ id, name, memoryMiB }) => ({ id, name, memoryMiB })) },
   };
@@ -458,7 +481,7 @@ function checkSpace(needs, freeBytes) {
  * без него включённую настройку не трогаем (возвращает false), выключенную — обновляем.
  * Свои поля владельца (modelsDir, threads, parallel…) сохраняются; device — только у того же движка.
  */
-export function writeServerConfig(env, { engine, model, enable }) {
+export function writeServerConfig(env, { engine, model, enable, keepAcceleration = false }) {
   const file = configFile(env);
   const raw = readJson(file, null);
   const current = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -467,7 +490,10 @@ export function writeServerConfig(env, { engine, model, enable }) {
     ...current, enabled: enable === true, engine, model: model.file, modelId: model.id, modelSha256: model.sha256, template: model.template,
     contextSize: Number.isInteger(current.contextSize) ? current.contextSize : model.contextSize,
   };
-  if (current.engine !== engine) delete next.device;
+  // Ускорение CUDA поверх этого же движка остаётся: повторная установка и «Включить» его не снимают.
+  if (keepAcceleration && current.fallbackEngine === engine && typeof current.engine === "string") next.engine = current.engine;
+  else delete next.fallbackEngine;
+  if (current.engine !== next.engine) delete next.device;
   mkdirSync(dirname(file), { recursive: true });
   writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
   return true;
@@ -567,7 +593,8 @@ export async function installLocalModel({
 
     progress({ step: "config", done: 0, total: 1 });
     const engineName = engineDirName(catalog.engine.build, engine.backend);
-    const written = writeServerConfig(env, { engine: engineName, model, enable });
+    const keepAcceleration = config?.fallbackEngine === engineName && typeof config?.engine === "string" && existsSync(join(root, config.engine, ENGINE_MARKER));
+    const written = writeServerConfig(env, { engine: engineName, model, enable, keepAcceleration });
     let serverResult = null;
     if (enable) {
       try { serverResult = server.alive(env) ? (await server.reload(env), "reloaded") : server.ensure(env); } catch (error) { serverResult = `failed: ${error?.kind ?? error?.code ?? "error"}`; }
@@ -582,12 +609,136 @@ export async function installLocalModel({
   } finally { stopAwake(); }
 }
 
+// --- ускорение CUDA ---------------------------------------------------------------------------
+
+const cudaDirName = (catalog) => engineDirName(catalog.engine.build, "cuda");
+
+function markerOr(dir) {
+  try { return readEngineMarker(dir); } catch { return null; }
+}
+
+function engineBytes(marker) {
+  let total = 0;
+  for (const name of Object.keys(marker?.files ?? {})) { try { total += lstatSync(join(marker.dir, name)).size; } catch { /* нет */ } }
+  return total;
+}
+
+/**
+ * Для страницы: ускорение CUDA — null (не предлагается) или {cuda, state: none|idle|active,
+ * downloadBytes, diskBytes, installedBytes}. Предлагается, только если железо подходит (rec.acceleration)
+ * и модель уже стоит на Vulkan, то есть на видеокарте: на процессоре CUDA ничего не даст. Стоит —
+ * видно всегда, чтобы его можно было убрать.
+ */
+export function accelerationView({ env = process.env, catalog = readCatalog(), rec = null } = {}) {
+  const root = enginesRoot(env);
+  const config = readJson(configFile(env), null);
+  const cudaDir = cudaDirName(catalog);
+  const marker = markerOr(join(root, cudaDir));
+  const active = Boolean(marker) && config?.engine === cudaDir;
+  const base = active ? config?.fallbackEngine : config?.engine;
+  const onGpu = typeof base === "string" && markerOr(join(root, base))?.backend === "vulkan";
+  const offer = rec?.acceleration ?? null;
+  if (!marker && !(offer && onGpu)) return null;
+  const download = marker ? 0 : Number(offer?.downloadBytes ?? 0);
+  return {
+    cuda: marker ? String(marker.variant ?? "").replace(/^cuda-/, "") || null : offer.cuda,
+    state: active ? "active" : marker ? "idle" : "none",
+    downloadBytes: download, diskBytes: diskNeed(download * 2), installedBytes: marker ? engineBytes(marker) : 0,
+  };
+}
+
+/**
+ * Включить ускорение CUDA: сборка CUDA (два архива — llama.cpp и cudart) рядом с Vulkan, проба
+ * должна увидеть устройство CUDA, затем настройка: engine — CUDA, fallbackEngine — прежний Vulkan.
+ * Проба не прошла — папка CUDA стирается, настройка не меняется (модель остаётся на Vulkan).
+ * onProgress — как у installLocalModel, шаг acceleration.
+ */
+export async function installAcceleration({
+  env = process.env, catalog = readCatalog(), hardware = null, detect = detectHardware, platform = process.platform, fetchImpl = fetch,
+  onProgress = () => {}, signal = null, freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer,
+  retries = DOWNLOAD_RETRIES, retryDelayMs = 2_000,
+} = {}) {
+  const hw = hardware ?? await detect();
+  const rec = recommend(hw, catalog);
+  if (!rec.available) throw new InstallError(rec.reason, { target: rec.target });
+  if (!rec.acceleration) throw new InstallError("no_acceleration");
+  const root = enginesRoot(env);
+  const cudaDir = cudaDirName(catalog);
+  const config = readJson(configFile(env), null);
+  const base = config?.engine === cudaDir ? config?.fallbackEngine : config?.engine;
+  if (typeof base !== "string" || markerOr(join(root, base))?.backend !== "vulkan") throw new InstallError("acceleration_needs_gpu");
+  const progress = (p) => { try { onProgress(p); } catch { /* показ хода не мешает установке */ } };
+  cleanPartialEngines({ env });
+  const ready = existsSync(join(root, cudaDir, ENGINE_MARKER));
+  checkSpace([{ dir: root, bytes: ready ? 0 : rec.acceleration.downloadBytes * 2 }], freeBytes);
+  const stopAwake = awake();
+  try {
+    if (signal?.aborted) throw new InstallError("cancelled");
+    let engine;
+    try {
+      engine = await installEngine({
+        env, catalog, target: rec.target, backend: "cuda", variant: rec.acceleration.variant, step: "acceleration",
+        platform, fetchImpl, signal, progress, probe, retries, retryDelayMs,
+      });
+    } catch (error) {
+      // Сборка здесь не пошла — не держать на диске 0,7 ГБ, которые не запустятся. Обрыв и отмена — оставить.
+      if (error instanceof InstallError && ["probe_failed", "no_device", "engine_blocked", "broken_archive"].includes(error.code)) rmSync(join(root, cudaDir), { recursive: true, force: true });
+      throw error;
+    }
+    progress({ step: "config", done: 0, total: 1 });
+    const fresh = readJson(configFile(env), null) ?? config;
+    const next = { ...fresh, engine: cudaDir, fallbackEngine: base };
+    if (fresh.engine !== cudaDir) delete next.device; // устройство Vulkan для CUDA не годится
+    writeFileAtomic(configFile(env), `${JSON.stringify(next, null, 2)}\n`);
+    let serverResult = null;
+    if (next.enabled === true) {
+      try { serverResult = server.alive(env) ? (await server.reload(env), "reloaded") : server.ensure(env); } catch (error) { serverResult = `failed: ${error?.kind ?? error?.code ?? "error"}`; }
+    }
+    return { backend: "cuda", cuda: rec.acceleration.cuda, engine: cudaDir, fallbackEngine: base, reusedEngine: Boolean(engine.reused), server: serverResult };
+  } catch (error) {
+    if (signal?.aborted || error?.code === "ABORTED") throw new InstallError("cancelled");
+    throw error;
+  } finally { stopAwake(); }
+}
+
+/**
+ * Убрать ускорение: настройка снова на Vulkan (fallbackEngine), живой сервер перечитывает её и
+ * перезапускает движок — файлы CUDA отпущены (на Windows работающий exe не стереть), — потом папка
+ * CUDA и недокачанные архивы CUDA стираются.
+ */
+async function removeAcceleration({ env, catalog, server }) {
+  const root = enginesRoot(env);
+  const cudaDir = cudaDirName(catalog);
+  const file = configFile(env);
+  const config = readJson(file, null);
+  if (config && typeof config === "object" && (config.engine === cudaDir || "fallbackEngine" in config)) {
+    const next = { ...config };
+    if (config.engine === cudaDir) {
+      next.engine = typeof config.fallbackEngine === "string" ? config.fallbackEngine : engineDirName(catalog.engine.build, "vulkan");
+      delete next.device;
+    }
+    delete next.fallbackEngine;
+    writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+    if (config.engine === cudaDir && (server.alive ? server.alive(env) : readModelServer(env).alive)) {
+      try { await server.reload(env); } catch { /* не ответил — ниже rm скажет, занято ли */ }
+    }
+  }
+  try { rmSync(join(root, cudaDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { throw new InstallError("acceleration_busy"); }
+  for (const builds of Object.values(catalog.engine.targets ?? {})) {
+    for (const [key, archives] of Object.entries(builds)) {
+      if (!key.startsWith("cuda")) continue;
+      for (const [name] of archives) for (const f of [name, `${name}.part`]) rmSync(join(root, "downloads", f), { force: true });
+    }
+  }
+}
+
 // --- удаление -------------------------------------------------------------------------------
 
 /**
  * Убрать движок (все сборки) или модель каталога. То, на чём включён сервер моделей, сначала
  * выключается в настройке, и сервер останавливается: на Windows файлы работающего движка не
- * стираются. Чужие файлы (Ollama, LM Studio) не трогаются никогда.
+ * стираются. Чужие файлы (Ollama, LM Studio) не трогаются никогда. what: "acceleration" — убрать
+ * ускорение CUDA (модель снова на Vulkan).
  */
 export async function removeLocalModel({ env = process.env, catalog = readCatalog(), what, model: modelId = null, server = defaultServer } = {}) {
   const config = readJson(configFile(env), null);
@@ -595,6 +746,10 @@ export async function removeLocalModel({ env = process.env, catalog = readCatalo
   if (what === "engine") {
     await disable();
     rmSync(enginesRoot(env), { recursive: true, force: true });
+    return localModelsStatus({ env, catalog });
+  }
+  if (what === "acceleration") {
+    await removeAcceleration({ env, catalog, server });
     return localModelsStatus({ env, catalog });
   }
   if (what === "model") {

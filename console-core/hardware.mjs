@@ -726,13 +726,19 @@ export const TARGET_BACKENDS = {
 };
 
 /**
- * CUDA — только «ускорение» поверх Vulkan, отдельным шагом (сборка 0,7–1 ГБ против 30 МБ). Первая
- * подходящая строка: драйвер не ниже minDriver (по системе) и compute capability не ниже minCc.
+ * CUDA — только «ускорение» поверх Vulkan, отдельным шагом (сборка 0,65–0,85 ГБ против 30 МБ).
+ * Первая подходящая строка: драйвер не ниже minDriver (по системе) и compute capability не ниже
+ * minCc. cuda — линия сборки, она же ключ каталога `cuda-<линия>` (local-models.json): у b13368
+ * это 13.5 на обеих системах, 12.4 на Windows и 12.8 на Linux. Внутри линии CUDA работает и на
+ * драйвере младшей версии той же линии (совместимость младших версий NVIDIA) — поэтому порог —
+ * по линии: 580 для 13, 550 для 12. Не пошло на этом драйвере — проба и откат на Vulkan.
  */
 export const CUDA_RUNTIMES = [
   { cuda: "13", minDriver: { win32: 580, linux: 580 }, minCc: 7.5 },
-  { cuda: "12.4", minDriver: { win32: 550, linux: 550 }, minCc: 5.0 },
+  { cuda: "12", minDriver: { win32: 550, linux: 550 }, minCc: 5.0 },
 ];
+/** Ключ сборки CUDA в каталоге: cuda-13, cuda-12. */
+export const cudaVariant = (cuda) => `cuda-${cuda}`;
 export const MIN_GLIBC = { base: "2.35", cuda: "2.39" };
 
 function versionAtLeast(have, need) {
