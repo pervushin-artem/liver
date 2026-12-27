@@ -20,7 +20,7 @@ import test from "node:test";
 import { download } from "../console-core/download.mjs";
 import { TARGET_BACKENDS } from "../console-core/hardware.mjs";
 import {
-  diskNeed, findExternalModels, installLocalModel, keepAwakeCommand, localModelsStatus, memoryNeed, readCatalog, recommend, removeLocalModel, writeServerConfig,
+  diskNeed, disableModelServer, findExternalModels, installLocalModel, installNeeds, keepAwakeCommand, localModelsStatus, memoryNeed, readCatalog, recommend, removeLocalModel, writeServerConfig,
 } from "../console-core/model-install.mjs";
 import { checkModel, configFile, enginesRoot, modelsRoot, readConfig, readEngineMarker, TEMPLATES_DIR, verifyEngine } from "../console-core/model-server/index.mjs";
 
@@ -365,6 +365,27 @@ test("удаление: модель в работе — сначала выкл
   } finally { await w.cleanup(); }
 });
 
+test("для страницы: сколько скачать и сколько места — по недостающему; выключение сервера оставляет выбор модели", async () => {
+  const w = await world();
+  try {
+    const rec = recommend(w.opts().hardware, w.catalog);
+    const engineBytes = w.catalog.engine.targets["linux-x64"].vulkan[0][2];
+    const before = installNeeds({ env: w.env, catalog: w.catalog, rec, freeBytes: () => 123 });
+    assert.equal(before.freeBytes, 123);
+    const big = before.models.find((m) => m.id === "big");
+    assert.deepEqual([big.backend, big.downloadBytes, big.diskBytes], ["vulkan", engineBytes + w.big.length, diskNeed(engineBytes * 2 + w.big.length)]);
+    await installLocalModel(w.opts({ model: "big", enable: true }));
+    const after = installNeeds({ env: w.env, catalog: w.catalog, rec, freeBytes: () => 123 });
+    assert.equal(after.models.find((m) => m.id === "big").downloadBytes, 0, "всё стоит — качать нечего");
+    assert.equal(after.models.find((m) => m.id === "small").downloadBytes, w.small.length, "движок тот же — только модель");
+    assert.equal(await disableModelServer({ env: w.env, server: w.fakeServer }), true);
+    const config = JSON.parse(readFileSync(configFile(w.env), "utf8"));
+    assert.deepEqual([config.enabled, config.model], [false, "big.gguf"], "выключен, модель запомнена");
+    assert.ok(w.serverCalls.includes("stop"));
+    assert.equal(await disableModelServer({ env: w.env, server: w.fakeServer }), false, "уже выключен");
+  } finally { await w.cleanup(); }
+});
+
 test("Ollama и LM Studio: только список (совпадение с каталогом по sha / размеру), ничего не копируется", async () => {
   const w = await world();
   try {
@@ -442,6 +463,7 @@ test("веб-панель: каталог, совет и состояние; у�
       release = () => ok({ model: o.model });
     }),
     remove: async (o) => { calls.push({ remove: o.what }); },
+    disable: async () => { calls.push({ disable: true }); },
   };
   const secret = "local-models-test-secret-12345";
   const { server, port } = await startServer({ env, port: 0, secret, localModels });
@@ -475,6 +497,11 @@ test("веб-панель: каталог, совет и состояние; у�
     release();
     await new Promise((ok) => setTimeout(ok, 50));
     assert.equal((await call("GET", "/api/local-models", { headers })).json.job.step, "done");
+    assert.equal((await call("POST", "/api/local-models/server", { headers, body: { enabled: true } })).status, 409, "включать нечего: модели в настройке нет");
+    assert.equal((await call("POST", "/api/local-models/server", { headers, body: { enabled: false } })).status, 200);
+    assert.deepEqual(calls.at(-1), { disable: true }, "выключение — настройка и остановка сервера");
+    assert.deepEqual(Object.keys(view.json.hardware).sort(), ["cpu", "gpu", "ramBytes"]);
+    assert.equal(view.json.hardware.gpu.vramBytes, 16 * GiB);
     assert.equal((await call("POST", "/api/local-models/remove", { headers, body: { what: "disk" } })).status, 400);
     assert.equal((await call("POST", "/api/local-models/remove", { headers, body: { what: "engine" } })).status, 200);
     assert.deepEqual(calls.at(-1), { remove: "engine" });

@@ -181,6 +181,9 @@
     switch (step) {
       case "engine":
         if (!caps(d.engine)) return tr("wizard.problem.engine");
+        // Windows: песочница не мешает агенту на модели этой машины читать файлы и ходить в сеть —
+        // дальше только с явным согласием (ctx.localNeedsConsent, docs/БЕЗОПАСНОСТЬ.md).
+        if (caps(d.engine)?.modelServer && ctx.localNeedsConsent && d.localRisk !== true) return tr("local.windows.problem");
         if (ctx.accounts && ctx.accounts[d.engine] && ctx.accounts[d.engine].connected === false) {
           return tr(d.engine === "codex" ? "wizard.problem.connect_codex" : "wizard.problem.connect_claude");
         }

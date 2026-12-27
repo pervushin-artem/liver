@@ -47,8 +47,8 @@ import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
 import { cleanPartial, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
-import { detectHardware } from "../console-core/hardware.mjs";
-import { findExternalModels, installLocalModel, localModelsStatus, readCatalog, recommend, removeLocalModel } from "../console-core/model-install.mjs";
+import { detectHardware, effectiveRam } from "../console-core/hardware.mjs";
+import { disableModelServer, findExternalModels, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel } from "../console-core/model-install.mjs";
 import { modelServerStatus } from "../console-core/model-server/index.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
@@ -103,12 +103,23 @@ export function qrSvg(text) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img"><rect width="${size}" height="${size}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
 }
 
-/** Сервер моделей для страницы: включён ли и какая модель стоит (одна на машину). */
-function localModelsForPage(env) {
+/** Сервер моделей коротко для страницы (мастер, карточка агента): включён ли, на какой
+ *  модели (одна на машину), что с ним сейчас и на какой системе панель — на Windows мастер
+ *  предлагает агента на модели этой машины только с предупреждением (docs/БЕЗОПАСНОСТЬ.md). */
+function localModelsForPage(env, { platform = process.platform, catalog = readCatalog, serverStatus = modelServerStatus } = {}) {
   let config = null;
   try { config = readModelServerConfig(env); } catch { config = null; }
   const enabled = config?.enabled === true;
-  return { enabled, models: enabled && config.modelId ? [{ id: config.modelId, label: config.modelId }] : [] };
+  let name = null;
+  if (enabled && config.modelId) {
+    try { name = catalog().models.find((m) => m.id === config.modelId)?.name ?? null; } catch { name = null; }
+  }
+  let server = null;
+  try {
+    const s = serverStatus(env);
+    server = { running: s.running, state: s.status?.state ?? null, memoryMb: s.status?.memory?.rssMb ?? null, configError: s.configError };
+  } catch { server = null; }
+  return { enabled, platform, server, models: enabled && config.modelId ? [{ id: config.modelId, label: name ?? config.modelId }] : [] };
 }
 
 /** Поля формы таймера → изменения для ядра (только заданные). */
@@ -221,8 +232,12 @@ function codexBridgeState(stateDir, t) {
     // Проблемы — ключами (issues) на языке панели; мост прежней версии оставил только
     // русский текст (problems) — его и показываем.
     const issues = Array.isArray(raw?.isolation?.issues) && raw.isolation.issues.every((i) => typeof i?.key === "string" && t.has(i.key)) ? raw.isolation.issues : null;
+    // Агент на модели этой машины: доступен ли шлюз и последняя остановка хода пределом.
+    const lm = raw?.localModels && typeof raw.localModels === "object" ? raw.localModels : null;
+    const limit = lm?.lastLimit && typeof lm.lastLimit.kind === "string" && /^[a-z_]{1,32}$/.test(lm.lastLimit.kind) ? { kind: lm.lastLimit.kind, at: String(lm.lastLimit.at ?? "") } : null;
     return {
       authFailure: Boolean(raw?.authFailure),
+      ...(lm ? { local: { ok: lm.ok === true, reason: typeof lm.reason === "string" ? lm.reason : null, lastLimit: limit } } : {}),
       isolation: raw?.isolation && typeof raw.isolation === "object"
         ? {
           ok: raw.isolation.ok === true, at: String(raw.isolation.at ?? ""), checked: Number(raw.isolation.checked ?? 0),
@@ -278,8 +293,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   voice = { status: voiceStatus, install: installVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial },
   localModels = {
     catalog: readCatalog, recommend, status: localModelsStatus, install: installLocalModel, remove: removeLocalModel,
-    external: findExternalModels, detect: detectHardware, server: modelServerStatus,
+    external: findExternalModels, detect: detectHardware, server: modelServerStatus, needs: installNeeds, disable: disableModelServer,
   },
+  platform = process.platform,
   startProjectsMove = () => launchMove("run", { env: nodeChildEnv(env) }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid) } = {}) {
@@ -366,7 +382,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       defaultModels: Object.fromEntries(ENGINES.map((e) => [e, defaultModelFor(e)])),
       codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
       // Модель этой машины (сервер моделей): агента на ней мастер предлагает, только когда он включён.
-      localModels: localModelsForPage(env),
+      localModels: localModelsForPage(env, { platform, catalog: localModels.catalog, serverStatus: localModels.server }),
       isolationModes: ISOLATION_MODES,
       projects: config.projects.map((p) => ({
         ...p, agentCount: agents.filter((a) => a.project === p.id).length,
@@ -571,13 +587,30 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       try { list = localModels.external({ env, catalog }); } catch { list = []; }
       localExternal = { at: clock(), list };
     }
+    const recommendation = localModels.recommend(hw, catalog);
+    let needs = null;
+    try { needs = localModels.needs({ env, catalog, rec: recommendation }); } catch { needs = null; }
+    const need = (id) => needs?.models?.find((m) => m.id === id) ?? null;
+    const gpu = recommendation.device;
     return {
+      // Система панели: на Windows страница предупреждает, что агент на этой модели читает всё (docs/БЕЗОПАСНОСТЬ.md).
+      platform,
+      // Железо — коротко, для строки «Видеокарта …, 16 ГБ — подойдёт …»; полный отчёт — node console-core/hardware.mjs.
+      hardware: {
+        ramBytes: effectiveRam(hw) ?? null, cpu: hw?.cpu?.model ?? null,
+        gpu: gpu ? { name: gpu.name ?? null, vendor: gpu.vendor ?? null, vramBytes: gpu.vramBytes ?? null, unifiedMemory: gpu.unifiedMemory === true } : null,
+      },
+      disk: { freeBytes: needs?.freeBytes ?? null },
       engine: { name: catalog.engine.name, build: catalog.engine.build, license: catalog.engine.license },
-      models: catalog.models.map(({ id, name, role, quant, file, size, license, repo }) => ({ id, name, role, quant, file, size, license, repo })),
-      recommendation: localModels.recommend(hw, catalog),
+      models: catalog.models.map(({ id, name, role, quant, file, size, license, repo }) => ({
+        id, name, role, quant, file, size, license, repo, downloadBytes: need(id)?.downloadBytes ?? null, diskBytes: need(id)?.diskBytes ?? null,
+      })),
+      recommendation,
       installed: localModels.status({ env, catalog }),
       external: localExternal.list.map(({ source, name, size, catalogId, verified }) => ({ source, name, size, catalogId, verified })),
       server: localModels.server(env),
+      // Сколько агентов работает на модели этой машины: выключение и удаление их остановят.
+      agents: (() => { try { return loadOrEmpty().agents.filter((a) => isEngine(a.engine) && engineOf(a.engine).modelServer === true).length; } catch { return 0; } })(),
       job: localJob,
     };
   }
@@ -712,6 +745,20 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (!localJob?.running || !localAbort) throw new HttpError(409, tr("models.install.error.not_running"));
       localAbort.abort();
       return { cancelling: true };
+    }],
+    // Включить — та же установка с enable (файлы на месте — ничего не качается, только сверка);
+    // выключить — настройка enabled: false и остановка сервера моделей.
+    ["POST", /^\/api\/local-models\/server$/, async (body) => {
+      if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
+      if (body?.enabled === true) {
+        const id = readModelServerConfig(env)?.modelId ?? null;
+        const installed = id && localModels.status({ env, catalog: localModels.catalog() }).models.find((m) => m.id === id && m.state === "installed");
+        if (!installed) throw new HttpError(409, tr("models.install.error.nothing_installed"));
+        return startLocalInstall({ model: id, enable: true, anyway: true });
+      }
+      await localModels.disable({ env });
+      localJob = null;
+      return localModelsView();
     }],
     ["POST", /^\/api\/local-models\/remove$/, async (body) => {
       if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));

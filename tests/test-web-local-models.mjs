@@ -1,0 +1,334 @@
+// «Модели на этом компьютере» в настоящем окне программы Liver (без показа на экране):
+// карточка настроек во всех состояниях установки и сервера моделей, вариант мастера с
+// предупреждением Windows и честная карточка агента. Ответы установщика и сервера моделей
+// подменены (createPanel({localModels})) — ничего не качается; каталог и совет по железу —
+// настоящие (console-core/local-models.json, recommend).
+//
+// Нужен Electron из desktop/node_modules (npm ci в desktop); его нет — тест пропускается.
+// LIVER_E2E_LM_SHOTS=<папка> — снимки окна туда (lm-<состояние>-<номер>.png).
+
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { launchAuthorization } from "../web-panel/auth.mjs";
+import { startServer } from "../web-panel/server.mjs";
+import { InstallError, readCatalog, recommend } from "../console-core/model-install.mjs";
+import { configFile } from "../console-core/model-server/index.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const ELECTRON = join(ROOT, "desktop", "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");
+const HARNESS = join(ROOT, "tests", "fixtures", "desktop-e2e.cjs");
+const skip = !existsSync(ELECTRON) ? "нет Electron (npm ci в desktop)"
+  : process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? "нет экрана (Linux без DISPLAY)" : false;
+const SHOTS = process.env.LIVER_E2E_LM_SHOTS || "";
+
+const GiB = 1024 ** 3;
+const CATALOG = readCatalog();
+const BIG = CATALOG.models.find((m) => m.role === "default");
+const SMALL = CATALOG.models.find((m) => m.role === "use_anyway");
+// Машина владельца: RTX 5080 16 ГБ, 32 ГБ памяти (железо — как его отдаёт hardware.mjs).
+const HW_GPU = {
+  platform: "win32", cpu: { arch: "x64", nodeArch: "x64", model: "Intel Core i7" }, memory: { totalBytes: 32 * GiB, availableBytes: 20 * GiB, limitBytes: null },
+  gpus: [{ name: "NVIDIA GeForce RTX 5080", vendor: "nvidia", vramBytes: 16 * GiB, integrated: false, driver: "591.44", computeCap: "12.0" }], libc: null, notes: [],
+};
+// Слабый ноутбук без видеокарты, 8 ГБ: 9B не влезает — только «всё равно маленькую».
+const HW_WEAK = { ...HW_GPU, memory: { totalBytes: 8 * GiB, availableBytes: 4 * GiB, limitBytes: null }, gpus: [] };
+
+/** Подменённый установщик: что «стоит», что с сервером, как идёт установка. */
+function fakeLocal({ hw = HW_GPU, detectMs = 0, installed = {}, enabled = false, server = null, install = null, external = [], calls = [] } = {}) {
+  const status = () => ({
+    engines: Object.keys(installed).length ? [{ dir: "b13368-vulkan", build: "b13368", backend: "vulkan", current: true }] : [],
+    models: CATALOG.models.map((m) => ({ id: m.id, file: m.file, state: installed[m.id] ?? "none", bytes: installed[m.id] === "partial" ? 1 * GiB : installed[m.id] ? m.size : 0, size: m.size, active: enabled && installed[m.id] === "installed" })),
+    config: Object.keys(installed).length ? { enabled, engine: "b13368-vulkan", model: CATALOG.models.find((m) => installed[m.id] === "installed")?.file ?? null } : null,
+  });
+  return {
+    catalog: () => CATALOG,
+    recommend,
+    status,
+    detect: () => new Promise((resolve) => setTimeout(() => resolve(hw), detectMs)),
+    external: () => external,
+    server: () => server ?? { enabled, configError: null, running: false, pid: null, gatewayPort: null },
+    needs: () => ({ freeBytes: 120 * GiB, models: CATALOG.models.map((m) => ({ id: m.id, backend: "vulkan", downloadBytes: m.size + 30_696_248, diskBytes: Math.ceil((m.size + 61_392_496) * 1.1) + 10 * GiB })) }),
+    disable: async () => { calls.push({ disable: true }); },
+    remove: async (o) => { calls.push({ remove: o.what, model: o.model }); return status(); },
+    install: (o) => { calls.push({ install: o.model, enable: o.enable, anyway: o.anyway }); return install ? install(o) : Promise.resolve({ model: o.model }); },
+  };
+}
+
+/** Сервер моделей включён в настройке на диске (её читают /api/state и создание агента). */
+function writeModelServerConfig(env, enabled) {
+  mkdirSync(dirname(configFile(env)), { recursive: true });
+  writeFileSync(configFile(env), JSON.stringify({ enabled, engine: "b13368-vulkan", model: BIG.file, modelId: BIG.id, template: BIG.template }));
+}
+
+const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+async function prepareLocalAgent(env) {
+  const { addProject, emptyConfig, saveConfig } = await import("../console-core/config.mjs");
+  const { createAgent } = await import("../console-core/provision.mjs");
+  const { configPath } = await import("../console-core/paths.mjs");
+  const path = configPath(env);
+  saveConfig(addProject(emptyConfig(), { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "home") }), path);
+  const { stateDir } = createAgent({ id: "helper", engine: "local", project: "home", purpose: "Помощник", token: TOKEN, allowedUsers: ["42"], prompt: "роль" }, { env, path, writeToken: () => {} });
+  // Мост записал: шлюз доступен, последний ход остановлен пределом действий.
+  mkdirSync(join(stateDir, "state"), { recursive: true });
+  writeFileSync(join(stateDir, "state", "state.json"), JSON.stringify({ localModels: { at: new Date().toISOString(), ok: true, reason: null, lastLimit: { kind: "tool_calls", at: new Date(Date.now() - 5 * 60_000).toISOString() } } }));
+}
+
+/** Панель на временных данных с подменённым установщиком; маршруты — в окне Electron. */
+async function inApp(routes, { localModels, platform = "win32", prepare, afterRoute, width, shot, waitMs = 1500 } = {}) {
+  const home = mkdtempSync(join(tmpdir(), "ac-lm-"));
+  const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
+  mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
+  writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: "ru", consoles: "liver" }));
+  await prepare?.(env);
+  const secret = "lm-e2e-secret-0123456789abcdef";
+  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, localModels, platform });
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
+    const { url } = await response.json();
+    const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
+    const capture = SHOTS && shot ? join(SHOTS, `lm-${shot}-{i}.png`) : undefined;
+    if (capture) mkdirSync(SHOTS, { recursive: true });
+    writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, width }));
+    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { timeout: 150_000 });
+    const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
+    assert.deepEqual(pages.map((p) => p.route), routes, "открылись все страницы");
+    return pages;
+  } finally {
+    await new Promise((resolve) => server.server.close(resolve));
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  }
+}
+const problems = (pages) => pages.filter((p) => p.errors.length).map((p) => `${p.route}: ${p.errors.join(" | ")}`);
+
+// Общие помощники страницы: ждать, проверять текст карточки, ширину.
+const PAGE_HELPERS = `
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fail = (what) => window.__e2e.push(what);
+  const card = () => document.querySelector('[data-card="local-models"]');
+  const text = () => (card()?.innerText ?? "").replace(/\\s+/g, " ");
+  const has = (re, what) => { if (!re.test(text())) fail(what + ": " + text().slice(0, 300)); };
+  const hasNot = (re, what) => { if (re.test(text())) fail(what + ": " + text().slice(0, 300)); };
+  const until = async (check, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (check()) return true; await pause(150); } return false; };
+  const noOverflow = (where) => {
+    const shown = text() + " " + (document.querySelector(".wz")?.innerText ?? "") + " " + (document.getElementById("agent-card")?.innerText ?? "");
+    if (/\bnull\b|undefined|NaN|\{[a-z_]+\}|local\.[a-z]/.test(shown)) fail(where + ": сырой текст: " + shown.match(/.{0,40}(\bnull\b|undefined|NaN|\{[a-z_]+\}|local\.[a-z]).{0,40}/)?.[0]);
+    const doc = document.documentElement;
+    if (doc.scrollWidth > window.innerWidth + 1) fail(where + ": страница шире окна " + doc.scrollWidth + " > " + window.innerWidth);
+    for (const el of document.querySelectorAll('[data-card="local-models"] *, .wz-card *')) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.right > window.innerWidth + 1) { fail(where + ": вылезает " + el.tagName + "." + el.className + " " + Math.round(r.right) + " > " + window.innerWidth); break; }
+    }
+  };
+`;
+
+test("Настройки: не установлено → железо простыми словами, лицензии, место; установка с ходом и отменой", { skip, timeout: 180_000 }, async () => {
+  const calls = [];
+  // Ход установки: модель скачивается, ответ не приходит, пока не отменят.
+  const install = ({ onProgress, signal }) => new Promise((_, reject) => {
+    onProgress({ step: "model", done: 2 * GiB, total: BIG.size, speed: 25 * 1024 ** 2, eta: 140 });
+    signal.addEventListener("abort", () => reject(new InstallError("cancelled")));
+  });
+  const localModels = fakeLocal({ detectMs: 2500, calls, install, external: [{ source: "ollama", name: "qwen3:8b", size: 5.2 * GiB, catalogId: null, verified: false }] });
+  const afterRoute = `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card(), 5000)) { fail("карточки нет"); return; }
+    if (!card().querySelector(".lm-loading")) fail("пока узнаётся железо — нет «Смотрю…»");
+    if (!await until(() => !card().querySelector(".lm-loading"))) { fail("карточка не дождалась ответа"); return; }
+    has(/Видеокарта NVIDIA GeForce RTX 5080, 16(\\.0)? ГБ видеопамяти/, "железо");
+    has(/Подойдёт модель Qwen3\\.5 9B/, "совет");
+    has(/llama\\.cpp \\(лицензия MIT\\).*Qwen3\\.5 9B \\(лицензия Apache-2\\.0\\)/, "лицензии");
+    has(/Скачать: 5\\.\\d ГБ\\. Места нужно 1\\d\\.\\d ГБ с запасом, свободно 120 ГБ/, "размер и место");
+    has(/На Windows агент на этой модели видит всё/, "предупреждение Windows");
+    has(/Найдено в других программах.*Ollama: qwen3:8b.*пока не используются/, "Ollama — только список");
+    hasNot(/Всё равно поставить/, "маленькая модель — не на виду, когда подходит большая");
+    noOverflow("не установлено");
+    card().querySelector('[data-act="install"]').click();
+    if (!await until(() => card().querySelector(".lm-progress"))) { fail("хода установки нет"); return; }
+    has(/Скачиваю модель… Qwen3\\.5 9B/, "шаг");
+    has(/3\\d% · 2(\\.0)? ГБ из 5\\.\\d ГБ · 25(\\.0)? МБ\\/с · осталось ~3 мин/, "проценты, байты, скорость, время");
+    has(/Окно можно закрыть/, "можно закрыть окно");
+    noOverflow("установка");
+    card().scrollIntoView();
+  })()`;
+  const pages = await inApp(["/settings"], { localModels, afterRoute, shot: "installing", waitMs: 600 });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+  assert.deepEqual(calls.filter((c) => c.install), [{ install: BIG.id, enable: true, anyway: false }], "ставит рекомендуемую и включает сервер");
+
+  // Отмена: кнопка «Отменить» — установка останавливается, скачанное сохраняется.
+  const cancelCalls = [];
+  const cancelPages = await inApp(["/settings"], { localModels: fakeLocal({ calls: cancelCalls, install }), waitMs: 600, afterRoute: `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector('[data-act="install"]'));
+    card().querySelector('[data-act="install"]').click();
+    await until(() => card().querySelector('[data-act="cancel"]'));
+    card().querySelector('[data-act="cancel"]').click();
+    if (!await until(() => /Установка отменена\\. Скачанное сохранено/.test(text()))) fail("после отмены: " + text().slice(0, 300));
+  })()` });
+  assert.deepEqual(problems(cancelPages), [], "ошибки при отмене");
+});
+
+test("Настройки: ошибка установки — человеческий текст и «Скачать заново»; мало места — предупреждение", { skip, timeout: 120_000 }, async () => {
+  const calls = [];
+  const localModels = fakeLocal({ calls, install: () => Promise.reject(new InstallError("engine_blocked", { file: "llama-server.exe" })) });
+  localModels.needs = () => ({ freeBytes: 8 * GiB, models: CATALOG.models.map((m) => ({ id: m.id, backend: "vulkan", downloadBytes: m.size, diskBytes: 17 * GiB })) });
+  const afterRoute = `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector('[data-act="install"]'));
+    if (!card().querySelector('[data-warn="disk"]')) fail("нет предупреждения о месте");
+    has(/Места мало: нужно 17(\\.0)? ГБ, свободно 8(\\.0)? ГБ/, "мало места");
+    card().querySelector('[data-act="install"]').click();
+    if (!await until(() => card().querySelector('[data-act="retry"]'))) { fail("нет «Скачать заново»: " + text().slice(0, 300)); return; }
+    has(/Не установилось.*llama-server\\.exe.*антивирус.*исключения/, "текст про антивирус");
+    noOverflow("ошибка");
+    card().scrollIntoView();
+  })()`;
+  const pages = await inApp(["/settings"], { localModels, afterRoute, shot: "error", waitMs: 600 });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+});
+
+test("Настройки: установлено и выключено — «Включить» включает без скачивания, удаление называет гигабайты", { skip, timeout: 120_000 }, async () => {
+  const calls = [];
+  const localModels = fakeLocal({ calls, installed: { [BIG.id]: "installed" }, enabled: false });
+  const afterRoute = `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector(".lm-installed"));
+    has(/Установлено: Qwen3\\.5 9B, 5\\.\\d ГБ/, "что стоит");
+    has(/Сервер моделей: выключен/, "сервер выключен");
+    has(/агенты на этой модели не отвечают/, "что значит «выключен»");
+    has(/Удалить модель \\(5\\.\\d ГБ\\)/, "удаление с размером");
+    if (card().querySelector('[data-act="install"]')) fail("кнопка установки при установленной модели");
+    if (/null/.test(text())) fail("«null» в тексте карточки");
+    card().scrollIntoView();
+    card().querySelector('[data-act="enable"]').click();
+    await pause(800);
+  })()`;
+  const pages = await inApp(["/settings"], { localModels, afterRoute, shot: "disabled", waitMs: 600, prepare: (env) => writeModelServerConfig(env, false) });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+  assert.deepEqual(calls.filter((c) => c.install), [{ install: BIG.id, enable: true, anyway: true }], "«Включить» — та же установка с enable");
+});
+
+test("Настройки: сервер готов (память) и сервер с ошибкой (не хватило памяти) — понятные слова", { skip, timeout: 120_000 }, async () => {
+  const ready = fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: { enabled: true, running: true, status: { state: "ready", memory: { rssMb: 7100 } } } });
+  const pages = await inApp(["/settings"], { localModels: ready, waitMs: 600, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector(".lm-installed"));
+    has(/Сервер моделей: готов · занимает 7100 МБ памяти/, "готов и память");
+    if (!card().querySelector('[data-act="disable"]')) fail("нет «Выключить»");
+  })()` });
+  assert.deepEqual(problems(pages), [], "готов");
+
+  const broken = fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: { enabled: true, running: true, status: { state: "failed", lastError: { kind: "out_of_memory", at: new Date().toISOString() } } } });
+  const errPages = await inApp(["/settings"], { localModels: broken, waitMs: 600, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector(".lm-installed"));
+    has(/Сервер моделей: ошибка — не хватило памяти/, "ошибка словами");
+    if (!card().querySelector('[data-act="retry"]')) fail("нет «Скачать заново» при ошибке сервера");
+  })()` });
+  assert.deepEqual(problems(errPages), [], "ошибка сервера");
+});
+
+test("Настройки: слабый компьютер — маленькая модель только за галочкой, с цифрами памяти; Linux — без предупреждения Windows", { skip, timeout: 120_000 }, async () => {
+  const calls = [];
+  const localModels = fakeLocal({ hw: { ...HW_WEAK, platform: "linux", libc: { family: "glibc", version: "2.39" } }, calls });
+  const afterRoute = `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector(".lm-small"));
+    has(/Отдельной видеокарты нет/, "без видеокарты");
+    has(/Модели Qwen3\\.5 9B нужно \\d+(\\.\\d)? ГБ памяти — на компьютере с 8 ГБ ей не хватит места рядом с системой и программами/, "почему большая не влезает");
+    has(/в проверке она выполняла чужие команды.*Ей нужно \\d(\\.\\d)? ГБ памяти, а на компьютере всего 8 ГБ/, "предупреждение с цифрами");
+    hasNot(/На Windows/, "предупреждение Windows на Linux");
+    const go = card().querySelector('[data-act="anyway"]');
+    if (!go.disabled) fail("«Всё равно поставить» без галочки");
+    card().querySelector(".lm-small input[type=checkbox]").click();
+    if (go.disabled) fail("галочка не открыла кнопку");
+    go.click();
+    await pause(600);
+  })()`;
+  const pages = await inApp(["/settings"], { localModels, platform: "linux", afterRoute, waitMs: 600 });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+  assert.deepEqual(calls.filter((c) => c.install), [{ install: SMALL.id, enable: true, anyway: true }]);
+});
+
+test("мастер: модель этой машины — с пределами простыми словами; на Windows — предупреждение и галочка, без неё дальше нельзя", { skip, timeout: 120_000 }, async () => {
+  const localModels = fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: { enabled: true, running: true, status: { state: "ready" } } });
+  const afterRoute = `(async () => {${PAGE_HELPERS}
+    const wz = () => (document.querySelector(".wz")?.innerText ?? "").replace(/\\s+/g, " ");
+    const local = [...document.querySelectorAll(".choice")].find((c) => /Модель на этом компьютере/.test(c.innerText));
+    if (!local) { fail("нет варианта «Модель на этом компьютере»: " + wz().slice(0, 300)); return; }
+    local.click();
+    await pause(200);
+    if (!/до 12 действий и 5 сообщений, 3–5 минут; экран компьютера и поиск в интернете ему недоступны/.test(wz())) fail("пределы: " + wz().slice(0, 400));
+    if (!/Стоит модель Qwen3\\.5 9B/.test(wz())) fail("какая модель");
+    if (!document.querySelector('[data-warn="windows"]')) fail("нет предупреждения Windows");
+    if (!/читать он сможет любые ваши файлы и отправить их в интернет/.test(wz())) fail("предупреждение без сути");
+    noOverflow("мастер");
+    const next = [...document.querySelectorAll(".wz-foot button")].find((b) => /Дальше/.test(b.textContent));
+    next.click();
+    await pause(200);
+    if (!/Отметьте, что понимаете риск/.test(wz())) fail("без галочки пустило дальше: " + wz().slice(0, 200));
+    document.querySelector(".wz-consent input").click();
+    await pause(100);
+    [...document.querySelectorAll(".wz-foot button")].find((b) => /Дальше/.test(b.textContent)).click();
+    await pause(300);
+    if (!/Шаг 2 из/.test(wz())) fail("с галочкой не пустило дальше: " + wz().slice(0, 200));
+    // Возврат назад: галочка и выбор сохранились, предупреждение на месте.
+    [...document.querySelectorAll(".wz-foot button")].find((b) => /Назад/.test(b.textContent)).click();
+    await pause(200);
+    if (!document.querySelector(".wz-consent input")?.checked) fail("галочка сбросилась");
+  })()`;
+  const pages = await inApp(["/new-agent?fresh=1"], { localModels, afterRoute, waitMs: 1200, prepare: (env) => writeModelServerConfig(env, true) });
+  assert.deepEqual(problems(pages), [], "ошибки в мастере");
+
+  // Linux: тот же вариант без предупреждения и без галочки.
+  const linux = await inApp(["/new-agent?fresh=1"], { localModels, platform: "linux", waitMs: 1200, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    const local = [...document.querySelectorAll(".choice")].find((c) => /Модель на этом компьютере/.test(c.innerText));
+    if (!local) { fail("нет варианта на Linux"); return; }
+    local.click();
+    await pause(200);
+    if (document.querySelector('[data-warn="windows"], .wz-consent')) fail("предупреждение Windows на Linux");
+  })()` });
+  assert.deepEqual(problems(linux), [], "мастер на Linux");
+
+  // Сервер моделей выключен — варианта нет, есть подсказка, где поставить.
+  const off = await inApp(["/new-agent?fresh=1"], { localModels: fakeLocal(), waitMs: 1200, afterRoute: `(async () => {${PAGE_HELPERS}
+    const wz = (document.querySelector(".wz")?.innerText ?? "").replace(/\\s+/g, " ");
+    if ([...document.querySelectorAll(".choice")].some((c) => /Модель на этом компьютере/.test(c.innerText))) fail("вариант при выключенном сервере");
+    if (!/без подписки — на модели этого компьютера: поставьте её в разделе Настройки/.test(wz)) fail("нет подсказки: " + wz.slice(0, 300));
+  })()` });
+  assert.deepEqual(problems(off), [], "мастер без локальной модели");
+});
+
+test("карточка агента на модели этой машины: модель, «на этом компьютере», сервер, последняя остановка; без глубины рассуждений", { skip, timeout: 120_000 }, async () => {
+  const localModels = fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: { enabled: true, running: true, status: { state: "sleeping", memory: null } } });
+  const afterRoute = `(async () => {${PAGE_HELPERS}
+    const ac = document.getElementById("agent-card");
+    if (!await until(() => ac && !ac.hidden && /Помощник/.test(ac.innerText))) { fail("карточка не открылась"); return; }
+    const t = ac.innerText.replace(/\\s+/g, " ");
+    if (!/Qwen3\\.5 9B · на этом компьютере/.test(t)) fail("модель: " + t.slice(0, 400));
+    if (/Модель на этом компьютере qwen/i.test(t)) fail("сырое имя движка и id модели");
+    if (!/Сервер моделей спит — проснётся на первое сообщение/.test(t)) fail("сервер: " + t.slice(0, 500));
+    if (!/Последняя остановка Агент остановлен: больше 12 действий за один ход.*5 мин назад/.test(t)) fail("предел: " + t.slice(0, 600));
+    noOverflow("карточка");
+  })()`;
+  const pages = await inApp(["/?agent=helper"], { localModels, afterRoute, shot: "card", waitMs: 2500, prepare: async (env) => { writeModelServerConfig(env, true); await prepareLocalAgent(env); } });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+  // Страница агента: поля Codex без «глубины рассуждений».
+  const page = await inApp(["/agent/helper"], { localModels, waitMs: 2500, prepare: async (env) => { writeModelServerConfig(env, true); await prepareLocalAgent(env); }, afterRoute: `(async () => {${PAGE_HELPERS}
+    if (document.querySelector('select[name="effort"]')) fail("у агента на модели этой машины — выбор глубины рассуждений");
+    if (!document.querySelector('select[name="approvalPolicy"]')) fail("страница агента не открылась");
+    if (!/на этом компьютере/.test(document.querySelector("main").innerText)) fail("подсказка модели");
+  })()` });
+  assert.deepEqual(problems(page), [], "страница агента");
+});
+
+for (const width of [390, 1070]) {
+  test(`узкое окно ${width} px: карточка и мастер без прокрутки вбок`, { skip, timeout: 120_000 }, async () => {
+    const localModels = fakeLocal({ external: [{ source: "lmstudio", name: "Qwen3.5-9B-Instruct-Q4_K_M-very-long-file-name-for-wrapping.gguf", size: 5.6 * GiB }] });
+    const pages = await inApp(["/settings", "/new-agent?fresh=1"], { localModels, width, waitMs: 1500, shot: `w${width}`, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+      if (location.hash.startsWith("#/settings")) { await until(() => card()?.querySelector('[data-act="install"]')); card()?.scrollIntoView(); }
+      else { [...document.querySelectorAll(".choice")].find((c) => /Модель на этом компьютере/.test(c.innerText))?.click(); await pause(200); }
+      noOverflow(location.hash);
+    })()` });
+    assert.deepEqual(problems(pages), [], "вылезает за окно");
+  });
+}

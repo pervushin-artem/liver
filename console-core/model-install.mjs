@@ -383,6 +383,51 @@ function nearestExisting(dir) {
   return d;
 }
 
+const archiveBytes = (archives) => archives.reduce((sum, a) => sum + Number(a[2] ?? 0), 0);
+
+/** Сколько байт модели ещё скачать: 0 — файл целый по размеру, иначе остаток сверх .part. */
+function modelRemaining(path, size) {
+  try { if (statSync(path).size === size) return 0; } catch { /* нет файла */ }
+  try { return Math.max(0, size - statSync(`${path}.part`).size); } catch { return size; }
+}
+
+/**
+ * Для страницы: сколько скачать под каждую модель каталога (недостающий движок её бэкенда и
+ * остаток модели) и сколько места нужно с запасом (как проверяет установка), и сколько
+ * свободно там, куда ляжет модель. rec — ответ recommend() для этой машины.
+ */
+export function installNeeds({ env = process.env, catalog = readCatalog(), rec = null, freeBytes = defaultFreeBytes } = {}) {
+  const root = enginesRoot(env);
+  const config = readJson(configFile(env), null);
+  const modelsDir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
+  let free = null;
+  try { free = freeBytes(nearestExisting(modelsDir)); } catch { free = null; }
+  const models = catalog.models.map((model) => {
+    const offer = rec?.models?.find((m) => m.id === model.id);
+    const backend = rec?.recommended?.model === model.id ? rec.recommended.backend : offer?.backend ?? null;
+    const archives = backend ? catalog.engine.targets?.[rec.target]?.[backend] ?? [] : [];
+    const engineReady = backend ? existsSync(join(root, engineDirName(catalog.engine.build, backend), ENGINE_MARKER)) : false;
+    const engineBytes = engineReady ? 0 : archiveBytes(archives);
+    const modelBytes = modelRemaining(join(modelsDir, model.file), model.size);
+    return { id: model.id, backend, downloadBytes: engineBytes + modelBytes, diskBytes: diskNeed(engineBytes * 2 + modelBytes) };
+  });
+  return { freeBytes: Number.isFinite(free) ? free : null, models };
+}
+
+/**
+ * Выключить сервер моделей: настройка — enabled: false (выбор модели остаётся), сам сервер
+ * останавливается. Включают его снова установкой с enable: true (файлы уже на месте — ничего
+ * не качается). Возвращает true, если настройка была включена.
+ */
+export async function disableModelServer({ env = process.env, server = defaultServer } = {}) {
+  const file = configFile(env);
+  const config = readJson(file, null);
+  const was = config?.enabled === true;
+  if (was) writeFileAtomic(file, `${JSON.stringify({ ...config, enabled: false }, null, 2)}\n`);
+  try { await server.stop(env); } catch { /* не работал */ }
+  return was;
+}
+
 /** Хватит ли места: по каждому диску — всё, что на него ляжет, + 10 % + 10 ГБ. */
 function checkSpace(needs, freeBytes) {
   const volumes = new Map();
@@ -475,11 +520,8 @@ export async function installLocalModel({
   // Место: архивы недостающего движка + остаток модели (.part уже на диске).
   const engineReady = existsSync(join(root, engineDirName(catalog.engine.build, backends[0]), ENGINE_MARKER));
   const archives = catalog.engine.targets[rec.target][backends[0]] ?? [];
-  const engineBytes = engineReady ? 0 : archives.reduce((s, a) => s + Number(a[2] ?? 0), 0) * 2; // архив + распакованное
-  let modelBytes = model.size;
-  try { if (statSync(modelPath).size === model.size) modelBytes = 0; } catch {
-    try { modelBytes = Math.max(0, model.size - statSync(`${modelPath}.part`).size); } catch { /* нет .part */ }
-  }
+  const engineBytes = engineReady ? 0 : archiveBytes(archives) * 2; // архив + распакованное
+  const modelBytes = modelRemaining(modelPath, model.size);
   checkSpace([{ dir: root, bytes: engineBytes }, { dir: modelsDir, bytes: modelBytes }], freeBytes);
 
   const stopAwake = awake();
@@ -543,12 +585,8 @@ export async function installLocalModel({
  * стираются. Чужие файлы (Ollama, LM Studio) не трогаются никогда.
  */
 export async function removeLocalModel({ env = process.env, catalog = readCatalog(), what, model: modelId = null, server = defaultServer } = {}) {
-  const file = configFile(env);
-  const config = readJson(file, null);
-  const disable = async () => {
-    if (config?.enabled === true) writeFileAtomic(file, `${JSON.stringify({ ...config, enabled: false }, null, 2)}\n`);
-    try { await server.stop(env); } catch { /* не работал */ }
-  };
+  const config = readJson(configFile(env), null);
+  const disable = () => disableModelServer({ env, server });
   if (what === "engine") {
     await disable();
     rmSync(enginesRoot(env), { recursive: true, force: true });

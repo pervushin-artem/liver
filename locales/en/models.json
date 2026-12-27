@@ -34,5 +34,6 @@
   "models.install.step.config": "Setting up the model server…",
   "models.install.step.done": "Done.",
   "models.install.step.failed": "Not installed: {error}",
-  "models.install.step.cancelled": "Installation cancelled. What was downloaded is kept."
+  "models.install.step.cancelled": "Installation cancelled. What was downloaded is kept.",
+  "models.install.error.nothing_installed": "The model is not installed yet — press “Install” first."
 }

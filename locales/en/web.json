@@ -704,5 +704,9 @@
   "activity.now.idle": "waiting for a message",
   "activity.now.sleeping": "asleep, wakes on a message or when a timer is due",
   "engine.local": "Model on this computer",
-  "wizard.engine.local_note": "A local model through the panel's model server: no subscription and no internet, but weaker, for simple tasks."
+  "wizard.engine.local_note": "Runs right on this computer: no subscription and no internet, but weaker — for simple things.",
+  "card.fact.last_limit": "Last stop",
+  "wizard.engine.local_model": "Installed model: {model}.",
+  "wizard.engine.local_limits": "Keep in mind: per reply — up to {actions} actions and {messages} messages, {from}–{to} minutes; it cannot see the screen or search the internet.",
+  "wizard.engine.local_setup": "You can go without a subscription too — on a model on this computer: install it in {settings}."
 }

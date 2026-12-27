@@ -6,7 +6,7 @@
 // Esc снимает выбор (AgentDash.escapeStep). Живая работа — в ящике: «Сейчас» карточка берёт из
 // его ленты (событие liver:activity), «ход виден внизу ↓» разворачивает его (LiverDock.expand).
 // Опирается на app.js (h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
-// cardActions, statusBadge, sinceText, clock, ago, modelLabel, kindLabel, chatTitle,
+// cardActions, statusBadge, sinceText, clock, ago, modelLabel, kindLabel, chatTitle, localServerCode,
 // sandboxLabels, timerChips, timerAction, timerState, timerStateLabel, fmtMoment, resultPill,
 // navigate, LiverSelection), dash.js (AgentDash.cardTabs, cardLayout), chatview.js и activity.js.
 "use strict";
@@ -48,6 +48,10 @@
   const rowOf = (id) => (typeof state === "object" && state && id ? dashRows().find((r) => r.registry && r.id === id) ?? null : null);
   const layoutNow = () => window.AgentDash.cardLayout(window.innerWidth, { wide });
   const chatName = (c) => (c.owner ? t("chatview.owner_dm") : chatTitle(c));
+  // Модель этой машины: «Qwen3.5 9B · на этом компьютере», без названия движка.
+  const capital = (text) => String(text).charAt(0).toUpperCase() + String(text).slice(1);
+  const local = (agent) => engineCaps(agent.engine)?.modelServer === true;
+  const modelText = (row) => (local(row.registry) ? `${modelLabel(row.model, row.registry.engine)} · ${t("local.here")}` : `${kindLabel(row.registry.engine)} ${row.model || ""}`.trim());
 
   // --- что открыто -----------------------------------------------------------------------
   /** Единственный вход выбора: агент (и чат) из app.js; на других страницах — пустой выбор. */
@@ -118,11 +122,11 @@
     const entry = row.entry;
     const running = Boolean(fleet?.supervisor.running);
     const agent = row.registry;
-    const sig = JSON.stringify([row.id, row.name, row.projectName, row.model, agent.engine, agent.chatRouting?.mode, entry?.state, entry?.label, entry?.since, entry?.sinceApprox, entry?.pid, running, row.disabled, layout.mode, layout.wide, layout.canWiden]);
+    const sig = JSON.stringify([row.id, row.name, row.projectName, row.model, modelText(row), agent.engine, agent.chatRouting?.mode, entry?.state, entry?.label, entry?.since, entry?.sinceApprox, entry?.pid, running, row.disabled, layout.mode, layout.wide, layout.canWiden]);
     if (sig === headSig) return;
     headSig = sig;
     const perChat = window.AgentDash.cardTabs(agent).find((x) => x.id === "chat").view === "chats";
-    const meta = [row.projectName, `${kindLabel(agent.engine)} ${row.model || ""}`.trim(), perChat ? t("card.per_chat") : ""].filter(Boolean).join(" · ");
+    const meta = [row.projectName, modelText(row), perChat ? t("card.per_chat") : ""].filter(Boolean).join(" · ");
     const since = sinceText(entry);
     head.replaceChildren(
       h("div", { class: "ac-top" },
@@ -200,8 +204,16 @@
     const mode = engineCaps(agent.engine)?.harness === "codex"
       ? [t("codex.sandbox"), sandboxLabels()[agent.sandbox || "workspace-write"] ?? agent.sandbox]
       : [t("card.fact.mode"), agent.chatRouting?.mode === "per-chat" ? t("chat.mode_per_chat") : t("chat.mode_shared")];
+    // Честная карточка агента на модели этой машины: что с сервером моделей и когда ход
+    // последний раз остановил предел (мост пишет в state.json, server.mjs codexBridgeState).
+    const server = local(agent) ? state.localModels?.server ?? null : null;
+    const code = local(agent) ? localServerCode(server, state.localModels?.enabled) : "";
+    const lastLimit = local(agent) ? agent.bridge?.local?.lastLimit ?? null : null;
     const list = [
-      [t("card.fact.model"), `${kindLabel(agent.engine)} ${row.model || ""}`.trim()],
+      [t("card.fact.model"), modelText(row)],
+      local(agent) ? [t("local.server.label"), [h("span", { "data-server": code }, t(`local.server.${code}`)),
+        server?.memoryMb ? ` · ${t("local.server.memory", { mb: server.memoryMb })}` : ""]] : null,
+      lastLimit ? [t("card.fact.last_limit"), `${capital(t(`codex.local.limit.${lastLimit.kind}`, engineCaps(agent.engine)?.turnLimits ?? {}))}${lastLimit.at ? ` · ${ago(lastLimit.at)}` : ""}`] : null,
       mode,
       [t("dash.col.project"), project?.workDir ? [project.name ?? row.projectName, h("div", { class: "mono ac-path", title: project.workDir }, project.workDir)] : row.projectName],
       [t("dash.col.last_message"), entry?.lastActivity ? ago(entry.lastActivity) : t("card.never")],
@@ -215,7 +227,7 @@
     const item = attentionOf(row);
     const a = activity && activity.agent === row.id ? activity.now : null;
     const chats = Array.isArray(row.entry?.chats) ? row.entry.chats : [];
-    const sig = JSON.stringify([row.id, sel.chat, row.entry, item, a, state.timers?.filter((x) => x.agent === row.timerAgent), (state.projects ?? []).find((p) => p.id === row.project)]);
+    const sig = JSON.stringify([row.id, sel.chat, row.entry, item, a, row.registry.bridge?.local, state.localModels, state.timers?.filter((x) => x.agent === row.timerAgent), (state.projects ?? []).find((p) => p.id === row.project)]);
     if (sig === overviewSig) return;
     overviewSig = sig;
     const waiting = chats.filter((c) => c.queue > 0);

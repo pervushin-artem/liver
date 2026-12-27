@@ -996,3 +996,22 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
   .term-dock.collapsed .term-sum { flex: 1 1 auto; }
   .pj-pills:has(.pj-att) .pj-pill:first-child { display: none; }
 }
+
+/* Настройки → «Модели на этом компьютере» (app.js localModelsCard) и вариант мастера. */
+.lm-card p { overflow-wrap: anywhere; }
+.lm-hw { font-size: 14px; line-height: 1.5; }
+.lm-progress { margin: 0 0 14px; max-width: 760px; }
+.lm-progress > b { display: block; margin-bottom: 8px; }
+.lm-progress .muted { margin: 6px 0 0; }
+.lm-bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.lm-bar > i { display: block; height: 100%; background: var(--ink); transition: width .3s; }
+.lm-server .dim { color: var(--muted); }
+.lm-server.lm-error b { color: var(--accent); }
+.lm-check, .wz-consent { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; font-size: 13px; line-height: 1.45; cursor: pointer; }
+.lm-check input, .wz-consent input { width: auto; flex: none; margin-top: 2px; }
+.wz-consent { margin: 4px 0 0; font-weight: 600; color: var(--ink); }
+.wz-local { margin-top: 6px; }
+.wz-local .wz-warn { margin: 6px 0 0; }
+.lm-external ul { margin: 4px 0 6px 18px; padding: 0; }
+.lm-external h3 { margin: 14px 0 4px; font-size: 13.5px; }
+@media (prefers-reduced-motion: reduce) { .lm-bar > i { transition: none; } }

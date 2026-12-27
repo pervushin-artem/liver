@@ -1250,11 +1250,12 @@ function checkbox(name, checked, text, hint) {
     text, hint ? h("span", { class: "hint" }, ` — ${hint}`) : null));
 }
 
-/** Поля агента Codex: как он думает. */
+/** Поля агента Codex: как он думает. Глубины рассуждений нет у модели этой машины (efforts: []). */
 function codexRunFields(agent) {
+  const efforts = engineCaps(agent.engine || "codex")?.efforts ?? state.codex.efforts;
   return [
     h("div", { class: "two" },
-      field(t("codex.effort"), optionSelect("effort", state.codex.efforts, null, agent.effort || "high")),
+      efforts.length ? field(t("codex.effort"), optionSelect("effort", efforts, null, agent.effort || "high")) : null,
       field(t("codex.approvals"), optionSelect("approvalPolicy", state.codex.approvalPolicies, approvalLabels(), agent.approvalPolicy || "never"))),
   ];
 }
@@ -1283,7 +1284,7 @@ function codexIsolationBlocked(agent) {
 
 function codexFieldValues(f) {
   return {
-    effort: f.get("effort"), sandbox: f.get("sandbox"), approvalPolicy: f.get("approvalPolicy"),
+    effort: f.get("effort") ?? undefined, sandbox: f.get("sandbox"), approvalPolicy: f.get("approvalPolicy"),
     networkAccess: f.get("networkAccess") === "on", allowNoIsolation: f.get("allowNoIsolation") === "on",
   };
 }
@@ -1374,7 +1375,7 @@ async function viewAgent(id) {
       await withCode(() => api("PATCH", `/api/agents/${id}`, {
         purpose: f.get("purpose"), role: f.get("role"), defaultModel: f.get("defaultModel"),
         project: f.get("project"), enabled: f.get("enabled") === "on",
-        ...(codex ? { effort: f.get("effort"), approvalPolicy: f.get("approvalPolicy") } : {}),
+        ...(codex ? { ...(f.has("effort") ? { effort: f.get("effort") } : {}), approvalPolicy: f.get("approvalPolicy") } : {}),
       }));
       await refresh(); render();
       toast(codex ? t("agent.saved_next_start") : t("agent.saved_default_model"));
@@ -1385,7 +1386,8 @@ async function viewAgent(id) {
     field(t("agent.name"), h("input", { name: "purpose", value: agent.purpose, required: true })),
     field(t("agent.role_short"), h("input", { name: "role", value: agent.role }))),
   h("div", { class: "two" },
-    field(codex ? t("agent.model") : t("agent.default_model"), modelSelect(agent.defaultModel, "defaultModel", agent.engine), codex ? "Codex" : t("agent.model_now", { model: modelLabel(agent.model) })),
+    field(codex ? t("agent.model") : t("agent.default_model"), modelSelect(agent.defaultModel, "defaultModel", agent.engine),
+      engineCaps(agent.engine)?.modelServer ? t("local.here") : codex ? "Codex" : t("agent.model_now", { model: modelLabel(agent.model) })),
     field(t("dash.col.project"), projectSelect(agent.project), t("agent.project_hint"))),
   h("div", { class: "field" }, h("label", {}, h("input", { type: "checkbox", name: "enabled", checked: agent.enabled, style: "width:auto;margin-right:8px" }),
     t("agent.enabled"), h("span", { class: "hint" }, ` — ${t("agent.enabled_hint")}`))),
@@ -1721,7 +1723,8 @@ function newWizard(params) {
 }
 
 function wizardCtx() {
-  return { projects: state.projects, accounts };
+  // На Windows агент на модели этой машины — только с галочкой «понимаю» (docs/БЕЗОПАСНОСТЬ.md).
+  return { projects: state.projects, accounts, localNeedsConsent: state.localModels?.platform === "win32" };
 }
 
 function viewNewAgent(params) {
@@ -1789,13 +1792,39 @@ function accountLine(kind, draw) {
 }
 
 function stepEngine(draw) {
-  const pick = (engine) => { wizard.draft.engine = engine; wizard.draft.model = ""; wizard.error = ""; draw(); };
+  const pick = (engine) => { if (wizard.draft.engine !== engine) { wizard.draft.engine = engine; wizard.draft.model = ""; } wizard.error = ""; draw(); };
   return [...wzQuestion(t("wizard.engine.title"), t("wizard.engine.text")),
     h("div", { class: "choices", role: "radiogroup" },
       choice({ selected: wizard.draft.engine === "claude", title: "Claude", note: t("wizard.engine.claude_note"), extra: accountLine("claude", draw), onpick: () => pick("claude") }),
       choice({ selected: wizard.draft.engine === "codex", title: "ChatGPT", note: t("wizard.engine.codex_note"), extra: accountLine("codex", draw), onpick: () => pick("codex") }),
       // Модель этой машины — только при включённом сервере моделей (настройки панели).
-      state.localModels?.enabled && engineCaps("local") ? choice({ selected: wizard.draft.engine === "local", title: t("engine.local"), note: t("wizard.engine.local_note"), onpick: () => pick("local") }) : null)];
+      state.localModels?.enabled && engineCaps("local") ? localChoice(draw, pick) : null),
+    // Не поставлена — подсказка, где её поставить: без подписки тоже можно.
+    !state.localModels?.enabled && engineCaps("local") ? h("p", { class: "wz-note" }, tNodes("wizard.engine.local_setup", { settings: h("a", { href: "#/settings" }, t("nav.settings")) })) : null];
+}
+
+/** Вариант «Модель на этом компьютере»: что умеет и чего нет; на Windows — предупреждение и галочка. */
+function localChoice(draw, pick) {
+  const d = wizard.draft;
+  const limits = engineCaps("local")?.turnLimits ?? {};
+  const minutes = [limits.gpuSeconds, limits.cpuSeconds].filter(Number.isFinite).map((sec) => Math.round(sec / 60));
+  const model = state.localModels?.models?.[0]?.label ?? "";
+  const selected = d.engine === "local";
+  const windows = wizardCtx().localNeedsConsent;
+  const consent = windows && selected ? h("label", { class: "wz-consent", onclick: (e) => e.stopPropagation(), onkeydown: (e) => e.stopPropagation() },
+    h("input", { type: "checkbox", checked: d.localRisk === true, onchange: (e) => { d.localRisk = e.target.checked; wizard.error = ""; } }),
+    ` ${t("local.windows.consent")}`) : null;
+  return choice({
+    selected, title: t("engine.local"), note: model ? `${t("wizard.engine.local_note")} ${t("wizard.engine.local_model", { model })}` : t("wizard.engine.local_note"),
+    onpick: () => pick("local"),
+    extra: h("div", { class: "wz-local" },
+      h("p", { class: "wz-note" }, t("wizard.engine.local_limits", {
+        actions: limits.toolCalls ?? 12, messages: limits.telegramMessages ?? 5,
+        from: Math.min(...minutes, 3), to: Math.max(...minutes, 5),
+      })),
+      windows ? h("p", { class: "wz-warn", "data-warn": "windows" }, t("local.windows.wizard")) : null,
+      consent),
+  });
 }
 
 function stepName() {
@@ -1895,7 +1924,7 @@ function stepReview(draw) {
   prompt.value = d.prompt;
   const codex = engineCaps(d.engine)?.harness === "codex";
   const advanced = codex ? h("details", { class: "extra" }, h("summary", {}, t("wizard.review.codex_advanced")),
-    h("form", { class: "wz-codex", onchange: (e) => { d.codex = codexFieldValues(new FormData(e.currentTarget)); } }, codexFields({}))) : null;
+    h("form", { class: "wz-codex", onchange: (e) => { d.codex = codexFieldValues(new FormData(e.currentTarget)); } }, codexFields({ engine: d.engine }))) : null;
   return [...wzQuestion(t("wizard.review.title"), t("wizard.review.text")),
     h("dl", { class: "sum" },
       row("engine", d.engine === "codex" ? "ChatGPT (Codex)" : d.engine === "local" ? t("engine.local") : "Claude"),
@@ -2061,14 +2090,14 @@ async function voiceCard() {
       e.currentTarget.disabled = true;
       try { paint(await api("POST", "/api/voice/remove", {})); toast(t("voice.removed")); } catch (error) { toast(error.message, true); paint(v); }
     } }, t("voice.remove")) : null;
-    card.replaceChildren(
+    card.replaceChildren(...[
       h("h2", {}, t("voice.title")),
       h("p", { class: "muted" }, t("voice.text")),
       h("p", {}, state),
       running ? h("p", { class: "callout", role: "status" }, t(`voice.step.${job.step}`, { percent })) : null,
       job?.step === "failed" ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error })) : null,
       job?.step === "done" ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,
-      h("div", { class: "actions" }, install, remove));
+      h("div", { class: "actions" }, install, remove)].filter(Boolean));
   };
   const follow = () => {
     clearTimeout(voiceTimer);
@@ -2082,6 +2111,191 @@ async function voiceCard() {
   const v = await api("GET", "/api/voice").catch(() => null);
   paint(v);
   if (v?.job?.running) follow();
+  return card;
+}
+
+// --- Модели на этом компьютере --------------------------------------------------------
+// Движок llama.cpp и модель ставятся кнопкой (console-core/model-install.mjs) в фоне; карточка
+// сама следит за ходом. Первый ответ сервера — до 20 с (узнаёт железо): до него — «Смотрю…».
+// На Windows — предупреждение: песочница там не мешает агенту читать файлы и ходить в сеть.
+let localTimer = null;
+let localRisky = false;   // галочка «всё равно маленькую»: переживает перерисовку карточки
+/** Размер без лишнего «.0»: «16 ГБ», «5.3 ГБ». */
+const sizeText = (n) => bytesText(n).replace(/[.,]0(?= )/, "");
+
+/** Сервер моделей одним словом: off, starting, loading, ready, sleeping, error. */
+function localServerCode(server, enabled = server?.enabled) {
+  if (!enabled) return "off";
+  if (server?.configError) return "error";
+  if (!server?.running) return "starting";
+  const s = server.state ?? server.status?.state ?? null;
+  if (s === "ready") return "ready";
+  if (s === "sleeping") return "sleeping";
+  if (s === "failed" || s === "backoff") return "error";
+  if (s === "verifying" || s === "loading" || s === "waking") return "loading";
+  return "starting";
+}
+
+/** Вид последней ошибки сервера моделей — простыми словами. */
+function localErrorKind(kind) {
+  if (!kind) return "";
+  if (kind === "out_of_memory") return t("local.error_kind.memory");
+  if (/^engine/.test(kind)) return t("local.error_kind.engine");
+  if (/^model/.test(kind)) return t("local.error_kind.model");
+  return t("local.error_kind.other");
+}
+
+function localEta(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  return seconds < 60 ? t("local.eta_less_minute") : t("local.eta_minutes", { min: Math.ceil(seconds / 60) });
+}
+
+/** Строка о железе: что за компьютер и что ему подходит. */
+function localHardwareText(v) {
+  const rec = v.recommendation ?? {};
+  if (!rec.available) return t(`models.install.error.${rec.reason ?? "unsupported_platform"}`, { target: rec.target ?? "?" });
+  const gpu = v.hardware?.gpu;
+  const ram = sizeText(v.hardware?.ramBytes);
+  const pc = gpu?.unifiedMemory ? t("local.hw.apple", { name: gpu.name ?? "Apple", ram })
+    : gpu?.vramBytes ? t("local.hw.gpu", { name: gpu.name ?? "?", vram: sizeText(gpu.vramBytes), ram })
+      : t("local.hw.cpu", { ram });
+  const best = rec.recommended ? v.models.find((m) => m.id === rec.recommended.model) : null;
+  if (best) return `${pc} ${t(rec.recommended.backend === "cpu" ? "local.hw.fits_cpu" : "local.hw.fits", { model: best.name })}`;
+  const main = v.models.find((m) => m.role === "default");
+  const offer = rec.models?.find((m) => m.id === main?.id);
+  const fit = offer?.budgetBytes > 0 ? t("local.hw.no_fit", { model: main?.name ?? "?", need: sizeText(offer?.memoryBytes), have: sizeText(offer.budgetBytes) })
+    : t("local.hw.no_fit_ram", { model: main?.name ?? "?", need: sizeText(offer?.memoryBytes), ram });
+  return `${pc} ${fit}`;
+}
+
+async function localModelsCard() {
+  const card = h("div", { class: "card lm-card", "data-card": "local-models" });
+  const call = async (path, body, button) => {
+    if (button) button.disabled = true;
+    try { const v = await api("POST", path, body); paint(v); follow(v); return v; } catch (error) { toast(error.message, true); if (button) button.disabled = false; return null; }
+  };
+  const install = (model, anyway = false) => (e) => call("/api/local-models/install", { model: model.id, enable: true, anyway }, e.currentTarget);
+
+  const paint = (v) => {
+    const head = [h("h2", {}, t("local.title")), h("p", { class: "muted" }, t("local.text"))];
+    if (!v) { card.replaceChildren(...head, h("p", { class: "lm-loading", role: "status" }, t("local.loading"))); return; }
+    if (v.failed) {
+      card.replaceChildren(...head, h("p", { class: "callout danger", role: "alert" }, v.failed),
+        h("div", { class: "actions" }, h("button", { type: "button", onclick: () => { paint(null); load(); } }, t("common.refresh"))));
+      return;
+    }
+    const job = v.job;
+    const running = job?.running === true;
+    const rec = v.recommendation ?? {};
+    const byId = (id) => v.models.find((m) => m.id === id);
+    const stateOf = (id) => v.installed?.models?.find((m) => m.id === id) ?? null;
+    const offerOf = (id) => rec.models?.find((m) => m.id === id) ?? null;
+    const installed = v.models.filter((m) => stateOf(m.id)?.state === "installed");
+    const activeId = v.installed?.config?.model ? v.models.find((m) => m.file === v.installed.config.model)?.id : null;
+    const current = installed.find((m) => m.id === activeId) ?? installed[0] ?? null;
+    const main = byId(rec.recommended?.model) ?? v.models.find((m) => m.role === "default");
+    const small = v.models.find((m) => m.role === "use_anyway");
+    const parts = [...head];
+
+    if (v.platform === "win32") parts.push(h("div", { class: "callout danger lm-risk" }, h("strong", {}, t("local.windows.title")), t("local.windows.text")));
+    parts.push(h("p", { class: "lm-hw" }, localHardwareText(v)));
+    if (rec.available) {
+      parts.push(h("p", { class: "muted lm-license" }, t("local.license", { engine: v.engine?.name ?? "llama.cpp", engine_license: v.engine?.license ?? "MIT",
+        model: (current ?? main)?.name ?? "?", model_license: (current ?? main)?.license ?? "?" })));
+    }
+
+    if (running) {
+      const percent = job.total ? Math.min(100, Math.floor((job.done / job.total) * 100)) : 0;
+      const model = byId(job.model);
+      const bits = [job.total ? t("local.progress.bytes", { done: sizeText(job.done), total: sizeText(job.total) }) : "",
+        job.speed ? t("local.progress.speed", { speed: sizeText(job.speed) }) : "", localEta(job.eta)].filter(Boolean);
+      parts.push(h("div", { class: "lm-progress", role: "status" },
+        h("b", {}, `${t(`models.install.step.${job.step}`)} ${model ? model.name : ""}`.trim()),
+        h("div", { class: "lm-bar", "aria-hidden": "true" }, h("i", { style: `width:${percent}%` })),
+        h("div", { class: "muted" }, [`${percent}%`, ...bits].join(" · ")),
+        h("p", { class: "muted" }, t("local.progress.close_ok")),
+        h("div", { class: "actions" }, h("button", { type: "button", "data-act": "cancel", onclick: (e) => call("/api/local-models/cancel", {}, e.currentTarget).then(() => load()) }, t("local.cancel")))));
+    } else if (job?.step === "failed") {
+      const model = byId(job.model);
+      parts.push(h("div", { class: "callout danger", role: "alert" }, h("strong", {}, t("local.failed")), job.error),
+        model ? h("div", { class: "actions" }, h("button", { type: "button", class: "primary", "data-act": "retry", onclick: install(model, model.role === "use_anyway") }, t("local.retry"))) : null);
+    } else if (job?.step === "cancelled") {
+      parts.push(h("p", { class: "callout" }, t("models.install.step.cancelled")));
+    }
+
+    if (current && !running) {
+      const code = localServerCode(v.server);
+      const status = v.server?.status;
+      const memory = status?.memory?.rssMb ? t("local.server.memory", { mb: status.memory.rssMb }) : "";
+      const why = code === "error" ? localErrorKind(status?.lastError?.kind ?? (v.server?.configError ? "config" : "")) : "";
+      parts.push(h("div", { class: "lm-installed" },
+        h("p", {}, h("b", {}, t("local.installed", { model: current.name, size: sizeText(current.size) }))),
+        h("p", { class: `lm-server lm-${code}`, "data-server": code }, h("span", { class: "dim" }, `${t("local.server.label")}: `),
+          h("b", {}, t(`local.server.${code}`)), memory ? ` · ${memory}` : "", why ? ` — ${why}` : ""),
+        code === "off" ? h("p", { class: "muted" }, t("local.server.off_hint")) : null,
+        h("div", { class: "actions" },
+          v.server?.enabled
+            ? h("button", { type: "button", "data-act": "disable", onclick: (e) => {
+              if (v.agents && !confirm(t("local.disable_confirm", { count: v.agents }))) return;
+              call("/api/local-models/server", { enabled: false }, e.currentTarget);
+            } }, t("local.disable"))
+            : h("button", { type: "button", class: "primary", "data-act": "enable", onclick: (e) => call("/api/local-models/server", { enabled: true }, e.currentTarget) }, t("local.enable")),
+          code === "error" ? h("button", { type: "button", "data-act": "retry", onclick: install(current, current.role === "use_anyway") }, t("local.retry")) : null,
+          h("button", { type: "button", class: "ghost", "data-act": "remove", onclick: (e) => {
+            if (!confirm(t("local.remove_confirm", { model: current.name, size: sizeText(current.size), count: v.agents ?? 0 }))) return;
+            call("/api/local-models/remove", { what: "model", model: current.id }, e.currentTarget);
+          } }, t("local.remove", { size: sizeText(current.size) })))));
+    } else if (!running && rec.available && main) {
+      const recommended = rec.recommended?.model === main.id;
+      const partial = stateOf(main.id)?.state === "partial";
+      const lowDisk = Number.isFinite(v.disk?.freeBytes) && Number.isFinite(main.diskBytes) && v.disk.freeBytes < main.diskBytes;
+      if (recommended) {
+        parts.push(h("p", { class: "lm-size" }, t("local.size", { download: sizeText(main.downloadBytes ?? main.size), need: sizeText(main.diskBytes), free: v.disk?.freeBytes == null ? "?" : sizeText(v.disk.freeBytes) })),
+          lowDisk ? h("p", { class: "callout danger", "data-warn": "disk" }, t("local.low_disk", { need: sizeText(main.diskBytes), free: sizeText(v.disk.freeBytes) })) : null,
+          job?.step === "failed" ? null : h("div", { class: "actions" },
+            h("button", { type: "button", class: "primary", "data-act": "install", onclick: install(main) }, t(partial ? "local.resume" : "local.install", { model: main.name }))));
+      }
+    }
+
+    // «Всё равно маленькую»: только за галочкой, с цифрами памяти (PLAN 5.9 — 4B выполнила внедрённую команду).
+    if (!running && rec.available && small && stateOf(small.id)?.state !== "installed" && !current) {
+      const offer = offerOf(small.id);
+      const go = h("button", { type: "button", class: "danger", "data-act": "anyway", disabled: !localRisky, onclick: install(small, true) }, t("local.small.button", { model: small.name }));
+      const box = h("input", { type: "checkbox", checked: localRisky, onchange: (e) => { localRisky = e.target.checked; go.disabled = !localRisky; } });
+      parts.push(h("details", { class: "extra lm-small", open: !rec.recommended },
+        h("summary", {}, t("local.small.summary")),
+        h("p", { class: "wz-warn" }, offer?.budgetBytes > 0
+          ? t("local.small.warn", { model: small.name, need: sizeText(offer.memoryBytes), have: sizeText(offer.budgetBytes) })
+          : t("local.small.warn_ram", { model: small.name, need: sizeText(offer?.memoryBytes), ram: sizeText(v.hardware?.ramBytes) })),
+        h("p", { class: "muted" }, t("local.size", { download: sizeText(small.downloadBytes ?? small.size), need: sizeText(small.diskBytes), free: v.disk?.freeBytes == null ? "?" : sizeText(v.disk.freeBytes) })),
+        h("label", { class: "lm-check" }, box, ` ${t("local.small.confirm")}`),
+        h("div", { class: "actions" }, go)));
+    }
+
+    if (v.external?.length) {
+      parts.push(h("div", { class: "lm-external" }, h("h3", {}, t("local.external.title")),
+        h("ul", {}, v.external.map((m) => h("li", {}, `${m.source === "ollama" ? "Ollama" : m.source === "lmstudio" ? "LM Studio" : m.source}: ${m.name}${m.size ? ` (${sizeText(m.size)})` : ""}`))),
+        h("p", { class: "muted" }, t("local.external.unused"))));
+    }
+    card.replaceChildren(...parts.filter(Boolean));
+  };
+
+  const follow = (v) => {
+    clearTimeout(localTimer);
+    const busy = v?.job?.running || ["starting", "loading"].includes(localServerCode(v?.server));
+    if (!busy) return;
+    localTimer = setTimeout(async () => {
+      if (!card.isConnected) return;
+      const next = await api("GET", "/api/local-models").catch(() => null);
+      if (next) paint(next);
+      follow(next ?? v);
+    }, v?.job?.running ? 1000 : 4000);
+  };
+  const load = async () => {
+    try { const v = await api("GET", "/api/local-models"); paint(v); follow(v); } catch (error) { paint({ failed: error.message }); }
+  };
+  paint(null);
+  load();   // не ждём: железо узнаётся до 20 с, остальные настройки уже на экране
   return card;
 }
 
@@ -2139,6 +2353,7 @@ async function viewSettings() {
   }
 
   cards.push(await voiceCard());
+  cards.push(await localModelsCard());
 
   if (sup?.running) {
     const sleepOn = fleet.sleepEnabled === true;

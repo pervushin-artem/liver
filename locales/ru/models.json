@@ -34,5 +34,6 @@
   "models.install.step.config": "Настраиваю сервер моделей…",
   "models.install.step.done": "Готово.",
   "models.install.step.failed": "Не установлено: {error}",
-  "models.install.step.cancelled": "Установка отменена. Скачанное сохранено."
+  "models.install.step.cancelled": "Установка отменена. Скачанное сохранено.",
+  "models.install.error.nothing_installed": "Модель ещё не установлена — сначала нажмите «Установить»."
 }
