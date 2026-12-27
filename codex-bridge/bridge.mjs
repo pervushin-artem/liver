@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, watch } from "node:fs";
+import { existsSync, mkdirSync, watch } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import readline from "node:readline";
@@ -34,6 +34,7 @@ import { createComputerTools } from "./computer-tools.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { cloudErrorKind } from "../console-core/model-gateway/chat-completions.mjs";
 import { clearUsageLimit, limitText, noteUsageLimit } from "../console-core/usage-limit.mjs";
 import { PANEL_TIMERS_TOOL, executePanelTimers } from "./panel-timers-tool.mjs";
 import { CHAT_TOOLS, executeChatTool } from "./telegram-chat-tools.mjs";
@@ -161,6 +162,8 @@ if (!EFFORT_LADDER.includes(effort)) {
 const engineCaps = engineOf(process.env.CODEX_TELEGRAM_ENGINE?.trim() || "codex");
 if (engineCaps.harness !== "codex") throw new Error(`движок ${engineCaps.id} работает не под мостом Codex`);
 const localModel = engineCaps.modelServer ? await import("./local-model.mjs") : null;
+// Урезанная сборка (слабая локальная модель) или полная (DeepSeek): инструменты, памятка, промпт.
+const slimProfile = engineCaps.toolProfile === "slim";
 const localServer = engineCaps.modelServer ? await import("../console-core/model-server/index.mjs") : null;
 // Без песочницы агента на слабой модели не поднимаем: её команды исполнились бы с правами владельца.
 if (localModel && sandbox === "danger-full-access") throw new Error("агент на локальной модели без песочницы (danger-full-access) не запускается");
@@ -204,7 +207,7 @@ const deliveryInstructions = `
 const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim() ?? "";
 // Агент на локальной модели: вместо правил доставки и памятки — короткая памятка (спайк 2:
 // полный промпт 13,4k токенов слабая модель не тянет, урезанный — 3,5k).
-const developerInstructions = (localModel
+const developerInstructions = (slimProfile
   ? [roleInstructions, localModel.localMemo({
     agentId: localAgentId, projectId: process.env.AGENT_CONSOLE_PROJECT_ID?.trim(), projectDir: workspace, outboxDir,
   })]
@@ -214,7 +217,7 @@ const developerInstructions = (localModel
 // токены и лишние ошибки слабой модели.
 const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL, ...CHAT_TOOLS,
   ...(process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? [AGENT_MESSAGE_TOOL, PANEL_TIMERS_TOOL] : [])]
-  .filter((tool) => !localModel || localModel.SLIM_PANEL_TOOLS.includes(tool.name));
+  .filter((tool) => !slimProfile || localModel.SLIM_PANEL_TOOLS.includes(tool.name));
 
 // Отпечаток инструкций. По нему видно, что роль, памятка или правила доставки изменились с
 // прошлого запуска: thread хранит те developerInstructions, с которыми был СОЗДАН, а
@@ -435,7 +438,7 @@ function localOffError(reason) {
  * Звать только между ходами: перезапуск посреди хода оборвал бы его.
  */
 async function ensureLocalBackend() {
-  const gateway = localModel.readLocalGateway();
+  const gateway = localModel.readLocalGateway(process.env, engineCaps.id);
   const mark = gateway.ok ? null : gateway.reason;
   if (!state.localModels || state.localModels.ok !== gateway.ok || (state.localModels.reason ?? null) !== mark) {
     state.localModels = { ...state.localModels, at: new Date().toISOString(), ok: gateway.ok, reason: mark };
@@ -450,8 +453,8 @@ async function ensureLocalBackend() {
     await previous.stop().catch(() => {});
   }
   if (!local.key || local.keyStale) {
-    try { local.key = await localServer.issueAgentKey(localAgentId); } catch (error) {
-      if (error?.kind === "not_running") throw localOffError("not_running");
+    try { local.key = await localServer.issueAgentKey(localAgentId, process.env, engineCaps.id); } catch (error) {
+      if (["not_running", "deepseek_disabled", "deepseek_consent"].includes(error?.kind)) throw localOffError(error.kind);
       throw error;
     }
     local.keyStale = false;
@@ -461,9 +464,11 @@ async function ensureLocalBackend() {
   if (process.platform === "win32" && engineCaps.windowsSandbox === "unelevated") {
     for (const path of localModel.ensureCodexDirs(writableDirs())) console.log(`[изоляция] создана пустая ${path}: иначе песочница открыла бы её на запись`);
   }
-  const instructionsFile = localModel.writeLocalBaseInstructions(codexHome);
+  // Короткий базовый промпт — только урезанной сборке; DeepSeek получает промпт Codex целиком.
+  const instructionsFile = slimProfile ? localModel.writeLocalBaseInstructions(codexHome) : null;
+  if (!slimProfile) mkdirSync(codexHome, { recursive: true });
   const client = new AppServerClient(codexExecutable, workspace, handleCodexNotification,
-    appServerArgs(localModel.localAppServerArgs({ port: gateway.port, contextWindow: gateway.contextWindow, instructionsFile })),
+    appServerArgs(localModel.localAppServerArgs({ port: gateway.port, contextWindow: gateway.contextWindow, instructionsFile, engine: engineCaps.id, profile: engineCaps.toolProfile })),
     { extraEnv: localModel.localAppServerEnv({ codexHome, key: local.key }) });
   appServer = client;
   await client.start();
@@ -873,7 +878,7 @@ async function handleUpdate(update) {
     await sendText(
       chatId,
       say("codex.status", {
-        model: turnModel(), effort: localModel ? "—" : effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: threadId,
+        model: localModel ? `${turnModel()} · ${tr(`codex.status.provider.${engineCaps.id}`)}` : turnModel(), effort: localModel ? "—" : effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: threadId,
         network: tr(networkAccess || sandbox === "danger-full-access" ? "codex.status.network_on" : "codex.status.network_off"),
         busy: tr(activeTurn ? "codex.status.busy" : "codex.status.idle"),
       }),
@@ -2259,6 +2264,9 @@ let lastLoginHelpAt = 0;
 /** Текст об ошибке для человека. Разлогин — инструкция (не чаще раза в 30 минут). */
 function errorForOwner(error) {
   if (error?.localNotice) return serviceText(formatError(error), tr);
+  // Облачный поставщик (DeepSeek) ответил ошибкой — вид её ставит шлюз (liver_cloud_<вид>).
+  const cloudKind = localModel ? cloudErrorKind(formatError(error)) : null;
+  if (cloudKind) return serviceText(tr(`codex.cloud.error.${cloudKind}`), tr);
   if (localModel && isAuthFailure(error)) return say("codex.local.key_renewed");
   if (!isAuthFailure(error)) return say("codex.error", { error: safeErrorForTelegram(error) });
   const now = Date.now();

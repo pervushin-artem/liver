@@ -7,6 +7,13 @@
 // (model-gateway), канал управления (status, reload, issue-key, revoke-key, stop) и здоровье
 // для панели в daemon.json — без ключей и текстов. Ключи: свой ключ шлюза к llama-server
 // (переменной LLAMA_API_KEY, не в командной строке), ключи агентов — отпечатками в agents.json.
+//
+// DeepSeek (раздел deepseek настройки, console-core/deepseek.mjs): второй шлюз в том же демоне,
+// на своём порту, перед облаком. Ключ DeepSeek читает только демон (openDeepseekKey) и держит
+// в памяти; агент на DeepSeek получает свой ключ шлюза, как агент на локальной модели, и только
+// с согласием владельца на этого агента. Расход — в spend.json (токены и оценка в долларах за
+// сутки, по агентам), предел расходов агента в день — отказ шлюза до запроса в облако. Демон
+// работает, если включено хоть одно: локальные модели или DeepSeek.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs";
@@ -16,6 +23,7 @@ import { execFile } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import { costOf, openDeepseekKey, readDeepseekCatalog } from "../deepseek.mjs";
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { detectHardware, effectiveRam, listedDevice, pickDevice } from "../hardware.mjs";
 import { isValidId } from "../ids.mjs";
@@ -25,7 +33,7 @@ import { securePrivateRoots } from "../private-dirs.mjs";
 import { pidAlive, touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
-  BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, ModelServerError, agentsFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
+  BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
   enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
   newControlPipe, tokenFile, verifyEngine,
 } from "./index.mjs";
@@ -82,7 +90,7 @@ function reapLeftovers(env, log) {
  */
 export async function runDaemon({
   env = process.env, hardware = null, detect = detectHardware, engineRunner = env.AGENT_CONSOLE_MODEL_ENGINE_RUNNER,
-  engineOptions = {}, onExitHook = true,
+  engineOptions = {}, onExitHook = true, deepseekKey = () => openDeepseekKey({ env }),
   // Канал управления: на Windows — именованная труба (index.mjs, «канал управления»).
   controlPipe = process.platform === "win32",
 } = {}) {
@@ -92,7 +100,8 @@ export async function runDaemon({
   if (!claimModelServer(env)) return { already: true };
   const log = createLog(env);
   let config = readConfig(env);
-  if (!config?.enabled) {
+  const wanted = (c) => c?.enabled === true || c?.deepseek?.enabled === true;
+  if (!wanted(config)) {
     rmSync(stateFile(env), { force: true });
     log({ event: "disabled" });
     return { disabled: true };
@@ -110,13 +119,19 @@ export async function runDaemon({
   const tokenDigest = digest(controlToken);
   const upstreamKey = newGatewayKey();
 
+  // Отпечатки ключей агентов: id → { sha256, engine } (прежний вид — строка, это local).
   let agentDigests = {};
   const loadAgents = () => {
     const raw = readJson(agentsFile(env), {})?.agents ?? {};
-    agentDigests = Object.fromEntries(Object.entries(raw).filter(([id, sha]) => isValidId(id) && /^[0-9a-f]{64}$/.test(String(sha))));
+    agentDigests = Object.fromEntries(Object.entries(raw)
+      .map(([id, v]) => [id, typeof v === "string" ? { sha256: v, engine: "local" } : { sha256: String(v?.sha256 ?? ""), engine: String(v?.engine ?? "local") }])
+      .filter(([id, v]) => isValidId(id) && /^[0-9a-f]{64}$/.test(v.sha256) && GATEWAY_ENGINES.includes(v.engine)));
   };
   const saveAgents = () => writeFileAtomic(agentsFile(env), JSON.stringify({ agents: agentDigests }));
-  const gatewayAgents = () => Object.fromEntries(Object.entries(agentDigests).map(([id, sha]) => [id, { sha256: sha }]));
+  // Агент на DeepSeek без согласия владельца на него (снято, правлено руками) ключом не входит.
+  const gatewayAgents = (engineId = "local") => Object.fromEntries(Object.entries(agentDigests)
+    .filter(([id, v]) => v.engine === engineId && (engineId !== "deepseek" || Object.hasOwn(config.deepseek?.consents ?? {}, id)))
+    .map(([id, v]) => [id, { sha256: v.sha256 }]));
   loadAgents();
 
   // --- железо и движок ---------------------------------------------------------------------
@@ -168,6 +183,77 @@ export async function runDaemon({
     return { command: file, args: [...pre, ...args], cwd: engine.dir, env: engineEnv(env, upstreamKey), match: engine.serverPath };
   }
 
+  // --- расход DeepSeek ----------------------------------------------------------------------
+  // Сутки — по часам этой машины. Только числа: ни текстов, ни ключей.
+  const today = () => new Date().toLocaleDateString("sv");
+  let spend = readJson(spendFile(env), null);
+  if (!spend || typeof spend !== "object" || typeof spend.agents !== "object" || spend.date !== today()) spend = { date: today(), agents: {} };
+  let spendDirty = false;
+  const rollSpend = () => { if (spend.date !== today()) { spend = { date: today(), agents: {} }; spendDirty = true; } };
+  const saveSpend = () => {
+    if (!spendDirty) return;
+    spendDirty = false;
+    try { writeFileAtomic(spendFile(env), JSON.stringify(spend)); } catch (error) { log({ event: "write_failed", file: "spend", code: error?.code ?? "" }); }
+  };
+  const cloudHooks = {
+    refuse: (agentId) => {
+      rollSpend();
+      const cap = config.deepseek?.dailyCapUsd;
+      return cap && (spend.agents[agentId]?.usd ?? 0) >= cap ? "cap" : null;
+    },
+    onUsage: (agentId, usage) => {
+      rollSpend();
+      const usd = costOf(usage, config.deepseek?.model);
+      const a = spend.agents[agentId] ?? { requests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, usd: 0 };
+      a.requests++;
+      a.inputTokens += usage.input_tokens ?? 0;
+      a.cachedTokens += usage.input_tokens_details?.cached_tokens ?? 0;
+      a.outputTokens += usage.output_tokens ?? 0;
+      a.usd = Math.round((a.usd + usd) * 1e6) / 1e6;
+      spend.agents[agentId] = a;
+      spendDirty = true;
+      saveSpend();
+    },
+  };
+  const spendSummary = () => {
+    rollSpend();
+    const list = Object.values(spend.agents);
+    const sum = (f) => list.reduce((n, a) => n + (Number(a[f]) || 0), 0);
+    return {
+      date: spend.date, usd: Math.round(sum("usd") * 1e6) / 1e6, requests: sum("requests"),
+      inputTokens: sum("inputTokens"), cachedTokens: sum("cachedTokens"), outputTokens: sum("outputTokens"),
+      agents: Object.fromEntries(Object.entries(spend.agents).map(([id, a]) => [id, { usd: a.usd, requests: a.requests }])),
+    };
+  };
+
+  // --- шлюз DeepSeek ------------------------------------------------------------------------
+  let cloud = null;
+  let cloudPort = null;
+  let cloudCheck = null;
+  const readKey = () => { try { const k = deepseekKey(); return typeof k === "string" && k.length >= 32 ? k : null; } catch { return null; } };
+  async function openCloud(preferPort) {
+    const catalog = readDeepseekCatalog();
+    const key = readKey();
+    const make = (port) => createModelGateway({
+      port, upstreamKind: "chat", upstream: config.deepseek.baseUrl ?? catalog.baseUrl, upstreamKey: key, agents: gatewayAgents("deepseek"),
+      model: config.deepseek.model, concurrency: catalog.concurrency, maxOutputTokens: catalog.maxOutputTokens, maxWaiting: 32,
+      cloud: cloudHooks,
+      log: (event) => { if (event.event !== "request" || event.outcome !== "ok") log({ ...event, at: undefined, source: "deepseek" }); },
+    });
+    for (const port of [preferPort, 0]) {
+      if (port == null) continue;
+      const g = make(port);
+      try { await g.listen(); cloud = g; cloudPort = g.port; log({ event: "deepseek_open", key: key !== null }); return; } catch (error) { if (port === 0) throw error; }
+    }
+  }
+  async function closeCloud() {
+    if (!cloud) return;
+    const old = cloud;
+    cloud = null;
+    cloudPort = null;
+    await old.close().catch(() => {});
+  }
+
   // --- шлюз --------------------------------------------------------------------------------
   let gateway = null;
   let gatewayPort = null;
@@ -198,6 +284,7 @@ export async function runDaemon({
   });
   // Прежний порт шлюза — если свободен: мосты помнят адрес, и перезапуск демона их не рвёт.
   await openGateway(Number.isInteger(previous?.gatewayPort) ? previous.gatewayPort : 0);
+  if (config.deepseek?.enabled) await openCloud(Number.isInteger(previous?.deepseekPort) ? previous.deepseekPort : 0);
 
   // --- здоровье ----------------------------------------------------------------------------
   const startedAt = new Date().toISOString();
@@ -205,8 +292,10 @@ export async function runDaemon({
     const g = gateway?.status() ?? {};
     const e = engine.status();
     const errors = [e.lastError, g.lastError ? { kind: g.lastError.kind, at: g.lastError.at } : null].filter(Boolean).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const c = cloud?.status() ?? null;
     return {
-      state: e.state,
+      local: config.enabled === true,
+      state: config.enabled === true ? e.state : "off",
       model: { id: config.modelId, file: config.model, sizeBytes: modelInfo?.size ?? null, verified: modelInfo?.verified ?? null },
       engine: launchInfo ? { build: launchInfo.build, backend: launchInfo.backend, device: launchInfo.device, threads: launchInfo.threads,
         contextSize: launchInfo.contextSize, parallel: launchInfo.parallel, sleepIdleSeconds: launchInfo.sleepIdleSeconds } : null,
@@ -216,6 +305,13 @@ export async function runDaemon({
       counters: { requests: g.requests ?? 0, completed: g.completed ?? 0, failed: g.failed ?? 0, rejected: g.rejected ?? 0, warmupRetries: g.warmupRetries ?? 0, timeouts: g.timeouts ?? 0 },
       lastError: errors[0] ? { kind: errors[0].kind, at: errors[0].at } : null,
       restarts: e.restarts, startedAt, engineStartedAt: e.startedAt, readyAt: e.readyAt, loadMs: e.loadMs,
+      deepseek: c ? {
+        model: c.model, ready: c.upstreamReady, agents: c.agents, running: c.running, waiting: c.waiting,
+        counters: { requests: c.requests, completed: c.completed, failed: c.failed, rejected: c.rejected },
+        tokens: { input: c.inputTokens, cached: c.cachedTokens, output: c.outputTokens },
+        lastError: c.lastError ? { kind: c.lastError.kind, at: c.lastError.at, status: c.lastError.status } : null,
+        check: cloudCheck, spend: spendSummary(), dailyCapUsd: config.deepseek?.dailyCapUsd ?? null,
+      } : null,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -238,34 +334,63 @@ export async function runDaemon({
   async function reload() {
     const next = readConfig(env);
     loadAgents();
-    gateway.setAgents(gatewayAgents());
-    if (!next?.enabled) { shutdown("disabled"); return { stopping: true }; }
+    if (!wanted(next)) { shutdown("disabled"); return { stopping: true }; }
     const changed = (fields) => fields.some((f) => JSON.stringify(next[f]) !== JSON.stringify(config[f]));
-    const engineChanged = changed(ENGINE_FIELDS);
+    const localWas = config.enabled === true;
+    const engineChanged = changed(ENGINE_FIELDS) || localWas !== (next.enabled === true);
     const gatewayChanged = changed(["parallel", "modelId"]);
+    // Модель и адрес — в самом шлюзе; предел расходов и согласия читаются на ходу.
+    const cloudChanged = next.deepseek?.model !== config.deepseek?.model || next.deepseek?.baseUrl !== config.deepseek?.baseUrl;
     config = next;
+    gateway.setAgents(gatewayAgents());
     if (gatewayChanged) { const old = gateway; const port = gatewayPort; await old.close(); await openGateway(port); }
-    if (engineChanged || engine.status().state === "failed") await engine.start();
-    log({ event: "reloaded", engine: engineChanged, gateway: gatewayChanged });
-    return { reloaded: true, restarted: engineChanged };
+    if (next.enabled !== true) { if (localWas) await engine.stop().catch(() => {}); }
+    else if (engineChanged || engine.status().state === "failed") await engine.start();
+    // DeepSeek: выключен — шлюз закрыт; иначе ключ перечитан (владелец мог его сменить).
+    if (!next.deepseek?.enabled) { await closeCloud(); cloudCheck = null; }
+    else if (!cloud || cloudChanged) { const port = cloudPort; await closeCloud(); await openCloud(port); }
+    else { cloud.setUpstreamKey(readKey()); cloud.setAgents(gatewayAgents("deepseek")); }
+    log({ event: "reloaded", engine: engineChanged, gateway: gatewayChanged, deepseek: Boolean(next.deepseek?.enabled) });
+    return { reloaded: true, restarted: engineChanged && next.enabled === true };
   }
   const handlers = {
     status: async () => ({ status: status() }),
     reload,
     "issue-key": async (body) => {
       if (!isValidId(body?.agent)) throw new ModelServerError("bad_agent");
+      const engineId = body?.engine === undefined ? "local" : String(body.engine);
+      if (!GATEWAY_ENGINES.includes(engineId)) throw new ModelServerError("bad_engine");
+      if (engineId === "deepseek") {
+        // Настройку перечитываем: согласие могли дать только что, а reload ещё не пришёл.
+        const fresh = readConfig(env);
+        if (fresh?.deepseek) config = { ...config, deepseek: fresh.deepseek };
+        if (!config.deepseek?.enabled || !cloud) throw new ModelServerError("deepseek_disabled");
+        if (!Object.hasOwn(config.deepseek.consents ?? {}, body.agent)) throw new ModelServerError("deepseek_consent");
+      }
       const key = newGatewayKey();
-      agentDigests[body.agent] = gatewayKeyDigest(key);
+      agentDigests[body.agent] = { sha256: gatewayKeyDigest(key), engine: engineId };
       saveAgents();
       gateway.setAgents(gatewayAgents());
-      log({ event: "key_issued", agent: body.agent });
+      cloud?.setAgents(gatewayAgents("deepseek"));
+      log({ event: "key_issued", agent: body.agent, engine: engineId });
       return { key };
+    },
+    // Проверка ключа DeepSeek запросом баланса (без токенов модели). Ключ перечитывается.
+    "deepseek-check": async () => {
+      if (!cloud) throw new ModelServerError("deepseek_disabled");
+      cloud.setUpstreamKey(readKey());
+      const result = await cloud.checkUpstream();
+      cloudCheck = { at: new Date().toISOString(), ...result };
+      log({ event: "deepseek_check", ok: result.ok, kind: result.kind ?? null });
+      return { check: cloudCheck };
     },
     "revoke-key": async (body) => {
       if (!isValidId(body?.agent)) throw new ModelServerError("bad_agent");
-      const had = delete agentDigests[body.agent];
+      const had = Object.hasOwn(agentDigests, body.agent);
+      delete agentDigests[body.agent];
       saveAgents();
       gateway.setAgents(gatewayAgents());
+      cloud?.setAgents(gatewayAgents("deepseek"));
       log({ event: "key_revoked", agent: body.agent });
       return { revoked: had };
     },
@@ -297,7 +422,7 @@ export async function runDaemon({
   const writeState = () => {
     const current = readJson(stateFile(env), null);
     if (!current || current.pid !== process.pid) return false;   // место занял другой
-    try { writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, ...(pipeName ? { controlPipe: pipeName } : { controlPort }), gatewayPort, status: status() })); }
+    try { writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, ...(pipeName ? { controlPipe: pipeName } : { controlPort }), gatewayPort, deepseekPort: cloudPort, status: status() })); }
     catch (error) { log({ event: "write_failed", file: "state", code: error?.code ?? "" }); touchBeat(stateFile(env)); }
     return true;
   };
@@ -309,7 +434,7 @@ export async function runDaemon({
     if (!writeState()) { log({ event: "place_taken" }); shutdown("taken"); return; }
     // Выключили в настройке (или файл убрали) — демон уходит сам и освобождает память.
     let still = true;
-    try { still = readConfig(env)?.enabled === true; } catch { still = true; }
+    try { still = wanted(readConfig(env)); } catch { still = true; }
     if (!still) { log({ event: "disabled" }); shutdown("disabled"); }
   }, BEAT_MS);
   const exitHook = () => engine.stopNow();
@@ -322,6 +447,8 @@ export async function runDaemon({
       log({ event: "daemon_stop", reason });
       await engine.stop().catch(() => {});
       await gateway?.close().catch(() => {});
+      await closeCloud();
+      saveSpend();
       await new Promise((r) => { control.close(() => r()); control.closeAllConnections?.(); });
       const current = readJson(stateFile(env), null);
       if (current?.pid === process.pid) { rmSync(stateFile(env), { force: true }); rmSync(tokenFile(env), { force: true }); }
@@ -332,8 +459,8 @@ export async function runDaemon({
     return finishing;
   }
 
-  engine.start().catch((error) => log({ event: "start_failed", kind: error?.kind ?? "unknown" }));
-  return { stopped, stop: (reason = "stop") => shutdown(reason), status, get gatewayPort() { return gatewayPort; }, get controlPort() { return controlPort; }, get controlPipe() { return pipeName; }, engine };
+  if (config.enabled === true) engine.start().catch((error) => log({ event: "start_failed", kind: error?.kind ?? "unknown" }));
+  return { stopped, stop: (reason = "stop") => shutdown(reason), status, get gatewayPort() { return gatewayPort; }, get controlPort() { return controlPort; }, get controlPipe() { return pipeName; }, get deepseekPort() { return cloudPort; }, engine };
 }
 
 // Запуск как программы: node console-core/model-server/daemon.mjs

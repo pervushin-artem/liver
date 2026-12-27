@@ -179,6 +179,8 @@ function modelsFor(engine) {
   const source = engineCaps(engine)?.modelSource;
   // «installed» — модель, что стоит на сервере моделей этой машины (одна на машину).
   if (source === "installed") return state.localModels?.models ?? [];
+  // «api» — облачная модель по ключу (DeepSeek): каталог панели console-core/deepseek.json.
+  if (source === "api") return state.deepseek?.models ?? [];
   return source === "cache" ? state.codex.models : state.models;
 }
 
@@ -302,7 +304,8 @@ function navigate(path) { location.hash = `#${path}`; }
 // panel-actions.json.
 let fleet = null;
 
-const kindLabel = (kind) => ({ claude: "Claude", codex: "Codex", secretary: t("kind.secretary") })[kind] ?? (kind === "local" ? t("engine.local") : kind);
+const kindLabel = (kind) => ({ claude: "Claude", codex: "Codex", secretary: t("kind.secretary") })[kind]
+  ?? (engineCaps(kind)?.modelSource === "installed" ? t("engine.local") : engineCaps(kind)?.label ?? kind);
 
 // Где на странице живёт каждое действие пульта. Набор ключей держит тест
 // tests/test-agent-status.mjs РАВЕНСТВОМ с console-core/panel-actions.json:
@@ -1387,7 +1390,7 @@ async function viewAgent(id) {
     field(t("agent.role_short"), h("input", { name: "role", value: agent.role }))),
   h("div", { class: "two" },
     field(codex ? t("agent.model") : t("agent.default_model"), modelSelect(agent.defaultModel, "defaultModel", agent.engine),
-      engineCaps(agent.engine)?.modelServer ? t("local.here") : codex ? "Codex" : t("agent.model_now", { model: modelLabel(agent.model) })),
+      engineCaps(agent.engine)?.modelSource === "api" ? t("deepseek.here") : engineCaps(agent.engine)?.modelServer ? t("local.here") : codex ? "Codex" : t("agent.model_now", { model: modelLabel(agent.model) })),
     field(t("dash.col.project"), projectSelect(agent.project), t("agent.project_hint"))),
   h("div", { class: "field" }, h("label", {}, h("input", { type: "checkbox", name: "enabled", checked: agent.enabled, style: "width:auto;margin-right:8px" }),
     t("agent.enabled"), h("span", { class: "hint" }, ` — ${t("agent.enabled_hint")}`))),
@@ -1798,9 +1801,33 @@ function stepEngine(draw) {
       choice({ selected: wizard.draft.engine === "claude", title: "Claude", note: t("wizard.engine.claude_note"), extra: accountLine("claude", draw), onpick: () => pick("claude") }),
       choice({ selected: wizard.draft.engine === "codex", title: "ChatGPT", note: t("wizard.engine.codex_note"), extra: accountLine("codex", draw), onpick: () => pick("codex") }),
       // Модель этой машины — только при включённом сервере моделей (настройки панели).
-      state.localModels?.enabled && engineCaps("local") ? localChoice(draw, pick) : null),
+      state.localModels?.enabled && engineCaps("local") ? localChoice(draw, pick) : null,
+      // DeepSeek — только когда в настройках сохранён ключ и дано согласие.
+      state.deepseek?.enabled && engineCaps("deepseek") ? deepseekChoice(draw, pick) : null),
     // Не поставлена — подсказка, где её поставить: без подписки тоже можно.
-    !state.localModels?.enabled && engineCaps("local") ? h("p", { class: "wz-note" }, tNodes("wizard.engine.local_setup", { settings: h("a", { href: "#/settings" }, t("nav.settings")) })) : null];
+    !state.localModels?.enabled && engineCaps("local") ? h("p", { class: "wz-note" }, tNodes("wizard.engine.local_setup", { settings: h("a", { href: "#/settings" }, t("nav.settings")) })) : null,
+    !state.deepseek?.enabled && engineCaps("deepseek") ? h("p", { class: "wz-note" }, tNodes("wizard.engine.deepseek_setup", { settings: h("a", { href: "#/settings" }, t("nav.settings")) })) : null];
+}
+
+/** Вариант «DeepSeek»: облако, платно; галочка согласия на этого агента; на Windows — и про чтение файлов. */
+function deepseekChoice(draw, pick) {
+  const d = wizard.draft;
+  const selected = d.engine === "deepseek";
+  const stop = { onclick: (e) => e.stopPropagation(), onkeydown: (e) => e.stopPropagation() };
+  const windows = wizardCtx().localNeedsConsent;
+  return choice({
+    selected, title: "DeepSeek", note: t("wizard.engine.deepseek_note", { model: state.deepseek?.label ?? "" }),
+    onpick: () => pick("deepseek"),
+    extra: selected ? h("div", { class: "wz-local" },
+      h("p", { class: "wz-warn", "data-warn": "cloud" }, t("deepseek.consent.agent_text")),
+      h("label", { class: "wz-consent", ...stop },
+        h("input", { type: "checkbox", name: "cloudConsent", checked: d.cloudConsent === true, onchange: (e) => { d.cloudConsent = e.target.checked; wizard.error = ""; } }),
+        ` ${t("deepseek.consent.agent_box")}`),
+      windows ? h("p", { class: "wz-warn", "data-warn": "windows" }, t("deepseek.windows.wizard")) : null,
+      windows ? h("label", { class: "wz-consent", ...stop },
+        h("input", { type: "checkbox", checked: d.localRisk === true, onchange: (e) => { d.localRisk = e.target.checked; wizard.error = ""; } }),
+        ` ${t("local.windows.consent")}`) : null) : null,
+  });
 }
 
 /** Вариант «Модель на этом компьютере»: что умеет и чего нет; на Windows — предупреждение и галочка. */
@@ -1927,7 +1954,7 @@ function stepReview(draw) {
     h("form", { class: "wz-codex", onchange: (e) => { d.codex = codexFieldValues(new FormData(e.currentTarget)); } }, codexFields({ engine: d.engine }))) : null;
   return [...wzQuestion(t("wizard.review.title"), t("wizard.review.text")),
     h("dl", { class: "sum" },
-      row("engine", d.engine === "codex" ? "ChatGPT (Codex)" : d.engine === "local" ? t("engine.local") : "Claude"),
+      row("engine", d.engine === "codex" ? "ChatGPT (Codex)" : d.engine === "local" ? t("engine.local") : engineCaps(d.engine)?.modelSource === "api" ? t("deepseek.engine_label") : "Claude"),
       row("name", d.purpose + (d.role ? ` — ${d.role}` : "")),
       row("project", project),
       row("bot", bot),
@@ -1956,6 +1983,7 @@ async function createFromWizard(draw) {
     const body = {
       engine: d.engine, project, purpose: d.purpose.trim(), role: d.role.trim(), defaultModel: d.model,
       prompt: d.prompt || undefined, token: d.token, allowedUsers: users, ...(engineCaps(d.engine)?.harness === "codex" ? d.codex : {}),
+      ...(engineCaps(d.engine)?.modelSource === "api" ? { cloudConsent: d.cloudConsent === true } : {}),
     };
     const created = await withCode(() => api("POST", "/api/agents", body));
     await refresh();
@@ -2299,6 +2327,76 @@ async function localModelsCard() {
   return card;
 }
 
+// DeepSeek: облачная модель по ключу. Ключ — поле только для записи: страница его не видит и
+// назад не получает; хранит его панель как токен бота, читает — только сервер моделей.
+const money = (usd) => `$${(Number(usd) || 0).toFixed(usd > 0 && usd < 0.01 ? 4 : 2)}`;
+function deepseekCard() {
+  const card = h("div", { class: "card ds-card", "data-card": "deepseek" });
+  let consent = false;
+  const call = async (method, path, body, button) => {
+    if (button) button.disabled = true;
+    try { const v = await withCode(() => api(method, path, body)); paint(v); return v; } catch (error) { toast(error.message, true); if (button) button.disabled = false; return null; }
+  };
+  const paint = (v) => {
+    const parts = [h("h2", {}, t("deepseek.title")), h("p", { class: "muted" }, t("deepseek.text"))];
+    if (!v) { card.replaceChildren(...parts, h("p", { role: "status" }, t("deepseek.loading"))); return; }
+    if (v.failed) { card.replaceChildren(...parts, h("p", { class: "callout danger", role: "alert" }, v.failed)); return; }
+    const model = v.catalog.models.find((m) => m.id === v.model) ?? v.catalog.models[0];
+    const price = model?.pricePer1M?.offPeak;
+    if (price) parts.push(h("p", { class: "muted", "data-ds": "price" }, t("deepseek.price", {
+      model: model.label, miss: money(price.inputCacheMiss), hit: money(price.inputCacheHit), out: money(price.output), date: v.catalog.checkedAt,
+    }), " ", h("a", { href: v.catalog.source, target: "_blank", rel: "noopener noreferrer" }, t("deepseek.price_source"))));
+    parts.push(h("div", { class: "callout danger", "data-ds": "consent-text" }, h("strong", {}, t("deepseek.consent.title")), t("deepseek.consent.text")));
+
+    // Ключ: только записать, заменить или убрать — назад он не показывается.
+    const keyInput = h("input", { type: "password", name: "deepseekKey", autocomplete: "off", spellcheck: "false", placeholder: v.keySaved ? t("deepseek.key.placeholder_set") : "sk-…" });
+    parts.push(h("form", { class: "inline", "data-ds": "key", onsubmit: async (e) => {
+      e.preventDefault();
+      const value = keyInput.value;
+      keyInput.value = "";
+      if (await call("POST", "/api/deepseek/key", { key: value }, e.target.querySelector("button"))) toast(t("deepseek.key.saved"));
+    } }, keyInput, h("button", {}, v.keySaved ? t("deepseek.key.replace") : t("deepseek.key.save"))));
+    parts.push(h("p", { class: "muted" }, v.keySaved ? t("deepseek.key.is_saved") : t("deepseek.key.none")));
+
+    if (v.keySaved && !v.enabled) {
+      const go = h("button", { type: "button", class: "primary", "data-act": "enable", disabled: !consent, onclick: (e) => call("POST", "/api/deepseek/enable", { consent: true }, e.currentTarget) }, t("deepseek.enable"));
+      parts.push(h("label", { class: "wz-consent" }, h("input", { type: "checkbox", name: "deepseekConsent", checked: consent, onchange: (e) => { consent = e.target.checked; go.disabled = !consent; } }), ` ${t("deepseek.consent.box")}`),
+        h("div", { class: "actions" }, go));
+    }
+    if (v.enabled) {
+      const st = v.status;
+      const check = st?.check;
+      const mode = !v.running ? t("deepseek.state.starting") : st?.ready === false ? t("deepseek.state.error") : t("deepseek.state.on");
+      parts.push(h("p", { "data-ds": "state" }, h("strong", {}, t("deepseek.state.label")), " ", mode,
+        st?.lastError?.kind?.startsWith("cloud_") ? ` · ${t(`codex.cloud.error.${st.lastError.kind.slice(6)}`)}` : ""));
+      if (check) parts.push(h("p", { "data-ds": "check" }, check.ok
+        ? t(check.available ? "deepseek.check.ok" : "deepseek.check.ok_empty", { balance: (check.balances ?? []).map((b) => `${b.total} ${b.currency}`).join(", ") || "—" })
+        : t(`codex.cloud.error.${check.kind}`)));
+      const spend = st?.spend;
+      parts.push(h("p", { "data-ds": "spend" }, t("deepseek.spend", { usd: money(spend?.usd ?? 0), requests: spend?.requests ?? 0, agents: v.agents })));
+      const capInput = h("input", { type: "number", min: "0.01", step: "0.01", name: "dailyCapUsd", value: v.dailyCapUsd ?? "", placeholder: t("deepseek.cap.none"), style: "max-width: 160px" });
+      parts.push(field(t("deepseek.cap.label"), h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); call("PUT", "/api/deepseek/cap", { dailyCapUsd: capInput.value === "" ? null : Number(capInput.value) }, e.target.querySelector("button")).then((r) => r && toast(t("deepseek.cap.saved"))); } },
+        capInput, h("button", {}, t("common.save")))));
+      const select = h("select", { name: "deepseekModel", onchange: (e) => call("PUT", "/api/deepseek/model", { model: e.target.value }) },
+        v.catalog.models.map((m) => h("option", { value: m.id, selected: m.id === v.model }, m.label)));
+      parts.push(field(t("deepseek.model"), select, t("deepseek.model_hint")));
+    }
+    // Одна строка кнопок: проверка и выключение — у включённого, удаление ключа — у сохранённого.
+    const buttons = [];
+    if (v.enabled) buttons.push(
+      h("button", { type: "button", "data-act": "check", onclick: (e) => call("POST", "/api/deepseek/check", {}, e.currentTarget) }, t("deepseek.check.button")),
+      h("button", { type: "button", "data-act": "disable", onclick: (e) => { if (confirm(t("deepseek.disable_confirm", { count: v.agents }))) call("POST", "/api/deepseek/disable", {}, e.currentTarget); } }, t("deepseek.disable")));
+    if (v.keySaved) buttons.push(h("button", { type: "button", class: "danger", "data-act": "remove", onclick: (e) => {
+      if (confirm(t("deepseek.remove_confirm", { count: v.agents }))) call("POST", "/api/deepseek/remove", {}, e.currentTarget);
+    } }, t("deepseek.remove")));
+    if (buttons.length) parts.push(h("div", { class: "actions" }, ...buttons));
+    card.replaceChildren(...parts);
+  };
+  paint(null);
+  api("GET", "/api/deepseek").then(paint).catch((error) => paint({ failed: error.message }));
+  return card;
+}
+
 async function viewSettings() {
   const sup = fleet?.supervisor;
   const terminals = await api("GET", "/api/terminals").catch(() => null);
@@ -2354,6 +2452,7 @@ async function viewSettings() {
 
   cards.push(await voiceCard());
   cards.push(await localModelsCard());
+  cards.push(deepseekCard());
 
   if (sup?.running) {
     const sleepOn = fleet.sleepEnabled === true;

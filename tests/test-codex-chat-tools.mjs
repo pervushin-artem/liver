@@ -121,22 +121,24 @@ const CODE = {
   // Агент на локальной модели: тот же мост, но урезанный набор (SLIM_PANEL_TOOLS) — для слабой модели.
   local: source("codex-bridge/local-model.mjs"),
 };
+// DeepSeek: тот же мост и полный набор инструментов (toolProfile "full"), что у Codex.
+CODE.deepseek = CODE.codex;
 const SLIM = { missing: "урезанный набор слабой модели (local-model.mjs, SLIM_PANEL_TOOLS)" };
 const FEATURES = {
-  "файл в чат": { claude: /name: "reply"/, codex: /name: "TelegramFileReply"/, local: /"TelegramFileReply"/ },
-  "альбом": { claude: /files/, codex: /name: "TelegramAlbumReply"/, local: SLIM },
-  "кружок": { claude: /"note"/, codex: /videoNote/, local: SLIM },
+  "файл в чат": { claude: /name: "reply"/, codex: /name: "TelegramFileReply"/, local: /"TelegramFileReply"/, deepseek: /name: "TelegramFileReply"/ },
+  "альбом": { claude: /files/, codex: /name: "TelegramAlbumReply"/, local: SLIM, deepseek: /name: "TelegramAlbumReply"/ },
+  "кружок": { claude: /"note"/, codex: /videoNote/, local: SLIM, deepseek: /videoNote/ },
   // Квадрат 0:00 переотправляется: роутер — sendVideoChecked, плагин — та же логика в правке video v6.
-  "ролик плеером в чате": { claude: /sendVideoChecked[\s\S]*video v6|video v6[\s\S]*sendVideoChecked/, codex: /sendVideoChecked/, local: SLIM },
-  "переписка чата": { claude: /name: "chat_history"/, codex: /name: "TelegramChatHistory"/, local: SLIM },
-  "реакция": { claude: /name: "react"/, codex: /name: "TelegramReact"/, local: SLIM },
-  "правка сообщения": { claude: /name: "edit_message"/, codex: /name: "TelegramEditMessage"/, local: SLIM },
-  "PDF": { claude: /name: "make_pdf"/, codex: /name: "MakePdf"/, local: SLIM },
-  "опрос": { claude: /name: "send_poll"[\s\S]*name: 'send_poll'|name: 'send_poll'[\s\S]*name: "send_poll"/, codex: /name: "TelegramPoll"/, local: SLIM },
-  "письмо коллеге": { claude: /send --to/, codex: /name: "AgentMessage"/, local: /"AgentMessage"/ },
-  "свои таймеры": { claude: /TIMER_COMMAND/, codex: /name: "PanelTimers"/, local: /"PanelTimers"/ },
-  "управление компьютером": { claude: /name: "computer_screenshot"/, codex: /computerTools\.tools/, local: SLIM },
-  "отдельный разговор на чат и группы": { claude: /CHAT_SESSION_SECRET/, codex: { missing: "следующий шаг" }, local: { missing: "следующий шаг" } },
+  "ролик плеером в чате": { claude: /sendVideoChecked[\s\S]*video v6|video v6[\s\S]*sendVideoChecked/, codex: /sendVideoChecked/, local: SLIM, deepseek: /sendVideoChecked/ },
+  "переписка чата": { claude: /name: "chat_history"/, codex: /name: "TelegramChatHistory"/, local: SLIM, deepseek: /name: "TelegramChatHistory"/ },
+  "реакция": { claude: /name: "react"/, codex: /name: "TelegramReact"/, local: SLIM, deepseek: /name: "TelegramReact"/ },
+  "правка сообщения": { claude: /name: "edit_message"/, codex: /name: "TelegramEditMessage"/, local: SLIM, deepseek: /name: "TelegramEditMessage"/ },
+  "PDF": { claude: /name: "make_pdf"/, codex: /name: "MakePdf"/, local: SLIM, deepseek: /name: "MakePdf"/ },
+  "опрос": { claude: /name: "send_poll"[\s\S]*name: 'send_poll'|name: 'send_poll'[\s\S]*name: "send_poll"/, codex: /name: "TelegramPoll"/, local: SLIM, deepseek: /name: "TelegramPoll"/ },
+  "письмо коллеге": { claude: /send --to/, codex: /name: "AgentMessage"/, local: /"AgentMessage"/, deepseek: /name: "AgentMessage"/ },
+  "свои таймеры": { claude: /TIMER_COMMAND/, codex: /name: "PanelTimers"/, local: /"PanelTimers"/, deepseek: /name: "PanelTimers"/ },
+  "управление компьютером": { claude: /name: "computer_screenshot"/, codex: /computerTools\.tools/, local: SLIM, deepseek: { missing: "облачная модель: снимки экрана ушли бы в облако, а картинок модель не видит" } },
+  "отдельный разговор на чат и группы": { claude: /CHAT_SESSION_SECRET/, codex: { missing: "следующий шаг" }, local: { missing: "следующий шаг" }, deepseek: { missing: "следующий шаг" } },
 };
 
 test("возможности движков: у каждого есть или названа недостающей", () => {

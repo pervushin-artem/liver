@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "checkedAt": "2026-12-27",
+  "sources": [
+    "https://api-docs.deepseek.com/quick_start/pricing",
+    "https://api-docs.deepseek.com/api/create-chat-completion",
+    "https://api-docs.deepseek.com/guides/thinking_mode",
+    "https://api-docs.deepseek.com/quick_start/error_codes",
+    "https://api-docs.deepseek.com/api/get-user-balance"
+  ],
+  "baseUrl": "https://api.deepseek.com",
+  "defaultModel": "deepseek-flash",
+  "contextWindow": 131072,
+  "maxOutputTokens": 8192,
+  "concurrency": 4,
+  "currency": "USD",
+  "peak": { "days": [1, 2, 3, 4, 5], "hoursUtc": [[1, 4], [6, 10]] },
+  "models": [
+    {
+      "id": "deepseek-flash",
+      "label": "DeepSeek Flash",
+      "contextTokens": 1000000,
+      "pricePer1M": {
+        "peak": { "inputCacheHit": 0.006, "inputCacheMiss": 0.3, "output": 1.2 },
+        "offPeak": { "inputCacheHit": 0.003, "inputCacheMiss": 0.15, "output": 0.6 }
+      }
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "label": "DeepSeek V4 Pro",
+      "contextTokens": 1000000,
+      "pricePer1M": {
+        "peak": { "inputCacheHit": 0.044, "inputCacheMiss": 1.32, "output": 3.96 },
+        "offPeak": { "inputCacheHit": 0.022, "inputCacheMiss": 0.66, "output": 1.98 }
+      }
+    }
+  ]
+}

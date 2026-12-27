@@ -51,7 +51,9 @@
   // Модель этой машины: «Qwen3.5 9B · на этом компьютере», без названия движка.
   const capital = (text) => String(text).charAt(0).toUpperCase() + String(text).slice(1);
   const local = (agent) => engineCaps(agent.engine)?.modelServer === true;
-  const modelText = (row) => (local(row.registry) ? `${modelLabel(row.model, row.registry.engine)} · ${t("local.here")}` : `${kindLabel(row.registry.engine)} ${row.model || ""}`.trim());
+  const modelText = (row) => (local(row.registry)
+    ? `${modelLabel(row.model, row.registry.engine)} · ${t(engineCaps(row.registry.engine)?.modelSource === "api" ? "deepseek.here" : "local.here")}`
+    : `${kindLabel(row.registry.engine)} ${row.model || ""}`.trim());
 
   // --- что открыто -----------------------------------------------------------------------
   /** Единственный вход выбора: агент (и чат) из app.js; на других страницах — пустой выбор. */

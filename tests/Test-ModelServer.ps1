@@ -42,6 +42,14 @@ try {
     Assert-Equal 'агентская переменная восстановлена' $env:AGENT_CONSOLE_AGENT_ID 'helper'
     $env:AGENT_CONSOLE_AGENT_ID = $null
 
+    # Включён только DeepSeek (его шлюз — в том же демоне): node зовётся и без локальной модели.
+    [IO.File]::WriteAllText((Join-Path $dir 'config.json'), '{"enabled": false, "deepseek": {"enabled": true, "consentAt": "2026-12-27T00:00:00Z"}}', (New-Object Text.UTF8Encoding $false))
+    $script:nodeCalls = 0
+    function node { $script:nodeCalls++; [IO.File]::WriteAllText([string]$args[3], '{"result":"started"}', (New-Object Text.UTF8Encoding $false)) }
+    Assert-Equal 'включён DeepSeek — ядро зовётся' (Invoke-ModelServerEnsure) 'started'
+    Assert-Equal 'node вызван один раз' $script:nodeCalls 1
+    Remove-Item Function:\node
+
     Write-Host 'Связка в launch-all.ps1:' -ForegroundColor Cyan
     $tokens = $null; $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$parseErrors)

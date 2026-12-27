@@ -41,6 +41,26 @@ const DECRYPT = [
   "[Console]::Out.Write((New-Object Net.NetworkCredential('', $secure)).Password)",
 ].join("; ");
 
+/**
+ * Зашифровать строку DPAPI текущей учётной записи (Windows). Значение — через stdin. → hex
+ * или null (не вышло). Им же шифруется ключ облачного поставщика (console-core/deepseek.mjs).
+ */
+export function dpapiProtect(value, { powershell = windowsProgram("powershell.exe"), env = process.env } = {}) {
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", ENCRYPT], {
+    input: String(value), encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
+  });
+  const encrypted = String(result.stdout ?? "").trim();
+  return result.status === 0 && /^[0-9a-f]{16,}$/i.test(encrypted) ? encrypted : null;
+}
+
+/** Расшифровать то, что дал dpapiProtect. → строка или "" (не вышло). */
+export function dpapiUnprotect(encrypted, { powershell = windowsProgram("powershell.exe"), env = process.env } = {}) {
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", DECRYPT], {
+    input: String(encrypted).trim(), encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
+  });
+  return result.status === 0 ? String(result.stdout ?? "").trim() : "";
+}
+
 export function codexTokenPath(stateDir, { env = process.env, platform = process.platform } = {}) {
   if (platform === "win32") return join(stateDir, "token.dpapi");
   const id = basename(resolve(stateDir));
@@ -83,11 +103,8 @@ export function hasCodexToken(stateDir, { env = process.env, platform = process.
 export function openCodexToken(stateDir, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
   if (platform !== "win32") return readCodexToken(stateDir, { env, platform });
   if (!hasCodexToken(stateDir, { env, platform })) return "";
-  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", DECRYPT], {
-    input: readFileSync(codexTokenPath(stateDir, { env, platform }), "ascii").trim(), encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
-  });
-  const token = String(result.stdout ?? "").trim();
-  return result.status === 0 && isPlausibleBotToken(token) ? token : "";
+  const token = dpapiUnprotect(readFileSync(codexTokenPath(stateDir, { env, platform }), "ascii"), { powershell, env });
+  return isPlausibleBotToken(token) ? token : "";
 }
 
 /** Записать токен (на Windows — зашифровав). powershell — для проверок (подмена исполняемого). */
@@ -102,13 +119,8 @@ export function writeCodexToken(stateDir, token, { powershell = windowsProgram("
   }
   // Окружение без PSModulePath: из-под pwsh иначе не грузится модуль с ConvertTo-SecureString
   // (console-core/winps.mjs). stderr не показывается: в нём мог бы оказаться сам токен.
-  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", ENCRYPT], {
-    input: value, encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
-  });
-  const encrypted = String(result.stdout ?? "").trim();
-  if (result.status !== 0 || !/^[0-9a-f]{16,}$/i.test(encrypted)) {
-    throw new TextError("registry.token.dpapi_failed");
-  }
+  const encrypted = dpapiProtect(value, { powershell, env });
+  if (!encrypted) throw new TextError("registry.token.dpapi_failed");
   writeFileAtomic(codexTokenPath(stateDir, { env, platform }), `${encrypted}\n`);
   return { tokenSet: true };
 }

@@ -37,7 +37,8 @@ import { configPath, stateDirOf } from "./paths.mjs";
 import { MAIL_TIMER_ID, adapters, requestStart } from "./timers.mjs";
 import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-status.mjs";
 import { ownerChatOf } from "./agent-mail-copy.mjs";
-import { localAgentModel } from "./provision.mjs";
+import { gatewayAgentModel } from "./provision.mjs";
+import { forgetDeepseekAgent, recordDeepseekConsent } from "./deepseek.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 /** Вид агента в 2FA и в командах панели (таблица движков, engines.mjs). */
@@ -156,12 +157,13 @@ export function handoverText({ from, to, recent, schedules, owner = "" }) {
  * Перенести остановленного агента на другой движок. Живой — отказ: перенос из-под
  * работающего бота разорвал бы ему файлы. → { agent, stateDir, approval, handover }
  */
-export function switchAgentEngine(id, engine, { model, codex, env = process.env, path = configPath(env), now = new Date(), alive = agentAlive, writeToken = writeCodexToken, readToken = botToken, platform = process.platform } = {}) {
+export function switchAgentEngine(id, engine, { model, codex, consent = false, env = process.env, path = configPath(env), now = new Date(), alive = agentAlive, writeToken = writeCodexToken, readToken = botToken, platform = process.platform } = {}) {
   const config = loadConfig(path);
   if (!config) throw new TextError("registry.provision.no_registry");
   const before = config.agents.find((a) => a.id === id);
   if (!before) throw new TextError("registry.agent.missing", { id });
-  if (knownEngine(engine)?.modelServer) model = localAgentModel(model, env);
+  // На DeepSeek — только с галочкой согласия на этого агента (никогда молча).
+  if (knownEngine(engine)?.modelServer) model = gatewayAgentModel(engine, model, { env, consent });
   const after = switchedRecord(before, engine, { model, codex });
   const from = stateDirOf(before, env);
   const to = stateDirOf(after, env);
@@ -214,6 +216,9 @@ export function switchAgentEngine(id, engine, { model, codex, env = process.env,
   }
   const saved = saveConfig(normalizeConfig({ ...config, agents: config.agents.map((a) => (a.id === id ? after : a)) }), path);
   const agent = saved.agents.find((a) => a.id === id);
+  // Согласие на DeepSeek — у агента на нём; ушёл с него — ключ шлюза ему больше не выдаётся.
+  if (engineOf(engine).modelSource === "api") recordDeepseekConsent(id, { env, now });
+  else forgetDeepseekAgent(id, { env });
 
   let approval = enrolled ? "needed" : "off";
   if (wasApproved) {
@@ -267,12 +272,12 @@ async function waitStopped(stateDir, engine, { alive, timeoutMs, stepMs = 500 })
  * Целиком, как просит человек: остановить, если работает, перенести, вернуть включённым и
  * разбудить письмом. Агент, выключенный владельцем, остаётся выключенным: письмо ждёт его.
  */
-export async function changeEngine(id, engine, { model, codex, env = process.env, path = configPath(env), now = new Date(), alive = agentAlive, stopTimeoutMs = 60_000, ...rest } = {}) {
+export async function changeEngine(id, engine, { model, codex, consent = false, env = process.env, path = configPath(env), now = new Date(), alive = agentAlive, stopTimeoutMs = 60_000, ...rest } = {}) {
   const config = loadConfig(path);
   const before = config?.agents.find((a) => a.id === id);
   if (!before) throw new TextError("registry.agent.missing", { id });
   // На модель этой машины — только при включённом сервере моделей, и модель — его.
-  if (knownEngine(engine)?.modelServer) model = localAgentModel(model, env);
+  if (knownEngine(engine)?.modelServer) model = gatewayAgentModel(engine, model, { env, consent });
   switchedRecord(before, engine, { model, codex }); // отказ до остановки
   const dir = stateDirOf(before, env);
   if (alive(dir, before.engine)) {
@@ -281,7 +286,7 @@ export async function changeEngine(id, engine, { model, codex, env = process.env
     await waitForCommandResult(env, command, { timeoutMs: 10_000 });
     if (!(await waitStopped(dir, before.engine, { alive, timeoutMs: stopTimeoutMs }))) throw new TextError("registry.engine.alive", { id });
   }
-  const result = switchAgentEngine(id, engine, { model, codex, env, path, now, alive, ...rest });
+  const result = switchAgentEngine(id, engine, { model, codex, consent, env, path, now, alive, ...rest });
   if (result.enabled) {
     const restored = loadConfig(path);
     saveConfig(normalizeConfig({ ...restored, agents: restored.agents.map((a) => (a.id === id ? { ...a, enabled: true } : a)) }), path);

@@ -10,6 +10,10 @@
 // (LIVER_LOCAL_KEY, его называет env_key провайдера): не в командной строке, не в файлах, не в
 // журнале. Командам модели его не видно — shell_environment_policy моста (child-env.mjs) его
 // не пропускает.
+//
+// Агент на DeepSeek (движок deepseek) идёт тем же путём: шлюз — свой, в том же сервере моделей
+// (порт deepseekPort), ключ шлюза — свой на агента; ключа DeepSeek мост не видит. Отличия —
+// полный набор инструментов и правил моста (toolProfile "full"), своё имя провайдера и окно.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -17,6 +21,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CODEX_PROVIDER_LIMITS, modelServerStatus, readConfig } from "../console-core/model-server/index.mjs";
+import { readDeepseekCatalog } from "../console-core/deepseek.mjs";
 import { TURN_CLASS_PATH } from "../console-core/model-gateway/index.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -24,6 +29,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** Имя провайдера в `-c model_providers.<имя>` и переменная его ключа. */
 export const LOCAL_PROVIDER = "liver_local";
 export const LOCAL_KEY_ENV = "LIVER_LOCAL_KEY";
+/** Провайдер Codex по движку агента: имя в `-c model_providers.<имя>` и подпись. */
+export const PROVIDERS = Object.freeze({
+  local: Object.freeze({ id: LOCAL_PROVIDER, name: "Liver local model" }),
+  deepseek: Object.freeze({ id: "liver_deepseek", name: "Liver DeepSeek" }),
+});
 
 /**
  * Функции Codex, которые урезанная сборка выключает (спайк 2, «slim»): их инструменты и
@@ -34,6 +44,13 @@ export const LOCAL_FEATURES_OFF = Object.freeze([
   "goals", "view_image", "apps", "image_generation", "plugins", "tool_suggest", "computer_use", "browser_use",
   "sleep_tool", "hooks", "multi_agent",
 ]);
+
+/**
+ * Функции Codex, которые агенту на облачной модели (полный набор инструментов) выключены: у
+ * DeepSeek нет генерации картинок и управления компьютером через Codex, а картинки модели шлюз
+ * заменяет пометкой; подагенты умножили бы расход денег.
+ */
+export const CLOUD_FEATURES_OFF = Object.freeze(["view_image", "image_generation", "computer_use", "browser_use", "multi_agent"]);
 
 /** Инструменты панели урезанной сборки: файл в Telegram, письмо агенту, таймеры (спайк 2). */
 export const SLIM_PANEL_TOOLS = Object.freeze(["TelegramFileReply", "AgentMessage", "PanelTimers"]);
@@ -46,8 +63,17 @@ export const AUTO_COMPACT_SHARE = 0.6;
  * { ok: false, reason: "disabled" | "config" | "not_running" }. Только файлы демона: ни сети,
  * ни ключа.
  */
-export function readLocalGateway(env = process.env) {
+export function readLocalGateway(env = process.env, engine = "local") {
   const status = modelServerStatus(env);
+  if (engine === "deepseek") {
+    if (!status.deepseek?.enabled) return { ok: false, reason: status.configError ? "config" : "deepseek_disabled" };
+    if (!status.running || !Number.isInteger(status.deepseek.gatewayPort) || status.deepseek.gatewayPort <= 0) return { ok: false, reason: "not_running" };
+    const catalog = readDeepseekCatalog();
+    return {
+      ok: true, port: status.deepseek.gatewayPort, modelId: String(readConfig(env)?.deepseek?.model || catalog.defaultModel),
+      contextWindow: catalog.contextWindow, backend: "cloud",
+    };
+  }
   if (!status.enabled) return { ok: false, reason: status.configError ? "config" : "disabled" };
   if (!status.running || !Number.isInteger(status.gatewayPort) || status.gatewayPort <= 0) return { ok: false, reason: "not_running" };
   const config = readConfig(env) ?? {};
@@ -72,12 +98,14 @@ const tomlString = (value) => JSON.stringify(String(value));
  * Аргументы `codex app-server` для агента на локальной модели — ключами `-c`, как
  * commandEnvArgs: общий config.toml не трогается. Ключа здесь нет — он в окружении.
  */
-export function localAppServerArgs({ port, contextWindow = 32_768, instructionsFile, platform = process.platform }) {
+export function localAppServerArgs({ port, contextWindow = 32_768, instructionsFile, platform = process.platform, engine = "local", profile = "slim" }) {
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) throw new Error("порт шлюза моделей неизвестен");
-  const p = `model_providers.${LOCAL_PROVIDER}`;
+  const provider = PROVIDERS[engine];
+  if (!provider) throw new Error(`движок ${engine} не за шлюзом моделей`);
+  const p = `model_providers.${provider.id}`;
   const values = [
-    `model_provider=${tomlString(LOCAL_PROVIDER)}`,
-    `${p}.name=${tomlString("Liver local model")}`,
+    `model_provider=${tomlString(provider.id)}`,
+    `${p}.name=${tomlString(provider.name)}`,
     `${p}.base_url=${tomlString(`http://127.0.0.1:${port}/v1`)}`,
     `${p}.wire_api="responses"`,
     `${p}.env_key=${tomlString(LOCAL_KEY_ENV)}`,
@@ -91,7 +119,7 @@ export function localAppServerArgs({ port, contextWindow = 32_768, instructionsF
     ...(instructionsFile ? [`model_instructions_file=${tomlString(instructionsFile)}`] : []),
     'web_search="disabled"',
     "check_for_update_on_startup=false",
-    ...LOCAL_FEATURES_OFF.map((name) => `features.${name}=false`),
+    ...(profile === "slim" ? LOCAL_FEATURES_OFF : CLOUD_FEATURES_OFF).map((name) => `features.${name}=false`),
     // ОБЯЗАТЕЛЬНО на Windows (спайк 2): без бэкенда песочницы команды модели отклоняются, а
     // command/exec моста идёт вовсе без песочницы. Elevated (UAC) агенту не даётся: эта
     // песочница закрывает запись, чтение — нет (docs/БЕЗОПАСНОСТЬ.md).

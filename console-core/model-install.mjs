@@ -424,6 +424,11 @@ export async function disableModelServer({ env = process.env, server = defaultSe
   const config = readJson(file, null);
   const was = config?.enabled === true;
   if (was) writeFileAtomic(file, `${JSON.stringify({ ...config, enabled: false }, null, 2)}\n`);
+  // DeepSeek живёт в том же демоне: при нём демон только выгружает движок (reload), а не уходит.
+  if (config?.deepseek?.enabled === true && (server.alive ? server.alive(env) : readModelServer(env).alive)) {
+    try { await server.reload(env); } catch { /* ответит при следующей проверке */ }
+    return was;
+  }
   try { await server.stop(env); } catch { /* не работал */ }
   return was;
 }

@@ -46,6 +46,8 @@ export const engineFile = (env = process.env) => join(modelServerDir(env), "engi
 export const modelCheckFile = (env = process.env) => join(modelServerDir(env), "model-check.json");
 export const logFile = (env = process.env) => join(modelServerDir(env), "daemon.log");
 export const lockFile = (env = process.env) => join(modelServerDir(env), "claim.lock");
+/** Расход DeepSeek за сутки по агентам (токены, оценка в долларах) — пишет демон. */
+export const spendFile = (env = process.env) => join(modelServerDir(env), "spend.json");
 export const enginesRoot = (env = process.env) => runtimeDir("llama", env);
 export const modelsRoot = (env = process.env, config = null) => (config?.modelsDir ? resolve(config.modelsDir) : runtimeDir("models", env));
 
@@ -69,6 +71,33 @@ const DEVICE_RE = /^(none|[A-Za-z]+\d+)$/;
 const intIn = (value, min, max, fallback) => (Number.isInteger(value) && value >= min && value <= max ? value : fallback);
 
 /**
+ * Раздел "deepseek" настройки (облачная модель по ключу, console-core/deepseek.mjs): включён ли
+ * (владелец сохранил ключ и дал согласие), модель, согласия на агентов, предел расходов в день.
+ * baseUrl — только https://api.deepseek.com или loopback http (поддельный сервер проверок).
+ */
+export function deepseekConfig(raw) {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const consents = r.consents && typeof r.consents === "object" && !Array.isArray(r.consents)
+    ? Object.fromEntries(Object.entries(r.consents).filter(([id, at]) => isValidId(id) && typeof at === "string")) : {};
+  let baseUrl = null;
+  if (typeof r.baseUrl === "string") {
+    try {
+      const url = new URL(r.baseUrl);
+      if ((url.protocol === "https:" && url.hostname === "api.deepseek.com") || (url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname))) baseUrl = url.href.replace(/\/$/, "");
+    } catch { baseUrl = null; }
+  }
+  return {
+    enabled: r.enabled === true && typeof r.consentAt === "string",
+    consentAt: typeof r.consentAt === "string" ? r.consentAt : null,
+    consentVersion: Number.isInteger(r.consentVersion) ? r.consentVersion : null,
+    model: typeof r.model === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(r.model) ? r.model : "deepseek-flash",
+    dailyCapUsd: Number.isFinite(r.dailyCapUsd) && r.dailyCapUsd > 0 ? r.dailyCapUsd : null,
+    consents,
+    baseUrl,
+  };
+}
+
+/**
  * Настройка сервера моделей или null (файла нет). Что пишет установщик (model-install.mjs) — docs/КОНФИГУРАЦИЯ.md.
  * Битый файл — {enabled:false, error}: лучше не поднять сервер, чем поднять не тот.
  */
@@ -76,7 +105,7 @@ export function readConfig(env = process.env) {
   const file = configFile(env);
   if (!existsSync(file)) return null;
   const raw = readJson(file, undefined);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { enabled: false, error: "config" };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { enabled: false, error: "config", deepseek: deepseekConfig(null) };
   const name = (v) => (typeof v === "string" && NAME_RE.test(v) && !v.includes("..") ? v : null);
   const config = {
     enabled: raw.enabled === true,
@@ -92,6 +121,7 @@ export function readConfig(env = process.env) {
     device: typeof raw.device === "string" && DEVICE_RE.test(raw.device) ? raw.device : null,
     sleepIdleSeconds: raw.sleepIdleSeconds === -1 ? -1 : intIn(raw.sleepIdleSeconds, 30, 86_400, null),
     cacheRamMiB: intIn(raw.cacheRamMiB, 0, 1_048_576, null),
+    deepseek: deepseekConfig(raw.deepseek),
   };
   if (config.enabled && (!config.engine || !config.model || !config.template)) return { ...config, enabled: false, error: "config" };
   if (!config.modelId && config.model) config.modelId = config.model.replace(/\.gguf$/i, "").toLowerCase();
@@ -102,6 +132,13 @@ export function readConfig(env = process.env) {
 export function localModelsEnabled(env = process.env) {
   try { statSync(configFile(env)); } catch { return false; }
   return readConfig(env)?.enabled === true;
+}
+
+/** Нужен ли демон: включены локальные модели или DeepSeek (его шлюз живёт в том же демоне). */
+export function modelServerWanted(env = process.env) {
+  try { statSync(configFile(env)); } catch { return false; }
+  const config = readConfig(env);
+  return config?.enabled === true || config?.deepseek?.enabled === true;
 }
 
 // --- движок -------------------------------------------------------------------------------
@@ -226,7 +263,7 @@ export function readModelServer(env = process.env) {
  * дерево своих процессов, а сервер моделей общий. Возвращает disabled | running | started.
  */
 export function ensureModelServer(env = process.env, { spawnImpl = spawn } = {}) {
-  if (!localModelsEnabled(env)) return "disabled";
+  if (!modelServerWanted(env)) return "disabled";
   if (readModelServer(env).alive) return "running";
   const child = spawnImpl(process.execPath, [DAEMON_SCRIPT], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
   child.once?.("error", (error) => console.error(`сервер моделей не запущен: ${error.message}`));
@@ -285,7 +322,7 @@ export function withLock(env, fn, { timeoutMs = 10_000 } = {}) {
 // умолчанию, их нет — подключение из песочницы получает EPERM (исполнением, Codex 0.179,
 // tests/test-local-security.mjs). TCP-порт той же песочнице доступен, поэтому на Windows его нет.
 
-export const CONTROL_COMMANDS = Object.freeze(["status", "reload", "issue-key", "revoke-key", "stop"]);
+export const CONTROL_COMMANDS = Object.freeze(["status", "reload", "issue-key", "revoke-key", "stop", "deepseek-check"]);
 export const CONTROL_PIPE_HOST = "liver-model-control";
 const CONTROL_PIPE = /^\\\\\.\\pipe\\liver-model-control-[0-9a-f]{24}$/;
 /** Новое имя трубы канала управления (Windows). */
@@ -332,11 +369,15 @@ export function controlRequest(env, command, body = {}, { timeoutMs = 15_000 } =
  * ТОЛЬКО в окружение app-server как LIVER_LOCAL_KEY). Новый ключ отменяет прежний этого агента.
  * Демон помнит лишь отпечаток (agents.json): перезапуск демона ключи не сбрасывает.
  */
-export async function issueAgentKey(agentId, env = process.env) {
+export async function issueAgentKey(agentId, env = process.env, engine = "local") {
   if (!isValidId(agentId)) throw new ModelServerError("bad_agent");
-  const { key } = await controlRequest(env, "issue-key", { agent: agentId });
+  if (!GATEWAY_ENGINES.includes(engine)) throw new ModelServerError("bad_engine");
+  const { key } = await controlRequest(env, "issue-key", { agent: agentId, engine });
   return key;
 }
+
+/** Шлюзы демона — по движку агента: модель этой машины и DeepSeek. */
+export const GATEWAY_ENGINES = Object.freeze(["local", "deepseek"]);
 
 /** Остановить демона: просьбой по каналу, не ответил — сигналом живому по пульсу. */
 export async function stopModelServer(env = process.env, { timeoutMs = 20_000, kill = (pid) => process.kill(pid) } = {}) {
@@ -359,6 +400,8 @@ export function modelServerStatus(env = process.env) {
     running: state.alive,
     pid: state.alive ? state.pid : null,
     gatewayPort: state.alive ? state.gatewayPort ?? null : null,
+    // Шлюз DeepSeek — свой порт в том же демоне (null — выключен или демона нет).
+    deepseek: { enabled: config?.deepseek?.enabled === true, gatewayPort: state.alive && Number.isInteger(state.deepseekPort) ? state.deepseekPort : null },
     ...(state.alive && state.status ? { status: state.status } : {}),
   };
 }

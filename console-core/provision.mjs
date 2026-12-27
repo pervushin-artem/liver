@@ -13,6 +13,7 @@ import { hasCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { hasBotToken, isPlausibleBotToken, writeBotToken } from "./envfile.mjs";
 import { engineOf } from "./engines.mjs";
 import { readConfig as readModelServerConfig } from "./model-server/index.mjs";
+import { deepseekAgentModel, recordDeepseekConsent } from "./deepseek.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { normalizeUserId } from "./ids.mjs";
 import { placeNewAgent } from "./agent-place.mjs";
@@ -69,7 +70,7 @@ export function createCodexAgent(input, { env = process.env, path = configPath(e
 
   // Движок под мостом Codex: сам Codex или модель на этой машине (local).
   const engine = input.engine && engineOf(input.engine).harness === "codex" ? engineOf(input.engine).id : "codex";
-  const defaultModel = engineOf(engine).modelServer ? localAgentModel(input.defaultModel, env) : input.defaultModel;
+  const defaultModel = gatewayAgentModel(engine, input.defaultModel, { env, consent: input.cloudConsent === true });
   const next = addAgent(config, { ...input, engine, defaultModel });
   const project = next.projects.find((p) => p.id === input.project);
   const stateDir = placeNewAgent(next.agents.find((a) => a.id === input.id), env);
@@ -96,7 +97,20 @@ export function createCodexAgent(input, { env = process.env, path = configPath(e
     return fresh || next.dmPolicy !== "disabled" ? { ...next, dmPolicy: "allowlist" } : next;
   }, stateDir);
 
-  return { config: saveConfig(next, path), stateDir };
+  const saved = saveConfig(next, path);
+  if (engineOf(engine).modelSource === "api") recordDeepseekConsent(input.id, { env });
+  return { config: saved, stateDir };
+}
+
+/**
+ * Модель агента движка за сервером моделей: на этой машине — та, что стоит на сервере; DeepSeek —
+ * только при включённом DeepSeek и с галочкой согласия на этого агента. Прочим — как задано.
+ */
+export function gatewayAgentModel(engine, model, { env = process.env, consent = false } = {}) {
+  const caps = engineOf(engine);
+  if (caps.modelSource === "installed") return localAgentModel(model, env);
+  if (caps.modelSource === "api") return deepseekAgentModel(model, { env, consent });
+  return model;
 }
 
 /**

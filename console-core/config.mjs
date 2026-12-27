@@ -46,6 +46,8 @@ const CODEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const CODEX_FIELDS = ENGINE_TABLE.codex.registryFields;
 // id модели сервера моделей — та же форма, что принимает его настройка (readConfig, modelId).
 const LOCAL_MODEL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+// Облачные модели (DeepSeek) — каталог панели console-core/deepseek.json: членство в нём.
+const API_MODELS = JSON.parse(stripBom(readFileSync(new URL("./deepseek.json", import.meta.url), "utf8"))).models.map((m) => m.id);
 
 // --- Claude: режим «сессия на чат» (docs/ЧАТЫ.md) ------------------------------
 export const CHAT_ROUTING_MODES = ["shared", "per-chat"];
@@ -106,6 +108,7 @@ export function modelIssue(engine, model) {
   if (engineOf(engine).modelSource === "cache") return CODEX_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_codex", params: { model } };
   // Модель на этой машине: id из настройки сервера моделей (model-server/index.mjs, modelId).
   if (engineOf(engine).modelSource === "installed") return LOCAL_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_local", params: { model } };
+  if (engineOf(engine).modelSource === "api") return API_MODELS.includes(String(model ?? "")) ? null : { key: "registry.model.unknown", params: { model } };
   return CLAUDE_MODELS.some((m) => m.id === model) ? null : { key: "registry.model.unknown", params: { model } };
 }
 

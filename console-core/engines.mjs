@@ -20,7 +20,7 @@ const freeze = (entry) => Object.freeze(Object.fromEntries(Object.entries(entry)
 
 /** { id → возможности } — только чтение. */
 export const ENGINE_TABLE = Object.freeze(Object.fromEntries(raw.engines.map((e) => [e.id, freeze(e)])));
-/** Движки по порядку таблицы: ["claude", "codex", "local"]. */
+/** Движки по порядку таблицы: ["claude", "codex", "local", "deepseek"]. */
 export const ENGINES = Object.freeze(raw.engines.map((e) => e.id));
 /** Движок агента, у которого в реестре поле engine не записано. */
 export const DEFAULT_ENGINE = raw.default;
@@ -62,7 +62,7 @@ export function engineOf(id) {
 /** Возможности движка агента реестра (agent.engine). */
 export const engineOfAgent = (agent) => engineOf(agent?.engine);
 
-/** Движок агента — его id после проверки по таблице: "claude" | "codex" | "local". */
+/** Движок агента — его id после проверки по таблице: "claude" | "codex" | "local" | "deepseek". */
 export const engineIdOf = (agent) => engineOfAgent(agent).id;
 
 /** Агент в режиме «сессия на чат»: только у движка, который этот режим умеет. */

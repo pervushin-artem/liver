@@ -62,7 +62,11 @@ import {
   scheduleFromInput, stopDaemon, updateTimer,
 } from "../console-core/timers.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
-import { readConfig as readModelServerConfig, stopModelServer } from "../console-core/model-server/index.mjs";
+import { controlRequest, ensureModelServer, modelServerWanted, readConfig as readModelServerConfig, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
+import {
+  disableDeepseek, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, readDeepseekCatalog, removeDeepseekKey, setDeepseekCap, setDeepseekModel,
+  deepseekSettings, writeDeepseekKey,
+} from "../console-core/deepseek.mjs";
 import { FALLBACK, availableLanguages, loadMessages, messageOf, panelTranslator, readConsolesMode, readLanguage, writeConsolesMode, writeLanguage } from "../console-core/i18n.mjs";
 import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs";
 import { limitText } from "../console-core/usage-limit.mjs";
@@ -121,6 +125,15 @@ function localModelsForPage(env, { platform = process.platform, catalog = readCa
     server = { running: s.running, state: s.status?.state ?? null, memoryMb: s.status?.memory?.rssMb ?? null, configError: s.configError };
   } catch { server = null; }
   return { enabled, platform, server, models: enabled && config.modelId ? [{ id: config.modelId, label: name ?? config.modelId }] : [] };
+}
+
+/** DeepSeek коротко для страницы (мастер): включён ли и на какой модели. Ключа здесь нет. */
+function deepseekForPage(env) {
+  try {
+    const s = deepseekSettings(env);
+    const model = readDeepseekCatalog().models.find((m) => m.id === s.model);
+    return { enabled: s.enabled, model: s.model, label: model?.label ?? s.model, models: readDeepseekCatalog().models.map(({ id, label }) => ({ id, label })) };
+  } catch { return { enabled: false, model: null, label: null, models: [] }; }
 }
 
 /** Поля формы таймера → изменения для ядра (только заданные). */
@@ -296,6 +309,11 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     catalog: readCatalog, recommend, status: localModelsStatus, install: installLocalModel, remove: removeLocalModel,
     external: findExternalModels, detect: detectHardware, server: modelServerStatus, needs: installNeeds, disable: disableModelServer,
   },
+  deepseekRoutes = {
+    hasKey: hasDeepseekKey, writeKey: writeDeepseekKey, removeKey: removeDeepseekKey,
+    alive: (e) => readModelServer(e).alive, ensure: (e) => ensureModelServer(e), reload: (e) => controlRequest(e, "reload"),
+    stop: (e) => stopModelServer(e), check: (e) => controlRequest(e, "deepseek-check", {}, { timeoutMs: 30_000 }),
+  },
   platform = process.platform,
   startProjectsMove = () => launchMove("run", { env: nodeChildEnv(env) }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
@@ -384,6 +402,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
       // Модель этой машины (сервер моделей): агента на ней мастер предлагает, только когда он включён.
       localModels: localModelsForPage(env, { platform, catalog: localModels.catalog, serverStatus: localModels.server }),
+      // DeepSeek (облако по ключу): мастер предлагает его, только когда ключ сохранён и согласие дано.
+      deepseek: deepseekForPage(env),
       isolationModes: ISOLATION_MODES,
       projects: config.projects.map((p) => ({
         ...p, agentCount: agents.filter((a) => a.project === p.id).length,
@@ -615,6 +635,37 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       job: localJob,
     };
   }
+  // DeepSeek (console-core/deepseek.mjs): ключ — поле только для записи (назад не отдаётся ни
+  // здесь, ни в журнале), согласие, модель, предел расходов, проверка ключа через демон сервера
+  // моделей (ключ читает только он). Сохранить ключ и включить — под кодом 2FA, если она включена.
+  const deepseek = deepseekRoutes;
+  function deepseekView() {
+    const settings = deepseekSettings(env);
+    const catalog = readDeepseekCatalog();
+    let server = null;
+    try { server = localModels.server(env); } catch { server = null; }
+    let agents = 0;
+    try { agents = loadOrEmpty().agents.filter((a) => isEngine(a.engine) && engineOf(a.engine).modelSource === "api").length; } catch { agents = 0; }
+    return {
+      platform,
+      keySaved: deepseek.hasKey({ env }),
+      enabled: settings.enabled, consentAt: settings.consentAt, model: settings.model, dailyCapUsd: settings.dailyCapUsd,
+      catalog: { checkedAt: catalog.checkedAt, source: catalog.sources[0], currency: catalog.currency, peak: catalog.peak,
+        models: catalog.models.map(({ id, label, contextTokens, pricePer1M }) => ({ id, label, contextTokens, pricePer1M })) },
+      running: server?.running === true,
+      // Из демона: готов ли шлюз, последняя проверка ключа, расход за сутки, последняя ошибка — без ключа.
+      status: server?.status?.deepseek ?? null,
+      agents,
+    };
+  }
+  async function deepseekApply() {
+    // Демон нужен — поднять; работает — перечитать настройку (и ключ); не нужен — остановить.
+    if (!modelServerWanted(env)) { try { await deepseek.stop(env); } catch { /* не работал */ } return; }
+    if (deepseek.alive(env)) { try { await deepseek.reload(env); } catch { /* перечитает при следующем пульсе */ } }
+    else deepseek.ensure(env);
+  }
+  const deepseekError = (error) => new HttpError(400, error?.key ? tr(error.key, error.params) : String(error?.message ?? error));
+
   async function startLocalInstall(body) {
     if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
     const model = String(body?.model ?? "");
@@ -768,6 +819,37 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       try { await localModels.remove({ env, what, model: body?.model == null ? null : String(body.model) }); } catch (error) { throw new HttpError(400, localError(error)); }
       localJob = null;
       return localModelsView();
+    }],
+    ["GET", /^\/api\/deepseek$/, () => deepseekView()],
+    ["POST", /^\/api\/deepseek\/key$/, async (body, _, session) => {
+      elevateIfEnrolled(session);
+      try { deepseek.writeKey(String(body?.key ?? ""), { env }); } catch (error) { throw deepseekError(error); }
+      await deepseekApply();
+      return deepseekView();
+    }],
+    ["POST", /^\/api\/deepseek\/enable$/, async (body, _, session) => {
+      elevateIfEnrolled(session);
+      try { enableDeepseek({ env, consent: body?.consent === true, model: body?.model == null ? null : String(body.model), keySaved: deepseek.hasKey({ env }) }); } catch (error) { throw deepseekError(error); }
+      await deepseekApply();
+      return deepseekView();
+    }],
+    ["POST", /^\/api\/deepseek\/disable$/, async () => { disableDeepseek({ env }); await deepseekApply(); return deepseekView(); }],
+    ["POST", /^\/api\/deepseek\/remove$/, async () => { disableDeepseek({ env }); deepseek.removeKey({ env }); await deepseekApply(); return deepseekView(); }],
+    ["PUT", /^\/api\/deepseek\/cap$/, async (body) => {
+      try { setDeepseekCap(body?.dailyCapUsd ?? null, { env }); } catch (error) { throw deepseekError(error); }
+      return deepseekView();
+    }],
+    ["PUT", /^\/api\/deepseek\/model$/, async (body) => {
+      try { setDeepseekModel(String(body?.model ?? ""), { env }); } catch (error) { throw deepseekError(error); }
+      await deepseekApply();
+      return deepseekView();
+    }],
+    // Проверить ключ: демон спрашивает баланс DeepSeek (без токенов модели).
+    ["POST", /^\/api\/deepseek\/check$/, async () => {
+      if (!deepseekSettings(env).enabled) throw new HttpError(409, tr("deepseek.check.need_enable"));
+      if (!deepseek.alive(env)) { deepseek.ensure(env); throw new HttpError(409, tr("deepseek.check.starting")); }
+      try { await deepseek.check(env); } catch (error) { throw new HttpError(409, error?.key ? tr(error.key, error.params) : tr("deepseek.check.starting")); }
+      return deepseekView();
     }],
     ["GET", /^\/api\/update$/, () => updateView(false)],
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],
@@ -933,6 +1015,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         defaultModel: body.defaultModel, prompt: body.prompt, token: body.token, allowedUsers,
         effort: body.effort, sandbox: body.sandbox, networkAccess: body.networkAccess === true,
         approvalPolicy: body.approvalPolicy, allowNoIsolation: body.allowNoIsolation === true,
+        // DeepSeek: галочка «данные этого агента уходят в DeepSeek» — на каждого агента.
+        cloudConsent: body.cloudConsent === true,
       }, {
         env, path, t: panelTranslator(env),
         // Подписан ровно посчитанный список: перечитанный мог бы уже содержать чужую правку.
@@ -965,7 +1049,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const engine = String(body?.engine ?? "");
       // Ведущий Claude работает с правами пользователя, без песочницы Codex.
       if (knownEngine(engine)?.harness === "claude" && agent.engine !== engine) elevateIfEnrolled(session);
-      const result = await changeEngine(id, engine, { model: body?.model || undefined, env, path });
+      const result = await changeEngine(id, engine, { model: body?.model || undefined, consent: body?.consent === true, env, path });
       if (agent.engine !== engine) recordEvent(id, "engine", { from: agent.engine, to: engine }, { env });
       return { ...state(session), message: changeEngineText(result, panelTranslator(env)) };
     }],
@@ -978,6 +1062,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (pluginAlive(stateDir, agent.engine)) throw new HttpError(409, tr("server.agent_online"));
       forgetReach(id, env);
       saveConfig(removeAgent(loadOrEmpty(), id), path);
+      forgetDeepseekAgent(id, { env });
       return state(session);
     }],
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/prompt$/, (_, [id]) => {

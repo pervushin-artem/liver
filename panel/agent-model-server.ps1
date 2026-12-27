@@ -14,8 +14,12 @@ function Get-ModelServerConfigPath { return (Join-Path (Get-AgentConsoleHome) 'm
 function Invoke-ModelServerEnsure {
     $configPath = Get-ModelServerConfigPath
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return 'disabled' }
-    # "enabled" не true — node не нужен: работающий демон, увидев это, уходит сам.
-    try { $enabled = ([IO.File]::ReadAllText($configPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).enabled -eq $true } catch { $enabled = $false }
+    # Ни локальные модели, ни DeepSeek (его шлюз — в том же демоне) не включены — node не
+    # нужен: работающий демон, увидев это, уходит сам.
+    try {
+        $config = [IO.File]::ReadAllText($configPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $enabled = ($config.enabled -eq $true) -or ($config.deepseek -and $config.deepseek.enabled -eq $true)
+    } catch { $enabled = $false }
     if (-not $enabled) { return 'disabled' }
     $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-models-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
     # Агентская переменная, унаследованная панелью, закрыла бы команду (она не для агента).

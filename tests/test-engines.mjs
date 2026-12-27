@@ -44,8 +44,8 @@ const unsupported = (engine) => (error) => error?.key === "registry.agent.engine
 
 // --- 1. форма -------------------------------------------------------------------------------
 
-test("таблица: движки claude, codex и local, у каждого все поля и только они", () => {
-  assert.deepEqual(ENGINES, ["claude", "codex", "local"]);
+test("таблица: движки claude, codex, local и deepseek, у каждого все поля и только они", () => {
+  assert.deepEqual(ENGINES, ["claude", "codex", "local", "deepseek"]);
   assert.deepEqual(CONFIG_ENGINES, ENGINES, "config.mjs отдаёт тот же список");
   assert.equal(DEFAULT_ENGINE, "claude", "агент без поля engine — Claude, как в реестрах первых версий");
   const raw = JSON.parse(read("console-core/engines.json"));
@@ -136,7 +136,7 @@ test("claude и codex: значения таблицы — прежнее пов
   assert.equal(config.agents[1].effort, "high");
   assert.ok(!("chatRouting" in config.agents[1]));
   // Виды строк флота.
-  assert.deepEqual([...AGENT_KINDS], ["claude", "codex", "local", "secretary"]);
+  assert.deepEqual([...AGENT_KINDS], ["claude", "codex", "local", "deepseek", "secretary"]);
   assert.deepEqual(parseAgentKey("codex:a"), { kind: "codex", name: "a" });
   assert.equal(parseAgentKey("nova:a"), null);
 });
