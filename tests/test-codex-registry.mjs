@@ -454,9 +454,13 @@ test("веб-панель: агент Codex заводится, правится
     assert.deepEqual((await api.get("/api/state")).json.agents[0].bridge.isolation.problems, ["запрещённый путь читается: C:\\x"]);
     // Группы: карточка «Чаты» получает chatRouting агента (режим у моста — общий), а режим
     // приватности бота, замеченный мостом (getMe), — подсказкой у групп.
-    writeFileSync(stateJson, JSON.stringify({ isolation, botPrivacy: true }));
+    // Группа на паузе петли ботов — с тем, когда финальный ответ не ушёл; без паузы — не видна.
+    writeFileSync(stateJson, JSON.stringify({ isolation, botPrivacy: true, groupLoops: {
+      "grp-100": { loopPaused: true, loopReason: "x", droppedAt: "2026-12-27T10:00:00.000Z" }, "grp-200": { loopPaused: false }, "dm-5": { loopPaused: true },
+    } }));
     const view = (await api.get("/api/state")).json.agents[0];
     assert.equal(view.bridge.groupPrivacy, true);
+    assert.deepEqual(view.bridge.groupPauses, [{ chat: "-100", droppedAt: "2026-12-27T10:00:00.000Z" }]);
     assert.equal(view.chatRouting.mode, "shared");
     rmSync(stateJson);
     assert.equal((await api.send("DELETE", "/api/agents/alpha-cx")).status, 409);

@@ -53,6 +53,8 @@
   "access.group.mention_only_label": "Mention only",
   "access.group.new": "New group",
   "access.group.privacy_mode": "The bot has privacy mode on: in a group it sees only mentions, replies to its own messages and commands, with no context and no addressing by name. To turn it off: @BotFather → /setprivacy → Disable, then remove the bot from the group and add it again.",
+  "access.group.loop_paused": "Group {chat} is paused: bots kept replying to each other without a human for too long. The agent's replies don't go there; the pause ends when a human writes in the group.",
+  "access.group.loop_dropped": "Last reply not sent because of the pause: {at}.",
   "access.group.users_placeholder": "who commands: ids separated by commas (empty means the same as in direct messages)",
   "access.group.warn_dm": "confirm dangerous actions in direct messages.",
   "access.group.warn_mention": "turn on \"mention only\";",

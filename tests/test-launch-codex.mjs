@@ -75,9 +75,12 @@ test("непригодный агент отклоняется с причино
   assert.equal(existsSync(join(root, "codex", "a-cx", "state")), false);
 }));
 
-test("допущенные: только номера; никого или файл испорчен — отказ", () => withWorld(({ agentDir, access }) => {
+test("допущенные: только номера; никого (ни лички, ни групп) или файл испорчен — отказ; только группы — можно", () => withWorld(({ agentDir, access }) => {
   assert.deepEqual(allowedUsers(agentDir), ["111", "222"]);
-  for (const bad of [{}, { allowFrom: [] }, { allowFrom: ["abc", "-1"] }, { allowFrom: "111" }]) {
+  // Агент только для групп — как агент Claude с тем же access.json: лички нет, мост поднимается.
+  access({ allowFrom: [], groups: { "-100": { requireMention: true, allowFrom: ["111"] } } });
+  assert.deepEqual(allowedUsers(agentDir), []);
+  for (const bad of [{}, { allowFrom: [] }, { allowFrom: ["abc", "-1"] }, { allowFrom: "111" }, { allowFrom: [], groups: { "100": {} } }, { allowFrom: [], groups: [] }]) {
     access(bad);
     assert.throws(() => allowedUsers(agentDir), /нет допущенных/, JSON.stringify(bad));
   }

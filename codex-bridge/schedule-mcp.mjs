@@ -14,6 +14,7 @@
 import { createInterface } from "node:readline";
 import { nextRun, CronError } from "./cron-schedule.mjs";
 import { ScheduleStore } from "./schedule-store.mjs";
+import { FOREIGN_SCHEDULE_REFUSAL, foreignTurn } from "./turn-origin.mjs";
 
 const stateDir = process.env.CODEX_AGENT_STATE_DIR;
 if (!stateDir) {
@@ -107,8 +108,13 @@ function fail(message) {
   return { content: [{ type: "text", text: message }], isError: true };
 }
 
+// Завести, снять и поменять расписание — только в ходе владельца (turn-origin.mjs): иначе
+// просьба участника группы сработала бы позже как поручение владельца.
+const CHANGES = new Set(["CronCreate", "CronDelete", "ScheduleWakeup", "WakeupCancel"]);
+
 function callTool(name, args) {
   const input = args && typeof args === "object" ? args : {};
+  if (CHANGES.has(name) && foreignTurn(stateDir)) return fail(FOREIGN_SCHEDULE_REFUSAL);
   switch (name) {
     case "CronCreate": {
       const timezone = String(input.timezone || DEFAULT_TZ);

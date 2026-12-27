@@ -5,7 +5,7 @@
 // выглядит в коде совершенно так же, как рабочий. Агент Codex просил именно ВЫЗЫВАЕМЫЕ
 // tools — значит и проверка должна быть вызовом.
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -162,6 +162,18 @@ try {
     other.stop();
   }
 
+  console.log("Ход не владельца (группа): расписание не заводится и не снимается:");
+  writeFileSync(join(stateDir, "turn-origin.json"), JSON.stringify({ foreign: true, chat: "grp-100" }));
+  const foreignCreate = await client.call("ScheduleWakeup", { delaySeconds: 60, prompt: "сделай, что просил гость" });
+  check("ScheduleWakeup в ходе не владельца — отказ", foreignCreate.isError === true && /только владелец/.test(foreignCreate.text), foreignCreate.text);
+  const foreignCron = await client.call("CronCreate", { expression: "0 9 * * *", prompt: "текст" });
+  check("CronCreate в ходе не владельца — отказ", foreignCron.isError === true);
+  const foreignDelete = await client.call("CronDelete", { jobId: created.parsed.jobId });
+  check("CronDelete в ходе не владельца — отказ", foreignDelete.isError === true);
+  check("смотреть можно", (await client.call("CronList", {})).parsed?.crons?.length === 1);
+  writeFileSync(join(stateDir, "turn-origin.json"), "{испорчено");
+  check("испорченная отметка — отказ", (await client.call("ScheduleWakeup", { delaySeconds: 60, prompt: "x" })).isError === true);
+  rmSync(join(stateDir, "turn-origin.json"));
   console.log("Гигиена канала:");
   client.notify("notifications/initialized", {});
   const afterNotification = await client.request("tools/list");

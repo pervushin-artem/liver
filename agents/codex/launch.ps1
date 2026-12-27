@@ -142,14 +142,21 @@ if ($accessGate.State -ne 'approved' -and $accessGate.State -ne 'off') {
     "[$(Get-Date -Format s)] доступ: $($accessGate.Message)" | Out-File -Encoding utf8 -Append $script:launchLog
 }
 
-# Кто может писать — ПОСЛЕ сверки: она могла вернуть файл к одобренному. Без
-# хотя бы одного допущенного мост не слышал бы никого — это ошибка сразу.
+# Кто может писать — ПОСЛЕ сверки: она могла вернуть файл к одобренному. Личка пуста,
+# а группы есть — агент только для групп (как агент Claude с тем же access.json), мост
+# поднимается без TELEGRAM_ALLOWED_USER_ID. Ни лички, ни групп — мост не слышал бы никого,
+# это ошибка сразу. То же — allowedUsers в console-core\launch-codex.mjs.
 $allowFrom = @()
+$groupIds = @()
 if (Test-Path -LiteralPath $accessFile) {
-    try { $allowFrom = @((Read-Utf8Text $accessFile | ConvertFrom-Json).allowFrom | Where-Object { "$_" -match '^\d{1,20}$' } | ForEach-Object { "$_" }) }
+    try {
+        $accessJson = Read-Utf8Text $accessFile | ConvertFrom-Json
+        $allowFrom = @($accessJson.allowFrom | Where-Object { "$_" -match '^\d{1,20}$' } | ForEach-Object { "$_" })
+        if ($accessJson.groups -is [pscustomobject]) { $groupIds = @($accessJson.groups.PSObject.Properties.Name | Where-Object { "$_" -match '^-\d{1,20}$' }) }
+    }
     catch { Exit-AgentInstanceLock $instanceLock; Stop-WithMessage 'ps.launcher.access_unreadable' @{ error = $_.Exception.Message } }
 }
-if ($allowFrom.Count -eq 0) { Exit-AgentInstanceLock $instanceLock; Stop-WithMessage 'ps.launcher.no_allowed' @{ id = $AgentId } }
+if ($allowFrom.Count -eq 0 -and $groupIds.Count -eq 0) { Exit-AgentInstanceLock $instanceLock; Stop-WithMessage 'ps.launcher.no_allowed' @{ id = $AgentId } }
 
 # Окружение моста. Имена — те же CODEX_TELEGRAM_*, что у лаунчера старой схемы:
 # мост один на обе схемы.
@@ -168,7 +175,8 @@ $bridgeEnv = [ordered]@{
     CODEX_TELEGRAM_ACCESS_FILE       = $accessFile
     # При включённой 2FA мост читает список один раз — уже сверенный (как плагин Claude, static).
     CODEX_TELEGRAM_ACCESS_STATIC     = $(if ($accessGate.Enforced) { '1' } else { '' })
-    TELEGRAM_ALLOWED_USER_ID         = $allowFrom[0]
+    # Пусто у агента только для групп: пустую переменную мост не получает.
+    TELEGRAM_ALLOWED_USER_ID         = $(if ($allowFrom.Count) { $allowFrom[0] } else { '' })
     CODEX_TELEGRAM_LOG_FILE          = $script:launchLog
     CODEX_AGENT_OWNER                = $AgentId
     AGENT_CONSOLE_AGENT_ID           = $AgentId

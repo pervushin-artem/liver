@@ -30,6 +30,8 @@ function bridge({ denied = new Set() } = {}) {
     const buildSandboxPolicy = () => ({}), refreshUsageMirror = () => {}, endConsoleStream = () => {};
     const telegram = async () => ({}), formatError = (e) => e.message, errorForOwner = (e) => "ошибка: " + e.message, noteAuthFailure = () => false;
     const accessGate = { allows: (id) => !t.denied.has(id) };
+    // Чей ход (turn-origin.mjs): без 2FA владелец — допущенный в личке; отметку хода тест не пишет.
+    const ownerUserId = "", writeTurnOrigin = () => {}, chatKeyOfId = (id) => "dm-" + id;
     const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
     const say = tr; // пометку панели проверяет test-service-text.mjs
     const console = { log() {}, warn() {}, error() {} };

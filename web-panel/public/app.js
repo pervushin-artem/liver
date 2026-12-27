@@ -1757,6 +1757,11 @@ function accessCard(agent) {
     card.append(h("label", {}, t("access.groups")));
     // Режим приватности бота: в группе он видит только упоминания и ответы на свои сообщения.
     if (agent.bridge?.groupPrivacy && access.groups.length) card.append(h("p", { class: "hint" }, t("access.group.privacy_mode")));
+    // Группа на паузе петли ботов (мост Codex): ответы агента туда не уходят — сказать почему.
+    for (const p of agent.bridge?.groupPauses ?? []) {
+      card.append(h("p", { class: "callout" }, t("access.group.loop_paused", { chat: p.chat }),
+        p.droppedAt ? ` ${t("access.group.loop_dropped", { at: new Date(p.droppedAt).toLocaleString(uiLocale()) })}` : ""));
+    }
     if (access.groups.length) {
       card.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "chat id"), h("th", {}, t("access.group.mention_only")), h("th", {}, t("access.group.who_commands")), h("th", {}))),
         h("tbody", {}, access.groups.map((g) => h("tr", {},

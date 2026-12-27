@@ -9,7 +9,8 @@
 //                                              пишется в журнал;
 //   { "say": "текст" }                         — промежуточное сообщение (commentary);
 //   { "waitFile": "путь" }                     — ждать, пока тест создаст файл;
-//   { "final": { "message": "…", "files": [] } } — финальный ответ (по схеме моста).
+//   { "final": { "message": "…", "files": [] } } — финальный ответ (по схеме моста);
+//   { "fail": "текст ошибки" }                 — ход кончается неудачей (status failed) с этой ошибкой.
 // Без подходящего правила — финальный ответ «ok». Номера потоков и ходов свои у каждого потока.
 // Журнал — по строке JSON на событие: запросы моста ({ request, params }), ответы инструментов
 // ({ tool, reply }) и конец хода ({ completed, turnId }).
@@ -47,6 +48,10 @@ async function runTurn(threadId, turnId, input) {
       while (!existsSync(step.waitFile)) await sleep(50);
     } else if (step.final) {
       notify("item/completed", { threadId, turnId, item: { id: `i${nextRequest++}`, type: "agentMessage", phase: "final_answer", text: JSON.stringify({ format: "text", files: [], ...step.final }) } });
+    } else if (step.fail) {
+      notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: step.fail } } });
+      log({ completed: true, threadId, turnId, match: rule.match ?? null, failed: true });
+      return;
     }
   }
   notify("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });

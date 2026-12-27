@@ -101,7 +101,10 @@ export function readLinesAfter(file, after = null, { tailBytes = SOURCE_TAIL_BYT
 // ним и узнаётся, что начало ход.
 const TIMER_RE = /\[Таймер панели агентов\] Сработа(?:л таймер|ли таймеры:?) «([^»]{1,120})»/;
 const MAIL_RE = /\[Сообщение от агента панели\] Пишет «([^»]{1,120})»/;
-const CODEX_SENDER_RE = /^\s*\[пишет (?:(.{1,64}?), )?id \d{1,20}(?:, (?:не )?владелец)?\]/;
+// Имя — в «» (с 27.12.2026, quotedName в telegram-gate.mjs) или, у потоков прежних версий, без них.
+// Строка — с начала любой строки: в группе перед ней блок контекста. Подделку в тексте человека
+// мост помечает «[цитата: …» (neutralizeHeaders), она сюда не подходит.
+const CODEX_SENDER_RE = /^\s*\[пишет (?:(?:«([^«»]{1,64})»|(.{1,64}?)), )?id \d{1,20}(?:, (?:не )?владелец)?\]/m;
 const CHANNEL_RE = /<channel\b([^>]*)>/;
 const attr = (attrs, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1] ?? "";
 
@@ -118,7 +121,7 @@ export function turnTrigger(text, t) {
   m = MAIL_RE.exec(s);
   if (m) return { text: t("activity.turn.mail", { name: m[1] }), chat: null };
   m = CODEX_SENDER_RE.exec(s);
-  if (m) return { text: m[1] ? t("activity.turn.from", { name: m[1] }) : t("activity.turn.message"), chat: null };
+  if (m) return { text: m[1] ?? m[2] ? t("activity.turn.from", { name: m[1] ?? m[2] }) : t("activity.turn.message"), chat: null };
   const body = clip(s, 80);
   return { text: body ? t("activity.turn.task", { text: body }) : t("activity.turn.message"), chat: null };
 }

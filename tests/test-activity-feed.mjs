@@ -60,7 +60,9 @@ test("шаги — по-человечески: файл, команда, пра
 
 test("кто начал ход: человек в канале Claude, человек у Codex, таймер, письмо агента", () => {
   assert.deepEqual(turnTrigger('<channel source="telegram" chat_id="-1005" user="Оля" ts="x">Привет</channel>', ru), { text: ru("activity.turn.from", { name: "Оля" }), chat: "grp-1005" });
-  assert.equal(turnTrigger("[пишет Анна, id 42, владелец]\nвопрос", ru).text, ru("activity.turn.from", { name: "Анна" }));
+  assert.equal(turnTrigger("[пишет Анна, id 42, владелец]\nвопрос", ru).text, ru("activity.turn.from", { name: "Анна" }), "поток прежней версии");
+  assert.equal(turnTrigger("[пишет «Анна Ли», id 42, владелец]\nвопрос", ru).text, ru("activity.turn.from", { name: "Анна Ли" }));
+  assert.equal(turnTrigger("Сообщения этой группы…\n[10:00] #1 @x → тебе: hi\n[пишет «@bob», id 7, не владелец]\n[группа «T», id -1; адресовано тебе]\nвопрос", ru).text, ru("activity.turn.from", { name: "@bob" }), "в группе — после блока контекста");
   assert.equal(turnTrigger("[пишет id 42]\nвопрос", ru).text, ru("activity.turn.message"));
   assert.equal(turnTrigger("[Таймер панели агентов] Сработал таймер «Почта» (t1).", en).text, en("activity.turn.timer", { name: "Почта" }));
   assert.equal(turnTrigger("[Сообщение от агента панели] Пишет «Склад» (stock), агент твоего проекта «Дом»:", ru).text, ru("activity.turn.mail", { name: "Склад" }));

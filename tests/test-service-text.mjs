@@ -57,7 +57,7 @@ test("мост Codex: каждый свой текст человеку идёт
   }
   // Тексты модулей (очередь, расписание) помечаются в точке отправки.
   assert.match(bridge, /reportInterrupted\(\(item, text\) => sendText\(item\.chatId, serviceText\(text, tr\)\)\)/);
-  assert.match(bridge, /notifyOperator: \(text\) => sendText\(allowedUserId, serviceText\(text, tr\)\)/);
+  assert.match(bridge, /notifyOperator: \(text\) => \(ownerChat\(\) \? sendText\(ownerChat\(\), serviceText\(text, tr\)\)/);
   assert.match(bridge, /finalReplyText\(\{ message: response\.message, fallbackKey: fallback, t: tr \}\)/);
   // Указания и перенос переписки читает модель — их не помечать.
   assert.doesNotMatch(bridge, /say\("codex\.(instructions|carryover)\./);

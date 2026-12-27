@@ -35,12 +35,18 @@ export function prepareCodexLaunch(agentId, { env = process.env } = {}) {
   return { agent, project, promptFile, plan, agentDir: codexAgentStateDir(agentId, env) };
 }
 
-/** Кто может писать агенту. Звать ПОСЛЕ сверки доступа: она могла вернуть файл к одобренному. */
+/**
+ * Кто может писать агенту в личку. Звать ПОСЛЕ сверки доступа: она могла вернуть файл к
+ * одобренному. Личка пуста, а группы есть — агент только для групп, как агент Claude с тем же
+ * access.json: список пуст, мост поднимается. Ни лички, ни групп — слушать некого, отказ.
+ */
 export function allowedUsers(agentDir) {
   const file = join(agentDir, "access.json");
   const access = existsSync(file) ? JSON.parse(stripBom(readFileSync(file, "utf8"))) : {};
   const users = (Array.isArray(access.allowFrom) ? access.allowFrom : []).map(String).filter((id) => /^\d{1,20}$/.test(id));
-  if (!users.length) throw new Error("нет допущенных в access.json — добавьте Telegram id в веб-панели");
+  const groups = access.groups && typeof access.groups === "object" && !Array.isArray(access.groups)
+    ? Object.keys(access.groups).filter((id) => /^-\d{1,20}$/.test(id)) : [];
+  if (!users.length && !groups.length) throw new Error("нет допущенных в access.json: ни лички, ни групп — добавьте Telegram id или группу в веб-панели");
   return users;
 }
 
@@ -62,7 +68,8 @@ export function codexBridgeEnv({ agent, project, promptFile, plan, agentDir }, {
     CODEX_TELEGRAM_NETWORK_ACCESS: agent.networkAccess ? "true" : "false",
     CODEX_TELEGRAM_ACCESS_FILE: join(agentDir, "access.json"),
     CODEX_TELEGRAM_ACCESS_STATIC: accessStatic ? "1" : "",
-    TELEGRAM_ALLOWED_USER_ID: users[0],
+    // Пусто у агента только для групп: переменной тогда нет.
+    TELEGRAM_ALLOWED_USER_ID: users[0] ?? "",
     CODEX_TELEGRAM_LOG_FILE: join(agentDir, "launch.log"),
     CODEX_AGENT_OWNER: agent.id,
     AGENT_CONSOLE_AGENT_ID: agent.id,

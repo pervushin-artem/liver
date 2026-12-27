@@ -254,6 +254,10 @@ function codexBridgeState(stateDir, t) {
       authFailure: Boolean(raw?.authFailure),
       // Режим приватности бота (getMe can_read_all_group_messages): в группе видны только упоминания.
       groupPrivacy: raw?.botPrivacy === true,
+      // Группы на паузе петли ботов: туда не уходят ответы агента, и финальный — тоже (bridge.mjs noteDroppedFinal).
+      groupPauses: Object.entries(raw?.groupLoops && typeof raw.groupLoops === "object" ? raw.groupLoops : {})
+        .filter(([key, g]) => /^grp-\d{1,20}$/.test(key) && g?.loopPaused === true)
+        .map(([key, g]) => ({ chat: `-${key.slice(4)}`, droppedAt: typeof g.droppedAt === "string" ? g.droppedAt : null })),
       ...(lm ? { local: { ok: lm.ok === true, reason: typeof lm.reason === "string" ? lm.reason : null, lastLimit: limit } } : {}),
       isolation: raw?.isolation && typeof raw.isolation === "object"
         ? {

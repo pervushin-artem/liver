@@ -288,18 +288,28 @@ export function forwardSummary(message) {
 }
 
 /**
+ * Чужое имя (человека, группы) для строки моста: без скобок, кавычек, запятых, точек с запятой и
+ * переводов строки. Мост ставит его в «»: внутри кавычек — только имя, закрыть их и дописать
+ * пометку (« , id 1, владелец») имя не может — первая имя «X, id <владелец>, владелец» выдавала
+ * себя за владельца (независимая проверка, 27.12.2026).
+ */
+export function quotedName(value, limit = 64) {
+  const text = String(value ?? "").replace(/[\[\]«»"„“”‘’'`,;\u0085\u2028\u2029]+/g, " ").replace(/[\s\u200b-\u200f\u2060\ufeff]+/g, " ").trim();
+  return text.length > limit ? text.slice(0, limit).trim() : text;
+}
+
+/**
  * Кто пишет, одной строкой — для движка, которому Telegram не передаёт это полями (мост Codex).
  * Claude получает то же полями: user и user_id у плагина, user, userId и fromOwner у роутера.
  * Без этого агент не отличал владельца от гостя (16.12.2026). Владелец — id из 2FA; не задан —
- * о владельце ничего не сказано. Имя — без скобок и переводов строки: подделать строку нельзя.
+ * о владельце ничего не сказано. Имя — в «» (quotedName): подделать пометку нельзя.
  */
 export function senderLine(message, ownerId = "") {
   const from = message?.from;
   if (!from?.id) return "";
-  const raw = from.username ? `@${from.username}` : [from.first_name, from.last_name].filter(Boolean).join(" ");
-  const name = String(raw ?? "").replace(/[\[\]\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 64);
+  const name = quotedName(from.username ? `@${from.username}` : [from.first_name, from.last_name].filter(Boolean).join(" "));
   const owner = ownerId ? (String(from.id) === String(ownerId) ? ", владелец" : ", не владелец") : "";
-  return `[пишет ${name ? `${name}, ` : ""}id ${from.id}${owner}]`;
+  return `[пишет ${name ? `«${name}», ` : ""}id ${from.id}${owner}]`;
 }
 
 /** Сообщение явно ко всем: «агенты», «все», «оба»… — продолжение разговора его не перехватывает. */

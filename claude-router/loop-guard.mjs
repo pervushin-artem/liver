@@ -9,7 +9,8 @@
 // - сообщение бота отдаётся сессии не раньше debounceMs: ответы ботов друг другу
 //   склеиваются в один ход, а не плодят ходы;
 // - ответы самой сессии: не больше replyBurst в минуту и replyPer10Min за 10 минут
-//   (кроме лички владельца — там долгие задачи шлют ход работы).
+//   (кроме лички владельца — там долгие задачи шлют ход работы). checkReply только смотрит,
+//   noteReply записывает ушедший ответ, allowReply — оба разом.
 // Пауза хранится в state.json чата и переживает перезапуск роутера.
 
 export const LOOP_DEFAULTS = { maxConsecutive: 6, maxBotTurnsPerHour: 20, debounceMs: 5000, replyBurst: 5, replyPer10Min: 20 };
@@ -22,6 +23,22 @@ export function createLoopGuard({ store, config = {}, ownerKey = "", now = () =>
     store.patchState(key, { loopPaused: true, loopReason: why });
     log(`чат ${key}: пауза петли — ${why}`);
     onPause(key);
+  }
+
+  /** Можно ли сейчас ответить в чат (пределы ответов); ничего не записывает. */
+  function checkReply(key) {
+    if (key === ownerKey) return { ok: true };
+    const t = now();
+    const list = (replies.get(key) ?? []).filter((x) => x > t - 600_000);
+    replies.set(key, list);
+    if (list.filter((x) => x > t - 60_000).length >= cfg.replyBurst) return { ok: false, reason: `предел: не больше ${cfg.replyBurst} ответов в минуту в этот чат` };
+    if (list.length >= cfg.replyPer10Min) return { ok: false, reason: `предел: не больше ${cfg.replyPer10Min} ответов за 10 минут в этот чат` };
+    return { ok: true };
+  }
+
+  /** Ответ в чат ушёл — записать его в пределы. */
+  function noteReply(key) {
+    if (key !== ownerKey) replies.set(key, [...(replies.get(key) ?? []), now()]);
   }
 
   return {
@@ -53,15 +70,13 @@ export function createLoopGuard({ store, config = {}, ownerKey = "", now = () =>
       if (last?.fromBot && now() - Number(last.receivedAt ?? 0) < cfg.debounceMs) return [];
       return queue;
     },
+    checkReply,
+    noteReply,
+    /** Проверка и запись разом (роутер: ответ считается до отправки). */
     allowReply(key) {
-      if (key === ownerKey) return { ok: true };
-      const t = now();
-      const list = (replies.get(key) ?? []).filter((x) => x > t - 600_000);
-      if (list.filter((x) => x > t - 60_000).length >= cfg.replyBurst) return { ok: false, reason: `предел: не больше ${cfg.replyBurst} ответов в минуту в этот чат` };
-      if (list.length >= cfg.replyPer10Min) return { ok: false, reason: `предел: не больше ${cfg.replyPer10Min} ответов за 10 минут в этот чат` };
-      list.push(t);
-      replies.set(key, list);
-      return { ok: true };
+      const verdict = checkReply(key);
+      if (verdict.ok) noteReply(key);
+      return verdict;
     },
   };
 }

@@ -270,7 +270,7 @@
   "ps.launcher.first_run": "First start of agent {id}",
   "ps.launcher.paste_token": "Paste the Telegram bot token and press Enter (input is hidden):",
   "ps.launcher.access_unreadable": "access.json cannot be read: {error}",
-  "ps.launcher.no_allowed": "Agent {id} has nobody allowed in access.json. Add a Telegram id in the web panel.",
+  "ps.launcher.no_allowed": "Agent {id} has nobody allowed in access.json: no private chat users and no groups. Add a Telegram id or a group in the web panel.",
   "ps.launcher.bridge_stopped_code": "The bridge stopped (code {code}).",
   "ps.launcher.reason_in_log": "The reason is in {path}.",
   "ps.launcher.bridge_stopped": "The bridge stopped.",

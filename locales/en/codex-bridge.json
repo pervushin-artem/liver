@@ -10,6 +10,8 @@
   "codex.carryover.agent": "Your answer",
   "codex.carryover.tail": "[End of the previous conversation. The new message follows.]",
   "codex.bridge_error": "Bridge error: {error}",
+  "codex.group.error": "Couldn't reply: something failed on the agent's side. The owner has the details.",
+  "codex.group.error_owner": "Failure in group {chat}. Members only got \"couldn't reply\"; the details are here:\n\n{detail}",
   "codex.status": "Working. Model: {model}; reasoning: {effort}. Access: {sandbox}; network {network}; approvals: {approvals}. Codex: {busy}; queued: {queued}. Conversation: {thread}.",
   "codex.status.network_on": "on",
   "codex.status.network_off": "off",

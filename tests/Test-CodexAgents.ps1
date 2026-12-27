@@ -179,6 +179,20 @@ try {
     $envDiffers = @($dry.Env.Keys | Where-Object { (([string]$nodeEnv.$_) -replace "`r", '') -cne (([string]$dry.Env[$_]) -replace "`r", '') })
     Assert-Equal 'переменные моста: Node и лаунчер — одинаковые значения' ($envDiffers -join ';') ''
 
+    # Агент только для групп (личка пуста): поднимается, как агент Claude с тем же access.json, —
+    # без TELEGRAM_ALLOWED_USER_ID; Node-лаунчер решает так же.
+    $accessPath = Join-Path (Get-CodexAgentStateDir 'alpha-cx') 'access.json'
+    $accessBefore = [IO.File]::ReadAllText($accessPath)
+    [IO.File]::WriteAllText($accessPath, '{"dmPolicy":"allowlist","allowFrom":[],"groups":{"-100":{"requireMention":true,"allowFrom":["111"]}},"pending":{}}', $utf8)
+    $groupsOnly = & $launcher -AgentId 'alpha-cx' -DryRun
+    Assert-Equal 'только группы: агент поднимается, лички для отчётов нет' "$($groupsOnly.Env.CODEX_TELEGRAM_ACCESS_FILE)|$($groupsOnly.Env.TELEGRAM_ALLOWED_USER_ID)" ("{0}|" -f $accessPath)
+    $nodeGroups = (& node (Join-Path $repoRoot 'tests\fixtures\codex-launch-dump.mjs') 'alpha-cx') | ConvertFrom-Json
+    Assert-Equal 'только группы: Node-лаунчер тоже поднимает и без лички' "$($nodeGroups.TELEGRAM_ALLOWED_USER_ID)" ''
+    [IO.File]::WriteAllText($accessPath, '{"dmPolicy":"allowlist","allowFrom":[],"groups":{},"pending":{}}', $utf8)
+    $null = $null | & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -AgentId 'alpha-cx' -DryRun
+    Assert-True 'ни лички, ни групп — агент не поднимается' ($LASTEXITCODE -ne 0)
+    [IO.File]::WriteAllText($accessPath, $accessBefore, $utf8)
+
     # Профиль, собранный PowerShell, обязан разбираться мостом на Node: проверка
     # через настоящий parsePermissions, а не повтором его правил здесь.
     $probe = Join-Path $root 'parse-profile.mjs'

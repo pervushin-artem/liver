@@ -232,5 +232,5 @@ test("мост обновляет копию расхода перед кажд�
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
   const submit = source.slice(source.indexOf("async function submitToCodex"), source.indexOf("async function submitToCodex") + 200);
-  assert.match(submit, /^async function submitToCodex\(slot, chatId, messageId, input\) \{\r?\n\s+refreshUsageMirror\(\);/);
+  assert.match(submit, /^async function submitToCodex\(slot, chatId, messageId, input(?:, \{ foreign = false \} = \{\})?\) \{\r?\n\s+refreshUsageMirror\(\);/);
 });

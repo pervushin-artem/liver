@@ -278,7 +278,7 @@
   "ps.launcher.first_run": "Первый запуск агента {id}",
   "ps.launcher.paste_token": "Вставьте токен Telegram-бота и нажмите Enter (ввод скрыт):",
   "ps.launcher.access_unreadable": "access.json не читается: {error}",
-  "ps.launcher.no_allowed": "У агента {id} нет допущенных в access.json — добавьте Telegram id в веб-панели.",
+  "ps.launcher.no_allowed": "У агента {id} нет допущенных в access.json: ни лички, ни групп — добавьте Telegram id или группу в веб-панели.",
   "ps.launcher.bridge_stopped_code": "Мост остановлен (код {code}).",
   "ps.launcher.reason_in_log": "Причина — в {path}.",
   "ps.launcher.bridge_stopped": "Мост остановлен.",
