@@ -29,8 +29,8 @@ async function sendText(chatId, text, replyTo) { texts.push({ chatId, text, repl
 async function sendLongText(chatId, text, replyTo) { texts.push({ chatId, text, replyTo, kind: "long" }); }
 // Ход — в личке: группы (test-codex-groups.mjs) здесь не участвуют.
 const isGroupChatId = () => false;
-const groupReplyAllowed = () => true;
-function noteGroupReply() {}
+const groupSendVerdict = () => ({ ok: true }), groupSent = () => {}, noteDroppedFinal = () => {};
+const reportTrouble = (chatId, replyTo, detail) => sendText(chatId, detail, replyTo);
 function claimsAttachment(text) { return /отправлен|прикрепл/i.test(text); }
 function configure(delivery) { deliveredArgs = null; texts.length = 0; nextDelivery = delivery; }
 export { finalizeTurn, configure, texts };

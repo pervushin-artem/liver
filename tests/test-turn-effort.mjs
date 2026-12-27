@@ -64,6 +64,7 @@ const workspace = "C:/workspace";
 const approvalPolicy = "never";
 const permissions = null;
 function refreshUsageMirror() {}
+const markTurnOrigin = () => {}; // отметка хода не владельца — test-codex-groups.mjs
 const PERMISSION_PROFILE_ID = "agentconsole";
 const model = "gpt-test";
 // Мост агента Codex: модулей локальной модели нет (codex-bridge/local-model.mjs).

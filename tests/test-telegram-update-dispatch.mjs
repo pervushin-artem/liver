@@ -28,6 +28,9 @@ async function saveState() {
 }
 async function handleUpdate(update) { events.push({ type: "handle", id: update.update_id }); return handleEffect(update); }
 async function sendText(...args) { events.push({ type: "report" }); return sendEffect(...args); }
+// Сбой в личке — как есть (reportTrouble моста; группы — test-codex-groups.mjs).
+const ownerChat = () => allowedUserId;
+const reportTrouble = (chatId, replyTo, detail) => (replyTo === undefined ? sendText(chatId, detail) : sendText(chatId, detail, replyTo));
 const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
 const say = tr; // пометку панели проверяет test-service-text.mjs
 async function acceptInput(...args) { events.push({ type: "submit" }); return submitEffect(...args); }

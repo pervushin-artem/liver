@@ -23,7 +23,7 @@ const computerTools = { has: () => false };
 // Группы (codex-bridge/group-chat.mjs) здесь не участвуют: ход — в личке.
 const isGroupChatId = () => false, chatKeyOfId = String, ownedMessages = { has: () => false };
 const loopGuard = { allowReply: () => ({ ok: true }) };
-function noteGroupReply() {}
+const groupSendVerdict = () => ({ ok: true }), groupReserve = () => {}, groupRelease = () => {}, groupSent = () => {};
 const CHAT_TOOLS = [], PANEL_TIMERS_TOOL = { name: "PanelTimers" };
 const chatLog = {}, inboxDir = "inbox";
 function fetchTelegramFile() {}

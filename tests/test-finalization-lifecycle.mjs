@@ -48,6 +48,9 @@ let finalizeEffect = async () => { events.push("finalize-start"); await finalize
 let sendTextEffect = async () => {};
 async function finalizeTurn(...args) { return finalizeEffect(...args); }
 async function sendText(...args) { return sendTextEffect(...args); }
+// Сбой в личке — как есть (reportTrouble моста; группы — test-codex-groups.mjs).
+const ownerChat = () => allowedUserId;
+const reportTrouble = (chatId, replyTo, detail) => (replyTo === undefined ? sendText(chatId, detail) : sendText(chatId, detail, replyTo));
 const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
 const say = tr; // пометку панели проверяет test-service-text.mjs
 async function delay() {}
@@ -90,6 +93,7 @@ let drainEffect = async () => {};
 const inputQueue = { drain: () => drainEffect() };
 export function queueForStop(items, effect) { state.queuedInputs = items; drainEffect = () => effect(state, (turn) => { activeTurn = turn; }); }
 const allowedUserId = "operator";
+const ownerChat = () => allowedUserId; // личка владельца для пробуждений (bridge.mjs ownerChat)
 const pidFile = "bridge.pid";
 const stopRequestFile = "stop.request";
 const controlWatcher = { close() { events.push("watcher-close"); } };
