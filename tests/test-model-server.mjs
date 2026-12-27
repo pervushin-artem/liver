@@ -336,11 +336,11 @@ test("подменённый движок не запускается; посл�
 test("падение движка — перезапуск с растущей выдержкой; нехватка памяти видна видом ошибки", { timeout: 60_000 }, async (t) => {
   const s = setup(t, { extraEnv: { FAKE_LLAMA_CRASH_MS: "300" } });
   s.writeConfig({ device: "Vulkan0" });
-  const d = await daemon(s, { engineOptions: { backoffMs: [100, 600, 1500] } });
+  const d = await daemon(s, { engineOptions: { backoffMs: [100, 2000, 3000] } });
   await until(() => s.record().length >= 3, { timeoutMs: 30_000, what: "три запуска" });
   const starts = s.record().map((r) => r.at);
   const gaps = starts.slice(1).map((at, i) => at - starts[i]);
-  assert.ok(gaps[1] - gaps[0] >= 300, `выдержка растёт: ${gaps.join(", ")}`);
+  assert.ok(gaps[1] - gaps[0] >= 1000, `выдержка растёт: ${gaps.join(", ")}`);
   assert.ok(d.status().restarts >= 2);
   assert.equal(d.status().lastError.kind, "engine_exited");
   await d.stop();
