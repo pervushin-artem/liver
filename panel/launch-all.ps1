@@ -313,10 +313,30 @@ function ConvertTo-CommandLineArgument([string]$Value) {
 # получает её от ProcessStartInfo и передаёт потомку по наследству.
 # Заголовок окна обязателен: без него `start` примет за заголовок первый кавычный
 # токен, то есть путь к powershell, и не запустит ничего.
-function Start-ScrubbedConsoleProcess([string]$FileName, [string]$Arguments, [string]$Title) {
+#
+# Строку разбирает cmd.exe, а в ней данные: имя каталога агента (у Codex старой схемы —
+# любое имя папки), заголовок из свободного текста реестра. Поэтому КАЖДЫЙ знак, который
+# cmd толкует сам (& | < > ^ ( ) " % !), экранируется «^» — в том числе кавычки: cmd не
+# знает правил CommandLineToArgvW, и «\"» внутри аргумента переключил бы его режим кавычек,
+# открыв «&» снаружи. Знак % после «^» не раскрывается (имени «PATH^» нет), «!» молчит при
+# /v:off; /d — без команд AutoRun из реестра. Переводы строк — пробел: cmd оборвал бы на
+# них строку.
+function ConvertTo-CmdEscapedLine([string]$Line) {
+    $flat = [regex]::Replace([string]$Line, '[\r\n]+', ' ')
+    return [regex]::Replace($flat, '[()%!^"<>&|]', '^$0')
+}
+
+# Аргументы cmd.exe для запуска в своём окне. -SameConsole (/b) — только для проверки:
+# тот же разбор строки, но без нового окна.
+function Get-ConsoleStartArguments([string]$FileName, [string]$Arguments, [string]$Title, [switch]$SameConsole) {
     $safeTitle = ([string]$Title) -replace '"', "'"
-    $inner = ('start "{0}" {1} {2}' -f $safeTitle, (ConvertTo-CommandLineArgument $FileName), $Arguments)
-    return Start-ScrubbedProcess $env:ComSpec ('/c ' + $inner)
+    $inner = ('start "{0}"{1} {2} {3}' -f $safeTitle, $(if ($SameConsole) { ' /b' } else { '' }), (ConvertTo-CommandLineArgument $FileName), $Arguments)
+    return ('/d /v:off /c ' + (ConvertTo-CmdEscapedLine $inner))
+}
+
+function Start-ScrubbedConsoleProcess([string]$FileName, [string]$Arguments, [string]$Title) {
+    # cmd.exe — из System32 полным путём, а не по ComSpec: переменную окружения задаёт кто угодно.
+    return Start-ScrubbedProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') (Get-ConsoleStartArguments $FileName $Arguments $Title)
 }
 
 # Секретарь — служба без интерфейса, поэтому идёт без окна. Раньше он открывался

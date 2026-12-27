@@ -214,6 +214,48 @@ try {
     Assert-True 'сбой WMI — в журнал с причиной' ($script:logged.Count -eq 1 -and $script:logged[0] -like '*WMI не отвечает*') ($script:logged -join ' | ')
     Remove-Item -Path function:global:Get-CimInstance
 
+    Write-Host 'Запасной запуск через cmd: данные — не команды:' -ForegroundColor Cyan
+    # Тот же разбор строки настоящим cmd.exe, что у запуска в своём окне, но с start /b — без
+    # нового окна. Имя каталога — как у папки Codex старой схемы, где «&» — допустимый знак.
+    Import-PanelFunction 'panel\launch-all.ps1' @('ConvertTo-CommandLineArgument', 'ConvertTo-CmdEscapedLine', 'Get-ConsoleStartArguments', 'Start-ScrubbedProcess')
+    $probeDir = Join-Path $root 'cmd-probe'
+    New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+    $report = Join-Path $probeDir 'args.json'
+    $probe = Join-Path $probeDir 'probe.ps1'
+    [IO.File]::WriteAllText($probe, "param([string]`$AgentDir, [string]`$Report)`r`n[IO.File]::WriteAllText(`$Report, (ConvertTo-Json -InputObject `$AgentDir -Compress), (New-Object Text.UTF8Encoding `$false))`r`n", (New-Object Text.UTF8Encoding $true))
+    # Запуск строкой cmd; ответ — то, что пришло программе как -AgentDir.
+    function Invoke-CmdProbe([string]$CmdArguments) {
+        Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
+        $cmd = Start-ScrubbedProcess $env:ComSpec $CmdArguments -NoWindow
+        [void]$cmd.WaitForExit(15000)
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not (Test-Path -LiteralPath $report) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        if (Test-Path -LiteralPath $report) { return ([IO.File]::ReadAllText($report) | ConvertFrom-Json) }
+        return '<нет ответа>'
+    }
+    function Get-ProbeArguments([string]$AgentDir) {
+        return ((@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $probe, '-AgentDir', $AgentDir, '-Report', $report) | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) }) -join ' ')
+    }
+    $title = "Агент & заголовок %PATH% `"x`"`r`nвторая строка"
+    # Имя без пробелов и кавычек идёт в строку как есть: «&» в нём — разделитель команд cmd.
+    $plainInjected = Join-Path $probeDir 'plain.txt'
+    $plain = 'C:\x&echo.>' + $plainInjected
+    # Имя со всеми знаками cmd, кавычками и «\"» (переключает режим кавычек cmd).
+    $richInjected = Join-Path $probeDir 'rich.txt'
+    $rich = 'C:\x&type nul>"' + $richInjected + '"&echo %PATH% !USERNAME! ^ (a) | b < c \"q\" end\'
+    $line = Get-ConsoleStartArguments 'powershell.exe' (Get-ProbeArguments $rich) $title -SameConsole
+    Assert-True 'cmd без AutoRun и отложенного раскрытия' ($line.StartsWith('/d /v:off /c '))
+    $received = Invoke-CmdProbe $line
+    Assert-True 'имя со всеми знаками cmd дошло до программы ровно' ($received -ceq $rich) "получено: $received"
+    $received = Invoke-CmdProbe (Get-ConsoleStartArguments 'powershell.exe' (Get-ProbeArguments $plain) $title -SameConsole)
+    Assert-True 'имя с «&» без пробелов дошло ровно' ($received -ceq $plain) "получено: $received"
+    Assert-True 'знаки cmd в именах не выполнились командой' (-not (Test-Path -LiteralPath $plainInjected) -and -not (Test-Path -LiteralPath $richInjected))
+    # Негатив-контроль: прежняя строка (без экранирования) на том же имени выполняет вставку.
+    if ($plainInjected -notmatch '\s') {
+        [void](Invoke-CmdProbe ('/c start "t" /b powershell.exe ' + (Get-ProbeArguments $plain)))
+        Assert-True 'негатив-контроль: без экранирования cmd выполняет вставку (проверка различает)' (Test-Path -LiteralPath $plainInjected)
+    }
+
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
     Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)

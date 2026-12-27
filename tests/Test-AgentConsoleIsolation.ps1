@@ -34,7 +34,7 @@ foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.La
     $functions[$fn.Name] = $fn
 }
 
-foreach ($name in @('Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument', 'Start-ScrubbedConsoleProcess')) {
+foreach ($name in @('Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument', 'ConvertTo-CmdEscapedLine', 'Get-ConsoleStartArguments', 'Start-ScrubbedConsoleProcess')) {
     Assert-True $functions.ContainsKey($name) "launch-all.ps1 объявляет $name"
     if ($functions.ContainsKey($name)) { . ([scriptblock]::Create($functions[$name].Extent.Text)) }
 }
