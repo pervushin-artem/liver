@@ -178,6 +178,7 @@ Found a vulnerability? Please report it privately to the maintainer rather than 
 | [docs/ПЕРЕНОС.md](docs/ПЕРЕНОС.md) | Linux and macOS: how each part works there, what is not yet verified on real machines |
 | [docs/АРХИТЕКТУРА.md](docs/АРХИТЕКТУРА.md) | how it works inside: processes, states, sleep, single instance |
 | [docs/РАЗРАБОТКА.md](docs/РАЗРАБОТКА.md) | tests, invariants, how to change code and docs |
+| [docs/ЭТАЛОН-КОДА.md](docs/ЭТАЛОН-КОДА.md) | the code standard: approved architecture, mandatory rules, review checklist; read before any change |
 
 ## License
 
