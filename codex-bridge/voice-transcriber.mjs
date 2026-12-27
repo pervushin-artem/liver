@@ -11,7 +11,7 @@
 // память и процессор.
 
 import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { cpus } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +44,7 @@ export async function transcribeVoice(path, { python = defaultPython(), script =
   const convertMs = Math.min(timeoutMs, CONVERT_MS);
   const release = lock ? await takeLock(lock, { waitMs, staleMs: timeoutMs + convertMs + 60_000 }) : () => {};
   try {
+    sweepTempWav(dirname(path));
     if (engine && whisperReads(path)) return await whisperText(path, engine, { language: lang, timeoutMs, env });
     const wav = engine && ffmpeg ? await ffmpegWav(path, ffmpeg, { timeoutMs: convertMs, env }) : null;
     if (wav) {
@@ -51,6 +52,22 @@ export async function transcribeVoice(path, { python = defaultPython(), script =
     }
     return await pythonText(path, { python, script, lang, timeoutMs, env });
   } finally { release(); }
+}
+
+/**
+ * Временные WAV (`*.16k.wav`), брошенные упавшим процессом, — мусор рядом с голосовыми: убираем
+ * старше часа (живая расшифровка столько не идёт, и она под тем же замком). Не бросает.
+ */
+export function sweepTempWav(dir, { now = Date.now(), maxAgeMs = 3_600_000 } = {}) {
+  let names = [];
+  try { names = readdirSync(dir); } catch { return 0; }
+  let removed = 0;
+  for (const name of names) {
+    if (!name.endsWith(".16k.wav")) continue;
+    const file = join(dir, name);
+    try { if (now - statSync(file).mtimeMs > maxAgeMs) { rmSync(file, { force: true }); removed += 1; } } catch { /* уже нет */ }
+  }
+  return removed;
 }
 
 // --- whisper.cpp ----------------------------------------------------------------------------

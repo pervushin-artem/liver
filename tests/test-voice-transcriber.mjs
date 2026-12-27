@@ -195,3 +195,19 @@ test("настоящий ffmpeg: m4a → WAV 16 кГц моно; список в
     assert.ok(!existsSync(`${list}.16k.wav`));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("брошенный упавшим процессом временный WAV убирается при следующей расшифровке, свежий и чужие файлы — нет", async () => {
+  const { sweepTempWav } = await import("../codex-bridge/voice-transcriber.mjs");
+  const { utimesSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "voice-sweep-"));
+  try {
+    const old = join(dir, "a.oga.16k.wav"), fresh = join(dir, "b.oga.16k.wav"), voice = join(dir, "a.oga");
+    for (const f of [old, fresh, voice]) writeFileSync(f, "x");
+    const hourAgo = (Date.now() - 2 * 3_600_000) / 1000;
+    utimesSync(old, hourAgo, hourAgo); utimesSync(voice, hourAgo, hourAgo);
+    assert.equal(sweepTempWav(dir), 1);
+    assert.equal(existsSync(old), false);
+    assert.ok(existsSync(fresh) && existsSync(voice));
+    assert.equal(sweepTempWav(join(dir, "нет")), 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
