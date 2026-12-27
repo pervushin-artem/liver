@@ -76,9 +76,14 @@ test("запрос прав: Windows — новая папка только вл
   const calls = [];
   createWithAdmin("C:\\Program Files\\It's\\Liver", { platform: "win32", run: (program, args) => { calls.push([program, ...args]); return "S-1-5-21-1-2-3-1001\r\n"; } });
   assert.match(calls[1].at(-1), /-Verb RunAs .*-Wait .*exit \$p\.ExitCode/);
+  // Системные программы — полным путём из System32, и в окне администратора тоже: не первая по PATH.
+  const ps = /^[A-Z]:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i;
+  assert.ok(calls.every(([program]) => ps.test(program)), calls.map(([p]) => p).join());
+  assert.match(calls[1].at(-1), /Start-Process -FilePath '[A-Z]:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe' -Verb RunAs/i);
   const inner = Buffer.from(/'-EncodedCommand','([^']+)'/.exec(calls[1].at(-1))[1], "base64").toString("utf16le");
   assert.match(inner, /New-Item -ItemType Directory -Path 'C:\\Program Files\\It''s\\Liver' \|/, "существующую папку New-Item не примет");
   assert.match(inner, /\/inheritance:r \/grant:r '\*S-1-5-21-1-2-3-1001:\(OI\)\(CI\)F' '\*S-1-5-18:[^']+' '\*S-1-5-32-544:[^']+' /);
+  assert.match(inner, /& '[A-Z]:\\Windows\\System32\\icacls\.exe' 'C:/i, "icacls в окне администратора — полным путём");
   assert.throws(() => createWithAdmin("C:\\x", { platform: "win32", run: () => "'; calc" }), /no SID/);
   const unix = [];
   createWithAdmin("/opt/Liver", { platform: "linux", uid: 1000, gid: 1000, run: (program, args) => unix.push([program, ...args]) });
@@ -102,6 +107,7 @@ test("что запускается после раскладки", () => {
   const names = (options) => installSteps({ app: "/L/app", ...options }).map((s) => [s.program, ...s.args].join(" ").replaceAll("\\", "/"));
   const win = names({ platform: "win32", autostart: true });
   assert.ok(/^npm\.cmd ci/.test(win[0]) && /install\.ps1 -Autostart$/.test(win[1]) && win.length === 2);
+  assert.match(win[1], /^[A-Z]:\/Windows\/System32\/WindowsPowerShell\/v1\.0\/powershell\.exe /i, "install.ps1 — полным путём");
   const linux = names({ platform: "linux", autostart: true });
   assert.deepEqual(linux.map((s) => /install\/([\w-]+)\.mjs/.exec(s)[1]), ["setup", "install-desktop", "autostart"]);
   assert.equal(names({ platform: "darwin" }).length, 2);

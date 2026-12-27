@@ -66,6 +66,16 @@ test("push пропускает проверки, только если ручн
   }
 });
 
+// Установка запускает powershell.exe и с правами администратора: по имени его нашёл бы PATH.
+test("установка зовёт powershell и icacls полным путём из System32, а не по имени", () => {
+  const dir = join(ROOT, "install");
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".mjs"))) {
+    readFileSync(join(dir, file), "utf8").split(/\r?\n/).forEach((line, i) => {
+      assert.doesNotMatch(line, /["'`](powershell|icacls)\.exe["'`]\s*,\s*\[|program:\s*["'`](powershell|icacls)|Start-Process powershell|& (powershell|icacls)\.exe/i, `${file}:${i + 1}`);
+    });
+  }
+});
+
 // 30.11.2026: лаунчер при отказе ждёт Enter. Тест, отдавший ему свой открытый
 // stdin, висел 40 минут; с закрытым (в CI) — проходил. stdin закрывает `$null |`.
 test("тесты PowerShell запускают дочерний powershell с закрытым stdin", () => {

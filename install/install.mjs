@@ -19,7 +19,8 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
 import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
-import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { LIVER_MARKER, PROJECTS_LAYOUT, hasLegacyData, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 
@@ -39,9 +40,15 @@ export function programsDir({ platform = process.platform, env = process.env } =
   return platform === "darwin" ? "/Applications" : "/opt";
 }
 
+// Системные программы Windows — полным путём из System32, а не по имени через PATH: окно
+// с правами администратора (createWithAdmin) иначе запустило бы первую найденную по PATH.
+const POWERSHELL = () => windowsProgram("powershell.exe", { platform: "win32" });
+const ICACLS = () => windowsProgram("icacls.exe", { platform: "win32" });
+const psQuoted = (text) => `'${String(text).replaceAll("'", "''")}'`;
+
 const inAnyCase = (path, dir) => `${resolve(path).toLowerCase()}\\`.startsWith(`${resolve(dir).toLowerCase()}\\`);
 const currentSid = (run) => {
-  const sid = String(run("powershell.exe", ["-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8" })).trim();
+  const sid = String(run(POWERSHELL(), ["-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8", env: windowsPowerShellEnv() })).trim();
   if (!/^S-1-[\d-]+$/.test(sid)) throw new Error("no SID");
   return sid;
 };
@@ -55,7 +62,7 @@ const grants = (sid) => [sid, "S-1-5-18", "S-1-5-32-544"].map((id) => `*${id}:(O
 export function closeFromOthers(dir, { platform = process.platform, run = execFileSync, home = homedir() } = {}) {
   if (platform !== "win32") { chmodSync(dir, 0o700); return; }
   if (inAnyCase(dir, home)) return;
-  run("icacls.exe", [dir, "/inheritance:r", "/grant:r", ...grants(currentSid(run))], { stdio: "ignore" });
+  run(ICACLS(), [dir, "/inheritance:r", "/grant:r", ...grants(currentSid(run))], { stdio: "ignore" });
 }
 
 /**
@@ -70,10 +77,10 @@ export function createWithAdmin(dir, { platform = process.platform, run = execFi
     return;
   }
   const sid = currentSid(run);
-  const quoted = `'${dir.replaceAll("'", "''")}'`;
-  const inner = `$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Path ${quoted} | Out-Null; & icacls.exe ${quoted} /inheritance:r /grant:r ${grants(sid).map((g) => `'${g}'`).join(" ")} | Out-Null; exit $LASTEXITCODE`;
+  const quoted = psQuoted(dir);
+  const inner = `$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Path ${quoted} | Out-Null; & ${psQuoted(ICACLS())} ${quoted} /inheritance:r /grant:r ${grants(sid).map((g) => `'${g}'`).join(" ")} | Out-Null; exit $LASTEXITCODE`;
   const encoded = Buffer.from(inner, "utf16le").toString("base64");
-  run("powershell.exe", ["-NoProfile", "-Command", `$ErrorActionPreference='Stop'; $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; exit $p.ExitCode`], { stdio: ["ignore", "ignore", "ignore"] });
+  run(POWERSHELL(), ["-NoProfile", "-Command", `$ErrorActionPreference='Stop'; $p = Start-Process -FilePath ${psQuoted(POWERSHELL())} -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; exit $p.ExitCode`], { stdio: ["ignore", "ignore", "ignore"], env: windowsPowerShellEnv() });
 }
 
 /** Папка Liver для выбранного места; человек мог назвать и саму папку Liver. */
@@ -163,7 +170,7 @@ export function installSteps({ app, platform = process.platform, autostart = fal
   if (platform === "win32") {
     return [
       ...(packaged ? [] : [{ program: "npm.cmd", args: ["ci", "--no-audit", "--no-fund"], cwd: join(app, "codex-bridge"), shell: true, optional: "install.place.codex_failed" }]),
-      { program: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "install", "install.ps1"), ...(autostart ? ["-Autostart"] : [])], cwd: app },
+      { program: POWERSHELL(), args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "install", "install.ps1"), ...(autostart ? ["-Autostart"] : [])], cwd: app, env: windowsPowerShellEnv() },
     ];
   }
   return [
@@ -214,7 +221,7 @@ async function main() {
   }
   if (!existsSync(join(app, ".git"))) console.log(t("install.place.no_git"));
   for (const step of installSteps({ app, autostart, packaged: existsSync(RUNTIME_DIR) })) {
-    try { execFileSync(step.program, step.args, { cwd: step.cwd, stdio: "inherit", shell: step.shell === true }); } catch (error) {
+    try { execFileSync(step.program, step.args, { cwd: step.cwd, stdio: "inherit", shell: step.shell === true, env: step.env ?? process.env }); } catch (error) {
       if (!step.optional) throw new Error(t("install.place.step_failed", { path: app }), { cause: error });
       console.log(t(step.optional));
     }

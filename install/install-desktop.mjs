@@ -17,7 +17,8 @@ import { fileURLToPath } from "node:url";
 
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
 import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
-import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -63,8 +64,8 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
 /** Процессы системы: [{pid, command}] — на Windows command — путь к исполняемому файлу, иначе — командная строка. */
 function listProcesses(platform) {
   if (platform === "win32") {
-    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='electron.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }"], { encoding: "utf8", windowsHide: true });
+    const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
+      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='electron.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }"], { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() });
     return out.split(/\r?\n/).filter(Boolean).map((line) => { const [pid, command = ""] = line.split("\t"); return { pid: Number(pid), command }; });
   }
   const out = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
@@ -99,7 +100,7 @@ export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform
 /** Настоящий рабочий стол Windows (его могли перенести, например в OneDrive); иначе undefined — обычное место. */
 export function desktopFolder(platform = process.platform) {
   if (platform !== "win32") return undefined;
-  return execFileSync("powershell.exe", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"], { encoding: "utf8" }).trim();
+  return execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"], { encoding: "utf8", env: windowsPowerShellEnv() }).trim();
 }
 
 /** macOS: собрать Liver.app и положить значок на рабочий стол. */
@@ -157,7 +158,7 @@ export function install({ repo = REPO, platform = process.platform, log = consol
   if (plan.kind === "shortcut") {
     // Путь с кириллицей — через переменные окружения, а не в тексте команды.
     const script = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L_PATH); $s.TargetPath=$env:L_TARGET; $s.Arguments=$env:L_ARGS; $s.WorkingDirectory=$env:L_DIR; $s.IconLocation=$env:L_ICON; $s.Description=$env:L_DESC; $s.Save()";
-    execFileSync("powershell.exe", ["-NoProfile", "-Command", script], { env: { ...process.env, L_PATH: plan.path, L_TARGET: plan.target, L_ARGS: plan.args, L_DIR: plan.workDir, L_ICON: plan.icon, L_DESC: t("desktop.tray.tooltip") }, stdio: "inherit" });
+    execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", script], { env: { ...windowsPowerShellEnv(), L_PATH: plan.path, L_TARGET: plan.target, L_ARGS: plan.args, L_DIR: plan.workDir, L_ICON: plan.icon, L_DESC: t("desktop.tray.tooltip") }, stdio: "inherit" });
   } else if (plan.kind === "bundle") {
     installBundle(plan);
   } else {

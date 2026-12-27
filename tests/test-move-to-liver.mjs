@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { agentStateDir, codexAgentStateDir, consoleHome, desktopDir, LIVER_MARKER, liverDataRoot, liverDataTarget, secretaryRoot } from "../console-core/paths.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { compareTrees, listenerPids, moveData, planMove, restoreDecisions, rollbackData } from "../install/move-to-liver.mjs";
 
 function profile() {
@@ -125,7 +126,7 @@ test("рабочий стол Linux — из XDG_DESKTOP_DIR («Рабочий �
 test("кто слушает порт панели: Windows, macOS (lsof), Linux без lsof (ss)", () => {
   const seen = [];
   const answer = (table) => (bin, args) => { seen.push(bin); if (!(bin in table)) { const e = new Error("нет"); e.code = "ENOENT"; throw e; } return table[bin]; };
-  assert.deepEqual(listenerPids(3000, { platform: "win32", exec: answer({ "powershell.exe": "4242\r\n4242\r\n" }), self: 1 }), [4242]);
+  assert.deepEqual(listenerPids(3000, { platform: "win32", exec: answer({ [windowsProgram("powershell.exe", { platform: "win32" })]: "4242\r\n4242\r\n" }), self: 1 }), [4242]);
   assert.deepEqual(listenerPids(3000, { platform: "darwin", exec: answer({ lsof: "311\n" }), self: 1 }), [311]);
   seen.length = 0;
   const ss = 'LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=777,fd=21))\n';

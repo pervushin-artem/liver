@@ -35,6 +35,8 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { loadConfig } from "../console-core/config.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { clearStopMark, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
 import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
@@ -381,11 +383,11 @@ export function listenerPids(port, { platform = process.platform, exec = execFil
   const p = Number(port);
   if (!(p > 0 && p < 65536)) return [];
   const tries = platform === "win32"
-    ? [["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-NetTCPConnection -LocalPort ${p} -State Listen -ErrorAction SilentlyContinue).OwningProcess`]]]
+    ? [[windowsProgram("powershell.exe", { platform }), ["-NoProfile", "-NonInteractive", "-Command", `(Get-NetTCPConnection -LocalPort ${p} -State Listen -ErrorAction SilentlyContinue).OwningProcess`]]]
     : [["lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN", "-t"]], ["/usr/sbin/lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN", "-t"]], ["ss", ["-Hltnp", `sport = :${p}`]]];
   for (const [bin, args] of tries) {
     let out;
-    try { out = String(exec(bin, args, { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })); }
+    try { out = String(exec(bin, args, { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], ...(platform === "win32" ? { env: windowsPowerShellEnv() } : {}) })); }
     catch (error) { if (error?.code === "ENOENT") continue; out = String(error?.stdout ?? ""); }
     // ss: users:(("node",pid=123,fd=21)); lsof и PowerShell — номер в строке.
     const pids = bin === "ss" ? [...out.matchAll(/pid=(\d+)/g)].map((m) => Number(m[1])) : out.split(/\s+/).map(Number);

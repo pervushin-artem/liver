@@ -31,6 +31,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadConfig, saveConfig, updateProject } from "../console-core/config.mjs";
 import { configPath, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { closeDesktopApp } from "./install-desktop.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -145,7 +147,7 @@ export async function runApp({ env = process.env, log = console.log, repo = REPO
     step(log, failures, "ярлыки", () => {
       // Ярлык автозапуска install.ps1 пишет только с -Autostart: был — обновить и его.
       const startup = join(env.APPDATA || join(homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk");
-      execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(target, "install", "install.ps1"), ...(existsSync(startup) ? ["-Autostart"] : [])], { stdio: "ignore" });
+      execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(target, "install", "install.ps1"), ...(existsSync(startup) ? ["-Autostart"] : [])], { stdio: "ignore", env: windowsPowerShellEnv() });
       log("ярлыки обновлены");
     });
   }
