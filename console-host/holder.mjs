@@ -22,7 +22,7 @@ import { chmodSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } f
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 
-import { PROTOCOL, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
+import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
 
 export const STATUS_FILE = "holder.json";
 export const SCROLLBACK = 1000;
@@ -52,7 +52,7 @@ export const pipePath = (name, platform = process.platform) =>
  * Порядок: сначала канал, потом агент. Не открылся канал — агент НЕ запущен, и запустивший
  * может спокойно открыть прежнюю вкладку; наоборот вышла бы вторая копия агента (ДУБЛЬ).
  */
-export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = 30, runtimeName = "", platform = process.platform, onExit = () => {} }) {
+export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = CONSOLE_MIN_ROWS, runtimeName = "", platform = process.platform, onExit = () => {} }) {
   const key = newKey();
   const name = `liver-console-${newNonce()}`;
   const path = pipePath(name, platform);
@@ -121,8 +121,15 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
         break;
       }
       case "resize": {
-        const c = Math.trunc(Number(message.cols)), r = Math.trunc(Number(message.rows));
-        if (c >= 20 && c <= 500 && r >= 5 && r <= 200 && child && exited === null) { child.resize(c, r); screen.resize(c, r); }
+        // Ниже CONSOLE_MIN_ROWS — до него (protocol.mjs: иначе перерисовки Claude Code копятся
+        // в прокрутке). Тот же размер — ничего: лишний сигнал «размер сменился» — это лишняя
+        // полная перерисовка у программы. Новый размер узнают все зрители (size): окна с
+        // разными размерами показывают один экран — последний заданный.
+        const size = consoleSize(message.cols, message.rows);
+        if (!size || !child || exited !== null || (size.cols === screen.cols && size.rows === screen.rows)) break;
+        child.resize(size.cols, size.rows);
+        screen.resize(size.cols, size.rows);
+        for (const client of clients) send(client, { type: "size", cols: size.cols, rows: size.rows });
         break;
       }
       default:

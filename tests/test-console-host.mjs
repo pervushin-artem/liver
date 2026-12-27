@@ -12,7 +12,7 @@ import { test } from "node:test";
 
 import { connectHolder, readHolderStatus } from "../console-host/client.mjs";
 import { createHolder, STATUS_FILE } from "../console-host/holder.mjs";
-import { lineReader, newNonce, send, sign } from "../console-host/protocol.mjs";
+import { CONSOLE_MIN_ROWS, consoleSize, lineReader, newNonce, send, sign } from "../console-host/protocol.mjs";
 import { loadRuntime, pruneRuntimes, runtimeDir, runtimeName, runtimeReady } from "../console-host/runtime.mjs";
 
 function fakeRuntime() {
@@ -90,6 +90,80 @@ test("клиент с ключом: снимок, затем поток выво
     assert.deepEqual(child.sizes, [[100, 40]]);
     client.close();
   });
+});
+
+test("размер: ниже 40 строк — 40, тот же размер — ничего, новый узнают все зрители", async () => {
+  assert.equal(CONSOLE_MIN_ROWS, 40);
+  assert.deepEqual(consoleSize(100, 12), { cols: 100, rows: 40 });
+  assert.deepEqual(consoleSize(100, 55), { cols: 100, rows: 55 });
+  for (const [c, r] of [[5, 40], [600, 40], [100, 2], [100, 300], ["x", 40]]) assert.equal(consoleSize(c, r), null, `${c}x${r}`);
+  await withHolder(async ({ dir, child }) => {
+    assert.deepEqual([child.options.cols, child.options.rows], [120, CONSOLE_MIN_ROWS], "агент запускается в консоли той же высоты");
+    const status = readHolderStatus(join(dir, STATUS_FILE));
+    const a = await connectHolder(status), b = await connectHolder(status);
+    const sizes = { a: [], b: [] };
+    a.on("size", (m) => sizes.a.push([m.cols, m.rows]));
+    b.on("size", (m) => sizes.b.push([m.cols, m.rows]));
+    a.subscribe(); b.subscribe();
+    await tick();
+    // Окна — по очереди: порядок между разными каналами не задан.
+    a.resize(100, 10);    // «Пониже»
+    a.resize(100, 20);    // «Половина» — та же консоль 100x40: программа сигнала не получает
+    await tick();
+    b.resize(100, 52);    // другое окно, «Весь экран»
+    b.resize(100, 52);
+    await tick();
+    assert.deepEqual(child.sizes, [[100, 40], [100, 52]]);
+    assert.deepEqual(sizes.a, [[100, 40], [100, 52]], "окно видит и размер, заданный другим окном");
+    assert.deepEqual(sizes.b, sizes.a);
+    a.close(); b.close();
+  });
+});
+
+// Опыт с настоящим невидимым терминалом держателя (@xterm/headless): программа рисует, как
+// Ink в Claude Code, — стирает свою нижнюю часть строками вверх (eraseLines) и пишет заново.
+// Часть выше экрана стереть нельзя: в низкой консоли каждая перерисовка оставляла в
+// прокрутке ещё одну копию сообщения из очереди («сообщение показано 3–4 раза»).
+const headless = runtimeReady() ? loadRuntime() : null;
+async function inkSession({ rows, resizes = [], frames = 20 }) {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const fake = fakeRuntime();
+  const runtime = { pty: fake.runtime.pty, headless: headless.headless, serialize: headless.serialize };
+  const holder = createHolder({ agentId: "ink", statusDir: dir, spec, runtime, cols: 80, rows });
+  await holder.ready;
+  const child = fake.spawned[0];
+  const history = Array.from({ length: 30 }, (_, i) => `ход ${i}: готово\r\n`).join("");
+  const block = (k) => ["", "> ВХОДЯЩЕЕ-ИЗ-TELEGRAM привет", "  ⎿ Waiting…", "", `${"⠋⠙⠹⠸"[k % 4]} Работаю… (${k}s)`, "",
+    "╭──────────────╮", "│ >            │", "╰──────────────╯", "  ? for shortcuts", "", "  ☐ задача 1", "  ☐ задача 2"];
+  const eraseLines = (n) => (n ? `${"\x1b[2K\x1b[1A".repeat(n - 1)}\x1b[2K\x1b[G` : "");
+  let previous = 0;
+  const draw = (k) => { child.emit(eraseLines(previous) + block(k).join("\r\n") + "\r\n"); previous = block(k).length + 1; };
+  const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+  try {
+    child.emit(history);
+    for (let k = 0; k < frames; k++) draw(k);
+    // Смена размера — сигнал программе; Claude Code тогда рисует экран заново целиком.
+    let seen = child.sizes.length;
+    for (const r of resizes) {
+      client.resize(80, r);
+      await tick();
+      if (child.sizes.length > seen) { seen = child.sizes.length; child.emit(`\x1b[2J\x1b[H${history}`); previous = 0; draw(0); }
+    }
+    const snap = await new Promise((r) => { client.on("snapshot", r); client.subscribe(); });
+    return { copies: snap.data.split("ВХОДЯЩЕЕ-ИЗ-TELEGRAM").length - 1, rows: snap.rows, sizes: child.sizes };
+  } finally { client.close(); holder.close(); rmSync(dir, { recursive: true, force: true }); }
+}
+
+test("опыт: в консоли ниже нижней части Claude Code сообщение копится в прокрутке; от 40 строк — одно", { skip: !headless && "библиотеки консолей не установлены" }, async () => {
+  const low = await inkSession({ rows: 10 });
+  assert.ok(low.copies >= 10, `причина воспроизводится: 10 строк — ${low.copies} копий`);
+  assert.equal((await inkSession({ rows: CONSOLE_MIN_ROWS })).copies, 1);
+  // Ящик просит 10, 20, потом весь экран (52) и снова 10: консоль не опускается ниже 40,
+  // «Пониже» и «Половина» — один размер, программа перерисовывает только на настоящую смену.
+  const dock = await inkSession({ rows: CONSOLE_MIN_ROWS, resizes: [10, 20, 52, 10] });
+  assert.deepEqual(dock.sizes, [[80, 52], [80, 40]], "консоль и так 80x40: «Пониже» и «Половина» её не трогают");
+  assert.equal(dock.copies, 1);
+  assert.equal(dock.rows, 40);
 });
 
 test("без ключа держатель ничего не показывает и рвёт канал; подпись клиента не годится за подпись держателя", async () => {

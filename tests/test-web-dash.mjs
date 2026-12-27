@@ -715,3 +715,36 @@ test("страница: после POST /api/restart и обновления ж�
   assert.match(app, /if \(IN_LIVER_APP\) location\.assign\("\/liver-restarted"\); else location\.reload\(\);/, "новый сервер — вход заново, в программе — без защиты от частых входов");
   assert.match(app, /t\(IN_LIVER_APP \? "dash\.restart_failed" : "dash\.restart_failed_browser"/);
 });
+test("консоль в окне: размер — не ниже 40 строк, редко и только на виду; низкий ящик держит строку курсора", async () => {
+  const { CONSOLE_MIN_ROWS } = await import("../console-host/protocol.mjs");
+  assert.equal(dash.CONSOLE_MIN_ROWS, CONSOLE_MIN_ROWS, "окно и держатель — одно число");
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  // «Пониже» даёт ~10 строк — консоль всё равно 40: в низкой копии перерисовок копятся в прокрутке.
+  assert.deepEqual(plain(dash.consoleSizeRequest({ proposed: { cols: 132, rows: 10 } })), { cols: 132, rows: 40 });
+  assert.deepEqual(plain(dash.consoleSizeRequest({ proposed: { cols: 132, rows: 61 } })), { cols: 132, rows: 61 }, "«Весь экран» — по ящику");
+  assert.equal(dash.consoleSizeRequest({ proposed: { cols: 132, rows: 20 }, last: "132x40" }), null, "«Половина» после «Пониже» — тот же размер, не просим");
+  assert.equal(dash.consoleSizeRequest({ proposed: { cols: 132, rows: 10 }, visible: false }), null, "свёрнут или вкладка «Что происходит»");
+  assert.equal(dash.consoleSizeRequest({ proposed: { cols: 132, rows: 10 }, pageHidden: true }), null, "страница скрыта");
+  assert.equal(dash.consoleSizeRequest({ proposed: { cols: 132, rows: 10 }, dragging: true }), null, "ручку ещё тянут");
+  assert.equal(dash.consoleSizeRequest({ proposed: undefined }), null, "нет замера (ящик без размеров)");
+  assert.equal(dash.consoleSizeRequest({ proposed: { cols: 2, rows: 1 } }), null, "ящик сжат до нуля");
+  assert.deepEqual(plain(dash.consoleSizeRequest({ proposed: { cols: 900, rows: 500 } })), { cols: 500, rows: 200 });
+  // Экран 40 строк по 15 px в ящике 150 px: курсор на строке 39 — видны строки 30–39.
+  assert.equal(dash.consoleScrollTop({ cursorRow: 39, rows: 40, rowHeight: 15, viewHeight: 150 }), 450);
+  assert.equal(dash.consoleScrollTop({ cursorRow: 12, rows: 40, rowHeight: 15, viewHeight: 150 }), 45, "сессия только началась: поле ввода посреди экрана");
+  assert.equal(dash.consoleScrollTop({ cursorRow: 3, rows: 40, rowHeight: 15, viewHeight: 150 }), 0);
+  assert.equal(dash.consoleScrollTop({ cursorRow: 39, rows: 40, rowHeight: 15, viewHeight: 900 }), 0, "ящик выше экрана — прокрутки нет");
+
+  const term = read("web-panel/public/terminals.js");
+  assert.doesNotMatch(term, /fit\.fit\(\)/, "экран в окне не подгоняется под ящик сам: он размера консоли");
+  assert.match(term, /if \(message\.type === "snapshot"\) \{\s*term\.reset\(\);\s*fitToConsole\(message\);/, "снимок — в экран его размера");
+  assert.match(term, /message\.type === "size"\) \{\s*fitToConsole\(message\);/, "размер, заданный другим окном");
+  assert.match(term, /consoleSizeRequest\(\{ proposed, last: lastSize, visible: isOpen\(\) && !body\.hidden, pageHidden: document\.hidden, dragging \}\)/);
+  assert.match(term, /dragging = true;/);
+  assert.match(term, /addEventListener\("lostpointercapture", up, \{ once: true \}\)/, "отпустили или отмена — размер один раз");
+  assert.match(term, /term\.open\(scroller\)/);
+  const css = read("web-panel/public/style.css");
+  assert.match(css, /\.term-scroll \{[^}]*box-sizing: content-box;[^}]*overflow: auto;[^}]*scrollbar-gutter: stable;/, "замер FitAddon — без отступов и полосы");
+  assert.match(css, /\.term-scroll \.xterm \{ overflow: hidden; \}/, "невидимое поле ввода xterm не удлиняет прокрутку");
+  assert.match(css, /html \{[^}]*scrollbar-gutter: stable;/, "полоса прокрутки страницы не сужает консоль, когда ящик выше");
+});

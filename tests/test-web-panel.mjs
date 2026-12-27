@@ -1309,7 +1309,14 @@ test("консоли: список, поток (снимок, затем выв�
       assert.equal((await s.send("POST", "/api/terminals/claude-dev/resize", { cols: 90, rows: 25 })).status, 200);
       await new Promise((r) => setTimeout(r, 100));
       assert.deepEqual(h.child.written, ["привет\r"]);
-      assert.deepEqual(h.child.sizes, [[90, 25]]);
+      assert.deepEqual(h.child.sizes, [[90, 40]], "ниже 40 строк консоль не опускается (CONSOLE_MIN_ROWS)");
+      // Новый размер узнают все окна, что смотрят: экран в окне — всегда размера консоли.
+      const watching = readStream(port, s, "claude-dev", 3);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal((await s.send("POST", "/api/terminals/claude-dev/resize", { cols: 100, rows: 50 })).status, 200);
+      const sized = await watching;
+      assert.deepEqual([sized.lines[1].cols, sized.lines[1].rows], [90, 40], "снимок — с размером консоли");
+      assert.deepEqual(sized.lines[2], { type: "size", cols: 100, rows: 50 });
       assert.equal((await s.send("POST", "/api/terminals/claude-dev/input", { data: "x".repeat(20_000) })).status, 413);
       assert.equal((await s.send("POST", "/api/terminals/nobody/input", { data: "a" })).status, 404);
       assert.equal((await readStream(port, s, "nobody", 1)).status, 404);
@@ -1348,7 +1355,7 @@ test("консоли при 2FA: смотреть можно, печатать �
       assert.equal((await s.send("POST", "/api/terminals/claude-dev/input", { data: "c" })).status, 403, "через 6 часов — снова код");
       await new Promise((r) => setTimeout(r, 100));
       assert.deepEqual(h.child.written, ["a", "b", "b"]);
-      assert.deepEqual(h.child.sizes, [[100, 30], [101, 30]], "до держателя дошли только верные размеры");
+      assert.deepEqual(h.child.sizes, [[100, 40], [101, 40]], "до держателя дошли только верные размеры (ниже 40 строк — 40)");
     } finally { h.holder.close(); }
   }, { enrolled: true, terminals });
 });

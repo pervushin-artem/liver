@@ -177,6 +177,11 @@ jobs:
         run: |
           npm ci
           node node_modules/electron/install.js
+      # Библиотеки консолей (node-pty, @xterm/headless), как у установленной панели: с ними
+      # идут опыт перерисовки с настоящим невидимым терминалом и настоящая псевдоконсоль
+      # (tests/test-console-host.mjs), без них эти проверки пропускаются.
+      - name: Console host libraries
+        run: node console-host/runtime.mjs install
       - name: Node tests
         shell: pwsh
         run: node --test tests/*.mjs

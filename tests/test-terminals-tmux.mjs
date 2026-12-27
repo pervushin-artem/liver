@@ -84,11 +84,13 @@ test("ввод — байтами (send-keys -H), размер — resize-window
   await t.input("claude-dev", "я\r");
   assert.deepEqual(fake.calls.at(-1), ["send-keys", "-t", "=agent-dev:", "-H", ...hexKeys("я\r")]);
   assert.deepEqual(hexKeys("я\r"), ["d1", "8f", "0d"]);
-  await t.resize("claude-dev", 90, 25);
-  assert.deepEqual(fake.calls.at(-1), ["resize-window", "-t", "=agent-dev", "-x", "90", "-y", "25"]);
+  await t.resize("claude-dev", 90, 45);
+  assert.deepEqual(fake.calls.at(-1), ["resize-window", "-t", "=agent-dev", "-x", "90", "-y", "45"]);
+  await t.resize("claude-dev", 90, 12);
+  assert.deepEqual(fake.calls.at(-1), ["resize-window", "-t", "=agent-dev", "-x", "90", "-y", "40"], "ниже 40 строк — 40, как у держателя (CONSOLE_MIN_ROWS)");
   const before = fake.calls.length;
   await t.resize("claude-dev", 5, 5);
-  assert.equal(fake.calls.filter((a) => a[0] === "resize-window").length, 1, "вне пределов — не применяется");
+  assert.equal(fake.calls.filter((a) => a[0] === "resize-window").length, 2, "вне пределов — не применяется");
   assert.ok(fake.calls.length > before);
   await assert.rejects(t.input("claude-nobody", "a"), (e) => e.code === "ENOTERM");
   await assert.rejects(t.input("claude-dev", "x".repeat(20_000)), (e) => e.code === "ETOOLONG");

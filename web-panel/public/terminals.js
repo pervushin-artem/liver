@@ -61,6 +61,10 @@
   const bar = h("div", { class: "term-bar" });
   const feedBox = h("div", { class: "term-feed" });
   const body = h("div", { class: "term-body" });
+  // Экран консоли бывает выше ящика (не меньше AgentDash.CONSOLE_MIN_ROWS строк): видна нижняя
+  // часть, остальное — прокруткой этого слоя.
+  const scroller = h("div", { class: "term-scroll" });
+  body.append(scroller);
   const note = h("p", { class: "term-empty muted" });
   const foot = h("div", { class: "term-foot" });
   dock.append(handle, bar, feedBox, body, note, foot);
@@ -100,7 +104,7 @@
       });
       fit = new window.FitAddon.FitAddon();
       term.loadAddon(fit);
-      term.open(body);
+      term.open(scroller);
     });
     // На запросы программы отвечает держатель консоли; окно глотает их, иначе каждое окно
     // ответило бы ещё раз и ответы попали бы в агента как нажатия клавиш.
@@ -140,6 +144,8 @@
       const keys = window.AgentDash.stripTerminalReports(data);
       if (keys) queueInput(keys, Date.now() - lastHuman < HUMAN_MS);
     });
+    term.onWriteParsed(() => pinSoon());
+    term.onResize(() => pinSoon());
     return term;
   }
 
@@ -205,7 +211,7 @@
     stream = null;
     streamFor = "";
     // Напечатанное в прежнюю консоль и ещё не отправленное — не в новую; размер новой
-    // консоли (после перезапуска агента — снова 120x30) задаётся заново.
+    // консоли (после перезапуска агента — снова 120x40) узнаётся из её снимка.
     pending = "";
     pendingHuman = false;
     lastSize = "";
@@ -249,32 +255,79 @@
   function onMessage(message) {
     if (message.type === "snapshot") {
       term.reset();
+      fitToConsole(message);
       term.write(message.data);
       // Пустой экран не должен выглядеть белым полем: агент ещё ничего не вывел.
       if (!String(message.data ?? "").trim()) term.write(`[90m${t("terminal.blank")}[0m`);
       sendSize();
     } else if (message.type === "out") {
       term.write(decode(message.data));
+    } else if (message.type === "size") {
+      fitToConsole(message);
     } else if (message.type === "exit") {
       term.write(`\r\n\x1b[90m${t("terminal.exited", { code: message.code })}\x1b[0m\r\n`);
       setTimeout(poll, 500);
     }
   }
 
-  // --- размер: окно задаёт размер консоли, пока на неё смотрит -----------------------
-  let sizeTimer = null, lastSize = "";
+  // --- размер: экран в окне — всегда размера консоли ----------------------------------
+  // Программа рисует под размер своей псевдоконсоли, и экран в окне того же размера —
+  // иначе её перемещения курсора попадали бы не туда. Размер приходит со снимком и
+  // сообщением size, когда его сменило любое окно: несколько окон показывают один экран.
+  // Окно лишь просит размер по своему ящику: ширину — по ширине, высоту — не меньше
+  // AgentDash.CONSOLE_MIN_ROWS строк (в низкой консоли перерисовки Claude Code копятся в
+  // прокрутке, console-host/protocol.mjs). Просит редко: через SIZE_MS после последнего
+  // изменения, не во время перетаскивания ручки и не из скрытой страницы или вкладки, и не
+  // просит размер, который у консоли уже есть, — каждая смена размера у программы —
+  // полная перерисовка.
+  const SIZE_MS = 300;
+  let sizeTimer = null, lastSize = "", dragging = false;
+  function fitToConsole({ cols, rows }) {
+    const c = Math.trunc(Number(cols)), r = Math.trunc(Number(rows));
+    if (!(c > 0 && r > 0)) return;
+    lastSize = `${c}x${r}`;
+    if (term.cols !== c || term.rows !== r) term.resize(c, r);
+  }
   function sendSize() {
-    if (!term || !fit || !isOpen() || !streamFor || body.hidden) return;
-    try { fit.fit(); } catch { return; }
-    const size = `${streamFor}:${term.cols}x${term.rows}`;
-    if (size === lastSize) return;
     clearTimeout(sizeTimer);
     sizeTimer = setTimeout(() => {
-      lastSize = size;
-      api("POST", `/api/terminals/${encodeURIComponent(streamFor)}/resize`, { cols: term.cols, rows: term.rows }).catch(() => {});
-    }, 150);
+      if (!term || !fit || !streamFor) return;
+      let proposed = null;
+      try { proposed = fit.proposeDimensions(); } catch { return; }
+      const want = window.AgentDash.consoleSizeRequest({ proposed, last: lastSize, visible: isOpen() && !body.hidden, pageHidden: document.hidden, dragging });
+      if (!want) return;
+      lastSize = `${want.cols}x${want.rows}`;
+      api("POST", `/api/terminals/${encodeURIComponent(streamFor)}/resize`, want).catch(() => { lastSize = ""; });
+    }, SIZE_MS);
+    pinSoon();
   }
   new ResizeObserver(() => sendSize()).observe(body);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) sendSize(); });
+
+  // Экран выше ящика: строка курсора (у Claude Code — низ поля ввода) держится у нижнего
+  // края, пока человек сам не прокрутил выше; прокрутил обратно — снова держится.
+  // pinned — куда окно прокрутило само: своя прокрутка слежение не снимает, даже если курсор
+  // успел сдвинуться до события scroll.
+  let follow = true, pinFrame = 0, pinned = -1;
+  function pinTarget() {
+    const screen = term?.element?.querySelector(".xterm-screen");
+    const rowHeight = screen && term.rows ? screen.offsetHeight / term.rows : 0;
+    if (!rowHeight) return null;
+    return { rowHeight, top: window.AgentDash.consoleScrollTop({ cursorRow: term.buffer.active.cursorY, rows: term.rows, rowHeight, viewHeight: scroller.clientHeight }) };
+  }
+  function pinSoon() {
+    if (pinFrame) return;
+    pinFrame = requestAnimationFrame(() => {
+      pinFrame = 0;
+      const target = follow && !body.hidden ? pinTarget() : null;
+      if (target && Math.abs(scroller.scrollTop - target.top) >= 1) { scroller.scrollTop = target.top; pinned = scroller.scrollTop; }
+    });
+  }
+  scroller.addEventListener("scroll", () => {
+    if (Math.abs(scroller.scrollTop - pinned) < 1) { follow = true; return; }
+    const target = pinTarget();
+    if (target) follow = Math.abs(scroller.scrollTop - target.top) < target.rowHeight;
+  }, { passive: true });
 
   // --- высота: «Пониже», «Половина», «Весь экран» или своя — ручкой ---------------------
   const topHeight = () => document.querySelector(".top")?.offsetHeight || 52;
@@ -302,11 +355,13 @@
     if (!open) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
+    dragging = true;
     const startY = e.clientY, startH = heightPx();
     const move = (ev) => { size = String(Math.round(startH + startY - ev.clientY)); applyLayout(); paintBar(); };
-    const up = () => { handle.removeEventListener("pointermove", move); size = String(heightPx()); localStorage.setItem(SIZE_KEY, size); sendSize(); };
+    const up = () => { handle.removeEventListener("pointermove", move); dragging = false; size = String(heightPx()); localStorage.setItem(SIZE_KEY, size); sendSize(); };
     handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up, { once: true });
+    // Захват кончается и при отпускании, и при отмене (окно потеряло фокус): размер — тогда.
+    handle.addEventListener("lostpointercapture", up, { once: true });
   });
 
   function setOpen(value) {

@@ -18,6 +18,24 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 export const PROTOCOL = 1;
 export const MAX_LINE = 4 * 1024 * 1024;
 
+// Высота консоли агента — не меньше CONSOLE_MIN_ROWS строк, как бы низко ни стоял ящик в окне.
+// Claude Code (Ink) перерисовывает нижнюю часть экрана (очередь сообщений, «⎿ Waiting…»,
+// счётчик, поле ввода), стирая строки вверх. Выше экрана стереть нельзя: строки, уже ушедшие
+// в прокрутку, остаются, и каждая перерисовка оставляла там ещё одну копию (опыт —
+// tests/test-console-host.mjs, «перерисовка в духе Ink»). Низкий ящик показывает нижнюю часть
+// экрана с прокруткой (web-panel/public/terminals.js). Ширина — по окну.
+export const CONSOLE_MIN_ROWS = 40;
+export const CONSOLE_MAX_ROWS = 200;
+export const CONSOLE_MIN_COLS = 20;
+export const CONSOLE_MAX_COLS = 500;
+
+/** Размер, который получит консоль: null — просьба вне пределов; ниже CONSOLE_MIN_ROWS — до него. */
+export function consoleSize(cols, rows) {
+  const c = Math.trunc(Number(cols)), r = Math.trunc(Number(rows));
+  if (!Number.isFinite(c) || !Number.isFinite(r) || c < CONSOLE_MIN_COLS || c > CONSOLE_MAX_COLS || r < 5 || r > CONSOLE_MAX_ROWS) return null;
+  return { cols: c, rows: Math.max(CONSOLE_MIN_ROWS, r) };
+}
+
 export const newNonce = () => randomBytes(18).toString("base64url");
 export const newKey = () => randomBytes(32).toString("base64url");
 

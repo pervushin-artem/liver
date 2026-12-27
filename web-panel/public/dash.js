@@ -261,6 +261,33 @@
     return String(data ?? "").replace(/\x1b\[(?:I|O|<\d+;\d+;\d+[Mm])/g, "").replace(/\x1b\[M[\s\S]{3}/g, "");
   }
 
+  // --- размер консоли агента в окне (terminals.js) --------------------------------
+  // Высота консоли — не меньше CONSOLE_MIN_ROWS строк (то же число — console-host/protocol.mjs):
+  // в низкой консоли перерисовки Claude Code оставляют копии в прокрутке. Низкий ящик
+  // показывает нижнюю часть экрана — там, где курсор и поле ввода, — остальное прокруткой.
+  const CONSOLE_MIN_ROWS = 40;
+  /**
+   * Какой размер просить у консоли сейчас: null — не просить. Не просим, пока консоль не на
+   * виду (ящик свёрнут, вкладка «Что происходит», страница скрыта), пока тянут ручку высоты
+   * (размер — когда отпустят), без замера и если такой размер уже просили.
+   */
+  function consoleSizeRequest({ proposed, last = "", visible = true, pageHidden = false, dragging = false } = {}) {
+    if (!visible || pageHidden || dragging) return null;
+    const cols = Math.trunc(Number(proposed?.cols)), rows = Math.trunc(Number(proposed?.rows));
+    if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 20 || rows < 1) return null;
+    const size = { cols: Math.min(500, cols), rows: Math.min(200, Math.max(CONSOLE_MIN_ROWS, rows)) };
+    return `${size.cols}x${size.rows}` === last ? null : size;
+  }
+  /**
+   * Прокрутка ящика, в котором экран консоли выше видимой части: строка курсора — у нижнего
+   * края (под ней у Claude Code ничего нет), не выше начала экрана и не ниже его конца.
+   */
+  function consoleScrollTop({ cursorRow, rows, rowHeight, viewHeight }) {
+    const max = Math.max(0, rows * rowHeight - viewHeight);
+    const top = (Math.min(rows - 1, Math.max(0, cursorRow)) + 1) * rowHeight - viewHeight;
+    return Math.round(Math.min(max, Math.max(0, top)));
+  }
+
   // --- разговоры чатов (chatview.js) ---------------------------------------------
   /**
    * Какой чат показать: прежний выбор, пока такой чат есть; иначе личка владельца; иначе
@@ -477,6 +504,6 @@
   }
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

@@ -54,7 +54,10 @@
 }
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+/* Место под полосу прокрутки страницы занято всегда: ящик «Работа агента» выше — страница
+   длиннее, и появившаяся полоса сужала бы окно, а с ним консоль агента: смена ширины — полная
+   перерисовка у Claude Code (terminals.js). */
+html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 body { margin: 0; background: var(--bg); color: var(--ink); font-size: 13px; line-height: 1.4; -webkit-font-smoothing: antialiased; }
 a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
 a:hover { color: var(--accent); text-decoration-color: currentColor; }
@@ -705,8 +708,14 @@ body { padding-bottom: var(--term-dock, 0px); }
 .act-note { margin: 12px 0 4px; }
 .act-note:empty { display: none; }
 /* «Консоль»: экран агента (xterm). */
-.term-body { flex: 1; min-height: 0; padding: 8px 0 0 16px; background: #fafaf8; }
-.term-body .xterm { height: 100%; }
+.term-body { flex: 1; min-height: 0; position: relative; background: #fafaf8; }
+/* Экран консоли — её размера (не меньше 40 строк, terminals.js): выше ящика — прокрутка,
+   место под полосу прокрутки занято всегда, иначе её появление меняло бы ширину экрана.
+   content-box: ширину и высоту по этому слою меряет FitAddon, отступы в замер не входят.
+   Невидимое поле ввода xterm стоит у курсора и выше строки: обрезается, чтобы под экраном
+   не было пустой прокрутки. */
+.term-scroll { position: absolute; inset: 0; box-sizing: content-box; padding: 8px 0 0 16px; overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; }
+.term-scroll .xterm { overflow: hidden; }
 .term-body .xterm-viewport { background: #fafaf8 !important; }
 .term-empty { flex: 1; margin: 0; padding: 16px 18px; color: var(--muted); font-size: 12.5px; }
 /* Строка внизу: «Сказать агенту», замок печати под кодом или почему печатать некуда. */
