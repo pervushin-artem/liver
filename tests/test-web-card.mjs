@@ -175,7 +175,8 @@ test("телефон 390 px: карточка — лист, ящик — её п
     const dock = () => document.getElementById("term-dock");
     if (!await until(() => ac() && !ac().hidden && ac().querySelector('[data-tab]'))) { fail("карточка не открылась"); return; }
     const r = ac().getBoundingClientRect();
-    if (r.left > 1 || Math.abs(r.right - window.innerWidth) > 1 || r.top > 1) fail("карточка — не лист во весь экран: " + JSON.stringify(r));
+    // Видимая ширина без полосы прокрутки: на Windows CI она занимает 15 px, на телефоне — поверх.
+    if (r.left > 1 || Math.abs(r.right - document.documentElement.clientWidth) > 1 || r.top > 1) fail("карточка — не лист во весь экран: " + JSON.stringify(r));
     const tabs = [...ac().querySelectorAll('[role="tab"]')];
     if (tabs.at(-1)?.dataset.tab !== "work" || tabs.at(-1).textContent !== "Работа") fail("последняя вкладка: " + tabs.map((x) => x.dataset.tab + "=" + x.textContent).join(","));
     if (!dock().closest("#ac-p-work")) fail("ящик не во вкладке «Работа»");
@@ -188,7 +189,7 @@ test("телефон 390 px: карточка — лист, ящик — её п
     tabs.at(-1).click();
     if (!await until(() => !dock().hidden && dock().getBoundingClientRect().height > 100)) { fail("во вкладке «Работа» ящика не видно"); return; }
     const tab = ac().querySelector('[data-tab="work"]').getBoundingClientRect();
-    if (tab.left < -1 || tab.right > window.innerWidth + 1) fail("вкладка «Работа» не видна целиком: " + Math.round(tab.left) + "–" + Math.round(tab.right));
+    if (tab.left < -1 || tab.right > document.documentElement.clientWidth + 1) fail("вкладка «Работа» не видна целиком: " + Math.round(tab.left) + "–" + Math.round(tab.right));
     const d = dock().getBoundingClientRect(), p = ac().querySelector("#ac-p-work").getBoundingClientRect();
     if (d.top < p.top - 1 || d.bottom > p.bottom + 1) fail("ящик не на месте вкладки: " + JSON.stringify({ d, p }));
     if (!dock().querySelector('[data-view="activity"]') || !dock().querySelector('[data-view="console"]')) fail("нет «Что происходит | Консоль»");
