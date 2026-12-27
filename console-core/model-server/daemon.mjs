@@ -22,7 +22,7 @@ import { isValidId } from "../ids.mjs";
 import { createModelGateway, gatewayKeyDigest, newGatewayKey } from "../model-gateway/index.mjs";
 import { processIdentity } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
-import { pidAlive } from "../timers.mjs";
+import { pidAlive, touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
   BEAT_MS, CONTROL_COMMANDS, ModelServerError, agentsFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
@@ -95,6 +95,11 @@ export async function runDaemon({
     return { disabled: true };
   }
   log({ event: "daemon_start", pid: process.pid });
+  // Пульс — сразу после захвата: проверка оставшихся процессов (на Windows — CIM, до десятков
+  // секунд после перезагрузки) и открытие шлюза не должны сделать место «мёртвым», иначе
+  // супервизор поднимет второго демона и две модели загрузятся разом.
+  const earlyBeat = setInterval(() => touchBeat(stateFile(env)), Math.max(1000, Math.floor(BEAT_MS / 2)));
+  earlyBeat.unref?.();
   reapLeftovers(env, log);
 
   const controlToken = randomBytes(32).toString("base64url");
@@ -180,8 +185,11 @@ export async function runDaemon({
     prepare, log: (event) => log({ ...event, source: "engine" }),
     onPort: (port) => { gateway?.setUpstream(`http://127.0.0.1:${port}`); },
     onPids: (pids) => {
-      const current = readJson(engineFile(env), {});
-      writeFileAtomic(engineFile(env), JSON.stringify({ ...current, ...pids }));
+      // Сбой записи (антивирус, диск полон) не должен ронять демона вместе с моделью.
+      try {
+        const current = readJson(engineFile(env), {});
+        writeFileAtomic(engineFile(env), JSON.stringify({ ...current, ...pids }));
+      } catch (error) { log({ event: "write_failed", file: "engine", code: error?.code ?? "" }); }
     },
     ...engineOptions,
   });
@@ -280,13 +288,21 @@ export async function runDaemon({
   const writeState = () => {
     const current = readJson(stateFile(env), null);
     if (!current || current.pid !== process.pid) return false;   // место занял другой
-    writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, controlPort, gatewayPort, status: status() }));
+    try { writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, controlPort, gatewayPort, status: status() })); }
+    catch (error) { log({ event: "write_failed", file: "state", code: error?.code ?? "" }); touchBeat(stateFile(env)); }
     return true;
   };
   writeState();
+  clearInterval(earlyBeat);
   let resolveStopped;
   const stopped = new Promise((r) => { resolveStopped = r; });
-  const beat = setInterval(() => { if (!writeState()) { log({ event: "place_taken" }); shutdown("taken"); } }, BEAT_MS);
+  const beat = setInterval(() => {
+    if (!writeState()) { log({ event: "place_taken" }); shutdown("taken"); return; }
+    // Выключили в настройке (или файл убрали) — демон уходит сам и освобождает память.
+    let still = true;
+    try { still = readConfig(env)?.enabled === true; } catch { still = true; }
+    if (!still) { log({ event: "disabled" }); shutdown("disabled"); }
+  }, BEAT_MS);
   const exitHook = () => engine.stopNow();
   if (onExitHook) process.on("exit", exitHook);
 

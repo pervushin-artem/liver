@@ -343,6 +343,24 @@ test("сон и пробуждение модели видны в здоровь
   await until(() => d.status().state === "ready", { what: "проснулся" });
 });
 
+test("выключили в настройке без reload — демон уходит сам и гасит модель", { timeout: 60_000 }, async (t) => {
+  const s = setup(t);
+  s.writeConfig({ device: "Vulkan0" });
+  const d = await daemon(s);
+  await until(() => d.status().state === "ready", { what: "готов" });
+  s.writeConfig({ enabled: false });
+  assert.equal(await d.stopped, "disabled");
+});
+
+test("сбой записи состояния не роняет демона; пульс — сразу после захвата", () => {
+  const src = readFileSync(new URL("../console-core/model-server/daemon.mjs", import.meta.url), "utf8");
+  assert.ok(src.indexOf("const earlyBeat") < src.indexOf("reapLeftovers(env, log);"), "пульс до проверки оставшихся процессов");
+  assert.match(src, /catch \(error\) \{ log\(\{ event: "write_failed", file: "state"/);
+  assert.match(src, /catch \(error\) \{ log\(\{ event: "write_failed", file: "engine"/);
+  const ps = readFileSync(new URL("../panel/agent-model-server.ps1", import.meta.url), "utf8");
+  assert.match(ps, /\.enabled -eq \$true/, "enabled: false — node не зовётся");
+});
+
 // --- настоящие процессы: один демон, без сирот ------------------------------------------------
 
 test("следующий демон добивает движок прошлого, а чужой процесс с записанным номером не трогает", { timeout: 90_000 }, async (t) => {
