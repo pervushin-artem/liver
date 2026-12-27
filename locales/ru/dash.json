@@ -1,6 +1,6 @@
 {
   "_comment": "Вычисления обзора и мастера (web-panel/public/dash.js): предупреждения агента, итоги запусков, проверки шагов мастера.",
-  "dash.warn.no_token": "нет токена",
+  "dash.warn.no_token": "не подключён бот Telegram",
   "dash.warn.access_unreadable": "доступ не читается",
   "dash.warn.access_risks": { "one": "доступ: {count} риск", "few": "доступ: {count} риска", "many": "доступ: {count} рисков", "other": "доступ: {count} риска" },
   "dash.warn.access_bypassed": "доступ изменён в обход панели",
@@ -21,5 +21,6 @@
   "wizard.problem.token_unknown": "Telegram не узнал этот токен",
   "wizard.problem.user_digits": "Telegram id — это только цифры, например 123456789",
   "wizard.problem.codex_needs_user": "Агенту Codex нужен хотя бы один человек: без этого ему никто не сможет написать",
-  "wizard.problem.model": "Выберите модель"
+  "wizard.problem.model": "Выберите модель",
+  "dash.connect_bot": "Подключить бота"
 }

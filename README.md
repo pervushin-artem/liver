@@ -122,6 +122,7 @@ On first start nothing is running, and that is expected. The panel walks you thr
 1. **Turn on agent management**: the background service, with one button.
 2. **Protect access with a code from your phone**: a second factor (QR code for an
    authenticator app). Without it the list of who may write to an agent cannot change.
+   Skipped it? The overview shows a banner with a “Turn on protection” button (the same window).
 3. **Create a project**: a name is enough.
 4. **Create an agent**: a step-by-step wizard (provider, name, project, bot token, who may
    write, model). At the end a button opens your bot in Telegram.

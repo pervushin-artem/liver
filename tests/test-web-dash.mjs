@@ -86,8 +86,47 @@ test("супервизор молчит — по устаревшему сост
   rows[0].registry = { ...healthyRegistry(), tokenSet: false };
   const items = dash.attentionItems(rows, AGENT_STATES, { supervisorRunning: false });
   assert.deepEqual([...items.map((i) => i.key)], [rows[0].key]);
-  assert.deepEqual([...items[0].warnings], ["нет токена"]);
+  assert.deepEqual([...items[0].warnings], ["не подключён бот Telegram"]);
   assert.equal(items[0].tag, "");
+});
+
+test("без токена — «Подключить бота» прямо к карточке бота; у состояния из каталога — его подпись, но тоже к карточке", () => {
+  const [plain] = dash.attentionItems([{ key: "claude:x", name: "x", entry: { state: "idle", label: "простаивает" }, registry: { ...healthyRegistry(), tokenSet: false } }], AGENT_STATES);
+  assert.deepEqual({ ...plain.fix }, { page: "agent", label: "Подключить бота", focus: "agent-token" });
+  assert.equal(plain.hint, "не подключён бот Telegram");
+  const needToken = AGENT_STATES.find((s) => s.code === "need-token");
+  const [state] = dash.attentionItems([{ key: "claude:x", name: "x", entry: { state: "need-token", label: needToken.label }, registry: { ...healthyRegistry(), tokenSet: false } }], AGENT_STATES);
+  assert.deepEqual({ ...state.fix }, { page: "agent", label: needToken.fix.label, focus: "agent-token" });
+  // Действие пульта (упал, нет токена) остаётся действием: фокус — только у перехода на страницу.
+  const crashed = AGENT_STATES.find((s) => s.code === "crashed");
+  const [action] = dash.attentionItems([{ key: "claude:x", name: "x", entry: { state: "crashed", label: crashed.label }, registry: { ...healthyRegistry(), tokenSet: false } }], AGENT_STATES);
+  assert.deepEqual({ ...action.fix }, { action: crashed.fix.action });
+  // Карточка токена на странице агента — с тем же id.
+  assert.match(read("web-panel/public/app.js"), /class: "card", id: "agent-token"/);
+});
+
+test("«Разбудить» — только у живого стоящего агента движка с будильником, не у работающего и не у спящего", () => {
+  const { claude, codex } = engineTableForPage();
+  assert.equal(claude.wake, true);
+  for (const state of ["idle", "api-stall"]) assert.equal(dash.wakeOffered({ state }, claude), true, state);
+  for (const state of ["working", "sleeping", "sleep-probe-failed", "starting", "limit", "need-login", "crashed"]) assert.equal(dash.wakeOffered({ state }, claude), false, state);
+  assert.equal(dash.wakeOffered({ state: "idle" }, codex), false, "у движка без будильника");
+  assert.equal(dash.wakeOffered(null, claude), false);
+});
+
+test("голос в «Настройках»: «скоро будет готово» — только пока ставится и без кнопки; кнопка — когда не встало или убрано", () => {
+  const base = { available: true, target: "win-x64", removed: false, state: "missing", job: null };
+  const pick = (v) => { const x = dash.voiceCardView(v); return { text: x.text?.[0] ?? null, install: x.install, remove: x.remove, progress: x.progress, failed: x.failed }; };
+  assert.deepEqual(pick({ ...base, job: { running: true, step: "engine" } }), { text: "voice.state.pending", install: null, remove: false, progress: true, failed: false });
+  assert.deepEqual(pick({ ...base, job: { running: false, step: "failed", error: "сеть" } }), { text: "voice.state.missing", install: "voice.install_first", remove: false, progress: false, failed: true });
+  assert.deepEqual(pick(base), { text: "voice.state.missing", install: "voice.install_first", remove: false, progress: false, failed: false });
+  assert.deepEqual(pick({ ...base, removed: true }), { text: "voice.state.removed", install: "voice.install", remove: false, progress: false, failed: false });
+  assert.deepEqual(pick({ ...base, state: "installed", version: "1", model: "m" }), { text: "voice.state.installed", install: "voice.reinstall", remove: true, progress: false, failed: false });
+  assert.deepEqual(pick({ ...base, state: "installed", job: { running: true, step: "model" } }), { text: "voice.state.installed", install: null, remove: false, progress: true, failed: false });
+  assert.deepEqual(pick({ ...base, available: false }), { text: "voice.state.unavailable", install: null, remove: false, progress: false, failed: false });
+  assert.deepEqual(pick({ ...base, state: "broken" }), { text: "voice.state.broken", install: "voice.reinstall", remove: true, progress: false, failed: false });
+  // Все ключи — в словаре обоих языков.
+  for (const lang of ["ru", "en"]) for (const key of ["voice.state.pending", "voice.state.missing", "voice.state.removed", "voice.install", "voice.install_first", "voice.reinstall"]) assert.notEqual(translator(lang)(key), key, `${lang}: ${key}`);
 });
 
 test("предупреждения реестра — полным списком", () => {
@@ -96,7 +135,7 @@ test("предупреждения реестра — полным списко�
     bridge: { authFailure: true, isolation: { ok: false } },
   };
   assert.deepEqual([...dash.registryWarnings(agent)], [
-    "нет токена", "доступ: 2 риска", "доступ изменён в обход панели", "нужен вход в Codex", "агент не запустился из‑за ошибки проверки защиты",
+    "не подключён бот Telegram", "доступ: 2 риска", "доступ изменён в обход панели", "нужен вход в Codex", "агент не запустился из‑за ошибки проверки защиты",
   ]);
   assert.deepEqual([...dash.registryWarnings(healthyRegistry())], []);
   assert.deepEqual([...dash.registryWarnings({ ...healthyRegistry(), access: { ok: false } })], ["доступ не читается"]);

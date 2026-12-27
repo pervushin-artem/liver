@@ -11,7 +11,7 @@
 // лист во весь экран, ящик переезжает в её последнюю вкладку «Работа» (LiverDock.embed), а
 // отдельной полосы внизу нет.
 // Опирается на app.js (h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
-// cardActions, chatButtons, statusBadge, sinceText, clock, ago, modelLabel, kindLabel, chatTitle, localServerCode,
+// cardActions, chatButtons, statusBadge, sinceText, clock, ago, engineModelText, techDetails, chatTitle, localServerCode,
 // sandboxLabels, timerChips, timerAction, timerState, timerStateLabel, fmtMoment, resultPill,
 // navigate, LiverSelection), dash.js (AgentDash.cardTabs, cardLayout), chatview.js и activity.js.
 "use strict";
@@ -60,12 +60,11 @@
   const rowOf = (id) => (typeof state === "object" && state && id ? dashRows().find((r) => r.registry && r.id === id) ?? null : null);
   const layoutNow = () => window.AgentDash.cardLayout(window.innerWidth, { wide });
   const chatName = (c) => (c.owner ? t("chatview.owner_dm") : chatTitle(c));
-  // Модель этой машины: «Qwen3.5 9B · на этом компьютере», без названия движка.
+  // Модель словами, как в колонке «Модель» обзора: «Claude Opus 5.5», «ChatGPT · …», у модели
+  // этой машины — «Qwen3.5 9B · на этом компьютере» (engineModelText, app.js).
   const capital = (text) => String(text).charAt(0).toUpperCase() + String(text).slice(1);
   const local = (agent) => engineCaps(agent.engine)?.modelServer === true;
-  const modelText = (row) => (local(row.registry)
-    ? `${modelLabel(row.model, row.registry.engine)} · ${t(engineCaps(row.registry.engine)?.modelSource === "api" ? "deepseek.here" : "local.here")}`
-    : `${kindLabel(row.registry.engine)} ${row.model || ""}`.trim());
+  const modelText = (row) => engineModelText(row.registry.engine, row.modelId);
 
   // --- что открыто -----------------------------------------------------------------------
   /** Единственный вход выбора: агент (и чат) из app.js; на других страницах — пустой выбор. */
@@ -260,14 +259,17 @@
         server?.memoryMb ? ` · ${t("local.server.memory", { mb: server.memoryMb })}` : ""]] : null,
       lastLimit ? [t("card.fact.last_limit"), `${capital(t(`codex.local.limit.${lastLimit.kind}`, engineCaps(agent.engine)?.turnLimits ?? {}))}${lastLimit.at ? ` · ${ago(lastLimit.at)}` : ""}`] : null,
       mode,
-      [t("dash.col.project"), project?.workDir ? [project.name ?? row.projectName, h("div", { class: "mono ac-path", title: project.workDir }, project.workDir)] : row.projectName],
+      [t("dash.col.project"), project?.name ?? row.projectName],
       [t("dash.col.last_message"), entry?.lastActivity ? ago(entry.lastActivity) : t("card.never")],
       [t("card.fact.next_timer"), chips.length ? `${chips[0].when} ${chips[0].title}${chips.length > 1 ? ` · +${chips.length - 1}` : ""}` : t("card.no_timer")],
       entry?.memoryMb ? [t("card.fact.memory"), t("card.fact.memory_mb", { mb: entry.memoryMb })] : null,
       pc ? [t("card.fact.computer"), `${t("card.fact.computer_on", { since: clock(pc.since) })}${pc.task ? ` · ${pc.task}` : ""}`] : null,
     ].filter(Boolean);
+    // id агента, папка проекта и сырой id модели — под «Подробнее», с копированием (правило владельца:
+    // техническое не стирается, а убирается с глаз).
     return h("section", { class: "ac-sec" }, h("div", { class: "lbl" }, t("card.facts")),
-      h("dl", { class: "ac-facts" }, list.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+      h("dl", { class: "ac-facts" }, list.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+      techDetails([[t("card.fact.id"), agent.id], [t("card.fact.workdir"), project?.workDir ?? ""], [t("card.fact.model_id"), agent.model ?? ""]]));
   }
   // «Проверка модели» у агента на модели этой машины или DeepSeek: один неизменный вопрос его
   // модели, ответ и время — здесь; в Telegram ничего не уходит (server.mjs, …/probe).

@@ -1,0 +1,278 @@
+// Обзор, шапка, плашки и окна панели в настоящем окне программы Liver (Electron без показа на
+// экране), 1440 и 390 px, по-русски и по-английски. Панель — настоящий сервер на временных
+// данных: два проекта, четыре агента (работает, простаивает без токена, спит, ChatGPT), 2FA не
+// включена, на диске «новая версия». Служба подменена свежим runtime/status.json.
+// Что держит: в окнах обновления, «Что исправлено» и «Остановить» нет текста «null»; шапка
+// таблицы при открытой карточке не обрезана и не шире таблицы; в строке агента нет обрубка id
+// (id — в подсказке строки и в «Подробнее» карточки), колонка «Модель» — «Claude Opus 5.5» и
+// «ChatGPT · …»; нулевых счётчиков в шапке проекта нет; «нет токена» — «не подключён бот
+// Telegram» с кнопкой «Подключить бота», она ведёт к карточке бота; кнопка плашки 2FA открывает
+// включение (поле id и «Показать QR»), команда консоли — под «Для разработчика»; «Разбудить» у
+// работающего агента нет; мастер не обещает невозможного; без входа — страница HTML на языке
+// панели. Вбок страница не прокручивается.
+//
+// Нужен Electron из desktop/node_modules (npm ci в desktop); его нет — тест пропускается.
+// LIVER_E2E_UX_SHOTS=<папка> — снимки окна туда (ux-<язык>-<ширина>-<номер>.png и окна).
+
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { launchAuthorization } from "../web-panel/auth.mjs";
+import { startServer } from "../web-panel/server.mjs";
+import { translator } from "../console-core/i18n.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const ELECTRON = join(ROOT, "desktop", "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");
+const HARNESS = join(ROOT, "tests", "fixtures", "desktop-e2e.cjs");
+const skip = !existsSync(ELECTRON) ? "нет Electron (npm ci в desktop)"
+  : process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? "нет экрана (Linux без DISPLAY)" : false;
+const SHOTS = process.env.LIVER_E2E_UX_SHOTS || "";
+const token = (n) => `${100000000 + n}:${"A".repeat(35)}`;
+
+// Агенты: id, движок, проект, название, состояние в снимке службы.
+const AGENTS = [
+  { id: "planner", engine: "claude", project: "home", purpose: "Планировщик дня", state: "working", label: "работает" },
+  { id: "mail", engine: "claude", project: "home", purpose: "Почтовый помощник", state: "idle", label: "простаивает", noToken: true },
+  { id: "producer", engine: "claude", project: "video", purpose: "Продюсер канала", state: "sleeping", label: "спит" },
+  { id: "cutter", engine: "codex", project: "video", purpose: "Монтажёр", state: "idle", label: "простаивает" },
+];
+
+async function prepare(env) {
+  const { addProject, emptyConfig, saveConfig } = await import("../console-core/config.mjs");
+  const { createAgent } = await import("../console-core/provision.mjs");
+  const { configPath, stateDirOf } = await import("../console-core/paths.mjs");
+  const path = configPath(env);
+  let config = emptyConfig();
+  config = addProject(config, { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "home") });
+  config = addProject(config, { id: "video", name: "Канал", workDir: join(env.AGENT_CONSOLE_HOME, "..", "video") });
+  saveConfig(config, path);
+  for (const [i, a] of AGENTS.entries()) {
+    createAgent({ id: a.id, engine: a.engine, project: a.project, purpose: a.purpose, token: token(i), allowedUsers: ["42"], prompt: "роль" }, { env, path, writeToken: () => {} });
+    // Агент без токена: файл токена пустой (как после «Убрать токен»).
+    if (a.noToken) writeFileSync(join(stateDirOf({ id: a.id, engine: a.engine }, env), ".env"), "");
+  }
+}
+
+function writeService(env) {
+  const now = new Date().toISOString();
+  mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime"), { recursive: true });
+  writeFileSync(join(env.AGENT_CONSOLE_HOME, "runtime", "status.json"), JSON.stringify({
+    version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: now }, writtenAt: now,
+    agents: AGENTS.map((a) => ({ key: `${a.engine}:${a.id}`, kind: a.engine, name: a.purpose, state: a.state, label: a.label, since: now, lastActivity: now })),
+  }));
+}
+
+const fakeAccounts = () => ({ status: async () => ({ claude: { installed: true, connected: true, plan: "max" }, codex: { installed: true, connected: true, plan: "plus" } }) });
+
+async function inApp(routes, { lang, afterRoute, width, height, shot, login = true, waitMs = 2500 }) {
+  const home = mkdtempSync(join(tmpdir(), "ac-ux-"));
+  const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
+  mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
+  writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: lang, consoles: "liver" }));
+  await prepare(env);
+  writeService(env);
+  const service = setInterval(() => writeService(env), 5000);
+  const secret = "ux-e2e-secret-0123456789abcdef";
+  // codeChanged: на диске другая версия — плашка «Установлена новая версия».
+  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts: fakeAccounts(), codeChanged: () => true });
+  try {
+    let url = `http://127.0.0.1:${server.port}/`;
+    if (login) {
+      const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
+      url = (await response.json()).url;
+    }
+    const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
+    const capture = SHOTS && shot ? join(SHOTS, `ux-${shot}-{i}.png`) : undefined;
+    if (capture) mkdirSync(SHOTS, { recursive: true });
+    writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, width, height }));
+    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { timeout: 170_000 });
+    const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
+    assert.deepEqual(pages.map((p) => p.route), routes, "открылись все страницы");
+    return pages;
+  } finally {
+    clearInterval(service);
+    server.server.closeAllConnections?.();
+    await new Promise((resolve) => server.server.close(resolve));
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  }
+}
+const problems = (pages) => pages.filter((p) => p.errors.length).map((p) => `${p.route}: ${p.errors.join(" | ")}`);
+
+/** Сценарий страницы: ожидаемые подписи — из словаря того же языка (язык машины не влияет). */
+function scenario(lang, width) {
+  const tr = translator(lang);
+  const T = {
+    colModel: tr("dash.col.model"), hideSleeping: tr("dash.awake_only"), attention: tr("dash.filter_attention"),
+    noBot: tr("dash.warn.no_token"), connectBot: tr("dash.connect_bot"), protect: tr("dash.no_2fa_button"),
+    showQr: tr("onboard.guard.show_qr"), forDevs: tr("common.for_developers"), outdated: tr("dash.outdated_restart"),
+    nowBelow: tr("card.now_below"), details: tr("common.details"), wizardText: tr("wizard.engine.text"),
+    plan: tr("account.connected_plan", { plan: "Max" }), wake: "wake",
+  };
+  const phone = width <= 720;
+  return `(async () => {
+    const T = ${JSON.stringify(T)};
+    const shot = (name) => { console.log("__e2e_shot:ux-${lang}-${width}-" + name); return new Promise((r) => setTimeout(r, 2000)); };
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const fail = (what) => window.__e2e.push(what);
+    const until = async (check, ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end) { if (check()) return true; await pause(120); } return false; };
+    const visible = (el) => Boolean(el) && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+    const raw = (where, text) => { if (/\\bnull\\b|\\bundefined\\b|NaN|\\[object /.test(text)) fail(where + ": сырой текст: " + text.replace(/\\s+/g, " ").slice(0, 300)); };
+    const noOverflow = (where) => { const d = document.documentElement; if (d.scrollWidth > window.innerWidth + 1) fail(where + ": страница шире окна " + d.scrollWidth + " > " + window.innerWidth); };
+    const route = location.hash;
+    if (route === "#/") {
+      if (!await until(() => document.querySelector('.agent-row[data-id="planner"]'))) { fail("обзор не загрузился"); return; }
+      await pause(600);
+      noOverflow("обзор");
+      raw("обзор", document.body.innerText);
+      // Строка агента: без обрубка id, id — в подсказке; «Модель» — словами.
+      if (document.querySelector(".agent-row .nm .id")) fail("в строке агента — обрубок id");
+      const nm = document.querySelector('.agent-row[data-id="planner"] .nm');
+      if (!nm.title.includes("planner")) fail("id не в подсказке строки: " + nm.title);
+      ${phone ? "" : `const head = [...document.querySelectorAll(".row.hd > *")].map((x) => x.textContent);
+      if (!head.includes(T.colModel)) fail("нет колонки «Модель»: " + head.join("|"));
+      const eng = (id) => document.querySelector('.agent-row[data-id="' + id + '"] .eng');
+      if (!/^Claude \\S/.test(eng("planner").textContent)) fail("модель Claude: " + eng("planner").textContent);
+      if (!/^ChatGPT · /.test(eng("cutter").textContent)) fail("модель ChatGPT: " + eng("cutter").textContent);
+      if (!eng("planner").title) fail("сырой id модели не в подсказке");`}
+      // Нулевых счётчиков в шапке проекта нет.
+      for (const pill of document.querySelectorAll(".pj-pill")) if (visible(pill) && /(^|\\D)0(\\D|$)/.test(pill.textContent)) fail("нулевой счётчик: " + pill.textContent);
+      // Фильтры: «Скрыть спящих», «Требуют внимания».
+      if (!document.querySelector(".awake-toggle").textContent.includes(T.hideSleeping)) fail("переключатель сна: " + document.querySelector(".awake-toggle").textContent);
+      if (![...document.querySelectorAll(".counts .cnt")].some((b) => b.textContent.startsWith(T.attention))) fail("нет сегмента «" + T.attention + "»");
+      // Шапка: «Claude · подписка Max»; на телефоне расхода нет.
+      const usage = document.getElementById("usage");
+      ${phone ? `if (visible(usage) && usage.getBoundingClientRect().height > 0 && usage.querySelector(".meter, .dim")) fail("расход подписки на телефоне виден");`
+        : `if (!usage.innerText.includes(T.plan)) fail("шапка: " + usage.innerText);`}
+      // Плашка «Установлена новая версия»: кнопка справа.
+      const outdated = document.querySelector('[data-note="outdated"]');
+      if (!outdated) fail("нет плашки новой версии");
+      else {
+        const btn = outdated.querySelector("button");
+        if (!btn || btn.textContent !== T.outdated) fail("кнопка плашки: " + (btn && btn.textContent));
+        else if (!${phone} && btn.getBoundingClientRect().left < outdated.getBoundingClientRect().left + outdated.getBoundingClientRect().width / 2) fail("кнопка плашки не справа");
+      }
+      // «Требуют внимания»: без токена — «не подключён бот Telegram» и «Подключить бота».
+      const att = document.querySelector('.att[data-key="claude:mail"]');
+      if (!att) fail("нет «Почтового помощника» в «Требуют внимания»");
+      else if (!att.innerText.includes(T.noBot)) fail("причина: " + att.innerText);
+      const connect = att && [...att.querySelectorAll("button")].find((b) => b.textContent === T.connectBot);
+      if (!connect) fail("нет кнопки «" + T.connectBot + "»");
+      // Плашка 2FA: кнопка открывает включение; команда — под «Для разработчика».
+      const guard = document.querySelector('[data-note="no-2fa"]');
+      if (!guard) { fail("нет плашки 2FA"); return; }
+      const dev = guard.querySelector("details");
+      if (!dev || dev.open || !dev.querySelector("summary").textContent.includes(T.forDevs) || !dev.textContent.includes("guard-cli.mjs enroll")) fail("команда 2FA не под «Для разработчика»");
+      await shot("overview");
+      guard.querySelector('[data-act="enroll"]').click();
+      if (!await until(() => document.querySelector("dialog.enroll-dialog[open]"))) { fail("кнопка 2FA не открыла включение"); return; }
+      const enroll = document.querySelector("dialog.enroll-dialog[open]");
+      if (!enroll.querySelector("input") || ![...enroll.querySelectorAll("button")].some((b) => b.textContent === T.showQr)) fail("в окне 2FA нет поля и «Показать QR»: " + enroll.innerText);
+      raw("окно 2FA", enroll.innerText);
+      await shot("enroll");
+      enroll.close();
+      // Окна обновления и остановки: ни «null», ни «undefined».
+      update = { available: true, kind: "patch", latest: "1.3002.0", current: "1.3001.0", tag: "v1.3002.0", notes: "", autoFailed: null, autoNotice: null };
+      openUpdateDialog();
+      let d = document.querySelector("dialog.update-dialog[open]");
+      if (!d) fail("окно обновления не открылось"); else { raw("окно обновления", d.innerText); await shot("update"); d.close(); }
+      update.autoFailed = { version: "1.3002.0", error: "сеть" };
+      openUpdateDialog();
+      d = document.querySelector("dialog.update-dialog[open]");
+      if (d) { raw("окно обновления со сбоем", d.innerText); d.close(); }
+      update.autoNotice = { from: "1.3001.0", to: "1.3002.0", notes: null };
+      openNoticeDialog();
+      d = document.querySelector("dialog.update-dialog[open]");
+      if (!d) fail("окно «Что исправлено» не открылось"); else { raw("окно «Что исправлено»", d.innerText); d.close(); }
+      openStopDialog();
+      d = document.querySelector("dialog.stop-dialog[open]");
+      if (!d) fail("окно «Остановить» не открылось"); else { raw("окно «Остановить»", d.innerText); d.close(); }
+      update = null;
+      // «Подключить бота» ведёт к карточке бота на странице агента.
+      connect.click();
+      if (!await until(() => location.hash === "#/agent/mail?focus=agent-token" && document.getElementById("agent-token"))) fail("«Подключить бота» не открыл карточку бота: " + location.hash);
+      location.hash = "#/";
+      await until(() => document.querySelector('.agent-row[data-id="planner"]'));
+      return;
+    }
+    if (route.startsWith("#/?agent=")) {
+      const ac = document.getElementById("agent-card");
+      if (!await until(() => ac && !ac.hidden && ac.querySelector(".ac-facts"))) { fail("карточка не открылась"); return; }
+      await pause(600);
+      noOverflow("карточка");
+      raw("карточка", ac.innerText);
+      // Шапка таблицы рядом с карточкой не обрезана и не шире таблицы.
+      const table = document.querySelector(".tbl-in").getBoundingClientRect();
+      for (const cell of document.querySelectorAll(".row.hd > *")) {
+        if (!visible(cell)) continue;
+        if (cell.scrollWidth > cell.clientWidth + 1) fail("подпись колонки обрезана: " + cell.textContent + " " + cell.scrollWidth + ">" + cell.clientWidth);
+        if (cell.getBoundingClientRect().right > table.right + 1) fail("колонка за краем таблицы: " + cell.textContent);
+      }
+      // И кнопки строк — целиком в таблице: «Журнал» и «Настройки» не срезаны за краем.
+      for (const button of document.querySelectorAll(".agent-row .acts > *")) {
+        if (visible(button) && button.getBoundingClientRect().right > table.right + 1) { fail("кнопка строки за краем таблицы: " + (button.title || button.textContent)); break; }
+      }
+      // Папка проекта и id — под «Подробнее», с копированием.
+      const more = ac.querySelector("details.tech");
+      if (!more || more.open || !more.querySelector("summary").textContent.includes(T.details)) fail("в карточке нет свёрнутого «Подробнее»");
+      else if (!more.textContent.includes("planner") || !more.querySelector("[data-copy]")) fail("в «Подробнее» нет id и кнопки копирования");
+      if (visible(ac.querySelector(".ac-path"))) fail("путь проекта виден без «Подробнее»");
+      ${phone ? "" : `if (!ac.querySelector('[data-act="to-drawer"]')?.textContent.includes(T.nowBelow)) fail("ссылка в ящик: " + ac.querySelector('[data-act="to-drawer"]')?.textContent);`}
+      return;
+    }
+    if (route === "#/agent/planner" || route === "#/agent/mail") {
+      if (!await until(() => document.getElementById("agent-live"))) { fail("страница агента не загрузилась"); return; }
+      await pause(400);
+      noOverflow(route);
+      raw(route, document.querySelector("main").innerText);
+      const wake = document.querySelector('#agent-live [data-action="wake"]');
+      if (route === "#/agent/planner" && wake) fail("«Разбудить» у работающего агента");
+      if (route === "#/agent/mail" && !wake) fail("нет «Разбудить» у простаивающего агента Claude");
+      // Плашка 2FA карточки доступа — та же кнопка, что на обзоре.
+      if (!document.querySelector('#access [data-act="enroll"]')) fail("в карточке доступа нет кнопки «" + T.protect + "»");
+      return;
+    }
+    if (route === "#/new-agent") {
+      if (!await until(() => document.querySelector(".wizard, .wz"))) { fail("мастер не открылся"); return; }
+      await pause(300);
+      if (!document.querySelector("main").innerText.includes(T.wizardText)) fail("текст первого шага: " + document.querySelector("main").innerText.slice(0, 300));
+      noOverflow("мастер");
+      return;
+    }
+    if (route === "#/settings") {
+      if (!await until(() => document.querySelector(".voice-card p"))) { fail("нет карточки голоса"); return; }
+      await pause(300);
+      noOverflow("настройки");
+      raw("настройки", document.querySelector("main").innerText);
+    }
+  })()`;
+}
+
+const ROUTES = ["/", "/?agent=planner", "/agent/planner", "/agent/mail", "/new-agent", "/settings"];
+for (const lang of ["ru", "en"]) for (const width of [1440, 390]) {
+  test(`${lang}, ${width} px: обзор, карточка, плашки и окна — без «null», id и нулей, шапка таблицы цела, 2FA — кнопкой`, { skip, timeout: 180_000 }, async () => {
+    const pages = await inApp(ROUTES, { lang, width, height: width > 720 ? 900 : 844, afterRoute: scenario(lang, width), shot: `${lang}-${width}` });
+    assert.deepEqual(problems(pages), [], "ошибки на странице");
+  });
+}
+
+for (const [lang, width] of [["ru", 1440], ["en", 390]]) test(`${lang}, ${width} px: без входа — страница HTML на языке панели, команды — под «Для разработчика»`, { skip, timeout: 120_000 }, async () => {
+  const tr = translator(lang);
+  const afterRoute = `(async () => {
+    const fail = (what) => window.__e2e.push(what);
+    const h1 = document.querySelector("h1");
+    if (!h1 || h1.textContent !== ${JSON.stringify(tr("server.signin.title"))}) fail("заголовок: " + (h1 && h1.textContent));
+    if (document.documentElement.lang !== ${JSON.stringify(lang)}) fail("язык страницы: " + document.documentElement.lang);
+    const dev = document.querySelector("details");
+    if (!dev || dev.open || !dev.textContent.includes("open.mjs --browser")) fail("команды не под «Для разработчика»");
+    if (document.documentElement.scrollWidth > window.innerWidth + 1) fail("страница шире окна");
+  })()`;
+  const pages = await inApp(["/"], { lang, width, height: width > 720 ? 900 : 844, login: false, afterRoute, shot: `${lang}-${width}-signin`, waitMs: 1200 });
+  // Ошибка консоли «401» — ответ самой страницы входа, она и ожидается.
+  assert.deepEqual(pages.flatMap((p) => p.errors.filter((e) => !/401/.test(e))), [], "ошибки на странице");
+});

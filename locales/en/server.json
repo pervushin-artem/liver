@@ -25,10 +25,9 @@
   "server.not_json": "the body is not JSON",
   "server.login_link_used": "The login link is invalid or has already been used. Open the panel again with the Liver app.",
   "server.login_other_user": "Sign-in refused: could not confirm that the browser is run by the same computer user as the panel. Open the link in that user's browser.",
-  "server.login_again": "sign in again: open the Liver app once more (the “Liver” shortcut) or choose “Reload window” in its tray icon menu; in a browser, run node web-panel/open.mjs --browser again",
-  "server.tab_without_login": "this tab was opened without signing in: open the panel with the Liver app (the “Liver” shortcut), or in a browser with node web-panel/open.mjs --browser",
+  "server.login_again": "sign in again: open the Liver app once more (the “Liver” shortcut) or choose “Reload window” in its icon menu",
+  "server.tab_without_login": "this tab was opened without signing in: open the panel with the Liver app (the “Liver” shortcut)",
   "server.no_method": "no such method",
-  "server.login_needed": "Sign-in required: open the panel with the Liver app (the «Liver» shortcut).",
   "server.internal": "internal error",
   "server.restart_not_started": "The panel restart did not start ({details}). The panel keeps running the previous version. Close the Liver app and open it again with the Liver icon.",
   "server.no_language": "no dictionary for language {lang}",
@@ -45,5 +44,12 @@
   "server.no_chat": "the agent has no such chat",
   "server.bad_cursor": "invalid history position",
   "server.supervisor.moving": "The agent folder move stopped the service: it comes back by itself when the move ends and starts the agents that were running.",
-  "server.layout.bad_wait": "How long to wait for busy agents — from 0 to 60 minutes."
+  "server.layout.bad_wait": "How long to wait for busy agents — from 0 to 60 minutes.",
+  "server.signin.title": "Sign in to Liver",
+  "server.signin.text_win": "Open Liver again from the “Liver” shortcut on the desktop or in the Start menu.",
+  "server.signin.text_mac": "Open Liver again: “Liver” in the Applications folder or on the desktop.",
+  "server.signin.text_linux": "Open Liver again: “Liver” in the applications menu or on the desktop.",
+  "server.signin.tray": "If the Liver window is already open, choose “Reload window” in the Liver icon menu.",
+  "server.signin.developers": "For developers",
+  "server.signin.browser": "On a computer without a screen, the panel opens in a browser with this command from the Liver folder:"
 }

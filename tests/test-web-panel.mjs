@@ -99,6 +99,43 @@ test("без входа: API закрыт, страница — подсказк
   });
 });
 
+test("без входа — страница HTML на языке панели: как открыть Liver на этой системе, команды — под «Для разработчика», строгая CSP", async () => {
+  await withPanel(async ({ port, env }) => {
+    const { translator } = await import("../console-core/i18n.mjs");
+    const where = process.platform === "win32" ? "server.signin.text_win" : process.platform === "darwin" ? "server.signin.text_mac" : "server.signin.text_linux";
+    for (const lang of ["ru", "en"]) {
+      mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
+      writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: lang }));
+      const tr = translator(lang);
+      // Корень без сессии, отдельная страница /signin и использованная ссылка входа — одна и та же страница.
+      for (const [path, status, reason] of [["/", 401, null], ["/signin", 200, null], ["/login?code=used", 403, "server.login_link_used"]]) {
+        const res = await call(port, "GET", path);
+        assert.equal(res.status, status, path);
+        assert.match(res.headers["content-type"], /^text\/html/, path);
+        assert.match(res.text, new RegExp(`^<!DOCTYPE html><html lang="${lang}">`), path);
+        const text = res.text.replace(/&quot;/g, "\"").replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+        for (const key of ["server.signin.title", where, "server.signin.tray", "server.signin.developers"]) assert.ok(text.includes(tr(key)), `${lang} ${path}: ${key}`);
+        if (reason) assert.ok(text.includes(tr(reason)), `${lang} ${path}: причина`);
+        // Команда — внутри свёрнутого <details>, а не в тексте страницы.
+        assert.match(res.text, /<details><summary>[^<]+<\/summary><p>[^<]+<\/p><code>node web-panel\/open\.mjs --browser<\/code><\/details>/, path);
+        assert.doesNotMatch(res.text, /<script/i, "скриптов нет");
+        const csp = res.headers["content-security-policy"];
+        assert.match(csp, /default-src 'none'/);
+        const nonce = /style-src 'nonce-([A-Za-z0-9_-]+)'/.exec(csp)?.[1];
+        assert.ok(nonce && res.text.includes(`<style nonce="${nonce}">`), "стиль — только со своим nonce");
+        assert.equal(res.headers["x-frame-options"], "DENY");
+      }
+    }
+    // В словаре нет разметки, но страница экранирует всё равно: «<» в тексте не становится тегом.
+    const server = readFileSync(join(import.meta.dirname, "..", "web-panel", "server.mjs"), "utf8");
+    assert.match(server, /escapeHtml\(tr\(reasonKey\)\)/);
+    // JSON без сессии — без команд консоли (они на странице входа, под «Для разработчика»).
+    const api = await call(port, "GET", "/api/state");
+    assert.equal(api.status, 401);
+    assert.doesNotMatch(api.json.error, /open\.mjs/);
+  });
+});
+
 test("файлы обновились без перезапуска: сервер отдаёт страницу своей версии и говорит, что на диске другая", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-public-"));
   let changed = false;

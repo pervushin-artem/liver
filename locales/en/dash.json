@@ -1,6 +1,6 @@
 {
   "_comment": "Overview and wizard logic (web-panel/public/dash.js): agent warnings, run results, wizard step checks.",
-  "dash.warn.no_token": "no token",
+  "dash.warn.no_token": "Telegram bot not connected",
   "dash.warn.access_unreadable": "access cannot be read",
   "dash.warn.access_risks": { "one": "access: {count} risk", "other": "access: {count} risks" },
   "dash.warn.access_bypassed": "access changed outside the panel",
@@ -21,5 +21,6 @@
   "wizard.problem.token_unknown": "Telegram does not recognise this token",
   "wizard.problem.user_digits": "A Telegram id is digits only, for example 123456789",
   "wizard.problem.codex_needs_user": "A Codex agent needs at least one person, otherwise nobody can write to it",
-  "wizard.problem.model": "Choose a model"
+  "wizard.problem.model": "Choose a model",
+  "dash.connect_bot": "Connect bot"
 }

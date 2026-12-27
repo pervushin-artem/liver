@@ -66,6 +66,8 @@
       // разбором настроек — кнопка сразу запускает его снова (владелец, 04.12.2026).
       else if (caps(row.registry?.engine)?.authFailureKind === "bridge-state" && row.registry.bridge?.isolation && !row.registry.bridge.isolation.ok) fix = { action: row.entry?.pid ? "restart" : "start" };
       else fix = { page: "agent", label: tr("dash.open") };
+      // Нет токена — кнопка ведёт прямо к карточке бота на странице агента.
+      if (fix.page && row.registry && !row.registry.tokenSet) fix = { ...fix, focus: "agent-token", ...(state ? {} : { label: tr("dash.connect_bot") }) };
       items.push({
         key: row.key, name: row.name, project: row.projectName ?? "", tag: state ? row.entry.label || state.label : "",
         // Лимит подписки — своей строкой с ответом «когда» (сервер, console-core/usage-limit.mjs).
@@ -73,6 +75,37 @@
       });
     }
     return items;
+  }
+
+  /**
+   * «Разбудить» на странице агента: ввести в живую консоль будильник («продолжай»). Только у
+   * движка, который это умеет (engines.json wake), и только у живого агента, который стоит:
+   * простаивает или оборван сбоем API. Работающему будильник не нужен (28.12.2026: кнопка
+   * была и у работающего), спящего поднимает «Запустить».
+   */
+  const WAKE_STATES = new Set(["idle", "api-stall"]);
+  function wakeOffered(entry, engineCaps) {
+    return Boolean(entry && engineCaps?.wake === true && WAKE_STATES.has(entry.state));
+  }
+
+  /**
+   * Карточка «Распознавание голоса» в «Настройках»: что сказать и какую кнопку показать. «Ставится —
+   * скоро будет готово» — только пока установка идёт (с ходом), кнопка «Установить» — когда
+   * не встало, убрано или не начиналось; рядом с идущей установкой кнопки нет.
+   * Возвращает { text: [ключ, подстановки] | null, install: ключ | null, remove, progress, failed, done }.
+   */
+  function voiceCardView(v) {
+    if (!v) return { text: null, install: null, remove: false, progress: false, failed: false, done: false };
+    const job = v.job ?? null;
+    const running = job?.running === true;
+    const failed = job?.step === "failed";
+    const base = { progress: running, failed, done: job?.step === "done" };
+    if (v.state === "installed") return { ...base, text: ["voice.state.installed", { version: v.version ?? "?", model: v.model ?? "?" }], install: running ? null : "voice.reinstall", remove: !running };
+    if (!v.available) return { ...base, text: ["voice.state.unavailable", { target: v.target }], install: null, remove: false };
+    if (v.state === "broken") return { ...base, text: ["voice.state.broken"], install: running ? null : "voice.reinstall", remove: !running };
+    if (running) return { ...base, text: ["voice.state.pending"], install: null, remove: false };
+    if (v.removed) return { ...base, text: ["voice.state.removed"], install: "voice.install", remove: false };
+    return { ...base, text: ["voice.state.missing"], install: "voice.install_first", remove: false };
   }
 
   /** Короткая метка срока: сегодня — «15:00», в ближайшую неделю — «пн 10:00», дальше — «12.11». */
@@ -504,6 +537,6 @@
   }
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

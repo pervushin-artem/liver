@@ -21,9 +21,13 @@ let appName = document.title || "Liver";
 // /liver-relogin и /liver-quit перехватывает программа: войти заново по свежей ссылке и
 // закрыться. В браузере этих адресов нет.
 const IN_LIVER_APP = /\bElectron\//.test(navigator.userAgent);
-/** Сервер не знает сессию (перезапуск, срок): в программе — войти заново, сразу. */
+/**
+ * Сервер не знает сессию (перезапуск, срок): в программе — войти заново, сразу; во вкладке
+ * браузера — страница сервера «нужен вход» (/signin) на языке панели: как открыть Liver заново.
+ */
 function relogin() {
   if (IN_LIVER_APP) location.assign("/liver-relogin");
+  else location.assign("/signin");
 }
 
 // Переводы (docs/ПЕРЕВОДЫ.md): весь видимый текст страницы — t("ключ", {подстановки}),
@@ -208,6 +212,19 @@ function modelLabel(id, engine = "claude") {
   return modelsFor(engine).find((m) => m.id === id)?.label ?? id;
 }
 
+/**
+ * Модель агента словами человека: «Claude Opus 5.5», «ChatGPT · GPT-6.2», у модели этой машины —
+ * «Qwen3.5 9B · на этом компьютере». Сырой id модели — в подсказке (engineModelTitle).
+ */
+function engineModelText(engine, model) {
+  const caps = engineCaps(engine);
+  const label = model ? modelLabel(model, engine) : "";
+  if (caps?.modelServer) return `${label} · ${t(caps.modelSource === "api" ? "deepseek.here" : "local.here")}`;
+  if (caps?.modelSource === "cache") return label ? `ChatGPT · ${label}` : "ChatGPT";
+  return `${kindLabel(engine)} ${label}`.trim();
+}
+const engineModelTitle = (engine, model) => [kindLabel(engine), model].filter(Boolean).join(" · ");
+
 
 // Подписи — функциями: словарь приходит позже, чем загружается модуль.
 const sandboxLabels = () => ({
@@ -277,7 +294,13 @@ function meter(label, window) {
  */
 function renderUsage() {
   const el = document.getElementById("usage");
-  el.replaceChildren();
+  el.replaceChildren(...usageBoxes());
+  el.hidden = el.childElementCount === 0;
+}
+
+/** По аккаунту — блок шапки; те же блоки — в «Настройках» на телефоне, где шапке не до них. */
+function usageBoxes() {
+  const boxes = [];
   const providers = [
     ["claude", "Claude", accounts?.claude ?? (state?.usage ? { connected: true, usage: state.usage } : null)],
     ["codex", "ChatGPT", accounts?.codex ?? null],
@@ -292,11 +315,12 @@ function renderUsage() {
       box.append(...[meter(t("usage.five_hours"), acc.usage.five_hour), meter(t("usage.week"), acc.usage.seven_day),
         acc.usage.stale ? h("span", { class: "dim", title: t("usage.stale_title") }, t("usage.snapshot_ago", { count: acc.usage.age_minutes })) : null].filter(Boolean));
     } else {
-      box.append(h("span", { class: "dim", title: t("usage.no_limit_yet") }, acc.plan ? t("account.connected_plan", { plan: acc.plan }) : t("account.connected")));
+      const plan = acc.plan ? String(acc.plan).charAt(0).toUpperCase() + String(acc.plan).slice(1) : "";
+      box.append(h("span", { class: "dim", title: t("usage.no_limit_yet") }, plan ? t("account.connected_plan", { plan }) : t("account.connected")));
     }
-    el.append(box);
+    boxes.push(box);
   }
-  el.hidden = el.childElementCount === 0;
+  return boxes;
 }
 
 /**
@@ -472,7 +496,7 @@ function dashRows() {
   for (const agent of state.agents) {
     rows.push({
       key: agent.key, id: agent.id, name: agent.purpose, role: agent.role, project: agent.project, projectName: projectName.get(agent.project) ?? agent.project,
-      entry: fleetAgent(agent.key), registry: agent, kind: agent.engine, model: modelLabel(agent.model, agent.engine), disabled: !agent.enabled, timerAgent: agent.id,
+      entry: fleetAgent(agent.key), registry: agent, kind: agent.engine, model: modelLabel(agent.model, agent.engine), modelId: agent.model, disabled: !agent.enabled, timerAgent: agent.id,
     });
   }
   for (const a of fleet?.agents ?? []) {
@@ -515,7 +539,7 @@ function fixButton(item, row) {
     return h("button", { class: "fix", type: "button", "data-action": fix.action, title: item.hint,
       onclick: (e) => { e.stopPropagation(); runAction(fix.action, item.key, undefined, e.currentTarget); } }, actionLabel(fix.action));
   }
-  const open = row?.registry ? () => navigate(`/agent/${row.id}`) : () => openLog(item.key, item.name);
+  const open = row?.registry ? () => navigate(`/agent/${row.id}${fix.focus ? `?focus=${fix.focus}` : ""}`) : () => openLog(item.key, item.name);
   return h("button", { class: "fix", type: "button", title: item.hint, onclick: (e) => { e.stopPropagation(); open(); } }, fix.label);
 }
 
@@ -562,14 +586,14 @@ function agentRow(row, item) {
   let restart;
   if (!running || !entry) {
     // Две разные причины — две подписи: супервизора нет вовсе или он ещё не видит агента (только что заведён).
-    main = h("button", { class: "ib", type: "button", disabled: true, title: running ? t("dash.start_unseen") : t("dash.start_no_service") }, icon("start"));
+    main = h("button", { class: "ib", type: "button", disabled: true, title: running ? t("dash.start_unseen") : t("dash.start_no_service"), "aria-label": running ? t("dash.start_unseen") : t("dash.start_no_service") }, icon("start"));
     restart = h("button", { class: "ib", type: "button", disabled: true, "aria-hidden": "true", tabindex: "-1" }, icon("restart"));
   } else if (alive) {
     main = actionIcon("stop", row.key);
     restart = actionIcon("restart", row.key);
   } else {
     main = canStart(entry, row.disabled) ? actionIcon("start", row.key)
-      : h("button", { class: "ib", type: "button", disabled: true, title: entry.state === "starting" ? t("dash.start_window_open") : t("dash.start_nothing") }, icon("start"));
+      : h("button", { class: "ib", type: "button", disabled: true, title: entry.state === "starting" ? t("dash.start_window_open") : t("dash.start_nothing"), "aria-label": entry.state === "starting" ? t("dash.start_window_open") : t("dash.start_nothing") }, icon("start"));
     restart = h("button", { class: "ib", type: "button", disabled: true, "aria-hidden": "true", tabindex: "-1" }, icon("restart"));
   }
   const menuItems = () => [
@@ -589,7 +613,7 @@ function agentRow(row, item) {
     onclick: open, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); },
   },
   h("div", { class: "nm", role: "cell", title: `${row.name} — ${row.id}${row.role ? ` · ${row.role}` : ""}${warns.length ? `\n${warns.join("; ")}` : ""}` },
-    h("b", {}, row.name), h("span", { class: "id mono" }, row.id), warns.length ? h("span", { class: "wm" }, warns[0]) : null),
+    h("b", {}, row.name), warns.length ? h("span", { class: "wm" }, warns[0]) : null),
   // Состояние и с какого времени оно держится — в одной ячейке («спит с 17:48»);
   // отдельно — когда агенту последний раз писали или он отвечал. Раньше это была
   // одна колонка «С · активность», и владелец не понял ни «с», ни цифры (23.11.2026).
@@ -597,7 +621,8 @@ function agentRow(row, item) {
     statusBadge(entry, { stale: !running }), since ? h("span", { class: "since" }, entry.sinceApprox ? t("common.since_approx", { time: since }) : t("common.since", { time: since })) : null),
   h("div", { class: "when", role: "cell", title: entry?.lastActivity ? t("dash.last_message_title", { time: new Date(entry.lastActivity).toLocaleString(uiLocale()) }) : t("dash.no_conversation") },
     activity || h("span", { class: "none" }, "—")),
-  h("div", { class: "eng", role: "cell" }, kindLabel(row.kind), " ", h("span", {}, row.model || "")),
+  h("div", { class: "eng", role: "cell", title: engineModelTitle(row.kind, row.modelId ?? row.model) },
+    row.registry ? engineModelText(row.kind, row.modelId) : `${kindLabel(row.kind)} ${row.model || ""}`.trim()),
   h("div", { class: "tm-cell", role: "cell" }, timerCell(row)),
   h("div", { class: "acts", role: "cell" }, item ? fixButton(item, row) : null, main, restart, log, settings,
     h("button", { class: "ib more-btn", type: "button", "aria-label": t("dash.actions"), title: t("dash.actions"), onclick: (e) => { e.stopPropagation(); openRowMenu(e.currentTarget, menuItems()); } }, icon("more"))));
@@ -695,8 +720,9 @@ function groupHead(group, visible, attentionKeys) {
       h("span", { class: "pj-ic" }, icon("folder")), h("span", { class: "pj-name" }, group.name), icon("chevron")),
     h("span", { class: "pj-pills meta" },
       h("span", { class: "pj-pill" }, countText),
-      h("span", { class: `pj-pill${working ? " on" : ""}` }, t("dash.group.working", { count: working })),
-      h("span", { class: "pj-pill opt" }, t("dash.timers_count", { count: timers })),
+      // Нули не показываются: «0 в работе» и «0 таймеров» — шум (28.12.2026).
+      working ? h("span", { class: "pj-pill on" }, t("dash.group.working", { count: working })) : null,
+      timers ? h("span", { class: "pj-pill opt" }, t("dash.timers_count", { count: timers })) : null,
       attn ? h("span", { class: "pj-pill pj-att" }, t("dash.group.attention", { count: attn })) : null),
     group.note ? h("span", { class: "meta dim" }, group.note) : null,
     group.isolation === "separate-user" ? h("span", { class: "meta" }, `· ${t("project.isolation_separate")}`) : null,
@@ -723,6 +749,75 @@ function attentionStrip(items, rows) {
       dash.attentionOpen ? t("dash.attn.less") : t("dash.attn.more", { count: items.length - LIMIT })) : null);
 }
 
+// --- Технические подробности -------------------------------------------------------
+// Правило владельца: id, пути, команды консоли не стираются, а убираются с глаз — под
+// «Подробнее» или «Для разработчика», с кнопкой «Копировать».
+
+/** Кнопка «Копировать» рядом со значением. */
+function copyButton(text) {
+  return h("button", { type: "button", class: "small ghost copy", "data-copy": "", title: t("common.copy"), "aria-label": `${t("common.copy")}: ${text}`, onclick: async (e) => {
+    e.stopPropagation();
+    try { await navigator.clipboard.writeText(text); toast(t("common.copied")); } catch { toast(t("common.copy_failed"), true); }
+  } }, t("common.copy"));
+}
+
+/** Свёрнутый блок технических значений: [[подпись, значение], …]; пустые значения пропускаются. */
+function techDetails(rows, summary = t("common.details")) {
+  return h("details", { class: "tech" }, h("summary", {}, summary),
+    h("dl", {}, rows.filter(([, value]) => value).map(([label, value]) => [h("dt", {}, label), h("dd", {}, h("code", { class: "mono" }, value), " ", copyButton(value))])));
+}
+
+// --- Защита кодом с телефона (2FA) ---------------------------------------------------------
+// Включить её можно с обзора (плашка) и со страницы агента (карточка доступа): одна кнопка
+// открывает то же окно, что шаг «Первых шагов» (enrollBlock). Команда консоли — для разработчика.
+
+/** Кнопка «Включить защиту». */
+function enrollButton() {
+  return h("button", { type: "button", class: "btn primary", "data-act": "enroll", onclick: openEnrollDialog }, t("dash.no_2fa_button"));
+}
+
+/** Команда консоли того же действия — под «Для разработчика». */
+function guardCliDetails() {
+  const command = "node console-core/guard-cli.mjs enroll";
+  return h("details", { class: "tech" }, h("summary", {}, t("common.for_developers")),
+    h("p", { class: "hint" }, t("dash.no_2fa_cli")), h("p", {}, h("code", { class: "mono" }, command), " ", copyButton(command)));
+}
+
+/**
+ * Плашка обзора строится один раз на язык: опрос каждые 4 с иначе пересоздавал бы её, и
+ * раскрытое «Для разработчика» захлопывалось бы само.
+ */
+const noteCache = new Map();
+function cachedNote(id, build) {
+  const key = `${i18n?.lang}:${id}`;
+  if (!noteCache.has(key)) noteCache.set(key, build());
+  return noteCache.get(key);
+}
+
+function guardBanner() {
+  return h("div", { class: "callout danger banner", "data-note": "no-2fa" },
+    h("div", { class: "banner-text" }, h("strong", {}, t("dash.no_2fa_title")), h("span", {}, t("dash.no_2fa_text")), guardCliDetails()),
+    enrollButton());
+}
+
+/** Окно включения 2FA: тот же QR и код, что в «Первых шагах». Включилась — окно закрывается. */
+function openEnrollDialog() {
+  const dialog = h("dialog", { class: "log-dialog enroll-dialog", "aria-labelledby": "enroll-title" });
+  const draw = () => {
+    if (state.guard?.enrolled) { dialog.close(); return; }
+    dialog.replaceChildren(
+      h("div", { class: "log-head" }, h("h2", { id: "enroll-title" }, t("onboard.guard.title")),
+        h("button", { class: "small", type: "button", onclick: () => dialog.close() }, t("common.close"))),
+      h("p", { class: "muted" }, t("onboard.guard.text")),
+      enrollBlock(draw, draw));
+  };
+  // Защита включилась — плашки обзора и карточки доступа больше не нужны: страница заново.
+  dialog.addEventListener("close", () => { dialog.remove(); if (state.guard?.enrolled) render(); });
+  document.body.append(dialog);
+  draw();
+  dialog.showModal();
+}
+
 // --- Первые шаги ------------------------------------------------------------------
 // Новичок видит на обзоре список шагов по порядку (порядок и «сделано» — onboardingSteps
 // в dash.js). Блок перерисовывается только когда меняется сделанное: опрос статуса
@@ -737,7 +832,7 @@ async function startSupervisorNow(button) {
   setTimeout(async () => { await refreshFleet().catch(() => {}); rerenderLive(); }, 3000);
 }
 
-function enrollBlock(redraw) {
+function enrollBlock(redraw, onDone = null) {
   if (!enrollment) {
     const owner = h("input", { inputmode: "numeric", placeholder: t("onboard.guard.owner_placeholder"), autocomplete: "off" });
     return h("div", { class: "ob-form" },
@@ -752,7 +847,7 @@ function enrollBlock(redraw) {
   const confirmCode = async () => {
     try {
       state = await api("POST", "/api/guard/enroll/confirm", { code: code.value });
-      enrollment = null; toast(t("onboard.guard.enabled")); updateDashboard();
+      enrollment = null; toast(t("onboard.guard.enabled")); updateDashboard(); onDone?.();
     } catch (error) { toast(error.message, true); code.select(); }
   };
   const qr = h("div", { class: "qr" });
@@ -908,7 +1003,10 @@ function viewDashboard() {
     h("div", { class: "tbl", id: "dash-table" },
       h("div", { class: "filt" }, h("label", { class: "search" }, icon("search"), search), projectSel, h("div", { class: "grow" }), collapseAll),
       h("div", { class: "tbl-scroll" }, h("div", { class: "tbl-in", role: "table", "aria-label": t("dash.table") },
-        h("div", { class: "row hd", role: "row" }, [t("dash.col.agent"), t("dash.col.status"), t("dash.col.last_message"), t("dash.col.engine"), t("dash.col.timers"), t("dash.actions")].map((label, i) => h("div", { role: "columnheader", class: i === 5 ? "acts" : "" }, label))),
+        // «Последнее сообщение» рядом с карточкой не помещается — там короткая подпись (style.css), полная — в подсказке.
+        h("div", { class: "row hd", role: "row" }, [t("dash.col.agent"), t("dash.col.status"), [t("dash.col.last_message"), t("dash.col.last_message_short")], t("dash.col.model"), t("dash.col.timers"), t("dash.actions")].map((label, i) =>
+          h("div", { role: "columnheader", class: i === 5 ? "acts" : "", title: Array.isArray(label) ? label[0] : null },
+            Array.isArray(label) ? [h("span", { class: "lbl-full" }, label[0]), h("span", { class: "lbl-short" }, label[1])] : label))),
         h("div", { id: "dash-body" })))))];
 }
 
@@ -968,17 +1066,16 @@ function updateDashboard() {
   const notes = plan.show ? [onboardingCard(plan)] : [supervisorCallout()];
   if (!plan.show) { onboardingEl = null; onboardingSig = ""; }
   if (state.outdated) {
-    notes.push(h("div", { class: "callout" }, h("strong", {}, t("dash.outdated_title")), t("dash.outdated_text"), " ",
-      h("button", { class: "btn", type: "button", onclick: async (e) => {
+    // Что именно перезапустится (сервер и фоновая служба) — в подсказке: человеку хватает «перезапустите Liver».
+    notes.push(cachedNote("outdated", () => h("div", { class: "callout banner", "data-note": "outdated" },
+      h("div", { class: "banner-text", title: t("dash.outdated_tooltip") }, h("strong", {}, t("dash.outdated_title")), h("span", {}, t("dash.outdated_text"))),
+      h("button", { class: "btn primary", type: "button", title: t("dash.outdated_tooltip"), onclick: async (e) => {
         const button = e.currentTarget;
         button.disabled = true;
         try { await restartPanel(); } catch (error) { toast(error.message, true); button.disabled = false; }
-      } }, t("dash.outdated_restart"))));
+      } }, t("dash.outdated_restart")))));
   }
-  if (!plan.show && !state.guard?.enrolled) {
-    notes.push(h("div", { class: "callout danger" }, h("strong", {}, t("dash.no_2fa_title")),
-      t("dash.no_2fa_text")));
-  }
+  if (!plan.show && !state.guard?.enrolled) notes.push(cachedNote("no-2fa", guardBanner));
   // Пустая таблица с заголовками новичку ничего не говорит: без агентов её нет.
   for (const id of ["dash-tool", "dash-table"]) document.getElementById(id).hidden = rows.length === 0;
   // Те же узлы не переставляются: иначе поле ввода в «Первых шагах» теряло бы фокус на каждом опросе.
@@ -1177,7 +1274,8 @@ function openUpdateDialog() {
       go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: ver(update.latest) });
     }
   });
-  dialog.append(
+  // DOM append(null) вписал бы текст «null» (так было под «Что нового», 28.12.2026): пустое — мимо.
+  dialog.append(...[
     h("h2", {}, t("update.title", { version: ver(update.latest) })),
     h("p", { class: "muted" }, t("update.current", { version: ver(update.current) })),
     h("h3", {}, t("update.whats_new")),
@@ -1186,7 +1284,7 @@ function openUpdateDialog() {
     h("p", { class: "callout" }, t("update.safe")),
     h("p", { class: "hint" }, t("update.restart_note")),
     error,
-    h("div", { class: "update-actions" }, cancel, go));
+    h("div", { class: "update-actions" }, cancel, go)].filter(Boolean));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
@@ -1295,7 +1393,7 @@ function agentLiveBlock(key) {
       entry?.memoryMb ? h("span", { class: "muted" }, t("agent.live.memory", { mb: entry.memoryMb })) : null),
     entry && stateOf(entry.state)?.hint ? h("p", { class: "hint" }, stateOf(entry.state).hint) : null,
     running ? h("div", { class: "actions" }, ...cardActions(entry, agent && !agent.enabled),
-      isAlive(entry) && key.startsWith("claude:") ? actionButton("wake", key) : null,
+      AgentDash.wakeOffered(entry, engineCaps(agent?.engine)) ? actionButton("wake", key) : null,
       h("button", { class: "small ghost", type: "button", onclick: () => openLog(key, agent?.purpose ?? key) }, t("log.title_short"))) :
       h("p", { class: "hint" }, fleet?.supervisor.message ?? ""),
     running && key.startsWith("claude:") ? h("div", { class: "inline model-switch" }, modelPicker,
@@ -1579,7 +1677,7 @@ async function viewAgent(id) {
   promptBox, h("div", { class: "actions" }, h("button", { class: "primary" }, t("agent.prompt.save"))));
 
   const tokenInput = h("input", { type: "password", name: "token", autocomplete: "off", placeholder: agent.tokenSet ? t("agent.token.placeholder_set") : "123456789:AA…" });
-  const tokenForm = h("form", { class: "card", onsubmit: async (e) => {
+  const tokenForm = h("form", { class: "card", id: "agent-token", onsubmit: async (e) => {
     e.preventDefault();
     try { await withCode(() => api("PUT", `/api/agents/${id}/token`, { token: tokenInput.value })); tokenInput.value = ""; await refresh(); toast(t("agent.token.saved")); }
     catch (error) { toast(error.message, true); }
@@ -1780,8 +1878,8 @@ function accessCard(agent) {
     // показывается здесь с выбором «одобрить» (код) или «отменить» (без кода).
     const guard = access.guard;
     if (!state.guard.enrolled) {
-      card.append(h("div", { class: "callout danger" }, h("strong", {}, t("access.no_guard_title")),
-        tNodes("access.no_guard_text", { link: h("a", { href: "#/" }, t("access.no_guard_link")) })));
+      card.append(h("div", { class: "callout danger banner" }, h("div", { class: "banner-text" }, h("strong", {}, t("access.no_guard_title")),
+        h("span", {}, t("access.no_guard_text")), guardCliDetails()), enrollButton()));
     } else if (guard?.approve) {
       // Кнопка «Одобрить» одобряет ровно перечисленное ниже: сервер получает
       // отпечаток показанного и откажет, если с тех пор список изменился.
@@ -2290,16 +2388,15 @@ async function voiceCard() {
   const card = h("div", { class: "card voice-card" });
   const paint = (v) => {
     const job = v?.job;
-    const running = job?.running === true;
     const percent = job?.total ? Math.floor((job.done / job.total) * 100) : 0;
-    const state = !v ? "" : v.state === "installed" ? t("voice.state.installed", { version: v.version ?? "?", model: v.model ?? "?" })
-      : !v.available ? t("voice.state.unavailable", { target: v.target })
-        : v.state === "broken" ? t("voice.state.broken") : v.removed ? t("voice.state.removed") : t("voice.state.pending");
-    const install = h("button", { type: "button", class: v?.state === "installed" ? "" : "primary", disabled: running || !v?.available, onclick: async (e) => {
+    // Что сказать и какую кнопку показать — AgentDash.voiceCardView: «скоро будет готово» и
+    // кнопка «Установить» рядом больше не стоят (28.12.2026).
+    const view = AgentDash.voiceCardView(v);
+    const install = view.install ? h("button", { type: "button", class: v?.state === "installed" ? "" : "primary", onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { paint(await api("POST", "/api/voice/install", {})); follow(); } catch (error) { toast(error.message, true); paint(v); }
-    } }, t(v?.state === "installed" || v?.state === "broken" ? "voice.reinstall" : v?.removed ? "voice.install" : "voice.install_first"));
-    const remove = v?.state === "installed" || v?.state === "broken" ? h("button", { type: "button", disabled: running, onclick: async (e) => {
+    } }, t(view.install)) : null;
+    const remove = view.remove ? h("button", { type: "button", onclick: async (e) => {
       if (!confirm(t("voice.remove_confirm"))) return;
       e.currentTarget.disabled = true;
       try { paint(await api("POST", "/api/voice/remove", {})); toast(t("voice.removed")); } catch (error) { toast(error.message, true); paint(v); }
@@ -2307,11 +2404,11 @@ async function voiceCard() {
     card.replaceChildren(...[
       h("h2", {}, t("voice.title")),
       h("p", { class: "muted" }, t("voice.text")),
-      h("p", {}, state),
-      running ? h("p", { class: "callout", role: "status" }, t(`voice.step.${job.step}`, { percent })) : null,
-      job?.step === "failed" ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error }), job.auto ? ` ${t("voice.retry_auto")}` : "") : null,
-      job?.step === "done" ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,
-      h("div", { class: "actions" }, install, remove)].filter(Boolean));
+      view.text ? h("p", {}, t(...view.text)) : null,
+      view.progress ? h("p", { class: "callout", role: "status" }, t(`voice.step.${job.step}`, { percent })) : null,
+      view.failed ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error }), job.auto ? ` ${t("voice.retry_auto")}` : "") : null,
+      view.done ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,
+      install || remove ? h("div", { class: "actions" }, install, remove) : null].filter(Boolean));
   };
   const follow = () => {
     clearTimeout(voiceTimer);
@@ -2690,6 +2787,9 @@ async function viewSettings() {
   const sup = fleet?.supervisor;
   const terminals = await api("GET", "/api/terminals").catch(() => null);
   const cards = [h("h1", {}, t("nav.settings"))];
+  // Подписки и их расход: на телефоне шапка их не показывает (style.css) — они здесь.
+  const usage = usageBoxes();
+  if (usage.length) cards.push(h("div", { class: "card phone-only", id: "settings-usage" }, h("h2", {}, t("settings.usage.title")), h("div", { class: "usage" }, usage)));
 
   cards.push(h("div", { class: "card set-row" },
     h("div", {}, h("h2", {}, t("settings.language")), h("p", { class: "muted" }, t("settings.language_text"))),
@@ -3108,8 +3208,8 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 (async () => {
   try {
     // Без токена страницы (окно перезагрузили, вкладку открыли руками) программа входит
-    // заново сама; в браузере сервер ответит на языке панели, как войти (server.tab_without_login).
-    if (!csrf && IN_LIVER_APP) { relogin(); return; }
+    // заново сама; браузер уходит на страницу «нужен вход» сервера.
+    if (!csrf) { relogin(); return; }
     await loadI18n();
     // Язык ещё не выбран — сначала он, до любого другого интерфейса.
     if (!i18n.language) await chooseLanguage({ first: true });

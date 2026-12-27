@@ -1595,6 +1595,38 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     "X-Frame-Options": "DENY",
   };
 
+  // Страница «нужен вход» (HTML на языке панели): без сессии, после использованной ссылки, в
+  // браузере без токена страницы. Человеку — как открыть Liver заново на его системе; команды
+  // консоли — под свёрнутым «Для разработчика». Своя строгая CSP: ни скриптов, ни запросов, стиль —
+  // только встроенный с одноразовым nonce. Все тексты — из словаря, и всё равно экранируются.
+  const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const SIGNIN_STYLE = "body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:#f6f6f3;color:#141518}"
+    + "main{max-width:520px;margin:12vh auto 0;padding:28px 24px;background:#fff;border:1px solid #e2e2dc;border-radius:12px;box-sizing:border-box}"
+    + "@media (max-width:600px){main{margin:0;border:0;border-radius:0;min-height:100vh}}"
+    + ".mark{font-weight:700;letter-spacing:.32em;font-size:13px}.mark i{color:#d9480f;font-style:normal}"
+    + "h1{font-size:22px;margin:18px 0 8px}p{margin:8px 0}.reason{color:#8a2c0d}"
+    + "details{margin-top:20px;color:#5c5d63;font-size:13px}summary{cursor:pointer}"
+    + "code{display:block;margin-top:6px;padding:8px 10px;background:#f1f1ec;border-radius:6px;font:12.5px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}";
+  function sendSignin(res, status, reasonKey = null) {
+    const saved = readLanguage(env);
+    const lang = availableLanguages().some((l) => l.id === saved) ? saved : FALLBACK;
+    const nonce = token(16);
+    const where = process.platform === "win32" ? "server.signin.text_win" : process.platform === "darwin" ? "server.signin.text_mac" : "server.signin.text_linux";
+    const command = "node web-panel/open.mjs --browser";
+    const html = `<!DOCTYPE html><html lang="${escapeHtml(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`
+      + `<title>${escapeHtml(tr("server.signin.title"))} · Liver</title><style nonce="${nonce}">${SIGNIN_STYLE}</style></head><body><main>`
+      + `<div class="mark">LIVER<i>_</i></div><h1>${escapeHtml(tr("server.signin.title"))}</h1>`
+      + (reasonKey ? `<p class="reason">${escapeHtml(tr(reasonKey))}</p>` : "")
+      + `<p>${escapeHtml(tr(where))}</p><p>${escapeHtml(tr("server.signin.tray"))}</p>`
+      + `<details><summary>${escapeHtml(tr("server.signin.developers"))}</summary><p>${escapeHtml(tr("server.signin.browser"))}</p><code>${escapeHtml(command)}</code></details>`
+      + "</main></body></html>";
+    res.writeHead(status, {
+      "Content-Type": TYPES[".html"], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+      "Content-Security-Policy": `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    });
+    res.end(html);
+  }
+
   async function handle(req, res) {
     try {
       if (!hostAllowed(req)) return send(res, 421, "bad Host");
@@ -1629,12 +1661,12 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         // Ссылка видна в аргументах браузера, и чужой пользователь компьютера мог открыть её
         // первым. Его попытка код не сжигает: владелец войдёт по этой же ссылке.
         if (valid() && !(await samePeer({ clientPort: req.socket.remotePort, serverPort: boundPort }))) {
-          return send(res, 403, tr("server.login_other_user"), securityHeaders);
+          return sendSignin(res, 403, "server.login_other_user");
         }
         // Пока шла проверка, код мог использовать другой запрос.
         const usable = valid();
         codes.delete(code);
-        if (!usable) return send(res, 403, tr("server.login_link_used"), securityHeaders);
+        if (!usable) return sendSignin(res, 403, "server.login_link_used");
         const id = token(32);
         const csrf = token(24);
         const group = sessionOf(req)?.group ?? token(16);   // тот же браузер — та же группа
@@ -1646,6 +1678,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         });
         return res.end();
       }
+
+      // Страница входа сама по себе: на неё уходит вкладка браузера без токена страницы (app.js).
+      if (url.pathname === "/signin" && req.method === "GET") return sendSignin(res, 200);
 
       const cookieSession = sessionOf(req);
       if (url.pathname.startsWith("/api/")) {
@@ -1681,9 +1716,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
       // Статика интерфейса. Без сессии — только страница-заглушка о входе.
       if (req.method !== "GET") return send(res, 405, "method not allowed");
-      if (!cookieSession) {
-        return send(res, 401, tr("server.login_needed"), securityHeaders);
-      }
+      if (!cookieSession) return sendSignin(res, 401);
       const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
       const body = ASSET_RE.test(name) ? assets.get(name) : undefined;
       if (!body) return send(res, 404, "not found", securityHeaders);
