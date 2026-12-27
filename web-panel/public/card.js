@@ -134,10 +134,12 @@
     document.body.classList.toggle("sp-wide", visible && layout.wide);
     // Телефон: ящик — во вкладке «Работа» открытой карточки, иначе — на своём месте внизу.
     const phone = layout.mode === "sheet";
-    window.LiverDock?.embed(visible && phone ? panels.work : null);
+    if (!visible || !phone) window.LiverDock?.embed(null);
     if (!visible) { stopChat(); headSig = ""; tabsSig = ""; overviewSig = ""; return; }
     const tabs = window.AgentDash.cardTabs(row.registry, { phone });
     if (!tabs.some((x) => x.id === tab)) tab = "overview";
+    // Консоль ящика тянет поток, только пока вкладка «Работа» на виду.
+    if (phone) window.LiverDock?.embed(panels.work, { shown: tab === "work" });
     paintHead(row, layout);
     paintTabs(tabs);
     for (const [id, panel] of Object.entries(panels)) panel.hidden = id !== tab;

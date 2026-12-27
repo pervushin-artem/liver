@@ -48,6 +48,7 @@
   let term = null, fit = null, stream = null, streamFor = "";
   // Телефон: панель «Работа» карточки агента, куда перенесён ящик; null — ящик на своём месте.
   let host = null;
+  let hostShown = false; // вкладка «Работа» на виду: только тогда консоль тянет поток
   const spot = document.createComment("term-dock");
   dock.before(spot);
   /** Виден ли ящик развёрнутым: развернул человек или ящик во вкладке «Работа». */
@@ -502,7 +503,7 @@
     paintBar();
     paintFoot(c, v);
     applyLayout();
-    const showConsole = isOpen() && !dock.hidden && v === "console";
+    const showConsole = isOpen() && !dock.hidden && v === "console" && (!host || hostShown);
     const showFeed = isOpen() && !dock.hidden && v === "activity" && Boolean(c.info);
     feedBox.hidden = !showFeed;
     body.hidden = !showConsole;
@@ -558,9 +559,12 @@
    * Телефон: перенести ящик во вкладку «Работа» карточки агента (target — её панель) или
    * вернуть на место (null). Решает карточка (card.js); выбор агента ящик по-прежнему не держит.
    */
-  function embed(target) {
+  function embed(target, { shown = true } = {}) {
     const next = target instanceof Element ? target : null;
-    if (next === host) return;
+    const nextShown = Boolean(next) && shown;
+    if (next === host && nextShown === hostShown) return;
+    hostShown = nextShown;
+    if (next === host) { paint(); return; }
     host = next;
     if (host) host.append(dock); else spot.after(dock);
     barSig = "";

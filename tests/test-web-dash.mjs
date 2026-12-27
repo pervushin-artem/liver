@@ -513,13 +513,16 @@ test("телефон: последняя вкладка карточки — «�
   for (const lang of ["ru", "en"]) for (const key of ["card.tab.work", "card.now_work", "card.chat_actions"]) assert.ok(translator(lang).has(key), `${lang}: ${key}`);
   const code = read("web-panel/public/card.js").replace(/\/\/.*$/gm, "");
   // Телефон — та же граница, что у раскладки sheet: карточка решает, где ящик.
-  assert.match(code, /const phone = layout\.mode === "sheet";\s*window\.LiverDock\?\.embed\(visible && phone \? panels\.work : null\);/);
+  assert.match(code, /const phone = layout\.mode === "sheet";\s*if \(!visible \|\| !phone\) window\.LiverDock\?\.embed\(null\);/);
+  // Поток консоли — только пока «Работа» на виду (на «Обзоре» телефона он не нужен).
+  assert.match(code, /if \(phone\) window\.LiverDock\?\.embed\(panels\.work, \{ shown: tab === "work" \}\);/);
   assert.match(code, /window\.AgentDash\.cardTabs\(row\.registry, \{ phone \}\)/);
   assert.match(code, /work: h\("div", \{ class: "ac-panel ac-work", role: "tabpanel", id: "ac-p-work"/);
   const term = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
   assert.match(term, /const phoneOverview = \(\) => window\.AgentDash\.cardLayout\(window\.innerWidth\)\.mode === "sheet" && routePathOf\(\) === "\/";/);
   assert.match(term, /dock\.hidden = !\(hasAgents \|\| c\.special\) \|\| \(!host && !c\.special && phoneOverview\(\)\);/, "на обзоре телефона полосы нет");
   assert.match(term, /if \(host\) host\.append\(dock\); else spot\.after\(dock\);/, "один ящик переезжает, второй не создаётся");
+  assert.match(term, /v === "console" && \(!host \|\| hostShown\)/, "скрытая «Работа» не тянет поток консоли");
   assert.match(term, /"--term-dock", dock\.hidden \|\| host \? "0px"/, "во вкладке ящик места внизу не занимает");
   assert.match(term, /if \(phoneOverview\(\) && window\.LiverCard\?\.showWork\(\)\)/, "«Развернуть» на телефоне — вкладка «Работа»");
   const css = read("web-panel/public/style.css");
