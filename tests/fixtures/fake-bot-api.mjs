@@ -13,6 +13,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
   let waiters = [];
   let rejectAlbums = false;
   let heldFile = null; // { id, gate }: getFile этого файла ждёт
+  let heldMethod = null; // { method, gate }: ответ на этот метод ждёт
 
   // Сообщение, каким его возвращает Telegram: по нему отправщики пишут переписку чата.
   function message(method, body, upload) {
@@ -77,6 +78,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
       return ok(got);
     }
     calls.push({ method, body });
+    if (heldMethod?.method === method) await heldMethod.gate;
     switch (method) {
       case "getMe": return ok({ id: 42, is_bot: true, username, ...me });
       case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": return ok(message(method, body, uploads[0]));
@@ -108,6 +110,8 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     rejectAlbums(on = true) { rejectAlbums = on; },
     /** Задержать скачивание файла; возвращает функцию «отпустить». */
     holdFile(id) { let free; heldFile = { id, gate: new Promise((r) => { free = r; }) }; return free; },
+    /** Задержать ответ на метод Bot API; возвращает функцию «отпустить». */
+    holdMethod(method) { let free; heldMethod = { method, gate: new Promise((r) => { free = r; }) }; return () => { heldMethod = null; free(); }; },
     addFile(fileId, bytes) { files.set(`f/${fileId}.txt`, Buffer.from(bytes)); },
     sent(method = "sendMessage") { return calls.filter((c) => c.method === method).map((c) => c.body); },
     close() { const w = waiters; waiters = []; for (const f of w) f(); return new Promise((r) => server.close(r)); },

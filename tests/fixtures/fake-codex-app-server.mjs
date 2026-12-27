@@ -7,6 +7,7 @@
 // хода. Шаги по порядку:
 //   { "tool": "TelegramReact", "args": {…} }   — вызов инструмента панели (item/tool/call), ответ моста
 //                                              пишется в журнал; "threadId" — вызвать от чужого потока;
+//                                              "noWait": true — не ждать ответа, сразу следующий шаг;
 //   { "say": "текст" }                         — промежуточное сообщение (commentary);
 //   { "waitFile": "путь" }                     — ждать, пока тест создаст файл;
 //   { "final": { "message": "…", "files": [] } } — финальный ответ (по схеме моста);
@@ -68,7 +69,9 @@ async function runTurn(threadId, turnId, input) {
   rollout(threadId, "event_msg", { type: "user_message", message: text });
   const finish = () => { live--; };
   for (const step of rule.steps ?? []) {
-    if (step.tool) {
+    if (step.tool && step.noWait) {
+      void ask("item/tool/call", { threadId: step.threadId ?? threadId, turnId, callId: `c${nextRequest}`, tool: step.tool, arguments: step.args ?? {} }).then((reply) => log({ tool: step.tool, reply }));
+    } else if (step.tool) {
       const reply = await ask("item/tool/call", { threadId: step.threadId ?? threadId, turnId, callId: `c${nextRequest}`, tool: step.tool, arguments: step.args ?? {} });
       log({ tool: step.tool, reply });
     } else if (step.say !== undefined) {

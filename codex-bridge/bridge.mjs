@@ -2278,10 +2278,19 @@ class AppServerClient {
       }
       console.error(`[app-server] ${text}`);
     });
+    // Не запустился (ENOENT, EACCES) или канал закрылся под записью (EPIPE): событие 'error'
+    // без слушателя завершило бы весь мост. Ждущие запросы получают ошибку; выход процесса,
+    // если он был, придёт своим 'exit'.
+    this.child.on("error", (error) => {
+      console.error(`[app-server] ${formatError(error)}`);
+      this.rejectPending(error);
+    });
+    this.child.stdin.on("error", (error) => {
+      if (!this.stopRequested) console.error(`[app-server stdin] ${formatError(error)}`);
+    });
     this.child.on("exit", (code, signal) => {
       const error = new Error(`Codex app-server stopped: code=${code}, signal=${signal}`);
-      for (const pending of this.pending.values()) pending.reject(error);
-      this.pending.clear();
+      this.rejectPending(error);
       if (!stopping && !this.stopRequested) console.error(error.message);
       if (!this.stopRequested) this.onExit?.(this);
     });
@@ -2307,8 +2316,14 @@ class AppServerClient {
     const id = this.nextId++;
     return new Promise((resolveRequest, rejectRequest) => {
       this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest, method });
-      this.write({ method, id, params });
+      // Не записалось — запрос не ждёт ответа, которого не будет.
+      try { this.write({ method, id, params }); } catch (error) { this.pending.delete(id); rejectRequest(error); }
     });
+  }
+
+  rejectPending(error) {
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
   }
 
   notify(method, params = {}) {
@@ -2376,9 +2391,11 @@ class AppServerClient {
     // Потоки, созданные до инструментов через MCP, помнят прежние dynamicTools: зовут их же.
     if (method === "item/tool/call") {
       const name = params.namespace ? `${params.namespace}.${params.tool}` : params.tool;
+      // app-server перезапустился, пока шёл инструмент: ответ отдать некому — запись в журнал,
+      // а не необработанный отказ, который завершил бы мост.
       void runPanelTool(name, params.arguments, { threadId: params.threadId }).then((reply) => {
         this.write({ id, result: { contentItems: [{ type: "inputText", text: reply.text }], success: reply.success } });
-      });
+      }).catch((error) => console.warn(`[app-server] ответ инструмента ${name} не отдан: ${formatError(error)}`));
       return;
     }
 

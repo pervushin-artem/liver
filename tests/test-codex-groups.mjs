@@ -230,6 +230,26 @@ const turnInputs = (s) => readLog(s).filter((e) => e.request === "turn/start").m
 const textsTo = (bot, chat) => bot.sent("sendMessage").filter((b) => String(b.chat_id) === String(chat)).map((b) => String(b.text ?? ""));
 const mention = (name, text) => ({ text: `@${name} ${text}`, entities: [{ type: "mention", offset: 0, length: name.length + 1 }] });
 
+// app-server завершился, пока мост выполнял инструмент: ответ отдать некому — запись в
+// журнал, а не необработанный отказ, который завершал весь мост.
+test("мост: app-server упал посреди инструмента — мост жив", { timeout: 120_000 }, async (t) => {
+  const s = setup(t);
+  const bot = await startFakeBotApi({ username: ME });
+  const bridge = startBridge(s, bot, [
+    { match: "СБОЙ-ПОД-ИНСТРУМЕНТОМ", steps: [{ tool: "TelegramReact", args: { emoji: "👍" }, noWait: true }, { exit: 1 }] },
+  ]);
+  await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
+  const release = bot.holdMethod("setMessageReaction");
+  bot.push({ message: { message_id: 1, date: 1, chat: { id: Number(OWNER), type: "private" }, from: { id: Number(OWNER), username: "owner" }, text: "СБОЙ-ПОД-ИНСТРУМЕНТОМ" } });
+  await until(() => bot.sent("setMessageReaction").length === 1, { what: `инструмент начался\n${bridge.output()}` });
+  await until(() => /завершился посреди работы/.test(bridge.output()), { what: `app-server завершился\n${bridge.output()}` });
+  release();
+  await until(() => /ответ инструмента TelegramReact не отдан/.test(bridge.output()), { what: `ответ некому — в журнал\n${bridge.output()}` });
+  await sleep(300);
+  assert.equal(bridge.child.exitCode, null, `мост жив\n${bridge.output()}`);
+  assert.doesNotMatch(bridge.output(), /Unhandled|unhandled/);
+});
+
 test("мост: группа в общем режиме — адресат, контекст, тишина, команды только в личке, реакция на своё, отозванная группа, петля ботов, первый откликнувшийся вместе с роутером Claude",
   { timeout: 120_000 }, async (t) => {
     const s = setup(t);
