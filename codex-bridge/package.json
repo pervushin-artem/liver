@@ -13,6 +13,7 @@
   "license": "AGPL-3.0-or-later",
   "private": true,
   "dependencies": {
-    "@openai/codex-sdk": "^0.179.0"
+    "@openai/codex-sdk": "^0.179.0",
+    "opus-decoder": "0.7.12"
   }
 }
