@@ -30,6 +30,7 @@ import {
   newControlPipe, tokenFile, verifyEngine,
 } from "./index.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
+import { isMain } from "../platform/is-main.mjs";
 
 const run = promisify(execFile);
 const LOG_MAX_BYTES = 1024 * 1024;
@@ -336,7 +337,7 @@ export async function runDaemon({
 }
 
 // Запуск как программы: node console-core/model-server/daemon.mjs
-if (process.argv[1] && import.meta.url === pathToFileURL(resolvePath(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   const handle = await runDaemon();
   if (handle.stopped) {
     for (const signal of ["SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"]) {

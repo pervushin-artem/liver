@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { FRAME_COUNT, MAX_MOTION_BYTES, makeFrameSheet } from "./motion-frames.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 export { FRAME_COUNT, MAX_MOTION_BYTES };
 
 /** Виды вложений, у которых есть сам ролик (стикер — только видео-стикер, решает вызывающий). */
@@ -43,7 +44,7 @@ export async function prepareMotion(clip, { ffmpeg = "ffmpeg", ffprobe = "ffprob
 }
 
 const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
-if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   const clip = process.argv[2];
   if (!clip) { console.error("usage: node motion-note.mjs <clip>"); process.exit(2); }
   const { sheet, note } = await prepareMotion(clip);

@@ -15,6 +15,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isMain } from "../console-core/platform/is-main.mjs";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ORIGIN = "https://github.com/pervushin-artem/liver.git";
 const DIST = join(REPO, "dist");
@@ -149,7 +150,7 @@ export function debArch(arch = process.arch) {
 export const linuxPackageName = (arch = process.arch) => (debArch(arch) === "arm64" ? "Liver-Linux-ARM.deb" : "Liver-Linux.deb");
 
 // Как модуль (тесты) — только имена и процессоры, без сборки.
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   await buildPayload();
   if (!process.argv.includes("--payload-only")) ({ win32: buildWindows, darwin: buildMac, linux: buildLinux })[process.platform]();
 }

@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { runtimeDir } from "./agent-status.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** Что исполняет или читает агент: лаунчеры, плагин и его правки, роутер, мост, памятка, тексты. */
 export const AGENT_CODE_DIRS = ["agents", "claude-router", "codex-bridge", "console-core", "console-host", "panel", "locales"];
@@ -72,7 +73,7 @@ export function isOutdated(startedMs, changedAtIso) {
 }
 
 // CLI для супервизора Windows: node console-core/agent-code.mjs changed-at → ISO-время.
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   if (process.argv[2] !== "changed-at") { process.stderr.write("использование: agent-code.mjs changed-at\n"); process.exit(2); }
   process.stdout.write(`${codeChangedAt()}\n`);
 }

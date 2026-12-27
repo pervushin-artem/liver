@@ -81,6 +81,7 @@ import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { isMain } from "../console-core/platform/is-main.mjs";
 
 // Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,
 // унаследованная процессом сервера, его права не сужает и не расширяет.
@@ -1343,7 +1344,7 @@ export async function startServer({ env = process.env, port = 0, secret, ...opti
   return { server, panel, port: server.address().port };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   const { readPanelSettings } = await import("./settings.mjs");
   const settings = readPanelSettings(process.env, { create: true });
   const { port, panel } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });

@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 
 import { readTotpConfig } from "./guard.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 /** {enabled, reason}: snapshot — одобренный список (JSON-строка), ownerId — владелец из 2FA,
  *  staticMode — плагин в режиме static (TELEGRAM_ACCESS_MODE, ставит лаунчер под 2FA). */
 export function computerAccess({ snapshot, ownerId, staticMode = false }) {
@@ -34,7 +35,7 @@ export function computerAccess({ snapshot, ownerId, staticMode = false }) {
   return { enabled: true, reason: "пишет только владелец" };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   const ownerId = String(readTotpConfig(process.env)?.ownerUserId ?? "");
   const result = computerAccess({ snapshot: process.env.TELEGRAM_APPROVED_ACCESS, ownerId, staticMode: process.env.TELEGRAM_ACCESS_MODE === "static" });
   process.stdout.write(`${JSON.stringify({ ...result, ownerId: result.enabled ? ownerId : "" }).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)}\n`);

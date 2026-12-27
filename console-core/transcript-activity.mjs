@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 const MEANINGFUL = new Set(["assistant", "user", "queue-operation"]);
 const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed"]);
 
@@ -126,7 +127,7 @@ export function createWakePlan({ maxAttempts = 3, cooldownMs = 90_000 } = {}) {
 // Супервизор Windows (panel/launch-all.ps1) разбирает транскрипт сам, а лимит и его срок
 // спрашивает здесь — один разбор на обе панели: node transcript-activity.mjs limit <файл>
 // печатает {"at","until"} или null.
-const invokedDirectly = Boolean(process.argv[1]) && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+const invokedDirectly = isMain(import.meta.url);
 if (invokedDirectly && process.argv[2] === "limit") {
   const activity = transcriptActivity(process.argv[3] ? tailLines(process.argv[3]) : []);
   process.stdout.write(`${JSON.stringify(activity.stallKind === "limit" ? activity.limit : null)}\n`);

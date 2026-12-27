@@ -14,6 +14,7 @@ import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
 import { claudeDenyRules, codexIsolationPlan } from "./isolation.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 export function isolationLaunchPlan(agentId, { env = process.env, config = loadConfig() } = {}) {
   const agent = config?.agents.find((a) => a.id === agentId);
   if (!agent) throw new Error(`в реестре нет агента ${agentId}`);
@@ -46,4 +47,4 @@ function main([command, flag, agentId, ...rest]) {
 }
 
 const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
-if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) main(process.argv.slice(2));
+if (isMain(import.meta.url)) main(process.argv.slice(2));

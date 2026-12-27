@@ -17,6 +17,7 @@ import { panelTranslator } from "./i18n.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 import { claudeProgram } from "./platform/programs.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 const PLUGIN = "telegram@claude-plugins-official";
 const MARKETPLACE = "anthropics/claude-plugins-official";
 
@@ -63,6 +64,6 @@ export function setupClaude({
   return true;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   process.exitCode = setupClaude() ? 0 : 1;
 }

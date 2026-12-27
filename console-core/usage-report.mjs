@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { translator } from "./i18n.mjs";
 import { USAGE_STALE_MINUTES, readUsage, usagePath } from "./usage.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 // Отчёт читает агент и пересказывает владельцу (console-core/agent-guide.md), поэтому
@@ -76,7 +77,7 @@ export function usageCommand(home) {
   return `node "${script}" --home "${String(home).replace(/\\/g, "/")}"`;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   const index = process.argv.indexOf("--home");
   const env = { ...process.env };
   if (index > 0 && process.argv[index + 1]) env.AGENT_CONSOLE_HOME = process.argv[index + 1];

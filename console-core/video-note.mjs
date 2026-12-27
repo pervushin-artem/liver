@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 
 import { SAFE_INPUT_ARGS } from "./media-input.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
+import { isMain } from "./platform/is-main.mjs";
 
 export const NOTE_EXTS = [".mp4", ".m4v", ".mov", ".webm", ".mkv", ".gif"];
 export const NOTE_MAX_SECONDS = 60;
@@ -123,7 +124,7 @@ export async function videoNoteFromSnapshot(snapshot, programs = {}) {
 }
 
 const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
-if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   const [input, output] = process.argv.slice(2);
   if (!input || !output) { console.error("usage: node video-note.mjs <clip> <note.mp4>"); process.exit(2); }
   try { process.stdout.write(JSON.stringify({ ok: true, ...(await makeVideoNote(input, output)) })); } catch (err) {

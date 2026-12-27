@@ -26,6 +26,7 @@ import { NOTE_EXTS } from "./video-note.mjs";
 import { describePermission } from "./permission-summary.mjs";
 import { serviceText } from "./service-text.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 export const PATCH_MARK = "agent-console: reply context";
 // Версия вставки. Поменялась — старая вставка вырезается и ставится новая: без этого
 // улучшение не доехало бы до уже дополненного плагина.
@@ -1194,7 +1195,7 @@ export function patchPluginServer(home) {
 // Сравнивается полный путь, а не конец имени: у теста test-plugin-reply-patch.mjs конец тот
 // же, и простой import в тесте правил настоящий плагин на машине (30.11.2026).
 const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
-if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   // AGENT_CONSOLE_PLUGIN_HOME — где искать плагин: тесты лаунчера уводят правку от
   // настоящего плагина владельца (до 03.12.2026 Test-AgentConfig.ps1 правил его копией из
   // ветки, ещё не прошедшей проверки).

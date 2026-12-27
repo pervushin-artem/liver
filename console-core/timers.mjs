@@ -42,6 +42,7 @@ import { TextError, translator } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
 import { codexChannelsRoot, configPath, consoleHome, stateDirOf } from "./paths.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 export const TIMERS_VERSION = 1;
 export const OFFLINE_POLICIES = ["skip", "start"];
 // Сколько ждать доставки события, прежде чем признать её несостоявшейся. Тридцать
@@ -1095,6 +1096,6 @@ export function heartbeat(env = process.env, now = new Date(), extra = {}) {
 // Запуск как команды: node console-core/timers.mjs <команда>. Импорт — без await:
 // timers-cli.mjs сам импортирует этот модуль, и ожидание на верхнем уровне замкнуло
 // бы их друг на друга.
-if (process.argv[1] && import.meta.url === pathToFileURL(resolvePath(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   import("./timers-cli.mjs").then(async ({ runCli }) => { process.exitCode = await runCli(process.argv.slice(2)); });
 }

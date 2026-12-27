@@ -9,6 +9,8 @@ import { pathToFileURL } from "node:url";
 
 import { defaultPython, transcribeVoice } from "./voice-transcriber.mjs";
 
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 export async function main(argv = process.argv.slice(2), env = process.env, write = (s) => process.stdout.write(s)) {
   const at = argv.indexOf("--language");
   const language = at >= 0 ? argv[at + 1] : "ru";
@@ -23,4 +25,6 @@ export async function main(argv = process.argv.slice(2), env = process.env, writ
   return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = await main();
+// По настоящему пути: папка с мостом может быть ссылкой (macOS /var → /private/var).
+const realOf = (path) => { let out = path; try { out = realpathSync.native(path); } catch { /* нет файла */ } return process.platform === "win32" ? out.toLowerCase() : out; };
+if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) process.exitCode = await main();

@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 
 import { tailLines } from "./transcript-activity.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 export const REPLY_TOOL = "mcp__plugin_telegram_telegram__reply";
 const CHANNEL = 'channel source="plugin:telegram';
 export const REMINDER = "Ход закончился, а в Telegram ничего не отправлено: обычный текст хода собеседник не видит. Если на сообщение нужен ответ, отправь его инструментом reply. Если отвечать нечего, просто закончи.";
@@ -39,7 +40,7 @@ export function stopDecision(input, readTail = (path) => tailLines(path, { maxBy
   return missedReply(readTail(input.transcript_path)) ? { decision: "block", reason: REMINDER } : null;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (isMain(import.meta.url)) {
   let input = null;
   try { input = JSON.parse(readFileSync(0, "utf8")); } catch { /* нет входа — нечего проверять */ }
   let decision = null;

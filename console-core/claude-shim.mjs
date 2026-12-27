@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 const stamp = () => new Date().toISOString().slice(0, 19);
 
 /**
@@ -70,7 +71,7 @@ export function runShim(file, {
 }
 
 const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
-if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   if (process.argv.length !== 3) {
     console.error("использование: node claude-shim.mjs <файл задания>");
     process.exit(2);

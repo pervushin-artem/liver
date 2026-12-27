@@ -19,6 +19,7 @@ import { controlRequest, ensureModelServer, issueAgentKey, modelServerStatus, st
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
+import { isMain } from "../platform/is-main.mjs";
 function parseArgs(argv) {
   const positional = [];
   const options = {};
@@ -83,6 +84,6 @@ export async function runCli(argv, baseEnv = process.env, { out = (s) => process
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   process.exitCode = await runCli(process.argv.slice(2));
 }

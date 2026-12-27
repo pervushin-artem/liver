@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { windowsPowerShellEnv } from "./winps.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 export const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
 export const PROBE_TIMEOUT_MS = 5000;
@@ -852,7 +853,7 @@ function human({ hardware: hw, backend, budget }) {
   return lines.join("\n");
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const result = summary(await detectHardware());
   process.stdout.write(process.argv.includes("--json") ? `${JSON.stringify(result, null, 2)}\n` : `${human(result)}\n`);
 }

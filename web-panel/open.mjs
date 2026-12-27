@@ -28,6 +28,7 @@ import { desktopAppEnv, nodeChildEnv, openUrlCommand } from "../console-core/pla
 import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
 import { readPanelSettings } from "./settings.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { isMain } from "../console-core/platform/is-main.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -117,7 +118,7 @@ export function openDesktopApp({ args = [], platform = process.platform, spawnIm
   child.unref();
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   const tr = panelTranslator();
   try {
     const noBrowser = process.argv.includes("--no-browser");

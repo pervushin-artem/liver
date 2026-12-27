@@ -62,6 +62,7 @@ import { isEnrolled, readTotpConfig } from "../console-core/guard.mjs";
 import { normalizeChatRouting } from "../console-core/config.mjs";
 import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { isMain } from "../console-core/platform/is-main.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PHOTO_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
@@ -1166,7 +1167,7 @@ function execRealpath(p) {
 }
 
 // --- запуск из командной строки ----------------------------------------------------
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const i = process.argv.indexOf("--spec");
   if (i < 0) { console.error("использование: node router.mjs --spec <router-spec.json>"); process.exit(2); }
   securePrivateRoots();

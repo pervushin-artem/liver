@@ -42,6 +42,7 @@ import { stripBom } from "./fsutil.mjs";
 import { configPath } from "./paths.mjs";
 import { isPathWithin } from "./platform/paths.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 const MAX_ATTEMPTS = 6;
 
 /** Где Claude Code хранит доверие к папкам. AGENT_CONSOLE_CLAUDE_JSON — для тестов. */
@@ -315,5 +316,5 @@ function main(argv) {
   return result.state === "error" ? 1 : 0;
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+const invokedDirectly = isMain(import.meta.url);
 if (invokedDirectly) process.exitCode = main(process.argv.slice(2));

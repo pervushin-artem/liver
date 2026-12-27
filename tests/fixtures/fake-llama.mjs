@@ -124,7 +124,16 @@ export function startFakeLlama({ apiKey, port = 0, script = () => ({ text: "ok" 
 //                     объект { "<слово из сообщения>": [ответы по шагам хода] }: шаг — сколько
 //                     результатов инструментов пришло после последнего сообщения человека
 // FAKE_LLAMA_REQUESTS файл: строка JSON на запрос — имена инструментов, max_output_tokens, ввод
-if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFileURL(process.argv[1]).href) {
+// Сравнение по настоящему пути: на macOS временная папка /var/… — ссылка на /private/var/…,
+// а import.meta.url уже раскрыт (иначе копия-«движок» молча выходила с кодом 0).
+const asMain = async () => {
+  if (!process.argv[1]) return false;
+  const { realpathSync } = await import("node:fs");
+  const { pathToFileURL, fileURLToPath } = await import("node:url");
+  try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); }
+  catch { return import.meta.url === pathToFileURL(process.argv[1]).href; }
+};
+if (await asMain()) {
   const { appendFileSync } = await import("node:fs");
   const argv = process.argv.slice(2);
   const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };

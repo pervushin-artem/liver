@@ -39,6 +39,7 @@ import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-s
 import { ownerChatOf } from "./agent-mail-copy.mjs";
 import { localAgentModel } from "./provision.mjs";
 
+import { isMain } from "./platform/is-main.mjs";
 /** Вид агента в 2FA и в командах панели (таблица движков, engines.mjs). */
 export { guardKindOf };
 export const panelKeyOf = (agent) => `${engineOfAgent(agent).id}:${agent.id}`;
@@ -299,7 +300,7 @@ export function changeEngineText(result, t = translator("ru")) {
 }
 
 // node console-core/engine-switch.mjs <id> <claude|codex> [--model <модель>]
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (isMain(import.meta.url)) {
   const [id, engine, ...args] = process.argv.slice(2);
   const at = args.indexOf("--model");
   const t = translator("ru");
