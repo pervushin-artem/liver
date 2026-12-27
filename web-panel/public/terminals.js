@@ -428,8 +428,8 @@
         title: c.con.id ? null : reasonText(c.con), onclick: () => setView("console") }, t("drawer.view_console"))) : null;
     const sizes = open ? h("span", { class: "seg term-sizes", role: "group", "aria-label": t("drawer.height") },
       SIZES.map((value) => h("button", { type: "button", class: "small", "data-size": value, "aria-pressed": pressed(size === value), onclick: () => setSize(value) }, t(`drawer.size_${value}`)))) : null;
-    const toggle = h("button", { type: "button", class: "small term-toggle", "data-act": "toggle", "aria-expanded": pressed(open), onclick: () => setOpen(!open) },
-      icon("chevron", 14), t(open ? "drawer.collapse" : "drawer.expand"));
+    const toggle = h("button", { type: "button", class: "small term-toggle", "data-act": "toggle", "aria-expanded": pressed(open), "aria-label": t(open ? "drawer.collapse" : "drawer.expand"), onclick: () => setOpen(!open) },
+      icon("chevron", 14), h("span", { class: "term-toggle-label" }, t(open ? "drawer.collapse" : "drawer.expand")));
     bar.replaceChildren(...[
       h("span", { class: `term-mark${c.info || c.special ? " on" : ""}`, "aria-hidden": "true" }), icon("terminal", 15), title,
       views, summary, h("span", { class: "grow" }), sizes, toggle,

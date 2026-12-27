@@ -976,3 +976,14 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 
 /* Окно ≤ 1340: колонка таймеров узкая — один ближайший таймер, остальные числом («+1»). */
 @media (max-width: 1340px) and (min-width: 721px) { .tms .tm + .tm { display: none; } }
+
+/* Телефон, свёрнутая строка ящика: место — тому, что ждёт владельца. Подпись «выберите
+   агента» и слово «Развернуть» уходят (у кнопки остаётся стрелка и подпись для чтеца),
+   в шапке проекта при «требует внимания» — только эта плашка. */
+@media (max-width: 720px) {
+  .term-dock.collapsed .term-title .dim, .term-dock.collapsed .term-pre, .term-dock.collapsed .term-toggle-label { display: none; }
+  .term-dock.collapsed .term-title { max-width: 40%; min-width: 0; }
+  .term-dock.collapsed .term-toggle { width: 44px; padding: 0; justify-content: center; }
+  .term-dock.collapsed .term-sum { flex: 1 1 auto; }
+  .pj-pills:has(.pj-att) .pj-pill:first-child { display: none; }
+}

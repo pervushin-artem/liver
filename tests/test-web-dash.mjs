@@ -591,3 +591,11 @@ test("строка агента: кнопка «что сделать» цели
   assert.match(css, /\.tms \.tm \+ \.tm \{ display: none; \}/);
   assert.match(css, /\.hd > \* \{ white-space: nowrap;/, "заголовок колонки — в одну строку");
 });
+
+test("телефон: свёрнутая строка ящика отдаёт место тому, что ждёт владельца; у кнопки-стрелки есть подпись", () => {
+  const css = read("web-panel/public/style.css");
+  const term = read("web-panel/public/terminals.js");
+  assert.match(css, /\.term-dock\.collapsed \.term-title \.dim, \.term-dock\.collapsed \.term-pre, \.term-dock\.collapsed \.term-toggle-label \{ display: none; \}/);
+  assert.match(term, /"aria-label": t\(open \? "drawer\.collapse" : "drawer\.expand"\)/, "кнопка без слова всё равно названа для чтеца");
+  assert.match(css, /\.pj-pills:has\(\.pj-att\) \.pj-pill:first-child \{ display: none; \}/);
+});
