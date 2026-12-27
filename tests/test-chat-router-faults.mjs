@@ -205,7 +205,9 @@ test("отправленное не удалилось из очереди — �
   };
   t.dm(OWNER, "ровно один раз");
   await waitFor(() => failures === 3 && t.queue(OWNER) === 0, "удаление с четвёртого раза");
-  await new Promise((r) => setTimeout(r, 300));
+  // Сессия записывает ход не сразу (под нагрузкой — дольше 300 мс): ждём первый, потом — что второго нет.
+  await waitFor(() => t.turns("ровно один раз").length, "ход дошёл");
+  await new Promise((r) => setTimeout(r, 500));
   assert.equal(t.turns("ровно один раз").length, 1);
 }));
 
