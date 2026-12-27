@@ -797,8 +797,6 @@
   "timer.next_prefix": "Следующий:",
   "timer.tag_agent": "завёл агент",
   "timer.details": "Подробнее",
-  "timer.copy": "Копировать",
-  "timer.copied": "Скопировано.",
   "timer.info.id": "Номер таймера",
   "timer.info.agent": "Номер агента",
   "timer.info.raw": "Расписание, как хранится",

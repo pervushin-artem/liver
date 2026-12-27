@@ -775,8 +775,6 @@
   "timer.next_prefix": "Next:",
   "timer.tag_agent": "made by agent",
   "timer.details": "Details",
-  "timer.copy": "Copy",
-  "timer.copied": "Copied.",
   "timer.info.id": "Timer id",
   "timer.info.agent": "Agent id",
   "timer.info.raw": "Schedule as stored",

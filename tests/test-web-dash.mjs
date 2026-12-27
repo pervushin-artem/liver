@@ -945,3 +945,17 @@ test("страница «Таймеры»: одно окно таймера со
   // Подробности (номер, сырое расписание, пояс) — под «Подробнее», не в строке.
   assert.match(timers, /class: "tmr-more", role: "region", hidden: true/);
 });
+
+test("страница: имена верхнего уровня в разных файлах не совпадают — поздний файл молча подменил бы функцию раннего", () => {
+  // Классические скрипты делят одно глобальное пространство: function copyButton в timers.js
+  // заменила бы copyButton из app.js во всей странице (так и было при слиянии 28.12).
+  const files = ["i18n.js", "dash.js", "welcome.js", "app.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"];
+  const owner = new Map();
+  for (const file of files) {
+    for (const m of read(`web-panel/public/${file}`).matchAll(/^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)|^(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) {
+      const name = m[1] ?? m[2];
+      assert.ok(!owner.has(name) || owner.get(name) === file, `${name}: и в ${owner.get(name)}, и в ${file}`);
+      owner.set(name, file);
+    }
+  }
+});

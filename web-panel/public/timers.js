@@ -12,7 +12,7 @@
 // Состояние таймера (state) считает сервер (web-panel/server.mjs, timerViews); метка, действия,
 // порядок, время словами и поля окна — чистые вычисления dash.js (AgentDash), их проверяет
 // tests/test-web-dash.mjs. Опирается на app.js: h, t, api, icon, toast, state, refresh, withCode,
-// navigate, restartPanel, openRowMenu, field, uiLocale, actionLabel, runAction, fleet, pad2.
+// navigate, restartPanel, openRowMenu, field, uiLocale, actionLabel, runAction, fleet, pad2, copyButton.
 "use strict";
 
 const {
@@ -97,14 +97,6 @@ function runTimerAction(id, tm, redraw) {
       return timerAction("DELETE", `/api/timers/${tm.id}`, undefined, t("timer.deleted"), redraw);
     default: return null;
   }
-}
-
-/** Кнопка «Копировать» рядом с техническим значением. */
-function copyButton(value) {
-  return h("button", { type: "button", class: "small ghost", "data-act": "copy", onclick: async (e) => {
-    e.stopPropagation();
-    try { await navigator.clipboard.writeText(value); toast(t("timer.copied")); } catch { toast(value); }
-  } }, t("timer.copy"));
 }
 
 /** Строка «Подробнее»: всё техническое о таймере. */
