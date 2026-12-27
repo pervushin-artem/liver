@@ -546,3 +546,10 @@ test("обзор: проект — карточка-раздел с папкой
   assert.match(css, /\.pgrp \.agent-row \.nm b \{ font-weight: 500; \}/, "имя агента тоньше имени проекта");
   assert.doesNotMatch(app, /class: "chat-mark" \}, "└"\)/, "отметку чата рисует CSS, без второго символа");
 });
+
+test("поиск раскрывает свёрнутый проект с найденным агентом, а сам выбор «свёрнуто» не трогает", () => {
+  const app = read("web-panel/public/app.js");
+  assert.match(app, /function groupCollapsed\(group\) \{ return dash\.collapsed\.has\(group\.id\) && !dash\.q\.trim\(\); \}/);
+  const uses = app.match(/dash\.collapsed\.has\(group\.id\)/g) ?? [];
+  assert.equal(uses.length, 1, "шапка и строки проекта спрашивают одно и то же: groupCollapsed");
+});

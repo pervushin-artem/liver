@@ -646,8 +646,11 @@ function chatsCard(agent) {
       : null);
 }
 
+/** Свёрнут ли проект на экране: пока идёт поиск, проект с найденным агентом раскрыт (выбор человека не меняется). */
+function groupCollapsed(group) { return dash.collapsed.has(group.id) && !dash.q.trim(); }
+
 function groupHead(group, visible, attentionKeys) {
-  const collapsed = dash.collapsed.has(group.id);
+  const collapsed = groupCollapsed(group);
   const working = group.rows.filter((r) => r.entry?.state === "working").length;
   const timers = (state.timers ?? []).filter((t) => group.rows.some((r) => r.timerAgent === t.agent)).length;
   const attn = group.rows.filter((r) => attentionKeys.has(r.key)).length;
@@ -924,7 +927,7 @@ function updateDashboard() {
     const filtering = dash.q.trim() || dash.filter || dash.awakeOnly;
     if (filtering && visible.length === 0) continue;
     // Проект — карточка-раздел, его агенты — строки внутри: свёрнутый проект не спутать с агентом.
-    const collapsed = dash.collapsed.has(group.id);
+    const collapsed = groupCollapsed(group);
     const inner = [groupHead(group, visible.length, attentionKeys)];
     if (!collapsed) for (const row of visible) inner.push(agentRow(row, attentionByKey.get(row.key)), ...chatSubRows(row));
     body.push(h("section", { class: `pgrp${collapsed ? " collapsed" : ""}`, role: "rowgroup", "aria-label": t("dash.group.aria", { name: group.name }) }, ...inner));
