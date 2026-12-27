@@ -48,6 +48,8 @@ function bridge({ denied = new Set() } = {}) {
       return { turn: { id } };
     } };
     // Общий режим: «сессию на чат» проверяет test-codex-per-chat.mjs.
+    // Набор «уже шло в консоль» (bridge.mjs): завершение хода его чистит.
+    const streamedItemsEver = new Set();
     const engineCaps = {}, chatRouting = { mode: "shared" }, decorateSlot = () => {}, turnLimit = 1, ownerKey = "";
     ${cut("const perChat = engineCaps.perChat", "// Агент на локальной модели: идёт подготовка шлюза")}
     slots.ensure(SHARED_SLOT).threadId = "th";

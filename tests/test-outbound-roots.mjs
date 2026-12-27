@@ -130,7 +130,8 @@ test("роутер и мост: папки, в которые пишут аге�
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const router = read("claude-router/router.mjs");
   assert.match(router, /const own = \[p\.inbox, p\.outbox, p\.memory\]\.map\(\(path\) => \(\{ base: stateDir, path \}\)\);/);
-  assert.match(router, /const allowedOwn = own\.map\(\(root\) => fixedRoot\(/);
+  // Настоящий путь основы — в процессе роутера (fs.promises.realpath), без запуска Node.
+  assert.match(router, /const allowedOwn = await Promise\.all\(own\.map\(async \(root\) => fixedRoot\(root, await realOf\(root\.base\)\)\)\);/);
   const addDirs = /const addDirs = [^\n]*/.exec(router)[0];
   assert.doesNotMatch(addDirs, /sandbox/i);
   const bridge = read("codex-bridge/bridge.mjs");

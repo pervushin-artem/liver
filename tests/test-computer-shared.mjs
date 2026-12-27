@@ -4,7 +4,7 @@ import test from "node:test";
 import { COMPUTER_TOOLS, computerInstructions } from "../claude-router/computer.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -73,6 +73,9 @@ test("сервер общего режима: снимок, Ctrl+Esc закры�
     const again = await s.call("computer_screenshot");
     assert.equal(again.isError, true, "до нового сообщения владельца — отказ без обращения к драйверу");
     writeFileSync(join(dir, "computer", "owner-seq"), "1");
+    // Время файла на Linux — грубые часы ядра, оно может отстать от Date.now() остановки на
+    // миллисекунды; настоящее сообщение владельца приходит через секунды — так и в тесте.
+    utimesSync(join(dir, "computer", "owner-seq"), new Date(), new Date(Date.now() + 2000));
     const resumed = await s.call("computer_screenshot");
     assert.equal(resumed.isError, undefined, "новое сообщение владельца открывает компьютер");
     assert.ok(!existsSync(join(dir, "computer", "stopped")));
