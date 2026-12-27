@@ -188,6 +188,25 @@ function usedKeys() {
   return keys;
 }
 
+// Обратная сторона, пока для словаря обновления: ключ, которого код не спрашивает, —
+// мёртвый перевод (так жили update.button, update.version и update.available). Все ключи update.json
+// спрашиваются буквально, без собранных на ходу имён.
+function codeFiles(dir = root, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (["node_modules", ".git", ".claude", "locales", "tests", "runtime", "dist", "site", "docs"].includes(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) codeFiles(full, out);
+    else if (/\.(mjs|cjs|js|ps1|html)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+
+test("словарь обновления: каждый ключ кто-то спрашивает", () => {
+  const code = codeFiles().map((file) => readFileSync(file, "utf8")).join("\n");
+  const keys = Object.keys(JSON.parse(read("locales/ru/update.json"))).filter((key) => !key.startsWith("_"));
+  assert.deepEqual(keys.filter((key) => !["\"", "'"].some((q) => code.includes(`${q}${key}${q}`))), []);
+});
+
 test("каждый ключ из кода есть в словаре", () => {
   const missing = [...usedKeys()].filter(([key]) => !(key in base)).map(([key, rel]) => `${key} (${rel})`);
   assert.deepEqual(missing, []);
