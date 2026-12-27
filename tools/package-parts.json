@@ -102,5 +102,45 @@
       "cliclick.zip",
       "710910fd2dade6a3b5889594bfc019e7d4c2beee09fd777503e71ea82acc91bc"
     ]
+  },
+  "ffmpeg": {
+    "version": "9.1",
+    "base": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/",
+    "win32-x64": [
+      "ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip",
+      "6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7"
+    ],
+    "win32-arm64": [
+      "ffmpeg-n9.1-7-gb19b76de55-winarm64-lgpl-shared-9.1.zip",
+      "91171f33f07b04caa67289f8b84f95f67f33ced6a508def30188d635eb081a8e"
+    ],
+    "darwin-arm64": [
+      [
+        "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
+        "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
+      ],
+      [
+        "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffprobe.zip",
+        "6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd"
+      ]
+    ],
+    "darwin-x64": [
+      [
+        "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip",
+        "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e"
+      ],
+      [
+        "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffprobe.zip",
+        "41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad"
+      ]
+    ],
+    "linux-x64": [
+      "ffmpeg-n9.1-7-gb19b76de55-linux64-lgpl-9.1.tar.xz",
+      "bf268ec74d429d326b1aabcce78012d463f383ada0a2d1c438f9343a753cb1d6"
+    ],
+    "linux-arm64": [
+      "ffmpeg-n9.1-7-gb19b76de55-linuxarm64-lgpl-9.1.tar.xz",
+      "73e935cda863b75a3b6d7ff9e4ce69c6a07620de345f6bca4d4a1052ae011f34"
+    ]
   }
 }

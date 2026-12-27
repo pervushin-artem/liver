@@ -8,3 +8,9 @@ export const SAFE_INPUT_ARGS = [
   "-protocol_whitelist", "file",
   "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,gif",
 ];
+// Звук для расшифровки (кружки, m4a и прочее, чего whisper.cpp не читает сам): те же ролики и
+// обычные звуковые форматы — ни один из них не список воспроизведения.
+export const AUDIO_INPUT_ARGS = [
+  "-protocol_whitelist", "file",
+  "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,aac,mp3,wav,flac",
+];

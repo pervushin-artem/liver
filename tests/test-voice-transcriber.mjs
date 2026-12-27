@@ -2,6 +2,7 @@
 // чатов Claude. Вместо Python — заглушка tests/fixtures/fake-whisper.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,7 +85,7 @@ test("whisper.cpp не читает mp4/m4a — тогда запасной fast
     assert.equal(whisperReads(m4a), false);
     assert.equal(whisperReads(join(dir, "x.mp3")), true);
     const engine = { cliPath: join(dir, "never.exe"), modelPath: "m", libDir: dir, dir };
-    assert.equal(await transcribeVoice(m4a, { ...fake("ok"), whisper: engine }), "услышано: голос (ru)");
+    assert.equal(await transcribeVoice(m4a, { ...fake("ok"), whisper: engine, ffmpeg: false }), "услышано: голос (ru)");
 
     const file = join(dir, "voice.lock");
     writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
@@ -116,5 +117,77 @@ test("установленный whisper.cpp берётся, только есл
     writeFileSync(join(dir, "engine", "e", "whisper-cli"), "engine v2 подменён");
     assert.equal(await installedWhisper(env), null, "подменённая программа не запускается");
     assert.equal(await installedWhisper({ ...process.env, AGENT_CONSOLE_VOICE_DIR: join(dir, "нет") }), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Кружок и m4a: ffmpeg (свой из установки или человека) кладёт WAV 16 кГц моно, его читает
+// whisper.cpp; Python — только если ffmpeg файл не прочёл. Вместо ffmpeg — заглушка на Node.
+test("кружок и m4a: ffmpeg → WAV 16 кГц → whisper.cpp; ffmpeg не справился — запасной Python", async () => {
+  const { AUDIO_INPUT_ARGS } = await import("../console-core/media-input.mjs");
+  const { ffmpegWav } = await import("../codex-bridge/voice-transcriber.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "voice-ff-"));
+  try {
+    const log = join(dir, "ffmpeg.json");
+    const fakeFfmpeg = join(dir, "fake-ffmpeg.mjs");
+    writeFileSync(fakeFfmpeg, `import { writeFileSync } from "node:fs";
+const a = process.argv.slice(2); writeFileSync(${JSON.stringify(log)}, JSON.stringify(a));
+if (process.env.FAKE_FFMPEG === "fail") { process.stderr.write("Invalid data found when processing input\\n"); process.exit(1); }
+const rate = Number(a[a.indexOf("-ar") + 1]); const samples = process.env.FAKE_FFMPEG === "empty" ? 0 : rate;
+const wav = Buffer.alloc(44 + samples * 2); wav.write("RIFF", 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write("WAVEfmt ", 8);
+wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(Number(a[a.indexOf("-ac") + 1]), 22); wav.writeUInt32LE(rate, 24);
+wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(samples * 2, 40);
+writeFileSync(a.at(-1), wav);`);
+    const cliLog = join(dir, "cli.json");
+    const fakeCli = join(dir, "fake-cli.mjs");
+    writeFileSync(fakeCli, `import { readFileSync, writeFileSync } from "node:fs";
+const a = process.argv.slice(2); const f = a[a.indexOf("-f") + 1]; writeFileSync(${JSON.stringify(cliLog)}, JSON.stringify(f));
+const wav = readFileSync(f); process.stdout.write(" кружок " + wav.readUInt32LE(24) + " " + wav.readUInt16LE(22) + "\\n");`);
+    const engine = { cliPath: process.execPath, cliPrefix: [fakeCli], modelPath: join(dir, "m.bin"), libDir: dir, dir };
+    const note = join(dir, "note.mp4");
+    writeFileSync(note, "не звук");
+    const ffmpeg = [process.execPath, fakeFfmpeg];
+    const options = (mode) => ({ ...fake("ok"), whisper: engine, ffmpeg, env: { ...process.env, FAKE_WHISPER: "ok", FAKE_FFMPEG: mode } });
+
+    assert.equal(await transcribeVoice(note, options("ok")), "кружок 16000 1", "whisper.cpp получил WAV 16 кГц моно");
+    const args = JSON.parse(readFileSync(log, "utf8"));
+    const input = args.indexOf("-i");
+    assert.equal(args[input + 1], note);
+    assert.deepEqual(args.slice(input - AUDIO_INPUT_ARGS.length, input), AUDIO_INPUT_ARGS, "защита входа стоит перед файлом");
+    assert.ok(args.includes("-vn") && args.includes("-nostdin"));
+    assert.equal(JSON.parse(readFileSync(cliLog, "utf8")), `${note}.16k.wav`);
+    assert.ok(!existsSync(`${note}.16k.wav`), "временный WAV убран");
+
+    // ffmpeg не прочёл, звука нет, ffmpeg нет вовсе — расшифровывает запасной Python, WAV не остаётся.
+    for (const mode of ["fail", "empty"]) {
+      assert.equal(await transcribeVoice(note, options(mode)), "услышано: не звук (ru)", mode);
+      assert.ok(!existsSync(`${note}.16k.wav`), mode);
+    }
+    assert.equal(await transcribeVoice(note, { ...options("ok"), ffmpeg: join(dir, "нет-ffmpeg") }), "услышано: не звук (ru)");
+    assert.equal(await ffmpegWav(note, join(dir, "нет-ffmpeg")), null);
+    // Без whisper.cpp ffmpeg не зовётся: Python читает кружок сам.
+    rmSync(log);
+    assert.equal(await transcribeVoice(note, { ...options("ok"), whisper: false }), "услышано: не звук (ru)");
+    assert.ok(!existsSync(log));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+let realFfmpeg = true;
+try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); } catch { realFfmpeg = false; }
+
+test("настоящий ffmpeg: m4a → WAV 16 кГц моно; список воспроизведения под видом m4a не открывается", { skip: realFfmpeg ? false : "нет ffmpeg", timeout: 60_000 }, async () => {
+  const { ffmpegWav } = await import("../codex-bridge/voice-transcriber.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "voice-ffr-"));
+  try {
+    const m4a = join(dir, "a.m4a");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=44100", "-ac", "2", "-c:a", "aac", m4a]);
+    const wav = await ffmpegWav(m4a);
+    assert.ok(wav, "WAV не собран");
+    const head = readFileSync(wav);
+    assert.deepEqual([head.toString("latin1", 0, 4), head.readUInt16LE(22), head.readUInt32LE(24)], ["RIFF", 1, 16000]);
+    rmSync(wav);
+    const list = join(dir, "b.m4a");
+    writeFileSync(list, "ffconcat version 1.0\nfile 'a.m4a'\n");
+    assert.equal(await ffmpegWav(list), null, "ffconcat открыл соседний файл");
+    assert.ok(!existsSync(`${list}.16k.wav`));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

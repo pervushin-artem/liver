@@ -11,6 +11,11 @@ $env:NoDefaultCurrentDirectoryInExePath = '1'
 # здесь — для окон, открытых мимо неё (консольная панель для отладки).
 $bundledNodeDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'runtime\node'
 if ((Test-Path -LiteralPath (Join-Path $bundledNodeDir 'node.exe')) -and -not (";$env:PATH;".Contains(";$bundledNodeDir;"))) { $env:PATH = "$bundledNodeDir;$env:PATH" }
+# Остальные свои — последними, как в bundled.mjs: git, bun и ffmpeg человека главнее.
+foreach ($bundledSub in @('git\cmd', 'bun', 'ffmpeg')) {
+    $bundledDir = Join-Path (Split-Path $PSScriptRoot -Parent) "runtime\$bundledSub"
+    if ((Test-Path -LiteralPath $bundledDir) -and -not (";$env:PATH;".ToLowerInvariant().Contains(";$($bundledDir.ToLowerInvariant());"))) { $env:PATH = "$env:PATH;$bundledDir" }
+}
 
 # Папка Liver (console-core\paths.mjs, activeLiverRoot): data рядом с программой, если
 # установщик положил туда метку (Get-OwnLiverDataRoot в i18n.ps1), иначе %USERPROFILE%\Desktop\Liver\data,

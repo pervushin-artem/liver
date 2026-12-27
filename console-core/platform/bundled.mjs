@@ -1,9 +1,15 @@
 // Программы, которые Liver приносит с собой (установочный файл, tools/build-package.mjs):
-// <app>/runtime/node, git, bun, на Linux и macOS ещё tmux и запускалки в runtime/bin. Папки
-// runtime нет (Liver поставлен из репозитория) — всё берётся из системы.
+// <app>/runtime/node, git, bun, ffmpeg (Windows — runtime/ffmpeg с ffprobe и библиотеками), на
+// Linux и macOS tmux, ffmpeg, ffprobe и запускалки в runtime/bin. Папки runtime нет (Liver
+// поставлен из репозитория) — всё берётся из системы.
 //
 // Node — свой первым: панель проверена с ним. Остальное — последним: у человека, который
-// уже пользуется git или bun, работают его собственные, с его настройками.
+// уже пользуется git, bun или ffmpeg, работают его собственные, с его настройками.
+//
+// Этот PATH получают все, кто запускает ffmpeg по имени: модуль ставится при импорте
+// exec-search.mjs (панель, роутер, мост Codex), а лаунчеры, Claude Code с плагином Telegram и
+// команда расшифровки наследуют окружение панели; консоли tmux — окружение своего сервера,
+// которое тоже от панели.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -29,7 +35,7 @@ export function bundledPath(path = "", { root = RUNTIME_DIR, platform = process.
   const node = bundledNode({ root, platform, exists });
   if (node) {
     first.push(p.dirname(node));
-    const own = win ? [p.join(root, "git", "cmd"), p.join(root, "bun")] : [p.join(root, "bin")];
+    const own = win ? [p.join(root, "git", "cmd"), p.join(root, "bun"), p.join(root, "ffmpeg")] : [p.join(root, "bin")];
     // На Mac без инструментов разработчика /usr/bin/git — заглушка: вместо работы она
     // открывает окно «установить инструменты».
     const stubGit = platform === "darwin" && !exists("/Library/Developer/CommandLineTools/usr/bin/git") && !exists("/var/db/xcode_select_link");

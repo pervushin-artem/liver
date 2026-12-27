@@ -5,7 +5,7 @@
 //   <Liver>/app/runtime/node/… tools/check-package.mjs installed | uninstalled
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,12 +42,21 @@ assert.ok(existsSync(plan.path), `нет значка ${plan.path}`);
 const { bundledPath } = await load("console-core/platform/bundled.mjs");
 assert.ok(process.env.PATH.includes(join(app, "runtime")), "runtime не попал в PATH");
 assert.equal(bundledPath(process.env.PATH), process.env.PATH, "повторно не добавляется");
-const own = win ? { git: "runtime/git/cmd/git.exe", bun: "runtime/bun/bun.exe" } : { git: "runtime/bin/git", bun: "runtime/bin/bun", tmux: "runtime/bin/tmux", ...(process.platform === "darwin" ? { cliclick: "runtime/bin/cliclick" } : {}) };
+const own = win
+  ? { git: "runtime/git/cmd/git.exe", bun: "runtime/bun/bun.exe", ffmpeg: "runtime/ffmpeg/ffmpeg.exe", ffprobe: "runtime/ffmpeg/ffprobe.exe" }
+  : { git: "runtime/bin/git", bun: "runtime/bin/bun", tmux: "runtime/bin/tmux", ffmpeg: "runtime/bin/ffmpeg", ffprobe: "runtime/bin/ffprobe", ...(process.platform === "darwin" ? { cliclick: "runtime/bin/cliclick" } : {}) };
+const versionArg = { tmux: "-V", cliclick: "-V", ffmpeg: "-version", ffprobe: "-version" };
 for (const [name, path] of Object.entries(own)) {
-  const result = spawnSync(join(app, path), [name === "tmux" || name === "cliclick" ? "-V" : "--version"], { encoding: "utf8" });
+  const result = spawnSync(join(app, path), [versionArg[name] ?? "--version"], { encoding: "utf8" });
   assert.equal(result.status, 0, `${name}: ${result.stderr || result.error}`);
-  console.log(`${name}: ${result.stdout.trim()}`);
+  console.log(`${name}: ${result.stdout.trim().split(/\r?\n/)[0]}`);
 }
+// ffmpeg и ffprobe находятся по имени — так их зовут роутер, мост, плагин и расшифровка голоса.
+for (const name of ["ffmpeg", "ffprobe"]) {
+  const result = spawnSync(name, ["-version"], { encoding: "utf8" });
+  assert.equal(result.status, 0, `${name} по PATH: ${result.stderr || result.error}`);
+}
+assert.ok(existsSync(join(app, "runtime", "NOTICE-ffmpeg.txt")), "нет лицензии ffmpeg");
 // Обновление: git из установки видит GitHub по https, файлы не считаются изменёнными.
 const git = (...args) => execFileSync(join(app, own.git), args, { cwd: app, encoding: "utf8" }).trim();
 assert.equal(git("status", "--porcelain"), "");
@@ -64,6 +73,25 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { encoding: "utf8" }
   const result = await ensureVoice({ fetchImpl: noNetwork });
   assert.ok(result.installed || result.skipped === "current", JSON.stringify(result));
   assert.equal(voiceStatus().state, "installed");
+}
+
+// Своим ffmpeg: кружок собирается (в сборке LGPL нет libx264 — годится следующий кодировщик), а
+// звук m4a идёт в whisper.cpp через WAV, не в Python.
+{
+  const dir = mkdtempSync(join(process.env.RUNNER_TEMP, "liver-media-"));
+  try {
+    const clip = join(dir, "clip.mp4");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=2", "-c:v", "mpeg4", clip]);
+    const { videoNoteFromSnapshot } = await load("console-core/video-note.mjs");
+    const note = await videoNoteFromSnapshot({ bytes: readFileSync(clip), fileName: "clip.mp4" });
+    assert.equal(note.length, 640);
+    const audio = join(dir, "a.m4a");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", audio]);
+    const { transcribeVoice } = await load("codex-bridge/voice-transcriber.mjs");
+    const heard = await transcribeVoice(audio, { python: join(dir, "нет-python") }).then(() => "", (error) => error.message);
+    assert.doesNotMatch(heard, /Python|faster-whisper/, "m4a ушёл в Python, а не в whisper.cpp");
+    console.log(`m4a: ${heard || "расшифровано"}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 // Окно программы, открытое так же, как значком: панель поднимается и рисуется.

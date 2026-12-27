@@ -3,10 +3,12 @@
 // отправляется.
 //
 // Два способа. Основной — whisper.cpp, который ставит сама панель (console-core/voice-runtime.mjs):
-// Ogg/Opus голосовых декодируем сами (ogg-opus.mjs), wav/mp3/flac whisper-cli читает сам.
-// Запасной — transcribe_voice.py (faster-whisper, системный Python): у кого он стоит, работает
-// как раньше; им же — форматы, которых whisper-cli не читает (кружки mp4, m4a). Расшифровки
-// на машине идут по одной (замок voice.lock): две модели разом съели бы память и процессор.
+// Ogg/Opus голосовых декодируем сами (ogg-opus.mjs), wav/mp3/flac whisper-cli читает сам, а
+// остальное (кружки mp4, m4a) ffmpeg перекладывает во временный WAV 16 кГц моно — ffmpeg едет с
+// установочным файлом (console-core/platform/bundled.mjs), свой у человека главнее. Запасной —
+// transcribe_voice.py (faster-whisper, системный Python): нет whisper.cpp или ffmpeg файл не
+// прочёл. Расшифровки на машине идут по одной (замок voice.lock): две модели разом съели бы
+// память и процессор.
 
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
@@ -15,6 +17,10 @@ import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { childEnv } from "./child-env.mjs";
+
+// Мост бывает скопирован без console-core: тогда ffmpeg ищется по PATH как есть, а защита входа — своя копия.
+const { AUDIO_INPUT_ARGS } = await import("../console-core/media-input.mjs").catch(() => ({ AUDIO_INPUT_ARGS: ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,aac,mp3,wav,flac"] }));
+const bundledPath = await import("../console-core/platform/bundled.mjs").then((m) => m.bundledPath, () => (path) => path);
 
 export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "transcribe_voice.py");
 export const TIMEOUT_MS = 10 * 60 * 1000;
@@ -27,14 +33,19 @@ export function defaultPython(platform = process.platform) {
 /**
  * Текст голосового. Не вышло (нет Python или faster-whisper, нет модели, тишина, таймаут) —
  * исключение с понятной причиной: вызывающий решает, что сказать агенту.
+ * ffmpeg — имя или путь программы, [программа, …аргументы перед своими] (проверки) или false.
  */
-export async function transcribeVoice(path, { python = defaultPython(), script = SCRIPT, language = "ru", timeoutMs = TIMEOUT_MS, env = process.env, whisper = "auto", lockFile = null, waitMs = TIMEOUT_MS } = {}) {
+export async function transcribeVoice(path, { python = defaultPython(), script = SCRIPT, language = "ru", timeoutMs = TIMEOUT_MS, env = process.env, whisper = "auto", lockFile = null, waitMs = TIMEOUT_MS, ffmpeg = "ffmpeg" } = {}) {
   const lang = LANGUAGE_RE.test(String(language)) ? String(language) : "auto";
   const engine = whisper === "auto" ? await installedWhisper(env) : whisper || null;
   const lock = lockFile ?? (engine?.dir ? join(engine.dir, "voice.lock") : await defaultLockFile(env));
   const release = lock ? await takeLock(lock, { waitMs, staleMs: timeoutMs + 60_000 }) : () => {};
   try {
     if (engine && whisperReads(path)) return await whisperText(path, engine, { language: lang, timeoutMs, env });
+    const wav = engine && ffmpeg ? await ffmpegWav(path, ffmpeg, { timeoutMs, env }) : null;
+    if (wav) {
+      try { return await whisperText(wav, engine, { language: lang, timeoutMs, env }); } finally { rmSync(wav, { force: true }); }
+    }
     return await pythonText(path, { python, script, lang, timeoutMs, env });
   } finally { release(); }
 }
@@ -73,6 +84,31 @@ export function whisperReads(path) {
     try { readSync(fd, head, 0, head.length, 0); } finally { closeSync(fd); }
     return head.toString("latin1", 0, 4) === "OggS" && head.includes("OpusHead");
   } catch { return false; }
+}
+
+/**
+ * Звук файла → WAV 16 кГц моно рядом с ним (путь) или null: нет ffmpeg, файл не прочёлся, нет
+ * звука. Вызывающий удаляет WAV сам; при сбое здесь недоделанный убран.
+ */
+export async function ffmpegWav(path, ffmpeg = "ffmpeg", { timeoutMs = TIMEOUT_MS, env = process.env } = {}) {
+  const [program, ...prefix] = Array.isArray(ffmpeg) ? ffmpeg : [ffmpeg];
+  const out = `${path}.16k.wav`;
+  try {
+    await runText(program, [...prefix, "-v", "error", "-nostdin", "-y", ...AUDIO_INPUT_ARGS, "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", out], {
+      cwd: dirname(path), env: withPath(env, bundledPath), timeoutMs, missing: "нет ffmpeg",
+    });
+    if (statSync(out).size <= 44) throw new Error("в файле нет звука"); // один заголовок WAV
+    return out;
+  } catch {
+    rmSync(out, { force: true });
+    return null;
+  }
+}
+
+/** Окружение со своими программами в PATH; на Windows имя переменной бывает «Path». */
+function withPath(env, extend) {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  return { ...env, [key]: extend(env[key] ?? "") };
 }
 
 export const whisperThreads = (count = cpus().length) => Math.min(4, Math.max(1, Math.floor(count / 2)));

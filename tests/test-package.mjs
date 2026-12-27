@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,16 +15,18 @@ import { nodeCommand } from "../desktop/panel-link.mjs";
 import { electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 import { createWithAdmin } from "../install/install.mjs";
 import { removeLaunchers } from "../install/uninstall.mjs";
+import { FFMPEG_FILE, ffmpegNotice, partFiles, placeFfmpeg } from "../tools/build-package.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(ROOT, path), "utf8").replaceAll("\r\n", "\n");
 const withDir = (fn) => { const dir = mkdtempSync(join(tmpdir(), "liver-package-")); try { return fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); } };
 
-test("PATH: свой Node первым, git и bun человека главнее принесённых; повтор ничего не меняет", () => {
+test("PATH: свой Node первым, git, bun и ffmpeg человека главнее принесённых; повтор ничего не меняет", () => {
   const win = { root: "C:\\L\\app\\runtime", platform: "win32", home: "C:\\U", exists: () => true };
-  const path = bundledPath("C:\\Windows;C:\\Git\\cmd", win);
-  assert.equal(path, "C:\\L\\app\\runtime\\node;C:\\Windows;C:\\Git\\cmd;C:\\U\\.local\\bin;C:\\L\\app\\runtime\\git\\cmd;C:\\L\\app\\runtime\\bun");
+  const path = bundledPath("C:\\Windows;C:\\ffmpeg\\bin;C:\\Git\\cmd", win);
+  assert.equal(path, "C:\\L\\app\\runtime\\node;C:\\Windows;C:\\ffmpeg\\bin;C:\\Git\\cmd;C:\\U\\.local\\bin;C:\\L\\app\\runtime\\git\\cmd;C:\\L\\app\\runtime\\bun;C:\\L\\app\\runtime\\ffmpeg");
   assert.equal(bundledPath(path, win), path);
+  assert.equal(bundledPath(path.replaceAll("runtime", "RUNTIME"), win), path.replaceAll("runtime", "RUNTIME"), "Windows: регистр не различается");
   const unix = { root: "/opt/Liver/app/runtime", home: "/h", exists: () => true };
   assert.equal(bundledPath("/usr/bin", { ...unix, platform: "linux" }), "/opt/Liver/app/runtime/node/bin:/usr/bin:/h/.local/bin:/opt/Liver/app/runtime/bin");
   // Mac без инструментов разработчика: /usr/bin/git открывает окно их установки, а не работает.
@@ -116,7 +118,14 @@ test("сборка: у каждой чужой программы адрес htt
   for (const [name, part] of Object.entries(parts)) {
     assert.match(part.base, /^https:\/\/(nodejs\.org|github\.com)\//, name);
     const need = name === "cliclick" ? systems.filter((s) => s.startsWith("darwin")) : name === "tmux" ? systems.slice(1) : systems;
-    for (const system of need) assert.match(part[system]?.[1] ?? "", /^[0-9a-f]{64}$/, `${name} ${system}`);
+    for (const system of need) {
+      const files = partFiles(part, system);
+      assert.ok(files.length, `${name} ${system}`);
+      for (const [url, sha] of files) {
+        assert.match(url, /^https:\/\/[^/]+\/.+\.(zip|tar\.gz|tar\.xz)$/, `${name} ${system}`);
+        assert.match(sha, /^[0-9a-f]{64}$/, `${name} ${system}`);
+      }
+    }
   }
   for (const file of ["place.sh", "macos-postinstall.sh", "linux/postinst", "linux/prerm", "linux/liver"]) {
     const path = join(ROOT, "install", "package", file);
@@ -158,3 +167,59 @@ test("установка = установлено всё: установщик W
   assert.match(server, /if \(claudePrep\) throw new HttpError\(409, tr\("claude\.setup\.preparing"\)\)/, "«Подключить» ждёт фоновую установку");
   assert.match(read("tools/build-package.mjs"), /prepareSeed\(\{ into: join\(RUNTIME, "voice-seed"\) \}\)/);
 });
+
+// Установка — это установлено всё (владелец, 27.12.2026): ffmpeg и ffprobe едут в установочном файле.
+test("ffmpeg в установочном файле: закреплённые сборки, только ffmpeg и ffprobe, лицензия рядом, PATH у всех", () => withDir((dir) => {
+  const parts = JSON.parse(read("tools/package-parts.json"));
+  const ff = parts.ffmpeg;
+  // Windows и Linux — LGPL-сборки FFmpeg-Builds с общим base, macOS — два подписанных архива martin-riedl.de.
+  for (const system of ["win32-x64", "linux-x64", "linux-arm64"]) {
+    const [[url]] = partFiles(ff, system);
+    assert.ok(url.startsWith(ff.base) && /-lgpl(-shared)?-9\.1\.(zip|tar\.xz)$/.test(url), url);
+  }
+  for (const system of ["darwin-arm64", "darwin-x64"]) {
+    assert.deepEqual(partFiles(ff, system).map(([url]) => url.replace(/^https:\/\/ffmpeg\.martin-riedl\.de\/download\/macos\/(arm64|amd64)\/\d+_9\.1\//, "")), ["ffmpeg.zip", "ffprobe.zip"]);
+  }
+  assert.deepEqual(partFiles({ base: "https://x/", t: ["a.zip", "1"] }, "t"), [["https://x/a.zip", "1"]], "прежний вид — как был");
+  assert.deepEqual(partFiles({ base: "https://x/" }, "t"), []);
+
+  assert.deepEqual(["ffmpeg", "ffprobe", "ffmpeg.exe", "avcodec-63.dll", "ffplay", "ffplay.exe", "LICENSE.txt", "ffmpeg.1"].filter((n) => FFMPEG_FILE.test(n)), ["ffmpeg", "ffprobe", "ffmpeg.exe", "avcodec-63.dll"]);
+  // Раскладка на настоящих файлах: из архива BtbN (папка bin, LICENSE.txt) и из архивов macOS (в корне).
+  const gpl = join(ROOT, "install", "package", "licenses", "gpl-3.0.txt");
+  assert.match(readFileSync(gpl, "utf8"), /^\s*GNU GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
+  const btbn = join(dir, "btbn");
+  mkdirSync(join(btbn, "bin"), { recursive: true });
+  for (const name of ["ffmpeg.exe", "ffprobe.exe", "ffplay.exe", "avcodec-63.dll"]) writeFileSync(join(btbn, "bin", name), name);
+  writeFileSync(join(btbn, "LICENSE.txt"), "GNU LESSER GENERAL PUBLIC LICENSE");
+  const runtime = join(dir, "runtime");
+  mkdirSync(runtime);
+  placeFfmpeg(btbn, join(runtime, "ffmpeg"), { runtime, platform: "win32", gpl });
+  assert.deepEqual(readdirSync(join(runtime, "ffmpeg")).sort(), ["avcodec-63.dll", "ffmpeg.exe", "ffprobe.exe"]);
+  let notice = readFileSync(join(runtime, "NOTICE-ffmpeg.txt"), "utf8");
+  assert.ok(notice.startsWith(ffmpegNotice("win32")) && notice.includes("GNU LESSER GENERAL PUBLIC LICENSE") && notice.includes("GNU GENERAL PUBLIC LICENSE"));
+  assert.match(notice, /LGPL[\s\S]*https:\/\/ffmpeg\.org\/releases\/ffmpeg-9\.1\.tar\.xz/);
+  const mac = join(dir, "mac");
+  mkdirSync(mac);
+  for (const name of ["ffmpeg", "ffprobe"]) writeFileSync(join(mac, name), name);
+  placeFfmpeg(mac, join(runtime, "bin"), { runtime, platform: "darwin", gpl });
+  assert.deepEqual(readdirSync(join(runtime, "bin")).sort(), ["ffmpeg", "ffprobe"]);
+  notice = readFileSync(join(runtime, "NOTICE-ffmpeg.txt"), "utf8");
+  assert.match(notice, /martin-riedl\.de[\s\S]*GPL version 3[\s\S]*https:\/\/ffmpeg\.org\/releases\/ffmpeg-9\.1\.tar\.xz[\s\S]*GNU GENERAL PUBLIC LICENSE/);
+  assert.throws(() => placeFfmpeg(join(dir, "btbn"), join(dir, "x"), { runtime, platform: "linux", gpl }), /нет ffmpeg/, "в архиве не той системы — громкая ошибка");
+
+  // Сборка: ffmpeg кладётся на всех системах, на Windows — в runtime/ffmpeg, иначе к tmux в runtime/bin.
+  const build = read("tools/build-package.mjs");
+  assert.match(build, /const ffmpeg = await part\("ffmpeg"\);\n\s*if \(win\) return placeFfmpeg\(ffmpeg, join\(RUNTIME, "ffmpeg"\)\);/);
+  assert.match(build, /mkdirSync\(bin\);\n\s*placeFfmpeg\(ffmpeg, bin\);/);
+  // На чистой машине оба запускаются по имени со своим PATH.
+  const check = read("tools/check-package.mjs");
+  for (const name of ["ffmpeg", "ffprobe"]) assert.ok(check.includes(`${name}: "runtime/ffmpeg/${name}.exe"`) && check.includes(`${name}: "runtime/bin/${name}"`), name);
+  assert.match(check, /for \(const name of \["ffmpeg", "ffprobe"\]\) \{\n\s*const result = spawnSync\(name, \["-version"\]/);
+  // Окна лаунчеров, открытые мимо панели, получают те же папки и тоже последними.
+  assert.match(read("panel/agent-config.ps1"), /foreach \(\$bundledSub in @\('git\\cmd', 'bun', 'ffmpeg'\)\)[\s\S]*\$env:PATH = "\$env:PATH;\$bundledDir"/);
+  // Ни один вызов ffmpeg не идёт мимо PATH: имя по умолчанию, а не свой путь или поиск.
+  for (const file of ["console-core/video-note.mjs", "console-core/motion-frames.mjs", "claude-router/video-meta.mjs", "console-core/motion-note.mjs"]) {
+    assert.match(read(file), /ffmpeg = "ffmpeg", ffprobe = "ffprobe"|ffprobe = "ffprobe", ffmpeg = "ffmpeg"/, file);
+  }
+  assert.match(read("codex-bridge/voice-transcriber.mjs"), /ffmpeg = "ffmpeg" \} = \{\}\) \{/);
+}));
