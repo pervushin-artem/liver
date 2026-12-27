@@ -2173,7 +2173,8 @@ function viewProjects() {
 // Редкое и опасное — здесь, а не на виду (владелец, 04.12.2026): язык, где открывать
 // консоли агентов, сон и сведения о службе.
 // --- Распознавание голоса -------------------------------------------------------
-// Ставится кнопкой (console-core/voice-runtime.mjs), в фоне; карточка сама следит за ходом.
+// Часть установки панели: ставится само при установке, обновлении и запуске (console-core/
+// voice-runtime.mjs, ensureVoice); кнопка — вернуть убранное или поставить заново. Карточка следит за ходом.
 let voiceTimer = null;
 async function voiceCard() {
   const card = h("div", { class: "card voice-card" });
@@ -2183,7 +2184,7 @@ async function voiceCard() {
     const percent = job?.total ? Math.floor((job.done / job.total) * 100) : 0;
     const state = !v ? "" : v.state === "installed" ? t("voice.state.installed", { version: v.version ?? "?", model: v.model ?? "?" })
       : !v.available ? t("voice.state.unavailable", { target: v.target })
-        : v.state === "broken" ? t("voice.state.broken") : t("voice.state.none");
+        : v.state === "broken" ? t("voice.state.broken") : v.removed ? t("voice.state.removed") : t("voice.state.pending");
     const install = h("button", { type: "button", class: v?.state === "installed" ? "" : "primary", disabled: running || !v?.available, onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { paint(await api("POST", "/api/voice/install", {})); follow(); } catch (error) { toast(error.message, true); paint(v); }
@@ -2198,7 +2199,7 @@ async function voiceCard() {
       h("p", { class: "muted" }, t("voice.text")),
       h("p", {}, state),
       running ? h("p", { class: "callout", role: "status" }, t(`voice.step.${job.step}`, { percent })) : null,
-      job?.step === "failed" ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error })) : null,
+      job?.step === "failed" ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error }), job.auto ? ` ${t("voice.retry_auto")}` : "") : null,
       job?.step === "done" ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,
       h("div", { class: "actions" }, install, remove)].filter(Boolean));
   };

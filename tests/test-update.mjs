@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
-import { applyUpdate, checkForUpdate, compareVersions, currentVersion } from "../console-core/update.mjs";
+import { applyUpdate, checkForUpdate, compareVersions, currentVersion, defaultPrepareParts } from "../console-core/update.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -311,4 +311,35 @@ test("исправления своей версии — patchTag со всем�
     assert.equal(info.patchTag, null, "на 1.0.2 исправлений 1.0 больше нет");
     assert.equal(info.kind, "release");
   } finally { f.cleanup(); }
+});
+
+// «Обновлено» значит обновлено всё (владелец, 27.12.2026): части новой версии (распознавание
+// голоса) ставятся до перехода; не встали — версия не меняется вовсе.
+test("обновление: части новой версии — до перехода; не встали — остаёмся на прежней", async () => {
+  const f = fixture();
+  try {
+    f.release("1.1.0", "1.1");
+    await checkForUpdate({ root: f.install });
+    const order = [];
+    const realGit = (args) => new Promise((ok, fail) => execFile("git", args, { cwd: f.install }, (e, out) => (e ? fail(e) : ok(String(out).trim()))));
+    const tracking = async (args) => { if (args[0] === "merge" || args[0] === "checkout") order.push("checkout"); return realGit(args); };
+    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); throw new Error("нет сети"); } }),
+      (e) => e.key === "update.parts_failed" && /нет сети/.test(e.params.error));
+    assert.deepEqual(order, ["parts v1.1.0"], "до перехода не дошло");
+    assert.equal(currentVersion(f.install), "1.0.0");
+    order.length = 0;
+    await applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); } });
+    assert.deepEqual(order, ["parts v1.1.0", "checkout"]);
+    assert.equal(currentVersion(f.install), "1.1.0");
+  } finally { f.cleanup(); }
+});
+
+test("части версии: таблица голоса берётся из самой версии; нет её — ничего не ставится", async () => {
+  const table = { version: "9.9.9", engine: { base: [], targets: {} }, model: {} };
+  const seen = [];
+  const git = async (args) => { seen.push(args.join(" ")); if (args[1] === "v2.0.0:console-core/voice-parts.json") return JSON.stringify(table); throw new Error("нет"); };
+  const ensure = async ({ parts }) => ({ got: parts.version });
+  assert.deepEqual(await defaultPrepareParts("v2.0.0", { git, ensure }), { got: "9.9.9" });
+  assert.deepEqual(seen, ["show v2.0.0:console-core/voice-parts.json"]);
+  assert.deepEqual(await defaultPrepareParts("v1.0.0", { git, ensure }), { skipped: "no-table" });
 });

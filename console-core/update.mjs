@@ -156,6 +156,7 @@ async function defaultInstallDesktop(root) {
 export async function applyUpdate(tag, {
   env = process.env, root = REPO_ROOT, git = defaultGit(root), selfCheck = () => defaultSelfCheck(root),
   installDeps = () => defaultInstallDeps(root), installDesktop = () => defaultInstallDesktop(root), now = new Date(),
+  prepareParts = (target) => defaultPrepareParts(target, { env, git }),
   desktopInstalled = () => existsSync(electronBinary(join(root, "desktop"))),
 } = {}) {
   if (!SEMVER_TAG.test(String(tag))) throw new TextError("update.bad_tag", { tag });
@@ -174,6 +175,11 @@ export async function applyUpdate(tag, {
     try { await git(["merge-base", "--is-ancestor", "HEAD", tag]); }
     catch { throw new TextError("update.diverged", { tag }); }
   }
+
+  // Части, которые панель ставит сама (распознавание голоса), — новой версии и до перехода:
+  // «обновлено» значит обновлено всё. Не встали (нет сети) — версия не меняется вовсе.
+  try { await prepareParts(tag); }
+  catch (error) { throw new TextError("update.parts_failed", { tag, error: firstLineOf(error) }); }
 
   const backup = backupSettings(env, from, now);
   const previous = await git(["rev-parse", "HEAD"]);
@@ -225,4 +231,21 @@ export async function applyUpdate(tag, {
     await rollBack("update.rolled_back");
   }
   return { from, to: currentVersion(root), backup };
+}
+
+function firstLineOf(error) {
+  return String(error?.message ?? error ?? "").split(/\r?\n/)[0].slice(0, 300);
+}
+
+/**
+ * Части версии tag, которые ставит панель: voice-parts.json из этой версии (git show) — его
+ * ставит ensureVoice ещё прежним кодом (формат таблицы общий). Таблицы в версии нет — ничего.
+ */
+export async function defaultPrepareParts(tag, { env = process.env, git, ensure } = {}) {
+  let text;
+  try { text = await git(["show", `${tag}:console-core/voice-parts.json`]); } catch { return { skipped: "no-table" }; }
+  let parts;
+  try { parts = JSON.parse(text); } catch { return { skipped: "bad-table" }; }
+  const run = ensure ?? (await import("./voice-runtime.mjs")).ensureVoice;
+  return run({ env, parts });
 }

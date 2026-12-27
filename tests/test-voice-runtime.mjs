@@ -5,12 +5,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { cleanPartial, download, installVoice, MARKER, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
+import { cleanPartial, download, ensureVoice, installVoice, MARKER, OFF_MARKER, prepareSeed, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { runtimeDir } from "../console-core/paths.mjs";
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
@@ -128,25 +128,32 @@ test("веб-панель: состояние, установка в фоне с
   const parts = readParts();
   assert.match(parts.model.sha256, /^[0-9a-f]{64}$/);
   assert.ok(parts.model.urls.every((u) => /^https:\/\/huggingface\.co\/ggerganov\/whisper\.cpp\/resolve\/[0-9a-f]{40}\//.test(u)), "модель — с закреплённого коммита");
+  // Сборки — на все шесть целей, из служебного выпуска этого репозитория (не «последнего»).
+  assert.deepEqual(Object.keys(parts.engine.targets).sort(), ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]);
+  assert.ok(parts.engine.base.length && parts.engine.base.every((b) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/runtime-whisper-[0-9.]+\/$/.test(b)), "адрес — служебный выпуск runtime-whisper-<версия>, не latest");
   for (const [target, entry] of Object.entries(parts.engine.targets)) {
     assert.match(target, /^(win32|darwin|linux)-(x64|arm64)$/);
+    assert.match(entry[0], new RegExp(`^whisper-${parts.version.replace(/\./g, "\\.")}-${target}\\.(zip|tar\\.gz)$`), target);
     assert.match(entry[1], /^[0-9a-f]{64}$/, target);
+    assert.ok(Number.isInteger(entry[2]) && entry[2] > 100_000, `${target}: размер`);
   }
   const root = mkdtempSync(join(tmpdir(), "ac-voice-srv-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), USERPROFILE: root, HOME: root };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   let state = "none";
   let finish;
+  let ensured = 0;
   const voice = {
     status: () => (state === "installed" ? { state, version: "1.9.6", modelName: "small-q5_1" } : { state }),
     install: ({ onProgress }) => new Promise((ok) => { onProgress({ step: "model", done: 50, total: 100 }); finish = () => { state = "installed"; ok(); }; }),
     remove: () => { state = "none"; },
+    ensure: () => { ensured++; return Promise.reject(Object.assign(new Error("x"), { key: "voice.error.download_failed", params: { error: "offline" } })); },
     parts: () => ({ engine: { targets: { "linux-x64": ["a", "b"] } } }),
     target: () => "linux-x64",
     clean: () => {},
   };
   const secret = "voice-test-secret-1234567890";
-  const { server, port } = await startServer({ env, port: 0, secret, voice });
+  const { server, port, panel } = await startServer({ env, port: 0, secret, voice });
   const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
   }).then(async (res) => ({ status: res.status, headers: res.headers, json: await res.json().catch(() => null) }));
@@ -158,6 +165,13 @@ test("веб-панель: состояние, установка в фоне с
     const headers = { Cookie: res.headers.get("set-cookie").split(";")[0], "X-CSRF-Token": /#k=([A-Za-z0-9_-]+)$/.exec(res.headers.get("location"))[1], Origin: `http://127.0.0.1:${port}` };
     const first = await call("GET", "/api/voice", { headers });
     assert.deepEqual([first.json.state, first.json.available, first.json.target], ["none", true, "linux-x64"]);
+    // Запуск панели сам ставит недостающее; не вышло — видно в карточке, повтор — сам.
+    panel.startVoiceAuto();
+    await new Promise((ok) => setTimeout(ok, 50));
+    const auto = await call("GET", "/api/voice", { headers });
+    assert.equal(ensured, 1);
+    assert.deepEqual([auto.json.job.step, auto.json.job.auto], ["failed", true]);
+    assert.match(auto.json.job.error, /offline/);
     const started = await call("POST", "/api/voice/install", { headers, body: {} });
     assert.equal(started.json.job.running, true);
     assert.deepEqual([started.json.job.step, started.json.job.done, started.json.job.total], ["model", 50, 100]);
@@ -179,4 +193,61 @@ test("страница: карточка распознавания в наст�
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
   for (const key of app.match(/"voice\.[a-z_.]+"/g) ?? []) assert.ok(JSON.parse(key) in ru, key);
   for (const step of ["engine", "model", "check"]) assert.ok(`voice.step.${step}` in ru);
+});
+
+// Установка — это установлено всё (владелец, 27.12.2026): установщик везёт части (prepareSeed),
+// первый запуск ставит их без сети, запуск чинит пропавшее, убранное владельцем само не возвращается.
+const offline = async (url) => { throw new Error(`сеть не нужна: ${url}`); };
+
+test("установщик: prepareSeed кладёт архив и модель; установка из них — без сети, файлы переносятся", async () => {
+  const w = world();
+  try {
+    const seed = join(w.root, "app", "runtime", "voice-seed");
+    const files = await prepareSeed({ into: seed, parts: w.parts, fetchImpl: w.net.fetchImpl });
+    assert.equal(files.length, 2);
+    assert.ok(files.every((f) => existsSync(f)));
+    const status = await installVoice({ dir: w.dir, parts: w.parts, seed, fetchImpl: offline, probe: async () => {}, freeBytes: () => 1e12 });
+    assert.equal(status.state, "installed");
+    assert.ok(!existsSync(join(seed, w.parts.model.file)), "модель не лежит дважды");
+    assert.equal(readFileSync(status.modelPath).length, w.model.length);
+  } finally { w.cleanup(); }
+});
+
+test("установщик: испорченный файл в seed не берётся — качается из сети", async () => {
+  const w = world();
+  try {
+    const seed = join(w.root, "seed");
+    mkdirSync(seed, { recursive: true });
+    writeFileSync(join(seed, w.parts.model.file), "подменённая модель");
+    const status = await installVoice({ dir: w.dir, parts: w.parts, seed, fetchImpl: w.net.fetchImpl, probe: async () => {}, freeBytes: () => 1e12 });
+    assert.equal(status.state, "installed");
+    assert.ok(w.net.calls.some((c) => c.url === "https://hf.example/m.bin"), "модель — из сети");
+    assert.equal(status.modelSha256, w.parts.model.sha256);
+  } finally { w.cleanup(); }
+});
+
+test("запуск: ensureVoice ставит недостающее, стоящее не трогает, новую версию ставит, убранное — нет", async () => {
+  const w = world();
+  try {
+    const opts = { dir: w.dir, fetchImpl: w.net.fetchImpl, probe: async () => {}, freeBytes: () => 1e12, seed: null };
+    assert.ok((await ensureVoice({ ...opts, parts: w.parts })).installed, "не стояло — ставит");
+    const calls = w.net.calls.length;
+    assert.deepEqual(await ensureVoice({ ...opts, parts: w.parts }), { skipped: "current" });
+    assert.equal(w.net.calls.length, calls, "стоит — в сеть не ходит");
+    // Новая версия в таблице (обновление) — ставится.
+    const next = { ...w.parts, version: "1.9.7" };
+    assert.equal((await ensureVoice({ ...opts, parts: next })).installed.version, "1.9.7");
+    assert.deepEqual(readdirSync(join(w.dir, "engine")), [`1.9.7-${voiceTarget()}`], "прежняя версия движка убрана");
+    // Испортилось (программа пропала) — чинится.
+    rmSync(voiceStatus({ dir: w.dir }).cliPath);
+    assert.equal(voiceStatus({ dir: w.dir }).state, "broken");
+    assert.ok((await ensureVoice({ ...opts, parts: next })).installed);
+    // Владелец убрал сам — само не возвращается; кнопка «Установить» возвращает и снимает отметку.
+    removeVoice({ dir: w.dir });
+    assert.equal(voiceStatus({ dir: w.dir }).removed, true);
+    assert.deepEqual(await ensureVoice({ ...opts, parts: next }), { skipped: "removed" });
+    await installVoice({ ...opts, parts: next });
+    assert.ok(!existsSync(join(w.dir, OFF_MARKER)));
+    assert.deepEqual(await ensureVoice({ ...opts, parts: next, target: "plan9-x64" }), { skipped: "unsupported" });
+  } finally { w.cleanup(); }
 });

@@ -46,7 +46,7 @@ import { HANDOVER_MESSAGES, agentAlive, changeEngine, changeEngineText } from ".
 import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
-import { cleanPartial, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
+import { cleanPartial, ensureVoice, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { detectHardware, effectiveRam } from "../console-core/hardware.mjs";
 import { disableModelServer, findExternalModels, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel } from "../console-core/model-install.mjs";
 import { modelServerStatus } from "../console-core/model-server/index.mjs";
@@ -304,7 +304,7 @@ function restartPanelProcess() {
 export function createPanel({ env = process.env, secret, port: expectedPort = null, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
   accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
   updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
-  voice = { status: voiceStatus, install: installVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial },
+  voice = { status: voiceStatus, install: installVoice, ensure: ensureVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial },
   localModels = {
     catalog: readCatalog, recommend, status: localModelsStatus, install: installLocalModel, remove: removeLocalModel,
     external: findExternalModels, detect: detectHardware, server: modelServerStatus, needs: installNeeds, disable: disableModelServer,
@@ -549,6 +549,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     if (updating) throw new HttpError(409, tr("update.running"));
     updating = true;
     try {
+      // Обновление само ставит части новой версии (update.mjs) — в ту же папку; идущую установку дожидаемся.
+      clearTimeout(voiceRetry);
+      if (voiceJob?.running) await voicePending;
       const result = await updater.apply(String(tag ?? ""), { env });
       updateCache = null;
       setTimeout(() => restartAfterUpdate(), 300);
@@ -567,26 +570,46 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return { ...value, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 
-  // Распознавание голоса (console-core/voice-runtime.mjs): ставится кнопкой в настройках, в
-  // фоне; страница спрашивает ход. Одна установка за раз; обрыв прошлой — стирается при старте.
+  // Распознавание голоса (console-core/voice-runtime.mjs): часть установки панели. Запуск сам
+  // доводит его до voice-parts.json — из файлов установщика, иначе из сети; не вышло (нет сети) —
+  // повтор через VOICE_RETRY_MS. Кнопка в настройках — переустановить или вернуть убранное.
+  // Страница спрашивает ход. Одна установка за раз; обрыв прошлой — стирается при старте.
+  const VOICE_RETRY_MS = 10 * 60_000;
   let voiceJob = null;
+  let voiceRetry = null;
+  let voicePending = null;   // идущая установка: обновление ждёт её, чтобы не ставить в ту же папку вдвоём
   try { voice.clean({ env }); } catch { /* папки ещё нет */ }
   function voiceView() {
     const status = voice.status({ env });
     let available = false;
     try { available = Boolean(voice.parts().engine?.targets?.[voice.target()]); } catch { available = false; }
     return {
-      state: status.state, version: status.version ?? null, model: status.modelName ?? null, installedAt: status.installedAt ?? null,
+      state: status.state, removed: status.removed === true, version: status.version ?? null, model: status.modelName ?? null, installedAt: status.installedAt ?? null,
       available, target: voice.target(), job: voiceJob,
     };
   }
+  function voiceJobRun(action, { auto = false } = {}) {
+    voiceJob = { running: true, auto, step: "engine", done: 0, total: 0, error: null };
+    const onProgress = (p) => { voiceJob = { ...voiceJob, ...p }; };
+    voicePending = action(onProgress)
+      .then((result) => { voiceJob = result?.skipped ? null : { running: false, auto, step: "done", done: 1, total: 1, error: null }; return true; })
+      .catch((error) => { voiceJob = { running: false, auto, step: "failed", done: 0, total: 0, error: error?.key ? tr(error.key, error.params) : String(error?.message ?? error) }; return false; });
+    return voicePending;
+  }
   function startVoiceInstall() {
-    if (voiceJob?.running) throw new HttpError(409, tr("voice.error.running"));
-    voiceJob = { running: true, step: "engine", done: 0, total: 0, error: null };
-    voice.install({ env, onProgress: (p) => { voiceJob = { ...voiceJob, ...p }; } })
-      .then(() => { voiceJob = { running: false, step: "done", done: 1, total: 1, error: null }; })
-      .catch((error) => { voiceJob = { running: false, step: "failed", done: 0, total: 0, error: error?.key ? tr(error.key, error.params) : String(error?.message ?? error) }; });
+    if (voiceJob?.running || updating) throw new HttpError(409, tr("voice.error.running"));
+    clearTimeout(voiceRetry);
+    voiceJobRun((onProgress) => voice.install({ env, onProgress }));
     return voiceView();
+  }
+  /** При запуске панели: поставить недостающее; не вышло — повторять, пока не встанет. */
+  function startVoiceAuto() {
+    clearTimeout(voiceRetry);
+    if (voiceJob?.running) return;
+    if (updating) { voiceRetry = setTimeout(startVoiceAuto, VOICE_RETRY_MS); voiceRetry.unref?.(); return; }
+    voiceJobRun((onProgress) => voice.ensure({ env, onProgress }), { auto: true }).then((ok) => {
+      if (!ok) { voiceRetry = setTimeout(startVoiceAuto, VOICE_RETRY_MS); voiceRetry.unref?.(); }
+    });
   }
 
   // Локальные модели (console-core/model-install.mjs): каталог, совет по железу, что стоит,
@@ -799,6 +822,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/voice\/install$/, () => startVoiceInstall()],
     ["POST", /^\/api\/voice\/remove$/, () => {
       if (voiceJob?.running) throw new HttpError(409, tr("voice.error.running"));
+      clearTimeout(voiceRetry);
       voice.remove({ env }); voiceJob = null; return voiceView();
     }],
     ["GET", /^\/api\/local-models$/, () => localModelsView(false)],
@@ -1460,6 +1484,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   return {
     handle,
     startAutoUpdate: () => autoUpdater.start(),
+    startVoiceAuto,
     setPort(port) { boundPort = port; },
     issueCode() { const code = token(18); codes.set(code, Date.now() + CODE_TTL_MS); return code; },
   };
@@ -1483,6 +1508,7 @@ if (isMain(import.meta.url)) {
   const { port, panel } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
   console.log(`web panel: http://127.0.0.1:${port}`);
   panel.startAutoUpdate();
+  panel.startVoiceAuto();
   // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
   // консольную; здесь лишь поднимаем его, если он не запущен.
   try { ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }

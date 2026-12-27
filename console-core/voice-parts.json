@@ -3,8 +3,41 @@
   "engine": {
     "commit": "96ec4d9823e9d0211944172da35f9f29134af990",
     "recipe": ".github/workflows/voice-runtime.yml",
-    "base": [],
-    "targets": {}
+    "base": [
+      "https://github.com/pervushin-artem/liver/releases/download/runtime-whisper-1.9.6/"
+    ],
+    "targets": {
+      "win32-arm64": [
+        "whisper-1.9.6-win32-arm64.zip",
+        "3591edabd0d3f004e8886f2c9909c9a2c10e796d5fe52debe1aa2c1d23ae1277",
+        2182532
+      ],
+      "win32-x64": [
+        "whisper-1.9.6-win32-x64.zip",
+        "3bac92ebe9878ad0dfed2c305e3fe94d79eb320563c0dfba226ace1c11a0d3f2",
+        5669158
+      ],
+      "darwin-arm64": [
+        "whisper-1.9.6-darwin-arm64.tar.gz",
+        "b2ecc1e95f8bfa8c24db99f40f483c34b49f89de6b9d65248c3d63ab7961c9cb",
+        4324295
+      ],
+      "darwin-x64": [
+        "whisper-1.9.6-darwin-x64.tar.gz",
+        "7351b12e76c469137a6bd7e27de2388b1dcda3a28d219305bb7cd25ddb631f2c",
+        2784011
+      ],
+      "linux-arm64": [
+        "whisper-1.9.6-linux-arm64.tar.gz",
+        "3ba51f36ae3c7c9d2f562a27312c13e61d16bf866178960c269940589c7de14d",
+        2488795
+      ],
+      "linux-x64": [
+        "whisper-1.9.6-linux-x64.tar.gz",
+        "83bf3c1779fecd8fb01122df7e7cf943beb2d4df3c84242bb4125315a14540f6",
+        9019107
+      ]
+    }
   },
   "model": {
     "name": "small-q5_1",
@@ -12,6 +45,8 @@
     "size": 190085487,
     "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
     "license": "MIT",
-    "urls": ["https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin"]
+    "urls": [
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin"
+    ]
   }
 }

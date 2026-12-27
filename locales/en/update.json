@@ -41,5 +41,6 @@
   "settings.update.auto_text": "When on, small fixes for this version (for example 1.1.2 → 1.1.5) install by themselves, and the panel then shows what was fixed. A new version (1.2, 2.0) is always installed only with the button.",
   "settings.update.auto_on_done": "Fixes will install automatically",
   "settings.update.auto_off_done": "Automatic updates are off: updates come with the button",
-  "settings.update.failed": "Could not check for updates: GitHub is unreachable. Try again later."
+  "settings.update.failed": "Could not check for updates: GitHub is unreachable. Try again later.",
+  "update.parts_failed": "Version {tag} was not installed: its parts (voice recognition) could not be installed first — {error}. The panel stays on the current version; check the internet connection and try again."
 }

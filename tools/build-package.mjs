@@ -5,8 +5,9 @@
 //   node tools/build-package.mjs [--payload-only]
 //
 // Внутри: программа (папка app с .git — обновляется она кнопкой, как и поставленная из
-// репозитория), её библиотеки и runtime: Node, git, bun, tmux. Человеку ничего больше ставить
-// не нужно. Чужие программы — с официальных адресов, по sha256 из tools/package-parts.json.
+// репозитория), её библиотеки и runtime: Node, git, bun, tmux, распознавание голоса (архив
+// whisper.cpp цели и модель в runtime/voice-seed — при первом запуске панель ставит их без сети,
+// console-core/voice-runtime.mjs). Человеку ничего больше ставить не нужно. Чужие программы — с официальных адресов, по sha256 из tools/package-parts.json.
 // Собирается из коммита, а не из рабочей папки: несохранённое в файл не попадёт.
 
 import { execFileSync } from "node:child_process";
@@ -87,6 +88,9 @@ async function buildPayload() {
   git("config", "branch.main.remote", "origin");
   git("config", "branch.main.merge", "refs/heads/main");
   await buildRuntime();
+  // Установка — это установлено всё (владелец, 27.12.2026): распознавание голоса едет внутри.
+  const { prepareSeed } = await import(pathToFileURL(join(APP, "console-core", "voice-runtime.mjs")).href);
+  await prepareSeed({ into: join(RUNTIME, "voice-seed") });
 
   // Библиотеки ставит уже свой Node — тот, с которым они и будут работать.
   const { bundledNode, bundledPath } = await import(pathToFileURL(join(APP, "console-core", "platform", "bundled.mjs")).href);

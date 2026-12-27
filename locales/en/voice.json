@@ -2,13 +2,12 @@
   "voice.title": "Voice recognition",
   "voice.text": "Agents understand voice messages: speech is turned into text on this computer, the audio is not sent anywhere. Works for all agents.",
   "voice.state.installed": "Installed: whisper.cpp {version}, model {model}",
-  "voice.state.none": "Not installed. If Python with faster-whisper is on this computer, voice messages are transcribed with it.",
   "voice.state.broken": "The installation is damaged — install it again.",
   "voice.state.unavailable": "There is no ready build for this system ({target}) yet — it is being prepared. Until then voice messages are transcribed with Python and faster-whisper, if present.",
-  "voice.install": "Install (about 200 MB)",
+  "voice.install": "Install again (about 200 MB)",
   "voice.reinstall": "Install again",
   "voice.remove": "Remove",
-  "voice.remove_confirm": "Remove voice recognition? Agents will get voice messages without a transcript again (or via Python, if present).",
+  "voice.remove_confirm": "Remove voice recognition? Agents will get voice messages without a transcript again (or via Python, if present). It will not come back by itself — only with this button.",
   "voice.step.engine": "Downloading the recognition program… {percent}%",
   "voice.step.model": "Downloading the speech model… {percent}%",
   "voice.step.check": "Checking that everything works…",
@@ -20,5 +19,8 @@
   "voice.error.no_space": "Not enough disk space: about {need} MB needed, {free} MB free.",
   "voice.error.download_failed": "the download failed ({error}). Check the internet connection and try again — it will resume where it stopped.",
   "voice.error.broken_archive": "the downloaded archive has no recognition program.",
-  "voice.error.probe_failed": "the program did not start on this computer ({error})."
+  "voice.error.probe_failed": "the program did not start on this computer ({error}).",
+  "voice.state.pending": "Installed together with the panel — ready soon.",
+  "voice.state.removed": "You removed voice recognition. Agents get voice messages without a transcript (or via Python, if present).",
+  "voice.retry_auto": "The panel will retry by itself in 10 minutes."
 }

@@ -57,6 +57,15 @@ assert.equal((await checkForUpdate({ root: app, fetch: false })).supported, true
 const { bundledCodexPath } = await load("codex-bridge/codex-binary.mjs");
 console.log(execFileSync(bundledCodexPath(), ["--version"], { encoding: "utf8" }).trim());
 
+// Распознавание голоса приехало с установщиком: ставится из него, сеть не нужна.
+{
+  const { ensureVoice, voiceStatus } = await load("console-core/voice-runtime.mjs");
+  const noNetwork = async () => { throw new Error("установка распознавания пошла в сеть"); };
+  const result = await ensureVoice({ fetchImpl: noNetwork });
+  assert.ok(result.installed || result.skipped === "current", JSON.stringify(result));
+  assert.equal(voiceStatus().state, "installed");
+}
+
 // Окно программы, открытое так же, как значком: панель поднимается и рисуется.
 const shot = join(process.env.RUNNER_TEMP, `liver-${process.platform}-${process.arch}.png`);
 if (process.platform === "linux") {
