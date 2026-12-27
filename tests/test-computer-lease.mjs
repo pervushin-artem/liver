@@ -242,7 +242,7 @@ test("createComputer: занято — отказ до драйвера; Ctrl+Es
     wrote.b = T0;
     await assert.rejects(b.call("computer_screenshot"), ownerText);
     wrote.a = clock.now;
-    await a.resume();
+    await a.resume({ after: Date.now() + 1 });
     await a.call("computer_screenshot", { task: "доделываю" });
     assert.equal(readLeaseFile(env).holder.agentId, "alpha");
     assert.deepEqual(readLeaseFile(env).waiters.map((w) => w.agentId), ["beta"], "очередь ждёт дальше");
@@ -646,7 +646,8 @@ test("ownerGuard: резерв keys — мышь владельца замеча
   let cursorAt = { x: 100, y: 100 };
   let ticks = [];
   let stopOverlay = () => {};
-  const overlay = { show() {}, hide() {}, point() {}, onStop(fn) { stopOverlay = fn; }, visible: () => true, failed: () => false, close() {} };
+  const modes = [];
+  const overlay = { show() {}, hide() {}, point() {}, onStop(fn) { stopOverlay = fn; }, onGone() {}, mode: (m) => modes.push(m), stopKey: async () => null, visible: () => true, failed: () => false, close() {} };
   const driver = { call: async (op) => (op.op === "screens" ? { cx: cursorAt.x, cy: cursorAt.y, screens: [] } : {}), close() {} };
   const timers = { set: (fn) => { ticks.push(fn); return ticks.length; }, clear: () => { ticks = []; } };
   const later = { set: () => 1, clear: () => {} };
@@ -675,7 +676,7 @@ test("ownerGuard: резерв keys — мышь владельца замеча
   assert.deepEqual(events, ["STOPPED", "STOPPED"], "Ctrl+Esc плашки — событие");
   await assert.rejects(g.call({ op: "keep", input: "mouse" }), (e) => e.stopped);
   const bare = ownerGuard(driver, { overlay: null, now: () => t, timers, later });
-  await assert.rejects(bare.call({ op: "keep", input: "mouse" }), (e) => e.noStopKey === true);
+  await assert.rejects(bare.call({ op: "keep", input: "mouse" }), (e) => e.noStopKey === "none");
 });
 
 test("computer_reserve input mouse без плашки: отказ с объяснением, резерв откатан; неверный input — ошибка", async () => {
@@ -796,4 +797,254 @@ test("помощник Windows: Ctrl+Esc сразу пишет событие ST
   const took = ps.slice(ps.indexOf("static void OwnerTookOver()"), ps.indexOf("static float Scale()"));
   assert.match(took, /StopRequested = true;[^]*Console\.Out\.WriteLine\("\{\\"event\\":\\"STOPPED\\"\}"\); Console\.Out\.Flush\(\);/);
   assert.match(ps, /'release' \{ \[LiverOverlay\]::Release\(\); return @\{ stopped = \[LiverOverlay\]::StopRequested \} \}/);
+});
+
+// ── Вторая проверка 094ce45 ──
+
+test("резерв не начался — аренда владельца возвращается целиком, с очередью, без писем", async () => {
+  const { dir, env, done } = sandbox();
+  const mail = [];
+  const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: (to, text) => mail.push({ to, text }) });
+  const waiter = leaseFor(env, selfOf("beta", "codex", "Бета", 102), { clock: { now: Date.now() } });
+  let ownerAt = null;
+  const { c } = fakeComputer(dir, env, lease, { FAKE_COMPUTER_FAIL_ON: "keep" }, { ownerAt: () => ownerAt });
+  try {
+    await c.call("computer_windows");
+    lease.ownerTook();
+    waiter.wait();
+    const hold = readLeaseFile(env).holder;
+    await new Promise((r) => setTimeout(r, 5));
+    ownerAt = Date.now(); // владелец написал Альфе — она проходит через его аренду
+    await assert.rejects(c.call("computer_reserve", { minutes: 30 }), /драйвер не смог/);
+    assert.deepEqual(readLeaseFile(env).holder, hold, "аренда владельца на месте");
+    assert.deepEqual(readLeaseFile(env).waiters.map((w) => w.agentId), ["beta"]);
+    assert.deepEqual(mail, []);
+  } finally { c.close(); done(); }
+});
+
+test("резерв не начался и вернуть некого — свободно, ждущим письмо", async () => {
+  const { dir, env, done } = sandbox();
+  const mail = [];
+  const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: (to, text) => mail.push({ to, text }) });
+  const waiter = leaseFor(env, selfOf("beta", "codex", "Бета", 102), { clock: { now: Date.now() } });
+  const { c } = fakeComputer(dir, env, lease, { FAKE_COMPUTER_FAIL_ON: "keep" });
+  try {
+    // Держатель — мёртвый процесс: Альфа берёт поверх, Бета ждала его.
+    mkdirSync(join(env.AGENT_CONSOLE_HOME, "computer"), { recursive: true });
+    writeFileSync(leaseFile(env), JSON.stringify({ holder: { agentId: "gamma", name: "Гамма", engine: "claude", project: "life", pid: 999999, since: new Date().toISOString(), lastActivity: new Date().toISOString(), task: "" }, waiters: [{ agentId: "beta", name: "Бета", engine: "codex", project: "life", since: new Date().toISOString() }] }));
+    void waiter;
+    await assert.rejects(c.call("computer_reserve", { minutes: 30 }), /драйвер не смог/);
+    assert.equal(readLeaseFile(env).holder, null);
+    assert.deepEqual(mail.map((m) => m.to), ["beta"]);
+    assert.match(mail[0].text, /^\[Панель\] Компьютер освободился: агент «Альфа» не смог начать резерв\./);
+  } finally { c.close(); done(); }
+});
+
+function fakeOverlayProcess({ shortcut = true, ready = true } = {}) {
+  const sent = [];
+  let child = null;
+  const spawnImpl = () => {
+    const handlers = {};
+    child = {
+      connected: true, sent,
+      on(ev, fn) { handlers[ev] = fn; },
+      send(m, cb) { sent.push(m); cb?.(); },
+      kill() { handlers.exit?.(); }, disconnect() {},
+      emit(ev, arg) { handlers[ev]?.(arg); },
+    };
+    if (ready) setTimeout(() => child.emit("message", { ready: true, shortcut }), 5);
+    return child;
+  };
+  return { spawnImpl, sent, child: () => child };
+}
+
+test("плашка (macOS, Linux): ready сообщает, занят ли Ctrl+Esc; stopKey ждёт ready; ушла — onGone", async () => {
+  const { overlayProcess } = await import("../claude-router/computer.mjs");
+  const make = (opts) => { const f = fakeOverlayProcess(opts); return { f, o: overlayProcess({ electron: "electron", exists: () => true, spawnImpl: f.spawnImpl, texts: {} }) }; };
+  const ok = make({ shortcut: true });
+  assert.equal(await ok.o.stopKey(1000), null);
+  const taken = make({ shortcut: false });
+  assert.equal(await taken.o.stopKey(1000), "shortcut", "Wayland, сочетание занято");
+  const silent = make({ ready: false });
+  assert.equal(await silent.o.stopKey(30), "start", "не поднялась");
+  let gone = 0;
+  ok.o.onGone(() => { gone++; });
+  ok.o.mode(true);
+  assert.deepEqual(ok.f.sent.at(-1), { cmd: "mode", mouse: true });
+  ok.f.child().emit("exit");
+  assert.equal(gone, 1);
+  // Сам процесс плашки: результат регистрации — в ready, подсказка меняется по режиму.
+  const src = readFileSync(fileURLToPath(new URL("../claude-router/computer-overlay.mjs", import.meta.url)), "utf8");
+  assert.match(src, /shortcut = globalShortcut\.register\("Control\+Escape"[^]*isRegistered\("Control\+Escape"\)/);
+  assert.match(src, /send\(\{ ready: true, shortcut \}\)/);
+  assert.match(src, /message\.cmd === "mode"[^]*ui\.hintStop : ui\.hint/);
+  const { uiTexts } = await import("../claude-router/computer.mjs");
+  const t = uiTexts({ AGENT_CONSOLE_LANG: "ru" }, "", { moveHint: true });
+  assert.match(t.hint, /мыши/);
+  assert.doesNotMatch(t.hintStop, /мыш/, "при резерве mouse — без «движения мыши»");
+});
+
+test("ownerGuard: mouse — только с плашкой, занявшей Ctrl+Esc; ушла посреди резерва — сразу сверка мыши", async () => {
+  let cursorAt = { x: 10, y: 10 };
+  let ticks = [];
+  const timers = { set: (fn) => { ticks.push(fn); return ticks.length; }, clear: () => { ticks = []; } };
+  const driver = { call: async (op) => (op.op === "screens" ? { cx: cursorAt.x, cy: cursorAt.y, screens: [] } : {}), close() {} };
+  const overlayWith = (stopKey) => {
+    const o = { modes: [], show() {}, hide() {}, point() {}, onStop() {}, onGone(fn) { o.gone = fn; }, mode: (m) => o.modes.push(m), stopKey: async () => stopKey, visible: () => true, failed: () => false, close() {} };
+    return o;
+  };
+  const refused = ownerGuard(driver, { overlay: overlayWith("shortcut"), timers, later: { set: () => 1, clear() {} } });
+  await assert.rejects(refused.call({ op: "keep", input: "mouse" }), (e) => e.noStopKey === "shortcut");
+  const o = overlayWith(null);
+  const g = ownerGuard(driver, { overlay: o, timers, later: { set: () => 1, clear() {} } });
+  const events = [];
+  g.onEvent((e) => events.push(e.event));
+  await g.call({ op: "keep", input: "mouse" });
+  assert.deepEqual(o.modes, [true], "подсказка плашки — без мыши");
+  cursorAt = { x: 500, y: 500 }; // скрипт водит мышью — не остановка
+  await g.call({ op: "keep", input: "mouse" });
+  assert.deepEqual(events, []);
+  o.gone(); // плашка упала — у владельца нет Ctrl+Esc
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(ticks.length, "сверка включилась сразу");
+  cursorAt = { x: 900, y: 100 };
+  ticks.at(-1)();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(events, ["STOPPED"], "теперь мышь — остановка");
+});
+
+test("computer_reserve mouse при занятом Ctrl+Esc — отказ с причиной (ru, en)", async () => {
+  for (const [lang, re] of [["ru", /Ctrl\+Esc \(сочетание занято системой/], ["en", /could not take Ctrl\+Esc/]]) {
+    const { env, done } = sandbox();
+    const e = { ...env, AGENT_CONSOLE_LANG: lang };
+    const lease = createLease({ env: e, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
+    const overlay = { show() {}, hide() {}, point() {}, onStop() {}, onGone() {}, mode() {}, stopKey: async () => "shortcut", visible: () => true, failed: () => false, close() {} };
+    const driver = ownerGuard({ call: async (op) => (op.op === "screens" ? { cx: 1, cy: 1, screens: [] } : {}), close() {} }, { overlay });
+    const c = createComputer({ driver, env: e, lease, wait: async () => {} });
+    try {
+      await assert.rejects(c.call("computer_reserve", { minutes: 5, input: "mouse" }), re);
+      assert.equal(readLeaseFile(e).holder, null);
+    } finally { c.close(); done(); }
+  }
+});
+
+test("роутер: ownerAt — время получения сообщения, а не доставки; снимает остановку только полученное после неё", async () => {
+  const { noteOwnerDelivered, computerGateStep } = await import("../claude-router/router.mjs");
+  const st = { ownerSeq: 0, ownerAt: null, stoppedAt: null, stopTime: null, resumedAt: null };
+  assert.equal(computerGateStep(st, "computer_gate", 1000).text, "fresh");
+  // Владелец написал в 1500, Ctrl+Esc в 2000, доставлено агенту в 3000.
+  computerGateStep(st, "computer_stopped", 2000);
+  noteOwnerDelivered(st, [{ fromOwner: true, receivedAt: 1500, text: "до" }, { fromOwner: false, receivedAt: 2500 }, { fromOwner: true, contextOnly: true, receivedAt: 2600 }]);
+  assert.equal(st.ownerAt, 1500, "время получения, только доставленные сообщения владельца");
+  assert.ok(computerGateStep(st, "computer_gate", 3000).error, "написанное до Ctrl+Esc остановку не снимает");
+  noteOwnerDelivered(st, [{ fromOwner: true, receivedAt: 2100 }]);
+  const open = computerGateStep(st, "computer_gate", 3100);
+  assert.deepEqual(open, { text: "fresh", ownerAt: 2100 });
+});
+
+test("resume без времени сообщения не снимает; остановка переживает перезапуск (метка); resume гасит повтор аренды владельцу", async () => {
+  const { dir, env, done } = sandbox();
+  const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
+  const first = fakeComputer(dir, env, lease);
+  try {
+    await first.c.call("computer_screenshot");
+    writeFileSync(first.push, "1");
+    assert.ok(await until(() => readLeaseFile(env).holder?.owner === true));
+    assert.equal(await first.c.resume({ after: null }), false, "null — не снимает");
+    assert.equal(await first.c.resume(), false);
+  } finally { first.c.close(); }
+  // Перезапуск: новый процесс, новая аренда, помощник без памяти — остановку помнит метка.
+  const lease2 = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
+  const second = fakeComputer(dir, env, lease2);
+  try {
+    await assert.rejects(second.c.call("computer_windows"), (e) => e.stopped === true);
+    assert.equal(await second.c.resume({ after: Date.now() - 60_000 }), false, "сообщение старше остановки");
+    assert.equal(await second.c.resume({ after: Date.now() + 1 }), true);
+  } finally { second.c.close(); }
+  // Повтор аренды владельцу гаснет на resume: замок занят, владелец написал — аренду не трогать.
+  const lease3 = createLease({ env, self: selfOf("delta", "claude", "Дельта", process.pid), notify: () => {} });
+  const third = fakeComputer(dir, env, lease3);
+  const lock = join(env.AGENT_CONSOLE_HOME, "computer", "lease.lock");
+  try {
+    writeFileSync(leaseFile(env), JSON.stringify({ holder: null, waiters: [] }));
+    await third.c.call("computer_windows");
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "занят" }));
+    writeFileSync(third.push, "1");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(await third.c.resume({ after: Date.now() + 1 }), true);
+    rmSync(lock);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(readLeaseFile(env).holder.agentId, "delta", "повтор погашен — аренда не стала владельца");
+  } finally { third.c.close(); done(); }
+});
+
+test("изоляция: реестр не прочесть — считается закрытым", () => {
+  const { env, done } = sandbox();
+  try {
+    const clock = { now: T0 };
+    leaseFor(env, selfOf("alpha", "claude", "Альфа", 101), { clock }).acquire({ task: "задача" });
+    writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), "{ испорчен");
+    assert.throws(() => leaseFor(env, selfOf("beta", "codex", "Бета", 102), { clock }).acquire(), (e) => !e.message.includes("Альфа") && !e.message.includes("задача") && /другой агент/.test(e.message));
+  } finally { done(); }
+});
+
+test("замок аренды: брошенный ломают по одному (замок на замок), чужой не трогают; живой и свежий — не брошенный", async () => {
+  const { withLeaseLock } = await import("../console-core/computer-lease.mjs");
+  const { utimesSync } = await import("node:fs");
+  const { env, done } = sandbox();
+  const lock = join(env.AGENT_CONSOLE_HOME, "computer", "lease.lock");
+  try {
+    mkdirSync(join(env.AGENT_CONSOLE_HOME, "computer"), { recursive: true });
+    // Умер, но замок свежий — ещё не брошенный (2 с).
+    writeFileSync(lock, JSON.stringify({ pid: 999999, token: "t1" }));
+    assert.throws(() => withLeaseLock(env, () => 1, { timeoutMs: 50, alive: () => false }), /замок занят/);
+    // Умер и старше 2 с — брошенный.
+    const old = (Date.now() - 5000) / 1000;
+    utimesSync(lock, old, old);
+    assert.equal(withLeaseLock(env, () => 2, { alive: () => false }), 2);
+    assert.equal(existsSync(lock), false);
+    // Брошенный уже ломает другой (его замок на замок есть) — не ломаем второй раз.
+    writeFileSync(lock, JSON.stringify({ pid: 999999, token: "t2" }));
+    utimesSync(lock, old, old);
+    writeFileSync(`${lock}.break-t2`, "");
+    assert.throws(() => withLeaseLock(env, () => 3, { timeoutMs: 50, alive: () => false }), /замок занят/);
+    assert.equal(JSON.parse(readFileSync(lock, "utf8")).token, "t2");
+    // Ломавший упал давно — его замок на замок убирается, и брошенный снимается.
+    const older = (Date.now() - 60_000) / 1000;
+    utimesSync(`${lock}.break-t2`, older, older);
+    assert.equal(withLeaseLock(env, () => 4, { alive: () => false }), 4);
+    assert.equal(existsSync(`${lock}.break-t2`), false);
+    // Живой держатель, свежий замок — ждём, не ломаем.
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "live" }));
+    assert.throws(() => withLeaseLock(env, () => 5, { timeoutMs: 50 }), /замок занят/);
+    assert.equal(JSON.parse(readFileSync(lock, "utf8")).token, "live");
+    rmSync(lock);
+    const src = readFileSync(fileURLToPath(new URL("../console-core/computer-lease.mjs", import.meta.url)), "utf8");
+    assert.doesNotMatch(src, /renameSync/, "чужие замки не переименовываются");
+  } finally { done(); }
+});
+
+test("помощник Windows: печать, путь мыши, сдвиг и перетаскивание бросают дело сразу после Ctrl+Esc", { skip: process.platform !== "win32" }, () => {
+  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const ps = readFileSync(script, "utf8");
+  for (const fn of ["Type(string text)", "MoveBy(int[] steps, int stepMs)", "Glide(int[] xy, int stepMs)", "DragPath(int x", "Drag(int x, int y, int toX, int toY)"]) {
+    const body = ps.slice(ps.indexOf(`public static void ${fn}`), ps.indexOf(`public static void ${fn}`) + 700);
+    assert.match(body, /CheckStop\(\)/, fn);
+  }
+  assert.match(ps, /\$inner\.Message -eq 'STOPPED'/);
+  // Исполнением: StopRequested — и ни одного нажатия: бросает до первого шага.
+  const probe = [
+    "$ErrorActionPreference = 'Stop'",
+    `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
+    "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
+    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+    "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
+    "[LiverOverlay]::StopRequested = $true",
+    "$out = @()",
+    "foreach ($call in @({ [LiverDesk]::Type('x') }, { [LiverDesk]::MoveBy([int[]]@(5, 5), 0) }, { [LiverDesk]::Glide([int[]]@(1, 1), 0) })) { try { & $call; $out += 'ran' } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $out += $e.Message } }",
+    "Write-Output ($out -join ',')",
+  ].join("; ");
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "STOPPED,STOPPED,STOPPED");
 });

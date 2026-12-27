@@ -77,7 +77,9 @@ test("сервер общего режима: снимок, Ctrl+Esc закры�
     assert.equal(resumed.isError, undefined, "новое сообщение владельца открывает компьютер");
     assert.ok(!existsSync(join(dir, "computer", "stopped")));
     const ops = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l).op);
-    assert.equal(ops.filter((o) => o === "resume").length, 2, "resume — при первом действии и после снятия остановки");
+    // Снимает остановку у драйвера только сообщение владельца с известным временем (owner-seq
+    // записан): при первом действии его нет — и resume нет.
+    assert.equal(ops.filter((o) => o === "resume").length, 1, "resume — только после снятия остановки новым сообщением");
     assert.match((await s.call("computer_done")).content.at(-1).text, /снова у владельца/);
   } finally {
     s.close();

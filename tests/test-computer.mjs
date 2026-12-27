@@ -56,7 +56,7 @@ test("снимок основного монитора, клик пересчи�
 test("человек тронул мышь — действие отклонено с понятной причиной и пометкой «остановлено»", () => withFake({ FAKE_COMPUTER_HUMAN: "1" }, async ({ computer }) => {
   await computer.call("computer_screenshot", {});
   await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), (error) => error.message === STOPPED_TEXT && error.stopped === true);
-  await computer.resume();
+  assert.equal(await computer.resume({ after: Date.now() + 1 }), true);
 }));
 
 test("драйвер не запустился — ошибка, а не зависание", async () => {

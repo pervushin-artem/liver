@@ -709,6 +709,15 @@ export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Da
   };
   // Ctrl+Esc на плашке — то же, что движение мыши владельцем.
   overlay?.onStop(ownerStopped);
+  // Плашка ушла посреди резерва "mouse" — у владельца нет Ctrl+Esc: сразу назад к сверке мыши
+  // (с того места, где курсор сейчас). Скрипт, который водит мышью, тогда остановится — это
+  // лучше, чем владелец без способа забрать управление.
+  overlay?.onGone?.(() => {
+    if (reserveInput !== "mouse") return;
+    reserveInput = "keys";
+    cursor().then((c) => { if (reserveInput === "keys" && !stopped && c.x !== undefined) expected = { x: c.x, y: c.y }; }).catch(() => {});
+    schedule();
+  });
   const cursor = async () => {
     const info = await driver.call({ op: "screens" });
     return Number.isFinite(info.cx) && Number.isFinite(info.cy) ? { x: info.cx, y: info.cy, info } : { info };
@@ -777,14 +786,20 @@ export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Da
     if (op.op === "keep") {
       // "mouse" — только с плашкой: её Ctrl+Esc — единственный верный способ забрать управление,
       // когда мышью водят скрипты. Плашка не поднялась — сверка мыши, как у "keys".
+      // Принимается только с готовой плашкой, занявшей Ctrl+Esc (ждём её ready до первого
+      // напоминания); иначе — отказ с причиной, и резерв откатывается.
+      if (op.input === "mouse" && reserveInput !== "mouse") {
+        const reason = !overlay ? "none" : overlay.failed?.() ? "start" : await (overlay.stopKey?.() ?? Promise.resolve("shortcut"));
+        if (reason) throw Object.assign(new Error(`no stop key: ${reason}`), { noStopKey: reason });
+      }
       const canKey = Boolean(overlay) && !overlay.failed?.();
-      if (op.input === "mouse" && !overlay) throw Object.assign(new Error("no stop key"), { noStopKey: true });
       if (!active && !canKey) { try { await notify(); } catch { /* уведомление не обязательно */ } }
       reserveInput = op.input === "mouse" && canKey ? "mouse" : "keys";
       if (reserveInput === "mouse") expected = null;
       else if (!expected) { const c = await cursor().catch(() => ({})); expected = c.x === undefined ? null : { x: c.x, y: c.y }; }
       lastAction = now();
       overlayOn(expected);
+      overlay?.mode?.(reserveInput === "mouse");
       schedule();
       return {};
     }
@@ -831,9 +846,14 @@ export function overlayProcess({ env = process.env, electron = electronBinary(jo
   let child = null;
   let shown = false;
   let stopHandler = () => {};
+  let goneHandler = () => {};
   let nextId = 1;
   let ready = false;
   let failed = false;
+  // Удалось ли плашке занять Ctrl+Esc (ответ ready); null — ещё не знаем.
+  let shortcut = null;
+  const readyWaiters = new Set();
+  const settleReady = () => { for (const done of readyWaiters) done(); readyWaiters.clear(); };
   const waiting = new Map();
   const start = () => {
     if (child) return child;
@@ -841,12 +861,19 @@ export function overlayProcess({ env = process.env, electron = electronBinary(jo
     // Канал Node, а не stdin: у Electron на Windows stdin закрыт с самого начала.
     child = spawnImpl(electron, [join(here, "computer-overlay.mjs")], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env: { ...clean, LIVER_COMPUTER_UI: JSON.stringify(texts) } });
     const mine = child;
-    const gone = () => { if (!ready) failed = true; if (child === mine) { child = null; shown = false; } for (const done of waiting.values()) done(); waiting.clear(); };
+    const gone = () => {
+      if (!ready) failed = true;
+      const was = child === mine;
+      if (was) { child = null; shown = false; ready = false; shortcut = null; }
+      for (const done of waiting.values()) done(); waiting.clear();
+      settleReady();
+      if (was) { try { goneHandler(); } catch { /* слушатель сам разберётся */ } }
+    };
     child.on?.("error", gone);
     child.on?.("exit", gone);
     child.on?.("message", (m) => {
       if (!m || typeof m !== "object") return;
-      if (m.ready) ready = true;
+      if (m.ready) { ready = true; shortcut = m.shortcut === true; settleReady(); }
       if (m.event === "stop") { shown = false; stopHandler(); }
       if (m.ack !== undefined) { waiting.get(m.ack)?.(); waiting.delete(m.ack); }
     });
@@ -869,7 +896,22 @@ export function overlayProcess({ env = process.env, electron = electronBinary(jo
       });
     },
     onStop(handler) { stopHandler = handler; },
-    close() { const c = child; child = null; shown = false; try { c?.disconnect?.(); } catch { /* нет */ } try { c?.kill(); } catch { /* вышел */ } },
+    /** Процесс плашки ушёл (упал, закрыт системой). */
+    onGone(handler) { goneHandler = handler; },
+    /** Подсказка плашки под режим резерва: mouse — только Ctrl+Esc. */
+    mode(mouse) { if (child) send({ cmd: "mode", mouse: Boolean(mouse) }); },
+    /**
+     * Есть ли у владельца Ctrl+Esc: плашка поднята, готова и заняла сочетание. Ждёт ready до
+     * timeoutMs. → null — да; иначе причина: "start" (плашка не поднялась), "shortcut" (Ctrl+Esc
+     * занят системой или недоступен).
+     */
+    async stopKey(timeoutMs = 5000) {
+      start();
+      if (!ready && child) await new Promise((done) => { const timer = setTimeout(done, timeoutMs); readyWaiters.add(() => { clearTimeout(timer); done(); }); });
+      if (!ready || !child) return "start";
+      return shortcut ? null : "shortcut";
+    },
+    close() { const c = child; child = null; shown = false; ready = false; shortcut = null; try { c?.disconnect?.(); } catch { /* нет */ } try { c?.kill(); } catch { /* вышел */ } },
   };
 }
 
@@ -894,8 +936,10 @@ export function uiTexts(env = process.env, name = agentDisplayName(env), { moveH
   if (name === undefined) name = agentDisplayName(env);
   // macOS и Linux: ввод человека не блокируется, забрать можно и мышью — так и сказано.
   const hint = t(moveHint ? "computer.ui.banner_hint_move" : "computer.ui.banner_hint");
-  if (!name) return { agent: t("computer.ui.agent_label"), banner: t("computer.ui.banner"), hint, taken: t("computer.ui.taken"), notice: t("computer.ui.notice") };
-  return { agent: name, banner: t("computer.ui.banner_named", { name }), hint, taken: t("computer.ui.taken_named", { name }), notice: t("computer.ui.notice_named", { name }) };
+  // Резерв "mouse": мышью водят скрипты агента — забрать управление только Ctrl+Esc.
+  const hintStop = t("computer.ui.banner_hint");
+  if (!name) return { agent: t("computer.ui.agent_label"), banner: t("computer.ui.banner"), hint, hintStop, taken: t("computer.ui.taken"), notice: t("computer.ui.notice") };
+  return { agent: name, banner: t("computer.ui.banner_named", { name }), hint, hintStop, taken: t("computer.ui.taken_named", { name }), notice: t("computer.ui.notice_named", { name }) };
 }
 
 export function platformDriver({ platform = process.platform, env = process.env, command, exec = run, overlay } = {}) {
@@ -1315,8 +1359,11 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
   // остановки). Порядок — сначала то, что останавливает скрипты агента: метка без замка (команда
   // для скриптов сразу отвечает «пауза»), потом аренда владельцу — повторять, пока не выйдет
   // (замок занят, диск занят), — потом обёртка (onStopped) помнит остановку до нового сообщения.
-  let stopSeen = false;
-  let stopAt = 0;
+  // Остановка переживает перезапуск процесса (роутера, сессии, моста): метка stopped-<агент>
+  // в каталоге аренды остаётся, пока агента снова не пустят, — с неё и начинаем.
+  const marked = (() => { try { return lease?.stoppedSince?.() ?? null; } catch { return null; } })();
+  let stopSeen = Number.isFinite(marked);
+  let stopAt = Number.isFinite(marked) ? marked : 0;
   let retryTimer = null;
   let closed = false;
   const giveToOwner = () => {
@@ -1363,7 +1410,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
           if (error.stopped) { await ownerTookOver(); throw error; }
           // Первое напоминание не прошло — резерва нет: аренда как была, ждущие не обмануты.
           try { undo(); } catch { /* каталог недоступен — истечёт сам */ }
-          if (error.noStopKey) throw new Error(leaseText("computer.lease.reserve_no_stop_key"));
+          if (error.noStopKey) throw new Error(leaseText("computer.lease.reserve_no_stop_key", { reason: leaseText(`computer.lease.stop_key_${["none", "start", "shortcut"].includes(error.noStopKey) ? error.noStopKey : "none"}`) }));
           throw error;
         }
         reservedUntil = Date.parse(holder.reservedUntil);
@@ -1401,8 +1448,12 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
      * раньше остановки — не снимать: владелец остановил агента уже после него. → снята ли.
      */
     async resume({ after = null } = {}) {
-      if (stopSeen && Number.isFinite(after) && after <= stopAt) return false;
+      // Время сообщения не известно (null: роутер перезапущен, сообщения ещё не было) — не снимать.
+      if (!Number.isFinite(after)) return false;
+      if (stopSeen && after <= stopAt) return false;
       stopSeen = false;
+      // Владелец снова пустил — аренду ему больше не отдавать.
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       await driver.call({ op: "resume" });
       return true;
     },

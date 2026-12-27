@@ -343,12 +343,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     if (tool === "computer_gate" || tool === "computer_stopped") {
       if (!ownerKey || key !== ownerKey) return { error: "управление компьютером — только в личке владельца" };
       const st = computerState(key);
-      if (tool === "computer_stopped") { st.stoppedAt = st.ownerSeq; return { text: "ok" }; }
-      if (st.stoppedAt !== null && st.ownerSeq === st.stoppedAt) return { error: STOPPED_TEXT };
-      st.stoppedAt = null;
-      const fresh = st.ownerSeq !== st.resumedAt;
-      st.resumedAt = st.ownerSeq;
-      return { text: fresh ? "fresh" : "ok", ownerAt: st.ownerAt ?? null };
+      return computerGateStep(st, tool);
     }
     const owned = store.owned(key);
     const ownMessage = (id) => id !== undefined && id !== null && owned.messages.includes(String(id));
@@ -761,9 +756,11 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     // получил, — а не пришедшее: иначе «стоп, не трогай» владельца, пока агент доделывал
     // ход, само открывало бы компьютер агенту, ещё не прочитавшему его (аудит 03.12.2026).
     const fromOwner = items.filter((i) => i.fromOwner && !i.contextOnly && !i.system).length;
-    // ownerAt — когда агент получил сообщение владельца: после Ctrl+Esc у другого агента
-    // компьютер «у владельца», и пропускает только того, кому он написал позже (computer-lease.mjs).
-    if (fromOwner) { const st = computerState(key); st.ownerSeq += fromOwner; st.ownerAt = Date.now(); }
+    // ownerAt — когда роутер ПОЛУЧИЛ из Telegram последнее из доставленных агенту сообщений
+    // владельца (receivedAt), а не когда доставил: написанное до Ctrl+Esc, но пролежавшее в
+    // очереди до после него, остановку не снимает и через аренду владельца не пропускает
+    // (computer-lease.mjs). Считаются только доставленные: не прочитанное агентом не в счёт.
+    if (fromOwner) noteOwnerDelivered(computerState(key), items);
     c.inTurn = true;
     c.turnDelivered = false;
     // Напоминание «ты не ответил» — только после хода с сообщением человека или бота, и
@@ -1027,7 +1024,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   // не напишет в личку. Номер его последнего сообщения, а не время: часы тут ни при чём.
   const computerStates = new Map();
   function computerState(key) {
-    if (!computerStates.has(key)) computerStates.set(key, { ownerSeq: 0, ownerAt: null, stoppedAt: null, resumedAt: null });
+    if (!computerStates.has(key)) computerStates.set(key, { ownerSeq: 0, ownerAt: null, stoppedAt: null, stopTime: null, resumedAt: null });
     return computerStates.get(key);
   }
 
@@ -1125,6 +1122,34 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 }
 
 /** Снять сессии прошлого запуска: pid из state.json, только если процесс тот самый. */
+/**
+ * Доставлены агенту сообщения (ход): владельцевы — в счёт (ownerSeq), ownerAt — когда роутер
+ * ПОЛУЧИЛ из Telegram последнее из них (receivedAt), а не когда доставил: написанное до Ctrl+Esc,
+ * но пролежавшее в очереди до после него, остановку не снимает и через аренду владельца не
+ * пропускает (console-core/computer-lease.mjs). Не доставленные — не в счёт.
+ */
+export function noteOwnerDelivered(st, items) {
+  const own = items.filter((i) => i.fromOwner && !i.contextOnly && !i.system);
+  if (!own.length) return;
+  st.ownerSeq += own.length;
+  const at = Math.max(...own.map((i) => (Number.isFinite(i.receivedAt) ? i.receivedAt : Date.parse(i.ts) || 0)));
+  if (at > 0) st.ownerAt = Math.max(st.ownerAt ?? 0, at);
+}
+
+/**
+ * Шаг ворот компьютера (computer_gate / computer_stopped от chat-mcp.mjs). Остановку снимает
+ * только сообщение владельца, полученное роутером позже неё; fresh — пришло новое (снять у
+ * драйвера); ownerAt — его время.
+ */
+export function computerGateStep(st, tool, now = Date.now()) {
+  if (tool === "computer_stopped") { st.stoppedAt = st.ownerSeq; st.stopTime = now; return { text: "ok" }; }
+  if (st.stoppedAt !== null && !(Number.isFinite(st.ownerAt) && st.ownerAt > (st.stopTime ?? Infinity))) return { error: STOPPED_TEXT };
+  st.stoppedAt = null; st.stopTime = null;
+  const fresh = st.ownerSeq !== st.resumedAt;
+  st.resumedAt = st.ownerSeq;
+  return { text: fresh ? "fresh" : "ok", ownerAt: st.ownerAt ?? null };
+}
+
 export function sweepOrphans(store, log = () => {}) {
   for (const key of store.listKeys()) {
     const st = store.readState(key);

@@ -511,28 +511,38 @@ public static class LiverDesk {
     for (int n = 0; n < count; n++) Send(new INPUT[] { Mouse(down, 0), Mouse(up, 0) });
   }
 
+  // Владелец нажал Ctrl+Esc посреди долгого действия (печать, путь мыши, сдвиг) — бросить сразу,
+  // а не доделывать: ответ команды тогда — STOPPED (основной цикл берёт текст изнутри ошибки).
+  static void CheckStop() { if (LiverOverlay.StopRequested) throw new InvalidOperationException("STOPPED"); }
+
   public static void Drag(int x, int y, int toX, int toY) {
+    CheckStop();
     SetCursorPos(x, y);
     Send(new INPUT[] { Mouse(0x0002, 0) });
-    for (int s = 1; s <= 20; s++) { SetCursorPos(x + (toX - x) * s / 20, y + (toY - y) * s / 20); Thread.Sleep(15); }
-    Send(new INPUT[] { Mouse(0x0004, 0) });
+    try {
+      for (int s = 1; s <= 20; s++) { CheckStop(); SetCursorPos(x + (toX - x) * s / 20, y + (toY - y) * s / 20); Thread.Sleep(15); }
+    } finally { Send(new INPUT[] { Mouse(0x0004, 0) }); }
   }
 
   // Путь «как рукой» от computer.mjs (humanPath): точки [x1, y1, x2, y2, …] через stepMs.
   public static void Glide(int[] xy, int stepMs) {
     if (xy == null) return;
-    for (int i = 0; i + 1 < xy.Length; i += 2) { SetCursorPos(xy[i], xy[i + 1]); Thread.Sleep(stepMs); }
+    for (int i = 0; i + 1 < xy.Length; i += 2) { CheckStop(); SetCursorPos(xy[i], xy[i + 1]); Thread.Sleep(stepMs); }
   }
 
-  // Перетаскивание по пути: нажать, провести, отпустить — с паузами, как человек.
+  // Перетаскивание по пути: нажать, провести, отпустить — с паузами, как человек. Остановка
+  // посреди пути — кнопка всё равно отпускается.
   public static void DragPath(int x, int y, int[] xy, int toX, int toY, int stepMs) {
+    CheckStop();
     SetCursorPos(x, y);
     Send(new INPUT[] { Mouse(0x0002, 0) });
-    Thread.Sleep(60);
-    Glide(xy, stepMs);
-    SetCursorPos(toX, toY);
-    Thread.Sleep(60);
-    Send(new INPUT[] { Mouse(0x0004, 0) });
+    try {
+      Thread.Sleep(60);
+      Glide(xy, stepMs);
+      CheckStop();
+      SetCursorPos(toX, toY);
+      Thread.Sleep(60);
+    } finally { Send(new INPUT[] { Mouse(0x0004, 0) }); }
   }
 
   // Модификаторы на время действия (shift+перетаскивание и т. п.).
@@ -609,6 +619,7 @@ public static class LiverDesk {
   public static void MoveBy(int[] steps, int stepMs) {
     if (steps == null) return;
     for (int i = 0; i + 1 < steps.Length; i += 2) {
+      CheckStop();
       Send(new INPUT[] { Rel(steps[i], steps[i + 1]) });
       if (stepMs > 0 && i + 3 < steps.Length) Thread.Sleep(stepMs);
     }
@@ -621,6 +632,7 @@ public static class LiverDesk {
 
   public static void Type(string text) {
     foreach (char c in text) {
+      CheckStop();
       if (c == '\r') continue;
       if (c == '\n') { Send(new INPUT[] { Key(0x0D, 0, 0), Key(0x0D, 0, KEYUP) }); continue; }
       Send(new INPUT[] { Key(0, c, UNICODE), Key(0, c, UNICODE | KEYUP) });
@@ -830,7 +842,10 @@ try {
       $result.id = $id
       $result.ok = $true
     } catch {
-      $result = @{ id = $id; ok = $false; error = $_.Exception.Message }
+      # Остановка изнутри метода .NET (LiverDesk.CheckStop) приходит обёрнутой — достать STOPPED.
+      $err = $_.Exception
+      $inner = $err; while ($inner.InnerException) { $inner = $inner.InnerException }
+      $result = @{ id = $id; ok = $false; error = $(if ($inner.Message -eq 'STOPPED') { 'STOPPED' } else { $err.Message }) }
     }
     # Что зажато — в каждом ответе: computer.mjs отпустит это, если процесс упадёт.
     $result.heldKeys = @([LiverDesk]::HeldKeyNames())

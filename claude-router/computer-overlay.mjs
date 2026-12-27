@@ -4,7 +4,10 @@
 // ownerGuard (computer.mjs) сообщениями канала Node (process.send / "message"; stdin у
 // Electron на Windows закрыт сразу, канал работает везде):
 //   вход:  {"cmd":"show"} | {"cmd":"hide","id":N} | {"cmd":"point","x":X,"y":Y} | {"cmd":"taken"}
-//   выход: {"ready":true} | {"ack":N} | {"event":"stop"} — владелец нажал Ctrl+Esc
+//          | {"cmd":"mode","mouse":true|false} — подсказка плашки: при резерве "mouse" мышью
+//          водят скрипты агента, и забрать управление можно только Ctrl+Esc
+//   выход: {"ready":true,"shortcut":true|false} — shortcut: удалось ли занять Ctrl+Esc (на
+//          Wayland и когда сочетание занято системой — нет) | {"ack":N} | {"event":"stop"}
 // Окна прозрачны для мыши и не берут фокус: агент кликает сквозь них. Ввод человека здесь
 // не блокируется — без прав администратора эти системы этого не дают; забрать управление
 // можно и движением мыши. Тексты — LIVER_COMPUTER_UI (uiTexts), как у Windows.
@@ -23,7 +26,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:transparent;font:600 1
 #cur{position:fixed;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(47,124,246,.85);border:2px solid #fff;box-shadow:0 0 8px rgba(47,124,246,.9);display:none}
 #cur span{position:absolute;left:22px;top:-2px;background:#2f7cf6;color:#fff;font-size:11px;padding:1px 6px;border-radius:6px;white-space:nowrap}
 body.taken #glow,body.taken #cur{display:none}
-</style><div id="glow"></div><div id="bar">${esc(ui.banner)}<small>${esc(ui.hint)}</small></div><div id="cur"><span>${esc(ui.agent)}</span></div>`;
+</style><div id="glow"></div><div id="bar">${esc(ui.banner)}<small id="hint">${esc(ui.hint)}</small></div><div id="cur"><span>${esc(ui.agent)}</span></div>`;
 
 app.commandLine.appendSwitch("disable-gpu-compositing");
 app.dock?.hide();
@@ -74,19 +77,25 @@ function point(x, y) {
 app.whenReady().then(() => {
   build();
   for (const event of ["display-added", "display-removed", "display-metrics-changed"]) screen.on(event, () => { build(); if (visible) show(); });
-  // Ctrl+Esc — как на Windows. Не зарегистрировалось (занято системой) — остаётся мышь.
-  globalShortcut.register("Control+Escape", () => { hide(); send({ event: "stop" }); });
+  // Ctrl+Esc — как на Windows. Не зарегистрировалось (занято системой, Wayland) — остаётся
+  // мышь; родитель узнаёт об этом из ready и резерв "mouse" не примет.
+  let shortcut = false;
+  try { shortcut = globalShortcut.register("Control+Escape", () => { hide(); send({ event: "stop" }); }) !== false && globalShortcut.isRegistered("Control+Escape"); } catch { shortcut = false; }
   process.on("message", (message) => {
     if (!message || typeof message !== "object") return;
     if (message.cmd === "show") show();
     else if (message.cmd === "hide") { hide(); setTimeout(() => send({ ack: message.id ?? 0 }), 120); }
     else if (message.cmd === "point") point(Number(message.x), Number(message.y));
     else if (message.cmd === "taken") hide();
+    else if (message.cmd === "mode") {
+      const text = JSON.stringify(String((message.mouse ? ui.hintStop : ui.hint) ?? ""));
+      for (const { win } of windows.values()) run(win, `(() => { const h = document.getElementById("hint"); if (h) h.textContent = ${text}; })()`);
+    }
   });
   // Родитель (сервер компьютера) ушёл — уходим и мы: висящая плашка без агента хуже никакой.
   process.on("disconnect", () => app.exit(0));
   if (!process.connected) app.exit(0);
-  send({ ready: true });
+  send({ ready: true, shortcut });
 }).catch(() => app.exit(1));
 
 app.on("window-all-closed", () => {});

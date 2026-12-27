@@ -19,7 +19,7 @@
 // Атомарность: любое чтение-правка-запись — под замком lease.lock (O_EXCL, как
 // withStoreLock в timers.mjs). Двое одновременно не выиграют: второй под замком увидит
 // первого держателем. В замке — метка владельца (token): снимает его только он, а брошенный
-// замок другой процесс сначала переименовывает в своё имя и снимает, только если это тот же замок.
+// снимают под замком на этот самый замок (withLeaseLock).
 //
 // Освобождается: computer_done; процесс-держатель умер (номер процесса не жив, пульс —
 // файл beat-<агент>-<процесс>, который держатель трогает раз в BEAT_MS, — старше BEAT_STALE_MS:
@@ -48,7 +48,7 @@
 // первым: сам держатель (таймер простоя), ждущие (опрос, пока стоят в очереди) или любой,
 // кто берётся за компьютер.
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
@@ -85,6 +85,14 @@ function textsFor(env) {
 
 const readLock = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
 
+/**
+ * Замок аренды: файл lease.lock с { pid, token } (O_EXCL). Снимает его только взявший — по своему
+ * token. Брошенный (процесс умер и замку больше LOCK_DEAD_MS, или ему больше LOCK_STALE_MS —
+ * держатель завис) снимает другой процесс, но только под замком на этот самый замок:
+ * lease.lock.break-<token> (O_EXCL) — один на каждый брошенный замок; под ним — перечитать и
+ * снять, только если в lease.lock всё ещё тот же token. Чужие замки не переименовываются и не
+ * возвращаются на место: двоих внутри не бывает.
+ */
 export function withLeaseLock(env, fn, { timeoutMs = 5000, alive = pidAlive } = {}) {
   const lock = lockFile(env);
   mkdirSync(leaseDir(env), { recursive: true });
@@ -98,29 +106,39 @@ export function withLeaseLock(env, fn, { timeoutMs = 5000, alive = pidAlive } = 
       break;
     } catch (error) {
       if (!isLockContention(error)) throw error;
-      const seen = readLock(lock);
-      let age = 0;
-      try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез */ }
-      if ((seen?.pid && !alive(seen.pid) && age > 200) || age > LOCK_STALE_MS) {
-        // Брошенный замок: сначала в своё имя, потом проверить, что это он, а не свежий чужой.
-        const aside = `${lock}.stale-${token}`;
-        try { renameSync(lock, aside); } catch { continue; }
-        const taken = readLock(aside);
-        if (seen?.token && taken?.token !== seen.token) {
-          // Успел появиться чужой живой замок — вернуть его на место, если место свободно.
-          try { const fd = openSync(lock, "wx"); writeFileSync(fd, JSON.stringify(taken ?? {})); closeSync(fd); } catch { /* занято — он уже не наш */ }
-        }
-        rmSync(aside, { force: true });
-        continue;
-      }
+      if (breakStale(lock, alive)) continue;
       if (Date.now() > deadline) throw new Error(textsFor(env)("computer.lease.lock_timeout"));
       sleepSync(15);
     }
   }
   try { return fn(); } finally {
-    // Снять только свой: брошенный замок мог быть снят и взят другим, пока мы работали.
+    // Снять только свой.
     if (readLock(lock)?.token === token) rmSync(lock, { force: true });
   }
+}
+
+const LOCK_DEAD_MS = 2000;
+const lockAge = (path) => { try { return Date.now() - statSync(path).mtimeMs; } catch { return null; } };
+
+/** Снять брошенный замок, если он брошен; → снят ли (тогда пробовать взять снова). */
+function breakStale(lock, alive) {
+  const seen = readLock(lock);
+  const age = lockAge(lock);
+  if (!seen?.token || age === null) return false; // пишется прямо сейчас или исчез
+  if (!((seen.pid && !alive(seen.pid) && age > LOCK_DEAD_MS) || age > LOCK_STALE_MS)) return false;
+  const breaker = `${lock}.break-${String(seen.token).replace(/[^A-Za-z0-9]/g, "")}`;
+  try { closeSync(openSync(breaker, "wx")); } catch (error) {
+    if (!isLockContention(error)) return false;
+    // Ломающий упал посреди дела — его замок на замок давно старый: убрать, попробовать снова.
+    if ((lockAge(breaker) ?? 0) > LOCK_STALE_MS * 3) rmSync(breaker, { force: true });
+    return false;
+  }
+  try {
+    // Под замком на этот замок: снять, только если на месте всё тот же.
+    if (readLock(lock)?.token !== seen.token) return true;
+    rmSync(lock, { force: true });
+    return true;
+  } finally { rmSync(breaker, { force: true }); }
 }
 
 const writeLease = (env, data) => writeFileAtomic(leaseFile(env), JSON.stringify(data));
@@ -136,7 +154,8 @@ const engineLabel = (id) => knownEngine(id)?.label ?? String(id ?? "");
 
 /** Разделены ли проекты изоляцией: тогда агенты друг о друге узнают только «занят». */
 function closedBetween(env, a, b) {
-  try { return projectClosed(loadConfig(configPath(env)), a ?? "", b ?? ""); } catch { return false; }
+  // Реестр не прочесть — закрыто: лучше не назвать держателя, чем назвать через изоляцию.
+  try { return projectClosed(loadConfig(configPath(env)), a ?? "", b ?? ""); } catch { return true; }
 }
 
 /** Письмо панели агенту: в его очередь, как письма коллег; спящего будит. */
@@ -355,8 +374,9 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
      * → { holder, undo } — undo() возвращает аренду как было (первое напоминание драйверу не прошло).
      */
     reserve(minutes, { task, ownerAt, input = "keys" } = {}) {
+      // Кто держал до вызова (владелец тоже: ему мог написать именно этот агент) — undo вернёт его.
       const before = readLeaseFile(env).holder;
-      const had = isMine(before) && !stale(before) ? before : null;
+      const had = before && !stale(before) ? before : null;
       this.acquire({ task, ownerAt });
       const until = new Date(now() + minutes * 60_000).toISOString();
       const holder = withLeaseLock(env, () => {
@@ -370,23 +390,32 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
       if (!holder) throw Object.assign(new Error(t()("computer.lease.not_mine")), { busy: true });
       armIdle(minutes * 60_000);
       const undo = () => {
-        withLeaseLock(env, () => {
+        const out = withLeaseLock(env, () => {
           const data = readLeaseFile(env);
-          if (!isMine(data.holder)) return;
-          // Резерва не было — и аренды тоже: тихо снять, письма ждущим не за что.
-          if (!had) { writeLease(env, { holder: null, waiters: data.waiters }); return; }
-          const back = { ...data.holder };
-          if (had.reservedUntil) back.reservedUntil = had.reservedUntil; else delete back.reservedUntil;
-          if (had.input) back.input = had.input; else delete back.input;
-          writeLease(env, { ...data, holder: back });
+          if (!isMine(data.holder)) return null;
+          // Аренда как была до вызова — чья угодно, аренда владельца тоже; не было — свободно.
+          writeLease(env, { holder: had, waiters: data.waiters });
+          return had ? null : { holder: data.holder, waiters: data.waiters };
         });
-        if (!had) stopBeat();
+        if (!had || had.owner) stopBeat();
+        if (!had && idleTimer) { timers.clear(idleTimer); idleTimer = null; }
+        if (had && !had.owner) armIdle(Number.isFinite(Date.parse(had.reservedUntil)) ? Math.max(0, Date.parse(had.reservedUntil) - now()) : idleMs);
+        // Ничего не вернули — компьютер свободен: ждущим письмо.
+        if (out) tell(out.waiters, out.holder, "failed");
       };
       return { holder, undo };
     },
     /** Простой ввода владельца: async () => мс | null. */
     useIdleReader(fn) { if (typeof fn === "function") readIdle = fn; },
     checkOwner,
+    /** Когда владелец остановил этого агента (мс, по метке) или null — не останавливал. */
+    stoppedSince() {
+      let text = "";
+      try { text = readFileSync(stopMarkFile(env, self.agentId), "utf8").trim(); } catch { return null; }
+      const at = Date.parse(text);
+      if (Number.isFinite(at)) return at;
+      try { return statSync(stopMarkFile(env, self.agentId)).mtimeMs; } catch { return null; }
+    },
     /** Метка «владелец забрал управление»: сразу и без замка — для скриптов агента. */
     markStopped() {
       try { mkdirSync(leaseDir(env), { recursive: true }); writeFileSync(stopMarkFile(env, self.agentId), new Date().toISOString()); } catch { /* каталог недоступен */ }

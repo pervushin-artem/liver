@@ -39,12 +39,16 @@
   "computer.lease.freed_expired": "[Panel] The computer is free: agent “{name}”’s reservation has ended.",
   "computer.lease.reserve_minutes": "minutes must be from 1 to {max}.",
   "computer.lease.reserve_input": "input must be \"keys\" (scripts only type) or \"mouse\" (scripts move the mouse).",
-  "computer.lease.reserve_no_stop_key": "A reservation with input: \"mouse\" is not accepted here: there is no banner with Ctrl+Esc, so the owner could not take control back while your scripts move the mouse. Use input: \"keys\" — then the owner moving the mouse stops you — or move the mouse with the computer_* tools.",
+  "computer.lease.reserve_no_stop_key": "A reservation with input: \"mouse\" is not accepted here: {reason}, so the owner could not take control back while your scripts move the mouse. Use input: \"keys\" — then the owner moving the mouse stops you — or move the mouse with the computer_* tools.",
   "computer.lease.reserved_sandbox": "Your commands run in the Codex sandbox: the panel folder cannot be read from there, and this command will answer with exit code 4 (unknown). Then a script that sends input on its own will not do: work with the computer_* tools (computer_sequence — a series of actions in one call) and computer_screenshot between them.",
   "computer.lease.lock_timeout": "Computer lease: the lock has been busy for over 5 s — try again.",
   "computer.lease.hidden_agent": "another agent (another project)",
   "computer.lease.busy_hidden": "The computer is busy: another agent (another project), since {since}, last action {seconds} s ago. Do not take over. You cannot write to them — your projects are isolated from each other. Join the queue: computer_wait (you will be told when it is free).",
   "computer.lease.status_busy_hidden": "Another agent (another project) is controlling the computer since {since}, last action {seconds} s ago.",
   "computer.lease.wait_queued_hidden": "You are in the queue (position {place}). When the computer is free, the panel will send you a message “[Panel] The computer is free”. Until then do not touch the computer: do something else or end the turn.",
-  "computer.lease.freed_hidden": "[Panel] The computer is free."
+  "computer.lease.freed_hidden": "[Panel] The computer is free.",
+  "computer.lease.freed_failed": "[Panel] The computer is free: agent “{name}” could not start a reservation.",
+  "computer.lease.stop_key_none": "there is no banner with Ctrl+Esc (Liver's Electron was not found)",
+  "computer.lease.stop_key_start": "the banner with Ctrl+Esc did not start",
+  "computer.lease.stop_key_shortcut": "the banner could not take Ctrl+Esc (the shortcut is taken by the system or unavailable, e.g. on Wayland)"
 }
