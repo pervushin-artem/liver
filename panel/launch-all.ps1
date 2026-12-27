@@ -774,15 +774,15 @@ function Write-SupervisorLog([string]$Text) {
 }
 
 # Повторяющаяся неполадка (не пишется снимок, не сохраняется расписание, не читается
-# реестр) — в журнал один раз на каждый новый текст, а не на каждом тике. Тема снимается
+# реестр) — в журнал один раз на тему и вид сбоя (ключ словаря), а не на каждом тике: текст
+# ошибки сравнивать нельзя, в нём бывают имена временных файлов. Тема снимается
 # Clear-SupervisorProblem, когда снова работает: следующий сбой будет записан заново.
 # Журнал — по-русски, как все журналы; ключ словаря — тот же, что видит панель.
 $script:supervisorProblems = @{}
 function Write-SupervisorProblem([string]$Topic, [string]$Key, [hashtable]$Params = @{}) {
-    $text = Get-PanelText $Key $Params -Lang 'ru'
-    if ($script:supervisorProblems[$Topic] -eq $text) { return $false }
-    $script:supervisorProblems[$Topic] = $text
-    Write-SupervisorLog $text
+    if ($script:supervisorProblems[$Topic] -eq $Key) { return $false }
+    $script:supervisorProblems[$Topic] = $Key
+    Write-SupervisorLog (Get-PanelText $Key $Params -Lang 'ru')
     return $true
 }
 function Clear-SupervisorProblem([string]$Topic) { $script:supervisorProblems.Remove($Topic) }
@@ -2467,10 +2467,32 @@ function Publish-PanelStatus([object[]]$Rows, [string]$Notice = '') {
             Now = $now; SleepEnabled = $script:sleepEnabled; Notice = $script:publishedNotice
         })
         Write-AgentStatusSnapshot $script:statusPath $snapshot
-        Update-AgentHistoryStates $script:historyStates $Rows $now
+        Clear-SupervisorProblem 'status-snapshot'
+        $script:lastPublishAt = $now
     }
-    catch { }   # снимок — вспомогательный выход; его сбой не должен ронять пульт
-    $script:lastPublishAt = $now
+    catch {
+        # Пульт не роняем, но и не молчим: снимок — единственное, что веб-панель знает о
+        # флоте, и его тихий сбой выглядел бы как «супервизор не работает». В журнал — один
+        # раз; повтор — через 2 с, а не через 15 (пульс).
+        [void](Write-SupervisorProblem 'status-snapshot' 'ps.log.status_write_failed' @{ path = $script:statusPath; error = $_.Exception.Message })
+        $script:lastPublishAt = $now.AddSeconds(2 - $statusHeartbeatSeconds)
+        return
+    }
+    try {
+        Update-AgentHistoryStates $script:historyStates $Rows $now
+        Clear-SupervisorProblem 'history'
+    }
+    catch { [void](Write-SupervisorProblem 'history' 'ps.log.history_write_failed' @{ error = $_.Exception.Message }) }
+}
+
+# Ответ на команду веб-панели. Не записался — страница ждёт до своего срока, поэтому сбой
+# не глотается: в журнал (один раз, пока не починится).
+function Send-PanelCommandResult([string]$Id, [bool]$Ok, [string]$Message) {
+    try {
+        Write-PanelCommandResult $script:resultsDir $Id $Ok $Message
+        Clear-SupervisorProblem 'command-result'
+    }
+    catch { [void](Write-SupervisorProblem 'command-result' 'ps.log.command_result_failed' @{ path = $script:resultsDir; error = $_.Exception.Message }) }
 }
 
 function Invoke-PanelActionSafely([string]$Action, $Row, [string]$Value, [object[]]$Rows) {
@@ -2637,7 +2659,7 @@ try {
             $quitRequested = $false
             foreach ($command in @(Read-PanelCommands $script:commandsDir $script:panelActions.Ids (Get-Date))) {
                 if ($command.Error) {
-                    try { Write-PanelCommandResult $script:resultsDir $command.Id $false $command.Error } catch { }
+                    Send-PanelCommandResult $command.Id $false $command.Error
                     continue
                 }
                 if ($command.Action -in @('start', 'restart', 'model')) {
@@ -2646,7 +2668,7 @@ try {
                 }
                 $target = $(if ($command.Target) { Find-RowByKey $rows $command.Target } else { $null })
                 $result = Invoke-PanelActionSafely $command.Action $target $command.Value $rows
-                try { Write-PanelCommandResult $script:resultsDir $command.Id $result.Ok $result.Message } catch { }
+                Send-PanelCommandResult $command.Id $result.Ok $result.Message
                 if ($result.Quit) { $quitRequested = $true }
                 $notice = $result.Message
                 $refreshAfter = (Get-Date).AddMilliseconds($result.RefreshMs)

@@ -134,6 +134,37 @@ try {
     Assert-True 'будильник удаляет прочитанный файл' (-not (Test-Path -LiteralPath $files[0].FullName))
     Assert-True 'неудачный ввод записан в журнал будильника' ((Test-Path -LiteralPath $wakeLog) -and ([IO.File]::ReadAllText($wakeLog) -match 'FAIL'))
 
+    Write-Host 'Сбой записи снимка и ответа веб-панели не глотается:' -ForegroundColor Cyan
+    Import-PanelFunction 'panel\launch-all.ps1' @('Publish-PanelStatus', 'Send-PanelCommandResult')
+    $script:logged = @()
+    $script:supervisorProblems = @{}
+    $script:snapshotFails = $true
+    $script:stateTracker = @{}; $script:historyStates = @{}; $script:publishedNotice = ''; $script:headless = $true
+    $script:supervisorStartedAt = Get-Date; $script:sleepEnabled = $true
+    $script:statusPath = Join-Path $root 'runtime\status.json'
+    $script:resultsDir = Join-Path $root 'runtime\results'
+    $statusHeartbeatSeconds = 15
+    function global:Update-AgentStateTracker { }
+    function global:ConvertTo-AgentStatusSnapshot { return @{} }
+    function global:Update-AgentHistoryStates { }
+    function global:Write-AgentStatusSnapshot([string]$Path, $Snapshot) { if ($script:snapshotFails) { throw ('диск занят ' + [guid]::NewGuid()) } }
+    $script:lastPublishAt = [DateTime]::MinValue
+    Publish-PanelStatus @()
+    Publish-PanelStatus @()
+    $wait = ($script:lastPublishAt.AddSeconds($statusHeartbeatSeconds) - (Get-Date)).TotalSeconds
+    Assert-True 'сбой снимка — в журнале один раз, хотя текст ошибки разный' ($script:logged.Count -eq 1 -and $script:logged[0] -like '*status.json*диск занят*') ($script:logged -join ' | ')
+    Assert-True 'повтор снимка — через 2 с, а не через пульс' ($wait -gt 0 -and $wait -le 2.5) "через $wait с"
+    $script:snapshotFails = $false
+    Publish-PanelStatus @()
+    Assert-True 'записался — пульс как обычно' ((($script:lastPublishAt.AddSeconds($statusHeartbeatSeconds) - (Get-Date)).TotalSeconds) -gt 14)
+    $script:snapshotFails = $true
+    Publish-PanelStatus @()
+    Assert-True 'после починки новый сбой записан снова' ($script:logged.Count -eq 2) ($script:logged -join ' | ')
+    function global:Write-PanelCommandResult { throw 'нет места' }
+    Send-PanelCommandResult 'abcdefgh1' $true 'ok'
+    Send-PanelCommandResult 'abcdefgh2' $true 'ok'
+    Assert-True 'ответ на команду не записался — в журнале один раз' ($script:logged.Count -eq 3 -and $script:logged[2] -like '*нет места*') ($script:logged -join ' | ')
+
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
     Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)
