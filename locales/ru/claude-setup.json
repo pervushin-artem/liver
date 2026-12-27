@@ -4,6 +4,8 @@
   "claude.setup.plugin": "Ставлю плагин Telegram: через него агенты Claude получают сообщения…",
   "claude.setup.plugin_failed": "Плагин Telegram не установился. Проверьте интернет и нажмите «Подключить» ещё раз.",
   "claude.setup.no_bun": "Внимание: нет программы bun, а без неё плагин Telegram не работает. Поставьте её: https://bun.sh",
+  "claude.setup.plugin_deps": "Ставлю библиотеки плагина Telegram…",
+  "claude.setup.plugin_deps_failed": "Библиотеки плагина Telegram не поставились: плагин докачает их сам при первом запуске агента (нужен интернет).",
   "claude.setup.login_failed": "Вход не завершён. Нажмите «Подключить» ещё раз.",
   "claude.setup.done": "Готово: Claude подключён. Это окно можно закрыть.",
   "claude.setup.preparing": "Панель сейчас сама ставит Claude Code и плагин Telegram — подождите пару минут и нажмите «Подключить» ещё раз."

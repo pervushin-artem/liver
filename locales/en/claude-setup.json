@@ -4,6 +4,8 @@
   "claude.setup.plugin": "Installing the Telegram plugin: Claude agents receive messages through it…",
   "claude.setup.plugin_failed": "The Telegram plugin was not installed. Check the internet connection and press Connect again.",
   "claude.setup.no_bun": "Warning: bun is missing, and the Telegram plugin does not work without it. Install it: https://bun.sh",
+  "claude.setup.plugin_deps": "Installing the Telegram plugin libraries…",
+  "claude.setup.plugin_deps_failed": "The Telegram plugin libraries did not install: the plugin will fetch them itself when an agent first starts (needs internet).",
   "claude.setup.login_failed": "Sign-in was not finished. Press Connect again.",
   "claude.setup.done": "Done: Claude is connected. You can close this window.",
   "claude.setup.preparing": "The panel is installing Claude Code and the Telegram plugin by itself right now — wait a couple of minutes and press “Connect” again."

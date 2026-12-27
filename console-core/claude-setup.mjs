@@ -28,6 +28,16 @@ export function pluginInstalled({ env = process.env, home = homedir() } = {}) {
   try { return Object.hasOwn(JSON.parse(readFileSync(file, "utf8")).plugins ?? {}, PLUGIN); } catch { return false; }
 }
 
+/** Папка установленного плагина Telegram (installPath из списка Claude Code) или null. */
+export function pluginInstallPath({ env = process.env, home = homedir() } = {}) {
+  const file = join(env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude"), "plugins", "installed_plugins.json");
+  try {
+    const entries = JSON.parse(readFileSync(file, "utf8")).plugins?.[PLUGIN];
+    const path = Array.isArray(entries) ? entries.find((e) => e?.installPath)?.installPath : null;
+    return typeof path === "string" && path ? path : null;
+  } catch { return null; }
+}
+
 /** Официальная команда установки Claude Code (code.claude.com/docs). */
 export function claudeInstaller(platform = process.platform) {
   return platform === "win32"
@@ -43,6 +53,7 @@ const defaultRun = (program, args, options = {}) => spawnSync(program, args, { s
  */
 export function prepareClaude({
   platform = process.platform, log = console.log, t = panelTranslator(), installed = pluginInstalled, exists = existsSync, run = defaultRun,
+  pluginPath = pluginInstallPath,
 } = {}) {
   const quiet = { stdio: "ignore" };
   const claude = () => claudeProgram({ platform, home: homedir(), exists });
@@ -60,15 +71,23 @@ export function prepareClaude({
     run(claude(), ["plugin", "install", PLUGIN]);
     if (!installed()) { log(t("claude.setup.plugin_failed")); return false; }
   }
-  if (run("bun", ["--version"], quiet) !== 0) log(t("claude.setup.no_bun"));
+  if (run("bun", ["--version"], quiet) !== 0) { log(t("claude.setup.no_bun")); return true; }
+  // Библиотеки плагина (grammy, MCP) он сам качает при первом запуске канала: без сети первый
+  // агент остался бы без Telegram. Ставим сейчас — при установке, обновлении и запуске панели.
+  const dir = pluginPath();
+  if (dir && exists(dir) && !exists(join(dir, "node_modules"))) {
+    log(t("claude.setup.plugin_deps"));
+    if (run("bun", ["install", "--no-summary"], { cwd: dir, stdio: "ignore" }) !== 0) log(t("claude.setup.plugin_deps_failed"));
+  }
   return true;
 }
 
 /** Что делает кнопка «Подключить»: prepareClaude и вход. Возвращает true, если всё готово. */
 export function setupClaude({
   platform = process.platform, log = console.log, t = panelTranslator(), installed = pluginInstalled, exists = existsSync, run = defaultRun,
+  pluginPath = pluginInstallPath,
 } = {}) {
-  if (!prepareClaude({ platform, log, t, installed, exists, run })) return false;
+  if (!prepareClaude({ platform, log, t, installed, exists, run, pluginPath })) return false;
   const quiet = { stdio: "ignore" };
   const claude = () => claudeProgram({ platform, home: homedir(), exists });
   if (run(claude(), ["auth", "status"], quiet) !== 0 && run(claude(), ["auth", "login"]) !== 0) {

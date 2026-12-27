@@ -50,7 +50,7 @@ test("«Подключить» Claude: ставится только то, че�
     const state = { claude, plugin };
     const lines = [];
     const ok = fn({
-      platform: "linux", t: (key) => key, log: (line) => lines.push(line), exists: () => false, installed: () => state.plugin,
+      platform: "linux", t: (key) => key, log: (line) => lines.push(line), exists: () => false, installed: () => state.plugin, pluginPath: () => null,
       run: (program, args) => {
         if (program === "/bin/bash") { calls.push("install"); state.claude = broken !== "install"; return 0; }
         if (args[0] === "--version") return program === "bun" || state.claude ? 0 : 1;
@@ -105,6 +105,8 @@ test("папка Liver закрыта одинаково, чем бы её ни 
   assert.deepEqual(rights(ps), rights(inner));
   assert.match(ps, /\/inheritance:r/);
   assert.match(read("install/package/place.sh"), /install -d -o "\$uid" -g "\$group" -m 700 "\$base"/);
+  // Claude Code и плагин ставит сам пакет (как Windows), сбой сети установку не роняет.
+  assert.match(read("install/package/place.sh"), /"\$base\/app\/console-core\/claude-setup\.mjs" --prepare \\\s*\|\| echo/);
 });
 
 test("Windows: папка создаётся настоящим сценарием и закрыта от других", { skip: process.platform === "win32" ? false : "только Windows" }, () => withDir((dir) => {
@@ -232,4 +234,31 @@ test("Linux: всё для работы ставит сам пакет — уп�
   const depends = /^Depends: (.+)$/m.exec(control)[1].split(/,\s*/);
   for (const name of ["xdotool", "imagemagick", "libnotify-bin", "unzip", "xz-utils", "curl"]) assert.ok(depends.includes(name), name);
   assert.doesNotMatch(/^Recommends: (.+)$/m.exec(control)[1], /xdotool|imagemagick|libnotify/);
+});
+
+test("плагин Telegram: библиотеки ставятся при подготовке Claude, а не при первом запуске агента", async () => {
+  const { pluginInstallPath } = await import("../console-core/claude-setup.mjs");
+  const calls = [];
+  const lines = [];
+  const run = (program, args, options = {}) => { calls.push([program, ...args, options.cwd ?? ""].join(" ")); return 0; };
+  const base = { platform: "linux", t: (k) => k, log: (l) => lines.push(l), installed: () => true, run, pluginPath: () => "/p/telegram/0.0.7" };
+  assert.equal(prepareClaude({ ...base, exists: (p) => p === "/p/telegram/0.0.7" }), true);
+  assert.ok(calls.includes("bun install --no-summary /p/telegram/0.0.7"), calls.join("\n"));
+  calls.length = 0;
+  prepareClaude({ ...base, exists: () => true });
+  assert.ok(!calls.some((c) => c.startsWith("bun install")), "уже стоят — не ставим");
+  // Сбой — словами, но Claude готов: плагин докачает сам.
+  assert.equal(prepareClaude({ ...base, exists: (p) => p === "/p/telegram/0.0.7", run: (p, a) => (a[0] === "install" ? 1 : 0) }), true);
+  assert.equal(lines.at(-1), "claude.setup.plugin_deps_failed");
+  // installPath — из списка Claude Code.
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "plugpath-"));
+  try {
+    mkdirSync(join(home, ".claude", "plugins"), { recursive: true });
+    writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "telegram@claude-plugins-official": [{ installPath: "/x/0.0.9" }] } }));
+    assert.equal(pluginInstallPath({ env: {}, home }), "/x/0.0.9");
+    assert.equal(pluginInstallPath({ env: {}, home: join(home, "нет") }), null);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
