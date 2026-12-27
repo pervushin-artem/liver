@@ -88,6 +88,7 @@ import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchRestartHelper } from "./restart-launch.mjs";
 import { openRestartLog } from "./restart.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
+import { maskSecrets } from "../console-core/agent-status.mjs";
 import { moveHold, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
@@ -360,9 +361,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   logError = null } = {}) {
   if (!secret) throw new Error("panel secret is required");
   // Сбои обработчиков — в server.log каталога консоли (открывается при первом сбое): stdout и
-  // stderr сервера никуда не ведут (open.mjs).
+  // stderr сервера никуда не ведут (open.mjs). Токены и ключи в тексте ошибки — замаскированы.
   let serverLog = null;
-  const failed = logError ?? ((where, text) => (serverLog ??= openRestartLog(join(consoleHome(env), "server.log")))(where, text));
+  const failed = (where, text) => (logError ?? (serverLog ??= openRestartLog(join(consoleHome(env), "server.log"))))(where, maskSecrets(text));
   // Страница и все словари — той же версии, что и этот сервер (build-stamp.mjs).
   const assets = readAssets(publicDir);
   for (const { id } of availableLanguages()) loadMessages(id);

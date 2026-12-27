@@ -1327,7 +1327,8 @@ test("сбой обработчика: ошибка кода — 500 общим�
     const s = await login(port);
     assert.equal((await s.get("/api/terminals")).status, 500);
     assert.match(readFileSync(join(env.AGENT_CONSOLE_HOME, "server.log"), "utf8"), /GET \/api\/terminals: TypeError: снова/);
-  }, { terminals: { supported: true, list: async () => { throw new TypeError("снова"); }, close() {} } });
+    assert.doesNotMatch(readFileSync(join(env.AGENT_CONSOLE_HOME, "server.log"), "utf8"), /1234567890:A{35}/, "токен в тексте ошибки замаскирован");
+  }, { terminals: { supported: true, list: async () => { throw new TypeError(`снова, токен 1234567890:${"A".repeat(35)}`); }, close() {} } });
 });
 
 /** Читает поток консоли до n строк JSON. */
