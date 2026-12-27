@@ -39,7 +39,12 @@
   "models.server.error.local_disabled": "Models on this computer are turned off in the panel settings.",
   "models.server.error.probe_busy": "The model is already answering a test question — please wait.",
   "models.install.step.acceleration": "Downloading CUDA acceleration…",
-  "models.install.error.no_acceleration": "CUDA acceleration does not fit this computer: it needs an NVIDIA graphics card with driver 550 or newer.",
+  "models.install.error.no_acceleration": "CUDA acceleration does not fit this computer. It works only with an NVIDIA graphics card and its driver version 550 or newer, and on Linux also needs a recent system (glibc 2.39 or newer, for example Ubuntu 24.04 or newer). The model keeps working as before.",
+  "models.install.error.no_acceleration_driver_unknown": "CUDA acceleration cannot be turned on: the NVIDIA graphics driver version could not be detected. Install NVIDIA driver 550 or newer (nvidia.com or the NVIDIA App) and refresh the page.",
+  "models.install.error.no_acceleration_driver_too_old": "CUDA acceleration cannot be turned on: the NVIDIA graphics driver is too old. Version 550 or newer is needed — update the driver from nvidia.com or in the NVIDIA App and refresh the page.",
+  "models.install.error.no_acceleration_gpu_too_old": "CUDA acceleration cannot be turned on: this NVIDIA graphics card is too old for current CUDA builds (GeForce GTX 750 or newer is needed). The model already runs on the graphics card through Vulkan.",
+  "models.install.error.no_acceleration_glibc_too_old": "CUDA acceleration cannot be turned on: this Linux system is too old for the CUDA build — it needs glibc 2.39 or newer (for example, Ubuntu 24.04 or newer). The model already runs on the graphics card through Vulkan.",
+  "models.install.step.remove": "Removing…",
   "models.install.error.acceleration_needs_gpu": "Acceleration is turned on once the model is installed and runs on the graphics card (Vulkan).",
   "models.install.error.acceleration_busy": "The CUDA files are still in use by the model server — turn it off and try again.",
   "models.server.error.cuda_device_missing": "The CUDA engine does not see the NVIDIA graphics card — the model runs on Vulkan."

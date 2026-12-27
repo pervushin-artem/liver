@@ -121,6 +121,9 @@ export function startFakeLlama({ apiKey, port = 0, script = () => ({ text: "ok" 
 // FAKE_LLAMA_OOM      упасть сразу со строкой нехватки видеопамяти
 // FAKE_LLAMA_CUDA     из папки с «cuda» в имени --list-devices называет CUDA0 (сборка CUDA)
 // FAKE_LLAMA_CUDA_CRASH  с --device CUDA0 упасть сразу (драйвер старше runtime CUDA)
+// FAKE_LLAMA_CUDA_FAIL   с --device CUDA0: oom — нехватка видеопамяти, port_busy — порт занят,
+//                        hang — не открыть порт никогда (зависла загрузка)
+// FAKE_LLAMA_CUDA_CRASH_MS  с --device CUDA0 упасть через столько после «готов»
 // FAKE_LLAMA_SLEEP_MS «уснуть» через столько (строка журнала), FAKE_LLAMA_WAKE_MS — проснуться
 // FAKE_LLAMA_SCRIPT   JSON-массив ответов по номеру запроса (как у script; кончился — «ok») или
 //                     объект { "<слово из сообщения>": [ответы по шагам хода] }: шаг — сколько
@@ -154,6 +157,16 @@ if (await asMain()) {
     process.stderr.write("ggml_cuda_init: failed to initialize CUDA: CUDA driver version is insufficient for CUDA runtime version\n");
     process.exit(1);
   }
+  const onCuda = argv.includes("CUDA0");
+  if (onCuda && env.FAKE_LLAMA_CUDA_FAIL === "oom") {
+    process.stderr.write("ggml_backend_cuda_buffer_type_alloc_buffer: allocating 6000.00 MiB on device 0: cudaMalloc failed: out of memory\n");
+    process.exit(1);
+  }
+  if (onCuda && env.FAKE_LLAMA_CUDA_FAIL === "port_busy") {
+    process.stderr.write("main: couldn't bind HTTP server socket, hostname: 127.0.0.1\n");
+    process.exit(1);
+  }
+  if (onCuda && env.FAKE_LLAMA_CUDA_FAIL === "hang") await new Promise(() => setInterval(() => {}, 60_000));
   if (env.FAKE_LLAMA_OOM) {
     process.stderr.write("ggml_vulkan: Device memory allocation of size 6000000000 failed.\nggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n");
     process.exit(1);
@@ -175,6 +188,7 @@ if (await asMain()) {
   };
   const server = await startFakeLlama({ apiKey: key, port: Number(arg("--port")), script });
   process.stderr.write(`main: model loaded\nmain: server is listening on http://127.0.0.1:${server.port}\n`);
+  if (onCuda && env.FAKE_LLAMA_CUDA_CRASH_MS) setTimeout(() => { process.stderr.write("CUDA error: an illegal memory access was encountered\n"); process.exit(1); }, Number(env.FAKE_LLAMA_CUDA_CRASH_MS));
   if (env.FAKE_LLAMA_CRASH_MS) setTimeout(() => { process.stderr.write("fake: crash\n"); process.exit(1); }, Number(env.FAKE_LLAMA_CRASH_MS));
   if (env.FAKE_LLAMA_SLEEP_MS) {
     setTimeout(() => process.stderr.write("srv  handle_sleep: server is entering sleeping state\n"), Number(env.FAKE_LLAMA_SLEEP_MS));

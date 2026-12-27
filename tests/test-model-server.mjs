@@ -413,6 +413,110 @@ test("ускорение CUDA: работает — CUDA0; не видит ус�
   assert.equal(d4.status().fallback, null);
 });
 
+test("ускорение CUDA: откат только по причинам CUDA — падения после «готов», нехватка видеопамяти; не занятый порт и не файл модели", { timeout: 120_000 }, async (t) => {
+  const cudaRuns = (s) => s.record().map((r) => (/CUDA0/.test(r.argv.join(" ")) ? "cuda" : "vulkan"));
+  // Падает уже после «готов» — три раза за окно, и дальше Vulkan с тем же предупреждением (раньше — выдержка на CUDA без конца).
+  const flaky = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1", FAKE_LLAMA_CUDA_CRASH_MS: "300" } });
+  addEngine(flaky, "cuda");
+  flaky.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });
+  const d1 = await daemon(flaky);
+  await until(() => d1.status().fallback && d1.status().state === "ready", { timeoutMs: 30_000, what: "Vulkan после трёх падений CUDA" });
+  assert.deepEqual(cudaRuns(flaky), ["cuda", "cuda", "cuda", "vulkan"]);
+  assert.deepEqual([d1.status().fallback.kind, d1.status().fallback.crashes, d1.status().engine.backend], ["cuda_failed", 3, "vulkan"]);
+  await d1.stop();
+
+  // Занятый порт — не CUDA: повтор на CUDA с новым портом, отката нет.
+  const busy = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1", FAKE_LLAMA_CUDA_FAIL: "port_busy" } });
+  addEngine(busy, "cuda");
+  busy.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });
+  const d2 = await daemon(busy);
+  await until(() => busy.record().length >= 2, { what: "два запуска" });
+  assert.deepEqual([d2.status().fallback, d2.status().lastError.kind, [...new Set(cudaRuns(busy))]], [null, "port_busy", ["cuda"]]);
+  await d2.stop();
+
+  // Файла модели нет — та же ошибка была бы и на Vulkan: не откат, а «сбой» с причиной.
+  const nomodel = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1" } });
+  addEngine(nomodel, "cuda");
+  nomodel.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan", model: "missing-Q4.gguf" });
+  const d3 = await daemon(nomodel);
+  await until(() => d3.status().state === "failed", { what: "сбой" });
+  assert.deepEqual([d3.status().fallback, d3.status().lastError.kind], [null, "model_missing"]);
+  await d3.stop();
+
+  // Нехватка видеопамяти — откат, но временный: следующий запуск демона снова пробует CUDA.
+  const oom = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1", FAKE_LLAMA_CUDA_FAIL: "oom" } });
+  addEngine(oom, "cuda");
+  oom.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });
+  const d4 = await daemon(oom);
+  await until(() => d4.status().state === "ready", { what: "Vulkan после нехватки памяти" });
+  assert.equal(d4.status().fallback.kind, "out_of_memory");
+  await d4.stop();
+  const d5 = await daemon(oom);
+  await until(() => d5.status().state === "ready", { what: "снова Vulkan" });
+  assert.deepEqual(cudaRuns(oom), ["cuda", "vulkan", "cuda", "vulkan"], "CUDA пробуется на каждом запуске демона");
+  await d5.stop();
+});
+
+test("ускорение CUDA: зависла при загрузке — откат записан, следующий запуск демона ждёт CUDA недолго; смена настройки снимает запись", { timeout: 120_000 }, async (t) => {
+  const s = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1", FAKE_LLAMA_CUDA_FAIL: "hang" } });
+  addEngine(s, "cuda");
+  s.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });
+  const note = join(s.env.AGENT_CONSOLE_HOME, "model-server", "cuda-fallback.json");
+  const d1 = await daemon(s, { engineOptions: { loadTimeoutMs: 1_500 } });
+  await until(() => d1.status().state === "ready", { what: "Vulkan после зависшей CUDA" });
+  assert.equal(d1.status().fallback.kind, "load_timeout");
+  const saved = JSON.parse(readFileSync(note, "utf8"));
+  assert.deepEqual([saved.kind, saved.engine, saved.fallbackEngine, typeof saved.at], ["load_timeout", "b1-cuda", "b1-vulkan", "string"]);
+  await d1.stop();
+  // Новый демон: общий срок загрузки — 2 минуты, но CUDA этой настройки уже висла — ждём её секунду.
+  const started = Date.now();
+  const d2 = await runDaemon({ env: s.env, hardware: HW, onExitHook: false, cudaRetryLoadTimeoutMs: 1_000,
+    engineOptions: { backoffMs: [100], pollMs: 50, healthMs: 200, memoryMs: 60_000, loadTimeoutMs: 120_000 } });
+  s.handles.push(d2);
+  await until(() => d2.status().state === "ready", { timeoutMs: 30_000, what: "Vulkan без двухминутного ожидания" });
+  assert.ok(Date.now() - started < 30_000);
+  assert.equal(d2.status().fallback.kind, "load_timeout");
+  // Владелец сменил настройку — CUDA пробуется снова, со всем сроком, запись снята.
+  s.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan", threads: 2 });
+  await controlRequest(s.env, "reload");
+  assert.equal(existsSync(note), false, "смена настройки снимает запись об откате");
+  assert.equal(d2.status().fallback, null);
+  await d2.stop();
+});
+
+test("ускорение CUDA: «устройство не найдено» не запоминается — после reload CUDA пробуется с новой пробой устройств", { timeout: 60_000 }, async (t) => {
+  const s = setup(t);
+  addEngine(s, "cuda");
+  s.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });
+  const d = await daemon(s);
+  await until(() => d.status().state === "ready", { what: "Vulkan" });
+  assert.equal(d.status().fallback.kind, "cuda_device_missing");
+  // Драйвер догрузился: сборка CUDA теперь видит видеокарту.
+  s.env.FAKE_LLAMA_CUDA = "1";
+  s.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan", threads: 2 });
+  await controlRequest(s.env, "reload");
+  await until(() => d.status().state === "ready" && d.status().engine?.backend === "cuda", { what: "CUDA после reload" });
+  assert.equal(d.status().fallback, null);
+  assert.match(s.record().at(-1).argv.join(" "), /--device CUDA0/);
+});
+
+test("проверка движка: полный sha — при установке и когда сменились размер или время файла, иначе по отметкам", async (t) => {
+  const s = setup(t);
+  let hashes = 0;
+  const counting = async (path) => { hashes++; return sha(readFileSync(path)); };
+  const first = await verifyEngine(s.engineDir, { hash: counting });
+  assert.deepEqual([first.hashed, hashes], [true, 2], "отметки ещё нет — хеш каждого файла");
+  assert.ok(JSON.parse(readFileSync(join(s.engineDir, "installed.json"), "utf8")).stats["ggml.dll"], "отметки записаны");
+  hashes = 0;
+  assert.equal((await verifyEngine(s.engineDir, { hash: counting })).hashed, false);
+  assert.equal(hashes, 0, "перезапуск: файлы те же по размеру и времени — без хеша");
+  // Файл переписан (тот же размер, другое время) — хеш, подмена видна.
+  await sleep(20);
+  writeFileSync(join(s.engineDir, "ggml.dll"), "planted");
+  assert.equal((await verifyEngine(s.engineDir, { hash: counting }).catch((e) => e)).kind, "engine_sha_mismatch");
+  assert.equal(hashes, 1, "хешируется только изменившийся файл");
+});
+
 test("сон и пробуждение модели видны в здоровье", { timeout: 60_000 }, async (t) => {
   const s = setup(t, { extraEnv: { FAKE_LLAMA_SLEEP_MS: "600", FAKE_LLAMA_WAKE_MS: "1800" } });
   s.writeConfig({ device: "Vulkan0", sleepIdleSeconds: 60 });

@@ -377,7 +377,7 @@ test("ускорение CUDA: оба архива проверены и рас�
   } finally { await w.cleanup(); }
 });
 
-test("ускорение CUDA: проба не видит CUDA — папка стёрта, модель на Vulkan; не NVIDIA или модель на процессоре — не предлагается; обрыв — скачанное остаётся", async () => {
+test("ускорение CUDA: проба не видит CUDA — папка стёрта, модель на Vulkan; не NVIDIA или модель на процессоре — не предлагается; обрыв — папки нет, .part остаётся", async () => {
   const w = await world();
   try {
     const hw = machine({ gpu: nvidia(16) });
@@ -387,14 +387,20 @@ test("ускорение CUDA: проба не видит CUDA — папка с
     assert.ok(!existsSync(join(enginesRoot(w.env), "b13368-cuda")), "0,7 ГБ, которые не запустятся, не остаются");
     assert.deepEqual([readConfig(w.env).engine, readConfig(w.env).fallbackEngine], ["b13368-vulkan", null], "настройка не тронута");
     await assert.rejects(installAcceleration(w.opts({ hardware: hw, freeBytes: () => GiB })), (e) => e.code === "no_space");
-    // Обрыв посреди cudart — не откат и не стирание: следующая попытка докачивает.
+    // Обрыв посреди cudart — не откат: недораспакованной папки (до гигабайта) нет, .part остаётся,
+    // следующая попытка докачивает с места обрыва.
     w.net.drop["cudart.tar.gz"] = 100;
-    await installAcceleration(w.opts({ hardware: hw, retries: 0 })).catch(() => {});
+    await assert.rejects(installAcceleration(w.opts({ hardware: hw, retries: 0 })), (e) => e.code === "download_failed");
+    assert.ok(!existsSync(join(enginesRoot(w.env), "b13368-cuda")), "половина сборки не остаётся");
+    const part = join(enginesRoot(w.env), "downloads", "cudart.tar.gz.part");
+    assert.ok(existsSync(part) && statSync(part).size === 100, ".part — для докачки");
+    assert.equal(readConfig(w.env).engine, "b13368-vulkan");
     await installAcceleration(w.opts({ hardware: hw }));
+    assert.equal(w.net.calls.filter((c) => c.path === "/gh/cudart.tar.gz").at(-1).range, "bytes=100-");
     assert.equal(readConfig(w.env).engine, "b13368-cuda");
 
     // AMD — нет ускорения; модель на процессоре (видеокарта мала) — тоже.
-    await assert.rejects(installAcceleration(w.opts()), (e) => e.code === "no_acceleration");
+    await assert.rejects(installAcceleration(w.opts()), (e) => e.code === "no_acceleration" && e.key === "models.install.error.no_acceleration");
     const w2 = await world();
     try {
       const small = machine({ gpu: nvidia(1) }); // 1 ГБ видеопамяти: модель (+1 ГБ на прочее) — на процессоре
@@ -403,6 +409,97 @@ test("ускорение CUDA: проба не видит CUDA — папка с
       assert.equal(accelerationView({ env: w2.env, catalog: w2.catalog, rec: recommend(small, w2.catalog) }), null);
       await assert.rejects(installAcceleration(w2.opts({ hardware: small })), (e) => e.code === "acceleration_needs_gpu");
     } finally { await w2.cleanup(); }
+  } finally { await w.cleanup(); }
+});
+
+/** Тот же каталог на другой сборке llama.cpp (обновление панели) и проба, называющая её. */
+function bumped(w, build) {
+  const catalog = JSON.parse(JSON.stringify(w.catalog));
+  catalog.engine.build = build;
+  const probe = async (x) => ({ ...(await w.probe(x)), version: `version: 1.2.0-dev (build ${build.slice(1)}, commit 0000000)` });
+  return { catalog, probe };
+}
+
+test("ускорение CUDA после обновления llama.cpp: прежнее видно и убирается; переустановка ставит CUDA новой сборки, прежняя папка стёрта; не встала — снята с причиной", async () => {
+  const w = await world();
+  try {
+    const hw = machine({ gpu: nvidia(16) });
+    await installLocalModel(w.opts({ model: "big", enable: true, hardware: hw }));
+    await installAcceleration(w.opts({ hardware: hw }));
+    const root = enginesRoot(w.env);
+    // Панель обновилась: в каталоге b13400, на диске и в настройке — b13368.
+    const next = bumped(w, "b13400");
+    const rec = recommend(hw, next.catalog);
+    const view = accelerationView({ env: w.env, catalog: next.catalog, rec });
+    assert.equal(view.state, "active", "ускорение прежней сборки видно (раньше — пропадало)");
+    assert.ok(view.installedBytes > 0 && view.downloadBytes > 0, "размер прежней и сколько скачать под новую");
+    // Переустановка на новой сборке: Vulkan b13400 и CUDA b13400, b13368-cuda стёрта.
+    const steps = new Set();
+    const result = await installLocalModel(w.opts({ model: "big", enable: true, hardware: hw, catalog: next.catalog, probe: next.probe, onProgress: (p) => steps.add(p.step) }));
+    assert.ok(steps.has("acceleration"));
+    assert.deepEqual([result.engine, result.acceleration, result.accelerationDropped], ["b13400-vulkan", "b13400-cuda", null]);
+    assert.deepEqual([readConfig(w.env).engine, readConfig(w.env).fallbackEngine], ["b13400-cuda", "b13400-vulkan"]);
+    assert.ok(!existsSync(join(root, "b13368-cuda")), "папка CUDA прежней сборки не остаётся сиротой");
+    assert.equal(readEngineMarker(join(root, "b13400-cuda")).build, "b13400");
+    // Убрать со «старым» каталогом (панель откатили): ускорение узнаётся по настройке.
+    await removeLocalModel({ env: w.env, catalog: w.catalog, what: "acceleration", server: w.fakeServer });
+    assert.deepEqual([readConfig(w.env).engine, readConfig(w.env).fallbackEngine], ["b13400-vulkan", null]);
+    assert.ok(!existsSync(join(root, "b13400-cuda")));
+
+    // Снова ускорение и новая сборка, но CUDA на ней не видит видеокарту — снята с причиной, модель на Vulkan.
+    await installAcceleration(w.opts({ hardware: hw, catalog: next.catalog, probe: next.probe }));
+    const third = bumped(w, "b13500");
+    const blind = async (x) => ({ ...(await third.probe(x)), ...(x.backend === "cuda" ? { devices: "Available devices:" } : {}) });
+    const dropped = await installLocalModel(w.opts({ model: "big", enable: true, hardware: hw, catalog: third.catalog, probe: blind }));
+    assert.deepEqual([dropped.acceleration, dropped.accelerationDropped.code, dropped.accelerationDropped.key], [null, "no_device", "models.install.error.no_device"]);
+    assert.deepEqual([readConfig(w.env).engine, readConfig(w.env).fallbackEngine], ["b13500-vulkan", null]);
+    assert.deepEqual(readdirSync(root).filter((n) => n.endsWith("-cuda")), [], "ни новой, ни прежней CUDA");
+  } finally { await w.cleanup(); }
+});
+
+test("ускорение CUDA: стоит сборка другой линии CUDA — место проверяется и размер скачивания виден; отмена — без половины папки", async () => {
+  const w = await world();
+  try {
+    const hw = machine({ gpu: nvidia(16) });
+    await installLocalModel(w.opts({ model: "big", enable: true, hardware: hw }));
+    await installAcceleration(w.opts({ hardware: hw }));
+    const dir = join(enginesRoot(w.env), "b13368-cuda");
+    // Как будто стоит CUDA 12 (драйвер обновили — теперь подходит 13).
+    const marker = JSON.parse(readFileSync(join(dir, "installed.json"), "utf8"));
+    writeFileSync(join(dir, "installed.json"), JSON.stringify({ ...marker, variant: "cuda-12" }));
+    const rec = recommend(hw, w.catalog);
+    const view = accelerationView({ env: w.env, catalog: w.catalog, rec });
+    assert.deepEqual([view.state, view.cuda, view.downloadBytes], ["active", "12", rec.acceleration.downloadBytes]);
+    await assert.rejects(installAcceleration(w.opts({ hardware: hw, freeBytes: () => GiB })), (e) => e.code === "no_space", "место проверено (раньше пропускалось)");
+
+    // Отмена посреди сборки CUDA: папки нет, .part остался, настройка — какой была.
+    w.net.slow["cudart.tar.gz"] = true;
+    const abort = new AbortController();
+    const run = installAcceleration(w.opts({ hardware: hw, signal: abort.signal, onProgress: (p) => { if (p.file === "cudart.tar.gz" && p.done > 0) abort.abort(); } }));
+    await assert.rejects(run, (e) => e.code === "cancelled");
+    assert.ok(!existsSync(dir), "недораспакованная CUDA стёрта");
+    assert.ok(existsSync(join(enginesRoot(w.env), "downloads", "cudart.tar.gz.part")));
+    assert.ok(!existsSync(join(enginesRoot(w.env), "downloads", "cuda.tar.gz")), "целый архив без папки не лежит");
+  } finally { await w.cleanup(); }
+});
+
+test("ускорение CUDA не подходит видеокарте NVIDIA — причина словами: драйвер, старая видеокарта, старая система", async () => {
+  const w = await world();
+  try {
+    const old = machine({ gpu: { ...nvidia(16), driver: "545.10" } });
+    await installLocalModel(w.opts({ model: "big", enable: true, hardware: old }));
+    const rec = recommend(old, w.catalog);
+    assert.deepEqual([rec.acceleration, rec.accelerationReason], [null, "driver_too_old"]);
+    assert.deepEqual(accelerationView({ env: w.env, catalog: w.catalog, rec }), { cuda: null, state: "unavailable", downloadBytes: 0, diskBytes: 0, installedBytes: 0, reason: "driver_too_old" });
+    const error = await installAcceleration(w.opts({ hardware: old })).catch((e) => e);
+    assert.deepEqual([error.code, error.key], ["no_acceleration", "models.install.error.no_acceleration_driver_too_old"]);
+    const glibc = machine({ gpu: nvidia(16), libc: { family: "glibc", version: "2.36" } });
+    assert.equal((await installAcceleration(w.opts({ hardware: glibc })).catch((e) => e)).key, "models.install.error.no_acceleration_glibc_too_old");
+    // Отметка установки несёт размер и время каждого файла: перезапуск сверяет без полного sha.
+    const vulkan = join(enginesRoot(w.env), "b13368-vulkan");
+    let hashes = 0;
+    const checked = await verifyEngine(vulkan, { hash: async () => { hashes++; return ""; } });
+    assert.deepEqual([checked.hashed, hashes], [false, 0]);
   } finally { await w.cleanup(); }
 });
 
@@ -714,5 +811,59 @@ test("веб-панель: ускорение CUDA — вид, включени�
     assert.equal((await call("GET", "/api/local-models", { headers })).json.job.step, "done");
     assert.equal((await call("POST", "/api/local-models/acceleration", { headers, body: { enabled: false } })).status, 200);
     assert.deepEqual(calls.at(-1), { remove: "acceleration" });
+  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("веб-панель: замок одного хода — ставится до ожидания железа (второй запрос — 409) и держится, пока убирается ускорение", async () => {
+  const { startServer } = await import("../web-panel/server.mjs");
+  const { launchAuthorization } = await import("../web-panel/auth.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ac-local-lock-"));
+  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), USERPROFILE: root, HOME: root };
+  mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
+  const catalog = readCatalog();
+  const hw = machine({ platform: "win32", gpu: nvidia(16) });
+  const calls = [];
+  let hardwareReady;
+  const hardwareGate = new Promise((ok) => { hardwareReady = ok; });
+  let removed;
+  const localModels = {
+    catalog: () => catalog, recommend, detect: async () => { await hardwareGate; return hw; }, external: () => [],
+    status: () => ({ engines: [], models: [], config: null }), server: () => ({ enabled: true, running: false }), needs: () => null,
+    acceleration: () => null,
+    install: async () => { calls.push("install"); return { model: "x" }; },
+    accelerate: async () => { calls.push("accelerate"); return { backend: "cuda" }; },
+    remove: (o) => new Promise((ok) => { calls.push(`remove ${o.what}`); removed = ok; }),
+    disable: async () => {},
+  };
+  const secret = "local-models-lock-secret-123456";
+  const { server, port } = await startServer({ env, port: 0, secret, localModels });
+  const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
+  }).then(async (res) => ({ status: res.status, headers: res.headers, json: await res.json().catch(() => null) }));
+  try {
+    const issued = await call("POST", "/api/launch-code", { headers: { Authorization: launchAuthorization(secret).header } });
+    const url = new URL(issued.json.url);
+    const res = await call("GET", url.pathname + url.search);
+    const headers = { Cookie: res.headers.get("set-cookie").split(";")[0], "X-CSRF-Token": /#k=([A-Za-z0-9_-]+)$/.exec(res.headers.get("location"))[1], Origin: `http://127.0.0.1:${port}` };
+    // Первый ждёт железо — второй и третий в это окно получают 409, а не второй ход.
+    const first = call("POST", "/api/local-models/acceleration", { headers, body: { enabled: true } });
+    await new Promise((ok) => setTimeout(ok, 100));
+    const model = catalog.models.find((m) => m.role === "default").id;
+    assert.equal((await call("POST", "/api/local-models/acceleration", { headers, body: { enabled: true } })).status, 409);
+    assert.equal((await call("POST", "/api/local-models/install", { headers, body: { model } })).status, 409);
+    hardwareReady();
+    assert.equal((await first).status, 200);
+    await new Promise((ok) => setTimeout(ok, 50));
+    assert.deepEqual(calls, ["accelerate"]);
+    // Убирается ускорение (сервер моделей перечитывает настройку, файлы стираются) — установка ждёт.
+    const removing = call("POST", "/api/local-models/acceleration", { headers, body: { enabled: false } });
+    await new Promise((ok) => setTimeout(ok, 100));
+    assert.equal((await call("POST", "/api/local-models/install", { headers, body: { model } })).status, 409);
+    assert.equal((await call("POST", "/api/local-models/acceleration", { headers, body: { enabled: true } })).status, 409);
+    assert.equal((await call("POST", "/api/local-models/remove", { headers, body: { what: "engine" } })).status, 409);
+    removed();
+    assert.equal((await removing).status, 200);
+    assert.equal((await call("POST", "/api/local-models/install", { headers, body: { model } })).status, 200, "после — замок снят");
+    assert.deepEqual(calls, ["accelerate", "remove acceleration", "install"]);
   } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 });

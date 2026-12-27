@@ -79,5 +79,6 @@
   "local.accel.remove": "Remove acceleration ({size})",
   "local.accel.remove_confirm": "Remove CUDA acceleration? The model goes back to Vulkan and the CUDA files ({size}) are deleted.",
   "local.accel.failed": "Acceleration was not turned on — the model runs on Vulkan as before.",
-  "local.accel.retry": "Try again"
+  "local.accel.retry": "Try again",
+  "local.accel.dropped": "CUDA acceleration was turned off: {why} The model runs on Vulkan; you can turn acceleration on again here."
 }

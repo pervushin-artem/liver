@@ -2253,7 +2253,7 @@ function localServerCode(server, enabled = server?.enabled) {
 function localErrorKind(kind) {
   if (!kind) return "";
   if (kind === "out_of_memory") return t("local.error_kind.memory");
-  if (/^engine/.test(kind)) return t("local.error_kind.engine");
+  if (/^(engine|cuda)/.test(kind)) return t("local.error_kind.engine");
   if (/^model/.test(kind)) return t("local.error_kind.model");
   return t("local.error_kind.other");
 }
@@ -2294,8 +2294,15 @@ async function localModelsCard() {
   // предложение с размером, включено (и откат на Vulkan, если CUDA не запустилась), скачано, но не в работе.
   const accelBlock = (accel, status) => {
     if (!accel) return null;
+    // Видеокарта NVIDIA, но CUDA не подходит: причина словами (драйвер, старая видеокарта, система).
+    if (accel.state === "unavailable") {
+      return h("div", { class: "lm-accel", "data-accel": "unavailable" }, h("h3", {}, t("local.accel.title")),
+        h("p", { class: "muted" }, t(accel.reason ? `models.install.error.no_acceleration_${accel.reason}` : "models.install.error.no_acceleration")));
+    }
     const cuda = accel.cuda ?? "";
     const size = sizeText(accel.installedBytes);
+    // Стоит не та сборка (прежняя llama.cpp, другая линия CUDA) — «Включить» скачает новую: размер виден.
+    const download = accel.downloadBytes > 0;
     return h("div", { class: "lm-accel", "data-accel": accel.state },
       h("h3", {}, t("local.accel.title")),
       accel.state === "none" ? h("p", {}, t("local.accel.offer", { cuda, download: sizeText(accel.downloadBytes), need: sizeText(accel.diskBytes) })) : null,
@@ -2304,7 +2311,7 @@ async function localModelsCard() {
       accel.state === "idle" ? h("p", {}, t("local.accel.idle", { cuda })) : null,
       h("div", { class: "actions" },
         accel.state !== "active" ? h("button", { type: "button", class: accel.state === "none" ? "primary" : "", "data-act": "accel-on", onclick: accelerate },
-          accel.state === "none" ? t("local.accel.install", { size: sizeText(accel.downloadBytes) }) : t("local.accel.enable")) : null,
+          download ? t("local.accel.install", { size: sizeText(accel.downloadBytes) }) : t("local.accel.enable")) : null,
         accel.state !== "none" ? h("button", { type: "button", class: "ghost", "data-act": "accel-off", onclick: (e) => {
           if (!confirm(t("local.accel.remove_confirm", { size }))) return;
           call("/api/local-models/acceleration", { enabled: false }, e.currentTarget);
@@ -2357,6 +2364,8 @@ async function localModelsCard() {
       const model = byId(job.model);
       parts.push(h("div", { class: "callout danger", role: "alert" }, h("strong", {}, t("local.failed")), job.error),
         model ? h("div", { class: "actions" }, h("button", { type: "button", class: "primary", "data-act": "retry", onclick: install(model, model.role === "use_anyway") }, t("local.retry"))) : null);
+    } else if (job?.step === "done" && job.result?.accelerationDropped) {
+      parts.push(h("p", { class: "callout", "data-warn": "accel-dropped" }, t("local.accel.dropped", { why: job.result.accelerationDropped.text ?? "" })));
     } else if (job?.step === "cancelled") {
       parts.push(h("p", { class: "callout" }, t("models.install.step.cancelled")));
     }

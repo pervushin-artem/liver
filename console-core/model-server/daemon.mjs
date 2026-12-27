@@ -12,9 +12,13 @@
 // на своём порту, перед облаком. Ключ DeepSeek читает только демон (openDeepseekKeyAsync) и держит
 // в памяти; агент на DeepSeek получает свой ключ шлюза, как агент на локальной модели, и только
 // с согласием владельца на этого агента. Ускорение CUDA: в настройке engine — сборка CUDA и
-// fallbackEngine — Vulkan; CUDA не дошла до «готов» (файлы не сошлись, движок не видит устройство
-// CUDA, упал или не ответил при загрузке) — демон сам запускает fallbackEngine и показывает в
-// здоровье fallback (откуда и почему). Следующая смена настройки (reload) пробует CUDA снова. Расход — в spend.json (токены и оценка в долларах за
+// fallbackEngine — Vulkan. Откат на fallbackEngine (в здоровье fallback: откуда, почему, когда) —
+// только по причинам самой CUDA (CUDA_FALLBACK_KINDS): файлы сборки не сошлись, движок не видит
+// устройство CUDA, вышел или не ответил при загрузке, нехватка видеопамяти; или CUDA падает уже
+// после «готов» CUDA_CRASH_LIMIT раз за CUDA_CRASH_WINDOW_MS. Занятый порт и ошибки файла модели —
+// не откат (на Vulkan было бы то же). Откат записан в cuda-fallback.json: CUDA зависла при загрузке —
+// следующий запуск демона ждёт её не LOAD_TIMEOUT_MS, а CUDA_RETRY_LOAD_TIMEOUT_MS; смена настройки
+// (reload) и удачный запуск CUDA запись снимают. Расход — в spend.json (токены и оценка в долларах за
 // сутки, по агентам), предел расходов агента в день — отказ шлюза до запроса в облако. Демон
 // работает, если включено хоть одно: локальные модели или DeepSeek.
 
@@ -38,7 +42,7 @@ import { securePrivateRoots } from "../private-dirs.mjs";
 import { pidAlive, touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
-  BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
+  BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, cudaFallbackFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
   enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
   newControlPipe, tokenFile, verifyEngine, PROBE_TIMEOUT_MS, engineLibraryEnv,
 } from "./index.mjs";
@@ -50,6 +54,21 @@ const LOG_MAX_BYTES = 1024 * 1024;
 const MAX_CONTROL_BODY = 64 * 1024;
 // Что в настройке меняет командную строку движка — после reload движок перезапускается.
 const ENGINE_FIELDS = ["engine", "fallbackEngine", "model", "modelSha256", "modelsDir", "template", "contextSize", "parallel", "threads", "device", "sleepIdleSeconds", "cacheRamMiB"];
+// Откат CUDA → Vulkan: какие сбои — от самой CUDA. Нет здесь port_busy, model_* и bad_arguments:
+// с Vulkan было бы то же, а откат спрятал бы настоящую причину.
+export const CUDA_FALLBACK_KINDS = Object.freeze([
+  "engine_exited", "engine_spawn_failed", "load_timeout", "unhealthy", "cuda_failed", "cuda_device_missing", "out_of_memory",
+  "engine_missing", "engine_marker", "engine_file_missing", "engine_sha_mismatch",
+]);
+// Зависла при загрузке — в следующий раз ждать её недолго. Нехватка видеопамяти бывает временной
+// (её заняла игра) — следующий запуск демона пробует CUDA как обычно.
+export const CUDA_HANG_KINDS = Object.freeze(["load_timeout", "unhealthy"]);
+export const CUDA_RETRY_LOAD_TIMEOUT_MS = 2 * 60_000;
+export const CUDA_CRASH_LIMIT = 3;
+export const CUDA_CRASH_WINDOW_MS = 10 * 60_000;
+export const CUDA_FALLBACK_KEEP_MS = 7 * 24 * 3600_000; // старше — не верим: драйвер могли обновить
+/** Отпечаток настройки запуска: сменилась — запись об откате CUDA не про неё. */
+export const engineConfigKey = (c) => createHash("sha256").update(JSON.stringify(ENGINE_FIELDS.map((f) => c?.[f] ?? null))).digest("hex").slice(0, 16);
 
 const readJson = (path, fallback) => { try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; } };
 const digest = (value) => createHash("sha256").update(String(value)).digest();
@@ -186,6 +205,7 @@ function reapLeftovers(env, log) {
 export async function runDaemon({
   env = process.env, hardware = null, detect = detectHardware, engineRunner = env.AGENT_CONSOLE_MODEL_ENGINE_RUNNER,
   engineOptions = {}, onExitHook = true, deepseekKey = () => openDeepseekKeyAsync({ env }),
+  cudaRetryLoadTimeoutMs = CUDA_RETRY_LOAD_TIMEOUT_MS, cudaCrashLimit = CUDA_CRASH_LIMIT, cudaCrashWindowMs = CUDA_CRASH_WINDOW_MS,
   // Канал управления: на Windows — именованная труба (index.mjs, «канал управления»).
   controlPipe = process.platform === "win32",
 } = {}) {
@@ -249,20 +269,34 @@ export async function runDaemon({
 
   // --- железо и движок ---------------------------------------------------------------------
   let hw = hardware;
-  let devices = new Map(); // папка движка → --device
+  // Папка и установка движка → --device. Только найденные: «не нашёл» (драйвер ещё грузился, проба
+  // не успела) повторяется следующим запуском, а не держится до конца демона.
+  const devices = new Map();
   let modelInfo = null;
   let engineInfo = null;
   let launchInfo = null;
   // Откат CUDA → Vulkan этого демона: {from, kind, at} или null. Снимается reload с новой настройкой.
   let fallback = null;
   let trying = null; // папка движка, с которой идёт текущий запуск
+  let cudaCrashes = []; // когда CUDA падала после «готов» (мс)
+  // Прошлый откат (cuda-fallback.json): та же настройка, недавно и CUDA зависла — срок загрузки короче.
+  const fallbackNote = () => {
+    const note = readJson(cudaFallbackFile(env), null);
+    if (!note || typeof note !== "object") return null;
+    const fresh = Date.now() - Date.parse(note.at) < CUDA_FALLBACK_KEEP_MS;
+    if (note.config !== engineConfigKey(config) || !fresh) { rmSync(cudaFallbackFile(env), { force: true }); return null; }
+    return note;
+  };
+  const forgetFallback = () => { try { rmSync(cudaFallbackFile(env), { force: true }); } catch { /* нет — и хорошо */ } };
+  let hungBefore = CUDA_HANG_KINDS.includes(fallbackNote()?.kind);
   const needsHardware = (c) => c.threads == null || c.sleepIdleSeconds == null || c.cacheRamMiB == null || c.device == null;
   const runner = engineRunner === "node" ? "node" : null;
   const command = (serverPath) => (runner ? { file: process.execPath, pre: [serverPath] } : { file: serverPath, pre: [] });
 
   async function deviceFor(engine) {
     if (!["vulkan", "cuda"].includes(engine.backend)) return null;
-    if (devices.has(engine.dir)) return devices.get(engine.dir);
+    const key = `${engine.dir}|${engine.build ?? ""}|${engine.installedAt ?? ""}`;
+    if (devices.has(key)) return devices.get(key);
     let id = null;
     try {
       const { file, pre } = command(engine.serverPath);
@@ -270,7 +304,7 @@ export async function runDaemon({
       id = listedDevice(`${stdout}\n${stderr}`, pickDevice(hw), { prefix: engine.backend === "cuda" ? "CUDA" : "Vulkan" });
     } catch (error) { log({ event: "list_devices_failed", code: error.code ?? null }); }
     if (!id) log({ event: "device_not_found" });
-    devices.set(engine.dir, id);
+    else devices.set(key, id);
     return id;
   }
 
@@ -300,18 +334,36 @@ export async function runDaemon({
     modelInfo = model;
     launchInfo = launch;
     const args = engineArgs({ ...launch, modelPath: model.path, port, template });
+    // CUDA этой настройки уже зависала при загрузке — ждать её недолго, потом Vulkan.
+    const loadTimeoutMs = engine.backend === "cuda" && hungBefore && c.fallbackEngine ? cudaRetryLoadTimeoutMs : undefined;
     const { file, pre } = command(engine.serverPath);
     writeFileAtomic(engineFile(env), JSON.stringify({ server: engine.serverPath, guard: null, engine: null }));
     log({ event: "prepared", backend: launch.backend, device: launch.device, threads: launch.threads, verified: model.verified });
-    return { command: file, args: [...pre, ...args], cwd: engine.dir, env: engineLibraryEnv(engineEnv(env, upstreamKey), { backend: engine.backend, serverPath: engine.serverPath }), match: engine.serverPath };
+    return { command: file, args: [...pre, ...args], cwd: engine.dir, env: engineLibraryEnv(engineEnv(env, upstreamKey), { backend: engine.backend, serverPath: engine.serverPath }), match: engine.serverPath, loadTimeoutMs };
   }
 
-  /** Движок не дошёл до «готов»: с CUDA и запасным Vulkan — откат (один раз до новой настройки). */
-  function onStartFailed(kind) {
-    if (fallback || !config.fallbackEngine || trying !== config.engine || config.fallbackEngine === config.engine) return false;
-    fallback = { from: "cuda", kind, at: new Date().toISOString() };
-    log({ event: "cuda_fallback", kind });
+  const onCuda = () => !fallback && Boolean(config.fallbackEngine) && trying === config.engine && config.fallbackEngine !== config.engine;
+  function fallBack(kind, extra = {}) {
+    fallback = { from: "cuda", kind, at: new Date().toISOString(), ...extra };
+    cudaCrashes = [];
+    log({ event: "cuda_fallback", kind, ...extra });
+    try { writeFileAtomic(cudaFallbackFile(env), JSON.stringify({ engine: config.engine, fallbackEngine: config.fallbackEngine, kind, at: fallback.at, config: engineConfigKey(config), ...extra })); }
+    catch (error) { log({ event: "write_failed", file: "cuda_fallback", code: error?.code ?? "" }); }
     return true;
+  }
+  /** Движок не дошёл до «готов»: с CUDA и запасным Vulkan — откат, если причина в CUDA (один раз до новой настройки). */
+  function onStartFailed(kind) {
+    if (!onCuda() || !CUDA_FALLBACK_KINDS.includes(kind)) return false;
+    return fallBack(kind);
+  }
+  /** CUDA упала после «готов»: cudaCrashLimit раз за cudaCrashWindowMs — откат, иначе обычная выдержка. */
+  function onCrashed(kind) {
+    if (!onCuda()) return false;
+    const at = Date.now();
+    cudaCrashes = [...cudaCrashes.filter((t) => at - t < cudaCrashWindowMs), at];
+    log({ event: "cuda_crash", kind, count: cudaCrashes.length });
+    if (cudaCrashes.length < cudaCrashLimit) return false;
+    return fallBack(kind, { crashes: cudaCrashes.length });
   }
 
   // --- расход DeepSeek ----------------------------------------------------------------------
@@ -474,7 +526,12 @@ export async function runDaemon({
   }
 
   const engine = createEngine({
-    prepare, onStartFailed, log: (event) => log({ ...event, source: "engine" }),
+    prepare, onStartFailed, onCrashed,
+    log: (event) => {
+      // CUDA дошла до «готов» — прошлый откат больше не про эту машину: следующий запуск ждёт её как обычно.
+      if (event.event === "ready" && !fallback && launchInfo?.backend === "cuda") { hungBefore = false; forgetFallback(); }
+      log({ ...event, source: "engine" });
+    },
     onPort: (port) => { gateway?.setUpstream(`http://127.0.0.1:${port}`); },
     onPids: (pids) => {
       // Сбой записи (антивирус, диск полон) не должен ронять демона вместе с моделью.
@@ -547,7 +604,8 @@ export async function runDaemon({
     // Модель и адрес — в самом шлюзе; предел расходов и согласия читаются на ходу.
     const cloudChanged = next.deepseek?.model !== config.deepseek?.model || next.deepseek?.baseUrl !== config.deepseek?.baseUrl;
     config = next;
-    if (engineChanged) fallback = null; // новая настройка — CUDA пробуется снова
+    // Новая настройка — CUDA пробуется снова, со всем сроком загрузки; устройства — заново.
+    if (engineChanged) { fallback = null; cudaCrashes = []; hungBefore = false; devices.clear(); forgetFallback(); }
     gateway.setAgents(gatewayAgents());
     if (gatewayChanged) { const old = gateway; const port = gatewayPort; await old.close(); await openGateway(port); }
     if (next.enabled !== true) { if (localWas) await engine.stop().catch(() => {}); }

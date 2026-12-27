@@ -458,6 +458,14 @@ test("CUDA по драйверу и compute capability: ≥580 и cc≥7.5 → 1
   const hw = (driver, cc) => ({ platform: "win32", cpu: { arch: "x64" }, memory: { totalBytes: 32 * GiB }, gpus: [nv(driver, cc)] });
   assert.deepEqual(pickBackend(hw("545.84", "8.6")).advice, ["update_driver"]);
   assert.deepEqual(pickBackend(hw("617.14", "12.0")).advice, []);
+  // Почему CUDA не подходит — причиной, которую страница называет словами; старой видеокарте драйвер не поможет.
+  assert.equal(cudaFor(nv("580.10", "3.5"), "win32").reason, "gpu_too_old");
+  assert.deepEqual([pickBackend(hw("550.10", "3.5")).accelerationReason, pickBackend(hw("550.10", "3.5")).advice], ["gpu_too_old", []]);
+  assert.equal(pickBackend(hw("545.84", "8.6")).accelerationReason, "driver_too_old");
+  assert.equal(pickBackend(hw(null, "8.6")).accelerationReason, "driver_unknown");
+  assert.equal(pickBackend(hw("617.14", "12.0")).accelerationReason, null);
+  const linux = { ...hw("580.95", "8.9"), platform: "linux", libc: { family: "glibc", version: "2.36" } };
+  assert.equal(pickBackend(linux).accelerationReason, "glibc_too_old");
 });
 
 test("выбор устройства: отдельная с наибольшей видеопамятью; встроенная с «большой» общей памятью — никогда", () => {

@@ -759,6 +759,8 @@ export function cudaFor(device, platform, libc) {
   const cc = num(device.computeCap);
   if (driver == null) return { cuda: null, reason: "driver_unknown" };
   if (platform === "linux" && libc?.family === "glibc" && libc.version && !versionAtLeast(libc.version, MIN_GLIBC.cuda)) return { cuda: null, reason: "glibc_too_old" };
+  // Видеокарта старше всех сборок CUDA (compute capability ниже порога любой линии) — драйвер не поможет.
+  if (cc != null && cc < Math.min(...CUDA_RUNTIMES.map((row) => row.minCc))) return { cuda: null, reason: "gpu_too_old" };
   for (const row of CUDA_RUNTIMES) {
     const min = row.minDriver[platform];
     if (min == null || driver < min) continue;
@@ -774,13 +776,15 @@ export function cudaFor(device, platform, libc) {
  *  backend — vulkan (по умолчанию на Windows и Linux с отдельной видеокартой), metal (Apple
  *  Silicon), cpu (нет отдельной видеокарты или нет GPU-сборки), null — недоступно (reason);
  *  acceleration — {backend: "cuda", cuda} как необязательный второй шаг, или null;
+ *  accelerationReason — почему CUDA не подходит, когда видеокарта NVIDIA (cudaFor: driver_unknown,
+ *  driver_too_old, gpu_too_old, glibc_too_old), иначе null — страница называет причину словами;
  *  advice — коды советов: update_driver.
  */
 export function pickBackend(hw) {
   const platform = hw?.platform;
   const arch = hw?.cpu?.arch ?? hw?.cpu?.nodeArch;
   const device = pickDevice(hw);
-  const result = { backend: null, available: false, reason: null, acceleration: null, advice: [], device };
+  const result = { backend: null, available: false, reason: null, acceleration: null, accelerationReason: null, advice: [], device };
   const target = `${platform}-${arch}`;
   const builds = TARGET_BACKENDS[target];
   if (platform === "darwin" && arch === "x64") return { ...result, reason: "intel_mac" };
@@ -796,7 +800,10 @@ export function pickBackend(hw) {
   if (gpuUsable && device.vendor === "nvidia" && builds.includes("cuda")) {
     const c = cudaFor(device, platform, hw.libc);
     if (c.cuda) result.acceleration = { backend: "cuda", cuda: c.cuda };
-    else if (c.reason === "driver_too_old") result.advice.push("update_driver");
+    else {
+      result.accelerationReason = c.reason;
+      if (c.reason === "driver_too_old") result.advice.push("update_driver");
+    }
   }
   return result;
 }

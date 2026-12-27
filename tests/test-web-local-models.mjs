@@ -279,6 +279,34 @@ test("Настройки: ускорение CUDA — предложение с 
     noOverflow("ускорение — ошибка");
   })()` });
   assert.deepEqual(problems(failed), [], "не встало");
+
+  // NVIDIA, но CUDA не подходит — причина словами; стоит другая сборка — «Включить» с размером скачивания.
+  const unavailable = { cuda: null, state: "unavailable", downloadBytes: 0, diskBytes: 0, installedBytes: 0, reason: "driver_too_old" };
+  const why = await inApp(["/settings"], { localModels: fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: ready, acceleration: unavailable }), waitMs: 600,
+    prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-accel="unavailable"]'))) { fail("нет причины: " + text().slice(0, 400)); return; }
+    has(/драйвер видеокарты NVIDIA слишком старый\\. Нужна версия 550 или новее/, "причина словами");
+    if (card().querySelector('[data-act="accel-on"]')) fail("«Включить» без подходящего железа");
+  })()` });
+  assert.deepEqual(problems(why), [], "не подходит");
+  const stale = { cuda: "12", state: "idle", downloadBytes: rec.acceleration.downloadBytes, diskBytes: 3 * GiB, installedBytes: 0.8 * GiB };
+  const idle = await inApp(["/settings"], { localModels: fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: ready, acceleration: stale }), waitMs: 600,
+    prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-accel="idle"]'))) { fail("нет блока: " + text().slice(0, 400)); return; }
+    has(/Включить ускорение CUDA \\(\\d+ МБ\\)/, "скачать новую — размер виден");
+  })()` });
+  assert.deepEqual(problems(idle), [], "другая сборка");
+
+  // Переустановка после обновления llama.cpp: CUDA новой сборки не встала — ускорение снято, сказано почему.
+  const dropped = { code: "no_device", key: "models.install.error.no_device", params: { backend: "cuda" } };
+  const again = await inApp(["/settings"], { localModels: fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: false, install: (o) => Promise.resolve({ model: o.model, accelerationDropped: dropped }) }), waitMs: 600,
+    prepare: (env) => writeModelServerConfig(env, false), afterRoute: `(async () => {${PAGE_HELPERS}
+    await until(() => card()?.querySelector('[data-act="enable"]'));
+    card().querySelector('[data-act="enable"]').click();
+    if (!await until(() => card().querySelector('[data-warn="accel-dropped"]'))) { fail("нет записки: " + text().slice(0, 400)); return; }
+    has(/Ускорение CUDA снято: движок не видит видеокарту \\(cuda\\) — нужен свежий драйвер видеокарты\\. Модель работает на Vulkan/, "почему снято");
+  })()` });
+  assert.deepEqual(problems(again), [], "снято");
 });
 
 test("Настройки: слабый компьютер — маленькая модель только за галочкой, с цифрами памяти; Linux — без предупреждения Windows", { skip, timeout: 120_000 }, async () => {

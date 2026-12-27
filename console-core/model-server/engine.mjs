@@ -33,6 +33,7 @@ export const HEALTH_FAILURES = 3;
 /** Что случилось с движком — по строке его журнала. Порядок важен: первое совпадение. */
 const LOG_KINDS = [
   [/out of memory|failed to allocate|ErrorOutOfDeviceMemory|cudaMalloc failed|not enough memory/i, "out_of_memory"],
+  [/ggml_cuda_init: failed|CUDA driver version is insufficient|no CUDA-capable device|CUDA error/i, "cuda_failed"],
   [/couldn't bind|failed to bind|address already in use|bind failed/i, "port_busy"],
   [/failed to load model|error loading model|unable to load model/i, "model_load_failed"],
   [/invalid argument|unknown argument|error while handling argument/i, "bad_arguments"],
@@ -42,6 +43,9 @@ export function kindOfLine(line) {
   for (const [re, kind] of LOG_KINDS) if (re.test(line)) return kind;
   return null;
 }
+// Сбой CUDA держится до выхода: за ним движок пишет и «failed to load model» — причина всё равно
+// CUDA. Перебивают его только нехватка памяти и занятый порт: у них свой путь (daemon.mjs).
+const nextKind = (was, kind) => (was === "cuda_failed" && !["out_of_memory", "port_busy"].includes(kind) ? was : kind);
 
 /** Свободный порт на 127.0.0.1 (занять и отпустить). */
 export function freePort() {
@@ -83,9 +87,12 @@ export async function processRssMb(pid, { platform = process.platform } = {}) {
  * @param {(kind:string) => boolean} [o.onStartFailed]  движок не дошёл до «готов» (проверка перед
  *   запуском упала или процесс вышел, не ответив 200 на /health). true — тот, кто зовёт, сменил
  *   настройку запуска (откат CUDA → Vulkan): следующая попытка сразу, без выдержки и без счёта
+ * @param {(kind:string) => boolean} [o.onCrashed]  движок упал или перестал отвечать ПОСЛЕ «готов»
+ *   (не по нашей просьбе). true — как у onStartFailed: настройку сменили, попытка сразу
+ *   prepare может вернуть loadTimeoutMs — свой срок загрузки этой попытки (короче общего)
  */
 export function createEngine({
-  prepare, onPort = () => {}, log = () => {}, onPids = () => {}, onStartFailed = () => false,
+  prepare, onPort = () => {}, log = () => {}, onPids = () => {}, onStartFailed = () => false, onCrashed = () => false,
   backoffMs = DEFAULT_BACKOFF_MS, stableMs = STABLE_MS, loadTimeoutMs = LOAD_TIMEOUT_MS,
   healthMs = HEALTH_MS, healthFailures = HEALTH_FAILURES, pollMs = 500, memoryMs = 30_000,
   now = Date.now, rss = processRssMb,
@@ -113,6 +120,7 @@ export function createEngine({
 
   const noteError = (kind, extra = {}) => { lastError = { kind, at: new Date(now()).toISOString(), ...extra }; log({ event: "error", kind, ...extra }); };
   const retryNow = (kind) => { try { return onStartFailed(kind) === true; } catch { return false; } };
+  const crashedNow = (kind) => { try { return onCrashed(kind) === true; } catch { return false; } };
   const clearTimers = () => { for (const t of [timer, healthTimer, memoryTimer]) if (t) clearTimeout(t); timer = healthTimer = memoryTimer = null; };
 
   function onLine(line) {
@@ -120,7 +128,7 @@ export function createEngine({
     if (/requesting to stop sleeping|waiting until no sleep/i.test(line)) { if (sleeping) waking = true; return; }
     if (/exiting sleeping state/i.test(line)) { sleeping = false; waking = false; log({ event: "awake" }); return; }
     const kind = kindOfLine(line);
-    if (kind) exitKind = kind;
+    if (kind) exitKind = nextKind(exitKind, kind);
   }
 
   function watchOutput(stream) {
@@ -178,11 +186,11 @@ export function createEngine({
       proc.once("error", () => { exitKind = "engine_spawn_failed"; if (!proc.pid) finish(null, null); });
     });
     log({ event: "start", attempt, pid: proc.pid });
-    waitReady(proc, my);
+    waitReady(proc, my, Number.isFinite(launch.loadTimeoutMs) && launch.loadTimeoutMs > 0 ? launch.loadTimeoutMs : loadTimeoutMs);
   }
 
-  async function waitReady(proc, my) {
-    const deadline = now() + loadTimeoutMs;
+  async function waitReady(proc, my, timeoutMs) {
+    const deadline = now() + timeoutMs;
     while (child === proc && my === generation) {
       const status = await probeHealth(port);
       if (child !== proc || my !== generation) return;
@@ -255,7 +263,7 @@ export function createEngine({
     const kind = exitKind ?? "engine_exited";
     noteError(kind, { code: code ?? null, signal: signal ?? null });
     if (kind === "port_busy") { port = null; }
-    if (readyAt == null && retryNow(kind)) {
+    if (readyAt == null ? retryNow(kind) : crashedNow(kind)) {
       state = "backoff";
       timer = setTimeout(() => { if (wanted && my === generation) start(); }, 0);
       return;

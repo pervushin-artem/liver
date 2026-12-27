@@ -79,5 +79,6 @@
   "local.accel.remove": "Убрать ускорение ({size})",
   "local.accel.remove_confirm": "Убрать ускорение CUDA? Модель вернётся на Vulkan, файлы CUDA ({size}) будут удалены.",
   "local.accel.failed": "Ускорение не включилось — модель работает на Vulkan, как раньше.",
-  "local.accel.retry": "Попробовать ещё раз"
+  "local.accel.retry": "Попробовать ещё раз",
+  "local.accel.dropped": "Ускорение CUDA снято: {why} Модель работает на Vulkan; включить ускорение снова можно здесь же."
 }

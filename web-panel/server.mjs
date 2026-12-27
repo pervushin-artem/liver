@@ -738,21 +738,38 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   }
   const deepseekError = (error) => new HttpError(400, error?.key ? tr(error.key, error.params) : String(error?.message ?? error));
 
+  // Замок одного хода с локальными моделями — localJob.running. Ставится синхронно, до первого
+  // await (железо узнаётся до 20 с): второй запрос в это окно получает 409, а не второй ход.
+  function claimLocal(job) {
+    if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
+    localJob = { running: true, model: null, done: 0, total: 0, speed: 0, eta: null, error: null, result: null, ...job };
+  }
+  /** Короткий ход под тем же замком (убрать, выключить): пока он идёт, установка не начнётся. */
+  async function holdLocal(step, fn) {
+    claimLocal({ kind: "remove", step });
+    try { return await fn(); } finally { localJob = null; }
+  }
+
   async function startLocalInstall(body) {
     if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
     const model = String(body?.model ?? "");
     if (!localModels.catalog().models.some((m) => m.id === model)) throw new HttpError(400, tr("models.install.error.unknown_model", { model }));
     const backend = body?.backend == null ? null : String(body.backend);
     if (backend !== null && !/^[a-z]{3,10}$/.test(backend)) throw new HttpError(400, tr("models.install.error.bad_request"));
-    const hardware = await localHardware(false);
+    claimLocal({ model, step: "engine" });
     const abort = new AbortController();
     localAbort = abort;
-    localJob = { running: true, model, step: "engine", done: 0, total: 0, speed: 0, eta: null, error: null, result: null };
+    let hardware;
+    try { hardware = await localHardware(false); } catch (error) { localJob = null; localAbort = null; throw error; }
     localModels.install({
       env, hardware, model, enable: body?.enable === true, anyway: body?.anyway === true, backend, signal: abort.signal,
       onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
     })
-      .then((result) => { localJob = { running: false, model, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result }; })
+      .then((result) => {
+        // Ускорение снято при переустановке (новая сборка llama.cpp, CUDA не встала) — причина словами.
+        const dropped = result?.accelerationDropped ? { ...result.accelerationDropped, text: tr(result.accelerationDropped.key, result.accelerationDropped.params) } : null;
+        localJob = { running: false, model, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result: dropped ? { ...result, accelerationDropped: dropped } : result };
+      })
       .catch((error) => { localJob = { running: false, model, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
       .finally(() => { if (localAbort === abort) localAbort = null; });
     return localModelsView();
@@ -760,12 +777,12 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
   // Ускорение CUDA — та же фоновая работа, что установка (один ход за раз, отмена, ход в job).
   async function startAcceleration() {
-    if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
-    const hardware = await localHardware(false);
+    const base = { kind: "acceleration", model: null };
+    claimLocal({ ...base, step: "acceleration" });
     const abort = new AbortController();
     localAbort = abort;
-    const base = { kind: "acceleration", model: null };
-    localJob = { running: true, ...base, step: "acceleration", done: 0, total: 0, speed: 0, eta: null, error: null, result: null };
+    let hardware;
+    try { hardware = await localHardware(false); } catch (error) { localJob = null; localAbort = null; throw error; }
     localModels.accelerate({
       env, hardware, signal: abort.signal,
       onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
@@ -887,9 +904,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     // Ускорение CUDA: {enabled: true} — скачать и включить в фоне; {enabled: false} — убрать (снова Vulkan, файлы CUDA стёрты).
     ["POST", /^\/api\/local-models\/acceleration$/, async (body) => {
       if (body?.enabled === true) return startAcceleration();
-      if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
-      try { await localModels.remove({ env, what: "acceleration" }); } catch (error) { throw new HttpError(400, localError(error)); }
-      localJob = null;
+      await holdLocal("remove", async () => {
+        try { await localModels.remove({ env, what: "acceleration" }); } catch (error) { throw new HttpError(400, localError(error)); }
+      });
       return localModelsView();
     }],
     ["POST", /^\/api\/local-models\/cancel$/, () => {
@@ -907,16 +924,16 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         if (!installed) throw new HttpError(409, tr("models.install.error.nothing_installed"));
         return startLocalInstall({ model: id, enable: true, anyway: true });
       }
-      await localModels.disable({ env });
-      localJob = null;
+      await holdLocal("remove", () => localModels.disable({ env }));
       return localModelsView();
     }],
     ["POST", /^\/api\/local-models\/remove$/, async (body) => {
       if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
       const what = String(body?.what ?? "");
       if (!["engine", "model"].includes(what)) throw new HttpError(400, tr("models.install.error.bad_request"));
-      try { await localModels.remove({ env, what, model: body?.model == null ? null : String(body.model) }); } catch (error) { throw new HttpError(400, localError(error)); }
-      localJob = null;
+      await holdLocal("remove", async () => {
+        try { await localModels.remove({ env, what, model: body?.model == null ? null : String(body.model) }); } catch (error) { throw new HttpError(400, localError(error)); }
+      });
       return localModelsView();
     }],
     ["GET", /^\/api\/deepseek$/, () => deepseekView()],

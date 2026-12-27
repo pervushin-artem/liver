@@ -48,6 +48,8 @@ export const logFile = (env = process.env) => join(modelServerDir(env), "daemon.
 export const lockFile = (env = process.env) => join(modelServerDir(env), "claim.lock");
 /** Расход DeepSeek за сутки по агентам (токены, оценка в долларах) — пишет демон. */
 export const spendFile = (env = process.env) => join(modelServerDir(env), "spend.json");
+// Откат CUDA → Vulkan, переживающий перезапуск демона: {engine, fallbackEngine, kind, at, config} (daemon.mjs).
+export const cudaFallbackFile = (env = process.env) => join(modelServerDir(env), "cuda-fallback.json");
 export const enginesRoot = (env = process.env) => runtimeDir("llama", env);
 export const modelsRoot = (env = process.env, config = null) => (config?.modelsDir ? resolve(config.modelsDir) : runtimeDir("models", env));
 
@@ -163,7 +165,10 @@ export function modelServerWanted(env = process.env) {
 //   { "version": 1, "build": "b13368", "backend": "vulkan|cuda|cpu|metal", "target": "win32-x64",
 //     "server": "llama-server.exe", "files": { "<путь внутри папки>": "<sha256>", … } }
 // В files — каждая программа и библиотека движка, server — одна из них. Перед КАЖДЫМ запуском
-// сверяются sha256 всех файлов (PLAN 1.5): подменённую библиотеку движок загрузил бы сам.
+// сверяется каждый файл (PLAN 1.5): подменённую библиотеку движок загрузил бы сам. Полный sha256
+// (сборка CUDA — около гигабайта) считается при установке и когда у файла сменились размер или
+// время изменения; совпали с записанными в stats отметки — файл тот же, как у модели (checkModel).
+//   "stats": { "<путь>": [<размер>, <mtimeMs>], … } — пишет установщик, а сверка дописывает сама.
 
 export const BACKENDS = Object.freeze(["vulkan", "cuda", "cpu", "metal"]);
 
@@ -190,15 +195,37 @@ export function readEngineMarker(dir) {
   return { ...info, dir, serverPath: join(dir, info.server), files: Object.fromEntries(files.map(([n, s]) => [n, s.toLowerCase()])) };
 }
 
-/** Проверить движок целиком: отметка, каждый файл на месте и с тем же sha256. */
-export async function verifyEngine(dir, { hash = sha256File } = {}) {
+/** Отметки файла для сверки без полного sha: [размер, время изменения]. */
+export const fileStamp = (path) => { const st = statSync(path); return [st.size, st.mtimeMs]; };
+const sameStamp = (a, b) => Array.isArray(a) && Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
+
+/**
+ * Проверить движок целиком: отметка, каждый файл на месте и тот же. sha256 файла считается, только
+ * если его размер или время изменения не те, что в stats отметки (или их там нет); сошёлся — новые
+ * отметки дописываются в installed.json (record), и следующий запуск снова обходится без хеша.
+ */
+export async function verifyEngine(dir, { hash = sha256File, record = true } = {}) {
   const engine = readEngineMarker(dir);
+  const known = engine.stats && typeof engine.stats === "object" && !Array.isArray(engine.stats) ? engine.stats : {};
+  const stats = {};
+  let hashed = false;
   for (const [name, sha] of Object.entries(engine.files)) {
     const path = join(dir, name);
     if (!existsSync(path)) throw new ModelServerError("engine_file_missing", { file: name });
-    if ((await hash(path)) !== sha) throw new ModelServerError("engine_sha_mismatch", { file: name });
+    const stamp = fileStamp(path);
+    if (!sameStamp(known[name], stamp)) {
+      if ((await hash(path)) !== sha) throw new ModelServerError("engine_sha_mismatch", { file: name });
+      hashed = true;
+    }
+    stats[name] = stamp;
   }
-  return engine;
+  if (record && hashed) {
+    try {
+      const raw = readJson(join(dir, ENGINE_MARKER), null);
+      if (raw && typeof raw === "object") writeFileAtomic(join(dir, ENGINE_MARKER), `${JSON.stringify({ ...raw, stats }, null, 2)}\n`);
+    } catch { /* не записали — в следующий раз сверим хешем снова */ }
+  }
+  return { ...engine, stats, hashed };
 }
 
 export { sha256File };
