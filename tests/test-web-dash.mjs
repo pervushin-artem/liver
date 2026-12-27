@@ -581,3 +581,13 @@ test("страница агента: блок «Сейчас» не дёргае
   } finally { delete globalThis.document; }
   assert.match(app, /if \(live && live\.dataset\.key\) replaceLiveBlock\(live, agentLiveBlock\(live\.dataset\.key\)\);/);
 });
+
+test("строка агента: кнопка «что сделать» целиком, колонка действий одна на все сетки, таймер в узком окне — один", () => {
+  const css = read("web-panel/public/style.css");
+  assert.match(css, /:root \{ --acts-w: 250px; \}/);
+  const grids = css.split("\n").filter((l) => /\.row[^{]*\{[^}]*grid-template-columns/.test(l) || /^\s+display: grid; grid-template-columns: minmax\(160px/.test(l));
+  for (const line of grids.filter((l) => /190px [^)]/.test(l) && !/sp-wide|720px|fit-content/.test(l))) assert.match(line, /var\(--acts-w\)/, line.trim());
+  assert.match(css, /\.fix \{\r?\n\s+flex: none;/, "кнопка не сжимается до «Смен…»");
+  assert.match(css, /\.tms \.tm \+ \.tm \{ display: none; \}/);
+  assert.match(css, /\.hd > \* \{ white-space: nowrap;/, "заголовок колонки — в одну строку");
+});
