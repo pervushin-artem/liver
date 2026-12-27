@@ -67,6 +67,7 @@
   },
   "registry.access.note_no_mention": "Group {id}: the agent responds to any message from allowed people, without a mention.",
   "registry.access.risk_open_group": "Group {id}: the allowlist is empty, so ANY group member can command the agent.",
+  "registry.access.note_group_requests": "In a group, an allowed member can ask the agent for the same things you can: this agent has no in-chat confirmations of actions and acts with its own rights. Allow only people you trust in the group.",
   "registry.access.note_group_approve": "In a group, any allowed member can approve a dangerous action for the agent by sending \"yes <code>\". Confirm dangerous actions only in direct messages.",
   "registry.token.bad_format": "the token does not look like a BotFather token (expected \"digits:letters\")",
   "registry.token.bad_dir": "invalid agent folder name: {id}",

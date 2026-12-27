@@ -1796,15 +1796,18 @@ function accessCard(agent) {
     }
     // Агент Claude в общем режиме: группы делят сессию с личкой владельца — посоветовать
     // «сессию на чат» (пометки таймеров и писем — не граница, docs/БЕЗОПАСНОСТЬ.md).
-    if (caps?.perChat === true && agent.chatRouting?.mode !== "per-chat") card.append(h("p", { class: "hint" }, t("access.group.shared_hint")));
+    // Что в общем режиме бывает с таймерами, письмами и расписаниями при сообщениях группы — по
+    // движку (engines.json, sharedGroupOrders): у Claude — пометка, у моста Codex — отказ.
+    if (caps?.perChat === true && agent.chatRouting?.mode !== "per-chat") card.append(h("p", { class: "hint" }, t(caps.sharedGroupOrders === "refuse" ? "access.group.shared_hint_refuse" : "access.group.shared_hint")));
 
     const groupId = h("input", { placeholder: t("access.group.id_placeholder") });
     const groupUsers = h("input", { placeholder: t("access.group.users_placeholder") });
     const mention = h("input", { type: "checkbox", checked: true, style: "width:auto;margin-right:6px" });
     card.append(h("div", { class: "callout", style: "margin-top:14px" }, h("strong", {}, t("access.group.warn_title")),
-      // У моста Codex подтверждений в чате нет: риск группы — просьбы участников, а не «yes <код>».
-      t(caps?.harness === "codex" ? "access.group.warn_text_codex" : "access.group.warn_text"),
-      h("ul", {}, h("li", {}, t("access.group.warn_mention")), h("li", {}, t("access.group.warn_trusted")), h("li", {}, t("access.group.warn_dm")))),
+      // Подтверждения «yes <код>» в чате — только у движка, где они есть (engines.json,
+      // groupTextApprovals); у моста Codex риск группы — просьбы участников.
+      t(caps?.groupTextApprovals ? "access.group.warn_text" : "access.group.warn_text_codex"),
+      h("ul", {}, h("li", {}, t("access.group.warn_mention")), h("li", {}, t("access.group.warn_trusted")), h("li", {}, t(caps?.groupTextApprovals ? "access.group.warn_dm" : "access.group.warn_per_chat")))),
     field(t("access.group.new"), groupId), field(t("access.group.who_commands_label"), groupUsers),
     h("div", { class: "field" }, h("label", {}, mention, t("access.group.mention_only_label"))),
     h("button", { type: "button", onclick: () => {

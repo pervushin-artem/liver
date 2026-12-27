@@ -39,6 +39,8 @@
       "trust": "strong",
       "modelServer": false,
       "windowsSandbox": null,
+      "groupTextApprovals": true,
+      "sharedGroupOrders": "mark",
       "toolProfile": "full",
       "turnLimits": null
     },
@@ -80,6 +82,8 @@
       "trust": "strong",
       "modelServer": false,
       "windowsSandbox": null,
+      "groupTextApprovals": false,
+      "sharedGroupOrders": "refuse",
       "toolProfile": "full",
       "turnLimits": null
     },
@@ -121,6 +125,8 @@
       "trust": "weak",
       "modelServer": true,
       "windowsSandbox": "unelevated",
+      "groupTextApprovals": false,
+      "sharedGroupOrders": "refuse",
       "toolProfile": "slim",
       "turnLimits": {
         "toolCalls": 12,
@@ -172,6 +178,8 @@
       "trust": "strong",
       "modelServer": true,
       "windowsSandbox": "unelevated",
+      "groupTextApprovals": false,
+      "sharedGroupOrders": "refuse",
       "toolProfile": "full",
       "turnLimits": {
         "toolCalls": 40,

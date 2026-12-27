@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  SEEN_KEEP, SEEN_MAX_AGE_MS, SEEN_REFRESH_MS, noteSeenGroup, readSeenGroups, seenGroupsDirOf, seenGroupsFile, unallowedSeenGroups,
+  SEEN_KEEP, SEEN_STORE, SEEN_MAX_AGE_MS, SEEN_REFRESH_MS, noteSeenGroup, readSeenGroups, seenGroupsDirOf, seenGroupsFile, unallowedSeenGroups,
 } from "../console-core/seen-groups.mjs";
 import { SEEN_GROUPS_MARK, applySeenGroupsPatch, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
 
@@ -49,6 +49,24 @@ test("отметки: номер и название одной строкой, 
   const logs = [];
   assert.equal(noteSeenGroup(join(dir, "seen-groups.json", "x"), { chatId: "-8" }, { log: (m) => logs.push(m) }), false, "сбой записи — без исключения");
   assert.match(logs.join("\n"), /не записана/);
+}));
+
+// Групп больше, чем показывает панель (и даже больше, чем помнит файл): вытесненная группа не
+// должна писаться на каждое своё сообщение — предел «раз в 10 минут» держит и память процесса.
+test("отметки: много неразрешённых групп — каждая пишется не чаще раза в 10 минут, панель видит SEEN_KEEP", () => withDir((dir) => {
+  const t0 = Date.parse("2026-12-27T12:00:00Z");
+  for (const count of [SEEN_KEEP + 5, SEEN_STORE + 5]) {
+    const ids = Array.from({ length: count }, (_, i) => `-${count}${String(i).padStart(4, "0")}`);
+    for (const id of ids) assert.equal(noteSeenGroup(dir, { chatId: id, title: "g" }, { now: t0 }), true, id);
+    for (const round of [1, 2]) {
+      const wrote = ids.filter((id) => noteSeenGroup(dir, { chatId: id, title: "g" }, { now: t0 + round * 60_000 }));
+      assert.deepEqual(wrote, [], `${count} групп, круг ${round}: записей нет`);
+    }
+    assert.equal(noteSeenGroup(dir, { chatId: ids[0], title: "g" }, { now: t0 + SEEN_REFRESH_MS + 1 }), true, "через 10 минут — снова");
+    assert.equal(readSeenGroups(dir, { now: t0 + SEEN_REFRESH_MS + 1 }).length, SEEN_KEEP, "панель — только недавние");
+  }
+  const stored = JSON.parse(readFileSync(seenGroupsFile(dir), "utf8")).groups.length;
+  assert.equal(stored, SEEN_STORE, "файл помнит больше, чем показывает панель");
 }));
 
 test("место отметок — каталог состояния движка, как у архива переписки", () => {

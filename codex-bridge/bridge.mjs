@@ -290,11 +290,6 @@ const computerTools = createComputerTools({
 });
 // Управления компьютером у агента на локальной модели нет (engines.json: слабая модель).
 if (!localModel) panelTools.push(...computerTools.tools);
-// Данные агента для владельца (owner_chats, owner_history; claude-router/owner-history.mjs) — когда
-// владелец известен из 2FA. Видны потоку с полным профилем, а выдаются только в ходе лички
-// владельца (ownerTool): решает мост по ходу, из которого идёт вызов, а не модель. У агента на
-// локальной модели их нет — урезанный набор слабой модели (SLIM_PANEL_TOOLS).
-if (ownerUserId && !localModel) panelTools.push(...OWNER_TOOL_DEFS.map((tool) => ({ type: "function", ...tool })));
 if (localModel) console.log("[компьютер] управление выключено: агент на локальной модели");
 else if (!computerTools.enabled) console.log(`[компьютер] управление выключено: ${computerTools.reason}`);
 // Конец моста — зажатые агентом клавиши отпустить.
@@ -316,6 +311,13 @@ let stopping = false;
 // один — все чаты агента в одном потоке, поток — верхние поля state.json; в «сессии на чат»
 // (chatRouting.mode, docs/CODEX.md) — поток на каждый чат, state/chats/<ключ>/thread.json.
 const perChat = engineCaps.perChat === true && chatRouting.mode === "per-chat";
+// Данные агента для владельца (owner_chats, owner_history; claude-router/owner-history.mjs) — только
+// в «сессии на чат» и когда владелец известен из 2FA. Видны потоку с полным профилем, а выдаются
+// только в ходе лички владельца (ownerTool): решает мост по ходу, из которого идёт вызов, а не
+// модель. В общем режиме их нет, как у Claude: ответ инструмента остался бы в единственном потоке,
+// который читают и ходы групп, и участник группы мог бы потом выспросить архив у модели. У агента
+// на локальной модели их нет — урезанный набор слабой модели (SLIM_PANEL_TOOLS).
+if (perChat && ownerUserId && !localModel) panelTools.push(...OWNER_TOOL_DEFS.map((tool) => ({ type: "function", ...tool })));
 const slots = createChatSlots({ stateDir, getState: () => state, saveState, strict: perChat, log: (message) => console.warn(`[слоты] ${message}`), decorate: (slot) => decorateSlot(slot) });
 
 /** Слот сообщения чата chatId (вид чата — private, group, supergroup). */

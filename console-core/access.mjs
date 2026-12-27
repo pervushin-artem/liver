@@ -135,7 +135,7 @@ export function updateAccess(stateDir, transform, { engine = "claude" } = {}) {
  * навсегда стоял бы в «Требуют внимания» (09.11.2026). Риск один: группа с пустым
  * списком допущенных — командовать агентом может любой её участник.
  */
-function accessNotes(access, t) {
+function accessNotes(access, t, { engine } = {}) {
   const notes = [];
   if (access.allowFrom.length > 1) {
     notes.push({ risk: false, text: t("registry.access.note_many_dm", { count: access.allowFrom.length }) });
@@ -148,18 +148,22 @@ function accessNotes(access, t) {
       notes.push({ risk: true, text: t("registry.access.risk_open_group", { id }) });
     }
   }
+  // Что значит группа для подтверждений — по движку (engines.json, groupTextApprovals): плагин
+  // Claude принимает «yes <код>» от любого допущенного; у моста Codex подтверждений в чате нет,
+  // и риск другой — допущенный участник просит агента о том же, что и владелец.
   if (Object.keys(access.groups).length > 0) {
-    notes.push({ risk: false, text: t("registry.access.note_group_approve") });
+    const key = engineOf(engine).groupTextApprovals ? "registry.access.note_group_approve" : "registry.access.note_group_requests";
+    notes.push({ risk: false, text: t(key) });
   }
   return notes;
 }
 
-/** Все пояснения для страницы агента — последствиями, а не фактами. t — язык (по умолчанию русский). */
-export function accessWarnings(access, t = translator("ru")) {
-  return accessNotes(access, t).map((n) => n.text);
+/** Все пояснения для страницы агента — последствиями, а не фактами. t — язык (по умолчанию русский), engine — движок агента (по умолчанию Claude). */
+export function accessWarnings(access, t = translator("ru"), { engine } = {}) {
+  return accessNotes(access, t, { engine }).map((n) => n.text);
 }
 
 /** Только риски — для полосы «Требуют внимания» и красной подсветки. */
-export function accessRisks(access, t = translator("ru")) {
-  return accessNotes(access, t).filter((n) => n.risk).map((n) => n.text);
+export function accessRisks(access, t = translator("ru"), { engine } = {}) {
+  return accessNotes(access, t, { engine }).filter((n) => n.risk).map((n) => n.text);
 }

@@ -291,8 +291,8 @@ function accessSummary(stateDir, env, agentId, engine = "claude") {
       // Группы, где бот есть, но их нет в списке (console-core/seen-groups.mjs): разрешить — та же
       // кнопка добавления группы, под код 2FA.
       seenGroups: unallowedSeenGroups(seenGroupsDirOf(stateDir, engine), access.groups).map(({ id, title, lastSeen }) => ({ id, title, lastSeen })),
-      warnings: accessWarnings(access, panelTranslator(env)),
-      risks: accessRisks(access, panelTranslator(env)),
+      warnings: accessWarnings(access, panelTranslator(env), { engine }),
+      risks: accessRisks(access, panelTranslator(env), { engine }),
       guard,
     };
   } catch (error) {

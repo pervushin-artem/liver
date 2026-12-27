@@ -31,7 +31,7 @@ export const ENGINE_FIELDS = Object.freeze([
   "ownFiles", "channelsEnv", "registryFields", "defaultModel", "modelSource", "efforts", "needsLogin", "account",
   "hasSubscriptionUsage", "authFailureKind", "dmPolicies", "defaultDmPolicy", "pairing", "groups", "perChat",
   "replyTool", "timerInbox", "timerCli", "liveModelSwitch", "wake", "voiceInput", "photoInput", "imageGen",
-  "webSearch", "maxConcurrency", "trust", "modelServer", "windowsSandbox", "toolProfile", "turnLimits",
+  "webSearch", "maxConcurrency", "trust", "modelServer", "windowsSandbox", "groupTextApprovals", "sharedGroupOrders", "toolProfile", "turnLimits",
 ]);
 
 const blank = (id) => id === undefined || id === null || id === "";

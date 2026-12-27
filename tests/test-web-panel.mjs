@@ -437,6 +437,37 @@ test("доступ: группы, где бот есть, но не разреш
   }, { enrolled: true });
 });
 
+// Риск группы и подсказка общего режима — по движку (engines.json: groupTextApprovals,
+// sharedGroupOrders), а не по имени: у Claude — «yes <код>» и пометка, у моста Codex — просьбы
+// участников и отказ.
+test("доступ: пояснение о группе и подсказка общего режима — то, что верно для движка", async () => {
+  await withPanel(async ({ port, root, otp }) => {
+    const s = await login(port);
+    await agentWithOwner(s, root, otp);
+    assert.equal((await s.send("POST", "/api/elevate", { code: otp.code() })).status, 200);
+    const claude = (await s.send("PUT", "/api/agents/home-bot/access/groups/-1001", {})).json;
+    assert.ok(claude.warnings.some((w) => /yes <(код|code)>/.test(w)), claude.warnings.join("\n"));
+    const toCodex = await s.send("POST", "/api/agents/home-bot/engine", { engine: "codex" });
+    assert.equal(toCodex.status, 200, toCodex.text);
+    const codex = toCodex.json.agents.find((a) => a.id === "home-bot").access;
+    assert.ok(!codex.warnings.some((w) => /yes </.test(w)), "у моста Codex подтверждений в чате нет");
+    assert.ok(codex.warnings.some((w) => /подтверждений действий в чате у этого агента нет|no in-chat confirmations/.test(w)), codex.warnings.join("\n"));
+    const caps = (await s.get("/api/state")).json.engineCaps;
+    assert.deepEqual([caps.claude.groupTextApprovals, caps.claude.sharedGroupOrders], [true, "mark"]);
+    for (const id of ["codex", "deepseek", "local"]) assert.deepEqual([caps[id].groupTextApprovals, caps[id].sharedGroupOrders], [false, "refuse"], id);
+  }, { enrolled: true });
+  // Карточка выбирает тексты по полям движка, а не сравнением имени.
+  const app = readFileSync(new URL("../web-panel/public/app.js", import.meta.url), "utf8");
+  assert.match(app, /caps\.sharedGroupOrders === "refuse" \? "access\.group\.shared_hint_refuse" : "access\.group\.shared_hint"/);
+  assert.match(app, /caps\?\.groupTextApprovals \? "access\.group\.warn_text" : "access\.group\.warn_text_codex"/);
+  assert.doesNotMatch(app, /harness === "codex" \? "access\.group/);
+  assert.match(app, /caps\?\.groupTextApprovals \? "access\.group\.warn_dm" : "access\.group\.warn_per_chat"/);
+  const ru = JSON.parse(readFileSync(new URL("../locales/ru/web.json", import.meta.url), "utf8"));
+  assert.match(ru["access.group.shared_hint"], /пометку/);
+  assert.match(ru["access.group.shared_hint_refuse"], /отказывается/);
+  for (const key of ["access.group.shared_hint", "access.group.shared_hint_refuse"]) assert.match(ru[key], /Отдельная сессия на каждый чат.*отдельный агент/, key);
+});
+
 // --- второй фактор -------------------------------------------------------------
 
 test("смена движка: туда и обратно — тот же бот и одобренный список; на Claude — по коду", async () => {

@@ -57,6 +57,7 @@
   "access.group.loop_dropped": "Last reply not sent because of the pause: {at}.",
   "access.group.users_placeholder": "who commands: ids separated by commas (empty means the same as in direct messages)",
   "access.group.warn_dm": "confirm dangerous actions in direct messages.",
+  "access.group.warn_per_chat": "for groups, use the \"A separate session for each chat\" mode (\"Chats\" card) or a separate agent.",
   "access.group.warn_mention": "turn on \"mention only\";",
   "access.group.warn_text": "The Telegram plugin accepts a \"yes <code>\" reply to a permission request from anyone allowed, including in a group: a member can approve a dangerous action for the agent.",
   "access.group.warn_text_codex": "In a group, its members write to the agent: an allowed member can ask the agent for the same things you can, such as reading project files or running commands. Computer control is off for an agent in a group.",
@@ -731,5 +732,6 @@
   "timer.origin_unknown": "created while the log of messages not from the owner was damaged: check the task",
   "timer.origin_hint": "The agent created this timer while the conversation had messages not from you. When it fires, the agent sees this mark. Check the task and save the timer to remove the mark.",
   "timer.history_origin": " (created while non-owners were writing)",
-  "access.group.shared_hint": "This agent is in shared mode: groups share one session with your direct chat. Timers and letters to colleagues created while a group was writing get a mark, but nothing is blocked. For groups, the \"A separate session for each chat\" mode (\"Chats\" card) or a separate agent is safer."
+  "access.group.shared_hint_refuse": "This agent is in shared mode: groups share one conversation with your direct chat. In a turn with messages not from you, the agent refuses to create timers or schedules and to write to colleagues, but it still remembers in the group everything you wrote in direct messages. For groups, the \"A separate session for each chat\" mode (\"Chats\" card) or a separate agent is safer.",
+  "access.group.shared_hint": "This agent is in shared mode: groups share one session with your direct chat. Timers, letters to colleagues and the agent's own schedules created while a group was writing get a mark of who was around, but nothing is blocked. For groups, the \"A separate session for each chat\" mode (\"Chats\" card) or a separate agent is safer."
 }
