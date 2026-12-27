@@ -313,6 +313,10 @@ test("файлы: из своего чата и проекта — можно; �
     ].join("\n")));
     const own = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 3 && e.text.includes("their.txt")), 15_000, "ход владельца");
     assert.deepEqual(own.results.map((r) => r.isError), [true, true, false], JSON.stringify(own.results));
+    // Настоящий путь — в процессе роутера, без запуска Node на каждый файл (держал цикл всех чатов).
+    const router = readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8");
+    assert.doesNotMatch(router, /execFileSync\(process\.execPath/);
+    assert.match(router, /const realOf = async \(d\) => \{ try \{ return resolve\(await realpath\(d\)\); \}/);
   } finally { await t.close(); }
 });
 

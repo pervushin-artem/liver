@@ -15,11 +15,11 @@
 
 import { createServer } from "node:net";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { execFileSync } from "node:child_process";
 
 import { attachLogFile, createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { acquireBridgeInstanceLease } from "../codex-bridge/bridge-instance-lease.mjs";
@@ -546,10 +546,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     const roots = disk ? [disk] : [workDir, ...(spec.dataDir ? [spec.dataDir] : []), ...own];
     const snap = await snapshotOutboundFile(file, { allowedRoots: roots, maxBytes: MAX_ATTACHMENT_BYTES });
     const real = snap.canonicalPath;
-    const realOf = (d) => { try { return execRealpath(d); } catch { return resolve(d); } };
-    const forbidden = [stateDir, consoleHome].map(realOf);
+    // Настоящий путь — в этом же процессе и той же функцией, что у снимка (пути одного вида),
+    // без запуска Node на каждый вызов: тот держал цикл роутера для всех чатов.
+    const realOf = async (d) => { try { return resolve(await realpath(d)); } catch { return resolve(d); } };
+    const forbidden = await Promise.all([stateDir, consoleHome].map(realOf));
     // Исключения — только свои папки каталога состояния, и без раскрытия ссылок в их пути.
-    const allowedOwn = own.map((root) => fixedRoot(root, realOf(root.base)));
+    const allowedOwn = await Promise.all(own.map(async (root) => fixedRoot(root, await realOf(root.base))));
     if (forbidden.some((d) => isPathInside(real, d)) && !allowedOwn.some((d) => isPathInside(real, d))) {
       throw new Error("отказ: файл из служебного каталога агента или другого чата");
     }
@@ -1168,10 +1170,6 @@ export function sweepOrphans(store, log = () => {}) {
     }
     store.patchState(key, { pid: null, live: false });
   }
-}
-
-function execRealpath(p) {
-  return resolve(execFileSync(process.execPath, ["-e", "process.stdout.write(require('fs').realpathSync.native(process.argv[1]))", p], { encoding: "utf8", windowsHide: true }));
 }
 
 // --- запуск из командной строки ----------------------------------------------------
