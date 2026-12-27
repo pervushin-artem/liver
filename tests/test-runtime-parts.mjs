@@ -76,3 +76,19 @@ test("файлы части: одна пара с общим base или спи�
   assert.deepEqual(partFiles({ base: "https://b/", "darwin-arm64": [["https://m/ffmpeg.zip", "1"], ["https://m/ffprobe.zip", "2"]] }, "darwin-arm64"), [["https://m/ffmpeg.zip", "1"], ["https://m/ffprobe.zip", "2"]]);
   assert.deepEqual(partFiles({}, "linux-x64"), []);
 });
+
+// Поставленные раньше получают при обновлении только то, что умеет доставить prepareParts
+// (console-core/update.mjs): ffmpeg и голос. Остальные программы установщика стоят с первого
+// пакета и не менялись. Сменили версию или добавили часть — эта проверка падает, пока
+// обновление не научится её доставлять (иначе у старых установок её не будет).
+test("таблица установщика: каждая часть доставляется обновлением или не менялась с первого пакета", () => {
+  const table = JSON.parse(readFileSync(new URL("../tools/package-parts.json", import.meta.url), "utf8"));
+  const delivered = new Set(["ffmpeg"]);
+  const pinned = { node: "22.23.1", git: "2.56.1", bun: "1.4.5", tmux: "3.8a", cliclick: "5.1" };
+  const update = readFileSync(new URL("../console-core/update.mjs", import.meta.url), "utf8");
+  assert.match(update, /if \(table\?\.ffmpeg\)/, "обновление доставляет ffmpeg");
+  for (const [name, part] of Object.entries(table)) {
+    if (delivered.has(name)) continue;
+    assert.equal(part.version, pinned[name], `${name}: новая версия или новая часть — научите prepareParts доставлять её поставленным раньше`);
+  }
+});
