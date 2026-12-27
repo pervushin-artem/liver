@@ -1177,7 +1177,23 @@ function rerenderLive() {
   const path = (location.hash.slice(1) || "/").split("?")[0];
   if (path === "/") { if (document.getElementById("dash")) updateDashboard(); else render(); return; }
   const live = document.getElementById("agent-live");
-  if (live && live.dataset.key) live.replaceWith(agentLiveBlock(live.dataset.key));
+  if (live && live.dataset.key) replaceLiveBlock(live, agentLiveBlock(live.dataset.key));
+}
+
+/**
+ * Блок «Сейчас» на странице агента обновляется по опросу статуса. Чтобы страница не
+ * прыгала и кнопки ниже не уезжали из-под курсора: тот же вид — не трогаем; человек
+ * работает внутри блока (выбирает модель) — не трогаем; иначе меняем, не давая блоку
+ * стать ниже прежнего, пока человек на странице.
+ */
+function replaceLiveBlock(old, next) {
+  if (old.contains(document.activeElement) && document.activeElement !== document.body) return false;
+  next.style.minHeight = old.style.minHeight;
+  if (old.outerHTML === next.outerHTML) return false;
+  const floor = Math.max(old.offsetHeight, parseFloat(old.style.minHeight) || 0);
+  if (floor) next.style.minHeight = `${floor}px`;
+  old.replaceWith(next);
+  return true;
 }
 
 function agentLiveBlock(key) {

@@ -553,3 +553,31 @@ test("поиск раскрывает свёрнутый проект с най�
   const uses = app.match(/dash\.collapsed\.has\(group\.id\)/g) ?? [];
   assert.equal(uses.length, 1, "шапка и строки проекта спрашивают одно и то же: groupCollapsed");
 });
+
+test("страница агента: блок «Сейчас» не дёргает страницу — тот же вид и выбор модели не трогает, ниже прежнего не становится", async () => {
+  const app = read("web-panel/public/app.js");
+  const start = app.indexOf("function replaceLiveBlock(");
+  const end = app.slice(start).search(/\r?\n\}\r?\n/);
+  const body = app.slice(start, start + end) + "\n}";
+  const replaceLiveBlock = new Function(`${body}; return replaceLiveBlock;`)();
+  const el = (html, height = 0) => {
+    const node = { outerHTML: html, offsetHeight: height, style: { minHeight: "" }, replaced: null,
+      contains: (x) => x === node.child, child: {}, replaceWith(n) { node.replaced = n; } };
+    return node;
+  };
+  globalThis.document = { activeElement: null, body: {} };
+  try {
+    const same = el("<div>a</div>", 120);
+    assert.equal(replaceLiveBlock(same, el("<div>a</div>")), false, "тот же вид — без замены");
+    const focused = el("<div>a</div>", 120);
+    document.activeElement = focused.child;
+    assert.equal(replaceLiveBlock(focused, el("<div>b</div>")), false, "человек выбирает модель — без замены");
+    document.activeElement = null;
+    const old = el("<div>a</div>", 120);
+    const next = el("<div>b</div>");
+    assert.equal(replaceLiveBlock(old, next), true);
+    assert.equal(old.replaced, next);
+    assert.equal(next.style.minHeight, "120px", "новый блок не ниже прежнего");
+  } finally { delete globalThis.document; }
+  assert.match(app, /if \(live && live\.dataset\.key\) replaceLiveBlock\(live, agentLiveBlock\(live\.dataset\.key\)\);/);
+});
