@@ -6,10 +6,13 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createConnection } from "node:net";
 import { fileURLToPath } from "node:url";
 
 import { runRouter } from "../claude-router/router.mjs";
 import { startSession } from "../claude-router/session-runner.mjs";
+import { MAX_LINE } from "../console-core/json-lines.mjs";
+import { chatRouterEndpoint } from "../console-core/platform/endpoint.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 
 const FAKE_CLAUDE = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));
@@ -52,6 +55,22 @@ async function withRouter(run, specExtra = {}, prepare = () => {}) {
     rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }
+
+test("канал инструментов: строка без конца длиннее предела и чужой секрет — разрыв, роутер жив", () => withRouter(async (t) => {
+  const closed = (send) => new Promise((resolve, reject) => {
+    const socket = createConnection(chatRouterEndpoint(t.at("state")));
+    socket.on("error", () => {});
+    socket.once("connect", () => send(socket));
+    socket.once("close", () => resolve(true));
+    setTimeout(() => { socket.destroy(); reject(new Error("роутер не разорвал подключение")); }, 10_000).unref();
+  });
+  // До секрета, без перевода строки: роутер не копит больше MAX_LINE.
+  assert.equal(await closed((s) => { const piece = "x".repeat(1024 * 1024); for (let i = 0; i <= MAX_LINE / piece.length; i++) s.write(piece); }), true);
+  assert.equal(await closed((s) => s.write(`${JSON.stringify({ hello: "0".repeat(64) })}\n`)), true);
+  assert.equal(await closed((s) => s.write("не json\n")), true);
+  t.dm(OWNER, "после чужих подключений");
+  await waitFor(() => t.turns("после чужих подключений").length, "ход после чужих подключений");
+}));
 
 test("повреждённая очередь одного чата: остальные отвечают, статус пишется, после починки чат работает", () => withRouter(async (t) => {
   const broken = t.at("state", "chats", `dm-${OTHER}`);

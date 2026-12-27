@@ -16,7 +16,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const PROTOCOL = 1;
-export const MAX_LINE = 4 * 1024 * 1024;
+export { MAX_LINE, lineReader } from "../console-core/json-lines.mjs";
 
 // Высота консоли агента — не меньше CONSOLE_MIN_ROWS строк, как бы низко ни стоял ящик в окне.
 // Claude Code (Ink) перерисовывает нижнюю часть экрана (очередь сообщений, «⎿ Waiting…»,
@@ -47,26 +47,6 @@ export function matches(expected, actual) {
   const x = Buffer.from(String(expected ?? ""));
   const y = Buffer.from(String(actual ?? ""));
   return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
-}
-
-/** Чтение строк JSON из сокета. Слишком длинная строка или не JSON — разрыв. */
-export function lineReader(socket, onMessage) {
-  let buffer = "";
-  socket.setEncoding("utf8");
-  socket.on("data", (chunk) => {
-    buffer += chunk;
-    if (buffer.length > MAX_LINE) { socket.destroy(); return; }
-    let index;
-    while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index);
-      buffer = buffer.slice(index + 1);
-      if (!line) continue;
-      let message;
-      try { message = JSON.parse(line); } catch { socket.destroy(); return; }
-      if (!message || typeof message !== "object") { socket.destroy(); return; }
-      onMessage(message);
-    }
-  });
 }
 
 export const send = (socket, message) => { if (!socket.destroyed) socket.write(`${JSON.stringify(message)}\n`); };

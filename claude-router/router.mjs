@@ -25,6 +25,7 @@ import { attachLogFile, createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { acquireBridgeInstanceLease } from "../codex-bridge/bridge-instance-lease.mjs";
 import { isPathInside, snapshotOutboundFile, fixedRoot } from "../codex-bridge/outbound-file-snapshot.mjs";
 import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
+import { lineReader } from "../console-core/json-lines.mjs";
 import { APPROVED_ACCESS, APPROVED_CHATS, readApproved } from "../console-core/approved-access.mjs";
 import {
   chatAllowed, chatIdOfKey, chatKeyOf, chunkText, dmCommandGate, gateMessage, isChatKey, normalizeAccess, staticSnapshot,
@@ -291,27 +292,26 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   // --- канал инструментов ------------------------------------------------------------
   const pipeName = chatRouterEndpoint(stateDir); // роутер уже владеет каталогом (lease выше)
+  // Строки длиннее MAX_LINE и не JSON — разрыв (console-core/json-lines.mjs): подключиться
+  // может любой процесс компьютера, до секрета тоже. Вызовы одной сессии идут по очереди, в
+  // порядке прихода (ответы в Telegram не перемешиваются); только разрешение — сразу, мимо
+  // очереди: оно ждёт владельца, а остальное его ждать не должно. Ответ находит свой вызов
+  // по id (chat-mcp.mjs).
   const toolServer = createServer((socket) => {
-    socket.setEncoding("utf8");
     let bound = null;
-    let buf = "";
+    let queue = Promise.resolve();
     socket.on("error", () => {});
-    socket.on("data", async (chunk) => {
-      buf += chunk;
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i);
-        buf = buf.slice(i + 1);
-        let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (!bound) {
-          bound = bindSecret(msg.hello);
-          if (!bound) { log.warn("отклонено подключение с неизвестным секретом"); socket.destroy(); return; }
-          continue;
-        }
-        const answer = await callTool(bound, msg.tool, msg.args ?? {}).catch((e) => ({ error: e.message }));
-        if (!socket.destroyed) socket.write(`${JSON.stringify({ id: msg.id, ...answer })}\n`);
+    lineReader(socket, (msg) => {
+      if (!bound) {
+        bound = bindSecret(msg.hello);
+        if (!bound) { log.warn("отклонено подключение с неизвестным секретом"); socket.destroy(); }
+        return;
       }
+      const run = () => callTool(bound, msg.tool, msg.args ?? {}).catch((e) => ({ error: e.message })).then((answer) => {
+        if (!socket.destroyed) socket.write(`${JSON.stringify({ id: msg.id, ...answer })}\n`);
+      });
+      if (msg.tool === "permission") void run();
+      else queue = queue.then(run);
     });
   });
   await new Promise((ok, fail) => { toolServer.once("error", fail); toolServer.listen(pipeName, ok); });
