@@ -1686,7 +1686,11 @@ function agentPromptCard(agent, prompt) {
     try {
       await withCode(() => api("PUT", `/api/agents/${agent.id}/prompt`, { prompt: box.value }), "guard.instruct_code_prompt");
       // Перезапуск — только живому: остановленного «Сохранить и перезапустить» не поднимает.
-      if (restart && fleet?.supervisor.running && isAlive(fleetAgent(agent.key))) await runAction("restart", agent.key);
+      // Не перезапустили — сказать почему: служба не работает или агент и так не запущен.
+      const alive = isAlive(fleetAgent(agent.key));
+      if (restart && fleet?.supervisor.running && alive) await runAction("restart", agent.key);
+      else if (restart && !fleet?.supervisor.running) toast(t("agent.prompt.saved_no_service"), true);
+      else if (restart && !alive) toast(t("agent.prompt.saved_not_running"));
       else toast(t("agent.prompt.saved"));
     } catch (error) { toast(error.message, true); }
     finally { button.disabled = false; }
@@ -1768,7 +1772,8 @@ function knownPeople(agent) {
   const names = new Map();
   for (const chat of fleetAgent(agent.key)?.chats ?? []) {
     const m = /^dm-(\d+)$/.exec(String(chat.key ?? ""));
-    if (m && chat.label) names.set(m[1], String(chat.label));
+    // Роутер помнит у лички имя пользователя Telegram без «@» (router.mjs, labels).
+    if (m && chat.label) names.set(m[1], String(chat.label).startsWith("@") ? String(chat.label) : `@${chat.label}`);
   }
   if (state.guard?.ownerUserId) names.set(String(state.guard.ownerUserId), t("access.you_name"));
   return names;
@@ -1836,7 +1841,7 @@ function accessCard(agent) {
     const addUser = () => {
       const userId = userInput.value.trim();
       // Не число — сказать словами сразу, не спрашивая код и сервер.
-      if (!/^\d{1,15}$/.test(userId)) { toast(t("wizard.problem.user_digits"), true); return; }
+      if (!AgentDash.isTelegramId(userId)) { toast(t("wizard.problem.user_digits"), true); return; }
       call("POST", "/users", { userId });
     };
     card.append(h("label", {}, t("access.dm_allowed")),
@@ -2149,11 +2154,12 @@ function stepAccess(draw) {
   const list = AgentDash.wizardUsers(d.users);
   const set = (next) => { d.users = next.join(", "); wizard.error = ""; draw(); };
   const input = h("input", { class: "big mono", inputmode: "numeric", placeholder: "123456789", "aria-label": t("wizard.access.add_label") });
+  // Вставленный список («1234, 5678» или через пробел) — все id разом; хоть один не id — ошибка, ничего не добавлено.
   const add = () => {
-    const value = input.value.trim();
-    if (!value) return true;
-    if (!/^\d{3,15}$/.test(value)) { wizard.error = t("wizard.problem.user_digits"); draw(); return false; }
-    set(list.includes(value) ? list : [...list, value]);
+    const values = AgentDash.wizardUsers(input.value);
+    if (!values.length) return true;
+    if (!values.every(AgentDash.isTelegramId)) { wizard.error = t("wizard.problem.user_digits"); draw(); return false; }
+    set([...new Set([...list, ...values])]);
     return true;
   };
   wizard.flush = add;

@@ -474,7 +474,7 @@
         return "";
       case "access": {
         const users = wizardUsers(d.users);
-        if (users.some((u) => !/^\d{3,15}$/.test(u))) return tr("wizard.problem.user_digits");
+        if (!users.every(isTelegramId)) return tr("wizard.problem.user_digits");
         // Без спаривания (Codex) агента без допущенных никто не услышит.
         if (caps(d.engine)?.pairing === false && users.length === 0) return tr("wizard.problem.codex_needs_user");
         return "";
@@ -505,6 +505,10 @@
     if (!pick?.engine || !caps(pick.engine)) return tr("agent.engine.pick_problem");
     return wizardProblem("engine", { engine: pick.engine, localRisk: pick.localRisk, cloudConsent: pick.cloudConsent }, { localNeedsConsent: ctx.localNeedsConsent === true, accounts: ctx.accounts });
   }
+
+  /** Telegram id человека — одно правило для мастера и карточки «Доступ». */
+  const TELEGRAM_ID_RE = /^\d{3,15}$/;
+  function isTelegramId(value) { return TELEGRAM_ID_RE.test(String(value ?? "").trim()); }
 
   function wizardUsers(text) {
     return String(text ?? "").split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
@@ -777,7 +781,7 @@
   }
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
     relWhen, exactWhen, clockOf, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

@@ -74,14 +74,17 @@ async function prepare(env) {
   writeFileSync(join(env.CODEX_HOME, "models_cache.json"), JSON.stringify(CODEX_MODELS));
 }
 
-function writeService(env) {
+// pid, которого не бывает (на Windows pid кратны 4, на Linux предел — 4194304): «служба не работает».
+const DEAD_PID = 4194303;
+
+function writeService(env, servicePid = process.pid) {
   const now = new Date().toISOString();
   mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime"), { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "runtime", "status.json"), JSON.stringify({
-    version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: now }, writtenAt: now,
+    version: 1, supervisor: { pid: servicePid, mode: "headless", startedAt: now }, writtenAt: now,
     // У «сессии на чат» служба пишет и её чаты: подпись лички — имя человека (его берёт карточка доступа).
     agents: AGENTS.map((a) => ({ key: `${a.engine}:${a.id}`, kind: a.engine, name: a.purpose, state: a.state, label: a.label, since: now, lastActivity: now, ...(a.pid ? { pid: process.pid } : {}),
-      ...(a.perChat ? { chats: [{ key: "dm-777", label: "@friend_test", state: "sleeping", lastActivity: now }] } : {}) })),
+      ...(a.perChat ? { chats: [{ key: "dm-777", label: "friend_test", state: "sleeping", lastActivity: now }] } : {}) })),
   }));
 }
 
@@ -91,7 +94,7 @@ const fakeFetch = async (url) => (String(url).includes("api.telegram.org")
   ? new Response(JSON.stringify({ ok: true, result: { is_bot: true, username: BOT, first_name: "Helper" } }), { status: 200, headers: { "content-type": "application/json" } })
   : globalThis.fetch(url));
 
-async function inApp(routes, { lang, afterRoute, width, height, shotDir = "", enrolled = false, waitMs = 2500 }) {
+async function inApp(routes, { lang, afterRoute, width, height, shotDir = "", enrolled = false, waitMs = 2500, servicePid = process.pid }) {
   const home = mkdtempSync(join(tmpdir(), "ac-ap-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary"), CODEX_HOME: join(home, "codex-home") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
@@ -102,8 +105,8 @@ async function inApp(routes, { lang, afterRoute, width, height, shotDir = "", en
     const { secret } = beginEnrollment(env, { ownerUserId: OWNER, now });
     confirmEnrollment(env, totp(base32Decode(secret), now / 1000), now);
   }
-  writeService(env);
-  const service = setInterval(() => writeService(env), 4000);
+  writeService(env, servicePid);
+  const service = setInterval(() => writeService(env, servicePid), 4000);
   const secret = "ap-e2e-secret-0123456789abcdef";
   const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts: fakeAccounts(), fetchImpl: fakeFetch });
   try {
@@ -315,6 +318,25 @@ function wizardScenario(lang, width) {
     if (!chips.some((c) => c.includes(T.you))) fail("нет плашки «" + T.you + "»: " + chips.join(" | "));
     // Как узнать Telegram id — прямо на шаге (владелец, 28.12).
     if (!main.innerText.includes("@userinfobot")) fail("на шаге «Кто пишет» нет подсказки, как узнать Telegram id");
+    // Вставленный список id — все разом; не id — ошибка словами, ничего не добавлено.
+    const addInput = () => main.querySelector(".wz-label input");
+    const userChips = () => [...main.querySelectorAll(".wz-users .chip")];
+    addInput().value = "1234567, 7654321 abc";
+    main.querySelector('[data-act="add-user"]').click();
+    await pause(200);
+    const wrong = main.querySelector(".wz-error");
+    if (!wrong) fail("не id в списке — ошибки не видно");
+    else plainError("ошибка id", wrong.textContent);
+    if (userChips().length !== 1) fail("с ошибкой в списке что-то добавилось");
+    addInput().value = "1234567, 7654321";
+    main.querySelector('[data-act="add-user"]').click();
+    await pause(200);
+    if (userChips().length !== 3) fail("вставленный список — не все id: " + userChips().map((c) => c.innerText).join(" | "));
+    for (const id of ["1234567", "7654321"]) {
+      userChips().find((c) => c.innerText.includes(id))?.querySelector("button")?.click();
+      await pause(150);
+    }
+    if (userChips().length !== 1) fail("плашки не убираются");
     await check(5, "access");
     await next();
     // 6. Модель.
@@ -335,5 +357,29 @@ for (const lang of ["ru", "en"]) for (const width of [1440, 760]) {
   test(`${lang}, ${width} px: мастер — шаг «Подписка», «Шаг N из 7» на виду, своя плашка «Вы», на проверке — «только вы» и «@бот»`, { skip, timeout: 300_000 }, async () => {
     const pages = await inApp(["/new-agent?fresh=1"], { lang, width, height: 900, afterRoute: wizardScenario(lang, width), shotDir: "wizard", enrolled: true, waitMs: 2000 });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
+  });
+}
+
+// «Сохранить и перезапустить»: не перезапустили — сказано почему. Служба не работает (pid
+// службы в снимке — несуществующий) — ошибкой; агент не запущен — подсказкой.
+function restartScenario(lang, want, error) {
+  const text = translator(lang)(want);
+  return `(async () => {${PAGE_HELPERS}
+    if (!await until(() => document.querySelector('#agent-prompt [data-act="save-restart"]'))) { fail("нет «Сохранить и перезапустить»"); return; }
+    await pause(600);
+    document.querySelector('#agent-prompt [data-act="save-restart"]').click();
+    const toastEl = document.getElementById("toast");
+    if (!await until(() => !toastEl.hidden && toastEl.textContent)) { fail("после «Сохранить и перезапустить» ничего не сказано"); return; }
+    if (toastEl.textContent !== ${JSON.stringify(text)}) fail("сказано не то: " + toastEl.textContent);
+    if (toastEl.classList.contains("error") !== ${error}) fail("не тот вид сообщения: " + toastEl.className);
+    plainError("сообщение о перезапуске", toastEl.textContent);
+  })()`;
+}
+for (const lang of ["ru", "en"]) {
+  test(`${lang}: «Сохранить и перезапустить» без службы и у незапущенного агента — сказано, почему перезапуска не было`, { skip, timeout: 300_000 }, async () => {
+    const down = await inApp(["/agent/planner-a1"], { lang, width: 1440, height: 900, afterRoute: restartScenario(lang, "agent.prompt.saved_no_service", true), servicePid: DEAD_PID });
+    assert.deepEqual(problems(down), [], "служба не работает");
+    const asleep = await inApp(["/agent/producer-b2"], { lang, width: 1440, height: 900, afterRoute: restartScenario(lang, "agent.prompt.saved_not_running", false) });
+    assert.deepEqual(problems(asleep), [], "агент не запущен");
   });
 }

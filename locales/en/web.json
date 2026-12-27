@@ -906,5 +906,7 @@
   "wizard.access.how_id": "How to find an id: the person sends anything to @userinfobot in Telegram, and it replies with a number. Find your own the same way.",
   "wizard.bot.token_label": "Bot token",
   "wizard.review.only_you": "only you",
-  "wizard.project.folder": "folder “{folder}”"
+  "wizard.project.folder": "folder “{folder}”",
+  "agent.prompt.saved_no_service": "Role saved, but the agent was not restarted: the background service is not running. Start it (\"Start the service\") and restart the agent.",
+  "agent.prompt.saved_not_running": "Role saved. The agent is not running right now — the new role takes effect at its next start."
 }

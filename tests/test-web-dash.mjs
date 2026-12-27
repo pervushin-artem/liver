@@ -254,6 +254,9 @@ test("мастер «Новый агент»: порядок шагов и по�
   assert.equal(dash.wizardProblem("access", { ...ok, users: "" }, ctx), "", "Claude можно завести без доступа");
   assert.match(dash.wizardProblem("access", { ...ok, engine: "codex", users: "" }, ctx), /хотя бы один/);
   assert.equal(dash.wizardUsers(" 111, 222;333 ").join("|"), "111|222|333");
+  // Одно правило id для мастера и карточки «Доступ».
+  assert.deepEqual(["12", "123", " 5550001 ", "1234567890123456", "@vasya", ""].map(dash.isTelegramId), [false, true, true, false, false, false]);
+  assert.match(dash.wizardProblem("access", { ...ok, users: "12" }, ctx), /только цифры/);
   assert.equal(dash.wizardFirstProblem({ ...ok, token: "" }, ctx).step, "bot", "«Создать» возвращает на шаг с ошибкой");
 });
 

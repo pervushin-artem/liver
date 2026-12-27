@@ -932,5 +932,7 @@
   "wizard.access.how_id": "Как узнать id: человек пишет в Telegram боту @userinfobot что угодно — тот отвечает числом. Своё число узнайте так же.",
   "wizard.bot.token_label": "Токен бота",
   "wizard.review.only_you": "только вы",
-  "wizard.project.folder": "папка «{folder}»"
+  "wizard.project.folder": "папка «{folder}»",
+  "agent.prompt.saved_no_service": "Роль сохранена, но агент не перезапущен: фоновая служба не работает. Запустите её («Запустить службу») и перезапустите агента.",
+  "agent.prompt.saved_not_running": "Роль сохранена. Агент сейчас не запущен — новая роль заработает при следующем запуске."
 }

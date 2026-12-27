@@ -955,6 +955,63 @@ test("страница агента: имя бота — у Telegram по сох
   }, { fetchImpl });
 });
 
+// Токен Codex на Windows зашифрован: запомненное имя бота отдаётся по отпечатку файла, без
+// расшифровки; расшифровщик (openToken) зовётся только при промахе.
+test("страница агента: имя бота Codex — второе открытие без расшифровки токена", async () => {
+  let fetched = 0;
+  const fetchImpl = async () => { fetched += 1; return { status: 200, json: async () => ({ ok: true, result: { is_bot: true, username: "home_test_bot", first_name: "Дом" } }) }; };
+  let opened = 0;
+  const openToken = async () => { opened += 1; await new Promise((r) => setTimeout(r, 100)); return TOKEN; };
+  await withPanel(async ({ port, root, otp }) => {
+    const s = await login(port);
+    await agentWithOwner(s, root, otp);
+    const toCodex = await s.send("POST", "/api/agents/home-bot/engine", { engine: "codex" });
+    assert.equal(toCodex.status, 200, toCodex.text);
+    // Два открытия разом, пока токен расшифровывается, — одна расшифровка и один вопрос Telegram.
+    const [first, twin] = await Promise.all([s.get("/api/agents/home-bot/bot"), s.get("/api/agents/home-bot/bot")]);
+    assert.equal(first.status, 200, first.text);
+    assert.equal(first.json.username, "home_test_bot");
+    assert.deepEqual(twin.json, first.json);
+    assert.deepEqual([opened, fetched], [1, 1]);
+    assert.deepEqual((await s.get("/api/agents/home-bot/bot")).json, first.json);
+    assert.deepEqual([opened, fetched], [1, 1], "запомненный ответ — без расшифровки и без Telegram");
+  }, { fetchImpl, openToken, enrolled: true });
+});
+
+// Сбой Telegram (5xx, 429) — не ответ о токене: не помнится, следующее открытие спрашивает снова.
+// «Такого токена нет» (401) — помнится.
+test("страница агента: временный сбой Telegram не помнится, «нет такого бота» — помнится", async () => {
+  const answers = [
+    { status: 502, json: async () => ({ ok: false }) },
+    { status: 429, json: async () => ({ ok: false, error_code: 429 }) },
+    { status: 200, json: async () => ({ ok: true, result: { is_bot: true, username: "home_test_bot", first_name: "Дом" } }) },
+  ];
+  let fetched = 0;
+  const fetchImpl = async () => answers[Math.min(fetched++, answers.length - 1)];
+  await withPanel(async ({ port, root }) => {
+    const s = await login(port);
+    await s.send("POST", "/api/projects", { id: "home", name: "Дом", workDir: join(root, "w") });
+    await s.send("POST", "/api/agents", { id: "home-bot", project: "home", purpose: "Дом", token: TOKEN });
+    assert.equal((await s.get("/api/agents/home-bot/bot")).json.ok, false);
+    assert.equal((await s.get("/api/agents/home-bot/bot")).json.ok, false);
+    assert.equal(fetched, 2, "после сбоя Telegram спрошен снова");
+    assert.equal((await s.get("/api/agents/home-bot/bot")).json.username, "home_test_bot");
+    await s.get("/api/agents/home-bot/bot");
+    assert.equal(fetched, 3, "ответ «бот такой-то» помнится");
+  }, { fetchImpl });
+  let unknown = 0;
+  await withPanel(async ({ port, root }) => {
+    const s = await login(port);
+    await s.send("POST", "/api/projects", { id: "home", name: "Дом", workDir: join(root, "w") });
+    await s.send("POST", "/api/agents", { id: "home-bot", project: "home", purpose: "Дом", token: TOKEN });
+    assert.equal((await s.get("/api/agents/home-bot/bot")).json.ok, false);
+    assert.equal((await s.get("/api/agents/home-bot/bot")).json.ok, false);
+    assert.equal(unknown, 1, "«нет такого бота» помнится");
+    const check = await s.send("POST", "/api/telegram/check-token", { token: TOKEN });
+    assert.equal(check.json.permanent, undefined, "служебная пометка наружу не уходит");
+  }, { fetchImpl: async () => { unknown += 1; return { status: 401, json: async () => ({ ok: false }) }; } });
+});
+
 test("мастер: нет сети — формат верный, агента завести можно", async () => {
   await withPanel(async ({ port }) => {
     const s = await login(port);

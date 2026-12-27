@@ -130,6 +130,17 @@ export function openCodexToken(stateDir, { powershell = windowsProgram("powershe
   return isPlausibleBotToken(token) ? token : "";
 }
 
+/**
+ * То же, что openCodexToken, но расшифровка на Windows — без остановки процесса (dpapiUnprotectAsync):
+ * панель в это время отвечает другим страницам.
+ */
+export async function openCodexTokenAsync(stateDir, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
+  if (platform !== "win32") return readCodexToken(stateDir, { env, platform });
+  if (!hasCodexToken(stateDir, { env, platform })) return "";
+  const token = await dpapiUnprotectAsync(readFileSync(codexTokenPath(stateDir, { env, platform }), "ascii"), { powershell, env });
+  return isPlausibleBotToken(token) ? token : "";
+}
+
 /** Записать токен (на Windows — зашифровав). powershell — для проверок (подмена исполняемого). */
 export function writeCodexToken(stateDir, token, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
   const value = String(token ?? "").trim();

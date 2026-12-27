@@ -28,7 +28,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,8 +38,8 @@ import {
   summarizeStates, validateCommand, waitForCommandResult,
   CLAUDE_MODELS, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, ENGINES, ISOLATION_MODES, accessRisks, accessWarnings,
   addProject, checkAccessForEngine, codexModels, configPath, createAgent, emptyConfig, formatUsage, hasBotToken,
-  hasCodexToken, openCodexToken, readBotToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, leftoverDir, saveAgentChanges, saveConfig, liverDataRoot, projectsRoot,
-  setAgentModel, stateDirOf, stateDirOrProblem, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
+  codexTokenPath, hasCodexToken, openCodexToken, openCodexTokenAsync, readBotToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, leftoverDir,
+  saveAgentChanges, saveConfig, liverDataRoot, projectsRoot, setAgentModel, stateDirOf, stateDirOrProblem, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
 import { createAccounts } from "../console-core/accounts.mjs";
@@ -415,7 +415,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   startProjectsMove = ({ waitMinutes = 0 } = {}) => launchMove("run", { env: nodeChildEnv(env), waitMinutes }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid),
-  logError = null } = {}) {
+  openToken = openCodexTokenAsync, logError = null } = {}) {
   if (!secret) throw new Error("panel secret is required");
   // Сбои обработчиков — в server.log каталога консоли (открывается при первом сбое): stdout и
   // stderr сервера никуда не ведут (open.mjs). Токены и ключи в тексте ошибки — замаскированы.
@@ -1556,26 +1556,52 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     // Мастер нового агента: токен проверяется у самого Telegram (getMe) — человек сразу
     // видит имя своего бота, а опечатка не всплывает только после «Создать». Токен
     // уходит только в api.telegram.org и в ответе не возвращается.
-    ["POST", /^\/api\/telegram\/check-token$/, async (body) => checkBotToken(String(body?.token ?? "").trim())],
+    ["POST", /^\/api\/telegram\/check-token$/, async (body) => {
+      const { permanent, ...view } = await checkBotToken(String(body?.token ?? "").trim());
+      return view;
+    }],
     // Страница агента: имя бота агента (getMe по сохранённому токену). Токен в ответ не уходит.
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/bot$/, async (_, [id]) => agentBot(id)],
   ];
 
-  // Имя бота — по отпечатку токена, на 10 минут: страница агента не спрашивает Telegram на
-  // каждом открытии, а замена токена (другой отпечаток) спрашивает сразу. Без связи — не помнится.
+  // Имя бота помнится 10 минут по отпечатку сохранённого токена: страница агента не спрашивает
+  // Telegram на каждом открытии, а замена токена (другой отпечаток) спрашивает сразу. Токен
+  // Codex на Windows зашифрован, и отпечаток у него — файла (размер, время, номер), поэтому
+  // запомненный ответ не требует расшифровки; расшифровка — только при промахе и без остановки
+  // сервера (openCodexTokenAsync). Помнятся ответ Telegram «бот такой-то» и «такого токена нет»
+  // (401/404); без связи, 429 и сбой Telegram — нет: следующее открытие спросит снова.
   const botNames = new Map();
+  function storedBotToken(agent, stateDir) {
+    if (engineOf(agent.engine).tokenStore !== "codex-token") {
+      const token = readBotToken(stateDir);
+      return token ? { key: createHash("sha256").update(token).digest("hex"), open: async () => token } : null;
+    }
+    let info;
+    try { info = statSync(codexTokenPath(stateDir, { env })); } catch { return null; }
+    if (!info.isFile()) return null;
+    return { key: `file:${info.size}:${info.mtimeMs}:${info.ino}`, open: () => openToken(stateDir, { env }) };
+  }
+  // Несколько открытий страницы, пока ответа ещё нет, ждут один и тот же запрос (одна расшифровка).
+  const botAsking = new Map();
   async function agentBot(id) {
     const { agent, stateDir } = findAgent(id);
-    const token = engineOf(agent.engine).tokenStore === "codex-token"
-      ? (hasCodexToken(stateDir, { env }) ? openCodexToken(stateDir, { env }) : "")
-      : readBotToken(stateDir);
-    if (!token) return { ok: false, missing: true };
-    const key = createHash("sha256").update(token).digest("hex");
+    const stored = storedBotToken(agent, stateDir);
+    if (!stored) return { ok: false, missing: true };
     const known = botNames.get(id);
-    if (known?.key === key && clock() - known.at < 10 * 60_000) return known.view;
+    if (known?.key === stored.key && clock() - known.at < 10 * 60_000) return known.view;
+    const asking = botAsking.get(id);
+    if (asking?.key === stored.key) return asking.promise;
+    const promise = askBot(id, stored).finally(() => { if (botAsking.get(id)?.promise === promise) botAsking.delete(id); });
+    botAsking.set(id, { key: stored.key, promise });
+    return promise;
+  }
+  async function askBot(id, stored) {
+    const token = await stored.open();
+    if (!token) return { ok: false, missing: true };
     const check = await checkBotToken(token);
     const view = check.ok ? { ok: true, username: check.username, name: check.name, unchecked: check.unchecked === true } : { ok: false, error: check.error };
-    if (!check.unchecked) botNames.set(id, { key, at: clock(), view });
+    if ((check.ok && !check.unchecked) || check.permanent) botNames.set(id, { key: stored.key, at: clock(), view });
+    else botNames.delete(id);
     return view;
   }
 
@@ -1587,13 +1613,14 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     };
   }
 
+  /** permanent — ответ не изменится сам (неверный формат, 401/404): его можно помнить; наружу не уходит. */
   async function checkBotToken(token) {
-    if (!BOT_TOKEN_RE.test(token)) return { ok: false, error: tr("server.token_shape") };
+    if (!BOT_TOKEN_RE.test(token)) return { ok: false, error: tr("server.token_shape"), permanent: true };
     try {
       const res = await fetchImpl(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(10_000) });
       const data = await res.json().catch(() => null);
       if (data?.ok && data.result?.is_bot) return { ok: true, username: String(data.result.username ?? ""), name: String(data.result.first_name ?? "") };
-      if (res.status === 401 || res.status === 404) return { ok: false, error: tr("server.token_unknown") };
+      if (res.status === 401 || res.status === 404) return { ok: false, error: tr("server.token_unknown"), permanent: true };
       return { ok: false, error: tr("server.token_unconfirmed") };
     } catch {
       // Нет сети — не повод не дать завести агента: формат верный, проверит запуск.
