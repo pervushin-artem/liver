@@ -39,10 +39,13 @@ export async function transcribeVoice(path, { python = defaultPython(), script =
   const lang = LANGUAGE_RE.test(String(language)) ? String(language) : "auto";
   const engine = whisper === "auto" ? await installedWhisper(env) : whisper || null;
   const lock = lockFile ?? (engine?.dir ? join(engine.dir, "voice.lock") : await defaultLockFile(env));
-  const release = lock ? await takeLock(lock, { waitMs, staleMs: timeoutMs + 60_000 }) : () => {};
+  // Под замком — до двух шагов (перевод в WAV и расшифровка): срок замка — оба, иначе на долгом
+  // ролике второй процесс счёл бы замок брошенным и запустил вторую модель рядом.
+  const convertMs = Math.min(timeoutMs, CONVERT_MS);
+  const release = lock ? await takeLock(lock, { waitMs, staleMs: timeoutMs + convertMs + 60_000 }) : () => {};
   try {
     if (engine && whisperReads(path)) return await whisperText(path, engine, { language: lang, timeoutMs, env });
-    const wav = engine && ffmpeg ? await ffmpegWav(path, ffmpeg, { timeoutMs, env }) : null;
+    const wav = engine && ffmpeg ? await ffmpegWav(path, ffmpeg, { timeoutMs: convertMs, env }) : null;
     if (wav) {
       try { return await whisperText(wav, engine, { language: lang, timeoutMs, env }); } finally { rmSync(wav, { force: true }); }
     }
@@ -86,6 +89,12 @@ export function whisperReads(path) {
   } catch { return false; }
 }
 
+/** Перевод в WAV — секунды даже для часа звука; срок отдельно от расшифровки. */
+const CONVERT_MS = 120_000;
+/** Сколько звука расшифровываем из ролика или аудио: 30 минут (≈58 МБ WAV). */
+const MAX_AUDIO_S = 1800;
+const MAX_WAV_BYTES = 64 * 1024 * 1024;
+
 /**
  * Звук файла → WAV 16 кГц моно рядом с ним (путь) или null: нет ffmpeg, файл не прочёлся, нет
  * звука. Вызывающий удаляет WAV сам; при сбое здесь недоделанный убран.
@@ -94,10 +103,12 @@ export async function ffmpegWav(path, ffmpeg = "ffmpeg", { timeoutMs = TIMEOUT_M
   const [program, ...prefix] = Array.isArray(ffmpeg) ? ffmpeg : [ffmpeg];
   const out = `${path}.16k.wav`;
   try {
-    await runText(program, [...prefix, "-v", "error", "-nostdin", "-y", ...AUDIO_INPUT_ARGS, "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", out], {
+    // Не больше MAX_AUDIO_S звука и MAX_WAV_BYTES на диске: маленький файл из Telegram может
+    // развернуться в гигабайты; без метаданных — заголовок ровно 44 байта.
+    await runText(program, [...prefix, "-v", "error", "-nostdin", "-y", ...AUDIO_INPUT_ARGS, "-i", path, "-vn", "-t", String(MAX_AUDIO_S), "-map_metadata", "-1", "-fflags", "+bitexact", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-fs", String(MAX_WAV_BYTES), "-f", "wav", out], {
       cwd: dirname(path), env: withPath(env, bundledPath), timeoutMs, missing: "нет ffmpeg",
     });
-    if (statSync(out).size <= 44) throw new Error("в файле нет звука"); // один заголовок WAV
+    if (statSync(out).size <= 44 + 3200) throw new Error("в файле нет звука"); // заголовок и меньше 0,1 с
     return out;
   } catch {
     rmSync(out, { force: true });

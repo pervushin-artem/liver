@@ -78,8 +78,8 @@ export function ffmpegNotice(platform = process.platform) {
       ? "FFmpeg 9.1 built by martin-riedl.de (https://ffmpeg.martin-riedl.de), signed by its author. License: GNU GPL version 3 (text below)."
       : "FFmpeg n9.1-7-gb19b76de55 built by FFmpeg-Builds (https://github.com/FFmpeg-Builds/FFmpeg-Builds), LGPL variant. License: GNU LGPL version 3 (text below), which incorporates GNU GPL version 3 (text after it).",
     mac
-      ? "Source code: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
-      : "Source code: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz, exact revision https://github.com/FFmpeg/FFmpeg/commit/b19b76de55; build scripts: https://github.com/FFmpeg-Builds/FFmpeg-Builds",
+      ? "Source code: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz (copy: https://github.com/pervushin-artem/liver/releases/tag/runtime-ffmpeg-9.1); build scripts and library sources: https://git.martin-riedl.de/ffmpeg/build-script"
+      : "Source code: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz (copy: https://github.com/pervushin-artem/liver/releases/tag/runtime-ffmpeg-9.1), exact revision https://github.com/FFmpeg/FFmpeg/commit/b19b76de55; build scripts: https://github.com/FFmpeg-Builds/FFmpeg-Builds",
     "",
   ].join("\n");
 }

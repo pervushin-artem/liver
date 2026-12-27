@@ -154,6 +154,10 @@ const wav = readFileSync(f); process.stdout.write(" кружок " + wav.readUIn
     assert.equal(args[input + 1], note);
     assert.deepEqual(args.slice(input - AUDIO_INPUT_ARGS.length, input), AUDIO_INPUT_ARGS, "защита входа стоит перед файлом");
     assert.ok(args.includes("-vn") && args.includes("-nostdin"));
+    // Маленький файл не разворачивается в гигабайты: срок звука и размер WAV ограничены.
+    assert.equal(args[args.indexOf("-t") + 1], "1800");
+    assert.ok(Number(args[args.indexOf("-fs") + 1]) <= 64 * 1024 * 1024);
+    assert.ok(args.includes("+bitexact"), "без метаданных: заголовок WAV — 44 байта");
     assert.equal(JSON.parse(readFileSync(cliLog, "utf8")), `${note}.16k.wav`);
     assert.ok(!existsSync(`${note}.16k.wav`), "временный WAV убран");
 

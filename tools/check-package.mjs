@@ -52,8 +52,11 @@ for (const [name, path] of Object.entries(own)) {
   console.log(`${name}: ${result.stdout.trim().split(/\r?\n/)[0]}`);
 }
 // ffmpeg и ffprobe находятся по имени — так их зовут роутер, мост, плагин и расшифровка голоса.
+// PATH — только свои папки: на машине проверки может стоять и системный ffmpeg.
+const ownEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
+ownEnv.PATH = bundledPath("");
 for (const name of ["ffmpeg", "ffprobe"]) {
-  const result = spawnSync(name, ["-version"], { encoding: "utf8" });
+  const result = spawnSync(name, ["-version"], { encoding: "utf8", env: ownEnv });
   assert.equal(result.status, 0, `${name} по PATH: ${result.stderr || result.error}`);
 }
 assert.ok(existsSync(join(app, "runtime", "NOTICE-ffmpeg.txt")), "нет лицензии ffmpeg");
