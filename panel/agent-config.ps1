@@ -83,8 +83,8 @@ function Read-Utf8Text([string]$Path) {
 # поднимать нельзя: та же метка «панель остановлена нарочно», что у console-core/
 # panel-stop-mark.mjs (moveHold) — файл liver-panel-<пользователь>-<порт>.stopped.json во
 # временной папке пользователя, reason "move", срок не вышел, процесс переезда жив и тот самый
-# (время запуска — как записано в started: номер умершего переезда мог достаться другой
-# программе). Иначе $null.
+# (запущен не позже записанного в started: номер умершего переезда мог достаться другой,
+# позже запущенной программе). Иначе $null.
 #
 # Временная папка — как у Node (os.tmpdir()): TEMP, потом TMP, потом SystemRoot\temp, без
 # косой черты в конце. [IO.Path]::GetTempPath() берёт TMP первым: при разных TEMP и TMP
@@ -121,8 +121,10 @@ function Get-MoveHold([string]$Dir = (Get-NodeTempDir), [datetime]$Now = (Get-Da
         if ($null -ne $mark.started -and [double]::TryParse([string]$mark.started, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$startedMs)) {
             $actual = $null
             try { $actual = [DateTimeOffset]::new($mover.StartTime).ToUnixTimeMilliseconds() } catch { }
-            # Тот же допуск, что START_TIME_SLACK_MS в panel-stop-mark.mjs.
-            if ($null -ne $actual -and [math]::Abs($actual - $startedMs) -gt 5000) { return $null }
+            # Сверка односторонняя и с тем же допуском, что в panel-stop-mark.mjs
+            # (START_TIME_SLACK_MS): записанное «сейчас минус uptime» Node позже времени
+            # создания процесса, а получивший номер умершего переезда запущен позже его.
+            if ($null -ne $actual -and $actual -gt ($startedMs + 5000)) { return $null }
         }
     }
     return $mark

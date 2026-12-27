@@ -15,14 +15,26 @@
 // Кроме номера процесса переезда метка хранит время его запуска (started): номер умершего
 // переезда может достаться другой программе, и тогда живой номер с другим временем запуска —
 // не переезд. Время запуска видно по-своему на каждой системе (processStartTime); не узнали —
-// судим по номеру, как прежде.
+// судим по номеру, как прежде. Сверка односторонняя: записанное время — «сейчас минус
+// process.uptime()» самого переезда, оно ПОЗЖЕ времени создания процесса системой (на
+// холодном или проверяемом антивирусом запуске — на секунды), а программа, получившая номер
+// умершего переезда, запущена позже его. Поэтому другой процесс — только «запущен позже
+// записанного больше чем на допуск»; запущенный раньше записанного — тот самый переезд.
+//
+// На Windows время запуска чужого процесса без PowerShell не узнать, а его запуск — секунды.
+// Кто спрашивает часто в своём цикле событий (сторож программы Liver раз в 5 с, запросы
+// сервера панели), берёт startTimeInBackground: ответ из памяти, свежий узнаётся в фоне,
+// цикл не стоит. Синхронный processStartTime — для разовых вызовов при запуске (служба,
+// open.mjs, ensureSupervisor).
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
 import { consoleHome } from "./paths.mjs";
+import { windowsProgram } from "./platform/exec-search.mjs";
+import { windowsPowerShellEnv } from "./winps.mjs";
 
 export const STOP_MARK_LIMITS = { stop: 30 * 24 * 3600_000, move: 2 * 3600_000 };
 
@@ -44,32 +56,84 @@ function alive(pid) {
 export const START_TIME_SLACK_MS = 5000;
 const startCache = new Map();
 
+const START_CACHE_MS = 15_000;
+const startPending = new Set();
+
+/** ps -o etime=: «[[дд-]чч:]мм:сс» — сколько секунд процесс уже идёт, или null. */
+export function parseElapsed(text) {
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(text ?? "").trim());
+  if (!match) return null;
+  const [, days = 0, hours = 0, minutes, seconds] = match;
+  return ((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds);
+}
+
 /**
- * Время запуска процесса pid (мс) или null — не узнать. Windows — Get-Process, macOS и
- * Linux — ps (lstart, с точностью до секунды). Свой процесс — по его же часам. Ответ
- * помнится 15 секунд: сторож программы спрашивает часто.
+ * Команда и разбор ответа для времени запуска pid. Windows — Get-Process. macOS и Linux —
+ * ps -o etime= (сколько процесс уже идёт), время запуска = сейчас минус это: без местного
+ * времени и перехода на летнее, как было бы у lstart.
+ */
+function startTimeQuery(pid, platform) {
+  if (platform === "win32") {
+    return {
+      file: windowsProgram("powershell.exe", { platform }),
+      args: ["-NoProfile", "-NonInteractive", "-Command",
+        `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { [DateTimeOffset]::new($p.StartTime).ToUnixTimeMilliseconds() }`],
+      env: windowsPowerShellEnv(process.env),
+      parse: (out) => { const text = String(out).trim(); const ms = Number(text); return text && Number.isFinite(ms) ? ms : null; },
+    };
+  }
+  return {
+    file: "ps",
+    args: ["-o", "etime=", "-p", String(pid)],
+    env: { ...process.env, LC_ALL: "C", LANG: "C" },
+    parse: (out, now) => { const elapsed = parseElapsed(out); return elapsed === null ? null : now - elapsed * 1000; },
+  };
+}
+
+/**
+ * Время запуска процесса pid (мс) или null — не узнать; синхронно (запуск PowerShell на
+ * Windows — секунды: только для разовых вызовов). Свой процесс — по его же часам. Ответ
+ * помнится 15 секунд.
  */
 export function processStartTime(pid, { platform = process.platform, exec = execFileSync, now = Date.now() } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (pid === process.pid) return Math.round(now - process.uptime() * 1000);
   const cached = startCache.get(pid);
-  if (cached && now - cached.at < 15_000) return cached.value;
+  if (cached && now - cached.at < START_CACHE_MS) return cached.value;
   let value = null;
   try {
-    const options = { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] };
-    if (platform === "win32") {
-      const out = exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { [DateTimeOffset]::new($p.StartTime).ToUnixTimeMilliseconds() }`], options);
-      const ms = Number(String(out).trim());
-      value = String(out).trim() && Number.isFinite(ms) ? ms : null;
-    } else {
-      const out = exec("ps", ["-o", "lstart=", "-p", String(pid)], { ...options, env: { ...process.env, LC_ALL: "C", LANG: "C" } });
-      const ms = Date.parse(String(out).trim().replace(/\s+/g, " "));
-      value = Number.isFinite(ms) ? ms : null;
-    }
+    const query = startTimeQuery(pid, platform);
+    const out = exec(query.file, query.args, { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: query.env });
+    value = query.parse(out, now);
   } catch { value = null; }
   startCache.set(pid, { at: now, value });
   return value;
+}
+
+/**
+ * Время запуска pid, не останавливая цикл событий: что уже известно (и устаревшее, пока
+ * свежее узнаётся), иначе null — «не узнать», судим по номеру. Устаревший или неизвестный
+ * ответ запускает фоновый запрос (execFile), один на номер за раз.
+ */
+export function startTimeInBackground(pid, { platform = process.platform, exec = execFile, now = Date.now() } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (pid === process.pid) return Math.round(now - process.uptime() * 1000);
+  const cached = startCache.get(pid);
+  if (cached && now - cached.at < START_CACHE_MS) return cached.value;
+  if (!startPending.has(pid)) {
+    startPending.add(pid);
+    const done = (value) => { startPending.delete(pid); startCache.set(pid, { at: Date.now(), value }); };
+    try {
+      const query = startTimeQuery(pid, platform);
+      const child = exec(query.file, query.args, { encoding: "utf8", timeout: 10_000, windowsHide: true, env: query.env }, (error, out) => {
+        let value = null;
+        if (!error) { try { value = query.parse(out, Date.now()); } catch { value = null; } }
+        done(value);
+      });
+      child?.stdin?.end?.();   // PowerShell с открытым входом может ждать его конца
+    } catch { done(null); }
+  }
+  return cached ? cached.value : null;
 }
 
 /**
@@ -88,8 +152,8 @@ export function writeStopMark(port, reason, { dir, pid = reason === "move" ? pro
 }
 
 /**
- * Действующая метка или null: срок не вышел, процесс переезда жив — тот самый: его время
- * запуска совпадает с записанным (номер мог достаться другой программе).
+ * Действующая метка или null: срок не вышел, процесс переезда жив — тот самый: запущен не
+ * позже записанного (с допуском). Позже — номер достался другой программе.
  */
 export function activeStopMark(port, { dir, now = Date.now(), isAlive = alive, startTimeOf = processStartTime } = {}) {
   if (!(Number(port) > 0)) return null;
@@ -100,7 +164,7 @@ export function activeStopMark(port, { dir, now = Date.now(), isAlive = alive, s
     if (!isAlive(mark.pid)) return null;
     if (Number.isFinite(mark.started)) {
       const started = startTimeOf(mark.pid);
-      if (Number.isFinite(started) && Math.abs(started - mark.started) > START_TIME_SLACK_MS) return null;
+      if (Number.isFinite(started) && started > mark.started + START_TIME_SLACK_MS) return null;
     }
   }
   return mark;

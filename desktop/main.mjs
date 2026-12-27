@@ -34,7 +34,7 @@ import { panelTranslator } from "../console-core/i18n.mjs";
 import { currentVersion, formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
-import { activeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, permissionAllowed, trayTemplate, windowTitle } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -174,9 +174,11 @@ function createWindow() {
   watchServer();
 }
 
-// Сторож сервера панели: пропал — поднять и войти заново (desktop/server-watch.mjs).
+// Сторож сервера панели: пропал — поднять и войти заново (desktop/server-watch.mjs). Метку
+// он смотрит каждые 5 с в главном процессе окна: время запуска переезда — startTimeInBackground,
+// без синхронного PowerShell (иначе окно замирало бы на секунды на каждой проверке).
 function watchServer() {
-  const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => Boolean(activeStopMark(new URL(origin).port)), revive: () => load(), note });
+  const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => Boolean(activeStopMark(new URL(origin).port, { startTimeOf: startTimeInBackground })), revive: () => load(), note });
   let busy = false;
   setInterval(() => {
     if (busy) return;

@@ -8,7 +8,8 @@
 # и всё это за ограниченное время. Плюс метка переезда (Get-MoveHold) — тот же файл, что
 # пишет console-core/panel-stop-mark.mjs: по ней супервизор не встаёт посреди переезда.
 # Дальше — с настоящими Stop-AgentFromRow и Get-ProcessSnapshot из launch-all.ps1: один
-# снимок WMI на всех, WMI без ответа — процессы всё равно сняты; номер вышедшего агента,
+# снимок WMI на всех, WMI без ответа — процессы всё равно сняты, и с детьми (taskkill /T), а
+# не подтверждённое снятие дерева — отказ, даже когда корень вышел; номер вышедшего агента,
 # доставшийся другому процессу, не считается агентом.
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
@@ -98,6 +99,10 @@ try {
         Assert-True 'номер переезда жив, но запущен не тогда — не держит' ($null -eq (Get-MoveHold $marks))
         & node -e $nodeStarted $port 'move' $marks $PID $startedMs | Out-Null
         Assert-True 'то же время запуска — держит' ($null -ne (Get-MoveHold $marks))
+        # Записанное Node («сейчас минус uptime») позже времени создания процесса системой — на
+        # холодном запуске на секунды: это тот же переезд, супервизор не встаёт посреди него.
+        & node -e $nodeStarted $port 'move' $marks $PID ($startedMs + 30000) | Out-Null
+        Assert-True 'записано на 30 с позже, чем видит система (холодный запуск) — держит' ($null -ne (Get-MoveHold $marks))
 
         # Временная папка — как у Node: TEMP раньше TMP (GetTempPath берёт TMP первым).
         $tempA = Join-Path $home2 'temp-a'; $tempB = Join-Path $home2 'temp-b'
@@ -136,7 +141,7 @@ try {
     Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $panelDir 'launch-all.ps1'), [ref]$tokens, [ref]$errors)
-    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Stop-AgentTree')) {
+    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Stop-AgentTree', 'Stop-ProcessTreeWithoutWmi', 'New-AgentTreeUnconfirmedError')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }
@@ -166,8 +171,56 @@ try {
     $began = Get-Date
     $result = Stop-AgentRowsBounded $rows -GraceSeconds 1 -VerifySeconds 3
     $elapsed = ((Get-Date) - $began).TotalSeconds
-    Assert-True 'WMI без ответа — процессы агентов всё равно сняты (Get-Process и Stop-Process -Id)' (@($result.Stopped).Count -eq 3 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
+    Assert-True 'WMI без ответа — процессы агентов всё равно сняты (taskkill /T)' (@($result.Stopped).Count -eq 3 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
     Assert-True 'и за предел, с одним обращением к WMI' ($elapsed -lt 15 -and $script:cimCalls -le 2) ("{0:N1} с, обращений: {1}" -f $elapsed, $script:cimCalls)
+
+    # Агент — лаунчер с дочерним процессом (как claude.exe, app-server Codex, дети MCP).
+    # Windows не снимает детей вместе с родителем: снять один корень — дети продолжают писать
+    # в папку агента, а переезд считал бы его остановленным.
+    Write-Host 'WMI без ответа, у агента есть дочерний процесс:' -ForegroundColor Cyan
+    $treeDir = Join-Path ([IO.Path]::GetTempPath()) ('agent-quit-tree-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $treeDir | Out-Null
+    $script:treeDir = $treeDir
+    function Start-FakeAgentWithChild([string]$Name) {
+        $childFile = Join-Path $script:treeDir ($Name + '.child')
+        $command = '$c = Start-Process -FilePath powershell.exe -ArgumentList ''-NoProfile'',''-Command'',''Start-Sleep -Seconds 120'' -WindowStyle Hidden -PassThru; [IO.File]::WriteAllText(''{0}'', [string]$c.Id); Start-Sleep -Seconds 120' -f $childFile
+        $parent = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', $command) -WindowStyle Hidden -PassThru
+        $deadline = (Get-Date).AddSeconds(20)
+        while (-not (Test-Path -LiteralPath $childFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        $child = $null
+        if (Test-Path -LiteralPath $childFile) { $child = Get-Process -Id ([int](Get-Content -LiteralPath $childFile -Raw).Trim()) -ErrorAction SilentlyContinue }
+        return [pscustomobject]@{ Parent = $parent; Child = $child }
+    }
+    try {
+        $tree = Start-FakeAgentWithChild 'tree'
+        $procs += $tree.Parent; if ($tree.Child) { $procs += $tree.Child }
+        Assert-True 'заглушка: у агента есть живой дочерний процесс' ($null -ne $tree.Child -and -not $tree.Child.HasExited)
+        $result = Stop-AgentRowsBounded @((New-FakeRow 'Дерево' 'claude' $tree.Parent)) -GraceSeconds 1 -VerifySeconds 3
+        $childGone = $tree.Child.WaitForExit(5000)
+        Assert-True 'WMI без ответа — снят и дочерний процесс агента (taskkill /T), а не только корень' ($tree.Parent.HasExited -and $childGone) ("корень вышел: {0}, ребёнок вышел: {1}" -f $tree.Parent.HasExited, $childGone)
+        Assert-True 'и агент засчитан остановленным' ((@($result.Stopped) -join ',') -eq 'Дерево' -and @($result.Failed).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
+
+        # Настоящий taskkill на номере, которого нет: снятие не подтверждено — ошибка с меткой.
+        $nobody = Start-FakeAgent; Stop-Process -Id $nobody.Id -Force; $nobody.WaitForExit()
+        $caught = $null
+        try { Stop-ProcessTreeWithoutWmi $nobody.Id } catch { $caught = $_ }
+        Assert-True 'taskkill не подтвердил — ошибка с меткой «дерево не снято наверняка»' ($null -ne $caught -and (Test-AgentTreeUnconfirmed $caught) -and $caught.Exception.Message -match "процесс $($nobody.Id)") $(if ($caught) { $caught.Exception.Message } else { 'без ошибки' })
+
+        # Снятие дерева не подтвердилось (здесь — как прежде, снят только корень): корень вышел,
+        # но агент НЕ засчитан остановленным, и переезд откажет, а не перенесёт папки под живыми детьми.
+        function Stop-ProcessTreeWithoutWmi([int]$RootProcessId, [int]$TimeoutMs = 15000) {
+            Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
+            throw (New-AgentTreeUnconfirmedError $RootProcessId 'taskkill: 1')
+        }
+        $tree = Start-FakeAgentWithChild 'orphan'
+        $procs += $tree.Parent; if ($tree.Child) { $procs += $tree.Child }
+        $result = Stop-AgentRowsBounded @((New-FakeRow 'Сирота' 'claude' $tree.Parent)) -GraceSeconds 1 -VerifySeconds 2
+        $null = $tree.Parent.WaitForExit(5000)
+        Assert-True 'негатив-контроль: снят один корень — дочерний процесс жив' ($tree.Parent.HasExited -and $tree.Child -and -not $tree.Child.HasExited)
+        Assert-True 'не подтверждено снятие дерева — агент не остановлен, хотя корень вышел, причина названа' (@($result.Stopped).Count -eq 0 -and @($result.Failed).Count -eq 1 -and $result.Failed[0].Reason -match 'дочерние') ($result | ConvertTo-Json -Compress -Depth 3)
+        Remove-Item Function:\Stop-ProcessTreeWithoutWmi
+    }
+    finally { Remove-Item -LiteralPath $treeDir -Recurse -Force -ErrorAction SilentlyContinue }
     $script:wmiHung = $false
 }
 finally {

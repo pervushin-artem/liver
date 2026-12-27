@@ -24,7 +24,15 @@
 # чужому, получившему освободившийся номер. Дескриптор не открылся (чужой процесс с
 # повышенными правами) — тот ли это процесс, решает время его запуска.
 # Снимок процессов (WMI, Get-ProcessSnapshot) — один на всех агентов, а не по снимку на
-# каждого: зависший WMI ждётся один раз, а не по 20 секунд на агента.
+# каждого: зависший WMI ждётся один раз, а не по 20 секунд на агента. WMI не ответил —
+# дерево снимает taskkill /T (Stop-ProcessTreeWithoutWmi в launch-all.ps1); не подтвердил,
+# что снял всех, — агент не засчитывается остановленным, даже если корневой процесс вышел:
+# его дети могли остаться писать в папку, которую переезд собирается переносить.
+
+# Ошибка остановки, после которой агента нельзя считать остановленным по одному корню.
+function Test-AgentTreeUnconfirmed($ErrorRecord) {
+    try { return [bool]$ErrorRecord.Exception.Data['LiverAgentTreeUnconfirmed'] } catch { return $false }
+}
 
 function Get-AgentProcessHandle([int]$ProcessId) {
     if ($ProcessId -le 0) { return $null }
@@ -66,13 +74,13 @@ function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$V
     $script:processSnapshotHoldUntil = (Get-Date).AddSeconds($GraceSeconds + $VerifySeconds + 60)
     try {
         foreach ($row in @($Rows)) {
-            $entry = [pscustomobject]@{ Row = $row; Name = [string]$row.Бот; Pid = [int]$row.ProcessId; Handle = (Get-AgentProcessHandle ([int]$row.ProcessId)); Pending = $false; Gone = $false; Error = '' }
+            $entry = [pscustomobject]@{ Row = $row; Name = [string]$row.Бот; Pid = [int]$row.ProcessId; Handle = (Get-AgentProcessHandle ([int]$row.ProcessId)); Pending = $false; Gone = $false; Error = ''; Unconfirmed = $false }
             try {
                 Set-SecretaryOperatorIntent $row $true
                 $answer = Stop-AgentFromRow $row -NoWait
                 $entry.Pending = ($answer -eq 'pending')
             }
-            catch { $entry.Error = $_.Exception.Message }
+            catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = Test-AgentTreeUnconfirmed $_ }
             if (-not $entry.Pending -and -not $entry.Error) { $entry.Gone = Test-AgentProcessGone $entry.Handle }
             $entries += $entry
             & $report
@@ -94,14 +102,15 @@ function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$V
         foreach ($entry in @($entries | Where-Object { $_.Pending -and -not $_.Gone })) {
             $entry.Gone = Test-AgentProcessGone $entry.Handle
             if ($entry.Gone) { continue }
-            try { $null = Stop-AgentFromRow $entry.Row -Kill } catch { $entry.Error = $_.Exception.Message }
+            try { $null = Stop-AgentFromRow $entry.Row -Kill } catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = Test-AgentTreeUnconfirmed $_ }
         }
 
-        # Проверка: процесс каждого должен завершиться.
+        # Проверка: процесс каждого должен завершиться. Не подтверждённое снятие дерева
+        # остаётся отказом: вышедший корень не значит, что вышли его дети.
         $deadline = (Get-Date).AddSeconds($VerifySeconds)
         do {
-            foreach ($entry in @($entries | Where-Object { -not $_.Gone })) { $entry.Gone = Test-AgentProcessGone $entry.Handle }
-            if (@($entries | Where-Object { -not $_.Gone }).Count -eq 0) { break }
+            foreach ($entry in @($entries | Where-Object { -not $_.Gone -and -not $_.Unconfirmed })) { $entry.Gone = Test-AgentProcessGone $entry.Handle }
+            if (@($entries | Where-Object { -not $_.Gone -and -not $_.Unconfirmed }).Count -eq 0) { break }
             Start-Sleep -Milliseconds 200
         } while ((Get-Date) -lt $deadline)
         & $report

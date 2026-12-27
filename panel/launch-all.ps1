@@ -1856,62 +1856,106 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
     # держать токен и писать в тот же транскрипт.
     $targets = @($Row.ProcessIds | Where-Object { $_ -gt 0 })
     if ($targets.Count -eq 0) { $targets = @([int]$Row.ProcessId) }
+    # Дубль, чьё дерево не удалось снять наверняка (Stop-AgentTree без WMI), не мешает
+    # остановить основной процесс, но отказ всплывает в конце: остановка не «удалась».
+    $extraFailure = $null
     if ($targets.Count -gt 1) {
         foreach ($extraPid in @($targets | Where-Object { $_ -ne [int]$Row.ProcessId })) {
-            Stop-AgentTree $extraPid
+            try { Stop-AgentTree $extraPid } catch { if (-not $extraFailure) { $extraFailure = $_ } }
         }
     }
+    try {
+        $snapshot = Get-ProcessSnapshot
+        $target = $snapshot.ById[[int]$Row.ProcessId]
+        # WMI не ответил (снимок пуст) — жив ли агент, скажет Get-Process: остановка не должна
+        # молча пропустить живого (Stop-AgentTree снимет тогда его дерево через taskkill /T).
+        if (-not $target -and $snapshot.ById.Count -eq 0) { $target = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue }
+        if (-not $target) { return }
 
-    $snapshot = Get-ProcessSnapshot
-    $target = $snapshot.ById[[int]$Row.ProcessId]
-    # WMI не ответил (снимок пуст) — жив ли агент, скажет Get-Process: остановка не должна
-    # молча пропустить живого (Stop-AgentTree снимет тогда хотя бы сам процесс).
-    if (-not $target -and $snapshot.ById.Count -eq 0) { $target = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue }
-    if (-not $target) { return }
+        # Роутер чатов по router\stop.request перестаёт брать новые сообщения, доводит начатые
+        # ходы сессий чатов и выходит сам (claude-router/router.mjs); вкладка закрывается за ним.
+        if ($Drain -and $Row.ChatRouter) {
+            Write-Utf8NoBomAtomic (Join-Path ([string]$Row.Dir) 'router\stop.request') ('drain {0}' -f [DateTimeOffset]::Now.ToString('O'))
+            return
+        }
 
-    # Роутер чатов по router\stop.request перестаёт брать новые сообщения, доводит начатые
-    # ходы сессий чатов и выходит сам (claude-router/router.mjs); вкладка закрывается за ним.
-    if ($Drain -and $Row.ChatRouter) {
-        Write-Utf8NoBomAtomic (Join-Path ([string]$Row.Dir) 'router\stop.request') ('drain {0}' -f [DateTimeOffset]::Now.ToString('O'))
-        return
+        # Codex app-server пишет историю инструментов потоково. Принудительное
+        # завершение node.exe посередине tool-call оставляет вызов без результата и
+        # после resume даёт "Custom tool call output is missing". Просим мост
+        # прервать активный turn, сохранить историю и закрыть вкладку штатно.
+        if ((Get-RowEngine $Row).harness -eq 'codex' -and $Kill) {
+            Remove-Item -LiteralPath (Join-Path ([string]$Row.Dir) 'state\stop.request') -Force -ErrorAction SilentlyContinue
+        }
+        elseif ((Get-RowEngine $Row).harness -eq 'codex') {
+            $stopRequest = Join-Path ([string]$Row.Dir) 'state\stop.request'
+            # Атомарно (временный файл + переименование): мост читает режим по событию
+            # появления файла и не должен увидеть его пустым.
+            $mode = $(if ($Drain) { 'drain' } else { 'interrupt' })
+            Write-Utf8NoBomAtomic $stopRequest ('{0} {1}' -f $mode, [DateTimeOffset]::Now.ToString('O'))
+            if ($Drain) { return }
+            if ($NoWait) { return 'pending' }
+            $deadline = (Get-Date).AddSeconds(25)
+            do {
+                Start-Sleep -Milliseconds 100
+                $stillRunning = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue
+            } while ($stillRunning -and (Get-Date) -lt $deadline)
+            if (-not $stillRunning) { return }
+            Remove-Item -LiteralPath $stopRequest -Force -ErrorAction SilentlyContinue
+        }
+
+        # Завершаем только дерево выбранного агента. Launcher теперь работает без
+        # -NoExit: после завершения агента он штатно заканчивает работу, и Windows
+        # Terminal автоматически закрывает соответствующую вкладку.
+        Stop-AgentTree ([int]$Row.ProcessId)
     }
+    finally { if ($extraFailure) { throw $extraFailure } }
+}
 
-    # Codex app-server пишет историю инструментов потоково. Принудительное
-    # завершение node.exe посередине tool-call оставляет вызов без результата и
-    # после resume даёт "Custom tool call output is missing". Просим мост
-    # прервать активный turn, сохранить историю и закрыть вкладку штатно.
-    if ((Get-RowEngine $Row).harness -eq 'codex' -and $Kill) {
-        Remove-Item -LiteralPath (Join-Path ([string]$Row.Dir) 'state\stop.request') -Force -ErrorAction SilentlyContinue
+# Дерево процессов без WMI: taskkill /T находит детей сам, без Win32_Process. Windows не
+# снимает детей вместе с родителем — снять один корневой лаунчер значило бы оставить
+# claude.exe, node, app-server Codex и детей MCP писать в папки агента, а переезд считал бы
+# агента остановленным. Код taskkill не 0 (кого-то не снял) или он не уложился в предел —
+# снятие не подтверждено: исключение с меткой LiverAgentTreeUnconfirmed, и
+# Stop-AgentRowsBounded не засчитывает агента остановленным, даже когда корень вышел.
+function Stop-ProcessTreeWithoutWmi([int]$RootProcessId, [int]$TimeoutMs = 15000) {
+    $reason = ''
+    try {
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'taskkill.exe'
+        $info.Arguments = ('/PID {0} /T /F' -f $RootProcessId)
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $kill = [System.Diagnostics.Process]::Start($info)
+        try {
+            $null = $kill.StandardOutput.ReadToEndAsync()
+            $null = $kill.StandardError.ReadToEndAsync()
+            if (-not $kill.WaitForExit($TimeoutMs)) {
+                try { $kill.Kill() } catch { }
+                $reason = 'taskkill: timeout'
+            }
+            elseif ($kill.ExitCode -ne 0) { $reason = ('taskkill: {0}' -f $kill.ExitCode) }
+        }
+        finally { $kill.Dispose() }
     }
-    elseif ((Get-RowEngine $Row).harness -eq 'codex') {
-        $stopRequest = Join-Path ([string]$Row.Dir) 'state\stop.request'
-        # Атомарно (временный файл + переименование): мост читает режим по событию
-        # появления файла и не должен увидеть его пустым.
-        $mode = $(if ($Drain) { 'drain' } else { 'interrupt' })
-        Write-Utf8NoBomAtomic $stopRequest ('{0} {1}' -f $mode, [DateTimeOffset]::Now.ToString('O'))
-        if ($Drain) { return }
-        if ($NoWait) { return 'pending' }
-        $deadline = (Get-Date).AddSeconds(25)
-        do {
-            Start-Sleep -Milliseconds 100
-            $stillRunning = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue
-        } while ($stillRunning -and (Get-Date) -lt $deadline)
-        if (-not $stillRunning) { return }
-        Remove-Item -LiteralPath $stopRequest -Force -ErrorAction SilentlyContinue
-    }
+    catch { $reason = $_.Exception.Message }
+    if ($reason) { throw (New-AgentTreeUnconfirmedError $RootProcessId $reason) }
+}
 
-    # Завершаем только дерево выбранного агента. Launcher теперь работает без
-    # -NoExit: после завершения агента он штатно заканчивает работу, и Windows
-    # Terminal автоматически закрывает соответствующую вкладку.
-    Stop-AgentTree ([int]$Row.ProcessId)
+function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
+    $failure = New-Object System.InvalidOperationException (Get-PanelText 'ps.quit.tree_unconfirmed' @{ pid = $RootProcessId; reason = $Reason })
+    $failure.Data['LiverAgentTreeUnconfirmed'] = $true
+    return $failure
 }
 
 function Stop-AgentTree([int]$RootProcessId) {
     $snapshot = Get-ProcessSnapshot
     if (-not $snapshot.ById[$RootProcessId]) {
-        # Снимок пуст (WMI завис или отказал): детей не узнать — снимается сам процесс.
+        # Снимок пуст (WMI завис или отказал): детей по снимку не узнать — дерево снимает
+        # taskkill /T (Stop-ProcessTreeWithoutWmi), не подтвердил — исключение.
         if ($snapshot.ById.Count -eq 0 -and (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) {
-            Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
+            Stop-ProcessTreeWithoutWmi $RootProcessId
         }
         return
     }

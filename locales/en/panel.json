@@ -296,6 +296,7 @@
   "ps.action.starting_deepseek_off": "Starting {name}… DeepSeek is not on for this agent: the agent will answer that it cannot work. Turn DeepSeek on in the web panel, in Settings.",
   "ps.timers.screen.origin": "; created while non-owners were writing",
   "ps.quit.not_exited": "process {pid} did not exit",
+  "ps.quit.tree_unconfirmed": "process {pid}: could not confirm its child processes were stopped too ({reason})",
   "ps.quit.nobody": "nobody",
   "ps.notice.stopping_all": "Stopping agents: {done} of {total}… {name}"
 }

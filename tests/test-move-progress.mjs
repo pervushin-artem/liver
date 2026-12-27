@@ -26,7 +26,7 @@ import { clearStopMark, moveHold, writeStopMark } from "../console-core/panel-st
 import { configPath } from "../console-core/paths.mjs";
 import { runService } from "../console-core/service/service.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
-import { MoveError, refuseLiveUnderTest, restoreRunning, stopEverything } from "../install/move-to-liver.mjs";
+import { MoveError, QUIT_WAIT_MS, refuseLiveUnderTest, restoreRunning, stopEverything } from "../install/move-to-liver.mjs";
 import { waitForIdle, withStopped } from "../install/move-to-projects.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { openPanel } from "../web-panel/open.mjs";
@@ -167,6 +167,13 @@ test("служба не взяла остановку: команда отозв
   await assert.rejects(stopEverything(env, () => {}, {}, { stopPanel: false, quitWaitMs: 600, exitWaitMs: 30_000, stepMs: 50 }), (error) => error.code === "quit-no-answer");
   assert.ok(Date.now() - began < 10_000, `не ждал выхода службы: ${Date.now() - began} мс`);
   assert.deepEqual(readdirSync(commandsDir(env)).filter((n) => n.endsWith(".json")), [], "quit не остался в очереди: служба не выйдет потом сама");
+  // Отзыв надёжен, только пока ожидание ответа не короче срока жизни команды у службы:
+  // не взятая к отзыву команда уже просрочена, и служба её не исполнит.
+  const root = join(import.meta.dirname, "..");
+  const psMaxAge = Number(/function Read-PanelCommands\([^)]*\[int\]\$MaxAgeSeconds = (\d+)\)/.exec(readFileSync(join(root, "panel", "agent-status.ps1"), "utf8"))?.[1]);
+  const nodeMaxAge = Number(/const COMMAND_MAX_AGE_MS = ([\d_]+);/.exec(readFileSync(join(root, "console-core", "service", "service.mjs"), "utf8"))?.[1].replace(/_/g, ""));
+  assert.ok(psMaxAge > 0 && nodeMaxAge > 0, "сроки команд найдены в коде");
+  assert.ok(QUIT_WAIT_MS >= psMaxAge * 1000 && QUIT_WAIT_MS >= nodeMaxAge, `QUIT_WAIT_MS ${QUIT_WAIT_MS} ≥ срока команды (Windows ${psMaxAge} с, Linux и macOS ${nodeMaxAge} мс)`);
 }));
 
 test("служба ответила, но остановила не всех — причина её словами и кто работает", () => withSandbox(async ({ env }) => {

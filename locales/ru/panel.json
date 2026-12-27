@@ -304,6 +304,7 @@
   "ps.action.starting_deepseek_off": "Запускаю {name}… DeepSeek для этого агента не включён: агент ответит, что работать не может. Включите DeepSeek в веб-панели, в Настройках.",
   "ps.timers.screen.origin": "; заведён при сообщениях не владельцев",
   "ps.quit.not_exited": "процесс {pid} не завершился",
+  "ps.quit.tree_unconfirmed": "процесс {pid}: не подтверждено, что сняты и его дочерние процессы ({reason})",
   "ps.quit.nobody": "никто",
   "ps.notice.stopping_all": "Останавливаю агентов: {done} из {total}… {name}"
 }

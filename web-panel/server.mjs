@@ -89,7 +89,7 @@ import { launchRestartHelper } from "./restart-launch.mjs";
 import { openRestartLog } from "./restart.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { maskSecrets } from "../console-core/agent-status.mjs";
-import { moveHold, writeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { moveHold, startTimeInBackground, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
 import { busyAgents, moveActive, readMoveProgress, registryOrNull } from "../console-core/move-progress.mjs";
@@ -545,7 +545,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   function fleet() {
     const read = readFleetStatus(env);
     // Службу остановил переезд каталогов агентов и поднимет сам: это не «не работает».
-    const status = !read.running && moveHold(env, { dir: stopMarkDir }) ? { ...read, reason: "moving" } : read;
+    // Время запуска переезда — в фоне: синхронный PowerShell держал бы каждый запрос (и весь сервер) секунды.
+    const status = !read.running && moveHold(env, { dir: stopMarkDir, startTimeOf: startTimeInBackground }) ? { ...read, reason: "moving" } : read;
     const t = panelTranslator(env);
     // Подписи состояний и действий — на языке панели: супервизор пишет их по-русски
     // (так их видит и консольная панель), а перевод — по коду состояния.

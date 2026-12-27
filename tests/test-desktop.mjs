@@ -310,5 +310,5 @@ test("сторож: отвечает ли сервер — по настояще
   assert.ok(app.includes(`location.assign("${RESTARTED_PATH}")`), "новый сервер ответил — страница просит войти");
   const main = source("desktop/main.mjs");
   assert.match(main, /else if \(action === "restarted"\) \{ note\(\{ event: "restarted" \}\); load\(\); \}/, "без защиты RELOGIN_MIN_MS: та — для 401");
-  assert.match(main, /createServerWatch\(\{ origin: \(\) => origin, idle: \(\) => !loading, stopped: \(\) => Boolean\(activeStopMark\(new URL\(origin\)\.port\)\), revive: \(\) => load\(\)/, "метку ставит сервер и переезд — и «Остановить» во вкладке браузера тоже; поднимает тем же входом, что при запуске (open.mjs)");
+  assert.match(main, /createServerWatch\(\{ origin: \(\) => origin, idle: \(\) => !loading, stopped: \(\) => Boolean\(activeStopMark\(new URL\(origin\)\.port, \{ startTimeOf: startTimeInBackground \}\)\), revive: \(\) => load\(\)/, "метку ставит сервер и переезд — и «Остановить» во вкладке браузера тоже; поднимает тем же входом, что при запуске (open.mjs)");
 });

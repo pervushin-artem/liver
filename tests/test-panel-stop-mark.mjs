@@ -11,7 +11,7 @@ import test from "node:test";
 
 import { spawn } from "node:child_process";
 
-import { STOP_MARK_LIMITS, activeStopMark, clearStopMark, processStartTime, stopMarkDir, stopMarkFile, writeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { STOP_MARK_LIMITS, activeStopMark, clearStopMark, parseElapsed, processStartTime, startTimeInBackground, stopMarkDir, stopMarkFile, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { sign } from "../web-panel/auth.mjs";
 import { openPanel } from "../web-panel/open.mjs";
 import { holdPanelStopped } from "../install/move-to-liver.mjs";
@@ -50,6 +50,16 @@ test("метка: действует до срока; у переезда — п
     writeStopMark(4400, "move", { dir, pid: 4343, now, startTimeOf: () => null });
     assert.equal(activeStopMark(4400, { dir, now, isAlive: () => true, startTimeOf: () => now })?.reason, "move", "метка без времени запуска (прежняя) — по номеру");
   });
+  // Сверка односторонняя: записанное «сейчас минус uptime» позже времени создания процесса
+  // системой — на холодном запуске на секунды. Запущенный раньше записанного — тот самый переезд.
+  await withDir((dir) => {
+    const now = 1_900_000_000_000;
+    writeStopMark(4401, "move", { dir, pid: 4344, now, started: now - 60_000 });
+    const hold = (actual) => activeStopMark(4401, { dir, now, isAlive: () => true, startTimeOf: () => actual })?.reason ?? null;
+    assert.equal(hold(now - 60_000 - 30_000), "move", "система видит запуск на 30 с раньше записанного (холодный старт) — переезд жив, панель не поднимается посреди него");
+    assert.equal(hold(now - 60_000 + 4_000), "move", "в пределах допуска — тот же");
+    assert.equal(hold(now - 60_000 + 6_000), null, "запущен позже записанного больше допуска — другая программа");
+  });
   assert.equal(stopMarkDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, "linux"), "/run/user/1000", "Linux: не общий /tmp");
   assert.equal(stopMarkDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, "win32"), tmpdir());
 });
@@ -71,6 +81,50 @@ test("время запуска процесса — по-настоящему �
       writeStopMark(4500, "move", { dir });
       assert.equal(activeStopMark(4500, { dir })?.reason, "move", "переезд — этот процесс");
     });
+  } finally { child.kill(); }
+});
+
+test("время запуска на macOS и Linux — по ps -o etime= (сколько идёт), без местного времени", () => {
+  assert.equal(parseElapsed("05:07"), 307);
+  assert.equal(parseElapsed(" 01:02:03\n"), 3723);
+  assert.equal(parseElapsed("2-01:02:03"), 2 * 86400 + 3723);
+  assert.equal(parseElapsed(""), null, "процесса нет — пусто");
+  assert.equal(parseElapsed("Mon Mar 30 02:30:00 2026"), null);
+  const now = 1_900_000_000_000;
+  const calls = [];
+  const exec = (file, args, options) => { calls.push([file, ...args, options.env.LC_ALL]); return "  1-00:00:10\n"; };
+  assert.equal(processStartTime(7_000_001, { platform: "linux", exec, now }), now - (86400 + 10) * 1000);
+  assert.equal(processStartTime(7_000_002, { platform: "darwin", exec, now }), now - (86400 + 10) * 1000);
+  assert.deepEqual(calls.map((c) => c.slice(0, 4)), [["ps", "-o", "etime=", "-p"], ["ps", "-o", "etime=", "-p"]]);
+});
+
+test("время запуска в фоне: цикл событий не стоит — ответ из памяти, свежий узнаётся отдельно", async () => {
+  // Подставной execFile: ответ приходит позже, сам вызов не ждёт.
+  const pending = [];
+  const exec = (file, args, options, callback) => { pending.push({ file, args, callback }); return { stdin: { end() {} } }; };
+  const pid = 7_000_100;
+  const now = Date.now();
+  assert.equal(startTimeInBackground(pid, { platform: "win32", exec, now }), null, "ещё не узнано — «не узнать» (судим по номеру)");
+  assert.equal(startTimeInBackground(pid, { platform: "win32", exec, now }), null);
+  assert.equal(pending.length, 1, "один фоновый запрос на номер, а не по запросу на каждую проверку");
+  assert.match(pending[0].file, /[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i, "PowerShell — по полному пути, не из текущей папки");
+  pending[0].callback(null, `${now - 42_000}\r\n`);
+  assert.equal(startTimeInBackground(pid, { platform: "win32", exec, now }), now - 42_000, "ответ пришёл — из памяти");
+  assert.equal(pending.length, 1);
+  assert.equal(startTimeInBackground(pid, { platform: "win32", exec, now: now + 20_000 }), now - 42_000, "устарело — пока узнаётся свежее, отдаётся прежнее");
+  assert.equal(pending.length, 2, "устаревшее узнаётся заново");
+
+  // По-настоящему на этой системе: первый вызов возвращается сразу, ответ приходит в фоне.
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const began = Date.now();
+  try {
+    await new Promise((r) => setTimeout(r, 300));
+    const t0 = performance.now();
+    assert.equal(startTimeInBackground(child.pid), null);
+    assert.ok(performance.now() - t0 < 200, `вызов не ждёт PowerShell или ps: ${Math.round(performance.now() - t0)} мс`);
+    let started = null;
+    for (let i = 0; i < 150 && started === null; i++) { await new Promise((r) => setTimeout(r, 100)); started = startTimeInBackground(child.pid); }
+    assert.ok(Number.isFinite(started) && Math.abs(started - began) < 5000, `время запуска заглушки в фоне: ${started} против ${began}`);
   } finally { child.kill(); }
 });
 

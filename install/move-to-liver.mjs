@@ -259,6 +259,12 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
     // Подниматься до её выхода нельзя — ensureSupervisor увидит «работает», служба уйдёт,
     // и поднимать её будет некому. Команду, которую служба ещё не взяла, переезд забирает
     // назад; взятую — ждёт выхода службы (не дольше exitWaitMs).
+    // Отзыв без ответа (quit-no-answer) безопасен, только пока QUIT_WAIT_MS ≥ срока жизни
+    // команды у службы — 120 с: MaxAgeSeconds в Read-PanelCommands (panel/agent-status.ps1)
+    // и COMMAND_MAX_AGE_MS в console-core/service/service.mjs. К отзыву не взятая команда уже
+    // просрочена: служба, прочитавшая её в тот же миг, отклонит её, а не остановит агентов
+    // после того, как переезд откатился. Укоротили ожидание или удлинили срок — отзыв
+    // перестаёт быть надёжным.
     const failed = async (error) => {
       let withdrawn = false;
       try { const file = join(commandsDir(env), `${id}.json`); if (existsSync(file)) { rmSync(file); withdrawn = true; } } catch { /* служба взяла её сама */ }
