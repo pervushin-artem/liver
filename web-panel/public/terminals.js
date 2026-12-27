@@ -215,6 +215,7 @@
     pending = "";
     pendingHuman = false;
     lastSize = "";
+    asked = "";
   }
 
   async function openStream(id) {
@@ -279,9 +280,12 @@
   // прокрутке, console-host/protocol.mjs). Просит редко: через SIZE_MS после последнего
   // изменения, не во время перетаскивания ручки и не из скрытой страницы или вкладки, и не
   // просит размер, который у консоли уже есть, — каждая смена размера у программы —
-  // полная перерисовка.
+  // полная перерисовка. И не просит снова то, что уже просило само (asked): иначе два окна
+  // разной ширины (на tmux — снимок на каждое изменение экрана) перетягивали бы размер друг у
+  // друга без конца. Таймер не перезапускается: снимки tmux идут чаще SIZE_MS, и отложенная
+  // просьба при работающем агенте не ушла бы никогда (проверка 28.12).
   const SIZE_MS = 300;
-  let sizeTimer = null, lastSize = "", dragging = false;
+  let sizeTimer = null, lastSize = "", asked = "", dragging = false;
   function fitToConsole({ cols, rows }) {
     const c = Math.trunc(Number(cols)), r = Math.trunc(Number(rows));
     if (!(c > 0 && r > 0)) return;
@@ -289,17 +293,21 @@
     if (term.cols !== c || term.rows !== r) term.resize(c, r);
   }
   function sendSize() {
-    clearTimeout(sizeTimer);
+    pinSoon();
+    if (sizeTimer) return;
     sizeTimer = setTimeout(() => {
+      sizeTimer = null;
       if (!term || !fit || !streamFor) return;
       let proposed = null;
       try { proposed = fit.proposeDimensions(); } catch { return; }
       const want = window.AgentDash.consoleSizeRequest({ proposed, last: lastSize, visible: isOpen() && !body.hidden, pageHidden: document.hidden, dragging });
       if (!want) return;
+      const key = `${streamFor}:${want.cols}x${want.rows}`;
+      if (key === asked) return;
+      asked = key;
       lastSize = `${want.cols}x${want.rows}`;
-      api("POST", `/api/terminals/${encodeURIComponent(streamFor)}/resize`, want).catch(() => { lastSize = ""; });
+      api("POST", `/api/terminals/${encodeURIComponent(streamFor)}/resize`, want).catch(() => { lastSize = ""; asked = ""; });
     }, SIZE_MS);
-    pinSoon();
   }
   new ResizeObserver(() => sendSize()).observe(body);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) sendSize(); });
@@ -313,7 +321,9 @@
     const screen = term?.element?.querySelector(".xterm-screen");
     const rowHeight = screen && term.rows ? screen.offsetHeight / term.rows : 0;
     if (!rowHeight) return null;
-    return { rowHeight, top: window.AgentDash.consoleScrollTop({ cursorRow: term.buffer.active.cursorY, rows: term.rows, rowHeight, viewHeight: scroller.clientHeight }) };
+    // clientHeight включает верхний отступ слоя: без него строка курсора уходила на 8 px под край.
+    const padTop = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+    return { rowHeight, top: window.AgentDash.consoleScrollTop({ cursorRow: term.buffer.active.cursorY, rows: term.rows, rowHeight, viewHeight: scroller.clientHeight - padTop }) };
   }
   function pinSoon() {
     if (pinFrame) return;

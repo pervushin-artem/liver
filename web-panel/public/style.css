@@ -715,7 +715,8 @@ body { padding-bottom: var(--term-dock, 0px); }
    Невидимое поле ввода xterm стоит у курсора и выше строки: обрезается, чтобы под экраном
    не было пустой прокрутки. */
 .term-scroll { position: absolute; inset: 0; box-sizing: content-box; padding: 8px 0 0 16px; overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; }
-.term-scroll .xterm { overflow: hidden; }
+/* Экран шире ящика (другое окно задало размер) — прокрутка вбок у слоя, а не обрезка. */
+.term-scroll .xterm { overflow: hidden; width: max-content; min-width: 100%; }
 .term-body .xterm-viewport { background: #fafaf8 !important; }
 .term-empty { flex: 1; margin: 0; padding: 16px 18px; color: var(--muted); font-size: 12.5px; }
 /* Строка внизу: «Сказать агенту», замок печати под кодом или почему печатать некуда. */

@@ -745,6 +745,12 @@ test("консоль в окне: размер — не ниже 40 строк, 
   assert.match(term, /term\.open\(scroller\)/);
   const css = read("web-panel/public/style.css");
   assert.match(css, /\.term-scroll \{[^}]*box-sizing: content-box;[^}]*overflow: auto;[^}]*scrollbar-gutter: stable;/, "замер FitAddon — без отступов и полосы");
-  assert.match(css, /\.term-scroll \.xterm \{ overflow: hidden; \}/, "невидимое поле ввода xterm не удлиняет прокрутку");
+  assert.match(css, /\.term-scroll \.xterm \{ overflow: hidden; width: max-content; min-width: 100%; \}/, "невидимое поле ввода xterm не удлиняет прокрутку, широкий экран — прокрутка вбок, не обрезка");
+  // Два окна разной ширины не перетягивают размер: окно не просит снова то, что уже просило,
+  // а отложенная просьба не сбрасывается частыми снимками tmux.
+  assert.match(term, /if \(key === asked\) return;\s*asked = key;/);
+  assert.match(term, /function sendSize\(\) \{\s*pinSoon\(\);\s*if \(sizeTimer\) return;/);
+  assert.doesNotMatch(term, /clearTimeout\(sizeTimer\)/);
+  assert.match(term, /viewHeight: scroller\.clientHeight - padTop/, "отступ слоя учтён: строка курсора у самого края");
   assert.match(css, /html \{[^}]*scrollbar-gutter: stable;/, "полоса прокрутки страницы не сужает консоль, когда ящик выше");
 });
