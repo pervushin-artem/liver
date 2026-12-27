@@ -66,6 +66,19 @@ test("push пропускает проверки, только если ручн
   }
 });
 
+// Время CI: библиотеки npm и архив Electron — из кэша, у тестов предел времени, зависший
+// набор PowerShell не съедает всё задание.
+test("CI: кэш npm и Electron, предел времени у тестов Node и у каждого набора PowerShell", () => {
+  const workflow = readFileSync(join(workflowsDir, "checks.yml"), "utf8").replaceAll("\r\n", "\n");
+  const job = (name) => workflow.split(/^  (?=[\w-]+:$)/m).find((part) => part.startsWith(`${name}:\n`)) ?? "";
+  for (const name of ["linux", "macos", "test"]) assert.match(job(name), /cache: npm\n\s+cache-dependency-path: [|]?\s*codex-bridge\/package-lock\.json/, name);
+  assert.match(job("test"), /desktop\/package-lock\.json\n/);
+  assert.match(job("test"), /uses: actions\/cache@[0-9a-f]{40} # v\S+\n\s+with:\n\s+path: ~\/AppData\/Local\/electron\/Cache\n\s+key: electron-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('desktop\/package-lock\.json'\) \}\}/);
+  assert.ok(job("test").indexOf("actions/cache@") < job("test").indexOf("node node_modules/electron/install.js"), "кэш — до загрузки Electron");
+  assert.match(job("test"), /node --test --test-timeout=\d+ tests\/\*\.mjs/);
+  assert.match(job("test"), /Start-Job -ArgumentList \$_\.FullName[\s\S]*\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file[\s\S]*Wait-Job \$job -Timeout \d+/);
+});
+
 // Плагин и bun для тестов правок плагина — одна находка (tests/helpers/plugin.mjs), и задание
 // plugin гоняет все такие тесты на свежем server.ts: копия в каждом файле расходилась и
 // не знала PLUGIN_SERVER_TS, так что правки плагина проверялись только у владельца.

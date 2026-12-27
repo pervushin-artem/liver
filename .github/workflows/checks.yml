@@ -77,6 +77,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: codex-bridge/package-lock.json
       - name: npm ci (codex-bridge)
         working-directory: codex-bridge
         run: npm ci
@@ -96,6 +98,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: codex-bridge/package-lock.json
       - name: npm ci (codex-bridge)
         working-directory: codex-bridge
         run: npm ci
@@ -168,9 +172,18 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            codex-bridge/package-lock.json
+            desktop/package-lock.json
       - name: npm ci (codex-bridge)
         working-directory: codex-bridge
         run: npm ci
+      # Архив Electron (около 100 МБ) — из кэша, пока версия в desktop/package-lock.json та же.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/electron/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('desktop/package-lock.json') }}
       # Настоящее окно программы Liver для tests/test-desktop-e2e.mjs: страницы панели
       # открываются в нём без ошибок на странице (CSP, исключения).
       - name: npm ci (desktop)
@@ -183,15 +196,31 @@ jobs:
       # (tests/test-console-host.mjs), без них эти проверки пропускаются.
       - name: Console host libraries
         run: node console-host/runtime.mjs install
+      # Предел на тест (10 мин): зависший не съедает всё задание.
       - name: Node tests
         shell: pwsh
-        run: node --test tests/*.mjs
+        run: node --test --test-timeout=600000 tests/*.mjs
+      # Каждый набор — отдельным заданием с пределом 10 минут и закрытым stdin ($null |):
+      # зависший (ждёт Enter, висит на процессе) не съедает всё задание.
       - name: PowerShell tests
         shell: powershell
         run: |
           $red = @()
           Get-ChildItem tests\Test-*.ps1 | ForEach-Object {
-            powershell -NoProfile -ExecutionPolicy Bypass -File $_.FullName
-            if ($LASTEXITCODE) { $red += $_.Name }
+            $job = Start-Job -ArgumentList $_.FullName -ScriptBlock {
+              param($file)
+              $null | powershell -NoProfile -ExecutionPolicy Bypass -File $file
+              "exit:$LASTEXITCODE"
+            }
+            if (Wait-Job $job -Timeout 600) {
+              $out = @(Receive-Job $job)
+              $out | Where-Object { $_ -notlike 'exit:*' }
+              if (($out | Where-Object { $_ -like 'exit:*' } | Select-Object -Last 1) -ne 'exit:0') { $red += $_.Name }
+            } else {
+              Receive-Job $job
+              Write-Host "TIMEOUT (600 s): $($_.Name)"
+              $red += $_.Name
+            }
+            Remove-Job $job -Force
           }
           if ($red) { Write-Error ("RED: " + ($red -join ', ')); exit 1 }
