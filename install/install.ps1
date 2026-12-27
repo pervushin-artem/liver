@@ -93,12 +93,18 @@ if (-not $config) {
     return
 }
 $missing = @()
-# Где токен — по таблице движков (console-core\engines.json, tokenStore).
-foreach ($agent in @($config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).tokenStore -eq 'env-file' -and $_.Enabled })) {
-    if (-not (Test-Path -LiteralPath (Join-Path (Get-ClaudeAgentStateDir $agent.Id) '.env'))) { $missing += $agent.Id }
+$missingCodex = @()
+# Где токен — по таблице движков (console-core\engines.json, tokenStore): .env у Claude, token.dpapi
+# у Codex (без него лаунчер спросит его один раз в окне агента). Агент, чей каталог не определить
+# (негодный проект в реестре), назван с причиной; проверка остальных идёт дальше.
+foreach ($agent in @($config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and $_.Enabled })) {
+    $store = [string](Get-EngineInfo $agent.Engine).tokenStore
+    if ($store -notin @('env-file', 'codex-token')) { continue }
+    $found = Get-AgentStateDirOrProblem ([string](Get-EngineInfo $agent.Engine).id) $agent.Id $agent.Project
+    if ($found.Problem) { Write-Host $found.Problem -ForegroundColor Yellow; continue }
+    if ($store -eq 'env-file' -and -not (Test-Path -LiteralPath (Join-Path $found.StateDir '.env'))) { $missing += $agent.Id }
+    if ($store -eq 'codex-token' -and -not (Test-Path -LiteralPath (Join-Path $found.StateDir 'token.dpapi'))) { $missingCodex += $agent.Id }
 }
-# У агентов Codex токен — token.dpapi; без него лаунчер спросит его один раз в окне агента.
-$missingCodex = @($config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).tokenStore -eq 'codex-token' -and $_.Enabled -and -not (Test-Path -LiteralPath (Join-Path (Get-CodexAgentStateDir $_.Id) 'token.dpapi')) } | ForEach-Object { $_.Id })
 if ($missingCodex.Count -gt 0) {
     Write-Host (Get-PanelText 'ps.install.codex_no_token' @{ ids = ($missingCodex -join ', ') }) -ForegroundColor Yellow
 }

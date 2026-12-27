@@ -135,8 +135,13 @@ function Get-ClaudeBotsFromConfig($Config) {
     if (-not $Config) { return $bots }
     # Строки — по ведущему движка (console-core\engines.json); неизвестный движок супервизор не поднимает.
     foreach ($agent in @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).harness -eq 'claude' -and (Test-AgentId $_.Id) })) {
+        # Каталог не определить (негодный проект в реестре) — сломан только этот агент: путей у
+        # него нет, строка «закрыт», команды отвечают причиной (stateDirOrProblem в ядре).
+        $found = Get-AgentStateDirOrProblem ([string](Get-EngineInfo $agent.Engine).id) $agent.Id $agent.Project
         $bots += [pscustomobject]@{
             Dir          = $agent.Id
+            StateDir     = $found.StateDir
+            Problem      = $found.Problem
             Purpose      = $agent.Purpose
             Role         = $(if ($agent.Role) { $agent.Role } else { $agent.Purpose })
             DefaultModel = $agent.DefaultModel
@@ -997,16 +1002,18 @@ function Get-CodexBotsFromConfig($Config) {
     if ($Config) {
         foreach ($agent in @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).harness -eq 'codex' -and (Test-AgentId $_.Id) })) {
             $registeredCodexIds[$agent.Id] = $true
+            $found = Get-AgentStateDirOrProblem ([string](Get-EngineInfo $agent.Engine).id) $agent.Id $agent.Project
             # То же решение, что примет лаунчер (Get-CodexIsolationPlan): изолировать
             # есть от кого, а нечем — агент не поднимется, и строка обязана это сказать.
             $isolationProblem = ''
-            try {
+            if (-not $found.Problem) { try {
                 $isolationPlan = Get-CodexIsolationPlan $Config $agent.Id
                 if ($isolationPlan.Problems.Count -gt 0 -and -not $agent.AllowNoIsolation) { $isolationProblem = ($isolationPlan.Problems -join '; ') }
             }
-            catch { $isolationProblem = $_.Exception.Message }
+            catch { $isolationProblem = $_.Exception.Message } }
             $bots += [pscustomobject]@{
-                Dir        = (Get-CodexAgentStateDir $agent.Id)
+                Dir        = $found.StateDir
+                Problem    = $found.Problem
                 Name       = $agent.Id
                 Role       = $(if ($agent.Role) { $agent.Role } else { $agent.Purpose })
                 Engine     = [string](Get-EngineInfo $agent.Engine).id
@@ -1086,13 +1093,13 @@ $startupLaunchLimit = 12
 # порядка 90 ГБ, и машина кончится раньше, чем через полчаса сработает засыпание.
 # -Once только показывает таблицу и не поднимает никого; выключенные в реестре
 # агенты не поднимаются ни при каких условиях.
-$startupClaude = @($(if (-not $Once) { $claudeBots | Where-Object { $_.Enabled } }))
-$startupCodex = @($(if (-not $Once) { $codexBots | Where-Object { $_.Enabled } }))
+$startupClaude = @($(if (-not $Once) { $claudeBots | Where-Object { $_.Enabled -and -not $_.Problem } }))
+$startupCodex = @($(if (-not $Once) { $codexBots | Where-Object { $_.Enabled -and -not $_.Problem } }))
 # Секретаря, остановленного оператором («Остановить»), не поднимает и старт супервизора.
 $startupSecretaries = @($(if (-not $Once) { $secretaryBots | Where-Object { -not (Test-SecretaryOperatorStop $_.Dir) } }))
 $startupCandidates = @()
 foreach ($bot in $startupClaude) {
-    $dir = Get-ClaudeAgentStateDir $bot.Dir
+    $dir = $bot.StateDir
     if (-not (Test-Path -LiteralPath (Get-ClaudeLauncher $bot.Dir))) { continue }
     if ((Get-ClaudeBotProcess $dir) -or (Test-AgentInstanceLockHeld $dir)) { continue }
     $startupCandidates += [pscustomobject]@{ Kind = 'Claude'; Bot = $bot }
@@ -1125,7 +1132,7 @@ if ($startupNotice -and -not $Once) { Write-Host $startupNotice -ForegroundColor
 
 $launchedClaude = @()
 foreach ($bot in $startupClaude) {
-    $dir = Get-ClaudeAgentStateDir $bot.Dir
+    $dir = $bot.StateDir
     $launcher = Get-ClaudeLauncher $bot.Dir
     if (-not (Test-Path -LiteralPath $launcher)) {
         Write-Host (Get-StartupLine 'no_launcher' 'Claude' $bot.Dir $bot.Role) -ForegroundColor Red
@@ -1179,7 +1186,7 @@ else {
     $deadline = (Get-Date).AddSeconds(120)
     do {
         $pendingClaude = @($launchedClaude | Where-Object {
-            -not (Get-ClaudeBotProcess (Get-ClaudeAgentStateDir $_.Dir))
+            -not (Get-ClaudeBotProcess $_.StateDir)
         })
         $pendingCodex = @($launchedCodex | Where-Object {
             -not (Get-CodexBotProcess $_.Dir)
@@ -1629,6 +1636,18 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
     return $notice
 }
 
+# Строка агента, чей каталог не определить (негодный проект в реестре): путей нет, процесса
+# нет, состояние «закрыт» (как у службы Linux и macOS); Problem — причина, ею отвечают команды.
+# Сон, расписание и таймеры такую строку не видят (Get-ActiveRows).
+function New-BrokenAgentRow([int]$Index, [string]$Engine, [string]$Name, [string]$Role, [bool]$Enabled, [string]$Project, [string]$Problem) {
+    return [pscustomobject]@{
+        Индекс = $Index; Kind = $Engine; Key = ('{0}:{1}' -f $Engine, $Name); StateCode = 'closed'; LastActivity = $null; Chats = $null
+        Провайдер = [string](Get-EngineInfo $Engine).label; Бот = $Name; Роль = $Role; Модель = ''; Статус = (Get-AgentStateLabel 'closed')
+        PID = '-'; Действие = ''; Dir = $null; Title = $Name; Launcher = $null; Arguments = @(); Disabled = (-not $Enabled); Project = $Project
+        ProcessId = 0; ProcessIds = @(); ПамятьМб = 0; ModelId = ''; ВнеВкладки = $false; ApiStall = $null; LimitUntil = $null; Problem = $Problem
+    }
+}
+
 function Get-AgentStatusRows {
     $statusRows = @()
     $agentIndex = 0
@@ -1640,7 +1659,8 @@ function Get-AgentStatusRows {
     $childIndex = Get-ProcessChildIndex $memorySnapshot.ById
     if (-not $Once) { Update-BotsFromRegistry }
     foreach ($bot in $script:claudeBots) {
-        $dir = Get-ClaudeAgentStateDir $bot.Dir
+        if ($bot.Problem) { $statusRows += New-BrokenAgentRow $agentIndex 'claude' $bot.Dir $bot.Role $bot.Enabled $bot.Project $bot.Problem; $agentIndex++; continue }
+        $dir = $bot.StateDir
         $info = Get-ClaudeAgentInfo $dir
         $process = $(if ($info.Primary) { $info.Primary.Process } else { $null })
         $modelId = Get-ClaudeConfiguredModel $dir $bot.DefaultModel
@@ -1740,6 +1760,7 @@ function Get-AgentStatusRows {
         $agentIndex++
     }
     foreach ($bot in $script:codexBots) {
+        if ($bot.Problem) { $statusRows += New-BrokenAgentRow $agentIndex ([string]$bot.Engine) $bot.Name $bot.Role $bot.Enabled $bot.Project $bot.Problem; $agentIndex++; continue }
         $process = Get-CodexBotProcess $bot.Dir
         $hasToken = Test-Path -LiteralPath (Join-Path $bot.Dir 'token.dpapi')
 
@@ -1869,9 +1890,10 @@ function Get-AgentStatusRows {
 
 # Выключенный в реестре агент не участвует в автоматике: сон не будит его на
 # сообщение, расписание не поднимает к сроку, будильник не трогает.
-function Get-ActiveRows([object[]]$Rows) { return @($Rows | Where-Object { -not $_.Disabled }) }
+function Get-ActiveRows([object[]]$Rows) { return @($Rows | Where-Object { -not $_.Disabled -and -not $_.Problem }) }
 
 function Start-AgentFromRow($Row) {
+    if ($Row.Problem) { throw ([string]$Row.Problem) }
     if ($Row.Disabled) { throw (Get-PanelText 'ps.start.disabled' @{ bot = $Row.Бот }) }
     # Лаунчер такого не поднимет (console-core\guard.mjs) — не открываем вкладку,
     # которая только покажет отказ. Касается и сна, и расписания, и веб-команд.
@@ -2347,6 +2369,8 @@ function Send-ChatControl($Row, [string]$ChatKey, [string]$Action, [string]$What
 function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Rows) {
     $needsRow = @($script:panelActions.Actions | Where-Object { $_.id -eq $Action -and $_.scope -in @('agent', 'chat') }).Count -gt 0
     if ($needsRow -and -not $Row) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.no_agent')) }
+    # Агент без каталога (негодный проект в реестре): любое действие с ним — отказ с причиной.
+    if ($Row -and $Row.Problem) { return (New-PanelActionResult $false ([string]$Row.Problem)) }
     $name = $(if ($Row) { '{0}/{1}' -f (Get-RowProviderLabel $Row), $Row.Бот } else { '' })
     switch ($Action) {
         'start' {

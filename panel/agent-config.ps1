@@ -231,23 +231,75 @@ function Get-RegisteredAgentProject([string]$AgentId) {
     $file = Get-Item -LiteralPath $path -Force
     $stamp = '{0}|{1}|{2}' -f $path, $file.LastWriteTimeUtc.Ticks, $file.Length
     if ($script:agentProjects.Stamp -ne $stamp) {
+        # Нечитаемый реестр помнится так же, как прочитанный: ответ — то же исключение, без
+        # повторного разбора файла на каждый вопрос (их задают на каждом проходе по агенту).
         $map = @{}
-        foreach ($agent in @((Read-AgentConsoleConfig $path).Agents)) { $map[$agent.Id] = $agent.Project }
-        $script:agentProjects = @{ Stamp = $stamp; Map = $map }
+        $failure = ''
+        try { foreach ($agent in @((Read-AgentConsoleConfig $path).Agents)) { $map[$agent.Id] = $agent.Project } }
+        catch { $failure = $_.Exception.Message }
+        $script:agentProjects = @{ Stamp = $stamp; Map = $map; Error = $failure }
     }
+    if ($script:agentProjects.Error) { throw $script:agentProjects.Error }
     return [string]$script:agentProjects.Map[$AgentId]
 }
 
+# Ошибка пути агента с ключом словаря (как TextError в console-core): Get-AgentStateDirOrProblem
+# отличает по нему «негодный проект» от прочих причин.
+function New-AgentPathError([string]$Key, [hashtable]$Params) {
+    $error_ = New-Object InvalidOperationException (Get-PanelText $Key $Params)
+    $error_.Data['PanelKey'] = $Key
+    return $error_
+}
+
 function Get-AgentStateDirIn([string]$Engine, [string]$AgentId, [string]$Project = '') {
+    # id агента и проекта проверяются здесь, в самом построителе пути, а не только при записи
+    # реестра: вписанный руками «..\..\x» вывел бы каталог с токеном за пределы корня агентов
+    # (stateDir в console-core\paths.mjs). Негодный — исключение, а не путь.
+    if (-not (Test-AgentId $AgentId)) { throw (New-AgentPathError 'registry.agent.no_state_dir' @{ name = $AgentId; error = (Get-PanelText 'registry.id.charset') }) }
     $caps = Get-EngineInfo $Engine
     $override = [Environment]::GetEnvironmentVariable([string]$caps.channelsEnv)
     $projects = $(if ($override) { $null } else { Get-ProjectsRoot })
     if ($projects) {
         if (-not $Project) { $Project = Get-RegisteredAgentProject $AgentId }
-        if ($Project) { return (Join-Path (Join-Path $projects $Project) $AgentId) }
+        if ($Project) {
+            if (-not (Test-AgentId $Project)) { throw (New-AgentPathError 'registry.agent.bad_project' @{ name = $AgentId; project = (ConvertTo-Json -InputObject ([string]$Project) -Compress) }) }
+            return (Join-Path (Join-Path $projects $Project) $AgentId)
+        }
     }
     # Корень — по channelsEnv: агент на локальной модели делит его с агентами Codex (dirEngineOf).
     return (Join-Path $(if ([string]$caps.channelsEnv -eq [string](Get-EngineInfo 'codex').channelsEnv) { Get-CodexChannelsRoot } else { Get-ClaudeChannelsRoot }) $AgentId)
+}
+
+# Каталог агента или причина, почему его нет (stateDirOrProblem в console-core\paths.mjs) —
+# для списков всех агентов: один агент с негодным проектом не роняет список, у него
+# StateDir = $null (путей нет, запускать нечего), Problem — текст на языке панели.
+function Get-AgentStateDirOrProblem([string]$Engine, [string]$AgentId, [string]$Project = '') {
+    try { return [pscustomobject]@{ StateDir = (Get-AgentStateDirIn $Engine $AgentId $Project); Problem = '' } }
+    catch {
+        $key = [string]$_.Exception.Data['PanelKey']
+        $problem = $(if ($key) { $_.Exception.Message } else { Get-PanelText 'registry.agent.no_state_dir' @{ name = $AgentId; error = $_.Exception.Message } })
+        return [pscustomobject]@{ StateDir = $null; Problem = $problem }
+    }
+}
+
+# Каталоги состояния ДРУГОГО агента — чтобы закрыть их (otherStateDirs в console-core\isolation.mjs).
+# Каталог не определить (негодный проект) — закрываются все места, где он может лежать:
+# каталог с его id в каждом корне агентов. Сам такой агент не запускается: его собственный
+# расчёт (Get-AgentStateDir) по-прежнему бросает.
+function Get-OtherAgentStateDirs($Agent) {
+    $found = Get-AgentStateDirOrProblem ([string](Get-EngineInfo $Agent.Engine).id) $Agent.Id $Agent.Project
+    if (-not $found.Problem) { return @($found.StateDir) }
+    if (-not (Test-AgentId $Agent.Id)) { return @() }
+    $dirs = @()
+    foreach ($root in @(Get-AgentRoots)) {
+        if (-not (Test-Path -LiteralPath $root.Root -PathType Container)) { continue }
+        $parents = $(if ($root.Depth -eq 1) { @($root.Root) } else { @(Get-ChildItem -LiteralPath $root.Root -Directory -Force | ForEach-Object { $_.FullName }) })
+        foreach ($parent in $parents) {
+            $candidate = Join-Path $parent $Agent.Id
+            if (Test-Path -LiteralPath $candidate) { $dirs += $candidate }
+        }
+    }
+    return @($dirs | Select-Object -Unique)
 }
 function Get-ClaudeAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'claude' $AgentId) }
 function Get-CodexAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'codex' $AgentId) }
@@ -452,7 +504,7 @@ function Get-ProjectIsolationParts($Config, [string]$AgentId) {
     # Агент неизвестного этой версии движка не запускается здесь, его каталог неизвестен — пропуск (как isolationParts).
     foreach ($other in @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and $_.Project -ne $agent.Project -and (Test-ProjectClosed $Config $agent.Project $_.Project) })) {
         # Вид — по ведущему: каталог агента на локальной модели устроен как у Codex.
-        & $add (Get-AgentStateDir $other) ('state-' + [string](Get-EngineInfo $other.Engine).harness)
+        foreach ($dir in @(Get-OtherAgentStateDirs $other)) { & $add $dir ('state-' + [string](Get-EngineInfo $other.Engine).harness) }
         & $add (Split-Path (Resolve-AgentConsolePath $other.PromptFile) -Parent) 'prompt'
     }
     # Агенты вне реестра (Codex, секретарь) — тоже чьи-то: проект выводится из их
@@ -599,7 +651,7 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
         else { $denied += $item.Path }
     }
     # Токены Claude и секретарей закрыты и в своём проекте (как codexIsolationPlan в isolation.mjs).
-    $tokenDirs = @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).tokenStore -eq 'env-file' } | ForEach-Object { Get-AgentStateDir $_ })
+    $tokenDirs = @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).tokenStore -eq 'env-file' } | ForEach-Object { Get-OtherAgentStateDirs $_ })
     $tokenDirs += @(Get-UnregisteredAgentDirs $Config | Where-Object { $_.Kind -eq 'outside-secretary' } | ForEach-Object { $_.Dir })
     foreach ($tokenDir in $tokenDirs) {
         $covered = @($denied | Where-Object { Test-PathInside $tokenDir $_ }).Count -gt 0 -or @($parts.Own | Where-Object { Test-PathInside $_ $tokenDir }).Count -gt 0
