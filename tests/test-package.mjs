@@ -224,3 +224,10 @@ test("ffmpeg в установочном файле: закреплённые с
   }
   assert.match(read("codex-bridge/voice-transcriber.mjs"), /ffmpeg = "ffmpeg" \} = \{\}\) \{/);
 }));
+
+test("Linux: всё для работы ставит сам пакет — управление компьютером и распаковка частей обновления — в Depends", () => {
+  const control = read("install/package/linux/control");
+  const depends = /^Depends: (.+)$/m.exec(control)[1].split(/,\s*/);
+  for (const name of ["xdotool", "imagemagick", "libnotify-bin", "unzip", "xz-utils", "curl"]) assert.ok(depends.includes(name), name);
+  assert.doesNotMatch(/^Recommends: (.+)$/m.exec(control)[1], /xdotool|imagemagick|libnotify/);
+});
