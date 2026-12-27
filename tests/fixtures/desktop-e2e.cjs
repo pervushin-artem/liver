@@ -25,6 +25,14 @@ app.whenReady().then(async () => {
     // загрузки страницы (слушатель на странице появляется позже первой отрисовки).
     if (lvl === "error" || lvl === 3 || /Content Security Policy/i.test(String(text))) errors.push(String(text));
   });
+  // Снимок посреди сценария: страница пишет в консоль «__e2e_shot:<имя>» и ждёт ~1 с;
+  // снимок ложится рядом с job.capture как <имя>.png (только когда снимки просили).
+  win.webContents.on("console-message", (event, level, message) => {
+    const text = String(event?.message ?? message);
+    if (!job.capture || !text.startsWith("__e2e_shot:")) return;
+    const name = text.slice("__e2e_shot:".length).replace(/[^\w.-]/g, "_");
+    win.webContents.capturePage().then((image) => fs.writeFileSync(path.join(path.dirname(String(job.capture)), `${name}.png`), image.toPNG())).catch(() => {});
+  });
   win.webContents.on("render-process-gone", (_e, details) => errors.push(`renderer gone: ${details.reason}`));
   const pages = [];
   // Страница ошибки программы (desktop/tray-menu.mjs errorPage): кнопка «Попробовать снова»

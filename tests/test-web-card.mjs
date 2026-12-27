@@ -30,13 +30,17 @@ const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 // Чаты агента: личка владельца работает, группа остановлена сторожем петли.
 const CHATS = [{ key: "dm-42", state: "idle", owner: true }, { key: "grp-5", label: "Походы", state: "loop-paused" }];
 
-async function prepareAgent(env, engine = "claude") {
+async function prepareAgent(env, engine = "claude", extra = 0) {
   const { addProject, emptyConfig, loadConfig, saveConfig } = await import("../console-core/config.mjs");
   const { createAgent } = await import("../console-core/provision.mjs");
   const { configPath, stateDirOf } = await import("../console-core/paths.mjs");
   const path = configPath(env);
   saveConfig(addProject(emptyConfig(), { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "home") }), path);
   createAgent({ id: "planner", engine, project: "home", purpose: "Планировщик", token: TOKEN, allowedUsers: ["42"], prompt: "роль" }, { env, path, writeToken: () => {} });
+  // Выдуманные соседи: список длиннее окна, его можно прокрутить.
+  for (let i = 1; i <= extra; i += 1) {
+    createAgent({ id: `helper${i}`, engine, project: "home", purpose: `Помощник ${i}`, token: `${100000000 + i}:${"B".repeat(35)}`, allowedUsers: ["42"], prompt: "роль" }, { env, path, writeToken: () => {} });
+  }
   const config = loadConfig(path);
   const agent = config.agents.find((a) => a.id === "planner");
   agent.chatRouting = { mode: "per-chat", unaddressed: "all" };
@@ -61,12 +65,12 @@ function writeService(env, engine = "claude") {
 
 const fakeAccounts = () => ({ status: async () => ({ claude: { installed: true, connected: true, plan: "max" }, codex: { installed: true, connected: true, plan: "plus" } }) });
 
-async function inApp(routes, { afterRoute, width, height, shot, waitMs = 2500, engine = "claude" } = {}) {
+async function inApp(routes, { afterRoute, width, height, shot, waitMs = 2500, engine = "claude", extra = 0 } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-cd-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: "ru", consoles: "liver" }));
-  await prepareAgent(env, engine);
+  await prepareAgent(env, engine, extra);
   writeService(env, engine);
   const service = setInterval(() => writeService(env, engine), 5000);
   const secret = "cd-e2e-secret-0123456789abcdef";
@@ -228,5 +232,80 @@ test("компьютер 1600 px: вкладки «Работа» нет, ящи
     if (dock.closest("#agent-card") || dock.hidden || dock.classList.contains("embedded")) fail("ящик не внизу");
   })()`;
   const pages = await inApp(["/?agent=planner"], { afterRoute, width: 1600, height: 900 });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+});
+
+// Шапка карточки → страница агента → обратно. Сценарий один для компьютера и телефона:
+// «Страницы» в шапке нет, «Настройки» открывают страницу агента с начала (scrollY 0, без
+// ?focus), «← Обзор» и «назад» браузера возвращают тот же адрес, карточку на той же вкладке,
+// ящик с тем же агентом, высотой и видом, прокрутку и поиск списка. На странице агента ящик
+// нарочно сворачивают: вернуться должно то, что было на обзоре. Снимки: cd-back-<шаг>.png.
+const BACK_SCENARIO = (phone) => `(async () => {${PAGE_HELPERS}
+  const dock = () => document.getElementById("term-dock");
+  const shot = async (name) => { console.log("__e2e_shot:cd-back-${phone ? "phone" : "wide"}-" + name); await pause(1200); };
+  const cardTab = () => ac().querySelector('[role="tab"][aria-selected="true"]')?.dataset.tab;
+  const dockSig = () => JSON.stringify({ ...(window.LiverDock.snapshot?.() ?? {}), collapsed: dock().classList.contains("collapsed"), hidden: dock().hidden,
+    inCard: Boolean(dock().closest("#agent-card")), height: dock().style.getPropertyValue("--term-height"),
+    size: [...dock().querySelectorAll('[data-size][aria-pressed="true"]')].map((b) => b.dataset.size).join(),
+    agent: dock().querySelector(".term-title")?.textContent ?? "" });
+  if (!await until(() => ac() && !ac().hidden && ac().querySelector('[data-act="settings"]'))) { fail("карточка не открылась"); return; }
+  if (ac().querySelector('[data-act="page"]')) fail("в шапке карточки осталась кнопка «Страница»");
+  const heads = [...ac().querySelectorAll(".ac-acts button")].map((b) => b.textContent.trim());
+  if (heads.some((x) => /^(Страница|Page)$/.test(x))) fail("в шапке карточки — «Страница»: " + heads.join(","));
+  // Что открыто на обзоре: поиск, вкладка карточки, ящик (развёрнут, «Пониже», вид «Консоль»), прокрутка.
+  const search = document.querySelector('#dash-table input[type="search"]');
+  search.value = "о";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  ${phone ? `ac().querySelector('[data-tab="work"]').click();` : `ac().querySelector('[data-tab="timers"]').click();
+  window.LiverDock.expand("console");
+  await until(() => dock().querySelector('[data-size="low"]'));
+  dock().querySelector('[data-size="low"]').click();`}
+  await pause(400);
+  window.scrollTo(0, 260);
+  await pause(300);
+  const before = { hash: location.hash, tab: cardTab(), dock: dockSig(), scroll: window.scrollY, q: search.value };
+  if (before.scroll < 100) fail("список не прокрутился: " + before.scroll);
+  if (before.tab !== "${phone ? "work" : "timers"}") fail("вкладка карточки до ухода: " + before.tab);
+  await shot("1-overview");
+  const back = async (how) => {
+    const settings = ac().querySelector('[data-act="settings"]');
+    if (!settings || settings.getBoundingClientRect().width === 0) { fail(how + ": «Настройки» не видно"); return; }
+    settings.click();
+    if (!await until(() => location.hash.startsWith("#/agent/planner") && document.querySelector("#agent-settings"))) { fail(how + ": «Настройки» не открыли страницу агента: " + location.hash); return; }
+    await pause(400);
+    if (location.hash !== "#/agent/planner") fail(how + ": адрес страницы агента с разделом: " + location.hash);
+    if (window.scrollY !== 0) fail(how + ": страница агента открылась не с начала, scrollY " + window.scrollY);
+    if (!ac().hidden) fail(how + ": карточка видна на странице агента");
+    noOverflow(how + ": страница агента");
+    const length = history.length;
+    if (how === "link") await shot("2-settings");
+    // На странице агента ящик свернули — на обзоре он должен вернуться, каким был.
+    const toggle = dock().querySelector('[data-act="toggle"]');
+    if (toggle && toggle.getAttribute("aria-expanded") === "true") toggle.click();
+    await pause(300);
+    if (how === "link") document.querySelector("a.back").click(); else history.back();
+    if (!await until(() => location.hash === before.hash && ac() && !ac().hidden && document.querySelector('.agent-row[data-id="planner"]'))) { fail(how + ": обзор не вернулся с карточкой: " + location.hash); if (how === "link") await shot("3-back"); return; }
+    await pause(800);
+    if (how === "link" && history.length !== length) fail("«← Обзор» добавил запись в историю вместо шага назад: " + length + " → " + history.length);
+    if (cardTab() !== before.tab) fail(how + ": вкладка карточки " + cardTab() + " вместо " + before.tab);
+    if (dockSig() !== before.dock) fail(how + ": ящик " + dockSig() + " вместо " + before.dock);
+    if (Math.abs(window.scrollY - before.scroll) > 2) fail(how + ": прокрутка " + window.scrollY + " вместо " + before.scroll);
+    const q = document.querySelector('#dash-table input[type="search"]').value;
+    if (q !== before.q) fail(how + ": поиск «" + q + "» вместо «" + before.q + "»");
+    ${phone ? `if (!dock().closest("#ac-p-work")) fail(how + ": ящик не во вкладке «Работа»");` : `if (dock().closest("#agent-card")) fail(how + ": ящик в карточке");`}
+    noOverflow(how + ": обзор");
+  };
+  await back("link");
+  await shot("3-back");
+  await back("history");
+})()`;
+
+test("компьютер 1600 px: «Страницы» в карточке нет, «Настройки» — страница агента с начала, «← Обзор» и «назад» возвращают карточку, ящик и прокрутку", { skip, timeout: 150_000 }, async () => {
+  const pages = await inApp(["/?agent=planner"], { afterRoute: BACK_SCENARIO(false), width: 1600, height: 900, shot: "back-wide", extra: 24 });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+});
+
+test("телефон 390 px: «Настройки» листа — страница агента с начала, назад — лист на «Работе» с ящиком внутри", { skip, timeout: 150_000 }, async () => {
+  const pages = await inApp(["/?agent=planner"], { afterRoute: BACK_SCENARIO(true), width: 390, height: 800, shot: "back-phone", extra: 24 });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });

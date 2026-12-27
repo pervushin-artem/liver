@@ -572,7 +572,16 @@
     paint();
     applyLayout();
   }
-  window.LiverDock = { show, expand, embed, activity };
+  /** Развёрнут ли, высота и вид — для возврата на обзор со страницы агента (app.js). */
+  function snapshot() { return { open, size, view }; }
+  function restore(saved = {}) {
+    if (typeof saved.open === "boolean") { open = saved.open; localStorage.setItem(OPEN_KEY, open ? "1" : "0"); }
+    if (saved.size) { size = String(saved.size); localStorage.setItem(SIZE_KEY, size); }
+    if (saved.view === "console" || saved.view === "activity") { view = saved.view; localStorage.setItem(VIEW_KEY, view); }
+    paint();
+    if (view === "console") sendSize();
+  }
+  window.LiverDock = { show, expand, embed, activity, snapshot, restore };
 
   applyLayout();
   // Страница просит показать консоль без агента (вход в Claude на Linux и macOS): ящик

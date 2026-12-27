@@ -1586,7 +1586,7 @@ async function viewAgent(id) {
   h("div", { class: "inline" }, tokenInput, h("button", {}, agent.tokenSet ? t("agent.token.replace") : t("agent.token.save"))));
 
   return [
-    h("a", { class: "back", href: "#/" }, `← ${t("nav.overview")}`),
+    overviewBackLink(),
     h("h1", {}, agent.purpose), h("p", { class: "lead" }, h("span", { class: "mono" }, agent.id), " · ", kindLabel(agent.engine), h("br"), h("span", { class: "hint" }, `${t("agent.files")} `), h("span", { class: "mono hint path" }, agent.stateDir)),
     // Изоляция, из-за которой агент не стартует, — первое, что нужно человеку: сразу под «Сейчас».
     ...(codex && codexIsolationBlocked(agent) ? [agentLiveBlock(agent.key), codexIsolationCard(agent), settings]
@@ -2899,6 +2899,40 @@ function openAgentWork(id) {
   window.LiverDock?.expand("activity");
 }
 window.LiverSelection = { get: () => ({ ...selection }), select: selectAgent, clear: clearSelection, attention: drawerAttention };
+
+// --- Возврат на обзор -------------------------------------------------------------
+// Уходя с обзора (карточка «Настройки», кнопка настроек строки, меню), окно запоминает, что
+// там было: адрес с выбором (#/?agent=<id>&chat=<ключ>), прокрутку списка, открыта ли карточка
+// и на какой вкладке, ящик — развёрнут ли, высота и вид. «← Обзор» на странице и «назад»
+// браузера или системы возвращают это же: «← Обзор» — шагом назад по истории, если пришли
+// прямо с обзора, иначе переходом на запомненный адрес. Поиск и фильтры списка живут в dash
+// и страницу переживают сами. Прокрутку окно ведёт само (scrollRestoration = manual): на
+// новой странице — с начала, на обзоре по возврату — где была.
+try { history.scrollRestoration = "manual"; } catch { /* старый движок: как умеет */ }
+let overviewMemory = null;   // { hash, to, scrollY, card, dock } — последний уход с обзора
+let lastNav = { from: "", to: "" };
+function rememberOverview(fromHash) {
+  overviewMemory = { hash: fromHash || "#/", to: location.hash, scrollY: window.scrollY,
+    card: window.LiverCard?.snapshot?.() ?? null, dock: window.LiverDock?.snapshot?.() ?? null };
+}
+/** Вернуть обзор как был, если пришли на запомненный адрес. true — вернули. */
+function restoreOverview() {
+  const memory = overviewMemory;
+  if (!memory || location.hash !== memory.hash) return false;
+  overviewMemory = null;
+  if (memory.card) window.LiverCard?.restore?.(memory.card);
+  if (memory.dock) window.LiverDock?.restore?.(memory.dock);
+  window.scrollTo(0, memory.scrollY);
+  return true;
+}
+/** «← Обзор» страницы: туда, откуда пришли, с тем же выбором, карточкой и ящиком. */
+function overviewBackLink() {
+  const memory = overviewMemory;
+  return h("a", { class: "back", "data-act": "back", href: memory?.hash ?? "#/", onclick: (e) => {
+    // Пришли прямо с обзора: шаг назад по истории, как кнопка браузера, — без новой записи.
+    if (memory && overviewMemory === memory && lastNav.from === memory.hash && lastNav.to === location.hash) { e.preventDefault(); history.back(); }
+  } }, `← ${t("nav.overview")}`);
+}
 // Esc: первый закрывает карточку агента (выбор и ящик остаются), второй снимает выбор
 // (AgentDash.escapeStep). В ящике Esc нужен консоли агента и полям ввода, в окнах — им самим.
 document.addEventListener("keydown", (e) => {
@@ -2928,16 +2962,19 @@ async function render() {
     else if (path.startsWith("/agent/")) content = await viewAgent(decodeURIComponent(path.slice(7)));
     else content = viewDashboard();
     $view.replaceChildren(...content.flat().filter(Boolean));
-    // ?focus=<id> — сразу к нужному разделу (из «Первых шагов»: доступ агента).
-    if (params.get("focus")) document.getElementById(params.get("focus"))?.scrollIntoView({ block: "start" });
     document.body.classList.toggle("on-dash", path === "/");
     document.body.classList.remove("nav-open");
     if (path === "/") updateDashboard();
   } catch (error) {
     $view.replaceChildren(h("div", { class: "callout danger" }, error.message));
   }
+  const moved = routePath !== path;
   routePath = path;
   applySelection();
+  // ?focus=<id> — сразу к нужному разделу (из «Первых шагов»: доступ агента). Иначе новая
+  // страница — с начала, а обзор по возврату — как был (restoreOverview).
+  if (params.get("focus")) document.getElementById(params.get("focus"))?.scrollIntoView({ block: "start" });
+  else if (moved && !(path === "/" && restoreOverview())) window.scrollTo(0, 0);
 }
 
 // Свернуть меню до значков: выбор человека, запоминается в этом окне.
@@ -2972,8 +3009,12 @@ document.addEventListener("click", (e) => {
   if (document.body.classList.contains("nav-open") && !document.getElementById("side").contains(e.target)) document.body.classList.remove("nav-open");
 });
 
-window.addEventListener("hashchange", async () => {
+window.addEventListener("hashchange", async (e) => {
   if (stopped) return;
+  const fromHash = (() => { try { return new URL(e.oldURL).hash; } catch { return ""; } })();
+  lastNav = { from: fromHash, to: location.hash };
+  // Уход с обзора: запомнить, что там было открыто, пока страница ещё не перерисована.
+  if (routePath === "/" && routePathOf() !== "/") rememberOverview(fromHash);
   // На обзоре сменился только выбор агента — страница не перерисовывается: поиск и прокрутка остаются.
   if (routePathOf() === "/" && routePath === "/") { applySelection(); return; }
   await Promise.all([refresh(), refreshFleet()]).catch(() => {}); render(); });

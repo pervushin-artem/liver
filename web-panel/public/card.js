@@ -2,7 +2,8 @@
 // какого времени, проект, движок и модель, действия пульта; вкладки «Обзор», «Переписка»,
 // «Таймеры», «История» (что с агентом случалось — GET /api/agents/<id>/history). Выбор агента держит app.js (адрес #/?agent=<id>&chat=<ключ>), карточка его только
 // читает — LiverCard.show(selection) из applySelection, как и ящик «Работа агента» внизу
-// (terminals.js). × и первый Esc закрывают карточку, выбор и ящик остаются на агенте; второй
+// (terminals.js). «Настройки» в шапке ведут на страницу агента с её начала; «← Обзор» оттуда
+// возвращает карточку на той же вкладке (snapshot/restore, app.js). × и первый Esc закрывают карточку, выбор и ящик остаются на агенте; второй
 // Esc снимает выбор (AgentDash.escapeStep). Живая работа — в ящике: «Сейчас» карточка берёт из
 // его ленты (событие liver:activity), «ход виден внизу ↓» разворачивает его (LiverDock.expand).
 // У «сессии на чат» под заголовком разговора в «Переписке» — действия показанного чата, те же кнопки, что
@@ -117,6 +118,14 @@
     if (perChat && key && key !== sel.chat) window.LiverSelection?.select(agentId, { chat: key });
     else paint();
   }
+  /** Что открыто — для возврата на обзор со страницы агента (app.js, restoreOverview). */
+  function snapshot() { return { open: visible, tab }; }
+  /** Вернуть карточку как была: открыта ли и на какой вкладке (выбор уже показан show()). */
+  function restore({ open = true, tab: was = "" } = {}) {
+    dismissed = open ? "" : sel.agent;
+    if (was) { tab = was; tabsSig = ""; }
+    paint();
+  }
   function setWide(value) {
     wide = value;
     try { localStorage.setItem(WIDE_KEY, wide ? "1" : "0"); } catch { /* приватный режим */ }
@@ -169,8 +178,8 @@
       h("div", { class: "ac-meta" }, statusBadge(entry, { stale: !running }), since ? h("span", { class: "since" }, since) : null,
         meta ? h("span", { class: "sep", "aria-hidden": "true" }, "·") : null, meta ? h("span", { class: "dim", title: meta }, meta) : null),
       h("div", { class: "ac-acts" }, ...cardActions(entry, row.disabled),
-        h("button", { type: "button", class: "small", "data-act": "settings", onclick: () => navigate(`/agent/${row.id}?focus=agent-settings`) }, icon("settings", 14), t("card.settings")),
-        h("button", { type: "button", class: "small ghost", "data-act": "page", onclick: () => navigate(`/agent/${row.id}`) }, t("card.page"))));
+        // «Настройки» — страница агента с начала; «← Обзор» там вернёт карточку и ящик как были.
+        h("button", { type: "button", class: "small", "data-act": "settings", onclick: () => navigate(`/agent/${row.id}`) }, icon("settings", 14), t("card.settings"))));
   }
 
   function paintTabs(tabs) {
@@ -481,5 +490,5 @@
   });
   window.addEventListener("resize", () => { if (sel.agent) { headSig = ""; overviewSig = ""; paint(); } });
 
-  window.LiverCard = { show, close, reopen, refresh, openChat, showWork, isOpen: () => visible };
+  window.LiverCard = { show, close, reopen, refresh, openChat, showWork, snapshot, restore, isOpen: () => visible };
 })();
