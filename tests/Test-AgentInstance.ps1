@@ -252,6 +252,8 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     . (Join-Path $repoRoot 'panel\agent-status.ps1')
+    # Start зовёт Get-RowEngine и Test-AgentModelOn (агент без подписки): как в launch-all.ps1.
+    if (-not (Get-Command Get-RowEngine -ErrorAction SilentlyContinue)) { . (Join-Path $repoRoot 'panel\engines.ps1') }
     $script:opened = @()
     function Start-AgentTabs([object[]]$Tabs) { $script:opened += @($Tabs) }
     $script:launchRequestedAt = @{}
