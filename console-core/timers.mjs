@@ -215,7 +215,9 @@ export function resolveAgent(agentId, env = process.env) {
     const engine = registered.engine || "claude";
     // Каталог состояния — общим правилом ядра: у Codex реестра это
     // .codex\channels\<id> (мост держит state\ внутри), как и у старой схемы.
-    const stateDir = stateDirOf({ id: agentId, engine }, env);
+    // Движок, которого эта версия не знает: агент есть, каталога нет — срабатывание
+    // запишет «нет адаптера», а не уронит обход всех таймеров.
+    const stateDir = knownEngine(engine) ? stateDirOf({ id: agentId, engine }, env) : null;
     return { id: agentId, engine, project: registered.project, enabled: registered.enabled !== false, purpose: registered.purpose || agentId, stateDir };
   }
   const codexDir = join(codexChannelsRoot(env), agentId);

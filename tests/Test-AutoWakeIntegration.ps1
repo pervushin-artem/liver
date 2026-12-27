@@ -26,6 +26,9 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
     }
 }
 
+# Таблица движков: функции панели решают по ней (Get-RowEngine), а не по имени движка.
+. (Join-Path $panelDir 'engines.ps1')
+
 # Достаём ровно две функции панели, не исполняя остальной файл.
 $launchAll = Join-Path $panelDir 'launch-all.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)

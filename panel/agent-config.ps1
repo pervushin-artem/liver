@@ -392,7 +392,8 @@ function Get-ProjectIsolationParts($Config, [string]$AgentId) {
         & $add $project.WorkDir 'project'
         & $add $project.DataDir 'project'
     }
-    foreach ($other in @($Config.Agents | Where-Object { $_.Project -ne $agent.Project -and (Test-ProjectClosed $Config $agent.Project $_.Project) })) {
+    # Агент неизвестного этой версии движка не запускается здесь, его каталог неизвестен — пропуск (как isolationParts).
+    foreach ($other in @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and $_.Project -ne $agent.Project -and (Test-ProjectClosed $Config $agent.Project $_.Project) })) {
         & $add (Get-AgentStateDir $other) ('state-' + [string](Get-EngineInfo $other.Engine).id)
         & $add (Split-Path (Resolve-AgentConsolePath $other.PromptFile) -Parent) 'prompt'
     }
@@ -540,7 +541,7 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
         else { $denied += $item.Path }
     }
     # Токены Claude и секретарей закрыты и в своём проекте (как codexIsolationPlan в isolation.mjs).
-    $tokenDirs = @($Config.Agents | Where-Object { (Get-EngineInfo $_.Engine).tokenStore -eq 'env-file' } | ForEach-Object { Get-AgentStateDir $_ })
+    $tokenDirs = @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).tokenStore -eq 'env-file' } | ForEach-Object { Get-AgentStateDir $_ })
     $tokenDirs += @(Get-UnregisteredAgentDirs $Config | Where-Object { $_.Kind -eq 'outside-secretary' } | ForEach-Object { $_.Dir })
     foreach ($tokenDir in $tokenDirs) {
         $covered = @($denied | Where-Object { Test-PathInside $tokenDir $_ }).Count -gt 0 -or @($parts.Own | Where-Object { Test-PathInside $_ $tokenDir }).Count -gt 0

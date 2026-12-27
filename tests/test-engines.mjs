@@ -194,6 +194,26 @@ test("неизвестный движок отвергается во входн
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("агент неизвестного движка в реестре не роняет изоляцию, таймеры и вид реестра остальных", async () => {
+  const { codexIsolationPlan, claudeDenyRules } = await import("../console-core/isolation.mjs");
+  const { resolveAgent } = await import("../console-core/timers.mjs");
+  const { registryView } = await import("../console-core/registry-edit.mjs");
+  const { dir, env, config } = tempRegistry();
+  try {
+    const betaDir = join(dir, "beta"); mkdirSync(betaDir, { recursive: true });
+    const raw = { ...config, projects: [{ ...config.projects[0], isolated: true }, { id: "beta", name: "B", workDir: betaDir, isolated: true }],
+      agents: [{ id: "cx", engine: "codex", project: "alpha" }, { id: "cl", engine: "claude", project: "alpha" }, { id: "nw", engine: "local", project: "beta" }] };
+    writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify(raw));
+    const newer = normalizeConfig(raw);
+    assert.doesNotThrow(() => codexIsolationPlan(newer, "cx", { env }), "Codex соседнего проекта запускается");
+    assert.doesNotThrow(() => claudeDenyRules(newer, "cl", { env }), "Claude соседнего проекта запускается");
+    const agent = resolveAgent("nw", env);
+    assert.equal(agent.engine, "local");
+    assert.equal(agent.stateDir, null, "каталога нет — срабатывание запишет «нет адаптера», обход таймеров идёт дальше");
+    assert.doesNotThrow(() => registryView({ env, caller: { kind: "operator" } }));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 function call(port, method, path, { body, headers = {} } = {}) {
   return fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",

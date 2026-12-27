@@ -31,7 +31,7 @@ import {
 } from "./guard.mjs";
 import { checkAccessForEngine, withAllowedUser, withoutAllowedUser, withGroup, withoutGroup } from "./access.mjs";
 import { loadConfig } from "./config.mjs";
-import { guardKindOf } from "./engines.mjs";
+import { guardKindOf, isEngine } from "./engines.mjs";
 import { editAgent, editProject, editsWithoutCode, registryView } from "./registry-edit.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { TextError, messageOf, panelTranslator, translator } from "./i18n.mjs";
@@ -210,7 +210,8 @@ async function main() {
       const ops = grantOps();
       if (!ops.length) throw new TextError("cli.guard.grant.no_op");
       for (const [name, value] of ops) if (!/^-?\d{1,20}$/.test(value)) throw new TextError("cli.guard.grant.bad_id", { flag: name });
-      const refs = agents.map((agent) => ({ agent, kind: guardKindOf(agent.engine) }));
+      // Агенты движка, которого эта версия не знает, этой версией не охраняются — их пропускаем.
+      const refs = agents.filter((agent) => isEngine(agent.engine)).map((agent) => ({ agent, kind: guardKindOf(agent.engine) }));
       changeManyWithCode(refs.map(({ agent, kind }) => ({
         kind, id: agent.id,
         transform: (access) => {

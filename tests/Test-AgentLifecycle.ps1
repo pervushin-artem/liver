@@ -30,6 +30,7 @@ function Import-PanelFunction([string]$File, [string[]]$Names) {
         Set-Item -Path "function:global:$name" -Value (Get-Item "function:$name").ScriptBlock
     }
 }
+. (Join-Path $repoRoot 'panel\engines.ps1')   # функции панели решают по таблице движков (Get-RowEngine)
 Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive', 'Test-AnyRowAlive', 'Get-SupervisorTickMilliseconds', 'Get-AgentToken')
 Import-PanelFunction 'panel\agent-config.ps1' @('Write-Utf8NoBomAtomic')
 
