@@ -1,0 +1,101 @@
+# Сборка распознавания голоса (whisper.cpp, whisper-cli) для всех шести целей панели по одному
+# рецепту — у ggml-org нет готовой сборки для macOS, а Linux-сборка требует свежий glibc.
+# Запуск вручную: gh workflow run voice-runtime.yml --ref main
+# Итог — архивы и их sha256 как артефакты запуска; в таблицу закреплённых сборок их вносит
+# разработчик (docs/РАЗРАБОТКА.md). Каждая сборка проверяется на настоящей речи (samples/jfk.wav
+# из whisper.cpp, общественное достояние), Linux — ещё и в Debian 12 (старее glibc, чем у сборки
+# не бывает у поддерживаемых систем).
+name: voice-runtime
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WHISPER_REPO: https://github.com/ggml-org/whisper.cpp
+  WHISPER_COMMIT: 96ec4d9823e9d0211944172da35f9f29134af990 # v1.9.6
+  WHISPER_VERSION: 1.9.6
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: win32-x64, os: windows-latest }
+          - { target: win32-arm64, os: windows-11-arm }
+          - { target: darwin-arm64, os: macos-latest }
+          - { target: darwin-x64, os: macos-15-intel }
+          - { target: linux-x64, os: ubuntu-22.04 }
+          - { target: linux-arm64, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Source
+        shell: bash
+        run: |
+          git init -q whisper && cd whisper
+          git fetch -q --depth 1 "$WHISPER_REPO" "$WHISPER_COMMIT" && git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$WHISPER_COMMIT"
+      - name: Configure
+        shell: bash
+        run: |
+          common=(-DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_CURL=OFF -DWHISPER_SDL2=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF)
+          case "${{ matrix.target }}" in
+            # x64: все варианты процессора отдельными библиотеками, нужная грузится при запуске —
+            # быстро на новом процессоре и без «illegal instruction» на старом.
+            win32-x64) extra=(-DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW) ;;
+            linux-x64) extra=(-DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON "-DCMAKE_INSTALL_RPATH=\$ORIGIN" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON) ;;
+            win32-arm64) extra=(-DBUILD_SHARED_LIBS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW) ;;
+            linux-arm64) extra=(-DBUILD_SHARED_LIBS=OFF) ;;
+            darwin-arm64) extra=(-DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
+            darwin-x64) extra=(-DBUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
+          esac
+          cmake -S whisper -B build "${common[@]}" "${extra[@]}"
+      - name: Build
+        shell: bash
+        run: cmake --build build --config Release -j 4 --target whisper-cli whisper-server
+      - name: Pack
+        shell: bash
+        run: |
+          out="whisper-$WHISPER_VERSION-${{ matrix.target }}"
+          mkdir -p "$out"
+          bin=build/bin; [ -d build/bin/Release ] && bin=build/bin/Release
+          case "${{ matrix.target }}" in
+            win32-*) cp "$bin"/whisper-cli.exe "$bin"/whisper-server.exe "$out"/; cp "$bin"/*.dll "$out"/ 2>/dev/null || true ;;
+            *) cp "$bin"/whisper-cli "$bin"/whisper-server "$out"/
+               find build -name '*.so*' -type f -exec cp {} "$out"/ \; 2>/dev/null || true
+               # libX.so.1 → libX.so.1.9.6: ссылки заменяем копиями — архив распаковывается и там, где ссылок нет.
+               ( cd build && find . -name '*.so*' -type l ) | while read -r l; do cp -L "build/$l" "$out/$(basename "$l")"; done ;;
+          esac
+          cp whisper/LICENSE "$out"/LICENSE-whisper.cpp.txt
+          if [ "${{ runner.os }}" = macOS ]; then
+            for f in "$out"/whisper-cli "$out"/whisper-server; do codesign --force -s - "$f"; codesign -v "$f"; done
+          fi
+          ls -la "$out"
+          if [ "${{ runner.os }}" = Windows ]; then 7z a -tzip "$out.zip" "$out" >/dev/null; f="$out.zip"; else tar -czf "$out.tar.gz" "$out"; f="$out.tar.gz"; fi
+          (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | tee "$f.sha256"
+          echo "PKG=$f" >> "$GITHUB_ENV"
+          echo "DIR=$out" >> "$GITHUB_ENV"
+      - name: Speech check
+        shell: bash
+        run: |
+          curl -sSfL -o tiny.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
+          exe="$DIR/whisper-cli"; [ "${{ runner.os }}" = Windows ] && exe="$DIR/whisper-cli.exe"
+          "$exe" -m tiny.bin -f whisper/samples/jfk.wav -t 2 -nt -np | tee said.txt
+          grep -qi "country" said.txt
+      - name: Debian 12 check
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w debian:bookworm-slim sh -c "./$DIR/whisper-cli -m tiny.bin -f whisper/samples/jfk.wav -t 2 -nt -np" | tee said12.txt
+          grep -qi "country" said12.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whisper-${{ matrix.target }}
+          path: |
+            ${{ env.PKG }}
+            ${{ env.PKG }}.sha256
+          compression-level: 0
+          if-no-files-found: error
