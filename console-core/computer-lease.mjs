@@ -101,7 +101,9 @@ export function withLeaseLock(env, fn, { timeoutMs = 5000, alive = pidAlive } = 
   for (;;) {
     try {
       const fd = openSync(lock, "wx");
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
+      // Не записался token (нет места, сбой) — пустой замок не оставлять: снять и сообщить.
+      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, token })); }
+      catch (error) { try { closeSync(fd); } catch {} rmSync(lock, { force: true }); throw error; }
       closeSync(fd);
       break;
     } catch (error) {
@@ -124,9 +126,16 @@ const lockAge = (path) => { try { return Date.now() - statSync(path).mtimeMs; } 
 function breakStale(lock, alive) {
   const seen = readLock(lock);
   const age = lockAge(lock);
-  if (!seen?.token || age === null) return false; // пишется прямо сейчас или исчез
-  if (!((seen.pid && !alive(seen.pid) && age > LOCK_DEAD_MS) || age > LOCK_STALE_MS)) return false;
-  const breaker = `${lock}.break-${String(seen.token).replace(/[^A-Za-z0-9]/g, "")}`;
+  if (age === null) return false; // исчез
+  // Без token: либо пишется прямо сейчас, либо взявший упал между open и write (или файл
+  // обнулило отключение питания). Свежий — ждать; старше LOCK_STALE_MS — брошен навсегда,
+  // снимается по той же схеме, ключ замка на замок — его время изменения (27.12.2026).
+  const mtime = (() => { try { return Math.round(statSync(lock).mtimeMs); } catch { return null; } })();
+  if (mtime === null) return false;
+  const id = seen?.token ? String(seen.token) : `empty${mtime}`;
+  const same = (now) => (seen?.token ? now?.token === seen.token : !now?.token && `empty${Math.round(statSync(lock).mtimeMs)}` === id);
+  if (!seen?.token ? age <= LOCK_STALE_MS : !((seen.pid && !alive(seen.pid) && age > LOCK_DEAD_MS) || age > LOCK_STALE_MS)) return false;
+  const breaker = `${lock}.break-${id.replace(/[^A-Za-z0-9]/g, "")}`;
   try { closeSync(openSync(breaker, "wx")); } catch (error) {
     if (!isLockContention(error)) return false;
     // Ломающий упал посреди дела — его замок на замок давно старый: убрать, попробовать снова.
@@ -135,7 +144,9 @@ function breakStale(lock, alive) {
   }
   try {
     // Под замком на этот замок: снять, только если на месте всё тот же.
-    if (readLock(lock)?.token !== seen.token) return true;
+    let fresh;
+    try { fresh = same(readLock(lock)); } catch { return true; } // исчез — пробовать снова
+    if (!fresh) return true;
     rmSync(lock, { force: true });
     return true;
   } finally { rmSync(breaker, { force: true }); }

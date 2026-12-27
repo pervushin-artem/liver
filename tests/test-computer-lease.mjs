@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -1047,4 +1047,37 @@ test("помощник Windows: печать, путь мыши, сдвиг и �
   const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "STOPPED,STOPPED,STOPPED");
+});
+
+test("замок без token: свежий — ждут, брошенный (упал между open и write) — снимается, а не держит всех вечно", async () => {
+  const { utimesSync } = await import("node:fs");
+  const { withLeaseLock } = await import("../console-core/computer-lease.mjs");
+  const { dir, env, done } = sandbox();
+  try {
+    const lock = join(dirname(leaseFile(env)), "lease.lock");
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, "");
+    assert.throws(() => withLeaseLock(env, () => "x", { timeoutMs: 200 }), "свежий пустой замок не ломают");
+    const old = (Date.now() - 3600_000) / 1000;
+    utimesSync(lock, old, old);
+    assert.equal(withLeaseLock(env, () => "взят", { timeoutMs: 2000 }), "взят");
+    assert.equal(existsSync(lock), false, "свой замок снят");
+    assert.equal(existsSync(dir), true);
+  } finally { done(); }
+});
+
+test("роутер: повторный computer_stopped не отодвигает время остановки; снятие остановки — fresh для драйвера", async () => {
+  const { noteOwnerDelivered, computerGateStep } = await import("../claude-router/router.mjs");
+  // Роутер перезапущен: остановки не знает, метка аренды — с 1000; владелец написал в 1500.
+  const st = { ownerSeq: 3, ownerAt: null, stoppedAt: null, stopTime: null, resumedAt: 3 };
+  noteOwnerDelivered(st, [{ fromOwner: true, receivedAt: 1500 }]);
+  computerGateStep(st, "computer_stopped", 2000, { at: 1000 });
+  assert.equal(st.stopTime, 1000, "время — по метке, а не время вызова");
+  computerGateStep(st, "computer_stopped", 2500, {});
+  assert.equal(st.stopTime, 1000, "повтор не отодвигает");
+  computerGateStep(st, "computer_stopped", 2600, { at: 9999 });
+  assert.equal(st.stopTime, 1000, "время из будущего не принимается");
+  st.resumedAt = st.ownerSeq; // сообщение уже засчитано раньше (перезапуск chat-mcp)
+  assert.deepEqual(computerGateStep(st, "computer_gate", 3000), { text: "fresh", ownerAt: 1500 });
+  assert.equal(computerGateStep(st, "computer_gate", 3100).text, "ok");
 });

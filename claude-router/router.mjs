@@ -343,7 +343,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     if (tool === "computer_gate" || tool === "computer_stopped") {
       if (!ownerKey || key !== ownerKey) return { error: "управление компьютером — только в личке владельца" };
       const st = computerState(key);
-      return computerGateStep(st, tool);
+      return computerGateStep(st, tool, Date.now(), args);
     }
     const owned = store.owned(key);
     const ownMessage = (id) => id !== undefined && id !== null && owned.messages.includes(String(id));
@@ -1141,11 +1141,22 @@ export function noteOwnerDelivered(st, items) {
  * только сообщение владельца, полученное роутером позже неё; fresh — пришло новое (снять у
  * драйвера); ownerAt — его время.
  */
-export function computerGateStep(st, tool, now = Date.now()) {
-  if (tool === "computer_stopped") { st.stoppedAt = st.ownerSeq; st.stopTime = now; return { text: "ok" }; }
+export function computerGateStep(st, tool, now = Date.now(), args = {}) {
+  if (tool === "computer_stopped") {
+    // Время остановки — настоящее (метка аренды от chat-mcp), а не время этого вызова, и не
+    // позже уже известного: повторный computer_stopped (после перезапуска роутера, по метке)
+    // не отодвигает её за сообщение владельца, которое должно её снять (27.12.2026).
+    const at = Number.isFinite(args?.at) && args.at <= now ? args.at : now;
+    st.stopTime = st.stoppedAt !== null && Number.isFinite(st.stopTime) ? Math.min(st.stopTime, at) : at;
+    st.stoppedAt = st.ownerSeq;
+    return { text: "ok" };
+  }
   if (st.stoppedAt !== null && !(Number.isFinite(st.ownerAt) && st.ownerAt > (st.stopTime ?? Infinity))) return { error: STOPPED_TEXT };
+  // Остановку только что сняло сообщение владельца — драйверу тоже снять (fresh), даже если
+  // это сообщение уже засчитано раньше (перезапуск chat-mcp: метка осталась, ownerSeq тот же).
+  const lifted = st.stoppedAt !== null;
   st.stoppedAt = null; st.stopTime = null;
-  const fresh = st.ownerSeq !== st.resumedAt;
+  const fresh = lifted || st.ownerSeq !== st.resumedAt;
   st.resumedAt = st.ownerSeq;
   return { text: fresh ? "fresh" : "ok", ownerAt: st.ownerAt ?? null };
 }

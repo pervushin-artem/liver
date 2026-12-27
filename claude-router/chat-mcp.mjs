@@ -94,13 +94,17 @@ if (process.env.CHAT_OWNER_TOOLS === "1") {
 let computer = null;
 // Когда агент получил последнее сообщение владельца (по ответу роутера на computer_gate).
 let ownerAt = null;
+let stoppedNow = () => ask("computer_stopped", {});
 if (process.env.CHAT_COMPUTER_TOOLS === "1") {
   TOOLS.push(...COMPUTER_TOOL_DEFS);
   const fake = process.env.AGENT_CONSOLE_TEST === "1" && process.env.CHAT_COMPUTER_DRIVER ? JSON.parse(process.env.CHAT_COMPUTER_DRIVER) : null;
   // Аренда — общая с другими агентами панели: компьютер один (console-core/computer-lease.mjs).
-  computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}), lease: computerLease(), ownerAt: () => ownerAt,
+  const lease = computerLease();
+  // Роутеру — настоящее время остановки (метка аренды), а не время вызова.
+  stoppedNow = () => ask("computer_stopped", { at: (() => { try { return lease?.stoppedSince?.() ?? undefined; } catch { return undefined; } })() });
+  computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}), lease, ownerAt: () => ownerAt,
     // Владелец забрал управление во время резерва (computer_reserve): роутер закрывает компьютер.
-    onStopped: () => ask("computer_stopped", {}) });
+    onStopped: () => stoppedNow() });
   // Конец сессии — зажатые агентом клавиши отпустить (close); сигнал — тоже конец, а не обрыв.
   process.on("exit", () => computer.close());
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(signal, () => process.exit(0));
@@ -182,7 +186,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
         if (gate.text === "fresh") await computer.resume({ after: Number.isFinite(gate.ownerAt) ? gate.ownerAt : null });
         result = await computer.call(name, msg.params?.arguments ?? {});
       } catch (error) {
-        if (error.stopped) await ask("computer_stopped", {});
+        if (error.stopped) await stoppedNow();
         return send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `${name}: ${error.message}` }], isError: true } });
       }
       const content = [...(result.image ? [{ type: "image", data: result.image.toString("base64"), mimeType: "image/png" }] : []), { type: "text", text: result.text }];
