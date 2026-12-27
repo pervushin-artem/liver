@@ -21,21 +21,24 @@ lower(0);
 if (!command || !process.send) process.exit(2);
 const child = spawn(command, args, { cwd: process.cwd(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true });
 let stopping = false;
-const stop = () => {
+// Код выхода говорит, почему сторож ушёл (журнал демона): 0 — демон отключился,
+// 4 — канала не было с самого начала, 5 — не передали номер движка, 128+N — сигнал.
+const SIGNAL_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+const stop = (code = 0) => {
   if (stopping) return;
   stopping = true;
   killTree(child);
-  process.exit(0);
+  process.exit(code);
 };
 child.once("spawn", () => {
   lower(child.pid);
-  try { process.send({ pid: child.pid }); } catch { stop(); }
+  try { process.send({ pid: child.pid }); } catch { stop(5); }
 });
 child.once("error", (error) => {
   try { process.send({ error: String(error.code ?? "spawn") }); } catch { /* демона нет */ }
   process.exit(127);
 });
 child.once("exit", (code, signal) => { if (!stopping) process.exit(code ?? (signal ? 128 : 1)); });
-process.on("disconnect", stop);
-for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
-if (!process.connected) stop();
+process.on("disconnect", () => stop(0));
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => stop(SIGNAL_CODES[signal]));
+if (!process.connected) stop(4);
