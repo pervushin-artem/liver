@@ -49,7 +49,7 @@ import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/upd
 import { cleanPartial, ensureVoice, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { detectHardware, effectiveRam } from "../console-core/hardware.mjs";
 import { accelerationView, disableModelServer, installAcceleration, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
-import { findExternalModels } from "../console-core/model-import.mjs";
+import { externalId, findExternalModels } from "../console-core/model-import.mjs";
 import { modelServerStatus } from "../console-core/model-server/index.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
@@ -63,7 +63,7 @@ import {
   scheduleFromInput, stopDaemon, updateTimer,
 } from "../console-core/timers.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
-import { PROBE_TIMEOUT_MS, controlRequest, ensureModelServer, externalLabel, modelServerWanted, readConfig as readModelServerConfig, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
+import { PROBE_TIMEOUT_MS, controlRequest, ensureModelServer, externalLabel, externalState, modelServerWanted, readConfig as readModelServerConfig, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
 import {
   disableDeepseek, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, readDeepseekCatalog, removeDeepseekKey, setDeepseekCap, setDeepseekModel,
   deepseekSettings, writeDeepseekKey,
@@ -667,7 +667,28 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   let localJob = null;
   let localAbort = null;
   let localHw = null;
-  let localExternal = null;
+  // Уже скачанные модели: обход папок асинхронный, помнится 10 минут; страница ждёт его не
+  // дольше EXTERNAL_WAIT_MS — дальше прежний список (или пустой), а поиск доходит в фоне.
+  let localExternal = null;      // {at, list}
+  let externalPending = null;    // идущий поиск
+  const EXTERNAL_WAIT_MS = 5_000;
+  function scanExternal() {
+    if (!externalPending) {
+      externalPending = Promise.resolve().then(() => localModels.external({ env, catalog: localModels.catalog() })).catch(() => [])
+        .then((list) => { localExternal = { at: clock(), list: Array.isArray(list) ? list : [] }; return localExternal.list; })
+        .finally(() => { externalPending = null; });
+    }
+    return externalPending;
+  }
+  async function externalList(refresh) {
+    if (!refresh && localExternal && clock() - localExternal.at <= 10 * 60_000) return localExternal.list;
+    const scan = scanExternal();
+    let timer;
+    const waited = new Promise((ok) => { timer = setTimeout(() => ok(null), EXTERNAL_WAIT_MS); timer.unref?.(); });
+    const list = await Promise.race([scan, waited]);
+    clearTimeout(timer);
+    return list ?? localExternal?.list ?? [];
+  }
   function localHardware(refresh) {
     if (refresh || !localHw || clock() - localHw.at > 10 * 60_000) {
       const pending = Promise.resolve().then(() => localModels.detect()).catch((error) => { if (localHw?.pending === pending) localHw = null; throw error; });
@@ -679,11 +700,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   async function localModelsView(refresh = false) {
     const catalog = localModels.catalog();
     const hw = await localHardware(refresh);
-    if (refresh || !localExternal || clock() - localExternal.at > 10 * 60_000) {
-      let list = [];
-      try { list = localModels.external({ env, catalog }); } catch { list = []; }
-      localExternal = { at: clock(), list };
-    }
+    const externalFound = await externalList(refresh);
     const recommendation = localModels.recommend(hw, catalog);
     let needs = null;
     try { needs = localModels.needs({ env, catalog, rec: recommendation }); } catch { needs = null; }
@@ -710,8 +727,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       external: (() => {
         let inUse = null;
         try { inUse = readModelServerConfig(env)?.modelPath ?? null; } catch { inUse = null; }
-        return localExternal.list.map(({ id, source, name, size, catalogId, verified, info, path }) => ({
-          id, source, name, size, catalogId, verified, inUse: Boolean(inUse && path && inUse === path),
+        return externalFound.map(({ id, source, name, size, catalogId, verified, verifiedBy, info, path }) => ({
+          id, source, name, size, catalogId, verified, verifiedBy: verifiedBy ?? null, inUse: Boolean(inUse && path && inUse === path),
           info: info ? { architecture: info.architecture ?? null, title: info.title ?? null, sizeLabel: info.sizeLabel ?? null, quant: info.quant ?? null } : null,
         }));
       })(),
@@ -796,11 +813,10 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
   // Уже скачанная модель (Ollama, LM Studio): та же фоновая работа (движок, если его нет, сверка,
   // настройка), файл модели не копируется. Находку ищем заново по id — путь страница не видит.
-  function findExternal(match) {
-    let list = [];
-    try { list = localModels.external({ env, catalog: localModels.catalog() }); } catch { list = []; }
-    localExternal = { at: clock(), list };
-    return list.find(match) ?? null;
+  async function findExternal(match) {
+    const cached = localExternal?.list?.find(match);
+    if (cached) return cached;
+    return (await scanExternal()).find(match) ?? null;
   }
   async function startExternalUse(found) {
     const base = { kind: "external", model: null, name: found.name, source: found.source };
@@ -946,11 +962,11 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/local-models\/refresh$/, () => localModelsView(true)],
     ["POST", /^\/api\/local-models\/install$/, (body) => startLocalInstall(body)],
     // {id} — уже скачанную модель Ollama или LM Studio (id из external) использовать на месте.
-    ["POST", /^\/api\/local-models\/use$/, (body) => {
+    ["POST", /^\/api\/local-models\/use$/, async (body) => {
       if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
       const id = String(body?.id ?? "");
       if (!/^[0-9a-f]{16}$/.test(id)) throw new HttpError(400, tr("models.install.error.bad_request"));
-      const found = findExternal((m) => m.id === id);
+      const found = await findExternal((m) => m.id === id);
       if (!found) throw new HttpError(404, tr("models.install.error.external_not_found"));
       return startExternalUse(found);
     }],
@@ -973,11 +989,16 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
       if (body?.enabled === true) {
         // Уже скачанная модель: тот же выбор заново (файл пропал — понятный отказ с выходом).
+        // Находку собираем из настройки, а не новым поиском: OLLAMA_MODELS или папка LM Studio
+        // могли смениться, а файл — на месте. Пропал или подменён — 409 с причиной.
         const external = readModelServerConfig(env);
         if (external?.modelPath) {
-          const found = findExternal((m) => m.path === external.modelPath);
-          if (!found) throw new HttpError(409, tr("models.server.error.external_missing", externalLabel(external)));
-          return startExternalUse(found);
+          const now = externalState(external);
+          if (now.state !== "present") throw new HttpError(409, tr(`models.server.error.external_${now.state}`, externalLabel(external)));
+          return startExternalUse({
+            id: externalId(external.modelSource, external.modelPath), source: external.modelSource, name: external.modelName ?? "",
+            path: external.modelPath, size: now.size, mtimeMs: now.mtimeMs, sha256: external.modelSource === "ollama" ? external.modelSha256 : null,
+          });
         }
         const id = external?.modelId ?? null;
         const installed = id && localModels.status({ env, catalog: localModels.catalog() }).models.find((m) => m.id === id && m.state === "installed");

@@ -93,5 +93,9 @@
   "local.external.changed": "The model file in {source} changed after it was picked (the model was updated or replaced). Pick it again below or download one from the catalog.",
   "local.external.forget": "Forget the model",
   "local.external.forget_confirm": "Forget model {model}? Agents on it ({count}) will stop replying. The file itself stays in {source}.",
-  "local.error_kind.external": "the model file is gone from Ollama or LM Studio or has changed. Pick the model again or download one from the catalog."
+  "local.error_kind.external": "the model file is gone from Ollama or LM Studio or has changed. Pick the model again or download one from the catalog.",
+  "local.error_kind.external_engine": "this model does not run on the panel's engine — pick another one or download a model from the catalog.",
+  "local.error_kind.engine_external": "a program file is missing or changed — an antivirus may have taken it. Add the Liver\\data\\runtime folder to its exclusions and pick the model again.",
+  "local.external.catalog_ollama": "same as in the catalog: {model} (checked by Ollama when downloading)",
+  "local.external.maybe_confirm": "{model} matches {catalog} from the catalog by size — the panel will check the file. If it does not match, it is your own model with no guarantees: the panel has not tested it, and it is unknown whether it can call the agent's tools. Use it?"
 }

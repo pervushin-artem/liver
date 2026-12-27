@@ -2261,10 +2261,18 @@ function localServerCode(server, enabled = server?.enabled) {
   return "starting";
 }
 
-/** Вид последней ошибки сервера моделей — простыми словами. */
-function localErrorKind(kind) {
+/**
+ * Вид последней ошибки сервера моделей — простыми словами. external — модель из Ollama или LM
+ * Studio: у неё нет «Скачать заново», выход — выбрать другую или скачать из каталога.
+ */
+function localErrorKind(kind, { external = false } = {}) {
   if (!kind) return "";
   if (kind === "out_of_memory") return t("local.error_kind.memory");
+  if (external) {
+    if (/^external/.test(kind)) return t("local.error_kind.external");
+    if (/^(engine|cuda)/.test(kind)) return t("local.error_kind.engine_external");
+    return t("local.error_kind.external_engine");
+  }
   if (/^(engine|cuda)/.test(kind)) return t("local.error_kind.engine");
   if (/^external/.test(kind)) return t("local.error_kind.external");
   if (/^model/.test(kind)) return t("local.error_kind.model");
@@ -2389,11 +2397,11 @@ async function localModelsCard() {
     }
 
     // Сервер моделей: состояние, память, причина ошибки — одна строка для своей и для уже скачанной модели.
-    const serverLine = () => {
+    const serverLine = (external = false) => {
       const code = localServerCode(v.server);
       const status = v.server?.status;
       const memory = status?.memory?.rssMb ? t("local.server.memory", { mb: status.memory.rssMb }) : "";
-      const why = code === "error" ? localErrorKind(status?.lastError?.kind ?? (v.server?.configError ? "config" : "")) : "";
+      const why = code === "error" ? localErrorKind(status?.lastError?.kind ?? (v.server?.configError ? "config" : ""), { external }) : "";
       return [h("p", { class: `lm-server lm-${code}`, "data-server": code }, h("span", { class: "dim" }, `${t("local.server.label")}: `),
         h("b", {}, t(`local.server.${code}`)), memory ? ` · ${memory}` : "", why ? ` — ${why}` : ""),
       code === "off" ? h("p", { class: "muted" }, t("local.server.off_hint")) : null];
@@ -2413,9 +2421,10 @@ async function localModelsCard() {
       const present = ext.state === "present";
       parts.push(h("div", { class: "lm-installed", "data-external-use": ext.state },
         h("p", {}, h("b", {}, t("local.external.using", { model: ext.name ?? "?", source, size: sizeText(ext.size) }))),
-        same ? h("p", { class: "muted" }, t("local.external.catalog", { model: same.name })) : h("p", { class: "wz-warn", "data-warn": "own-model" }, t("local.external.own_warn")),
+        same ? h("p", { class: "muted" }, t(ext.source === "ollama" ? "local.external.catalog_ollama" : "local.external.catalog", { model: same.name }))
+          : h("p", { class: "wz-warn", "data-warn": "own-model" }, t("local.external.own_warn")),
         present ? null : h("p", { class: "callout danger", role: "alert", "data-warn": `external-${ext.state}` }, t(ext.state === "changed" ? "local.external.changed" : "local.external.missing", { source })),
-        ...(present ? serverLine() : []),
+        ...(present ? serverLine(true) : []),
         h("div", { class: "actions" },
           present ? onOff() : null,
           h("button", { type: "button", class: "ghost", "data-act": "forget", onclick: (e) => {
@@ -2470,13 +2479,18 @@ async function localModelsCard() {
     if (v.external?.length) {
       const label = (m) => {
         const same = m.catalogId ? byId(m.catalogId) : null;
-        if (same && m.verified) return h("span", { class: "lm-ext-kind", "data-kind": "catalog" }, t("local.external.catalog", { model: same.name }));
+        // Ollama: sha из имени блоба — его сверил Ollama при скачивании, а не панель.
+        if (same && m.verified) return h("span", { class: "lm-ext-kind", "data-kind": "catalog" }, t(m.verifiedBy === "ollama" ? "local.external.catalog_ollama" : "local.external.catalog", { model: same.name }));
         if (same) return h("span", { class: "lm-ext-kind", "data-kind": "maybe" }, t("local.external.maybe", { model: same.name }));
         return h("span", { class: "lm-ext-kind", "data-kind": "own" }, t("local.external.own"));
       };
+      // Совпадение не проверено (своя или «похоже» по размеру — sha может не сойтись) — спросить заранее.
       const use = (m) => (e) => {
-        const own = !(m.catalogId && m.verified);
-        if (own && !m.catalogId && !confirm(t("local.external.own_confirm", { model: m.name }))) return;
+        const maybe = m.catalogId ? byId(m.catalogId) : null;
+        if (!(maybe && m.verified)) {
+          const ask = maybe ? t("local.external.maybe_confirm", { model: m.name, catalog: maybe.name }) : t("local.external.own_confirm", { model: m.name });
+          if (!confirm(ask)) return;
+        }
         call("/api/local-models/use", { id: m.id }, e.currentTarget);
       };
       const about = (m) => [m.info?.title, m.info?.sizeLabel, m.info?.quant, m.info?.architecture].filter(Boolean).filter((x, i, all) => all.indexOf(x) === i).join(" · ");

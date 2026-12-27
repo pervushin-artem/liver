@@ -12,10 +12,16 @@
 // - LM Studio: downloadsFolder из ~/.lmstudio/settings.json (если человек сменил папку), иначе
 //   ~/.lmstudio/models/<издатель>/<репозиторий>/*.gguf и прежнее ~/.cache/lm-studio/models.
 // Пропускаем: не GGUF (нет «GGUF» в начале), проекторы картинок (mmproj, general.type mmproj,
-// архитектура clip) и модели из нескольких файлов (-00001-of-00003.gguf).
+// архитектура clip), адаптеры LoRA (general.type adapter), модели для поиска по смыслу (embedding:
+// есть <архитектура>.pooling_type или архитектура bert и её родня — разговаривать они не умеют) и
+// модели из нескольких файлов (-00001-of-00003.gguf).
+//
+// Поиск асинхронный и с пределом обойденных папок (MAX_DIRS), а не только найденных файлов:
+// папка моделей, указанная на корень диска, не держит панель.
 
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -28,7 +34,7 @@ const SPLIT_RE = /-\d{5}-of-\d{5}\.gguf$/i;
 
 // --- заголовок GGUF ---------------------------------------------------------------------------
 //
-// Формат (ggml/docs/gguf.md): «GGUF», версия u32 (2 или 3), число тензоров u64, число пар u64,
+// Формат (описание GGUF в репозитории ggml): «GGUF», версия u32 (2 или 3), число тензоров u64, число пар u64,
 // затем пары «ключ — тип — значение». Читаем пары до первой tokenizer.* (словарь — мегабайты, он
 // не нужен), но не больше maxBytes.
 
@@ -113,6 +119,7 @@ export function readGgufInfo(path, { maxBytes = 32 * 1024 * 1024 } = {}) {
     const fileType = Number.isInteger(kv["general.file_type"]) ? kv["general.file_type"] : null;
     const info = {
       version, architecture: arch,
+      pooling: arch ? kv[`${arch}.pooling_type`] !== undefined : false,
       type: typeof kv["general.type"] === "string" ? kv["general.type"] : null,
       title: typeof kv["general.name"] === "string" ? kv["general.name"].slice(0, 200) : null,
       sizeLabel: typeof kv["general.size_label"] === "string" ? kv["general.size_label"].slice(0, 40) : null,
@@ -144,8 +151,15 @@ export function kvBytesPerToken(info) {
   return Math.round(total * (dimK + dimV) * 2);
 }
 
-/** Проектор картинок (mmproj) — не модель для разговора. */
-const isProjector = (name, info) => /mmproj/i.test(name) || info?.type === "mmproj" || info?.architecture === "clip";
+/** Архитектуры моделей для поиска по смыслу (llama.cpp, LLM_ARCH_*): ответов они не пишут. */
+export const EMBEDDING_ARCHS = Object.freeze(["bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "jina-bert-v3", "neo-bert", "modern-bert", "eurobert", "t5encoder"]);
+
+/**
+ * Не модель для разговора: проектор картинок (mmproj, clip), адаптер LoRA, модель для поиска по
+ * смыслу (pooling_type в заголовке или архитектура из EMBEDDING_ARCHS).
+ */
+export const notChatModel = (name, info) => /mmproj/i.test(name) || ["mmproj", "adapter"].includes(info?.type) || info?.architecture === "clip"
+  || info?.pooling === true || EMBEDDING_ARCHS.includes(info?.architecture);
 
 // --- где лежат ------------------------------------------------------------------------------
 
@@ -174,19 +188,25 @@ export function lmStudioRoots({ env = process.env, platform = process.platform, 
   return [...new Set(roots)];
 }
 
-function walk(root, { depth, limit = 500, match }) {
+/** Сколько папок обойти за один поиск (все корни вместе) и сколько файлов взять. */
+export const MAX_DIRS = 2000;
+export const MAX_FILES = 500;
+
+/** Обход без блокировки: глубина, предел папок (общий счётчик budget) и файлов. */
+async function walk(root, { depth, budget, limit = MAX_FILES, match }) {
   const found = [];
-  const go = (dir, left) => {
-    if (found.length >= limit) return;
+  const go = async (dir, left) => {
+    if (found.length >= limit || budget.dirs <= 0) return;
+    budget.dirs--;
     let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (found.length >= limit) return;
+      if (found.length >= limit || budget.dirs <= 0) return;
       const p = join(dir, e.name);
-      if (e.isDirectory()) { if (left > 0) go(p, left - 1); } else if (e.isFile() && match(e.name, p)) found.push(p);
+      if (e.isDirectory()) { if (left > 0) await go(p, left - 1); } else if (e.isFile() && match(e.name, p)) found.push(p);
     }
   };
-  go(root, depth);
+  await go(root, depth);
   return found;
 }
 
@@ -199,7 +219,7 @@ function describe(source, name, path) {
   try { st = statSync(path); } catch { return null; }
   if (!st.isFile() || st.size < 32) return null;
   const info = readGgufInfo(path);
-  if (!info || isProjector(basename(path), info)) return null;
+  if (!info || notChatModel(basename(path), info)) return null;
   return {
     id: externalId(source, path), source, name, path: resolve(path), size: st.size, mtimeMs: st.mtimeMs,
     info: { architecture: info.architecture, title: info.title, sizeLabel: info.sizeLabel, quant: info.quant, contextLength: Number.isInteger(info.contextLength) ? info.contextLength : null, kvBytesPerToken: info.kvBytesPerToken },
@@ -207,19 +227,21 @@ function describe(source, name, path) {
 }
 
 /**
- * Найти модели Ollama и LM Studio. Не бросает. Совпадение с каталогом: у Ollama — по sha256 из
- * имени блоба (verified: true), у LM Studio — только кандидат по размеру (catalogId, verified:
- * false): полный sha считается, когда человек выбрал файл (useExternalModel).
- * → [{id, source, name, path, size, mtimeMs, sha256, catalogId, verified, info}]
+ * Найти модели Ollama и LM Studio (обещание, не бросает). Совпадение с каталогом: у Ollama — по
+ * sha256 из имени блоба (verified: true, verifiedBy: "ollama" — сверил Ollama при скачивании), у
+ * LM Studio — только кандидат по размеру (catalogId, verified: false): sha считается, когда
+ * человек выбрал файл (useExternalModel).
+ * → [{id, source, name, path, size, mtimeMs, sha256, catalogId, verified, verifiedBy, info}]
  */
-export function findExternalModels({ env = process.env, platform = process.platform, home = null, catalog = { models: [] }, roots = null } = {}) {
+export async function findExternalModels({ env = process.env, platform = process.platform, home = null, catalog = { models: [] }, roots = null, maxDirs = MAX_DIRS } = {}) {
+  const budget = { dirs: maxDirs };
   const out = [];
   const seen = new Set();
   const add = (item) => { if (item && !seen.has(item.path)) { seen.add(item.path); out.push(item); } };
   const where = roots ?? { lmstudio: lmStudioRoots({ env, platform, home }), ollama: ollamaRoots({ env, platform, home }) };
 
   for (const root of where.lmstudio ?? []) {
-    const files = walk(root, { depth: 4, match: (name) => /\.gguf$/i.test(name) && !/mmproj/i.test(name) && !SPLIT_RE.test(name) });
+    const files = await walk(root, { depth: 4, budget, match: (name) => /\.gguf$/i.test(name) && !/mmproj/i.test(name) && !SPLIT_RE.test(name) });
     for (const path of files) {
       const item = describe("lmstudio", relative(root, path).split(sep).join("/"), path);
       if (!item) continue;
@@ -231,7 +253,7 @@ export function findExternalModels({ env = process.env, platform = process.platf
   for (const root of where.ollama ?? []) {
     const manifests = join(root, "manifests");
     const named = new Map(); // блоб → имена (несколько меток на один файл)
-    for (const file of walk(manifests, { depth: 5, match: () => true }).sort()) {
+    for (const file of (await walk(manifests, { depth: 5, budget, match: () => true })).sort()) {
       const layer = readJson(file, null)?.layers?.find?.((l) => l?.mediaType === OLLAMA_MODEL_LAYER);
       const sha = /^sha256:([0-9a-f]{64})$/.exec(String(layer?.digest ?? ""))?.[1];
       if (!sha) continue;
@@ -245,7 +267,9 @@ export function findExternalModels({ env = process.env, platform = process.platf
       const item = describe("ollama", names[0], join(root, "blobs", `sha256-${sha}`));
       if (!item) continue;
       const same = catalog.models.find((m) => m.sha256 === sha) ?? null;
-      add({ ...item, aliases: names.slice(1), sha256: sha, catalogId: same?.id ?? null, verified: Boolean(same) });
+      // verified — sha из имени блоба: его сверил Ollama при скачивании, Liver файл не читал
+      // (страница так и пишет); подмену потом ловит сверка перед запуском (checkModel).
+      add({ ...item, aliases: names.slice(1), sha256: sha, catalogId: same?.id ?? null, verified: Boolean(same), verifiedBy: same ? "ollama" : null });
     }
   }
   return out;

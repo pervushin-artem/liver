@@ -33,11 +33,12 @@
 // (работающая модель не подменяется молча), выключенная — запоминает выбор.
 
 import { spawn, execFile } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { download, sha256File } from "./download.mjs";
+import { abortError, download, sha256File } from "./download.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { cudaVariant, detectHardware, findProgram, GiB, memoryBudget, parseListDevices, pickBackend } from "./hardware.mjs";
 import { TextError } from "./i18n.mjs";
@@ -641,6 +642,28 @@ export async function installLocalModel({
 // сверяет их перед каждым запуском (checkModel): пропал или подменён — понятная ошибка с выходом
 // «выберите снова или скачайте из каталога». Удалить такую модель в Liver — только забыть её.
 
+/** sha256 файла с ходом (onProgress(done, total)) и отменой (signal → ABORTED). */
+export function hashWithProgress(path, { signal = null, onProgress = () => {} } = {}) {
+  return new Promise((ok, fail) => {
+    if (signal?.aborted) { fail(abortError()); return; }
+    let total = 0;
+    try { total = statSync(path).size; } catch { /* скажет поток */ }
+    const digest = createHash("sha256");
+    const stream = createReadStream(path, { highWaterMark: 1 << 20 });
+    let done = 0;
+    let last = 0;
+    const stop = () => stream.destroy(abortError());
+    signal?.addEventListener("abort", stop, { once: true });
+    stream.on("data", (chunk) => {
+      digest.update(chunk);
+      done += chunk.length;
+      if (done - last >= 64 << 20 || done === total) { last = done; try { onProgress(done, total); } catch { /* показ хода не мешает */ } }
+    });
+    stream.on("error", (error) => { signal?.removeEventListener("abort", stop); fail(error); });
+    stream.on("end", () => { signal?.removeEventListener("abort", stop); ok(digest.digest("hex")); });
+  });
+}
+
 /** Окно меньше этого агенту не годится: памятка, роль и инструменты Codex — около 10 тысяч токенов. */
 export const MIN_AGENT_CONTEXT = 16_384;
 export const MAX_OWN_CONTEXT = 32_768;
@@ -673,15 +696,17 @@ export function ownModelPlan(hw, rec, { size, info }) {
 
 /**
  * Использовать уже скачанную модель (найдена findExternalModels, model-import.mjs). Совпала с
- * каталогом по sha256 (у Ollama — из имени блоба; у LM Studio sha считается здесь, если размер как
- * у модели каталога) — настройки каталога: шаблон, окно. Иначе своя: шаблон из самого файла,
- * окно и бэкенд — ownModelPlan. Движок ставится, если его нет (как installLocalModel), файл
- * модели не копируется. enable — включить сервер моделей (страница зовёт с ним).
+ * каталогом по sha256 (у Ollama — из имени блоба; у LM Studio sha считается здесь, только если
+ * размер как у модели каталога) — настройки каталога: шаблон, окно. Иначе своя: шаблон из самого
+ * файла, окно и бэкенд — ownModelPlan. Движок ставится, если его нет (как installLocalModel), файл
+ * модели не копируется. enable — включить сервер моделей (страница зовёт с ним). Тот же файл
+ * («Включить» снова) с теми же размером и временем — записанный sha, без пересчёта.
+ * hash(path, {signal, onProgress(done, total)}) — с ходом и отменой.
  */
 export async function useExternalModel({
   env = process.env, catalog = readCatalog(), found, enable = false,
   hardware = null, detect = detectHardware, platform = process.platform, fetchImpl = fetch, onProgress = () => {}, signal = null,
-  freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer, hash = sha256File,
+  freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer, hash = hashWithProgress,
   retries = DOWNLOAD_RETRIES, retryDelayMs = 2_000,
 } = {}) {
   const label = { name: String(found?.name ?? ""), source: SOURCE_NAMES[found?.source] ?? "?" };
@@ -698,12 +723,22 @@ export async function useExternalModel({
   if (!rec.available) throw new InstallError(rec.reason, { target: rec.target });
 
   // Модель каталога? Ollama — sha из имени блоба (бесплатно, Ollama сверил его при скачивании);
-  // LM Studio — считаем сейчас, раз человек выбрал файл: по нему каталог, и подмену файла потом
-  // заметит сверка перед запуском (сам llama-server читает файл вне песочницы агента).
-  let sha = /^[0-9a-f]{64}$/.test(String(found.sha256 ?? "")) ? found.sha256 : null;
-  if (!sha) {
-    progress({ step: "check", file: label.name, done: 0, total: 1 });
-    sha = await hash(found.path);
+  // тот же файл, что уже в настройке, с теми же размером и временем — записанный sha; LM Studio —
+  // считаем, только если размер как у модели каталога, иначе это своя модель и считать нечего
+  // (подмену своей модели сверка перед запуском узнаёт по размеру и времени).
+  const path = resolve(found.path);
+  const before = readJson(configFile(env), null);
+  const kept = before?.modelPath === path && before.modelSize === st.size && before.modelMtimeMs === st.mtimeMs
+    && /^[0-9a-f]{64}$/.test(String(before.modelSha256 ?? "")) ? before.modelSha256 : null;
+  let sha = /^[0-9a-f]{64}$/.test(String(found.sha256 ?? "")) ? found.sha256 : kept;
+  if (!sha && catalog.models.some((m) => m.size === st.size)) {
+    progress({ step: "check", file: label.name, done: 0, total: st.size });
+    try {
+      sha = await hash(path, { signal, onProgress: (done, total) => progress({ step: "check", file: label.name, done, total: total || st.size }) });
+    } catch (error) {
+      if (signal?.aborted || error?.code === "ABORTED") throw new InstallError("cancelled");
+      throw new InstallError("external_missing", label);
+    }
     if (signal?.aborted) throw new InstallError("cancelled");
   }
   const model = sha ? catalog.models.find((m) => m.sha256 === sha) ?? null : null;
@@ -733,7 +768,7 @@ export async function useExternalModel({
     progress({ step: "config", done: 0, total: 1 });
     const fields = {
       model: safeModelFile(found.path), modelId: model?.id ?? ownModelId(found), template: model?.template ?? BUILTIN_TEMPLATE, contextSize: plan.contextSize,
-      modelPath: resolve(found.path), modelSource: found.source, modelName: label.name.slice(0, 300), modelSize: st.size, modelMtimeMs: st.mtimeMs,
+      modelPath: path, modelSource: found.source, modelName: label.name.slice(0, 300), modelSize: st.size, modelMtimeMs: st.mtimeMs,
     };
     // Sha известен (Ollama, посчитан выше) — записать сверку сразу: первый запуск не считает гигабайты заново.
     if (sha) {

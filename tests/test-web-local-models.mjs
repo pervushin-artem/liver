@@ -420,19 +420,27 @@ for (const width of [390, 1070]) {
 test("Настройки: уже скачанные модели Ollama и LM Studio — «как в каталоге» и «своя модель», «Использовать» без копии; в работе — «Забыть модель», пропал — причина и каталог", { skip, timeout: 180_000 }, async () => {
   const calls = [];
   const external = [
-    { id: "aaaaaaaaaaaaaaaa", source: "ollama", name: "hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M", path: "/o/1", size: BIG.size, catalogId: BIG.id, verified: true, info: { title: "Qwen3.5 9B", sizeLabel: "9B", quant: "Q4_K_M", architecture: "qwen35" } },
+    { id: "aaaaaaaaaaaaaaaa", source: "ollama", name: "hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M", path: "/o/1", size: BIG.size, catalogId: BIG.id, verified: true, verifiedBy: "ollama", info: { title: "Qwen3.5 9B", sizeLabel: "9B", quant: "Q4_K_M", architecture: "qwen35" } },
     { id: "bbbbbbbbbbbbbbbb", source: "lmstudio", name: "lmstudio-community/Mistral-7B/Mistral-7B-Q4_K_M.gguf", path: "/l/2", size: 4.4 * GiB, catalogId: null, verified: false, info: { title: "Mistral 7B", sizeLabel: "7B", quant: "Q4_K_M", architecture: "llama" } },
+    { id: "cccccccccccccccc", source: "lmstudio", name: "unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf", path: "/l/3", size: SMALL.size, catalogId: SMALL.id, verified: false, info: null },
   ];
   const listPages = await inApp(["/settings"], { localModels: fakeLocal({ calls, external }), waitMs: 600, shot: "external", afterRoute: `(async () => {${PAGE_HELPERS}
     if (!await until(() => card()?.querySelector('[data-external="aaaaaaaaaaaaaaaa"]'))) { fail("нет списка: " + text().slice(0, 300)); return; }
     has(/Уже скачанные модели на этом компьютере/, "заголовок");
     has(/без копии и без скачивания/, "подсказка: на месте");
-    has(/Ollama: hf\\.co\\/unsloth\\/Qwen3\\.5-9B-GGUF:Q4_K_M · 5\\.\\d ГБ.*как в каталоге: Qwen3\\.5 9B/, "Ollama — как в каталоге");
+    has(/Ollama: hf\\.co\\/unsloth\\/Qwen3\\.5-9B-GGUF:Q4_K_M · 5\\.\\d ГБ.*как в каталоге: Qwen3\\.5 9B \\(проверено Ollama при скачивании\\)/, "Ollama — как в каталоге, проверил Ollama");
+    has(/Qwen3\\.5-4B-Q4_K_M\\.gguf · 2\\.\\d ГБ — похоже на Qwen3\\.5 4B из каталога — сверю при выборе/, "по размеру — только «похоже»");
     has(/LM Studio: lmstudio-community\\/Mistral-7B\\/Mistral-7B-Q4_K_M\\.gguf · 4\\.\\d ГБ · Mistral 7B · 7B · Q4_K_M · llama — своя модель — без гарантий/, "LM Studio — своя");
     has(/Своя модель — без гарантий: панель её не проверяла/, "честное предупреждение");
     noOverflow("список");
-    window.confirm = () => true;
+    // Своя и «похоже» (sha может не сойтись) — с вопросом; отказ — ничего не выбрано.
+    const asked = [];
+    window.confirm = (q) => { asked.push(q); return false; };
+    card().querySelector('[data-external="cccccccccccccccc"] [data-act="use-external"]').click();
+    if (!/по размеру похожа на Qwen3\\.5 4B.*своя модель, без гарантий/.test(asked[0] ?? "")) fail("«похоже» — без вопроса: " + asked[0]);
+    window.confirm = (q) => { asked.push(q); return true; };
     card().querySelector('[data-external="bbbbbbbbbbbbbbbb"] [data-act="use-external"]').click();
+    if (!/своя модель, без гарантий/.test(asked[1] ?? "")) fail("своя — без вопроса");
     await pause(400);
     card().querySelector(".lm-external")?.scrollIntoView();
   })()` });
@@ -449,7 +457,7 @@ test("Настройки: уже скачанные модели Ollama и LM St
     afterRoute: `(async () => {${PAGE_HELPERS}
     if (!await until(() => card()?.querySelector('[data-external-use="present"]'))) { fail("нет блока модели в работе: " + text().slice(0, 300)); return; }
     has(/Используется: hf\\.co\\/unsloth\\/Qwen3\\.5-9B-GGUF:Q4_K_M из Ollama, 5\\.\\d ГБ/, "что в работе");
-    has(/как в каталоге: Qwen3\\.5 9B/, "по sha — модель каталога");
+    has(/как в каталоге: Qwen3\\.5 9B \\(проверено Ollama при скачивании\\)/, "по sha — модель каталога");
     has(/Сервер моделей: готов/, "сервер");
     has(/используется/, "в списке — отмечена");
     hasNot(/Установить Qwen3\\.5 9B/, "скачивать не предлагается");
@@ -476,4 +484,16 @@ test("Настройки: уже скачанные модели Ollama и LM St
     card().scrollIntoView();
   })()` });
   assert.deepEqual(problems(missingPages), [], "ошибки на странице");
+});
+
+test("Настройки: уже скачанная модель не запустилась — свои слова без «Скачать заново»: выбрать другую или скачать из каталога", { skip, timeout: 120_000 }, async () => {
+  const pages = await inApp(["/settings"], { localModels: fakeLocal({ enabled: true,
+    using: { source: "lmstudio", name: "Odd-Model.gguf", size: 3 * GiB, catalogId: null, state: "present" },
+    server: { enabled: true, running: true, status: { state: "failed", lastError: { kind: "model_load_failed", at: new Date().toISOString() } } } }), waitMs: 600, afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-external-use="present"]'))) { fail("нет блока: " + text().slice(0, 300)); return; }
+    has(/Сервер моделей: ошибка — эта модель не запускается движком панели — выберите другую или скачайте модель из каталога/, "причина своими словами");
+    hasNot(/Скачать заново/, "кнопки «Скачать заново» здесь нет — и в тексте её нет");
+    noOverflow("не запустилась");
+  })()` });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
 });

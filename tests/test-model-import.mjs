@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   externalId, findExternalModels, kvBytesPerToken, lmStudioRoots, ollamaRoots, ownModelId, readGgufInfo, safeModelFile,
 } from "../console-core/model-import.mjs";
-import { localModelsStatus, MIN_AGENT_CONTEXT, ownModelPlan, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
+import { hashWithProgress, localModelsStatus, MIN_AGENT_CONTEXT, ownModelPlan, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
 import { checkModel, configFile, engineArgs, enginesRoot, modelCheckFile, modelsRoot, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
 import { engineConfigKey, runDaemon } from "../console-core/model-server/daemon.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
@@ -108,6 +108,11 @@ function world() {
   writeFileSync(join(lm, "vision-adapter.gguf"), projector("renamed projector"));
   writeFileSync(join(lm, "fake.gguf"), "this is not gguf");
   writeFileSync(join(lm, "Big-00001-of-00002.gguf"), chat("Split", { tail: "split" }));
+  // Не для разговора: модели для поиска по смыслу (bert, nomic-bert, llama с pooling_type) и адаптер LoRA.
+  writeFileSync(join(lm, "bge-small.gguf"), gguf([["general.architecture", 8, "bert"], ["bert.block_count", 4, 12]], "bert"));
+  writeFileSync(join(lm, "nomic-embed.gguf"), gguf([["general.architecture", 8, "nomic-bert"]], "nomic"));
+  writeFileSync(join(lm, "embed-llama.gguf"), gguf([["general.architecture", 8, "llama"], ["llama.pooling_type", 4, 1], ["llama.block_count", 4, 2]], "embed llama"));
+  writeFileSync(join(lm, "lora.gguf"), gguf([["general.architecture", 8, "llama"], ["general.type", 8, "adapter"]], "lora"));
   const lmCatalog = join(root, ".lmstudio", "models", "unsloth", "Catalog-GGUF");
   mkdirSync(lmCatalog, { recursive: true });
   writeFileSync(join(lmCatalog, "Catalog-Q4_K_M.gguf"), catalogFile);
@@ -131,7 +136,7 @@ function world() {
   const serverCalls = [];
   const server = { alive: () => false, ensure: () => { serverCalls.push("ensure"); return "started"; }, reload: async () => { serverCalls.push("reload"); }, stop: async () => { serverCalls.push("stop"); return true; }, status: () => ({}) };
   const hashed = [];
-  const hash = async (path) => { hashed.push(path); return sha(readFileSync(path)); };
+  const hash = async (path, o) => { hashed.push(path); const body = readFileSync(path); o?.onProgress?.(body.length, body.length); return sha(body); };
   const opts = (extra = {}) => ({ env, catalog, hardware: HW, server, hash, awake: () => () => {}, freeBytes: () => 1e15, probe: async () => { throw new Error("движок не ставится"); }, ...extra });
   const find = () => findExternalModels({ env, catalog, home: root, platform: "linux", roots: { ollama: [ollama], lmstudio: lmStudioRoots({ env, platform: "linux", home: root }) } });
   return { root, env, catalog, ollama, lm, lmCatalog, catalogFile, mistral, own, ownSha, catSha, server, serverCalls, hashed, opts, find, cleanup: () => rmSync(root, { recursive: true, force: true }) };
@@ -160,10 +165,10 @@ test("заголовок GGUF: архитектура, имя, размер, к�
 
 // --- поиск ------------------------------------------------------------------------------------
 
-test("поиск: Ollama (манифест → блоб, имя модель:метка, метки одного файла — одна запись) и LM Studio; проекторы, не-GGUF, пропавшие и составные — мимо", () => {
+test("поиск: Ollama (манифест → блоб, имя модель:метка, метки одного файла — одна запись) и LM Studio; проекторы, адаптеры, модели для поиска по смыслу, не-GGUF, пропавшие и составные — мимо", async () => {
   const w = world();
   try {
-    const found = w.find();
+    const found = await w.find();
     const rows = found.map((f) => [f.source, f.name, f.catalogId, f.verified]).sort();
     assert.deepEqual(rows, [
       ["lmstudio", "lmstudio-community/Mistral-7B-GGUF/Mistral 7B (Q4_K_M).gguf", "same-size", false],
@@ -181,16 +186,33 @@ test("поиск: Ollama (манифест → блоб, имя модель:м�
     assert.match(qwen.id, /^[0-9a-f]{16}$/);
     const lmItem = found.find((f) => f.source === "lmstudio" && f.catalogId === "cat");
     assert.equal(lmItem.sha256, null, "LM Studio — sha не считается при поиске");
+    assert.equal(found.find((f) => f.name === "hf.co/unsloth/Catalog-GGUF:Q4_K_M").verifiedBy, "ollama", "сверил Ollama, а не панель");
   } finally { w.cleanup(); }
 });
 
-test("где искать: OLLAMA_MODELS — только она; Linux — ещё папка службы; downloadsFolder LM Studio — первой", () => {
+test("поиск не держит панель: обход асинхронный, предел папок (а не только файлов) — корень диска не обходится целиком", async () => {
+  const w = world();
+  try {
+    // Сотня пустых папок перед моделью: с пределом в 20 папок до неё не дойти, по умолчанию — дойти.
+    const wide = join(w.root, "wide");
+    for (let i = 0; i < 100; i++) mkdirSync(join(wide, `a${String(i).padStart(3, "0")}`, "x"), { recursive: true });
+    mkdirSync(join(wide, "zzz", "repo"), { recursive: true });
+    writeFileSync(join(wide, "zzz", "repo", "late.gguf"), chat("Late", { tail: "late" }));
+    const run = (maxDirs) => findExternalModels({ env: w.env, catalog: w.catalog, roots: { lmstudio: [wide], ollama: [] }, ...(maxDirs ? { maxDirs } : {}) });
+    const pending = run();
+    assert.ok(pending instanceof Promise, "поиск — обещание");
+    assert.deepEqual((await pending).map((f) => f.name), ["zzz/repo/late.gguf"]);
+    assert.deepEqual(await run(20), [], "предел папок остановил обход");
+  } finally { w.cleanup(); }
+});
+
+test("где искать: OLLAMA_MODELS — только она; Linux — ещё папка службы; downloadsFolder LM Studio — первой", async () => {
   const w = world();
   try {
     assert.deepEqual(ollamaRoots({ env: { OLLAMA_MODELS: join(w.root, "elsewhere") }, platform: "linux", home: w.root }), [join(w.root, "elsewhere")]);
-    assert.deepEqual(ollamaRoots({ env: {}, platform: "linux", home: "/home/u" }), [join("/home/u", ".ollama", "models"), "/usr/share/ollama/.ollama/models"]);
-    assert.deepEqual(ollamaRoots({ env: { USERPROFILE: "C:\\Users\\u" }, platform: "win32" }), [join("C:\\Users\\u", ".ollama", "models")]);
-    assert.deepEqual(ollamaRoots({ env: { HOME: "/Users/u" }, platform: "darwin" }), [join("/Users/u", ".ollama", "models")]);
+    assert.deepEqual(ollamaRoots({ env: {}, platform: "linux", home: "/home/user" }), [join("/home/user", ".ollama", "models"), "/usr/share/ollama/.ollama/models"]);
+    assert.deepEqual(ollamaRoots({ env: { USERPROFILE: "C:\\Users\\user" }, platform: "win32" }), [join("C:\\Users\\user", ".ollama", "models")]);
+    assert.deepEqual(ollamaRoots({ env: { HOME: "/Users/user" }, platform: "darwin" }), [join("/Users/user", ".ollama", "models")]);
     // OLLAMA_MODELS — модели оттуда, обычная папка не смотрится.
     const moved = join(w.root, "disk-d", "ollama");
     mkdirSync(join(moved, "blobs"), { recursive: true });
@@ -199,14 +221,14 @@ test("где искать: OLLAMA_MODELS — только она; Linux — ещ
     mkdirSync(join(moved, "manifests", "registry.ollama.ai", "library", "moved"), { recursive: true });
     writeFileSync(join(moved, "manifests", "registry.ollama.ai", "library", "moved", "1b"), JSON.stringify({ layers: [{ mediaType: "application/vnd.ollama.image.model", digest: `sha256:${sha(m)}` }] }));
     const env = { ...w.env, OLLAMA_MODELS: moved };
-    const names = findExternalModels({ env, catalog: w.catalog, platform: "darwin", home: w.root }).filter((f) => f.source === "ollama").map((f) => f.name);
+    const names = (await findExternalModels({ env, catalog: w.catalog, platform: "darwin", home: w.root })).filter((f) => f.source === "ollama").map((f) => f.name);
     assert.deepEqual(names, ["moved:1b"]);
     // LM Studio с папкой моделей на другом диске.
     const custom = join(w.root, "disk-e", "lm");
     mkdirSync(join(custom, "pub", "repo"), { recursive: true });
     writeFileSync(join(custom, "pub", "repo", "phi.gguf"), chat("Phi", { tail: "phi" }));
     writeFileSync(join(w.root, ".lmstudio", "settings.json"), JSON.stringify({ downloadsFolder: custom }));
-    const lmNames = findExternalModels({ env, catalog: w.catalog, platform: "darwin", home: w.root }).filter((f) => f.source === "lmstudio").map((f) => f.name);
+    const lmNames = (await findExternalModels({ env, catalog: w.catalog, platform: "darwin", home: w.root })).filter((f) => f.source === "lmstudio").map((f) => f.name);
     assert.ok(lmNames.includes("pub/repo/phi.gguf") && lmNames.includes("unsloth/Catalog-GGUF/Catalog-Q4_K_M.gguf"), lmNames.join(", "));
   } finally { w.cleanup(); }
 });
@@ -217,6 +239,26 @@ test("имена для настройки: файл — только [A-Za-z0-9
   assert.equal(safeModelFile("/x/..."), "model.gguf");
   assert.equal(ownModelId({ source: "ollama", name: "hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M" }), "hf.co-unsloth-qwen3-8b-gguf:q4_k_m");
   assert.equal(ownModelId({ source: "lmstudio", name: "pub/repo/Mistral 7B (Q4).gguf" }), "mistral-7b-q4");
+});
+
+test("подсчёт sha: ход в байтах и отмена сразу, а не после конца файла", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ac-hash-"));
+  try {
+    const file = join(root, "m.gguf");
+    const body = Buffer.alloc(3 * 1024 * 1024, 7);
+    writeFileSync(file, body);
+    const seen = [];
+    assert.equal(await hashWithProgress(file, { onProgress: (done, total) => seen.push([done, total]) }), sha(body));
+    assert.deepEqual(seen.at(-1), [body.length, body.length]);
+    const abort = new AbortController();
+    abort.abort();
+    await assert.rejects(hashWithProgress(file, { signal: abort.signal }), (e) => e.code === "ABORTED");
+    // Отмена посреди: поток останавливается.
+    const mid = new AbortController();
+    const running = hashWithProgress(file, { signal: mid.signal });
+    mid.abort();
+    await assert.rejects(running, (e) => e.code === "ABORTED");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 // --- окно и память своей модели ------------------------------------------------------------------
@@ -244,7 +286,7 @@ test("своя модель: окно из заголовка, уменьшае�
 test("Ollama, совпало с каталогом по sha: настройки каталога, файл на месте, sha не пересчитывается; движок не качается", async () => {
   const w = world();
   try {
-    const found = w.find().find((f) => f.source === "ollama" && f.catalogId === "cat");
+    const found = (await w.find()).find((f) => f.source === "ollama" && f.catalogId === "cat");
     const result = await useExternalModel(w.opts({ found, enable: true }));
     assert.deepEqual([result.catalogId, result.verified, result.backend, result.engine], ["cat", true, "vulkan", "b1-vulkan"]);
     const config = JSON.parse(readFileSync(configFile(w.env), "utf8"));
@@ -269,11 +311,31 @@ test("Ollama, совпало с каталогом по sha: настройки 
 test("LM Studio: sha считается при выборе — совпал с каталогом или своя модель (шаблон из файла, окно по памяти)", async () => {
   const w = world();
   try {
-    const list = w.find();
+    const list = await w.find();
     const same = list.find((f) => f.source === "lmstudio" && f.catalogId === "cat");
-    await useExternalModel(w.opts({ found: same, enable: true }));
-    assert.deepEqual(w.hashed, [same.path], "один подсчёт — при выборе");
+    const steps = [];
+    await useExternalModel(w.opts({ found: same, enable: true, onProgress: (p) => steps.push(p) }));
+    assert.deepEqual(w.hashed, [same.path], "размер как у каталога — один подсчёт при выборе");
     assert.equal(readConfig(w.env).modelId, "cat");
+    assert.ok(steps.some((p) => p.step === "check" && p.done === same.size && p.total === same.size), "ход подсчёта — в байтах");
+    // «Включить» снова: тот же файл, те же размер и время — записанный sha, без пересчёта.
+    w.hashed.length = 0;
+    await useExternalModel(w.opts({ found: { ...same }, enable: true }));
+    assert.deepEqual(w.hashed, [], "повторное включение не считает гигабайты");
+    // Файл изменился — считается снова.
+    utimesSync(same.path, new Date(), new Date(Date.now() + 10_000));
+    await useExternalModel(w.opts({ found: { ...same }, enable: true }));
+    assert.deepEqual(w.hashed, [same.path]);
+
+    // Размер не как у каталога — своя модель без подсчёта.
+    const phi = join(w.lm, "phi.gguf");
+    writeFileSync(phi, chat("Phi", { tail: "phi weights, other size" }));
+    w.hashed.length = 0;
+    const phiFound = (await w.find()).find((f) => f.path === phi);
+    assert.equal(phiFound.catalogId, null);
+    await useExternalModel(w.opts({ found: phiFound, enable: true }));
+    assert.deepEqual(w.hashed, [], "своя модель не по размеру каталога — sha не считается");
+    assert.deepEqual([readConfig(w.env).modelSha256, readConfig(w.env).template], [null, "model"], "сверка своей — по размеру и времени");
 
     w.hashed.length = 0;
     const own = list.find((f) => f.name.startsWith("lmstudio-community/"));
@@ -289,7 +351,7 @@ test("LM Studio: sha считается при выборе — совпал с 
 test("использовать нельзя: не GGUF, файла уже нет, короткое окно, не помещается — причина ключом, на двух языках", async () => {
   const w = world();
   try {
-    const own = w.find().find((f) => f.name === "qwen3:8b");
+    const own = (await w.find()).find((f) => f.name === "qwen3:8b");
     const fail = (found, extra) => useExternalModel(w.opts({ found, enable: true, ...extra })).then(() => null, (e) => e);
     assert.equal((await fail({ ...own, path: join(w.root, "нет.gguf") })).code, "external_missing");
     const junk = join(w.root, "junk.gguf");
@@ -318,7 +380,7 @@ test("использовать нельзя: не GGUF, файла уже нет
 test("пропал или подменён: checkModel — external_missing / external_changed, в карточке — missing / changed", async () => {
   const w = world();
   try {
-    const own = w.find().find((f) => f.name.startsWith("lmstudio-community/"));
+    const own = (await w.find()).find((f) => f.name.startsWith("lmstudio-community/"));
     await useExternalModel(w.opts({ found: own, enable: true }));
     const kind = (config) => checkModel(config, w.env, { hash: async (p) => sha(readFileSync(p)) }).then(() => "ok", (err) => err.kind);
     assert.equal(await kind(readConfig(w.env)), "ok");
@@ -343,7 +405,7 @@ test("сервер моделей запускает файл Ollama по его
   const w = world();
   const handles = [];
   try {
-    const own = w.find().find((f) => f.name === "qwen3:8b");
+    const own = (await w.find()).find((f) => f.name === "qwen3:8b");
     await useExternalModel(w.opts({ found: own, enable: true }));
     const d = await runDaemon({ env: w.env, hardware: { ...HW, platform: process.platform }, onExitHook: false, engineOptions: { backoffMs: [100], pollMs: 50, healthMs: 200, memoryMs: 60_000 } });
     handles.push(d);
@@ -389,7 +451,7 @@ test("«Забыть модель»: сервер выключен, путь з�
     // Модель каталога стоит в папке панели.
     mkdirSync(modelsRoot(w.env), { recursive: true });
     writeFileSync(join(modelsRoot(w.env), "cat.gguf"), w.catalogFile);
-    const own = w.find().find((f) => f.name === "qwen3:8b");
+    const own = (await w.find()).find((f) => f.name === "qwen3:8b");
     await useExternalModel(w.opts({ found: own, enable: true }));
     const before = readFileSync(own.path);
     await removeLocalModel({ env: w.env, catalog: w.catalog, what: "external", server: { ...w.server, alive: () => true } });
@@ -402,7 +464,7 @@ test("«Забыть модель»: сервер выключен, путь з�
     // Удаление модели каталога, когда папка моделей задана руками на папку LM Studio с тем же именем.
     const lmFile = join(w.lm, "cat.gguf");
     writeFileSync(lmFile, w.catalogFile);
-    const lmFound = { ...w.find().find((f) => f.path === lmFile) };
+    const lmFound = { ...(await w.find()).find((f) => f.path === lmFile) };
     await useExternalModel(w.opts({ found: lmFound, enable: true }));
     const cfg = JSON.parse(readFileSync(configFile(w.env), "utf8"));
     writeFileSync(configFile(w.env), JSON.stringify({ ...cfg, modelsDir: w.lm }));
@@ -420,10 +482,10 @@ test("API: список без путей, «Использовать» по id 
   const { launchAuthorization } = await import("../web-panel/auth.mjs");
   const w = world();
   const calls = [];
-  let list = w.find();
+  let list = await w.find();
   let release = null;
   const localModels = {
-    catalog: () => w.catalog, recommend, detect: async () => HW, external: () => list,
+    catalog: () => w.catalog, recommend, detect: async () => HW, external: async () => list,
     status: (o) => localModelsStatus({ ...o, catalog: w.catalog }), server: () => ({ enabled: false, running: false }),
     needs: () => ({ freeBytes: null, models: [] }), acceleration: () => null,
     install: async () => ({}), remove: async (o) => { calls.push({ remove: o.what }); }, disable: async () => {},
@@ -443,7 +505,7 @@ test("API: список без путей, «Использовать» по id 
     assert.equal(view.json.external.length, list.length);
     assert.ok(!JSON.stringify(view.json).includes(w.root), "пути не отдаются");
     const qwen = view.json.external.find((m) => m.name === "qwen3:8b");
-    assert.deepEqual(Object.keys(qwen).sort(), ["catalogId", "id", "inUse", "info", "name", "size", "source", "verified"]);
+    assert.deepEqual(Object.keys(qwen).sort(), ["catalogId", "id", "inUse", "info", "name", "size", "source", "verified", "verifiedBy"]);
     assert.deepEqual(qwen.info, { architecture: "llama", title: "Qwen3 8B", sizeLabel: "8B", quant: "Q4_K_M" });
     assert.equal((await call("POST", "/api/local-models/use", { headers: { Cookie: headers.Cookie, Origin: headers.Origin }, body: { id: qwen.id } })).status, 403, "без CSRF — нет");
     assert.equal((await call("POST", "/api/local-models/use", { headers, body: { id: "../../etc" } })).status, 400);
@@ -467,7 +529,15 @@ test("API: список без путей, «Использовать» по id 
     assert.deepEqual(calls.at(-1), { use: chosen.path, enable: true });
     release();
     await sleep(50);
+    // Поиск больше не доходит до файла (сменили OLLAMA_MODELS, предел обхода), а файл на месте —
+    // «Включить» собирает находку из настройки и работает.
     list = list.filter((m) => m.id !== qwen.id);
+    const unreachable = await call("POST", "/api/local-models/server", { headers, body: { enabled: true } });
+    assert.equal(unreachable.status, 200);
+    assert.deepEqual(calls.at(-1), { use: chosen.path, enable: true });
+    release();
+    await sleep(50);
+    rmSync(chosen.path);
     const gone = await call("POST", "/api/local-models/server", { headers, body: { enabled: true } });
     assert.equal(gone.status, 409);
     assert.match(gone.json.error, /qwen3:8b.*Ollama|Ollama.*qwen3:8b/);
