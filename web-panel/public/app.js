@@ -2930,7 +2930,9 @@ function overviewBackLink() {
   const memory = overviewMemory;
   return h("a", { class: "back", "data-act": "back", href: memory?.hash ?? "#/", onclick: (e) => {
     // Пришли прямо с обзора: шаг назад по истории, как кнопка браузера, — без новой записи.
-    if (memory && overviewMemory === memory && lastNav.from === memory.hash && lastNav.to === location.hash) { e.preventDefault(); history.back(); }
+    // Признак — метка записи истории (ставится только свежей записи, см. hashchange): запись,
+    // куда вернулись «назад»/«вперёд», её не получает, и шаг назад не уведёт на чужую страницу.
+    if (memory && overviewMemory === memory && history.state?.backTo === memory.hash && lastNav.to === location.hash) { e.preventDefault(); history.back(); }
   } }, `← ${t("nav.overview")}`);
 }
 // Esc: первый закрывает карточку агента (выбор и ящик остаются), второй снимает выбор
@@ -3013,6 +3015,8 @@ window.addEventListener("hashchange", async (e) => {
   if (stopped) return;
   const fromHash = (() => { try { return new URL(e.oldURL).hash; } catch { return ""; } })();
   lastNav = { from: fromHash, to: location.hash };
+  // Свежая запись истории (переход, а не «назад»/«вперёд»): пометить, откуда на неё пришли.
+  if (history.state == null) { try { history.replaceState({ backTo: fromHash }, ""); } catch { /* без метки: «← Обзор» пойдёт по ссылке */ } }
   // Уход с обзора: запомнить, что там было открыто, пока страница ещё не перерисована.
   if (routePath === "/" && routePathOf() !== "/") rememberOverview(fromHash);
   // На обзоре сменился только выбор агента — страница не перерисовывается: поиск и прокрутка остаются.

@@ -298,6 +298,19 @@ const BACK_SCENARIO = (phone) => `(async () => {${PAGE_HELPERS}
   await back("link");
   await shot("3-back");
   await back("history");
+  ${phone ? "" : `// Пришли на страницу агента «назад» браузера, а до неё была другая страница: «← Обзор»
+  // ведёт на обзор, а не шагом назад на «Таймеры» (проверка 28.12).
+  const go = async (hash, ready) => { location.hash = hash; if (!await until(ready)) fail("не открылось " + hash); await pause(300); };
+  await go("#/timers", () => location.hash === "#/timers");
+  await go("#/agent/planner", () => document.querySelector("a.back"));
+  await go("#/", () => document.querySelector('.agent-row[data-id="planner"]'));
+  history.back();
+  if (!await until(() => location.hash === "#/agent/planner" && document.querySelector("a.back"))) fail("назад не вернул страницу агента: " + location.hash);
+  await pause(300);
+  document.querySelector("a.back").click();
+  if (!await until(() => location.hash.startsWith("#/") && !location.hash.startsWith("#/agent"), 5000)) fail("«← Обзор» не ушёл со страницы агента: " + location.hash);
+  await pause(300);
+  if (location.hash.startsWith("#/timers")) fail("«← Обзор» после «назад» увёл на «Таймеры»");`}
 })()`;
 
 test("компьютер 1600 px: «Страницы» в карточке нет, «Настройки» — страница агента с начала, «← Обзор» и «назад» возвращают карточку, ящик и прокрутку", { skip, timeout: 150_000 }, async () => {

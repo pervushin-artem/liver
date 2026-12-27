@@ -66,7 +66,13 @@ export function isSmallStep(tag, current) {
  * старший номер (X+1.0000). Меток нет — после 1.3000. Возвращает метку "v1.3001.0".
  */
 export function nextVersion(tags, { major = false } = {}) {
-  const latest = [...tags].filter((t) => SEMVER_TAG.test(t)).sort((a, b) => compareVersions(b, a))[0] ?? "v1.3.0";
+  const sorted = [...tags].filter((t) => SEMVER_TAG.test(t)).sort((a, b) => compareVersions(b, a));
+  // Метка по-старому (v1.3.1) после перехода совпала бы с новой (v1.3001.0): какая новее —
+  // старый и новый код решили бы по-разному. Выпускать дальше, не разобравшись, нельзя.
+  for (let i = 1; i < sorted.length; i++) {
+    if (compareVersions(sorted[i - 1], sorted[i]) === 0) throw new Error(`метки ${sorted[i - 1]} и ${sorted[i]} означают одну версию: метки по-старому (vX.Y.Z с Z>0) после перехода на X.YYYY не ставят`);
+  }
+  const latest = sorted[0] ?? "v1.3.0";
   const p = parseVersion(latest);
   return `v${major ? encodeVersion(p.major + 1, 0) : encodeVersion(p.major, p.value + 1)}`;
 }
