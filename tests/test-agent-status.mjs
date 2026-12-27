@@ -122,7 +122,8 @@ test("действия супервизора, клавиши консоли и 
     // Действия чата — общим списком dash.js (chatActions): его рисуют страница агента, строка чата
     // в таблице и «Переписка» карточки одной функцией chatButtons → actionButton.
     if (chatActionIds.has(id)) { assert.match(app, /AgentDash\.chatActions\(chat\)\.map\(\(a\) => actionButton\(a\.id,/, `${id}: chatButtons`); continue; }
-    assert.match(app, new RegExp(`(actionButton|runAction)\\("${id}"`), `кнопка ${id} не нарисована`);
+    // Кнопки таймеров — в общем списке таймеров (timers.js), он и на странице агента, и в карточке.
+    assert.match(app + read("web-panel/public/timers.js"), new RegExp(`(actionButton|runAction)\\("${id}"`), `кнопка ${id} не нарисована`);
   }
 });
 
