@@ -55,6 +55,7 @@ function world() {
 test("место: рядом с данными, при подставном AGENT_CONSOLE_HOME — рядом с ним; явная папка важнее", () => {
   assert.equal(runtimeDir("voice", { AGENT_CONSOLE_HOME: join("/x", "data", "panel") }), resolve("/x", "data", "runtime", "voice"));
   assert.equal(runtimeDir("voice", { AGENT_CONSOLE_VOICE_DIR: join("/y", "v"), AGENT_CONSOLE_HOME: "/x/panel" }), resolve("/y", "v"));
+  assert.equal(runtimeDir("voice", { AGENT_CONSOLE_HOME: join("/u", ".agent-console") }), resolve("/u", ".agent-console", "runtime-parts", "voice"), "прежнее место — внутри него, не в профиле");
 });
 
 test("цель: процессор системы, а не Node (x64-Node на Windows ARM берёт arm64)", () => {

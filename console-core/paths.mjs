@@ -17,7 +17,7 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ENGINES, ENGINE_TABLE, engineIdOf } from "./engines.mjs";
@@ -116,10 +116,11 @@ export function consoleHome(env = process.env) {
  */
 export function runtimeDir(part, env = process.env) {
   if (part === "voice" && String(env.AGENT_CONSOLE_VOICE_DIR ?? "").trim()) return resolve(String(env.AGENT_CONSOLE_VOICE_DIR).trim());
-  const home = String(env.AGENT_CONSOLE_HOME ?? "").trim();
-  if (home) return resolve(home, "..", "runtime", part);
-  const root = activeLiverRoot(env);
-  return root ? join(root, "runtime", part) : resolve(legacyDataDirs(env).panel, "..", ".liver-runtime", part);
+  // От каталога консоли, а не от метки: панель, мост и плагин должны прийти в одно место,
+  // даже если кому-то из них AGENT_CONSOLE_HOME задан явно. data/panel → data/runtime;
+  // прежнее место (~/.agent-console, до переезда) — внутри него.
+  const home = consoleHome(env);
+  return basename(home) === "panel" ? resolve(home, "..", "runtime", part) : join(home, "runtime-parts", part);
 }
 
 export function configPath(env = process.env) {
