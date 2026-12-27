@@ -1782,6 +1782,18 @@ function accessCard(agent) {
           h("td", { class: "mono" }, g.allowFrom.length ? g.allowFrom.join(", ") : h("span", { class: "pill danger" }, t("access.group.anyone"))),
           h("td", {}, h("button", { type: "button", class: "small danger", onclick: () => call("DELETE", `/groups/${g.id}`) }, t("common.remove"))))))));
     } else card.append(h("p", { class: "hint" }, t("access.no_groups")));
+    // Группы, где бот есть, но их нет в списке (console-core/seen-groups.mjs; отмечает тот, кто
+    // слушает Telegram за агента, у любого движка). «Разрешить» — то же добавление группы, что и
+    // форма ниже («только по упоминанию», командуют те же, что в личке), и тоже под код 2FA.
+    if (access.seenGroups?.length) {
+      card.append(h("label", {}, t("access.seen.title")), h("p", { class: "hint" }, t("access.seen.hint")),
+        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("access.seen.group")), h("th", {}, "chat id"), h("th", {}, t("access.seen.last")), h("th", {}))),
+          h("tbody", {}, access.seenGroups.map((g) => h("tr", {},
+            h("td", {}, g.title || "—"),
+            h("td", { class: "mono" }, g.id),
+            h("td", {}, new Date(g.lastSeen).toLocaleString(uiLocale())),
+            h("td", {}, h("button", { type: "button", class: "small", disabled: !state.guard.enrolled, onclick: () => call("PUT", `/groups/${encodeURIComponent(g.id)}`, { requireMention: true }) }, t("access.seen.allow"))))))));
+    }
     // Агент Claude в общем режиме: группы делят сессию с личкой владельца — посоветовать
     // «сессию на чат» (пометки таймеров и писем — не граница, docs/БЕЗОПАСНОСТЬ.md).
     if (caps?.perChat === true && agent.chatRouting?.mode !== "per-chat") card.append(h("p", { class: "hint" }, t("access.group.shared_hint")));

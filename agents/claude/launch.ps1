@@ -333,6 +333,8 @@ $env:AGENT_CONSOLE_CHAT_LOG_MODULE = Join-Path $repoRoot 'console-core\chat-log.
 # Кто писал, кроме владельца: плагин ведёт журнал, таймеры и письма коллегам получают пометку
 # (console-core\foreign-log.mjs).
 $env:AGENT_CONSOLE_FOREIGN_LOG_MODULE = Join-Path $repoRoot 'console-core\foreign-log.mjs'
+# Группы, где бот есть, но не разрешены: плагин отмечает их для карточки доступа (console-core\seen-groups.mjs).
+$env:AGENT_CONSOLE_SEEN_GROUPS_MODULE = Join-Path $repoRoot 'console-core\seen-groups.mjs'
 # Вопрос о разрешении плагин пишет на языке панели (вставка permission).
 $env:AGENT_CONSOLE_LANG = Get-PanelLanguage
 claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model --channels plugin:telegram@claude-plugins-official 2>> $log

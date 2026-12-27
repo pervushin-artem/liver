@@ -50,7 +50,8 @@ import { OPERATOR_CHAT } from "../console-core/timers.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { isNoteSource, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 import { sendVideoChecked, videoMeta } from "./video-meta.mjs";
-import { chatHistory, findTranscript, listChats, sharedHistory } from "./owner-history.mjs";
+import { noteSeenGroup } from "../console-core/seen-groups.mjs";
+import { OWNER_ONLY_TEXT, chatHistory, findTranscript, listChats, noChatText, sharedHistory } from "./owner-history.mjs";
 import { STOPPED_TEXT, computerInstructions } from "./computer.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice-transcriber.mjs";
@@ -528,7 +529,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   // Данные агента для владельца: только из его лички. Чат определяет канал вызова, а не
   // модель, поэтому другой чат этих данных не получит, что бы ни написали в нём.
   function ownerTool(key, tool, args) {
-    if (!ownerKey || key !== ownerKey) return { error: "эти данные выдаются только в личке владельца" };
+    if (!ownerKey || key !== ownerKey) return { error: OWNER_ONLY_TEXT };
     const projectsRoot = claudeProjectsRoot(env);
     if (tool === "owner_chats") {
       return { text: listChats(store, {
@@ -538,7 +539,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     }
     const chat = String(args.chat ?? "");
     if (chat === "shared") return { text: sharedHistory({ projectsRoot, sessionId: readSharedSessionId(), limit: args.limit }) };
-    if (!isChatKey(chat) || !store.listKeys().includes(chat)) return { error: `нет чата ${chat.slice(0, 40)} — ключи даёт owner_chats` };
+    if (!isChatKey(chat) || !store.listKeys().includes(chat)) return { error: noChatText(chat) };
     return { text: chatHistory(store, chat, { limit: args.limit }) };
   }
 
@@ -950,6 +951,15 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     await sendService(chatId, text).catch(() => {});
   }
 
+  // Группа, где бот есть, но её нет в списке доступа: сообщение отбрасывается, как всегда, а
+  // группа отмечается для карточки доступа веб-панели (console-core/seen-groups.mjs).
+  function noteUnallowedGroup(message) {
+    const chat = message.chat;
+    if (chat?.type !== "group" && chat?.type !== "supergroup") return;
+    try { if (loadAccess().groups[String(chat.id)]) return; } catch { return; }
+    noteSeenGroup(stateDir, { chatId: chat.id, title: chat.title }, { log: log.error });
+  }
+
   async function handleUpdate(update) {
     if (update.callback_query) { await relay.handleCallback(update.callback_query); return; }
     // Правка человека хода не начинает: лента просто показывает то, что теперь в чате.
@@ -957,6 +967,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     if (update.message_reaction) { chatLog.reacted(update.message_reaction); return; }
     const message = update.message;
     if (!message) return;
+    noteUnallowedGroup(message);
     const cmd = COMMAND_RE.exec(message.text ?? "");
     const firstEntity = message.entities?.[0];
     if (cmd && firstEntity?.type === "bot_command" && firstEntity.offset === 0 && (!cmd[2] || cmd[2].toLowerCase() === botUsername.toLowerCase())) {

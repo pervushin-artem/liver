@@ -133,6 +133,10 @@ export function createAccessGate({ accessFile = "", fallbackUserId = "", log = (
       const access = load();
       return access.policy === "allowlist" && chatAllowed(pluginAccess(access), chatId);
     },
+    /** Есть ли у группы запись в списке (для слабой модели — даже та, что ей не достаётся). */
+    listsGroup(chatId) {
+      return Object.hasOwn(read().groups, String(chatId));
+    },
     /** Допущенные группы (номера чатов). */
     groupIds() {
       return Object.keys(load().groups);

@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { runRouter } from "../claude-router/router.mjs";
 import { addTimer, fireNow, loadTimers } from "../console-core/timers.mjs";
+import { readSeenGroups } from "../console-core/seen-groups.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 import { isServiceText } from "../console-core/service-text.mjs";
 
@@ -712,6 +713,22 @@ test("владелец видит все чаты агента и прежнюю
     const guestStart = starts.find((e) => e.mode === "dontAsk");
     assert.doesNotMatch(settingsOf(guestStart), /owner_/, "у чужого чата инструментов владельца нет и в правах");
     assert.match(settingsOf(starts.find((e) => e.mode === "auto")), /mcp__chat__owner_history/);
+  } finally { await t.close(); }
+});
+
+// Группы, где бот есть, но не разрешены (docs/ЧАТЫ.md): роутер отмечает их тем же модулем и в
+// том же виде, что плагин общего режима и мост Codex; сообщение группы сессии не достаётся.
+test("группа без записи в списке: отметка для панели, сессии не поднимается; разрешённая группа не отмечается", async () => {
+  const t = await setup();
+  try {
+    const other = -1009002;
+    t.api.push({ message: { message_id: 51, date: 1, chat: { id: other, type: "supergroup", title: "Чужая группа" }, from: { id: STRANGER, is_bot: false }, new_chat_members: [{ id: 1, is_bot: true, username: ME }] } });
+    t.api.push({ message: { message_id: 52, date: 1, chat: { id: other, type: "supergroup", title: "Чужая группа" }, from: { id: STRANGER, is_bot: false }, text: `@${ME} НЕ-ДОЙДЁТ`, entities: [{ type: "mention", offset: 0, length: ME.length + 1 }] } });
+    t.api.push(grp("своя группа"));
+    await waitFor(() => t.turns().some((e) => e.ev === "turn" && e.text.includes("своя группа")), 15_000, "ход разрешённой группы");
+    const seen = readSeenGroups(t.stateDir);
+    assert.deepEqual(seen.map((g) => [g.id, g.title]), [[String(other), "Чужая группа"]]);
+    assert.ok(!t.turns().some((e) => e.ev === "turn" && e.text.includes("НЕ-ДОЙДЁТ")));
   } finally { await t.close(); }
 });
 

@@ -14,7 +14,7 @@
 // Агент читает ленту только по нужде, и выдача всегда ограничена: оглавление по дням или
 // месяцам, переход к дате или номеру, поиск по словам с короткими отрывками.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { engineOf } from "./engines.mjs";
@@ -143,6 +143,12 @@ function line(entry, limit = LIST_TEXT) {
 /** Файл ленты: один и тот же при любом режиме чатов, поэтому смена режима его не теряет. */
 export const CHAT_LOG_DIR = "chat-log";
 export const chatLogFile = (stateDir, chatId) => (/^-?\d{1,20}$/.test(String(chatId)) ? join(stateDir, CHAT_LOG_DIR, `${chatId}.jsonl`) : null);
+/** Номера чатов, у которых есть архив в каталоге stateDir (по именам файлов). */
+export function chatLogChatIds(stateDir) {
+  try {
+    return readdirSync(join(stateDir, CHAT_LOG_DIR)).map((name) => /^(-?\d{1,20})\.jsonl$/.exec(name)?.[1]).filter(Boolean);
+  } catch { return []; }
+}
 /** Где архив чата у движка: Claude — в каталоге агента, мост Codex — в его state (runtimeSubdir). */
 export const chatLogRoot = (engine, agentDir) => {
   const sub = engineOf(engine).runtimeSubdir;
@@ -217,6 +223,14 @@ export function createChatLog({ fileFor, log = () => {} }) {
       const speech = /\[голосовое сообщение — ниже расшифровка[\s\S]*?\]\n([\s\S]+)$/.exec(String(note ?? ""))?.[1]?.trim();
       if (speech) write(chatId, { id: Number(id), event: "speech", text: speech });
     }),
+    /**
+     * Последние n сообщений одной строкой текста — ленту чата владельцу (claude-router/owner-history.mjs,
+     * chatLogStore): { id, ts, user, text }; ответы самого агента — от «агент».
+     */
+    history: (chatId, n) => fold(read(chatId)).slice(-Math.max(1, n)).map((m) => ({
+      id: String(m.id), ts: m.at, user: m.mine ? "агент" : m.from ?? "",
+      text: [m.media && `[${mediaLabel(m.media)}]`, m.text, m.speech && `(речь) ${m.speech}`, m.deleted && "(удалено)"].filter(Boolean).join(" "),
+    })),
     /** Одно записанное сообщение чата ({ mine, text, media }) или null. */
     message: (chatId, id) => find(chatId, id),
     /** Чем стали отправленные файлы в чате; пусто, если среди сообщений нет файлов. */

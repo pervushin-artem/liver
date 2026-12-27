@@ -36,7 +36,9 @@ import { appServerPermissionArgs, checkIsolation, issueText, parsePermissions, P
 import { PANEL_SERVER } from "./panel-tools.mjs";
 import { snapshotAgentFile } from "./agent-send-file.mjs";
 import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
-import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
+import { noteSeenGroup } from "../console-core/seen-groups.mjs";
+import { CHAT_UPDATES, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
+import { NO_SHARED, OWNER_ONLY_TEXT, OWNER_TOOL_DEFS, OWNER_TOOL_NAMES, chatHistory, chatLogStore, listChats, noChatText, sharedText } from "../claude-router/owner-history.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
 import { startPanelTools } from "./panel-tools.mjs";
@@ -288,6 +290,11 @@ const computerTools = createComputerTools({
 });
 // Управления компьютером у агента на локальной модели нет (engines.json: слабая модель).
 if (!localModel) panelTools.push(...computerTools.tools);
+// Данные агента для владельца (owner_chats, owner_history; claude-router/owner-history.mjs) — когда
+// владелец известен из 2FA. Видны потоку с полным профилем, а выдаются только в ходе лички
+// владельца (ownerTool): решает мост по ходу, из которого идёт вызов, а не модель. У агента на
+// локальной модели их нет — урезанный набор слабой модели (SLIM_PANEL_TOOLS).
+if (ownerUserId && !localModel) panelTools.push(...OWNER_TOOL_DEFS.map((tool) => ({ type: "function", ...tool })));
 if (localModel) console.log("[компьютер] управление выключено: агент на локальной модели");
 else if (!computerTools.enabled) console.log(`[компьютер] управление выключено: ${computerTools.reason}`);
 // Конец моста — зажатые агентом клавиши отпустить.
@@ -1217,6 +1224,13 @@ async function handleUpdate(update) {
     return;
   }
   const message = update.message;
+  // Группа, где бот есть, но её нет в списке доступа: сообщение отбрасывается, как всегда, а
+  // группа отмечается для карточки доступа веб-панели — тем же модулем и в том же виде, что у
+  // плагина и роутера Claude (console-core/seen-groups.mjs).
+  const kind = message?.chat?.type;
+  if ((kind === "group" || kind === "supergroup") && !accessGate.listsGroup(message.chat.id)) {
+    noteSeenGroup(stateDir, { chatId: message.chat.id, title: message.chat.title }, { log: (text) => console.warn(`[группы] ${text}`) });
+  }
   if (!message?.chat?.id || !message.from?.id) return;
 
   const chatId = String(message.chat.id);
@@ -2474,6 +2488,7 @@ async function runPanelTool(name, args, { threadId: callThread, profile } = {}) 
       if (groupSend) groupSent(context);
       return { success: true, text };
     }
+    if (OWNER_TOOL_NAMES.includes(name)) return await ownerTool(name, params.arguments, context, callThread);
     if (computerTools.has(name)) {
       if (!context?.threadId || context.threadId !== callThread || context.suppressDelivery) throw new Error("нет активного Telegram-хода");
       return await computerTools.call(name, params.arguments);
@@ -2493,6 +2508,34 @@ async function runPanelTool(name, args, { threadId: callThread, profile } = {}) 
     console.error(`[${name}] ${message}`);
     return { success: false, text: message };
   }
+}
+
+/**
+ * Данные агента владельцу (claude-router/owner-history.mjs): список чатов, архив переписки любого
+ * из них (console-core/chat-log.mjs) и прежний общий поток, отложенный «сессией на чат». Только в
+ * ходе лички владельца из 2FA, где нет сообщений других людей (context.foreign): чат определяет
+ * ход, из которого идёт вызов, а не то, что напишет модель.
+ */
+async function ownerTool(name, args, context, callThread) {
+  const ownerTurn = Boolean(ownerKey) && context?.threadId === callThread && !context.foreign && !context.suppressDelivery && chatKeyOfId(context.chatId) === ownerKey;
+  if (!ownerTurn) {
+    console.warn(`[${name}] отказ: не ход лички владельца`);
+    return { success: false, text: OWNER_ONLY_TEXT };
+  }
+  const keys = () => [...new Set([...chatLogChatIds(stateDir).map(chatKeyOfId).filter(Boolean), ...chatKeysOnDisk(stateDir)])].sort();
+  const store = chatLogStore(chatLog, keys);
+  const sharedThread = perChat ? state.shared?.threadId ?? null : null;
+  if (name === "owner_chats") {
+    return { success: true, text: listChats(store, { labelOf: (key) => slots.get(key)?.label ?? "", profileOf, ownerKey, hasShared: Boolean(sharedThread) }) };
+  }
+  const chat = String(args?.chat ?? "");
+  if (chat === "shared") {
+    if (!sharedThread) return { success: true, text: NO_SHARED };
+    const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), sharedThread, { limits: { turns: 100 } });
+    return { success: true, text: sharedText(entries.map((entry) => ({ who: entry.role === "user" ? "человек" : "агент", text: entry.text })), { limit: args?.limit }) };
+  }
+  if (!isChatKey(chat) || !keys().includes(chat)) return { success: false, text: noChatText(chat) };
+  return { success: true, text: chatHistory(store, chat, { limit: args?.limit }) };
 }
 
 function streamConsole(itemId, label, delta) {

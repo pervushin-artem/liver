@@ -24,7 +24,8 @@ import "../console-core/platform/exec-search.mjs"; // не искать прог
 
 export const CHAT_TOOLS = ["reply", "react", "edit_message", "download_attachment", "chat_history", "make_pdf", "send_poll", "stop_poll", "run"];
 // Только у лички владельца: его агент показывает ему все свои чаты (owner-history.mjs).
-export const OWNER_TOOLS = ["owner_chats", "owner_history"];
+export { OWNER_TOOL_NAMES as OWNER_TOOLS } from "./owner-history.mjs";
+import { OWNER_TOOL_NAMES as OWNER_TOOLS } from "./owner-history.mjs";
 // Управление компьютером (computer.mjs) — тоже только в личке владельца.
 export { COMPUTER_TOOLS } from "./computer.mjs";
 import { COMPUTER_TOOLS } from "./computer.mjs";

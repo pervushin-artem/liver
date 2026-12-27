@@ -694,3 +694,42 @@ test("мост DeepSeek в «сессии на чат»: шлюз перееха
     assert.ok(requests(s, "thread/fork").length >= 1, "оборванный поток гостя — веткой до последнего целого хода");
     assert.equal(bridge.child.exitCode, null, "мост жив");
   });
+
+// Данные агента для владельца (docs/ЧАТЫ.md, «Данные агента для владельца»): как у роутера Claude —
+// список чатов, переписка любого из них и прежний общий разговор, только в личке владельца.
+test("мост: владелец видит все чаты агента и отложенный общий разговор; у гостя инструментов нет", { timeout: 120_000 }, async (t) => {
+  const s = setup(t);
+  // Общий поток, отложенный «сессией на чат» (chat-slots.mjs, switchMode).
+  const sharedThread = "00000000-0000-4000-8000-000000000099";
+  writeFileSync(join(s.stateDir, "state.json"), JSON.stringify({ threadId: null, shared: { threadId: sharedThread } }));
+  const script = [
+    { threadTurns: { [sharedThread]: [{ items: [{ type: "userMessage", content: [{ type: "text", text: "старый общий разговор" }] }, { type: "agentMessage", text: JSON.stringify({ message: "старый ответ", files: [] }) }] }] } },
+    { match: "ГОСТЬ-ПРОБУЕТ", steps: [{ tool: "owner_chats" }, { tool: "owner_history", args: { chat: `dm-${OWNER}` } }, { final: { message: "гостю" } }] },
+    { match: "ВЛАДЕЛЕЦ-СМОТРИТ", steps: [
+      { tool: "owner_chats" }, { tool: "owner_history", args: { chat: `dm-${GUEST}` } }, { tool: "owner_history", args: { chat: "shared" } }, { tool: "owner_history", args: { chat: "../x" } },
+      { final: { message: "владельцу" } },
+    ] },
+  ];
+  const bot = await startFakeBotApi({ username: ME });
+  const bridge = startBridge(s, bot, script);
+  await up(s, bridge);
+  dm(bot, GUEST, "секрет гостя");
+  await until(() => textsTo(bot, GUEST).includes("ok"), { what: () => `первый ответ гостю\n${bridge.output()}` });
+  dm(bot, GUEST, "ГОСТЬ-ПРОБУЕТ");
+  await until(() => textsTo(bot, GUEST).includes("гостю"), { what: () => `ответ гостю\n${bridge.output()}` });
+  dm(bot, OWNER, "ВЛАДЕЛЕЦ-СМОТРИТ");
+  await until(() => textsTo(bot, OWNER).includes("владельцу"), { what: () => `ответ владельцу\n${bridge.output()}` });
+  const replies = readLog(s).filter((e) => e.tool?.startsWith("owner_")).map((e) => ({ ok: e.reply.success, text: e.reply.contentItems[0].text }));
+  assert.deepEqual(replies.map((r) => r.ok), [false, false, true, true, true, false], replies.map((r) => r.text).join("\n---\n"));
+  assert.match(replies[0].text, /профиль restricted/, "гостю инструментов владельца не дано");
+  assert.doesNotMatch(replies[1].text, /секрет|ВЛАДЕЛЕЦ/);
+  assert.match(replies[2].text, new RegExp(`dm-${GUEST} — личка «@u${GUEST}», права: ограниченные`));
+  assert.match(replies[2].text, new RegExp(`dm-${OWNER} — ваша личка «@u${OWNER}», права: полные`));
+  assert.match(replies[2].text, /shared — прежняя общая переписка/);
+  assert.match(replies[3].text, /секрет гостя/);
+  assert.match(replies[4].text, /человек: старый общий разговор/);
+  assert.match(replies[4].text, /агент: старый ответ/);
+  assert.match(replies[5].text, /нет чата/);
+  assert.equal(bridgeState(s).shared?.threadId, sharedThread, "чтение отложенного разговора его не трогает");
+  assert.equal(requests(s, "thread/resume").filter((p) => p.threadId === sharedThread).length, 0, "общий поток не продолжен — только прочитан");
+});

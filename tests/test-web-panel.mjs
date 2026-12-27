@@ -410,6 +410,33 @@ test("доступ: группа с людьми лички по умолчан�
   }, { enrolled: true });
 });
 
+// Группы, где бот есть, но не разрешены (console-core/seen-groups.mjs): карточка доступа показывает
+// их у агента любого движка; «Разрешить» — то же добавление группы, под код.
+test("доступ: группы, где бот есть, но не разрешены — в карточке у Claude и Codex; разрешить — только по коду", async () => {
+  await withPanel(async ({ port, root, env, otp }) => {
+    const s = await login(port);
+    await agentWithOwner(s, root, otp);
+    const now = new Date().toISOString();
+    const seenFile = (dir) => writeFileSync(join(dir, "seen-groups.json"), JSON.stringify({ version: 1, groups: [{ id: "-1001", title: "Друзья", firstSeen: now, lastSeen: now }, { id: "-1002", title: "Работа", firstSeen: now, lastSeen: now }] }));
+    seenFile(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "home-bot"));
+    const seenOf = async () => (await s.get("/api/state")).json.agents.find((a) => a.id === "home-bot").access.seenGroups;
+    assert.deepEqual((await seenOf()).map((g) => [g.id, g.title]), [["-1001", "Друзья"], ["-1002", "Работа"]]);
+    const denied = await s.send("PUT", "/api/agents/home-bot/access/groups/-1001", { requireMention: true });
+    assert.deepEqual([denied.status, denied.json.needs], [403, "code"], "разрешить — по коду, как добавить вручную");
+    assert.equal((await s.send("POST", "/api/elevate", { code: otp.code() })).status, 200);
+    const allowed = await s.send("PUT", "/api/agents/home-bot/access/groups/-1001", { requireMention: true });
+    assert.equal(allowed.status, 200, allowed.text);
+    assert.deepEqual(allowed.json.groups, [{ id: "-1001", requireMention: true, allowFrom: ["42"] }]);
+    assert.deepEqual(allowed.json.seenGroups.map((g) => g.id), ["-1002"], "разрешённая из подсказки уходит");
+
+    const toCodex = await s.send("POST", "/api/agents/home-bot/engine", { engine: "codex" });
+    assert.equal(toCodex.status, 200, toCodex.text);
+    mkdirSync(join(env.AGENT_CONSOLE_CODEX_CHANNELS, "home-bot", "state"), { recursive: true });
+    seenFile(join(env.AGENT_CONSOLE_CODEX_CHANNELS, "home-bot", "state"));
+    assert.deepEqual((await seenOf()).map((g) => g.id), ["-1002"], "у моста Codex — из его каталога состояния");
+  }, { enrolled: true });
+});
+
 // --- второй фактор -------------------------------------------------------------
 
 test("смена движка: туда и обратно — тот же бот и одобренный список; на Claude — по коду", async () => {

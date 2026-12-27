@@ -23,6 +23,7 @@
 // - Значение токена бота сервер не отдаёт никогда: только «задан / не задан».
 // - Никаких внешних CDN: все файлы интерфейса — из web-panel/public.
 
+import { seenGroupsDirOf, unallowedSeenGroups } from "../console-core/seen-groups.mjs";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -287,6 +288,9 @@ function accessSummary(stateDir, env, agentId, engine = "claude") {
         id, requireMention: g?.requireMention !== false, allowFrom: Array.isArray(g?.allowFrom) ? g.allowFrom.map(String) : [],
       })),
       pendingCount: Object.keys(access.pending ?? {}).length,
+      // Группы, где бот есть, но их нет в списке (console-core/seen-groups.mjs): разрешить — та же
+      // кнопка добавления группы, под код 2FA.
+      seenGroups: unallowedSeenGroups(seenGroupsDirOf(stateDir, engine), access.groups).map(({ id, title, lastSeen }) => ({ id, title, lastSeen })),
       warnings: accessWarnings(access, panelTranslator(env)),
       risks: accessRisks(access, panelTranslator(env)),
       guard,

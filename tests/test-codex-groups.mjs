@@ -28,6 +28,7 @@ import { createLoopGuard } from "../claude-router/loop-guard.mjs";
 import { foreignTurn, writeTurnOrigin } from "../codex-bridge/turn-origin.mjs";
 import { neutralizeHeaders } from "../codex-bridge/group-chat.mjs";
 import { quotedName } from "../console-core/telegram-gate.mjs";
+import { readSeenGroups } from "../console-core/seen-groups.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -492,3 +493,45 @@ test("мост: агент только для групп (личка пуста
   assert.match(bridge.output(), /СЕКРЕТ-СБОЯ/, "подробности — в журнале моста");
   assert.deepEqual(bot.sent("sendMessage").filter((b) => !String(b.chat_id).startsWith("-")), [], "лички нет — туда ничего");
 });
+
+// Данные агента для владельца (owner_chats, owner_history; docs/ЧАТЫ.md, «Данные агента для
+// владельца») и группы, где бот есть, но не разрешены («Группы, где бот есть, но не разрешены») —
+// у моста тем же кодом, что у роутера Claude.
+test("мост: данные агента — только в ходе лички владельца; группа без записи в списке — отметка для панели, хода нет",
+  { timeout: 120_000 }, async (t) => {
+    const s = setup(t);
+    mkdirSync(join(s.home, "security"), { recursive: true });
+    writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));
+    const bot = await startFakeBotApi({ username: ME });
+    const bridge = startBridge(s, bot, [
+      { match: "ГРУППА-СПРОСИ", steps: [{ tool: "owner_chats" }, { tool: "owner_history", args: { chat: `dm-${OWNER}` } }, { final: { message: "ответ группе" } }] },
+      { match: "ВЛАДЕЛЕЦ-СПРОСИ", steps: [{ tool: "owner_chats" }, { tool: "owner_history", args: { chat: "grp-100" } }, { tool: "owner_history", args: { chat: "shared" } }, { tool: "owner_history", args: { chat: "grp-300" } }, { final: { message: "ответ владельцу" } }] },
+    ]);
+    await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
+    assert.equal(bridge.child.exitCode, null, bridge.output());
+    const group = (id, chat, title, extra) => bot.push({ message: { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: chat, type: "supergroup", title }, from: { id: Number(GUEST), is_bot: false, username: "guest" }, ...extra } });
+
+    // Бота добавили в группу без записи в списке, потом в ней его позвали: хода нет, группа отмечена.
+    group(901, -300, "Чужие\nлюди", { new_chat_members: [{ id: 1, is_bot: true, username: ME }] });
+    group(902, -300, "Чужие\nлюди", mention(ME, "НЕ-ДОЛЖНО-ДОЙТИ"));
+    group(903, -100, "Team", mention(ME, "ГРУППА-СПРОСИ секрет группы"));
+    await until(() => textsTo(bot, -100).includes("ответ группе"), { what: `ответ группе\n${bridge.output()}` });
+    assert.ok(!turnInputs(s).some((text) => text.includes("НЕ-ДОЛЖНО-ДОЙТИ")), "сообщение неразрешённой группы агенту не попало");
+    const seen = JSON.parse(readFileSync(join(s.stateDir, "seen-groups.json"), "utf8"));
+    assert.deepEqual(seen.groups.map((g) => [g.id, g.title]), [["-300", "Чужие люди"]], "отметка — в каталоге состояния моста, без группы из списка");
+    assert.deepEqual(readSeenGroups(s.stateDir).map((g) => g.id), ["-300"], "тот же формат, что читает панель");
+
+    bot.push({ message: { message_id: 904, date: Math.floor(Date.now() / 1000), chat: { id: Number(OWNER), type: "private" }, from: { id: Number(OWNER), is_bot: false, username: "owner" }, text: "ВЛАДЕЛЕЦ-СПРОСИ" } });
+    await until(() => textsTo(bot, OWNER).includes("ответ владельцу"), { what: `ответ владельцу\n${bridge.output()}` });
+    const replies = readLog(s).filter((e) => e.tool?.startsWith("owner_")).map((e) => ({ tool: e.tool, ok: e.reply.success, text: e.reply.contentItems[0].text }));
+    assert.deepEqual(replies.map((r) => r.ok), [false, false, true, true, true, false], replies.map((r) => r.text).join("\n---\n"));
+    assert.match(replies[0].text, /только в личке владельца/);
+    assert.doesNotMatch(replies[1].text, /ВЛАДЕЛЕЦ|секрет/, "в ходе группы — ни списка, ни переписки");
+    assert.match(replies[2].text, /grp-100 — группа/);
+    assert.match(replies[2].text, new RegExp(`dm-${OWNER} — ваша личка`));
+    assert.doesNotMatch(replies[2].text, /grp-300/, "неразрешённой группы в архиве нет");
+    assert.match(replies[3].text, /guest: @agent_one_bot ГРУППА-СПРОСИ секрет группы/);
+    assert.match(replies[3].text, /агент: ответ группе/);
+    assert.match(replies[4].text, /нет/, "общий режим: отложенного общего разговора нет");
+    assert.match(replies[5].text, /нет чата grp-300/);
+  });

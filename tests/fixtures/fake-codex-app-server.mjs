@@ -16,6 +16,8 @@
 // Правило { "threadSandbox": { "type": … } } (без match) — такую песочницу называют ответы
 // thread/start, resume и fork потоку «только чтение» (самопроверка потока гостя у моста);
 // без него ответ называет песочницу по параметру sandbox, как Codex.
+// Правило { "threadTurns": { "<поток>": [ходы thread/turns/list] } } (без match) — что отвечает
+// thread/turns/list этому потоку (прежняя переписка); без него — пустой ответ.
 // command/exec (проверка записи моста у local и deepseek, state-safety.mjs): проба в outbox
 // пишется, в остальные папки — нет, как под песочницей хода.
 // Без подходящего правила — финальный ответ «ok». Номера потоков — вида UUID, как у Codex.
@@ -115,6 +117,10 @@ lines.on("line", (line) => {
     case "initialize": return reply({ userAgent: "fake-codex" });
     case "thread/start": return reply({ thread: { id: threadIdOf(nextThread++) }, sandbox: sandbox() });
     case "thread/unsubscribe": return reply({ status: "unsubscribed" });
+    case "thread/turns/list": {
+      const turns = script.find((rule) => rule.threadTurns)?.threadTurns?.[message.params?.threadId];
+      return reply(turns ? { data: [...turns].reverse() } : {});
+    }
     case "command/exec": {
       const probe = (message.params?.command ?? []).find((part) => String(part).includes(".write-check-"));
       if (probe && basename(dirname(probe)) === "outbox") { mkdirSync(probe, { recursive: true }); return reply({ exitCode: 0, stdout: "", stderr: "" }); }

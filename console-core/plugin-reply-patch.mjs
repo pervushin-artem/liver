@@ -886,6 +886,49 @@ export function applyForeignLogPatch(source) {
   return { text: out, state: "patched" };
 }
 
+// --- Группы, где бот есть, но не разрешены -------------------------------------------
+// Сообщение из группы без записи в groups плагин отбрасывает, как всегда, но отмечает группу в
+// <каталог состояния>/seen-groups.json (console-core/seen-groups.mjs): веб-панель показывает её в
+// карточке доступа, и владелец разрешает её кнопкой — под код 2FA. Модуль — по пути от лаунчера
+// (AGENT_CONSOLE_SEEN_GROUPS_MODULE); нет его или он сломан — отметок нет, остальное как всегда.
+export const SEEN_GROUPS_MARK = "agent-console: seen groups v1";
+const SEEN_GROUPS_EDITS = [
+  ["function gate(ctx: Context): GateResult {\n", `// ${SEEN_GROUPS_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+const agentConsoleSeenGroups: any = await (async () => {
+  const file = process.env.AGENT_CONSOLE_SEEN_GROUPS_MODULE
+  if (!file) return undefined
+  try {
+    const { pathToFileURL } = await import('node:url')
+    return await import(pathToFileURL(file).href)
+  } catch (err) {
+    process.stderr.write('telegram channel: seen groups are off: ' + err + '\\n')
+    return undefined
+  }
+})()
+function gate(ctx: Context): GateResult {
+`],
+  ["    if (!policy) return { action: 'drop' }\n", `    if (!policy) {
+      try {
+        agentConsoleSeenGroups?.noteSeenGroup(STATE_DIR, { chatId: groupId, title: String((ctx.chat as any)?.title ?? '') },
+          { log: (m: string) => process.stderr.write('telegram channel: ' + m + '\\n') })
+      } catch {}
+      return { action: 'drop' }
+    }
+`],
+];
+
+export function applySeenGroupsPatch(source) {
+  if (source.includes(SEEN_GROUPS_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of SEEN_GROUPS_EDITS) {
+    const parts = out.split(from.replaceAll("\n", eol));
+    if (parts.length !== 2) return { text: source, state: "no-anchor" };
+    out = parts.join(to.replaceAll("\n", eol));
+  }
+  return { text: out, state: "patched" };
+}
+
 // --- Описания инструментов всегда перед агентом ----------------------------------
 // Claude Code показывает инструменты MCP только именами, а описание отдаёт по запросу
 // (ToolSearch). Запросив его однажды, агент в длинном разговоре живёт со старым: новых
@@ -1199,7 +1242,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -1228,12 +1271,13 @@ export function patchPluginServer(home) {
     const edit = applyEditPatch(loaded0.text);
     const poll = applyPollPatch(edit.text);
     const foreign = applyForeignLogPatch(poll.text);
-    const loaded = { ...loaded0, text: foreign.text };
+    const seen = applySeenGroupsPatch(foreign.text);
+    const loaded = { ...loaded0, text: seen.text };
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) writeFileAtomic(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}` };
   });
 }
 
