@@ -231,10 +231,15 @@ const textsTo = (bot, chat) => bot.sent("sendMessage").filter((b) => String(b.ch
 const mention = (name, text) => ({ text: `@${name} ${text}`, entities: [{ type: "mention", offset: 0, length: name.length + 1 }] });
 
 // Сбой записи состояния моста и отметок квитанций файлов — строка в журнале, а не тишина.
-test("мост: сбой записи состояния и отметок отправки файлов не глушится молча", () => {
+test("мост: сбой записи состояния и отметок отправки файлов не глушится молча; память консоли не растёт", () => {
   const bridgeSource = readFileSync(BRIDGE, "utf8");
   assert.doesNotMatch(bridgeSource, /saveState\(\)\.catch\(\(\) => \{\}\)/);
   assert.match(bridgeSource, /function stateNotSaved\(error\) \{\s*console\.warn\(/);
+  // Набор «уже шло в консоль» не растёт всё время жизни моста: элемент уходит по завершении,
+  // остатки — когда ходов нет или app-server упал.
+  assert.match(bridgeSource, /handleCompletedItem\(params\.item, activeTurn\);\s*streamedItemsEver\.delete\(params\.item\.id\);/);
+  assert.match(bridgeSource, /slot\.record\.lastCompletedTurnId = params\.turn\.id;\s*if \(!anyActiveTurn\(\)\) streamedItemsEver\.clear\(\);/);
+  assert.match(bridgeSource, /оборваны ходы: [^\n]*\n\s*streamedItemsEver\.clear\(\);/);
   const receipts = readFileSync(join(ROOT, "codex-bridge", "telegram-file-reply.mjs"), "utf8");
   assert.doesNotMatch(receipts, /receiptStore\.mark\w+\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\.catch\(\(\) => \{\}\)/);
 });

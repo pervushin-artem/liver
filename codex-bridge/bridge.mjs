@@ -328,6 +328,9 @@ const anyActiveTurn = () => slots.active().length > 0;
 let localPreparing = false;
 let submitChain = Promise.resolve();
 const streamItems = new Set();
+// Элементы, чей текст уже шёл в консоль потоком: готовую мысль не печатать второй раз. Элемент
+// уходит отсюда, когда завершён, а остатки оборванных ходов — когда не идёт ни один ход:
+// иначе набор рос бы всё время жизни моста.
 const streamedItemsEver = new Set();
 let appServer = null;
 let controlWatcher = null;
@@ -786,6 +789,7 @@ function handleAppServerExit(client) {
     if (!context.suppressDelivery) void reportTrouble(context.chatId, context.replyTo, say("codex.appserver.stopped")).catch((error) => console.warn(`[app-server] чату ${context.chatId} не сообщено: ${formatError(error)}`));
   }
   console.error(`[app-server] завершился посреди работы; оборваны ходы: ${cut.join(", ") || "нет"}`);
+  streamedItemsEver.clear();
   try { writeTurnOrigin(stateDir, slots.active().some((slot) => slot.activeTurn?.foreign)); } catch (error) { console.warn(`[ход] отметка хода не снята: ${formatError(error)}`); }
   void saveState().catch(stateNotSaved);
   chatStatus?.write();
@@ -1670,6 +1674,7 @@ function handleCodexNotification(message) {
   if (method === "item/completed") {
     endConsoleStream(params.item.id);
     handleCompletedItem(params.item, activeTurn);
+    streamedItemsEver.delete(params.item.id);
     return;
   }
 
@@ -1680,6 +1685,7 @@ function handleCodexNotification(message) {
     slot.activeTurn = null;
     slot.record.activeTurnId = null;
     slot.record.lastCompletedTurnId = params.turn.id;
+    if (!anyActiveTurn()) streamedItemsEver.clear();
     // Отметка «не владельца» снимается, когда таких ходов не осталось (ходы других чатов идут дальше).
     try { writeTurnOrigin(stateDir, slots.active().some((other) => other.activeTurn?.foreign)); } catch (error) { console.warn(`[ход] отметка хода не снята: ${formatError(error)}`); }
     if (params.turn.status === "completed") {
