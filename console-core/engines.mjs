@@ -93,3 +93,14 @@ export const dirEngineOf = (id) => {
 
 /** Возможности движка или null, если такого нет (для разбора чужих данных: ключей, снимков). */
 export const knownEngine = (id) => (typeof id === "string" && Object.hasOwn(ENGINE_TABLE, id) ? ENGINE_TABLE[id] : null);
+
+// Роутер чатов и чаты «сессии на чат» лежат в каталоге состояния движка (runtimeSubdir): у
+// Claude — прямо в каталоге агента (router\status.json, chats\<ключ>), у движков под мостом
+// Codex — в его state. Путь строится только здесь: панель, служба и веб читают одно и то же
+// (зеркало для PowerShell — Get-EngineRouterStatusPath и Get-EngineChatsDir в panel/engines.ps1).
+/** Каталог роутера чатов агента: <stateDir>[/<runtimeSubdir>]/router. */
+export const routerDirOf = (stateDir, engine) => join(stateDir, engineOf(engine).runtimeSubdir, "router");
+/** status.json роутера чатов: его pid и чаты с состояниями. */
+export const routerStatusPath = (stateDir, engine) => join(routerDirOf(stateDir, engine), "status.json");
+/** Каталог чатов «сессии на чат»: <stateDir>[/<runtimeSubdir>]/chats; с ключом — каталог одного чата. */
+export const chatsDirOf = (stateDir, engine, key = "") => join(stateDir, engineOf(engine).runtimeSubdir, "chats", key);

@@ -29,12 +29,16 @@ function cut(fromMarker, toMarker) {
 
 const carryoverUrl = pathToFileURL(join(here, "..", "codex-bridge", "thread-carryover.mjs")).href;
 const i18nUrl = pathToFileURL(join(here, "..", "console-core", "i18n.mjs")).href;
+const slotsUrl = pathToFileURL(join(here, "..", "codex-bridge", "chat-slots.mjs")).href;
 const harness = `
 import { translator } from "${i18nUrl}";
 import { carryOverText, readPreviousDialogue } from "${carryoverUrl}";
+import { SHARED_SLOT, createChatSlots } from "${slotsUrl}";
 let state = null;
 let appServer = null;
-let threadId = null;
+// Общий слот моста (chat-slots.mjs): его поток — верхние поля state.
+let slots = null;
+let slot = null;
 let instructionsFingerprint = "";
 const calls = [];
 const saved = [];
@@ -54,7 +58,8 @@ function formatError(error) { return error instanceof Error ? error.message : St
 function setUp(nextState, fingerprint, responses) {
   state = nextState;
   instructionsFingerprint = fingerprint;
-  threadId = null;
+  slots = createChatSlots({ stateDir: "", getState: () => state, saveState });
+  slot = slots.ensure(SHARED_SLOT);
   calls.length = 0;
   saved.length = 0;
   appServer = {
@@ -66,9 +71,10 @@ function setUp(nextState, fingerprint, responses) {
     },
   };
 }
-export { setUp, calls, saved, initializeCodexThread, usePermissions };
+const initialize = () => initializeCodexThread(slot);
+export { setUp, calls, saved, initialize as initializeCodexThread, usePermissions };
 export function currentState() { return state; }
-export function currentThreadId() { return threadId; }
+export function currentThreadId() { return slot.threadId; }
 `;
 
 const module = await import(

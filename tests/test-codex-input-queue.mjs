@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { MAX_QUEUED, createInputQueue, parseItem, parseQueued } from "../codex-bridge/input-queue.mjs";
+import { SHARED_SLOT, createChatSlots, slotKeyOf } from "../codex-bridge/chat-slots.mjs";
 
 const source = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 function cut(from, to) {
@@ -18,11 +19,12 @@ function cut(from, to) {
 function bridge({ denied = new Set() } = {}) {
   const t = { calls: [], sent: [], finalized: [], disk: null, steer: async () => ({}), denied };
   const queueUrl = { createInputQueue };
+  const slotOfNotification = cut("  // Уведомление хода — своему слоту", 'if (method === "turn/started")');
   const completed = cut('if (method === "turn/completed") {', 'if (method === "warning")');
   const code = `
     let state = { queuedInputs: [], startingInput: null, activeTurnId: null, finalizingTurnIds: [], authFailure: null };
-    let activeTurn = null, stopping = false, shutdownMode = null, chain = Promise.resolve(), turns = 0;
-    const threadId = "th", workspace = "w", approvalPolicy = "never", model = "m", effort = "low", permissions = null;
+    let stopping = false, shutdownMode = null, chain = Promise.resolve(), turns = 0;
+    const stateDir = "", workspace = "w", approvalPolicy = "never", model = "m", effort = "low", permissions = null;
     const localModel = null, turnModel = () => model; // мост агента Codex
     const PERMISSION_PROFILE_ID = "", telegramResponseSchema = {};
     const buildSandboxPolicy = () => ({}), refreshUsageMirror = () => {}, endConsoleStream = () => {};
@@ -43,15 +45,17 @@ function bridge({ denied = new Set() } = {}) {
       t.calls.push(["start", id, params.input[0].text]);
       return { turn: { id } };
     } };
+    ${cut("const perChat = false;", "// Агент на локальной модели: идёт подготовка шлюза")}
+    slots.ensure(SHARED_SLOT).threadId = "th";
     ${cut("const inputQueue = createInputQueue({", "async function main() {")}
     ${cut("async function reportSubmitFailure", "function handleCodexNotification")}
-    function notify(method, params) { ${completed} }
+    function notify(method, params) { ${slotOfNotification} ${completed} }
     t.accept = (chatId, messageId, text, options) => runLifecycleTransition(() => acceptInput(chatId, messageId, [{ type: "text", text }], options));
     t.complete = (id) => notify("turn/completed", { turn: { id } });
     t.settle = async () => { for (let i = 0; i < 20; i++) { await chain; await new Promise((r) => setTimeout(r, 0)); } };
     t.state = () => state;
   `;
-  new Function("t", "createInputQueue", code)(t, queueUrl.createInputQueue);
+  new Function("t", "createInputQueue", "createChatSlots", "SHARED_SLOT", "slotKeyOf", code)(t, queueUrl.createInputQueue, createChatSlots, SHARED_SLOT, slotKeyOf);
   return t;
 }
 
@@ -183,7 +187,71 @@ test("очередь ограничена, а повреждённые запи�
   const u = unit();
   for (let i = 0; i < MAX_QUEUED; i++) await u.add(i);
   await assert.rejects(u.add("лишнее"), /очередь агента заполнена/);
-  const good = { id: "1", chatId: "A", messageId: 1, input: [], scheduled: false };
+  const good = { id: "1", chatId: "A", chatType: "private", messageId: 1, input: [], scheduled: false };
   assert.deepEqual(parseQueued([good, null, 5, {}, { ...good, chatId: 7 }, { ...good, input: "x" }]), [good]);
+  // Записи прежних версий — без вида чата: тогда мост слушал только личку.
+  const { chatType, ...legacy } = good;
+  assert.deepEqual(parseQueued([legacy, { ...good, chatType: "channel" }]), [good, good]);
+  assert.equal(parseItem({ ...good, chatType: "supergroup" }).chatType, "supergroup");
   assert.deepEqual([parseQueued(undefined), parseQueued("x"), parseItem(undefined)], [[], [], null]);
+});
+
+// --- слоты чатов (codex-bridge/chat-slots.mjs) -------------------------------------------
+
+function slotted({ cap = Infinity } = {}) {
+  const u = { state: { queuedInputs: [], startingInput: null }, active: new Map(), ran: [] };
+  u.queue = createInputQueue({
+    getState: () => u.state, save: async () => {},
+    slotOf: (item) => slotKeyOf({ id: item.chatId, type: item.chatType }, { perChat: true }),
+    activeChat: (key) => u.active.get(key) ?? null,
+    canStart: () => u.active.size < cap,
+    allowed: () => true,
+    run: async (item) => { u.ran.push(item.messageId); u.active.set(slotKeyOf({ id: item.chatId, type: item.chatType }, { perChat: true }), item.chatId); },
+    report: async () => {},
+  });
+  u.add = (messageId, chatId, chatType = "private") => u.queue.add({ chatId, chatType, messageId, input: [] });
+  return u;
+}
+
+test("слоты: занятый слот ждёт, свободный — нет; порядок внутри слота сохраняется", async () => {
+  const u = slotted();
+  u.active.set("dm-1", "1");
+  assert.equal(u.queue.mustWait("1", "dm-1"), false, "свой чат в своём слоте — добавить в ход");
+  assert.equal(u.queue.mustWait("2", "dm-2"), false, "другой слот свободен");
+  await u.add(10, "-100", "supergroup");
+  assert.equal(u.queue.mustWait("-100", "grp-100"), true, "за ждущим своего слота");
+  // В слоте dm-1 идёт ход чата 1 — сообщение чата 1 из очереди уходит в него (как в общем режиме).
+  await u.add(11, "1");
+  await u.add(12, "2");
+  await u.queue.drain();
+  assert.deepEqual(u.ran, [10, 11, 12]);
+});
+
+test("слоты: предел одновременных ходов держит новые слоты, а не ход своего", async () => {
+  const u = slotted({ cap: 1 });
+  u.active.set("dm-1", "1");
+  assert.equal(u.queue.mustWait("2", "dm-2"), true, "предел — ждать");
+  assert.equal(u.queue.mustWait("1", "dm-1"), false, "в идущий ход своего слота — можно");
+  await u.add(1, "2");
+  await u.add(2, "1");
+  await u.queue.drain();
+  assert.deepEqual(u.ran, [2], "чужой слот ждёт, свой — прошёл мимо него");
+  assert.deepEqual(u.state.queuedInputs.map((i) => i.messageId), [1]);
+  u.active.clear();
+  await u.queue.drain();
+  assert.deepEqual(u.ran, [2, 1]);
+});
+
+test("общий режим: один слот на все чаты — очередь прежняя", async () => {
+  const u = { state: { queuedInputs: [], startingInput: null }, ran: [] };
+  let active = "A";
+  const queue = createInputQueue({ getState: () => u.state, save: async () => {}, activeChat: (key) => (key === SHARED_SLOT ? active : null), allowed: () => true, run: async (item) => { u.ran.push(item.messageId); }, report: async () => {} });
+  await queue.add({ chatId: "B", messageId: 1, input: [] });
+  await queue.add({ chatId: "A", messageId: 2, input: [] });
+  assert.equal(queue.mustWait("A"), true, "за ждущим сообщением ждут и следующие");
+  await queue.drain();
+  assert.deepEqual(u.ran, [], "первым ждёт B — за ним и A");
+  active = null;
+  await queue.drain();
+  assert.deepEqual(u.ran, [1, 2]);
 });

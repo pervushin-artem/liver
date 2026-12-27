@@ -53,12 +53,13 @@ if (!ladderMatch) {
 const ladder = JSON.parse(ladderMatch[1]);
 
 const harness = `
-let activeTurn = null;
 let appServer = null;
 let effort = "high";
 let sent = null;
 const state = { activeTurnId: null };
-const threadId = "thread-test";
+// Общий слот моста (codex-bridge/chat-slots.mjs): поток — верхние поля state.
+const slot = { key: "shared", threadId: "thread-test", activeTurn: null, record: state };
+const slots = { save: () => Promise.resolve() };
 const workspace = "C:/workspace";
 const approvalPolicy = "never";
 const permissions = null;
@@ -74,7 +75,7 @@ function saveState() { return Promise.resolve(); }
 function formatError(error) { return error instanceof Error ? error.message : String(error); }
 function setUp(nextEffort) {
   effort = nextEffort;
-  activeTurn = null;
+  slot.activeTurn = null;
   sent = null;
   appServer = {
     request(method, params) {
@@ -84,9 +85,10 @@ function setUp(nextEffort) {
   };
 }
 function stopTyping() {
-  if (activeTurn?.typingTimer) clearInterval(activeTurn.typingTimer);
+  if (slot.activeTurn?.typingTimer) clearInterval(slot.activeTurn.typingTimer);
 }
-export { setUp, stopTyping, submitToCodex };
+const submit = (...args) => submitToCodex(slot, ...args);
+export { setUp, stopTyping, submit as submitToCodex };
 export function sentCall() { return sent; }
 export function assertEffort(candidate) {
   const value = candidate;

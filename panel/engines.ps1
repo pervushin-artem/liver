@@ -42,6 +42,19 @@ function Get-EngineDisplayLabel($Engine) {
     return [string]$Engine.label
 }
 
+# Роутер чатов и чаты «сессии на чат» — в каталоге состояния движка (runtimeSubdir): у Claude —
+# прямо в каталоге агента, у движков под мостом Codex — в его state. Зеркало routerStatusPath и
+# chatsDirOf из console-core\engines.mjs: пути одни и те же у панели, службы и веба.
+function Get-EngineRouterStatusPath([string]$Dir, $Engine) {
+    $root = $(if ($Engine -and [string]$Engine.runtimeSubdir) { Join-Path $Dir ([string]$Engine.runtimeSubdir) } else { $Dir })
+    return (Join-Path (Join-Path $root 'router') 'status.json')
+}
+
+function Get-EngineChatsDir([string]$Dir, $Engine) {
+    $root = $(if ($Engine -and [string]$Engine.runtimeSubdir) { Join-Path $Dir ([string]$Engine.runtimeSubdir) } else { $Dir })
+    return (Join-Path $root 'chats')
+}
+
 # Движок строки таблицы супервизора: по Kind (id движка) или по подписи «Провайдер»
 # (подпись движка в таблице — label). Секретарь и прочее — $null.
 function Get-RowEngine($Row) {

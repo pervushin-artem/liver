@@ -45,8 +45,8 @@ import { createConsoles, sessionName } from "../platform/consoles.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
 import { ensureModelServer } from "../model-server/index.mjs";
-import { ENGINES, knownEngine } from "../engines.mjs";
-import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pendingWork } from "./fleet.mjs";
+import { ENGINES, chatsDirOf, knownEngine, routerDirOf } from "../engines.mjs";
+import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork } from "./fleet.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
 import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt } from "./restart-policy.mjs";
 import { OUTDATED_IDLE_MINUTES, codeChangedAt, isOutdated } from "../agent-code.mjs";
@@ -302,7 +302,7 @@ export function createService({
     if (seen.state !== "idle" || pending(agent) || background(pid) || (seen.consolePid && background(seen.consolePid))) { watch.resetIdle(agent.key); return; }
     // Отметка — до остановки: иначе служба, упавшая между ними, приняла бы сон за падение.
     setSleeping(agent, true);
-    const dir = join(agent.stateDir, harnessOf(agent) === "codex" ? "state" : agent.shared ? "shared" : "router");
+    const dir = harnessOf(agent) === "codex" ? join(agent.stateDir, "state") : agent.shared ? join(agent.stateDir, "shared") : routerDirOf(agent.stateDir, pathEngineOf(agent));
     try {
       rmSync(join(dir, DEFERRED_FILE), { force: true }); // ответ на прошлую просьбу
       writeFileAtomic(join(dir, "stop.request"), `drain ${new Date(now()).toISOString()}`);
@@ -384,7 +384,7 @@ export function createService({
     return started.ok ? answer(true, "registry.service.model_restarted", { name: agent.key, model }) : started;
   }
   function chatControl(agent, chat, action) {
-    const dir = join(agent.stateDir, "chats", chat);
+    const dir = chatsDirOf(agent.stateDir, pathEngineOf(agent), chat);
     if (!existsSync(dir)) return answer(false, "registry.service.no_chat", { chat });
     mkdirSync(join(dir, "control"), { recursive: true, mode: 0o700 });
     const name = `${String(now()).padStart(19, "0")}-${createHash("sha256").update(`${Math.random()}`).digest("hex").slice(0, 16)}.json`;

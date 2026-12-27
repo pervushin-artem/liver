@@ -15,6 +15,7 @@ import { childEnv, commandEnvArgs, takeApprovedAccess, takeBotToken } from "./ch
 import { defaultPython, transcribeVoice, voiceNote } from "./voice-transcriber.mjs";
 import { assertNoPlantedLinks, checkWriteLimits } from "./state-safety.mjs";
 import { createInputQueue, parseItem, parseQueued } from "./input-queue.mjs";
+import { SHARED_SLOT, createChatSlots, parseThreadRecord, slotKeyOf } from "./chat-slots.mjs";
 import { bundledCodexPath } from "./codex-binary.mjs";
 import { runScheduleTick } from "./schedule-runner.mjs";
 import { ScheduleStore } from "./schedule-store.mjs";
@@ -259,8 +260,14 @@ else if (!computerTools.enabled) console.log(`[компьютер] управл�
 // Конец моста — зажатые агентом клавиши отпустить.
 process.on("exit", () => computerTools.close());
 let stopping = false;
-let threadId = null;
-let activeTurn = null;
+// Слоты чатов (chat-slots.mjs): у каждого свой поток Codex и свой идущий ход. Сейчас мост
+// ведёт один — общий: все чаты агента в одном потоке, поток — верхние поля state.json.
+const perChat = false;
+const slots = createChatSlots({ stateDir, getState: () => state, saveState, log: (message) => console.warn(`[слоты] ${message}`) });
+/** Слот сообщения чата chatId (вид чата — private, group, supergroup). */
+const slotKeyFor = (chatId, chatType = "private") => slotKeyOf({ id: chatId, type: chatType }, { perChat });
+/** Ход хоть одного слота идёт. */
+const anyActiveTurn = () => slots.active().length > 0;
 // Агент на локальной модели: идёт подготовка шлюза перед ходом (submitToCodex).
 let localPreparing = false;
 let submitChain = Promise.resolve();
@@ -280,10 +287,11 @@ let panelServer = null;
 const inputQueue = createInputQueue({
   getState: () => state,
   save: saveState,
-  activeChat: () => activeTurn?.chatId ?? null,
-  allowed: (item) => accessGate.allows(item.chatId, "private"),
+  slotOf: (item) => slotKeyFor(item.chatId, item.chatType),
+  activeChat: (key) => slots.get(key)?.activeTurn?.chatId ?? null,
+  allowed: (item) => accessGate.allows(item.chatId, item.chatType),
   // Нажали «Остановить»: новых ходов не начинаем, очередь дождётся следующего запуска.
-  run: (item) => (shutdownMode === "interrupt" ? false : submitToCodex(item.chatId, item.messageId, item.input)),
+  run: (item) => (shutdownMode === "interrupt" ? false : submitToCodex(slots.ensure(slotKeyFor(item.chatId, item.chatType)), item.chatId, item.messageId, item.input)),
   report: (item, error) => reportSubmitFailure(item.chatId, item.messageId, error),
   log: (message) => console.warn(`[очередь] ${message}`),
 });
@@ -319,7 +327,7 @@ async function main() {
     appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, appServerArgs());
     await appServer.start();
     await checkIsolationOrStop();
-    await initializeCodexThread();
+    await initializeCodexThread(slots.ensure(SHARED_SLOT));
   }
 
   const me = await telegram("getMe");
@@ -481,7 +489,8 @@ async function ensureLocalBackend() {
     throw error;
   }
   try {
-    await initializeCodexThread();
+    // Новый app-server — потоки всех слотов продолжаются в нём (до первого хода — общий).
+    for (const slot of slots.all().length ? slots.all() : [slots.ensure(SHARED_SLOT)]) await initializeCodexThread(slot);
   } catch (error) {
     // Иначе следующие ходы сочли бы app-server готовым и падали бы до смены порта или ключа.
     if (appServer === client) { appServer = null; local.port = null; }
@@ -500,7 +509,7 @@ function limitStop(context, kind) {
   if (!context?.id || context.limitStopped) return;
   context.limitStopped = kind;
   console.warn(`[пределы] ход ${context.id} остановлен (${kind}): ${JSON.stringify(context.limits.counts)}`);
-  void appServer?.request("turn/interrupt", { threadId, turnId: context.id })
+  void appServer?.request("turn/interrupt", { threadId: context.threadId, turnId: context.id })
     .catch((error) => console.warn(`[пределы] прервать ход не вышло: ${formatError(error)}`));
 }
 
@@ -511,7 +520,7 @@ function applyLimit(context, verdict) {
   else if (verdict.hint !== undefined && context.id) {
     // Подсказка модели — по-русски, как памятка: «осталось N действий, заканчивай».
     void appServer?.request("turn/steer", {
-      threadId, expectedTurnId: context.id, clientUserMessageId: `limits-${context.id}`,
+      threadId: context.threadId, expectedTurnId: context.id, clientUserMessageId: `limits-${context.id}`,
       input: [textInput(translator("ru")("codex.local.limit.hint", { left: verdict.hint }))],
     }).catch(() => {});
   }
@@ -613,10 +622,11 @@ function requestShutdown(reason, mode = "drain") {
     await runLifecycleTransition(async () => {
       console.log(`\nОстанавливаю Telegram-мост (${reason})…`);
 
-      if (activeTurn?.id && shutdownMode === "interrupt") {
+      const running = slots.active().filter((slot) => slot.activeTurn.id);
+      if (running.length && shutdownMode === "interrupt") {
         await interruptForStop();
       } else if (shutdownMode !== "interrupt") {
-        if (activeTurn?.id) console.log(`[Codex] Жду естественного завершения принятого turn ${activeTurn.id}…`);
+        for (const slot of running) console.log(`[Codex] Жду естественного завершения принятого turn ${slot.activeTurn.id}…`);
         // A controlled rollout must not suppress or interrupt work accepted
         // before stop.request. New Telegram updates are left unacknowledged by
         // the stopped polling loop and will be picked up by the replacement.
@@ -652,18 +662,21 @@ async function drainInputsForStop() {
     await inputQueue.drain().catch((error) => console.error(`[очередь] ${formatError(error)}`));
     // Нажали, пока ход только начинался: прервать его тогда было ещё нельзя.
     if (shutdownMode === "interrupt") await interruptForStop();
-    else if (!activeTurn && state.queuedInputs.length >= before) return; // не сдвинулась — останется на диске
+    else if (!anyActiveTurn() && state.queuedInputs.length >= before) return; // не сдвинулась — останется на диске
   }
 }
 
+/** «Остановить»: прервать идущие ходы всех слотов и дождаться, пока Codex сохранит историю. */
 async function interruptForStop() {
-  const interrupted = activeTurn;
-  if (!interrupted?.id || interrupted.stopInterrupted) return;
-  interrupted.stopInterrupted = true;
-  interrupted.suppressDelivery = true;
-  console.log(`[Codex] Прерываю активный turn ${interrupted.id} и жду сохранения истории…`);
+  const interrupted = slots.active().map((slot) => slot.activeTurn).filter((turn) => turn.id && !turn.stopInterrupted);
+  if (!interrupted.length) return;
   try {
-    await appServer.request("turn/interrupt", { threadId, turnId: interrupted.id });
+    await Promise.all(interrupted.map((turn) => {
+      turn.stopInterrupted = true;
+      turn.suppressDelivery = true;
+      console.log(`[Codex] Прерываю активный turn ${turn.id} и жду сохранения истории…`);
+      return appServer.request("turn/interrupt", { threadId: turn.threadId, turnId: turn.id });
+    }));
     await waitForIdle(20000);
   } catch (error) {
     console.warn(`[shutdown] Не удалось штатно завершить turn: ${formatError(error)}`);
@@ -761,20 +774,23 @@ async function dispatchScheduledWake({ kind, id, prompt }) {
  * разговор. Он остаётся тем же, а после сжатия Codex берёт новые уже сам (исполнением, 0.166).
  * Не дописались — уйдут с первым сообщением: работать молча по старой роли агент не должен.
  */
-async function applyInstructions() {
-  if (state.instructionsFingerprint === instructionsFingerprint) return;
+async function applyInstructions(slot) {
+  const record = slot.record;
+  if (record.instructionsFingerprint === instructionsFingerprint) return;
   const text = translator("ru")("codex.instructions.updated", { text: developerInstructions });
   try {
-    await appServer.request("thread/inject_items", { threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }] });
+    await appServer.request("thread/inject_items", { threadId: slot.threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }] });
     console.log("[Codex] Указания агента изменились: новые дописаны в тот же разговор");
   } catch (error) {
     console.warn(`[Codex] Новые указания уйдут с первым сообщением: ${formatError(error)}`);
-    state.carryOver = [text, state.carryOver].filter(Boolean).join("\n\n");
+    record.carryOver = [text, record.carryOver].filter(Boolean).join("\n\n");
   }
-  state.instructionsFingerprint = instructionsFingerprint;
+  record.instructionsFingerprint = instructionsFingerprint;
 }
 
-async function initializeCodexThread() {
+/** Поток слота: прежний (resume), ветка после обрыва (fork) или новый (start). */
+async function initializeCodexThread(slot) {
+  const record = slot.record;
   // Профиль изоляции и sandbox взаимоисключающие (схема app-server): с профилем
   // песочницу задаёт он, без него — прежний режим из реестра/agent.json.
   const common = {
@@ -788,51 +804,51 @@ async function initializeCodexThread() {
 
   // Новый поток вместо прежнего (кроме /new): переписку переносим в него (thread-carryover.mjs).
   let carryFrom = null;
-  if (state.threadId && state.activeTurnId) {
-    console.warn(`[Codex] Предыдущий процесс оборвался во время turn ${state.activeTurnId}.`);
-    if (state.lastCompletedTurnId) {
+  if (record.threadId && record.activeTurnId) {
+    console.warn(`[Codex] Предыдущий процесс оборвался во время turn ${record.activeTurnId}.`);
+    if (record.lastCompletedTurnId) {
       try {
         const recovered = await appServer.request("thread/fork", {
-          threadId: state.threadId,
-          lastTurnId: state.lastCompletedTurnId,
+          threadId: record.threadId,
+          lastTurnId: record.lastCompletedTurnId,
           ...common,
         });
-        state.previousThreadId = state.threadId;
-        threadId = recovered.thread.id;
-        state.threadId = threadId;
-        state.activeTurnId = null;
+        record.previousThreadId = record.threadId;
+        slot.threadId = recovered.thread.id;
+        record.threadId = slot.threadId;
+        record.activeTurnId = null;
         // Ветка обрезана по последнему целому ходу: указания, дописанные после него, в неё не
         // попали. Дописать всегда — повтор безвреден, а старая роль нет.
-        state.instructionsFingerprint = null;
-        await applyInstructions();
-        await saveState();
-        console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${threadId}`);
+        record.instructionsFingerprint = null;
+        await applyInstructions(slot);
+        await slots.save(slot);
+        console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${slot.threadId}`);
         return;
       } catch (error) {
         console.warn(`[Codex] Не удалось создать безопасную ветку истории: ${formatError(error)}`);
       }
     }
-    state.previousThreadId = state.threadId;
-    carryFrom = state.threadId;
-    state.threadId = null;
-    state.activeTurnId = null;
+    record.previousThreadId = record.threadId;
+    carryFrom = record.threadId;
+    record.threadId = null;
+    record.activeTurnId = null;
   }
 
-  if (state.threadId) {
+  if (record.threadId) {
     try {
       const resumed = await appServer.request("thread/resume", {
-        threadId: state.threadId,
+        threadId: record.threadId,
         ...common,
       });
-      threadId = resumed.thread.id;
-      await applyInstructions();
-      await saveState();
-      console.log(`[Codex] Продолжен thread ${threadId}`);
+      slot.threadId = resumed.thread.id;
+      await applyInstructions(slot);
+      await slots.save(slot);
+      console.log(`[Codex] Продолжен thread ${slot.threadId}`);
       return;
     } catch (error) {
       console.warn(`[Codex] Не удалось продолжить прежний thread: ${formatError(error)}`);
-      state.previousThreadId = state.threadId;
-      carryFrom = state.threadId;
+      record.previousThreadId = record.threadId;
+      carryFrom = record.threadId;
     }
   }
 
@@ -840,17 +856,17 @@ async function initializeCodexThread() {
     ...common,
     serviceName: "telegram_codex_bridge",
   });
-  threadId = started.thread.id;
-  state.threadId = threadId;
-  state.initialized = true;
-  state.instructionsFingerprint = instructionsFingerprint;
+  slot.threadId = started.thread.id;
+  record.threadId = slot.threadId;
+  record.initialized = true;
+  record.instructionsFingerprint = instructionsFingerprint;
   if (carryFrom) {
     const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), carryFrom);
-    state.carryOver = carryOverText(entries);
-    if (state.carryOver) console.log(`[Codex] Переписка прежнего thread (${entries.length} реплик) уйдёт агенту с первым сообщением`);
+    record.carryOver = carryOverText(entries);
+    if (record.carryOver) console.log(`[Codex] Переписка прежнего thread (${entries.length} реплик) уйдёт агенту с первым сообщением`);
   }
-  await saveState();
-  console.log(`[Codex] Создан thread ${threadId}`);
+  await slots.save(slot);
+  console.log(`[Codex] Создан thread ${slot.threadId}`);
 }
 
 async function handleUpdate(update) {
@@ -874,13 +890,15 @@ async function handleUpdate(update) {
   await computerTools.ownerMessage?.();
 
   const text = (message.text ?? message.caption ?? "").trim();
+  const chatType = message.chat.type ?? "private";
+  const slot = slots.ensure(slotKeyFor(chatId, chatType));
   if (matchesCommand(text, "/status")) {
     await sendText(
       chatId,
       say("codex.status", {
-        model: localModel ? `${turnModel()} · ${tr(`codex.status.provider.${engineCaps.id}`)}` : turnModel(), effort: localModel ? "—" : effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: threadId,
+        model: localModel ? `${turnModel()} · ${tr(`codex.status.provider.${engineCaps.id}`)}` : turnModel(), effort: localModel ? "—" : effort, sandbox, approvals: approvalPolicy, queued: state.queuedInputs.length, thread: slot.threadId,
         network: tr(networkAccess || sandbox === "danger-full-access" ? "codex.status.network_on" : "codex.status.network_off"),
-        busy: tr(activeTurn ? "codex.status.busy" : "codex.status.idle"),
+        busy: tr(anyActiveTurn() ? "codex.status.busy" : "codex.status.idle"),
       }),
       message.message_id,
     );
@@ -897,23 +915,24 @@ async function handleUpdate(update) {
   }
 
   if (matchesCommand(text, "/new")) {
-    if (localModel && !activeTurn) {
+    if (localModel && !anyActiveTurn()) {
       try { await ensureLocalBackend(); } catch (error) {
         await sendText(chatId, errorForOwner(error), message.message_id);
         return;
       }
     }
-    if (activeTurn?.id) {
-      const interruptedTurn = activeTurn;
+    // /new — только своему слоту: ход другого слота идёт дальше.
+    if (slot.activeTurn?.id) {
+      const interruptedTurn = slot.activeTurn;
       interruptedTurn.suppressDelivery = true;
       try {
-        await appServer.request("turn/interrupt", { threadId, turnId: interruptedTurn.id });
-        await waitForIdle(10000);
+        await appServer.request("turn/interrupt", { threadId: interruptedTurn.threadId, turnId: interruptedTurn.id });
+        await waitForIdle(10000, slot);
         if (interruptedTurn.chatId !== chatId) {
           await sendText(interruptedTurn.chatId, say("codex.new.interrupted"), interruptedTurn.replyTo).catch(() => {});
         }
       } catch (error) {
-        if (activeTurn === interruptedTurn) interruptedTurn.suppressDelivery = false;
+        if (slot.activeTurn === interruptedTurn) interruptedTurn.suppressDelivery = false;
         await sendText(
           chatId,
           say("codex.new.failed", { error: safeErrorForTelegram(error) }),
@@ -923,12 +942,12 @@ async function handleUpdate(update) {
       }
     }
     await waitForFinalizations();
-    state.threadId = null;
-    state.initialized = false;
-    state.activeTurnId = null;
-    state.lastCompletedTurnId = null;
-    state.carryOver = null;
-    await initializeCodexThread();
+    slot.record.threadId = null;
+    slot.record.initialized = false;
+    slot.record.activeTurnId = null;
+    slot.record.lastCompletedTurnId = null;
+    slot.record.carryOver = null;
+    await initializeCodexThread(slot);
     await sendText(chatId, say("codex.new.done"), message.message_id);
     return;
   }
@@ -954,7 +973,7 @@ async function handleUpdate(update) {
   console.log(`\n[Telegram → Codex] #${message.message_id}: ${preview || "[вложение]"}`);
 
   submitChain = submitChain
-    .then(() => acceptInput(chatId, message.message_id, input))
+    .then(() => acceptInput(chatId, message.message_id, input, { chatType }))
     .catch((error) => reportSubmitFailure(chatId, message.message_id, error));
   await submitChain;
 }
@@ -968,10 +987,11 @@ async function reportSubmitFailure(chatId, messageId, error) {
 }
 
 /** Передать сообщение агенту сейчас или поставить в очередь (input-queue.mjs). */
-async function acceptInput(chatId, messageId, input, { scheduled = false } = {}) {
-  if (!inputQueue.mustWait(chatId) && (await submitToCodex(chatId, messageId, input)) !== false) return;
-  const foreign = activeTurn !== null && activeTurn.chatId !== chatId;
-  await inputQueue.add({ chatId, messageId, input, scheduled });
+async function acceptInput(chatId, messageId, input, { scheduled = false, chatType = "private" } = {}) {
+  const slot = slots.ensure(slotKeyFor(chatId, chatType));
+  if (!inputQueue.mustWait(chatId, slot.key) && (await submitToCodex(slot, chatId, messageId, input)) !== false) return;
+  const foreign = slot.activeTurn !== null && slot.activeTurn.chatId !== chatId;
+  await inputQueue.add({ chatId, chatType, messageId, input, scheduled });
   console.log(`[очередь] Сообщение #${messageId} ждёт своего хода`);
   if (foreign && !scheduled) {
     await sendText(chatId, say("codex.busy_other_chat"), messageId).catch(() => {});
@@ -980,14 +1000,14 @@ async function acceptInput(chatId, messageId, input, { scheduled = false } = {})
 }
 
 /** false — идущий ход только что закончился, сообщение не передано: ему нужен следующий. */
-async function submitToCodex(chatId, messageId, input) {
+async function submitToCodex(slot, chatId, messageId, input) {
   refreshUsageMirror();
-  // Пока идёт запрос, ход может завершиться и activeTurn — смениться.
-  const turn = activeTurn;
+  // Пока идёт запрос, ход может завершиться и ход слота — смениться.
+  const turn = slot.activeTurn;
   if (turn?.id) {
     try {
       await appServer.request("turn/steer", {
-        threadId,
+        threadId: turn.threadId,
         expectedTurnId: turn.id,
         clientUserMessageId: `telegram-${messageId}`,
         input,
@@ -998,7 +1018,7 @@ async function submitToCodex(chatId, messageId, input) {
       return;
     } catch (error) {
       if (!/active|in-flight|expected|turn/i.test(formatError(error))) throw error;
-      // activeTurn не сбрасывается: turn/completed ещё придёт, и без него готовый ответ
+      // Ход слота не сбрасывается: turn/completed ещё придёт, и без него готовый ответ
       // этого хода никому не ушёл бы. Очередь продолжит после него.
       console.warn(`[steer] Активный ход уже завершился; сообщение подождёт следующего: ${formatError(error)}`);
       return false;
@@ -1007,7 +1027,7 @@ async function submitToCodex(chatId, messageId, input) {
 
   // Агент на локальной модели: шлюз жив и app-server смотрит в него (перезапуск — только
   // здесь, между ходами); классом хода шлюз ставит личку первой в очередь модели.
-  // Пока готовим шлюз (ожидания ниже), activeTurn ещё пуст: второе сообщение не должно
+  // Пока готовим шлюз (ожидания ниже), ход слота ещё пуст: второе сообщение не должно
   // начать параллельный ход и второй перезапуск app-server — оно ждёт в очереди.
   if (localModel) {
     if (localPreparing) return false;
@@ -1026,7 +1046,8 @@ async function submitToCodex(chatId, messageId, input) {
 
   const context = {
     id: null,
-    threadId,
+    threadId: slot.threadId,
+    slotKey: slot.key,
     chatId,
     replyTo: messageId,
     messageIds: [messageId],
@@ -1052,14 +1073,14 @@ async function submitToCodex(chatId, messageId, input) {
       telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
     }, 4000),
   };
-  activeTurn = context;
+  slot.activeTurn = context;
 
   try {
     // Перенесённая переписка — перед первым сообщением нового потока (не в turn/steer:
     // туда она попала бы посреди хода).
-    const carried = state.carryOver;
+    const carried = slot.record.carryOver;
     const response = await appServer.request("turn/start", {
-      threadId,
+      threadId: slot.threadId,
       clientUserMessageId: `telegram-${messageId}`,
       input: carried ? [textInput(carried), ...input] : input,
       cwd: workspace,
@@ -1076,20 +1097,23 @@ async function submitToCodex(chatId, messageId, input) {
       context.limitTimer = setTimeout(() => applyLimit(context, context.limits.timedOut()), seconds * 1000);
       context.limitTimer.unref?.();
     }
-    state.activeTurnId = context.id;
-    if (carried && state.carryOver === carried) state.carryOver = null;
-    await saveState();
+    slot.record.activeTurnId = context.id;
+    if (carried && slot.record.carryOver === carried) slot.record.carryOver = null;
+    await slots.save(slot);
     console.log(`[turn] Начат ${context.id}`);
   } catch (error) {
     clearInterval(context.typingTimer);
     clearTimeout(context.limitTimer);
-    if (activeTurn === context) activeTurn = null;
+    if (slot.activeTurn === context) slot.activeTurn = null;
     throw error;
   }
 }
 
 function handleCodexNotification(message) {
   const { method, params } = message;
+  // Уведомление хода — своему слоту по params.threadId (у служебных номера потока нет).
+  const slot = slots.slotFor(params?.threadId);
+  const activeTurn = slot?.activeTurn ?? null;
 
   if (method === "turn/started") {
     if (activeTurn && !activeTurn.id) activeTurn.id = params.turn.id;
@@ -1138,7 +1162,7 @@ function handleCodexNotification(message) {
 
   if (method === "item/completed") {
     endConsoleStream(params.item.id);
-    handleCompletedItem(params.item);
+    handleCompletedItem(params.item, activeTurn);
     return;
   }
 
@@ -1146,9 +1170,11 @@ function handleCodexNotification(message) {
     endConsoleStream();
     const context = activeTurn;
     if (!context || context.id !== params.turn.id) return;
-    activeTurn = null;
-    state.activeTurnId = null;
-    state.lastCompletedTurnId = params.turn.id;
+    slot.activeTurn = null;
+    slot.record.activeTurnId = null;
+    slot.record.lastCompletedTurnId = params.turn.id;
+    // Общий слот записывается с состоянием моста ниже, слот чата — своим файлом.
+    if (slot.key !== SHARED_SLOT) void slots.save(slot).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
     state.finalizingTurnIds = [...new Set([...state.finalizingTurnIds, params.turn.id])];
     // Ход прошёл — значит авторизация рабочая. Признак снимаем здесь, по ФАКТУ успеха,
     // а не по перезапуску моста: перезапуск разлогин не чинит и снимать метку не вправе.
@@ -1174,7 +1200,7 @@ function handleCodexNotification(message) {
   }
 }
 
-function handleCompletedItem(item) {
+function handleCompletedItem(item, activeTurn) {
   // Codex (с 0.172) может пометить ответ: показать, скрыть или заблокировать. Показываем
   // без пометки или с явным "show"; незнакомый режим — тоже «скрыт». Текст и файлы такого
   // ответа не уходят ни в Telegram, ни в журнал.
@@ -1827,7 +1853,8 @@ class AppServerClient {
 
 /** Вызов инструмента панели моделью. → { success, text }; исключений нет. */
 async function runPanelTool(name, args, { threadId: callThread } = {}) {
-  const context = activeTurn;
+  // Ход того слота, чей поток зовёт инструмент (_meta.threadId).
+  const context = slots.slotFor(callThread)?.activeTurn ?? null;
   const params = { arguments: args ?? {}, threadId: callThread };
   try {
     if (!panelTools.some((tool) => tool.name === name)) throw new Error(`инструмента ${name ?? "unknown"} у моста Telegram нет`);
@@ -2036,6 +2063,8 @@ async function loadState() {
         typeof parsed.instructionsFingerprint === "string" ? parsed.instructionsFingerprint : null,
       computerStopped: parsed.computerStopped === true,
       carryOver: typeof parsed.carryOver === "string" && parsed.carryOver ? parsed.carryOver : null,
+      // Общий поток, отложенный на время «сессии на чат» (chat-slots.mjs, switchMode).
+      shared: parsed.shared && typeof parsed.shared === "object" ? parseThreadRecord(parsed.shared) : null,
       // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
       authFailure: parsed.authFailure && typeof parsed.authFailure === "object" ? parsed.authFailure : null,
       // Лимит подписки — тоже: {at, until, message}; снимается успешным ходом или сроком.
@@ -2064,6 +2093,7 @@ async function loadState() {
       instructionsFingerprint: null,
       computerStopped: false,
       carryOver: null,
+      shared: null,
       authFailure: null,
       usageLimit: null,
       finalizingTurnIds: [],
@@ -2117,7 +2147,7 @@ function printBanner(username) {
   console.log(` Telegram: @${username}`);
   console.log(` Модель:   ${model}; рассуждение: ${effort}`);
   console.log(` Проект:   ${workspace}`);
-  console.log(` Thread:   ${threadId}`);
+  console.log(` Thread:   ${slots.get(SHARED_SLOT)?.threadId ?? "—"}`);
   console.log(` Доступ:   ${sandbox}; сеть ${networkAccess || sandbox === "danger-full-access" ? "включена" : "выключена"}; approvals ${approvalPolicy}`);
   console.log(" Режим:    поток событий + steering новых сообщений");
   console.log(" Команды:  /status, /new, /help");
@@ -2137,11 +2167,13 @@ function buildSandboxPolicy() {
   };
 }
 
-async function waitForIdle(timeoutMs = null) {
+/** Ждать конца ходов: всех слотов или только слота only. */
+async function waitForIdle(timeoutMs = null, only = null) {
   const started = Date.now();
-  while (activeTurn && (timeoutMs === null || Date.now() - started < timeoutMs)) await delay(100);
-  if (activeTurn && timeoutMs !== null) {
-    throw new Error(`turn ${activeTurn.id || "unknown"} не завершился за ${timeoutMs} мс`);
+  const busy = () => (only ? (only.activeTurn ? [only] : []) : slots.active());
+  while (busy().length && (timeoutMs === null || Date.now() - started < timeoutMs)) await delay(100);
+  if (busy().length && timeoutMs !== null) {
+    throw new Error(`turn ${busy()[0].activeTurn.id || "unknown"} не завершился за ${timeoutMs} мс`);
   }
 }
 

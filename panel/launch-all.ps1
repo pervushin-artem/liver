@@ -533,7 +533,7 @@ function Get-ClaudeAgentInfo([string]$Dir) {
     if ($routerSession) {
         # Канал держит роутер; живым он считается, только если сам пишет свой статус.
         $primary = $routerSession
-        $routerStatus = Read-ChatRouterStatus $Dir ([int]$routerSession.Process.ProcessId)
+        $routerStatus = Read-ChatRouterStatus $Dir ([int]$routerSession.Process.ProcessId) (Get-EngineInfo 'claude')
         $channelAlive = [bool]$routerStatus
     }
     elseif ($sessions.Count -gt 0) {
@@ -572,8 +572,8 @@ function Get-ClaudeAgentInfo([string]$Dir) {
 # Статус роутера чатов (claude-router/router.mjs пишет router\status.json при изменении и не
 # реже раза в 10 с). Принимается, только если его записал ЭТОТ процесс и недавно: статус
 # мёртвого или зависшего роутера выдавал бы чаты за живые.
-function Read-ChatRouterStatus([string]$Dir, [int]$ProcessId) {
-    $path = Join-Path $Dir 'router\status.json'
+function Read-ChatRouterStatus([string]$Dir, [int]$ProcessId, $Engine = $null) {
+    $path = Get-EngineRouterStatusPath $Dir $Engine
     if (-not [IO.File]::Exists($path)) { return $null }
     try { $status = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
     if ([int]$status.pid -ne $ProcessId) { return $null }
@@ -2161,7 +2161,7 @@ function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) {
 function Send-ChatControl($Row, [string]$ChatKey, [string]$Action, [string]$What) {
     if (-not (Get-RowEngine $Row).perChat) { return (New-PanelActionResult $false (Get-PanelText 'ps.chat.claude_only')) }
     if ($ChatKey -notmatch '^(dm|grp)-\d{1,20}$') { return (New-PanelActionResult $false (Get-PanelText 'ps.chat.bad_key' @{ chat = $ChatKey })) }
-    $chatDir = Join-Path (Join-Path $Row.Dir 'chats') $ChatKey
+    $chatDir = Join-Path (Get-EngineChatsDir $Row.Dir (Get-RowEngine $Row)) $ChatKey
     if (-not (Test-Path -LiteralPath $chatDir)) { return (New-PanelActionResult $false (Get-PanelText 'ps.chat.no_chat' @{ bot = $Row.Бот; chat = $ChatKey })) }
     $controlDir = Join-Path $chatDir 'control'
     New-Item -ItemType Directory -Force -Path $controlDir | Out-Null

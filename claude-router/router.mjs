@@ -27,9 +27,10 @@ import { isPathInside, snapshotOutboundFile, fixedRoot } from "../codex-bridge/o
 import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { APPROVED_ACCESS, APPROVED_CHATS, readApproved } from "../console-core/approved-access.mjs";
 import {
-  addressMessage, chatAllowed, chatIdOfKey, chatKeyOf, nameAliases, chunkText, dmCommandGate, gateMessage, isChatKey, normalizeAccess, staticSnapshot,
+  chatAllowed, chatIdOfKey, chatKeyOf, chunkText, dmCommandGate, gateMessage, isChatKey, normalizeAccess, staticSnapshot,
 } from "../console-core/telegram-gate.mjs";
 import { describeMessage, guardTag } from "../console-core/telegram-content.mjs";
+import { createGroupAddressing } from "../console-core/group-addressing.mjs";
 import { pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 import { chatRouterEndpoint } from "../console-core/platform/endpoint.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
@@ -166,26 +167,6 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   const me = await tg.call("getMe");
   const botUsername = me.username ?? "";
-  // Обращение по имени и продолжение разговора (docs/ЧАТЫ.md, «Адресат»): свои имена —
-  // имя бота в Telegram и имя агента в панели; имена других ботов роутер узнаёт из их
-  // сообщений в группе. Последний говоривший бот — по каждой группе отдельно.
-  const myAliases = nameAliases(me.first_name, spec.displayName);
-  const otherBots = new Map(); // ключ группы → Map(username → псевдонимы)
-  const lastBot = new Map();   // ключ группы → { bot, at }
-  const continuationMs = Math.max(0, Number(chatRouting.continuationMinutes ?? 5)) * 60_000;
-  const noteBot = (key, from, atMs) => {
-    if (!from?.is_bot || !from.username) return;
-    const name = String(from.username).toLowerCase();
-    if (name !== botUsername.toLowerCase()) {
-      if (!otherBots.has(key)) otherBots.set(key, new Map());
-      otherBots.get(key).set(name, nameAliases(from.first_name));
-    }
-    if (atMs) lastBot.set(key, { bot: name, at: atMs });
-  };
-  const recentBotOf = (key, nowMs) => {
-    const last = lastBot.get(key);
-    return last && continuationMs > 0 && nowMs - last.at <= continuationMs ? last.bot : null;
-  };
   log(`опрос как @${botUsername}, владелец ${ownerId ? "задан" : "не задан (все чаты ограничены)"}`);
 
   const chats = new Map(); // key → живое состояние
@@ -229,6 +210,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   };
 
   const loop = createLoopGuard({ store, config: chatRouting.botLoop, ownerKey, log, onPause: (key) => writeStatus() });
+  // Обращение по имени, продолжение разговора, «первый откликнувшийся» и сторож петли
+  // (console-core/group-addressing.mjs, docs/ЧАТЫ.md, «Адресат»): свои имена — имя бота в
+  // Telegram и имя агента в панели; имена других ботов узнаются из их сообщений в группе.
+  const addressing = createGroupAddressing({
+    botUsername, names: [me.first_name, spec.displayName], continuationMinutes: chatRouting.continuationMinutes ?? 5, consoleHome, agentId, loop,
+  });
   // Вопросы о разрешении — на языке панели в момент вопроса (его можно сменить на ходу).
   const panelT = (key, params) => translator(readLanguage(env) ?? FALLBACK)(key, params);
   // Свой текст роутера человеку (не слова сессии) — с пометкой «⚙️ Панель:» (console-core/service-text.mjs).
@@ -455,7 +442,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
             const r = await tg.upload(photo ? "sendPhoto" : "sendDocument", photo ? "photo" : "document", chat.chatId, snap, extra);
             sent.push(r.message_id);
           }
-          if (chat.kind === "grp" && sent.length) lastBot.set(key, { bot: botUsername.toLowerCase(), at: Date.now() });
+          if (chat.kind === "grp" && sent.length) addressing.noteOwnReply(key);
           if (sent.length) store.appendHistory(key, { id: String(sent[0]), ts: new Date().toISOString(), user: `@${botUsername} (ты)`, text: (text || `[файлы: ${snapshots.map((x) => x.fileName).join(", ")}]`).slice(0, 600) });
         } finally {
           if (sent.length) { store.addOwned(key, { messages: sent }); c.turnDelivered = true; }
@@ -479,7 +466,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         const r = await tg.call("sendPoll", { chat_id: chat.chatId, ...poll });
         store.addOwned(key, { messages: [r.message_id] });
         c.turnDelivered = true;
-        if (chat.kind === "grp") lastBot.set(key, { bot: botUsername.toLowerCase(), at: Date.now() });
+        if (chat.kind === "grp") addressing.noteOwnReply(key);
         store.appendHistory(key, { id: String(r.message_id), ts: new Date().toISOString(), user: `@${botUsername} (ты)`, text: `[опрос] ${poll.question}`.slice(0, 600) });
         return { text: pollSentText(r.message_id) };
       }
@@ -992,17 +979,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     // может только на адресованное ей: остальное ложится в очередь как контекст, хода не
     // начинает, и номер такого сообщения в «свои» не попадает (reply_to/react отвергнут).
     const policy = chatRouting.groups?.[String(message.chat.id)]?.unaddressed ?? chatRouting.unaddressed ?? "all";
-    const atMs = (message.date ?? 0) * 1000 || Date.now();
-    if (message.reply_to_message?.from) noteBot(key, message.reply_to_message.from, 0);
-    const names = { me: myAliases, others: Object.fromEntries(otherBots.get(key) ?? []) };
-    const addr = addressMessage(message, botUsername, { mentionPatterns: access.mentionPatterns ?? [], unaddressed: policy, names, recentBot: message.from?.is_bot ? null : recentBotOf(key, atMs) });
-    if (message.from?.is_bot) noteBot(key, message.from, atMs);
-    let answerable = addr.answerable;
-    if (answerable && addr.needsClaim && !claimFirst(message.chat.id, message.message_id)) answerable = false;
-    const fromBot = message.from?.is_bot === true;
-    if (answerable && !loop.admit(key, { fromBot })) answerable = false;
-    // Человек в чате — конец переписки ботов без человека, даже если писал он не этому боту.
-    else if (!answerable && !fromBot) loop.admit(key, { fromBot: false });
+    const { addr, answerable, fromBot } = addressing.address(key, message, { mentionPatterns: access.mentionPatterns ?? [], unaddressed: policy });
     if (!answerable) log(`чат ${key}: сообщение ${message.message_id} — только контекст (${addr.reason})`);
     const reactions = chatLog.received(message);
     labels.set(key, message.chat.title || message.from?.username || "");
@@ -1067,20 +1044,6 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         rmSync(file, { force: true });
         restored.delete(file);
       } catch { /* чат ещё сломан или файл занят — в следующий раз */ }
-    }
-  }
-
-  // «Первый откликнувшийся»: сообщение без адресата берёт тот роутер машины, кто первым
-  // создал отметку (O_EXCL). Отметки общие для всех агентов консоли и живут сутки.
-  const claimsDir = join(consoleHome, "runtime", "chat-claims");
-  function claimFirst(chatId, messageId) {
-    mkdirSync(claimsDir, { recursive: true });
-    const file = join(claimsDir, `${String(chatId).replace(/^-/, "")}-${Number(messageId)}.claim`);
-    try { writeFileSync(file, agentId, { flag: "wx" }); return true; }
-    catch (e) {
-      if (e.code !== "EEXIST") return true;
-      // Своя отметка — это повторный разбор того же сообщения, а не чужой ответ.
-      try { return readFileSync(file, "utf8") === agentId; } catch { return false; }
     }
   }
 

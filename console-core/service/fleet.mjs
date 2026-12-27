@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseAgentKey } from "../agent-status.mjs";
 import { hasCodexToken, readCodexToken } from "../codex-token.mjs";
 import { loadConfig } from "../config.mjs";
-import { engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent } from "../engines.mjs";
+import { chatsDirOf, engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent, routerDirOf, routerStatusPath } from "../engines.mjs";
 import { hasBotToken, readBotToken } from "../envfile.mjs";
 import { stripBom } from "../fsutil.mjs";
 import { accessStatus } from "../guard.mjs";
@@ -35,6 +35,8 @@ function hasConsoles(now = Date.now()) {
 /** Ведущий строки флота: claude | codex (по таблице движков) или secretary. Чтение файлов
  *  состояния — по ведущему: у агента под мостом Codex они в state, у Claude — свои. */
 export const harnessOf = (agent) => knownEngine(agent?.kind)?.harness ?? String(agent?.kind ?? "");
+/** Движок агента флота для путей (engines.mjs); не движок (секретарь) — движок по умолчанию. */
+export const pathEngineOf = (agent) => knownEngine(agent?.kind)?.id;
 
 function readJson(file) {
   try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch { return null; }
@@ -145,9 +147,9 @@ export function pendingWork(agent, { env = process.env, now = Date.now() } = {})
       const crons = (schedule?.crons ?? []).filter((c) => !(Date.parse(c.expiresAt) <= now)).map((c) => c.nextRunAt);
       return [...crons, ...(schedule?.wakeups ?? []).map((w) => w.runAt)].some((at) => Date.parse(at) - CODEX_LEAD_MS <= now);
     }
-    if (namesIn(join(agent.stateDir, "router", "unsaved")).some((name) => name.endsWith(".json"))) return true;
+    if (namesIn(join(routerDirOf(agent.stateDir, pathEngineOf(agent)), "unsaved")).some((name) => name.endsWith(".json"))) return true;
     if (readInbox(agent.name, env).length) return true;
-    const chats = join(agent.stateDir, "chats");
+    const chats = chatsDirOf(agent.stateDir, pathEngineOf(agent));
     return namesIn(chats).some((chat) => {
       const queue = join(chats, chat, "queue");
       // Контекст группы хода не начинает: ради него не будят.
@@ -163,7 +165,7 @@ export function pendingWork(agent, { env = process.env, now = Date.now() } = {})
  */
 export function claimedPid(agent) {
   let pid = null;
-  if (harnessOf(agent) === "claude") pid = readJson(join(agent.stateDir, agent.shared ? "shared" : "router", "status.json"))?.pid;
+  if (harnessOf(agent) === "claude") pid = readJson(agent.shared ? join(agent.stateDir, "shared", "status.json") : routerStatusPath(agent.stateDir, pathEngineOf(agent)))?.pid;
   else {
     try { pid = Number(readFileSync(join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "", "bridge.pid"), "utf8").trim()); } catch { pid = null; }
   }
@@ -189,7 +191,7 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
       limit: state === "limit" ? { until: limitUntil(status.limit, now), engine: "claude" } : null };
   }
   if (harnessOf(agent) === "claude") {
-    const status = readJson(join(agent.stateDir, "router", "status.json"));
+    const status = readJson(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
     // Чужой или старый файл остался от прошлого запуска.
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     const chats = Array.isArray(status.chats) ? status.chats : [];

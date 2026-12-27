@@ -66,11 +66,12 @@ test("текст для агента: причина, конец перепис�
 test("мост: перенос при потере потока, перед первым сообщением нового потока; /new — без переноса", () => {
   const bridge = readFileSync(join(root, "codex-bridge", "bridge.mjs"), "utf8").replaceAll("\r\n", "\n");
   const init = bridge.slice(bridge.indexOf("async function initializeCodexThread"), bridge.indexOf("async function handleUpdate"));
-  assert.equal(init.match(/carryFrom = state\.threadId;/g)?.length, 2, "оборванный ход без ветки и неудачное продолжение");
-  assert.match(init, /readPreviousDialogue\([^]*state\.carryOver = carryOverText/);
+  // Поток — у слота чата (codex-bridge/chat-slots.mjs): у общего слота record — сам state.json.
+  assert.equal(init.match(/carryFrom = record\.threadId;/g)?.length, 2, "оборванный ход без ветки и неудачное продолжение");
+  assert.match(init, /readPreviousDialogue\([^]*record\.carryOver = carryOverText/);
   assert.match(bridge, /input: carried \? \[textInput\(carried\), \.\.\.input\] : input/);
-  assert.match(bridge, /if \(carried && state\.carryOver === carried\) state\.carryOver = null;/);
-  const newCommand = bridge.slice(bridge.indexOf('matchesCommand(text, "/new")'), bridge.indexOf("await initializeCodexThread();", bridge.indexOf('matchesCommand(text, "/new")')));
-  assert.match(newCommand, /state\.threadId = null;[^]*state\.carryOver = null;/);
+  assert.match(bridge, /if \(carried && slot\.record\.carryOver === carried\) slot\.record\.carryOver = null;/);
+  const newCommand = bridge.slice(bridge.indexOf('matchesCommand(text, "/new")'), bridge.indexOf("await initializeCodexThread(slot);", bridge.indexOf('matchesCommand(text, "/new")')));
+  assert.match(newCommand, /slot\.record\.threadId = null;[^]*slot\.record\.carryOver = null;/);
   assert.match(bridge, /carryOver: typeof parsed\.carryOver === "string"/, "переживает перезапуск моста");
 });

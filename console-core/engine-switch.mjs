@@ -25,7 +25,7 @@ import { windowsProgram } from "./platform/exec-search.mjs";
 import { pathToFileURL } from "node:url";
 
 import { defaultModelFor, loadConfig, modelIssue, normalizeConfig, saveConfig } from "./config.mjs";
-import { engineOf, engineOfAgent, guardKindOf, knownEngine } from "./engines.mjs";
+import { engineOf, engineOfAgent, guardKindOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { checkAccessForEngine, readAccess } from "./access.mjs";
 import { codexTokenPath, hasCodexToken, openCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { envPath, readBotToken, writeBotToken } from "./envfile.mjs";
@@ -63,10 +63,11 @@ export function agentAlive(stateDir, engine = "claude") {
     try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
   };
   const caps = engineOf(engine);
-  // Режим «сессия на чат»: канал держит роутер чатов, его pid — в router\status.json.
-  if (caps.perChat && existsSync(join(stateDir, "router", "status.json"))) {
+  // Режим «сессия на чат»: канал держит роутер чатов, его pid — в status.json роутера.
+  const routerStatus = routerStatusPath(stateDir, caps.id);
+  if (caps.perChat && existsSync(routerStatus)) {
     try {
-      const pid = Number(JSON.parse(readFileSync(join(stateDir, "router", "status.json"), "utf8")).pid);
+      const pid = Number(JSON.parse(readFileSync(routerStatus, "utf8")).pid);
       if (Number.isInteger(pid) && pid > 0) { process.kill(pid, 0); return true; }
     } catch (error) { if (error.code === "EPERM") return true; }
   }

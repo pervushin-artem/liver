@@ -78,7 +78,9 @@ let stopping = false;
 let shutdownPromise = null;
 let shutdownMode = null;
 let activeTurn = null;
-const threadId = "thread-under-test";
+// Слоты моста (codex-bridge/chat-slots.mjs) — один общий, его ход — activeTurn.
+const slots = { active: () => (activeTurn ? [{ key: "shared", activeTurn }] : []) };
+const anyActiveTurn = () => slots.active().length > 0;
 let scheduleTickEffect = async () => {};
 let waitForIdleEffect = async () => { activeTurn = null; };
 let lifecycleTransitionChain = Promise.resolve();
@@ -359,7 +361,7 @@ const newStart = source.indexOf('if (matchesCommand(text, "/new"))');
 const newEnd = source.indexOf("void telegram", newStart);
 const newBlock = source.slice(newStart, newEnd);
 check("/new дренирует finalization до сброса thread",
-  newBlock.indexOf("await waitForFinalizations()") < newBlock.indexOf("state.threadId = null"));
+  newBlock.indexOf("await waitForFinalizations()") < newBlock.indexOf("slot.record.threadId = null"));
 check("restart guard читает durable finalizingTurnIds", source.includes("finalizingTurnIds"));
 const dispatchStart = source.indexOf("async function dispatchTelegramUpdate");
 const dispatchEnd = source.indexOf("async function initializeCodexThread", dispatchStart);

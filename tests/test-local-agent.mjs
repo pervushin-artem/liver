@@ -426,5 +426,5 @@ test("мост: пока готовится шлюз, второе сообще�
   assert.ok(submit.indexOf("localPreparing = true") < submit.indexOf("await ensureLocalBackend()"));
   assert.match(submit, /finally \{\s*localPreparing = false;/);
   const ensure = src.slice(src.indexOf("async function ensureLocalBackend"), src.indexOf("async function ensureLocalBackend") + 3000);
-  assert.match(ensure, /await initializeCodexThread\(\);\s*\} catch \(error\) \{[\s\S]*?appServer = null; local\.port = null;/);
+  assert.match(ensure, /await initializeCodexThread\(slot\);\s*\} catch \(error\) \{[\s\S]*?appServer = null; local\.port = null;/);
 });

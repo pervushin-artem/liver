@@ -69,7 +69,7 @@ async function complete(items) {
     ${block("function handleCompletedItem", "function trackTurnFinalization")}
     ${block("function parseCodexResponse", "function matchesCommand")}
     export function run(items) {
-      for (const item of items) handleCompletedItem(item);
+      for (const item of items) handleCompletedItem(item, activeTurn);
       return { sent, logs, files: [...activeTurn.files], final: parseCodexResponse(activeTurn.finalText) };
     }
     // ${Math.random()}`;

@@ -170,7 +170,7 @@ test("мост: изоляция проверяется до первого хо
   const main = source.slice(source.indexOf("async function main()"), source.indexOf("async function checkIsolationOrStop"));
   const at = (needle) => main.indexOf(needle);
   assert.ok(at("await checkIsolationOrStop()") > at("await appServer.start()"), "проверка — на запущенном app-server");
-  assert.ok(at("await checkIsolationOrStop()") < at("await initializeCodexThread()"), "до создания thread");
+  assert.ok(at("await checkIsolationOrStop()") < at("await initializeCodexThread("), "до создания thread");
   assert.ok(at("await checkIsolationOrStop()") < at('telegram("getUpdates"'), "до приёма сообщений");
   const handle = source.slice(source.indexOf("async function handleUpdate"), source.indexOf("async function submitToCodex"));
   assert.match(handle, /if \(!accessGate\.allows\(senderId, message\.chat\.type\)\)/);
@@ -231,5 +231,5 @@ test("мост обновляет копию расхода перед кажд�
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
   const submit = source.slice(source.indexOf("async function submitToCodex"), source.indexOf("async function submitToCodex") + 200);
-  assert.match(submit, /^async function submitToCodex\(chatId, messageId, input\) \{\r?\n\s+refreshUsageMirror\(\);/);
+  assert.match(submit, /^async function submitToCodex\(slot, chatId, messageId, input\) \{\r?\n\s+refreshUsageMirror\(\);/);
 });

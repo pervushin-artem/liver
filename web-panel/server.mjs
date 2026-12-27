@@ -980,18 +980,18 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     // (console-core/chat-transcript.mjs). Ключ — только из списка чатов агента; after — байт,
     // до которого окно уже показало разговор.
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/chats$/, (_, [id]) => {
-      const { stateDir } = claudeChatAgent(id);
+      const { stateDir, engine } = claudeChatAgent(id);
       const t = panelTranslator(env);
-      return { chats: routerChats(stateDir, { ownerUserId: ownerUserIdOf() }).map((c) => ({ ...c, stateLabel: t.has(`state.${c.state}.label`) ? t(`state.${c.state}.label`) : c.state })) };
+      return { chats: routerChats(stateDir, { ownerUserId: ownerUserIdOf(), engine }).map((c) => ({ ...c, stateLabel: t.has(`state.${c.state}.label`) ? t(`state.${c.state}.label`) : c.state })) };
     }],
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/chats\/([^/]{1,80})\/transcript$/, (_, [id, key], __, url) => {
-      const { config, agent, stateDir } = claudeChatAgent(id);
-      if (!routerChats(stateDir).some((c) => c.key === key)) throw new HttpError(404, tr("server.no_chat"));
+      const { config, agent, stateDir, engine } = claudeChatAgent(id);
+      if (!routerChats(stateDir, { engine }).some((c) => c.key === key)) throw new HttpError(404, tr("server.no_chat"));
       const raw = url.searchParams.get("after");
       const after = raw !== null && /^\d{1,15}$/.test(raw) ? Number(raw) : null;
       const workDirs = [config.projects.find((p) => p.id === agent.project)?.workDir].filter(Boolean);
       const session = String(url.searchParams.get("session") ?? "").toLowerCase() || null;
-      return { key, ...chatTranscript({ stateDir, key, projectsRoot: claudeProjectsRoot(env), workDirs, after, session }) };
+      return { key, ...chatTranscript({ stateDir, engine, key, projectsRoot: claudeProjectsRoot(env), workDirs, after, session }) };
     }],
     // Лента «Что происходит» агента — только чтение (console-core/activity-feed.mjs): ходы,
     // шаги, сообщения, сбои. after — непрозрачный курсор прошлого ответа, chat — ключ чата.

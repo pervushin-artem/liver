@@ -33,6 +33,8 @@ function executeTelegramAlbumReply(args) {
 function sendAlbum() { throw new Error("sendAlbum должен вызываться только внутри effect"); }
 export function getAlbumCaptured() { return albumCaptured; }
 let activeTurn = { id: "turn-1", threadId: "thread-1", chatId: "chat-1" };
+// Слоты моста (codex-bridge/chat-slots.mjs): один общий слот с этим ходом.
+const slots = { slotFor: () => ({ key: "shared", activeTurn }) };
 let telegramReceiptStore = { kind: "durable-test-store" };
 let effect = async (args) => ({
   delivered: true,

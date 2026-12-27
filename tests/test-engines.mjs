@@ -18,7 +18,7 @@ import test from "node:test";
 
 import {
   DEFAULT_ENGINE, ENGINES, EngineError, ENGINE_FIELDS, ENGINE_TABLE, engineIdOf, engineOf, engineTableForPage, guardKindOf, guardKindsOf,
-  isEngine, knownEngine, perChatAgent,
+  chatsDirOf, isEngine, knownEngine, perChatAgent, routerStatusPath,
 } from "../console-core/engines.mjs";
 import {
   CODEX_EFFORTS, CODEX_FIELDS, DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL, ENGINES as CONFIG_ENGINES, addAgent, defaultModelFor,
@@ -252,6 +252,18 @@ test("веб-панель: агент с неизвестным движком �
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("пути роутера чатов и чатов: у Claude — прежние (в каталоге агента), у движков под мостом Codex — в state", () => {
+  const dir = join("agent-home");
+  assert.equal(routerStatusPath(dir, "claude"), join(dir, "router", "status.json"));
+  assert.equal(chatsDirOf(dir, "claude"), join(dir, "chats"));
+  assert.equal(chatsDirOf(dir, "claude", "dm-7"), join(dir, "chats", "dm-7"));
+  for (const id of ENGINES.filter((e) => ENGINE_TABLE[e].runtimeSubdir)) {
+    assert.equal(routerStatusPath(dir, id), join(dir, ENGINE_TABLE[id].runtimeSubdir, "router", "status.json"));
+    assert.equal(chatsDirOf(dir, id, "grp-5"), join(dir, ENGINE_TABLE[id].runtimeSubdir, "chats", "grp-5"));
+  }
+  assert.throws(() => routerStatusPath(dir, "nova"), /nova/);
+});
+
 // --- 4. PowerShell-зеркало и защита от новых сравнений ---------------------------------------
 
 test("PowerShell: panel/engines.ps1 отвечает той же таблицей, неизвестный движок — отказ", { skip: process.platform !== "win32" && "только Windows: PowerShell 5.1" }, () => {
@@ -284,6 +296,8 @@ $rows = @(
 )
 $out.rows = @($rows | ForEach-Object { $e = Get-RowEngine $_; if ($e) { [string]$e.id } else { '' } })
 $out.timers = @($rows | ForEach-Object { [bool](Test-RowSupportsTimers $_) })
+$out.routerStatus = @(Get-EngineIds | ForEach-Object { Get-EngineRouterStatusPath 'C:\\agent' (Get-EngineInfo $_) })
+$out.chatsDirs = @(Get-EngineIds | ForEach-Object { Get-EngineChatsDir 'C:\\agent' (Get-EngineInfo $_) })
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $out | ConvertTo-Json -Depth 6 -Compress
 `, "utf8");
@@ -309,6 +323,9 @@ $out | ConvertTo-Json -Depth 6 -Compress
     assert.match(out.stateDirError, /nova/, "каталог неизвестного движка — отказ, а не каталог Claude");
     assert.deepEqual(out.rows, ["codex", "claude", ""]);
     assert.deepEqual(out.timers, [true, true, false]);
+    // Роутер чатов и чаты — те же пути, что у Node (routerStatusPath, chatsDirOf).
+    assert.deepEqual(out.routerStatus, ENGINES.map((id) => routerStatusPath("C:\\agent", id)));
+    assert.deepEqual(out.chatsDirs, ENGINES.map((id) => chatsDirOf("C:\\agent", id)));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

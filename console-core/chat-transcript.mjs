@@ -12,6 +12,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rea
 import { join } from "node:path";
 
 import { isChatKey } from "./telegram-gate.mjs";
+import { chatsDirOf, routerStatusPath } from "./engines.mjs";
 import { claudeProjectKey } from "./isolation.mjs";
 import { stripBom } from "./fsutil.mjs";
 
@@ -34,14 +35,15 @@ const oneLine = (text, max) => clip(String(text ?? "").replace(/\s+/g, " "), max
  * Чаты агента: из status.json роутера и каталога chats (роутер остановлен — список тот же).
  * Личка владельца — первой, остальные — по последней активности. ownerUserId — id из 2FA:
  * им отмечается личка владельца, если работающий роутер ещё старый и поля owner не пишет.
+ * engine — движок агента: где лежат роутер и чаты (console-core/engines.mjs).
  */
-export function routerChats(stateDir, { ownerUserId = "" } = {}) {
-  const status = readJson(join(stateDir, "router", "status.json"));
+export function routerChats(stateDir, { ownerUserId = "", engine } = {}) {
+  const status = readJson(routerStatusPath(stateDir, engine));
   const byKey = new Map();
   for (const c of Array.isArray(status?.chats) ? status.chats : []) {
     if (isChatKey(c?.key)) byKey.set(c.key, c);
   }
-  const chatsDir = join(stateDir, "chats");
+  const chatsDir = chatsDirOf(stateDir, engine);
   if (existsSync(chatsDir)) {
     for (const name of readdirSync(chatsDir)) if (isChatKey(name) && !byKey.has(name)) byKey.set(name, { key: name, state: "sleeping" });
   }
@@ -60,13 +62,13 @@ export function routerChats(stateDir, { ownerUserId = "" } = {}) {
 }
 
 /** id сессии чата: chats/<ключ>/session.id, иначе — из status.json. */
-export function chatSessionId(stateDir, key) {
+export function chatSessionId(stateDir, key, { engine } = {}) {
   if (!isChatKey(key)) return null;
   try {
-    const id = readFileSync(join(stateDir, "chats", key, "session.id"), "utf8").trim();
+    const id = readFileSync(join(chatsDirOf(stateDir, engine, key), "session.id"), "utf8").trim();
     if (SESSION_ID.test(id)) return id.toLowerCase();
   } catch { /* нет файла — смотрим статус */ }
-  const status = readJson(join(stateDir, "router", "status.json"));
+  const status = readJson(routerStatusPath(stateDir, engine));
   const id = (Array.isArray(status?.chats) ? status.chats : []).find((c) => c?.key === key)?.sessionId;
   return SESSION_ID.test(String(id ?? "")) ? String(id).toLowerCase() : null;
 }
@@ -193,8 +195,8 @@ export function transcriptEntries(lines) {
  * available: false — у чата ещё нет сессии или её файла на этом компьютере. session — id
  * сессии, к которой относится after: чат начали заново — after чужого файла не действует.
  */
-export function chatTranscript({ stateDir, key, projectsRoot, workDirs = [], after = null, session = null, find = findSessionTranscript }) {
-  const sessionId = chatSessionId(stateDir, key);
+export function chatTranscript({ stateDir, engine, key, projectsRoot, workDirs = [], after = null, session = null, find = findSessionTranscript }) {
+  const sessionId = chatSessionId(stateDir, key, { engine });
   if (!sessionId) return { available: false, sessionId: null, cursor: 0, reset: true, entries: [] };
   const file = find(projectsRoot, sessionId, { workDirs });
   if (!file) return { available: false, sessionId, cursor: 0, reset: true, entries: [] };

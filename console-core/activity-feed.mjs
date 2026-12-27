@@ -467,9 +467,9 @@ export function agentActivitySources({ engine, stateDir, perChat = false, chat =
     if (rollout) sources.push(rolloutSource(rollout));
     sources.push(codexLogSource(join(stateDir, "launch.log")));
   } else if (perChat) {
-    const keys = chat ? [chat] : routerChats(stateDir).slice(0, MAX_CHAT_SESSIONS).map((c) => c.key);
+    const keys = chat ? [chat] : routerChats(stateDir, { engine }).slice(0, MAX_CHAT_SESSIONS).map((c) => c.key);
     for (const key of keys) {
-      const session = chatSessionId(stateDir, key);
+      const session = chatSessionId(stateDir, key, { engine });
       const file = session ? findSessionTranscript(projectsRoot, session, { workDirs }) : null;
       if (file) sources.push(transcriptSource(file, { fixedChat: key }));
     }

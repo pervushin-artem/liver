@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
-import { engineOf, isEngine } from "./engines.mjs";
+import { chatsDirOf, engineOf, isEngine } from "./engines.mjs";
 import { agentRoots, configPath, consoleHome, secretaryRoot, stateDirOf } from "./paths.mjs";
 
 const ID = /^[0-9a-f-]{16,64}$/i;
@@ -48,19 +48,19 @@ export async function claudeSessionIds(stateDir) {
     if (ID.test(id)) ids.add(id.toLowerCase());
   }
   let chats = [];
-  try { chats = await readdir(join(stateDir, "chats")); } catch { /* чатов нет */ }
+  try { chats = await readdir(chatsDirOf(stateDir, "claude")); } catch { /* чатов нет */ }
   for (const chat of chats) {
-    const id = await readText(join(stateDir, "chats", chat, "session.id"));
+    const id = await readText(join(chatsDirOf(stateDir, "claude", chat), "session.id"));
     if (ID.test(id)) ids.add(id.toLowerCase());
   }
   return ids;
 }
 
-/** Потоки Codex агента: нынешний и прежний. */
+/** Потоки Codex агента: нынешний и прежний, и общий, отложенный на время «сессии на чат» (state.shared). */
 export async function codexThreadIds(stateDir) {
   try {
     const state = JSON.parse(await readFile(join(stateDir, "state", "state.json"), "utf8"));
-    return new Set([state.threadId, state.previousThreadId].filter((id) => typeof id === "string" && ID.test(id)).map((id) => id.toLowerCase()));
+    return new Set([state.threadId, state.previousThreadId, state.shared?.threadId, state.shared?.previousThreadId].filter((id) => typeof id === "string" && ID.test(id)).map((id) => id.toLowerCase()));
   } catch { return new Set(); }
 }
 
