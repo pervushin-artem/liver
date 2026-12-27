@@ -36,6 +36,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { engineOf, isEngine } from "./engines.mjs";
 import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, messageOf as messageOfText, panelTranslator, translator } from "./i18n.mjs";
@@ -1031,9 +1032,12 @@ export function listGuardedAgents(env = process.env) {
   const registeredCodex = new Set();
   for (const agent of Array.isArray(registry?.agents) ? registry.agents : []) {
     if (!agent?.id) continue;
-    const engine = agent.engine ?? "claude";
-    if (engine === "claude") agents.push({ kind: "claude", id: String(agent.id) }, { kind: "claude-chats", id: String(agent.id) });
-    else if (engine === "codex") { agents.push({ kind: "codex-registry", id: String(agent.id) }); registeredCodex.add(String(agent.id)); }
+    // Виды сверки — по таблице движков: общий список и полномочия чатов, если движок их знает.
+    // Агента незнакомого движка не поднимет ни один лаунчер — сверять у него нечего.
+    if (!isEngine(agent.engine)) continue;
+    const caps = engineOf(agent.engine);
+    for (const kind of [caps.guardKind, caps.chatsGuardKind].filter(Boolean)) agents.push({ kind, id: String(agent.id) });
+    if (caps.guardKind === "codex-registry") registeredCodex.add(String(agent.id));
   }
   for (const [kind, root, name] of [["codex", codexChannelsRoot(env), "agent.json"], ["secretary", secretaryRoot(env), "secretary.json"]]) {
     if (!existsSync(root)) continue;

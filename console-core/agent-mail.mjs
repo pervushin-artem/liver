@@ -27,6 +27,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
+import { engineOf } from "./engines.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { timerCommand } from "./agent-session.mjs";
@@ -92,9 +93,10 @@ export function colleagueLine(a, t = translator("ru"), gap = "  ") {
 /** Текст, который увидит получатель. Всегда по-русски, как и задание таймера. */
 export function mailPrompt({ from, to, projectTitle, text, home, platform = process.platform }) {
   const t = translator("ru");
-  const rules = to.engine === "codex"
-    ? t("mail.agent_prompt.rules_codex", { id: from.id })
-    : t("mail.agent_prompt.rules", { command: timerCommand({ home, platform }), id: from.id });
+  // Ответ — командой таймеров панели там, где у движка она есть (timerCli), иначе инструментом моста.
+  const rules = engineOf(to.engine).timerCli
+    ? t("mail.agent_prompt.rules", { command: timerCommand({ home, platform }), id: from.id })
+    : t("mail.agent_prompt.rules_codex", { id: from.id });
   const head = from.project && from.project === to.project ? "mail.agent_prompt.head" : "mail.agent_prompt.head_other";
   return [t(head, { name: from.purpose, id: from.id, project: projectTitle }), "", text, "", rules].join("\n");
 }
@@ -129,7 +131,8 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   let status;
   if (where.state === "sleeping") { requestStart(to.id, env, now); status = "waking"; }
   else if (where.state === "offline") status = "offline";
-  else status = to.engine === "claude" ? "queued" : "delivered";
+  // Очередь ящика панели (timerInbox) — «в очереди», расписание моста — «передано».
+  else status = engineOf(to.engine).timerInbox ? "queued" : "delivered";
 
   mkdirSync(timersDir(env), { recursive: true });
   appendFileSync(mailLogFile(env), `${JSON.stringify({ at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text })}\n`);

@@ -11,6 +11,7 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 import { AGENT_STATES } from "../console-core/index.mjs";
+import { engineTableForPage } from "../console-core/engines.mjs";
 import { translator } from "../console-core/i18n.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,6 +24,8 @@ function loadDash() {
   runInNewContext(read("web-panel/public/dash.js"), sandbox, { filename: "dash.js" });
   // Подписи — из русского словаря (locales/ru): тем же переводчиком, что у страницы.
   sandbox.AgentDash.setTranslator(translator("ru"));
+  // Таблица движков — та же, что сервер отдаёт странице в /api/state (engineCaps).
+  sandbox.AgentDash.setEngines(engineTableForPage());
   return sandbox.AgentDash;
 }
 const dash = loadDash();

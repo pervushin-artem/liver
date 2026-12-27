@@ -23,6 +23,7 @@ const env = {
 };
 Object.assign(process.env, env); // и модулям, что берут окружение по умолчанию
 const load = (path) => import(pathToFileURL(join(repo, path)).href);
+const { engineIdOf, engineOfAgent } = await load("console-core/engines.mjs");
 const { startServer } = await load("web-panel/server.mjs");
 const { launchAuthorization } = await load("web-panel/auth.mjs");
 const { beginEnrollment, confirmEnrollment, snapshotAll } = await load("console-core/guard.mjs");
@@ -61,10 +62,10 @@ function writeConfig() {
 for (const dir of [env.AGENT_CONSOLE_HOME, ...projects.map((p) => p.workDir)]) mkdirSync(dir, { recursive: true });
 writeConfig();
 agents.forEach((a, i) => {
-  const dir = join(a.engine === "codex" ? env.AGENT_CONSOLE_CODEX_CHANNELS : env.AGENT_CONSOLE_CLAUDE_CHANNELS, a.id);
+  const dir = join(env[engineOfAgent(a).channelsEnv], a.id);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER], groups: {} }));
-  if (a.engine === "claude") writeFileSync(join(dir, ".env"), `TELEGRAM_BOT_TOKEN=${TOKEN(i)}\n`);
+  if (engineOfAgent(a).tokenStore === "env-file") writeFileSync(join(dir, ".env"), `TELEGRAM_BOT_TOKEN=${TOKEN(i)}\n`);
   // Панель смотрит только, что файл есть и похож на шифр; расшифровывать его здесь некому.
   else writeFileSync(join(dir, "token.dpapi"), "0123456789abcdef0123456789abcdef");
 });
@@ -83,7 +84,7 @@ function writeStatus() {
     version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: ago(240) }, writtenAt: new Date().toISOString(), sleepEnabled: true, notice: null,
     agents: agents.map((a) => {
       const [state, minutes] = states[a.id];
-      const kind = a.engine === "codex" ? "codex" : "claude";
+      const kind = engineIdOf(a);
       return {
         key: `${kind}:${a.id}`, kind, name: a.id, role: names[a.name], model: a.defaultModel ?? "gpt-6.2-sol", project: a.project, state, label: state,
         since: ago(minutes), sinceApprox: false, lastActivity: ago(minutes), pid: state === "sleeping" ? null : 4000 + agents.indexOf(a), memoryMb: state === "sleeping" ? 0 : 420,

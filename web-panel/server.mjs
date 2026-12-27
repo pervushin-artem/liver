@@ -44,6 +44,7 @@ import {
 import { createAccounts } from "../console-core/accounts.mjs";
 import { agentAlive, changeEngine, changeEngineText } from "../console-core/engine-switch.mjs";
 import { defaultModelFor } from "../console-core/config.mjs";
+import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
@@ -175,9 +176,9 @@ function currentModel(stateDir, fallback) {
   return CLAUDE_MODELS.some((m) => m.id === value) ? value : fallback;
 }
 
-/** Вид агента для сверки доступа (console-core/guard.mjs): у агента Codex реестра
- *  свой список — access.json его каталога. */
-function guardKind(engine) { return engine === "codex" ? "codex-registry" : "claude"; }
+/** Вид агента для сверки доступа (console-core/guard.mjs) — по таблице движков: у агента
+ *  Codex реестра свой список — access.json его каталога. */
+const guardKind = guardKindOf;
 
 /** Сверка с одобренным списком (console-core/guard.mjs) — для показа. */
 function guardSummary(env, agentId, engine = "claude") {
@@ -286,7 +287,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const project = agent && config.projects.find((p) => p.id === agent.project);
       // Агент Claude в режиме «сессия на чат»: в его консоли только строка роутера — печатать
       // туда нечего; ящик показывает её лишь по ссылке «Служебная консоль роутера».
-      const perChat = agent?.engine !== "codex" && agent?.chatRouting?.mode === "per-chat";
+      const perChat = Boolean(agent) && isEngine(agent.engine) && perChatAgent(agent);
       const view = perChat ? { ...item, perChat: true } : item;
       return project ? { ...view, project: project.id, projectName: project.name || project.id, projectOrder: order.get(project.id) } : view;
     });
@@ -310,16 +311,20 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   function state(session) {
     const config = loadOrEmpty();
     const { timers: allTimers, error: timersError } = timersOrError();
-    const agents = config.agents.map((agent) => {
+    // Агент незнакомого движка (реестр более новой версии) не показывается: этой версии нечем
+    // им управлять, а его каталог и доступ она не знает. Его действия отвергает findAgent.
+    const agents = config.agents.filter((agent) => isEngine(agent.engine)).map((agent) => {
       const stateDir = stateDirOf(agent, env);
-      const codex = agent.engine === "codex";
+      const caps = engineOf(agent.engine);
+      const codex = caps.harness === "codex";
       const own = allTimers.filter((t) => t.agent === agent.id);
       const active = own.filter((t) => t.enabled && t.lastResult?.status !== "finished").sort((a, b) => String(a.nextFireAt).localeCompare(String(b.nextFireAt)));
       return {
         key: `${agent.engine}:${agent.id}`, id: agent.id, engine: agent.engine, project: agent.project, purpose: agent.purpose, role: agent.role,
-        defaultModel: agent.defaultModel, model: codex ? agent.defaultModel : currentModel(stateDir, agent.defaultModel),
+        // Модель на ходу (model.txt) — у движка, который её так меняет; иначе — из реестра.
+        defaultModel: agent.defaultModel, model: caps.liveModelSwitch ? currentModel(stateDir, agent.defaultModel) : agent.defaultModel,
         enabled: agent.enabled,
-        tokenSet: codex ? hasCodexToken(stateDir, { env }) : hasBotToken(stateDir), alive: pluginAlive(stateDir, agent.engine), stateDir,
+        tokenSet: caps.tokenStore === "codex-token" ? hasCodexToken(stateDir, { env }) : hasBotToken(stateDir), alive: pluginAlive(stateDir, agent.engine), stateDir,
         access: accessSummary(stateDir, env, agent.id, agent.engine),
         ...(codex ? {
           effort: agent.effort, sandbox: agent.sandbox, networkAccess: agent.networkAccess,
@@ -337,6 +342,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       configExists: existsSync(path),
       models: CLAUDE_MODELS,
       engines: ENGINES,
+      // Возможности движков (console-core/engines.json): страница решает по ним, а не по имени.
+      engineCaps: engineTableForPage(),
       defaultModels: Object.fromEntries(ENGINES.map((e) => [e, defaultModelFor(e)])),
       codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
       isolationModes: ISOLATION_MODES,
@@ -654,7 +661,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const t = panelTranslator(env);
       const lang = readLanguage(env) ?? FALLBACK;
       const workDirs = [config.projects.find((p) => p.id === agent.project)?.workDir].filter(Boolean);
-      const sources = agentActivitySources({ engine, stateDir, perChat: engine !== "codex" && agent.chatRouting?.mode === "per-chat", chat, projectsRoot: claudeProjectsRoot(env), workDirs, env });
+      const sources = agentActivitySources({ engine, stateDir, perChat: perChatAgent(agent), chat, projectsRoot: claudeProjectsRoot(env), workDirs, env });
       const { cursor, reset, entries, last } = buildActivity({ sources, after: url.searchParams.get("after"), chat, t, lang });
       const view = fleet();
       const entry = view.supervisor.running ? view.agents.find((a) => a.key === `${engine}:${id}`) ?? null : null;
@@ -711,7 +718,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       // id можно не задавать: он выводится из названия агента (purpose).
       const body = { ...input, id: String(input?.id ?? "").trim() || idFromName(input?.purpose, { taken: loadOrEmpty().agents.map((a) => a.id), fallback: "agent" }) };
       const allowedUsers = Array.isArray(body.allowedUsers) ? body.allowedUsers : [];
-      const engine = body.engine === "codex" ? "codex" : "claude";
+      // Без движка — движок по умолчанию; неизвестный — отказ, а не агент Claude.
+      const engine = engineOf(body.engine).id;
       // Новый агент — роль, бот, проект и песочница сразу: при 2FA — по коду, как любое
       // расширение. С допущенными это ещё и «вписать людей в доступ»: без 2FA — нельзя.
       elevateIfEnrolled(session);
@@ -763,7 +771,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/agents\/([a-z0-9-]+)\/engine$/, async (body, [id], session) => {
       const { agent } = findAgent(id);
       const engine = String(body?.engine ?? "");
-      if (engine === "claude" && agent.engine !== "claude") elevateIfEnrolled(session);
+      // Ведущий Claude работает с правами пользователя, без песочницы Codex.
+      if (knownEngine(engine)?.harness === "claude" && agent.engine !== engine) elevateIfEnrolled(session);
       const result = await changeEngine(id, engine, { model: body?.model || undefined, env, path });
       return { ...state(session), message: changeEngineText(result, panelTranslator(env)) };
     }],
@@ -792,7 +801,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       // Другой бот — другой хозяин переписки: всё, что агент пишет, читал бы владелец бота.
       elevateIfEnrolled(session);
       const { stateDir, engine } = findAgent(id);
-      if (engine === "codex") writeCodexToken(stateDir, body.token, { env });
+      if (engineOf(engine).tokenStore === "codex-token") writeCodexToken(stateDir, body.token, { env });
       else writeBotToken(stateDir, body.token);
       return { tokenSet: true };
     }],
@@ -904,7 +913,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   /** Агент, у которого есть чаты роутера: Claude. У Codex их нет — 404, а не пустой список. */
   function claudeChatAgent(id) {
     const found = findAgent(id);
-    if (found.engine === "codex") throw new HttpError(404, tr("server.no_chat"));
+    if (!engineOf(found.engine).perChat) throw new HttpError(404, tr("server.no_chat"));
     return found;
   }
   function ownerUserIdOf() {

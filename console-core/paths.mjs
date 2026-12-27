@@ -20,6 +20,8 @@ import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { ENGINES, ENGINE_TABLE, engineIdOf } from "./engines.mjs";
+
 export const LIVER_MARKER = "liver-data.json";
 
 /**
@@ -145,8 +147,7 @@ function registeredProject(agentId, env) {
   return String(readJsonOnce(path)?.agents?.find((a) => a?.id === agentId)?.project ?? "");
 }
 
-const CHANNELS = { claude: "AGENT_CONSOLE_CLAUDE_CHANNELS", codex: "AGENT_CONSOLE_CODEX_CHANNELS" };
-const channelsOverride = (env, engine) => String(env[CHANNELS[engine]] ?? "").trim();
+const channelsOverride = (env, engine) => String(env[ENGINE_TABLE[engine].channelsEnv] ?? "").trim();
 
 function channelsRoot(env, engine) {
   const override = channelsOverride(env, engine);
@@ -168,7 +169,7 @@ export const codexChannelsRoot = (env = process.env) => channelsRoot(env, "codex
 /** Корни, внутри которых лежат каталоги агентов, и глубина каталога агента в каждом. */
 export function agentRoots(env = process.env) {
   const projects = projectsRoot(env);
-  return ["claude", "codex"].map((engine) => (projects && !channelsOverride(env, engine)
+  return ENGINES.map((engine) => (projects && !channelsOverride(env, engine)
     ? { engine, root: projects, depth: 2 } : { engine, root: channelsRoot(env, engine), depth: 1 }));
 }
 
@@ -182,9 +183,9 @@ export function codexAgentStateDir(agentId, env = process.env, project = "") {
   return stateDir("codex", agentId, env, project);
 }
 
-/** Каталог состояния агента любого движка. */
+/** Каталог состояния агента любого движка; неизвестный движок — отказ (engines.mjs). */
 export function stateDirOf(agent, env = process.env) {
-  return stateDir(agent?.engine === "codex" ? "codex" : "claude", agent.id, env, agent.project);
+  return stateDir(engineIdOf(agent), agent.id, env, agent.project);
 }
 
 /** Домашняя папка самого Codex (config.toml, models_cache.json). */

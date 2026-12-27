@@ -29,6 +29,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { engineOfDir, rewriteRecords } from "../console-core/agent-place.mjs";
 import { loadConfig } from "../console-core/config.mjs";
+import { engineIdOf } from "../console-core/engines.mjs";
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
 import { LIVER_MARKER, OUTSIDE_PROJECT, PROJECTS_LAYOUT, configPath, consoleHome, liverDataRoot, secretaryRoot } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
@@ -56,7 +57,7 @@ export function planProjects({ env = process.env } = {}) {
   const moves = [];
   for (const engine of ENGINES) {
     for (const id of dirsIn(join(agentsRoot, engine))) {
-      const agent = config.agents.find((a) => a.id === id && (a.engine === "codex" ? "codex" : "claude") === engine);
+      const agent = config.agents.find((a) => a.id === id && engineIdOf(a) === engine);
       const project = agent?.project || OUTSIDE_PROJECT;
       let to = join(root, "projects", project, id);
       // Остатки убранных агентов обоих движков с одним id — рядом, ничего не теряя.
@@ -171,7 +172,7 @@ export function rollbackProjects({ env = process.env, log = () => {}, finish } =
   recoverMove({ env, log });
   const root = liverDataRoot(env);
   if (!root || Number(readMarker(root).layout) !== PROJECTS_LAYOUT) throw new Error("агенты не разложены по проектам: возвращать нечего");
-  const engines = new Map((loadConfig(configPath(env))?.agents ?? []).map((a) => [a.id, a.engine === "codex" ? "codex" : "claude"]));
+  const engines = new Map((loadConfig(configPath(env))?.agents ?? []).map((a) => [a.id, engineIdOf(a)]));
   const pairs = [];
   for (const project of dirsIn(join(root, "projects"))) {
     for (const name of dirsIn(join(root, "projects", project))) {

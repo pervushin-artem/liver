@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
+import { engineOf, isEngine } from "./engines.mjs";
 import { agentRoots, configPath, consoleHome, secretaryRoot, stateDirOf } from "./paths.mjs";
 
 const ID = /^[0-9a-f-]{16,64}$/i;
@@ -120,8 +121,9 @@ export async function diskUsage({ env = process.env, now = Date.now } = {}) {
   const [claudeFiles, codexFiles] = [await claudeTranscripts(claudeProjects), await codexRollouts(codexSessions)];
   const claimed = { claude: new Set(), codex: new Set() };
   const agents = [];
-  for (const agent of loadConfig(configPath(env))?.agents ?? []) {
-    const codex = agent.engine === "codex";
+  for (const agent of (loadConfig(configPath(env))?.agents ?? []).filter((a) => isEngine(a.engine))) {
+    // Записи разговора — там, где их держит ведущий движка: rollout Codex или транскрипт Claude.
+    const codex = engineOf(agent.engine).harness === "codex";
     const stateDir = stateDirOf(agent, env);
     const ids = codex ? await codexThreadIds(stateDir) : await claudeSessionIds(stateDir);
     const files = codex ? codexFiles : claudeFiles;

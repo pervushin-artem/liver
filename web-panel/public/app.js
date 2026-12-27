@@ -158,6 +158,7 @@ function askCode(text) {
 
 async function refresh() {
   state = await api("GET", "/api/state");
+  globalThis.AgentDash.setEngines(state.engineCaps);
   // Название платформы — Liver; свой заголовок панели (panelTitle) — подписью рядом,
   // если владелец его задал. Прежний заголовок по умолчанию «Агенты» подписью не считается.
   // Сравнение регулярным выражением: «Агенты» здесь — значение из данных, а не фраза интерфейса.
@@ -169,9 +170,17 @@ async function refresh() {
   return state;
 }
 
+/** Возможности движка из таблицы сервера (console-core/engines.json); неизвестный — null. */
+function engineCaps(engine) {
+  return state?.engineCaps?.[engine] ?? null;
+}
+/** Модели движка: из кэша Codex (modelSource "cache") или из каталога панели. */
+function modelsFor(engine) {
+  return engineCaps(engine)?.modelSource === "cache" ? state.codex.models : state.models;
+}
+
 function modelLabel(id, engine = "claude") {
-  const list = engine === "codex" ? state.codex.models : state.models;
-  return list.find((m) => m.id === id)?.label ?? id;
+  return modelsFor(engine).find((m) => m.id === id)?.label ?? id;
 }
 
 
@@ -1222,7 +1231,7 @@ function field(label, control, hint) {
 }
 
 function modelSelect(value, name = "defaultModel", engine = "claude") {
-  const list = engine === "codex" ? state.codex.models : state.models;
+  const list = modelsFor(engine);
   // Модель вне списка (кэш Codex обновился, модель из реестра) — тоже вариант:
   // иначе форма молча подменила бы её первой из списка при сохранении.
   const options = list.some((m) => m.id === value) || !value ? list : [{ id: value, label: value }, ...list];
@@ -1353,7 +1362,7 @@ async function viewAgent(id) {
   const agent = state.agents.find((a) => a.id === id);
   if (!agent) return [h("p", {}, `${t("agent.not_found")} `), h("a", { href: "#/" }, t("agent.to_overview"))];
   const { prompt } = await api("GET", `/api/agents/${id}/prompt`);
-  const codex = agent.engine === "codex";
+  const codex = engineCaps(agent.engine)?.harness === "codex";
 
   const settings = h("form", { class: "card", id: "agent-settings", onsubmit: async (e) => {
     e.preventDefault();
@@ -1544,7 +1553,7 @@ function timersCard(agent) {
     card.replaceChildren(h("h2", {}, t("nav.timers")),
       h("p", { class: "hint" }, t("timer.card_hint")));
     if (!data.daemon.alive) card.append(h("div", { class: "callout danger" }, t("timer.daemon_down_card")));
-    if (agent.engine !== "codex" && agent.alive && !data.listener?.alive && data.timers.length) {
+    if (engineCaps(agent.engine)?.timerInbox && agent.alive && !data.listener?.alive && data.timers.length) {
       card.append(h("div", { class: "callout" }, t("timer.no_listener")));
     }
     if (editing) { card.append(timerForm(agent.id, editing.id ? editing : null, () => { editing = null; draw(); })); return; }
@@ -1627,13 +1636,13 @@ function accessCard(agent) {
           pending || guard.state === "drift" ? h("button", { type: "button", class: "danger", onclick: () => call("POST", "/revert") }, pending ? t("access.guard.discard") : t("access.guard.revert")) : null)));
     }
 
-    const codex = agent.engine === "codex";
-    const policies = codex
-      ? [["allowlist", t("access.policy.allowlist")], ["disabled", t("access.policy.disabled")]]
-      : [["allowlist", t("access.policy.allowlist")], ["pairing", t("access.policy.pairing")], ["disabled", t("access.policy.disabled")]];
+    const caps = engineCaps(agent.engine);
+    // Политики лички — те, что движок умеет (у Codex нет спаривания).
+    const policyLabels = { allowlist: t("access.policy.allowlist"), pairing: t("access.policy.pairing"), disabled: t("access.policy.disabled") };
+    const policies = (caps?.dmPolicies ?? []).map((p) => [p, policyLabels[p] ?? p]);
     card.append(field(t("access.dm"), h("select", { onchange: (e) => call("PUT", "/dm-policy", { policy: e.target.value }) },
       policies.map(([v, label]) => h("option", { value: v, selected: v === access.dmPolicy }, label))),
-      codex ? t("access.dm_codex_hint") : null));
+      caps?.pairing ? null : t("access.dm_codex_hint")));
 
     // Свой id владельца (задан при включении защиты) подставляется, пока в списке никого нет.
     const ownerId = state.guard?.ownerUserId && !access.allowFrom.length ? state.guard.ownerUserId : "";
@@ -1644,7 +1653,8 @@ function accessCard(agent) {
       h("div", { class: "inline", style: "margin:8px 0 18px" }, userInput,
         h("button", { type: "button", onclick: () => call("POST", "/users", { userId: userInput.value }) }, t("access.add"))));
 
-    if (codex) {
+    // Движок без групп (Codex) — дальше рисовать нечего.
+    if (!caps?.groups) {
       if (access.pendingCount) card.append(h("p", { class: "hint" }, t("access.pending_pairings", { count: access.pendingCount })));
       return;
     }
@@ -1848,15 +1858,16 @@ function stepAccess() {
   return [...wzQuestion(t("wizard.access.title"), own ? t("wizard.access.text_own") : t("wizard.access.text")),
     h("label", { class: "wz-label" }, t("wizard.access.label"), users),
     h("p", { class: "wz-warn" }, t("wizard.access.warn")),
-    wizard.draft.engine === "codex" ? null : h("p", { class: "wz-note" }, t("wizard.access.later")),
+    engineCaps(wizard.draft.engine)?.pairing ? h("p", { class: "wz-note" }, t("wizard.access.later")) : null,
     state.guard?.enrolled ? h("p", { class: "wz-note" }, t("wizard.access.code_note")) : null];
 }
 
 function stepModel(draw) {
   const d = wizard.draft;
-  const codex = d.engine === "codex";
-  const list = codex ? state.codex.models : state.models;
-  if (!d.model) d.model = codex ? list[0]?.id ?? "" : (list.find((m) => m.id === "claude-opus-5-5") ?? list[0])?.id ?? "";
+  const caps = engineCaps(d.engine);
+  const list = modelsFor(d.engine);
+  // Кэш Codex — первая модель списка; каталог панели — модель движка по умолчанию.
+  if (!d.model) d.model = caps?.modelSource === "cache" ? list[0]?.id ?? "" : (list.find((m) => m.id === caps?.defaultModel) ?? list[0])?.id ?? "";
   return [...wzQuestion(t("wizard.model.title"), t("wizard.model.text")),
     h("div", { class: "choices", role: "radiogroup" }, list.map((m) => choice({ selected: d.model === m.id, title: m.label, note: MODEL_NOTES[m.id] ? t(MODEL_NOTES[m.id]) : "", onpick: () => { d.model = m.id; wizard.error = ""; draw(); } })))];
 }
@@ -1877,7 +1888,8 @@ function stepReview(draw) {
   const row = (step, value) => h("div", { class: "sum-row" }, h("dt", {}, wizardTitle(step)), h("dd", {}, value), h("button", { type: "button", class: "small ghost", onclick: () => go(step) }, t("wizard.review.change")));
   const prompt = h("textarea", { spellcheck: "false", oninput: (e) => { d.prompt = e.target.value; wizard.promptTouched = true; } });
   prompt.value = d.prompt;
-  const advanced = d.engine === "codex" ? h("details", { class: "extra" }, h("summary", {}, t("wizard.review.codex_advanced")),
+  const codex = engineCaps(d.engine)?.harness === "codex";
+  const advanced = codex ? h("details", { class: "extra" }, h("summary", {}, t("wizard.review.codex_advanced")),
     h("form", { class: "wz-codex", onchange: (e) => { d.codex = codexFieldValues(new FormData(e.currentTarget)); } }, codexFields({}))) : null;
   return [...wzQuestion(t("wizard.review.title"), t("wizard.review.text")),
     h("dl", { class: "sum" },
@@ -1909,7 +1921,7 @@ async function createFromWizard(draw) {
     const users = AgentDash.wizardUsers(d.users);
     const body = {
       engine: d.engine, project, purpose: d.purpose.trim(), role: d.role.trim(), defaultModel: d.model,
-      prompt: d.prompt || undefined, token: d.token, allowedUsers: users, ...(d.engine === "codex" ? d.codex : {}),
+      prompt: d.prompt || undefined, token: d.token, allowedUsers: users, ...(engineCaps(d.engine)?.harness === "codex" ? d.codex : {}),
     };
     const created = await withCode(() => api("POST", "/api/agents", body));
     await refresh();

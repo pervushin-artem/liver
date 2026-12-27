@@ -11,18 +11,21 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { loadConfig } from "./config.mjs";
+import { knownEngine } from "./engines.mjs";
 import { claudeDenyRules, codexIsolationPlan } from "./isolation.mjs";
 
 export function isolationLaunchPlan(agentId, { env = process.env, config = loadConfig() } = {}) {
   const agent = config?.agents.find((a) => a.id === agentId);
   if (!agent) throw new Error(`в реестре нет агента ${agentId}`);
-  if (agent.engine === "claude") return { ok: true, engine: "claude", ...claudeDenyRules(config, agentId, { env }) };
-  if (agent.engine === "codex") {
+  // План изоляции — того ведущего, под которым работает движок (harness таблицы движков).
+  const harness = knownEngine(agent.engine)?.harness;
+  if (harness === "claude") return { ok: true, engine: agent.engine, ...claudeDenyRules(config, agentId, { env }) };
+  if (harness === "codex") {
     const plan = codexIsolationPlan(config, agentId, { env });
     // Готовые строки для моста: ConvertTo-Json в PowerShell 5.1 искажает вложенные и
     // одноэлементные массивы.
     return {
-      ok: true, engine: "codex", ...plan,
+      ok: true, engine: agent.engine, ...plan,
       permissionsJson: plan.profile ? JSON.stringify(plan.profile) : "",
       writableRootsJson: plan.writableRoots.length ? JSON.stringify(plan.writableRoots) : "",
     };

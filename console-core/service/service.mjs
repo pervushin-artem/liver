@@ -43,7 +43,8 @@ import { clearStartRequest, failPending, listStartRequests, loadTimers, markDeli
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
-import { accessBlocked, activityOf, botToken, claimedPid, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pendingWork } from "./fleet.mjs";
+import { ENGINES, knownEngine } from "../engines.mjs";
+import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pendingWork } from "./fleet.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
 import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt } from "./restart-policy.mjs";
 import { OUTDATED_IDLE_MINUTES, codeChangedAt, isOutdated } from "../agent-code.mjs";
@@ -109,7 +110,7 @@ export const realProcesses = {
     };
     const out = open("bridge.log");
     // Мост Codex сам пишет ошибки в launch.log — второй копии там не нужно.
-    const err = agent.kind === "codex" ? out : open("launch.log");
+    const err = harnessOf(agent) === "codex" ? out : open("launch.log");
     try {
       // Своя группа: агент переживает службу, а принудительная остановка снимает и его программы.
       const child = spawn(process.execPath, [agent.script, agent.arg], { detached: true, stdio: ["ignore", out, err], env: nodeChildEnv(agentEnv(env)) });
@@ -129,7 +130,7 @@ export const realTimers = {
   ensureDaemon: (env) => ensureDaemon(agentEnv(env)),
   requests: (env) => listStartRequests(env),
   // У Claude задание ждёт в очереди таймеров, у Codex — в расписании его моста.
-  waiting: (id, env, agent) => (agent?.kind === "codex" ? pendingWork(agent, { env }) : readInbox(id, env).length > 0),
+  waiting: (id, env, agent) => (harnessOf(agent) === "codex" ? pendingWork(agent, { env }) : readInbox(id, env).length > 0),
   clear: (agent, env) => clearStartRequest(agent, env),
   fail: (agent, reason, env) => failPending(agent, reason, { env }),
   // Без этого таймер с offline=skip счёл бы спящего закрытым и пропустил срабатывание.
@@ -288,7 +289,7 @@ export function createService({
     if (seen.state !== "idle" || pending(agent) || background(pid) || (seen.consolePid && background(seen.consolePid))) { watch.resetIdle(agent.key); return; }
     // Отметка — до остановки: иначе служба, упавшая между ними, приняла бы сон за падение.
     setSleeping(agent, true);
-    const dir = join(agent.stateDir, agent.kind === "codex" ? "state" : agent.shared ? "shared" : "router");
+    const dir = join(agent.stateDir, harnessOf(agent) === "codex" ? "state" : agent.shared ? "shared" : "router");
     try {
       rmSync(join(dir, DEFERRED_FILE), { force: true }); // ответ на прошлую просьбу
       writeFileAtomic(join(dir, "stop.request"), `drain ${new Date(now()).toISOString()}`);
@@ -306,7 +307,7 @@ export function createService({
    * доводят начатое и выходят.
    */
   function sleepDeferred(agent) {
-    if (agent.kind !== "claude" || !agent.shared) return false;
+    if (harnessOf(agent) !== "claude" || !agent.shared) return false;
     const file = join(agent.stateDir, "shared", DEFERRED_FILE);
     if (!existsSync(file)) return false;
     rmSync(file, { force: true });
@@ -360,7 +361,7 @@ export function createService({
   }
   /** Модель — в реестре. Работающий перезапускается: запущенные сессии идут на прежней. */
   async function changeModel(agent, model) {
-    if (agent.kind !== "claude") return answer(false, "registry.service.model_claude_only");
+    if (!knownEngine(agent.kind)?.liveModelSwitch) return answer(false, "registry.service.model_claude_only");
     if (agent.model === model) return answer(true, "registry.service.model_same", { model });
     setAgentModel(agent.name, model, { env });
     // Остановленного и спящего смена модели не запускает.
@@ -423,14 +424,14 @@ export function createService({
     if (action === "model") return exclusive(agent, () => changeModel(fleet().find((a) => a.key === target) ?? agent, value));
     // «Таймеры» из веб-панели: обработать сейчас, а не ждать обхода (как супервизор Windows).
     if (action === "timers") {
-      if (agent.kind !== "claude" && agent.kind !== "codex") return answer(false, "registry.service.timers_unsupported");
+      if (!knownEngine(agent.kind)) return answer(false, "registry.service.timers_unsupported");
       syncTimers();
       const count = loadTimers(env).timers.filter((x) => x.agent === agent.name).length;
       return answer(true, "registry.service.timers_synced", { name: agent.key, count });
     }
     if (action === "wake") {
       // Ручной будильник (кнопка у «СБОЙ API»): текст в консоль набирает лаунчер общего режима.
-      if (agent.kind !== "claude") return answer(false, "ps.action.wake_claude_only");
+      if (!knownEngine(agent.kind)?.wake) return answer(false, "ps.action.wake_claude_only");
       if (!agent.shared) return answer(false, "registry.service.wake_per_chat", { name: agent.key });
       if (!pidOf(agent)) return answer(false, "ps.action.wake_no_window", { name: agent.key });
       mkdirSync(join(agent.stateDir, "shared"), { recursive: true });
@@ -660,7 +661,7 @@ export function createService({
     let stale = [];
     try { stale = timers.stale?.(env, now()) ?? []; } catch (error) { log(`таймеры, недоставленные: ${error.message}`); }
     for (const item of stale) {
-      const row = rows.find((r) => r.agent.kind === "claude" && r.agent.name === item.agent);
+      const row = rows.find((r) => harnessOf(r.agent) === "claude" && r.agent.name === item.agent);
       if (!row?.agent.shared || !row.pid || row.state !== "idle") continue;
       try {
         typeInto(sessionName(row.agent.name), item.prompt);
@@ -735,7 +736,7 @@ export function createService({
       publishedAt = now();
       const rows = supervise();
       publish(rows);
-      const asleep = rows.filter((row) => ["claude", "codex"].includes(row.agent.kind) && ["sleeping", "sleep-probe-failed"].includes(row.state));
+      const asleep = rows.filter((row) => ENGINES.includes(row.agent.kind) && ["sleeping", "sleep-probe-failed"].includes(row.state));
       try { timers.reportSleeping(asleep.map((row) => row.agent.name), env, now()); } catch (error) { log(`список спящих для таймеров: ${error.message}`); }
       syncTimers();
       injectStale(rows);

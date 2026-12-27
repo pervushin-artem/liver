@@ -12,10 +12,12 @@ import { resolve } from "node:path";
 import { writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { checkId, idProblem } from "./ids.mjs";
+import { DEFAULT_ENGINE, ENGINES, ENGINE_TABLE, engineOf, isEngine } from "./engines.mjs";
 import { configPath, consoleHome, defaultPromptFile, resolveFromHome } from "./paths.mjs";
 
 export const CONFIG_VERSION = 1;
-export const ENGINES = ["claude", "codex"];
+// Движки и их возможности — таблица console-core/engines.json (engines.mjs).
+export { ENGINES };
 export const CLAUDE_MODELS = [
   { id: "claude-fable-5-1", label: "Fable 5.1" },
   { id: "claude-opus-5-5", label: "Opus 5.5" },
@@ -23,7 +25,7 @@ export const CLAUDE_MODELS = [
 ];
 // Новый агент — на Opus: агенты на средней модели владелец назвал «очень глупыми» и велел
 // держать все на Opus (06.11.2026). Другая модель — осознанно, выбором в панели.
-export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+export const DEFAULT_CLAUDE_MODEL = ENGINE_TABLE.claude.defaultModel;
 export const ISOLATION_MODES = ["shared-user", "separate-user"];
 // Не перевод, а метка в реестре: «Агенты» — заголовок по умолчанию, его узнают
 // страница (app.js) и консольная панель (panel/*.ps1). Поэтому кодами, а не словарём.
@@ -33,15 +35,15 @@ export const DEFAULT_PANEL_TITLE = "\u0410\u0433\u0435\u043d\u0442\u044b";
 // Ступени рассуждения отдаёт сам Codex (app-server `model/list`,
 // supportedReasoningEfforts). Тот же список проверяют лаунчер и мост; все три
 // пинятся равенством в tests/test-turn-effort.mjs.
-export const CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+export const CODEX_EFFORTS = ENGINE_TABLE.codex.efforts;
 export const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
 export const CODEX_APPROVAL_POLICIES = ["untrusted", "on-request", "never"];
-export const DEFAULT_CODEX_MODEL = "gpt-6.2-sol";
+export const DEFAULT_CODEX_MODEL = ENGINE_TABLE.codex.defaultModel;
 // Список моделей Codex меняется на стороне OpenAI (его отдаёт models_cache.json,
 // см. codex-models.mjs), поэтому реестр проверяет ФОРМУ имени, а не членство в
 // списке: закрытый список устарел бы с первой новой моделью.
 const CODEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-export const CODEX_FIELDS = ["effort", "sandbox", "networkAccess", "approvalPolicy", "allowNoIsolation"];
+export const CODEX_FIELDS = ENGINE_TABLE.codex.registryFields;
 
 // --- Claude: режим «сессия на чат» (docs/ЧАТЫ.md) ------------------------------
 export const CHAT_ROUTING_MODES = ["shared", "per-chat"];
@@ -97,7 +99,9 @@ function text(value) {
 
 /** Ошибка модели ключом словаря ({ key, params }) или null — по движку агента. */
 export function modelIssue(engine, model) {
-  if (engine === "codex") return CODEX_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_codex", params: { model } };
+  // Модели из кэша движка (Codex: models_cache.json) проверяются по форме имени, из
+  // каталога панели — членством в нём.
+  if (engineOf(engine).modelSource === "cache") return CODEX_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_codex", params: { model } };
   return CLAUDE_MODELS.some((m) => m.id === model) ? null : { key: "registry.model.unknown", params: { model } };
 }
 
@@ -113,7 +117,7 @@ function checkModel(engine, model) {
 }
 
 export function defaultModelFor(engine) {
-  return engine === "codex" ? DEFAULT_CODEX_MODEL : DEFAULT_CLAUDE_MODEL;
+  return engineOf(engine).defaultModel;
 }
 
 /** Проверка полей Codex; бросает с понятным текстом. */
@@ -163,7 +167,10 @@ export function normalizeConfig(raw) {
       isolated: p?.isolated === true,
     })),
     agents: agents.map((a) => {
-      const engine = text(a?.engine) || "claude";
+      const engine = text(a?.engine) || DEFAULT_ENGINE;
+      // Неизвестный движок (реестр более новой версии) остаётся как есть: validateConfig
+      // назовёт его проблемой, сохранить такой реестр нельзя, и полей чужого движка у него нет.
+      const caps = isEngine(engine) ? engineOf(engine) : null;
       return {
         ...a,
         id: text(a?.id),
@@ -171,10 +178,10 @@ export function normalizeConfig(raw) {
         project: text(a?.project),
         purpose: text(a?.purpose) || text(a?.id),
         role: text(a?.role),
-        defaultModel: text(a?.defaultModel) || defaultModelFor(engine),
+        defaultModel: text(a?.defaultModel) || (caps ? caps.defaultModel : ""),
         promptFile: text(a?.promptFile) || defaultPromptFile(text(a?.id)),
         enabled: a?.enabled !== false,
-        ...(engine === "codex" ? normalizeCodexFields(a) : {
+        ...(!caps ? {} : caps.harness === "codex" ? normalizeCodexFields(a) : {
           chatRouting: normalizeChatRouting(a?.chatRouting),
           // Работа в Chrome владельца через расширение «Claude» (claude --chrome). Выключено
           // по умолчанию: включённый браузер даёт агенту вход во все аккаунты этого Chrome.
@@ -282,8 +289,7 @@ export function addAgent(config, agent) {
   checkId(agent.id);
   if (config.agents.some((a) => a.id === agent.id)) throw new TextError("registry.agent.exists", { id: agent.id });
   if (!config.projects.some((p) => p.id === agent.project)) throw new TextError("registry.project.missing", { id: agent.project });
-  const engine = agent.engine || "claude";
-  if (!ENGINES.includes(engine)) throw new TextError("registry.agent.engine_unsupported", { engine });
+  const engine = engineOf(agent.engine).id;   // неизвестный — «движок … пока не поддерживается»
   const model = text(agent.defaultModel) || defaultModelFor(engine);
   checkModel(engine, model);
   const entry = {
@@ -296,7 +302,7 @@ export function addAgent(config, agent) {
     promptFile: text(agent.promptFile) || defaultPromptFile(agent.id),
     enabled: agent.enabled !== false,
   };
-  if (engine === "codex") {
+  if (engineOf(engine).harness === "codex") {
     checkCodexFields(agent);
     Object.assign(entry, normalizeCodexFields(agent));
   }
@@ -316,7 +322,7 @@ export function updateAgent(config, id, changes) {
     throw new TextError("registry.agent.engine_fixed");
   }
   const allowed = {};
-  const keys = ["purpose", "role", "defaultModel", "project", "enabled", ...(current.engine === "codex" ? CODEX_FIELDS : ["chatRouting", "browser"])];
+  const keys = ["purpose", "role", "defaultModel", "project", "enabled", ...engineOf(current.engine).registryFields];
   for (const key of keys) {
     if (changes[key] !== undefined) allowed[key] = changes[key];
   }
@@ -326,7 +332,7 @@ export function updateAgent(config, id, changes) {
   if (allowed.defaultModel !== undefined) {
     checkModel(current.engine, allowed.defaultModel);
   }
-  if (current.engine === "codex") checkCodexFields(allowed);
+  if (engineOf(current.engine).harness === "codex") checkCodexFields(allowed);
   if (allowed.chatRouting !== undefined) {
     // Правка частичная: незаданные поля остаются прежними, botLoop сливается по полям.
     checkChatRouting(allowed.chatRouting);
@@ -390,7 +396,7 @@ export function promptTemplate({ purpose, role, projectName, engine = "claude", 
   const project = String(projectName ?? "").trim();
   const intro = project ? t("registry.prompt.intro_project", { name, project }) : t("registry.prompt.intro", { name });
   const job = duties ? t("registry.prompt.duties", { duties }) : t("registry.prompt.duties_unknown");
-  if (engine === "codex") {
+  if (!engineOf(engine).replyTool) {
     // У Codex нет инструмента reply: финальный ответ хода мост доставляет сам,
     // правила доставки он дописывает к роли (codex-bridge/bridge.mjs).
     return [t("registry.prompt.codex_channel", { intro }), job, t("registry.prompt.codex_reply"), ""].join("\n");

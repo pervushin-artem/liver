@@ -127,7 +127,8 @@ foreach ($choice in $claudeModelChoices) { $claudeModelLabels[$choice.Id] = [str
 function Get-ClaudeBotsFromConfig($Config) {
     $bots = @()
     if (-not $Config) { return $bots }
-    foreach ($agent in @($Config.Agents | Where-Object { $_.Engine -eq 'claude' -and (Test-AgentId $_.Id) })) {
+    # Строки — по ведущему движка (console-core\engines.json); неизвестный движок супервизор не поднимает.
+    foreach ($agent in @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).harness -eq 'claude' -and (Test-AgentId $_.Id) })) {
         $bots += [pscustomobject]@{
             Dir          = $agent.Id
             Purpose      = $agent.Purpose
@@ -728,7 +729,7 @@ function Send-AgentWake($Row) {
 function Invoke-AgentAutoWake([object[]]$Rows) {
     $messages = @()
     $now = Get-Date
-    $candidates = @($Rows | Where-Object { $_.Провайдер -eq 'Claude' -and ((-not $_.ApiStall) -or (Test-RowAlive $_)) })
+    $candidates = @($Rows | Where-Object { (Get-RowEngine $_).wake -and ((-not $_.ApiStall) -or (Test-RowAlive $_)) })
     $plan = Resolve-AgentWakePlan -Rows $candidates -State $script:wakeState -Now $now `
         -MaxAttempts $wakeMaxAttempts -CooldownSeconds $wakeCooldownSeconds -LoginAt (Get-ClaudeLoginAt)
 
@@ -919,7 +920,7 @@ function Get-CodexBotsFromConfig($Config) {
     $registry = $Config
     $registeredCodexIds = @{}
     if ($Config) {
-        foreach ($agent in @($Config.Agents | Where-Object { $_.Engine -eq 'codex' -and (Test-AgentId $_.Id) })) {
+        foreach ($agent in @($Config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).harness -eq 'codex' -and (Test-AgentId $_.Id) })) {
             $registeredCodexIds[$agent.Id] = $true
             # То же решение, что примет лаунчер (Get-CodexIsolationPlan): изолировать
             # есть от кого, а нечем — агент не поднимется, и строка обязана это сказать.
@@ -1226,7 +1227,7 @@ $script:sleepActions = @{
     }
     GetTimers = {
         param($row)
-        if ($row.Провайдер -eq 'Codex') { return Get-CodexTimerCount ([string]$row.Dir) }
+        if ((Get-RowEngine $row).harness -eq 'codex') { return Get-CodexTimerCount ([string]$row.Dir) }
         # Задания Claude живут в процессе, поэтому считаем только заведённые
         # ПОСЛЕ его старта: более ранние умерли вместе с прошлым процессом.
         $since = $null
@@ -1363,12 +1364,12 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
         # У Codex расписание уже на диске с готовыми сроками, и выполняет его
         # собственный мост. Панели остаётся поднять агента к сроку — задание
         # мост подхватит сам, он догоняет пропущенное.
-        if ($row.Провайдер -eq 'Codex') {
+        if ((Get-RowEngine $row).harness -eq 'codex') {
             $codexNotice = Invoke-CodexScheduleWake $row $now
             if ($codexNotice) { $notice = $codexNotice }
             continue
         }
-        if ($row.Провайдер -ne 'Claude') { continue }
+        if ((Get-RowEngine $row).harness -ne 'claude') { continue }
         $dir = [string]$row.Dir
         if (-not $dir) { continue }
 
@@ -1814,7 +1815,7 @@ function Stop-AgentFromRow($Row, [switch]$Drain) {
     # завершение node.exe посередине tool-call оставляет вызов без результата и
     # после resume даёт "Custom tool call output is missing". Просим мост
     # прервать активный turn, сохранить историю и закрыть вкладку штатно.
-    if ($Row.Провайдер -eq 'Codex') {
+    if ((Get-RowEngine $Row).harness -eq 'codex') {
         $stopRequest = Join-Path ([string]$Row.Dir) 'state\stop.request'
         # Атомарно (временный файл + переименование): мост читает режим по событию
         # появления файла и не должен увидеть его пустым.
@@ -2147,7 +2148,7 @@ function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) {
 # роутер (claude-router/router.mjs). Живую сессию посреди хода роутер не обрывает:
 # «усыпить» и «перезапустить» исполняются по окончании хода.
 function Send-ChatControl($Row, [string]$ChatKey, [string]$Action, [string]$What) {
-    if ($Row.Kind -ne 'claude') { return (New-PanelActionResult $false (Get-PanelText 'ps.chat.claude_only')) }
+    if (-not (Get-RowEngine $Row).perChat) { return (New-PanelActionResult $false (Get-PanelText 'ps.chat.claude_only')) }
     if ($ChatKey -notmatch '^(dm|grp)-\d{1,20}$') { return (New-PanelActionResult $false (Get-PanelText 'ps.chat.bad_key' @{ chat = $ChatKey })) }
     $chatDir = Join-Path (Join-Path $Row.Dir 'chats') $ChatKey
     if (-not (Test-Path -LiteralPath $chatDir)) { return (New-PanelActionResult $false (Get-PanelText 'ps.chat.no_chat' @{ bot = $Row.Бот; chat = $ChatKey })) }
@@ -2186,7 +2187,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.restarting' @{ name = $name }) 1500)
         }
         'wake' {
-            if ($Row.Провайдер -ne 'Claude') { return (New-PanelActionResult $false (Get-PanelText 'ps.action.wake_claude_only')) }
+            if (-not (Get-RowEngine $Row).wake) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.wake_claude_only')) }
             if (-not (Test-RowAlive $Row)) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.wake_no_window' @{ name = $name })) }
             Send-AgentWake $Row
             # Ручная побудка не тратит автоматические попытки, но сбрасывает паузу —
@@ -2196,7 +2197,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.wake_sent' @{ name = $name }) 3000)
         }
         'model' {
-            if ($Row.Провайдер -ne 'Claude') { return (New-PanelActionResult $false (Get-PanelText 'ps.action.model_codex')) }
+            if (-not (Get-RowEngine $Row).liveModelSwitch) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.model_codex')) }
             $choice = $claudeModelChoices | Where-Object { $_.Id -eq $Value } | Select-Object -First 1
             if (-not $choice) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.model_unknown' @{ model = $Value })) }
             if ($choice.Id -eq $Row.ModelId) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.model_same' @{ model = $choice.Label })) }
@@ -2429,7 +2430,7 @@ try {
                     $selected = $(if ($rows.Count -gt 0) { $rows[$selectedIndex] } else { $null })
                     $action = Resolve-ConsoleKeyAction ([string]$key.Key) ([bool]($selected -and (Test-RowAlive $selected)))
                     $value = ''
-                    if ($action -eq 'model' -and $selected -and $selected.Провайдер -eq 'Claude') {
+                    if ($action -eq 'model' -and $selected -and (Get-RowEngine $selected).liveModelSwitch) {
                         $value = Read-ClaudeModelChoice $rows $selectedIndex
                         if (-not $value) {
                             $action = $null

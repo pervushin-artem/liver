@@ -25,6 +25,7 @@ import { dirname, resolve } from "node:path";
 import { readFleetStatus } from "./agent-status.mjs";
 import { processAncestors } from "./platform/processes.mjs";
 import { loadConfig, readPrompt, saveConfig, updateAgent, updateProject, writePrompt } from "./config.mjs";
+import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { logEvent, readReach, requireOwnerCode } from "./guard.mjs";
 import { TextError } from "./i18n.mjs";
@@ -88,7 +89,7 @@ export function registryView({ env = process.env, caller = registryCaller(env), 
     id: p.id, name: p.name, workDir: p.workDir, dataDir: p.dataDir ?? "",
     agents: config.agents.filter((a) => a.project === p.id).map((a) => ({
       id: a.id, name: a.purpose, role: a.role, engine: a.engine, model: a.defaultModel, enabled: a.enabled,
-      mode: a.engine === "codex" ? "" : a.chatRouting?.mode ?? "shared",
+      mode: engineOf(a.engine).perChat ? a.chatRouting?.mode ?? "shared" : "",
       prompt: readPrompt(config, a.id, env),
     })),
   }));

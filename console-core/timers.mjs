@@ -35,6 +35,7 @@ import { pathToFileURL } from "node:url";
 import { nextRun } from "../codex-bridge/cron-schedule.mjs";
 import { ScheduleStore } from "../codex-bridge/schedule-store.mjs";
 import { loadConfig } from "./config.mjs";
+import { knownEngine } from "./engines.mjs";
 import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
@@ -938,7 +939,7 @@ function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
   }
   // Прошлое срабатывание ещё не доставлено (агент занят долгим ходом, поднимается)
   // — второе не ставим: агент сделал бы одну и ту же работу дважды подряд.
-  if (agent.engine === "claude" && readInbox(agent.id, env).some((e) => e.timerId === timer.id)) {
+  if (knownEngine(agent.engine)?.timerInbox && readInbox(agent.id, env).some((e) => e.timerId === timer.id)) {
     // В историю — да, в «последний результат» — нет: там ждёт отметка о доставке
     // прошлого события, и затереть её значило бы потерять «доставлено».
     record(timer, { ...base, status: "skipped", ...detailOf("timer.detail.previous_pending") }, env, { keepLast: true });
@@ -973,7 +974,7 @@ function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
   if (startRequest) {
     requestStart(agent.id, env, now);
     detail = detailOf(where.state === "sleeping" ? "timer.detail.sleeping_wake" : "timer.detail.offline_wake");
-  } else if (where.state === "online" && where.listening === false && agent.engine === "claude") {
+  } else if (where.state === "online" && where.listening === false && knownEngine(agent.engine)?.timerInbox) {
     detail = detailOf("timer.detail.no_listener");
   }
   record(timer, { ...base, status: delivered.status, eventId: event.id, ...detail }, env);

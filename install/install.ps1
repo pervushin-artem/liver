@@ -93,11 +93,12 @@ if (-not $config) {
     return
 }
 $missing = @()
-foreach ($agent in @($config.Agents | Where-Object { $_.Engine -eq 'claude' -and $_.Enabled })) {
+# Где токен — по таблице движков (console-core\engines.json, tokenStore).
+foreach ($agent in @($config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).tokenStore -eq 'env-file' -and $_.Enabled })) {
     if (-not (Test-Path -LiteralPath (Join-Path (Get-ClaudeAgentStateDir $agent.Id) '.env'))) { $missing += $agent.Id }
 }
 # У агентов Codex токен — token.dpapi; без него лаунчер спросит его один раз в окне агента.
-$missingCodex = @($config.Agents | Where-Object { $_.Engine -eq 'codex' -and $_.Enabled -and -not (Test-Path -LiteralPath (Join-Path (Get-CodexAgentStateDir $_.Id) 'token.dpapi')) } | ForEach-Object { $_.Id })
+$missingCodex = @($config.Agents | Where-Object { (Test-EngineKnown $_.Engine) -and (Get-EngineInfo $_.Engine).tokenStore -eq 'codex-token' -and $_.Enabled -and -not (Test-Path -LiteralPath (Join-Path (Get-CodexAgentStateDir $_.Id) 'token.dpapi')) } | ForEach-Object { $_.Id })
 if ($missingCodex.Count -gt 0) {
     Write-Host (Get-PanelText 'ps.install.codex_no_token' @{ ids = ($missingCodex -join ', ') }) -ForegroundColor Yellow
 }

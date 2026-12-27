@@ -12,10 +12,11 @@ import { appendFileSync } from "node:fs";
 import { mailLogFile, sendAgentMessage } from "./agent-mail.mjs";
 import { chatLogFile, chatLogRoot, createChatLog } from "./chat-log.mjs";
 import { openCodexToken } from "./codex-token.mjs";
+import { engineOfAgent, guardKindOf } from "./engines.mjs";
 import { readBotToken } from "./envfile.mjs";
 import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard.mjs";
 import { panelTranslator } from "./i18n.mjs";
-import { agentStateDir, codexAgentStateDir } from "./paths.mjs";
+import { stateDirOf } from "./paths.mjs";
 import { resolveAgent } from "./timers.mjs";
 
 const TELEGRAM_TEXT = 4096;
@@ -25,7 +26,7 @@ const TELEGRAM_TEXT = 4096;
  * одобренный кодом. Владелец в панели не назван — им считается единственный человек списка.
  */
 export function ownerChatOf(agent, env = process.env) {
-  const kind = agent.engine === "codex" ? "codex-registry" : "claude";
+  const kind = guardKindOf(agent.engine);
   let projection;
   if (isEnrolled(env)) {
     const approval = getApproval(env, kind, agent.id);
@@ -40,9 +41,8 @@ export function ownerChatOf(agent, env = process.env) {
 async function show(agent, text, { env, fetchImpl, tokenOf }) {
   const chat = ownerChatOf(agent, env);
   if (!chat) throw new Error("no owner chat");
-  const codex = agent.engine === "codex";
-  const stateDir = codex ? codexAgentStateDir(agent.id, env) : agentStateDir(agent.id, env);
-  const token = tokenOf ? tokenOf(agent) : codex ? openCodexToken(stateDir, { env }) : readBotToken(stateDir);
+  const stateDir = stateDirOf(agent, env);
+  const token = tokenOf ? tokenOf(agent) : engineOfAgent(agent).tokenStore === "codex-token" ? openCodexToken(stateDir, { env }) : readBotToken(stateDir);
   if (!token) throw new Error("no token");
   const api = String(env.AGENT_CONSOLE_TELEGRAM_API || "https://api.telegram.org").replace(/\/$/, "");
   // Тот же архив, что пишет движок: у Codex он в state — иначе копия не видна агенту в истории чата.

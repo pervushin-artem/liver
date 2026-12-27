@@ -36,6 +36,7 @@ function Get-AgentConsoleHome {
 }
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
+. (Join-Path $PSScriptRoot 'engines.ps1')
 
 function Get-AgentConsoleConfigPath { return (Join-Path (Get-AgentConsoleHome) 'config.json') }
 
@@ -108,8 +109,10 @@ function Read-AgentConsoleConfig([string]$Path = (Get-AgentConsoleConfigPath)) {
     foreach ($a in @($raw.agents)) {
         if (-not $a) { continue }
         $id = [string]$a.id
-        $engine = $(if ($a.engine) { [string]$a.engine } else { 'claude' })
-        $isCodex = ($engine -eq 'codex')
+        $engine = $(if ($a.engine) { [string]$a.engine } else { [string](Get-EngineTable).default })
+        # Неизвестный движок (реестр более новой версии) читается как есть, без модели по
+        # умолчанию; лаунчеры и супервизор его не поднимут (Get-EngineInfo откажет).
+        $caps = $(if (Test-EngineKnown $engine) { Get-EngineInfo $engine } else { $null })
         # Значения по умолчанию — те же, что в console-core/config.mjs (normalizeConfig).
         $agents += [pscustomobject]@{
             Id               = $id
@@ -117,7 +120,7 @@ function Read-AgentConsoleConfig([string]$Path = (Get-AgentConsoleConfigPath)) {
             Project          = [string]$a.project
             Purpose          = $(if ($a.purpose) { [string]$a.purpose } else { $id })
             Role             = [string]$a.role
-            DefaultModel     = $(if ($a.defaultModel) { [string]$a.defaultModel } elseif ($isCodex) { 'gpt-6.2-sol' } else { 'claude-opus-5-5' })
+            DefaultModel     = $(if ($a.defaultModel) { [string]$a.defaultModel } elseif ($caps) { [string]$caps.defaultModel } else { '' })
             PromptFile       = $(if ($a.promptFile) { [string]$a.promptFile } else { "agents/$id/prompt.md" })
             Enabled          = ($a.enabled -ne $false)
             # Поля агента Codex; у агентов Claude не используются.
@@ -180,20 +183,21 @@ function Get-RegisteredAgentProject([string]$AgentId) {
 }
 
 function Get-AgentStateDirIn([string]$Engine, [string]$AgentId, [string]$Project = '') {
-    $override = $(if ($Engine -eq 'codex') { $env:AGENT_CONSOLE_CODEX_CHANNELS } else { $env:AGENT_CONSOLE_CLAUDE_CHANNELS })
+    $caps = Get-EngineInfo $Engine
+    $override = [Environment]::GetEnvironmentVariable([string]$caps.channelsEnv)
     $projects = $(if ($override) { $null } else { Get-ProjectsRoot })
     if ($projects) {
         if (-not $Project) { $Project = Get-RegisteredAgentProject $AgentId }
         if ($Project) { return (Join-Path (Join-Path $projects $Project) $AgentId) }
     }
-    return (Join-Path $(if ($Engine -eq 'codex') { Get-CodexChannelsRoot } else { Get-ClaudeChannelsRoot }) $AgentId)
+    return (Join-Path $(if ($caps.id -eq 'codex') { Get-CodexChannelsRoot } else { Get-ClaudeChannelsRoot }) $AgentId)
 }
 function Get-ClaudeAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'claude' $AgentId) }
 function Get-CodexAgentStateDir([string]$AgentId) { return (Get-AgentStateDirIn 'codex' $AgentId) }
 
 # Каталог состояния агента реестра — по его движку (как stateDirOf в console-core).
 function Get-AgentStateDir($Agent) {
-    return (Get-AgentStateDirIn $(if ($Agent.Engine -eq 'codex') { 'codex' } else { 'claude' }) $Agent.Id $Agent.Project)
+    return (Get-AgentStateDirIn ([string](Get-EngineInfo $Agent.Engine).id) $Agent.Id $Agent.Project)
 }
 
 function Get-CodexHome {
@@ -389,7 +393,7 @@ function Get-ProjectIsolationParts($Config, [string]$AgentId) {
         & $add $project.DataDir 'project'
     }
     foreach ($other in @($Config.Agents | Where-Object { $_.Project -ne $agent.Project -and (Test-ProjectClosed $Config $agent.Project $_.Project) })) {
-        & $add (Get-AgentStateDir $other) $(if ($other.Engine -eq 'codex') { 'state-codex' } else { 'state-claude' })
+        & $add (Get-AgentStateDir $other) ('state-' + [string](Get-EngineInfo $other.Engine).id)
         & $add (Split-Path (Resolve-AgentConsolePath $other.PromptFile) -Parent) 'prompt'
     }
     # Агенты вне реестра (Codex, секретарь) — тоже чьи-то: проект выводится из их
@@ -536,7 +540,7 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
         else { $denied += $item.Path }
     }
     # Токены Claude и секретарей закрыты и в своём проекте (как codexIsolationPlan в isolation.mjs).
-    $tokenDirs = @($Config.Agents | Where-Object { $_.Engine -ne 'codex' } | ForEach-Object { Get-AgentStateDir $_ })
+    $tokenDirs = @($Config.Agents | Where-Object { (Get-EngineInfo $_.Engine).tokenStore -eq 'env-file' } | ForEach-Object { Get-AgentStateDir $_ })
     $tokenDirs += @(Get-UnregisteredAgentDirs $Config | Where-Object { $_.Kind -eq 'outside-secretary' } | ForEach-Object { $_.Dir })
     foreach ($tokenDir in $tokenDirs) {
         $covered = @($denied | Where-Object { Test-PathInside $tokenDir $_ }).Count -gt 0 -or @($parts.Own | Where-Object { Test-PathInside $_ $tokenDir }).Count -gt 0
@@ -758,7 +762,7 @@ function Get-AgentIsolationLaunchPlan([string]$AgentId, [string]$Engine) {
     if ($plan -and $plan.error) { throw "план изоляции: $($plan.error)" }
     if ($code -ne 0 -or -not $plan -or $plan.ok -ne $true -or $plan.engine -ne $Engine) { throw 'план изоляции не получен (node?)' }
     # Каталог консоли и списки доступа закрыты всегда, поэтому пустых запретов не бывает.
-    if ($Engine -eq 'claude' -and @($plan.deny | Where-Object { $_ }).Count -eq 0) { throw 'план изоляции пуст' }
+    if ((Get-EngineInfo $Engine).harness -eq 'claude' -and @($plan.deny | Where-Object { $_ }).Count -eq 0) { throw 'план изоляции пуст' }
     return $plan
 }
 

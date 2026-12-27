@@ -16,6 +16,7 @@ import { readReach } from "./guard.mjs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { PROJECT_READONLY_DIRS } from "../codex-bridge/sandbox-profile.mjs";
+import { engineIdOf, engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
 import { agentRoots, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf } from "./paths.mjs";
@@ -109,7 +110,7 @@ export function isolationParts(config, agentId, { env = process.env, realPath = 
     add(other.dataDir, "project");
   }
   for (const other of config.agents.filter((a) => a.project !== agent.project && closed(a.project))) {
-    add(stateDirOf(other, env), other.engine === "codex" ? "state-codex" : "state-claude");
+    add(stateDirOf(other, env), `state-${engineIdOf(other)}`);
     add(dirname(resolveFromHome(other.promptFile || `agents/${other.id}/prompt.md`, env)), "prompt");
   }
   // Агенты вне реестра закрыты, если их проект закрыт (ничей — когда изолирован свой) —
@@ -256,7 +257,7 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
   // там открытым текстом) закрыты и в своём проекте, и при одном проекте. Ни одной
   // песочнице Codex они не нужны, так что общий запрет Windows никому не мешает.
   for (const path of [
-    ...config.agents.filter((a) => a.engine !== "codex").map((a) => stateDirOf(a, env)),
+    ...config.agents.filter((a) => engineOf(a.engine).tokenStore === "env-file").map((a) => stateDirOf(a, env)),
     ...unregisteredAgentDirs(config, env).filter((o) => o.kind === "outside-secretary").map((o) => o.dir),
   ]) {
     const covered = denied.some((d) => isPathWithin(path, d)) || parts.own.some((mine) => isPathWithin(mine, path));

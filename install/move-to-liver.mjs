@@ -35,6 +35,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { loadConfig } from "../console-core/config.mjs";
+import { engineIdOf } from "../console-core/engines.mjs";
 import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
 import { LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
 
@@ -52,7 +53,7 @@ export function planMove({ env = process.env, config = null } = {}) {
   if (existsSync(legacy.panel)) moves.push({ part: "panel", from: legacy.panel, to: target.panel });
   else problems.push(`нет ${legacy.panel}: переносить нечего`);
   for (const agent of cfg.agents ?? []) {
-    const engine = agent.engine === "codex" ? "codex" : "claude";
+    const engine = engineIdOf(agent);   // неизвестный движок — отказ, а не папка Claude
     const from = join(legacy[engine], agent.id);
     if (existsSync(from)) moves.push({ part: engine, id: agent.id, from, to: join(target[engine], agent.id) });
   }

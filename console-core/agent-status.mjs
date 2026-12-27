@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { agentStateDir, codexAgentStateDir, consoleHome, codexChannelsRoot, secretaryRoot } from "./paths.mjs";
+import { ENGINES, engineOf, knownEngine } from "./engines.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 
@@ -30,11 +31,12 @@ const ACTION_CATALOG = readJson(join(here, "panel-actions.json"));
 /** Каталог действий пульта: [{ id, scope, label, consoleKeys }]. */
 export const PANEL_ACTIONS = Object.freeze(ACTION_CATALOG.actions.map((a) => Object.freeze({ ...a })));
 export const NAVIGATION_KEYS = Object.freeze([...ACTION_CATALOG.navigationKeys]);
-export const AGENT_KINDS = Object.freeze(["claude", "codex", "secretary"]);
+// Виды строк флота: движки таблицы (engines.json) и секретарь.
+export const AGENT_KINDS = Object.freeze([...ENGINES, "secretary"]);
 
 /** Снимок старше этого — супервизор не пишет пульс, считаем его неживым. */
 export const STATUS_STALE_MS = 45_000;
-const KEY_RE = /^(claude|codex|secretary):([^\\/:*?"<>|]{1,80})$/;
+const KEY_RE = new RegExp(`^(${AGENT_KINDS.join("|")}):([^\\\\/:*?"<>|]{1,80})$`);
 const CLAUDE_MODELS_RE = /^claude-[a-z0-9-]{3,40}$/;
 
 export function runtimeDir(env = process.env) { return join(consoleHome(env), "runtime"); }
@@ -134,7 +136,7 @@ export function validateCommand({ action, target, value } = {}) {
   if (spec.scope === "agent" && !parseAgentKey(target)) throw new TextError("registry.command.need_agent");
   // Действие чата: цель — агент Claude, значение — ключ чата (docs/ЧАТЫ.md).
   if (spec.scope === "chat") {
-    if (parseAgentKey(target)?.kind !== "claude") throw new TextError("registry.command.need_claude_agent");
+    if (!knownEngine(parseAgentKey(target)?.kind)?.perChat) throw new TextError("registry.command.need_claude_agent");
     if (!/^(dm|grp)-\d{1,20}$/.test(String(value ?? ""))) throw new TextError("registry.command.need_chat");
     return { action, target: String(target), value: String(value) };
   }
@@ -336,9 +338,10 @@ export function agentLogTail(env, key, { limit = 40, t = translator("ru") } = {}
     if (!existsSync(path)) return { available: false, reason: t("registry.log.no_secretary_log"), entries: [] };
     return { available: true, entries: secretaryLaunchEntries(tailLines(path)).slice(-limit) };
   }
-  const path = parsed.kind === "claude" ? findClaudeTranscript(env, parsed.name) : findCodexRollout(env, parsed.name);
+  const claudeLog = engineOf(parsed.kind).harness === "claude";
+  const path = claudeLog ? findClaudeTranscript(env, parsed.name) : findCodexRollout(env, parsed.name);
   if (!path) return { available: false, reason: t("registry.log.no_session_log"), entries: [] };
   const lines = tailLines(path);
-  const entries = parsed.kind === "claude" ? claudeTranscriptEntries(lines, t) : codexRolloutEntries(lines);
+  const entries = claudeLog ? claudeTranscriptEntries(lines, t) : codexRolloutEntries(lines);
   return { available: true, entries: entries.slice(-limit) };
 }

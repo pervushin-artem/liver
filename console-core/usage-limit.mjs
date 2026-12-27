@@ -18,6 +18,7 @@
 //   You've hit your limit · resets 4:30pm (Europe/Berlin)
 //   Weekly limit reached ∙ resets Mon 9am
 
+import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 
 /** Срок неизвестен: лимит считается действующим столько после отказа, потом — снят. */
@@ -149,7 +150,7 @@ export function limitUntil(limit, now = Date.now()) {
 }
 
 /** Чей лимит: подписка Codex — ChatGPT, Claude — Claude. */
-export const limitService = (engine) => (engine === "codex" ? "ChatGPT" : "Claude");
+export const limitService = (engine) => engineOf(engine).service;
 
 /**
  * Время срока коротко на языке lang: сегодня — «04:09», иначе — с датой. Пояс — машины

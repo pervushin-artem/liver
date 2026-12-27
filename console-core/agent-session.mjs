@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { ENGINES, engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { claudeDenyRules } from "./isolation.mjs";
 import { agentStateDir, consoleHome } from "./paths.mjs";
@@ -40,13 +41,13 @@ export function timerCommand({ home = consoleHome(), platform = process.platform
 
 /** Памятка для claude или codex. usageHome — где смотреть расход (у Codex — копия моста). */
 export function agentGuide({ engine, agentId, projectId, projectDir, dataDir, usageHome = consoleHome(), home = consoleHome(), platform = process.platform }) {
-  if (!["claude", "codex"].includes(engine)) throw new Error(`памятка агенту: неизвестный движок ${engine}`);
+  if (!ENGINES.includes(engine)) throw new Error(`памятка агенту: неизвестный движок ${engine}`);
   const template = stripBom(readFileSync(join(CORE, "agent-guide.md"), "utf8"));
   const values = {
     AGENT_ID: agentId, PROJECT_ID: projectId || "вне реестра", PROJECT_DIR: projectDir || "не задана", DATA_DIR: dataDir || "нет",
     USAGE_COMMAND: usageCommand({ home: usageHome, platform }),
     // У Codex таймеров нет: в каталог консоли его песочница не пишет.
-    TIMER_COMMAND: engine === "claude" ? timerCommand({ home, platform }) : "",
+    TIMER_COMMAND: engineOf(engine).timerCli ? timerCommand({ home, platform }) : "",
   };
   return template
     .replace(/\{\{#(claude|codex)\}\}\r?\n([^]*?)\{\{\/\1\}\}\r?\n?/g, (_, name, body) => (name === engine ? body : ""))

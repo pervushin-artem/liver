@@ -23,6 +23,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { engineOf } from "./engines.mjs";
 import { writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { normalizeGroupId, normalizeUserId } from "./ids.mjs";
@@ -31,7 +32,7 @@ export const DM_POLICIES = ["pairing", "allowlist", "disabled"];
 // Мост Codex (codex-bridge/telegram-access.mjs) читает тот же формат, но умеет
 // меньше плагина: только личку и только список допущенных. Спаривания у него нет
 // (посторонний не получит кода), групп тоже (сообщения не из лички он отвергает).
-export const CODEX_DM_POLICIES = ["allowlist", "disabled"];
+export const CODEX_DM_POLICIES = engineOf("codex").dmPolicies;
 
 export function accessPath(stateDir) {
   return join(stateDir, "access.json");
@@ -42,7 +43,7 @@ export function accessPath(stateDir) {
  *  просто не разобрался. */
 export function readAccess(stateDir, { engine = "claude" } = {}) {
   const path = accessPath(stateDir);
-  if (!existsSync(path)) return { dmPolicy: engine === "codex" ? "allowlist" : "pairing", allowFrom: [], groups: {}, pending: {} };
+  if (!existsSync(path)) return { dmPolicy: engineOf(engine).defaultDmPolicy, allowFrom: [], groups: {}, pending: {} };
   const parsed = JSON.parse(stripBom(readFileSync(path, "utf8")));
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TextError("registry.access.not_object", { path });
   return {
@@ -102,11 +103,12 @@ export function withoutGroup(access, chatId) {
 /** Что движок агента не поддерживает — исключением, а не молча записанным
  *  правилом, которое мост проигнорировал бы. */
 export function checkAccessForEngine(engine, access) {
-  if (engine !== "codex") return;
-  if (!CODEX_DM_POLICIES.includes(access.dmPolicy)) {
+  const caps = engineOf(engine);
+  // Движок без спаривания (Codex) знает только свои политики лички; прочие проверяет writeAccess.
+  if (!caps.pairing && !caps.dmPolicies.includes(access.dmPolicy)) {
     throw new TextError("registry.access.codex_no_pairing");
   }
-  if (Object.keys(access.groups ?? {}).length) throw new TextError("registry.access.codex_no_groups");
+  if (!caps.groups && Object.keys(access.groups ?? {}).length) throw new TextError("registry.access.codex_no_groups");
 }
 
 /** Прочитать — преобразовать — записать атомарно. */

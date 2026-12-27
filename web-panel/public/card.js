@@ -191,7 +191,7 @@
     const entry = row.entry;
     const project = (state.projects ?? []).find((p) => p.id === agent.project);
     const chips = timerChips(state.timers, row.timerAgent);
-    const mode = agent.engine === "codex"
+    const mode = engineCaps(agent.engine)?.harness === "codex"
       ? [t("codex.sandbox"), sandboxLabels()[agent.sandbox || "workspace-write"] ?? agent.sandbox]
       : [t("card.fact.mode"), agent.chatRouting?.mode === "per-chat" ? t("chat.mode_per_chat") : t("chat.mode_shared")];
     const list = [

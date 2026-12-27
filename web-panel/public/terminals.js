@@ -316,7 +316,7 @@
     const agent = (typeof state === "object" && state?.agents || []).find((a) => a.id === id);
     if (!agent) return null;
     const entry = fleetAgent(agent.key);
-    return { id, name: agent.purpose || id, perChat: agent.engine !== "codex" && agent.chatRouting?.mode === "per-chat", alive: isAlive(entry), entry };
+    return { id, name: agent.purpose || id, perChat: Boolean(state?.engineCaps?.[agent.engine]?.perChat) && agent.chatRouting?.mode === "per-chat", alive: isAlive(entry), entry };
   }
   /** Что в ящике сейчас: { special } — консоль входа, { info, con } — агент, {} — никто не выбран. */
   function current() {

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseAgentKey } from "../agent-status.mjs";
 import { hasCodexToken, readCodexToken } from "../codex-token.mjs";
 import { loadConfig } from "../config.mjs";
+import { engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent } from "../engines.mjs";
 import { hasBotToken, readBotToken } from "../envfile.mjs";
 import { stripBom } from "../fsutil.mjs";
 import { accessStatus } from "../guard.mjs";
@@ -31,6 +32,10 @@ function hasConsoles(now = Date.now()) {
   return tmuxSeen.ok;
 }
 
+/** Ведущий строки флота: claude | codex (по таблице движков) или secretary. Чтение файлов
+ *  состояния — по ведущему: у агента под мостом Codex они в state, у Claude — свои. */
+export const harnessOf = (agent) => knownEngine(agent?.kind)?.harness ?? String(agent?.kind ?? "");
+
 function readJson(file) {
   try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch { return null; }
 }
@@ -42,15 +47,20 @@ function readJson(file) {
  */
 export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
   const config = loadConfig(configPath(env));
-  const fleet = (config?.agents ?? []).map((agent) => {
-    const kind = agent.engine === "codex" ? "codex" : "claude";
-    const shared = kind === "claude" && agent.chatRouting?.mode !== "per-chat";
-    const guard = kind === "codex" ? ["codex-registry"] : shared ? ["claude"] : ["claude", "claude-chats"];
+  // Агента незнакомого движка (реестр более новой версии) служба не поднимает вовсе — ни им
+  // самим, ни как агента Claude; validateConfig называет его проблемой реестра.
+  const fleet = (config?.agents ?? []).filter((agent) => isEngine(agent.engine)).map((agent) => {
+    // Всё по таблице движков.
+    const caps = engineOf(agent.engine);
+    const kind = caps.id;
+    // Общий режим — одна сессия в консоли tmux: у ведущего Claude без «сессии на чат».
+    const shared = caps.harness === "claude" && !perChatAgent(agent);
+    const guard = guardKindsOf(agent);
     return {
       key: `${kind}:${agent.id}`, kind, name: agent.id, role: agent.role || agent.purpose, model: agent.defaultModel,
       project: agent.project || null, enabled: agent.enabled, stateDir: stateDirOf(agent, env), script: SCRIPTS[shared ? "shared" : kind], arg: agent.id,
       checks: guard.map((name) => ({ kind: name, id: agent.id })), shared,
-      scripts: kind === "claude" ? [SCRIPTS.claude, SCRIPTS.shared] : [SCRIPTS[kind]],
+      scripts: caps.harness === "claude" ? [SCRIPTS.claude, SCRIPTS.shared] : [SCRIPTS[kind]],
       unsupported: shared && !consoles(),
     };
   });
@@ -75,8 +85,9 @@ export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
 }
 
 export function hasToken(agent, { env = process.env } = {}) {
-  if (agent.kind === "codex") return hasCodexToken(agent.stateDir, { env });
-  if (agent.kind === "claude") return hasBotToken(agent.stateDir);
+  const store = knownEngine(agent.kind)?.tokenStore;
+  if (store === "codex-token") return hasCodexToken(agent.stateDir, { env });
+  if (store === "env-file") return hasBotToken(agent.stateDir);
   return Boolean(String(readJson(join(agent.stateDir, "secretary.json"))?.token ?? "").trim());
 }
 
@@ -91,7 +102,7 @@ export function accessBlocked(agent, { env = process.env, status = accessStatus 
  * Как у супервизора Windows — состояние «НЕТ ИЗОЛЯЦИИ» без попыток подъёма.
  */
 export function isolationBlocked(agent, { env = process.env, plan = isolationLaunchPlan } = {}) {
-  if (agent.kind !== "codex") return false;
+  if (harnessOf(agent) !== "codex") return false;
   const config = loadConfig(configPath(env));
   const entry = config?.agents?.find((a) => a.id === agent.name);
   // Нет в реестре — решать нечего: старой схеме изоляцию проверяет сам мост.
@@ -101,7 +112,7 @@ export function isolationBlocked(agent, { env = process.env, plan = isolationLau
 
 /** Токен для пробы Telegram. У секретаря не нужен: он не спит. */
 export function botToken(agent, { env = process.env } = {}) {
-  return agent.kind === "codex" ? readCodexToken(agent.stateDir, { env }) : readBotToken(agent.stateDir);
+  return knownEngine(agent.kind)?.tokenStore === "codex-token" ? readCodexToken(agent.stateDir, { env }) : readBotToken(agent.stateDir);
 }
 
 // Мост Codex сам выполнит задание, но должен успеть подняться к сроку.
@@ -126,7 +137,7 @@ function readStrict(file) {
  */
 export function pendingWork(agent, { env = process.env, now = Date.now() } = {}) {
   try {
-    if (agent.kind === "codex") {
+    if (harnessOf(agent) === "codex") {
       const state = readStrict(join(agent.stateDir, "state", "state.json"));
       if (state?.queuedInputs?.length || state?.startingInput) return true;
       const schedule = readStrict(join(agent.stateDir, "state", "schedule.json"));
@@ -152,16 +163,16 @@ export function pendingWork(agent, { env = process.env, now = Date.now() } = {})
  */
 export function claimedPid(agent) {
   let pid = null;
-  if (agent.kind === "claude") pid = readJson(join(agent.stateDir, agent.shared ? "shared" : "router", "status.json"))?.pid;
+  if (harnessOf(agent) === "claude") pid = readJson(join(agent.stateDir, agent.shared ? "shared" : "router", "status.json"))?.pid;
   else {
-    try { pid = Number(readFileSync(join(agent.stateDir, agent.kind === "codex" ? "state" : "", "bridge.pid"), "utf8").trim()); } catch { pid = null; }
+    try { pid = Number(readFileSync(join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "", "bridge.pid"), "utf8").trim()); } catch { pid = null; }
   }
   return Number.isSafeInteger(pid) && pid > 1 ? pid : 0;
 }
 
 /** Мост Codex при прошлом запуске сам проверил изоляцию, и она не прошла (state.isolation.ok). */
 export function isolationSelfCheckFailed(agent) {
-  if (agent.kind !== "codex") return false;
+  if (harnessOf(agent) !== "codex") return false;
   return readJson(join(agent.stateDir, "state", "state.json"))?.isolation?.ok === false;
 }
 
@@ -177,7 +188,7 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
     return { state, chats: null, lastActivity: status.lastActivity ?? null, wake: status.wake ?? null, consolePid,
       limit: state === "limit" ? { until: limitUntil(status.limit, now), engine: "claude" } : null };
   }
-  if (agent.kind === "claude") {
+  if (harnessOf(agent) === "claude") {
     const status = readJson(join(agent.stateDir, "router", "status.json"));
     // Чужой или старый файл остался от прошлого запуска.
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
@@ -187,7 +198,7 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
     return { state: worst ?? "idle", chats, lastActivity: chats.map((c) => c.lastActivity).filter(Boolean).sort().at(-1) ?? null,
       limit: worst === "limit" ? { until: chats.map((c) => (c.state === "limit" ? c.limitUntil : null)).filter(Boolean).sort().at(-1) ?? null, engine: "claude" } : null };
   }
-  const own = agent.kind === "codex" ? join(agent.stateDir, "state") : agent.stateDir;
+  const own = join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "");
   let bridgePid = 0;
   try { bridgePid = Number(readFileSync(join(own, "bridge.pid"), "utf8")); } catch { /* мост ещё не поднялся */ }
   if (bridgePid !== pid) return starting;

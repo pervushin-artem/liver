@@ -58,7 +58,9 @@ function Get-RowAgentId($Row) {
     return (Split-Path ([string]$Row.Dir) -Leaf)
 }
 
-function Test-RowSupportsTimers($Row) { return ($Row.Провайдер -eq 'Claude' -or $Row.Провайдер -eq 'Codex') }
+# Возможности движка строки (console-core\engines.json): таймеры есть у всех движков таблицы.
+if (-not (Get-Command Get-RowEngine -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'engines.ps1') }
+function Test-RowSupportsTimers($Row) { return ($null -ne (Get-RowEngine $Row)) }
 
 # Решение по ответу panel-sync. Возвращает действия, ничего не исполняя.
 #   start  — поднять агента (Row);
@@ -79,7 +81,9 @@ function Resolve-PanelTimerActions($Sync, [object[]]$Rows, [scriptblock]$IsAlive
 
     foreach ($stale in @($Sync.stale)) {
         $row = $byId[[string]$stale.agent]
-        if (-not $row -or $row.Провайдер -ne 'Claude') { continue }
+        # Ввод в консоль — только движку с очередью ящика панели (timerInbox): у Claude.
+        $engine = Get-RowEngine $row
+        if (-not $engine -or -not $engine.timerInbox) { continue }
         if (-not (& $IsAlive $row)) { continue }
         # Занятому агенту в консоль не вводим: строка смешалась бы с его ходом.
         if ([string]$row.Статус -ne 'простаивает') { continue }

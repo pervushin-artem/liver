@@ -11,6 +11,7 @@ import { addAgent, loadConfig, promptTemplate, saveConfig, updateAgent, writePro
 import { accessPath, readAccess, withAllowedUser, writeAccess } from "./access.mjs";
 import { hasCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { hasBotToken, isPlausibleBotToken, writeBotToken } from "./envfile.mjs";
+import { engineOf } from "./engines.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { normalizeUserId } from "./ids.mjs";
 import { placeNewAgent } from "./agent-place.mjs";
@@ -94,8 +95,12 @@ export function createCodexAgent(input, { env = process.env, path = configPath(e
   return { config: saveConfig(next, path), stateDir };
 }
 
+// Заведение агента — по ведущему движка (harness в engines.json).
+const CREATE_BY_HARNESS = { claude: createClaudeAgent, codex: createCodexAgent };
+
+/** Неизвестный движок — отказ «движок … пока не поддерживается», а не агент Claude. */
 export function createAgent(input, options = {}) {
-  return input.engine === "codex" ? createCodexAgent(input, options) : createClaudeAgent(input, options);
+  return CREATE_BY_HARNESS[engineOf(input.engine).harness](input, options);
 }
 
 /**
@@ -107,7 +112,8 @@ export function setAgentModel(id, model, { env = process.env, path = configPath(
   const next = updateAgent(loadConfig(path), id, { defaultModel: model });
   const agent = next.agents.find((a) => a.id === id);
   saveConfig(next, path);
-  if ((agent.engine ?? "claude") === "claude") {
+  // Движок, сменяющий модель на ходу (Claude), берёт её из model.txt.
+  if (engineOf(agent.engine).liveModelSwitch) {
     const dir = agentStateDir(id, env);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "model.txt"), agent.defaultModel, "ascii");

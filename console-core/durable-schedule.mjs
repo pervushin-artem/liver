@@ -21,6 +21,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } fr
 import { join } from "node:path";
 
 import { nextRun } from "../codex-bridge/cron-schedule.mjs";
+import { knownEngine } from "./engines.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
@@ -398,7 +399,7 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
       const { agent } = row;
       // Только общий режим: как и на Windows, у агента «сессия на чат» общего
       // транскрипта нет (session.id отложен), и копию снимать не с чего.
-      if (agent.kind !== "claude" || !agent.shared || !agent.enabled || agent.unsupported || !agent.stateDir) continue;
+      if (knownEngine(agent.kind)?.harness !== "claude" || !agent.shared || !agent.enabled || agent.unsupported || !agent.stateDir) continue;
       let jobs;
       try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
       if (!jobs?.length) continue;

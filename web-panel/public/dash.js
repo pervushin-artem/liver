@@ -7,6 +7,12 @@
   // Переводчик страницы (app.js ставит его после загрузки словаря); без него — ключи.
   let tr = (key) => key;
   function setTranslator(fn) { tr = typeof fn === "function" ? fn : (key) => key; }
+  // Таблица возможностей движков (console-core/engines.json): её отдаёт сервер в /api/state
+  // (engineCaps), страница ставит её сюда. Решения — по полям, а не по имени движка;
+  // неизвестный движок ничего не умеет.
+  let engines = {};
+  function setEngines(table) { engines = table && typeof table === "object" ? table : {}; }
+  const caps = (engine) => (typeof engine === "string" && Object.prototype.hasOwnProperty.call(engines, engine) ? engines[engine] : null);
   const weekday = (d) => {
     try { return new Intl.DateTimeFormat(tr.lang || "en", { weekday: "short" }).format(d).replace(/\.$/, ""); }
     catch { return String(d.getDay()); }
@@ -30,8 +36,10 @@
     else if (agent.access?.risks?.length) warnings.push(tr("dash.warn.access_risks", { count: agent.access.risks.length }));
     const guard = agent.access?.guard;
     if (["drift", "unapproved", "tampered"].includes(guard?.state) || guard?.pending) warnings.push(tr("dash.warn.access_bypassed"));
-    if (agent.engine === "codex" && agent.bridge?.authFailure) warnings.push(tr("dash.warn.codex_login"));
-    if (agent.engine === "codex" && agent.bridge?.isolation && !agent.bridge.isolation.ok) warnings.push(tr("dash.warn.isolation_failed"));
+    // Разлогин и проверку изоляции сообщает мост (state.json) — у движков, где их так узнают.
+    const bridge = caps(agent.engine)?.authFailureKind === "bridge-state";
+    if (bridge && agent.bridge?.authFailure) warnings.push(tr("dash.warn.codex_login"));
+    if (bridge && agent.bridge?.isolation && !agent.bridge.isolation.ok) warnings.push(tr("dash.warn.isolation_failed"));
     return warnings;
   }
 
@@ -56,7 +64,7 @@
       } else if (state?.fix?.page) fix = { page: state.fix.page, label: state.fix.label };
       // Проверка защиты агента Codex не прошла при старте: чинится новым запуском, а не
       // разбором настроек — кнопка сразу запускает его снова (владелец, 04.12.2026).
-      else if (row.registry?.engine === "codex" && row.registry.bridge?.isolation && !row.registry.bridge.isolation.ok) fix = { action: row.entry?.pid ? "restart" : "start" };
+      else if (caps(row.registry?.engine)?.authFailureKind === "bridge-state" && row.registry.bridge?.isolation && !row.registry.bridge.isolation.ok) fix = { action: row.entry?.pid ? "restart" : "start" };
       else fix = { page: "agent", label: tr("dash.open") };
       items.push({
         key: row.key, name: row.name, project: row.projectName ?? "", tag: state ? row.entry.label || state.label : "",
@@ -172,7 +180,7 @@
     const d = draft ?? {};
     switch (step) {
       case "engine":
-        if (d.engine !== "claude" && d.engine !== "codex") return tr("wizard.problem.engine");
+        if (!caps(d.engine)) return tr("wizard.problem.engine");
         if (ctx.accounts && ctx.accounts[d.engine] && ctx.accounts[d.engine].connected === false) {
           return tr(d.engine === "codex" ? "wizard.problem.connect_codex" : "wizard.problem.connect_claude");
         }
@@ -189,7 +197,8 @@
       case "access": {
         const users = wizardUsers(d.users);
         if (users.some((u) => !/^\d{3,15}$/.test(u))) return tr("wizard.problem.user_digits");
-        if (d.engine === "codex" && users.length === 0) return tr("wizard.problem.codex_needs_user");
+        // Без спаривания (Codex) агента без допущенных никто не услышит.
+        if (caps(d.engine)?.pairing === false && users.length === 0) return tr("wizard.problem.codex_needs_user");
         return "";
       }
       case "model":
@@ -294,7 +303,7 @@
     const item = Array.from(list?.terminals ?? []).find((x) => x.agentId === agent?.id && x.kind !== "login" && x.kind !== "chats") ?? null;
     if (agent?.perChat || item?.perChat) return { id: "", reason: "per_chat", readOnly: true, router: item?.id ?? "" };
     // Codex на Linux и macOS — журнал моста в tmux: только смотреть.
-    if (item) return { id: item.id, reason: "", readOnly: item.kind === "codex" && Boolean(list?.platform) && list.platform !== "win32", router: "" };
+    if (item) return { id: item.id, reason: "", readOnly: caps(item.kind)?.harness === "codex" && Boolean(list?.platform) && list.platform !== "win32", router: "" };
     if (!list?.supported) return { id: "", reason: "unsupported", readOnly: true, router: "" };
     if (!agent?.alive) return { id: "", reason: "asleep", readOnly: true, router: "" };
     if (list.platform === "win32" && list.mode !== "liver") return { id: "", reason: "outside_wt", readOnly: true, router: "" };
@@ -346,7 +355,7 @@
    * «Истории» нет, пока нет ленты событий агента: пустую вкладку карточка не показывает.
    */
   function cardTabs(agent) {
-    const perChat = Boolean(agent) && agent.engine !== "codex" && agent.chatRouting?.mode === "per-chat";
+    const perChat = Boolean(caps(agent?.engine)?.perChat) && agent.chatRouting?.mode === "per-chat";
     return [{ id: "overview" }, { id: "chat", view: perChat ? "chats" : "messages" }, { id: "timers" }];
   }
   /** Esc на обзоре: первый закрывает карточку (выбор и ящик остаются), второй снимает выбор. */
@@ -395,6 +404,6 @@
   }
   function isChatAwake(chat) { return Boolean(chat?.state) && !ASLEEP_STATES.has(chat.state); }
 
-  root.AgentDash = { setTranslator, isAwake, isChatAwake, cardTabs, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+  root.AgentDash = { setTranslator, setEngines, isAwake, isChatAwake, cardTabs, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);

@@ -24,7 +24,8 @@ import { spawnSync } from "node:child_process";
 import { windowsProgram } from "./platform/exec-search.mjs";
 import { pathToFileURL } from "node:url";
 
-import { CODEX_FIELDS, ENGINES, defaultModelFor, loadConfig, modelIssue, normalizeConfig, saveConfig } from "./config.mjs";
+import { defaultModelFor, loadConfig, modelIssue, normalizeConfig, saveConfig } from "./config.mjs";
+import { engineOf, engineOfAgent, guardKindOf, knownEngine } from "./engines.mjs";
 import { checkAccessForEngine, readAccess } from "./access.mjs";
 import { codexTokenPath, hasCodexToken, openCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { envPath, readBotToken, writeBotToken } from "./envfile.mjs";
@@ -37,18 +38,14 @@ import { MAIL_TIMER_ID, adapters, requestStart } from "./timers.mjs";
 import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-status.mjs";
 import { ownerChatOf } from "./agent-mail-copy.mjs";
 
-/** Вид агента в 2FA и в командах панели. */
-export const guardKindOf = (engine) => (engine === "codex" ? "codex-registry" : "claude");
-export const panelKeyOf = (agent) => `${agent.engine === "codex" ? "codex" : "claude"}:${agent.id}`;
-const ENGINE_LABEL = { claude: "Claude", codex: "Codex" };
+/** Вид агента в 2FA и в командах панели (таблица движков, engines.mjs). */
+export { guardKindOf };
+export const panelKeyOf = (agent) => `${engineOfAgent(agent).id}:${agent.id}`;
+const labelOf = (engine) => engineOf(engine).label;
 
-// Своё у каждого движка в каталоге агента — уходит в previous-<движок>-<время>. Токен не
-// уходит: он переписывается в формат нового движка и стирается в старом (файл с токеном
-// открытым текстом в папке, которую читает песочница Codex, недопустим).
-const ENGINE_OWN = {
-  claude: ["session.id", "model.txt", "router", "chats", "bot.pid", "panel-schedule.json"],
-  codex: ["state"],
-};
+// Своё у каждого движка в каталоге агента (ownFiles таблицы) — уходит в previous-<движок>-<время>.
+// Токен не уходит: он переписывается в формат нового движка и стирается в старом (файл с
+// токеном открытым текстом в папке, которую читает песочница Codex, недопустим).
 // Последних сообщений в письме новому движку — не больше; остальное он откроет историей чата.
 export const HANDOVER_MESSAGES = 30;
 export const HANDOVER_CHARS = 6000;
@@ -62,31 +59,35 @@ export function agentAlive(stateDir, engine = "claude") {
     if (!Number.isInteger(pid) || pid <= 0) return false;
     try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
   };
+  const caps = engineOf(engine);
   // Режим «сессия на чат»: канал держит роутер чатов, его pid — в router\status.json.
-  if (engine === "claude" && existsSync(join(stateDir, "router", "status.json"))) {
+  if (caps.perChat && existsSync(join(stateDir, "router", "status.json"))) {
     try {
       const pid = Number(JSON.parse(readFileSync(join(stateDir, "router", "status.json"), "utf8")).pid);
       if (Number.isInteger(pid) && pid > 0) { process.kill(pid, 0); return true; }
     } catch (error) { if (error.code === "EPERM") return true; }
   }
-  return alivePid(engine === "codex" ? join(stateDir, "state", "bridge.pid") : join(stateDir, "bot.pid"));
+  return alivePid(join(stateDir, ...caps.pidFile.split("/")));
 }
 
 /** Запись агента на новом движке: общие поля остаются, поля прежнего движка уходят. */
 export function switchedRecord(agent, engine, { model, codex = {} } = {}) {
-  if (!ENGINES.includes(engine)) throw new TextError("registry.agent.engine_unsupported", { engine });
-  if (agent.engine === engine) throw new TextError("registry.engine.same", { engine: ENGINE_LABEL[engine] });
+  // Движок назван явно: пустой или неизвестный — «движок … пока не поддерживается».
+  const caps = knownEngine(engine);
+  if (!caps) throw new TextError("registry.agent.engine_unsupported", { engine });
+  if (agent.engine === engine) throw new TextError("registry.engine.same", { engine: caps.label });
   const defaultModel = String(model ?? "").trim() || defaultModelFor(engine);
   const issue = modelIssue(engine, defaultModel);
   if (issue) throw new TextError(issue.key, issue.params);
-  const drop = agent.engine === "codex" ? CODEX_FIELDS : ["chatRouting", "browser"];
+  const drop = engineOfAgent(agent).registryFields;
   const kept = Object.fromEntries(Object.entries(agent).filter(([key]) => !drop.includes(key)));
-  const extra = engine === "codex" ? Object.fromEntries(CODEX_FIELDS.filter((k) => codex[k] !== undefined).map((k) => [k, codex[k]])) : {};
+  // Поля нового движка, заданные при смене (у Codex — ступень, песочница и т. д.).
+  const extra = caps.harness === "codex" ? Object.fromEntries(caps.registryFields.filter((k) => codex[k] !== undefined).map((k) => [k, codex[k]])) : {};
   return { ...kept, ...extra, engine, defaultModel };
 }
 
 function botToken(agent, dir, env) {
-  return agent.engine === "codex" ? openCodexToken(dir, { env }) : readBotToken(dir);
+  return engineOfAgent(agent).tokenStore === "codex-token" ? openCodexToken(dir, { env }) : readBotToken(dir);
 }
 
 const stamp = (now) => now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
@@ -116,7 +117,7 @@ function moveChatLog(dir, from, to) {
 function ownSchedules(engine, dir, now) {
   const read = (file) => { try { return JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
   const mine = (item) => item?.owner !== "panel-timers";
-  if (engine === "codex") {
+  if (engineOf(engine).harness === "codex") {
     const data = read(join(dir, "state", "schedule.json"));
     return [
       ...(data?.crons ?? []).filter(mine).map((c) => `${c.expression ?? ""}${c.timezone ? ` (${c.timezone})` : ""} — ${c.prompt ?? ""}`),
@@ -136,7 +137,7 @@ export function handoverText({ from, to, recent, schedules, owner = "" }) {
   const t = translator("ru");
   const tail = recent.length > HANDOVER_CHARS ? `…\n${recent.slice(-HANDOVER_CHARS)}` : recent;
   return [
-    t("registry.engine.handover.head", { from: ENGINE_LABEL[from], to: ENGINE_LABEL[to] }),
+    t("registry.engine.handover.head", { from: labelOf(from), to: labelOf(to) }),
     // Без номера лички новый движок не знает, куда писать: сессия начата письмом панели, а не
     // сообщением из Telegram (22.12.2026 агент составил ответ и оставил его в консоли).
     ...(owner ? [t("registry.engine.handover.chat", { chat: owner })] : []),
@@ -166,7 +167,8 @@ export function switchAgentEngine(id, engine, { model, codex, env = process.env,
   // Проверки до записи чего-либо.
   const access = readAccess(from, { engine: before.engine });
   checkAccessForEngine(engine, access);
-  if (!access.allowFrom.length && engine === "codex") throw new TextError("registry.provision.codex_need_user");
+  // Без спаривания (Codex) пустой список значит агента, которого никто не услышит.
+  if (!access.allowFrom.length && !engineOf(engine).pairing) throw new TextError("registry.provision.codex_need_user");
   const token = readToken(before, from, env);
   if (!token) throw new TextError("registry.engine.no_token");
   const enrolled = isEnrolled(env);
@@ -176,7 +178,8 @@ export function switchAgentEngine(id, engine, { model, codex, env = process.env,
 
   // Токен в формате Codex пишется первым, ещё на старом месте: шифрование — единственный шаг,
   // который может не удаться, и тогда не сдвинуто ничего.
-  if (engine === "codex") writeToken(from, token, { env });
+  const codexToken = engineOf(engine).tokenStore === "codex-token";
+  if (codexToken) writeToken(from, token, { env });
 
   // Выключен в реестре на время переноса: ни сон, ни таймер не поднимут прежний движок.
   saveConfig(normalizeConfig({ ...config, agents: config.agents.map((a) => (a.id === id ? { ...a, enabled: false } : a)) }), path);
@@ -188,12 +191,12 @@ export function switchAgentEngine(id, engine, { model, codex, env = process.env,
     }
     moveChatLog(to, before.engine, engine);
     const aside = join(to, `previous-${before.engine}-${stamp(now)}`);
-    for (const name of ENGINE_OWN[before.engine]) {
+    for (const name of engineOf(before.engine).ownFiles) {
       if (!existsSync(join(to, name))) continue;
       mkdirSync(aside, { recursive: true });
       renameSync(join(to, name), join(aside, name));
     }
-    if (engine === "codex") {
+    if (codexToken) {
       rmSync(envPath(to), { force: true });
     } else {
       closeFromCodexSandboxes(to, { platform });
@@ -286,7 +289,7 @@ export async function changeEngine(id, engine, { model, codex, env = process.env
 /** Итог для человека на языке t. */
 export function changeEngineText(result, t = translator("ru")) {
   return [
-    t("registry.engine.done", { name: result.agent.purpose, engine: ENGINE_LABEL[result.agent.engine], model: result.agent.defaultModel }),
+    t("registry.engine.done", { name: result.agent.purpose, engine: labelOf(result.agent.engine), model: result.agent.defaultModel }),
     ...(result.approval === "off" ? [] : [t(`registry.engine.approval.${result.approval}`)]),
   ].join(" ");
 }

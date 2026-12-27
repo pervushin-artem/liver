@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync
 import { dirname, join } from "node:path";
 
 import { saveConfig, updateAgent } from "./config.mjs";
+import { engineIdOf } from "./engines.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { OUTSIDE_PROJECT, configPath, projectsRoot, stateDirOf } from "./paths.mjs";
@@ -57,7 +58,7 @@ export function leftoverDir(agent, env = process.env) {
   const root = projectsRoot(env);
   const target = stateDirOf(agent, env);
   const dirs = [target, ...(root && target.startsWith(root) && existsSync(root) ? readdirSync(root).map((project) => join(root, project, agent.id)) : [])];
-  const engine = agent.engine === "codex" ? "codex" : "claude";
+  const engine = engineIdOf(agent);
   return dirs.find((dir) => existsSync(dir) && [engine, ""].includes(engineOfDir(dir))) ?? null;
 }
 

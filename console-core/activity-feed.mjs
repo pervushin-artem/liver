@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { findCodexRolloutFile } from "./agent-status.mjs";
 import { chatSessionId, findSessionTranscript, routerChats } from "./chat-transcript.mjs";
 import { chatLogRoot, CHAT_LOG_DIR } from "./chat-log.mjs";
+import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { isServiceText } from "./service-text.mjs";
 import { limitText, parseUsageLimit } from "./usage-limit.mjs";
@@ -185,6 +186,7 @@ function failureEntry(text, at, engine, t, lang) {
   const limit = parseUsageLimit(text, { at: Date.parse(at) || Date.now() });
   if (limit) return { kind: "limit", text: limitText(t, { engine, until: limit.until }, { lang }) };
   const body = clip(text, MESSAGE_CHARS);
+  // engine здесь — формат разобранной записи (транскрипт Claude или rollout Codex), а не агент.
   return { kind: "error", text: body ? t(engine === "codex" ? "activity.error.codex" : "activity.error.api", { text: body }) : t("activity.error.unknown") };
 }
 
@@ -459,7 +461,8 @@ export function sharedSessionId(stateDir) {
  */
 export function agentActivitySources({ engine, stateDir, perChat = false, chat = null, projectsRoot, workDirs = [], env = process.env }) {
   const sources = [];
-  if (engine === "codex") {
+  // Где лента: у агентов под мостом Codex — его rollout и launch.log, у Claude — транскрипты.
+  if (engineOf(engine).harness === "codex") {
     const rollout = findCodexRolloutFile(stateDir, env);
     if (rollout) sources.push(rolloutSource(rollout));
     sources.push(codexLogSource(join(stateDir, "launch.log")));
