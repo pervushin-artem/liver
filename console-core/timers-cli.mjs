@@ -67,6 +67,15 @@ const OPERATOR_ONLY = new Set(["tick", "daemon", "ensure-daemon", "panel-sync", 
 // консоли. Запрещены как класс: --prompt-file, --input, --json-out (ещё и пишет
 // файл), повторный --home (первый прибит правилом), --agent (агент всегда сам).
 // Набор прибит равенством в тестах.
+/**
+ * Агент завёл бессрочный таймер — напомнить про срок: иначе таймеры «на пару дней» живут
+ * вечно и владельцу приходится просить их убрать. Таймеры владельца — без напоминания.
+ */
+export function foreverHint(timer, caller) {
+  if (caller?.kind !== "agent" || timer?.until) return "";
+  return `Таймер бессрочный — так и надо, если задача постоянная. Если он нужен только на время, срок ставится так: edit ${timer.id} --until <дата ISO>.`;
+}
+
 export const AGENT_ALLOWED_FLAGS = Object.freeze(["json", "every", "cron", "tz", "first", "prompt", "title", "until", "offline", "paused", "limit", "to", "text"]);
 const AGENT_ALLOWED_FLAG_SET = new Set(AGENT_ALLOWED_FLAGS);
 
@@ -230,7 +239,8 @@ export async function runCli(argv, baseEnv = process.env) {
       }
       case "add": {
         const timer = addTimer(changesFrom(options, now, env), { env, caller, now });
-        output(options, { timer }, `Таймер заведён:\n${describeTimer(timer)}`);
+        const hint = foreverHint(timer, caller);
+        output(options, hint ? { timer, hint } : { timer }, `Таймер заведён:\n${describeTimer(timer)}${hint ? `\n${hint}` : ""}`);
         return 0;
       }
       case "edit": {

@@ -491,7 +491,7 @@ function writeInput(dir, value) {
 
 // --- поверхность команды для агента (SEC: закрыть чтение секретов через поле задания) ---
 
-import { AGENT_ALLOWED_FLAGS } from "../console-core/timers-cli.mjs";
+import { AGENT_ALLOWED_FLAGS, foreverHint } from "../console-core/timers-cli.mjs";
 
 /** Запуск CLI как агент (лаунчер ставит AGENT_CONSOLE_AGENT_ID). */
 function asAgentCli(s, args) {
@@ -687,4 +687,15 @@ test("демон и слушатель живы по пульсу, а не по 
     assert.deepEqual([readListener("legacy", s.env).alive, readListener("legacy", s.env).sessionAlive], [true, true]);
     assert.ok(!staleEvents({ env: s.env }).some((e) => e.agent === "legacy"), "его события не уходят вводом в консоль");
   } finally { s.done(); }
+});
+
+test("агент завёл бессрочный таймер — спокойная подсказка про срок; владельцу и таймеру со сроком — ничего", () => {
+  const agent = { kind: "agent", agentId: "mail" };
+  const hint = foreverHint({ id: "t-1", until: null }, agent);
+  assert.match(hint, /edit t-1 --until/, "команда для срока — в подсказке");
+  assert.match(hint, /постоянная/, "бессрочный таймер для постоянной задачи — нормален, без нажима");
+  assert.equal(foreverHint({ id: "t-1", until: "2026-12-30T00:00:00Z" }, agent), "");
+  assert.equal(foreverHint({ id: "t-1", until: null }, { kind: "operator" }), "");
+  const guide = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "console-core", "agent-guide.md"), "utf8");
+  assert.equal((guide.match(/для временной задачи/g) ?? []).length, 2, "памятка Claude и Codex — одной строкой про срок, без крайностей");
 });
