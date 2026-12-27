@@ -6,22 +6,9 @@
 // cmd.exe), ни точек (`..` вывел бы каталог состояния за пределы channels).
 
 import { TextError, translator } from "./i18n.mjs";
+import { ID_MAX_LENGTH, RESERVED_RE, idIssue } from "./id-rules.mjs";
 
-const ID_RE =/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const ID_MAX_LENGTH = 64;
-// Имена устройств Windows. Каталог channels\con Node создаёт, а PowerShell 5.1
-// его не видит (Test-Path → False): лаунчер такого агента не поднялся бы.
-const RESERVED_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
-
-/** Ошибка id ключом словаря — { key, params } — или null, если id годен. */
-export function idIssue(value) {
-  const id = String(value ?? "");
-  if (!id) return { key: "registry.id.empty", params: {} };
-  if (id.length > ID_MAX_LENGTH) return { key: "registry.id.too_long", params: { max: ID_MAX_LENGTH } };
-  if (!ID_RE.test(id)) return { key: "registry.id.charset", params: {} };
-  if (RESERVED_RE.test(id)) return { key: "registry.id.reserved", params: { id } };
-  return null;
-}
+export { ID_MAX_LENGTH, idIssue } from "./id-rules.mjs";
 
 /** Возвращает текст ошибки на языке t (по умолчанию по-русски) или пустую строку. */
 export function idProblem(value, t = translator("ru")) {
