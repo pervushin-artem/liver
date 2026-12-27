@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "engine": {
+    "name": "llama.cpp",
+    "build": "b13368",
+    "commit": "7b923e60af99239b876f33c192b736623ab573cf",
+    "license": "MIT",
+    "base": ["https://github.com/ggml-org/llama.cpp/releases/download/b13368/"],
+    "targets": {
+      "win32-x64": {
+        "vulkan": [["llama-b13368-bin-win-vulkan-x64.zip", "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07", 30696248]],
+        "cpu": [["llama-b13368-bin-win-cpu-x64.zip", "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f", 27446602]]
+      },
+      "win32-arm64": {
+        "cpu": [["llama-b13368-bin-win-cpu-arm64.zip", "657c75770f99e64ad1be8714244af0889e68fa77cb12fc080867e497286c7598", 15285060]]
+      },
+      "linux-x64": {
+        "vulkan": [["llama-b13368-bin-ubuntu-vulkan-x64.tar.gz", "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5", 29003767]],
+        "cpu": [["llama-b13368-bin-ubuntu-x64.tar.gz", "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83", 24501903]]
+      },
+      "linux-arm64": {
+        "cpu": [["llama-b13368-bin-ubuntu-arm64.tar.gz", "d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580", 19904357]]
+      },
+      "darwin-arm64": {
+        "metal": [["llama-b13368-bin-macos-arm64.tar.gz", "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c", 17629551]]
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "qwen3.5-9b",
+      "name": "Qwen3.5 9B",
+      "role": "default",
+      "quant": "Q4_K_M",
+      "file": "Qwen3.5-9B-Q4_K_M.gguf",
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
+      "size": 5680522464,
+      "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+      "license": "Apache-2.0",
+      "template": "qwen35-panel",
+      "contextSize": 32768,
+      "kvBytesPerToken": 32768,
+      "urls": ["https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf"]
+    },
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen3.5 4B",
+      "role": "use_anyway",
+      "quant": "Q4_K_M",
+      "file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "repo": "unsloth/Qwen3.5-4B-GGUF",
+      "commit": "e87f176479d0855a907a41277aca2f8ee7a09523",
+      "size": 2740937888,
+      "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+      "license": "Apache-2.0",
+      "template": "qwen35-panel",
+      "contextSize": 32768,
+      "kvBytesPerToken": 32768,
+      "urls": ["https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"]
+    }
+  ]
+}

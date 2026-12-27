@@ -47,6 +47,9 @@ import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
 import { cleanPartial, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
+import { detectHardware } from "../console-core/hardware.mjs";
+import { findExternalModels, installLocalModel, localModelsStatus, readCatalog, recommend, removeLocalModel } from "../console-core/model-install.mjs";
+import { modelServerStatus } from "../console-core/model-server/index.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
 import {
@@ -273,6 +276,10 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
   updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
   voice = { status: voiceStatus, install: installVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial },
+  localModels = {
+    catalog: readCatalog, recommend, status: localModelsStatus, install: installLocalModel, remove: removeLocalModel,
+    external: findExternalModels, detect: detectHardware, server: modelServerStatus,
+  },
   startProjectsMove = () => launchMove("run", { env: nodeChildEnv(env) }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid) } = {}) {
@@ -540,6 +547,60 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return voiceView();
   }
 
+  // Локальные модели (console-core/model-install.mjs): каталог, совет по железу, что стоит,
+  // установка в фоне с ходом (байты, скорость, время до конца), отмена, удаление. Одна
+  // установка за раз; во время неё удалять нельзя (409). Железо узнаётся до 20 с — помним
+  // 10 минут; чужие модели (Ollama, LM Studio) — тоже, это обход папок.
+  let localJob = null;
+  let localAbort = null;
+  let localHw = null;
+  let localExternal = null;
+  function localHardware(refresh) {
+    if (refresh || !localHw || clock() - localHw.at > 10 * 60_000) {
+      const pending = Promise.resolve().then(() => localModels.detect()).catch((error) => { if (localHw?.pending === pending) localHw = null; throw error; });
+      localHw = { at: clock(), pending };
+    }
+    return localHw.pending;
+  }
+  const localError = (error) => (error?.key ? tr(error.key, error.params) : String(error?.message ?? error));
+  async function localModelsView(refresh = false) {
+    const catalog = localModels.catalog();
+    const hw = await localHardware(refresh);
+    if (refresh || !localExternal || clock() - localExternal.at > 10 * 60_000) {
+      let list = [];
+      try { list = localModels.external({ env, catalog }); } catch { list = []; }
+      localExternal = { at: clock(), list };
+    }
+    return {
+      engine: { name: catalog.engine.name, build: catalog.engine.build, license: catalog.engine.license },
+      models: catalog.models.map(({ id, name, role, quant, file, size, license, repo }) => ({ id, name, role, quant, file, size, license, repo })),
+      recommendation: localModels.recommend(hw, catalog),
+      installed: localModels.status({ env, catalog }),
+      external: localExternal.list.map(({ source, name, size, catalogId, verified }) => ({ source, name, size, catalogId, verified })),
+      server: localModels.server(env),
+      job: localJob,
+    };
+  }
+  async function startLocalInstall(body) {
+    if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
+    const model = String(body?.model ?? "");
+    if (!localModels.catalog().models.some((m) => m.id === model)) throw new HttpError(400, tr("models.install.error.unknown_model", { model }));
+    const backend = body?.backend == null ? null : String(body.backend);
+    if (backend !== null && !/^[a-z]{3,10}$/.test(backend)) throw new HttpError(400, tr("models.install.error.bad_request"));
+    const hardware = await localHardware(false);
+    const abort = new AbortController();
+    localAbort = abort;
+    localJob = { running: true, model, step: "engine", done: 0, total: 0, speed: 0, eta: null, error: null, result: null };
+    localModels.install({
+      env, hardware, model, enable: body?.enable === true, anyway: body?.anyway === true, backend, signal: abort.signal,
+      onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
+    })
+      .then((result) => { localJob = { running: false, model, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result }; })
+      .catch((error) => { localJob = { running: false, model, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
+      .finally(() => { if (localAbort === abort) localAbort = null; });
+    return localModelsView();
+  }
+
   // Остановить Liver из панели (владелец, 29.11.2026: «закрыл браузер — агенты всё равно
   // отвечают; нужна кнопка остановки»). agents: true — ещё и всех агентов и планировщик
   // таймеров. Потом сервер выходит сам; запуск — снова ярлыком.
@@ -643,6 +704,22 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/voice\/remove$/, () => {
       if (voiceJob?.running) throw new HttpError(409, tr("voice.error.running"));
       voice.remove({ env }); voiceJob = null; return voiceView();
+    }],
+    ["GET", /^\/api\/local-models$/, () => localModelsView(false)],
+    ["POST", /^\/api\/local-models\/refresh$/, () => localModelsView(true)],
+    ["POST", /^\/api\/local-models\/install$/, (body) => startLocalInstall(body)],
+    ["POST", /^\/api\/local-models\/cancel$/, () => {
+      if (!localJob?.running || !localAbort) throw new HttpError(409, tr("models.install.error.not_running"));
+      localAbort.abort();
+      return { cancelling: true };
+    }],
+    ["POST", /^\/api\/local-models\/remove$/, async (body) => {
+      if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
+      const what = String(body?.what ?? "");
+      if (!["engine", "model"].includes(what)) throw new HttpError(400, tr("models.install.error.bad_request"));
+      try { await localModels.remove({ env, what, model: body?.model == null ? null : String(body.model) }); } catch (error) { throw new HttpError(400, localError(error)); }
+      localJob = null;
+      return localModelsView();
     }],
     ["GET", /^\/api\/update$/, () => updateView(false)],
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],

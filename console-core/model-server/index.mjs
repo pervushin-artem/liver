@@ -69,7 +69,7 @@ const DEVICE_RE = /^(none|[A-Za-z]+\d+)$/;
 const intIn = (value, min, max, fallback) => (Number.isInteger(value) && value >= min && value <= max ? value : fallback);
 
 /**
- * Настройка сервера моделей или null (файла нет). Что пишет панель (этап 7) — docs/КОНФИГУРАЦИЯ.md.
+ * Настройка сервера моделей или null (файла нет). Что пишет установщик (model-install.mjs) — docs/КОНФИГУРАЦИЯ.md.
  * Битый файл — {enabled:false, error}: лучше не поднять сервер, чем поднять не тот.
  */
 export function readConfig(env = process.env) {
@@ -107,7 +107,7 @@ export function localModelsEnabled(env = process.env) {
 // --- движок -------------------------------------------------------------------------------
 //
 // Отметка установки — <runtime>/llama/<сборка>-<бэкенд>/installed.json; её пишет установщик
-// (этап 6) последним шагом, как у распознавания голоса:
+// (console-core/model-install.mjs) последним шагом, как у распознавания голоса:
 //   { "version": 1, "build": "b13368", "backend": "vulkan|cuda|cpu|metal", "target": "win32-x64",
 //     "server": "llama-server.exe", "files": { "<путь внутри папки>": "<sha256>", … } }
 // В files — каждая программа и библиотека движка, server — одна из них. Перед КАЖДЫМ запуском
@@ -144,7 +144,7 @@ export { sha256File };
 /**
  * Файл модели: на месте, внутри папки моделей. С modelSha256 — сверка; полный sha (гигабайты)
  * считается заново, только если сменились размер или время изменения (PLAN 1.5), иначе берётся
- * из прошлой проверки. Без modelSha256 (модель положена вручную, этап 4) — unverified.
+ * из прошлой проверки. Без modelSha256 (модель положена вручную) — unverified.
  */
 export async function checkModel(config, env = process.env, { hash = sha256File } = {}) {
   const root = modelsRoot(env, config);

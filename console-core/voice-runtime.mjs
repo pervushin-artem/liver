@@ -9,12 +9,12 @@
 // недоделанное стирается (*.part и папка без installed.json).
 
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { machine } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { download, sha256File } from "./download.mjs";
 import { runtimeDir } from "./paths.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
@@ -57,12 +57,7 @@ function isInside(root, path) {
   return rel && !rel.startsWith("..") && !rel.includes(`..${sep}`) && !/^[a-zA-Z]:/.test(rel);
 }
 
-export function sha256File(path) {
-  return new Promise((ok, fail) => {
-    const hash = createHash("sha256");
-    createReadStream(path).on("data", (c) => hash.update(c)).on("error", fail).on("end", () => ok(hash.digest("hex")));
-  });
-}
+export { sha256File };
 
 /** Стереть недоделанное: *.part и папки движка без отметки об установке. */
 export function cleanPartial({ env = process.env, dir = runtimeDir("voice", env) } = {}) {
@@ -83,36 +78,8 @@ export function cleanPartial({ env = process.env, dir = runtimeDir("voice", env)
   return removed;
 }
 
-/**
- * Скачать url в dest через dest.part с докачкой (Range) и проверкой sha256. Бросает с
- * понятной причиной; при несовпадении sha файл стирается.
- */
-export async function download(url, dest, sha256, { fetchImpl = fetch, onProgress = () => {}, size = 0 } = {}) {
-  const part = `${dest}.part`;
-  mkdirSync(dirname(dest), { recursive: true });
-  let have = existsSync(part) ? statSync(part).size : 0;
-  const headers = { "User-Agent": "Liver" };
-  if (have) headers.Range = `bytes=${have}-`;
-  const res = await fetchImpl(url, { headers, redirect: "follow" });
-  if (res.status === 416) { have = 0; rmSync(part, { force: true }); return download(url, dest, sha256, { fetchImpl, onProgress, size }); }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const append = have && res.status === 206;
-  if (!append) have = 0;
-  const total = Number(res.headers.get("content-length") ?? 0) + have || size;
-  const out = createWriteStream(part, { flags: append ? "a" : "w" });
-  let done = have;
-  try {
-    for await (const chunk of res.body) {
-      if (!out.write(chunk)) await new Promise((ok) => out.once("drain", ok));
-      done += chunk.length;
-      onProgress(done, total);
-    }
-  } finally { await new Promise((ok) => out.end(ok)); }
-  const got = await sha256File(part);
-  if (got !== String(sha256).toLowerCase()) { rmSync(part, { force: true }); throw new Error(`sha256 mismatch for ${url.split("/").pop()}`); }
-  renameSync(part, dest);
-  return dest;
-}
+// Скачивание с докачкой и sha256 — общее с установщиком локальных моделей (download.mjs).
+export { download };
 
 const run = (program, args, options = {}) => new Promise((ok, fail) => {
   execFile(program, args, { windowsHide: true, timeout: 120_000, maxBuffer: 16 * 1024 * 1024, ...options }, (error, stdout, stderr) => {

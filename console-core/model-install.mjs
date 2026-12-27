@@ -1,0 +1,570 @@
+// Установка локальной модели в один клик (PLAN 1.4, этап 6): движок llama.cpp закреплённой
+// сборки и веса GGUF — из console-core/local-models.json, где у каждой части адрес на тег или
+// коммит, размер и sha256. Не совпало — не ставится.
+//
+// Порядок — как у распознавания голоса (voice-runtime.mjs), ради Windows: архив движка
+// скачивается во временный .part → sha256 → переименование, распаковывается сразу на место
+// (свежий exe держит антивирус — папку не переименовываем), затем проба `llama-server
+// --version` и `--list-devices`, и последней пишется отметка installed.json с sha256 каждого
+// файла — её сверяет сервер моделей перед каждым запуском (model-server/index.mjs verifyEngine).
+// Не вышла проба Vulkan (нет драйвера, нет устройства) — тот же путь с CPU-сборкой.
+//
+// Модель — тоже через .part с докачкой: обрыв связи посреди 6 ГБ продолжается с места обрыва,
+// каждая попытка — по исходному адресу Hugging Face (свежая подписанная ссылка). .part между
+// запусками панели остаётся: следующая установка продолжит.
+//
+// Настройку сервера моделей (model-server/config.json) установщик пишет сам. Включает он её
+// только по просьбе (enable: true) — так решено, чтобы установка файлов (долгая, в фоне) и
+// «агенты работают на этой модели» были разными шагами: мастер этапа 7 зовёт установку с
+// enable: true, а «скачать заранее» — без него. Без enable включённая настройка не трогается
+// (работающая модель не подменяется молча), выключенная — запоминает выбор.
+
+import { spawn, execFile } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { download, sha256File } from "./download.mjs";
+import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { detectHardware, findProgram, GiB, memoryBudget, parseListDevices, pickBackend } from "./hardware.mjs";
+import { TextError } from "./i18n.mjs";
+import {
+  checkModel, configFile, controlRequest, ENGINE_MARKER, enginesRoot, ensureModelServer, modelCheckFile, modelServerStatus,
+  modelsRoot, readEngineMarker, readModelServer, stopModelServer, verifyEngine,
+} from "./model-server/index.mjs";
+import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { windowsPowerShellEnv } from "./winps.mjs";
+
+export const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "local-models.json");
+export const DISK_RESERVE_BYTES = 10 * GiB; // место = файл + 10 % + 10 ГБ (PLAN 1.4)
+export const OVERHEAD_BYTES = 1 * GiB;      // память = файл + KV + 1 ГБ (разведка 01)
+export const DOWNLOAD_RETRIES = 8;
+
+export class InstallError extends TextError {
+  constructor(code, params = {}) { super(`models.install.error.${code}`, params); this.code = code; }
+}
+
+export function readCatalog(file = CATALOG_FILE) {
+  return JSON.parse(stripBom(readFileSync(file, "utf8")));
+}
+
+const gb = (bytes) => Math.round((bytes / 1e9) * 10) / 10;
+
+// --- подбор по железу ---------------------------------------------------------------------
+
+/** Цель сборки по найденному железу: настоящая архитектура (Rosetta, x64-Node на ARM). */
+export const targetOf = (hw) => `${hw?.platform}-${hw?.cpu?.arch ?? hw?.cpu?.nodeArch}`;
+
+/** Сколько памяти нужно модели: файл + KV на всё окно + 1 ГБ на прочее. */
+export function memoryNeed(model) {
+  return Number(model.size) + Number(model.kvBytesPerToken ?? 0) * Number(model.contextSize ?? 0) + OVERHEAD_BYTES;
+}
+
+/** Сколько места нужно под bytes: сами байты + 10 % + 10 ГБ свободными после. */
+export const diskNeed = (bytes) => (bytes > 0 ? Math.ceil(bytes + bytes / 10) + DISK_RESERVE_BYTES : 0);
+
+/**
+ * Что советовать этой машине. По умолчанию — модель с role "default" (9B, PLAN 5.9) на
+ * бэкенде pickBackend, не влезла в видеопамять — на процессоре, если хватает памяти. Модель с
+ * role "use_anyway" (4B: выполнила внедрённую команду в 5 из 5 прогонов спайка) не советуется
+ * никогда — только «всё равно маленькую» с предупреждением, и ставится лишь с anyway: true.
+ *
+ * {available, reason, target, backends, device, recommended: {model, backend} | null,
+ *  models: [{id, role, backend, fits, memoryBytes, budgetBytes}], advice}
+ */
+export function recommend(hw, catalog = readCatalog()) {
+  const choice = pickBackend(hw);
+  const target = targetOf(hw);
+  const base = { available: false, reason: null, target, backends: [], device: choice.device ?? null, recommended: null, models: [], advice: choice.advice ?? [] };
+  if (!choice.available) return { ...base, reason: choice.reason };
+  const builds = catalog.engine?.targets?.[target] ?? {};
+  const backends = [...new Set([choice.backend, "cpu"])].filter((b) => builds[b]?.length);
+  if (!backends.length) return { ...base, reason: "no_build" };
+  const budgets = Object.fromEntries(backends.map((b) => [b, memoryBudget(hw, { ...choice, backend: b }).bytes]));
+  const models = catalog.models.map((model) => {
+    const need = memoryNeed(model);
+    const backend = backends.find((b) => budgets[b] >= need) ?? backends[0];
+    return { id: model.id, role: model.role, backend, fits: budgets[backend] >= need, memoryBytes: need, budgetBytes: budgets[backend] };
+  });
+  const best = models.find((m) => m.role === "default" && m.fits);
+  return { ...base, available: true, backends, models, recommended: best ? { model: best.id, backend: best.backend } : null };
+}
+
+// --- что стоит ----------------------------------------------------------------------------
+
+export const engineDirName = (build, backend) => `${build}-${backend}`;
+
+function isInside(root, path) {
+  const rel = relative(resolve(root), resolve(path));
+  return Boolean(rel) && !rel.startsWith("..") && !rel.split(sep).includes("..") && !isAbsolute(rel);
+}
+
+function readJson(path, fallback = null) {
+  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
+}
+
+/** Установленные движки (папки с целой отметкой) и состояние каждой модели каталога. Не бросает. */
+export function localModelsStatus({ env = process.env, catalog = readCatalog() } = {}) {
+  const root = enginesRoot(env);
+  const engines = [];
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === "downloads") continue;
+      try {
+        const m = readEngineMarker(join(root, entry.name));
+        engines.push({ dir: entry.name, build: m.build ?? null, backend: m.backend, target: m.target ?? null, installedAt: m.installedAt ?? null, current: m.build === catalog.engine.build });
+      } catch { engines.push({ dir: entry.name, broken: true }); }
+    }
+  } catch { /* папки ещё нет */ }
+  const config = readJson(configFile(env), null);
+  const dir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
+  const models = catalog.models.map((model) => {
+    const path = join(dir, model.file);
+    let state = "none";
+    let bytes = 0;
+    try { bytes = statSync(path).size; state = bytes === model.size ? "installed" : "wrong_size"; } catch {
+      try { bytes = statSync(`${path}.part`).size; state = "partial"; } catch { /* нет */ }
+    }
+    return { id: model.id, file: model.file, state, bytes, size: model.size, active: config?.enabled === true && config.model === model.file };
+  });
+  return { engines, models, config: config ? { enabled: config.enabled === true, engine: config.engine ?? null, model: config.model ?? null } : null };
+}
+
+/** Стереть папки движков без отметки (обрыв посередине прошлой установки). .part — оставить. */
+export function cleanPartialEngines({ env = process.env } = {}) {
+  const root = enginesRoot(env);
+  const removed = [];
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === "downloads") continue;
+      const dir = join(root, entry.name);
+      if (!existsSync(join(dir, ENGINE_MARKER))) { rmSync(dir, { recursive: true, force: true }); removed.push(dir); }
+    }
+  } catch { /* папки нет */ }
+  return removed;
+}
+
+// --- Ollama и LM Studio ---------------------------------------------------------------------
+//
+// Уже скачанное другими программами — только ПРЕДЛОЖИТЬ (PLAN 1.4): список файлов с размером;
+// совпал размер (и у Ollama — sha256 из имени блоба) с моделью каталога — catalogId. Ничего не
+// копируется и не читается целиком.
+
+function walk(root, { depth = 4, limit = 500, match }) {
+  const found = [];
+  const go = (dir, left) => {
+    if (found.length >= limit) return;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (found.length >= limit) return;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) { if (left > 0) go(p, left - 1); } else if (e.isFile() && match(e.name, p)) found.push(p);
+    }
+  };
+  go(root, depth);
+  return found;
+}
+
+export function findExternalModels({ env = process.env, platform = process.platform, home = null, catalog = readCatalog() } = {}) {
+  const user = home ?? (platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
+  const out = [];
+  const bySize = (size) => catalog.models.find((m) => m.size === size) ?? null;
+  for (const root of [join(user, ".lmstudio", "models"), join(user, ".cache", "lm-studio", "models")]) {
+    for (const path of walk(root, { depth: 4, match: (name) => /\.gguf$/i.test(name) && !/^mmproj/i.test(name) })) {
+      let size = 0;
+      try { size = statSync(path).size; } catch { continue; }
+      const same = bySize(size);
+      out.push({ source: "lmstudio", name: relative(root, path).split(sep).join("/"), path, size, catalogId: same && same.file === path.split(sep).pop() ? same.id : null, verified: false });
+    }
+  }
+  const ollama = String(env.OLLAMA_MODELS ?? "").trim() || join(user, ".ollama", "models");
+  const manifests = join(ollama, "manifests");
+  for (const file of walk(manifests, { depth: 5, match: () => true })) {
+    const manifest = readJson(file, null);
+    const layer = manifest?.layers?.find?.((l) => l?.mediaType === "application/vnd.ollama.image.model");
+    const sha = /^sha256:([0-9a-f]{64})$/.exec(String(layer?.digest ?? ""))?.[1];
+    if (!sha) continue;
+    const blob = join(ollama, "blobs", `sha256-${sha}`);
+    let size = 0;
+    try { size = statSync(blob).size; } catch { continue; }
+    const parts = relative(manifests, file).split(sep);
+    const name = `${parts.slice(1, -1).filter((p) => p !== "library").join("/")}:${parts.at(-1)}`;
+    const same = catalog.models.find((m) => m.sha256 === sha) ?? null;
+    out.push({ source: "ollama", name, path: blob, size, sha256: sha, catalogId: same?.id ?? null, verified: Boolean(same) });
+  }
+  return out;
+}
+
+// --- не спать во время загрузки -------------------------------------------------------------
+//
+// Лучшее, что можно без прав администратора и нативных модулей; не вышло — качаем и так.
+// Windows: SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) из скрытого Windows
+// PowerShell, который сам выходит, когда пропал процесс панели. macOS: caffeinate -i -w <pid>.
+// Linux: systemd-inhibit, если есть, держит tail --pid <pid> (тоже уходит вместе с панелью).
+
+export function keepAwakeCommand({ platform = process.platform, pid = process.pid, env = process.env, find = findProgram } = {}) {
+  if (platform === "win32") {
+    const script = [
+      "$k = Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint f);' -Name Awake -Namespace Liver -PassThru",
+      "[void]$k::SetThreadExecutionState([uint32]2147483649)",
+      `while (Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 15 }`,
+    ].join("; ");
+    return { file: windowsProgram("powershell.exe", { platform, env }), args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], env: windowsPowerShellEnv(env) };
+  }
+  if (platform === "darwin") return { file: "/usr/bin/caffeinate", args: ["-i", "-w", String(pid)] };
+  if (platform === "linux") {
+    const inhibit = find("systemd-inhibit", { platform, env, extra: ["/usr/bin", "/bin"] });
+    const tail = find("tail", { platform, env, extra: ["/usr/bin", "/bin"] });
+    if (!inhibit || !tail) return null;
+    return { file: inhibit, args: ["--what=sleep:idle", "--who=Liver", "--why=Downloading a local model", "--mode=block", tail, `--pid=${pid}`, "-f", "/dev/null"] };
+  }
+  return null;
+}
+
+/** Не давать системе спать, пока не позовут stop(). Не бросает. */
+export function keepAwake(options = {}) {
+  let child = null;
+  try {
+    const cmd = keepAwakeCommand(options);
+    if (cmd && (isAbsolute(cmd.file) ? existsSync(cmd.file) : true)) {
+      child = spawn(cmd.file, cmd.args, { stdio: "ignore", windowsHide: true, ...(cmd.env ? { env: cmd.env } : {}) });
+      child.on("error", () => {});
+      child.unref();
+    }
+  } catch { child = null; }
+  return () => { try { child?.kill(); } catch { /* уже вышел */ } };
+}
+
+// --- движок ---------------------------------------------------------------------------------
+
+const exeName = (target) => (target.startsWith("win32") ? "llama-server.exe" : "llama-server");
+
+const run = (program, args, options = {}) => new Promise((ok, fail) => {
+  execFile(program, args, { windowsHide: true, timeout: 120_000, maxBuffer: 16 * 1024 * 1024, ...options }, (error, stdout, stderr) => {
+    if (error) { error.stderr = String(stderr ?? ""); fail(error); } else ok(`${stdout}\n${stderr}`);
+  });
+});
+
+async function extract(archive, into, platform) {
+  mkdirSync(into, { recursive: true });
+  // bsdtar Windows (System32) распаковывает и zip; на Linux и macOS сборки — tar.gz.
+  const tar = platform === "win32" ? windowsProgram("tar.exe", { platform }) : "tar";
+  await run(tar, ["-xf", archive, "-C", into]);
+}
+
+function findFile(root, name) {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const p = join(root, entry.name);
+    if (entry.isDirectory()) { const found = findFile(p, name); if (found) return found; } else if (entry.name === name) return p;
+  }
+  return null;
+}
+
+/** Все файлы движка (и ссылки внутри папки) → sha256; ссылка наружу — отказ. */
+async function engineFiles(dir) {
+  const files = {};
+  const real = realpathSync(dir);
+  const go = async (d) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, entry.name);
+      const rel = relative(dir, p).split(sep).join(posix.sep);
+      if (rel === ENGINE_MARKER) continue;
+      const st = lstatSync(p);
+      if (st.isDirectory()) { await go(p); continue; }
+      if (st.isSymbolicLink()) {
+        let target;
+        try { target = realpathSync(p); } catch { throw new InstallError("broken_archive"); }
+        if (!isInside(real, target)) throw new InstallError("broken_archive");
+      } else if (!st.isFile()) continue;
+      files[rel] = await sha256File(p);
+    }
+  };
+  await go(dir);
+  return files;
+}
+
+/** Проба по умолчанию: программа запускается в своей папке, называет сборку и устройства. */
+export async function defaultProbe({ server, dir, env = process.env }) {
+  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^LLAMA_/i.test(name) && !/^LIVER_LOCAL_KEY$/i.test(name)));
+  const version = await run(server, ["--version"], { cwd: dir, env: clean, timeout: 60_000 });
+  let devices = "";
+  try { devices = await run(server, ["--list-devices"], { cwd: dir, env: clean, timeout: 60_000 }); } catch (error) { devices = String(error?.stderr ?? ""); }
+  return { version, devices };
+}
+
+/** Годится ли бэкенд по пробе: Vulkan и CUDA — только если движок видит хоть одно своё устройство. */
+export function probeAccepts(backend, devicesText) {
+  const prefix = { vulkan: "Vulkan", cuda: "CUDA" }[backend];
+  return !prefix || parseListDevices(devicesText).some((d) => d.id.startsWith(prefix));
+}
+
+const versionLine = (text) => String(text ?? "").split(/\r?\n/).map((l) => l.trim()).find((l) => /^version:/i.test(l)) ?? null;
+const lastLine = (text) => String(text ?? "").trim().split(/\r?\n/).filter(Boolean).at(-1)?.slice(0, 200) ?? "";
+
+function wrapDownload(error) {
+  if (error?.code === "ABORTED") return new InstallError("cancelled");
+  if (error instanceof InstallError) return error;
+  if (/sha256 mismatch|size mismatch/.test(String(error?.message))) return new InstallError("bad_file", { file: String(error.message).split(" ").pop() });
+  return new InstallError("download_failed", { error: lastLine(error?.cause?.message ?? error?.message) });
+}
+
+async function firstOk(urls, fn) {
+  let last;
+  for (const url of urls) {
+    try { return await fn(url); } catch (error) { if (error?.code === "ABORTED") throw error; last = error; }
+  }
+  throw last ?? new Error("no url");
+}
+
+/**
+ * Поставить движок под бэкенд: скачать архивы, распаковать на место, пробу, отметку последней.
+ * Стоит целый (отметка и sha всех файлов сходятся) — ничего не качает.
+ */
+async function installEngine({ env, catalog, target, backend, platform, fetchImpl, signal, progress, probe, retries, retryDelayMs }) {
+  const build = catalog.engine.build;
+  const dir = join(enginesRoot(env), engineDirName(build, backend));
+  if (existsSync(join(dir, ENGINE_MARKER))) {
+    try { return { ...(await verifyEngine(dir)), reused: true }; } catch { /* битый — ставим заново */ }
+  }
+  const archives = catalog.engine.targets?.[target]?.[backend];
+  if (!archives?.length) throw new InstallError("no_build", { target });
+  rmSync(dir, { recursive: true, force: true });
+  const downloads = join(enginesRoot(env), "downloads");
+  const total = archives.reduce((sum, a) => sum + Number(a[2] ?? 0), 0);
+  let before = 0;
+  for (const [file, sha, size] of archives) {
+    const archive = join(downloads, file);
+    try {
+      await firstOk(catalog.engine.base.map((b) => b + file), (url) => download(url, archive, sha, {
+        fetchImpl, signal, size, retries, retryDelayMs,
+        onProgress: (done, _t, rate) => progress({ step: "engine", backend, file, done: before + done, total, ...rate }),
+      }));
+    } catch (error) { throw wrapDownload(error); }
+    await extract(archive, dir, platform);
+    rmSync(archive, { force: true });
+    before += Number(size ?? 0);
+  }
+  const server = findFile(dir, exeName(target));
+  if (!server) throw new InstallError("broken_archive");
+  if (platform === "darwin") { try { await run("xattr", ["-dr", "com.apple.quarantine", dir]); } catch { /* метки нет — и не надо */ } }
+  if (platform !== "win32") { try { await run("chmod", ["+x", server]); } catch { /* права уже есть */ } }
+  progress({ step: "check", backend, done: 0, total: 1 });
+  let probed;
+  try { probed = await probe({ server, dir, backend, platform, env }); } catch (error) {
+    // Файла нет после распаковки и пробы — его забрал антивирус: так и сказать.
+    if (!existsSync(server)) throw new InstallError("engine_blocked", { file: relative(dir, server) });
+    throw new InstallError("probe_failed", { error: lastLine(error?.stderr || error?.message) });
+  }
+  // Сборка та, что в каталоге: «version: 1.2.0-dev (build 13368, commit …)».
+  const built = /\bbuild (\d+)/.exec(String(probed?.version ?? ""))?.[1];
+  if (built && `b${built}` !== build) throw new InstallError("probe_failed", { error: versionLine(probed.version) });
+  if (!probeAccepts(backend, probed?.devices)) throw new InstallError("no_device", { backend });
+  const files = await engineFiles(dir);
+  const marker = {
+    version: 1, build, backend, target, installedAt: new Date().toISOString(),
+    server: relative(dir, server).split(sep).join(posix.sep), files,
+    probe: { version: versionLine(probed?.version), devices: parseListDevices(probed?.devices).map(({ id, name, memoryMiB }) => ({ id, name, memoryMiB })) },
+  };
+  writeFileAtomic(join(dir, ENGINE_MARKER), `${JSON.stringify(marker, null, 2)}\n`);
+  return readEngineMarker(dir);
+}
+
+// --- место на диске -------------------------------------------------------------------------
+
+function defaultFreeBytes(dir) {
+  try { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
+}
+
+function nearestExisting(dir) {
+  let d = resolve(dir);
+  while (!existsSync(d) && dirname(d) !== d) d = dirname(d);
+  return d;
+}
+
+/** Хватит ли места: по каждому диску — всё, что на него ляжет, + 10 % + 10 ГБ. */
+function checkSpace(needs, freeBytes) {
+  const volumes = new Map();
+  for (const { dir, bytes } of needs) {
+    if (!bytes) continue;
+    const at = nearestExisting(dir);
+    // Один диск — один счёт: на Windows по букве, иначе по общей родительской папке.
+    const key = process.platform === "win32" ? parse(at).root.toLowerCase() : at;
+    const prev = volumes.get(key) ?? { at, bytes: 0 };
+    volumes.set(key, { at: prev.at, bytes: prev.bytes + bytes });
+  }
+  for (const { at, bytes } of volumes.values()) {
+    const need = diskNeed(bytes);
+    const free = freeBytes(at);
+    if (free !== null && free < need) throw new InstallError("no_space", { need: gb(need), free: gb(free) });
+  }
+}
+
+// --- настройка сервера моделей --------------------------------------------------------------
+
+/**
+ * Записать выбор в model-server/config.json. enable: true — включить (и потом reload/ensure);
+ * без него включённую настройку не трогаем (возвращает false), выключенную — обновляем.
+ * Свои поля владельца (modelsDir, threads, parallel…) сохраняются; device — только у того же движка.
+ */
+export function writeServerConfig(env, { engine, model, enable }) {
+  const file = configFile(env);
+  const raw = readJson(file, null);
+  const current = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  if (!enable && current.enabled === true) return false;
+  const next = {
+    ...current, enabled: enable === true, engine, model: model.file, modelId: model.id, modelSha256: model.sha256, template: model.template,
+    contextSize: Number.isInteger(current.contextSize) ? current.contextSize : model.contextSize,
+  };
+  if (current.engine !== engine) delete next.device;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+  return true;
+}
+
+const defaultServer = {
+  status: modelServerStatus,
+  alive: (env) => readModelServer(env).alive,
+  reload: (env) => controlRequest(env, "reload"),
+  ensure: (env) => ensureModelServer(env),
+  stop: (env) => stopModelServer(env),
+};
+
+// --- установка ------------------------------------------------------------------------------
+
+/**
+ * Поставить модель каталога (и движок под неё). onProgress({step: engine|model|check|config,
+ * backend, file, done, total, speed, eta}). Бросает InstallError (models.install.error.<code>).
+ *
+ * @param {string} o.model    id модели из каталога
+ * @param {boolean} [o.enable]  включить сервер моделей на ней (см. начало файла)
+ * @param {boolean} [o.anyway]  поставить не рекомендованную («всё равно маленькую»)
+ * @param {string} [o.backend]  только этот бэкенд, без отката на CPU
+ */
+export async function installLocalModel({
+  env = process.env, catalog = readCatalog(), model: modelId, enable = false, anyway = false, backend: wantBackend = null,
+  hardware = null, detect = detectHardware, platform = process.platform, fetchImpl = fetch, onProgress = () => {}, signal = null,
+  freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer,
+  retries = DOWNLOAD_RETRIES, retryDelayMs = 2_000,
+} = {}) {
+  const model = catalog.models.find((m) => m.id === modelId);
+  if (!model) throw new InstallError("unknown_model", { model: String(modelId ?? "") });
+  const hw = hardware ?? await detect();
+  const rec = recommend(hw, catalog);
+  if (!rec.available) throw new InstallError(rec.reason, { target: rec.target });
+  const offer = rec.models.find((m) => m.id === model.id);
+  if (!anyway && rec.recommended?.model !== model.id) throw new InstallError("not_recommended", { model: model.name });
+  let backends;
+  if (wantBackend) {
+    if (!catalog.engine.targets?.[rec.target]?.[wantBackend]?.length) throw new InstallError("no_build", { target: `${rec.target} ${wantBackend}` });
+    backends = [wantBackend];
+  } else {
+    // Бэкенд, на котором модель влезает; с видеокартой — откат на CPU, если проба не пошла.
+    const chosen = rec.recommended?.model === model.id ? rec.recommended.backend : offer.backend;
+    backends = chosen === "cpu" ? ["cpu"] : [chosen, ...rec.backends.filter((b) => b === "cpu")];
+  }
+
+  const progress = (p) => { try { onProgress(p); } catch { /* показ хода не мешает установке */ } };
+  const root = enginesRoot(env);
+  const config = readJson(configFile(env), null);
+  const modelsDir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
+  const modelPath = join(modelsDir, model.file);
+  cleanPartialEngines({ env });
+
+  // Место: архивы недостающего движка + остаток модели (.part уже на диске).
+  const engineReady = existsSync(join(root, engineDirName(catalog.engine.build, backends[0]), ENGINE_MARKER));
+  const archives = catalog.engine.targets[rec.target][backends[0]] ?? [];
+  const engineBytes = engineReady ? 0 : archives.reduce((s, a) => s + Number(a[2] ?? 0), 0) * 2; // архив + распакованное
+  let modelBytes = model.size;
+  try { if (statSync(modelPath).size === model.size) modelBytes = 0; } catch {
+    try { modelBytes = Math.max(0, model.size - statSync(`${modelPath}.part`).size); } catch { /* нет .part */ }
+  }
+  checkSpace([{ dir: root, bytes: engineBytes }, { dir: modelsDir, bytes: modelBytes }], freeBytes);
+
+  const stopAwake = awake();
+  try {
+    if (signal?.aborted) throw new InstallError("cancelled");
+    let engine = null;
+    let fallbackFrom = null;
+    for (const [i, backend] of backends.entries()) {
+      try {
+        engine = await installEngine({ env, catalog, target: rec.target, backend, platform, fetchImpl, signal, progress, probe, retries, retryDelayMs });
+        break;
+      } catch (error) {
+        const last = i === backends.length - 1;
+        // Откат на CPU — только когда сам движок не пошёл здесь (проба), а не при обрыве сети.
+        if (last || !(error instanceof InstallError) || !["probe_failed", "no_device"].includes(error.code)) throw error;
+        rmSync(join(root, engineDirName(catalog.engine.build, backend)), { recursive: true, force: true });
+        fallbackFrom = backend;
+      }
+    }
+
+    let present = false;
+    if (existsSync(modelPath)) {
+      progress({ step: "check", file: model.file, done: 0, total: 1 });
+      try { await checkModel({ model: model.file, modelSha256: model.sha256, modelsDir }, env); present = true; } catch { present = false; }
+    }
+    if (!present) {
+      rmSync(modelPath, { force: true });
+      try {
+        await firstOk(model.urls, (url) => download(url, modelPath, model.sha256, {
+          fetchImpl, signal, size: model.size, retries, retryDelayMs,
+          onProgress: (done, total, rate) => progress({ step: "model", file: model.file, done, total: total || model.size, ...rate }),
+        }));
+      } catch (error) { throw wrapDownload(error); }
+      // Свежий sha уже посчитан при скачивании — запомнить его для сервера моделей.
+      try { await checkModel({ model: model.file, modelSha256: model.sha256, modelsDir }, env, { hash: async () => model.sha256 }); } catch { /* сверит при запуске */ }
+    }
+    if (platform === "darwin") { try { await run("xattr", ["-d", "com.apple.quarantine", modelPath]); } catch { /* метки нет */ } }
+
+    progress({ step: "config", done: 0, total: 1 });
+    const engineName = engineDirName(catalog.engine.build, engine.backend);
+    const written = writeServerConfig(env, { engine: engineName, model, enable });
+    let serverResult = null;
+    if (enable) {
+      try { serverResult = server.alive(env) ? (await server.reload(env), "reloaded") : server.ensure(env); } catch (error) { serverResult = `failed: ${error?.kind ?? error?.code ?? "error"}`; }
+    }
+    return {
+      model: model.id, file: model.file, backend: engine.backend, engine: engineName, fallbackFrom, reusedEngine: Boolean(engine.reused),
+      enabled: enable === true, configWritten: written, server: serverResult,
+    };
+  } catch (error) {
+    if (signal?.aborted || error?.code === "ABORTED") throw new InstallError("cancelled");
+    throw error;
+  } finally { stopAwake(); }
+}
+
+// --- удаление -------------------------------------------------------------------------------
+
+/**
+ * Убрать движок (все сборки) или модель каталога. То, на чём включён сервер моделей, сначала
+ * выключается в настройке, и сервер останавливается: на Windows файлы работающего движка не
+ * стираются. Чужие файлы (Ollama, LM Studio) не трогаются никогда.
+ */
+export async function removeLocalModel({ env = process.env, catalog = readCatalog(), what, model: modelId = null, server = defaultServer } = {}) {
+  const file = configFile(env);
+  const config = readJson(file, null);
+  const disable = async () => {
+    if (config?.enabled === true) writeFileAtomic(file, `${JSON.stringify({ ...config, enabled: false }, null, 2)}\n`);
+    try { await server.stop(env); } catch { /* не работал */ }
+  };
+  if (what === "engine") {
+    await disable();
+    rmSync(enginesRoot(env), { recursive: true, force: true });
+    return localModelsStatus({ env, catalog });
+  }
+  if (what === "model") {
+    const model = catalog.models.find((m) => m.id === modelId);
+    if (!model) throw new InstallError("unknown_model", { model: String(modelId ?? "") });
+    if (config?.model === model.file) await disable();
+    const dir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
+    const path = join(dir, model.file);
+    rmSync(path, { force: true });
+    rmSync(`${path}.part`, { force: true });
+    if (readJson(modelCheckFile(env), null)?.path === path) rmSync(modelCheckFile(env), { force: true });
+    return localModelsStatus({ env, catalog });
+  }
+  throw new InstallError("bad_request");
+}
+
