@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
-import { applyUpdate, checkForUpdate, compareVersions, currentVersion, defaultPrepareParts } from "../console-core/update.mjs";
+import { applyUpdate, checkForUpdate, compareVersions, currentVersion, defaultInstallHost, defaultPrepareParts } from "../console-core/update.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -342,4 +342,44 @@ test("части версии: таблица голоса берётся из �
   assert.deepEqual(await defaultPrepareParts("v2.0.0", { git, ensure }), { got: "9.9.9" });
   assert.deepEqual(seen, ["show v2.0.0:console-core/voice-parts.json"]);
   assert.deepEqual(await defaultPrepareParts("v1.0.0", { git, ensure }), { skipped: "no-table" });
+});
+
+test("обновление: библиотеки консолей (Windows) новой версии ставятся сразу, до самопроверки", async () => {
+  const f = fixture();
+  try {
+    f.release("1.1.0", "1.1");
+    await checkForUpdate({ root: f.install });
+    const order = [];
+    await applyUpdate("v1.1.0", { env: f.env, root: f.install, installDeps: async () => {}, prepareParts: async () => {}, installHost: async () => { order.push("host"); }, selfCheck: async () => { order.push("check"); } });
+    assert.deepEqual(order, ["host", "check"]);
+  } finally { f.cleanup(); }
+  const root = mkdtempSync(join(tmpdir(), "ac-update-host-"));
+  try {
+    mkdirSync(join(root, "console-host"));
+    assert.deepEqual(await defaultInstallHost(root, { platform: "linux" }), { skipped: true }, "не Windows — нечего");
+    assert.deepEqual(await defaultInstallHost(root, { platform: "win32" }), { skipped: true }, "нет package-lock — нечего");
+    writeFileSync(join(root, "console-host", "package-lock.json"), "{}");
+    const seen = [];
+    const load = async (url) => { seen.push(url); return { installRuntime: async ({ hostDir }) => ({ hostDir }) }; };
+    assert.deepEqual(await defaultInstallHost(root, { platform: "win32", load }), { hostDir: join(root, "console-host") });
+    assert.match(seen[0], /console-host\/runtime\.mjs$/, "модуль — из новой версии");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("части версии: держит обновление только «не скачалось»; сборка не запустилась, мало места — не держат", async () => {
+  const git = async () => JSON.stringify({ format: 1, engine: { targets: {} }, model: {} });
+  const failWith = (key) => async () => { throw Object.assign(new Error(key), { key, params: { error: "x", need: 1, free: 0 } }); };
+  await assert.rejects(defaultPrepareParts("v2.0.0", { git, ensure: failWith("voice.error.download_failed") }), (e) => e.key === "voice.error.download_failed");
+  for (const key of ["voice.error.probe_failed", "voice.error.no_space", "voice.error.broken_archive"]) {
+    assert.deepEqual(await defaultPrepareParts("v2.0.0", { git, ensure: failWith(key) }), { skipped: key }, key);
+  }
+  // Причина в тексте обновления — словами панели, не ключом.
+  const f = fixture();
+  try {
+    f.release("1.1.0", "1.1");
+    await checkForUpdate({ root: f.install });
+    writeFileSync(join(f.env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: "ru" }));
+    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, prepareParts: failWith("voice.error.download_failed") }),
+      (e) => e.key === "update.parts_failed" && /не удалось скачать/.test(e.params.error) && !/voice\.error/.test(e.params.error));
+  } finally { f.cleanup(); }
 });

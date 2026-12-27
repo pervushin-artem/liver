@@ -27,10 +27,10 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { closeDesktopApp, electronBinary } from "../install/install-desktop.mjs";
-import { TextError } from "./i18n.mjs";
+import { readLanguage, TextError, translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
@@ -157,6 +157,7 @@ export async function applyUpdate(tag, {
   env = process.env, root = REPO_ROOT, git = defaultGit(root), selfCheck = () => defaultSelfCheck(root),
   installDeps = () => defaultInstallDeps(root), installDesktop = () => defaultInstallDesktop(root), now = new Date(),
   prepareParts = (target) => defaultPrepareParts(target, { env, git }),
+  installHost = () => defaultInstallHost(root),
   desktopInstalled = () => existsSync(electronBinary(join(root, "desktop"))),
 } = {}) {
   if (!SEMVER_TAG.test(String(tag))) throw new TextError("update.bad_tag", { tag });
@@ -179,7 +180,7 @@ export async function applyUpdate(tag, {
   // Части, которые панель ставит сама (распознавание голоса), — новой версии и до перехода:
   // «обновлено» значит обновлено всё. Не встали (нет сети) — версия не меняется вовсе.
   try { await prepareParts(tag); }
-  catch (error) { throw new TextError("update.parts_failed", { tag, error: firstLineOf(error) }); }
+  catch (error) { throw new TextError("update.parts_failed", { tag, error: partsErrorText(error, env) }); }
 
   const backup = backupSettings(env, from, now);
   const previous = await git(["rev-parse", "HEAD"]);
@@ -226,6 +227,9 @@ export async function applyUpdate(tag, {
       part.touched = part.installed;
       await part.install();
     }
+    // Библиотеки консолей агентов (Windows) новой версии — сейчас, а не при первом запуске:
+    // каталог по версии, прежний остаётся — откату возвращать нечего.
+    await installHost();
     await selfCheck();
   } catch {
     await rollBack("update.rolled_back");
@@ -233,8 +237,11 @@ export async function applyUpdate(tag, {
   return { from, to: currentVersion(root), backup };
 }
 
-function firstLineOf(error) {
-  return String(error?.message ?? error ?? "").split(/\r?\n/)[0].slice(0, 300);
+/** Причина словами панели: у ошибок частей — ключ словаря (voice.error.*), а не текст. */
+function partsErrorText(error, env) {
+  let text = String(error?.message ?? error ?? "");
+  if (error?.key) { try { text = translator(readLanguage(env))(error.key, error.params ?? {}); } catch { /* ключ как есть */ } }
+  return text.split(/\r?\n/)[0].slice(0, 300);
 }
 
 /**
@@ -245,7 +252,22 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure 
   let text;
   try { text = await git(["show", `${tag}:console-core/voice-parts.json`]); } catch { return { skipped: "no-table" }; }
   let parts;
-  try { parts = JSON.parse(text); } catch { return { skipped: "bad-table" }; }
+  try { parts = JSON.parse(String(text).replace(/^\uFEFF/, "")); } catch { return { skipped: "bad-table" }; }
   const run = ensure ?? (await import("./voice-runtime.mjs")).ensureVoice;
-  return run({ env, parts });
+  try { return await run({ env, parts }); }
+  catch (error) {
+    // Держит обновление только то, что пройдёт само: не скачалось (сеть). Сборка не запустилась
+    // на этой машине, мало места, нет сборки — обновлению не мешает: панель скажет об этом в
+    // настройках и повторит при запуске (ensureVoice), а обновления не встанут навсегда.
+    if (error?.key === "voice.error.download_failed") throw error;
+    return { skipped: error?.key ?? "failed" };
+  }
+}
+
+/** Библиотеки консолей агентов версии, на которую перешли (console-host/runtime.mjs; только Windows). */
+export async function defaultInstallHost(root, { platform = process.platform, load = (url) => import(url) } = {}) {
+  const hostDir = join(root, "console-host");
+  if (platform !== "win32" || !existsSync(join(hostDir, "package-lock.json"))) return { skipped: true };
+  const { installRuntime } = await load(pathToFileURL(join(hostDir, "runtime.mjs")).href);
+  return installRuntime({ hostDir });
 }

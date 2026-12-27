@@ -50,7 +50,9 @@ ru.DataKept=Ваши агенты, переписка и настройки ос
 
 [Files]
 Source: "{#SourcePath}\prepare-folder.ps1"; Flags: dontcopy
-Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Excludes: "\runtime\voice-seed\*"; Flags: recursesubdirs createallsubdirs ignoreversion
+; Распознавание голоса (архивы и модель) уже сжато — не тратим минуты сборки на повторное сжатие.
+Source: "{#Payload}\app\runtime\voice-seed\*"; DestDir: "{app}\app\runtime\voice-seed"; Flags: ignoreversion nocompression
 
 [Run]
 Filename: "{app}\app\desktop\node_modules\electron\dist\electron.exe"; Parameters: """{app}\app\desktop"""; WorkingDir: "{app}\app\desktop"; Description: "{cm:Open}"; Flags: postinstall nowait skipifsilent; Check: Prepared

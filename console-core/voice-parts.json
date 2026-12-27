@@ -1,4 +1,5 @@
 {
+  "format": 1,
   "version": "1.9.6",
   "engine": {
     "commit": "96ec4d9823e9d0211944172da35f9f29134af990",
@@ -46,6 +47,7 @@
     "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
     "license": "MIT",
     "urls": [
+      "https://github.com/pervushin-artem/liver/releases/download/runtime-whisper-1.9.6/ggml-small-q5_1.bin",
       "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin"
     ]
   }

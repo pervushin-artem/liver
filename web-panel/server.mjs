@@ -552,7 +552,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       // Обновление само ставит части новой версии (update.mjs) — в ту же папку; идущую установку дожидаемся.
       clearTimeout(voiceRetry);
       if (voiceJob?.running) await voicePending;
-      const result = await updater.apply(String(tag ?? ""), { env });
+      let result;
+      try { result = await updater.apply(String(tag ?? ""), { env }); }
+      catch (error) { updating = false; startVoiceAuto(); throw error; }   // не встало — распознавание повторяется, как прежде
       updateCache = null;
       setTimeout(() => restartAfterUpdate(), 300);
       return { ...result, restarting: true };
@@ -821,7 +823,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["GET", /^\/api\/voice$/, () => voiceView()],
     ["POST", /^\/api\/voice\/install$/, () => startVoiceInstall()],
     ["POST", /^\/api\/voice\/remove$/, () => {
-      if (voiceJob?.running) throw new HttpError(409, tr("voice.error.running"));
+      if (voiceJob?.running || updating) throw new HttpError(409, tr("voice.error.running"));
       clearTimeout(voiceRetry);
       voice.remove({ env }); voiceJob = null; return voiceView();
     }],

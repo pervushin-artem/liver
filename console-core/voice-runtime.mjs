@@ -68,24 +68,45 @@ function isInside(root, path) {
 
 export { sha256File };
 
-/** Стереть недоделанное: *.part и папки движка без отметки об установке. */
-export function cleanPartial({ env = process.env, dir = runtimeDir("voice", env) } = {}) {
+/**
+ * Стереть лишнее: недокачанное чужих файлов (*.part нужных файлов таблицы остаются — докачка
+ * продолжится с места обрыва), папки движка и модели, на которые не ссылается installed.json
+ * (прежние версии, недоделанная установка). Вызывается при запуске панели и перед установкой —
+ * не сразу после неё: расшифровка могла уже взять прежний путь.
+ */
+export function cleanPartial({ env = process.env, dir = runtimeDir("voice", env), parts = safeParts(), target = voiceTarget() } = {}) {
   if (!existsSync(dir)) return [];
   const removed = [];
+  const drop = (p, options = {}) => { try { rmSync(p, { force: true, ...options }); removed.push(p); } catch { /* занято — в следующий раз */ } };
+  const keepParts = new Set();
+  const engine = parts?.engine?.targets?.[target];
+  if (engine) keepParts.add(join(dir, "downloads", `${engine[0]}.part`));
+  if (parts?.model?.file) keepParts.add(join(dir, "models", `${parts.model.file}.part`));
   const walk = (d) => {
     for (const name of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, name.name);
       if (name.isDirectory()) walk(p);
-      else if (name.name.endsWith(".part")) { rmSync(p, { force: true }); removed.push(p); }
+      else if (name.name.endsWith(".part") && !keepParts.has(p)) drop(p);
     }
   };
   walk(dir);
-  if (!existsSync(join(dir, MARKER))) {
-    const engines = join(dir, "engine");
-    if (existsSync(engines)) { rmSync(engines, { recursive: true, force: true }); removed.push(engines); }
+  const status = voiceStatus({ dir });
+  const inUse = status.state === "installed" ? { engine: relative(join(dir, "engine"), status.cliPath).split(/[\\/]/)[0], model: status.modelPath } : null;
+  const engines = join(dir, "engine");
+  if (existsSync(engines)) {
+    for (const name of readdirSync(engines)) if (name !== inUse?.engine) drop(join(engines, name), { recursive: true });
+  }
+  const models = join(dir, "models");
+  if (inUse && existsSync(models)) {
+    for (const name of readdirSync(models)) {
+      const p = join(models, name);
+      if (p !== inUse.model && !keepParts.has(p) && name !== parts?.model?.file) drop(p);
+    }
   }
   return removed;
 }
+
+function safeParts() { try { return readParts(); } catch { return null; } }
 
 // Скачивание с докачкой и sha256 — общее с установщиком локальных моделей (download.mjs).
 export { download };
@@ -124,16 +145,19 @@ export async function installVoice({
   const [file, sha] = engine;
   const model = parts.model;
   mkdirSync(dir, { recursive: true });
-  cleanPartial({ dir });
-  const need = Number(engine[2] ?? 0) + Number(model.size ?? 0) + SPARE_BYTES;
+  cleanPartial({ dir, parts, target });
+  const modelPath = join(dir, "models", model.file);
+  const modelReady = existsSync(modelPath) && (await sha256File(modelPath)) === model.sha256;
+  const need = Number(engine[2] ?? 0) + (modelReady ? 0 : Number(model.size ?? 0)) + SPARE_BYTES;
   const free = freeBytes(dir);
   if (free !== null && free < need) throw voiceError("no_space", { need: Math.ceil(need / 1e6), free: Math.floor(free / 1e6) });
 
   const engineRoot = join(dir, "engine", `${parts.version}-${target}`);
   const archive = join(dir, "downloads", file);
   const urls = (base) => (Array.isArray(base) ? base : [base]);
+  if (seed && existsSync(seed)) onProgress({ step: "seed", done: 0, total: 0 });
   if (!(await fromSeed(seed, file, sha, archive))) {
-    await firstOk(urls(parts.engine.base).map((b) => () => download(b + file, archive, sha, { fetchImpl, onProgress: (d, t) => onProgress({ step: "engine", done: d, total: t }) })));
+    await firstOk(urls(parts.engine.base).map((b) => () => download(b + file, archive, sha, { fetchImpl, retries: 3, onProgress: (d, t) => onProgress({ step: "engine", done: d, total: t }) })));
   }
   rmSync(engineRoot, { recursive: true, force: true });
   await extract(archive, engineRoot, platform);
@@ -143,9 +167,8 @@ export async function installVoice({
   if (platform === "darwin") { try { await run("xattr", ["-dr", "com.apple.quarantine", engineRoot]); } catch { /* метки нет — и не надо */ } }
   if (platform !== "win32") { try { await run("chmod", ["+x", cli]); } catch { /* права уже есть */ } }
 
-  const modelPath = join(dir, "models", model.file);
-  if ((!existsSync(modelPath) || (await sha256File(modelPath)) !== model.sha256) && !(await fromSeed(seed, model.file, model.sha256, modelPath))) {
-    await firstOk(model.urls.map((u) => () => download(u, modelPath, model.sha256, { fetchImpl, size: model.size, onProgress: (d, t) => onProgress({ step: "model", done: d, total: t }) })));
+  if (!modelReady && !(await fromSeed(seed, model.file, model.sha256, modelPath))) {
+    await firstOk(model.urls.map((u) => () => download(u, modelPath, model.sha256, { fetchImpl, retries: 3, size: model.size, onProgress: (d, t) => onProgress({ step: "model", done: d, total: t }) })));
   }
   onProgress({ step: "check", done: 0, total: 1 });
   try { await probe({ cli, model: modelPath, libDir: dirname(cli), platform }); }
@@ -160,10 +183,8 @@ export async function installVoice({
   };
   writeFileSync(join(dir, MARKER), `${JSON.stringify(info, null, 2)}\n`);
   rmSync(join(dir, OFF_MARKER), { force: true });
-  // Прежние версии движка больше не нужны (отметка уже на новой) — не копим мусор.
-  for (const old of readdirSync(join(dir, "engine"))) {
-    if (old !== `${parts.version}-${target}`) { try { rmSync(join(dir, "engine", old), { recursive: true, force: true }); } catch { /* держит антивирус — уберётся в следующий раз */ } }
-  }
+  // Прежние версии движка и модели уберёт cleanPartial при следующем запуске: сейчас
+  // расшифровка, уже прочитавшая прежнюю отметку, может их запускать.
   return voiceStatus({ dir });
 }
 
@@ -177,7 +198,7 @@ async function fromSeed(seed, file, sha, dest) {
   try {
     if (!existsSync(source) || (await sha256File(source)) !== sha) return false;
     mkdirSync(dirname(dest), { recursive: true });
-    try { renameSync(source, dest); } catch { copyFileSync(source, dest); rmSync(source, { force: true }); }
+    try { renameSync(source, dest); } catch { copyFileSync(source, dest); try { rmSync(source, { force: true }); } catch { /* уберёт ensureVoice */ } }
     return (await sha256File(dest)) === sha;
   } catch { return false; }
 }
@@ -192,26 +213,50 @@ export function voiceCurrent(status, parts = readParts(), target = voiceTarget()
  * ничего; цель без сборки или владелец убрал сам — тоже ничего. Иначе installVoice (из seed,
  * если он есть, иначе из сети). → {skipped: current|unsupported|removed} | {installed: status}.
  */
-export async function ensureVoice({ env = process.env, dir = runtimeDir("voice", env), parts = readParts(), target = voiceTarget(), ...rest } = {}) {
+export async function ensureVoice({ env = process.env, dir = runtimeDir("voice", env), parts = readParts(), target = voiceTarget(), seed = SEED_DIR, ...rest } = {}) {
+  // Таблица новее, чем понимает этот код (обновление ставит её ещё прежним кодом) — не трогаем.
+  if (Number(parts?.format ?? 1) !== PARTS_FORMAT) return { skipped: "format" };
   if (!parts.engine?.targets?.[target]) return { skipped: "unsupported" };
-  if (existsSync(join(dir, OFF_MARKER))) return { skipped: "removed" };
-  if (voiceCurrent(voiceStatus({ dir }), parts, target)) return { skipped: "current" };
-  return { installed: await installVoice({ env, dir, parts, target, ...rest }) };
+  const skip = (why) => { dropSeed(seed); return { skipped: why }; };
+  if (existsSync(join(dir, OFF_MARKER))) return skip("removed");
+  if (voiceCurrent(voiceStatus({ dir }), parts, target)) return skip("current");
+  return { installed: await installVoice({ env, dir, parts, target, seed, ...rest }) };
+}
+
+/** Формат voice-parts.json, который понимает этот код. Другой — ensureVoice ничего не делает. */
+export const PARTS_FORMAT = 1;
+
+/** Части установщика больше не нужны (стоит или убрано владельцем): 190 МБ не держим. */
+function dropSeed(seed) {
+  if (!seed) return;
+  try { rmSync(seed, { recursive: true, force: true }); } catch { /* занято — в следующий раз */ }
 }
 
 /**
  * Для установщика (tools/build-package.mjs): скачать архив движка цели и модель в into с проверкой
  * sha256 — потом их возьмёт installVoice. → [файлы].
  */
-export async function prepareSeed({ into = SEED_DIR, parts = readParts(), target = voiceTarget(), fetchImpl = fetch } = {}) {
-  const engine = parts.engine?.targets?.[target];
-  if (!engine) throw voiceError("unsupported", { target });
+export async function prepareSeed({ into = SEED_DIR, parts = readParts(), targets = seedTargets(), fetchImpl = fetch } = {}) {
   mkdirSync(into, { recursive: true });
-  const [file, sha] = engine;
   const urls = (base) => (Array.isArray(base) ? base : [base]);
-  await firstOk(urls(parts.engine.base).map((b) => () => download(b + file, join(into, file), sha, { fetchImpl })));
-  await firstOk(parts.model.urls.map((u) => () => download(u, join(into, parts.model.file), parts.model.sha256, { fetchImpl, size: parts.model.size })));
-  return [join(into, file), join(into, parts.model.file)];
+  const files = [];
+  for (const target of targets) {
+    const engine = parts.engine?.targets?.[target];
+    if (!engine) throw voiceError("unsupported", { target });
+    const [file, sha] = engine;
+    await firstOk(urls(parts.engine.base).map((b) => () => download(b + file, join(into, file), sha, { fetchImpl, retries: 3 })));
+    files.push(join(into, file));
+  }
+  await firstOk(parts.model.urls.map((u) => () => download(u, join(into, parts.model.file), parts.model.sha256, { fetchImpl, retries: 3, size: parts.model.size })));
+  return [...files, join(into, parts.model.file)];
+}
+
+/**
+ * Какие сборки класть в установщик: своей цели; на Windows — обе (x64 и arm64): установщик один,
+ * а на Windows ARM панель возьмёт родную сборку (voiceTarget по процессору системы).
+ */
+export function seedTargets(platform = process.platform, target = voiceTarget()) {
+  return platform === "win32" ? ["win32-x64", "win32-arm64"] : [target];
 }
 
 async function firstOk(attempts) {

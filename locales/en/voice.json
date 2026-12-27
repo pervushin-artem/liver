@@ -22,5 +22,7 @@
   "voice.error.probe_failed": "the program did not start on this computer ({error}).",
   "voice.state.pending": "Installed together with the panel — ready soon.",
   "voice.state.removed": "You removed voice recognition. Agents get voice messages without a transcript (or via Python, if present).",
-  "voice.retry_auto": "The panel will retry by itself in 10 minutes."
+  "voice.retry_auto": "The panel will retry by itself in 10 minutes.",
+  "voice.step.seed": "Installing voice recognition from the installer…",
+  "voice.install_first": "Install (about 200 MB)"
 }

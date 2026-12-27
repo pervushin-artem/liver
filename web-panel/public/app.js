@@ -2188,7 +2188,7 @@ async function voiceCard() {
     const install = h("button", { type: "button", class: v?.state === "installed" ? "" : "primary", disabled: running || !v?.available, onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { paint(await api("POST", "/api/voice/install", {})); follow(); } catch (error) { toast(error.message, true); paint(v); }
-    } }, t(v?.state === "installed" || v?.state === "broken" ? "voice.reinstall" : "voice.install"));
+    } }, t(v?.state === "installed" || v?.state === "broken" ? "voice.reinstall" : v?.removed ? "voice.install" : "voice.install_first"));
     const remove = v?.state === "installed" || v?.state === "broken" ? h("button", { type: "button", disabled: running, onclick: async (e) => {
       if (!confirm(t("voice.remove_confirm"))) return;
       e.currentTarget.disabled = true;

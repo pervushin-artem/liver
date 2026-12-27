@@ -60,6 +60,8 @@ const fakeModels = () => ({
   catalog: () => CATALOG,
   server: () => ({ enabled: true, configError: null, running: true, status: { state: "ready", memory: { rssMb: 6100 } } }),
 });
+// Аккаунты — подставные и подключённые: проверка не зависит от входа на машине (в CI его нет).
+const fakeAccounts = () => ({ status: async () => ({ claude: { installed: true, connected: true, plan: "max" }, codex: { installed: true, connected: true, plan: "plus" } }) });
 const fakeDeepseek = (keySaved) => ({ hasKey: () => keySaved, writeKey: () => {}, removeKey: () => {}, alive: () => true, ensure: () => "running", reload: async () => {}, stop: async () => {}, check: async () => ({}) });
 
 /** Панель на временных данных; маршруты — в окне Electron без показа на экране. */
@@ -71,7 +73,7 @@ async function inApp(routes, { platform = "win32", local = true, deepseek = true
   writeModels(env, { local, deepseek });
   await prepareAgents(env);
   const secret = "es-e2e-secret-0123456789abcdef";
-  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, localModels: fakeModels(), deepseekRoutes: fakeDeepseek(keySaved), platform });
+  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, localModels: fakeModels(), deepseekRoutes: fakeDeepseek(keySaved), accounts: fakeAccounts(), platform });
   try {
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const { url } = await response.json();

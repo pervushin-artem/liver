@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { cleanPartial, download, ensureVoice, installVoice, MARKER, OFF_MARKER, prepareSeed, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
+import { cleanPartial, download, ensureVoice, installVoice, MARKER, OFF_MARKER, prepareSeed, removeVoice, seedTargets, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { runtimeDir } from "../console-core/paths.mjs";
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
@@ -113,7 +113,12 @@ test("докачка с места обрыва; недоделанное сти
     writeFileSync(join(w.dir, "models", "x.part"), "half");
     mkdirSync(join(w.dir, "engine", "half"), { recursive: true });
     const removed = cleanPartial({ dir: w.dir });
-    assert.ok(removed.some((p) => p.endsWith("x.part")) && !existsSync(join(w.dir, "engine")));
+    assert.ok(removed.some((p) => p.endsWith("x.part")), "чужое недокачанное стёрто");
+    assert.deepEqual(readdirSync(join(w.dir, "engine")), [], "папка движка без отметки стёрта");
+    // Недокачанное нужного файла остаётся: повтор продолжит с места обрыва.
+    writeFileSync(join(w.dir, "models", `${w.parts.model.file}.part`), "half");
+    cleanPartial({ dir: w.dir, parts: w.parts });
+    assert.ok(existsSync(join(w.dir, "models", `${w.parts.model.file}.part`)));
     writeFileSync(join(w.dir, MARKER), "{");
     assert.equal(voiceStatus({ dir: w.dir }).state, "broken");
     writeFileSync(join(w.dir, MARKER), JSON.stringify({ cli: "../../outside", model: "models/m.bin" }));
@@ -127,7 +132,9 @@ test("веб-панель: состояние, установка в фоне с
   const { readParts } = await import("../console-core/voice-runtime.mjs");
   const parts = readParts();
   assert.match(parts.model.sha256, /^[0-9a-f]{64}$/);
-  assert.ok(parts.model.urls.every((u) => /^https:\/\/huggingface\.co\/ggerganov\/whisper\.cpp\/resolve\/[0-9a-f]{40}\//.test(u)), "модель — с закреплённого коммита");
+  // Модель — копия в служебном выпуске и Hugging Face закреплённого коммита: один недоступен — второй.
+  assert.ok(parts.model.urls.length >= 2, "два адреса модели");
+  assert.ok(parts.model.urls.every((u) => /^https:\/\/huggingface\.co\/ggerganov\/whisper\.cpp\/resolve\/[0-9a-f]{40}\//.test(u) || /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/runtime-whisper-[0-9.]+\//.test(u)), "модель — с закреплённого коммита или служебного выпуска");
   // Сборки — на все шесть целей, из служебного выпуска этого репозитория (не «последнего»).
   assert.deepEqual(Object.keys(parts.engine.targets).sort(), ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]);
   assert.ok(parts.engine.base.length && parts.engine.base.every((b) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/runtime-whisper-[0-9.]+\/$/.test(b)), "адрес — служебный выпуск runtime-whisper-<версия>, не latest");
@@ -203,7 +210,7 @@ test("установщик: prepareSeed кладёт архив и модель;
   const w = world();
   try {
     const seed = join(w.root, "app", "runtime", "voice-seed");
-    const files = await prepareSeed({ into: seed, parts: w.parts, fetchImpl: w.net.fetchImpl });
+    const files = await prepareSeed({ into: seed, parts: w.parts, targets: [voiceTarget()], fetchImpl: w.net.fetchImpl });
     assert.equal(files.length, 2);
     assert.ok(files.every((f) => existsSync(f)));
     const status = await installVoice({ dir: w.dir, parts: w.parts, seed, fetchImpl: offline, probe: async () => {}, freeBytes: () => 1e12 });
@@ -237,7 +244,10 @@ test("запуск: ensureVoice ставит недостающее, стоящ�
     // Новая версия в таблице (обновление) — ставится.
     const next = { ...w.parts, version: "1.9.7" };
     assert.equal((await ensureVoice({ ...opts, parts: next })).installed.version, "1.9.7");
-    assert.deepEqual(readdirSync(join(w.dir, "engine")), [`1.9.7-${voiceTarget()}`], "прежняя версия движка убрана");
+    assert.equal(readdirSync(join(w.dir, "engine")).length, 2, "сразу прежняя не стирается: расшифровка могла взять её путь");
+    cleanPartial({ dir: w.dir, parts: next });
+    assert.deepEqual(readdirSync(join(w.dir, "engine")), [`1.9.7-${voiceTarget()}`], "при запуске прежняя версия движка убрана");
+    assert.deepEqual(await ensureVoice({ ...opts, parts: { ...next, format: 2 } }), { skipped: "format" }, "таблица новее кода — не трогаем");
     // Испортилось (программа пропала) — чинится.
     rmSync(voiceStatus({ dir: w.dir }).cliPath);
     assert.equal(voiceStatus({ dir: w.dir }).state, "broken");
@@ -249,5 +259,20 @@ test("запуск: ensureVoice ставит недостающее, стоящ�
     await installVoice({ ...opts, parts: next });
     assert.ok(!existsSync(join(w.dir, OFF_MARKER)));
     assert.deepEqual(await ensureVoice({ ...opts, parts: next, target: "plan9-x64" }), { skipped: "unsupported" });
+  } finally { w.cleanup(); }
+});
+
+test("установщик: на Windows — обе сборки (x64 и ARM), на остальных — своя; стоящее — части установщика убираются", async () => {
+  assert.deepEqual(seedTargets("win32", "win32-x64"), ["win32-x64", "win32-arm64"]);
+  assert.deepEqual(seedTargets("linux", "linux-arm64"), ["linux-arm64"]);
+  const w = world();
+  try {
+    const opts = { dir: w.dir, parts: w.parts, fetchImpl: w.net.fetchImpl, probe: async () => {}, freeBytes: () => 1e12 };
+    await installVoice({ ...opts, seed: null });
+    const seed = join(w.root, "seed2");
+    mkdirSync(seed, { recursive: true });
+    writeFileSync(join(seed, w.parts.model.file), "переустановка поверх — лишние 190 МБ");
+    assert.deepEqual(await ensureVoice({ ...opts, seed }), { skipped: "current" });
+    assert.ok(!existsSync(seed), "части установщика не лежат вторым экземпляром");
   } finally { w.cleanup(); }
 });
