@@ -152,6 +152,30 @@ test("защита мышью: движение во время печати з�
   await assert.rejects(g3.call({ op: "move", x: 1, y: 1 }), (e) => e.stopped);
 });
 
+test("не отпустилось зажатое — строка в журнале, а не тишина: Linux и сторож владельца", async () => {
+  const warned = [];
+  const warn = (text) => warned.push(text);
+  let failUp = false;
+  const exec = async (bin, args) => { if (failUp && args.some((a) => /^(keyup|mouseup|-e)$/.test(a) || /^ku:|^mu:/.test(a))) throw new Error("xdotool пропал"); return ""; };
+  const linux = linuxDriver({ env: { DISPLAY: ":0" }, exec, warn });
+  await linux.call({ op: "down", keys: ["shift"] });
+  failUp = true;
+  linux.close();
+  await new Promise((r) => setImmediate(r));
+  assert.match(warned.at(-1) ?? "", /зажатое не отпущено: xdotool пропал/);
+  // Сторож владельца: Ctrl+Esc, а драйвер на «отпустить всё» не ответил.
+  const d = cursorDriver();
+  const call = d.call;
+  d.call = async (op) => { if (op.op === "up") throw new Error("компьютер не ответил за 60 с"); return call(op); };
+  const overlay = { show() {}, hide() {}, point() {}, onStop(fn) { this.stop = fn; } };
+  const guard = ownerGuard(d, { now: () => 0, overlay, warn });
+  await guard.call({ op: "click", x: 1, y: 1, button: "left", count: 1 });
+  overlay.stop();
+  await new Promise((r) => setImmediate(r));
+  assert.match(warned.at(-1) ?? "", /зажатое не отпущено: компьютер не ответил/);
+  assert.equal(warned.length, 2);
+});
+
 test("Linux: длинный текст печатается кусками — каждый вызов xdotool укладывается в предел", async () => {
   const calls = [];
   const linux = linuxDriver({ env: { DISPLAY: ":0" }, exec: async (bin, args) => { calls.push(args); return ""; } });

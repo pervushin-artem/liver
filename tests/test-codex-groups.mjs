@@ -230,6 +230,15 @@ const turnInputs = (s) => readLog(s).filter((e) => e.request === "turn/start").m
 const textsTo = (bot, chat) => bot.sent("sendMessage").filter((b) => String(b.chat_id) === String(chat)).map((b) => String(b.text ?? ""));
 const mention = (name, text) => ({ text: `@${name} ${text}`, entities: [{ type: "mention", offset: 0, length: name.length + 1 }] });
 
+// Сбой записи состояния моста и отметок квитанций файлов — строка в журнале, а не тишина.
+test("мост: сбой записи состояния и отметок отправки файлов не глушится молча", () => {
+  const bridgeSource = readFileSync(BRIDGE, "utf8");
+  assert.doesNotMatch(bridgeSource, /saveState\(\)\.catch\(\(\) => \{\}\)/);
+  assert.match(bridgeSource, /function stateNotSaved\(error\) \{\s*console\.warn\(/);
+  const receipts = readFileSync(join(ROOT, "codex-bridge", "telegram-file-reply.mjs"), "utf8");
+  assert.doesNotMatch(receipts, /receiptStore\.mark\w+\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\.catch\(\(\) => \{\}\)/);
+});
+
 // app-server завершился, пока мост выполнял инструмент: ответ отдать некому — запись в
 // журнал, а не необработанный отказ, который завершал весь мост.
 test("мост: app-server упал посреди инструмента — мост жив", { timeout: 120_000 }, async (t) => {

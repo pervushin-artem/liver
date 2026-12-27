@@ -250,7 +250,11 @@ function heldFrom(result) {
  * убивает сразу). Упал с зажатым — новый процесс отпускает те же клавиши (unstick): их
  * состояние в Windows общее, а не принадлежит процессу.
  */
-export function processDriver(command, { env = process.env, killAfterMs = 3000 } = {}) {
+// Сбой «отпустить всё» не молчит: иначе зажатый агентом модификатор остался бы у владельца без
+// следа. В stderr — stdout у MCP-процесса занят протоколом.
+const warnDefault = (text) => console.error(`[компьютер] ${text}`);
+
+export function processDriver(command, { env = process.env, killAfterMs = 3000, warn = warnDefault } = {}) {
   let child = null;
   let nextId = 1;
   let held = { keys: [], buttons: [] };
@@ -273,7 +277,7 @@ export function processDriver(command, { env = process.env, killAfterMs = 3000 }
       if (held.keys.length || held.buttons.length) {
         const stuck = held;
         held = { keys: [], buttons: [] };
-        try { start(); child.stdin.write(`${JSON.stringify({ op: "unstick", keys: stuck.keys, buttons: stuck.buttons, id: nextId++ })}\n`); } catch { /* нечем отпустить */ }
+        try { start(); child.stdin.write(`${JSON.stringify({ op: "unstick", keys: stuck.keys, buttons: stuck.buttons, id: nextId++ })}\n`); } catch (error) { warn(`зажатое не отпущено (${heldText(stuck.keys, stuck.buttons)}): ${error.message}`); }
       }
     });
     createInterface({ input: me.stdout }).on("line", (line) => {
@@ -370,7 +374,7 @@ export function cursorArrowArgs(px, py, w, h) {
   return ["-fill", "white", "-stroke", "black", "-strokewidth", "1", "-draw", `polygon ${points}`];
 }
 
-export function linuxDriver({ env = process.env, exec = run, readComm = (pid) => readFileSync(`/proc/${pid}/comm`, "utf8") } = {}) {
+export function linuxDriver({ env = process.env, exec = run, readComm = (pid) => readFileSync(`/proc/${pid}/comm`, "utf8"), warn = warnDefault } = {}) {
   const x = (...args) => exec("xdotool", args);
   const appOf = async (id) => {
     try {
@@ -476,7 +480,7 @@ export function linuxDriver({ env = process.env, exec = run, readComm = (pid) =>
       }
     },
     // Сессия кончилась — отпустить зажатое (xdotool запускается сразу, ждать ответа не нужно).
-    close() { if (env.DISPLAY && (keysHeld.size || buttonsHeld.size)) release().catch(() => {}); },
+    close() { if (env.DISPLAY && (keysHeld.size || buttonsHeld.size)) release().catch((error) => warn(`зажатое не отпущено: ${error.message}`)); },
   };
 }
 
@@ -555,7 +559,7 @@ export const MAC_ACCESS_TEXT = "Mac не дал управлять мышью и
 export const MAC_SCREEN_TEXT = "Mac не дал снимать экран: владельцу нужно открыть Системные настройки → Конфиденциальность и безопасность → Запись экрана и включить там программу, из которой запущен агент (Liver или Терминал), затем перезапустить агента";
 const signed = (n) => (n < 0 ? String(n) : `+${n}`);
 
-export function macDriver({ exec = run } = {}) {
+export function macDriver({ exec = run, warn = warnDefault } = {}) {
   const click = (...args) => exec("cliclick", args);
   const events = (ops) => exec("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, JSON.stringify(ops)]);
   // Зажатое: имя → модификатор cliclick (mod) или код клавиши CoreGraphics (code).
@@ -654,7 +658,7 @@ export function macDriver({ exec = run } = {}) {
         default: throw new Error(`неизвестная команда: ${op.op}`);
       }
     },
-    close() { if (keysHeld.size || buttonsHeld.size) release().catch(() => {}); },
+    close() { if (keysHeld.size || buttonsHeld.size) release().catch((error) => warn(`зажатое не отпущено: ${error.message}`)); },
   };
 }
 
@@ -670,7 +674,7 @@ const IDLE_RELEASE_MS = 30_000;
  */
 const TYPE_CHUNK = 1000;
 
-export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Date.now, pollMs = 500, timers = { set: setInterval, clear: clearInterval }, later = { set: setTimeout, clear: clearTimeout } } = {}) {
+export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Date.now, pollMs = 500, timers = { set: setInterval, clear: clearInterval }, later = { set: setTimeout, clear: clearTimeout }, warn = warnDefault } = {}) {
   let expected = null; // где агент оставил курсор
   // Плашка и курсор агента (computer-overlay.mjs): видна, пока агент работает; гаснет по
   // computer_done, остановке и через 30 с без действий — как у Windows.
@@ -735,7 +739,7 @@ export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Da
     schedule();
   };
   const releaseAll = async () => {
-    try { noteHeld(await driver.call({ op: "up", all: true })); } catch { /* драйвер недоступен */ }
+    try { noteHeld(await driver.call({ op: "up", all: true })); } catch (error) { warn(`зажатое не отпущено: ${error.message}`); }
     holding = false;
     schedule();
   };
@@ -1001,7 +1005,7 @@ export function fit(w, h, max) {
  * Управление компьютером одной сессии. call(tool, args) → { text, image?: Buffer(PNG) }.
  * driver — { call(op), close() }; wait(ms) и dir — для проверок.
  */
-export function createComputer({ driver = platformDriver(), lease = null, env = process.env, ownerIdle = ownerIdleReader({ driver, env }), ownerAt = () => null, onStopped = () => {}, keepMs = KEEP_MS, retryMs = 1000, dir = null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), rand = Math.random, now = Date.now } = {}) {
+export function createComputer({ driver = platformDriver(), lease = null, env = process.env, ownerIdle = ownerIdleReader({ driver, env }), ownerAt = () => null, onStopped = () => {}, keepMs = KEEP_MS, retryMs = 1000, dir = null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), rand = Math.random, now = Date.now, warn = warnDefault } = {}) {
   let last = null; // { index, bounds, k } последнего полного снимка
   let seq = 0;
 
@@ -1243,7 +1247,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
 
   /** Шаг не удался — ничего не оставлять зажатым. */
   async function releaseAfterFailure(error) {
-    if (!error.stopped) { try { await call({ op: "up", all: true }); } catch { /* драйвер недоступен */ } }
+    if (!error.stopped) { try { await call({ op: "up", all: true }); } catch (releaseError) { warn(`после сбоя зажатое не отпущено: ${releaseError.message}`); } }
     throw error;
   }
 

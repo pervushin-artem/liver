@@ -614,7 +614,7 @@ async function noteGroupPrivacy(me) {
   }
   if (state.botPrivacy !== privacy) {
     state.botPrivacy = privacy;
-    await saveState().catch(() => {});
+    await saveState().catch(stateNotSaved);
   }
 }
 
@@ -705,7 +705,7 @@ async function ensureLocalBackend() {
   const mark = gateway.ok ? null : gateway.reason;
   if (!state.localModels || state.localModels.ok !== gateway.ok || (state.localModels.reason ?? null) !== mark) {
     state.localModels = { ...state.localModels, at: new Date().toISOString(), ok: gateway.ok, reason: mark };
-    await saveState().catch(() => {});
+    await saveState().catch(stateNotSaved);
   }
   if (!gateway.ok) throw localOffError(gateway.reason);
   if (appServer && local.port === gateway.port && !local.keyStale) { local.gateway = gateway; return gateway; }
@@ -787,7 +787,7 @@ function handleAppServerExit(client) {
   }
   console.error(`[app-server] завершился посреди работы; оборваны ходы: ${cut.join(", ") || "нет"}`);
   try { writeTurnOrigin(stateDir, slots.active().some((slot) => slot.activeTurn?.foreign)); } catch (error) { console.warn(`[ход] отметка хода не снята: ${formatError(error)}`); }
-  void saveState().catch(() => {});
+  void saveState().catch(stateNotSaved);
   chatStatus?.write();
   pumpInputs();
 }
@@ -1415,9 +1415,9 @@ function neutralizeInput(input) {
 
 async function reportSubmitFailure(chatId, messageId, error) {
   console.error(`[submit] ${formatError(error)}`);
-  if (noteAuthFailure(error)) await saveState().catch(() => {});
+  if (noteAuthFailure(error)) await saveState().catch(stateNotSaved);
   const limit = noteUsageLimit(state, formatError(error));
-  if (limit) await saveState().catch(() => {});
+  if (limit) await saveState().catch(stateNotSaved);
   await reportTrouble(chatId, messageId, limit ? limitForOwner(limit) : errorForOwner(error)).catch(() => {});
 }
 
@@ -1854,14 +1854,14 @@ async function finalizeTurn(context, turn) {
   if (context.limitStopped) {
     // Последняя остановка пределом — для карточки агента в панели (web-panel/server.mjs codexBridgeState).
     state.localModels = { ...state.localModels, lastLimit: { kind: context.limitStopped, at: new Date().toISOString() } };
-    await saveState().catch(() => {});
+    await saveState().catch(stateNotSaved);
     await sendText(context.chatId, say(`codex.local.limit.${context.limitStopped}`, engineCaps.turnLimits), context.replyTo);
     return;
   }
 
   if (turn.status === "failed") {
     const failure = turn.error?.message ?? "неизвестная ошибка";
-    if (noteAuthFailure(failure)) await saveState().catch(() => {});
+    if (noteAuthFailure(failure)) await saveState().catch(stateNotSaved);
     const limit = noteUsageLimit(state, failure);
     if (limit) {
       // Чат «сессии на чат» — «ЛИМИТ» до срока (status.json), как у роутера Claude.
@@ -1873,7 +1873,7 @@ async function finalizeTurn(context, turn) {
         await slots.save(limited).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
       }
       console.log(`[лимит] Лимит ChatGPT исчерпан${limit.until ? ` до ${new Date(limit.until).toLocaleString()}` : ""}.`);
-      await saveState().catch(() => {});
+      await saveState().catch(stateNotSaved);
     }
     await reportTrouble(context.chatId, context.replyTo, limit ? limitForOwner(limit) : errorForOwner(failure));
     return;
@@ -2829,6 +2829,12 @@ async function renameWithRetry(from, to) {
       await delay(25 * (attempt + 1));
     }
   }
+}
+
+// Сбой записи состояния не молчит: в нём смещение Telegram, завершённые ходы и отметки входа и
+// предела — без строки в журнале потеря видна только по повтору сообщений после перезапуска.
+function stateNotSaved(error) {
+  console.warn(`[state] не записано: ${formatError(error)}`);
 }
 
 function saveState() {

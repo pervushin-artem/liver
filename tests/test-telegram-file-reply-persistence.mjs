@@ -238,6 +238,28 @@ try {
   check("сбой markSent после Telegram ACK всегда становится uncertain",
     ackThenDiskFailure.uncertain === 1 && indeterminateCalls === 1);
   check("после Telegram ACK состояние failed_before_send запрещено", failedBeforeSendCalls === 0);
+
+  console.log("Отметка квитанции не записалась — строка в журнале, а не тишина:");
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (...args) => { warnings.push(args.join(" ")); };
+  let silentResult;
+  try {
+    silentResult = await deliverPendingFiles({
+      requestedPaths: [prepared.canonicalPath],
+      validateFile: async () => Object.freeze({ ...prepared, sha256: "c".repeat(64), bytes: Buffer.from("third immutable bytes") }),
+      sendFile: async () => ({ result: { message_id: 905 } }),
+      chatId: "chat-1",
+      replyTo: 41,
+      threadId: "thread-1",
+      receiptStore: { ...failingReceiptStore, markIndeterminate: async () => { throw new Error("receipt disk full"); } },
+      idempotencyKeyForFile: () => "final:turn-mark-failure:article",
+    });
+  } finally {
+    console.warn = realWarn;
+  }
+  check("сбой отметки не меняет исход: отправка неизвестна", silentResult.uncertain === 1);
+  check("сбой отметки виден в журнале", warnings.some((line) => /отметка отправки не записана: receipt disk full/.test(line)));
 } finally {
   await rm(root, { recursive: true, force: true });
 }

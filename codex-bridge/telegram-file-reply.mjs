@@ -6,6 +6,12 @@ import {
   TELEGRAM_RECEIPT_STATES,
 } from "./telegram-receipt-store.mjs";
 
+// Отметка квитанции — то, что не даёт отправить файл дважды; не записалась — строка в
+// журнале, а не тишина (ход идёт дальше, как и прежде).
+function receiptMarkFailed(error) {
+  console.warn(`[файлы] отметка отправки не записана: ${error instanceof Error ? error.message : String(error)}`);
+}
+
 export const TELEGRAM_FILE_REPLY_TOOL_VERSION = "telegram-file-reply-v3";
 
 // Dynamic app-server tool. Unlike a final response attachment, this call blocks
@@ -338,7 +344,7 @@ export async function executeTelegramFileReply({
         } catch (error) {
           await receiptStore.markFailedBeforeSend(durableReference, {
             reason: error instanceof Error ? error.message : String(error),
-          }).catch(() => {});
+          }).catch(receiptMarkFailed);
           throw error;
         }
         try {
@@ -346,7 +352,7 @@ export async function executeTelegramFileReply({
         } catch (error) {
           await receiptStore.markFailedBeforeSend(durableReference, {
             reason: error instanceof Error ? error.message : String(error),
-          }).catch(() => {});
+          }).catch(receiptMarkFailed);
           throw error;
         }
       }
@@ -363,14 +369,14 @@ export async function executeTelegramFileReply({
         if (durableReference) {
           await receiptStore.markFailedBeforeSend(durableReference, {
             reason: error instanceof Error ? error.message : String(error),
-          }).catch(() => {});
+          }).catch(receiptMarkFailed);
         }
         throw error;
       }
       if (deliveryMayBeUncertain(error)) {
         const reason = error instanceof Error ? error.message : String(error);
         if (durableReference) {
-          await receiptStore.markIndeterminate(durableReference, { reason }).catch(() => {});
+          await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         }
         rememberUncertain(
           context,
@@ -388,7 +394,7 @@ export async function executeTelegramFileReply({
       if (durableReference) {
         await receiptStore.markFailedBeforeSend(durableReference, {
           reason: error instanceof Error ? error.message : String(error),
-        }).catch(() => {});
+        }).catch(receiptMarkFailed);
       }
       throw error;
     }
@@ -396,7 +402,7 @@ export async function executeTelegramFileReply({
     if (!Number.isInteger(telegramMessageId) || telegramMessageId <= 0) {
       const reason = "Telegram не вернул message_id; доставка не подтверждена";
       if (durableReference) {
-        await receiptStore.markIndeterminate(durableReference, { reason }).catch(() => {});
+        await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
       }
       rememberUncertain(
         context,
@@ -424,7 +430,7 @@ export async function executeTelegramFileReply({
         const reason = `Telegram подтвердил message_id, но durable receipt не сохранён: ${
           error instanceof Error ? error.message : String(error)
         }`;
-        await receiptStore.markIndeterminate(durableReference, { reason }).catch(() => {});
+        await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         rememberUncertain(
           context,
           fileIdentity,
@@ -580,16 +586,16 @@ export async function executeTelegramAlbumReply({
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (networkStarted && deliveryMayBeUncertain(error)) {
-        if (durableReference) await receiptStore.markIndeterminate(durableReference, { reason }).catch(() => {});
+        if (durableReference) await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         throw uncertain(`Telegram не подтвердил результат отправки альбома: ${reason}`);
       }
-      if (durableReference) await receiptStore.markFailedBeforeSend(durableReference, { reason }).catch(() => {});
+      if (durableReference) await receiptStore.markFailedBeforeSend(durableReference, { reason }).catch(receiptMarkFailed);
       throw error;
     }
     const ids = Array.isArray(telegramResult?.result) ? telegramResult.result.map((message) => message?.message_id) : [];
     if (ids.length !== preparedFiles.length || !ids.every((id) => Number.isInteger(id) && id > 0)) {
       const reason = "Telegram не вернул message_id всех фото альбома; доставка не подтверждена";
-      if (durableReference) await receiptStore.markIndeterminate(durableReference, { reason }).catch(() => {});
+      if (durableReference) await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
       throw uncertain(reason);
     }
     const ack = {
@@ -604,7 +610,7 @@ export async function executeTelegramAlbumReply({
         await receiptStore.markSent(durableReference, { telegramMessageId: ids[0] });
       } catch (error) {
         const reason = `Telegram подтвердил альбом, но durable receipt не сохранён: ${error instanceof Error ? error.message : String(error)}`;
-        await receiptStore.markIndeterminate(durableReference, { reason }).catch(() => {});
+        await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         throw uncertain(reason);
       }
     }
@@ -650,7 +656,7 @@ export async function deliverPendingFiles({
     const uncertain = telegramAcknowledged || (networkStarted && deliveryMayBeUncertain(error));
     if (uncertain) {
       if (item.durableReference) {
-        await receiptStore.markIndeterminate(item.durableReference, { reason }).catch(() => {});
+        await receiptStore.markIndeterminate(item.durableReference, { reason }).catch(receiptMarkFailed);
       }
       uncertainDeliveryFiles.set(item.fileIdentity, { filePath: item.canonicalPath, reason });
       result.uncertain++;
@@ -660,7 +666,7 @@ export async function deliverPendingFiles({
       return;
     }
     if (item.durableReference) {
-      await receiptStore.markFailedBeforeSend(item.durableReference, { reason }).catch(() => {});
+      await receiptStore.markFailedBeforeSend(item.durableReference, { reason }).catch(receiptMarkFailed);
     }
     result.errors.push(`${basename(item.requestedPath)} — ${reason}`);
   }
