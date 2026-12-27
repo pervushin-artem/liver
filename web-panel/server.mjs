@@ -554,7 +554,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (voiceJob?.running) await voicePending;
       let result;
       try { result = await updater.apply(String(tag ?? ""), { env }); }
-      catch (error) { updating = false; startVoiceAuto(); throw error; }   // не встало — распознавание повторяется, как прежде
+      // Не встало — распознавание повторяется, как прежде (если повтор был запущен при старте).
+      catch (error) { updating = false; if (voiceAutoOn) startVoiceAuto(); throw error; }
       updateCache = null;
       setTimeout(() => restartAfterUpdate(), 300);
       return { ...result, restarting: true };
@@ -579,7 +580,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   const VOICE_RETRY_MS = 10 * 60_000;
   let voiceJob = null;
   let voiceRetry = null;
-  let voicePending = null;   // идущая установка: обновление ждёт её, чтобы не ставить в ту же папку вдвоём
+  let voicePending = null;
+  let voiceAutoOn = false;   // повтор при запуске включён (настоящий сервер, не проверка)   // идущая установка: обновление ждёт её, чтобы не ставить в ту же папку вдвоём
   try { voice.clean({ env }); } catch { /* папки ещё нет */ }
   function voiceView() {
     const status = voice.status({ env });
@@ -635,6 +637,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
   /** При запуске панели: поставить недостающее; не вышло — повторять, пока не встанет. */
   function startVoiceAuto() {
+    voiceAutoOn = true;
     clearTimeout(voiceRetry);
     if (voiceJob?.running) return;
     if (updating) { voiceRetry = setTimeout(startVoiceAuto, VOICE_RETRY_MS); voiceRetry.unref?.(); return; }
@@ -1544,9 +1547,13 @@ if (isMain(import.meta.url)) {
   const { port, panel } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
   console.log(`web panel: http://127.0.0.1:${port}`);
   panel.startAutoUpdate();
-  panel.startVoiceAuto();
-  panel.startClaudePrepare();
-  panel.startFfmpegEnsure();
+  // Доставка недостающего (голос, Claude Code, ffmpeg) — у настоящей панели. Под проверками
+  // (node --test, AGENT_CONSOLE_TEST) сервер не качает сотни мегабайт и не ставит Claude в чужой профиль.
+  if (!process.env.NODE_TEST_CONTEXT && process.env.AGENT_CONSOLE_TEST !== "1") {
+    panel.startVoiceAuto();
+    panel.startClaudePrepare();
+    panel.startFfmpegEnsure();
+  }
   // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
   // консольную; здесь лишь поднимаем его, если он не запущен.
   try { ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }

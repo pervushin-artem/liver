@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { download } from "./download.mjs";
 import { RUNTIME_DIR } from "./platform/bundled.mjs";
+import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const PACKAGE_PARTS_FILE = join(REPO, "tools", "package-parts.json");

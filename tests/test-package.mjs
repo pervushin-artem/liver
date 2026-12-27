@@ -163,7 +163,8 @@ test("установка = установлено всё: установщик W
   assert.match(iss, /en\.PreparingClaude=/);
   assert.match(iss, /runtime\\voice-seed\\\*"; DestDir: "\{app\}\\app\\runtime\\voice-seed"; Flags: ignoreversion nocompression/, "распознавание голоса — в установщике, без повторного сжатия");
   const server = read("web-panel/server.mjs");
-  assert.match(server, /panel\.startVoiceAuto\(\);\n\s*panel\.startClaudePrepare\(\);/, "запуск панели доставляет недостающее");
+  assert.match(server, /panel\.startVoiceAuto\(\);\n\s*panel\.startClaudePrepare\(\);\n\s*panel\.startFfmpegEnsure\(\);/, "запуск панели доставляет недостающее");
+  assert.match(server, /if \(!process\.env\.NODE_TEST_CONTEXT && process\.env\.AGENT_CONSOLE_TEST !== "1"\) \{\n\s*panel\.startVoiceAuto/, "под проверками — не качает и не ставит");
   assert.match(server, /if \(claudePrep\) throw new HttpError\(409, tr\("claude\.setup\.preparing"\)\)/, "«Подключить» ждёт фоновую установку");
   assert.match(read("tools/build-package.mjs"), /prepareSeed\(\{ into: join\(RUNTIME, "voice-seed"\) \}\)/);
 });
