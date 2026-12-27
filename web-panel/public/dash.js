@@ -378,10 +378,28 @@
    * Вкладки карточки агента по порядку. «Переписка» у «сессии на чат» — разговоры чатов
    * (chatview.js, view: "chats"), у остальных — сообщения из ленты агента (view: "messages").
    * «История» — что с агентом случалось (console-core/agent-history.mjs), у всех движков.
+   * На телефоне (phone: раскладка sheet) последняя вкладка — «Работа»: ящик «Работа агента»
+   * переезжает в неё вместо отдельной полосы внизу (terminals.js, LiverDock.embed).
    */
-  function cardTabs(agent) {
+  function cardTabs(agent, { phone = false } = {}) {
     const perChat = Boolean(caps(agent?.engine)?.perChat) && agent.chatRouting?.mode === "per-chat";
-    return [{ id: "overview" }, { id: "chat", view: perChat ? "chats" : "messages" }, { id: "timers" }, { id: "history" }];
+    const tabs = [{ id: "overview" }, { id: "chat", view: perChat ? "chats" : "messages" }, { id: "timers" }, { id: "history" }];
+    return phone ? [...tabs, { id: "work" }] : tabs;
+  }
+  /**
+   * Действия над одним чатом «сессии на чат» по его состоянию — одни на странице агента,
+   * в строке чата таблицы и в «Переписке» карточки (app.js chatButtons). id — действие пульта
+   * (console-core/panel-actions.json), значение — ключ чата; confirm — ключ вопроса перед ним.
+   */
+  function chatActions(chat) {
+    const s = chat?.state;
+    return [
+      s === "loop-paused" ? { id: "chat-resume-loop", primary: true } : null,
+      s === "isolation-blocked" ? { id: "chat-restart", primary: true } : null,
+      ["working", "idle", "permission-wait"].includes(s) ? { id: "chat-stop", ghost: true } : null,
+      s !== "isolation-blocked" ? { id: "chat-restart", ghost: true } : null,
+      { id: "chat-reset-context", ghost: true, danger: true, confirm: "chat.reset_confirm" },
+    ].filter(Boolean);
   }
   /** Esc на обзоре: первый закрывает карточку (выбор и ящик остаются), второй снимает выбор. */
   function escapeStep({ cardOpen = false, selected = false } = {}) {
@@ -429,6 +447,6 @@
   }
   function isChatAwake(chat) { return Boolean(chat?.state) && !ASLEEP_STATES.has(chat.state); }
 
-  root.AgentDash = { setTranslator, setEngines, isAwake, isChatAwake, cardTabs, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+  root.AgentDash = { setTranslator, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);

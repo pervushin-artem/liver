@@ -113,9 +113,15 @@ test("действия супервизора, клавиши консоли и 
   const viaShutdown = new Set(["quit"]);
   // «Проверить» кнопки нет: страница опрашивает состояние сама (владелец, 04.12.2026: лишнее).
   const notInWeb = new Set(["refresh"]);
+  const chatList = /function chatActions\(chat\) \{([\s\S]*?)\n  \}/.exec(read("web-panel/public/dash.js"))?.[1] ?? "";
+  const chatActionIds = new Set([...chatList.matchAll(/\{ id: "([a-z-]+)"/g)].map((m) => m[1]));
+  assert.ok(chatActionIds.size > 0, "dash.js: список действий чата");
   for (const id of ids) {
     if (notInWeb.has(id)) { assert.match(app, new RegExp(`${id}: "none"`), `${id}: в вебе без кнопки — намеренно`); continue; }
     if (viaShutdown.has(id)) { assert.match(app, /api\("POST", "\/api\/shutdown"/, `${id}: окно «Остановить»`); continue; }
+    // Действия чата — общим списком dash.js (chatActions): его рисуют страница агента, строка чата
+    // в таблице и «Переписка» карточки одной функцией chatButtons → actionButton.
+    if (chatActionIds.has(id)) { assert.match(app, /AgentDash\.chatActions\(chat\)\.map\(\(a\) => actionButton\(a\.id,/, `${id}: chatButtons`); continue; }
     assert.match(app, new RegExp(`(actionButton|runAction)\\("${id}"`), `кнопка ${id} не нарисована`);
   }
 });

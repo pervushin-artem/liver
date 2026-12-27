@@ -5,8 +5,12 @@
 // (terminals.js). × и первый Esc закрывают карточку, выбор и ящик остаются на агенте; второй
 // Esc снимает выбор (AgentDash.escapeStep). Живая работа — в ящике: «Сейчас» карточка берёт из
 // его ленты (событие liver:activity), «ход виден внизу ↓» разворачивает его (LiverDock.expand).
+// У «сессии на чат» под заголовком разговора в «Переписке» — действия показанного чата, те же кнопки, что
+// на странице агента и в строке чата таблицы (chatButtons). Телефон (раскладка sheet): карточка —
+// лист во весь экран, ящик переезжает в её последнюю вкладку «Работа» (LiverDock.embed), а
+// отдельной полосы внизу нет.
 // Опирается на app.js (h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
-// cardActions, statusBadge, sinceText, clock, ago, modelLabel, kindLabel, chatTitle, localServerCode,
+// cardActions, chatButtons, statusBadge, sinceText, clock, ago, modelLabel, kindLabel, chatTitle, localServerCode,
 // sandboxLabels, timerChips, timerAction, timerState, timerStateLabel, fmtMoment, resultPill,
 // navigate, LiverSelection), dash.js (AgentDash.cardTabs, cardLayout), chatview.js и activity.js.
 "use strict";
@@ -43,7 +47,12 @@
     chat: h("div", { class: "ac-panel ac-chat", role: "tabpanel", id: "ac-p-chat", "aria-labelledby": "ac-t-chat" }),
     timers: h("div", { class: "ac-panel ac-timers", role: "tabpanel", id: "ac-p-timers", "aria-labelledby": "ac-t-timers", tabindex: "0" }),
     history: h("div", { class: "ac-panel ac-history", role: "tabpanel", id: "ac-p-history", "aria-labelledby": "ac-t-history", tabindex: "0" }),
+    // Телефон: сюда переезжает ящик «Работа агента» (terminals.js).
+    work: h("div", { class: "ac-panel ac-work", role: "tabpanel", id: "ac-p-work", "aria-labelledby": "ac-t-work" }),
   };
+  // Действия чата над его разговором («сессия на чат»).
+  const chatActs = h("div", { class: "ac-chat-acts", "data-sec": "chat-actions", hidden: true });
+  let chatActsSig = "";
   el.append(head, tabsEl, ...Object.values(panels));
   el.setAttribute("aria-labelledby", "ac-title");
 
@@ -77,8 +86,21 @@
     // Фокус — обратно на строку агента.
     document.querySelector(`.agent-row[data-id="${CSS.escape(sel.agent)}"]`)?.focus({ preventScroll: true });
   }
-  /** Открыть закрытую карточку снова (кнопка «Журнал» строки, «→ в Переписке»). */
-  function reopen() { dismissed = ""; }
+  /**
+   * Открыть закрытую карточку снова (кнопка «Журнал» строки, «→ в Переписке»). work — человек
+   * просит работу агента: на телефоне карточка откроется на вкладке «Работа».
+   */
+  function reopen({ work = false } = {}) {
+    dismissed = "";
+    if (work && layoutNow().mode === "sheet") { tab = "work"; tabsSig = ""; }
+  }
+  /** Телефон: работа агента — вкладка «Работа» карточки (LiverDock.expand). false — не телефон. */
+  function showWork() {
+    if (layoutNow().mode !== "sheet") return false;
+    reopen({ work: true });
+    paint();
+    return true;
+  }
   function setTab(id) {
     if (tab === id) return;
     tab = id;
@@ -110,8 +132,11 @@
     const layout = layoutNow();
     document.body.classList.toggle("sp-open", visible);
     document.body.classList.toggle("sp-wide", visible && layout.wide);
+    // Телефон: ящик — во вкладке «Работа» открытой карточки, иначе — на своём месте внизу.
+    const phone = layout.mode === "sheet";
+    window.LiverDock?.embed(visible && phone ? panels.work : null);
     if (!visible) { stopChat(); headSig = ""; tabsSig = ""; overviewSig = ""; return; }
-    const tabs = window.AgentDash.cardTabs(row.registry);
+    const tabs = window.AgentDash.cardTabs(row.registry, { phone });
     if (!tabs.some((x) => x.id === tab)) tab = "overview";
     paintHead(row, layout);
     paintTabs(tabs);
@@ -164,6 +189,9 @@
         tabsEl.querySelector(`[data-tab="${to}"]`)?.focus();
       },
     }, t(`card.tab.${id}`))));
+    // Узкий телефон: вкладки прокручиваются, выбранная — на виду.
+    const on = tabsEl.querySelector('[aria-selected="true"]');
+    if (on && tabsEl.scrollWidth > tabsEl.clientWidth) tabsEl.scrollLeft = Math.max(0, on.offsetLeft + on.offsetWidth - tabsEl.clientWidth);
   }
 
   // --- «Обзор»: сейчас, что нужно решить, кто пишет, факты ---------------------------------
@@ -182,7 +210,7 @@
     return h("section", { class: "ac-now", "aria-labelledby": "ac-now-h" },
       h("div", { class: "lbl", id: "ac-now-h" }, t("card.now")), main,
       h("div", { class: "ac-now-sub" }, since ? h("span", {}, since) : null, since ? " · " : null,
-        h("button", { type: "button", class: "linkish", "data-act": "to-drawer", onclick: () => window.LiverDock?.expand("activity") }, t("card.now_below"))));
+        h("button", { type: "button", class: "linkish", "data-act": "to-drawer", onclick: () => window.LiverDock?.expand("activity") }, t(layoutNow().mode === "sheet" ? "card.now_work" : "card.now_below"))));
   }
   function noticeBlock(item, row) {
     return h("section", { class: "ac-notice", role: "status" },
@@ -288,6 +316,7 @@
     if (chat?.destroy) chat.destroy();
     chat = null;
     chatFor = "";
+    chatActsSig = "";
     panels.chat.replaceChildren();
   }
   function pauseChat() {
@@ -301,7 +330,7 @@
       stopChat();
       chatFor = key;
       if (view === "chats") {
-        chat = window.ChatView.create({ agentId: row.id, selected: sel.chat, onSelect: (k) => window.LiverSelection?.select(row.id, { chat: k }) });
+        chat = window.ChatView.create({ agentId: row.id, selected: sel.chat, onSelect: (k) => window.LiverSelection?.select(row.id, { chat: k }), onShow: () => paintChatActs(), actions: chatActs });
         panels.chat.replaceChildren(chat.el);
       } else {
         chat = window.AgentActivity.create({ agentId: row.id, kinds: ["in", "out"], emptyKey: "card.messages_empty" });
@@ -311,10 +340,31 @@
     if (view === "chats") {
       if (sel.chat && chat.current !== sel.chat) chat.select(sel.chat);
       chat.start();
+      paintChatActs();
     } else if (!messagesTimer) {
       chat.poll();
       messagesTimer = setInterval(() => { if (document.visibilityState === "visible") chat?.poll?.(); }, MESSAGES_POLL_MS);
     }
+  }
+
+  /**
+   * Действия показанного чата: состояние — из снимка службы (строки чатов агента, как в таблице и
+   * на странице агента), кнопки и запросы — те же (chatButtons → /api/actions, вопрос перед сбросом).
+   */
+  function paintChatActs() {
+    const row = rowOf(sel.agent);
+    const key = sel.chat || chat?.current || "";
+    const item = row && Array.isArray(row.entry?.chats) ? row.entry.chats.find((c) => c.key === key) ?? null : null;
+    const on = Boolean(item && row.entry?.key && fleet?.supervisor.running);
+    const sig = on ? JSON.stringify([row.entry.key, item.key, item.state, item.label, t("card.chat_actions")]) : "";
+    if (sig === chatActsSig) return;
+    chatActsSig = sig;
+    chatActs.hidden = !on;
+    if (!on) { chatActs.replaceChildren(); return; }
+    chatActs.setAttribute("aria-label", t("card.chat_actions"));
+    chatActs.setAttribute("role", "group");
+    chatActs.dataset.chat = item.key;
+    chatActs.replaceChildren(...chatButtons(row.entry.key, item));
   }
 
   // --- «Таймеры» ------------------------------------------------------------------------------
@@ -423,5 +473,5 @@
   });
   window.addEventListener("resize", () => { if (sel.agent) { headSig = ""; paint(); } });
 
-  window.LiverCard = { show, close, reopen, refresh, openChat, isOpen: () => visible };
+  window.LiverCard = { show, close, reopen, refresh, openChat, showWork, isOpen: () => visible };
 })();

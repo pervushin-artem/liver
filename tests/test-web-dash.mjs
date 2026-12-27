@@ -295,8 +295,9 @@ test("выбор агента — один, в адресе обзора; ящи
   for (const s of [{ agent: "a-1" }, { agent: "a-1", chat: "dm-5" }]) assert.deepEqual(sel(dash.selectionHash(s)), { chat: "", ...s }, "туда и обратно");
 
   const terminals = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
-  assert.match(terminals, /window\.LiverDock = \{ show, expand, activity \};/, "у ящика один вход выбора — show; expand только разворачивает, activity — «сейчас» для карточки");
+  assert.match(terminals, /window\.LiverDock = \{ show, expand, embed, activity \};/, "у ящика один вход выбора — show; expand только разворачивает, embed — место на телефоне, activity — «сейчас» для карточки");
   assert.doesNotMatch(/function expand\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "expand не меняет выбор");
+  assert.doesNotMatch(/function embed\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "embed не меняет выбор");
   assert.match(terminals, /function show\(agentId, \{ chat = "" \} = \{\}\)/);
   assert.doesNotMatch(terminals, /role: "tab|tablist|term-tab/, "вкладок нет");
   assert.doesNotMatch(terminals, /localStorage[^\n]*(agent|tab)/i, "ящик не помнит своего агента");
@@ -503,10 +504,55 @@ test("карточка агента: вкладки с «Историей» у �
   assert.match(read("web-panel/public/terminals.js"), /document\.body\.classList\.toggle\("dock-full", /);
 });
 
+test("телефон: последняя вкладка карточки — «Работа», ящик переезжает в неё, отдельной полосы на обзоре нет; на компьютере — как было", () => {
+  const tabs = (agent, opts) => JSON.parse(JSON.stringify(dash.cardTabs(agent, opts)));
+  for (const agent of [{ engine: "claude" }, { engine: "claude", chatRouting: { mode: "per-chat" } }, { engine: "codex" }]) {
+    assert.deepEqual(tabs(agent, { phone: true }), [...tabs(agent), { id: "work" }], "телефон — те же вкладки и «Работа» последней");
+    assert.ok(!tabs(agent).some((x) => x.id === "work"), "на компьютере «Работы» нет: ящик внизу");
+  }
+  for (const lang of ["ru", "en"]) for (const key of ["card.tab.work", "card.now_work", "card.chat_actions"]) assert.ok(translator(lang).has(key), `${lang}: ${key}`);
+  const code = read("web-panel/public/card.js").replace(/\/\/.*$/gm, "");
+  // Телефон — та же граница, что у раскладки sheet: карточка решает, где ящик.
+  assert.match(code, /const phone = layout\.mode === "sheet";\s*window\.LiverDock\?\.embed\(visible && phone \? panels\.work : null\);/);
+  assert.match(code, /window\.AgentDash\.cardTabs\(row\.registry, \{ phone \}\)/);
+  assert.match(code, /work: h\("div", \{ class: "ac-panel ac-work", role: "tabpanel", id: "ac-p-work"/);
+  const term = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
+  assert.match(term, /const phoneOverview = \(\) => window\.AgentDash\.cardLayout\(window\.innerWidth\)\.mode === "sheet" && routePathOf\(\) === "\/";/);
+  assert.match(term, /dock\.hidden = !\(hasAgents \|\| c\.special\) \|\| \(!host && !c\.special && phoneOverview\(\)\);/, "на обзоре телефона полосы нет");
+  assert.match(term, /if \(host\) host\.append\(dock\); else spot\.after\(dock\);/, "один ящик переезжает, второй не создаётся");
+  assert.match(term, /"--term-dock", dock\.hidden \|\| host \? "0px"/, "во вкладке ящик места внизу не занимает");
+  assert.match(term, /if \(phoneOverview\(\) && window\.LiverCard\?\.showWork\(\)\)/, "«Развернуть» на телефоне — вкладка «Работа»");
+  const css = read("web-panel/public/style.css");
+  assert.match(cssRule(css, ".term-dock.embedded"), /position: relative; inset: auto;/, "во вкладке — не поверх окна");
+  assert.ok(css.indexOf(".term-dock.embedded {") > css.indexOf(".term-dock:not(.collapsed) { top: 0;"), "правило вкладки — после телефонного правила полосы");
+});
+
+test("действия чата «сессии на чат»: одни на странице агента, в строке таблицы и в «Переписке» карточки", () => {
+  const ids = (state) => JSON.parse(JSON.stringify(dash.chatActions({ key: "dm-1", state }).map((a) => a.id)));
+  assert.deepEqual(ids("loop-paused"), ["chat-resume-loop", "chat-restart", "chat-reset-context"]);
+  assert.deepEqual(ids("isolation-blocked"), ["chat-restart", "chat-reset-context"]);
+  for (const st of ["working", "idle", "permission-wait"]) assert.deepEqual(ids(st), ["chat-stop", "chat-restart", "chat-reset-context"], st);
+  assert.deepEqual(ids("sleeping"), ["chat-restart", "chat-reset-context"]);
+  assert.equal(dash.chatActions({ state: "isolation-blocked" })[0].primary, true, "перезапуск после изоляции — главная кнопка");
+  const reset = dash.chatActions({ state: "idle" }).at(-1);
+  assert.deepEqual({ ...reset }, { id: "chat-reset-context", ghost: true, danger: true, confirm: "chat.reset_confirm" }, "сброс — с вопросом");
+  // Все — действия пульта со значением-чатом (console-core/panel-actions.json).
+  const actions = JSON.parse(read("console-core/panel-actions.json"));
+  const known = new Set((actions.actions ?? actions).map((a) => a.id));
+  for (const st of AGENT_STATES.map((s) => s.code)) for (const a of dash.chatActions({ state: st })) assert.ok(known.has(a.id), `${st}: ${a.id}`);
+  const app = read("web-panel/public/app.js");
+  assert.match(app, /function chatButtons\(agentKey, chat\) \{\s*return AgentDash\.chatActions\(chat\)\.map\(\(a\) => actionButton\(a\.id, agentKey, \{ value: chat\.key,/, "страница и таблица — из общего списка");
+  const card = read("web-panel/public/card.js").replace(/\/\/.*$/gm, "");
+  assert.match(card, /chatActs\.replaceChildren\(\.\.\.chatButtons\(row\.entry\.key, item\)\)/, "карточка — те же кнопки и запросы");
+  assert.match(card, /const key = sel\.chat \|\| chat\?\.current \|\| "";/, "для показанного чата");
+  assert.match(card, /fleet\?\.supervisor\.running/, "без службы кнопок нет, как на странице");
+  assert.match(read("web-panel/public/chatview.js"), /onShow\?\.\(current\)/, "окно чатов сообщает показанный чат");
+});
+
 test("карточка агента читает общий выбор, не держит своего; чат выбирают в «Переписке», ящик идёт следом", () => {
   const cardJs = read("web-panel/public/card.js");
   const code = cardJs.replace(/\/\/.*$/gm, "");
-  assert.match(code, /window\.LiverCard = \{ show, close, reopen, refresh, openChat, isOpen: \(\) => visible \};/);
+  assert.match(code, /window\.LiverCard = \{ show, close, reopen, refresh, openChat, showWork, isOpen: \(\) => visible \};/);
   assert.doesNotMatch(code, /location\.hash|history\.(push|replace)State/, "адрес меняет только app.js");
   assert.doesNotMatch(code, /localStorage[^\n]*(agent|chat|tab)/i, "карточка не помнит своего агента");
   assert.doesNotMatch(code, /LiverDock\.show/, "ящику выбор передаёт только app.js");
@@ -517,7 +563,7 @@ test("карточка агента читает общий выбор, не д�
   assert.match(code, /tabsEl\.querySelector\('\[aria-selected="true"\]'\)\?\.focus\(/, "фокус — в карточку");
   assert.match(code, /function close\(\) \{[\s\S]*?\.agent-row\[data-id=[\s\S]*?\.focus\(/, "и обратно на строку");
   // «Переписка»: ChatView как есть, выбор чата — в общий выбор; ящик чат не выбирает.
-  assert.match(code, /window\.ChatView\.create\(\{ agentId: row\.id, selected: sel\.chat, onSelect: \(k\) => window\.LiverSelection\?\.select\(row\.id, \{ chat: k \}\) \}\)/);
+  assert.match(code, /window\.ChatView\.create\(\{ agentId: row\.id, selected: sel\.chat, onSelect: \(k\) => window\.LiverSelection\?\.select\(row\.id, \{ chat: k \}\), onShow: \(\) => paintChatActs\(\), actions: chatActs \}\)/);
   assert.match(code, /window\.AgentActivity\.create\(\{ agentId: row\.id, kinds: \["in", "out"\]/, "у остальных — сообщения из ленты");
   const terminals = read("web-panel/public/terminals.js");
   assert.doesNotMatch(terminals, /term-chat|drawer\.all_chats|drawer\.chat"/, "выбора чата в ящике нет");
@@ -530,10 +576,10 @@ test("карточка агента читает общий выбор, не д�
   // «Журнал» строки агента реестра — карточка и ящик на «Что происходит»; без реестра — прежнее окно.
   const app = read("web-panel/public/app.js");
   assert.match(app, /const showLog = row\.registry \? \(\) => openAgentWork\(row\.id\) : \(\) => openLog\(row\.key, row\.name\);/);
-  assert.match(app, /function openAgentWork\(id\) \{\s*window\.LiverCard\?\.reopen\(\);\s*selectAgent\(id\);\s*window\.LiverDock\?\.expand\("activity"\);/);
+  assert.match(app, /function openAgentWork\(id\) \{\s*window\.LiverCard\?\.reopen\(\{ work: true \}\);\s*selectAgent\(id\);\s*window\.LiverDock\?\.expand\("activity"\);/);
   // «Сейчас» — из ленты ящика, «ход виден внизу ↓» разворачивает его; действия — те же, что в пульте.
   assert.match(code, /addEventListener\("liver:activity"/);
-  assert.match(code, /onclick: \(\) => window\.LiverDock\?\.expand\("activity"\) \}, t\("card\.now_below"\)/);
+  assert.match(code, /onclick: \(\) => window\.LiverDock\?\.expand\("activity"\) \}, t\(layoutNow\(\)\.mode === "sheet" \? "card\.now_work" : "card\.now_below"\)/);
   assert.match(code, /\.\.\.cardActions\(entry, row\.disabled\)/);
   assert.match(code, /noticeBlock\(item, row\)[\s\S]*fixButton\(item, row\)|fixButton\(item, row\)[\s\S]*noticeBlock\(item, row\)/, "плашка решения — тем же «Что делать»");
   assert.match(code, /timerAction\(method, path, body, done, redraw\)/, "кнопки таймеров — те же, что в таблице таймеров");

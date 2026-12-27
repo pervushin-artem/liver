@@ -16,13 +16,16 @@
    * Окно чатов агента: { el, start(), stop(), select(key), current }. Опрос идёт между start
    * и stop и только пока страница на экране. onSelect(key) — человек выбрал другой чат
    * (карточка агента переводит на него выбор, и ящик «Работа агента» идёт следом).
+   * onShow(key) — какой чат показан сейчас, по любой причине (и чат по умолчанию): карточка
+   * ставит над разговором действия именно этого чата. actions — элемент под заголовком
+   * показанного чата (кнопки чата; рисует их тот, кто передал).
    */
-  function create({ agentId, selected = "", onSelect = null }) {
+  function create({ agentId, selected = "", onSelect = null, onShow = null, actions = null }) {
     const side = h("div", { class: "chatview-side", role: "listbox" });
     const head = h("div", { class: "chatview-head" });
     const rows = h("ol", { class: "chatview-log" });
     const note = h("p", { class: "chatview-note muted" });
-    const main = h("div", { class: "chatview-main" }, head, rows, note);
+    const main = h("div", { class: "chatview-main" }, head, actions, rows, note);
     const el = h("div", { class: "chatview" }, side, main);
 
     let chats = [];
@@ -92,7 +95,7 @@
       try {
         chats = (await api("GET", `/api/agents/${encodeURIComponent(agentId)}/chats`)).chats ?? [];
         const next = window.AgentDash.chatDefault(chats, current);
-        if (next !== current) { current = next; shown = { key: "", sessionId: null, cursor: null }; }
+        if (next !== current) { current = next; shown = { key: "", sessionId: null, cursor: null }; onShow?.(current); }
         paintSide();
         paintHead();
         await loadTranscript();
@@ -104,6 +107,7 @@
     function select(key, byHuman = false) {
       if (key === current && shown.key === key) return;
       current = key;
+      onShow?.(key);
       if (byHuman) {
         localStorage.setItem(SELECTED_KEY + agentId, key);
         onSelect?.(key);

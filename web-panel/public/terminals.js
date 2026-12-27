@@ -11,6 +11,10 @@
 // isAlive, chatTitle, statusBadge, sinceText, clock, i18nReady, LiverSelection), dash.js
 // (AgentDash.drawerConsole, drawerSummary, activityAlert), activity.js и xterm.js.
 // Подписи — только из словаря: ящик рисуется и опрос начинается, когда он загружен.
+// Телефон (≤ 720 px, раскладка sheet в AgentDash.cardLayout): ящик — последняя вкладка «Работа»
+// открытой карточки агента. Карточка переносит его туда (LiverDock.embed(панель)) и обратно
+// (embed(null)); перенесённый ящик всегда развёрнут, без высот и «Свернуть». Отдельной полосы
+// на обзоре телефона нет, выбора у ящика по-прежнему нет — только show() из app.js.
 "use strict";
 
 (() => {
@@ -42,6 +46,14 @@
   let routerShown = false;
   let feed = null, feedKey = "";
   let term = null, fit = null, stream = null, streamFor = "";
+  // Телефон: панель «Работа» карточки агента, куда перенесён ящик; null — ящик на своём месте.
+  let host = null;
+  const spot = document.createComment("term-dock");
+  dock.before(spot);
+  /** Виден ли ящик развёрнутым: развернул человек или ящик во вкладке «Работа». */
+  const isOpen = () => open || Boolean(host);
+  /** Обзор на телефоне: полосы внизу нет, работа агента — во вкладке «Работа» карточки. */
+  const phoneOverview = () => window.AgentDash.cardLayout(window.innerWidth).mode === "sheet" && routePathOf() === "/";
 
   // Элементы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
   const handle = h("div", { class: "term-resize", role: "separator", "aria-orientation": "horizontal" });
@@ -251,7 +263,7 @@
   // --- размер: окно задаёт размер консоли, пока на неё смотрит -----------------------
   let sizeTimer = null, lastSize = "";
   function sendSize() {
-    if (!term || !fit || !open || !streamFor || body.hidden) return;
+    if (!term || !fit || !isOpen() || !streamFor || body.hidden) return;
     try { fit.fit(); } catch { return; }
     const size = `${streamFor}:${term.cols}x${term.rows}`;
     if (size === lastSize) return;
@@ -273,14 +285,18 @@
     return Math.min(max, Math.max(MIN_HEIGHT, Number(size) || 300));
   }
   function applyLayout() {
-    dock.classList.toggle("collapsed", !open);
+    dock.classList.toggle("collapsed", !isOpen());
+    dock.classList.toggle("embedded", Boolean(host));
     const px = heightPx();
     dock.style.setProperty("--term-height", `${px}px`);
-    document.body.style.setProperty("--term-dock", dock.hidden ? "0px" : open ? `${px}px` : `${COLLAPSED_HEIGHT}px`);
+    // Во вкладке «Работа» ящик места внизу окна не занимает.
+    document.body.style.setProperty("--term-dock", dock.hidden || host ? "0px" : open ? `${px}px` : `${COLLAPSED_HEIGHT}px`);
     // «Весь экран» поднимает ящик до шапки: карточке агента над ним места нет (style.css).
-    document.body.classList.toggle("dock-full", !dock.hidden && open && px >= window.innerHeight - topHeight() - 1);
+    document.body.classList.toggle("dock-full", !dock.hidden && !host && open && px >= window.innerHeight - topHeight() - 1);
   }
-  window.addEventListener("resize", () => applyLayout());
+  // Ширина и страница решают, есть ли полоса внизу (телефон, обзор): перерисовать.
+  window.addEventListener("resize", () => paint());
+  window.addEventListener("hashchange", () => paint());
   handle.addEventListener("pointerdown", (e) => {
     if (!open) return;
     e.preventDefault();
@@ -368,7 +384,7 @@
   setInterval(() => {
     if (!feed || document.visibilityState !== "visible") return;
     // Карточка агента открыта — её «Сейчас» тоже из этой ленты.
-    const fast = (open && shownView(current()) === "activity") || document.body.classList.contains("sp-open");
+    const fast = (isOpen() && shownView(current()) === "activity") || document.body.classList.contains("sp-open");
     if (Date.now() - feed.lastPoll >= (fast ? FEED_FAST_MS : FEED_SLOW_MS) - 50) feed.poll();
   }, FEED_FAST_MS);
 
@@ -412,9 +428,9 @@
     handle.setAttribute("aria-label", t("drawer.resize"));
     const chats = chatsOf(c);
     const chat = c.info && sel.chat ? chats.find((x) => x.key === sel.chat) : null;
-    const summary = open ? null : summaryEl(c);
+    const summary = isOpen() ? null : summaryEl(c);
     // Перерисовка — только когда изменилось видимое: открытый выбор чата не захлопывается.
-    const sig = JSON.stringify([open, v, size, c.special?.id, c.info?.id, c.info?.name, c.con?.id, c.con?.reason, routerShown, sel.chat, chats.map((x) => x.key + chatName(x)), summary?.textContent ?? "", typing]);
+    const sig = JSON.stringify([open, Boolean(host), v, size, c.special?.id, c.info?.id, c.info?.name, c.con?.id, c.con?.reason, routerShown, sel.chat, chats.map((x) => x.key + chatName(x)), summary?.textContent ?? "", typing]);
     if (sig === barSig) return;
     barSig = sig;
     const title = c.special
@@ -422,13 +438,13 @@
       : c.info
         ? h("span", { class: "term-title" }, h("span", { class: "term-pre" }, `${t("drawer.title")}: `), h("b", {}, c.info.name), chat ? h("b", {}, ` · ${chatName(chat)}`) : null)
         : h("span", { class: "term-title" }, h("b", {}, t("drawer.title")), h("span", { class: "dim" }, ` — ${t("drawer.pick")}`));
-    const views = open && c.info ? h("span", { class: "seg term-view", role: "group", "aria-label": t("drawer.view") },
+    const views = isOpen() && c.info ? h("span", { class: "seg term-view", role: "group", "aria-label": t("drawer.view") },
       h("button", { type: "button", class: "small", "data-view": "activity", "aria-pressed": pressed(v === "activity"), onclick: () => setView("activity") }, t("drawer.view_activity")),
       h("button", { type: "button", class: "small", "data-view": "console", "aria-pressed": pressed(v === "console"), disabled: !c.con.id,
         title: c.con.id ? null : reasonText(c.con), onclick: () => setView("console") }, t("drawer.view_console"))) : null;
-    const sizes = open ? h("span", { class: "seg term-sizes", role: "group", "aria-label": t("drawer.height") },
+    const sizes = open && !host ? h("span", { class: "seg term-sizes", role: "group", "aria-label": t("drawer.height") },
       SIZES.map((value) => h("button", { type: "button", class: "small", "data-size": value, "aria-pressed": pressed(size === value), onclick: () => setSize(value) }, t(`drawer.size_${value}`)))) : null;
-    const toggle = h("button", { type: "button", class: "small term-toggle", "data-act": "toggle", "aria-expanded": pressed(open), "aria-label": t(open ? "drawer.collapse" : "drawer.expand"), onclick: () => setOpen(!open) },
+    const toggle = host ? null : h("button", { type: "button", class: "small term-toggle", "data-act": "toggle", "aria-expanded": pressed(open), "aria-label": t(open ? "drawer.collapse" : "drawer.expand"), onclick: () => setOpen(!open) },
       icon("chevron", 14), h("span", { class: "term-toggle-label" }, t(open ? "drawer.collapse" : "drawer.expand")));
     bar.replaceChildren(...[
       h("span", { class: `term-mark${c.info || c.special ? " on" : ""}`, "aria-hidden": "true" }), icon("terminal", 15), title,
@@ -440,7 +456,7 @@
   function paintFoot(c, v) {
     const consoleId = currentConsoleId();
     let mode = "";
-    if (!open) mode = "";
+    if (!isOpen()) mode = "";
     else if (c.info && c.con.reason === "per_chat") mode = "per_chat";
     else if (c.info && c.con.readOnly && c.con.id) mode = "read_only";
     else if (c.info && !c.con.id) mode = "no_console";
@@ -478,18 +494,19 @@
     if (!ready) return;
     const c = current();
     const v = shownView(c);
-    // Ящик есть, когда есть агенты (или консоль входа): новичку без агентов он не нужен.
+    // Ящик есть, когда есть агенты (или консоль входа): новичку без агентов он не нужен. На
+    // обзоре телефона — только во вкладке «Работа» карточки.
     const hasAgents = Boolean(typeof state === "object" && state?.agents?.length);
-    dock.hidden = !(hasAgents || c.special);
+    dock.hidden = !(hasAgents || c.special) || (!host && !c.special && phoneOverview());
     syncFeed(c);
     paintBar();
     paintFoot(c, v);
     applyLayout();
-    const showConsole = open && !dock.hidden && v === "console";
-    const showFeed = open && !dock.hidden && v === "activity" && Boolean(c.info);
+    const showConsole = isOpen() && !dock.hidden && v === "console";
+    const showFeed = isOpen() && !dock.hidden && v === "activity" && Boolean(c.info);
     feedBox.hidden = !showFeed;
     body.hidden = !showConsole;
-    note.hidden = !(open && !c.info && !c.special);
+    note.hidden = !(isOpen() && !c.info && !c.special);
     note.textContent = note.hidden ? "" : t("drawer.pick_long");
     if (showConsole) {
       const id = currentConsoleId();
@@ -533,9 +550,25 @@
   function expand(value = "activity") {
     if (value === "console" || value === "activity") { view = value; localStorage.setItem(VIEW_KEY, view); }
     if (value === "activity") routerShown = false;
+    // Обзор на телефоне: развернуть — значит открыть вкладку «Работа» карточки; полосы нет.
+    if (phoneOverview() && window.LiverCard?.showWork()) { paint(); return; }
     setOpen(true);
   }
-  window.LiverDock = { show, expand, activity };
+  /**
+   * Телефон: перенести ящик во вкладку «Работа» карточки агента (target — её панель) или
+   * вернуть на место (null). Решает карточка (card.js); выбор агента ящик по-прежнему не держит.
+   */
+  function embed(target) {
+    const next = target instanceof Element ? target : null;
+    if (next === host) return;
+    host = next;
+    if (host) host.append(dock); else spot.after(dock);
+    barSig = "";
+    footSig = "";
+    paint();
+    applyLayout();
+  }
+  window.LiverDock = { show, expand, embed, activity };
 
   applyLayout();
   // Страница просит показать консоль без агента (вход в Claude на Linux и macOS): ящик

@@ -871,7 +871,9 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
   .ac-meta .sep { display: none; }
   .ac-meta .dim { flex-basis: 100%; }
   .ac-acts button { height: 36px; }
-  .ac-tabs [role="tab"] { height: 44px; padding: 0 12px; font-size: 14px; }
+  /* Пять вкладок (с «Работой») помещаются в 390 px; уже — прокручиваются, выбранная видна. */
+  .ac-tabs { padding: 0 4px; gap: 0; }
+  .ac-tabs [role="tab"] { height: 44px; padding: 0 8px; font-size: 13.5px; }
   .ac-panel { padding: 12px 14px 16px; }
   .ac-chat-hint { padding: 10px 14px 6px; }
   .ac-chat .act { padding: 0 14px 10px; }
@@ -879,6 +881,15 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
   .ac-chat .chatview-log li { grid-template-columns: 38px 1fr; }
   .ac-facts { grid-template-columns: minmax(96px, auto) minmax(0, 1fr); }
 }
+/* Действия показанного чата «сессии на чат» — под заголовком его разговора в «Переписке» (card.js). */
+.ac-chat-acts { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); }
+.ac-chat-acts[hidden] { display: none; }
+.ac-chat-acts button { height: 30px; }
+/* Телефон: ящик «Работа агента» — во вкладке «Работа» карточки (terminals.js, LiverDock.embed):
+   на месте вкладки, всегда развёрнут, без ручки высоты; отдельной полосы внизу нет. */
+.ac-work { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.term-dock.embedded { position: relative; inset: auto; z-index: auto; flex: 1; min-height: 0; height: auto; border-top: 0; box-shadow: none; }
+.term-dock.embedded .term-resize, .term-dock.embedded .term-mark, .term-dock.embedded .term-bar > svg, .term-dock.embedded .term-pre { display: none; }
 
 /* Разговоры чатов агента в режиме «сессия на чат» (chatview.js, окно «Смотреть разговор»): слева чаты, справа разговор. */
 .chatview { display: grid; grid-template-columns: minmax(180px, 240px) 1fr; height: 100%; min-height: 0; background: var(--surface); }

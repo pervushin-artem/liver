@@ -537,7 +537,7 @@ function agentRow(row, item) {
   const settings = row.registry
     ? h("button", { class: "ib", type: "button", title: t("dash.agent_settings"), "aria-label": t("dash.agent_settings"), onclick: (e) => { e.stopPropagation(); navigate(`/agent/${row.id}`); } }, icon("settings"))
     : h("span", { class: "ib-gap" });
-  const log = h("button", { class: "ib", type: "button", title: t("log.title_short"), "aria-label": t("log.title_short"), onclick: (e) => { e.stopPropagation(); showLog(); } }, icon("log"));
+  const log = h("button", { class: "ib", type: "button", "data-act": "log", title: t("log.title_short"), "aria-label": t("log.title_short"), onclick: (e) => { e.stopPropagation(); showLog(); } }, icon("log"));
   let main;
   let restart;
   if (!running || !entry) {
@@ -592,16 +592,10 @@ function chatTitle(chat) {
   return chat.label ? `${kind} · ${chat.label}` : `${kind} · ${chat.key}`;
 }
 
+/** Кнопки чата «сессии на чат»: страница агента, строка чата в таблице и «Переписка» карточки (card.js). */
 function chatButtons(agentKey, chat) {
-  const opts = (extra = {}) => ({ value: chat.key, ...extra });
-  return [
-    chat.state === "loop-paused" ? actionButton("chat-resume-loop", agentKey, opts({ primary: true })) : null,
-    chat.state === "isolation-blocked" ? actionButton("chat-restart", agentKey, opts({ primary: true })) : null,
-    ["working", "idle", "permission-wait"].includes(chat.state) ? actionButton("chat-stop", agentKey, opts({ ghost: true })) : null,
-    chat.state !== "isolation-blocked" ? actionButton("chat-restart", agentKey, opts({ ghost: true })) : null,
-    actionButton("chat-reset-context", agentKey, opts({ ghost: true, danger: true,
-      confirmText: t("chat.reset_confirm", { chat: chatTitle(chat) }) })),
-  ];
+  return AgentDash.chatActions(chat).map((a) => actionButton(a.id, agentKey, { value: chat.key, primary: a.primary, ghost: a.ghost, danger: a.danger,
+    confirmText: a.confirm ? t(a.confirm, { chat: chatTitle(chat) }) : undefined }));
 }
 
 function chatSubRows(row) {
@@ -2684,7 +2678,7 @@ function drawerAttention() {
 }
 /** «Журнал» агента реестра: выбрать его, открыть карточку и развернуть ящик на «Что происходит». */
 function openAgentWork(id) {
-  window.LiverCard?.reopen();
+  window.LiverCard?.reopen({ work: true });
   selectAgent(id);
   window.LiverDock?.expand("activity");
 }
