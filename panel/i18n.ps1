@@ -191,6 +191,11 @@ function Get-RowStatusLabel($Row) { return (Get-PanelStateLabel ([string]$Row.St
 
 function Get-RowProviderLabel($Row) {
     if ($Row.Kind -eq 'secretary' -or [string]$Row.Провайдер -eq 'Секретарь') { return (Get-PanelText 'ps.provider.secretary') }
+    # Модель этой машины — словом панели, а не подписью таблицы «Local» (panel\engines.ps1).
+    if (Get-Command Get-EngineDisplayLabel -CommandType Function -ErrorAction SilentlyContinue) {
+        $engine = $(try { Get-RowEngine $Row } catch { $null })
+        if ($engine) { return (Get-EngineDisplayLabel $engine) }
+    }
     return [string]$Row.Провайдер
 }
 

@@ -1015,3 +1015,10 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 .lm-external ul { margin: 4px 0 6px 18px; padding: 0; }
 .lm-external h3 { margin: 14px 0 4px; font-size: 13.5px; }
 @media (prefers-reduced-motion: reduce) { .lm-bar > i { transition: none; } }
+/* «Проверка модели» в карточке агента: ответ или ошибка и время вопроса. */
+.ac-probe p { margin: 0 0 8px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.ac-probe-ok { color: var(--ink); font-weight: 600; }
+.ac-probe-bad { color: var(--accent); font-weight: 600; }
+/* «Кто отвечает» на странице агента: варианты — те же карточки, что в мастере. */
+[data-card="engine"] .choices { margin: 6px 0 12px; }
+[data-card="engine"] .wz-label { font-weight: 600; margin-top: 8px; }

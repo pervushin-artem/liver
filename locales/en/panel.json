@@ -290,5 +290,8 @@
   "ps.launcher.legacy.already_running": "This Codex agent is already running, so a second copy is not started (two pollers of one bot token get no messages).",
   "ps.launcher.legacy.unlocked_copy": "This Codex agent is already running (node pid {pid}, started without the lock), so a second copy is not started.",
   "ps.wake.message": "[Agent panel auto-wake] Your previous work was cut off by an API failure or a sign-out (sign-in is restored now). The reply was cut off; the task is not finished. This is not a new task: re-read the end of this session, find the step where you were interrupted, check whether that step completed (file written? command done? reply to the operator sent?), and continue exactly from there. If you had handed work to helpers (subagents) and they were cut off or never reported back, restart them from where they stopped or finish their work yourself. Do not start over, do not ask the operator what you can find out yourself, and do not redo what is already done. If nothing is left, briefly tell the operator the work is finished.",
-  "ps.notice.wake.login": "{bot}: sign-in restored, waking ({attempt}/{max})."
+  "ps.notice.wake.login": "{bot}: sign-in restored, waking ({attempt}/{max}).",
+  "ps.provider.local": "This PC",
+  "ps.action.starting_local_off": "Starting {name}… Models on this computer are turned off: the agent will answer that it cannot work. Turn them on in the web panel, in Settings.",
+  "ps.action.starting_deepseek_off": "Starting {name}… DeepSeek is not on for this agent: the agent will answer that it cannot work. Turn DeepSeek on in the web panel, in Settings."
 }

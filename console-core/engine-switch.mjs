@@ -1,4 +1,4 @@
-// Смена движка агента: Claude ↔ Codex в том же чате Telegram (просьба владельца 22.12.2026:
+// Смена движка агента (любой движок таблицы: Claude, Codex, модель этой машины, DeepSeek) в том же чате Telegram (просьба владельца 22.12.2026:
 // «бесшовный переход между моделями в рамках одного чата телеграма, с сохранением переписки»).
 //
 // Для человека это тот же агент: тот же бот, те же люди в доступе, та же роль и проект, та
@@ -304,7 +304,7 @@ export function changeEngineText(result, t = translator("ru")) {
   ].join(" ");
 }
 
-// node console-core/engine-switch.mjs <id> <claude|codex> [--model <модель>]
+// node console-core/engine-switch.mjs <id> <движок> [--model <модель>] — на DeepSeek только из веб-панели (галочка согласия на агента)
 if (isMain(import.meta.url)) {
   const [id, engine, ...args] = process.argv.slice(2);
   const at = args.indexOf("--model");

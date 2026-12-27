@@ -646,11 +646,11 @@
   "isolation.check_details": "Details for the developer",
   "nav.collapse": "Collapse menu",
   "nav.expand": "Expand menu",
-  "agent.engine.title": "Engine",
-  "agent.engine.hint": "The agent runs on {engine} now. It can be moved to {target}: the same bot, people, role and chat history. The conversation starts anew — the new engine reads the latest messages and tells you itself that it is online.",
-  "agent.engine.model": "Model on {target}",
-  "agent.engine.button": "Move to {target}",
-  "agent.engine.confirm": "Move “{name}” to {target}? The agent stops for half a minute and wakes up on the new engine.",
+  "agent.engine.title": "Who answers",
+  "agent.engine.hint": "{engine} answers for this agent now. You can move it to another one: the same bot, the same people, role and chat history.",
+  "agent.engine.model": "Model",
+  "agent.engine.button": "Move the agent",
+  "agent.engine.confirm": "Move “{name}” so that {target} answers? The agent stops for about half a minute and wakes up on the new engine.",
   "agent.engine.busy": "Moving the agent…",
   "chatview.owner_dm": "Owner's DM",
   "chatview.read_only": "view only: write to the agent in Telegram",
@@ -708,5 +708,10 @@
   "card.fact.last_limit": "Last stop",
   "wizard.engine.local_model": "Installed model: {model}.",
   "wizard.engine.local_limits": "Keep in mind: per reply — up to {actions} actions and {messages} messages, {from}–{to} minutes; it cannot see the screen or search the internet.",
-  "wizard.engine.local_setup": "You can go without a subscription too — on a model on this computer: install it in {settings}."
+  "wizard.engine.local_setup": "You can go without a subscription too — on a model on this computer: install it in {settings}.",
+  "agent.engine.carry": "The conversation starts anew: the panel hands the new engine the latest messages of your private chat with the agent (up to {messages}) and the tasks the agent set for itself. It reads them and tells you itself that it is online. The previous conversation is not erased — it is set aside in the agent's folder. The agent stops for about half a minute while it moves.",
+  "agent.engine.pick": "Who will answer",
+  "agent.engine.pick_problem": "Choose who will answer.",
+  "agent.engine.local_off": "Model on this computer — first install it and turn on the model server in {settings}.",
+  "agent.engine.deepseek_off": "DeepSeek (cloud) — first save the key and turn DeepSeek on in {settings}."
 }

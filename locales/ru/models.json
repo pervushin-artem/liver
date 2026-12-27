@@ -35,5 +35,7 @@
   "models.install.step.done": "Готово.",
   "models.install.step.failed": "Не установлено: {error}",
   "models.install.step.cancelled": "Установка отменена. Скачанное сохранено.",
-  "models.install.error.nothing_installed": "Модель ещё не установлена — сначала нажмите «Установить»."
+  "models.install.error.nothing_installed": "Модель ещё не установлена — сначала нажмите «Установить».",
+  "models.server.error.local_disabled": "Модели на этом компьютере выключены в настройках панели.",
+  "models.server.error.probe_busy": "Модель уже отвечает на тестовый вопрос — подождите."
 }

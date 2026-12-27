@@ -334,8 +334,10 @@ export function withLock(env, fn, { timeoutMs = 10_000 } = {}) {
 // умолчанию, их нет — подключение из песочницы получает EPERM (исполнением, Codex 0.179,
 // tests/test-local-security.mjs). TCP-порт той же песочнице доступен, поэтому на Windows его нет.
 
-export const CONTROL_COMMANDS = Object.freeze(["status", "reload", "issue-key", "revoke-key", "stop", "deepseek-check"]);
+export const CONTROL_COMMANDS = Object.freeze(["status", "reload", "issue-key", "revoke-key", "stop", "deepseek-check", "probe"]);
 export const CONTROL_PIPE_HOST = "liver-model-control";
+/** Сколько ждать ответа модели на вопрос панели «работает?» (probe): сон модели и ответ. */
+export const PROBE_TIMEOUT_MS = 150_000;
 const CONTROL_PIPE = /^\\\\\.\\pipe\\liver-model-control-[0-9a-f]{24}$/;
 /** Новое имя трубы канала управления (Windows). */
 export const newControlPipe = () => `\\\\.\\pipe\\liver-model-control-${randomBytes(12).toString("hex")}`;

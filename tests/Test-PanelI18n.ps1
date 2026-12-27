@@ -89,9 +89,13 @@ try {
     Assert-Equal 'действие по-английски' (Get-RowActionText $true $true) '[Stop]'
     Assert-Equal 'выключенный — подпись состояния' (Get-RowActionText $false $false) '[disabled]'
     Assert-Equal 'секретарь по-английски' (Get-RowProviderLabel ([pscustomobject]@{ Kind = 'secretary'; Провайдер = 'Секретарь' })) 'Secretary'
+    Assert-Equal 'модель этой машины — словом панели, не «Local»' (Get-RowProviderLabel ([pscustomobject]@{ Kind = 'local'; Провайдер = 'Local' })) 'This PC'
+    Assert-Equal 'DeepSeek и Codex — именем' ((@('deepseek', 'codex') | ForEach-Object { Get-RowProviderLabel ([pscustomobject]@{ Kind = $_; Провайдер = (Get-EngineInfo $_).label }) }) -join ',') 'DeepSeek,Codex'
     Set-PanelLanguageOverride 'ru'
     Assert-Equal 'русский — подпись из каталога как есть' (Get-PanelStateLabel 'api-stall' 'СБОЙ API 2/3') 'СБОЙ API 2/3'
     Assert-Equal 'русское действие — из panel-actions.json' (Get-RowActionText $false $true) '[Запустить]'
+    Assert-Equal 'модель этой машины по-русски' (Get-RowProviderLabel ([pscustomobject]@{ Kind = 'local'; Провайдер = 'Local' })) 'Этот ПК'
+    Assert-Equal 'заголовок вкладки — то же слово' (Get-EngineDisplayLabel (Get-EngineInfo 'local')) 'Этот ПК'
     Assert-Equal 'строка таблицы: статус по коду' (Get-RowStatusLabel ([pscustomobject]@{ StateCode = 'sleeping'; Статус = 'спит' })) 'спит'
     Set-PanelLanguageOverride $null
 

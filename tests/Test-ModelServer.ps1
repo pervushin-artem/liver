@@ -50,6 +50,20 @@ try {
     Assert-Equal 'node вызван один раз' $script:nodeCalls 1
     Remove-Item Function:\node
 
+    Write-Host 'Модель агента включена? (строка уведомлений при запуске):' -ForegroundColor Cyan
+    $local = Get-EngineInfo 'local'; $cloud = Get-EngineInfo 'deepseek'
+    Assert-Equal 'Codex — всегда да' (Test-AgentModelOn (Get-EngineInfo 'codex') 'helper') $true
+    Assert-Equal 'локальные модели выключены — нет' (Test-AgentModelOn $local 'helper') $false
+    Assert-Equal 'DeepSeek включён, согласия на агента нет — нет' (Test-AgentModelOn $cloud 'helper') $false
+    [IO.File]::WriteAllText((Join-Path $dir 'config.json'), '{"enabled": true, "deepseek": {"enabled": true, "consents": {"helper": "2026-12-27T00:00:00Z"}}}', (New-Object Text.UTF8Encoding $false))
+    Assert-Equal 'локальные включены — да' (Test-AgentModelOn $local 'helper') $true
+    Assert-Equal 'DeepSeek с согласием на агента — да' (Test-AgentModelOn $cloud 'helper') $true
+    Assert-Equal 'согласие другого агента не годится' (Test-AgentModelOn $cloud 'other') $false
+    [IO.File]::WriteAllText((Join-Path $dir 'config.json'), '{"enabled": false, "deepseek": {"enabled": false, "consents": {"helper": "2026-12-27T00:00:00Z"}}}', (New-Object Text.UTF8Encoding $false))
+    Assert-Equal 'DeepSeek выключен — нет, хоть согласие и есть' (Test-AgentModelOn $cloud 'helper') $false
+    [IO.File]::WriteAllText((Join-Path $dir 'config.json'), '{ битый', (New-Object Text.UTF8Encoding $false))
+    Assert-Equal 'битая настройка — нет' (Test-AgentModelOn $local 'helper') $false
+
     Write-Host 'Связка в launch-all.ps1:' -ForegroundColor Cyan
     $tokens = $null; $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$parseErrors)

@@ -602,3 +602,21 @@ test("телефон: свёрнутая строка ящика отдаёт м
   assert.match(term, /"aria-label": t\(open \? "drawer\.collapse" : "drawer\.expand"\)/, "кнопка без слова всё равно названа для чтеца");
   assert.match(css, /\.pj-pills:has\(\.pj-att\) \.pj-pill:first-child \{ display: none; \}/);
 });
+
+test("«Кто отвечает»: варианты — вся таблица движков, кроме нынешнего; модель этой машины и DeepSeek — только включённые; галочки — как в мастере", () => {
+  const ids = engineTableForPage();
+  const on = { localModels: { enabled: true, models: [{ id: "qwen", label: "Qwen" }] }, deepseek: { enabled: true, keySaved: true } };
+  const plain = (v) => JSON.parse(JSON.stringify(v)); // массивы из vm — другого мира
+  const targets = plain(dash.engineSwitchTargets("codex", on));
+  assert.deepEqual(targets.map((x) => x.id), Object.keys(ids).filter((id) => id !== "codex"), "все движки таблицы, кроме нынешнего, в её порядке");
+  assert.ok(targets.every((x) => x.available));
+  const off = plain(dash.engineSwitchTargets("claude", { localModels: { enabled: true, models: [] }, deepseek: { enabled: true, keySaved: false } }));
+  assert.deepEqual(off.filter((x) => !x.available).map((x) => [x.id, x.reason]), [["local", "local_off"], ["deepseek", "deepseek_off"]], "модель не стоит, ключа нет — недоступны с причиной");
+  assert.deepEqual(plain(dash.engineSwitchTargets("claude", {})).filter((x) => x.available).map((x) => x.id), ["codex"]);
+  assert.equal(dash.engineSwitchProblem({ engine: "" }), "Выберите, кто будет отвечать.");
+  assert.equal(dash.engineSwitchProblem({ engine: "claude" }, { localNeedsConsent: true }), "", "у Claude галочек нет");
+  assert.match(dash.engineSwitchProblem({ engine: "local" }, { localNeedsConsent: true }), /понимаете риск/);
+  assert.equal(dash.engineSwitchProblem({ engine: "local" }, { localNeedsConsent: false }), "", "не Windows — без галочки");
+  assert.match(dash.engineSwitchProblem({ engine: "deepseek", localRisk: true }, { localNeedsConsent: true }), /Отметьте согласие/);
+  assert.equal(dash.engineSwitchProblem({ engine: "deepseek", localRisk: true, cloudConsent: true }, { localNeedsConsent: true }), "");
+});

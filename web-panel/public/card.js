@@ -32,6 +32,8 @@
   // «История»: { agent, entries, more, at, error } — грузится, когда вкладку открыли.
   let history = null, historyBusy = false, historySig = "", historyWant = null;
   let headSig = "", tabsSig = "", overviewSig = "";
+  // «Тестовый вопрос» модели агента (POST /api/agents/<id>/probe): { agent, busy, result, at }.
+  let probe = null;
 
   // Элементы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
   const head = h("div", { class: "ac-head" });
@@ -225,11 +227,42 @@
     return h("section", { class: "ac-sec" }, h("div", { class: "lbl" }, t("card.facts")),
       h("dl", { class: "ac-facts" }, list.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
   }
+  // «Проверка модели» у агента на модели этой машины или DeepSeek: один неизменный вопрос его
+  // модели, ответ и время — здесь; в Telegram ничего не уходит (server.mjs, …/probe).
+  function probeBlock(row) {
+    if (!local(row.registry)) return null;
+    const p = probe?.agent === row.id ? probe : null;
+    const r = p?.result ?? null;
+    const took = Number.isFinite(r?.ms) ? ` · ${t("probe.took", { seconds: Math.max(0.1, Math.round(r.ms / 100) / 10) })}` : "";
+    const when = p?.at ? ` · ${ago(p.at)}` : "";
+    const cloud = engineCaps(row.registry.engine)?.modelSource === "api";
+    return h("section", { class: "ac-sec ac-probe", "data-sec": "probe" }, h("div", { class: "lbl" }, t("probe.title")),
+      r ? h("p", { class: r.ok ? "ac-probe-ok" : "ac-probe-bad", "data-probe": r.ok ? "ok" : "error", role: "status" },
+        r.ok ? t("probe.ok", { answer: r.answer }) : t("probe.failed", { error: r.error }), took, when)
+        : h("p", { class: "hint" }, t("probe.hint", { question: t("probe.prompt") }), cloud ? ` ${t("probe.cost_cloud")}` : ""),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "small", "data-act": "probe", disabled: Boolean(p?.busy), onclick: () => runProbe(row.id) },
+        p?.busy ? t("probe.busy") : t("probe.button"))));
+  }
+  async function runProbe(id) {
+    if (probe?.busy) return;
+    probe = { agent: id, busy: true, result: probe?.agent === id ? probe.result : null, at: probe?.agent === id ? probe.at : null };
+    repaintProbe(id);
+    let result;
+    try { result = await api("POST", `/api/agents/${encodeURIComponent(id)}/probe`, {}); }
+    catch (error) { result = { ok: false, error: error.message, ms: null }; }
+    probe = { agent: id, busy: false, result, at: new Date().toISOString() };
+    repaintProbe(id);
+  }
+  function repaintProbe(id) {
+    overviewSig = "";
+    const row = rowOf(id);
+    if (row && sel.agent === id && visible && tab === "overview") paintOverview(row);
+  }
   function paintOverview(row) {
     const item = attentionOf(row);
     const a = activity && activity.agent === row.id ? activity.now : null;
     const chats = Array.isArray(row.entry?.chats) ? row.entry.chats : [];
-    const sig = JSON.stringify([row.id, sel.chat, row.entry, item, a, row.registry.bridge?.local, state.localModels, state.timers?.filter((x) => x.agent === row.timerAgent), (state.projects ?? []).find((p) => p.id === row.project)]);
+    const sig = JSON.stringify([row.id, sel.chat, row.entry, item, a, row.registry.bridge?.local, state.localModels, state.timers?.filter((x) => x.agent === row.timerAgent), (state.projects ?? []).find((p) => p.id === row.project), probe?.agent === row.id ? probe : null]);
     if (sig === overviewSig) return;
     overviewSig = sig;
     const waiting = chats.filter((c) => c.queue > 0);
@@ -242,6 +275,7 @@
       chatList(t("card.waiting"), waiting, row),
       chatList(t("card.writing"), writing, row),
       facts(row),
+      probeBlock(row),
     ].filter(Boolean));
   }
 

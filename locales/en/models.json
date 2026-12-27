@@ -35,5 +35,7 @@
   "models.install.step.done": "Done.",
   "models.install.step.failed": "Not installed: {error}",
   "models.install.step.cancelled": "Installation cancelled. What was downloaded is kept.",
-  "models.install.error.nothing_installed": "The model is not installed yet — press “Install” first."
+  "models.install.error.nothing_installed": "The model is not installed yet — press “Install” first.",
+  "models.server.error.local_disabled": "Models on this computer are turned off in the panel settings.",
+  "models.server.error.probe_busy": "The model is already answering a test question — please wait."
 }

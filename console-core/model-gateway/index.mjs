@@ -131,12 +131,18 @@ export function createModelGateway(options) {
   }
   setAgents(opts.agents);
 
-  /** Агент по ключу: сверка со всеми ключами, без раннего выхода. */
+  // Разовые ключи проверки (вопрос панели «работает?», демон — control probe): от имени агента —
+  // его согласие, предел и учёт расходов, — но ход всегда «other» (не впереди лички владельца),
+  // а класс хода им не поставить. Живут только в памяти и снимаются сразу после ответа.
+  const probes = new Set();
+
+  /** Агент по ключу: сверка со всеми ключами, без раннего выхода. → { id, probe } или null. */
   function agentOf(header) {
     const match = /^Bearer[ ]+(\S+)$/i.exec(String(header ?? ""));
     const given = digest(match ? match[1] : "");
     let found = null;
-    for (const agent of agents) if (timingSafeEqual(given, agent.digest) && match) found = agent.id;
+    for (const agent of agents) if (timingSafeEqual(given, agent.digest) && match) found = { id: agent.id, probe: false };
+    for (const entry of probes) if (timingSafeEqual(given, entry.digest) && match) found = { id: entry.id, probe: true };
     return found;
   }
 
@@ -393,7 +399,7 @@ export function createModelGateway(options) {
     account(response.status === "incomplete" ? "incomplete" : "ok", billed(usage));
   }
 
-  async function handleResponses(req, res, agentId) {
+  async function handleResponses(req, res, agentId, { probe = false } = {}) {
     stats.requests++;
     const t0 = Date.now();
     let raw;
@@ -427,7 +433,7 @@ export function createModelGateway(options) {
     const flight = { abort };
     inflight.add(flight);
     res.on("close", () => { if (!res.writableFinished) abort.abort(); });
-    const mark = turnClass.get(agentId);
+    const mark = probe ? null : turnClass.get(agentId);
     const cls = mark && mark.until > Date.now() ? mark.cls : "other";
     let release = null;
     let reservation = null;
@@ -599,9 +605,10 @@ export function createModelGateway(options) {
     const route = req.method === "POST" && path === RESPONSES_PATH ? handleResponses
       : req.method === "POST" && path === TURN_CLASS_PATH ? handleTurnClass : null;
     if (!route) return reject(req, res, 404, "not_found", "not found");
-    const agentId = agentOf(req.headers.authorization);
-    if (!agentId) return reject(req, res, 401, "unauthorized", "missing or unknown key");
-    route(req, res, agentId).catch(() => send(res, 500, { type: "gateway_error", message: "gateway failed" }));
+    const who = agentOf(req.headers.authorization);
+    if (!who) return reject(req, res, 401, "unauthorized", "missing or unknown key");
+    if (who.probe && route === handleTurnClass) return reject(req, res, 403, "forbidden", "a probe key cannot set the turn class");
+    route(req, res, who.id, { probe: who.probe }).catch(() => send(res, 500, { type: "gateway_error", message: "gateway failed" }));
   });
   server.requestTimeout = 60_000;
 
@@ -626,6 +633,13 @@ export function createModelGateway(options) {
     get port() { return port; },
     get url() { return port === null ? null : `http://127.0.0.1:${port}/v1`; },
     setAgents,
+    /** Разовый ключ проверки от имени агента (только в памяти). → снять ключ. */
+    addProbeKey(agentId, key) {
+      checkKey(key, "probe key");
+      const entry = { id: String(agentId), digest: digest(key) };
+      probes.add(entry);
+      return () => { probes.delete(entry); };
+    },
     /** Новый адрес llama-server (перезапуск на другом порту); запросы в пути доживают на старом. */
     setUpstream(next) { upstream = loopbackUpstream(next, opts.upstreamKind); upstreamReady = null; },
     /** Новый ключ поставщика (владелец сменил ключ DeepSeek); null — ключа нет. */

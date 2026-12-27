@@ -213,6 +213,26 @@
     }
   }
 
+  // «Кто отвечает» на странице агента — перевод на другой движок (console-core/engine-switch.mjs).
+  // Варианты — вся таблица движков, кроме нынешнего. Модель этой машины — только когда сервер
+  // моделей включён и модель стоит; DeepSeek — только когда ключ сохранён и DeepSeek включён;
+  // иначе вариант недоступен с причиной (страница говорит, где включить).
+  function engineSwitchTargets(current, { localModels = null, deepseek = null } = {}) {
+    return Object.keys(engines).filter((id) => id !== current).map((id) => {
+      const c = engines[id] ?? {};
+      let reason = "";
+      if (c.modelSource === "installed" && !(localModels?.enabled === true && (localModels.models ?? []).length > 0)) reason = "local_off";
+      if (c.modelSource === "api" && !(deepseek?.enabled === true && deepseek.keySaved === true)) reason = "deepseek_off";
+      return { id, available: !reason, reason };
+    });
+  }
+
+  /** Что мешает перевести (пустая строка — можно): выбор и те же галочки, что у мастера. */
+  function engineSwitchProblem(pick, ctx = {}) {
+    if (!pick?.engine || !caps(pick.engine)) return tr("agent.engine.pick_problem");
+    return wizardProblem("engine", { engine: pick.engine, localRisk: pick.localRisk, cloudConsent: pick.cloudConsent }, { localNeedsConsent: ctx.localNeedsConsent === true });
+  }
+
   function wizardUsers(text) {
     return String(text ?? "").split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
   }
@@ -410,5 +430,5 @@
   function isChatAwake(chat) { return Boolean(chat?.state) && !ASLEEP_STATES.has(chat.state); }
 
   root.AgentDash = { setTranslator, setEngines, isAwake, isChatAwake, cardTabs, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
 })(globalThis);

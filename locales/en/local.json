@@ -53,5 +53,20 @@
   "local.windows.consent": "I understand: the agent will be able to read my files on this computer and send them to the internet",
   "local.windows.problem": "Tick that you understand the risk: on Windows an agent on this computer's model can read your files.",
   "local.hw.no_fit_ram": "The {model} model needs {need} of memory — a computer with {ram} has no room for it next to the system and programs.",
-  "local.small.warn_ram": "{model} is noticeably weaker: in testing it followed commands hidden in someone else's text. It needs {need} of memory, and the computer has only {ram}: it will be tight, other programs will slow down."
+  "local.small.warn_ram": "{model} is noticeably weaker: in testing it followed commands hidden in someone else's text. It needs {need} of memory, and the computer has only {ram}: it will be tight, other programs will slow down.",
+  "probe.title": "Model check",
+  "probe.button": "Test question",
+  "probe.busy": "Asking…",
+  "probe.hint": "The panel asks the agent's model one question — “{question}” — the same way its messages go, and shows the answer here. Nothing goes to Telegram, and the agent's conversation stays as it is.",
+  "probe.cost_cloud": "A question to DeepSeek costs a fraction of a cent and counts toward the agent's daily spending.",
+  "probe.prompt": "Answer in one word: are you working?",
+  "probe.ok": "Answer: “{answer}”",
+  "probe.failed": "Did not work: {error}",
+  "probe.took": "in {seconds} s",
+  "probe.error.not_model": "The test question is only for an agent on a model on this computer or on DeepSeek.",
+  "probe.error.busy": "The model is busy with other turns — ask again in a minute.",
+  "probe.error.warming": "The model is still loading — ask again in a minute.",
+  "probe.error.timeout": "The model did not answer in time.",
+  "probe.error.empty": "The model answered with empty text.",
+  "probe.error.failed": "The model server did not get an answer from the model."
 }

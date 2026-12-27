@@ -42,7 +42,7 @@ import {
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
 import { createAccounts } from "../console-core/accounts.mjs";
-import { agentAlive, changeEngine, changeEngineText } from "../console-core/engine-switch.mjs";
+import { HANDOVER_MESSAGES, agentAlive, changeEngine, changeEngineText } from "../console-core/engine-switch.mjs";
 import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
@@ -62,7 +62,7 @@ import {
   scheduleFromInput, stopDaemon, updateTimer,
 } from "../console-core/timers.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
-import { controlRequest, ensureModelServer, modelServerWanted, readConfig as readModelServerConfig, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
+import { PROBE_TIMEOUT_MS, controlRequest, ensureModelServer, modelServerWanted, readConfig as readModelServerConfig, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
 import {
   disableDeepseek, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, readDeepseekCatalog, removeDeepseekKey, setDeepseekCap, setDeepseekModel,
   deepseekSettings, writeDeepseekKey,
@@ -314,6 +314,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     alive: (e) => readModelServer(e).alive, ensure: (e) => ensureModelServer(e), reload: (e) => controlRequest(e, "reload"),
     stop: (e) => stopModelServer(e), check: (e) => controlRequest(e, "deepseek-check", {}, { timeoutMs: 30_000 }),
   },
+  // «Тестовый вопрос» модели агента — через сервер моделей (control probe, daemon.mjs).
+  probeModel = (e, body) => controlRequest(e, "probe", body, { timeoutMs: PROBE_TIMEOUT_MS + 30_000 }),
   platform = process.platform,
   startProjectsMove = () => launchMove("run", { env: nodeChildEnv(env) }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
@@ -399,11 +401,14 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       // Возможности движков (console-core/engines.json): страница решает по ним, а не по имени.
       engineCaps: engineTableForPage(),
       defaultModels: Object.fromEntries(ENGINES.map((e) => [e, defaultModelFor(e)])),
+      // Смена движка: сколько последних сообщений лички новый движок получит письмом панели.
+      handoverMessages: HANDOVER_MESSAGES,
       codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
       // Модель этой машины (сервер моделей): агента на ней мастер предлагает, только когда он включён.
       localModels: localModelsForPage(env, { platform, catalog: localModels.catalog, serverStatus: localModels.server }),
       // DeepSeek (облако по ключу): мастер предлагает его, только когда ключ сохранён и согласие дано.
-      deepseek: deepseekForPage(env),
+      // keySaved — для смены движка: DeepSeek предлагается, только когда ключ сохранён и он включён.
+      deepseek: { ...deepseekForPage(env), keySaved: (() => { try { return deepseekRoutes.hasKey({ env }) === true; } catch { return false; } })() },
       isolationModes: ISOLATION_MODES,
       projects: config.projects.map((p) => ({
         ...p, agentCount: agents.filter((a) => a.project === p.id).length,
@@ -588,6 +593,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   // установка в фоне с ходом (байты, скорость, время до конца), отмена, удаление. Одна
   // установка за раз; во время неё удалять нельзя (409). Железо узнаётся до 20 с — помним
   // 10 минут; чужие модели (Ollama, LM Studio) — тоже, это обход папок.
+  let probeBusy = false;
   let localJob = null;
   let localAbort = null;
   let localHw = null;
@@ -1072,6 +1078,28 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (agent.engine !== engine) recordEvent(id, "engine", { from: agent.engine, to: engine }, { env });
       if (knownEngine(agent.engine)?.modelSource === "api" && agent.engine !== engine) await deepseekRevoke();
       return { ...state(session), message: changeEngineText(result, panelTranslator(env)) };
+    }],
+    // «Тестовый вопрос» агенту на модели этой машины или DeepSeek: один неизменный вопрос
+    // (probe.prompt) его модели тем же путём, что его ходы, — его шлюз, согласие и предел
+    // расходов (control probe, model-server/daemon.mjs). Без переписки, инструментов и
+    // Telegram: ответ — только сюда. Только владелец (сессия, CSRF и Origin — как у всех
+    // /api); без 2FA: ничего не меняет и никого не допускает. Один вопрос за раз.
+    ["POST", /^\/api\/agents\/([a-z0-9-]+)\/probe$/, async (_, [id]) => {
+      const { agent } = findAgent(id);
+      const caps = engineOf(agent.engine);
+      if (caps.modelServer !== true) throw new HttpError(400, tr("probe.error.not_model"));
+      if (probeBusy) throw new HttpError(409, tr("models.server.error.probe_busy"));
+      probeBusy = true;
+      try {
+        let reply;
+        try { reply = await probeModel(env, { agent: id, engine: caps.id, lang: readLanguage(env) ?? FALLBACK }); }
+        catch (error) { throw new HttpError(409, error?.key ? tr(error.key, error.params) : String(error?.message ?? error)); }
+        const ms = Number.isFinite(reply?.ms) ? reply.ms : null;
+        if (reply?.ok === true) return { ok: true, answer: String(reply.answer ?? ""), ms };
+        const kind = String(reply?.kind ?? "failed");
+        const error = kind.startsWith("cloud_") ? tr(`codex.cloud.error.${kind.slice(6)}`) : tr(`probe.error.${kind}`);
+        return { ok: false, kind, error, ms };
+      } finally { probeBusy = false; }
     }],
     // Убрать из реестра. Каталог состояния (токен, доступ, история) и роль
     // остаются на диске: удалить их — решение человека, а не кнопки. Живого

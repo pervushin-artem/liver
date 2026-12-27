@@ -4,7 +4,7 @@
 // (cli.mjs ensure) и только если локальные модели включены; мост — никогда.
 //
 // Внутри: llama-server под сторожем (engine.mjs, guard.mjs), шлюз моделей перед ним
-// (model-gateway), канал управления (status, reload, issue-key, revoke-key, stop) и здоровье
+// (model-gateway), канал управления (status, reload, issue-key, revoke-key, stop, probe) и здоровье
 // для панели в daemon.json — без ключей и текстов. Ключи: свой ключ шлюза к llama-server
 // (переменной LLAMA_API_KEY, не в командной строке), ключи агентов — отпечатками в agents.json.
 //
@@ -27,7 +27,9 @@ import { costOf, deepseekKeyPath, isPlausibleDeepseekKey, openDeepseekKeyAsync, 
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { detectHardware, effectiveRam, listedDevice, pickDevice } from "../hardware.mjs";
 import { isValidId } from "../ids.mjs";
-import { createModelGateway, gatewayKeyDigest, newGatewayKey } from "../model-gateway/index.mjs";
+import { RESPONSES_PATH, createModelGateway, gatewayKeyDigest, newGatewayKey } from "../model-gateway/index.mjs";
+import { cloudErrorKind } from "../model-gateway/chat-completions.mjs";
+import { translator } from "../i18n.mjs";
 import { processIdentity } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
 import { pidAlive, touchBeat } from "../timers.mjs";
@@ -35,7 +37,7 @@ import { createEngine } from "./engine.mjs";
 import {
   BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
   enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
-  newControlPipe, tokenFile, verifyEngine,
+  newControlPipe, tokenFile, verifyEngine, PROBE_TIMEOUT_MS,
 } from "./index.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../platform/is-main.mjs";
@@ -64,6 +66,89 @@ function createLog(env) {
 export function engineEnv(base, upstreamKey) {
   const env = Object.fromEntries(Object.entries(base).filter(([name]) => !/^LLAMA_/i.test(name) && !/^LIVER_LOCAL_KEY$/i.test(name)));
   return { ...env, LLAMA_API_KEY: upstreamKey };
+}
+
+// --- вопрос панели «работает?» (control probe) ------------------------------------------------
+// Панель спрашивает модель агента одним неизменным вопросом (ключ словаря probe.prompt) тем же
+// путём, что и ходы агента: его шлюз, его согласие и предел расходов, учёт — на него. Ни
+// инструментов, ни переписки, ни Telegram: ответ возвращается только панели.
+export const PROBE_MAX_OUTPUT = 256;
+const PROBE_ANSWER_CHARS = 300;
+
+/** Запрос к своему шлюзу потоком, как у Codex. → { status, text, timeout? } */
+function askGateway(port, key, body, timeoutMs) {
+  return new Promise((resolve) => {
+    const payload = Buffer.from(JSON.stringify(body), "utf8");
+    const req = http.request({
+      host: "127.0.0.1", port, method: "POST", path: RESPONSES_PATH, timeout: timeoutMs,
+      headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${key}`, accept: "text/event-stream", "content-type": "application/json", "content-length": payload.length },
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => { if (text.length < 1_000_000) text += c; });
+      res.on("end", () => resolve({ status: res.statusCode, text }));
+      res.on("error", () => resolve({ status: 0, text }));
+    });
+    req.on("timeout", () => req.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })));
+    req.on("error", (error) => resolve({ status: 0, text: "", timeout: error?.code === "ETIMEDOUT" }));
+    req.end(payload);
+  });
+}
+
+/**
+ * Ответ шлюза на вопрос панели → { ok: true, answer } | { ok: false, kind }. kind — облачный
+ * вид (cloud_<вид>, тексты codex.cloud.error.<вид>) или свой: busy, warming, timeout, empty, failed.
+ */
+export function probeAnswer({ status, text = "", timeout = false }) {
+  if (timeout) return { ok: false, kind: "timeout" };
+  const kindOf = (type, message = "") => {
+    const cloud = cloudErrorKind(`${type} ${message}`);
+    if (cloud) return `cloud_${cloud}`;
+    if (type === "model_busy") return "busy";
+    if (type === "model_unavailable") return "warming";
+    if (type === "timeout" || /did not answer in time/.test(message)) return "timeout";
+    return "failed";
+  };
+  if (status !== 200) {
+    let error = null;
+    try { error = JSON.parse(text)?.error ?? null; } catch { error = null; }
+    return { ok: false, kind: kindOf(String(error?.type ?? ""), String(error?.message ?? "")) };
+  }
+  const events = [];
+  for (const block of String(text).split(/\r?\n\r?\n/)) {
+    const data = block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
+    if (!data || data === "[DONE]") continue;
+    try { events.push(JSON.parse(data)); } catch { /* не событие */ }
+  }
+  const failed = events.find((e) => e?.type === "response.failed" || e?.type === "error");
+  if (failed) {
+    const error = failed.response?.error ?? failed.error ?? failed;
+    return { ok: false, kind: kindOf(String(error?.code ?? error?.type ?? ""), String(error?.message ?? "")) };
+  }
+  const done = events.find((e) => e?.type === "response.completed");
+  const fromOutput = (done?.response?.output ?? [])
+    .filter((item) => item?.type === "message")
+    .flatMap((item) => item.content ?? []).filter((c) => c?.type === "output_text").map((c) => String(c.text ?? "")).join("");
+  const fromDeltas = events.filter((e) => e?.type === "response.output_text.delta").map((e) => String(e.delta ?? "")).join("");
+  const answer = (fromOutput || fromDeltas).replace(/\s+/g, " ").trim();
+  if (!done) return { ok: false, kind: "failed" };
+  if (!answer) return { ok: false, kind: "empty" };
+  return { ok: true, answer: answer.length > PROBE_ANSWER_CHARS ? `${answer.slice(0, PROBE_ANSWER_CHARS)}…` : answer };
+}
+
+/**
+ * Вопрос панели модели агента через шлюз (createModelGateway): разовый ключ от имени агента,
+ * ответ потоком, ключ снят. → { ok, answer? , kind?, ms }
+ */
+export async function probeGateway(gateway, agentId, { lang = "en", timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+  const key = newGatewayKey();
+  const remove = gateway.addProbeKey(agentId, key);
+  const started = Date.now();
+  try {
+    const prompt = translator(lang)("probe.prompt");
+    const reply = await askGateway(gateway.port, key, { input: prompt, stream: true, max_output_tokens: PROBE_MAX_OUTPUT }, timeoutMs);
+    return { ...probeAnswer(reply), ms: Date.now() - started };
+  } finally { remove(); }
 }
 
 /** Снять движок, оставшийся от прошлого демона (того сняли жёстко, а сторожа — отдельно). */
@@ -411,6 +496,7 @@ export async function runDaemon({
   const pipeName = controlPipe ? newControlPipe() : null;
   const expectedHost = () => (pipeName ? CONTROL_PIPE_HOST : `127.0.0.1:${controlPort}`);
   let finishing = null;
+  let probing = false;
   const answer = (res, code, body) => {
     const text = JSON.stringify(body);
     res.writeHead(code, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text), "cache-control": "no-store" });
@@ -491,6 +577,22 @@ export async function runDaemon({
       return { revoked: had };
     },
     stop: async () => { setImmediate(() => shutdown("stop")); return { stopping: true }; },
+    // Вопрос панели «работает?» модели агента (см. probeAnswer). Вопрос — только свой, из
+    // словаря: канал управления не передаёт модели чужой текст. Один вопрос за раз.
+    probe: async (body) => {
+      if (!isValidId(body?.agent)) throw new ModelServerError("bad_agent");
+      const engineId = String(body?.engine ?? "local");
+      if (!GATEWAY_ENGINES.includes(engineId)) throw new ModelServerError("bad_engine");
+      const target = engineId === "deepseek" ? cloud : config.enabled === true ? gateway : null;
+      if (!target) throw new ModelServerError(engineId === "deepseek" ? "deepseek_disabled" : "local_disabled");
+      if (probing) throw new ModelServerError("probe_busy");
+      probing = true;
+      try {
+        const result = await probeGateway(target, body.agent, { lang: typeof body?.lang === "string" ? body.lang : "en" });
+        log({ event: "probe", agent: body.agent, engine: engineId, ok: result.ok, kind: result.kind ?? null, ms: result.ms });
+        return result;
+      } finally { probing = false; }
+    },
   };
   const control = http.createServer((req, res) => {
     if (String(req.headers.host ?? "").toLowerCase() !== expectedHost()) return fail(res, 403, "forbidden");

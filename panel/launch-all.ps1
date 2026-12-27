@@ -936,7 +936,7 @@ function Get-CodexBotsFromConfig($Config) {
                 Name       = $agent.Id
                 Role       = $(if ($agent.Role) { $agent.Role } else { $agent.Purpose })
                 Engine     = [string](Get-EngineInfo $agent.Engine).id
-                Title      = ('{0} — {1} {2}' -f $agent.Purpose, (Get-EngineInfo $agent.Engine).label, $agent.DefaultModel)
+                Title      = ('{0} — {1} {2}' -f $agent.Purpose, (Get-EngineDisplayLabel (Get-EngineInfo $agent.Engine)), $agent.DefaultModel)
                 ModelLabel = $agent.DefaultModel
                 Effort     = $agent.Effort
                 Enabled    = [bool]$agent.Enabled
@@ -2184,6 +2184,13 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             if ($Row.StateCode -eq 'need-token') { return (New-PanelActionResult $false (Get-PanelText 'ps.action.no_token' @{ name = $name })) }
             Start-AgentFromRow $Row
             Set-SecretaryOperatorIntent $Row $false
+            # Агент на модели этой машины или DeepSeek, чья модель не включена в веб-панели,
+            # поднимется и будет отвечать «работать не могу» — сказать об этом сразу.
+            $rowEngine = Get-RowEngine $Row
+            if ($rowEngine -and -not (Test-AgentModelOn $rowEngine ([string]$Row.Бот))) {
+                if ([string]$rowEngine.modelSource -eq 'api') { return (New-PanelActionResult $true (Get-PanelText 'ps.action.starting_deepseek_off' @{ name = $name })) }
+                return (New-PanelActionResult $true (Get-PanelText 'ps.action.starting_local_off' @{ name = $name }))
+            }
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.starting' @{ name = $name }))
         }
         'stop' {

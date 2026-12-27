@@ -1361,6 +1361,95 @@ function codexIsolationCard(agent) {
   return card;
 }
 
+/** Как называть движок в «Кто отвечает»: облако — с пометкой «облако». */
+function engineTitle(id) {
+  return engineCaps(id)?.modelSource === "api" ? t("deepseek.engine_label") : kindLabel(id);
+}
+/** Что за движок — те же пояснения, что в мастере. */
+function engineNote(id) {
+  const caps = engineCaps(id);
+  if (caps?.modelSource === "api") return t("wizard.engine.deepseek_note", { model: state.deepseek?.label ?? "" });
+  if (caps?.modelSource === "installed") {
+    const model = state.localModels?.models?.[0]?.label ?? "";
+    return model ? `${t("wizard.engine.local_note")} ${t("wizard.engine.local_model", { model })}` : t("wizard.engine.local_note");
+  }
+  return caps?.harness === "codex" ? t("wizard.engine.codex_note") : t("wizard.engine.claude_note");
+}
+/** Модель по умолчанию у движка: та, что стоит (эта машина), выбранная в настройках (DeepSeek) или из таблицы. */
+function engineDefaultModel(id) {
+  const source = engineCaps(id)?.modelSource;
+  if (source === "installed") return state.localModels?.models?.[0]?.id ?? "";
+  if (source === "api") return state.deepseek?.model ?? "";
+  return state.defaultModels?.[id] ?? "";
+}
+
+/**
+ * «Кто отвечает»: перевести агента на другой движок (POST /api/agents/<id>/engine,
+ * console-core/engine-switch.mjs). Варианты — все движки таблицы (AgentDash.engineSwitchTargets);
+ * модель этой машины и DeepSeek — с теми же условиями, что в мастере: на Windows — предупреждение
+ * и «Понимаю…», DeepSeek — галочка согласия на этого агента. Код 2FA спрашивает withCode.
+ */
+function engineSwitchCard(agent) {
+  const card = h("div", { class: "card", "data-card": "engine" });
+  const pick = { engine: "", model: "", localRisk: false, cloudConsent: false, error: "", busy: false };
+  const windows = state.localModels?.platform === "win32";
+  const settings = () => h("a", { href: "#/settings" }, t("nav.settings"));
+  const choose = (id) => {
+    if (pick.engine === id) return;
+    Object.assign(pick, { engine: id, model: engineDefaultModel(id), localRisk: false, cloudConsent: false, error: "" });
+    draw();
+  };
+  const submit = async () => {
+    const problem = AgentDash.engineSwitchProblem(pick, { localNeedsConsent: windows });
+    if (problem) { pick.error = problem; draw(); return; }
+    if (!confirm(t("agent.engine.confirm", { name: agent.purpose, target: engineTitle(pick.engine) }))) return;
+    pick.busy = true; pick.error = ""; draw();
+    try {
+      const body = { engine: pick.engine, model: pick.model, ...(engineCaps(pick.engine)?.modelSource === "api" ? { consent: pick.cloudConsent === true } : {}) };
+      const result = await withCode(() => api("POST", `/api/agents/${agent.id}/engine`, body));
+      await refresh(); render(); toast(result.message);
+    } catch (error) {
+      pick.busy = false; pick.error = error.message; draw();
+      toast(error.message, true);
+    }
+  };
+  function details() {
+    if (!pick.engine) return [];
+    const caps = engineCaps(pick.engine);
+    const model = modelSelect(pick.model, "model", pick.engine);
+    model.addEventListener("change", (e) => { pick.model = e.target.value; });
+    if (!pick.model) pick.model = model.value;
+    const box = (key, field, text) => h("label", { class: "wz-consent", "data-consent": key },
+      h("input", { type: "checkbox", checked: pick[field] === true, onchange: (e) => { pick[field] = e.target.checked; pick.error = ""; } }), ` ${text}`);
+    return [
+      field(t("agent.engine.model"), model),
+      caps?.modelSource === "api" ? h("p", { class: "wz-warn", "data-warn": "cloud" }, t("deepseek.consent.agent_text")) : null,
+      caps?.modelSource === "api" ? box("cloud", "cloudConsent", t("deepseek.consent.agent_box")) : null,
+      caps?.modelServer && windows ? h("p", { class: "wz-warn", "data-warn": "windows" }, t(caps.modelSource === "api" ? "deepseek.windows.wizard" : "local.windows.wizard")) : null,
+      caps?.modelServer && windows ? box("windows", "localRisk", t("local.windows.consent")) : null,
+    ];
+  }
+  function draw() {
+    const targets = AgentDash.engineSwitchTargets(agent.engine, { localModels: state.localModels, deepseek: state.deepseek });
+    const open = targets.filter((x) => x.available);
+    card.replaceChildren(...[
+      h("h2", {}, t("agent.engine.title")),
+      h("p", { class: "hint" }, t("agent.engine.hint", { engine: engineTitle(agent.engine) })),
+      h("p", { class: "hint", "data-engine": "carry" }, t("agent.engine.carry", { messages: state.handoverMessages ?? 30 })),
+      h("div", { class: "wz-label" }, t("agent.engine.pick")),
+      h("div", { class: "choices", role: "radiogroup", "aria-label": t("agent.engine.pick") },
+        open.map((x) => choice({ selected: pick.engine === x.id, title: engineTitle(x.id), note: engineNote(x.id), onpick: () => choose(x.id) }))),
+      ...targets.filter((x) => !x.available).map((x) => h("p", { class: "wz-note", "data-off": x.id }, tNodes(`agent.engine.${x.reason}`, { settings: settings() }))),
+      ...details(),
+      pick.error ? h("p", { class: "wz-error", role: "alert" }, pick.error) : null,
+      h("div", { class: "actions" }, h("button", { type: "button", class: "primary", "data-act": "switch-engine", disabled: pick.busy || !pick.engine, onclick: submit },
+        pick.busy ? t("agent.engine.busy") : t("agent.engine.button"))),
+    ].filter(Boolean));
+  }
+  draw();
+  return card;
+}
+
 function projectSelect(value) {
   return h("select", { name: "project" }, state.projects.map((p) => h("option", { value: p.id, selected: p.id === value }, `${p.name} (${p.id})`)));
 }
@@ -1405,22 +1494,8 @@ async function viewAgent(id) {
       catch (error) { toast(error.message, true); }
     } }, t("agent.remove.button"))));
 
-  // Смена движка: тот же бот, люди, роль и история чата; разговор начинается заново.
-  const target = codex ? "claude" : "codex";
-  const targetModel = modelSelect(state.defaultModels?.[target] ?? "", "model", target);
-  const engineCard = h("form", { class: "card", onsubmit: async (e) => {
-    e.preventDefault();
-    if (!confirm(t("agent.engine.confirm", { name: agent.purpose, target: kindLabel(target) }))) return;
-    const button = e.target.querySelector("button");
-    button.disabled = true; button.textContent = t("agent.engine.busy");
-    try {
-      const result = await withCode(() => api("POST", `/api/agents/${id}/engine`, { engine: target, model: targetModel.value }));
-      await refresh(); render(); toast(result.message);
-    } catch (error) { toast(error.message, true); button.disabled = false; button.textContent = t("agent.engine.button", { target: kindLabel(target) }); }
-  } }, h("h2", {}, t("agent.engine.title")),
-  h("p", { class: "hint" }, t("agent.engine.hint", { engine: kindLabel(agent.engine), target: kindLabel(target) })),
-  field(t("agent.engine.model", { target: kindLabel(target) }), targetModel),
-  h("div", { class: "actions" }, h("button", {}, t("agent.engine.button", { target: kindLabel(target) }))));
+  // «Кто отвечает»: тот же бот, люди, роль и история чата; разговор начинается заново.
+  const engineCard = engineSwitchCard(agent);
 
   const promptBox = h("textarea", { name: "prompt", spellcheck: "false" });
   promptBox.value = prompt;

@@ -34,6 +34,14 @@ function Get-EngineInfo([string]$Id) {
     return $entry
 }
 
+# Как назвать движок оператору: модель этой машины — словом панели (ps.provider.local),
+# остальные — подписью таблицы (Claude, Codex, DeepSeek — имена, а не слова).
+function Get-EngineDisplayLabel($Engine) {
+    if (-not $Engine) { return '' }
+    if ([string]$Engine.modelSource -eq 'installed') { return (Get-PanelText 'ps.provider.local') }
+    return [string]$Engine.label
+}
+
 # Движок строки таблицы супервизора: по Kind (id движка) или по подписи «Провайдер»
 # (подпись движка в таблице — label). Секретарь и прочее — $null.
 function Get-RowEngine($Row) {
