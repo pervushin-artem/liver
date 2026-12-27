@@ -146,7 +146,7 @@ function Write-Utf8NoBomAtomic([string]$Path, [string]$Text) {
 function Read-AgentConsoleConfig([string]$Path = (Get-AgentConsoleConfigPath)) {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     try { $raw = Read-Utf8Text $Path | ConvertFrom-Json }
-    catch { throw ("реестр {0} не разбирается: {1}" -f $Path, $_.Exception.Message) }
+    catch { throw (Get-PanelText 'ps.config.unreadable' @{ path = $Path; error = $_.Exception.Message }) }
 
     $projects = @()
     foreach ($p in @($raw.projects)) {

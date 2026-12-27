@@ -165,6 +165,55 @@ try {
     Send-PanelCommandResult 'abcdefgh2' $true 'ok'
     Assert-True 'ответ на команду не записался — в журнале один раз' ($script:logged.Count -eq 3 -and $script:logged[2] -like '*нет места*') ($script:logged -join ' | ')
 
+    Write-Host 'Испорченный реестр не переснимает процессы на каждой проверке:' -ForegroundColor Cyan
+    $savedHome = $env:AGENT_CONSOLE_HOME
+    try {
+        $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
+        New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
+        Import-PanelFunction 'panel\agent-config.ps1' @('Get-AgentConsoleHome', 'Get-AgentConsoleConfigPath', 'Read-AgentConsoleConfig', 'Read-Utf8Text')
+        Import-PanelFunction 'panel\launch-all.ps1' @('Update-BotsFromRegistry', 'Test-RegistryChanged')
+        function global:Get-ClaudeBotsFromConfig($Config) { return @($Config.Agents | ForEach-Object { $_.Id }) }
+        function global:Get-CodexBotsFromConfig($Config) { return @() }
+        $configFile = Join-Path $env:AGENT_CONSOLE_HOME 'config.json'
+        [IO.File]::WriteAllText($configFile, '{"agents": [', (New-Object Text.UTF8Encoding $false))
+        $script:registryStamp = [DateTime]::MinValue
+        $script:claudeBots = @('old')
+        $script:logged = @(); $script:supervisorProblems = @{}; $script:publishedNotice = ''
+        Update-BotsFromRegistry
+        Assert-True 'после неудачного чтения реестр не считается изменённым' (-not (Test-RegistryChanged))
+        Assert-True 'прежний список агентов остаётся' (($script:claudeBots -join ',') -eq 'old')
+        Assert-True 'причина — в журнал и строку панели' ($script:logged.Count -eq 1 -and $script:publishedNotice -like '*config.json*') ("$($script:logged -join ' | ') / $($script:publishedNotice)")
+        [IO.File]::WriteAllText($configFile, '{"agents": [{', (New-Object Text.UTF8Encoding $false))
+        [IO.File]::SetLastWriteTimeUtc($configFile, (Get-Date).ToUniversalTime().AddSeconds(5))
+        Update-BotsFromRegistry
+        Assert-True 'новая порча того же вида — журнал не повторяет' ($script:logged.Count -eq 1)
+        [IO.File]::WriteAllText($configFile, '{"agents": [{"id": "fresh"}]}', (New-Object Text.UTF8Encoding $false))
+        [IO.File]::SetLastWriteTimeUtc($configFile, (Get-Date).ToUniversalTime().AddSeconds(10))
+        Update-BotsFromRegistry
+        Assert-True 'исправленный реестр читается' (($script:claudeBots -join ',') -eq 'fresh') ($script:claudeBots -join ',')
+        Assert-True 'тема снята — следующая порча будет записана' (-not $script:supervisorProblems.ContainsKey('registry'))
+    }
+    finally { $env:AGENT_CONSOLE_HOME = $savedHome }
+
+    Write-Host 'Сбой WMI — не «процессов нет»:' -ForegroundColor Cyan
+    Import-PanelFunction 'panel\launch-all.ps1' @('Get-ProcessSnapshot')
+    $script:wmiDown = $false
+    function global:Get-CimInstance {
+        [CmdletBinding()] param([Parameter(Position = 0)]$ClassName, $OperationTimeoutSec)
+        if ($script:wmiDown) { Write-Error 'WMI не отвечает'; return }
+        [pscustomobject]@{ ProcessId = 4242; ParentProcessId = 1; Name = 'claude.exe' }
+    }
+    $script:processSnapshot = $null; $script:lastGoodProcesses = $null; $script:processSnapshotHoldUntil = [DateTime]::MinValue
+    $script:logged = @(); $script:supervisorProblems = @{}
+    $good = Get-ProcessSnapshot
+    $script:wmiDown = $true
+    $script:processSnapshot = $null
+    $bad = Get-ProcessSnapshot
+    Assert-True 'удачный опрос — процессы есть' ($good.ById.ContainsKey(4242))
+    Assert-True 'сбой WMI — прежний список процессов, а не пустой' ($bad.ById.ContainsKey(4242))
+    Assert-True 'сбой WMI — в журнал с причиной' ($script:logged.Count -eq 1 -and $script:logged[0] -like '*WMI не отвечает*') ($script:logged -join ' | ')
+    Remove-Item -Path function:global:Get-CimInstance
+
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
     Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)

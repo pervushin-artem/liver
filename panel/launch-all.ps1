@@ -151,8 +151,10 @@ $claudeBots = @(Get-ClaudeBotsFromConfig $script:agentConfig)
 # Реестр правит веб-панель, а пульт теперь работает неделями без перезапуска.
 # Поэтому список агентов Claude и Codex перечитывается, когда config.json изменился:
 # включённый в вебе агент становится запускаемым сразу, а не после рестарта.
-# Проверка — одна дата файла раз в обход строк; нечитаемый на полуслове реестр
-# оставляет прежний список (следующий обход прочитает целый).
+# Проверка — одна дата файла раз в обход строк. Нечитаемый реестр (испорчен руками или
+# пойман на полуслове) оставляет прежний список, но его дата запоминается: иначе каждая
+# проверка команд (300 мс) считала бы реестр изменённым и переснимала все процессы машины.
+# Причина — в журнал и строку панели один раз; следующая запись файла читается заново.
 $script:registryStamp = $(try { [IO.File]::GetLastWriteTimeUtc((Get-AgentConsoleConfigPath)) } catch { [DateTime]::MinValue })
 function Test-RegistryChanged {
     try { return ([IO.File]::GetLastWriteTimeUtc((Get-AgentConsoleConfigPath)) -ne $script:registryStamp) } catch { return $false }
@@ -162,8 +164,13 @@ function Update-BotsFromRegistry {
     if (-not [IO.File]::Exists($path)) { return }
     $stamp = [IO.File]::GetLastWriteTimeUtc($path)
     if ($stamp -eq $script:registryStamp) { return }
-    try { $config = Read-AgentConsoleConfig $path } catch { return }
     $script:registryStamp = $stamp
+    try { $config = Read-AgentConsoleConfig $path }
+    catch {
+        if (Write-SupervisorProblem 'registry' 'ps.log.registry_unreadable' @{ error = $_.Exception.Message }) { $script:publishedNotice = Format-PanelError $_.Exception.Message }
+        return
+    }
+    Clear-SupervisorProblem 'registry'
     $script:agentConfig = $config
     $script:claudeBots = @(Get-ClaudeBotsFromConfig $config)
     $script:codexBots = @(Get-CodexBotsFromConfig $config)
@@ -184,6 +191,7 @@ $script:transcriptCache = @{}
 # на агента — чем дольше проход, тем больше опросов. Срок удержания ограничен,
 # чтобы оборванный ошибкой проход не заморозил снимок.
 $script:processSnapshotHoldUntil = [DateTime]::MinValue
+$script:lastGoodProcesses = $null   # последний удачный опрос: на случай сбоя WMI
 
 function Get-ProcessSnapshot {
     $now = Get-Date
@@ -195,8 +203,22 @@ function Get-ProcessSnapshot {
     $byId = @{}
     # С пределом: зависший WMI (бывает при нехватке памяти) иначе держал бы весь цикл
     # супервизора — и ответы на команды, и пульс.
-    Get-CimInstance Win32_Process -OperationTimeoutSec 20 -ErrorAction SilentlyContinue | ForEach-Object {
+    $cimErrors = $null
+    Get-CimInstance Win32_Process -OperationTimeoutSec 20 -ErrorAction SilentlyContinue -ErrorVariable cimErrors | ForEach-Object {
         $byId[[int]$_.ProcessId] = $_
+    }
+    # Сбой WMI — не «процессов нет»: пустой снимок показал бы всех агентов закрытыми или
+    # упавшими, записал бы ложную историю и поднял бы сторожа секретарей. Остаётся прежний
+    # снимок (как «неизвестно» у службы Linux и macOS), причина — в журнал один раз. Прежний
+    # хранится отдельно: $script:processSnapshot сбрасывают, чтобы заставить переснять.
+    if (@($cimErrors).Count -gt 0 -or $byId.Count -eq 0) {
+        $reason = $(if (@($cimErrors).Count -gt 0) { [string]@($cimErrors)[0] } else { Get-PanelText 'ps.log.process_list_empty' })
+        [void](Write-SupervisorProblem 'process-list' 'ps.log.process_list_failed' @{ error = $reason })
+        if ($script:lastGoodProcesses) { $byId = $script:lastGoodProcesses }
+    }
+    else {
+        Clear-SupervisorProblem 'process-list'
+        $script:lastGoodProcesses = $byId
     }
     $script:processSnapshot = [pscustomobject]@{
         CapturedAt = $now
