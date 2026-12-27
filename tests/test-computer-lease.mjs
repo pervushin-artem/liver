@@ -267,7 +267,7 @@ test("createComputer: занято — отказ до драйвера; Ctrl+Es
     assert.equal(readLeaseFile(env).holder, null);
     assert.match(readFileSync(log, "utf8"), /"op":"release"/);
     // Без аренды (не агент панели) — честно сказано.
-    const plain = createComputer({ driver: drv(), env, dir: join(dir, "shots-c"), wait: async () => {} });
+    const plain = createComputer({ ownerIdle: async () => 0, driver: drv(), env, dir: join(dir, "shots-c"), wait: async () => {} });
     assert.match((await plain.call("computer_status")).text, /агент запущен не панелью/);
     plain.close();
   } finally {
@@ -417,7 +417,7 @@ test("computer_reserve: напоминания драйверу держат п�
   const stop = join(dir, "stop");
   const stopped = [];
   const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
-  const c = createComputer({ driver: processDriver([process.execPath, FAKE], { env: { ...env, FAKE_COMPUTER_LOG: log, FAKE_COMPUTER_STOP_FILE: stop } }), env, lease, keepMs: 30, onStopped: () => { stopped.push(1); }, dir: join(dir, "shots"), wait: async () => {} });
+  const c = createComputer({ ownerIdle: async () => 0, driver: processDriver([process.execPath, FAKE], { env: { ...env, FAKE_COMPUTER_LOG: log, FAKE_COMPUTER_STOP_FILE: stop } }), env, lease, keepMs: 30, onStopped: () => { stopped.push(1); }, dir: join(dir, "shots"), wait: async () => {} });
   try {
     await assert.rejects(c.call("computer_reserve", { minutes: 0 }), /minutes — от 1 до 240/);
     await assert.rejects(c.call("computer_reserve", { minutes: 241 }), /minutes — от 1 до 240/);
@@ -508,7 +508,7 @@ test("MCP-сервер агента Claude и инструменты моста 
     approved: takeApprovedAccess({ TELEGRAM_APPROVED_ACCESS: JSON.stringify(only) }), ownerId: "42", accessStatic: true,
     stopped: () => false, setStopped: async () => {},
     lease: computerLease({ env: codexEnv }),
-    create: (opts) => createComputer({ ...opts, env: codexEnv, driver: processDriver([process.execPath, FAKE]), dir: join(dir, "shots-codex"), wait: async () => {} }),
+    create: (opts) => createComputer({ ownerIdle: async () => 0, ...opts, env: codexEnv, driver: processDriver([process.execPath, FAKE]), dir: join(dir, "shots-codex"), wait: async () => {} }),
   });
   try {
     assert.ok(codex.tools.some((t) => t.name === "computer_status") && codex.tools.some((t) => t.name === "computer_wait"));
@@ -559,7 +559,10 @@ const until = async (check, ms = 3000) => { for (let i = 0; i < ms / 10 && !chec
 function fakeComputer(dir, env, lease, extra = {}, opts = {}) {
   const push = join(dir, "push-stop");
   const stopped = [];
-  const c = createComputer({ driver: processDriver([process.execPath, FAKE], { env: { ...env, FAKE_COMPUTER_PUSH_STOP: push, ...extra } }), env, lease, keepMs: 30, retryMs: 20, onStopped: () => { stopped.push(1); }, dir: join(dir, "shots"), wait: async () => {}, ...opts });
+  const c = createComputer({ driver: processDriver([process.execPath, FAKE], { env: { ...env, FAKE_COMPUTER_PUSH_STOP: push, ...extra } }), env, lease, keepMs: 30, retryMs: 20, onStopped: () => { stopped.push(1); }, dir: join(dir, "shots"), wait: async () => {},
+    // Простой ввода — свой, не машины: на чистой машине CI простой огромен, и аренда владельца
+    // снималась бы сразу (macOS CI, 28.12).
+    ownerIdle: async () => 0, ...opts });
   return { c, push, stopped };
 }
 
@@ -600,7 +603,7 @@ test("done без события, но помощник ответил stopped: 
   const { env, done } = sandbox();
   const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
   const driver = { call: async (op) => (op.op === "release" ? { stopped: true } : op.op === "screens" ? { screens: [{ x: 0, y: 0, w: 100, h: 100, primary: true }] } : {}), close() {} };
-  const c = createComputer({ driver, env, lease, wait: async () => {} });
+  const c = createComputer({ ownerIdle: async () => 0, driver, env, lease, wait: async () => {} });
   try {
     await c.call("computer_windows");
     await c.call("computer_done");
@@ -685,7 +688,7 @@ test("computer_reserve input mouse без плашки: отказ с объяс
   const { env, done } = sandbox();
   const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
   const driver = ownerGuard({ call: async (op) => (op.op === "screens" ? { cx: 1, cy: 1, screens: [] } : {}), close() {} }, { overlay: null });
-  const c = createComputer({ driver, env, lease, wait: async () => {} });
+  const c = createComputer({ ownerIdle: async () => 0, driver, env, lease, wait: async () => {} });
   try {
     await assert.rejects(c.call("computer_reserve", { minutes: 5, input: "mouse" }), /нет плашки с Ctrl\+Esc[^]*input: "keys"/);
     assert.equal(readLeaseFile(env).holder, null);
@@ -922,7 +925,7 @@ test("computer_reserve mouse при занятом Ctrl+Esc — отказ с п
     const lease = createLease({ env: e, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
     const overlay = { show() {}, hide() {}, point() {}, onStop() {}, onGone() {}, mode() {}, stopKey: async () => "shortcut", visible: () => true, failed: () => false, close() {} };
     const driver = ownerGuard({ call: async (op) => (op.op === "screens" ? { cx: 1, cy: 1, screens: [] } : {}), close() {} }, { overlay });
-    const c = createComputer({ driver, env: e, lease, wait: async () => {} });
+    const c = createComputer({ ownerIdle: async () => 0, driver, env: e, lease, wait: async () => {} });
     try {
       await assert.rejects(c.call("computer_reserve", { minutes: 5, input: "mouse" }), re);
       assert.equal(readLeaseFile(e).holder, null);
