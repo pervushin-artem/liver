@@ -122,6 +122,8 @@ try {
         $text = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
         foreach ($m in [regex]::Matches($text, "Get-PanelText\s+(?:-Key\s+)?'([^']+)'")) { $used[$m.Groups[1].Value] = $file.Name }
         foreach ($m in [regex]::Matches($text, "Key\s*=\s*'(ps\.[^']+)'")) { $used[$m.Groups[1].Value] = $file.Name }
+        # Журнал супервизора: Write-SupervisorProblem <тема> '<ключ>' — ключ вторым.
+        foreach ($m in [regex]::Matches($text, "Write-SupervisorProblem\s+\S+\s+'([^']+)'")) { $used[$m.Groups[1].Value] = $file.Name }
     }
     # Лаунчеры агентов и ярлык панели: ключ передаётся и в Stop-WithMessage / Exit-AlreadyRunning.
     $launcherFiles = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'agents') -Filter '*.ps1' -Recurse) + @(Get-Item -LiteralPath (Join-Path $repoRoot 'install\start-panel.ps1'))

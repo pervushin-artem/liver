@@ -292,10 +292,11 @@ try {
     Write-Host 'Супервизор видит новых, включённых и выключенных агентов Codex сразу:' -ForegroundColor Cyan
     # Настоящие функции из launch-all.ps1 разбором; реестр меняется так же, как его
     # меняет веб-панель, — перезаписью config.json.
-    foreach ($fnName in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'Update-BotsFromRegistry')) {
+    foreach ($fnName in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'Update-BotsFromRegistry', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }
+    $script:supervisorProblems = @{}
     $codexRoot = $env:AGENT_CONSOLE_CODEX_CHANNELS
     $codexLauncher = Join-Path $repoRoot 'agents\codex\launch.ps1'
     $codexLegacyLauncher = Join-Path $repoRoot 'agents\codex\launch-telegram-agent.ps1'
