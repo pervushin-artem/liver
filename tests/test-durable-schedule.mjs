@@ -212,11 +212,22 @@ test("совместимость с PowerShell вживую (только Window
     "[void](Set-ScheduleJobRun $dir (Get-JobKey $jobs[0]) ([DateTime]::Parse('2026-09-03T11:07:00Z')))",
     "$fresh = [pscustomobject]@{ Id = 'toolu_Y'; Cron = '9 * * * *'; DueAt = ''; Prompt = 'Новое'; Recurring = $true; CreatedAt = '2026-09-03T07:00:00Z'; ResultText = 'r'; LastRunAt = '' }",
     "$merged = @(Merge-DurableSchedule @() @($fresh) ([DateTime]::Parse('2026-09-03T08:00:00Z')) 0 @() (Read-ScheduleOrigins $dir))",
-    "[pscustomobject]@{ count = $jobs.Count; offset = $offset; prompt = [string]$jobs[0].Prompt; recurring = [bool]$jobs[1].Recurring; due = [string]$jobs[1].DueAt; typed = (Get-ScheduleJobPrompt $jobs[0]); plain = (Get-ScheduleJobPrompt $jobs[1]); merged = [string]$merged[0].Origin } | ConvertTo-Json -Compress",
+    // Копии одного задания: пометка самой свежей, даже пустая; старшая без пометки её не снимает.
+    "$copyOld = [pscustomobject]@{ Id = 'toolu_O'; Cron = '5 * * * *'; DueAt = ''; Prompt = 'Копия'; Recurring = $true; CreatedAt = '2026-09-03T06:00:00Z'; ResultText = 'r'; LastRunAt = ''; Origin = 'пометка' }",
+    "$copyNew = [pscustomobject]@{ Id = 'toolu_N'; Cron = '5 * * * *'; DueAt = ''; Prompt = 'Копия'; Recurring = $true; CreatedAt = '2026-09-03T07:30:00Z'; ResultText = 'r'; LastRunAt = ''; Origin = '' }",
+    "$newestEmpty = [string]@(Merge-DurableSchedule @($copyOld) @($copyNew) ([DateTime]::Parse('2026-09-03T08:00:00Z')))[0].Origin",
+    "$copyNew.CreatedAt = '2026-09-03T05:00:00Z'",
+    "$olderEmpty = [string]@(Merge-DurableSchedule @($copyOld) @($copyNew) ([DateTime]::Parse('2026-09-03T08:00:00Z')))[0].Origin",
+    "[pscustomobject]@{ count = $jobs.Count; offset = $offset; prompt = [string]$jobs[0].Prompt; recurring = [bool]$jobs[1].Recurring; due = [string]$jobs[1].DueAt; typed = (Get-ScheduleJobPrompt $jobs[0]); plain = (Get-ScheduleJobPrompt $jobs[1]); merged = [string]$merged[0].Origin; newestEmpty = $newestEmpty; olderEmpty = $olderEmpty } | ConvertTo-Json -Compress",
   ].join("\n");
   const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 120_000 });
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout.trim()), { count: 2, offset: 777, prompt: "Сводка", recurring: false, due: "2026-09-03T04:30:00.0000000Z", typed: `${origin} Сводка`, plain: "/loop", merged: origin });
+  assert.deepEqual(JSON.parse(run.stdout.trim()), { count: 2, offset: 777, prompt: "Сводка", recurring: false, due: "2026-09-03T04:30:00.0000000Z", typed: `${origin} Сводка`, plain: "/loop", merged: origin, newestEmpty: "", olderEmpty: "пометка" });
+  // То же правило в node — поле в поле с PowerShell.
+  const copy = (Id, CreatedAt, Origin) => job({ Id, Cron: "5 * * * *", Prompt: "Копия", CreatedAt, Origin });
+  const at = Date.parse("2026-09-03T08:00:00Z");
+  assert.equal(mergeDurableSchedule([copy("toolu_O", "2026-09-03T06:00:00Z", "пометка")], [copy("toolu_N", "2026-09-03T07:30:00Z", "")], at)[0].Origin, "");
+  assert.equal(mergeDurableSchedule([copy("toolu_O", "2026-09-03T06:00:00Z", "пометка")], [copy("toolu_N", "2026-09-03T05:00:00Z", "")], at)[0].Origin, "пометка");
   const back = readStore(dir);
   assert.equal(back[0].Origin, origin, "пометку PowerShell не потерял");
   assert.equal(back[0].LastRunAt, "2026-09-03T11:07:00.0000000Z", "отметку PowerShell node видит");

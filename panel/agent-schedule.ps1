@@ -344,9 +344,9 @@ function Merge-DurableSchedule($Stored, $Found, $Now, [int]$ExpireDays = 0, $Del
         $winner = $group[-1]
         foreach ($job in $group) {
             if ([string]$job.LastRunAt -gt [string]$winner.LastRunAt) { $winner.LastRunAt = $job.LastRunAt }
-            # Пометка не теряется, когда агент пересоздаёт то же задание без неё: просьба та же.
-            if (-not [string]$winner.Origin -and [string]$job.Origin) { $winner.Origin = [string]$job.Origin }
         }
+        # Пометка — самой свежей копии, даже пустая: задание, пересозданное по просьбе
+        # владельца вне окна чужих сообщений, пометку снимает (так же в durable-schedule.mjs).
         $unique += $winner
     }
     return @($unique)

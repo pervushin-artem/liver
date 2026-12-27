@@ -18,7 +18,8 @@
 //   ScheduleWakeup смотрят, были ли такие сообщения за FOREIGN_WINDOW_MS до вызова, и
 //   прикладывают происхождение `origin` — к таймеру, к письму, к копии расписания панели;
 // - при срабатывании задание начинается строкой происхождения: модель знает, что просить
-//   мог не владелец. Журнал подделан или не читается — «неизвестно», тоже с пометкой.
+//   мог не владелец. Подпись журнала не сходится — «неизвестно», тоже с пометкой; файл не
+//   прочитался (занят) — пометки нет.
 //
 // Журнала нет (агент поднят до этой версии, «сессия на чат», Codex) — пометок нет, всё как
 // раньше. Каталог состояния закрыт файловым инструментам сессии; подпись — ключом агента из
@@ -50,10 +51,24 @@ function sign(body, key) {
   return createHmac("sha256", Buffer.from(key, "hex")).update(`${DOMAIN}\n${JSON.stringify(body)}`).digest("hex");
 }
 
-/** { state: "ok", body } | { state: "missing" } | { state: "forged" } (подпись или разбор не сходятся). */
-export function readForeignLog(stateDir, key) {
+const READ_TRIES = 3;
+const READ_PAUSE_MS = 40;
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * { state: "ok", body } | { state: "missing" } | { state: "forged" } — подпись или разбор не
+ * сходятся | { state: "unreadable" } — файл не прочитался (занят, нет прав) и после повторов.
+ * Подделкой считается только неверное содержимое: занятый антивирусом файл — не она.
+ */
+export function readForeignLog(stateDir, key, { tries = READ_TRIES, read = readFileSync } = {}) {
   let text;
-  try { text = readFileSync(foreignLogFile(stateDir), "utf8"); } catch (error) { return { state: error?.code === "ENOENT" ? "missing" : "forged" }; }
+  for (let attempt = 1; ; attempt++) {
+    try { text = read(foreignLogFile(stateDir), "utf8"); break; } catch (error) {
+      if (error?.code === "ENOENT") return { state: "missing" };
+      if (attempt >= tries) return { state: "unreadable" };
+      pause(READ_PAUSE_MS);
+    }
+  }
   try {
     const { sig, ...body } = JSON.parse(text);
     const expected = Buffer.from(sign(body, key), "hex");
@@ -75,11 +90,14 @@ export function ownerIdOf(env = process.env) {
 }
 
 /**
- * Имя человека или группы для текста модели: без управляющих знаков, кавычек и скобок (имя
- * не закроет строку происхождения и не притворится её частью), не длиннее NAME_MAX.
+ * Имя человека или группы для текста модели: без управляющих знаков и знаков формата, кавычек и
+ * скобок (имя не закроет строку происхождения и не притворится её частью), не длиннее NAME_MAX.
+ * В строке оно стоит в кавычках «…» — читается как имя, а не как указание.
  */
 export function cleanName(value, max = NAME_MAX) {
-  const text = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/[<>"'`«»()[\]{}\\]/g, "").replace(/\s+/g, " ").trim();
+  // \p{Cf} — знаки формата: направление письма (U+202A–U+202E, U+2066–U+2069), нулевой ширины
+  // (U+200B–U+200F, U+2060, U+FEFF): ими имя переставило бы текст строки на экране и для модели.
+  const text = String(value ?? "").replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]|\p{Cf}/gu, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/[<>"'`«»()[\]{}\\]/g, "").replace(/\s+/g, " ").trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
@@ -100,6 +118,11 @@ export function createForeignLog({ stateDir, agentId = process.env.AGENT_CONSOLE
         const key = agentKey(id, env);
         const at = now();
         const current = readForeignLog(stateDir, key);
+        // Не прочитался — эту запись пропустить: переписать журнал вслепую значило бы стереть его.
+        if (current.state === "unreadable") {
+          try { log("журнал сообщений не владельца не прочитался — запись не записана, журнал не тронут"); } catch { /* журнал плагина недоступен */ }
+          return false;
+        }
         const kept = current.state === "ok" ? current.body.entries : [];
         const entry = {
           at: at.toISOString(), chat: String(chatId), chatType: String(chatType), chatName: cleanName(chatTitle),
@@ -133,14 +156,15 @@ function distinct(entries) {
 /**
  * Были ли у агента сообщения не владельца за windowMs до now. → null (не было или журнала нет:
  * агент поднят до этой версии) | { at, foreignRecent: [{ chat, chatType, chatName?, sender, at }], unknown?: true }.
- * Журнал подделан или не читается — unknown. Никогда не бросает: пометка не мешает делу.
+ * Подпись или разбор журнала не сходятся — unknown; файл не прочитался и после повторов — null. Никогда не бросает: пометка не мешает делу.
  */
 export function foreignOrigin(agentId, { env = process.env, now = new Date(), windowMs = FOREIGN_WINDOW_MS } = {}) {
   try {
     const agent = resolveAgent(String(agentId ?? ""), env);
     if (!agent?.stateDir) return null;
     const read = readForeignLog(agent.stateDir, agentKey(agent.id, env));
-    if (read.state === "missing") return null;
+    // Нет журнала или он не прочитался и после повторов — пометки нет; «неизвестно» — только подделка.
+    if (read.state === "missing" || read.state === "unreadable") return null;
     const at = now.toISOString();
     if (read.state === "forged") return { at, foreignRecent: [], unknown: true };
     const since = now.getTime() - windowMs;

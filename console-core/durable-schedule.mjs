@@ -266,8 +266,7 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
     const run = String(job.LastRunAt ?? "");
     if (run > (lastRuns.get(key) ?? "")) lastRuns.set(key, run);
   }
-  // Пометка хука PreToolUse (schedule-origin.mjs) — по номеру вызова.
-  for (const job of found ?? []) combined.set(String(job.Id), origins.has(String(job.Id)) ? { ...job, Origin: origins.get(String(job.Id)) } : job);
+  for (const job of found ?? []) combined.set(String(job.Id), job);
 
   const merged = [];
   for (const job of combined.values()) {
@@ -276,7 +275,10 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
     if (created !== null && created + expireDays * 86_400_000 < nowMs) continue;
     // Разовое после срабатывания больше не наше дело.
     if (!job.Recurring && lastRun) continue;
-    merged.push({ ...normalizeJob(job), LastRunAt: lastRun });
+    // Пометка хука PreToolUse (schedule-origin.mjs) — по номеру вызова, и сохранённому заданию
+    // тоже: пробуждение могло попасть в копию раньше, чем хук записал пометку.
+    const origin = origins.has(String(job.Id)) ? origins.get(String(job.Id)) : job.Origin;
+    merged.push({ ...normalizeJob({ ...job, Origin: origin }), LastRunAt: lastRun });
   }
 
   const groups = new Map();
@@ -290,8 +292,8 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
     const sorted = [...group].sort((a, b) => (a.CreatedAt < b.CreatedAt ? -1 : a.CreatedAt > b.CreatedAt ? 1 : 0));
     const winner = sorted.at(-1);
     for (const job of sorted) if (job.LastRunAt > winner.LastRunAt) winner.LastRunAt = job.LastRunAt;
-    // Пометка не теряется, когда агент пересоздаёт то же задание без неё: просьба та же.
-    if (!winner.Origin) winner.Origin = sorted.map((job) => job.Origin).filter(Boolean).at(-1) ?? "";
+    // Пометка — самой свежей копии, даже пустая: задание, пересозданное по просьбе владельца
+    // вне окна чужих сообщений, пометку снимает (так же в agent-schedule.ps1).
     unique.push(winner);
   }
   return unique;
