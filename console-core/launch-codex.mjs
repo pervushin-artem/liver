@@ -79,6 +79,8 @@ export function codexBridgeEnv({ agent, project, promptFile, plan, agentDir }, {
     CODEX_TELEGRAM_USAGE_SOURCE: join(home, "usage.json"),
     CODEX_TELEGRAM_PERMISSIONS: plan.permissionsJson,
     CODEX_TELEGRAM_WRITABLE_ROOTS: plan.writableRootsJson,
+    // Группы: адресат, «первый откликнувшийся», сторож петли (docs/ЧАТЫ.md).
+    CODEX_TELEGRAM_CHAT_ROUTING: plan.chatRoutingJson,
   };
 }
 

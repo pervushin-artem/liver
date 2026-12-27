@@ -29,6 +29,9 @@ export function isolationLaunchPlan(agentId, { env = process.env, config = loadC
       ok: true, engine: agent.engine, ...plan,
       permissionsJson: plan.profile ? JSON.stringify(plan.profile) : "",
       writableRootsJson: plan.writableRoots.length ? JSON.stringify(plan.writableRoots) : "",
+      // Адресат в группе и сторож петли (chatRouting реестра, уже в полной форме) — строкой для
+      // CODEX_TELEGRAM_CHAT_ROUTING: оба лаунчера кладут мосту одно и то же.
+      chatRoutingJson: JSON.stringify(agent.chatRouting ?? {}),
     };
   }
   throw new Error(`неизвестный движок агента ${agentId}: ${agent.engine}`);

@@ -20,6 +20,10 @@ const CHAT_HISTORY_TOOL = { name: "TelegramChatHistory" };
 const AGENT_MESSAGE_TOOL = { name: "AgentMessage" };
 const panelTools = [TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL, CHAT_HISTORY_TOOL];
 const computerTools = { has: () => false };
+// Группы (codex-bridge/group-chat.mjs) здесь не участвуют: ход — в личке.
+const isGroupChatId = () => false, chatKeyOfId = String, ownedMessages = { has: () => false };
+const loopGuard = { allowReply: () => ({ ok: true }) };
+function noteGroupReply() {}
 const CHAT_TOOLS = [], PANEL_TIMERS_TOOL = { name: "PanelTimers" };
 const chatLog = {}, inboxDir = "inbox";
 function fetchTelegramFile() {}

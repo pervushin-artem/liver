@@ -164,8 +164,17 @@ export function localMemo({ agentId = "", projectId = "", projectDir = "", outbo
   }, platform);
 }
 
-/** Класс хода для очереди шлюза: личка — первой (PLAN 5.10, вопрос 1). Таймеры и письма — «other». */
-export const turnClassOf = (messageId) => (String(messageId).startsWith("schedule-") ? "other" : "dm");
+/**
+ * Класс хода для очереди шлюза: личка владельца — первой (PLAN 5.10, вопрос 1). Таймеры, письма,
+ * группы и личка других людей — «other». chatKey — ключ чата хода (dm-<id> | grp-<id>), ownerKey —
+ * личка владельца из 2FA; владелец не задан — первой идёт любая личка, как было до групп.
+ */
+export function turnClassOf(messageId, { chatKey = "", ownerKey = "" } = {}) {
+  if (String(messageId).startsWith("schedule-")) return "other";
+  if (!chatKey) return "dm";
+  if (ownerKey) return chatKey === ownerKey ? "dm" : "other";
+  return chatKey.startsWith("dm-") ? "dm" : "other";
+}
 
 /**
  * Сказать шлюзу, чей сейчас ход: POST /liver/v1/turn-class своим ключом. Сбой — не повод не

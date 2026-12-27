@@ -571,11 +571,12 @@ export const KINDS = {
     tokenFrom: () => "",   // токен Codex зашифрован DPAPI; лаунчер передаёт его сам
     ownerReachable: (projection, owner) => projection.allowedUserId === owner,
   },
-  // Агент Codex реестра: access.json в его каталоге — формат плагина Claude, но
-  // мост умеет меньше (только личка, только список допущенных). Спаривание и
-  // группы в этом файле — «нестандартный вид»: мост их не исполнит, а одобрять
+  // Агент реестра под мостом Codex (codex, deepseek, local): access.json в его каталоге —
+  // формат плагина Claude: личка по списку допущенных и группы, как у плагина. Спаривания
+  // у моста нет: оно в этом файле — «нестандартный вид», мост его не исполнит, а одобрять
   // то, что не действует, значило бы одобрять неизвестно что. Нет файла — никого
-  // (у моста нет спаривания), а не дефолт плагина.
+  // (у моста нет спаривания), а не дефолт плагина. Агент старой схемы (вид codex,
+  // agent.json) по-прежнему знает только личку одного человека.
   "codex-registry": {
     labelKey: "guard.kind.codex",
     source: (id, env) => join(codexAgentStateDir(id, env), "access.json"),
@@ -584,7 +585,6 @@ export const KINDS = {
     problems: (raw) => {
       const problems = claudeShapeProblems(raw);
       if (raw && typeof raw === "object" && raw.dmPolicy === "pairing") problems.push(text("guard.shape.codex_pairing"));
-      if (raw?.groups && typeof raw.groups === "object" && Object.keys(raw.groups).length) problems.push(text("guard.shape.codex_groups"));
       return problems;
     },
     apply: applyClaude,

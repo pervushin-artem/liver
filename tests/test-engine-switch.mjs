@@ -64,22 +64,26 @@ function codexAgent(dir) {
   writeFileSync(join(dir, "state", "schedule.json"), JSON.stringify({ version: 1, crons: [{ owner: dir, expression: "0 12 * * 1", timezone: "Europe/Moscow", prompt: "Отчёт за неделю" }, { owner: "panel-timers", expression: "* * * * *", prompt: "не своё" }], wakeups: [], locks: {} }));
 }
 
-test("Claude → Codex: тот же бот, люди и история; сессия Claude отложена, токен не лежит открытым", () => {
-  const s = sandbox({ engine: "claude", defaultModel: "claude-opus-5-5", chatRouting: { mode: "shared" }, browser: true });
+test("Claude → Codex: тот же бот, люди, группы и история; сессия Claude отложена, токен не лежит открытым", () => {
+  const s = sandbox({ engine: "claude", defaultModel: "claude-opus-5-5", chatRouting: { mode: "per-chat", unaddressed: "first-responder" }, browser: true });
   try {
     claudeAgent(s.claudeDir);
+    // Группы у моста Codex есть (docs/ЧАТЫ.md): группа переходит вместе с людьми.
+    access(s.claudeDir, { groups: { "-100": { requireMention: true, allowFrom: [OWNER] } } });
     const result = switchAgentEngine("smm", "codex", { env: s.env, now: new Date(T0), ...s.tokens });
     const agent = loadConfig(join(s.env.AGENT_CONSOLE_HOME, "config.json")).agents[0];
     assert.equal(agent.engine, "codex");
     assert.equal(agent.defaultModel, "gpt-6.2-sol");
     assert.equal(agent.enabled, true);
     assert.equal(agent.purpose, "СММщик");
-    assert.equal(agent.chatRouting, undefined);
+    // Адресат в группе — прежний, а «сессии на чат» у моста Codex пока нет: режим общий.
+    assert.deepEqual([agent.chatRouting.mode, agent.chatRouting.unaddressed], ["shared", "first-responder"]);
     assert.equal(agent.browser, undefined);
     assert.equal(existsSync(s.claudeDir), false);
     assert.equal(readFileSync(join(s.codexDir, "token.test"), "utf8"), TOKEN);
     assert.equal(existsSync(join(s.codexDir, ".env")), false, "токен открытым текстом в каталоге Codex");
     assert.deepEqual(JSON.parse(readFileSync(join(s.codexDir, "access.json"), "utf8")).allowFrom, [OWNER]);
+    assert.deepEqual(JSON.parse(readFileSync(join(s.codexDir, "access.json"), "utf8")).groups, { "-100": { requireMention: true, allowFrom: [OWNER] } });
     assert.match(readFileSync(join(s.codexDir, "state", "chat-log", `${OWNER}.jsonl`), "utf8"), /Сделай пост про турнир/);
     assert.equal(existsSync(join(s.codexDir, "chat-log", `${OWNER}.jsonl`)), false);
     const aside = readdirSync(s.codexDir).find((n) => n.startsWith("previous-claude-"));
@@ -114,15 +118,13 @@ test("Codex → Claude: история из обоих мест одним ар�
   } finally { s.cleanup(); }
 });
 
-test("живой агент, группы для Codex, нет токена, тот же движок — отказ, ничего не тронуто", () => {
+test("живой агент, нет токена, тот же движок — отказ, ничего не тронуто", () => {
   const s = sandbox({ engine: "claude" });
   try {
     claudeAgent(s.claudeDir);
     const before = readFileSync(join(s.env.AGENT_CONSOLE_HOME, "config.json"), "utf8");
     assert.throws(() => switchAgentEngine("smm", "codex", { env: s.env, ...s.tokens, alive: () => true }), (e) => e.key === "registry.engine.alive");
     assert.throws(() => switchAgentEngine("smm", "claude", { env: s.env, ...s.tokens }), (e) => e.key === "registry.engine.same");
-    access(s.claudeDir, { groups: { "-100": { requireMention: true, allowFrom: [] } } });
-    assert.throws(() => switchAgentEngine("smm", "codex", { env: s.env, ...s.tokens }), (e) => e.key === "registry.access.codex_no_groups");
     access(s.claudeDir);
     assert.throws(() => switchAgentEngine("smm", "codex", { env: s.env, ...s.tokens, readToken: () => "" }), (e) => e.key === "registry.engine.no_token");
     assert.throws(() => switchAgentEngine("smm", "codex", { env: s.env, ...s.tokens, model: "Bad Model" }), (e) => e.key === "registry.model.bad_codex");
@@ -185,9 +187,11 @@ test("целиком: письмо новому движку в его очер�
   } finally { s.cleanup(); }
 });
 
-test("запись на новом движке: модель по умолчанию нового, поля Codex — только у Codex", () => {
-  const codex = switchedRecord({ id: "a", engine: "claude", defaultModel: "claude-opus-5-5", chatRouting: {}, browser: false, extra: 1 }, "codex", { codex: { effort: "low" } });
-  assert.deepEqual([codex.engine, codex.defaultModel, codex.effort, codex.extra, "chatRouting" in codex], ["codex", "gpt-6.2-sol", "low", 1, false]);
+test("запись на новом движке: модель по умолчанию нового, поля Codex — только у Codex, chatRouting общий у обоих — остаётся", () => {
+  const routing = { mode: "shared", unaddressed: "first-responder" };
+  const codex = switchedRecord({ id: "a", engine: "claude", defaultModel: "claude-opus-5-5", chatRouting: routing, browser: false, extra: 1 }, "codex", { codex: { effort: "low" } });
+  assert.deepEqual([codex.engine, codex.defaultModel, codex.effort, codex.extra, "browser" in codex], ["codex", "gpt-6.2-sol", "low", 1, false]);
+  assert.deepEqual(codex.chatRouting, routing, "адресат в группе — тот же у обоих движков");
   const claude = switchedRecord({ id: "a", engine: "codex", defaultModel: "gpt-5.6-sol", effort: "high", sandbox: "read-only" }, "claude", { model: "claude-sonnet-5-5" });
   assert.deepEqual([claude.engine, claude.defaultModel, "effort" in claude, "sandbox" in claude], ["claude", "claude-sonnet-5-5", false, false]);
 });

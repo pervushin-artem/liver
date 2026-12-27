@@ -79,10 +79,15 @@ export function normalizeChatRouting(raw) {
   };
 }
 
-/** Строгая проверка правки chatRouting из панели: неверное значение — ошибка, а не тихое умолчание. */
-export function checkChatRouting(raw) {
+/**
+ * Строгая проверка правки chatRouting из панели: неверное значение — ошибка, а не тихое умолчание.
+ * engine — движок агента: «сессию на чат» умеет не каждый (engines.json, perChat), и записать её
+ * агенту, чей мост её не исполнит, значило бы показать режим, которого нет.
+ */
+export function checkChatRouting(raw, engine = DEFAULT_ENGINE) {
   if (!raw || typeof raw !== "object") throw new TextError("registry.routing.not_object");
   if (raw.mode !== undefined && !CHAT_ROUTING_MODES.includes(raw.mode)) throw new TextError("registry.routing.unknown_mode", { mode: raw.mode });
+  if (raw.mode === "per-chat" && !engineOf(engine).perChat) throw new TextError("registry.routing.per_chat_unsupported", { engine: engineOf(engine).label });
   if (raw.unaddressed !== undefined && !UNADDRESSED_MODES.includes(raw.unaddressed)) throw new TextError("registry.routing.unknown_unaddressed", { value: raw.unaddressed });
   for (const [k, [min, max]] of Object.entries(CHAT_LIMITS)) {
     if (raw[k] !== undefined && !(Number.isInteger(raw[k]) && raw[k] >= min && raw[k] <= max)) throw new TextError("registry.routing.int_range", { field: k, min, max });
@@ -136,8 +141,9 @@ function checkCodexFields(fields) {
   }
 }
 
-/** Поля агента Codex в полной форме. У агентов Claude этих полей нет вовсе. */
-function normalizeCodexFields(a) {
+/** Поля агента под мостом Codex в полной форме. У агентов Claude этих полей нет вовсе. */
+function normalizeCodexFields(a, caps) {
+  const routing = normalizeChatRouting(a?.chatRouting);
   return {
     effort: CODEX_EFFORTS.includes(a?.effort) ? a.effort : "high",
     sandbox: CODEX_SANDBOXES.includes(a?.sandbox) ? a.sandbox : "workspace-write",
@@ -147,6 +153,9 @@ function normalizeCodexFields(a) {
     // docs/БЕЗОПАСНОСТЬ.md, «Агенты Codex: песочница»). Без него лаунчер не поднимет агента, которого
     // изолировать нечем, — так же, как лаунчер Claude.
     allowNoIsolation: a?.allowNoIsolation === true,
+    // Адресат в группе и сторож петли — те же, что у агента Claude (docs/ЧАТЫ.md). «Сессию на
+    // чат» мост пока не ведёт: режим у такого движка — всегда общий.
+    chatRouting: caps.perChat ? routing : { ...routing, mode: "shared" },
   };
 }
 
@@ -188,7 +197,7 @@ export function normalizeConfig(raw) {
         defaultModel: text(a?.defaultModel) || (caps ? caps.defaultModel : ""),
         promptFile: text(a?.promptFile) || defaultPromptFile(text(a?.id)),
         enabled: a?.enabled !== false,
-        ...(!caps ? {} : caps.harness === "codex" ? normalizeCodexFields(a) : {
+        ...(!caps ? {} : caps.harness === "codex" ? normalizeCodexFields(a, caps) : {
           chatRouting: normalizeChatRouting(a?.chatRouting),
           // Работа в Chrome владельца через расширение «Claude» (claude --chrome). Выключено
           // по умолчанию: включённый браузер даёт агенту вход во все аккаунты этого Chrome.
@@ -311,7 +320,7 @@ export function addAgent(config, agent) {
   };
   if (engineOf(engine).harness === "codex") {
     checkCodexFields(agent);
-    Object.assign(entry, normalizeCodexFields(agent));
+    Object.assign(entry, normalizeCodexFields(agent, engineOf(engine)));
   }
   return normalizeConfig({ ...config, agents: [...config.agents, entry] });
 }
@@ -342,7 +351,7 @@ export function updateAgent(config, id, changes) {
   if (engineOf(current.engine).harness === "codex") checkCodexFields(allowed);
   if (allowed.chatRouting !== undefined) {
     // Правка частичная: незаданные поля остаются прежними, botLoop сливается по полям.
-    checkChatRouting(allowed.chatRouting);
+    checkChatRouting(allowed.chatRouting, current.engine);
     const prev = normalizeChatRouting(current.chatRouting);
     // Смена режима у живого агента — это другой агент для человека: у режимов разные
     // сессии и разное хранение памяти, разговор не переносится. 06.11.2026 смена «ради

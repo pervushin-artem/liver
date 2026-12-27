@@ -83,7 +83,9 @@ export function switchedRecord(agent, engine, { model, codex = {} } = {}) {
   const defaultModel = String(model ?? "").trim() || defaultModelFor(engine);
   const issue = modelIssue(engine, defaultModel);
   if (issue) throw new TextError(issue.key, issue.params);
-  const drop = engineOfAgent(agent).registryFields;
+  // Поля, которые знают оба движка (chatRouting: адресат в группе, сторож петли), остаются:
+  // их приведёт к виду нового движка normalizeConfig (у моста Codex режим всегда общий).
+  const drop = engineOfAgent(agent).registryFields.filter((key) => !caps.registryFields.includes(key));
   const kept = Object.fromEntries(Object.entries(agent).filter(([key]) => !drop.includes(key)));
   // Поля нового движка, заданные при смене (у Codex — ступень, песочница и т. д.).
   const extra = caps.harness === "codex" ? Object.fromEntries(caps.registryFields.filter((k) => codex[k] !== undefined).map((k) => [k, codex[k]])) : {};

@@ -28,11 +28,16 @@ export function parseQueued(value) {
   return (Array.isArray(value) ? value : []).map(parseItem).filter(Boolean);
 }
 
-/** Запись очереди. Записи прежних версий — без вида чата: тогда мост слушал только личку. */
+/**
+ * Запись очереди. Записи прежних версий — без вида чата и отправителя: тогда мост слушал только
+ * личку, и отправитель — сам чат. В группе отправитель свой: доступ проверяется по нему.
+ */
 export function parseItem(item) {
   if (!item || typeof item.id !== "string" || typeof item.chatId !== "string" || !Array.isArray(item.input)) return null;
   const chatType = CHAT_TYPES.includes(item.chatType) ? item.chatType : "private";
-  return { id: item.id, chatId: item.chatId, chatType, messageId: item.messageId, input: item.input, scheduled: item.scheduled === true };
+  const senderId = typeof item.senderId === "string" && /^\d{1,20}$/.test(item.senderId) ? item.senderId : chatType === "private" ? item.chatId : null;
+  if (!senderId) return null;
+  return { id: item.id, chatId: item.chatId, chatType, senderId, messageId: item.messageId, input: item.input, scheduled: item.scheduled === true };
 }
 
 /**
@@ -40,7 +45,8 @@ export function parseItem(item) {
  * slotOf(item) — ключ слота записи (по умолчанию общий).
  * activeChat(slotKey) — чат идущего хода этого слота или null.
  * canStart() — можно ли начать ещё один ход (предел одновременных ходов); по умолчанию да.
- * allowed(item) — допущен ли отправитель СЕЙЧАС: пока сообщение ждало, доступ могли отозвать.
+ * allowed(item) — допущен ли отправитель item.senderId в чате item.chatId СЕЙЧАС: пока сообщение
+ *   ждало, доступ могли отозвать.
  * run(item) — начать ход или добавить в ход того же чата; false — сейчас нельзя, подождать.
  * report(item, error) — сообщить отправителю об ошибке.
  */
@@ -59,10 +65,10 @@ export function createInputQueue({ getState, save, slotOf = () => SHARED_SLOT, a
       return active !== chatId || queued.some((item) => item.chatId === chatId);
     },
 
-    async add({ chatId, chatType = "private", messageId, input, scheduled = false }) {
+    async add({ chatId, chatType = "private", senderId = chatId, messageId, input, scheduled = false }) {
       const state = getState();
       if (state.queuedInputs.length >= MAX_QUEUED) throw new Error("очередь агента заполнена, сообщение не принято: повторите позже");
-      const item = { id: randomUUID(), chatId, chatType, messageId, input, scheduled };
+      const item = { id: randomUUID(), chatId, chatType, senderId: String(senderId), messageId, input, scheduled };
       state.queuedInputs = [...state.queuedInputs, item];
       try {
         await save();

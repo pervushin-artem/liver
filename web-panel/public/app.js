@@ -635,6 +635,8 @@ function chatSubRows(row) {
 function chatsCard(agent) {
   const routing = agent.chatRouting ?? { mode: "shared", unaddressed: "all" };
   const entry = fleetAgent(agent.key);
+  // Режимы — те, что умеет движок (engines.json): у моста Codex «сессии на чат» пока нет.
+  const perChatCaps = engineCaps(agent.engine)?.perChat === true;
   const form = h("form", { class: "inline", onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -649,14 +651,16 @@ function chatsCard(agent) {
     } catch (error) { toast(error.message, true); }
   } },
   // Подписи — парами: optionSelect ждёт объект подписей, и массив показывал сырые shared/all.
-  h("select", { name: "mode" }, [["shared", t("chat.mode_shared")], ["per-chat", t("chat.mode_per_chat")]].map(([v, label]) => h("option", { value: v, selected: v === (routing.mode ?? "shared") }, label))),
+  perChatCaps
+    ? h("select", { name: "mode" }, [["shared", t("chat.mode_shared")], ["per-chat", t("chat.mode_per_chat")]].map(([v, label]) => h("option", { value: v, selected: v === (routing.mode ?? "shared") }, label)))
+    : h("input", { type: "hidden", name: "mode", value: "shared" }),
   h("select", { name: "unaddressed" }, [["all", t("chat.unaddressed_all")], ["first-responder", t("chat.unaddressed_first")], ["none", t("chat.unaddressed_none")]].map(([v, label]) => h("option", { value: v, selected: v === (routing.unaddressed ?? "all") }, label))),
   h("button", {}, t("common.save")));
   const chats = entry?.chats ?? [];
   return h("div", { class: "card" }, h("h2", {}, t("chat.title")),
     h("p", { class: "hint" }, routing.mode === "per-chat"
       ? t("chat.hint_per_chat")
-      : t("chat.hint_shared")),
+      : perChatCaps ? t("chat.hint_shared") : t("chat.hint_shared_only")),
     form,
     routing.mode === "per-chat" ? (chats.length
       ? h("div", { class: "chat-list" }, chats.map((chat) => h("div", { class: "chat-item" },
@@ -1529,7 +1533,7 @@ async function viewAgent(id) {
     h("h1", {}, agent.purpose), h("p", { class: "lead" }, h("span", { class: "mono" }, agent.id), " · ", kindLabel(agent.engine), h("br"), h("span", { class: "hint" }, `${t("agent.files")} `), h("span", { class: "mono hint path" }, agent.stateDir)),
     // Изоляция, из-за которой агент не стартует, — первое, что нужно человеку: сразу под «Сейчас».
     ...(codex && codexIsolationBlocked(agent) ? [agentLiveBlock(agent.key), codexIsolationCard(agent), settings]
-      : [agentLiveBlock(agent.key), settings, ...(codex ? [codexIsolationCard(agent)] : [chatsCard(agent), browserCard(agent)])]),
+      : [agentLiveBlock(agent.key), settings, ...(codex ? [codexIsolationCard(agent)] : []), ...(engineCaps(agent.engine)?.groups ? [chatsCard(agent)] : []), ...(codex ? [] : [browserCard(agent)])]),
     timersCard(agent), promptForm, tokenForm, accessCard(agent), engineCard, removeCard,
   ];
 }
@@ -1751,6 +1755,8 @@ function accessCard(agent) {
       return;
     }
     card.append(h("label", {}, t("access.groups")));
+    // Режим приватности бота: в группе он видит только упоминания и ответы на свои сообщения.
+    if (agent.bridge?.groupPrivacy && access.groups.length) card.append(h("p", { class: "hint" }, t("access.group.privacy_mode")));
     if (access.groups.length) {
       card.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "chat id"), h("th", {}, t("access.group.mention_only")), h("th", {}, t("access.group.who_commands")), h("th", {}))),
         h("tbody", {}, access.groups.map((g) => h("tr", {},
@@ -1764,7 +1770,8 @@ function accessCard(agent) {
     const groupUsers = h("input", { placeholder: t("access.group.users_placeholder") });
     const mention = h("input", { type: "checkbox", checked: true, style: "width:auto;margin-right:6px" });
     card.append(h("div", { class: "callout", style: "margin-top:14px" }, h("strong", {}, t("access.group.warn_title")),
-      t("access.group.warn_text"),
+      // У моста Codex подтверждений в чате нет: риск группы — просьбы участников, а не «yes <код>».
+      t(caps?.harness === "codex" ? "access.group.warn_text_codex" : "access.group.warn_text"),
       h("ul", {}, h("li", {}, t("access.group.warn_mention")), h("li", {}, t("access.group.warn_trusted")), h("li", {}, t("access.group.warn_dm")))),
     field(t("access.group.new"), groupId), field(t("access.group.who_commands_label"), groupUsers),
     h("div", { class: "field" }, h("label", {}, mention, t("access.group.mention_only_label"))),

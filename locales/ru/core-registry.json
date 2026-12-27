@@ -8,6 +8,7 @@
   "registry.routing.int_range": "{field}: целое от {min} до {max}",
   "registry.routing.group_id": "id группы {id}: отрицательное число",
   "registry.routing.group_unaddressed": "группа {id}: неизвестная настройка unaddressed",
+  "registry.routing.per_chat_unsupported": "у агента {engine} «сессии на чат» пока нет — только общий режим",
   "registry.model.bad_codex": "неверное имя модели Codex {model}",
   "registry.model.unknown": "неизвестная модель {model}",
   "registry.codex.unknown_effort": "неизвестная ступень рассуждения {value}",
@@ -58,7 +59,8 @@
   "registry.access.not_object": "{path}: ожидается объект",
   "registry.access.unknown_dm_policy": "неизвестная политика лички {policy}",
   "registry.access.codex_no_pairing": "у агента Codex нет спаривания: доступ — только список допущенных или закрыто",
-  "registry.access.codex_no_groups": "агент Codex отвечает только в личке — групп у него нет",
+  "registry.access.weak_open_group": "группе {id} нужен список тех, кто может писать агенту: агент на модели этой машины не слушает группу, где писать может любой",
+  "registry.access.engine_no_groups": "у агента {engine} групп нет — он отвечает только в личке",
   "registry.access.note_many_dm": {
     "one": "В личку допущен {count} человек: каждый командует агентом с его полными правами.",
     "few": "В личку допущено {count} человека: каждый командует агентом с его полными правами.",

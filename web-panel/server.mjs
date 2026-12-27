@@ -252,6 +252,8 @@ function codexBridgeState(stateDir, t) {
     const limit = lm?.lastLimit && typeof lm.lastLimit.kind === "string" && /^[a-z_]{1,32}$/.test(lm.lastLimit.kind) ? { kind: lm.lastLimit.kind, at: String(lm.lastLimit.at ?? "") } : null;
     return {
       authFailure: Boolean(raw?.authFailure),
+      // Режим приватности бота (getMe can_read_all_group_messages): в группе видны только упоминания.
+      groupPrivacy: raw?.botPrivacy === true,
       ...(lm ? { local: { ok: lm.ok === true, reason: typeof lm.reason === "string" ? lm.reason : null, lastLimit: limit } } : {}),
       isolation: raw?.isolation && typeof raw.isolation === "object"
         ? {
@@ -384,11 +386,13 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         enabled: agent.enabled,
         tokenSet: caps.tokenStore === "codex-token" ? hasCodexToken(stateDir, { env }) : hasBotToken(stateDir), alive: pluginAlive(stateDir, agent.engine), stateDir,
         access: accessSummary(stateDir, env, agent.id, agent.engine),
+        // Режим чатов и адресат в группе — у движка с группами (у моста Codex режим всегда общий).
+        ...(caps.groups || caps.perChat ? { chatRouting: agent.chatRouting } : {}),
         ...(codex ? {
           effort: agent.effort, sandbox: agent.sandbox, networkAccess: agent.networkAccess,
           approvalPolicy: agent.approvalPolicy, allowNoIsolation: agent.allowNoIsolation,
           bridge: codexBridgeState(stateDir, panelTranslator(env)),
-        } : { chatRouting: agent.chatRouting, browser: agent.browser === true }),
+        } : { browser: agent.browser === true }),
         timers: { total: own.length, active: active.length, next: active[0]?.nextFireAt ?? null,
           failed: own.filter((t) => t.lastResult?.status === "failed").length },
       };

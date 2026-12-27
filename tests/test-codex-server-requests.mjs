@@ -66,6 +66,9 @@ async function complete(items) {
     const console = { log: (line) => logs.push(line), warn: (line) => logs.push(line), error: (line) => logs.push(line) };
     const sendLongText = async (_chat, text) => { sent.push(text); };
     const formatError = String;
+    // Личка: сторож петли групп не мешает (у группы он проверен в test-codex-groups.mjs).
+    const groupReplyAllowed = () => true;
+    const noteGroupReply = () => {};
     ${block("function handleCompletedItem", "function trackTurnFinalization")}
     ${block("function parseCodexResponse", "function matchesCommand")}
     export function run(items) {

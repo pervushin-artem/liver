@@ -8,6 +8,7 @@
   "registry.routing.int_range": "{field}: an integer from {min} to {max}",
   "registry.routing.group_id": "group id {id}: must be a negative number",
   "registry.routing.group_unaddressed": "group {id}: unknown unaddressed setting",
+  "registry.routing.per_chat_unsupported": "a {engine} agent has no \"session per chat\" yet: shared mode only",
   "registry.model.bad_codex": "invalid Codex model name {model}",
   "registry.model.unknown": "unknown model {model}",
   "registry.codex.unknown_effort": "unknown reasoning effort {value}",
@@ -58,7 +59,8 @@
   "registry.access.not_object": "{path}: an object is expected",
   "registry.access.unknown_dm_policy": "unknown direct message policy {policy}",
   "registry.access.codex_no_pairing": "a Codex agent has no pairing: access is either an allowlist or closed",
-  "registry.access.codex_no_groups": "a Codex agent replies only in direct messages: it has no groups",
+  "registry.access.weak_open_group": "group {id} needs a list of who may write to the agent: an agent on this computer's model does not listen to a group where anyone can write",
+  "registry.access.engine_no_groups": "a {engine} agent has no groups: it replies only in direct messages",
   "registry.access.note_many_dm": {
     "one": "{count} person is allowed in direct messages: they command the agent with its full rights.",
     "other": "{count} people are allowed in direct messages: each of them commands the agent with its full rights."

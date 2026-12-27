@@ -24,6 +24,10 @@ import { shouldRetryPhotoAsDocument, telegramReplyMessageId } from ${JSON.string
 const apiBase = "https://telegram.invalid/bot-test";
 const chatLog = { called() {} };
 function formatError(error) { return error instanceof Error ? error.message : String(error); }
+// Куда писать можно — список доступа (assertOutbound моста, вырезан вместе с отправкой).
+let allowedChats = new Set(["chat-1"]);
+const accessGate = { chatAllowed: (id) => allowedChats.has(id) };
+export function setAllowedChats(ids) { allowedChats = new Set(ids); }
 ${cut("async function sendFile", "async function downloadTelegramFile")}
 ${cut("function mimeTypeFor", "async function sendText")}
 export { sendAlbum, sendFile, telegramUpload };
@@ -136,6 +140,16 @@ try {
   globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ ok: false, description: "Bad Request: wrong file" }) });
   try { await upload.sendAlbum("chat-1", [preparedFile, second]); check("отказ альбома — ошибка", false); }
   catch (error) { check("отказ альбома несёт HTTP-статус для решения о фолбэке", error.telegramHttpStatus === 400 && /sendMediaGroup failed/.test(error.message)); }
+
+  console.log("Чат не в списке доступа (группу убрали посреди хода):");
+  seen.length = 0;
+  globalThis.fetch = async (url, options) => { seen.push({ url, options }); return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) }; };
+  upload.setAllowedChats([]);
+  for (const [name, send] of [["файл", () => upload.sendFile("-100", preparedFile, 42)], ["альбом", () => upload.sendAlbum("-100", [preparedFile, second])]]) {
+    try { await send(); check(`${name}: отказ`, false); }
+    catch (error) { check(`${name}: отказ до отправки (EACCES — не «доставка неизвестна»)`, error.code === "EACCES" && /не допущен/.test(error.message), String(error?.message)); }
+  }
+  check("в Telegram ничего не ушло", seen.length === 0);
 } finally {
   globalThis.fetch = originalFetch;
   rmSync(root, { recursive: true, force: true });

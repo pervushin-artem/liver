@@ -187,12 +187,15 @@ test("очередь ограничена, а повреждённые запи�
   const u = unit();
   for (let i = 0; i < MAX_QUEUED; i++) await u.add(i);
   await assert.rejects(u.add("лишнее"), /очередь агента заполнена/);
-  const good = { id: "1", chatId: "A", chatType: "private", messageId: 1, input: [], scheduled: false };
+  const good = { id: "1", chatId: "A", chatType: "private", senderId: "A", messageId: 1, input: [], scheduled: false };
   assert.deepEqual(parseQueued([good, null, 5, {}, { ...good, chatId: 7 }, { ...good, input: "x" }]), [good]);
-  // Записи прежних версий — без вида чата: тогда мост слушал только личку.
-  const { chatType, ...legacy } = good;
+  // Записи прежних версий — без вида чата и отправителя: тогда мост слушал только личку, и
+  // отправитель — сам чат.
+  const { chatType, senderId, ...legacy } = good;
   assert.deepEqual(parseQueued([legacy, { ...good, chatType: "channel" }]), [good, good]);
-  assert.equal(parseItem({ ...good, chatType: "supergroup" }).chatType, "supergroup");
+  // Группа: отправитель свой, по нему проверяется доступ; без него запись не годится.
+  assert.deepEqual([parseItem({ ...good, chatId: "-100", chatType: "supergroup", senderId: "7" }).chatType, parseItem({ ...good, chatId: "-100", chatType: "supergroup", senderId: "7" }).senderId], ["supergroup", "7"]);
+  assert.equal(parseItem({ ...legacy, chatId: "-100", chatType: "supergroup" }), null, "запись группы без отправителя");
   assert.deepEqual([parseQueued(undefined), parseQueued("x"), parseItem(undefined)], [[], [], null]);
 });
 

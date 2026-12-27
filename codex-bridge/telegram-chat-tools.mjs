@@ -74,8 +74,12 @@ export const TELEGRAM_STOP_POLL_TOOL = Object.freeze({
 
 export const CHAT_TOOLS = Object.freeze([TELEGRAM_REACT_TOOL, TELEGRAM_EDIT_TOOL, MAKE_PDF_TOOL, TELEGRAM_POLL_TOOL, TELEGRAM_STOP_POLL_TOOL]);
 
-/** → текст для модели; отказ — исключением. readFile(path) — проверенный снимок { bytes, fileName }. */
-export async function executeChatTool(name, args, { context, threadId, chatLog, telegram, readFile, renderPdf, pdfDir }) {
+/**
+ * → текст для модели; отказ — исключением. readFile(path) — проверенный снимок { bytes, fileName }.
+ * owned(id) — сообщение чата «своё»: адресовано агенту (в группе — не каждое сообщение, как у
+ * роутера Claude). Реакция — только на своё входящее или своё сообщение бота.
+ */
+export async function executeChatTool(name, args, { context, threadId, chatLog, telegram, readFile, renderPdf, pdfDir, owned = () => true }) {
   if (!context?.chatId || !context.threadId || context.threadId !== threadId) throw new Error("нет активного Telegram-хода");
   if (context.suppressDelivery) throw new Error("доставка этого хода остановлена");
   const { chatId } = context;
@@ -96,6 +100,7 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
   const known = Number.isInteger(id) && id > 0 ? chatLog.message(chatId, id) : null;
   if (name === TELEGRAM_REACT_TOOL.name) {
     if (!known && id !== context.replyTo) throw new Error("messageId — не сообщение этого чата");
+    if (id !== context.replyTo && !known?.mine && !owned(id)) throw new Error("messageId — сообщение адресовано не тебе: реагировать можно на адресованные тебе и на свои");
     const emoji = String(args.emoji ?? "").trim();
     await telegram("setMessageReaction", { chat_id: chatId, message_id: id, reaction: emoji ? [{ type: "emoji", emoji }] : [] });
     return emoji ? `реакция ${emoji} стоит на #${id}` : `реакция с #${id} снята`;

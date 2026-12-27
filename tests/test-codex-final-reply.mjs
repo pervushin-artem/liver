@@ -20,5 +20,5 @@ test("агент уже ответил письмом, опросом или п�
 test("мост отмечает письмо агенту панели и не шлёт пустой текст", () => {
   const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
   assert.match(bridge, /reply\.success && args\?\.action === "send" && context\) context\.spoke = true/);
-  assert.match(bridge, /if \(text\) await sendLongText\(context\.chatId, text/);
+  assert.match(bridge, /if \(text\) \{\s*await sendLongText\(context\.chatId, text/);
 });

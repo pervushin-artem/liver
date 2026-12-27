@@ -2,7 +2,8 @@
 
 import { createServer } from "node:http";
 
-export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
+// me — добавка к ответу getMe (например, can_read_all_group_messages: false — режим приватности).
+export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = {}) {
   const updates = [];
   const calls = [];
   const files = new Map();
@@ -77,7 +78,7 @@ export async function startFakeBotApi({ username = "agent_one_bot" } = {}) {
     }
     calls.push({ method, body });
     switch (method) {
-      case "getMe": return ok({ id: 42, is_bot: true, username });
+      case "getMe": return ok({ id: 42, is_bot: true, username, ...me });
       case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": return ok(message(method, body, uploads[0]));
       case "sendMediaGroup":
         if (rejectAlbums) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" })); }

@@ -210,7 +210,7 @@ test("токен Codex шифруется и под PSModulePath от PowerShell
   } finally { s.done(); }
 });
 
-test("доступ Codex: ни спаривания, ни групп — исключением, а не молча записанным правилом", () => {
+test("доступ Codex: спаривания нет — исключением, а не молча записанным правилом; группы — есть, у local только со списком", () => {
   const s = sandbox();
   try {
     const dir = join(s.root, "codex", "alpha-cx");
@@ -218,8 +218,16 @@ test("доступ Codex: ни спаривания, ни групп — иск�
     updateAccess(dir, (a) => withAllowedUser(a, "111"), { engine: "codex" });
     assert.deepEqual(readAccess(dir, { engine: "codex" }), { dmPolicy: "allowlist", allowFrom: ["111"], groups: {}, pending: {} });
     assert.throws(() => updateAccess(dir, (a) => withDmPolicy(a, "pairing"), { engine: "codex" }), /спаривания/);
-    assert.throws(() => updateAccess(dir, (a) => withGroup(a, "-1001"), { engine: "codex" }), /групп/);
     assert.equal(readAccess(dir).dmPolicy, "allowlist", "отказ ничего не записал");
+    updateAccess(dir, (a) => withGroup(a, "-1001", { requireMention: false, allowFrom: [] }), { engine: "codex" });
+    assert.deepEqual(readAccess(dir).groups, { "-1001": { requireMention: false, allowFrom: [] } }, "группа агента Codex — как у Claude");
+    // Модель этой машины (trust weak): группа, где писать может любой, — отказ.
+    const local = join(s.root, "codex", "alpha-local");
+    mkdirSync(local, { recursive: true });
+    updateAccess(local, (a) => withAllowedUser(a, "111"), { engine: "local" });
+    assert.throws(() => updateAccess(local, (a) => withGroup(a, "-1001", { allowFrom: [] }), { engine: "local" }), (error) => error?.key === "registry.access.weak_open_group");
+    updateAccess(local, (a) => withGroup(a, "-1001"), { engine: "local" });
+    assert.deepEqual(readAccess(local).groups["-1001"].allowFrom, ["111"], "со списком допущенных — можно");
     updateAccess(dir, (a) => withDmPolicy(a, "disabled"), { engine: "codex" });
     assert.equal(readAccess(dir).dmPolicy, "disabled");
   } finally { s.done(); }
@@ -369,7 +377,7 @@ async function session(port) {
   };
 }
 
-test("веб-панель: агент Codex заводится, правится, видит доступ без групп и убирается; доступ — только с кодом 2FA", async () => {
+test("веб-панель: агент Codex заводится, правится, видит доступ с группами и убирается; доступ — только с кодом 2FA", async () => {
   const s = sandbox();
   let now = 1_900_000_000_000;
   const { secret } = beginEnrollment(s.env, { now });
@@ -407,7 +415,10 @@ test("веб-панель: агент Codex заводится, правится
     assert.equal((await api.send("PATCH", "/api/agents/alpha-cx", { sandbox: "nope" })).status, 400);
 
     assert.equal((await api.send("PUT", "/api/agents/alpha-cx/access/dm-policy", { policy: "pairing" })).status, 400, "спаривания у Codex нет");
-    assert.equal((await api.send("PUT", "/api/agents/alpha-cx/access/groups/-1001", {})).status, 400, "групп у Codex нет");
+    const group = await api.send("PUT", "/api/agents/alpha-cx/access/groups/-1001", {});
+    assert.equal(group.status, 200, group.text);
+    assert.deepEqual(Object.keys(readAccess(join(s.root, "codex", "alpha-cx")).groups), ["-1001"], "группа у Codex — с кодом 2FA");
+    assert.equal((await api.send("DELETE", "/api/agents/alpha-cx/access/groups/-1001")).status, 200);
     const added = await api.send("POST", "/api/agents/alpha-cx/access/users", { userId: "222" });
     assert.deepEqual(added.json.allowFrom, ["111", "222"]);
     assert.equal(added.json.guard.state, "approved", "правка с кодом — сразу одобрена");
@@ -441,6 +452,12 @@ test("веб-панель: агент Codex заводится, правится
     assert.deepEqual((await api.get("/api/state")).json.agents[0].bridge.isolation.problems, ["a banned path is readable: C:\\x"]);
     writeFileSync(stateJson, JSON.stringify({ isolation }));
     assert.deepEqual((await api.get("/api/state")).json.agents[0].bridge.isolation.problems, ["запрещённый путь читается: C:\\x"]);
+    // Группы: карточка «Чаты» получает chatRouting агента (режим у моста — общий), а режим
+    // приватности бота, замеченный мостом (getMe), — подсказкой у групп.
+    writeFileSync(stateJson, JSON.stringify({ isolation, botPrivacy: true }));
+    const view = (await api.get("/api/state")).json.agents[0];
+    assert.equal(view.bridge.groupPrivacy, true);
+    assert.equal(view.chatRouting.mode, "shared");
     rmSync(stateJson);
     assert.equal((await api.send("DELETE", "/api/agents/alpha-cx")).status, 409);
     rmSync(join(s.root, "codex", "alpha-cx", "state", "bridge.pid"));
@@ -490,9 +507,12 @@ test("сверка доступа: Codex реестра — вид codex-registr
     assert.equal(drift.start, true, "поднимается — но со СТАРЫМ списком");
     assert.deepEqual(readAccess(dir).allowFrom, ["111"], "посторонний убран из файла до запуска моста");
 
-    // Группа в файле агента Codex — «нестандартный вид»: мост её не исполнит, одобрять нечего.
+    // Группа, дописанная в файл в обход панели, — расширение доступа: видна и откатывается так же.
     writeFileSync(join(dir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: ["111"], groups: { "-1001": { requireMention: true, allowFrom: ["111"] } }, pending: {} }));
-    assert.match(accessStatus("codex-registry", "alpha-cx", { env: s.env }).changes.join(), /группы у агента Codex не действуют/);
+    assert.match(accessStatus("codex-registry", "alpha-cx", { env: s.env }).changes.join(), /groups: «» → «\{"-1001"/);
+    const groupDrift = await enforceAtLaunch("codex-registry", "alpha-cx", { env: s.env, fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }) });
+    assert.equal(groupDrift.state, "drift");
+    assert.deepEqual(readAccess(dir).groups, {}, "группа убрана из файла до запуска моста");
   } finally { s.done(); }
 });
 

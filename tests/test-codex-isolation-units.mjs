@@ -21,7 +21,7 @@ function tempDir(prefix) {
   return { dir, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test("доступ: access.json перечитывается при изменении, лишь личка и лишь допущенные", () => {
+test("доступ: access.json перечитывается при изменении; без групп в нём — лишь личка и лишь допущенные", () => {
   const t = tempDir("ac-access-");
   try {
     const file = join(t.dir, "access.json");
@@ -30,7 +30,7 @@ test("доступ: access.json перечитывается при измене
     assert.equal(gate.allows("111", "private"), true);
     assert.equal(gate.allows("222", "private"), true);
     assert.equal(gate.allows("333", "private"), false, "посторонний");
-    assert.equal(gate.allows("111", "group"), false, "группа — никогда");
+    assert.equal(gate.allows("111", "group", "-100"), false, "группы нет в списке — не слышна");
     assert.equal(gate.allows("111", "supergroup"), false);
     assert.equal(gate.primaryUserId(), "111");
 
@@ -173,7 +173,8 @@ test("мост: изоляция проверяется до первого хо
   assert.ok(at("await checkIsolationOrStop()") < at("await initializeCodexThread("), "до создания thread");
   assert.ok(at("await checkIsolationOrStop()") < at('telegram("getUpdates"'), "до приёма сообщений");
   const handle = source.slice(source.indexOf("async function handleUpdate"), source.indexOf("async function submitToCodex"));
-  assert.match(handle, /if \(!accessGate\.allows\(senderId, message\.chat\.type\)\)/);
+  // Личка и группы — одно правило плагина (gateMessage): список, «только по упоминанию».
+  assert.match(handle, /if \(accessGate\.gate\(message, botUsername\) !== "deliver"\)/);
 });
 
 test("ступени рассуждения: ядро и мост — один список", async () => {

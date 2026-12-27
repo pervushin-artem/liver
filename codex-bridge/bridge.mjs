@@ -23,6 +23,10 @@ import { attachLogFile } from "./bridge-log.mjs";
 import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
 import { mirrorUsage } from "./usage-mirror.mjs";
 import { createAccessGate } from "./telegram-access.mjs";
+import { GROUP_RULES, SLIM_GROUP_RULES, chatHeaderLine, chatKeyOfId, contextBlock, contextLine, createContextBuffer, createLoopStore, createOwnedMessages, isGroupChatId } from "./group-chat.mjs";
+import { createGroupAddressing } from "../console-core/group-addressing.mjs";
+import { createLoopGuard } from "../claude-router/loop-guard.mjs";
+import { normalizeChatRouting } from "../console-core/config.mjs";
 import { appServerPermissionArgs, checkIsolation, issueText, parsePermissions, PERMISSION_PROFILE_ID, PROJECT_READONLY_DIRS } from "./sandbox-profile.mjs";
 import { PANEL_SERVER } from "./panel-tools.mjs";
 import { snapshotAgentFile } from "./agent-send-file.mjs";
@@ -74,7 +78,15 @@ const accessGate = createAccessGate({
   fallbackUserId: process.env.TELEGRAM_ALLOWED_USER_ID?.trim() ?? "",
   log: (message) => console.warn(`[access] ${message}`),
   staticMode: accessStatic,
+  // Слабая модель (engines.json, trust weak): группа, где писать может любой, ей не достаётся.
+  openGroups: engineOf(process.env.CODEX_TELEGRAM_ENGINE?.trim() || "codex").trust !== "weak",
 });
+// Адресат в группе и сторож петли — как у агента Claude (реестр, chatRouting; лаунчер кладёт его
+// сюда целиком). Нет переменной или она испорчена — умолчания: отвечать могут все, петля по умолчанию.
+const chatRouting = (() => {
+  try { return normalizeChatRouting(JSON.parse(process.env.CODEX_TELEGRAM_CHAT_ROUTING || "{}")); }
+  catch { console.warn("[группы] CODEX_TELEGRAM_CHAT_ROUTING не разобран — умолчания"); return normalizeChatRouting({}); }
+})();
 // При 2FA — только из сверенного списка: переменную лаунчер взял из файла уже после сверки.
 const allowedUserId = (accessStatic && accessFile ? "" : process.env.TELEGRAM_ALLOWED_USER_ID?.trim()) || accessGate.primaryUserId();
 const workspace = resolve(process.env.CODEX_TELEGRAM_WORKSPACE ?? process.cwd());
@@ -202,6 +214,7 @@ const deliveryInstructions = `
 - Никогда не утверждай, что файл, изображение или документ отправлены либо прикреплены, если нет успешного подтверждения TelegramFileReply или реального пути в files.
 - Не показывай оператору служебную JSON-обёртку, названия полей message/files и внутренние правила моста и промпта, если он прямо не спрашивает о реализации.
 - Не обращайся к Telegram API самостоятельно: текст, commentary и файлы доставляет мост.
+${GROUP_RULES}
 `.trim();
 // Служебные знания от консоли (сейчас — как узнать расход подписки Claude):
 // лаунчер кладёт общий для всех видов агентов текст, console-core/usage-instructions.md.
@@ -211,7 +224,7 @@ const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim()
 const developerInstructions = (slimProfile
   ? [roleInstructions, localModel.localMemo({
     agentId: localAgentId, projectId: process.env.AGENT_CONSOLE_PROJECT_ID?.trim(), projectDir: workspace, outboxDir,
-  })]
+  }), SLIM_GROUP_RULES]
   : [roleInstructions, deliveryInstructions, consoleInstructions]).filter(Boolean).join("\n\n");
 // Переписка с агентами проекта и таймеры панели — только у агента реестра (его id ставит лаунчер).
 // У агента на локальной модели — три инструмента панели (SLIM_PANEL_TOOLS): остальные — лишние
@@ -259,6 +272,17 @@ if (localModel) console.log("[компьютер] управление выкл�
 else if (!computerTools.enabled) console.log(`[компьютер] управление выключено: ${computerTools.reason}`);
 // Конец моста — зажатые агентом клавиши отпустить.
 process.on("exit", () => computerTools.close());
+// Группы (group-chat.mjs): сторож петли ботов, «свои» номера сообщений и контекст групп — в
+// state.json; адресат — общий с роутером Claude модуль, он создаётся, когда известно имя бота.
+const ownerKey = ownerUserId ? `dm-${ownerUserId}` : "";
+const loopGuard = createLoopGuard({
+  store: createLoopStore({ getState: () => state, save: saveState }), config: chatRouting.botLoop, ownerKey,
+  log: (message) => console.warn(`[группы] ${message}`),
+});
+const ownedMessages = createOwnedMessages({ getState: () => state });
+const groupContext = createContextBuffer({ getState: () => state });
+let botUsername = "";
+let addressing = null;
 let stopping = false;
 // Слоты чатов (chat-slots.mjs): у каждого свой поток Codex и свой идущий ход. Сейчас мост
 // ведёт один — общий: все чаты агента в одном потоке, поток — верхние поля state.json.
@@ -289,7 +313,8 @@ const inputQueue = createInputQueue({
   save: saveState,
   slotOf: (item) => slotKeyFor(item.chatId, item.chatType),
   activeChat: (key) => slots.get(key)?.activeTurn?.chatId ?? null,
-  allowed: (item) => accessGate.allows(item.chatId, item.chatType),
+  // Отправитель — свой у сообщения группы; у записи лички прежних версий — сам чат.
+  allowed: (item) => accessGate.allows(item.senderId, item.chatType, item.chatId),
   // Нажали «Остановить»: новых ходов не начинаем, очередь дождётся следующего запуска.
   run: (item) => (shutdownMode === "interrupt" ? false : submitToCodex(slots.ensure(slotKeyFor(item.chatId, item.chatType)), item.chatId, item.messageId, item.input)),
   report: (item, error) => reportSubmitFailure(item.chatId, item.messageId, error),
@@ -331,6 +356,14 @@ async function main() {
   }
 
   const me = await telegram("getMe");
+  botUsername = me.result.username ?? "";
+  // Адресат в группе — тот же модуль, что у роутера чатов Claude: свои имена — имя бота в
+  // Telegram и имя агента в панели; имена других ботов узнаются из их сообщений.
+  addressing = createGroupAddressing({
+    botUsername, names: [me.result.first_name, agentName], continuationMinutes: chatRouting.continuationMinutes,
+    consoleHome: consoleHome(), agentId: localAgentId || scheduleOwner, loop: loopGuard,
+  });
+  await noteGroupPrivacy(me.result);
   await reportInterruptedDispatches();
   await reportInterruptedScheduleDispatches();
   await reportInterruptedFinalizations();
@@ -369,6 +402,22 @@ async function main() {
   } else {
     if (scheduleTimer) clearInterval(scheduleTimer);
     await unlink(pidFile).catch(() => {});
+  }
+}
+
+/**
+ * Режим приватности бота (BotFather, /setprivacy): включён — в группе бот получает только команды,
+ * упоминания и ответы на свои сообщения, а адресат «по имени» и контекст ему недоступны. Мост
+ * пишет это в журнал и в state.json (botPrivacy) — панель показывает подсказку у групп.
+ */
+async function noteGroupPrivacy(me) {
+  const privacy = me?.can_read_all_group_messages === false;
+  if (privacy && accessGate.groupIds().length) {
+    console.warn("[группы] у бота включён режим приватности: в группе он видит только упоминания, ответы на свои сообщения и команды. Чтобы видеть всё (контекст, обращение по имени), выключите его у @BotFather: /setprivacy → Disable, затем удалите бота из группы и добавьте снова.");
+  }
+  if (state.botPrivacy !== privacy) {
+    state.botPrivacy = privacy;
+    await saveState().catch(() => {});
   }
 }
 
@@ -874,7 +923,7 @@ async function handleUpdate(update) {
   if (update.edited_message) { chatLog.edited(update.edited_message); return; }
   if (update.message_reaction) {
     const { user, chat } = update.message_reaction;
-    if (user && accessGate.allows(String(user.id), chat?.type)) chatLog.reacted(update.message_reaction);
+    if (user && accessGate.allows(String(user.id), chat?.type, String(chat?.id ?? ""))) chatLog.reacted(update.message_reaction);
     return;
   }
   const message = update.message;
@@ -882,15 +931,27 @@ async function handleUpdate(update) {
 
   const chatId = String(message.chat.id);
   const senderId = String(message.from.id);
-  if (!accessGate.allows(senderId, message.chat.type)) {
+  const chatType = message.chat.type ?? "private";
+  const group = chatType === "group" || chatType === "supergroup";
+  // Правило плагина Claude (gateMessage): личка — по списку, группа — по своей записи groups.
+  if (accessGate.gate(message, botUsername) !== "deliver") {
     console.warn(`Заблокирован Telegram sender ${senderId} в chat ${chatId}`);
     return;
   }
   const reactions = chatLog.received(message);
-  await computerTools.ownerMessage?.();
+  if (!group) await computerTools.ownerMessage?.();
 
   const text = (message.text ?? message.caption ?? "").trim();
-  const chatType = message.chat.type ?? "private";
+  // /status, /new и /help — только в личке, как у роутера чатов: /new в группе начал бы заново
+  // общий разговор агента по слову любого её участника.
+  if (group) {
+    if (/^\/(status|new|help|start)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
+      console.log(`[группы] команда ${text.split(/\s/)[0]} в группе ${chatId} — только в личке, пропущена`);
+      return;
+    }
+    await handleGroupMessage(message, reactions);
+    return;
+  }
   const slot = slots.ensure(slotKeyFor(chatId, chatType));
   if (matchesCommand(text, "/status")) {
     await sendText(
@@ -963,7 +1024,13 @@ async function handleUpdate(update) {
   // Кто пишет — первой строкой: правила «только владельцу» без этого не работают.
   const sender = senderLine(message, ownerUserId);
   if (sender) input.unshift(textInput(sender));
+  ownedMessages.add(chatId, message.message_id);
+  await submitInput(message, input, { chatType, senderId });
+}
 
+/** Передать готовый ввод агенту по цепочке: сообщения одного моста — по одному. */
+async function submitInput(message, input, { chatType, senderId }) {
+  const chatId = String(message.chat.id);
   const preview = input
     .filter((entry) => entry.type === "text")
     .map((entry) => entry.text)
@@ -973,9 +1040,47 @@ async function handleUpdate(update) {
   console.log(`\n[Telegram → Codex] #${message.message_id}: ${preview || "[вложение]"}`);
 
   submitChain = submitChain
-    .then(() => acceptInput(chatId, message.message_id, input, { chatType }))
+    .then(() => acceptInput(chatId, message.message_id, input, { chatType, senderId }))
     .catch((error) => reportSubmitFailure(chatId, message.message_id, error));
   await submitChain;
+}
+
+/**
+ * Сообщение группы (docs/ЧАТЫ.md, «Группы»). Кому оно адресовано, решает общий с роутером Claude
+ * модуль (group-addressing.mjs): адресованное агенту или всем — ход, остальное — контекст: хода не
+ * начинает и уходит агенту вместе со следующим адресованным ему, в порядке прихода.
+ */
+async function handleGroupMessage(message, reactions) {
+  const chatId = String(message.chat.id);
+  const senderId = String(message.from.id);
+  const chatType = message.chat.type;
+  const key = chatKeyOfId(chatId);
+  const fromBot = message.from.is_bot === true;
+  // Кнопки «Продолжить» у общего режима нет (статуса чатов у моста пока нет): паузу петли ботов
+  // снимает человек, написавший в эту группу, — переписка ботов без человека кончилась.
+  if (!fromBot && loopGuard.paused(key)) loopGuard.resume(key);
+  const unaddressed = chatRouting.groups?.[chatId]?.unaddressed ?? chatRouting.unaddressed ?? "all";
+  const { addr, answerable } = addressing.address(key, message, { mentionPatterns: accessGate.mentionPatterns(), unaddressed });
+  if (!answerable) {
+    const described = describeMessage(message);
+    groupContext.add(chatId, contextLine(message, addr.header, described?.text ?? messageText(message)));
+    await saveState().catch((error) => console.warn(`[группы] контекст не записан: ${formatError(error)}`));
+    console.log(`[группы] ${key}: #${message.message_id} — только контекст (${addr.reason})`);
+    return;
+  }
+  void telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+  const input = await buildCodexInput(message);
+  if (!input.length) return;
+  if (reactions) input.push(textInput(`Реакции с прошлого сообщения: ${reactions}`));
+  // Порядок: контекст до сообщения, строка отправителя, строка чата, само сообщение.
+  const header = chatHeaderLine(message.chat, addr.header);
+  if (header) input.unshift(textInput(header));
+  const sender = senderLine(message, ownerUserId);
+  if (sender) input.unshift(textInput(sender));
+  const context = contextBlock(groupContext.take(chatId));
+  if (context) input.unshift(textInput(context));
+  ownedMessages.add(chatId, message.message_id);
+  await submitInput(message, input, { chatType, senderId });
 }
 
 async function reportSubmitFailure(chatId, messageId, error) {
@@ -987,13 +1092,14 @@ async function reportSubmitFailure(chatId, messageId, error) {
 }
 
 /** Передать сообщение агенту сейчас или поставить в очередь (input-queue.mjs). */
-async function acceptInput(chatId, messageId, input, { scheduled = false, chatType = "private" } = {}) {
+async function acceptInput(chatId, messageId, input, { scheduled = false, chatType = "private", senderId = chatId } = {}) {
   const slot = slots.ensure(slotKeyFor(chatId, chatType));
   if (!inputQueue.mustWait(chatId, slot.key) && (await submitToCodex(slot, chatId, messageId, input)) !== false) return;
   const foreign = slot.activeTurn !== null && slot.activeTurn.chatId !== chatId;
-  await inputQueue.add({ chatId, chatType, messageId, input, scheduled });
+  await inputQueue.add({ chatId, chatType, senderId, messageId, input, scheduled });
   console.log(`[очередь] Сообщение #${messageId} ждёт своего хода`);
-  if (foreign && !scheduled) {
+  // В группе — без служебного «занят»: группе он шум, ответ придёт своим ходом.
+  if (foreign && !scheduled && chatType === "private") {
     await sendText(chatId, say("codex.busy_other_chat"), messageId).catch(() => {});
   }
   pumpInputs();
@@ -1035,7 +1141,7 @@ async function submitToCodex(slot, chatId, messageId, input) {
     let prepared = false;
     try {
       await ensureLocalBackend();
-      const cls = localModel.turnClassOf(messageId);
+      const cls = localModel.turnClassOf(messageId, { chatKey: chatKeyOfId(chatId) ?? "", ownerKey });
       if (!(await localModel.postTurnClass({ port: local.port, key: local.key, cls }))) console.warn(`[модель] класс хода (${cls}) шлюзу не передан`);
       prepared = true;
     } finally {
@@ -1259,9 +1365,10 @@ function handleCompletedItem(item, activeTurn) {
       if (!commentary.message) return;
       // Предел сообщений хода (local): одно место остаётся финальному ответу.
       if (activeTurn.limits && !activeTurn.limits.mayMessage()) { console.warn(`[пределы] промежуточное сообщение не отправлено: ${commentary.message.slice(0, 120)}`); return; }
+      if (!groupReplyAllowed(activeTurn.chatId)) return;
       console.log(`[Codex → Telegram] ${commentary.message}`);
       activeTurn.spoke = true;
-      void sendLongText(activeTurn.chatId, commentary.message).catch((error) => {
+      void sendLongText(activeTurn.chatId, commentary.message).then(() => noteGroupReply(activeTurn.chatId)).catch((error) => {
         console.error(`[commentary] ${formatError(error)}`);
       });
     } else {
@@ -1366,7 +1473,9 @@ async function finalizeTurn(context, turn) {
     context.uncertainDeliveryFiles,
     context.id,
   );
-  const fallback = response.message ? null : finalFallbackKey({
+  // В группе промолчать — нормально: пустой ответ без файлов не отправляет ничего (ни заглушки).
+  const group = isGroupChatId(context.chatId);
+  const fallback = response.message || group ? null : finalFallbackKey({
     sent: delivery.sent,
     skipped: delivery.errors.length ? 0 : delivery.skipped,
     midTurnDeliveries: hadMidTurnDeliveries,
@@ -1381,7 +1490,11 @@ async function finalizeTurn(context, turn) {
     warning = say("codex.final.not_attached");
   }
 
-  if (text) await sendLongText(context.chatId, text, context.replyTo, { format: response.message ? response.format : "text" });
+  if (text && !groupReplyAllowed(context.chatId)) text = "";
+  if (text) {
+    await sendLongText(context.chatId, text, context.replyTo, { format: response.message ? response.format : "text" });
+    noteGroupReply(context.chatId);
+  }
   if (warning) await sendLongText(context.chatId, warning);
   console.log(
     `[Telegram] Ответ отправлен${delivery.sent ? `; новых файлов: ${delivery.sent}` : ""}${delivery.skipped ? `; уже доставлено: ${delivery.skipped}` : ""}.`,
@@ -1410,7 +1523,9 @@ async function buildCodexInput(message) {
   if (forwarded) entries.push(textInput(`Это пересланное сообщение. Автор оригинала: ${forwarded}.`));
   const reply = message.reply_to_message;
   if (reply) {
-    const who = reply.from?.is_bot ? "твоё сообщение" : "сообщение человека";
+    // В группе ботов несколько: «твоё» — только сообщение своего бота.
+    const own = reply.from?.is_bot && (!botUsername || String(reply.from.username ?? "").toLowerCase() === botUsername.toLowerCase());
+    const who = own ? "твоё сообщение" : reply.from?.is_bot ? `сообщение бота @${String(reply.from.username ?? reply.from.id).replace(/[^A-Za-z0-9_]/g, "")}` : "сообщение человека";
     entries.push(textInput(`Это ответ на ${who} #${reply.message_id}: ${replySummary(reply, 400) || "(без текста)"}`));
     if (Array.isArray(reply.photo) && reply.photo.length) {
       try {
@@ -1600,6 +1715,7 @@ async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocum
 /** Альбом: sendMediaGroup, файлы — частями multipart (attach://pN), подпись у первой картинки. */
 async function sendAlbum(chatId, preparedFiles, replyTo, caption = null) {
   if (!Array.isArray(preparedFiles) || preparedFiles.length < 2) throw new Error("в альбоме минимум две картинки");
+  assertOutbound(chatId);
   const form = new FormData();
   form.append("chat_id", chatId);
   const replyMessageId = telegramReplyMessageId(replyTo);
@@ -1635,6 +1751,7 @@ async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, 
   ) {
     throw new Error("исходящий файл не подготовлен как неизменяемый snapshot");
   }
+  assertOutbound(chatId);
   const form = new FormData();
   form.append("chat_id", chatId);
   const replyMessageId = telegramReplyMessageId(replyTo);
@@ -1866,6 +1983,12 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
       if (verdict?.refuse) return { success: false, text: translator("ru")("codex.local.tool.repeat") };
       if (name === TELEGRAM_FILE_REPLY_TOOL.name && !context.limits.mayMessage()) return { success: false, text: translator("ru")("codex.local.tool.messages") };
     }
+    // В группе каждое сообщение агента — в пределах сторожа петли, как ответ роутера Claude.
+    const groupSend = context && isGroupChatId(context.chatId) && [TELEGRAM_FILE_REPLY_TOOL.name, TELEGRAM_ALBUM_REPLY_TOOL.name, "TelegramPoll"].includes(name);
+    if (groupSend) {
+      const verdict = loopGuard.allowReply(chatKeyOfId(context.chatId));
+      if (!verdict.ok) return { success: false, text: verdict.reason };
+    }
     if (name === TELEGRAM_FILE_REPLY_TOOL.name) {
       const ack = await executeTelegramFileReply({
         params,
@@ -1878,6 +2001,7 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
         receiptStore: telegramReceiptStore,
       });
       console.log(`[TelegramFileReply] ${basename(ack.filePath)} подтверждён сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`);
+      noteGroupReply(context.chatId);
       return { success: true, text: withReceipt(ack, context.chatId, [ack.telegramMessageId]) };
     }
     if (name === TELEGRAM_ALBUM_REPLY_TOOL.name) {
@@ -1890,6 +2014,7 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
         receiptStore: telegramReceiptStore,
       });
       console.log(`[TelegramAlbumReply] ${ack.filePaths.length} картинок подтверждены сообщением #${ack.telegramMessageId}${ack.replayed ? " (повтор подавлен)" : ""}`);
+      noteGroupReply(context.chatId);
       return { success: true, text: withReceipt(ack, context.chatId, ack.telegramMessageIds ?? [ack.telegramMessageId]) };
     }
     if (name === CHAT_HISTORY_TOOL.name) {
@@ -1899,8 +2024,11 @@ async function runPanelTool(name, args, { threadId: callThread } = {}) {
       const text = await executeChatTool(name, params.arguments, {
         context, threadId: callThread, chatLog, telegram, renderPdf, pdfDir: imagesDir,
         readFile: (requestedPath) => validateOutboundFile(requestedPath, null),
+        // В группе «своё» — только адресованное агенту; в личке адресовано ему всё.
+        owned: (id) => !isGroupChatId(context?.chatId) || ownedMessages.has(context.chatId, id),
       });
       if (context) context.spoke = true;
+      if (groupSend) noteGroupReply(context.chatId);
       return { success: true, text };
     }
     if (computerTools.has(name)) {
@@ -1980,6 +2108,30 @@ function mimeTypeFor(filePath) {
   }[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 }
 
+/**
+ * Писать можно только туда, откуда входящее было бы пропущено (chatAllowed плагина и роутера):
+ * личка допущенного или допущенная группа. Отозвали доступ посреди хода — ответ туда не уходит.
+ * Единственная проверка для всего исходящего: текст, файлы, альбомы, инструменты чата.
+ */
+function assertOutbound(chatId) {
+  if (chatId === undefined || chatId === null || chatId === "") return;
+  // EACCES — отказ до отправки, а не обрыв: квитанция доставки не станет «неопределённой».
+  if (!accessGate.chatAllowed(String(chatId))) throw Object.assign(new Error(`чат ${chatId} не допущен (access.json): писать туда мост не станет`), { code: "EACCES" });
+}
+
+/** Сообщение агента в группу — в пределах сторожа петли (replyBurst, replyPer10Min). */
+function groupReplyAllowed(chatId) {
+  if (!isGroupChatId(chatId)) return true;
+  const verdict = loopGuard.allowReply(chatKeyOfId(chatId));
+  if (!verdict.ok) console.warn(`[группы] ${chatId}: ответ не отправлен — ${verdict.reason}`);
+  return verdict.ok;
+}
+
+/** Свой бот ответил в группе: короткий ответ человека следом — продолжение разговора с ним. */
+function noteGroupReply(chatId) {
+  if (isGroupChatId(chatId)) addressing?.noteOwnReply(chatKeyOfId(chatId));
+}
+
 async function sendText(chatId, text, replyTo, { format = "text" } = {}) {
   const payload = { chat_id: chatId, text };
   const replyMessageId = telegramReplyMessageId(replyTo);
@@ -2036,6 +2188,7 @@ async function fetchWithRetry(url, options) {
 }
 
 async function telegram(method, payload = {}) {
+  assertOutbound(payload.chat_id);
   const response = await fetchWithRetry(`${apiBase}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -2080,6 +2233,11 @@ async function loadState() {
         : [],
       queuedInputs: parseQueued(parsed.queuedInputs),
       startingInput: parseItem(parsed.startingInput),
+      // Группы (group-chat.mjs): сторож петли, «свои» номера сообщений, контекст до ответа агента.
+      groupLoops: plainObject(parsed.groupLoops),
+      ownedMessages: plainObject(parsed.ownedMessages),
+      groupContext: plainObject(parsed.groupContext),
+      botPrivacy: parsed.botPrivacy === true,
     };
   } catch (error) {
     if (error?.code !== "ENOENT") console.warn(`State reset: ${formatError(error)}`);
@@ -2101,8 +2259,17 @@ async function loadState() {
       pendingScheduleDispatchIds: [],
       queuedInputs: [],
       startingInput: null,
+      groupLoops: {},
+      ownedMessages: {},
+      groupContext: {},
+      botPrivacy: false,
     };
   }
+}
+
+/** Объект из state.json или пустой: массив и прочее — не он. */
+function plainObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
 // На Windows переименование поверх файла, который кто-то держит открытым на

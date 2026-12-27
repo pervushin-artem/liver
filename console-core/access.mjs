@@ -108,7 +108,15 @@ export function checkAccessForEngine(engine, access) {
   if (!caps.pairing && !caps.dmPolicies.includes(access.dmPolicy)) {
     throw new TextError("registry.access.codex_no_pairing");
   }
-  if (!caps.groups && Object.keys(access.groups ?? {}).length) throw new TextError("registry.access.codex_no_groups");
+  // Таблица движков: групп у движка может не быть — отказ общим ключом, а не молча записанное.
+  if (!caps.groups && Object.keys(access.groups ?? {}).length) throw new TextError("registry.access.engine_no_groups", { engine: caps.label });
+  // Слабая модель (local): в группе, где писать может любой участник, её уговорит кто угодно.
+  // Группа — только со списком тех, кто может ей писать (мост тоже не слушает открытую).
+  if (caps.trust === "weak") {
+    for (const [id, group] of Object.entries(access.groups ?? {})) {
+      if (!Array.isArray(group?.allowFrom) || group.allowFrom.length === 0) throw new TextError("registry.access.weak_open_group", { id });
+    }
+  }
 }
 
 /** Прочитать — преобразовать — записать атомарно. */

@@ -185,9 +185,13 @@ $bridgeEnv = [ordered]@{
     CODEX_TELEGRAM_USAGE_SOURCE      = (Join-Path (Get-AgentConsoleHome) 'usage.json')
     CODEX_TELEGRAM_PERMISSIONS       = ''
     CODEX_TELEGRAM_WRITABLE_ROOTS    = ''
+    # Группы: адресат, «первый откликнувшийся», сторож петли (docs/ЧАТЫ.md). Строку собирает
+    # ядро (план запуска): ConvertTo-Json в PowerShell 5.1 искажает вложенные объекты.
+    CODEX_TELEGRAM_CHAT_ROUTING      = ''
 }
 $bridgeEnv.CODEX_TELEGRAM_PERMISSIONS = [string]$plan.permissionsJson
 $bridgeEnv.CODEX_TELEGRAM_WRITABLE_ROOTS = [string]$plan.writableRootsJson
+$bridgeEnv.CODEX_TELEGRAM_CHAT_ROUTING = [string]$plan.chatRoutingJson
 
 if ($DryRun) {
     [pscustomobject]@{

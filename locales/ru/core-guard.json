@@ -30,7 +30,6 @@
   "guard.shape.chat_key": "неизвестный ключ чата {chat}",
   "guard.shape.chat_profile": "чат {chat}: неизвестный профиль",
   "guard.shape.codex_pairing": "спаривание у агента Codex не действует",
-  "guard.shape.codex_groups": "группы у агента Codex не действуют",
   "guard.kind.claude": "Claude",
   "guard.kind.codex": "Codex",
   "guard.kind.claude_chats": "Claude, профили чатов",

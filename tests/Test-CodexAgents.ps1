@@ -169,6 +169,9 @@ try {
     Assert-Equal 'папка данных — в writableRoots' $dry.Env.CODEX_TELEGRAM_WRITABLE_ROOTS (ConvertTo-Json -InputObject @($dataA) -Compress)
     Assert-True 'журнал — launch.log каталога агента' ($dry.Env.CODEX_TELEGRAM_LOG_FILE -eq (Join-Path (Get-CodexAgentStateDir 'alpha-cx') 'launch.log'))
     Assert-True 'мост — из этого репозитория' ($dry.BridgeDir -eq (Join-Path $repoRoot 'codex-bridge'))
+    # Группы: адресат и сторож петли — chatRouting реестра в полной форме (ядро, план запуска).
+    $routing = $dry.Env.CODEX_TELEGRAM_CHAT_ROUTING | ConvertFrom-Json
+    Assert-Equal 'мост получает chatRouting реестра: режим общий, адресат по умолчанию' "$($routing.mode)|$($routing.unaddressed)|$($routing.botLoop.maxConsecutive)" 'shared|all|6'
 
     # То же окружение собирает лаунчер для Linux и macOS (console-core\launch-codex.mjs).
     $nodeEnv = (& node (Join-Path $repoRoot 'tests\fixtures\codex-launch-dump.mjs') 'alpha-cx') | ConvertFrom-Json

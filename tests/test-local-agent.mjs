@@ -107,7 +107,8 @@ test("таблица: local — под мостом Codex, урезанный, �
   assert.equal(local.toolProfile, "slim");
   assert.equal(local.trust, "weak");
   assert.equal(local.modelSource, "installed");
-  assert.deepEqual([local.perChat, local.groups, local.pairing, local.webSearch, local.imageGen, local.needsLogin], [false, false, false, false, false, false]);
+  // Группы — да, но только со списком допущенных (trust weak: access.mjs, telegram-access.mjs openGroups).
+  assert.deepEqual([local.perChat, local.groups, local.pairing, local.webSearch, local.imageGen, local.needsLogin], [false, true, false, false, false, false]);
   assert.equal(local.maxConcurrency, 1);
   assert.deepEqual({ ...local.turnLimits }, { toolCalls: 12, hintAt: 8, identicalCalls: 2, failedRepeats: 3, modelRequests: 16, maxOutputTokens: 1024, gpuSeconds: 180, cpuSeconds: 300, telegramMessages: 5 });
   assert.ok(Object.isFrozen(local.turnLimits), "пределы не меняются на лету");
@@ -212,6 +213,13 @@ test("шлюз: выключен — disabled, включён без демон�
   assert.deepEqual(readLocalGateway(on.env), { ok: false, reason: "config" });
   assert.equal(turnClassOf(42), "dm");
   assert.equal(turnClassOf("schedule-abc"), "other");
+  // Первой — личка владельца (ключ чата по 2FA); группа и личка гостя ждут очереди шлюза.
+  assert.equal(turnClassOf(42, { chatKey: "dm-5", ownerKey: "dm-5" }), "dm");
+  assert.equal(turnClassOf(42, { chatKey: "dm-6", ownerKey: "dm-5" }), "other");
+  assert.equal(turnClassOf(42, { chatKey: "grp-100", ownerKey: "dm-5" }), "other");
+  assert.equal(turnClassOf(42, { chatKey: "grp-100" }), "other", "группа — не личка и без владельца");
+  assert.equal(turnClassOf(42, { chatKey: "dm-6" }), "dm", "владелец не задан — любая личка, как было");
+  assert.equal(turnClassOf("schedule-x", { chatKey: "dm-5", ownerKey: "dm-5" }), "other");
   for (const reason of ["disabled", "config", "not_running"]) for (const lang of ["ru", "en"]) assert.notEqual(translator(lang)(`codex.local.off.${reason}`), `codex.local.off.${reason}`);
 });
 

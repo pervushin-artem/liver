@@ -30,7 +30,6 @@
   "guard.shape.chat_key": "unknown chat key {chat}",
   "guard.shape.chat_profile": "chat {chat}: unknown profile",
   "guard.shape.codex_pairing": "pairing does not work for a Codex agent",
-  "guard.shape.codex_groups": "groups do not work for a Codex agent",
   "guard.kind.claude": "Claude",
   "guard.kind.codex": "Codex",
   "guard.kind.claude_chats": "Claude, chat profiles",
