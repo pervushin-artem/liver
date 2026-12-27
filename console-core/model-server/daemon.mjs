@@ -9,7 +9,7 @@
 // (переменной LLAMA_API_KEY, не в командной строке), ключи агентов — отпечатками в agents.json.
 //
 // DeepSeek (раздел deepseek настройки, console-core/deepseek.mjs): второй шлюз в том же демоне,
-// на своём порту, перед облаком. Ключ DeepSeek читает только демон (openDeepseekKey) и держит
+// на своём порту, перед облаком. Ключ DeepSeek читает только демон (openDeepseekKeyAsync) и держит
 // в памяти; агент на DeepSeek получает свой ключ шлюза, как агент на локальной модели, и только
 // с согласием владельца на этого агента. Расход — в spend.json (токены и оценка в долларах за
 // сутки, по агентам), предел расходов агента в день — отказ шлюза до запроса в облако. Демон
@@ -23,7 +23,7 @@ import { execFile } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { costOf, openDeepseekKey, readDeepseekCatalog } from "../deepseek.mjs";
+import { costOf, deepseekKeyPath, isPlausibleDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog } from "../deepseek.mjs";
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { detectHardware, effectiveRam, listedDevice, pickDevice } from "../hardware.mjs";
 import { isValidId } from "../ids.mjs";
@@ -33,7 +33,7 @@ import { securePrivateRoots } from "../private-dirs.mjs";
 import { pidAlive, touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
-  BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
+  BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
   enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
   newControlPipe, tokenFile, verifyEngine,
 } from "./index.mjs";
@@ -90,7 +90,7 @@ function reapLeftovers(env, log) {
  */
 export async function runDaemon({
   env = process.env, hardware = null, detect = detectHardware, engineRunner = env.AGENT_CONSOLE_MODEL_ENGINE_RUNNER,
-  engineOptions = {}, onExitHook = true, deepseekKey = () => openDeepseekKey({ env }),
+  engineOptions = {}, onExitHook = true, deepseekKey = () => openDeepseekKeyAsync({ env }),
   // Канал управления: на Windows — именованная труба (index.mjs, «канал управления»).
   controlPipe = process.platform === "win32",
 } = {}) {
@@ -128,10 +128,28 @@ export async function runDaemon({
       .filter(([id, v]) => isValidId(id) && /^[0-9a-f]{64}$/.test(v.sha256) && GATEWAY_ENGINES.includes(v.engine)));
   };
   const saveAgents = () => writeFileAtomic(agentsFile(env), JSON.stringify({ agents: agentDigests }));
+  // Раздел deepseek настройки — как он сейчас на диске (перечитывается, когда файл сменился).
+  // Согласия, предел дня и «включён» действуют сразу, без reload: панель, снявшая согласие или
+  // опустившая предел, не должна ждать, пока до демона дойдёт команда. config.deepseek — то,
+  // с чем открыт шлюз (модель, адрес); его меняет только reload.
+  let freshStamp = null;
+  let freshDeepseek = null;
+  const currentDeepseek = () => {
+    let stamp = "none";
+    try { const st = statSync(configFile(env)); stamp = `${st.mtimeMs}:${st.size}:${st.ino}`; } catch { /* файла нет */ }
+    if (stamp !== freshStamp || !freshDeepseek) {
+      freshStamp = stamp;
+      try { freshDeepseek = readConfig(env)?.deepseek ?? null; } catch { freshDeepseek = null; }
+    }
+    return freshDeepseek;
+  };
   // Агент на DeepSeek без согласия владельца на него (снято, правлено руками) ключом не входит.
-  const gatewayAgents = (engineId = "local") => Object.fromEntries(Object.entries(agentDigests)
-    .filter(([id, v]) => v.engine === engineId && (engineId !== "deepseek" || Object.hasOwn(config.deepseek?.consents ?? {}, id)))
-    .map(([id, v]) => [id, { sha256: v.sha256 }]));
+  const gatewayAgents = (engineId = "local") => {
+    const consents = engineId === "deepseek" ? currentDeepseek()?.consents ?? {} : null;
+    return Object.fromEntries(Object.entries(agentDigests)
+      .filter(([id, v]) => v.engine === engineId && (engineId !== "deepseek" || Object.hasOwn(consents, id)))
+      .map(([id, v]) => [id, { sha256: v.sha256 }]));
+  };
   loadAgents();
 
   // --- железо и движок ---------------------------------------------------------------------
@@ -184,31 +202,90 @@ export async function runDaemon({
   }
 
   // --- расход DeepSeek ----------------------------------------------------------------------
-  // Сутки — по часам этой машины. Только числа: ни текстов, ни ключей.
+  // Сутки — по часам этой машины. Только числа: ни текстов, ни ключей. Каждое сохранение пишет
+  // и копию spend.json.bak. Файл за сегодня есть, но не читается (битый, чужой вид) и копия тоже —
+  // учёт потерян: до конца суток отказ «предел» всем (лучше не пустить, чем тратить вслепую).
   const today = () => new Date().toLocaleDateString("sv");
-  let spend = readJson(spendFile(env), null);
-  if (!spend || typeof spend !== "object" || typeof spend.agents !== "object" || spend.date !== today()) spend = { date: today(), agents: {} };
+  const SPEND_FIELDS = ["requests", "inputTokens", "cachedTokens", "outputTokens", "estimated"];
+  const parseSpend = (raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.date !== "string") return null;
+    if (!raw.agents || typeof raw.agents !== "object" || Array.isArray(raw.agents)) return null;
+    const agents = {};
+    for (const [id, a] of Object.entries(raw.agents)) {
+      if (!isValidId(id) || !a || typeof a !== "object" || Array.isArray(a)) return null;
+      if (typeof a.usd !== "number" || !Number.isFinite(a.usd) || a.usd < 0) return null;
+      const entry = { usd: a.usd };
+      for (const f of SPEND_FIELDS) {
+        if (a[f] === undefined) { entry[f] = 0; continue; }
+        if (typeof a[f] !== "number" || !Number.isFinite(a[f]) || a[f] < 0) return null;
+        entry[f] = a[f];
+      }
+      agents[id] = entry;
+    }
+    return { date: raw.date, agents };
+  };
+  const readSpendFile = (path) => {
+    let text;
+    try { text = readFileSync(path, "utf8"); } catch (error) { return error?.code === "ENOENT" ? { missing: true } : { bad: true }; }
+    try { const parsed = parseSpend(JSON.parse(stripBom(text))); return parsed ? { spend: parsed } : { bad: true }; } catch { return { bad: true }; }
+  };
+  let spendLost = null; // дата суток, за которые учёт не прочитан
+  const loadSpend = () => {
+    const main = readSpendFile(spendFile(env));
+    if (main.spend) return main.spend.date === today() ? main.spend : { date: today(), agents: {} };
+    const bak = readSpendFile(`${spendFile(env)}.bak`);
+    // Копия пишется вместе с файлом: её дата — дата и испорченного файла.
+    if (bak.spend) {
+      if (main.bad) log({ event: "spend_restored" });
+      return bak.spend.date === today() ? bak.spend : { date: today(), agents: {} };
+    }
+    if (main.missing && bak.missing) return { date: today(), agents: {} };
+    // За какие сутки был файл — не узнать: считаем, что за сегодня.
+    spendLost = today();
+    log({ event: "spend_unreadable" });
+    return { date: today(), agents: {} };
+  };
+  let spend = loadSpend();
   let spendDirty = false;
-  const rollSpend = () => { if (spend.date !== today()) { spend = { date: today(), agents: {} }; spendDirty = true; } };
+  const rollSpend = () => { if (spend.date !== today()) { spend = { date: today(), agents: {} }; spendLost = null; spendDirty = true; } };
   const saveSpend = () => {
-    if (!spendDirty) return;
+    if (!spendDirty || spendLost) return;
     spendDirty = false;
-    try { writeFileAtomic(spendFile(env), JSON.stringify(spend)); } catch (error) { log({ event: "write_failed", file: "spend", code: error?.code ?? "" }); }
+    const text = JSON.stringify(spend);
+    try { writeFileAtomic(`${spendFile(env)}.bak`, text); writeFileAtomic(spendFile(env), text); } catch (error) { log({ event: "write_failed", file: "spend", code: error?.code ?? "" }); }
+  };
+  // Брони ходов в пути: оценка (вход и весь возможный вывод) до настоящего расхода. Без них
+  // N ходов, вставших в очередь при почти исчерпанном пределе, прошли бы все разом.
+  const reserved = new Map(); // агент → Set броней в долларах
+  const reservedUsd = (agentId) => [...(reserved.get(agentId) ?? [])].reduce((n, r) => n + r.usd, 0);
+  /** Отказ до сети: DeepSeek выключен, согласия нет, учёт потерян, предел дня исчерпан. */
+  const refusal = (agentId) => {
+    rollSpend();
+    const ds = currentDeepseek();
+    if (!ds?.enabled || !Object.hasOwn(ds.consents ?? {}, agentId)) return "consent";
+    if (spendLost) return "cap";
+    const cap = ds.dailyCapUsd;
+    return cap && (spend.agents[agentId]?.usd ?? 0) + reservedUsd(agentId) >= cap ? "cap" : null;
   };
   const cloudHooks = {
-    refuse: (agentId) => {
-      rollSpend();
-      const cap = config.deepseek?.dailyCapUsd;
-      return cap && (spend.agents[agentId]?.usd ?? 0) >= cap ? "cap" : null;
+    refuse: (agentId) => refusal(agentId),
+    reserve: (agentId, estimate, { model } = {}) => {
+      const why = refusal(agentId);
+      if (why) return { refused: why };
+      const hold = { usd: costOf(estimate, model) };
+      if (!reserved.has(agentId)) reserved.set(agentId, new Set());
+      reserved.get(agentId).add(hold);
+      return { release: () => { const set = reserved.get(agentId); set?.delete(hold); if (set && !set.size) reserved.delete(agentId); } };
     },
-    onUsage: (agentId, usage) => {
+    onUsage: (agentId, usage, { model } = {}) => {
       rollSpend();
-      const usd = costOf(usage, config.deepseek?.model);
-      const a = spend.agents[agentId] ?? { requests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, usd: 0 };
+      const usd = costOf(usage, model);
+      const a = spend.agents[agentId] ?? { requests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, estimated: 0, usd: 0 };
       a.requests++;
       a.inputTokens += usage.input_tokens ?? 0;
       a.cachedTokens += usage.input_tokens_details?.cached_tokens ?? 0;
       a.outputTokens += usage.output_tokens ?? 0;
+      if (usage.estimated) a.estimated = (a.estimated ?? 0) + 1;
       a.usd = Math.round((a.usd + usd) * 1e6) / 1e6;
       spend.agents[agentId] = a;
       spendDirty = true;
@@ -220,7 +297,7 @@ export async function runDaemon({
     const list = Object.values(spend.agents);
     const sum = (f) => list.reduce((n, a) => n + (Number(a[f]) || 0), 0);
     return {
-      date: spend.date, usd: Math.round(sum("usd") * 1e6) / 1e6, requests: sum("requests"),
+      date: spend.date, usd: Math.round(sum("usd") * 1e6) / 1e6, requests: sum("requests"), estimated: sum("estimated"), unreadable: spendLost !== null,
       inputTokens: sum("inputTokens"), cachedTokens: sum("cachedTokens"), outputTokens: sum("outputTokens"),
       agents: Object.fromEntries(Object.entries(spend.agents).map(([id, a]) => [id, { usd: a.usd, requests: a.requests }])),
     };
@@ -230,10 +307,18 @@ export async function runDaemon({
   let cloud = null;
   let cloudPort = null;
   let cloudCheck = null;
-  const readKey = () => { try { const k = deepseekKey(); return typeof k === "string" && k.length >= 32 ? k : null; } catch { return null; } };
+  // Ключ читается при открытии шлюза, при проверке и когда файл ключа сменился (владелец
+  // сохранил новый) — не на каждый reload: на Windows это PowerShell с DPAPI, до минуты.
+  // Чтение асинхронное: шлюзы в это время работают.
+  let keyStamp = null;
+  const keyFileStamp = () => { try { const st = statSync(deepseekKeyPath({ env })); return `${st.mtimeMs}:${st.size}:${st.ino}`; } catch { return "none"; } };
+  const readKey = async () => {
+    keyStamp = keyFileStamp();
+    try { const k = await deepseekKey(); return isPlausibleDeepseekKey(k) ? String(k).trim() : null; } catch { return null; }
+  };
   async function openCloud(preferPort) {
     const catalog = readDeepseekCatalog();
-    const key = readKey();
+    const key = await readKey();
     const make = (port) => createModelGateway({
       port, upstreamKind: "chat", upstream: config.deepseek.baseUrl ?? catalog.baseUrl, upstreamKey: key, agents: gatewayAgents("deepseek"),
       model: config.deepseek.model, concurrency: catalog.concurrency, maxOutputTokens: catalog.maxOutputTokens, maxWaiting: 32,
@@ -310,7 +395,7 @@ export async function runDaemon({
         counters: { requests: c.requests, completed: c.completed, failed: c.failed, rejected: c.rejected },
         tokens: { input: c.inputTokens, cached: c.cachedTokens, output: c.outputTokens },
         lastError: c.lastError ? { kind: c.lastError.kind, at: c.lastError.at, status: c.lastError.status } : null,
-        check: cloudCheck, spend: spendSummary(), dailyCapUsd: config.deepseek?.dailyCapUsd ?? null,
+        check: cloudCheck, spend: spendSummary(), dailyCapUsd: currentDeepseek()?.dailyCapUsd ?? null, estimatedUsage: c.estimatedUsage,
       } : null,
       updatedAt: new Date().toISOString(),
     };
@@ -346,10 +431,13 @@ export async function runDaemon({
     if (gatewayChanged) { const old = gateway; const port = gatewayPort; await old.close(); await openGateway(port); }
     if (next.enabled !== true) { if (localWas) await engine.stop().catch(() => {}); }
     else if (engineChanged || engine.status().state === "failed") await engine.start();
-    // DeepSeek: выключен — шлюз закрыт; иначе ключ перечитан (владелец мог его сменить).
+    // DeepSeek: выключен — шлюз закрыт; иначе ключ перечитан, если файл ключа сменился.
     if (!next.deepseek?.enabled) { await closeCloud(); cloudCheck = null; }
     else if (!cloud || cloudChanged) { const port = cloudPort; await closeCloud(); await openCloud(port); }
-    else { cloud.setUpstreamKey(readKey()); cloud.setAgents(gatewayAgents("deepseek")); }
+    else {
+      if (keyFileStamp() !== keyStamp) cloud?.setUpstreamKey(await readKey());
+      cloud?.setAgents(gatewayAgents("deepseek"));
+    }
     log({ event: "reloaded", engine: engineChanged, gateway: gatewayChanged, deepseek: Boolean(next.deepseek?.enabled) });
     return { reloaded: true, restarted: engineChanged && next.enabled === true };
   }
@@ -361,11 +449,12 @@ export async function runDaemon({
       const engineId = body?.engine === undefined ? "local" : String(body.engine);
       if (!GATEWAY_ENGINES.includes(engineId)) throw new ModelServerError("bad_engine");
       if (engineId === "deepseek") {
-        // Настройку перечитываем: согласие могли дать только что, а reload ещё не пришёл.
-        const fresh = readConfig(env);
-        if (fresh?.deepseek) config = { ...config, deepseek: fresh.deepseek };
-        if (!config.deepseek?.enabled || !cloud) throw new ModelServerError("deepseek_disabled");
-        if (!Object.hasOwn(config.deepseek.consents ?? {}, body.agent)) throw new ModelServerError("deepseek_consent");
+        // Настройка — с диска (согласие могли дать только что, а reload ещё не пришёл), но в
+        // своей переменной: config.deepseek описывает открытый шлюз (модель, адрес), и цену
+        // считает он же — подмена здесь развела бы их.
+        const fresh = currentDeepseek();
+        if (!fresh?.enabled || !cloud) throw new ModelServerError("deepseek_disabled");
+        if (!Object.hasOwn(fresh.consents ?? {}, body.agent)) throw new ModelServerError("deepseek_consent");
       }
       const key = newGatewayKey();
       agentDigests[body.agent] = { sha256: gatewayKeyDigest(key), engine: engineId };
@@ -378,7 +467,9 @@ export async function runDaemon({
     // Проверка ключа DeepSeek запросом баланса (без токенов модели). Ключ перечитывается.
     "deepseek-check": async () => {
       if (!cloud) throw new ModelServerError("deepseek_disabled");
-      cloud.setUpstreamKey(readKey());
+      const key = await readKey();
+      if (!cloud) throw new ModelServerError("deepseek_disabled");
+      cloud.setUpstreamKey(key);
       const result = await cloud.checkUpstream();
       cloudCheck = { at: new Date().toISOString(), ...result };
       log({ event: "deepseek_check", ok: result.ok, kind: result.kind ?? null });

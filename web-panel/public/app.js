@@ -2359,6 +2359,7 @@ function deepseekCard() {
     parts.push(h("p", { class: "muted" }, v.keySaved ? t("deepseek.key.is_saved") : t("deepseek.key.none")));
 
     if (v.keySaved && !v.enabled) {
+      if (v.consentOutdated) parts.push(h("p", { class: "callout", "data-ds": "consent-outdated" }, t("deepseek.consent.outdated")));
       const go = h("button", { type: "button", class: "primary", "data-act": "enable", disabled: !consent, onclick: (e) => call("POST", "/api/deepseek/enable", { consent: true }, e.currentTarget) }, t("deepseek.enable"));
       parts.push(h("label", { class: "wz-consent" }, h("input", { type: "checkbox", name: "deepseekConsent", checked: consent, onchange: (e) => { consent = e.target.checked; go.disabled = !consent; } }), ` ${t("deepseek.consent.box")}`),
         h("div", { class: "actions" }, go));
@@ -2374,6 +2375,7 @@ function deepseekCard() {
         : t(`codex.cloud.error.${check.kind}`)));
       const spend = st?.spend;
       parts.push(h("p", { "data-ds": "spend" }, t("deepseek.spend", { usd: money(spend?.usd ?? 0), requests: spend?.requests ?? 0, agents: v.agents })));
+      if (spend?.unreadable) parts.push(h("p", { class: "callout danger", "data-ds": "spend-unreadable" }, t("deepseek.spend_unreadable")));
       const capInput = h("input", { type: "number", min: "0.01", step: "0.01", name: "dailyCapUsd", value: v.dailyCapUsd ?? "", placeholder: t("deepseek.cap.none"), style: "max-width: 160px" });
       parts.push(field(t("deepseek.cap.label"), h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); call("PUT", "/api/deepseek/cap", { dailyCapUsd: capInput.value === "" ? null : Number(capInput.value) }, e.target.querySelector("button")).then((r) => r && toast(t("deepseek.cap.saved"))); } },
         capInput, h("button", {}, t("common.save")))));

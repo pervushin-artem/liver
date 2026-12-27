@@ -65,5 +65,8 @@
   "codex.cloud.error.unreachable": "DeepSeek is unreachable — no internet, or the service is blocked on this network.",
   "codex.cloud.error.cap": "The agent has used up its spending limit for today. Raise it in the panel settings or wait until tomorrow.",
   "codex.cloud.error.timeout": "DeepSeek did not answer in time — send the message again.",
-  "codex.cloud.error.no_key": "No DeepSeek key is saved — save it in the panel settings."
+  "codex.cloud.error.no_key": "No DeepSeek key is saved — save it in the panel settings.",
+  "codex.cloud.error.consent": "This agent is not allowed to use DeepSeek (the consent was withdrawn or DeepSeek is off). Turn it on in the panel settings.",
+  "deepseek.consent.outdated": "The consent text has changed — read it and confirm again to turn DeepSeek on.",
+  "deepseek.spend_unreadable": "Today's spending record could not be read (the file is damaged) — DeepSeek agents do not answer until tomorrow."
 }

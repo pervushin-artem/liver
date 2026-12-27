@@ -15,17 +15,18 @@ import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readF
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { dpapiProtect, dpapiUnprotect } from "./codex-token.mjs";
+import { dpapiProtect, dpapiUnprotect, dpapiUnprotectAsync } from "./codex-token.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
 import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
-import { configFile, deepseekConfig, readConfig } from "./model-server/index.mjs";
+import { MIN_KEY_LENGTH } from "./model-gateway/index.mjs";
+import { CONSENT_VERSION, configFile, deepseekConfig, readConfig } from "./model-server/index.mjs";
 
 export const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "deepseek.json");
-/** Версия текста согласия: новый текст — новое согласие (старое не считается). */
-export const CONSENT_VERSION = 1;
+/** Версия текста согласия (живёт в model-server/index.mjs: по ней разбирается настройка). */
+export { CONSENT_VERSION };
 
 let cached = null;
 /** Каталог моделей и цен DeepSeek (выходит с панелью; дата и ссылки — в самом файле). */
@@ -58,8 +59,10 @@ export function costOf(usage, modelId, { at = new Date(), catalog = readDeepseek
 
 // --- ключ -------------------------------------------------------------------------------------
 
-const KEY_RE = /^sk-[A-Za-z0-9_-]{16,200}$/;
-/** Похоже ли на ключ API DeepSeek («sk-…»). Сам ключ проверяет кнопка «Проверить». */
+// Одно правило на всех: панель (запись), демон (чтение) и шлюз (ключ поставщика не короче
+// MIN_KEY_LENGTH) — иначе панель сохранила бы ключ, которого демон не примет.
+const KEY_RE = new RegExp(`^sk-[A-Za-z0-9_-]{${MIN_KEY_LENGTH - 3},200}$`);
+/** Похоже ли на ключ API DeepSeek («sk-…», не короче MIN_KEY_LENGTH). Сам ключ проверяет кнопка «Проверить». */
 export const isPlausibleDeepseekKey = (value) => KEY_RE.test(String(value ?? "").trim());
 
 export function deepseekKeyPath({ env = process.env, platform = process.platform } = {}) {
@@ -115,6 +118,18 @@ export function openDeepseekKey({ env = process.env, platform = process.platform
   return isPlausibleDeepseekKey(key) ? key : "";
 }
 
+/**
+ * То же, что openDeepseekKey, без остановки процесса (DPAPI на Windows — через PowerShell, до
+ * минуты): так читает ключ демон, у которого в это время работают шлюзы.
+ */
+export async function openDeepseekKeyAsync({ env = process.env, platform = process.platform, powershell } = {}) {
+  const path = deepseekKeyPath({ env, platform });
+  if (platform !== "win32") { try { return readPosixKey(path); } catch { return ""; } }
+  if (!hasDeepseekKey({ env, platform })) return "";
+  const key = await dpapiUnprotectAsync(readFileSync(path, "ascii"), { env, ...(powershell ? { powershell } : {}) });
+  return isPlausibleDeepseekKey(key) ? key : "";
+}
+
 export function removeDeepseekKey({ env = process.env, platform = process.platform } = {}) {
   rmSync(deepseekKeyPath({ env, platform }), { force: true });
 }
@@ -144,7 +159,7 @@ function writeSection(env, change) {
 }
 
 /** Настройка DeepSeek (разобранная) — всегда объект. */
-export const deepseekSettings = (env = process.env) => readConfig(env)?.deepseek ?? deepseekConfig(null);
+export const deepseekSettings = (env = process.env) => readConfig(env)?.deepseek ?? deepseekConfig(null, env);
 
 /** Включить: только с сохранённым ключом и с согласием (consent === true). */
 export function enableDeepseek({ env = process.env, consent = false, model = null, now = new Date(), platform = process.platform, keySaved = null } = {}) {

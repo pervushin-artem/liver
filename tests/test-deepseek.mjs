@@ -13,18 +13,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-import { createModelGateway, newGatewayKey } from "../console-core/model-gateway/index.mjs";
+import { MIN_KEY_LENGTH, createModelGateway, newGatewayKey } from "../console-core/model-gateway/index.mjs";
 import { prepareRequest, transformEvent } from "../console-core/model-gateway/transform.mjs";
 import {
   chatToResponse, cloudError, cloudErrorKind, createChatStreamTranslator, responsesToChat, usageOf,
 } from "../console-core/model-gateway/chat-completions.mjs";
 import {
-  costOf, deepseekAgentModel, deepseekKeyPath, deepseekSettings, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, isPeak,
-  openDeepseekKey, readDeepseekCatalog, recordDeepseekConsent, removeDeepseekKey, writeDeepseekKey,
+  CONSENT_VERSION, costOf, deepseekAgentModel, deepseekKeyPath, deepseekSettings, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, isPeak,
+  isPlausibleDeepseekKey, openDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog, recordDeepseekConsent, removeDeepseekKey, setDeepseekCap, writeDeepseekKey,
 } from "../console-core/deepseek.mjs";
 import { ENGINE_TABLE, engineOf } from "../console-core/engines.mjs";
 import { modelIssue } from "../console-core/config.mjs";
-import { configFile, controlRequest, issueAgentKey, modelServerStatus, modelServerWanted, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
+import { configFile, controlRequest, deepseekConfig, issueAgentKey, modelServerStatus, modelServerWanted, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
 import { runDaemon } from "../console-core/model-server/daemon.mjs";
 import { gatewayAgentModel } from "../console-core/provision.mjs";
 import { localAppServerArgs, readLocalGateway } from "../codex-bridge/local-model.mjs";
@@ -235,7 +235,7 @@ function tempHome(t) {
   return { dir, env };
 }
 
-test("ключ: в каталоге консоли, зашифрован (Windows) или 0600 (posix), неверный вид — отказ без самого ключа в тексте", (t) => {
+test("ключ: в каталоге консоли, зашифрован (Windows) или 0600 (posix), неверный вид — отказ без самого ключа в тексте", async (t) => {
   const { env } = tempHome(t);
   assert.equal(hasDeepseekKey({ env }), false);
   assert.equal(openDeepseekKey({ env }), "");
@@ -247,6 +247,7 @@ test("ключ: в каталоге консоли, зашифрован (Window
   if (process.platform === "win32") assert.ok(!readFileSync(path, "utf8").includes(KEY), "на Windows — DPAPI, не открытым текстом");
   else assert.equal(statSync(path).mode & 0o077, 0, "0600");
   assert.equal(openDeepseekKey({ env }), KEY);
+  assert.equal(await openDeepseekKeyAsync({ env }), KEY, "демон читает тот же ключ, не останавливая процесс");
   removeDeepseekKey({ env });
   assert.equal(hasDeepseekKey({ env }), false);
 });
@@ -354,7 +355,8 @@ test("шлюз → DeepSeek: без ключа и сверх предела дн
 // --- демон: второй шлюз, согласие, расход ------------------------------------------------------------
 
 test("демон: шлюз DeepSeek без локальной модели; ключ шлюза — только с согласием на агента; расход по агентам; ключа нигде на диске", async (t) => {
-  const { dir, env } = tempHome(t);
+  const { dir, env: base } = tempHome(t);
+  const env = { ...base, AGENT_CONSOLE_TEST: "1" }; // адрес DeepSeek на петле — только в проверках
   const fake = await startFakeDeepseek({ apiKey: KEY, script: () => ({ text: "Готово." }) });
   t.after(() => fake.close());
   mkdirSync(join(env.AGENT_CONSOLE_HOME, "model-server"), { recursive: true });
@@ -459,6 +461,315 @@ test("веб-панель: ключ — только запись (назад н
   assert.deepEqual([off.keySaved, off.enabled], [false, false]);
 });
 
+// --- правки после ревью: предел, учёт, брони, согласие, ключ, адрес ------------------------------
+
+const FAKE_USAGE = { input_tokens: 1200, output_tokens: 40, cache: { hit: 1000, miss: 200 } };
+
+/** Демон с одним DeepSeek на поддельном сервере. deepseek — поля раздела настройки. */
+async function cloudDaemon(t, { deepseek = {}, script = () => ({ text: "Готово." }), files = {}, deepseekKey = () => KEY } = {}) {
+  const { env: base } = tempHome(t);
+  const env = { ...base, AGENT_CONSOLE_TEST: "1" };
+  const fake = await startFakeDeepseek({ apiKey: KEY, script });
+  t.after(() => fake.close());
+  const dir = join(env.AGENT_CONSOLE_HOME, "model-server");
+  mkdirSync(dir, { recursive: true });
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  const section = { enabled: true, consentAt: new Date().toISOString(), consentVersion: 1, baseUrl: fake.url, consents: { helper: new Date().toISOString() }, ...deepseek };
+  writeFileSync(configFile(env), JSON.stringify({ deepseek: section }));
+  const handle = await runDaemon({ env, onExitHook: false, deepseekKey });
+  t.after(async () => { await handle.stop?.().catch(() => {}); await stopModelServer(env).catch(() => {}); });
+  const key = await issueAgentKey("helper", env, "deepseek");
+  const ask = (body = codexRequest([userMsg("Привет")]), { stream = true } = {}) => request(handle.deepseekPort, { body: { ...body, stream }, headers: { authorization: `Bearer ${key}`, accept: "text/event-stream" } });
+  const editSection = (change) => {
+    const config = JSON.parse(readFileSync(configFile(env), "utf8"));
+    writeFileSync(configFile(env), JSON.stringify({ ...config, deepseek: change(config.deepseek) }));
+  };
+  const spendOf = () => JSON.parse(readFileSync(join(dir, "spend.json"), "utf8"));
+  return { env, dir, fake, handle, key, ask, editSection, spendOf };
+}
+const errorType = (res) => { try { return JSON.parse(res.text).error.type; } catch { return null; } };
+
+test("предел опущен и согласие снято при работающем демоне — следующий запрос отказ сразу, без reload", async (t) => {
+  const { fake, ask, editSection } = await cloudDaemon(t);
+  assert.equal((await ask()).status, 200);
+  editSection((d) => ({ ...d, dailyCapUsd: 0.000001 })); // ниже уже потраченного
+  assert.equal(errorType(await ask()), "liver_cloud_cap", "предел действует без reload");
+  editSection((d) => ({ ...d, dailyCapUsd: 100 }));
+  assert.equal((await ask()).status, 200, "поднятый — тоже сразу");
+  editSection((d) => ({ ...d, consents: {} }));
+  assert.equal(errorType(await ask()), "liver_cloud_consent", "согласие снято — отказ до сети");
+  editSection((d) => ({ ...d, consents: { helper: new Date().toISOString() }, consentVersion: 0 }));
+  assert.equal(errorType(await ask()), "liver_cloud_consent", "согласие старой версии текста не считается");
+  assert.equal(fake.requests.length, 2);
+  for (const lang of ["ru", "en"]) assert.notEqual(tr[lang]("codex.cloud.error.consent"), "codex.cloud.error.consent");
+});
+
+test("веб-панель: PUT /api/deepseek/cap перечитывает настройку демона (reload)", async (t) => {
+  const { startServer } = await import("../web-panel/server.mjs");
+  const { launchAuthorization } = await import("../web-panel/auth.mjs");
+  const { env } = tempHome(t);
+  const calls = [];
+  const deepseekRoutes = {
+    hasKey: () => true, writeKey: () => {}, removeKey: () => {}, alive: () => true, ensure: () => "started",
+    reload: async () => calls.push("reload"), stop: async () => calls.push("stop"), check: async () => ({}),
+  };
+  enableDeepseek({ env, consent: true, keySaved: true });
+  const secret = "deepseek-test-secret-123456789";
+  const { server, port } = await startServer({ env, port: 0, secret, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: true }) } });
+  t.after(() => new Promise((r) => server.close(() => r())));
+  const s = await panelSession(port, secret, launchAuthorization);
+  assert.equal((await s.send("PUT", "/api/deepseek/cap", { dailyCapUsd: 0.5 })).status, 200);
+  assert.deepEqual(calls, ["reload"], "демон узнаёт о новом пределе сразу");
+});
+
+async function panelSession(port, secret, launchAuthorization) {
+  const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
+  }).then(async (res) => { const text = await res.text(); let json = null; try { json = JSON.parse(text); } catch { /* не JSON */ } return { status: res.status, headers: res.headers, text, json }; });
+  const issued = JSON.parse((await call("POST", "/api/launch-code", { headers: { Authorization: launchAuthorization(secret).header } })).text);
+  const url = new URL(issued.url);
+  const res = await call("GET", url.pathname + url.search);
+  const headers = { Cookie: res.headers.get("set-cookie").split(";")[0], "X-CSRF-Token": /#k=([A-Za-z0-9_-]+)$/.exec(res.headers.get("location"))[1], Origin: `http://127.0.0.1:${port}` };
+  return { call, send: (method, path, body) => call(method, path, { headers, body: body ?? {} }), get: (path) => call("GET", path, { headers }) };
+}
+
+test("учёт без usage: оборванный поток, отмена клиентом, ответ без потока, оборванный посреди — оценка, помеченная estimated", async (t) => {
+  const plans = [{ cut: true, text: "x".repeat(300) }, { hang: true }, { partial: true }];
+  const { usage, port, keys, gw } = await cloudSetup(t, { script: (body, n) => plans[n - 1] });
+  // 1. Поток оборван посреди ответа: usage нет — оценка входа и выведенного.
+  const cut = await request(port, { body: codexRequest([userMsg("раз")]), headers: { authorization: `Bearer ${keys.a}`, accept: "text/event-stream" } });
+  assert.equal(sse(cut.text).at(-1).type, "response.failed");
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].u.estimated, true);
+  assert.ok(usage[0].u.input_tokens > 100, "вход — по байтам запроса");
+  assert.equal(usage[0].u.output_tokens, 100, "вывод — знаки / 3");
+  assert.deepEqual(usage[0].u.cache, { hit: 0, miss: usage[0].u.input_tokens }, "вход — промахом кэша (дороже)");
+  // 2. Клиент ушёл, не дождавшись (поток): оценка входа.
+  const abort = (stream) => new Promise((resolve) => {
+    const payload = Buffer.from(JSON.stringify(codexRequest([userMsg("два")], { stream })));
+    const req = http.request({ host: "127.0.0.1", port, method: "POST", path: "/v1/responses", headers: { "content-type": "application/json", "content-length": payload.length, authorization: `Bearer ${keys.a}` } });
+    req.on("error", () => {});
+    req.end(payload);
+    setTimeout(() => { req.destroy(); resolve(); }, 300);
+  });
+  await abort(true);
+  const waitUsage = async (n) => { for (let i = 0; i < 50 && usage.length < n; i++) await new Promise((r) => setTimeout(r, 50)); };
+  await waitUsage(2);
+  assert.equal(usage.length, 2, "отменённый запрос тоже стоил денег");
+  assert.equal(usage[1].u.estimated, true);
+  assert.equal(usage[1].u.output_tokens, 0);
+  // 3. Без потока: заголовки и половина JSON, клиент ушёл.
+  await abort(false);
+  await waitUsage(3);
+  assert.equal(usage.length, 3, "оборванный ответ без потока — тоже оценка");
+  assert.equal(usage[2].u.estimated, true);
+  assert.equal(gw.status().estimatedUsage, 3);
+});
+
+test("брони: ходы, вставшие в очередь, пока предел ещё не исчерпан, — после очереди проверяются снова", async (t) => {
+  let spent = 0;
+  let reservedNow = 0;
+  const cap = 1;
+  const { fake, call } = await cloudSetup(t, {
+    script: () => ({ text: "ok", delayMs: 300 }),
+    gateway: {
+      concurrency: 1,
+      cloud: {
+        refuse: () => null, // до очереди всё проходит
+        reserve: () => (spent + reservedNow >= cap ? { refused: "cap" } : (reservedNow++, { release: () => { reservedNow--; } })),
+        onUsage: () => { spent = cap; },
+      },
+    },
+  });
+  const answers = await Promise.all([1, 2, 3].map(() => call(codexRequest([userMsg("x")]))));
+  assert.equal(fake.requests.length, 1, "в облако ушёл один ход");
+  assert.deepEqual(answers.map((a) => errorType(a) ?? "ok").sort(), ["liver_cloud_cap", "liver_cloud_cap", "ok"]);
+  assert.equal(reservedNow, 0, "брони сняты");
+});
+
+test("демон: одновременные ходы — бронь в пути считается против предела; цена — по модели открытого шлюза", async (t) => {
+  // Предел меньше брони одного хода: первый проходит (тратить нечего), остальные — отказ.
+  const { fake, ask, editSection, spendOf, handle, env } = await cloudDaemon(t, { deepseek: { dailyCapUsd: 0.000001 }, script: () => ({ text: "ok", delayMs: 400 }) });
+  const answers = await Promise.all([1, 2, 3].map(() => ask()));
+  assert.equal(fake.requests.length, 1, "ходы в пути не проскочили предел");
+  assert.deepEqual(answers.map((a) => errorType(a) ?? "ok").sort(), ["liver_cloud_cap", "liver_cloud_cap", "ok"]);
+  // Модель сменили на диске (дорогая), reload не было: шлюз ходит прежней — и цена прежней.
+  editSection((d) => ({ ...d, dailyCapUsd: null, model: "deepseek-v4-pro" }));
+  await issueAgentKey("helper", env, "deepseek"); // выдача ключа не подменяет модель шлюза
+  assert.equal(handle.status().deepseek.model, "deepseek-flash");
+  const before = spendOf().agents.helper.usd;
+  const helperKey = await issueAgentKey("helper", env, "deepseek");
+  const res = await request(handle.deepseekPort, { body: codexRequest([userMsg("x")]), headers: { authorization: `Bearer ${helperKey}`, accept: "text/event-stream" } });
+  assert.equal(res.status, 200);
+  assert.equal(fake.requests.at(-1).model, "deepseek-flash");
+  const delta = spendOf().agents.helper.usd - before;
+  assert.ok(delta > 0 && delta < costOf(FAKE_USAGE, "deepseek-v4-pro", { at: new Date("2026-12-28T15:00:00Z") }), `цена flash, а не pro: ${delta}`);
+});
+
+test("spend.json: битый — из копии .bak; битый без копии, agents:null, usd не число — отказ «предел» всем до конца суток", async (t) => {
+  const day = new Date().toLocaleDateString("sv");
+  const good = JSON.stringify({ date: day, agents: { helper: { requests: 1, inputTokens: 1, cachedTokens: 0, outputTokens: 1, usd: 5 } } });
+  // Копия цела: учёт восстановлен (5 долларов уже потрачено при пределе 1 — отказ по пределу, а не по потере).
+  const restored = await cloudDaemon(t, { deepseek: { dailyCapUsd: 10 }, files: { "spend.json": "{битый", "spend.json.bak": good } });
+  assert.equal(restored.handle.status().deepseek.spend.usd, 5, "учёт взят из копии");
+  assert.equal(restored.handle.status().deepseek.spend.unreadable, false);
+  assert.equal((await restored.ask()).status, 200);
+  assert.ok(existsSync(join(restored.dir, "spend.json.bak")));
+  assert.deepEqual(JSON.parse(readFileSync(join(restored.dir, "spend.json.bak"), "utf8")), restored.spendOf(), "копия пишется при каждом сохранении");
+  await restored.handle.stop();
+  for (const text of ["{битый", JSON.stringify({ date: day, agents: null }), JSON.stringify({ date: day, agents: { helper: { usd: "999" } } }), JSON.stringify({ date: day, agents: { helper: { usd: 1, requests: -1 } } })]) {
+    const broken = await cloudDaemon(t, { files: { "spend.json": text } });
+    const res = await broken.ask();
+    assert.equal(errorType(res), "liver_cloud_cap", `${text}: отказ, а не 500 и не обнуление`);
+    assert.equal(broken.handle.status().deepseek.spend.unreadable, true);
+    assert.equal(broken.fake.requests.length, 0);
+    assert.equal(readFileSync(join(broken.dir, "spend.json"), "utf8"), text, "битый файл не затёрт");
+    await broken.handle.stop();
+  }
+  // Учёта не было вовсе (первый день) — работает.
+  const fresh = await cloudDaemon(t);
+  assert.equal((await fresh.ask()).status, 200);
+});
+
+test("ключ: перечитывается только при смене файла ключа и при проверке, асинхронно; одно правило длины для панели, демона и шлюза", async (t) => {
+  let reads = 0;
+  const { env, handle } = await cloudDaemon(t, { deepseekKey: async () => { reads++; return KEY; } });
+  assert.equal(reads, 1, "при открытии шлюза");
+  await controlRequest(env, "reload");
+  await controlRequest(env, "reload");
+  assert.equal(reads, 1, "reload без смены ключа ключ не читает (на Windows это PowerShell, до минуты)");
+  mkdirSync(join(env.AGENT_CONSOLE_HOME, "secrets"), { recursive: true });
+  writeFileSync(deepseekKeyPath({ env }), "changed\n");
+  await controlRequest(env, "reload");
+  assert.equal(reads, 2, "файл ключа сменился — перечитан");
+  await controlRequest(env, "deepseek-check");
+  assert.equal(reads, 3, "проверка — всегда свежий ключ");
+  assert.ok(handle.deepseekPort > 0);
+  // Правило длины одно: короткий «sk-…» панель не сохранит (демон и шлюз его бы не приняли).
+  const short = `sk-${"a".repeat(MIN_KEY_LENGTH - 4)}`;
+  assert.equal(isPlausibleDeepseekKey(short), false);
+  assert.equal(isPlausibleDeepseekKey(`${short}a`), true);
+  assert.throws(() => writeDeepseekKey(short, { env }), (e) => e.key === "deepseek.key.bad_format");
+});
+
+test("адрес DeepSeek: в живой работе только https://api.deepseek.com; петля — только при AGENT_CONSOLE_TEST=1", () => {
+  const live = {};
+  const testing = { AGENT_CONSOLE_TEST: "1" };
+  assert.equal(deepseekConfig({ baseUrl: "http://127.0.0.1:9999" }, live).baseUrl, null);
+  assert.equal(deepseekConfig({ baseUrl: "http://127.0.0.1:9999" }, testing).baseUrl, "http://127.0.0.1:9999");
+  assert.equal(deepseekConfig({ baseUrl: "https://api.deepseek.com" }, live).baseUrl, "https://api.deepseek.com");
+  for (const url of ["https://evil.example", "http://api.deepseek.com", "https://api.deepseek.com:8443", `https://user:pw${"@"}api.deepseek.com`, "https://127.0.0.1"]) {
+    assert.equal(deepseekConfig({ baseUrl: url }, testing).baseUrl, null, url);
+  }
+  // Согласие старой версии текста — DeepSeek не включён, панель спросит снова.
+  const old = deepseekConfig({ enabled: true, consentAt: "2026-01-01T00:00:00Z", consentVersion: 0 }, live);
+  assert.deepEqual([old.enabled, old.consentOutdated], [false, true]);
+  const current = deepseekConfig({ enabled: true, consentAt: "2026-01-01T00:00:00Z", consentVersion: CONSENT_VERSION }, live);
+  assert.deepEqual([current.enabled, current.consentOutdated], [true, false]);
+  assert.equal(deepseekConfig({ enabled: true, consentAt: "2026-01-01T00:00:00Z" }, live).enabled, false, "без версии — не согласие");
+});
+
+test("поток: ошибка посреди ответа → response.failed со своим видом; finish_reason length → response.incomplete", () => {
+  const t1 = createChatStreamTranslator();
+  const out = [...t1.push(sseChunks([
+    { choices: [{ index: 0, delta: { content: "Нача" } }] },
+    { error: { message: "Rate limit reached", type: "rate_limit_error", code: 429 } },
+    { choices: [{ index: 0, delta: { content: "ло" } }] },
+  ])), ...t1.end(true)];
+  const failed = out.filter((e) => e.type === "response.failed");
+  assert.equal(failed.length, 1);
+  assert.equal(out.at(-1).type, "response.failed", "после ошибки — ничего");
+  assert.equal(cloudErrorKind(failed[0].response.error.message), "rate");
+  assert.equal(t1.failedKind, "rate");
+  assert.ok(!out.some((e) => e.type === "response.output_item.done"), "недописанная часть не закрывается — её не исполнять");
+  for (const [error, kind] of [[{ message: "Insufficient Balance", code: 402 }, "balance"], [{ type: "insufficient_system_resource" }, "busy"], [{ message: "boom" }, "server"], [{ code: "invalid_api_key" }, "key"]]) {
+    const tx = createChatStreamTranslator();
+    const ev = tx.push(sseChunks([{ error }]));
+    assert.equal(cloudErrorKind(ev.at(-1).response.error.message), kind, JSON.stringify(error));
+  }
+  const t2 = createChatStreamTranslator();
+  const cut = [...t2.push(sseChunks([{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "c", function: { name: "exec_command", arguments: "{\"cmd\":\"di" } }] }, finish_reason: "length" }] }])), ...t2.end(true)];
+  assert.equal(cut.at(-1).type, "response.incomplete");
+  assert.deepEqual(cut.at(-1).response.incomplete_details, { reason: "max_output_tokens" });
+  const json = chatToResponse({ choices: [{ message: { content: "обры" }, finish_reason: "length" }] });
+  assert.deepEqual([json.status, json.incomplete_details?.reason], ["incomplete", "max_output_tokens"]);
+});
+
+test("шлюз → DeepSeek: ошибка посреди потока доходит до Codex своим видом, расход — оценкой", async (t) => {
+  const { usage, call, gw } = await cloudSetup(t, { script: () => ({ text: "Начинаю отвечать", streamError: { message: "Server overloaded", type: "server_error", code: 503 } }) });
+  const events = sse((await call(codexRequest([userMsg("x")]))).text);
+  assert.equal(events.filter((e) => e.type === "response.failed").length, 1, "один конец хода");
+  assert.equal(cloudErrorKind(events.at(-1).response.error.message), "busy");
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].u.estimated, true);
+  assert.equal(gw.status().lastError.kind, "cloud_busy");
+});
+
+test("веб-панель, 2FA включена: поднять или снять предел, сменить модель, перевести агента на DeepSeek — по коду; опустить предел — без", async (t) => {
+  const { startServer } = await import("../web-panel/server.mjs");
+  const { launchAuthorization } = await import("../web-panel/auth.mjs");
+  const { beginEnrollment, confirmEnrollment } = await import("../console-core/guard.mjs");
+  const { base32Decode, totp } = await import("../console-core/totp.mjs");
+  const { env, dir } = tempHome(t);
+  let now = 1_900_000_000_000;
+  const { secret: otpSecret } = beginEnrollment(env, { now });
+  const otpKey = base32Decode(otpSecret);
+  confirmEnrollment(env, totp(otpKey, now / 1000), now);
+  const code = () => { now += 30_000; return totp(otpKey, now / 1000); };
+  const calls = [];
+  const deepseekRoutes = {
+    hasKey: () => true, writeKey: () => {}, removeKey: () => {}, alive: () => true, ensure: () => "started",
+    reload: async () => calls.push("reload"), stop: async () => {}, check: async () => ({}),
+  };
+  enableDeepseek({ env, consent: true, keySaved: true });
+  setDeepseekCap(1, { env });
+  const secret = "deepseek-test-secret-123456789";
+  const { server, port } = await startServer({ env, port: 0, secret, clock: () => now, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: true }) } });
+  t.after(() => new Promise((r) => server.close(() => r())));
+  const s = await panelSession(port, secret, launchAuthorization);
+  const needsCode = (res) => [res.status, res.json?.needs];
+
+  assert.equal((await s.send("PUT", "/api/deepseek/cap", { dailyCapUsd: 0.5 })).status, 200, "опустить — без кода");
+  assert.deepEqual(needsCode(await s.send("PUT", "/api/deepseek/cap", { dailyCapUsd: 5 })), [403, "code"], "поднять — по коду");
+  assert.deepEqual(needsCode(await s.send("PUT", "/api/deepseek/cap", { dailyCapUsd: null })), [403, "code"], "снять — по коду");
+  assert.equal(deepseekSettings(env).dailyCapUsd, 0.5, "предел прежний");
+  assert.deepEqual(needsCode(await s.send("PUT", "/api/deepseek/model", { model: "deepseek-v4-pro" })), [403, "code"]);
+  assert.equal(deepseekSettings(env).model, "deepseek-flash");
+
+  // Агент на Codex; перевод на DeepSeek — по коду. Удаление агента на DeepSeek — reload демона.
+  assert.equal((await s.send("POST", "/api/elevate", { code: code() })).status, 200);
+  assert.equal((await s.send("POST", "/api/projects", { id: "home", name: "Дом", workDir: join(dir, "w") })).status, 200);
+  const made = await s.send("POST", "/api/agents", { id: "home-bot", engine: "codex", project: "home", token: "987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", allowedUsers: ["42"] });
+  assert.equal(made.status, 200, made.text);
+  assert.equal((await s.send("PUT", "/api/deepseek/cap", { dailyCapUsd: null })).status, 200, "под кодом — можно");
+  assert.equal((await s.send("POST", "/api/elevate/end")).status, 200);
+  assert.deepEqual(needsCode(await s.send("POST", "/api/agents/home-bot/engine", { engine: "deepseek", consent: true })), [403, "code"]);
+  recordDeepseekConsent("home-bot", { env });
+  calls.length = 0;
+  assert.equal((await s.send("DELETE", "/api/agents/home-bot")).status, 200);
+  assert.equal(deepseekSettings(env).consents["home-bot"], undefined);
+  assert.deepEqual(calls, ["reload"], "согласие снято — ключ шлюза отозван сразу");
+});
+
+test("веб-панель: согласие старой версии — DeepSeek не включён, страница просит согласие снова", async (t) => {
+  const { startServer } = await import("../web-panel/server.mjs");
+  const { launchAuthorization } = await import("../web-panel/auth.mjs");
+  const { env } = tempHome(t);
+  mkdirSync(join(env.AGENT_CONSOLE_HOME, "model-server"), { recursive: true });
+  writeFileSync(configFile(env), JSON.stringify({ deepseek: { enabled: true, consentAt: "2026-01-01T00:00:00Z", consentVersion: CONSENT_VERSION - 1 } }));
+  const deepseekRoutes = { hasKey: () => true, writeKey: () => {}, removeKey: () => {}, alive: () => false, ensure: () => "started", reload: async () => {}, stop: async () => {}, check: async () => ({}) };
+  const secret = "deepseek-test-secret-123456789";
+  const { server, port } = await startServer({ env, port: 0, secret, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: false }) } });
+  t.after(() => new Promise((r) => server.close(() => r())));
+  const s = await panelSession(port, secret, launchAuthorization);
+  const view = (await s.get("/api/deepseek")).json;
+  assert.deepEqual([view.enabled, view.consentOutdated], [false, true]);
+  assert.equal(modelServerWanted(env), false, "демон не нужен");
+  for (const lang of ["ru", "en"]) assert.notEqual(tr[lang]("deepseek.consent.outdated"), "deepseek.consent.outdated");
+  const on = (await s.send("POST", "/api/deepseek/enable", { consent: true })).json;
+  assert.deepEqual([on.enabled, on.consentOutdated], [true, false]);
+});
+
 // --- сквозной: настоящий Codex → шлюз → поддельный DeepSeek ------------------------------------------
 
 const codex = bundledCodexPath();
@@ -550,4 +861,19 @@ test("настоящий Codex: нет денег на счёте DeepSeek — �
   assert.equal(turn.status, "failed");
   assert.equal(cloudErrorKind(turn.error?.message ?? JSON.stringify(turn.error)), "balance", JSON.stringify(turn.error));
   assert.equal(fake.requests.length, 1, "Codex не повторял");
+});
+
+test("настоящий Codex: ошибка посреди потока — ход падает своим видом (liver_cloud_rate), без повторов", { skip: existsSync(codex) ? false : "нет Codex моста (npm ci в codex-bridge)", timeout: 120_000 }, async (t) => {
+  const { turn, fake } = await codexTurn(t, { text: "Привет", script: () => ({ text: "Начинаю", streamError: { message: "Rate limit reached for requests", type: "rate_limit_error", code: 429 } }) });
+  assert.equal(turn.status, "failed");
+  assert.equal(cloudErrorKind(turn.error?.message ?? JSON.stringify(turn.error)), "rate", JSON.stringify(turn.error));
+  assert.equal(fake.requests.length, 1, "Codex не повторял");
+});
+
+test("настоящий Codex: ответ обрезан пределом вывода (finish_reason length) — ход не исполняет обрывок, а падает «incomplete»", { skip: existsSync(codex) ? false : "нет Codex моста (npm ci в codex-bridge)", timeout: 120_000 }, async (t) => {
+  const { turn, calls, fake } = await codexTurn(t, { text: "Покажи таймеры", script: () => ({ calls: [{ name: "mcp__panel__PanelTimers", arguments: "{\"action\":\"li" }], finish: "length" }) });
+  assert.equal(turn.status, "failed", JSON.stringify(turn));
+  assert.match(JSON.stringify(turn.error), /max_output_tokens|incomplete/i);
+  assert.deepEqual(calls, [], "обрезанный вызов не исполнен");
+  assert.equal(fake.requests.length, 1);
 });

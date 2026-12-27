@@ -28,7 +28,7 @@ import https from "node:https";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { GatewayRequestError, createSseRewriter, prepareRequest, transformEvent, transformResponse } from "./transform.mjs";
-import { ChatTranslateError, chatToResponse, cloudError, cloudErrorOf, createChatStreamTranslator, responsesToChat } from "./chat-completions.mjs";
+import { ChatTranslateError, chatToResponse, cloudError, cloudErrorOf, createChatStreamTranslator, estimateUsage, responsesToChat } from "./chat-completions.mjs";
 import { QueueError, TURN_CLASSES, createQueue } from "./queue.mjs";
 
 export const RESPONSES_PATH = "/v1/responses";
@@ -143,7 +143,7 @@ export function createModelGateway(options) {
   const stats = {
     requests: 0, completed: 0, failed: 0, rejected: 0,
     schemaStripped: 0, plainFinals: 0, jsonFinals: 0, warmupRetries: 0, timeouts: 0, droppedTools: 0, images: 0,
-    inputTokens: 0, cachedTokens: 0, outputTokens: 0,
+    inputTokens: 0, cachedTokens: 0, outputTokens: 0, estimatedUsage: 0,
   };
   let lastError = null;
   let upstreamReady = null;
@@ -273,17 +273,27 @@ export function createModelGateway(options) {
     });
   }
 
-  /** Ход через облачного поставщика: перевод, поток, токены. Ответ уже идёт в res. */
-  async function serveChat({ res, body, ctx, abort, agentId, touch, isTimedOut, counters, account }) {
+  /**
+   * Ход через облачного поставщика: перевод, поток, токены. Ответ уже идёт в res.
+   * account(итог, usage) — итог и токены для учёта. Поставщик шлёт usage только в последнем
+   * куске потока: оборванный, отменённый, истёкший или сломанный ответ его не несёт, но
+   * деньги уже стоил — тогда учитывается оценка (estimateUsage, помечена estimated).
+   */
+  async function serveChat({ res, body, ctx, abort, touch, isTimedOut, counters, account }) {
     let chatBody;
     try { chatBody = responsesToChat(body, { model: opts.model }); } catch (error) {
       account("error");
       return send(res, 400, { type: "invalid_request_error", message: error instanceof ChatTranslateError ? error.message : "request cannot be translated" });
     }
-    const result = await callChat(CHAT_PATH, Buffer.from(JSON.stringify(chatBody), "utf8"), abort.signal);
+    const payload = Buffer.from(JSON.stringify(chatBody), "utf8");
+    let outputChars = 0;
+    const billed = (usage) => usage ?? estimateUsage({ requestBytes: payload.length, outputChars });
+    const result = await callChat(CHAT_PATH, payload, abort.signal);
     if (result.error || abort.signal.aborted) {
-      if (isTimedOut()) { noteError("cloud_timeout", 504); account("timeout"); const e = cloudErrorOf("timeout"); return send(res, e.status, e); }
-      if (abort.signal.aborted) return account("cancelled");
+      // Запрос мог уже уйти и считаться: отмену и срок учитываем оценкой входа. Сеть
+      // недоступна (соединения не было) — не учитываем.
+      if (isTimedOut()) { noteError("cloud_timeout", 504); account("timeout", billed(null)); const e = cloudErrorOf("timeout"); return send(res, e.status, e); }
+      if (abort.signal.aborted) return account("cancelled", billed(null));
       upstreamReady = false;
       noteError("cloud_unreachable", 502);
       account("error");
@@ -304,7 +314,6 @@ export function createModelGateway(options) {
     }
     upstreamReady = true;
     const type = String(up.headers["content-type"] ?? "");
-    let usage = null;
     if (type.includes("text/event-stream")) {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", "x-accel-buffering": "no" });
       const translator = createChatStreamTranslator({ model: opts.model });
@@ -329,40 +338,57 @@ export function createModelGateway(options) {
           touch();
           if (broken) return;
           try { emit(translator.push(chunk)); } catch { broken = true; up.destroy(); }
+          outputChars = translator.outputChars;
         });
         up.on("end", resolve);
         up.on("error", resolve);
         up.on("close", resolve);
       });
-      if (abort.signal.aborted && !isTimedOut()) { account("cancelled"); return; }
+      outputChars = translator.outputChars;
+      if (abort.signal.aborted && !isTimedOut()) { account("cancelled", billed(translator.usage)); return; }
+      // Ошибка посреди потока: response.failed уже ушёл с видом liver_cloud_*.
+      if (translator.failedKind) {
+        noteError(`cloud_${translator.failedKind}`, null);
+        account("error", billed(translator.usage));
+        res.end();
+        return;
+      }
       const complete = up.complete && !isTimedOut() && !broken;
       if (complete) emit(translator.end(true));
-      usage = translator.usage;
       if (!complete) {
         noteError(isTimedOut() ? "cloud_timeout" : "stream_broken", null);
         const failed = { type: "response.failed", response: { status: "failed", error: { code: isTimedOut() ? "timeout" : "server_error", message: isTimedOut() ? "liver_cloud_timeout: the cloud provider did not answer in time" : "cloud stream was interrupted" } } };
         res.write(`event: response.failed\ndata: ${JSON.stringify(failed)}\n\n`);
-        account(isTimedOut() ? "timeout" : "error", usage);
-      } else account("ok", usage);
+        account(isTimedOut() ? "timeout" : "error", billed(translator.usage));
+      } else account(translator.finish === "length" ? "incomplete" : "ok", billed(translator.usage));
       res.end();
       return;
     }
     let text = "";
     up.setEncoding("utf8");
-    for await (const chunk of up) {
-      touch();
-      text += chunk;
-      if (text.length > MAX_UPSTREAM_JSON) { up.destroy(); noteError("upstream_too_large", 502); account("error"); return send(res, 502, cloudErrorOf("server")); }
+    try {
+      for await (const chunk of up) {
+        touch();
+        text += chunk;
+        if (text.length > MAX_UPSTREAM_JSON) { up.destroy(); noteError("upstream_too_large", 502); account("error", billed(null)); return send(res, 502, cloudErrorOf("server")); }
+      }
+    } catch {
+      // Ответ без потока оборван (отмена, срок, сеть): ответ уже считался — оценка.
+      if (isTimedOut()) { noteError("cloud_timeout", 504); account("timeout", billed(null)); const e = cloudErrorOf("timeout"); return send(res, e.status, e); }
+      if (abort.signal.aborted) return account("cancelled", billed(null));
+      noteError("stream_broken", 502);
+      account("error", billed(null));
+      return send(res, 502, cloudErrorOf("server"));
     }
     let response;
-    try { response = chatToResponse(JSON.parse(text), { model: opts.model }); } catch { noteError("upstream_garbage", 502); account("error"); return send(res, 502, cloudErrorOf("server")); }
-    usage = response.rawUsage;
+    try { response = chatToResponse(JSON.parse(text), { model: opts.model }); } catch { noteError("upstream_garbage", 502); account("error", billed(null)); return send(res, 502, cloudErrorOf("server")); }
+    const usage = response.rawUsage;
     delete response.rawUsage;
     delete response.finish;
     const out = JSON.stringify(transformResponse(response, ctx, counters));
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(out) });
     res.end(out);
-    account("ok", usage);
+    account(response.status === "incomplete" ? "incomplete" : "ok", billed(usage));
   }
 
   async function handleResponses(req, res, agentId) {
@@ -377,16 +403,18 @@ export function createModelGateway(options) {
       return reject(req, res, 400, "invalid_request_error", error instanceof GatewayRequestError ? error.message : "request body is not valid JSON");
     }
     const { body, ctx } = prepared;
+    // Облако: отказ до сети — ключа нет, согласия нет, предел дня исчерпан (с учётом ходов в пути).
+    const cloudRefuse = (refusal) => {
+      const e = cloudErrorOf(refusal);
+      stats.rejected++;
+      noteError(`cloud_${e.kind}`, e.status);
+      log({ event: "reject", status: e.status, reason: e.type, agent: agentId });
+      return send(res, e.status, e);
+    };
     if (chat) {
-      // Ключа нет или агент исчерпал свой предел на сегодня — до очереди и без сети.
-      const refusal = !upstreamKey ? "no_key" : opts.cloud?.refuse?.(agentId) ?? null;
-      if (refusal) {
-        const e = cloudErrorOf(refusal);
-        stats.rejected++;
-        noteError(`cloud_${e.kind}`, e.status);
-        log({ event: "reject", status: e.status, reason: e.type, agent: agentId });
-        return send(res, e.status, e);
-      }
+      let refusal;
+      try { refusal = !upstreamKey ? "no_key" : opts.cloud?.refuse?.(agentId, { model: opts.model }) ?? null; } catch { refusal = "cap"; }
+      if (refusal) return cloudRefuse(refusal);
     }
     if (ctx.wrap) stats.schemaStripped++;
     stats.droppedTools += ctx.droppedTools;
@@ -400,6 +428,7 @@ export function createModelGateway(options) {
     const mark = turnClass.get(agentId);
     const cls = mark && mark.until > Date.now() ? mark.cls : "other";
     let release = null;
+    let reservation = null;
     let outcome = "error";
     let bytesOut = 0;
     let queueMs = 0;
@@ -412,6 +441,15 @@ export function createModelGateway(options) {
         return send(res, 503, { type: "model_busy", message: error.message }, { "retry-after": "10" });
       }
       queueMs = Date.now() - t0;
+      if (chat) {
+        // Пока ход ждал очереди, другие могли израсходовать предел: проверка ещё раз — и бронь
+        // оценки этого хода (вход и весь возможный вывод), пока не придёт настоящий расход.
+        const estimate = estimateUsage({ requestBytes: payload.length, outputChars: 3 * (body.max_output_tokens ?? opts.maxOutputTokens) });
+        let hold;
+        try { hold = opts.cloud?.reserve?.(agentId, estimate, { model: opts.model }) ?? null; } catch { hold = { refused: "cap" }; }
+        if (hold?.refused) { outcome = "busy"; return cloudRefuse(hold.refused); }
+        reservation = hold?.release ?? null;
+      }
 
       // Время запроса: тишина дольше idleTimeoutMs или всё дольше totalTimeoutMs — обрыв.
       let timedOut = false;
@@ -423,14 +461,16 @@ export function createModelGateway(options) {
         const counters = { plain: 0, json: 0 };
         try {
           await serveChat({
-            res, body, ctx, abort, agentId, touch, isTimedOut: () => timedOut, counters,
+            res, body, ctx, abort, touch, isTimedOut: () => timedOut, counters,
             account: (result, usage = null) => {
-              outcome = result;
+              outcome = result === "incomplete" ? "error" : result;
               if (usage) {
                 stats.inputTokens += usage.input_tokens ?? 0;
                 stats.cachedTokens += usage.input_tokens_details?.cached_tokens ?? 0;
                 stats.outputTokens += usage.output_tokens ?? 0;
-                try { opts.cloud?.onUsage?.(agentId, usage); } catch { /* учёт не важнее ответа */ }
+                if (usage.estimated) stats.estimatedUsage++;
+                // Цена — по модели, которой ходил этот шлюз (а не по настройке, которую могли сменить).
+                try { opts.cloud?.onUsage?.(agentId, usage, { model: opts.model }); } catch { /* учёт не важнее ответа */ }
               }
             },
           });
@@ -525,6 +565,7 @@ export function createModelGateway(options) {
         clearTimeout(idle);
       }
     } finally {
+      try { reservation?.(); } catch { /* бронь снимет и следующий ход */ }
       release?.();
       inflight.delete(flight);
       if (outcome === "ok") stats.completed++; else if (outcome !== "busy") stats.failed++;

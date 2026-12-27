@@ -649,7 +649,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return {
       platform,
       keySaved: deepseek.hasKey({ env }),
-      enabled: settings.enabled, consentAt: settings.consentAt, model: settings.model, dailyCapUsd: settings.dailyCapUsd,
+      enabled: settings.enabled, consentOutdated: settings.consentOutdated === true, consentAt: settings.consentAt, model: settings.model, dailyCapUsd: settings.dailyCapUsd,
       catalog: { checkedAt: catalog.checkedAt, source: catalog.sources[0], currency: catalog.currency, peak: catalog.peak,
         models: catalog.models.map(({ id, label, contextTokens, pricePer1M }) => ({ id, label, contextTokens, pricePer1M })) },
       running: server?.running === true,
@@ -663,6 +663,11 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     if (!modelServerWanted(env)) { try { await deepseek.stop(env); } catch { /* не работал */ } return; }
     if (deepseek.alive(env)) { try { await deepseek.reload(env); } catch { /* перечитает при следующем пульсе */ } }
     else deepseek.ensure(env);
+  }
+  // Согласие на агента снято (удалён, ушёл с DeepSeek): работающий демон перечитывает
+  // настройку и отзывает его ключ шлюза сразу. Не работает — отзывать нечего, поднимать незачем.
+  async function deepseekRevoke() {
+    if (deepseek.alive(env)) { try { await deepseek.reload(env); } catch { /* демон и сам не пустит: согласие он читает на ходу */ } }
   }
   const deepseekError = (error) => new HttpError(400, error?.key ? tr(error.key, error.params) : String(error?.message ?? error));
 
@@ -835,11 +840,22 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     }],
     ["POST", /^\/api\/deepseek\/disable$/, async () => { disableDeepseek({ env }); await deepseekApply(); return deepseekView(); }],
     ["POST", /^\/api\/deepseek\/remove$/, async () => { disableDeepseek({ env }); deepseek.removeKey({ env }); await deepseekApply(); return deepseekView(); }],
-    ["PUT", /^\/api\/deepseek\/cap$/, async (body) => {
-      try { setDeepseekCap(body?.dailyCapUsd ?? null, { env }); } catch (error) { throw deepseekError(error); }
+    // Предел дня: опустить — без кода (это сужение), поднять или снять — под кодом 2FA, как
+    // включение: это разрешение тратить больше денег владельца.
+    ["PUT", /^\/api\/deepseek\/cap$/, async (body, _, session) => {
+      const current = deepseekSettings(env).dailyCapUsd;
+      const raw = body?.dailyCapUsd ?? null;
+      const next = raw === null || raw === "" ? null : Number(raw);
+      // Без предела было — любой предел сужение; снять предел или поднять его — расширение.
+      const widens = next === null ? current !== null : current !== null && Number.isFinite(next) && next > current;
+      if (widens) elevateIfEnrolled(session);
+      try { setDeepseekCap(raw, { env }); } catch (error) { throw deepseekError(error); }
+      await deepseekApply();
       return deepseekView();
     }],
-    ["PUT", /^\/api\/deepseek\/model$/, async (body) => {
+    // Другая модель — другая цена (и другая модель получает данные): под кодом 2FA.
+    ["PUT", /^\/api\/deepseek\/model$/, async (body, _, session) => {
+      elevateIfEnrolled(session);
       try { setDeepseekModel(String(body?.model ?? ""), { env }); } catch (error) { throw deepseekError(error); }
       await deepseekApply();
       return deepseekView();
@@ -1049,20 +1065,24 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const engine = String(body?.engine ?? "");
       // Ведущий Claude работает с правами пользователя, без песочницы Codex.
       if (knownEngine(engine)?.harness === "claude" && agent.engine !== engine) elevateIfEnrolled(session);
+      // Облачная модель по ключу: данные агента уходят поставщику и тратятся деньги владельца —
+      // под кодом, как заведение такого агента.
+      if (knownEngine(engine)?.modelSource === "api" && agent.engine !== engine) elevateIfEnrolled(session);
       const result = await changeEngine(id, engine, { model: body?.model || undefined, consent: body?.consent === true, env, path });
       if (agent.engine !== engine) recordEvent(id, "engine", { from: agent.engine, to: engine }, { env });
+      if (knownEngine(agent.engine)?.modelSource === "api" && agent.engine !== engine) await deepseekRevoke();
       return { ...state(session), message: changeEngineText(result, panelTranslator(env)) };
     }],
     // Убрать из реестра. Каталог состояния (токен, доступ, история) и роль
     // остаются на диске: удалить их — решение человека, а не кнопки. Живого
     // агента убрать нельзя: консольная панель потеряла бы его и не остановила.
     // Уровень «весь компьютер» уходит вместе с агентом: он одобрен этому агенту, а не id.
-    ["DELETE", /^\/api\/agents\/([a-z0-9-]+)$/, (_, [id], session) => {
+    ["DELETE", /^\/api\/agents\/([a-z0-9-]+)$/, async (_, [id], session) => {
       const { agent, stateDir } = findAgent(id);
       if (pluginAlive(stateDir, agent.engine)) throw new HttpError(409, tr("server.agent_online"));
       forgetReach(id, env);
       saveConfig(removeAgent(loadOrEmpty(), id), path);
-      forgetDeepseekAgent(id, { env });
+      if (forgetDeepseekAgent(id, { env })) await deepseekRevoke();
       return state(session);
     }],
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/prompt$/, (_, [id]) => {

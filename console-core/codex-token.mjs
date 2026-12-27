@@ -18,7 +18,7 @@
 // Значение токена отсюда не возвращается и в текст ошибки не попадает.
 
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { basename, join, resolve } from "node:path";
 
 import { writeFileAtomic } from "./fsutil.mjs";
@@ -59,6 +59,29 @@ export function dpapiUnprotect(encrypted, { powershell = windowsProgram("powersh
     input: String(encrypted).trim(), encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
   });
   return result.status === 0 ? String(result.stdout ?? "").trim() : "";
+}
+
+/**
+ * То же, что dpapiUnprotect, но без остановки процесса: PowerShell на Windows поднимается до
+ * минуты, а демон сервера моделей в это время обслуживает шлюзы. → строка или "".
+ */
+export function dpapiUnprotectAsync(encrypted, { powershell = windowsProgram("powershell.exe"), env = process.env, timeoutMs = 60_000 } = {}) {
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    const finish = (value) => { if (!done) { done = true; clearTimeout(timer); resolve(value); } };
+    let child;
+    try {
+      child = spawn(powershell, ["-NoProfile", "-NonInteractive", "-Command", DECRYPT], { windowsHide: true, env: windowsPowerShellEnv(env), stdio: ["pipe", "pipe", "ignore"] });
+    } catch { resolve(""); return; }
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* уже вышел */ } finish(""); }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { if (out.length < 64 * 1024) out += chunk; });
+    child.on("error", () => finish(""));
+    child.on("close", (code) => finish(code === 0 ? out.trim() : ""));
+    child.stdin.on("error", () => { /* вышел раньше, чем прочёл */ });
+    child.stdin.end(String(encrypted).trim());
+  });
 }
 
 export function codexTokenPath(stateDir, { env = process.env, platform = process.platform } = {}) {

@@ -118,9 +118,26 @@ export function usageOf(usage) {
   return { input_tokens: input, output_tokens: output, total_tokens: Number(usage.total_tokens) || input + output, input_tokens_details: { cached_tokens: hit }, cache: { hit, miss } };
 }
 
+/**
+ * Оценка токенов, когда поставщик их не прислал (поток оборван, отменён, истёк срок — usage
+ * приходит только в последнем куске): вход — байты запроса / 3, все промахом кэша, вывод —
+ * знаки ответа / 3. Помечена estimated: в расходе видно, что это оценка, а не счёт.
+ */
+export function estimateUsage({ requestBytes = 0, outputChars = 0 } = {}) {
+  const input = Math.ceil(Math.max(0, Number(requestBytes) || 0) / 3);
+  const output = Math.ceil(Math.max(0, Number(outputChars) || 0) / 3);
+  return { input_tokens: input, output_tokens: output, total_tokens: input + output, input_tokens_details: { cached_tokens: 0 }, cache: { hit: 0, miss: input }, estimated: true };
+}
+
 const publicUsage = (u) => (u ? { input_tokens: u.input_tokens, output_tokens: u.output_tokens, total_tokens: u.total_tokens, input_tokens_details: u.input_tokens_details } : undefined);
 let seq = 0;
 const newId = (prefix) => `${prefix}_${Date.now().toString(36)}${(++seq).toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+// finish_reason "length" — ответ обрезан пределом max_tokens: недописанный текст или вызов с
+// оборванными аргументами. Codex получает response.incomplete (как от OpenAI при
+// max_output_tokens) и завершает ход ошибкой «Incomplete response returned, reason: …», а не
+// исполняет обрезанный вызов и не принимает обрывок за финал.
+const INCOMPLETE_REASON = "max_output_tokens";
 
 /** Причина конца ответа, при которой ход считается неудачным (а не обрезанным). */
 const FAILED_FINISH = { insufficient_system_resource: "server_error", content_filter: "content_filter", aborted: "server_error" };
@@ -138,9 +155,11 @@ export function chatToResponse(json, { model = null } = {}) {
   }
   const finish = json.choices[0]?.finish_reason ?? null;
   const usage = usageOf(json.usage);
+  const status = FAILED_FINISH[finish] ? "failed" : finish === "length" ? "incomplete" : "completed";
   return {
-    id: newId("resp"), object: "response", created_at: Math.floor(Date.now() / 1000), status: FAILED_FINISH[finish] ? "failed" : "completed",
+    id: newId("resp"), object: "response", created_at: Math.floor(Date.now() / 1000), status,
     ...(FAILED_FINISH[finish] ? { error: { code: FAILED_FINISH[finish], message: `model stopped: ${finish}` } } : {}),
+    ...(status === "incomplete" ? { incomplete_details: { reason: INCOMPLETE_REASON } } : {}),
     model: model ?? json.model ?? null, output, usage: publicUsage(usage), finish, rawUsage: usage,
   };
 }
@@ -160,6 +179,8 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
   const items = [];        // по порядку появления: { kind, index, item, text|args }
   let message = null;      // открытая часть текста
   const calls = new Map(); // индекс вызова chat → часть ответа
+  let outputChars = 0;     // знаков ответа (текст и аргументы вызовов) — для оценки без usage
+  let failedKind = null;   // ошибка посреди потока (data: {"error": …}) — вид liver_cloud_*
 
   const head = () => {
     if (started) return [];
@@ -171,6 +192,9 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
   };
 
   function onChunk(chunk) {
+    // Поставщик сообщил ошибку уже после 200 (перегрузка, лимит посреди ответа): ход неудачен,
+    // своим видом — его мост объяснит человеку, как ошибку до начала ответа.
+    if (isObject(chunk.error)) return fail(streamErrorKind(chunk.error));
     const events = head();
     if (isObject(chunk.usage)) usage = usageOf(chunk.usage);
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : null;
@@ -184,6 +208,7 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
         events.push({ type: "response.content_part.added", item_id: id, output_index: message.index, content_index: 0, part: { type: "output_text", annotations: [], text: "" } });
       }
       message.text += delta.content;
+      outputChars += delta.content.length;
       events.push({ type: "response.output_text.delta", item_id: message.id, output_index: message.index, content_index: 0, delta: delta.content });
     }
     for (const part of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
@@ -198,6 +223,7 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
       const piece = part.function?.arguments;
       if (typeof piece === "string" && piece) {
         call.args += piece;
+        outputChars += piece.length;
         events.push({ type: "response.function_call_arguments.delta", item_id: call.id, output_index: call.index, delta: piece });
       }
     }
@@ -224,12 +250,23 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
       output.push(item);
     }
     const failed = FAILED_FINISH[finish];
+    const status = failed ? "failed" : finish === "length" ? "incomplete" : "completed";
     const response = {
-      id: responseId, object: "response", created_at: Math.floor(Date.now() / 1000), status: failed ? "failed" : "completed", model, output, usage: publicUsage(usage),
+      id: responseId, object: "response", created_at: Math.floor(Date.now() / 1000), status, model, output, usage: publicUsage(usage),
       ...(failed ? { error: { code: failed, message: `model stopped: ${finish}` } } : {}),
+      ...(status === "incomplete" ? { incomplete_details: { reason: INCOMPLETE_REASON } } : {}),
     };
-    events.push({ type: failed ? "response.failed" : "response.completed", response });
+    events.push({ type: `response.${status}`, response });
     return events;
+  }
+
+  /** Ошибка посреди потока: части ответа не закрываются (их не исполнять), ход — failed. */
+  function fail(kind) {
+    if (finished) return [];
+    finished = true;
+    failedKind = kind;
+    const e = cloudErrorOf(kind);
+    return [...head(), { type: "response.failed", response: { id: responseId, object: "response", status: "failed", model, output: [], usage: publicUsage(usage), error: { code: "server_error", message: e.message } } }];
   }
 
   function block(raw) {
@@ -258,6 +295,9 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
     get usage() { return usage; },
     get finish() { return finish; },
     get finished() { return finished; },
+    get outputChars() { return outputChars; },
+    /** Вид ошибки, пришедшей посреди потока, или null. */
+    get failedKind() { return failedKind; },
   };
 }
 
@@ -269,7 +309,7 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
 // панели (codex.cloud.error.<вид>). Текст поставщика — только первые 200 знаков и только для
 // 400/422 (там он объясняет, что не так с запросом).
 
-export const CLOUD_ERROR_KINDS = Object.freeze(["key", "balance", "rate", "busy", "server", "request", "unreachable", "cap", "timeout", "no_key"]);
+export const CLOUD_ERROR_KINDS = Object.freeze(["key", "balance", "rate", "busy", "server", "request", "unreachable", "cap", "timeout", "no_key", "consent"]);
 
 /** Код поставщика → { status, type, message } для Codex. */
 export function cloudError(status, upstreamMessage = "") {
@@ -293,7 +333,25 @@ const CLOUD_MESSAGES = {
   cap: "the daily spending limit of this agent is reached",
   timeout: "the cloud provider did not answer in time",
   no_key: "no API key is saved for the cloud provider",
+  consent: "the owner has not allowed this agent to use the cloud provider",
 };
+
+/**
+ * Ошибка в самом потоке ({ message, type, code }) → вид. Код — HTTP-статусом, если он есть;
+ * иначе по типу и тексту. Перегрузку проверяем раньше денег: insufficient_system_resource —
+ * это занятые серверы, а не пустой счёт.
+ */
+export function streamErrorKind(error) {
+  const status = Number(error?.status ?? error?.code);
+  if (Number.isInteger(status) && status >= 400 && status < 600) return cloudError(status).kind;
+  const text = `${error?.type ?? ""} ${error?.code ?? ""} ${error?.message ?? ""}`.toLowerCase();
+  if (/system_resource|overload|server is busy|unavailable/.test(text)) return "busy";
+  if (/auth|api key|api_key/.test(text)) return "key";
+  if (/balance|insufficient|quota|payment/.test(text)) return "balance";
+  if (/rate|too many/.test(text)) return "rate";
+  if (/timeout|timed out/.test(text)) return "timeout";
+  return "server";
+}
 
 /** Ошибка по виду: тип liver_cloud_<вид> — по нему мост выбирает текст для человека. */
 export function cloudErrorOf(kind, detail = "", upstreamStatus = null) {

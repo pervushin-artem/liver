@@ -8,7 +8,11 @@
 // - 401 без верного ключа; ошибки — { error: { message, type, code } } с кодами 400/401/402/422/
 //   429/500/503 по script.
 // Что ответит модель, задаёт script(body, n) → { text } | { calls: [{ name, arguments }] } |
-// { status, message } | { finish } (свой finish_reason) | { hang: true }.
+// { status, message } | { finish } (свой finish_reason) | { hang: true } (не отвечать) |
+// { cut: true } (часть текста потоком и обрыв соединения, без usage) | { streamError: {…} }
+// (часть текста, потом data: {"error": …} посреди потока, как при перегрузке) |
+// { partial: true } (без потока: заголовки и половина JSON, дальше тишина); delayMs — пауза
+// перед ответом.
 
 import http from "node:http";
 
@@ -35,8 +39,14 @@ export function startFakeDeepseek({ apiKey, script = () => ({ text: "ok" }), bal
     requests.push(body);
     if (body.stream_options && body.stream !== true) return json(res, 400, { error: { message: "stream_options requires stream", type: "invalid_request_error" } });
     const plan = { text: "ok", ...(await state.script(body, requests.length)) };
+    if (plan.delayMs) await new Promise((r) => setTimeout(r, plan.delayMs));
     if (plan.status) return json(res, plan.status, { error: { message: plan.message ?? "error", type: "error", code: plan.status } });
     if (plan.hang) return;
+    if (plan.partial) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write(`{"id":"chatcmpl-${requests.length}","choices":[{"index":0,"message":{"role":"assistant","content":"`);
+      return;
+    }
     const id = `chatcmpl-${requests.length}`;
     const usage = { prompt_tokens: 1200, completion_tokens: 40, total_tokens: 1240, prompt_cache_hit_tokens: 1000, prompt_cache_miss_tokens: 200, prompt_tokens_details: { cached_tokens: 1000 } };
     const calls = plan.calls ?? null;
@@ -66,6 +76,8 @@ export function startFakeDeepseek({ apiKey, script = () => ({ text: "ok" }), bal
     } else {
       for (const piece of plan.text.match(/.{1,4}/gsu) ?? []) send({ choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] });
     }
+    if (plan.cut) { setTimeout(() => res.socket.destroy(), 50); return; }
+    if (plan.streamError) { res.write(`data: ${JSON.stringify({ error: plan.streamError })}\n\n`); res.end(); return; }
     send({ choices: [{ index: 0, delta: { content: "" }, finish_reason: finish }], usage });
     res.write("data: [DONE]\n\n");
     res.end();

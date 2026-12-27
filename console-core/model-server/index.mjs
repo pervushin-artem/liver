@@ -70,12 +70,19 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DEVICE_RE = /^(none|[A-Za-z]+\d+)$/;
 const intIn = (value, min, max, fallback) => (Number.isInteger(value) && value >= min && value <= max ? value : fallback);
 
+/** Версия текста согласия DeepSeek: новый текст — новое согласие (старое не считается). */
+export const CONSENT_VERSION = 1;
+/** Адрес DeepSeek по умолчанию и единственный, что принимается в живой работе. */
+export const DEEPSEEK_BASE_URL = "https://api.deepseek.com";
+
 /**
  * Раздел "deepseek" настройки (облачная модель по ключу, console-core/deepseek.mjs): включён ли
- * (владелец сохранил ключ и дал согласие), модель, согласия на агентов, предел расходов в день.
- * baseUrl — только https://api.deepseek.com или loopback http (поддельный сервер проверок).
+ * (владелец сохранил ключ и дал согласие текущей версии), модель, согласия на агентов, предел
+ * расходов в день. baseUrl — только https://api.deepseek.com; http на петле (поддельный сервер
+ * проверок) — только при AGENT_CONSOLE_TEST=1. Согласие старой версии текста — DeepSeek
+ * выключен (consentOutdated), панель спрашивает согласие снова.
  */
-export function deepseekConfig(raw) {
+export function deepseekConfig(raw, env = process.env) {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const consents = r.consents && typeof r.consents === "object" && !Array.isArray(r.consents)
     ? Object.fromEntries(Object.entries(r.consents).filter(([id, at]) => isValidId(id) && typeof at === "string")) : {};
@@ -83,13 +90,18 @@ export function deepseekConfig(raw) {
   if (typeof r.baseUrl === "string") {
     try {
       const url = new URL(r.baseUrl);
-      if ((url.protocol === "https:" && url.hostname === "api.deepseek.com") || (url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname))) baseUrl = url.href.replace(/\/$/, "");
+      const real = url.protocol === "https:" && url.hostname === "api.deepseek.com" && !url.port && !url.username && !url.password;
+      const testLoopback = env?.AGENT_CONSOLE_TEST === "1" && url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname);
+      if (real || testLoopback) baseUrl = url.href.replace(/\/$/, "");
     } catch { baseUrl = null; }
   }
+  const consentVersion = Number.isInteger(r.consentVersion) ? r.consentVersion : null;
+  const consented = typeof r.consentAt === "string" && consentVersion === CONSENT_VERSION;
   return {
-    enabled: r.enabled === true && typeof r.consentAt === "string",
+    enabled: r.enabled === true && consented,
+    consentOutdated: r.enabled === true && !consented,
     consentAt: typeof r.consentAt === "string" ? r.consentAt : null,
-    consentVersion: Number.isInteger(r.consentVersion) ? r.consentVersion : null,
+    consentVersion,
     model: typeof r.model === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(r.model) ? r.model : "deepseek-flash",
     dailyCapUsd: Number.isFinite(r.dailyCapUsd) && r.dailyCapUsd > 0 ? r.dailyCapUsd : null,
     consents,
@@ -105,7 +117,7 @@ export function readConfig(env = process.env) {
   const file = configFile(env);
   if (!existsSync(file)) return null;
   const raw = readJson(file, undefined);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { enabled: false, error: "config", deepseek: deepseekConfig(null) };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { enabled: false, error: "config", deepseek: deepseekConfig(null, env) };
   const name = (v) => (typeof v === "string" && NAME_RE.test(v) && !v.includes("..") ? v : null);
   const config = {
     enabled: raw.enabled === true,
@@ -121,7 +133,7 @@ export function readConfig(env = process.env) {
     device: typeof raw.device === "string" && DEVICE_RE.test(raw.device) ? raw.device : null,
     sleepIdleSeconds: raw.sleepIdleSeconds === -1 ? -1 : intIn(raw.sleepIdleSeconds, 30, 86_400, null),
     cacheRamMiB: intIn(raw.cacheRamMiB, 0, 1_048_576, null),
-    deepseek: deepseekConfig(raw.deepseek),
+    deepseek: deepseekConfig(raw.deepseek, env),
   };
   if (config.enabled && (!config.engine || !config.model || !config.template)) return { ...config, enabled: false, error: "config" };
   if (!config.modelId && config.model) config.modelId = config.model.replace(/\.gguf$/i, "").toLowerCase();
