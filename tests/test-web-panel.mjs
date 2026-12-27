@@ -1300,6 +1300,36 @@ function holderTerminals() {
   };
 }
 
+// Ошибка кода или системы — 500 и строка в журнале со стеком, а не 400 «плохой ввод»; отказ
+// ядра на ввод — 400, как был; битый %-код в пути — «нет такого метода», не сбой.
+test("сбой обработчика: ошибка кода — 500 общими словами и в журнал, системы — 500 с причиной, отказ ядра — 400", async () => {
+  const faults = [new TypeError("x is not a function"), Object.assign(new Error("EACCES: permission denied, open 'C:\\x'"), { code: "EACCES", syscall: "open" }), new Error("unknown consoles mode bash")];
+  const terminals = { supported: true, list: async () => { throw faults.shift(); }, close() {} };
+  const logged = [];
+  const logError = (where, text) => logged.push(`${where}: ${text}`);
+  await withPanel(async ({ port }) => {
+    const s = await login(port);
+    const bug = await s.get("/api/terminals");
+    assert.equal(bug.status, 500);
+    assert.doesNotMatch(bug.json.error, /is not a function/, "человеку — без внутренностей кода");
+    assert.match(logged.join("\n"), /GET \/api\/terminals: TypeError: x is not a function\n\s+at /, "в журнале — со стеком");
+    const disk = await s.get("/api/terminals");
+    assert.equal(disk.status, 500);
+    assert.match(disk.json.error, /EACCES/);
+    const refused = await s.get("/api/terminals");
+    assert.equal(refused.status, 400);
+    assert.equal(refused.json.error, "unknown consoles mode bash");
+    assert.equal(logged.length, 2, "отказ на ввод в журнал не пишется");
+    assert.equal((await s.get("/api/logs/claude/%E0%A4%A")).status, 404, "битый %-код в пути");
+  }, { terminals, logError });
+  // Журнал по умолчанию — server.log каталога консоли.
+  await withPanel(async ({ port, env }) => {
+    const s = await login(port);
+    assert.equal((await s.get("/api/terminals")).status, 500);
+    assert.match(readFileSync(join(env.AGENT_CONSOLE_HOME, "server.log"), "utf8"), /GET \/api\/terminals: TypeError: снова/);
+  }, { terminals: { supported: true, list: async () => { throw new TypeError("снова"); }, close() {} } });
+});
+
 /** Читает поток консоли до n строк JSON. */
 function readStream(port, s, id, n) {
   return new Promise((resolve, reject) => {

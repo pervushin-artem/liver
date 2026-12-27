@@ -86,6 +86,8 @@ import { diskUsage } from "../console-core/disk-usage.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchRestartHelper } from "./restart-launch.mjs";
+import { openRestartLog } from "./restart.mjs";
+import { consoleHome } from "../console-core/paths.mjs";
 import { moveHold, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
@@ -220,6 +222,9 @@ function token(bytes = 24) {
   return randomBytes(bytes).toString("base64url");
 }
 
+// Ошибки самого кода: человеку — общими словами, в журнал — стек.
+const CODE_ERRORS = [TypeError, ReferenceError, RangeError, SyntaxError];
+
 class HttpError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
 }
@@ -351,8 +356,13 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   platform = process.platform,
   startProjectsMove = ({ waitMinutes = 0 } = {}) => launchMove("run", { env: nodeChildEnv(env), waitMinutes }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
-  publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid) } = {}) {
+  publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid),
+  logError = null } = {}) {
   if (!secret) throw new Error("panel secret is required");
+  // Сбои обработчиков — в server.log каталога консоли (открывается при первом сбое): stdout и
+  // stderr сервера никуда не ведут (open.mjs).
+  let serverLog = null;
+  const failed = logError ?? ((where, text) => (serverLog ??= openRestartLog(join(consoleHome(env), "server.log")))(where, text));
   // Страница и все словари — той же версии, что и этот сервер (build-stamp.mjs).
   const assets = readAssets(publicDir);
   for (const { id } of availableLanguages()) loadMessages(id);
@@ -1439,7 +1449,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       requireInstructing(session);
       const now = new Date();
       const changes = timerChanges(body, now);
-      if (!changes.schedule) throw new Error(tr("server.schedule_needed"));
+      if (!changes.schedule) throw new HttpError(400, tr("server.schedule_needed"));
       const timer = addTimer({ ...changes, agent: id }, { env, caller: OPERATOR, now });
       return { timer: timerView(timer, panelTranslator(env)) };
     }],
@@ -1709,12 +1719,22 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
           if (method !== req.method) continue;
           const match = pattern.exec(url.pathname);
           if (!match) continue;
+          let params;
+          try { params = match.slice(1).map(decodeURIComponent); } catch { return send(res, 404, { error: tr("server.no_method") }); }
           const body = method === "GET" || method === "DELETE" ? {} : await readBody(req);
           try {
-            return send(res, 200, await handler(body, match.slice(1).map(decodeURIComponent), session, url));
+            return send(res, 200, await handler(body, params, session, url));
           } catch (error) {
             if (error instanceof HttpError) throw error;
-            return send(res, 400, { error: messageOf(error, panelTranslator(env)) });
+            const t = panelTranslator(env);
+            // Отказ ядра (TextError с ключом словаря или Error с причиной) — ответ на ввод: 400.
+            const codeBug = CODE_ERRORS.some((type) => error instanceof type);
+            const systemFault = typeof error?.syscall === "string";
+            if (!codeBug && !systemFault) return send(res, 400, { error: messageOf(error, t) });
+            // Ошибка кода (TypeError и родня) или системы (диск, процесс) — не ввод человека: 500 и
+            // строка в журнале со стеком; человеку ошибка кода — общими словами, системы — с причиной.
+            failed(`${req.method} ${url.pathname}`, String(error?.stack ?? error));
+            return send(res, 500, { error: codeBug ? t("server.internal") : messageOf(error, t) });
           }
         }
         return send(res, 404, { error: tr("server.no_method") });
@@ -1743,6 +1763,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       return res.end(body);
     } catch (error) {
       const status = error instanceof HttpError ? error.status : 500;
+      if (status === 500) failed(`${req.method} ${String(req.url ?? "").split("?")[0]}`, String(error?.stack ?? error));
       return send(res, status, { error: status === 500 ? tr("server.internal") : messageOf(error, panelTranslator(env)), ...(error.extra ?? {}) }, status === 413 ? { Connection: "close" } : {});
     }
   }
