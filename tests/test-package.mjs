@@ -32,6 +32,8 @@ test("PATH: свой Node первым, git, bun и ffmpeg человека гл
   // Mac без инструментов разработчика: /usr/bin/git открывает окно их установки, а не работает.
   const bare = bundledPath("/usr/bin", { ...unix, platform: "darwin", exists: (p) => !/CommandLineTools|xcode/.test(p) }).split(":");
   assert.ok(bare.indexOf("/opt/Liver/app/runtime/bin") < bare.indexOf("/usr/bin"));
+  // …но Homebrew человека (его ffmpeg) и тогда раньше принесённого.
+  assert.ok(bare.indexOf("/opt/homebrew/bin") >= 0 && bare.indexOf("/opt/homebrew/bin") < bare.indexOf("/opt/Liver/app/runtime/bin"), bare.join(":"));
   // Homebrew на Mac — и без своих программ, и перед системными /usr/bin (python3 с faster-whisper).
   const mac = bundledPath("/usr/bin", { ...unix, platform: "darwin", exists: (p) => !p.includes("runtime") }).split(":");
   assert.ok(mac.indexOf("/opt/homebrew/bin") >= 0 && mac.indexOf("/opt/homebrew/bin") < mac.indexOf("/usr/bin"), mac.join(":"));

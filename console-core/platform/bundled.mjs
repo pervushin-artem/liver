@@ -24,6 +24,8 @@ export function bundledNode({ root = RUNTIME_DIR, platform = process.platform, e
   return exists(file) ? file : null;
 }
 
+const homebrew = (platform, path, sep) => (platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"].filter((dir) => !path.split(sep).includes(dir)) : []);
+
 /** PATH со своими программами. Повторный вызов ничего не добавляет. */
 export function bundledPath(path = "", { root = RUNTIME_DIR, platform = process.platform, home = homedir(), exists = existsSync } = {}) {
   const win = platform === "win32";
@@ -39,13 +41,15 @@ export function bundledPath(path = "", { root = RUNTIME_DIR, platform = process.
     // На Mac без инструментов разработчика /usr/bin/git — заглушка: вместо работы она
     // открывает окно «установить инструменты».
     const stubGit = platform === "darwin" && !exists("/Library/Developer/CommandLineTools/usr/bin/git") && !exists("/var/db/xcode_select_link");
+    // Homebrew — раньше своих: свой ffmpeg человека главнее принесённого и здесь.
+    if (stubGit) first.push(...homebrew(platform, path, sep));
     (stubGit ? first : last).push(...own);
   }
   // Программа, открытая значком на Mac, не видит программ Homebrew (python с faster-whisper,
   // ffmpeg) — и в установке из репозитория тоже (16.12.2026, аудит систем). Раньше их перед
   // системными: /usr/bin/python3 от Apple без faster-whisper, а без инструментов разработчика —
   // заглушка, которая на каждое голосовое открывает окно установки.
-  if (platform === "darwin") first.push(...["/opt/homebrew/bin", "/usr/local/bin"].filter((dir) => !path.split(sep).includes(dir)));
+  first.push(...homebrew(platform, path, sep).filter((dir) => !first.includes(dir)));
   const fold = (dir) => (win ? dir.toLowerCase() : dir).replace(/[\\/]+$/, "");
   const now = path.split(sep).filter(Boolean);
   const have = new Set(now.map(fold));
