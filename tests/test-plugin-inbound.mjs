@@ -150,6 +150,29 @@ test("после обновления плагина новая версия д�
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+/** Одну копию записать не вышло — остальные всё равно дополняются, ошибка не обрывает обход. */
+test("ошибка записи одной копии плагина не мешает другим", { skip }, () => {
+  const home = mkdtempSync(join(tmpdir(), "plugin-write-fail-"));
+  try {
+    const source = readFileSync(installed, "utf8");
+    for (const version of ["0.0.7", "0.0.8"]) {
+      const dir = join(home, ".claude", "plugins", "cache", "claude-plugins-official", "telegram", version);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "server.ts"), source);
+    }
+    const [first, second] = pluginServerFiles(home);
+    const result = patchPluginServer(home, { write: (file, text) => {
+      if (file === first) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      writeFileSync(file, text);
+    } });
+    assert.equal(result.length, 2);
+    assert.match(result[0].state, /^error: EBUSY/);
+    assert.doesNotMatch(result[1].state, /error/);
+    assert.equal(readFileSync(first, "utf8"), source);
+    assert.ok(readFileSync(second, "utf8").includes(`${INBOUND_MARK} begin`));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 /** Все обработчики плагина по порядку, как у grammY: сообщение берёт первый подошедший. */
 function runPlugin(access, messages) {
   const patched = applyInboundPatch(readFileSync(installed, "utf8"));

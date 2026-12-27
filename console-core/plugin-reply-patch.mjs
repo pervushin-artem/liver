@@ -1250,8 +1250,18 @@ export function duplicateDeclarations(source) {
   return [...new Set(names.filter((name, i) => names.indexOf(name) !== i))];
 }
 
-export function patchPluginServer(home) {
+// Каждая копия плагина — отдельно: не вышло записать одну (на Windows файл держит, например,
+// антивирус и после всех повторов) — остальные копии всё равно дополняются, а про эту
+// возвращается «error», и агент работает на прежней правке (27.12.2026).
+export function patchPluginServer(home, { write = writeFileAtomic } = {}) {
   return pluginServerFiles(home).map((file) => {
+    try { return patchOne(file, write); }
+    catch (error) { return { file, state: `error: ${error?.code || error?.message || error} — файл не изменён` }; }
+  });
+}
+
+function patchOne(file, write) {
+  {
     const source = readFileSync(file, "utf8");
     const newer = VERSIONED_MARKS().filter((mark) => hasNewerMark(source, mark));
     if (newer.length) return { file, state: `newer: в файле вставки новее этой версии панели (${newer.join(", ")}) — не трогаю` };
@@ -1276,9 +1286,9 @@ export function patchPluginServer(home) {
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
-    if (loaded.text !== source) writeFileAtomic(file, loaded.text);
+    if (loaded.text !== source) write(file, loaded.text);
     return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}` };
-  });
+  }
 }
 
 // node console-core/plugin-reply-patch.mjs — то же из командной строки (зовёт лаунчер).
