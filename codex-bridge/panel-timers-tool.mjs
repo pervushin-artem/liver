@@ -17,7 +17,7 @@ const FIELDS = { title: "title", prompt: "prompt", every: "every", first: "first
 export const PANEL_TIMERS_TOOL = Object.freeze({
   type: "function",
   name: "PanelTimers",
-  description: "Твои бессрочные расписания в панели: переживают перезапуск, видны владельцу, срабатывание приходит тебе сообщением «[Таймер панели агентов] …». add — every или cron, title и prompt; остальное по id из list. Не чаще раза в 5 минут, не больше 20. Заведя таймер, назови владельцу id и расписание.",
+  description: "Твои расписания в панели: переживают перезапуск, видны владельцу, срабатывание приходит тебе сообщением «[Таймер панели агентов] …». add — every или cron, title и prompt; нужное на время (на пару дней) — с until, постоянное — без. Остальное по id из list. Не чаще раза в 5 минут, не больше 20. Заведя таймер, назови владельцу id и расписание.",
   inputSchema: {
     type: "object",
     properties: {

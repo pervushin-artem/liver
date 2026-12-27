@@ -164,3 +164,10 @@ test("правка с разметкой: MarkdownV2, а при ошибке р�
   assert.match(bridge, /required: \["message", "format", "files"\]/, "финальный ответ выбирает разметку");
   assert.match(bridge, /can't parse entities[\s\S]{0,200}telegram\("sendMessage", payload\)/, "финальный ответ при ошибке разбора — текстом");
 }));
+
+test("таймеры Codex: описание инструмента не называет их бессрочными и подсказывает срок для временного", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../codex-bridge/panel-timers-tool.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /бессрочные расписания/);
+  assert.match(src, /с until/);
+});
