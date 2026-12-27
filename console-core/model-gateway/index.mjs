@@ -1,0 +1,421 @@
+// Шлюз моделей: HTTP на 127.0.0.1 между агентами (Codex app-server с провайдером через
+// `-c model_providers…`, wire_api = "responses") и llama-server. Что он делает и почему —
+// docs/АРХИТЕКТУРА.md, «Шлюз моделей»; перевод тел — transform.mjs, очередь — queue.mjs.
+//
+// Защита (llama-server отражает любой Origin в CORS и достижим из песочницы Codex):
+// - только 127.0.0.1, Host — ровно 127.0.0.1:<порт> или localhost:<порт> (DNS rebinding);
+//   запрос с Origin или Sec-Fetch-* — это браузер, отказ (CSRF); CORS-заголовков нет;
+// - у каждого агента свой ключ (Authorization: Bearer), сверка за постоянное время по всем
+//   ключам; у шлюза к llama-server — отдельный ключ, агентам неизвестный. Ключи приходят
+//   только параметрами (их держит демон в памяти): в файле их прочитал бы любой агент;
+// - наружу только POST /v1/responses; /props, /slots, /metrics и прочее llama-server
+//   через шлюз недоступны; размер тела ограничен;
+// - журнал (log) получает только служебные поля: агент, код, время, размеры. Текстов
+//   сообщений, инструментов и ключей в журнале и в status() нет.
+//
+// Повторы: Codex с request_max_retries=0 сам не повторяет. Шлюз повторяет только пока
+// модель просыпается (порт ещё закрыт или llama-server отвечает 503 «Loading model» —
+// запрос в модель не попал, повтор безопасен), не дольше warmupMaxMs.
+
+import http from "node:http";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+
+import { GatewayRequestError, createSseRewriter, prepareRequest, transformResponse } from "./transform.mjs";
+import { QueueError, TURN_CLASSES, createQueue } from "./queue.mjs";
+
+export const RESPONSES_PATH = "/v1/responses";
+export const TURN_CLASS_PATH = "/liver/v1/turn-class";
+export const MIN_KEY_LENGTH = 32;
+
+const DEFAULTS = Object.freeze({
+  port: 0,
+  concurrency: 1,
+  maxWaiting: 16,
+  queueTimeoutMs: 120_000,
+  maxBodyBytes: 4 * 1024 * 1024,
+  maxOutputTokens: 1024,
+  idleTimeoutMs: 300_000,
+  totalTimeoutMs: 900_000,
+  warmupRetryMs: 1_000,
+  warmupMaxMs: 120_000,
+  vision: false,
+  keepaliveMs: 10_000,
+  turnClassTtlMs: 600_000,
+});
+const MAX_UPSTREAM_JSON = 16 * 1024 * 1024;
+const MAX_ERROR_BODY = 64 * 1024;
+
+/** Новый ключ агента или шлюза: 32 случайных байта. */
+export const newGatewayKey = () => randomBytes(32).toString("base64url");
+
+const digest = (value) => createHash("sha256").update(String(value)).digest();
+
+function checkKey(key, what) {
+  if (typeof key !== "string" || key.length < MIN_KEY_LENGTH || !/^[\x21-\x7e]+$/.test(key)) {
+    throw new TypeError(`${what}: key must be at least ${MIN_KEY_LENGTH} printable characters`);
+  }
+}
+
+function loopbackUpstream(upstream) {
+  const url = new URL(upstream);
+  if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+    throw new TypeError("upstream must be http on the loopback interface");
+  }
+  return url;
+}
+
+/**
+ * @param {object} options
+ * @param {string} options.upstream      адрес llama-server, только loopback (http://127.0.0.1:<порт>)
+ * @param {string} options.upstreamKey   ключ шлюза к llama-server (--api-key сервера)
+ * @param {Record<string,string>|Map<string,string>} options.agents  id агента → его ключ
+ * @param {string} [options.model]       id модели: подставляется в запрос и в ответ (вместо пути к файлу)
+ * @param {(event: object) => void} [options.log]  служебные события без содержимого
+ */
+export function createModelGateway(options) {
+  const opts = { ...DEFAULTS, ...options };
+  const upstream = loopbackUpstream(opts.upstream);
+  checkKey(opts.upstreamKey, "upstreamKey");
+  const upstreamDigest = digest(opts.upstreamKey);
+  const queue = createQueue({ concurrency: opts.concurrency, maxWaiting: opts.maxWaiting, waitTimeoutMs: opts.queueTimeoutMs });
+  const log = (event) => { try { opts.log?.({ at: Date.now(), ...event }); } catch {} };
+
+  let agents = [];
+  const turnClass = new Map();
+  function setAgents(map) {
+    const entries = map instanceof Map ? [...map] : Object.entries(map ?? {});
+    const seen = new Set();
+    const next = entries.map(([id, key]) => {
+      checkKey(key, `agent ${id}`);
+      const d = digest(key);
+      const hex = d.toString("hex");
+      if (seen.has(hex)) throw new TypeError("two agents share one key");
+      if (timingSafeEqual(d, upstreamDigest)) throw new TypeError("agent key equals the upstream key");
+      seen.add(hex);
+      return { id: String(id), digest: d };
+    });
+    agents = next;
+    for (const id of [...turnClass.keys()]) if (!agents.some((a) => a.id === id)) turnClass.delete(id);
+  }
+  setAgents(opts.agents);
+
+  /** Агент по ключу: сверка со всеми ключами, без раннего выхода. */
+  function agentOf(header) {
+    const match = /^Bearer[ ]+(\S+)$/i.exec(String(header ?? ""));
+    const given = digest(match ? match[1] : "");
+    let found = null;
+    for (const agent of agents) if (timingSafeEqual(given, agent.digest) && match) found = agent.id;
+    return found;
+  }
+
+  const stats = {
+    requests: 0, completed: 0, failed: 0, rejected: 0,
+    schemaStripped: 0, plainFinals: 0, jsonFinals: 0, warmupRetries: 0, timeouts: 0, droppedTools: 0, images: 0,
+  };
+  let lastError = null;
+  let upstreamReady = null;
+  const noteError = (kind, status = null) => { lastError = { at: new Date().toISOString(), kind, status }; };
+
+  let port = null;
+  const inflight = new Set();
+
+  function send(res, status, error, headers = {}) {
+    if (res.headersSent) { res.end(); return; }
+    const body = JSON.stringify({ error: { type: error.type, message: error.message } });
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(body), ...headers });
+    res.end(body);
+  }
+
+  function reject(req, res, status, type, message, headers) {
+    stats.rejected++;
+    log({ event: "reject", status, reason: type });
+    if (req.complete) { send(res, status, { type, message }, headers); return; }
+    // Тело отвергнутого запроса никуда не идёт. Небольшое дочитываем впустую (иначе клиент
+    // получил бы обрыв вместо ответа), сверх предела — рвём соединение.
+    send(res, status, { type, message }, { ...headers, connection: "close" });
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > opts.maxBodyBytes) { res.once("finish", () => req.destroy()); return; }
+    let drained = 0;
+    req.on("data", (chunk) => { drained += chunk.length; if (drained > opts.maxBodyBytes) req.destroy(); });
+    req.resume();
+  }
+
+  /** Браузер и чужое имя хоста — до всего остального, даже до 404. */
+  function foreign(req) {
+    const host = String(req.headers.host ?? "").toLowerCase();
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return "host";
+    if (req.headers.origin !== undefined || req.headers.referer !== undefined) return "origin";
+    if (Object.keys(req.headers).some((name) => name.startsWith("sec-fetch-"))) return "origin";
+    return null;
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const declared = Number(req.headers["content-length"]);
+      if (Number.isFinite(declared) && declared > opts.maxBodyBytes) { reject(new Error("too large")); return; }
+      const chunks = [];
+      let size = 0;
+      req.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > opts.maxBodyBytes) { req.removeAllListeners("data"); reject(new Error("too large")); return; }
+        chunks.push(chunk);
+      });
+      req.on("end", () => resolve(Buffer.concat(chunks)));
+      req.on("error", reject);
+    });
+  }
+
+  const sleep = (ms, signal) => new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+
+  /** Один запрос к llama-server; повторы — только пока модель просыпается. */
+  async function callUpstream(payload, accept, signal) {
+    const started = Date.now();
+    for (let attempt = 0; ; attempt++) {
+      const outcome = await new Promise((resolve) => {
+        const up = http.request(new URL(RESPONSES_PATH, upstream), {
+          method: "POST",
+          signal,
+          headers: {
+            host: upstream.host,
+            "content-type": "application/json",
+            "content-length": payload.length,
+            accept: accept || "application/json",
+            authorization: `Bearer ${opts.upstreamKey}`,
+          },
+        }, (response) => resolve({ response }));
+        up.on("error", (error) => resolve({ error }));
+        up.end(payload);
+      });
+      if (signal.aborted) return { aborted: true };
+      const warming = outcome.error?.code === "ECONNREFUSED" ? "refused"
+        : outcome.response?.statusCode === 503 ? await loadingModel(outcome.response) : null;
+      if (!warming) { upstreamReady = !outcome.error; return outcome; }
+      upstreamReady = false;
+      if (Date.now() - started + opts.warmupRetryMs > opts.warmupMaxMs) return { warmupExhausted: warming };
+      stats.warmupRetries++;
+      await sleep(opts.warmupRetryMs, signal);
+      if (signal.aborted) return { aborted: true };
+    }
+  }
+
+  /** 503 «Loading model» — llama-server ещё грузит модель. Иначе — обычная ошибка. */
+  async function loadingModel(response) {
+    const text = await readLimited(response);
+    response.bufferedBody = text;
+    try {
+      const error = JSON.parse(text)?.error;
+      return error?.type === "unavailable_error" || /loading model/i.test(String(error?.message ?? "")) ? "loading" : null;
+    } catch { return null; }
+  }
+
+  function readLimited(response) {
+    if (response.bufferedBody !== undefined) return Promise.resolve(response.bufferedBody);
+    return new Promise((resolve) => {
+      let text = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { if (text.length < MAX_ERROR_BODY) text += chunk; });
+      response.on("end", () => resolve(text.slice(0, MAX_ERROR_BODY)));
+      response.on("error", () => resolve(text));
+    });
+  }
+
+  async function handleResponses(req, res, agentId) {
+    stats.requests++;
+    const t0 = Date.now();
+    let raw;
+    try { raw = await readBody(req); } catch {
+      return reject(req, res, 413, "request_too_large", "request body is too large");
+    }
+    let prepared;
+    try { prepared = prepareRequest(JSON.parse(raw.toString("utf8")), opts); } catch (error) {
+      return reject(req, res, 400, "invalid_request_error", error instanceof GatewayRequestError ? error.message : "request body is not valid JSON");
+    }
+    const { body, ctx } = prepared;
+    if (ctx.wrap) stats.schemaStripped++;
+    stats.droppedTools += ctx.droppedTools;
+    stats.images += ctx.images;
+    const payload = Buffer.from(JSON.stringify(body), "utf8");
+
+    const abort = new AbortController();
+    const flight = { abort };
+    inflight.add(flight);
+    res.on("close", () => { if (!res.writableFinished) abort.abort(); });
+    const mark = turnClass.get(agentId);
+    const cls = mark && mark.until > Date.now() ? mark.cls : "other";
+    let release = null;
+    let outcome = "error";
+    let bytesOut = 0;
+    let queueMs = 0;
+    try {
+      try { release = await queue.acquire({ cls, signal: abort.signal }); } catch (error) {
+        if (error instanceof QueueError && error.kind === "aborted") { outcome = "cancelled"; return; }
+        noteError(error.kind === "timeout" ? "queue_timeout" : "queue_full", 503);
+        outcome = "busy";
+        stats.rejected++;
+        return send(res, 503, { type: "model_busy", message: error.message }, { "retry-after": "10" });
+      }
+      queueMs = Date.now() - t0;
+
+      // Время запроса: тишина дольше idleTimeoutMs или всё дольше totalTimeoutMs — обрыв.
+      let timedOut = false;
+      const fire = () => { timedOut = true; stats.timeouts++; abort.abort(); };
+      const total = setTimeout(fire, opts.totalTimeoutMs);
+      let idle = setTimeout(fire, opts.idleTimeoutMs);
+      const touch = () => { clearTimeout(idle); idle = setTimeout(fire, opts.idleTimeoutMs); };
+      try {
+        const result = await callUpstream(payload, body.stream ? "text/event-stream" : req.headers.accept, abort.signal);
+        if (result.aborted || (result.error && abort.signal.aborted)) {
+          if (timedOut) { noteError("timeout", 504); outcome = "timeout"; send(res, 504, { type: "timeout", message: "model did not answer in time" }); }
+          else outcome = "cancelled";
+          return;
+        }
+        if (result.warmupExhausted) {
+          noteError(`warmup_${result.warmupExhausted}`, 503);
+          outcome = "warming";
+          return send(res, 503, { type: "model_unavailable", message: "model is starting, try again later" }, { "retry-after": "5" });
+        }
+        if (result.error) { noteError("upstream_unreachable", 502); return send(res, 502, { type: "upstream_error", message: "model server connection failed" }); }
+
+        const up = result.response;
+        const status = up.statusCode ?? 502;
+        const type = String(up.headers["content-type"] ?? "");
+        if (status < 200 || status >= 300) {
+          const text = await readLimited(up);
+          noteError("upstream_status", status);
+          let error = null;
+          try { error = JSON.parse(text)?.error; } catch {}
+          return send(res, status, { type: String(error?.type ?? "upstream_error"), message: String(error?.message ?? `model server answered ${status}`).slice(0, 500) });
+        }
+        const counters = { plain: 0, json: 0 };
+        if (type.includes("text/event-stream")) {
+          res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", "x-accel-buffering": "no" });
+          const rewriter = createSseRewriter(ctx, counters, { keepaliveMs: opts.keepaliveMs });
+          let broken = false;
+          up.setEncoding("utf8");
+          await new Promise((resolve) => {
+            up.on("data", (chunk) => {
+              touch();
+              if (broken) return;
+              let out;
+              try { out = rewriter.push(chunk); } catch { broken = true; up.destroy(); return; }
+              if (out) { bytesOut += Buffer.byteLength(out); res.write(out); }
+            });
+            up.on("end", resolve);
+            up.on("error", resolve);
+            up.on("close", resolve);
+          });
+          if (abort.signal.aborted && !timedOut) { outcome = "cancelled"; return; }
+          const rest = up.complete && !timedOut ? rewriter.end() : "";
+          if (rest) { bytesOut += Buffer.byteLength(rest); res.write(rest); }
+          if (!up.complete || timedOut) {
+            noteError(timedOut ? "timeout" : "stream_broken", null);
+            outcome = timedOut ? "timeout" : "error";
+            const failed = { type: "response.failed", response: { status: "failed", error: { code: timedOut ? "timeout" : "server_error", message: timedOut ? "model did not answer in time" : "model stream was interrupted" } } };
+            res.write(`event: response.failed\ndata: ${JSON.stringify(failed)}\n\n`);
+          } else outcome = "ok";
+          res.end();
+        } else {
+          let text = "";
+          up.setEncoding("utf8");
+          for await (const chunk of up) {
+            touch();
+            text += chunk;
+            if (text.length > MAX_UPSTREAM_JSON) { up.destroy(); noteError("upstream_too_large", 502); return send(res, 502, { type: "upstream_error", message: "model server answer is too large" }); }
+          }
+          let json;
+          try { json = JSON.parse(text); } catch { noteError("upstream_garbage", 502); return send(res, 502, { type: "upstream_error", message: "model server sent an unreadable answer" }); }
+          const out = JSON.stringify(transformResponse(json, ctx, counters));
+          bytesOut = Buffer.byteLength(out);
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-length": bytesOut });
+          res.end(out);
+          outcome = "ok";
+        }
+        stats.plainFinals += counters.plain;
+        stats.jsonFinals += counters.json;
+      } catch (error) {
+        if (timedOut) { outcome = "timeout"; noteError("timeout", 504); send(res, 504, { type: "timeout", message: "model did not answer in time" }); }
+        else if (abort.signal.aborted) outcome = "cancelled";
+        else { noteError("gateway_error", 500); send(res, 500, { type: "gateway_error", message: "gateway failed" }); }
+      } finally {
+        clearTimeout(total);
+        clearTimeout(idle);
+      }
+    } finally {
+      release?.();
+      inflight.delete(flight);
+      if (outcome === "ok") stats.completed++; else if (outcome !== "busy") stats.failed++;
+      log({ event: "request", agent: agentId, cls, outcome, status: res.statusCode, ms: Date.now() - t0, queueMs, bytesIn: raw.length, bytesOut });
+    }
+  }
+
+  async function handleTurnClass(req, res, agentId) {
+    let raw;
+    try { raw = await readBody(req); } catch { return reject(req, res, 413, "request_too_large", "request body is too large"); }
+    let cls = null;
+    try { cls = JSON.parse(raw.toString("utf8"))?.class; } catch {}
+    if (!TURN_CLASSES.includes(cls)) return reject(req, res, 400, "invalid_request_error", `class must be one of: ${TURN_CLASSES.join(", ")}`);
+    turnClass.set(agentId, { cls, until: Date.now() + opts.turnClassTtlMs });
+    res.writeHead(204);
+    res.end();
+  }
+
+  const server = http.createServer((req, res) => {
+    const why = foreign(req);
+    if (why) return reject(req, res, 403, "forbidden", why === "host" ? "unexpected Host" : "browser requests are not accepted");
+    const path = String(req.url ?? "").split("?")[0];
+    const route = req.method === "POST" && path === RESPONSES_PATH ? handleResponses
+      : req.method === "POST" && path === TURN_CLASS_PATH ? handleTurnClass : null;
+    if (!route) return reject(req, res, 404, "not_found", "not found");
+    const agentId = agentOf(req.headers.authorization);
+    if (!agentId) return reject(req, res, 401, "unauthorized", "missing or unknown key");
+    route(req, res, agentId).catch(() => send(res, 500, { type: "gateway_error", message: "gateway failed" }));
+  });
+  server.requestTimeout = 60_000;
+
+  return {
+    /** Слушать 127.0.0.1 (порт 0 — случайный). */
+    listen() {
+      return new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(opts.port, "127.0.0.1", () => {
+          server.off("error", reject);
+          port = server.address().port;
+          resolve({ port, url: `http://127.0.0.1:${port}/v1` });
+        });
+      });
+    },
+    async close() {
+      for (const flight of inflight) flight.abort.abort();
+      const closed = new Promise((resolve) => server.close(() => resolve()));
+      server.closeAllConnections();
+      await closed;
+    },
+    get port() { return port; },
+    get url() { return port === null ? null : `http://127.0.0.1:${port}/v1`; },
+    setAgents,
+    /** Чей ход сейчас у агента: "dm" — личка владельца (первым в очереди), "other". */
+    setTurnClass(agentId, cls) {
+      if (!TURN_CLASSES.includes(cls)) throw new TypeError(`class must be one of: ${TURN_CLASSES.join(", ")}`);
+      turnClass.set(String(agentId), { cls, until: Date.now() + opts.turnClassTtlMs });
+    },
+    /** Здоровье для демона: без ключей и без текстов. */
+    status() {
+      return {
+        model: opts.model ?? null,
+        listening: port !== null,
+        port,
+        upstreamReady,
+        concurrency: queue.concurrency,
+        running: queue.running,
+        waiting: queue.waiting,
+        waitingDm: queue.waitingDm,
+        agents: agents.length,
+        ...stats,
+        lastError: lastError ? { ...lastError } : null,
+      };
+    },
+  };
+}
