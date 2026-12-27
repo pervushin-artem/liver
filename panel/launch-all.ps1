@@ -1864,6 +1864,9 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
 
     $snapshot = Get-ProcessSnapshot
     $target = $snapshot.ById[[int]$Row.ProcessId]
+    # WMI не ответил (снимок пуст) — жив ли агент, скажет Get-Process: остановка не должна
+    # молча пропустить живого (Stop-AgentTree снимет тогда хотя бы сам процесс).
+    if (-not $target -and $snapshot.ById.Count -eq 0) { $target = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue }
     if (-not $target) { return }
 
     # Роутер чатов по router\stop.request перестаёт брать новые сообщения, доводит начатые
@@ -1900,12 +1903,18 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
     # Завершаем только дерево выбранного агента. Launcher теперь работает без
     # -NoExit: после завершения агента он штатно заканчивает работу, и Windows
     # Terminal автоматически закрывает соответствующую вкладку.
-    Stop-AgentTree ([int]$target.ProcessId)
+    Stop-AgentTree ([int]$Row.ProcessId)
 }
 
 function Stop-AgentTree([int]$RootProcessId) {
     $snapshot = Get-ProcessSnapshot
-    if (-not $snapshot.ById[$RootProcessId]) { return }
+    if (-not $snapshot.ById[$RootProcessId]) {
+        # Снимок пуст (WMI завис или отказал): детей не узнать — снимается сам процесс.
+        if ($snapshot.ById.Count -eq 0 -and (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) {
+            Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
+        }
+        return
+    }
 
     $descendants = @()
     $frontier = @($RootProcessId)

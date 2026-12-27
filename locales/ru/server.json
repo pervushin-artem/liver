@@ -13,6 +13,7 @@
   "server.2fa_already": "2FA уже включена",
   "server.unapproved_leftover": "у каталога этого агента уже есть неодобренный список доступа — разберите его в консоли (guard-cli status)",
   "server.layout.not_now": "Раскладывать нечего или переезд уже идёт.",
+  "server.layout.busy": "Сейчас заняты: {names}. Подождите, пока закончат, или остановите их сразу.",
   "server.layout.blocked": "Разложить нельзя: {problems}",
   "server.agent_online": "агент на связи — сначала остановите его",
   "server.approve_expect_missing": "не указано, какое изменение одобряется — обновите страницу",

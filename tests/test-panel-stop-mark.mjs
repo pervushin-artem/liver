@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { STOP_MARK_LIMITS, activeStopMark, clearStopMark, stopMarkDir, stopMarkFile, writeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { spawn } from "node:child_process";
+
+import { STOP_MARK_LIMITS, activeStopMark, clearStopMark, processStartTime, stopMarkDir, stopMarkFile, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { sign } from "../web-panel/auth.mjs";
 import { openPanel } from "../web-panel/open.mjs";
 import { holdPanelStopped } from "../install/move-to-liver.mjs";
@@ -37,8 +39,39 @@ test("метка: действует до срока; у переезда — п
     assert.equal(activeStopMark(4100, { dir, now }), null);
     assert.match(stopMarkFile(47821, { dir }), /liver-panel-.+-47821\.stopped\.json$/);
   });
+  // Номер умершего переезда достался другой программе: номер жив, время запуска — другое.
+  await withDir((dir) => {
+    const now = 1_900_000_000_000;
+    writeStopMark(4400, "move", { dir, pid: 4343, now, startTimeOf: () => now - 60_000 });
+    assert.equal(JSON.parse(readFileSync(stopMarkFile(4400, { dir }), "utf8")).started, now - 60_000, "время запуска переезда — в метке");
+    assert.equal(activeStopMark(4400, { dir, now, isAlive: () => true, startTimeOf: () => now - 60_000 })?.reason, "move", "тот же процесс — держит");
+    assert.equal(activeStopMark(4400, { dir, now, isAlive: () => true, startTimeOf: () => now - 1000 }), null, "номер у другой программы — не держит");
+    assert.equal(activeStopMark(4400, { dir, now, isAlive: () => true, startTimeOf: () => null })?.reason, "move", "время запуска не узнать — по номеру, как прежде");
+    writeStopMark(4400, "move", { dir, pid: 4343, now, startTimeOf: () => null });
+    assert.equal(activeStopMark(4400, { dir, now, isAlive: () => true, startTimeOf: () => now })?.reason, "move", "метка без времени запуска (прежняя) — по номеру");
+  });
   assert.equal(stopMarkDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, "linux"), "/run/user/1000", "Linux: не общий /tmp");
   assert.equal(stopMarkDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, "win32"), tmpdir());
+});
+
+test("время запуска процесса — по-настоящему на этой системе: свой переезд держит, другой процесс с тем же номером — нет", async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const began = Date.now();
+  try {
+    await new Promise((r) => setTimeout(r, 300));
+    const started = processStartTime(child.pid);
+    assert.ok(Number.isFinite(started) && Math.abs(started - began) < 5000, `время запуска заглушки: ${started} против ${began}`);
+    assert.ok(Math.abs(processStartTime(process.pid) - (Date.now() - process.uptime() * 1000)) < 50);
+    assert.equal(processStartTime(2 ** 30), null, "процесса нет");
+    await withDir((dir) => {
+      writeStopMark(4500, "move", { dir, pid: child.pid });
+      assert.equal(activeStopMark(4500, { dir })?.reason, "move", "живой переезд держит");
+      writeStopMark(4500, "move", { dir, pid: child.pid, started: started - 3600_000 });
+      assert.equal(activeStopMark(4500, { dir }), null, "номер жив, но запущен не тогда — не переезд");
+      writeStopMark(4500, "move", { dir });
+      assert.equal(activeStopMark(4500, { dir })?.reason, "move", "переезд — этот процесс");
+    });
+  } finally { child.kill(); }
 });
 
 /** fetch подставной панели: до запуска сервера — никого, потом — наша (подпись секретом). */

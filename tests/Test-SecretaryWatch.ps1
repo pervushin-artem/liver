@@ -162,7 +162,7 @@ $script:startFails = $false
 function Start-AgentFromRow($Row) { if ($script:startFails) { throw 'вкладка не открылась' }; $script:started += [string]$Row.Dir }
 function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) { $script:stopped += [string]$Row.Dir }
 . (Join-Path $panelDir 'agent-quit.ps1')   # «Остановить всех» — Stop-AgentRowsBounded
-function Test-AgentProcessGone([int]$ProcessId) { return $true }
+function Test-AgentProcessGone($Handle) { return $true }
 function Get-SecretaryProcess([string]$AgentDir) { if ($script:liveCopy) { return [pscustomobject]@{ ProcessId = 999 } } }
 function Test-AgentInstanceLockHeld([string]$StateDir) { return $script:lockHeld }
 $script:panelActions = [pscustomobject]@{ Actions = @(

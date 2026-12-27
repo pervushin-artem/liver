@@ -7,6 +7,9 @@
 # общим пределом и снимается деревом, упрямый (процесс не завершается) назван с причиной —
 # и всё это за ограниченное время. Плюс метка переезда (Get-MoveHold) — тот же файл, что
 # пишет console-core/panel-stop-mark.mjs: по ней супервизор не встаёт посреди переезда.
+# Дальше — с настоящими Stop-AgentFromRow и Get-ProcessSnapshot из launch-all.ps1: один
+# снимок WMI на всех, WMI без ответа — процессы всё равно сняты; номер вышедшего агента,
+# доставшийся другому процессу, не считается агентом.
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
 . (Join-Path $panelDir 'agent-quit.ps1')
@@ -86,11 +89,86 @@ try {
         Assert-True 'процесса переезда нет — метка не держит' ($null -eq (Get-MoveHold $marks))
         & $write 'move' $PID
         Assert-True 'срок метки вышел — не держит' ($null -eq (Get-MoveHold $marks (Get-Date).AddHours(3)))
+        $mark = [IO.File]::ReadAllText((Get-ChildItem -LiteralPath $marks -Filter '*.stopped.json')[0].FullName) | ConvertFrom-Json
+        Assert-True 'в метке — время запуска переезда' ($null -ne $mark.started) ($mark | ConvertTo-Json -Compress)
+        # Номер умершего переезда достался другой программе: номер жив, время запуска — другое.
+        $nodeStarted = $node.Replace('pid: Number(process.argv[4]) || null }', 'pid: Number(process.argv[4]) || null, started: Number(process.argv[5]) }')
+        $startedMs = [DateTimeOffset]::new((Get-Process -Id $PID).StartTime).ToUnixTimeMilliseconds()
+        & node -e $nodeStarted $port 'move' $marks $PID ($startedMs - 3600000) | Out-Null
+        Assert-True 'номер переезда жив, но запущен не тогда — не держит' ($null -eq (Get-MoveHold $marks))
+        & node -e $nodeStarted $port 'move' $marks $PID $startedMs | Out-Null
+        Assert-True 'то же время запуска — держит' ($null -ne (Get-MoveHold $marks))
+
+        # Временная папка — как у Node: TEMP раньше TMP (GetTempPath берёт TMP первым).
+        $tempA = Join-Path $home2 'temp-a'; $tempB = Join-Path $home2 'temp-b'
+        New-Item -ItemType Directory -Force -Path $tempA, $tempB | Out-Null
+        $savedTemp = $env:TEMP; $savedTmp = $env:TMP
+        try {
+            $env:TEMP = $tempA; $env:TMP = $tempB
+            $nodeTemp = "import('file:///" + ((Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\panel-stop-mark.mjs') -replace '\\', '/') + "').then((m) => m.writeStopMark(Number(process.argv[1]), 'move', { pid: Number(process.argv[2]) }))"
+            & node -e $nodeTemp $port $PID | Out-Null
+            Assert-True 'Node пишет метку в TEMP' (@(Get-ChildItem -LiteralPath $tempA -Filter '*.stopped.json').Count -eq 1)
+            Assert-True 'супервизор ищет её там же (TEMP, а не TMP)' ((Get-NodeTempDir) -eq $tempA -and $null -ne (Get-MoveHold))
+        }
+        finally { $env:TEMP = $savedTemp; $env:TMP = $savedTmp }
     }
     finally {
         $env:AGENT_CONSOLE_HOME = $savedHome
         Remove-Item -LiteralPath $home2 -Recurse -Force -ErrorAction SilentlyContinue
     }
+
+    Write-Host 'Номер вышедшего агента у другого процесса — не агент:' -ForegroundColor Cyan
+    $gone = Start-FakeAgent
+    $other = Start-FakeAgent
+    $procs += $gone, $other
+    $handle = Get-AgentProcessHandle $gone.Id
+    Assert-True 'дескриптор процесса агента взят' ($null -ne $handle -and $handle.Held)
+    Assert-True 'живой — не вышел' (-not (Test-AgentProcessGone $handle))
+    Stop-Process -Id $gone.Id -Force; $gone.WaitForExit()
+    # Как если бы номер достался другой программе: Id — живого процесса, объект — вышедшего.
+    $reused = [pscustomobject]@{ Id = $other.Id; Process = $handle.Process; StartTime = $handle.StartTime; Held = $true }
+    Assert-True 'вышел — хотя номер жив у другого процесса (по дескриптору)' (Test-AgentProcessGone $reused)
+    $reusedNoHandle = [pscustomobject]@{ Id = $other.Id; Process = $null; StartTime = $handle.StartTime; Held = $false }
+    Assert-True 'вышел — по времени запуска, когда дескриптора нет' (Test-AgentProcessGone $reusedNoHandle)
+    $sameNoHandle = [pscustomobject]@{ Id = $other.Id; Process = $null; StartTime = (Get-Process -Id $other.Id).StartTime; Held = $false }
+    Assert-True 'негатив-контроль: тот же процесс без дескриптора — жив' (-not (Test-AgentProcessGone $sameNoHandle))
+
+    Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $panelDir 'launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Stop-AgentTree')) {
+        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    function Get-RowEngine($Row) { return [pscustomobject]@{ harness = 'claude' } }
+    $script:processSnapshot = $null
+    $script:processSnapshotHoldUntil = [DateTime]::MinValue
+    $script:cimCalls = 0
+    $script:wmiHung = $false
+    function Get-CimInstance {
+        $script:cimCalls++
+        if ($script:wmiHung) { return }   # WMI не ответил за свой предел — пусто
+        Start-Sleep -Milliseconds 600     # медленный WMI: снимок старше 500 мс, прежний код снимал бы заново на каждого
+        CimCmdlets\Get-CimInstance @args
+    }
+    $fleet = @(1..4 | ForEach-Object { Start-FakeAgent })
+    $procs += $fleet
+    $rows = @(0..3 | ForEach-Object { New-FakeRow ('Агент{0}' -f $_) 'claude' $fleet[$_] })
+    $result = Stop-AgentRowsBounded $rows -GraceSeconds 1 -VerifySeconds 3
+    Assert-True 'снимок процессов — один на всех агентов' ($script:cimCalls -eq 1) ("снимков: {0}" -f $script:cimCalls)
+    Assert-True 'все сняты деревом' (@($result.Stopped).Count -eq 4 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
+
+    $script:wmiHung = $true
+    $script:cimCalls = 0
+    $fleet = @(1..3 | ForEach-Object { Start-FakeAgent })
+    $procs += $fleet
+    $rows = @(0..2 | ForEach-Object { New-FakeRow ('Агент{0}' -f $_) 'claude' $fleet[$_] })
+    $began = Get-Date
+    $result = Stop-AgentRowsBounded $rows -GraceSeconds 1 -VerifySeconds 3
+    $elapsed = ((Get-Date) - $began).TotalSeconds
+    Assert-True 'WMI без ответа — процессы агентов всё равно сняты (Get-Process и Stop-Process -Id)' (@($result.Stopped).Count -eq 3 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
+    Assert-True 'и за предел, с одним обращением к WMI' ($elapsed -lt 15 -and $script:cimCalls -le 2) ("{0:N1} с, обращений: {1}" -f $elapsed, $script:cimCalls)
+    $script:wmiHung = $false
 }
 finally {
     foreach ($p in $procs) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }

@@ -206,6 +206,18 @@ const processAlive = (pid) => {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Сколько ждать ответа службы на quit agents. Служба сама укладывается в ~45 с (agent-quit.ps1, service.mjs). */
 export const QUIT_WAIT_MS = 120_000;
+/** Сколько после неудачной остановки ждать, пока прежняя служба выйдет по уже отправленной quit. */
+export const SUPERVISOR_EXIT_WAIT_MS = 60_000;
+
+/**
+ * Под проверкой (node --test) без своего AGENT_CONSOLE_HOME настоящие остановка и подъём
+ * тронули бы панель, службу и агентов машины, на которой идёт проверка: отказ.
+ */
+export function refuseLiveUnderTest(env, what) {
+  if (process.env.NODE_TEST_CONTEXT && !String(env?.AGENT_CONSOLE_HOME ?? "").trim()) {
+    throw new Error(`${what}: под проверкой без AGENT_CONSOLE_HOME — это тронуло бы настоящую панель; подставьте песочницу или подмену`);
+  }
+}
 
 /**
  * Остановить службу с агентами и таймеры; веб-панель — тоже, если stopPanel (переезд по
@@ -215,8 +227,9 @@ export const QUIT_WAIT_MS = 120_000;
  * progress({ done, total, waiting }) — пока служба останавливает агентов: сколько
  * остановилось и кого ещё ждём (по именам). Сбой — MoveError с кодом.
  */
-export async function stopEverything(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, isAlive = processAlive, stepMs = 500, settleMs = 3000 } = {}) {
-  const { enqueueCommand, readCommandResult, readFleetStatus } = await import("../console-core/agent-status.mjs");
+export async function stopEverything(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, exitWaitMs = SUPERVISOR_EXIT_WAIT_MS, isAlive = processAlive, stepMs = 500, settleMs = 3000 } = {}) {
+  refuseLiveUnderTest(env, "остановка службы");
+  const { commandsDir, enqueueCommand, readCommandResult, readFleetStatus } = await import("../console-core/agent-status.mjs");
   const { stopDaemon } = await import("../console-core/timers.mjs");
   // Нынешние места (до переезда данных — прежние, после — Liver).
   const legacy = { panel: consoleHome(env), secretary: secretaryRoot(env) };
@@ -238,6 +251,23 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
     const running = saved.before.filter((a) => a.pid);
     const stillAlive = () => running.filter((a) => isAlive(a.pid));
     const id = enqueueCommand(env, { action: "quit", value: "agents" });
+    const supervisorPid = status.supervisor?.pid ?? null;
+    saved.supervisorPid = supervisorPid;
+    // Остановка не удалась, а quit уже отправлен: прежняя служба выйдет, когда его исполнит.
+    // Подниматься до её выхода нельзя — ensureSupervisor увидит «работает», служба уйдёт,
+    // и поднимать её будет некому. Команду, которую служба ещё не взяла, переезд забирает
+    // назад; взятую — ждёт выхода службы (не дольше exitWaitMs).
+    const failed = async (error) => {
+      let withdrawn = false;
+      try { const file = join(commandsDir(env), `${id}.json`); if (existsSync(file)) { rmSync(file); withdrawn = true; } } catch { /* служба взяла её сама */ }
+      if (withdrawn) log("служба не взяла остановку: команда отозвана, служба работает дальше");
+      else if (isAlive(supervisorPid)) {
+        log(`жду, пока прежняя служба выйдет (pid ${supervisorPid}): остановку она уже взяла`);
+        for (const deadline = Date.now() + exitWaitMs; isAlive(supervisorPid) && Date.now() < deadline;) await pause(stepMs);
+        if (isAlive(supervisorPid)) log(`прежняя служба не вышла за ${Math.round(exitWaitMs / 1000)} с: подъём проверит её ответы`);
+      }
+      throw error;
+    };
     let result = null;
     let lastLine = "";
     for (const deadline = Date.now() + quitWaitMs; !(result = readCommandResult(env, id)) && Date.now() < deadline;) {
@@ -251,18 +281,18 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
     // ответа службы.
     const names = () => stillAlive().map((a) => a.name);
     if (!result) {
-      throw new MoveError("quit-no-answer", { seconds: Math.round(quitWaitMs / 1000), names: names().join(", ") },
-        `служба не ответила на остановку за ${Math.round(quitWaitMs / 1000)} с${names().length ? `; не остановились: ${names().join(", ")}` : ""}`);
+      return failed(new MoveError("quit-no-answer", { seconds: Math.round(quitWaitMs / 1000), names: names().join(", ") },
+        `служба не ответила на остановку за ${Math.round(quitWaitMs / 1000)} с${names().length ? `; не остановились: ${names().join(", ")}` : ""}`));
     }
     log(`служба ответила: ${result.message}`);
     for (let i = 0; i < 20 && names().length; i++) await pause(stepMs);
     if (!result.ok || names().length) {
-      throw new MoveError("quit-partial", { names: names().join(", "), message: String(result.message ?? "") },
-        `служба остановила не всех: ${result.message}${names().length ? `; работают: ${names().join(", ")}` : ""}`);
+      return failed(new MoveError("quit-partial", { names: names().join(", "), message: String(result.message ?? "") },
+        `служба остановила не всех: ${result.message}${names().length ? `; работают: ${names().join(", ")}` : ""}`));
     }
     progress({ done: running.length, total: running.length, waiting: [] });
     for (let i = 0; i < 60 && readFleetStatus(env).running; i++) await pause(stepMs);
-    if (readFleetStatus(env).running) throw new MoveError("service-stayed", {}, "служба не вышла");
+    if (readFleetStatus(env).running) return failed(new MoveError("service-stayed", {}, "служба не вышла"));
   }
   // Только живой по пульсу: номер из старого файла мог достаться чужому процессу.
   if (stopDaemon(env)) log("таймеры: стоп");
@@ -272,6 +302,7 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
 /** Веб-панель — на всех системах: на macOS и Linux она оставалась жить, и удаление или
  * переезд шли при работающей панели (16.12.2026, аудит систем). */
 export async function stopWebPanel(env, log, { settleMs = 3000, pids = listenerPids } = {}) {
+  refuseLiveUnderTest(env, "остановка веб-панели");
   const { readPanelSettings } = await import("../web-panel/settings.mjs");
   const { port } = readPanelSettings(env);
   for (const pid of pids(port)) { log(`веб-панель: стоп (pid ${pid})`); try { process.kill(pid); } catch { /* вышла */ } }
@@ -285,27 +316,64 @@ const DOWN_STATES = new Set(["sleeping", "closed", "stopped", "crashed"]);
  * После переезда (удачного или нет) — каждый, кто работал до остановки, работает снова:
  * служба поднимает его командой start. Спавшие остаются спать: это решения службы,
  * их вернул restoreDecisions. Ждёт, пока служба поднимется (waitMs). Итог — { started, failed }.
+ *
+ * Служба не поднялась, на start никто не ответил или пока шли команды сменился её процесс
+ * (прежняя служба исполнила запоздалую остановку и вышла) — служба поднимается снова
+ * (ensure — ensureSupervisor), и тем, кто ещё не запущен, start отправляется ещё раз.
  */
-export async function restoreRunning(env, before, log, { waitMs = 90_000, stepMs = 1000, resultMs = 20_000 } = {}) {
+export async function restoreRunning(env, before, log, { waitMs = 90_000, stepMs = 1000, resultMs = 20_000, ensure = ensureService } = {}) {
+  refuseLiveUnderTest(env, "подъём агентов");
   const { enqueueCommand, readFleetStatus, waitForCommandResult } = await import("../console-core/agent-status.mjs");
   const wanted = (before ?? []).filter((a) => a.pid);
   if (!wanted.length) return { started: [], failed: [] };
-  let status = readFleetStatus(env);
-  for (const deadline = Date.now() + waitMs; !status.running && Date.now() < deadline; status = readFleetStatus(env)) await pause(stepMs);
+  const waitUp = async () => {
+    let status = readFleetStatus(env);
+    for (const deadline = Date.now() + waitMs; !status.running && Date.now() < deadline; status = readFleetStatus(env)) await pause(stepMs);
+    return status;
+  };
+  const raiseAgain = async (why) => {
+    log(`${why}: поднимаю службу снова`);
+    try { await ensure(env); } catch (error) { log(`служба не поднялась: ${error.message}`); }
+    return waitUp();
+  };
+  const isDown = (status) => (a) => { const now = status.agents.find((x) => x.key === a.key); return now && !now.pid && DOWN_STATES.has(now.state); };
+  let status = await waitUp();
+  if (!status.running) status = await raiseAgain(`служба не поднялась за ${Math.round(waitMs / 1000)} с`);
   if (!status.running) {
     log(`служба не поднялась за ${Math.round(waitMs / 1000)} с: агенты не запущены (${wanted.map((a) => a.name).join(", ")})`);
     return { started: [], failed: wanted.map((a) => a.name) };
   }
-  const down = wanted.filter((a) => { const now = status.agents.find((x) => x.key === a.key); return now && !now.pid && DOWN_STATES.has(now.state); });
-  const answers = await Promise.all(down.map(async (a) => {
-    const id = enqueueCommand(env, { action: "start", target: a.key });
-    return [a, await waitForCommandResult(env, id, { timeoutMs: resultMs })];
-  }));
-  const started = answers.filter(([, r]) => r?.ok).map(([a]) => a.name);
-  const failed = answers.filter(([, r]) => !r?.ok).map(([a, r]) => `${a.name} (${r?.message ?? "нет ответа"})`);
+  const ok = new Set();
+  const refused = new Map();
+  let pending = wanted.filter(isDown(status));
+  for (let attempt = 0; pending.length; attempt++) {
+    const supervisor = status.supervisor?.pid ?? null;
+    const answers = await Promise.all(pending.map(async (a) => {
+      const id = enqueueCommand(env, { action: "start", target: a.key });
+      return [a, await waitForCommandResult(env, id, { timeoutMs: resultMs })];
+    }));
+    for (const [a, r] of answers) { if (r?.ok) ok.add(a.key); else if (r) refused.set(a.key, `${a.name} (${r.message ?? "нет ответа"})`); }
+    const unanswered = answers.filter(([, r]) => !r).map(([a]) => a);
+    const now = readFleetStatus(env);
+    const changed = !now.running || (now.supervisor?.pid ?? null) !== supervisor;
+    if (!unanswered.length && !changed) break;
+    if (attempt < 1) status = await raiseAgain(changed ? "служба сменилась или вышла, пока поднимались агенты" : "служба не ответила на запуск агентов");
+    if (attempt >= 1 || !status.running) { for (const a of unanswered) refused.set(a.key, `${a.name} (нет ответа)`); break; }
+    // Ещё раз — тем, кто не запущен: без ответа и тех, кого запускала вышедшая служба.
+    pending = wanted.filter((a) => !refused.has(a.key)).filter(isDown(status));
+    for (const a of wanted) { if (pending.includes(a)) ok.delete(a.key); else if (unanswered.includes(a)) ok.add(a.key); }
+  }
+  const started = wanted.filter((a) => ok.has(a.key)).map((a) => a.name);
+  const failed = wanted.filter((a) => refused.has(a.key)).map((a) => refused.get(a.key));
   if (started.length) log(`подняты, как работали до остановки: ${started.join(", ")}`);
   if (failed.length) log(`не поднялись: ${failed.join("; ")}`);
   return { started, failed };
+}
+
+/** Поднять службу (console-core/supervisor.mjs): метка переезда к этому времени снята. */
+async function ensureService(env) {
+  const { ensureSupervisor } = await import("../console-core/supervisor.mjs");
+  return ensureSupervisor({ env });
 }
 
 /** Номера процессов, слушающих порт панели на этой машине. Программы нет — пустой список. */
@@ -342,6 +410,7 @@ export async function holdPanelStopped(env, { dir, settings } = {}) {
 }
 
 export async function startEverything(log, open = fileURLToPath(new URL("../web-panel/open.mjs", import.meta.url))) {
+  refuseLiveUnderTest(process.env, "подъём панели");
   // Новый процесс: paths.mjs уже видит метку, служба и панель поднимаются на Liver\data.
   log("поднимаю веб-панель и службу");
   await new Promise((resolveRun, reject) => {

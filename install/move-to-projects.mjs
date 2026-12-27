@@ -244,8 +244,15 @@ export async function waitForIdle(env, { minutes, progress = () => {}, log = () 
  * progress(запись шага) — для страницы (writeMoveProgress). Метка «панель остановлена
  * нарочно» (holdPanelStopped, console-core/panel-stop-mark.mjs) — от остановки до подъёма,
  * при сбое тоже: пока она стоит, службу и сервер никто не поднимает.
+ *
+ * Остановка, подъём и метка передаются явно (LIVE_STEPS — настоящие): по умолчанию здесь
+ * нет ничего, что тронуло бы панель машины, — проверка, забывшая подмену, получит отказ,
+ * а не остановленную настоящую панель.
  */
-export async function withStopped(action, { env = process.env, log, progress = () => {}, stop = stopEverything, stopPanel = stopWebPanel, start = startEverything, raise = restoreRunning, hold = holdPanelStopped } = {}) {
+export const LIVE_STEPS = Object.freeze({ stop: stopEverything, stopPanel: stopWebPanel, start: startEverything, raise: restoreRunning, hold: holdPanelStopped });
+export async function withStopped(action, { env = process.env, log, progress = () => {}, stop, stopPanel, start, raise, hold } = {}) {
+  const missing = Object.entries({ stop, stopPanel, start, raise, hold }).filter(([, step]) => typeof step !== "function").map(([name]) => name);
+  if (missing.length) throw new Error(`withStopped: не переданы ${missing.join(", ")} (настоящие — LIVE_STEPS)`);
   const saved = { decisions: null, stoppedSecretaries: [], before: [] };
   const restore = () => restoreDecisions({ panel: consoleHome(env), secretary: secretaryRoot(env) }, saved.decisions, saved.stoppedSecretaries);
   const release = await hold(env);
@@ -305,7 +312,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       try {
         const minutes = waitFlag(flags);
         if (minutes > 0) await waitForIdle(process.env, { minutes, progress, log });
-        await withStopped((finish) => { try { return move(finish); } catch (error) { saveResult(failure(error)); throw error; } }, { log, progress });
+        await withStopped((finish) => { try { return move(finish); } catch (error) { saveResult(failure(error)); throw error; } }, { ...LIVE_STEPS, log, progress });
       } catch (error) {
         // Служба не остановилась или занятые не закончили — до данных не дошло.
         if (readMoveResult() === null) saveResult(failure(error));
@@ -316,7 +323,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       log(`готово: ${join(root, "projects")}`);
     } else if (command === "rollback") {
       const progress = (step) => { try { writeMoveProgress(process.env, step); } catch (error) { log(`ход отката не записан: ${error.message}`); } };
-      try { await withStopped((finish) => rollbackProjects({ log, finish }), { log, progress }); } catch (error) { progress({ step: "failed", code: error.code ?? "other" }); throw error; }
+      try { await withStopped((finish) => rollbackProjects({ log, finish }), { ...LIVE_STEPS, log, progress }); } catch (error) { progress({ step: "failed", code: error.code ?? "other" }); throw error; }
       progress({ step: "done" });
       log("вернул прежнюю раскладку");
     } else {

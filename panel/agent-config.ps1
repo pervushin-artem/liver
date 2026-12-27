@@ -82,8 +82,23 @@ function Read-Utf8Text([string]$Path) {
 # Идёт переезд данных (install/move-to-liver.mjs, install/move-to-projects.mjs), и службу
 # поднимать нельзя: та же метка «панель остановлена нарочно», что у console-core/
 # panel-stop-mark.mjs (moveHold) — файл liver-panel-<пользователь>-<порт>.stopped.json во
-# временной папке пользователя, reason "move", срок не вышел, процесс переезда жив. Иначе $null.
-function Get-MoveHold([string]$Dir = [IO.Path]::GetTempPath(), [datetime]$Now = (Get-Date)) {
+# временной папке пользователя, reason "move", срок не вышел, процесс переезда жив и тот самый
+# (время запуска — как записано в started: номер умершего переезда мог достаться другой
+# программе). Иначе $null.
+#
+# Временная папка — как у Node (os.tmpdir()): TEMP, потом TMP, потом SystemRoot\temp, без
+# косой черты в конце. [IO.Path]::GetTempPath() берёт TMP первым: при разных TEMP и TMP
+# супервизор искал бы метку не там, где её пишет переезд.
+function Get-NodeTempDir {
+    foreach ($name in @('TEMP', 'TMP')) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { return $value.TrimEnd('\') }
+    }
+    $root = $(if ($env:SystemRoot) { $env:SystemRoot } else { $env:windir })
+    return (Join-Path $root 'temp')
+}
+
+function Get-MoveHold([string]$Dir = (Get-NodeTempDir), [datetime]$Now = (Get-Date)) {
     $port = 0
     try {
         $settings = [IO.File]::ReadAllText((Join-Path (Get-AgentConsoleHome) 'web-panel.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -99,7 +114,17 @@ function Get-MoveHold([string]$Dir = [IO.Path]::GetTempPath(), [datetime]$Now = 
     $nowMs = [DateTimeOffset]::new($Now.ToUniversalTime()).ToUnixTimeMilliseconds()
     if (-not ([double]$mark.until -gt $nowMs)) { return $null }
     $movePid = 0
-    if ([int]::TryParse([string]$mark.pid, [ref]$movePid) -and $movePid -gt 0 -and -not (Get-Process -Id $movePid -ErrorAction SilentlyContinue)) { return $null }
+    if ([int]::TryParse([string]$mark.pid, [ref]$movePid) -and $movePid -gt 0) {
+        $mover = Get-Process -Id $movePid -ErrorAction SilentlyContinue
+        if (-not $mover) { return $null }
+        $startedMs = 0.0
+        if ($null -ne $mark.started -and [double]::TryParse([string]$mark.started, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$startedMs)) {
+            $actual = $null
+            try { $actual = [DateTimeOffset]::new($mover.StartTime).ToUnixTimeMilliseconds() } catch { }
+            # Тот же допуск, что START_TIME_SLACK_MS в panel-stop-mark.mjs.
+            if ($null -ne $actual -and [math]::Abs($actual - $startedMs) -gt 5000) { return $null }
+        }
+    }
     return $mark
 }
 

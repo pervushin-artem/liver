@@ -284,7 +284,7 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     $script:stoppedRows = @()
     function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) { $script:stoppedRows += $Row.Key }
     . (Join-Path $repoRoot 'panel\agent-quit.ps1')
-    function Test-AgentProcessGone([int]$ProcessId) { return $true }
+    function Test-AgentProcessGone($Handle) { return $true }
     function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { }
     function Test-RowAlive($Row) { return $Row.Key -eq $script:aliveKey }
     $script:aliveKey = $heldDir

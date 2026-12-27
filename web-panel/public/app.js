@@ -2926,13 +2926,18 @@ function layoutFailureText(failure) {
 }
 
 let layoutFollow = null;
+let layoutWatch = null;
+const layoutBusyKey = (view) => (view.busy ?? []).map((a) => a.key).join("|");
 function layoutCard(layout) {
   if (!layout.available) return null;
   const card = h("div", { class: "card", "data-card": "layout" });
   let offline = false;
-  const render = (view) => card.replaceChildren(...layoutCardBody(view, start));
+  let starting = false;
+  let shown = layout;
+  const render = (view) => { shown = view; card.replaceChildren(...layoutCardBody(view, start)); };
   // Следить за переездом: шаги — по мере записи; сервер вернулся с итогом — перечитать.
   const follow = (view) => {
+    clearInterval(layoutWatch);
     clearInterval(layoutFollow);
     let last = view;
     layoutFollow = setInterval(async () => {
@@ -2951,15 +2956,46 @@ function layoutCard(layout) {
       }
     }, 2000);
   };
-  async function start(wait, buttons) {
+  // До начала: кто занят — заново каждые несколько секунд, пока страница открыта; выбор
+  // «подождать / остановить сейчас» появляется и исчезает вслед за ними.
+  const watch = () => {
+    clearInterval(layoutWatch);
+    layoutWatch = setInterval(async () => {
+      if (!card.isConnected) { clearInterval(layoutWatch); return; }
+      if (starting) return;
+      let now;
+      try { now = await api("GET", "/api/layout"); } catch (e) { if (e.status === 401) clearInterval(layoutWatch); return; }
+      if (starting || !card.isConnected) return;
+      if (!now.available) { clearInterval(layoutWatch); card.remove(); return; }
+      if (now.moving) { render(now); follow(now); return; }
+      if (layoutBusyKey(now) !== layoutBusyKey(shown)) render(now);
+    }, 4000);
+  };
+  // interrupt — только «Остановить сейчас»: без него сервер сам проверяет, не занят ли кто
+  // прямо сейчас, и при занятых отвечает 409 — страница снова показывает выбор.
+  async function start(options, buttons) {
+    starting = true;
     for (const b of buttons) b.disabled = true;
-    try { await api("POST", "/api/layout", { wait }); } catch (e) { toast(e.message, true); for (const b of buttons) b.disabled = false; return; }
+    try { await api("POST", "/api/layout", options); } catch (e) {
+      starting = false;
+      toast(e.message, true);
+      if (e.status === 409) {
+        try {
+          const now = await api("GET", "/api/layout");
+          if (now.available && now.moving) { render(now); follow(now); return; }
+          if (now.available) { render(now); return; }
+        } catch { /* ниже — прежние кнопки */ }
+      }
+      for (const b of buttons) b.disabled = false;
+      return;
+    }
     const view = { ...layout, moving: true, progress: null, failure: null, busy: [] };
     render(view);
     follow(view);
   }
   render(layout);
   if (layout.moving) follow(layout);
+  else watch();
   return card;
 }
 
@@ -2974,14 +3010,14 @@ function layoutCardBody(view, start) {
   const busy = view.busy ?? [];
   if (!busy.length) {
     const go = h("button", { type: "button", class: "primary", "data-act": "layout-go" }, t("disk.layout.go"));
-    go.addEventListener("click", () => { if (confirm(t("disk.layout.confirm"))) start(0, [go]); });
+    go.addEventListener("click", () => { if (confirm(t("disk.layout.confirm"))) start({ wait: 0 }, [go]); });
     return [head, error, text, h("div", { class: "actions" }, go)].filter(Boolean);
   }
   const names = busy.map((a) => a.name).join(", ");
   const wait = h("button", { type: "button", class: "primary", "data-act": "layout-wait" }, t("disk.layout.wait", { minutes: LAYOUT_WAIT_MINUTES }));
   const now = h("button", { type: "button", class: "danger", "data-act": "layout-now" }, t("disk.layout.now"));
-  wait.addEventListener("click", () => start(LAYOUT_WAIT_MINUTES, [wait, now]));
-  now.addEventListener("click", () => { if (confirm(t("disk.layout.now_confirm", { names }))) start(0, [wait, now]); });
+  wait.addEventListener("click", () => start({ wait: LAYOUT_WAIT_MINUTES }, [wait, now]));
+  now.addEventListener("click", () => { if (confirm(t("disk.layout.now_confirm", { names }))) start({ wait: 0, interrupt: true }, [wait, now]); });
   return [head, error, text,
     h("div", { class: "callout", "data-layout": "busy" }, h("strong", {}, t("disk.layout.busy_title", { count: busy.length })), " ", names),
     h("p", { class: "hint" }, t("disk.layout.busy_hint", { minutes: LAYOUT_WAIT_MINUTES })),

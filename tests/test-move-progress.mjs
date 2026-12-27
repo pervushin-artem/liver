@@ -8,7 +8,10 @@
 //   - остановка с заглушками агентов: кто посреди хода — видно по именам, без ответа службы
 //     переезд называет, кто не остановился, а не «нет ответа»;
 //   - ожидание занятых, откат с возвратом решений службы и запуском тех, кто работал;
-//   - сервер панели: занятые до начала, ход во время, причина неудачи кодом.
+//   - сбой остановки: новая служба — только после выхода прежней, взявшей quit; подъём
+//     агентов поднимает службу снова, если она ушла или не отвечает;
+//   - без явных шагов и без песочницы настоящие остановка и подъём отказываются;
+//   - сервер панели: занятые до начала и в момент нажатия, ход во время, причина неудачи кодом.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -23,7 +26,7 @@ import { clearStopMark, moveHold, writeStopMark } from "../console-core/panel-st
 import { configPath } from "../console-core/paths.mjs";
 import { runService } from "../console-core/service/service.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
-import { MoveError, restoreRunning, stopEverything } from "../install/move-to-liver.mjs";
+import { MoveError, refuseLiveUnderTest, restoreRunning, stopEverything } from "../install/move-to-liver.mjs";
 import { waitForIdle, withStopped } from "../install/move-to-projects.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { openPanel } from "../web-panel/open.mjs";
@@ -47,10 +50,10 @@ function sandbox() {
 }
 async function withSandbox(fn) { const s = sandbox(); try { await fn(s); } finally { s.done(); } }
 
-/** Снимок службы: живая (pid — этот процесс), свежий пульс. agents — [{name, state, pid}]. */
-function publish(env, agents) {
+/** Снимок службы: живая (pid — этот процесс или заглушка службы), свежий пульс. agents — [{name, state, pid}]. */
+function publish(env, agents, { supervisor = process.pid } = {}) {
   writeFileSync(statusPath(env), JSON.stringify({
-    version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(),
+    version: 1, supervisor: { pid: supervisor, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(),
     agents: agents.map((a) => ({ key: `claude:${a.name}`, kind: "claude", name: a.name, state: a.state, pid: a.pid ?? null, chats: a.chats ?? null })),
   }));
 }
@@ -125,17 +128,24 @@ test("одна метка переезда «move»: ensureSupervisor, open.mjs 
 test("агенты посреди хода, служба не ответила: переезд называет, кто не остановился, ход «5 из 7 — ждём …» виден", () => withSandbox(async ({ env }) => {
   const names = ["Один", "Два", "Три", "Четыре", "Пять", "Разработчик", "Тестировщик"];
   const agents = fakeAgents(names);
+  const [supervisor] = fakeAgents(["служба"]);
   try {
-    publish(env, agents.map((a, i) => ({ name: a.name, pid: a.child.pid, state: i >= 5 ? "working" : "idle" })));
-    // Служба гасит свободных, а занятых и ответ — нет (как 27.12.2026).
+    publish(env, agents.map((a, i) => ({ name: a.name, pid: a.child.pid, state: i >= 5 ? "working" : "idle" })), { supervisor: supervisor.child.pid });
+    // Служба гасит свободных, а занятых и ответ — нет (как 27.12.2026); остановку она взяла
+    // и выйдет по ней — позже, чем переезд перестал ждать ответа.
+    let exitedAt = 0;
     const service = fakeService(env, (command) => {
-      if (command.action === "quit") for (const a of agents.slice(0, 5)) a.child.kill();
+      if (command.action === "quit") {
+        for (const a of agents.slice(0, 5)) a.child.kill();
+        setTimeout(() => { exitedAt = Date.now(); supervisor.child.kill(); }, 3500);
+      }
       return null;
     });
     const steps = [];
     const saved = {};
+    const logs = [];
     try {
-      await assert.rejects(stopEverything(env, () => {}, saved, { stopPanel: false, quitWaitMs: 2500, stepMs: 100, progress: (p) => steps.push(p) }), (error) => {
+      await assert.rejects(stopEverything(env, (line) => logs.push(line), saved, { stopPanel: false, quitWaitMs: 2500, exitWaitMs: 15_000, stepMs: 100, progress: (p) => steps.push(p) }), (error) => {
         assert.ok(error instanceof MoveError);
         assert.equal(error.code, "quit-no-answer");
         assert.equal(error.params.names, "Разработчик, Тестировщик");
@@ -143,23 +153,38 @@ test("агенты посреди хода, служба не ответила: 
         return true;
       });
     } finally { service.stop(); }
+    assert.ok(exitedAt > 0 && !alive(supervisor.child.pid), "подниматься можно только после выхода прежней службы: иначе её примут за работающую, а она уйдёт");
+    assert.equal(saved.supervisorPid, supervisor.child.pid);
+    assert.match(logs.join("\n"), /жду, пока прежняя служба выйдет/);
     assert.ok(steps.some((p) => p.done === 5 && p.total === 7 && p.waiting.join() === "Разработчик,Тестировщик"), JSON.stringify(steps.at(-1)));
     assert.deepEqual(saved.before.map((a) => [a.name, a.state]), names.map((n, i) => [n, i >= 5 ? "working" : "idle"]), "снимок до остановки сохранён — по нему поднимутся");
-  } finally { for (const a of agents) a.child.kill(); }
+  } finally { for (const a of [...agents, supervisor]) a.child.kill(); }
+}));
+
+test("служба не взяла остановку: команда отозвана, ждать выхода службы нечего — она работает дальше", () => withSandbox(async ({ env }) => {
+  publish(env, [{ name: "Один", pid: process.pid, state: "idle" }]);
+  const began = Date.now();
+  await assert.rejects(stopEverything(env, () => {}, {}, { stopPanel: false, quitWaitMs: 600, exitWaitMs: 30_000, stepMs: 50 }), (error) => error.code === "quit-no-answer");
+  assert.ok(Date.now() - began < 10_000, `не ждал выхода службы: ${Date.now() - began} мс`);
+  assert.deepEqual(readdirSync(commandsDir(env)).filter((n) => n.endsWith(".json")), [], "quit не остался в очереди: служба не выйдет потом сама");
 }));
 
 test("служба ответила, но остановила не всех — причина её словами и кто работает", () => withSandbox(async ({ env }) => {
   const agents = fakeAgents(["Один", "Разработчик"]);
+  const [supervisor] = fakeAgents(["служба"]);
+  agents.push(supervisor);
   try {
-    publish(env, agents.map((a) => ({ name: a.name, pid: a.child.pid, state: "idle" })));
+    publish(env, agents.slice(0, 2).map((a) => ({ name: a.name, pid: a.child.pid, state: "idle" })), { supervisor: supervisor.child.pid });
     const service = fakeService(env, (command) => {
       if (command.action !== "quit") return null;
       agents[0].child.kill();
+      setTimeout(() => supervisor.child.kill(), 300);   // ответила и выходит — как настоящая
       return { ok: false, message: "Остановил не всех. Остановлены: Один. Не остановились: Разработчик (процесс 1 не завершился)" };
     });
     try {
-      await assert.rejects(stopEverything(env, () => {}, {}, { stopPanel: false, quitWaitMs: 5000, stepMs: 50 }), (error) => error.code === "quit-partial" && error.params.names === "Разработчик" && /Не остановились: Разработчик/.test(error.params.message));
+      await assert.rejects(stopEverything(env, () => {}, {}, { stopPanel: false, quitWaitMs: 5000, exitWaitMs: 10_000, stepMs: 50 }), (error) => error.code === "quit-partial" && error.params.names === "Разработчик" && /Не остановились: Разработчик/.test(error.params.message));
     } finally { service.stop(); }
+    assert.ok(!alive(supervisor.child.pid), "ответила «не всех» — новая служба поднимется после выхода прежней");
   } finally { for (const a of agents) a.child.kill(); }
 }));
 
@@ -191,12 +216,67 @@ test("после переезда работавшие снова работаю
   const service = fakeService(env, (command) => { started.push(command.target); return { ok: command.target !== "claude:idle", message: command.target === "claude:idle" ? "нет токена" : "запускаю" }; });
   const logs = [];
   try {
-    const result = await restoreRunning(env, before, (line) => logs.push(line), { waitMs: 2000, stepMs: 50, resultMs: 3000 });
+    let ensured = 0;
+    const result = await restoreRunning(env, before, (line) => logs.push(line), { waitMs: 2000, stepMs: 50, resultMs: 3000, ensure: async () => { ensured++; } });
+    assert.equal(ensured, 0, "служба отвечает — поднимать её снова незачем");
     assert.deepEqual(started.sort(), ["claude:idle", "claude:worker"]);
     assert.deepEqual(result, { started: ["worker"], failed: ["idle (нет токена)"] });
     assert.match(logs.join("\n"), /не поднялись: idle \(нет токена\)/, "кто не поднялся и почему — в журнале");
   } finally { service.stop(); }
 }));
+
+test("прежняя служба ушла посреди подъёма (исполнила запоздалую остановку): служба поднимается снова, работавшие запущены", () => withSandbox(async ({ env }) => {
+  const before = [{ key: "claude:worker", name: "worker", pid: 101, state: "working" }, { key: "claude:helper", name: "helper", pid: 102, state: "idle" }];
+  const [old] = fakeAgents(["прежняя служба"]);
+  try {
+    publish(env, [{ name: "worker", state: "sleeping" }, { name: "helper", state: "closed" }], { supervisor: old.child.pid });
+    // Прежняя служба на start не отвечает и выходит; новую поднимает ensure.
+    let fresh = false;
+    const starts = [];
+    const service = fakeService(env, (command) => {
+      if (command.action !== "start") return null;
+      if (!fresh) { old.child.kill(); rmSync(statusPath(env), { force: true }); return null; }
+      starts.push(command.target);
+      return { ok: true, message: "запускаю" };
+    });
+    const ensured = [];
+    const logs = [];
+    try {
+      const result = await restoreRunning(env, before, (line) => logs.push(line), {
+        waitMs: 3000, stepMs: 50, resultMs: 800,
+        ensure: async (e) => { ensured.push(e); fresh = true; publish(env, [{ name: "worker", state: "sleeping" }, { name: "helper", state: "closed" }]); return "started"; },
+      });
+      assert.equal(ensured.length, 1, "служба поднята снова — один раз");
+      assert.deepEqual(starts.sort(), ["claude:helper", "claude:worker"], "работавшим start отправлен новой службе");
+      assert.deepEqual(result, { started: ["worker", "helper"], failed: [] });
+      assert.match(logs.join("\n"), /поднимаю службу снова/);
+    } finally { service.stop(); }
+  } finally { old.child.kill(); }
+
+  // Служба так и не поднялась после переезда — тоже попытка поднять её, а не молча «не запущены».
+  rmSync(statusPath(env), { force: true });
+  let asked = 0;
+  const result = await restoreRunning(env, before, () => {}, { waitMs: 200, stepMs: 50, resultMs: 200, ensure: async () => { asked++; } });
+  assert.equal(asked, 1);
+  assert.deepEqual(result, { started: [], failed: ["worker", "helper"] });
+}));
+
+test("без явных шагов и без песочницы — отказ: настоящие остановка и подъём не трогают панель машины, где идёт проверка", async () => {
+  // Настоящие шаги здесь не вызываются: проверяются отказ withStopped без шагов, сам сторож
+  // и то, что каждый настоящий шаг начинается с него.
+  await assert.rejects(withStopped(() => "ok", { env: {}, log: () => {} }), /не переданы stop, stopPanel, start, raise, hold/);
+  const saved = process.env.NODE_TEST_CONTEXT;
+  process.env.NODE_TEST_CONTEXT = saved || "child-v8";
+  try {
+    assert.throws(() => refuseLiveUnderTest({}, "остановка службы"), /остановка службы: под проверкой без AGENT_CONSOLE_HOME/);
+    assert.doesNotThrow(() => refuseLiveUnderTest({ AGENT_CONSOLE_HOME: "песочница" }, "остановка службы"));
+  } finally { if (saved === undefined) delete process.env.NODE_TEST_CONTEXT; else process.env.NODE_TEST_CONTEXT = saved; }
+  const source = readFileSync(new URL("../install/move-to-liver.mjs", import.meta.url), "utf8");
+  for (const [name, guard] of [["stopEverything", "refuseLiveUnderTest(env,"], ["stopWebPanel", "refuseLiveUnderTest(env,"], ["restoreRunning", "refuseLiveUnderTest(env,"], ["startEverything", "refuseLiveUnderTest(process.env,"]]) {
+    const body = source.slice(source.indexOf(`export async function ${name}(`));
+    assert.ok(body.split("\n")[1].trim().startsWith(guard), `${name}: первым делом — сторож`);
+  }
+});
 
 test("неудачный переезд: решения службы и метки секретарей — как до остановки, служба поднята, работавшие запущены; шаги видны по порядку", () => withSandbox(async ({ env }) => {
   const decisions = `${JSON.stringify({ version: 1, wanted: ["claude:a", "claude:b"], sleeping: ["claude:b"], sleepEnabled: true })}\n`;
@@ -284,6 +364,15 @@ test("страница «Место»: занятые видны до начал
   assert.deepEqual(view.busy, [{ key: "claude:Разработчик", name: "Разработчик" }]);
   assert.equal(view.moving, false);
   assert.equal((await call("POST", "/api/layout", { wait: 99 }))[0], 400, "больше часа ждать нельзя");
+  // «Разложить» без выбора, а кто-то занят (страница открыта давно): не прерывать молча —
+  // 409 со списком, страница снова предлагает «подождать / остановить сейчас».
+  for (const body of [{ wait: 0 }, {}]) {
+    const [code, answer] = await call("POST", "/api/layout", body);
+    assert.equal(code, 409, JSON.stringify(body));
+    assert.deepEqual(answer.busy, [{ key: "claude:Разработчик", name: "Разработчик" }]);
+    assert.match(answer.error, /Разработчик/);
+  }
+  assert.deepEqual(launches, [], "переезд не начат");
   assert.equal((await call("POST", "/api/layout", { wait: 15 }))[0], 200);
   assert.deepEqual(launches, [{ waitMinutes: 15 }]);
   [, view] = await call("GET", "/api/layout");
@@ -306,4 +395,20 @@ test("страница «Место»: занятые видны до начал
   assert.deepEqual([view.moving, view.failure], [false, { code: "quit-no-answer", params: { seconds: 120, names: "Разработчик" }, error: "служба не ответила" }]);
   assert.ok(existsSync(moveProgressPath(env)) && readMoveProgress(env).step === "failed");
   assert.ok(dirname(moveProgressPath(env)).endsWith("panel"));
+}));
+
+test("страница «Место»: «Остановить сейчас» (interrupt: true) начинает переезд и при занятых", () => withPanel(async ({ env, call, launches }) => {
+  publish(env, [{ name: "Разработчик", state: "working", pid: process.pid }]);
+  assert.equal((await call("POST", "/api/layout", { wait: 0, interrupt: true }))[0], 200);
+  assert.deepEqual(launches, [{ waitMinutes: 0 }]);
+}));
+
+test("страница «Место»: никто не занят — «Разложить по проектам» без interrupt начинается", () => withPanel(async ({ env, call, launches }) => {
+  publish(env, [{ name: "Тихий", state: "idle", pid: process.pid }]);
+  assert.equal((await call("POST", "/api/layout", { wait: 0 }))[0], 200);
+  assert.deepEqual(launches, [{ waitMinutes: 0 }]);
+  // Страница отправляет interrupt только с кнопки «Остановить сейчас».
+  const app = readFileSync(new URL("../web-panel/public/app.js", import.meta.url), "utf8");
+  assert.match(app, /start\(\{ wait: 0 \}, \[go\]\)/);
+  assert.match(app, /disk\.layout\.now_confirm[^\n]*start\(\{ wait: 0, interrupt: true \}/);
 }));

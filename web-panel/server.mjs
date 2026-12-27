@@ -982,13 +982,19 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
   const routes = [
     ["GET", /^\/api\/layout$/, () => layoutView()],
-    // { wait: минуты } — сначала дождаться занятых (не дольше), без него — прервать их сразу.
+    // { wait: минуты } — сначала дождаться занятых (не дольше); { interrupt: true } — прервать
+    // их сразу («Остановить сейчас»). Ни того, ни другого — только если никто не занят прямо
+    // сейчас: занятые проверяются заново, а не по странице, открытой минуты назад; заняты —
+    // 409 со списком, страница снова предлагает выбор.
     ["POST", /^\/api\/layout$/, (body) => {
       const view = layoutView();
       if (!view.available || view.moving) throw new HttpError(409, tr("server.layout.not_now"));
       if (view.problems.length) throw new HttpError(409, tr("server.layout.blocked", { problems: view.problems.join("; ") }));
       const wait = Number(body?.wait ?? 0);
       if (!Number.isFinite(wait) || wait < 0 || wait > 60) throw new HttpError(400, tr("server.layout.bad_wait"));
+      if (wait === 0 && body?.interrupt !== true && view.busy.length) {
+        throw new HttpError(409, tr("server.layout.busy", { names: view.busy.map((a) => a.name).join(", ") }), { busy: view.busy });
+      }
       movingSince = Date.now();
       startProjectsMove({ waitMinutes: Math.round(wait) });
       return { started: true };

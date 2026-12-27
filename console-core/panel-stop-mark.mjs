@@ -12,7 +12,12 @@
 // панели (он переезд переживает) и имя пользователя; папка — временная папка пользователя
 // (на Linux — XDG_RUNTIME_DIR, если есть: /tmp общий). Срок: переезд, чей процесс умер или
 // идёт дольше двух часов, сторожа не держит; «stop» — до следующего запуска, но не дольше 30 дней.
+// Кроме номера процесса переезда метка хранит время его запуска (started): номер умершего
+// переезда может достаться другой программе, и тогда живой номер с другим временем запуска —
+// не переезд. Время запуска видно по-своему на каждой системе (processStartTime); не узнали —
+// судим по номеру, как прежде.
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -35,21 +40,69 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 }
 
-/** Поставить метку. reason: "stop" | "move"; у "move" — pid процесса переезда. */
-export function writeStopMark(port, reason, { dir, pid = reason === "move" ? process.pid : null, now = Date.now() } = {}) {
+/** Насколько могут расходиться два взгляда на время запуска одного процесса. */
+export const START_TIME_SLACK_MS = 5000;
+const startCache = new Map();
+
+/**
+ * Время запуска процесса pid (мс) или null — не узнать. Windows — Get-Process, macOS и
+ * Linux — ps (lstart, с точностью до секунды). Свой процесс — по его же часам. Ответ
+ * помнится 15 секунд: сторож программы спрашивает часто.
+ */
+export function processStartTime(pid, { platform = process.platform, exec = execFileSync, now = Date.now() } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (pid === process.pid) return Math.round(now - process.uptime() * 1000);
+  const cached = startCache.get(pid);
+  if (cached && now - cached.at < 15_000) return cached.value;
+  let value = null;
+  try {
+    const options = { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] };
+    if (platform === "win32") {
+      const out = exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { [DateTimeOffset]::new($p.StartTime).ToUnixTimeMilliseconds() }`], options);
+      const ms = Number(String(out).trim());
+      value = String(out).trim() && Number.isFinite(ms) ? ms : null;
+    } else {
+      const out = exec("ps", ["-o", "lstart=", "-p", String(pid)], { ...options, env: { ...process.env, LC_ALL: "C", LANG: "C" } });
+      const ms = Date.parse(String(out).trim().replace(/\s+/g, " "));
+      value = Number.isFinite(ms) ? ms : null;
+    }
+  } catch { value = null; }
+  startCache.set(pid, { at: now, value });
+  return value;
+}
+
+/**
+ * Поставить метку. reason: "stop" | "move"; у "move" — pid процесса переезда и время его
+ * запуска (started).
+ */
+export function writeStopMark(port, reason, { dir, pid = reason === "move" ? process.pid : null, now = Date.now(), started, startTimeOf = processStartTime } = {}) {
   const file = stopMarkFile(port, { dir });
   mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, JSON.stringify({ reason, pid, at: new Date(now).toISOString(), until: now + (STOP_MARK_LIMITS[reason] ?? STOP_MARK_LIMITS.move) }), { mode: 0o600 });
+  const startedAt = started !== undefined ? started : (Number.isInteger(pid) ? startTimeOf(pid) : null);
+  writeFileSync(file, JSON.stringify({
+    reason, pid, ...(Number.isFinite(startedAt) ? { started: startedAt } : {}),
+    at: new Date(now).toISOString(), until: now + (STOP_MARK_LIMITS[reason] ?? STOP_MARK_LIMITS.move),
+  }), { mode: 0o600 });
   return file;
 }
 
-/** Действующая метка или null: срок не вышел, процесс переезда жив. */
-export function activeStopMark(port, { dir, now = Date.now(), isAlive = alive } = {}) {
+/**
+ * Действующая метка или null: срок не вышел, процесс переезда жив — тот самый: его время
+ * запуска совпадает с записанным (номер мог достаться другой программе).
+ */
+export function activeStopMark(port, { dir, now = Date.now(), isAlive = alive, startTimeOf = processStartTime } = {}) {
   if (!(Number(port) > 0)) return null;
   let mark;
   try { mark = JSON.parse(readFileSync(stopMarkFile(port, { dir }), "utf8")); } catch { return null; }
   if (!mark || !(Number(mark.until) > now)) return null;
-  if (Number.isInteger(mark.pid) && !isAlive(mark.pid)) return null;
+  if (Number.isInteger(mark.pid)) {
+    if (!isAlive(mark.pid)) return null;
+    if (Number.isFinite(mark.started)) {
+      const started = startTimeOf(mark.pid);
+      if (Number.isFinite(started) && Math.abs(started - mark.started) > START_TIME_SLACK_MS) return null;
+    }
+  }
   return mark;
 }
 
@@ -73,7 +126,7 @@ export function panelPort(env = process.env) {
 }
 
 /** Идёт переезд данных (метка «move»): службу и сервер панели не поднимать. Метка или null. */
-export function moveHold(env = process.env, { dir, now, isAlive } = {}) {
-  const mark = activeStopMark(panelPort(env), { dir, now, isAlive });
+export function moveHold(env = process.env, { dir, now, isAlive, startTimeOf } = {}) {
+  const mark = activeStopMark(panelPort(env), { dir, now, isAlive, startTimeOf });
   return mark?.reason === "move" ? mark : null;
 }
