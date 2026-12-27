@@ -74,7 +74,8 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   setApproved(APPROVED_ACCESS, access, out);
   // Вставки плагина: голосовые расшифровывает тот же скрипт, что у роутера и моста Codex;
   // вопрос о разрешении — на языке панели.
-  out.AGENT_CONSOLE_VOICE_SCRIPT = join(REPO, "codex-bridge", "transcribe_voice.py");
+  out.AGENT_CONSOLE_VOICE_SCRIPT = join(REPO, "codex-bridge", "transcribe_voice.py"); // для вставки v3 и раньше
+  out.AGENT_CONSOLE_VOICE_NODE_SCRIPT = join(REPO, "codex-bridge", "transcribe-voice.mjs");
   // Ролики: лист кадров и путь к файлу — тем же кодом, что у роутера и моста Codex.
   out.AGENT_CONSOLE_MOTION_SCRIPT = join(REPO, "console-core", "motion-note.mjs");
   out.AGENT_CONSOLE_VIDEO_NOTE_SCRIPT = join(REPO, "console-core", "video-note.mjs");

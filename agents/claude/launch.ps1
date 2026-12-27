@@ -322,7 +322,8 @@ $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 # его server.ts (console-core/plugin-reply-patch.mjs). Не вышло — агент работает как раньше.
 & node (Join-Path $repoRoot 'console-core\plugin-reply-patch.mjs') 2>&1 | ForEach-Object { "[$(Get-Date -Format s)] reply-patch: $_" } | Out-File -Encoding utf8 -Append $log
 # Голосовые плагин расшифровывает тем же скриптом, что роутер и мост Codex (вставка voice).
-$env:AGENT_CONSOLE_VOICE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe_voice.py'
+$env:AGENT_CONSOLE_VOICE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe_voice.py'   # для вставки v3 и раньше
+$env:AGENT_CONSOLE_VOICE_NODE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe-voice.mjs'
 # Ролики (кружок, видео, GIF): лист кадров и путь к файлу — тем же кодом, что у роутера (вставка motion).
 $env:AGENT_CONSOLE_MOTION_SCRIPT = Join-Path $repoRoot 'console-core\motion-note.mjs'
 $env:AGENT_CONSOLE_VIDEO_NOTE_SCRIPT = Join-Path $repoRoot 'console-core\video-note.mjs'

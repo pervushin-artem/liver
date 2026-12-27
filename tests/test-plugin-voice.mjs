@@ -59,6 +59,10 @@ test("голосовые: вставка v1 обновляется до ныне
     const fresh = applyVoicePatch(SYNTHETIC.replaceAll("\n", eol)).text;
     // Вставка v1 — нынешняя с прежними строками, как её оставила прошлая версия панели.
     const v1 = fresh.replace(VOICE_MARK, "agent-console: voice v1")
+      // без v4: прежний скрипт и разбор ответа
+      .replace(/    const nodeScript = [^\r\n]*\r?\n    const script = nodeScript \|\| /, "    const script = ")
+      .replace("const python = nodeScript ? 'node' : ", "const python = ")
+      .replace(/      const parsed = JSON\.parse\(out\)\r?\n[^\r\n]*\r?\n      return \{ path, text: String\(parsed\.text \?\? ''\)\.trim\(\) \}/, "      return { path, text: String(JSON.parse(out).text ?? '').trim() }")
       .replace(/'--language', \/\^\[a-z\]\{2,3\}\$\/\.test\([^\]]*\? String\(process\.env\.AGENT_CONSOLE_LANG\) : 'ru'\]/, "'--language', 'ru']")
       .replace("timeout: 600000,", "timeout: 180000,")
       .replace(/    \} catch \(e\) \{ return path \? \{ path, text: '', error:[^\r\n]*/, () => "    } catch { return path ? { path, text: '' } : undefined }")
@@ -87,7 +91,7 @@ test("вставка новее, чем знает панель, — файл н
     const body = "// agent-console: voice v9 (будущая версия)\nconst x = 1\n";
     writeFileSync(file, body);
     const [result] = patchPluginServer(home);
-    assert.match(result.state, /^newer: .*voice v3/);
+    assert.match(result.state, /^newer: .*voice v4/);
     assert.equal(readFileSync(file, "utf8"), body, "файл не тронут");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
@@ -100,4 +104,21 @@ test("голосовые v3: язык панели и 10 минут, как у �
   const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
   assert.match(bridge, /transcribeVoice\(path, \{ python, language: voiceLanguage\(\) \}\)/, "мост Codex — на языке панели");
   assert.match(bridge, /process\.env\.AGENT_CONSOLE_PYTHON/, "мост Codex понимает общий выбор Python");
+});
+
+test("голосовые v4: плагин зовёт тот же модуль, что роутер и мост Codex, причина сбоя — из ответа", async () => {
+  const text = applyVoicePatch(SYNTHETIC).text;
+  assert.match(text, /const nodeScript = process\.env\.AGENT_CONSOLE_VOICE_NODE_SCRIPT/);
+  assert.match(text, /const python = nodeScript \? 'node' :/);
+  assert.match(text, /if \(!String\(parsed\.text \?\? ''\)\.trim\(\) && parsed\.error\) throw new Error/);
+  for (const rel of ["console-core/launch-claude-shared.mjs", "agents/claude/launch.ps1"]) {
+    assert.match(readFileSync(new URL(`../${rel}`, import.meta.url), "utf8"), /AGENT_CONSOLE_VOICE_NODE_SCRIPT[^\n]*transcribe-voice\.mjs/, rel);
+  }
+  const { main } = await import("../codex-bridge/transcribe-voice.mjs");
+  let out = "";
+  const code = await main(["/no/such.oga", "--language", "en"], { ...process.env, AGENT_CONSOLE_PYTHON: "liver-no-such-python" }, (s) => { out += s; });
+  assert.equal(code, 0);
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.text, "");
+  assert.match(parsed.error, /liver-no-such-python/, "причина, а не «Command failed»");
 });
