@@ -14,7 +14,7 @@
 
 import { readFileSync } from "node:fs";
 
-import { leaseFile, readLeaseFile, staleReason } from "./computer-lease-file.mjs";
+import { leaseFile, leaseStale, readLeaseFile, stopMarked } from "./computer-lease-file.mjs";
 import { isMain } from "./platform/is-main.mjs";
 
 export const HELD = 0;
@@ -25,10 +25,13 @@ export const UNREADABLE = 4;
 export function computerStatus(agentId, { env = process.env, now = Date.now(), alive } = {}) {
   try { readFileSync(leaseFile(env)); } catch (error) { if (error.code !== "ENOENT") return { code: UNREADABLE, state: "unreadable" }; }
   const { holder } = readLeaseFile(env);
-  const stale = holder ? staleReason(holder, { now, ...(alive ? { alive } : {}) }) : null;
+  // Владелец забрал управление: метка пишется сразу, раньше аренды — скрипт встаёт на паузу.
+  if (stopMarked(env, agentId)) return { code: NOT_HELD, state: "owner" };
+  const stale = leaseStale(env, holder, { now, ...(alive ? { alive } : {}) });
   if (!holder || stale) return { code: NOT_HELD, state: "free" };
   if (holder.owner) return { code: NOT_HELD, state: "owner", since: holder.since };
-  if (holder.agentId !== agentId) return { code: NOT_HELD, state: "other", holder: holder.agentId };
+  // Кто держит — не говорим: скрипту хватит «не ты», а держатель может быть из закрытого проекта.
+  if (holder.agentId !== agentId) return { code: NOT_HELD, state: "other" };
   return { code: HELD, state: "mine", since: holder.since, ...(holder.reservedUntil ? { reservedUntil: holder.reservedUntil } : {}) };
 }
 

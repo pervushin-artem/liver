@@ -36,5 +36,15 @@
   "computer.lease.freed_owner_done": "[Panel] The computer is free: the owner is done.",
   "computer.lease.reserved": "The computer is reserved for you until {time} ({minutes} min): it will not be freed for inactivity, the banner and the owner's guard stay on. Before each input (once a second is fine) your scripts check: {command} — exit code 0: you have the computer, input may be sent; exit code 3: you do not (the owner took control, the reservation ended) — pause, press nothing. To extend — computer_reserve again. When done — computer_done.",
   "computer.lease.reserved_until": "Reserved until {time}.",
-  "computer.lease.freed_expired": "[Panel] The computer is free: agent “{name}”’s reservation has ended."
+  "computer.lease.freed_expired": "[Panel] The computer is free: agent “{name}”’s reservation has ended.",
+  "computer.lease.reserve_minutes": "minutes must be from 1 to {max}.",
+  "computer.lease.reserve_input": "input must be \"keys\" (scripts only type) or \"mouse\" (scripts move the mouse).",
+  "computer.lease.reserve_no_stop_key": "A reservation with input: \"mouse\" is not accepted here: there is no banner with Ctrl+Esc, so the owner could not take control back while your scripts move the mouse. Use input: \"keys\" — then the owner moving the mouse stops you — or move the mouse with the computer_* tools.",
+  "computer.lease.reserved_sandbox": "Your commands run in the Codex sandbox: the panel folder cannot be read from there, and this command will answer with exit code 4 (unknown). Then a script that sends input on its own will not do: work with the computer_* tools (computer_sequence — a series of actions in one call) and computer_screenshot between them.",
+  "computer.lease.lock_timeout": "Computer lease: the lock has been busy for over 5 s — try again.",
+  "computer.lease.hidden_agent": "another agent (another project)",
+  "computer.lease.busy_hidden": "The computer is busy: another agent (another project), since {since}, last action {seconds} s ago. Do not take over. You cannot write to them — your projects are isolated from each other. Join the queue: computer_wait (you will be told when it is free).",
+  "computer.lease.status_busy_hidden": "Another agent (another project) is controlling the computer since {since}, last action {seconds} s ago.",
+  "computer.lease.wait_queued_hidden": "You are in the queue (position {place}). When the computer is free, the panel will send you a message “[Panel] The computer is free”. Until then do not touch the computer: do something else or end the turn.",
+  "computer.lease.freed_hidden": "[Panel] The computer is free."
 }

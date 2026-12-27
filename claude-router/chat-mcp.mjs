@@ -179,7 +179,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       try {
         if (gate.error) throw new Error(gate.error);
         if (Number.isFinite(gate.ownerAt)) ownerAt = gate.ownerAt;
-        if (gate.text === "fresh") await computer.resume();
+        if (gate.text === "fresh") await computer.resume({ after: Number.isFinite(gate.ownerAt) ? gate.ownerAt : null });
         result = await computer.call(name, msg.params?.arguments ?? {});
       } catch (error) {
         if (error.stopped) await ask("computer_stopped", {});

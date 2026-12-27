@@ -89,7 +89,7 @@ import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { readLeaseFile, staleReason } from "../console-core/computer-lease.mjs";
+import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
 
 // Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,
 // унаследованная процессом сервера, его права не сужает и не расширяет.
@@ -119,7 +119,7 @@ export function qrSvg(text) {
 export function computerForPage(env) {
   try {
     const { holder } = readLeaseFile(env);
-    return holder && !staleReason(holder) ? { agentId: holder.agentId, since: holder.since, task: String(holder.task ?? "") } : null;
+    return holder && !leaseStale(env, holder) ? { agentId: holder.agentId, since: holder.since, task: String(holder.task ?? "") } : null;
   } catch { return null; }
 }
 

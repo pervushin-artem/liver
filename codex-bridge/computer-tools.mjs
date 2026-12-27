@@ -40,7 +40,7 @@ export function createComputerTools({ approved, ownerId, accessStatic, stopped, 
       // onStopped — владелец забрал управление во время резерва (computer_reserve), без вызова.
       computer ??= create({ lease: lease === undefined ? computerLease() : lease, ownerAt: () => ownerAt, onStopped: () => setStopped(true) });
       try {
-        if (acts && fresh) { fresh = false; await computer.resume(); }
+        if (acts && fresh) { fresh = false; await computer.resume({ after: ownerAt }); }
         const result = await computer.call(name, args ?? {});
         return { success: true, text: result.text, ...(result.image ? { image: { data: result.image.toString("base64"), mimeType: "image/png" } } : {}) };
       } catch (error) {

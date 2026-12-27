@@ -169,6 +169,10 @@ public static class LiverOverlay {
 
   static void OwnerTookOver() {
     StopRequested = true;
+    // Сразу сказать computer.mjs, не дожидаясь следующей команды агента: аренда — владельцу,
+    // скрипты агента — на паузу (claude-router/computer.mjs, processDriver → onEvent).
+    // Console.Out синхронизирован: строка не смешается с ответом основного потока.
+    try { Console.Out.WriteLine("{\"event\":\"STOPPED\"}"); Console.Out.Flush(); } catch { }
     Deactivate();
     ShowBanner(TextTaken, "", Green);
     hideAt = DateTime.UtcNow.AddSeconds(5);
@@ -766,7 +770,8 @@ function Invoke-Op($cmd) {
     'keep' { return @{} }
     # Простой ввода человека — и на заблокированном экране: ничего не нажимает и не перехватывает.
     'idle' { $ms = [LiverDesk]::IdleMs(); if ($ms -lt 0) { return @{} }; return @{ idleMs = $ms } }
-    'release' { [LiverOverlay]::Release(); return @{} }
+    # stopped — владелец нажал Ctrl+Esc до «закончил»: аренда тогда ему, а не следующему агенту.
+    'release' { [LiverOverlay]::Release(); return @{ stopped = [LiverOverlay]::StopRequested } }
     'move' { Invoke-Held $cmd { Invoke-Glide $cmd; [LiverDesk]::Move([int]$cmd.x, [int]$cmd.y) }; return @{} }
     'click' { Invoke-Held $cmd { Invoke-Glide $cmd; [LiverDesk]::Click([int]$cmd.x, [int]$cmd.y, [string]$cmd.button, [int]$cmd.count) }; return @{} }
     'drag' {

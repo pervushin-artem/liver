@@ -12,18 +12,29 @@ const log = process.env.FAKE_COMPUTER_LOG;
 const out = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const held = { keys: new Set(), buttons: new Set() };
 const heldInfo = () => ({ heldKeys: [...held.keys], heldButtons: [...held.buttons] });
+// FAKE_COMPUTER_PUSH_STOP — появился этот файл: «владелец нажал Ctrl+Esc» — событие
+// {"event":"STOPPED"} без запроса, как у computer-win.ps1; дальше действия — STOPPED до resume.
+let pushed = false;
+const pushFile = process.env.FAKE_COMPUTER_PUSH_STOP;
+if (pushFile) {
+  const timer = setInterval(() => { if (!pushed && existsSync(pushFile)) { pushed = true; out({ event: "STOPPED" }); } }, 10);
+  timer.unref();
+}
 const rl = createInterface({ input: process.stdin });
 rl.on("close", () => { try { if (log && existsSync(log)) appendFileSync(log, `${JSON.stringify({ op: "EOF" })}\n`); } catch { /* папку уже убрали */ } });
 rl.on("line", (line) => {
   const cmd = JSON.parse(line);
   if (log) appendFileSync(log, `${line}\n`);
   if (cmd.op === process.env.FAKE_COMPUTER_CRASH_ON) process.exit(3);
-  if (cmd.op === "release" || (cmd.op === "up" && cmd.all)) { held.keys.clear(); held.buttons.clear(); return out({ id: cmd.id, ok: true, ...heldInfo() }); }
+  if (cmd.op === "release" || (cmd.op === "up" && cmd.all)) { held.keys.clear(); held.buttons.clear(); return out({ id: cmd.id, ok: true, ...(cmd.op === "release" && pushed ? { stopped: true } : {}), ...heldInfo() }); }
   if (cmd.op === "up") { (cmd.keys ?? []).forEach((k) => held.keys.delete(k)); if (cmd.button) held.buttons.delete(cmd.button); return out({ id: cmd.id, ok: true, ...heldInfo() }); }
   if (cmd.op === "unstick") return out({ id: cmd.id, ok: true, ...heldInfo() });
   if (cmd.op === "screens") return out({ id: cmd.id, ok: true, cx: 100, cy: -500, screens: [{ x: 16, y: -1080, w: 2560, h: 1080, primary: false }, { x: 0, y: 0, w: 5120, h: 1440, primary: true }] });
   if (cmd.op === "screenshot") { writeFileSync(cmd.path, Buffer.from([0x89, 0x50, 0x4e, 0x47])); return out({ id: cmd.id, ok: true, ow: cmd.ow, oh: cmd.oh, cx: 100, cy: -500 }); }
-  if (cmd.op === "resume") return out({ id: cmd.id, ok: true });
+  if (cmd.op === "resume") { pushed = false; if (pushFile) rmSync(pushFile, { force: true }); return out({ id: cmd.id, ok: true }); }
+  if (pushed && cmd.op !== "screens") return out({ id: cmd.id, ok: false, error: "STOPPED" });
+  // FAKE_COMPUTER_FAIL_ON — команда, которая отвечает обычной ошибкой (не остановкой).
+  if (cmd.op === process.env.FAKE_COMPUTER_FAIL_ON) return out({ id: cmd.id, ok: false, error: "драйвер не смог" });
   // Простой ввода человека (computer-win.ps1, команда idle): FAKE_COMPUTER_IDLE_MS, без него — не узнать.
   if (cmd.op === "idle") return out({ id: cmd.id, ok: true, ...(process.env.FAKE_COMPUTER_IDLE_MS ? { idleMs: Number(process.env.FAKE_COMPUTER_IDLE_MS) } : {}) });
   // Окна: FAKE_COMPUTER_WINDOWS — JSON-список, иначе два окна на основном мониторе.

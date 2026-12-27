@@ -18,10 +18,18 @@
 //
 // Атомарность: любое чтение-правка-запись — под замком lease.lock (O_EXCL, как
 // withStoreLock в timers.mjs). Двое одновременно не выиграют: второй под замком увидит
-// первого держателем.
+// первого держателем. В замке — метка владельца (token): снимает его только он, а брошенный
+// замок другой процесс сначала переименовывает в своё имя и снимает, только если это тот же замок.
 //
-// Освобождается: computer_done; процесс-держатель умер (номер процесса не жив или аренда взята
-// до загрузки машины); LEASE_IDLE_MS без действий.
+// Освобождается: computer_done; процесс-держатель умер (номер процесса не жив, пульс —
+// файл beat-<агент>-<процесс>, который держатель трогает раз в BEAT_MS, — старше BEAT_STALE_MS:
+// Windows отдаёт номера процессов снова; аренда взята до загрузки машины); LEASE_IDLE_MS без
+// действий (пока идёт резерв computer_reserve — не в счёт).
+//
+// Без изоляции все агенты машины видят держателя (имя, движок, задачу), имена ждущих и письма
+// «освободился». Проекты разделены изоляцией (projectClosed) — друг о друге только «занят» (с
+// какого времени, последнее действие, резерв до): ни имени, ни движка, ни задачи, ни имён в
+// очереди; письмо об освобождении никого не называет.
 //
 // Владелец забрал управление (Ctrl+Esc или движение мыши) — компьютер не свободен: аренда
 // переходит «владельцу» (holder.owner), иначе следующий агент тут же снова перехватил бы его
@@ -29,13 +37,18 @@
 // GetLastInputInfo через помощник computer-win.ps1, macOS — HIDIdleTime из ioreg, Linux —
 // xprintidle или xssstate; ownerIdleReader в claude-router/computer.mjs), а если простой не
 // узнать — OWNER_FALLBACK_MS от начала. Новое сообщение владельца агенту пропускает только
-// этого агента (владелец говорит с ним): ownerAt — когда владелец последний раз писал ему. Тот же агент берёт снова без отказа. Освободилась — каждому
+// этого агента (владелец говорит с ним): ownerAt — когда владелец последний раз писал ему.
+// Остановку помощник присылает сам, как только владелец её сделал (событие STOPPED), и метка
+// stopped-<агент> пишется сразу, без замка: скрипты агента встают на паузу, даже если аренду
+// переписать ещё не удалось (ownerTook повторяется до успеха в createComputer).
+//
+// Тот же агент берёт снова без отказа. Освободилась — каждому
 // ждущему панель пишет письмо тем же путём, что письма агентов (очередь получателя, спящего
 // будит), с пометкой «[Панель]». Смерть держателя и простой замечает тот, кто посмотрит
 // первым: сам держатель (таймер простоя), ждущие (опрос, пока стоят в очереди) или любой,
 // кто берётся за компьютер.
 
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
@@ -47,9 +60,9 @@ import { FALLBACK, readLanguage, translator } from "./i18n.mjs";
 import { projectClosed } from "./isolation.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { MAIL_TIMER_ID, adapters, pidAlive, requestStart, resolveAgent } from "./timers.mjs";
-import { LEASE_IDLE_MS, leaseDir, leaseFile, readLeaseFile, staleReason } from "./computer-lease-file.mjs";
+import { BEAT_MS, LEASE_IDLE_MS, beatFile, leaseDir, leaseFile, leaseStale, readLeaseFile, staleReason, stopMarkFile } from "./computer-lease-file.mjs";
 
-export { LEASE_IDLE_MS, leaseDir, leaseFile, readLeaseFile, staleReason };
+export { LEASE_IDLE_MS, leaseDir, leaseFile, leaseStale, readLeaseFile, staleReason, stopMarked } from "./computer-lease-file.mjs";
 /** Как часто ждущий проверяет, не умер ли держатель. */
 export const LEASE_POLL_MS = 15_000;
 export const TASK_MAX = 120;
@@ -64,28 +77,50 @@ const lockFile = (env) => join(leaseDir(env), "lease.lock");
 
 function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
-function withLeaseLock(env, fn, { timeoutMs = 5000 } = {}) {
+function textsFor(env) {
+  let lang = env.AGENT_CONSOLE_LANG;
+  if (!lang) { try { lang = readLanguage(env); } catch { lang = null; } }
+  return translator(lang || FALLBACK);
+}
+
+const readLock = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+
+export function withLeaseLock(env, fn, { timeoutMs = 5000, alive = pidAlive } = {}) {
   const lock = lockFile(env);
   mkdirSync(leaseDir(env), { recursive: true });
+  const token = randomBytes(8).toString("hex");
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
       const fd = openSync(lock, "wx");
-      writeFileSync(fd, JSON.stringify({ pid: process.pid }));
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
       closeSync(fd);
       break;
     } catch (error) {
       if (!isLockContention(error)) throw error;
-      let holder = {};
-      try { holder = JSON.parse(readFileSync(lock, "utf8")); } catch { /* пишется или исчез */ }
+      const seen = readLock(lock);
       let age = 0;
       try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез */ }
-      if ((holder.pid && !pidAlive(holder.pid) && age > 200) || age > LOCK_STALE_MS) { rmSync(lock, { force: true }); continue; }
-      if (Date.now() > deadline) throw new Error("computer lease lock timeout");
+      if ((seen?.pid && !alive(seen.pid) && age > 200) || age > LOCK_STALE_MS) {
+        // Брошенный замок: сначала в своё имя, потом проверить, что это он, а не свежий чужой.
+        const aside = `${lock}.stale-${token}`;
+        try { renameSync(lock, aside); } catch { continue; }
+        const taken = readLock(aside);
+        if (seen?.token && taken?.token !== seen.token) {
+          // Успел появиться чужой живой замок — вернуть его на место, если место свободно.
+          try { const fd = openSync(lock, "wx"); writeFileSync(fd, JSON.stringify(taken ?? {})); closeSync(fd); } catch { /* занято — он уже не наш */ }
+        }
+        rmSync(aside, { force: true });
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(textsFor(env)("computer.lease.lock_timeout"));
       sleepSync(15);
     }
   }
-  try { return fn(); } finally { rmSync(lock, { force: true }); }
+  try { return fn(); } finally {
+    // Снять только свой: брошенный замок мог быть снят и взят другим, пока мы работали.
+    if (readLock(lock)?.token === token) rmSync(lock, { force: true });
+  }
 }
 
 const writeLease = (env, data) => writeFileAtomic(leaseFile(env), JSON.stringify(data));
@@ -96,14 +131,13 @@ export function cleanTask(value) {
   return text.length > TASK_MAX ? `${text.slice(0, TASK_MAX - 1)}…` : text;
 }
 
-function textsFor(env) {
-  let lang = env.AGENT_CONSOLE_LANG;
-  if (!lang) { try { lang = readLanguage(env); } catch { lang = null; } }
-  return translator(lang || FALLBACK);
-}
-
 const clock = (iso) => { const d = new Date(iso); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const engineLabel = (id) => knownEngine(id)?.label ?? String(id ?? "");
+
+/** Разделены ли проекты изоляцией: тогда агенты друг о друге узнают только «занят». */
+function closedBetween(env, a, b) {
+  try { return projectClosed(loadConfig(configPath(env)), a ?? "", b ?? ""); } catch { return false; }
+}
 
 /** Письмо панели агенту: в его очередь, как письма коллег; спящего будит. */
 export function deliverPanelNotice(agentId, text, { env = process.env, now = new Date() } = {}) {
@@ -142,17 +176,41 @@ export function leaseSelf(env = process.env, pid = process.pid) {
 export function createLease({ env = process.env, self, now = Date.now, alive = pidAlive, notify = deliverPanelNotice, timers = { set: setTimeout, clear: clearTimeout, every: setInterval, stop: clearInterval }, idleMs = LEASE_IDLE_MS, pollMs = LEASE_POLL_MS, platform = process.platform } = {}) {
   const t = () => textsFor(env);
   const iso = () => new Date(now()).toISOString();
-  const stale = (holder) => staleReason(holder, { now: now(), alive, idleMs });
+  const stale = (holder) => leaseStale(env, holder, { now: now(), alive, idleMs });
+  const isMine = (holder) => Boolean(holder && !holder.owner && holder.agentId === self.agentId && Number(holder.pid) === Number(self.pid));
+  const closedTo = (project) => closedBetween(env, self.project, project);
+
   let idleTimer = null;
   let poll = null;
+  let beat = null;
   // Простой ввода владельца, мс, или null — не узнать (createComputer даёт ownerIdleReader).
   let readIdle = async () => null;
 
+  // Пульс: пока аренда моя, файл трогается раз в BEAT_MS — иначе номер процесса, доставшийся
+  // другой программе, держал бы компьютер вечно.
+  const touchBeat = () => { try { mkdirSync(leaseDir(env), { recursive: true }); writeFileSync(beatFile(env, self.agentId, self.pid), ""); } catch { /* следующий раз */ } };
+  const startBeat = () => {
+    touchBeat();
+    if (beat) return;
+    beat = timers.every(() => {
+      const holder = readLeaseFile(env).holder;
+      if (holder && holder.agentId === self.agentId && Number(holder.pid) === Number(self.pid)) touchBeat(); else stopBeat();
+    }, BEAT_MS);
+    beat?.unref?.();
+  };
+  function stopBeat() {
+    if (beat) { timers.stop(beat); beat = null; }
+    rmSync(beatFile(env, self.agentId, self.pid), { force: true });
+  }
+
   function tell(waiters, holder, reason) {
     const tr = t();
-    const text = tr(`computer.lease.freed_${holder.owner ? "owner_done" : reason}`, { name: holder.name, minutes: Math.round(idleMs / 60_000) });
     for (const w of waiters) {
       if (w.agentId === holder.agentId) continue;
+      // Ждущий и держатель разделены изоляцией — письмо никого не называет.
+      const hidden = !holder.owner && closedBetween(env, w.project, holder.project);
+      const key = holder.owner ? "owner_done" : hidden ? "hidden" : reason;
+      const text = tr(`computer.lease.freed_${key}`, { name: holder.name, minutes: Math.round(idleMs / 60_000) });
       try { notify(w.agentId, `${text} ${tr("computer.lease.freed_tail")}`, { env, now: new Date(now()) }); } catch { /* письмо не дошло — ждущий спросит computer_status */ }
     }
   }
@@ -201,6 +259,12 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
     idleTimer?.unref?.();
   }
 
+  function startPoll() {
+    if (poll) return;
+    poll = timers.every(() => { try { sweep(); } catch { /* в следующий раз */ } checkOwner().catch(() => {}); }, pollMs);
+    poll?.unref?.();
+  }
+
   function stopPollIfDone() {
     if (!poll) return;
     const mine = readLeaseFile(env).waiters.some((w) => w.agentId === self.agentId);
@@ -209,9 +273,7 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
 
   function askLine(holder) {
     const tr = t();
-    let closed = false;
-    try { closed = projectClosed(loadConfig(configPath(env)), self.project, holder.project); } catch { closed = false; }
-    if (closed) return tr("computer.lease.ask_closed");
+    if (closedTo(holder.project)) return tr("computer.lease.ask_closed");
     return knownEngine(self.engine)?.timerCli
       ? tr("computer.lease.ask_cli", { command: timerCommand({ home: consoleHome(env), platform }), id: holder.agentId })
       : tr("computer.lease.ask_tool", { id: holder.agentId });
@@ -227,6 +289,18 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
     };
   }
 
+  /**
+   * Отказ другому агенту: кто держит, задача и как спросить. Проекты разделены изоляцией — только
+   * что занят (с какого времени, последнее действие, резерв): ни имени, ни движка, ни задачи.
+   */
+  function busyText(holder) {
+    const tr = t();
+    if (holder.owner) return ownerBusyText(holder);
+    const p = holderParams(holder);
+    if (closedTo(holder.project)) return `${tr("computer.lease.busy_hidden", { since: p.since, seconds: p.seconds })}${reservedNote(holder)}`;
+    return `${tr("computer.lease.busy", { ...p, ask: askLine(holder) })}${reservedNote(holder)}`;
+  }
+
   /** «Зарезервирован до HH:MM.» — пока резерв идёт, иначе "". */
   function reservedNote(holder) {
     const until = Date.parse(holder?.reservedUntil);
@@ -235,7 +309,9 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
 
   function queueLine(waiters) {
     const tr = t();
-    return waiters.length ? tr("computer.lease.queue", { names: waiters.map((w) => `«${w.name}»`).join(", ") }) : tr("computer.lease.queue_empty");
+    // Ждущий из проекта, разделённого изоляцией со мной, — без имени.
+    const names = waiters.map((w) => (w.agentId !== self.agentId && closedTo(w.project) ? tr("computer.lease.hidden_agent") : `«${w.name}»`));
+    return waiters.length ? tr("computer.lease.queue", { names: names.join(", ") }) : tr("computer.lease.queue_empty");
   }
 
   return {
@@ -251,20 +327,22 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
           if (!(Number.isFinite(ownerAt) && ownerAt > Date.parse(holder.since))) return { busy: holder };
         } else if (holder && holder.agentId !== self.agentId && !stale(holder)) return { busy: holder };
         const at = iso();
-        const mine = holder && holder.agentId === self.agentId && !stale(holder);
+        const mine = holder && !holder.owner && holder.agentId === self.agentId && !stale(holder);
         const next = {
-          agentId: self.agentId, name: self.name, engine: self.engine, project: self.project, pid: self.pid,
+          agentId: self.agentId, name: self.name, engine: self.engine, project: self.project, pid: self.pid, beat: true,
           since: mine ? holder.since : at, lastActivity: at, task: clean ?? (mine ? holder.task ?? "" : ""),
           ...(mine && holder.reservedUntil ? { reservedUntil: holder.reservedUntil } : {}),
+          ...(mine && holder.input ? { input: holder.input } : {}),
         };
+        touchBeat();
         // Взял — из очереди себя убрал; остальные ждут уже этого держателя.
         writeLease(env, { holder: next, waiters: data.waiters.filter((w) => w.agentId !== self.agentId) });
+        // Снова пущен (после нового сообщения владельца) — метка остановки снята.
+        rmSync(stopMarkFile(env, self.agentId), { force: true });
         return { holder: next };
       });
-      if (result.busy) {
-        const text = result.busy.owner ? ownerBusyText(result.busy) : `${t()("computer.lease.busy", { ...holderParams(result.busy), ask: askLine(result.busy) })}${reservedNote(result.busy)}`;
-        throw Object.assign(new Error(text), { busy: true });
-      }
+      if (result.busy) throw Object.assign(new Error(busyText(result.busy)), { busy: true });
+      startBeat();
       stopPollIfDone();
       const until = Date.parse(result.holder.reservedUntil);
       armIdle(Number.isFinite(until) ? Math.max(0, until - now()) : idleMs);
@@ -274,57 +352,82 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
      * Резерв на minutes минут (computer_reserve): аренда держится без действий — простой не в
      * счёт, пока он идёт; вызов снова продлевает (до сейчас + minutes). Конец — computer_done,
      * срок, Ctrl+Esc владельца (аренда — ему), смерть процесса-держателя.
+     * → { holder, undo } — undo() возвращает аренду как было (первое напоминание драйверу не прошло).
      */
-    reserve(minutes, { task, ownerAt } = {}) {
+    reserve(minutes, { task, ownerAt, input = "keys" } = {}) {
+      const before = readLeaseFile(env).holder;
+      const had = isMine(before) && !stale(before) ? before : null;
       this.acquire({ task, ownerAt });
       const until = new Date(now() + minutes * 60_000).toISOString();
       const holder = withLeaseLock(env, () => {
         const data = readLeaseFile(env);
-        if (!data.holder || data.holder.agentId !== self.agentId) return null;
+        if (!isMine(data.holder)) return null;
         data.holder.reservedUntil = until;
+        data.holder.input = input;
         writeLease(env, data);
         return data.holder;
       });
       if (!holder) throw Object.assign(new Error(t()("computer.lease.not_mine")), { busy: true });
       armIdle(minutes * 60_000);
-      return holder;
+      const undo = () => {
+        withLeaseLock(env, () => {
+          const data = readLeaseFile(env);
+          if (!isMine(data.holder)) return;
+          // Резерва не было — и аренды тоже: тихо снять, письма ждущим не за что.
+          if (!had) { writeLease(env, { holder: null, waiters: data.waiters }); return; }
+          const back = { ...data.holder };
+          if (had.reservedUntil) back.reservedUntil = had.reservedUntil; else delete back.reservedUntil;
+          if (had.input) back.input = had.input; else delete back.input;
+          writeLease(env, { ...data, holder: back });
+        });
+        if (!had) stopBeat();
+      };
+      return { holder, undo };
     },
     /** Простой ввода владельца: async () => мс | null. */
     useIdleReader(fn) { if (typeof fn === "function") readIdle = fn; },
     checkOwner,
+    /** Метка «владелец забрал управление»: сразу и без замка — для скриптов агента. */
+    markStopped() {
+      try { mkdirSync(leaseDir(env), { recursive: true }); writeFileSync(stopMarkFile(env, self.agentId), new Date().toISOString()); } catch { /* каталог недоступен */ }
+    },
     /**
      * Владелец забрал управление у меня: аренда — ему, очередь ждёт его. Письма ждущим — когда
-     * он закончит (checkOwner), а не сейчас.
+     * он закончит (checkOwner), а не сейчас. → переписал ли аренду (false — она уже владельца или
+     * у другого живого агента). Бросает, только если замок или файл недоступны: тогда повторить.
      */
-    ownerTook() {
+    ownerTook({ timeoutMs = 5000 } = {}) {
       if (idleTimer) { timers.clear(idleTimer); idleTimer = null; }
-      return withLeaseLock(env, () => {
+      const done = withLeaseLock(env, () => {
         const data = readLeaseFile(env);
         if (data.holder?.owner) return false;
         if (data.holder && data.holder.agentId !== self.agentId && !stale(data.holder)) return false;
         writeLease(env, { holder: { owner: true, agentId: "", name: t()("computer.lease.owner_name"), since: iso(), lastActivity: iso(), from: self.agentId, task: "" }, waiters: data.waiters.filter((w) => w.agentId !== self.agentId) });
         return true;
-      });
+      }, { timeoutMs });
+      stopBeat();
+      return done;
     },
     /** Держу ли я сейчас. */
     mine() {
       const holder = readLeaseFile(env).holder;
-      return Boolean(holder && holder.agentId === self.agentId && !stale(holder));
+      return Boolean(holder && !holder.owner && holder.agentId === self.agentId && !stale(holder));
     },
-    /** Держит ли кто-то другой (живой). */
+    /** Держит ли кто-то другой (живой) или владелец. */
     other() {
       const holder = readLeaseFile(env).holder;
-      return Boolean(holder && holder.agentId !== self.agentId && !stale(holder));
+      return Boolean(holder && (holder.owner || holder.agentId !== self.agentId) && !stale(holder));
     },
-    /** Отдать (только свою) и сказать ждущим. */
+    /** Отдать (только свою — того же агента и процесса) и сказать ждущим. */
     release(reason = "done") {
       if (idleTimer) { timers.clear(idleTimer); idleTimer = null; }
       const out = withLeaseLock(env, () => {
         const data = readLeaseFile(env);
-        if (!data.holder || data.holder.agentId !== self.agentId) return null;
+        if (!isMine(data.holder)) return null;
         writeLease(env, { holder: null, waiters: [] });
         return { holder: data.holder, waiters: data.waiters };
       });
+      stopBeat();
       if (out) tell(out.waiters, out.holder, reason);
       return Boolean(out);
     },
@@ -337,6 +440,7 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
       if (data.holder.owner) return `${ownerBusyText(data.holder)} ${queue}`;
       const reserved = reservedNote(data.holder);
       if (data.holder.agentId === self.agentId) return `${tr("computer.lease.status_mine", holderParams(data.holder))}${reserved} ${queue}`;
+      if (closedTo(data.holder.project)) return `${tr("computer.lease.status_busy_hidden", { since: clock(data.holder.since), seconds: holderParams(data.holder).seconds })}${reserved} ${queue}`;
       return `${tr("computer.lease.status_busy", holderParams(data.holder))}${reserved} ${queue} ${tr("computer.lease.status_hint", { ask: askLine(data.holder) })}`;
     },
     /** Встать в очередь: освободится — письмо от панели. */
@@ -346,10 +450,10 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
       const out = withLeaseLock(env, () => {
         const data = readLeaseFile(env);
         if (!data.holder || stale(data.holder)) return { free: true };
-        if (data.holder.agentId === self.agentId) return { mine: true };
+        if (!data.holder.owner && data.holder.agentId === self.agentId) return { mine: true };
         let place = data.waiters.findIndex((w) => w.agentId === self.agentId) + 1;
         if (!place) {
-          data.waiters.push({ agentId: self.agentId, name: self.name, engine: self.engine, since: iso() });
+          data.waiters.push({ agentId: self.agentId, name: self.name, engine: self.engine, project: self.project, since: iso() });
           place = data.waiters.length;
           writeLease(env, data);
         }
@@ -357,24 +461,27 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
       });
       if (out.free) return tr("computer.lease.wait_free");
       if (out.mine) return tr("computer.lease.wait_mine");
-      if (out.holder.owner) {
-        if (!poll) { poll = timers.every(() => { try { sweep(); } catch { /* в следующий раз */ } checkOwner().catch(() => {}); }, pollMs); poll?.unref?.(); }
-        return tr("computer.lease.wait_queued_owner", { place: out.place });
-      }
-      // Держатель может умереть молча: пока стою в очереди, проверяю сам.
-      if (!poll) { poll = timers.every(() => { try { sweep(); } catch { /* в следующий раз */ } checkOwner().catch(() => {}); }, pollMs); poll?.unref?.(); }
+      // Держатель может умереть молча, владелец — закончить: пока стою в очереди, проверяю сам.
+      startPoll();
+      if (out.holder.owner) return tr("computer.lease.wait_queued_owner", { place: out.place });
+      if (closedTo(out.holder.project)) return tr("computer.lease.wait_queued_hidden", { place: out.place });
       return tr("computer.lease.wait_queued", { place: out.place, name: out.holder.name });
     },
     sweep,
+    /** Ответ computer_reserve: до какого времени и команда для скриптов (агенту Codex — её предел). */
+    reservedText(until, minutes) {
+      const tr = t();
+      const text = tr("computer.lease.reserved", { time: clock(until.toISOString()), minutes, command: this.statusCommand() });
+      return knownEngine(self.engine)?.timerCli ? text : `${text} ${tr("computer.lease.reserved_sandbox")}`;
+    },
     /** Команда для своих скриптов: «компьютер у меня?» (код 0 — да, 3 — пауза). */
-    /** Ответ computer_reserve: до какого времени и команда для скриптов. */
-    reservedText(until, minutes) { return t()("computer.lease.reserved", { time: clock(until.toISOString()), minutes, command: this.statusCommand() }); },
     statusCommand() { return computerStatusCommand({ home: consoleHome(env), platform, agentId: self.agentId }); },
     /** Конец процесса: своя аренда отдаётся, таймеры гаснут. */
     close() {
       try { this.release("exit"); } catch { /* каталог консоли недоступен */ }
       if (poll) { timers.stop(poll); poll = null; }
       if (idleTimer) { timers.clear(idleTimer); idleTimer = null; }
+      try { stopBeat(); } catch { /* нет */ }
     },
   };
 }

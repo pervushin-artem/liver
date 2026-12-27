@@ -57,7 +57,7 @@ async function gate() {
   if (stoppedAt !== null) rmSync(STOP, { force: true });
   if (seq !== resumedAt) {
     resumedAt = seq;
-    await computer.resume();
+    await computer.resume({ after: ownerWroteAt() });
   }
   return null;
 }
