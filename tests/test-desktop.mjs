@@ -13,7 +13,7 @@ import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.m
 import { nodeCommand, panelLoginUrl, parseLoginUrl } from "../desktop/panel-link.mjs";
 import { SERVER_MISSES, createServerWatch, serverAnswers } from "../desktop/server-watch.mjs";
 import {
-  QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, trayTemplate,
+  QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, permissionAllowed, trayTemplate,
 } from "../desktop/tray-menu.mjs";
 import { closeDesktopApp, desktopAppPids, electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 
@@ -124,6 +124,23 @@ test("наружу — только https, http не на этот компью�
   assert.doesNotMatch(main, /openExternal\(url\)/, "в браузер уходит только проверенный адрес");
   // Подключение ChatGPT в программе — без пустого окна about:blank в браузере.
   assert.match(source("web-panel/public/app.js"), /const tab = IN_LIVER_APP \? null : window\.open\("about:blank", "_blank"\);/);
+});
+
+test("разрешения: только запись в буфер и только самой панели; микрофон, камера и прочее — никому", () => {
+  const origin = "http://127.0.0.1:4310";
+  assert.equal(permissionAllowed("clipboard-sanitized-write", `${origin}/#/agents`, origin), true);
+  assert.equal(permissionAllowed("clipboard-sanitized-write", origin, origin), true, "проверка разрешения приходит с источником, без пути");
+  for (const permission of ["media", "microphone", "camera", "notifications", "clipboard-read", "geolocation", "openExternal", "fullscreen", "pointerLock"]) {
+    assert.equal(permissionAllowed(permission, `${origin}/`, origin), false, permission);
+  }
+  for (const url of ["https://evil.example/", "http://127.0.0.1:9999/", "data:text/html,x", "", undefined]) {
+    assert.equal(permissionAllowed("clipboard-sanitized-write", url, origin), false, String(url));
+  }
+  assert.equal(permissionAllowed("clipboard-sanitized-write", `${origin}/`, null), false, "панель ещё не открыта");
+  const main = source("desktop/main.mjs");
+  assert.match(main, /setPermissionRequestHandler\(\(_contents, permission, callback, details\) => \{\s*callback\(permissionAllowed\(permission, details\?\.requestingUrl, origin\)\);/);
+  assert.match(main, /setPermissionCheckHandler\(\(_contents, permission, requestingOrigin\) => permissionAllowed\(permission, requestingOrigin, origin\)\)/);
+  assert.match(main, /contents\.on\("will-redirect", \(event, url\) => \{\s*if \(navigationAction\(url, origin\) !== "panel"\) event\.preventDefault\(\);/, "переадресация на чужой адрес не открывается");
 });
 
 test("сессия умерла — программа входит заново: второй запуск, ответ 401, перезапуск сервера", async () => {

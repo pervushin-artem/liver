@@ -35,7 +35,7 @@ import { currentVersion, formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
 import { activeStopMark } from "../console-core/panel-stop-mark.mjs";
-import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate, windowTitle } from "./tray-menu.mjs";
+import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, permissionAllowed, trayTemplate, windowTitle } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hidden = process.argv.includes("--hidden");
@@ -136,6 +136,16 @@ function createWindow() {
     else if (action === "retry") load();
     else if (action === "external") shell.openExternal(externalUrl(url));
   });
+  // Переадресация сервера — тоже переход: чужой адрес окно не открывает.
+  contents.on("will-redirect", (event, url) => {
+    if (navigationAction(url, origin) !== "panel") event.preventDefault();
+  });
+  // Разрешения — только нужные панели и только ей самой; по умолчанию Electron дал бы всё
+  // (микрофон, камеру, уведомления) любой странице окна без вопроса.
+  contents.session.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    callback(permissionAllowed(permission, details?.requestingUrl, origin));
+  });
+  contents.session.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permissionAllowed(permission, requestingOrigin, origin));
   contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
     // -3 — загрузку прервал новый переход; страница ошибки сама не грузится — не зациклиться.
     if (!isMainFrame || code === -3 || String(url).startsWith("data:")) return;

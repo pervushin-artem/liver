@@ -102,6 +102,16 @@ export function isPanel(url, panelOrigin) {
   try { return Boolean(panelOrigin) && new URL(url).origin === panelOrigin; } catch { return false; }
 }
 
+// Разрешения, которые нужны самой панели: копирование выделения консоли агента в буфер
+// (terminals.js, navigator.clipboard.writeText). Микрофон, камера, уведомления, чтение буфера,
+// место и прочее панели не нужны — их окно не даёт никому, панели тоже.
+const PANEL_PERMISSIONS = new Set(["clipboard-sanitized-write"]);
+
+/** Дать ли странице разрешение: только из списка панели и только самой панели (тот же источник). */
+export function permissionAllowed(permission, requestingUrl, panelOrigin) {
+  return PANEL_PERMISSIONS.has(permission) && isPanel(requestingUrl, panelOrigin);
+}
+
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|\[::\]|0\.0\.0\.0|\[::ffff:127(\.\d{1,3}){3}\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])$/i;
 
 /**
