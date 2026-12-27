@@ -533,7 +533,7 @@ test("MCP-сервер агента Claude и инструменты моста 
     assert.equal(mine.success, true, mine.text);
     const back = await server.call("computer_click", { x: 1, y: 1 });
     assert.equal(back.isError, true);
-    assert.match(back.content.at(-1).text, /агент «Бета» \(Codex\)[^]*задача: моя очередь[^]*timers\.mjs" --home "[^"]+" send --to beta/);
+    assert.match(back.content.at(-1).text, /агент «Бета» \(Codex\)[^]*задача: моя очередь[^]*timers\.mjs["'] --home (["'])[^"']+\1 send --to beta/);
     // Ждущий Claude получает письмо в свою очередь таймеров.
     await server.call("computer_wait");
     await codex.call("computer_done", {});
