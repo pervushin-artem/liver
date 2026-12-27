@@ -634,6 +634,8 @@
   "card.fact.next_timer": "Next timer",
   "card.fact.memory": "Memory",
   "card.fact.memory_mb": "{mb} MB",
+  "card.fact.computer": "Computer",
+  "card.fact.computer_on": "controlling the computer since {since}",
   "card.never": "no messages yet",
   "card.no_timer": "none",
   "card.messages_hint": "Telegram messages as the person sees them: what came to the agent and what it answered. View only.",

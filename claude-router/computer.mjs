@@ -26,6 +26,11 @@
 // действий одним вызовом (computer_sequence). Зажатое никогда не остаётся зажатым: его
 // отпускает драйвер при computer_done, через 30 секунд без действий, когда владелец забирает
 // управление и когда драйвер или сессия заканчиваются.
+//
+// Компьютер один на всех агентов (просьба владельца 27.12.2026): первое действие берёт аренду
+// (console-core/computer-lease.mjs), занят другим агентом — отказ с тем, кто держит и как его
+// спросить; computer_status — кто за компьютером, computer_wait — очередь с письмом панели,
+// когда освободится.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -35,6 +40,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
+import { LEASE_IDLE_MS } from "../console-core/computer-lease.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 import { configPath } from "../console-core/paths.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -55,11 +61,13 @@ export function computerInstructions(platform = process.platform) {
     ? "Пока ты работаешь, у владельца мышь и клавиатура не действуют, на экране синяя плашка и синий курсор; закончил — сразу computer_done. Владелец может забрать управление Ctrl+Esc"
     : "Пока ты работаешь, владелец видит синюю рамку и плашку (или уведомление); закончил — сразу computer_done. Владелец забирает управление Ctrl+Esc или просто двинув мышь";
   const mac = platform === "darwin" ? " На Mac игры могут не видеть computer_move_by." : "";
-  return `Компьютер владельца: экран, мышь, клавиатура — только по его просьбе. Начни с computer_screenshot, координаты — по последнему снимку. Смотри туда, где работаешь: мониторов несколько — сначала screen: "all" (все разом, мельче), потом нужный монитор или одно окно (computer_windows → window), мелкое — через region. Клавиши — любые и любые сочетания (ctrl+c, ctrl+v, ctrl+z, alt+tab, win+left…)", кроме Ctrl+Esc". Зажать Shift, Ctrl, Alt или Win на время клика, перетаскивания или прокрутки — параметр modifiers (например, перетащить окно с зажатым shift, ctrl+клик для выбора нескольких). Игры и всё, где важно время: computer_hold — нажать и держать клавишу или кнопку мыши (держится, пока смотришь снимки и делаешь другое; отпустить — computer_release), computer_move_by — сдвиг мыши на dx, dy (поворот камеры в игре: игры не видят, куда поставлен курсор), computer_sequence — несколько действий одним вызовом без снимков между ними.${mac} Всё зажатое отпускается само по computer_done, через 30 секунд без действий и когда владелец забирает управление. ${how} — тогда компьютер закрыт до его нового сообщения: не пытайся снова, напиши, на чём остановился.`;
+  return `Компьютер владельца: экран, мышь, клавиатура — только по его просьбе. Начни с computer_screenshot, координаты — по последнему снимку. Смотри туда, где работаешь: мониторов несколько — сначала screen: "all" (все разом, мельче), потом нужный монитор или одно окно (computer_windows → window), мелкое — через region. Клавиши — любые и любые сочетания (ctrl+c, ctrl+v, ctrl+z, alt+tab, win+left…)", кроме Ctrl+Esc". Зажать Shift, Ctrl, Alt или Win на время клика, перетаскивания или прокрутки — параметр modifiers (например, перетащить окно с зажатым shift, ctrl+клик для выбора нескольких). Игры и всё, где важно время: computer_hold — нажать и держать клавишу или кнопку мыши (держится, пока смотришь снимки и делаешь другое; отпустить — computer_release), computer_move_by — сдвиг мыши на dx, dy (поворот камеры в игре: игры не видят, куда поставлен курсор), computer_sequence — несколько действий одним вызовом без снимков между ними.${mac} Всё зажатое отпускается само по computer_done, через 30 секунд без действий и когда владелец забирает управление. Компьютер один на всех агентов панели: первое действие занимает его за тобой (в первом computer_screenshot укажи task — коротко, что делаешь: это видят другие агенты), computer_done освобождает, ${Math.round(LEASE_IDLE_MS / 60_000)} минуты без действий — освобождается сам. Занят другим агентом — отказ скажет кто, с какого времени и как спросить его самого; не перехватывай: спроси его или встань в очередь computer_wait — панель напишет, когда освободится. Кто за компьютером сейчас — computer_status. ${how} — тогда компьютер закрыт до его нового сообщения: не пытайся снова, напиши, на чём остановился.`;
 }
 const SETTLE_MS = 700;
 
-export const COMPUTER_TOOLS = ["computer_screenshot", "computer_windows", "computer_click", "computer_move", "computer_drag", "computer_scroll", "computer_type", "computer_key", "computer_move_by", "computer_hold", "computer_release", "computer_sequence", "computer_done"];
+export const COMPUTER_TOOLS = ["computer_screenshot", "computer_windows", "computer_click", "computer_move", "computer_drag", "computer_scroll", "computer_type", "computer_key", "computer_move_by", "computer_hold", "computer_release", "computer_sequence", "computer_done", "computer_status", "computer_wait"];
+/** Не трогают экран и ввод: ни аренды, ни проверки остановки владельцем. */
+export const LEASE_TOOLS = ["computer_status", "computer_wait"];
 
 // Пределы для игр и удержания: держать клавишу с duration_ms, растянуть сдвиг мыши, серия.
 export const MAX_HOLD_MS = 10_000;
@@ -76,7 +84,7 @@ const MODS = { modifiers: { type: "string", description: "клавиши, заж
 const AFTER = { screenshot: { type: "boolean", description: "снимок после действия (по умолчанию да)" } };
 export const COMPUTER_TOOL_DEFS = [
   { name: "computer_screenshot", description: "Снимок экрана компьютера, на котором ты запущен. Смотри туда, где работаешь, а не на всё подряд: чем меньше область, тем крупнее детали и точнее клики. Порядок: 1) мониторов несколько или не знаешь, где нужное, — screen: \"all\", все мониторы одной картинкой, оглядеться; 2) работаешь в одной программе — window: номер из computer_windows (только это окно) или screen: номер монитора; 3) мелкий текст или плотный интерфейс — region {x, y, width, height}: увеличенный фрагмент последнего снимка, любой, хоть на стыке мониторов. Координаты для остальных computer_* — в пикселях последнего снимка монитора, окна или всех мониторов (не фрагмента). По умолчанию — тот же монитор, что в прошлый раз, сначала основной.",
-    inputSchema: { type: "object", properties: { screen: { type: ["number", "string"], description: "номер монитора или \"all\"" }, cursor: { type: "boolean", description: "курсор мыши на снимке (по умолчанию да); false — без курсора, если владелец просит снимок без мышки" }, window: { type: "number", description: "номер окна из последнего computer_windows" }, region: { type: "object", properties: { ...POINT, width: { type: "number" }, height: { type: "number" } }, required: ["x", "y", "width", "height"] } } } },
+    inputSchema: { type: "object", properties: { screen: { type: ["number", "string"], description: "номер монитора или \"all\"" }, cursor: { type: "boolean", description: "курсор мыши на снимке (по умолчанию да); false — без курсора, если владелец просит снимок без мышки" }, task: { type: "string", description: "коротко, что ты делаешь за компьютером (до 120 знаков): видно другим агентам, пока компьютер у тебя. Укажи в первом снимке, поменялась задача — в следующем" }, window: { type: "number", description: "номер окна из последнего computer_windows" }, region: { type: "object", properties: { ...POINT, width: { type: "number" }, height: { type: "number" } }, required: ["x", "y", "width", "height"] } } } },
   { name: "computer_windows", description: "Список открытых окон: номер, программа, заголовок, на каком мониторе. Чтобы посмотреть одно окно — computer_screenshot с window: номер. Окно перекрыто другими — на снимке то, что сверху: кликни по его заголовку, чтобы вывести вперёд.",
     inputSchema: { type: "object", properties: {} } },
   { name: "computer_click", description: "Клик мышью в точку последнего снимка. button: left (по умолчанию), right, middle; double — двойной клик.",
@@ -98,7 +106,11 @@ export const COMPUTER_TOOL_DEFS = [
     inputSchema: { type: "object", properties: { keys: { type: "string" }, button: { type: "string", enum: BUTTONS }, ...AFTER } } },
   { name: "computer_sequence", description: "Серия действий одним вызовом, без снимков и раздумий между ними — когда важна скорость (игры: зажать w, через 800 мс повернуть, отпустить). actions — до 50 шагов, все паузы и сдвиги вместе — до 10 с. Шаги: {action: \"key_down\", keys} и {action: \"key_up\", keys} — нажать и отпустить отдельно; {action: \"key\", keys} — короткое нажатие; {action: \"mouse_down\", button} и {action: \"mouse_up\", button}; {action: \"click\", button} — клик там, где курсор; {action: \"move_by\", dx, dy, duration_ms} — как computer_move_by; {action: \"wait\", ms} — пауза. button по умолчанию left. Не отпущенное в конце остаётся зажатым, как после computer_hold. Шаг не удался — отпускается всё зажатое. Снимок — после всей серии.",
     inputSchema: { type: "object", properties: { actions: { type: "array", maxItems: MAX_SEQ_STEPS, items: { type: "object", properties: { action: { type: "string", enum: ["key_down", "key_up", "key", "mouse_down", "mouse_up", "click", "move_by", "wait"] }, keys: { type: "string" }, button: { type: "string", enum: BUTTONS }, dx: { type: "number" }, dy: { type: "number" }, duration_ms: { type: "number" }, ms: { type: "number" } }, required: ["action"] } }, ...AFTER }, required: ["actions"] } },
-  { name: "computer_done", description: "Закончил работу за компьютером — вызови сразу, как задача за экраном выполнена: зажатые клавиши и кнопки отпускаются, владельцу возвращаются мышь и клавиатура, плашка и синий курсор пропадают. Иначе это случится само через 30 секунд без действий.",
+  { name: "computer_done", description: "Закончил работу за компьютером — вызови сразу, как задача за экраном выполнена: зажатые клавиши и кнопки отпускаются, владельцу возвращаются мышь и клавиатура, плашка и синий курсор пропадают. Иначе это случится само через 30 секунд без действий. Компьютер освобождается и для других агентов: ждущие получат письмо панели.",
+    inputSchema: { type: "object", properties: {} } },
+  { name: "computer_status", description: "Кто сейчас за компьютером: свободен, у тебя или у другого агента панели (имя, движок, с какого времени, последнее действие, задача), и кто ждёт в очереди. Экрана не трогает.",
+    inputSchema: { type: "object", properties: {} } },
+  { name: "computer_wait", description: "Компьютер занят другим агентом — встать в очередь: когда он освободится (computer_done, владелец забрал управление, простой, конец сессии), панель пришлёт тебе письмо «[Панель] Компьютер освободился». Сразу после вызова компьютер не трогай: займись другим или закончи ход.",
     inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -850,7 +862,7 @@ export function fit(w, h, max) {
  * Управление компьютером одной сессии. call(tool, args) → { text, image?: Buffer(PNG) }.
  * driver — { call(op), close() }; wait(ms) и dir — для проверок.
  */
-export function createComputer({ driver = platformDriver(), dir = null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), rand = Math.random, now = Date.now } = {}) {
+export function createComputer({ driver = platformDriver(), lease = null, env = process.env, dir = null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), rand = Math.random, now = Date.now } = {}) {
   let last = null; // { index, bounds, k } последнего полного снимка
   let seq = 0;
 
@@ -1096,8 +1108,7 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
     throw error;
   }
 
-  return {
-    async call(tool, args = {}) {
+  async function run(tool, args) {
       switch (tool) {
         case "computer_screenshot": return screenshot(args);
         case "computer_windows": return listWindows();
@@ -1193,9 +1204,31 @@ export function createComputer({ driver = platformDriver(), dir = null, wait = (
         }
         default: throw new Error(`неизвестный инструмент ${tool}`);
       }
+  }
+
+  const leaseText = (key) => translator(env.AGENT_CONSOLE_LANG || (() => { try { return readLanguage(env); } catch { return null; } })() || FALLBACK)(key);
+
+  return {
+    async call(tool, args = {}) {
+      // Аренда компьютера: кто держит — тот и работает (console-core/computer-lease.mjs).
+      if (tool === "computer_status") return { text: lease ? lease.status() : leaseText("computer.lease.off") };
+      if (tool === "computer_wait") return { text: lease ? lease.wait() : leaseText("computer.lease.off") };
+      if (tool === "computer_done") {
+        // Компьютер у другого агента — его ввод не трогать: отпускать здесь нечего.
+        if (lease?.other()) return { text: leaseText("computer.lease.not_mine") };
+        try { return await run(tool, args); } finally { lease?.release("done"); }
+      }
+      lease?.acquire(tool === "computer_screenshot" ? { task: args.task } : {});
+      try {
+        return await run(tool, args);
+      } catch (error) {
+        // Владелец забрал управление — компьютер свободен и для других агентов.
+        if (error.stopped) lease?.release("owner");
+        throw error;
+      }
     },
     /** Владелец снова попросил: снять остановку, ввод до этой минуты перехватом не считать. */
     async resume() { await driver.call({ op: "resume" }); },
-    close() { driver.close(); if (shots) rmSync(shots, { recursive: true, force: true }); },
+    close() { lease?.close(); driver.close(); if (shots) rmSync(shots, { recursive: true, force: true }); },
   };
 }

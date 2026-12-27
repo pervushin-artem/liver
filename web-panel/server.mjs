@@ -89,6 +89,7 @@ import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
+import { readLeaseFile, staleReason } from "../console-core/computer-lease.mjs";
 
 // Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,
 // унаследованная процессом сервера, его права не сужает и не расширяет.
@@ -114,6 +115,14 @@ export function qrSvg(text) {
 /** Сервер моделей коротко для страницы (мастер, карточка агента): включён ли, на какой
  *  модели (одна на машину), что с ним сейчас и на какой системе панель — на Windows мастер
  *  предлагает агента на модели этой машины только с предупреждением (docs/БЕЗОПАСНОСТЬ.md). */
+/** Кто сейчас за компьютером (аренда console-core/computer-lease.mjs) — для карточки агента. */
+export function computerForPage(env) {
+  try {
+    const { holder } = readLeaseFile(env);
+    return holder && !staleReason(holder) ? { agentId: holder.agentId, since: holder.since, task: String(holder.task ?? "") } : null;
+  } catch { return null; }
+}
+
 function localModelsForPage(env, { platform = process.platform, catalog = readCatalog, serverStatus = modelServerStatus } = {}) {
   let config = null;
   try { config = readModelServerConfig(env); } catch { config = null; }
@@ -423,6 +432,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       codex: { models: codexModels(env), efforts: CODEX_EFFORTS, sandboxes: CODEX_SANDBOXES, approvalPolicies: CODEX_APPROVAL_POLICIES },
       // Модель этой машины (сервер моделей): агента на ней мастер предлагает, только когда он включён.
       localModels: localModelsForPage(env, { platform, catalog: localModels.catalog, serverStatus: localModels.server }),
+      // Компьютер один на всех агентов: кто сейчас за ним (карточка агента — «Компьютер»).
+      computer: computerForPage(env),
       // DeepSeek (облако по ключу): мастер предлагает его, только когда ключ сохранён и согласие дано.
       // keySaved — для смены движка: DeepSeek предлагается, только когда ключ сохранён и он включён.
       deepseek: { ...deepseekForPage(env), keySaved: (() => { try { return deepseekRoutes.hasKey({ env }) === true; } catch { return false; } })() },

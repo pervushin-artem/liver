@@ -656,6 +656,8 @@
   "card.fact.next_timer": "Ближайший таймер",
   "card.fact.memory": "Память",
   "card.fact.memory_mb": "{mb} МБ",
+  "card.fact.computer": "Компьютер",
+  "card.fact.computer_on": "управляет компьютером с {since}",
   "card.never": "ещё не писали",
   "card.no_timer": "нет",
   "card.messages_hint": "Сообщения в Telegram — как их видит человек: что пришло агенту и что он ответил. Только просмотр.",

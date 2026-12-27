@@ -243,6 +243,8 @@
     const server = local(agent) ? state.localModels?.server ?? null : null;
     const code = local(agent) ? localServerCode(server, state.localModels?.enabled) : "";
     const lastLimit = local(agent) ? agent.bridge?.local?.lastLimit ?? null : null;
+    // Компьютер один на всех агентов: этот агент сейчас за ним — с какого времени и что делает.
+    const pc = state.computer?.agentId === agent.id ? state.computer : null;
     const list = [
       [t("card.fact.model"), modelText(row)],
       local(agent) ? [t("local.server.label"), [h("span", { "data-server": code }, t(`local.server.${code}`)),
@@ -253,6 +255,7 @@
       [t("dash.col.last_message"), entry?.lastActivity ? ago(entry.lastActivity) : t("card.never")],
       [t("card.fact.next_timer"), chips.length ? `${chips[0].when} ${chips[0].title}${chips.length > 1 ? ` · +${chips.length - 1}` : ""}` : t("card.no_timer")],
       entry?.memoryMb ? [t("card.fact.memory"), t("card.fact.memory_mb", { mb: entry.memoryMb })] : null,
+      pc ? [t("card.fact.computer"), `${t("card.fact.computer_on", { since: clock(pc.since) })}${pc.task ? ` · ${pc.task}` : ""}`] : null,
     ].filter(Boolean);
     return h("section", { class: "ac-sec" }, h("div", { class: "lbl" }, t("card.facts")),
       h("dl", { class: "ac-facts" }, list.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));

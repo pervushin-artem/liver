@@ -86,7 +86,7 @@ test("компьютер: только агенту, которому пишет
   const calls = [];
   const make = (approved, extra = {}) => createComputerTools({
     // Как в мосте: лаунчер кладёт список в окружение, мост забирает.
-    approved: takeApprovedAccess(approved ? { TELEGRAM_APPROVED_ACCESS: JSON.stringify(approved) } : {}), ownerId: "42", accessStatic: true, stopped: () => stopped, setStopped: async (v) => { stopped = v; },
+    approved: takeApprovedAccess(approved ? { TELEGRAM_APPROVED_ACCESS: JSON.stringify(approved) } : {}), ownerId: "42", accessStatic: true, stopped: () => stopped, setStopped: async (v) => { stopped = v; }, lease: null,
     create: () => ({
       resume: async () => { calls.push("resume"); },
       call: async (name) => { calls.push(name); if (name === "computer_click") throw Object.assign(new Error("забрал"), { stopped: true }); return { text: "ok", image: Buffer.from("png") }; },

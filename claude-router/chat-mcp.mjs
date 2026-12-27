@@ -17,7 +17,8 @@ import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES } from "../console-co
 import { ALWAYS_LOAD_TOOLS } from "../console-core/plugin-reply-patch.mjs";
 import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION } from "../console-core/telegram-poll.mjs";
 import { OWNER_TOOL_DEFS } from "./owner-history.mjs";
-import { COMPUTER_TOOL_DEFS, COMPUTER_TOOLS, createComputer, platformDriver } from "./computer.mjs";
+import { COMPUTER_TOOL_DEFS, COMPUTER_TOOLS, LEASE_TOOLS, createComputer, platformDriver } from "./computer.mjs";
+import { computerLease } from "../console-core/computer-lease.mjs";
 
 const PIPE = process.env.CHAT_ROUTER_PIPE;
 const SECRET = process.env.CHAT_SESSION_SECRET;
@@ -94,7 +95,8 @@ let computer = null;
 if (process.env.CHAT_COMPUTER_TOOLS === "1") {
   TOOLS.push(...COMPUTER_TOOL_DEFS);
   const fake = process.env.AGENT_CONSOLE_TEST === "1" && process.env.CHAT_COMPUTER_DRIVER ? JSON.parse(process.env.CHAT_COMPUTER_DRIVER) : null;
-  computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}) });
+  // Аренда — общая с другими агентами панели: компьютер один (console-core/computer-lease.mjs).
+  computer = createComputer({ driver: platformDriver(fake ? { command: fake } : {}), lease: computerLease() });
   // Конец сессии — зажатые агентом клавиши отпустить (close); сигнал — тоже конец, а не обрыв.
   process.on("exit", () => computer.close());
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(signal, () => process.exit(0));
@@ -166,7 +168,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     const name = msg.params?.name;
     if (!TOOLS.some((t) => t.name === name)) return send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `неизвестный инструмент ${name}` }], isError: true } });
     if (COMPUTER_TOOLS.includes(name)) {
-      const gate = await ask("computer_gate", { tool: name });
+      // Кто за компьютером и очередь — экрана не трогают: без подтверждения роутера, и
+      // «новое сообщение владельца» (fresh) остаётся первому настоящему действию.
+      const gate = LEASE_TOOLS.includes(name) ? {} : await ask("computer_gate", { tool: name });
       let result;
       try {
         if (gate.error) throw new Error(gate.error);
