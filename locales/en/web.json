@@ -903,6 +903,7 @@
   "codex.effort_level.ultra": "Extreme",
   "isolation.summary": "The agent changes files only in its own project, and other agents' tokens are closed to it.",
   "wizard.access.add_label": "Add a person by Telegram id",
+  "wizard.access.how_id": "How to find an id: the person sends anything to @userinfobot in Telegram, and it replies with a number. Find your own the same way.",
   "wizard.bot.token_label": "Bot token",
   "wizard.review.only_you": "only you",
   "wizard.project.folder": "folder “{folder}”"

@@ -2163,6 +2163,7 @@ function stepAccess(draw) {
   return [...wzQuestion(t("wizard.access.title"), own && list.includes(own) ? t("wizard.access.text_own") : t("wizard.access.text")),
     h("div", { class: "chips people wz-users" }, list.length ? list.map(chip) : h("span", { class: "hint" }, t("access.nobody"))),
     h("label", { class: "wz-label" }, t("wizard.access.add_label"), h("span", { class: "inline" }, input, h("button", { type: "button", "data-act": "add-user", onclick: add }, t("access.add")))),
+    h("p", { class: "wz-note" }, t("wizard.access.how_id")),
     h("p", { class: "wz-warn" }, t("wizard.access.warn")),
     engineCaps(wizard.draft.engine)?.pairing ? h("p", { class: "wz-note" }, t("wizard.access.later")) : null,
     state.guard?.enrolled ? h("p", { class: "wz-note" }, t("wizard.access.code_note")) : null];

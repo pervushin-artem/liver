@@ -129,6 +129,11 @@ On first start nothing is running, and that is expected. The panel walks you thr
    write, model). At the end a button opens your bot in Telegram.
 5. **Allow yourself to write to the agent**, if you did not add yourself in the wizard.
 
+**How to find your Telegram id.** It is a number; the panel uses it to know who is writing to
+an agent. Open the bot **@userinfobot** in Telegram and send it anything: it replies with a
+line like `Id: 123456789`. Enter that number. To let another person write to an agent, ask
+them to do the same and send you their number.
+
 Then write to the bot in Telegram: a sleeping agent starts by itself. Sleep is on by
 default: an idle agent shuts down and wakes on the next message or timer, so it does not
 use memory while it waits.

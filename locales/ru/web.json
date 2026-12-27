@@ -929,6 +929,7 @@
   "codex.effort_level.ultra": "Предельно",
   "isolation.summary": "Агент меняет файлы только своего проекта, а токены других агентов ему закрыты.",
   "wizard.access.add_label": "Добавить человека по Telegram id",
+  "wizard.access.how_id": "Как узнать id: человек пишет в Telegram боту @userinfobot что угодно — тот отвечает числом. Своё число узнайте так же.",
   "wizard.bot.token_label": "Токен бота",
   "wizard.review.only_you": "только вы",
   "wizard.project.folder": "папка «{folder}»"
