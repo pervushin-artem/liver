@@ -25,7 +25,9 @@ const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.u
 const STATUS_CLI = fileURLToPath(new URL("../console-core/computer-status.mjs", import.meta.url));
 const statusCli = (env, agent, ...extra) => spawnSync(process.execPath, [STATUS_CLI, "--home", env.AGENT_CONSOLE_HOME, "--agent", agent, ...extra], { encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_HOME: "" } });
 const LEASE_MODULE = pathToFileURL(fileURLToPath(new URL("../console-core/computer-lease.mjs", import.meta.url))).href;
-const T0 = Date.parse("2026-12-27T10:00:00.000Z");
+// Подставные часы — от настоящего «сейчас», а не от числа: машина CI загружена минуты назад,
+// и аренда «с 10:00 сегодня» для неё взята до загрузки — считалась бы брошенной (27.12.2026).
+const T0 = Math.floor(Date.now() / 60_000) * 60_000;
 
 function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), "ac-lease-"));
