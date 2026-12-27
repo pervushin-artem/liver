@@ -877,7 +877,12 @@ function Get-CodexAgentState([string]$AgentDir) {
 function Test-CodexAgentBusy([string]$AgentDir) {
     $state = Get-CodexAgentState $AgentDir
     if (-not $state) { return $false }
-    return ($null -ne $state.activeTurnId -and [string]$state.activeTurnId -ne '')
+    # Как activityOf в console-core\service\fleet.mjs: занят и тот, чей ход ещё начинается
+    # (startingInput) или ждёт в очереди (queuedInputs) — иначе это время считалось бы простоем
+    # и шло в счёт засыпания.
+    if ($null -ne $state.activeTurnId -and [string]$state.activeTurnId -ne '') { return $true }
+    if ($state.startingInput) { return $true }
+    return (@($state.queuedInputs | Where-Object { $null -ne $_ }).Count -gt 0)
 }
 
 # Разлогин Codex: мост живой и «простаивает», но выполнить не может ничего — до входа
@@ -907,7 +912,8 @@ function Get-CodexChatsState($Router, [string]$AgentDir) {
     $chatStates = @($Router.chats | ForEach-Object { [string]$_.state })
     $state = 'idle'
     $limit = $null
-    foreach ($worst in @('isolation-blocked', 'loop-paused', 'limit', 'working', 'queued')) { if ($chatStates -contains $worst) { $state = $worst; break } }
+    # Порядок — как chatsActivity в console-core\service\fleet.mjs.
+    foreach ($worst in @('isolation-blocked', 'loop-paused', 'permission-wait', 'limit', 'working', 'queued')) { if ($chatStates -contains $worst) { $state = $worst; break } }
     if ($state -eq 'limit') {
         $untils = @($Router.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
         $limit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }

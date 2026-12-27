@@ -58,6 +58,13 @@ try {
     $d = New-AgentDir $busy;    $dirs += $d
     Assert-True 'идёт ход -> занят'                (Test-CodexAgentBusy $d)
     Assert-True 'идёт ход -> разлогина нет'        (-not (Test-CodexAuthFailure $d))
+    # Как служба Linux и macOS (activityOf): ход начинается или ждёт в очереди — тоже работа.
+    $d = New-AgentDir '{"activeTurnId":null,"startingInput":{"chatId":"1"}}'; $dirs += $d
+    Assert-True 'ход начинается -> занят'           (Test-CodexAgentBusy $d)
+    $d = New-AgentDir '{"activeTurnId":null,"queuedInputs":[{"chatId":"1"}]}'; $dirs += $d
+    Assert-True 'ход в очереди -> занят'            (Test-CodexAgentBusy $d)
+    $d = New-AgentDir '{"activeTurnId":null,"startingInput":null,"queuedInputs":[]}'; $dirs += $d
+    Assert-True 'пустая очередь -> не занят'        (-not (Test-CodexAgentBusy $d))
 
     $d = New-AgentDir $revoked; $dirs += $d
     Assert-True 'отозванный токен -> разлогин виден' (Test-CodexAuthFailure $d)
@@ -99,6 +106,8 @@ try {
     Assert-True 'чаты: срок лимита — из state.json' ((Get-UsageLimitUntil $chats.Limit) -eq $future)
     $paused = [pscustomobject]@{ chats = @([pscustomobject]@{ state = 'loop-paused' }) }
     Assert-True 'пауза петли важнее лимита' ((Get-CodexChatsState $paused $d).State -eq 'loop-paused')
+    $asking = [pscustomobject]@{ chats = @([pscustomobject]@{ state = 'working' }, [pscustomobject]@{ state = 'permission-wait' }) }
+    Assert-True 'чат ждёт разрешения -> ЖДЁТ РАЗРЕШЕНИЯ, как у службы Linux и macOS' ((Get-CodexChatsState $asking $d).State -eq 'permission-wait') (Get-CodexChatsState $asking $d).State
     $limited = [pscustomobject]@{ chats = @([pscustomobject]@{ state = 'limit'; limitUntil = $future }) }
     Assert-True 'чат «ЛИМИТ» -> срок из статуса' ((Get-CodexChatsState $limited $d).Limit.until -eq $future)
 
