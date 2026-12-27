@@ -252,7 +252,7 @@ export async function runDaemon({
     if (!spendDirty || spendLost) return;
     spendDirty = false;
     const text = JSON.stringify(spend);
-    try { writeFileAtomic(`${spendFile(env)}.bak`, text); writeFileAtomic(spendFile(env), text); } catch (error) { log({ event: "write_failed", file: "spend", code: error?.code ?? "" }); }
+    try { writeFileAtomic(spendFile(env), text); writeFileAtomic(`${spendFile(env)}.bak`, text); } catch (error) { log({ event: "write_failed", file: "spend", code: error?.code ?? "" }); }
   };
   // Брони ходов в пути: оценка (вход и весь возможный вывод) до настоящего расхода. Без них
   // N ходов, вставших в очередь при почти исчерпанном пределе, прошли бы все разом.
@@ -313,8 +313,13 @@ export async function runDaemon({
   let keyStamp = null;
   const keyFileStamp = () => { try { const st = statSync(deepseekKeyPath({ env })); return `${st.mtimeMs}:${st.size}:${st.ino}`; } catch { return "none"; } };
   const readKey = async () => {
-    keyStamp = keyFileStamp();
-    try { const k = await deepseekKey(); return isPlausibleDeepseekKey(k) ? String(k).trim() : null; } catch { return null; }
+    // Отметка файла — только после удачного чтения: сбой DPAPI (занятый Windows, срок)
+    // иначе оставил бы DeepSeek без ключа до ручной проверки — следующий reload повторит.
+    const stamp = keyFileStamp();
+    let key = null;
+    try { const k = await deepseekKey(); key = isPlausibleDeepseekKey(k) ? String(k).trim() : null; } catch { key = null; }
+    keyStamp = key || stamp === "none" ? stamp : null;
+    return key;
   };
   async function openCloud(preferPort) {
     const catalog = readDeepseekCatalog();

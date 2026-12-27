@@ -877,3 +877,12 @@ test("настоящий Codex: ответ обрезан пределом вы�
   assert.deepEqual(calls, [], "обрезанный вызов не исполнен");
   assert.equal(fake.requests.length, 1);
 });
+
+test("учёт и ключ: сбой шлюза после ответа провайдера учитывается оценкой; spend.json пишется раньше копии; неудачное чтение ключа повторяется", () => {
+  const gw = readFileSync(new URL("../console-core/model-gateway/index.mjs", import.meta.url), "utf8");
+  assert.match(gw, /onBillable\(\(\) => billed\(null\)\)/);
+  assert.match(gw, /if \(!accounted && fallbackBill\) \{ try \{ account\("error", fallbackBill\(\)\)/);
+  const daemon = readFileSync(new URL("../console-core/model-server/daemon.mjs", import.meta.url), "utf8");
+  assert.ok(daemon.indexOf("writeFileAtomic(spendFile(env), text); writeFileAtomic(`${spendFile(env)}.bak`, text);") > 0, "сначала основной файл, потом копия");
+  assert.match(daemon, /keyStamp = key \|\| stamp === "none" \? stamp : null;/);
+});

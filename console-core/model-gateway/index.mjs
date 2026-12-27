@@ -279,7 +279,7 @@ export function createModelGateway(options) {
    * куске потока: оборванный, отменённый, истёкший или сломанный ответ его не несёт, но
    * деньги уже стоил — тогда учитывается оценка (estimateUsage, помечена estimated).
    */
-  async function serveChat({ res, body, ctx, abort, touch, isTimedOut, counters, account }) {
+  async function serveChat({ res, body, ctx, abort, touch, isTimedOut, counters, account, onBillable = () => {} }) {
     let chatBody;
     try { chatBody = responsesToChat(body, { model: opts.model }); } catch (error) {
       account("error");
@@ -289,6 +289,8 @@ export function createModelGateway(options) {
     let outputChars = 0;
     const billed = (usage) => usage ?? estimateUsage({ requestBytes: payload.length, outputChars });
     const result = await callChat(CHAT_PATH, payload, abort.signal);
+    // Запрос ушёл к провайдеру: если дальше упадёт сам шлюз, ход всё равно учесть оценкой.
+    onBillable(() => billed(null));
     if (result.error || abort.signal.aborted) {
       // Запрос мог уже уйти и считаться: отмену и срок учитываем оценкой входа. Сеть
       // недоступна (соединения не было) — не учитываем.
@@ -459,10 +461,10 @@ export function createModelGateway(options) {
       const touch = () => { clearTimeout(idle); idle = setTimeout(fire, opts.idleTimeoutMs); };
       if (chat) {
         const counters = { plain: 0, json: 0 };
-        try {
-          await serveChat({
-            res, body, ctx, abort, touch, isTimedOut: () => timedOut, counters,
-            account: (result, usage = null) => {
+        let accounted = false;
+        let fallbackBill = null;
+        const account = (result, usage = null) => {
+              accounted = true;
               outcome = result === "incomplete" ? "error" : result;
               if (usage) {
                 stats.inputTokens += usage.input_tokens ?? 0;
@@ -472,11 +474,17 @@ export function createModelGateway(options) {
                 // Цена — по модели, которой ходил этот шлюз (а не по настройке, которую могли сменить).
                 try { opts.cloud?.onUsage?.(agentId, usage, { model: opts.model }); } catch { /* учёт не важнее ответа */ }
               }
-            },
+        };
+        try {
+          await serveChat({
+            res, body, ctx, abort, touch, isTimedOut: () => timedOut, counters, account,
+            onBillable: (fn) => { fallbackBill = fn; },
           });
           stats.plainFinals += counters.plain;
           stats.jsonFinals += counters.json;
         } catch {
+          // Сбой самого шлюза после ответа провайдера (перевод потока): деньги уже потрачены.
+          if (!accounted && fallbackBill) { try { account("error", fallbackBill()); } catch { /* учёт не важнее ответа */ } }
           if (timedOut) { outcome = "timeout"; const e = cloudErrorOf("timeout"); send(res, e.status, e); }
           else if (abort.signal.aborted) outcome = "cancelled";
           else { outcome = "error"; noteError("gateway_error", 500); send(res, 500, { type: "gateway_error", message: "gateway failed" }); }
