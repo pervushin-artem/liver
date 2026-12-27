@@ -87,7 +87,8 @@ function voiceOptions(spec, env) {
   if (spec.voiceScript && env.AGENT_CONSOLE_TEST !== "1") throw new Error("voiceScript в спецификации допустим только в тестах");
   return {
     python: spec.voicePython ?? (String(env.AGENT_CONSOLE_PYTHON ?? "").trim() || defaultPython()),
-    ...(spec.voiceScript ? { script: spec.voiceScript } : {}),
+    // Проверка подставляет скрипт — тогда и whisper.cpp не ищется: только заглушка.
+    ...(spec.voiceScript ? { script: spec.voiceScript, whisper: false } : {}),
     // Язык речи — язык панели: у владельца, выбравшего русский, это русский.
     language: readLanguage(env) ?? "ru",
     env,

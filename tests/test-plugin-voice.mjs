@@ -116,7 +116,9 @@ test("голосовые v4: плагин зовёт тот же модуль, �
   }
   const { main } = await import("../codex-bridge/transcribe-voice.mjs");
   let out = "";
-  const code = await main(["/no/such.oga", "--language", "en"], { ...process.env, AGENT_CONSOLE_PYTHON: "liver-no-such-python" }, (s) => { out += s; });
+  const voiceDir = mkdtempSync(join(tmpdir(), "plugin-voice-dir-"));
+  const code = await main(["/no/such.oga", "--language", "en"], { ...process.env, AGENT_CONSOLE_PYTHON: "liver-no-such-python", AGENT_CONSOLE_VOICE_DIR: voiceDir }, (s) => { out += s; });
+  rmSync(voiceDir, { recursive: true, force: true });
   assert.equal(code, 0);
   const parsed = JSON.parse(out);
   assert.equal(parsed.text, "");

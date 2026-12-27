@@ -46,6 +46,7 @@ import { agentAlive, changeEngine, changeEngineText } from "../console-core/engi
 import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
+import { cleanPartial, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
 import {
@@ -261,6 +262,7 @@ function restartPanelProcess() {
 export function createPanel({ env = process.env, secret, port: expectedPort = null, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
   accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
   updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
+  voice = { status: voiceStatus, install: installVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial },
   startProjectsMove = () => launchMove("run", { env: nodeChildEnv(env) }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid) } = {}) {
@@ -495,6 +497,28 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return { ...value, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 
+  // Распознавание голоса (console-core/voice-runtime.mjs): ставится кнопкой в настройках, в
+  // фоне; страница спрашивает ход. Одна установка за раз; обрыв прошлой — стирается при старте.
+  let voiceJob = null;
+  try { voice.clean({ env }); } catch { /* папки ещё нет */ }
+  function voiceView() {
+    const status = voice.status({ env });
+    let available = false;
+    try { available = Boolean(voice.parts().engine?.targets?.[voice.target()]); } catch { available = false; }
+    return {
+      state: status.state, version: status.version ?? null, model: status.modelName ?? null, installedAt: status.installedAt ?? null,
+      available, target: voice.target(), job: voiceJob,
+    };
+  }
+  function startVoiceInstall() {
+    if (voiceJob?.running) throw new HttpError(409, tr("voice.error.running"));
+    voiceJob = { running: true, step: "engine", done: 0, total: 0, error: null };
+    voice.install({ env, onProgress: (p) => { voiceJob = { ...voiceJob, ...p }; } })
+      .then(() => { voiceJob = { running: false, step: "done", done: 1, total: 1, error: null }; })
+      .catch((error) => { voiceJob = { running: false, step: "failed", done: 0, total: 0, error: error?.key ? tr(error.key, error.params) : String(error?.message ?? error) }; });
+    return voiceView();
+  }
+
   // Остановить Liver из панели (владелец, 29.11.2026: «закрыл браузер — агенты всё равно
   // отвечают; нужна кнопка остановки»). agents: true — ещё и всех агентов и планировщик
   // таймеров. Потом сервер выходит сам; запуск — снова ярлыком.
@@ -591,6 +615,12 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     // Панель обновилась на диске, а сервер работает прежней версией: перезапустить сервер и
     // службу тем же путём, что после обновления. Агенты не останавливаются.
     ["POST", /^\/api\/restart$/, () => { setTimeout(() => restartAfterUpdate(), 300); return { restarting: true }; }],
+    ["GET", /^\/api\/voice$/, () => voiceView()],
+    ["POST", /^\/api\/voice\/install$/, () => startVoiceInstall()],
+    ["POST", /^\/api\/voice\/remove$/, () => {
+      if (voiceJob?.running) throw new HttpError(409, tr("voice.error.running"));
+      voice.remove({ env }); voiceJob = null; return voiceView();
+    }],
     ["GET", /^\/api\/update$/, () => updateView(false)],
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],
     ["POST", /^\/api\/update$/, (body) => installUpdate(body?.tag)],

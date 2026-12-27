@@ -108,6 +108,20 @@ export function consoleHome(env = process.env) {
   return resolve(override || dataDir(env, "panel"));
 }
 
+/**
+ * Программы и модели, которые панель ставит сама (распознавание голоса, позже локальные
+ * модели): <Liver>/data/runtime/<часть> — рядом с данными, а не в app (app обновляется git'ом)
+ * и не в panel (там секреты). AGENT_CONSOLE_VOICE_DIR — явное место; при подставном
+ * AGENT_CONSOLE_HOME (проверки) — рядом с ним, до живых данных не дойдёт.
+ */
+export function runtimeDir(part, env = process.env) {
+  if (part === "voice" && String(env.AGENT_CONSOLE_VOICE_DIR ?? "").trim()) return resolve(String(env.AGENT_CONSOLE_VOICE_DIR).trim());
+  const home = String(env.AGENT_CONSOLE_HOME ?? "").trim();
+  if (home) return resolve(home, "..", "runtime", part);
+  const root = activeLiverRoot(env);
+  return root ? join(root, "runtime", part) : resolve(legacyDataDirs(env).panel, "..", ".liver-runtime", part);
+}
+
 export function configPath(env = process.env) {
   return join(consoleHome(env), "config.json");
 }

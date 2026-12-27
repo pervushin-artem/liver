@@ -1,9 +1,17 @@
-// Расшифровка голосовых на этом компьютере (transcribe_voice.py, faster-whisper). Одна для
-// моста Codex и роутера чатов Claude: две копии разошлись бы. Лежит рядом с мостом, потому
-// что мост бывает скопирован без console-core. Звук никуда не отправляется.
+// Расшифровка голосовых на этом компьютере. Одна для моста Codex, роутера чатов Claude и
+// плагина общего режима (через transcribe-voice.mjs): копии разошлись бы. Звук никуда не
+// отправляется.
+//
+// Два способа. Основной — whisper.cpp, который ставит сама панель (console-core/voice-runtime.mjs):
+// Ogg/Opus голосовых декодируем сами (ogg-opus.mjs), wav/mp3/flac whisper-cli читает сам.
+// Запасной — transcribe_voice.py (faster-whisper, системный Python): у кого он стоит, работает
+// как раньше; им же — форматы, которых whisper-cli не читает (кружки mp4, m4a). Расшифровки
+// на машине идут по одной (замок voice.lock): две модели разом съели бы память и процессор.
 
 import { spawn } from "node:child_process";
-import { dirname, join } from "node:path";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { cpus } from "node:os";
+import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { childEnv } from "./child-env.mjs";
@@ -20,8 +28,128 @@ export function defaultPython(platform = process.platform) {
  * Текст голосового. Не вышло (нет Python или faster-whisper, нет модели, тишина, таймаут) —
  * исключение с понятной причиной: вызывающий решает, что сказать агенту.
  */
-export function transcribeVoice(path, { python = defaultPython(), script = SCRIPT, language = "ru", timeoutMs = TIMEOUT_MS, env = process.env } = {}) {
+export async function transcribeVoice(path, { python = defaultPython(), script = SCRIPT, language = "ru", timeoutMs = TIMEOUT_MS, env = process.env, whisper = "auto", lockFile = null, waitMs = TIMEOUT_MS } = {}) {
   const lang = LANGUAGE_RE.test(String(language)) ? String(language) : "auto";
+  const engine = whisper === "auto" ? await installedWhisper(env) : whisper || null;
+  const lock = lockFile ?? (engine?.dir ? join(engine.dir, "voice.lock") : await defaultLockFile(env));
+  const release = lock ? await takeLock(lock, { waitMs, staleMs: timeoutMs + 60_000 }) : () => {};
+  try {
+    if (engine && whisperReads(path)) return await whisperText(path, engine, { language: lang, timeoutMs, env });
+    return await pythonText(path, { python, script, lang, timeoutMs, env });
+  } finally { release(); }
+}
+
+// --- whisper.cpp ----------------------------------------------------------------------------
+
+/** Установленный панелью whisper.cpp: {cliPath, modelPath, libDir, dir} или null. Не бросает. */
+export async function installedWhisper(env = process.env) {
+  try {
+    const { voiceStatus, sha256File } = await import("../console-core/voice-runtime.mjs");
+    const status = voiceStatus({ env });
+    if (status.state !== "installed") return null;
+    // Программа та же, что поставила панель (sha из installed.json): подменённую не запускаем.
+    const stamp = `${status.cliPath}:${statSync(status.cliPath).mtimeMs}`;
+    if (!verified.has(stamp)) {
+      if (status.cliSha256 && (await sha256File(status.cliPath)) !== status.cliSha256) return null;
+      verified.add(stamp);
+    }
+    return status;
+  } catch { return null; }
+}
+const verified = new Set();
+
+async function defaultLockFile(env) {
+  try { const { runtimeDir } = await import("../console-core/paths.mjs"); return join(runtimeDir("voice", env), "voice.lock"); }
+  catch { return null; }
+}
+
+const DIRECT = new Set([".wav", ".mp3", ".flac"]);
+/** Что whisper.cpp прочтёт: Ogg/Opus (по заголовку) — через наш декодер, wav/mp3/flac — сам. */
+export function whisperReads(path) {
+  if (DIRECT.has(extname(path).toLowerCase())) return true;
+  try {
+    const fd = openSync(path, "r");
+    const head = Buffer.alloc(64);
+    try { readSync(fd, head, 0, head.length, 0); } finally { closeSync(fd); }
+    return head.toString("latin1", 0, 4) === "OggS" && head.includes("OpusHead");
+  } catch { return false; }
+}
+
+export const whisperThreads = (count = cpus().length) => Math.min(4, Math.max(1, Math.floor(count / 2)));
+
+async function whisperText(path, engine, { language, timeoutMs, env }) {
+  let input = path;
+  let temp = null;
+  if (!DIRECT.has(extname(path).toLowerCase())) {
+    const { oggOpusToWav } = await import("./ogg-opus.mjs");
+    temp = `${path}.16k.wav`;
+    await oggOpusToWav(path, temp);
+    input = temp;
+  }
+  try {
+    // cliPrefix — только для проверок: whisper-cli-заглушка на Node ([скрипт] перед аргументами).
+    const out = await runText(engine.cliPath, [...(engine.cliPrefix ?? []), "-m", engine.modelPath, "-f", input, "-l", language, "-t", String(whisperThreads()), "-nt", "-np"], {
+      cwd: engine.libDir, env, extra: libEnv(engine.libDir, env), timeoutMs, missing: "не найдена программа распознавания: переустановите его в панели",
+    });
+    const text = out.replace(/\s+/g, " ").trim();
+    if (!text || /^\[(BLANK_AUDIO|музыка|music)\]$/i.test(text)) throw new Error("речь не распознана");
+    return text;
+  } finally { if (temp) rmSync(temp, { force: true }); }
+}
+
+/** Библиотеки whisper.cpp лежат рядом с программой: на Linux — подсказка загрузчику. */
+function libEnv(libDir, env) {
+  return process.platform === "linux" ? { LD_LIBRARY_PATH: [libDir, env.LD_LIBRARY_PATH].filter(Boolean).join(":") } : {};
+}
+
+function runText(program, args, { cwd, env, extra = {}, timeoutMs, missing }) {
+  return new Promise((ok, fail) => {
+    const child = spawn(program, args, { cwd, env: childEnv(env, extra), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => { child.kill(); fail(new Error(`расшифровка не уложилась в ${Math.round(timeoutMs / 60000)} мин`)); }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (c) => { stdout += c; });
+    child.stderr.on("data", (c) => { stderr = (stderr + c).slice(-4000); });
+    child.on("error", (error) => { clearTimeout(timer); fail(new Error(error.code === "ENOENT" ? missing : error.message)); });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return fail(new Error(stderr.trim().split(/\r?\n/).at(-1) || `код выхода ${code}`));
+      ok(stdout);
+    });
+  });
+}
+
+// --- замок: одна расшифровка на машине --------------------------------------------------------
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+
+/** Взять замок (файл с pid и временем). Устаревший — у мёртвого процесса или старше staleMs. */
+export async function takeLock(file, { waitMs = TIMEOUT_MS, staleMs = TIMEOUT_MS + 60_000, pollMs = 300, now = Date.now } = {}) {
+  const until = now() + waitMs;
+  for (;;) {
+    try {
+      const fd = openSync(file, "wx");
+      writeSync(fd, JSON.stringify({ pid: process.pid, at: now() }));
+      closeSync(fd);
+      return () => { try { const held = JSON.parse(readFileSync(file, "utf8")); if (held.pid === process.pid) rmSync(file, { force: true }); } catch { /* уже нет */ } };
+    } catch (error) {
+      if (error.code === "ENOENT") { try { mkdirSync(dirname(file), { recursive: true }); continue; } catch { return () => {}; } }
+      if (error.code !== "EEXIST") return () => {}; // замок не взять (права) — не повод не расшифровать
+    }
+    let held = null;
+    try { held = JSON.parse(readFileSync(file, "utf8")); } catch { /* пишется прямо сейчас или испорчен */ }
+    const age = held?.at ? now() - held.at : (() => { try { return now() - statSync(file).mtimeMs; } catch { return 0; } })();
+    if ((held?.pid && !alive(held.pid)) || age > staleMs) { rmSync(file, { force: true }); continue; }
+    if (now() >= until) throw new Error("расшифровка занята другим голосовым дольше обычного");
+    await new Promise((ok) => setTimeout(ok, pollMs));
+  }
+}
+
+// --- faster-whisper (запасной путь) -----------------------------------------------------------
+
+function pythonText(path, { python, script, lang, timeoutMs, env }) {
   return new Promise((resolveText, reject) => {
     const child = spawn(python, [script, path, "--language", lang], {
       cwd: dirname(script), env: childEnv(env, { PYTHONUTF8: "1" }), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],

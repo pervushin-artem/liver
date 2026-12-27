@@ -2035,6 +2035,51 @@ function viewProjects() {
 // --- Настройки ------------------------------------------------------------------------
 // Редкое и опасное — здесь, а не на виду (владелец, 04.12.2026): язык, где открывать
 // консоли агентов, сон и сведения о службе.
+// --- Распознавание голоса -------------------------------------------------------
+// Ставится кнопкой (console-core/voice-runtime.mjs), в фоне; карточка сама следит за ходом.
+let voiceTimer = null;
+async function voiceCard() {
+  const card = h("div", { class: "card voice-card" });
+  const paint = (v) => {
+    const job = v?.job;
+    const running = job?.running === true;
+    const percent = job?.total ? Math.floor((job.done / job.total) * 100) : 0;
+    const state = !v ? "" : v.state === "installed" ? t("voice.state.installed", { version: v.version ?? "?", model: v.model ?? "?" })
+      : !v.available ? t("voice.state.unavailable", { target: v.target })
+        : v.state === "broken" ? t("voice.state.broken") : t("voice.state.none");
+    const install = h("button", { type: "button", class: v?.state === "installed" ? "" : "primary", disabled: running || !v?.available, onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { paint(await api("POST", "/api/voice/install", {})); follow(); } catch (error) { toast(error.message, true); paint(v); }
+    } }, t(v?.state === "installed" || v?.state === "broken" ? "voice.reinstall" : "voice.install"));
+    const remove = v?.state === "installed" || v?.state === "broken" ? h("button", { type: "button", disabled: running, onclick: async (e) => {
+      if (!confirm(t("voice.remove_confirm"))) return;
+      e.currentTarget.disabled = true;
+      try { paint(await api("POST", "/api/voice/remove", {})); toast(t("voice.removed")); } catch (error) { toast(error.message, true); paint(v); }
+    } }, t("voice.remove")) : null;
+    card.replaceChildren(
+      h("h2", {}, t("voice.title")),
+      h("p", { class: "muted" }, t("voice.text")),
+      h("p", {}, state),
+      running ? h("p", { class: "callout", role: "status" }, t(`voice.step.${job.step}`, { percent })) : null,
+      job?.step === "failed" ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error })) : null,
+      job?.step === "done" ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,
+      h("div", { class: "actions" }, install, remove));
+  };
+  const follow = () => {
+    clearTimeout(voiceTimer);
+    voiceTimer = setTimeout(async () => {
+      if (!card.isConnected) return;
+      const v = await api("GET", "/api/voice").catch(() => null);
+      paint(v);
+      if (v?.job?.running) follow();
+    }, 1000);
+  };
+  const v = await api("GET", "/api/voice").catch(() => null);
+  paint(v);
+  if (v?.job?.running) follow();
+  return card;
+}
+
 async function viewSettings() {
   const sup = fleet?.supervisor;
   const terminals = await api("GET", "/api/terminals").catch(() => null);
@@ -2087,6 +2132,8 @@ async function viewSettings() {
           h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on"))),
         h("p", { class: "muted" }, t("settings.update.auto_text"))])));
   }
+
+  cards.push(await voiceCard());
 
   if (sup?.running) {
     const sleepOn = fleet.sleepEnabled === true;
