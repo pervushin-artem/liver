@@ -613,7 +613,9 @@ function agentRow(row, item) {
     onclick: open, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); },
   },
   h("div", { class: "nm", role: "cell", title: `${row.name} — ${row.id}${row.role ? ` · ${row.role}` : ""}${warns.length ? `\n${warns.join("; ")}` : ""}` },
-    h("b", {}, row.name), warns.length ? h("span", { class: "wm" }, warns[0]) : null),
+    // Что не так — в подсказке и кнопкой в «Действиях» (fixButton): обрезанное «не подк…» рядом
+    // с именем дублировало кнопку и съедало ширину имени (владелец, 28.12).
+    h("b", {}, row.name)),
   // Состояние и с какого времени оно держится — в одной ячейке («спит с 17:48»);
   // отдельно — когда агенту последний раз писали или он отвечал. Раньше это была
   // одна колонка «С · активность», и владелец не понял ни «с», ни цифры (23.11.2026).
