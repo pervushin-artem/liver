@@ -541,7 +541,7 @@ test("обзор: проект — карточка-раздел с папкой
   const css = read("web-panel/public/style.css");
   assert.match(app, /h\("section", \{ class: `pgrp\$\{collapsed \? " collapsed" : ""\}`, role: "rowgroup"/, "агенты проекта — внутри его раздела");
   assert.match(app, /h\("span", \{ class: "pj-ic" \}, icon\("folder"\)\)/, "у проекта — значок папки, у агента его нет");
-  assert.match(app, /class: "pj-pill att"/, "«требует внимания» — заметной плашкой");
+  assert.match(app, /class: "pj-pill pj-att"/, "«требует внимания» — заметной плашкой (не класс .att строки внимания)");
   assert.match(css, /\.pgrp \{[^}]*border-radius: 12px/, "проект — карточка, а не строка таблицы");
   assert.match(css, /\.pgrp \.agent-row \.nm b \{ font-weight: 500; \}/, "имя агента тоньше имени проекта");
   assert.doesNotMatch(app, /class: "chat-mark" \}, "└"\)/, "отметку чата рисует CSS, без второго символа");

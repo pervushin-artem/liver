@@ -834,6 +834,16 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
   body.sp-wide .att { grid-template-columns: minmax(0, 1fr) auto; }
   body.sp-wide .att > :nth-child(2), body.sp-wide .att-hint, body.sp-wide .att-name .dim, body.sp-wide .attn h2 .rest { display: none; }
 }
+/* Рядом с карточкой агента таблица узкая: строка «Требуют внимания» — в две строки, как на
+   телефоне (имя и метка, ниже причина), а не обрезки «Аналитик про… Лим…». */
+@media (min-width: 901px) and (max-width: 1439px) {
+  body.sp-open:not(.sp-wide) .att { grid-template-columns: fit-content(60%) minmax(0, 1fr) auto; grid-template-rows: 20px 18px; column-gap: 8px; row-gap: 2px; height: 54px; padding: 0 6px 0 10px; }
+  body.sp-open:not(.sp-wide) .att-name { grid-column: 1; grid-row: 1; }
+  body.sp-open:not(.sp-wide) .att-name .dim, body.sp-open:not(.sp-wide) .attn h2 .rest { display: none; }
+  body.sp-open:not(.sp-wide) .att .status.tag { grid-column: 2; grid-row: 1; justify-self: start; }
+  body.sp-open:not(.sp-wide) .att-hint { grid-column: 1 / 3; grid-row: 2; }
+  body.sp-open:not(.sp-wide) .att .fix { grid-column: 3; grid-row: 1 / 3; }
+}
 /* ≤ 900 px: карточка поверх списка, во всю ширину справа от меню; «к списку» — стрелкой. */
 @media (max-width: 900px) {
   .agent-card { left: var(--side-w); width: auto; box-shadow: none; border-left: 0; }
@@ -919,7 +929,7 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .pj-pills { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
 .pj-pill { display: inline-block; border: 0; flex: none; height: 22px; line-height: 22px; padding: 0 9px; border-radius: 11px; background: var(--bg); color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .pj-pill.on { color: var(--ink); font-weight: 650; }
-.pj-pill.att { background: var(--accent-soft); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-line); }
+.pj-pill.pj-att { background: var(--accent-soft); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-line); }
 /* Строки внутри карточки: первая колонка — с отступом под имя проекта, имя агента — не жирное. */
 .pgrp > .row:first-of-type { border-top: 0; }
 .pgrp .agent-row > .nm { padding-left: 38px; }
@@ -956,7 +966,7 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
   .chat-row > .acts button.small { height: 32px; padding: 0 8px; }
 }
 @media (max-width: 720px) { .pj-pill.on { display: none; } .pgrp .grp .tg { flex: 0 1 auto; max-width: none; } }
-@media (max-width: 720px) { .pj-pill:not(:first-child):not(.att) { display: none; } }
+@media (max-width: 720px) { .pj-pill:not(:first-child):not(.pj-att) { display: none; } }
 
 /* Значок папки не поворачивается вместе со стрелкой свёрнутого проекта. */
 .pgrp .grp .tg .pj-ic svg { transform: none; }

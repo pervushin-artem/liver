@@ -664,7 +664,7 @@ function groupHead(group, visible, attentionKeys) {
       h("span", { class: "pj-pill" }, countText),
       h("span", { class: `pj-pill${working ? " on" : ""}` }, t("dash.group.working", { count: working })),
       h("span", { class: "pj-pill opt" }, t("dash.timers_count", { count: timers })),
-      attn ? h("span", { class: "pj-pill att" }, t("dash.group.attention", { count: attn })) : null),
+      attn ? h("span", { class: "pj-pill pj-att" }, t("dash.group.attention", { count: attn })) : null),
     group.note ? h("span", { class: "meta dim" }, group.note) : null,
     group.isolation === "separate-user" ? h("span", { class: "meta" }, `· ${t("project.isolation_separate")}`) : null,
     group.id !== OUTSIDE && group.rows.length === 0 ? h("a", { class: "meta", href: `#/new-agent?project=${group.id}` }, t("dash.group.add_agent")) : null);
