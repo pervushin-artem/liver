@@ -23,6 +23,7 @@ import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
 import { colleagueLine, listColleagues, mailResultText } from "./agent-mail.mjs";
 import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
 import { translator } from "./i18n.mjs";
+import { hasForeign, whoText } from "./foreign-log.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { nodeChildEnv } from "./platform/programs.mjs";
@@ -71,6 +72,12 @@ const OPERATOR_ONLY = new Set(["tick", "daemon", "ensure-daemon", "panel-sync", 
  * Агент завёл бессрочный таймер — напомнить про срок: иначе таймеры «на пару дней» живут
  * вечно и владельцу приходится просить их убрать. Таймеры владельца — без напоминания.
  */
+/** Агенту: таймер помечен — заведён, когда рядом писали не владельцы (foreign-log.mjs). */
+export function originNote(timer, t = translator("ru")) {
+  if (!hasForeign(timer?.origin)) return "";
+  return t("timer.origin.cli_note", { who: whoText(timer.origin, t) || t("timer.origin.who_unknown") });
+}
+
 export function foreverHint(timer, caller) {
   if (caller?.kind !== "agent" || timer?.until) return "";
   return `Таймер бессрочный — так и надо, если задача постоянная. Если он нужен только на время, срок ставится так: edit ${timer.id} --until <дата ISO>.`;
@@ -240,13 +247,15 @@ export async function runCli(argv, baseEnv = process.env) {
       case "add": {
         const timer = addTimer(changesFrom(options, now, env), { env, caller, now });
         const hint = foreverHint(timer, caller);
-        output(options, hint ? { timer, hint } : { timer }, `Таймер заведён:\n${describeTimer(timer)}${hint ? `\n${hint}` : ""}`);
+        const note = originNote(timer);
+        output(options, hint ? { timer, hint } : { timer }, `Таймер заведён:\n${describeTimer(timer)}${hint ? `\n${hint}` : ""}${note ? `\n${note}` : ""}`);
         return 0;
       }
       case "edit": {
         const changes = changesFrom(options, now, env);
         const timer = updateTimer(String(positional[1] ?? changes.id ?? ""), changes, { env, caller, now });
-        output(options, { timer }, `Таймер изменён:\n${describeTimer(timer)}`);
+        const note = originNote(timer);
+        output(options, { timer }, `Таймер изменён:\n${describeTimer(timer)}${note ? `\n${note}` : ""}`);
         return 0;
       }
       case "pause": case "resume": {

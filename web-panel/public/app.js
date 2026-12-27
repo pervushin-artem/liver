@@ -1621,6 +1621,15 @@ async function timerAction(method, path, body, done, redraw) {
   try { await withCode(() => api(method, path, body), "guard.instruct_code_prompt"); toast(done); await refresh(); redraw(); } catch (error) { toast(error.message, true); }
 }
 
+/** Кто был рядом, когда агент завёл таймер (поле origin, console-core/foreign-log.mjs), — словами. */
+function timerOriginNote(tm) {
+  const origin = tm.origin;
+  const list = Array.isArray(origin?.foreignRecent) ? origin.foreignRecent : [];
+  if (!list.length && !origin?.unknown) return null;
+  const who = list.map((e) => (e.chatType === "private" ? t("timer.origin.who_dm", { sender: e.sender || "?" }) : t("timer.origin.who_group", { chat: e.chatName || e.chat || "?", sender: e.sender || "?" }))).join("; ");
+  return h("div", { class: "hint warn", title: t("timer.origin_hint") }, who ? t("timer.origin_foreign", { who }) : t("timer.origin_unknown"));
+}
+
 /** Таблица таймеров. onEdit — открыть правку (на странице агента), redraw — перерисовать. */
 function timerRows(timers, redraw, { showAgent = false, onEdit = null } = {}) {
   const act = (method, path, body, done) => timerAction(method, path, body, done, redraw);
@@ -1628,7 +1637,7 @@ function timerRows(timers, redraw, { showAgent = false, onEdit = null } = {}) {
     h("th", {}, t("timer.col.next")), h("th", {}, t("timer.col.last")), h("th", {}))),
   h("tbody", {}, timers.map((tm) => h("tr", {},
     showAgent ? h("td", {}, h("a", { href: `#/agent/${tm.agent}` }, tm.agent)) : null,
-    h("td", {}, h("strong", {}, tm.title), h("div", { class: "mono hint" }, tm.id), tm.createdBy?.startsWith("agent:") ? h("div", { class: "hint" }, t("timer.by_agent")) : null),
+    h("td", {}, h("strong", {}, tm.title), h("div", { class: "mono hint" }, tm.id), tm.createdBy?.startsWith("agent:") ? h("div", { class: "hint" }, t("timer.by_agent")) : null, timerOriginNote(tm)),
     h("td", {}, tm.scheduleText, h("div", { class: "hint" }, tm.until ? t("usage.until", { when: fmtMoment(tm.until) }) : t("timer.forever"), " · ", tm.whenOffline === "start" ? t("timer.will_start") : t("timer.will_skip"))),
     h("td", {}, timerState(tm) === "on" ? fmtMoment(tm.nextFireAt) : h("span", { class: "pill" }, timerStateLabel(timerState(tm)))),
     h("td", {}, resultPill(tm.lastResult)),
@@ -1660,8 +1669,11 @@ function timersCard(agent) {
       // поднимет к сроку, доставит ждущее. Кнопка — действие пульта (panel-actions.json).
       fleet?.supervisor.running ? actionButton("timers", agent.key, { value: "sync" }) : null));
     if (data.history.length) {
+      // Срабатывания таймеров с пометкой «заведён, когда писали не владельцы» — с той же пометкой.
+      const marked = new Set(data.timers.filter((tm) => timerOriginNote(tm)).map((tm) => tm.id));
       card.append(h("details", {}, h("summary", {}, t("timer.history")),
-        h("ul", {}, data.history.map((i) => h("li", {}, t("timer.history_line", { at: fmtMoment(i.at), title: i.title, result: resultLabel(i.status) }) + (i.detail ? `: ${i.detail}` : ""))))));
+        h("ul", {}, data.history.map((i) => h("li", {}, t("timer.history_line", { at: fmtMoment(i.at), title: i.title, result: resultLabel(i.status) }) + (i.detail ? `: ${i.detail}` : "")
+          + (marked.has(i.timerId) ? t("timer.history_origin") : ""))))));
     }
   };
   card.append(h("h2", {}, t("nav.timers")), h("p", { class: "hint" }, t("timer.loading")));
@@ -1770,6 +1782,9 @@ function accessCard(agent) {
           h("td", { class: "mono" }, g.allowFrom.length ? g.allowFrom.join(", ") : h("span", { class: "pill danger" }, t("access.group.anyone"))),
           h("td", {}, h("button", { type: "button", class: "small danger", onclick: () => call("DELETE", `/groups/${g.id}`) }, t("common.remove"))))))));
     } else card.append(h("p", { class: "hint" }, t("access.no_groups")));
+    // Агент Claude в общем режиме: группы делят сессию с личкой владельца — посоветовать
+    // «сессию на чат» (пометки таймеров и писем — не граница, docs/БЕЗОПАСНОСТЬ.md).
+    if (caps?.perChat === true && agent.chatRouting?.mode !== "per-chat") card.append(h("p", { class: "hint" }, t("access.group.shared_hint")));
 
     const groupId = h("input", { placeholder: t("access.group.id_placeholder") });
     const groupUsers = h("input", { placeholder: t("access.group.users_placeholder") });

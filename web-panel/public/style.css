@@ -128,6 +128,7 @@ h2 { font-size: 15px; font-weight: 700; line-height: 1.3; letter-spacing: -.005e
 .lead { color: var(--muted); margin: 0 0 22px; font-size: 13.5px; max-width: 760px; }
 .muted { color: var(--muted); font-size: 12.5px; }
 .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+.hint.warn { color: var(--accent); }
 .lead .mono { color: var(--ink-2); }
 .back { color: var(--muted); text-decoration: none; font-size: 12.5px; display: inline-block; margin-bottom: 10px; }
 

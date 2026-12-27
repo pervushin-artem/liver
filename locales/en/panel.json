@@ -293,5 +293,6 @@
   "ps.notice.wake.login": "{bot}: sign-in restored, waking ({attempt}/{max}).",
   "ps.provider.local": "This PC",
   "ps.action.starting_local_off": "Starting {name}… Models on this computer are turned off: the agent will answer that it cannot work. Turn them on in the web panel, in Settings.",
-  "ps.action.starting_deepseek_off": "Starting {name}… DeepSeek is not on for this agent: the agent will answer that it cannot work. Turn DeepSeek on in the web panel, in Settings."
+  "ps.action.starting_deepseek_off": "Starting {name}… DeepSeek is not on for this agent: the agent will answer that it cannot work. Turn DeepSeek on in the web panel, in Settings.",
+  "ps.timers.screen.origin": "; created while non-owners were writing"
 }

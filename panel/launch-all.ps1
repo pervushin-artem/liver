@@ -1409,7 +1409,7 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
         $found = Read-TranscriptCronJobs (Get-AgentTranscriptPath $dir) (Read-ScheduleScanOffset $dir)
         if (-not $found.Known) { continue }
 
-        $jobs = @(Merge-DurableSchedule (Read-ScheduleStore $dir) $found.Jobs $now 0 $found.Deletes)
+        $jobs = @(Merge-DurableSchedule (Read-ScheduleStore $dir) $found.Jobs $now 0 $found.Deletes (Read-ScheduleOrigins $dir))
         [void](Write-ScheduleStore $dir $jobs $found.Offset)
         if ($jobs.Count -eq 0) { continue }
 
@@ -1492,7 +1492,7 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         # Занятому агенту задание не суём: дождёмся, пока он закроет текущий ход.
         if ([string]$row.Статус -ne 'простаивает') { continue }
 
-        Send-AgentPrompt $row ([string]$item.Job.Prompt)
+        Send-AgentPrompt $row (Get-ScheduleJobPrompt $item.Job)
         Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now
         $script:schedulePending.Remove($key)
         $notice = Get-PanelText 'ps.notice.schedule.sent' @{ bot = $row.Бот }

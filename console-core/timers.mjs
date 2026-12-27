@@ -37,6 +37,7 @@ import { ScheduleStore } from "../codex-bridge/schedule-store.mjs";
 import { recordEvent } from "./agent-history.mjs";
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
+import { foreignOrigin, hasForeign, mergeOrigin, provenanceLine, splitProvenance } from "./foreign-log.mjs";
 import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
@@ -414,7 +415,12 @@ export function listTimers({ env = process.env, caller = callerFromEnv(env), age
   return data.timers.filter((t) => maySee(caller, t) && (!agent || t.agent === agent));
 }
 
-export function addTimer(input, { env = process.env, caller = callerFromEnv(env), now = new Date() } = {}) {
+// origin — кто, кроме владельца, писал агенту за полчаса до вызова (foreign-log.mjs): таймер,
+// заведённый агентом в такой момент, помечается, и при срабатывании модель это видит.
+// Владельцу (панель) пометка не нужна: он завёл таймер сам.
+const originOfCaller = (caller, env, now) => (caller.kind === "agent" ? foreignOrigin(caller.agentId, { env, now }) : null);
+
+export function addTimer(input, { env = process.env, caller = callerFromEnv(env), now = new Date(), origin = originOfCaller(caller, env, now) } = {}) {
   const agentId = String(input.agent ?? (caller.kind === "agent" ? caller.agentId : "")).trim();
   assertMayTouch(caller, agentId);
   const agent = resolveAgent(agentId, env);
@@ -443,6 +449,7 @@ export function addTimer(input, { env = process.env, caller = callerFromEnv(env)
       createdAt: now.toISOString(),
       createdBy: caller.kind === "agent" ? `agent:${caller.agentId}` : "operator",
       ...(caller.chat ? { chat: caller.chat } : {}),
+      ...(hasForeign(origin) ? { origin } : {}),
       updatedAt: now.toISOString(),
       nextFireAt: computeNext(schedule, new Date(now.getTime() - 1)).toISOString(),
       lastFiredAt: null,
@@ -465,7 +472,7 @@ function noteTimer(timer, change, caller, env, now = new Date()) {
   recordEvent(timer.agent, "timer", { change, title: timer.title, by: caller.kind === "agent" ? "agent" : "owner" }, { env, now });
 }
 
-export function updateTimer(id, changes, { env = process.env, caller = callerFromEnv(env), now = new Date() } = {}) {
+export function updateTimer(id, changes, { env = process.env, caller = callerFromEnv(env), now = new Date(), origin = originOfCaller(caller, env, now) } = {}) {
   const limits = limitsFor(caller);
   let wasEnabled = null;
   let before = "";
@@ -497,6 +504,12 @@ export function updateTimer(id, changes, { env = process.env, caller = callerFro
       timer.chat = chatOfCaller(caller);
     }
     if (changes.title !== undefined) timer.title = cleanText(changes.title, 120, "title");
+    // Правка задания агентом (не пауза), когда рядом писали не владельцы, — к пометке; владелец, сохранивший
+    // текст задания в панели, его проверил — пометка снимается.
+    if (caller.kind === "agent" && ["schedule", "prompt", "title", "until", "whenOffline"].some((k) => changes[k] !== undefined)) {
+      const merged = mergeOrigin(timer.origin, origin);
+      if (merged) timer.origin = merged;
+    } else if (changes.prompt !== undefined) delete timer.origin;
     if (changes.until !== undefined) { timer.until = isoOrNull(changes.until, "timer.error.bad_until"); rescheduled = true; }
     if (changes.whenOffline !== undefined) {
       if (!OFFLINE_POLICIES.includes(changes.whenOffline)) throw new TextError("timer.error.bad_offline");
@@ -854,6 +867,12 @@ function safeRead(path) { try { return readFileSync(path, "utf8"); } catch { ret
 // «[Таймер панели агентов]» опираются заготовки ролей агентов и тесты.
 // foreignChat — задание завели в этом чате, а он не личка владельца: выдать его за
 // поручение владельца нельзя.
+/** Текст задания события: таймер с пометкой происхождения начинается её строкой. */
+export function withProvenance(timer) {
+  const line = provenanceLine(timer.origin, "timer");
+  return line ? `${line}\n${timer.prompt}` : timer.prompt;
+}
+
 export function formatPrompt(events, { operatorChat = "", foreignChat = false } = {}) {
   const mail = events.filter(isMailEvent).map((e) => e.prompt);
   const timed = events.filter((e) => !isMailEvent(e));
@@ -867,15 +886,23 @@ function formatTimerPrompt(events, { operatorChat, foreignChat }) {
   const head = events.length === 1
     ? t("timer.agent_prompt.head_one", { title: events[0].title, id: events[0].timerId })
     : t("timer.agent_prompt.head_many", { list: events.map((e) => t("timer.agent_prompt.list_item", { title: e.title, id: e.timerId })).join(", ") });
+  // Таймер, заведённый агентом, когда рядом писали не владельцы: строка происхождения — сразу
+  // за заголовком, и задание не выдаётся за поручение владельца.
+  const parts = events.map((e) => ({ ...e, ...splitProvenance(e.prompt) }));
+  const marked = parts.some((p) => p.provenance);
+  const single = parts.length === 1 && parts[0].provenance ? [parts[0].provenance] : [];
   const lines = [
     head,
+    ...single,
     ...(foreignChat ? [t("timer.agent_prompt.foreign_chat")] : [
-    t("timer.agent_prompt.intro"),
+    marked ? t("timer.agent_prompt.origin_intro") : t("timer.agent_prompt.intro"),
     operatorChat ? t("timer.agent_prompt.report_chat", { chat: operatorChat }) : t("timer.agent_prompt.report"),
     ]),
   ];
-  for (const event of events) {
-    lines.push("", events.length > 1 ? t("timer.agent_prompt.task_named", { title: event.title }) : t("timer.agent_prompt.task"), event.prompt);
+  for (const part of parts) {
+    lines.push("", parts.length > 1 ? t("timer.agent_prompt.task_named", { title: part.title }) : t("timer.agent_prompt.task"));
+    if (parts.length > 1 && part.provenance) lines.push(part.provenance);
+    lines.push(part.text);
   }
   return lines.join("\n");
 }
@@ -984,7 +1011,9 @@ function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
   }
   const event = {
     id: `${timer.id}-${Date.parse(scheduledFor)}${manual ? `-m${now.getTime()}` : ""}`,
-    agent: agent.id, timerId: timer.id, title: timer.title, prompt: timer.prompt, scheduledFor, createdAt: now.toISOString(),
+    // Строка происхождения — в самом тексте задания: он подписан, и слушатели прежней версии
+    // (формат события тот же) покажут её тоже, просто ниже.
+    agent: agent.id, timerId: timer.id, title: timer.title, prompt: withProvenance(timer), scheduledFor, createdAt: now.toISOString(),
   };
   let delivered;
   try { delivered = adapter.deliver(agent, event, env); }

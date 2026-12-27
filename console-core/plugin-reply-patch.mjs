@@ -841,6 +841,51 @@ export function applyChatLogPatch(source) {
   return { text: out, state: "patched" };
 }
 
+// --- Кто писал, кроме владельца ---------------------------------------------------
+// Таймер панели, письмо коллеге или расписание Claude Code, заведённые по просьбе участника
+// группы, сработали бы позже как поручение владельца. Плагин знает отправителя каждого
+// сообщения: сообщение не владельца, прошедшее проверку доступа, он дописывает в подписанный
+// журнал агента (console-core/foreign-log.mjs), а таймеры, письма и расписания, заведённые
+// вскоре после него, получают пометку «кто был рядом». Это пометка, не запрет: владельцу
+// ничего не отказывается. Модуль — по пути от лаунчера (AGENT_CONSOLE_FOREIGN_LOG_MODULE);
+// нет его или он сломан — журнала нет, пометок нет, сообщения доходят как всегда.
+export const FOREIGN_LOG_MARK = "agent-console: foreign log v1";
+const FOREIGN_LOG_EDITS = [
+  ["writeFileSync(PID_FILE, String(process.pid))\n", `writeFileSync(PID_FILE, String(process.pid))
+// ${FOREIGN_LOG_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+const agentConsoleForeign: any = await (async () => {
+  const file = process.env.AGENT_CONSOLE_FOREIGN_LOG_MODULE
+  if (!file) return undefined
+  try {
+    const { pathToFileURL } = await import('node:url')
+    const mod = await import(pathToFileURL(file).href)
+    return mod.createForeignLog({ stateDir: STATE_DIR, log: (m: string) => process.stderr.write('telegram channel: ' + m + '\\n') })
+  } catch (err) {
+    process.stderr.write('telegram channel: foreign log is off: ' + err + '\\n')
+    return undefined
+  }
+})()
+`],
+  ["  const chat_id = String(ctx.chat!.id)\n", `  const chat_id = String(ctx.chat!.id)
+  try {
+    agentConsoleForeign?.inbound({ chatId: chat_id, chatType: String(ctx.chat?.type ?? ''), chatTitle: String((ctx.chat as any)?.title ?? ''),
+      senderId: String(from.id), senderName: String(from.username ?? [from.first_name, from.last_name].filter(Boolean).join(' ')) })
+  } catch {}
+`],
+];
+
+export function applyForeignLogPatch(source) {
+  if (source.includes(FOREIGN_LOG_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of FOREIGN_LOG_EDITS) {
+    const parts = out.split(from.replaceAll("\n", eol));
+    if (parts.length !== 2) return { text: source, state: "no-anchor" };
+    out = parts.join(to.replaceAll("\n", eol));
+  }
+  return { text: out, state: "patched" };
+}
+
 // --- Описания инструментов всегда перед агентом ----------------------------------
 // Claude Code показывает инструменты MCP только именами, а описание отдаёт по запросу
 // (ToolSearch). Запросив его однажды, агент в длинном разговоре живёт со старым: новых
@@ -1154,7 +1199,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -1182,12 +1227,13 @@ export function patchPluginServer(home) {
     const loaded0 = applyAlwaysLoadPatch(chatlog.text);
     const edit = applyEditPatch(loaded0.text);
     const poll = applyPollPatch(edit.text);
-    const loaded = { ...loaded0, text: poll.text };
+    const foreign = applyForeignLogPatch(poll.text);
+    const loaded = { ...loaded0, text: foreign.text };
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) writeFileAtomic(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}` };
   });
 }
 

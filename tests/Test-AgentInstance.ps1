@@ -31,7 +31,7 @@ function Assert-True([string]$Name, [bool]$Actual) { Assert-Equal $Name $Actual 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('ac-instance-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 $saved = @{}
-foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'AGENT_CONSOLE_INSTANCE_WAIT_SECONDS', 'AGENT_CONSOLE_TELEGRAM_API', 'PATH')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'AGENT_CONSOLE_INSTANCE_WAIT_SECONDS', 'AGENT_CONSOLE_TELEGRAM_API', 'AGENT_CONSOLE_PLUGIN_HOME', 'PATH')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
 $env:AGENT_CONSOLE_CLAUDE_CHANNELS = Join-Path $root 'channels'
 $env:AGENT_CONSOLE_CODEX_CHANNELS = Join-Path $root 'codex'
@@ -39,6 +39,9 @@ $env:AGENT_CONSOLE_SECRETARY_HOME = Join-Path $root 'secretary'
 $env:AGENT_CONSOLE_INSTANCE_WAIT_SECONDS = '1'
 # Поддельный адрес: сообщения владельцу в этом тесте уходить не должны никуда.
 $env:AGENT_CONSOLE_TELEGRAM_API = 'http://127.0.0.1:9'
+# Настоящий запуск лаунчера правит Telegram-плагин в профиле: в тесте — пустой профиль,
+# иначе правку из непроверенной ветки получил бы настоящий плагин владельца.
+$env:AGENT_CONSOLE_PLUGIN_HOME = Join-Path $root 'plugin-home'
 $utf8 = New-Object Text.UTF8Encoding $false
 $children = @()
 

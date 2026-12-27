@@ -721,5 +721,10 @@
   "agent.engine.pick": "Who will answer",
   "agent.engine.pick_problem": "Choose who will answer.",
   "agent.engine.local_off": "Model on this computer — first install it and turn on the model server in {settings}.",
-  "agent.engine.deepseek_off": "DeepSeek (cloud) — first save the key and turn DeepSeek on in {settings}."
+  "agent.engine.deepseek_off": "DeepSeek (cloud) — first save the key and turn DeepSeek on in {settings}.",
+  "timer.origin_foreign": "created while people other than the owner were writing: {who}",
+  "timer.origin_unknown": "created while the log of messages not from the owner could not be read: check the task",
+  "timer.origin_hint": "The agent created this timer while the conversation had messages not from you. When it fires, the agent sees this mark. Check the task and save the timer to remove the mark.",
+  "timer.history_origin": " (created while non-owners were writing)",
+  "access.group.shared_hint": "This agent is in shared mode: groups share one session with your direct chat. Timers and letters to colleagues created while a group was writing get a mark, but nothing is blocked. For groups, the \"A separate session for each chat\" mode (\"Chats\" card) or a separate agent is safer."
 }

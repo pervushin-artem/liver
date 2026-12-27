@@ -256,8 +256,11 @@ function Read-TranscriptCronJobs([string]$Path, [long]$FromOffset = 0) {
 # полный список: чтение идёт с последней разобранной позиции. Поэтому сохранённые
 # задания не выбрасываются из-за того, что их нет в приращении, — они и не могут
 # там быть.
-function Merge-DurableSchedule($Stored, $Found, $Now, [int]$ExpireDays = 0, $Deletes = @()) {
+# $Origins — номер вызова -> строка происхождения (Read-ScheduleOrigins): задание заведено,
+# когда рядом писали не владельцы (console-core\schedule-origin.mjs).
+function Merge-DurableSchedule($Stored, $Found, $Now, [int]$ExpireDays = 0, $Deletes = @(), $Origins = @{}) {
     if ($ExpireDays -le 0) { $ExpireDays = $script:scheduleExpireDays }
+    if ($null -eq $Origins) { $Origins = @{} }
 
     $combined = [ordered]@{}
     foreach ($job in @($Stored)) { if ($job.Id) { $combined[[string]$job.Id] = $job } }
@@ -303,6 +306,8 @@ function Merge-DurableSchedule($Stored, $Found, $Now, [int]$ExpireDays = 0, $Del
         # Одноразовое задание после срабатывания больше не наше дело.
         if (-not $job.Recurring -and $lastRun) { continue }
 
+        $origin = [string]$job.Origin
+        if ($Origins.ContainsKey([string]$job.Id)) { $origin = [string]$Origins[[string]$job.Id] }
         $merged += [pscustomobject]@{
             Id         = [string]$job.Id
             Cron       = [string]$job.Cron
@@ -312,6 +317,7 @@ function Merge-DurableSchedule($Stored, $Found, $Now, [int]$ExpireDays = 0, $Del
             CreatedAt  = [string]$job.CreatedAt
             ResultText = [string]$job.ResultText
             LastRunAt  = $lastRun
+            Origin     = $origin
         }
     }
 
@@ -338,6 +344,8 @@ function Merge-DurableSchedule($Stored, $Found, $Now, [int]$ExpireDays = 0, $Del
         $winner = $group[-1]
         foreach ($job in $group) {
             if ([string]$job.LastRunAt -gt [string]$winner.LastRunAt) { $winner.LastRunAt = $job.LastRunAt }
+            # Пометка не теряется, когда агент пересоздаёт то же задание без неё: просьба та же.
+            if (-not [string]$winner.Origin -and [string]$job.Origin) { $winner.Origin = [string]$job.Origin }
         }
         $unique += $winner
     }
@@ -382,6 +390,29 @@ function Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now) {
         if ((Get-JobKey $job) -eq $JobKey) { $job.LastRunAt = $Now.ToUniversalTime().ToString('o') }
     }
     return (Write-ScheduleStore $Dir $jobs $offset)
+}
+
+# Пометки происхождения своих расписаний агента: их пишет хук PreToolUse
+# (console-core\schedule-origin.mjs) в schedule-origin.json рядом с состоянием агента.
+function Read-ScheduleOrigins([string]$AgentDir) {
+    $map = @{}
+    if (-not $AgentDir) { return $map }
+    $path = Join-Path $AgentDir 'schedule-origin.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $map }
+    try {
+        foreach ($entry in @((Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json).entries)) {
+            if ($entry -and [string]$entry.id -and [string]$entry.note) { $map[[string]$entry.id] = [string]$entry.note }
+        }
+    }
+    catch { }
+    return $map
+}
+
+# Текст, который панель наберёт агенту: с пометкой происхождения, если она есть, одной
+# строкой (как jobPrompt в console-core\durable-schedule.mjs).
+function Get-ScheduleJobPrompt($Job) {
+    if ([string]$Job.Origin) { return ('{0} {1}' -f [string]$Job.Origin, [string]$Job.Prompt) }
+    return [string]$Job.Prompt
 }
 
 function Get-JobAfterMoment($Job) {

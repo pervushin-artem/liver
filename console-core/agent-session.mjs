@@ -27,6 +27,9 @@ export function shellArg(value, platform = process.platform) {
   return platform === "win32" ? `"${text.replaceAll("\\", "/")}"` : `'${text.replaceAll("'", "'\\''")}'`;
 }
 
+/** Инструменты хука PreToolUse — SCHEDULE_TOOL_MATCHER из schedule-origin.mjs (сверяет тест). */
+export const SCHEDULE_HOOK_MATCHER = "CronCreate|ScheduleWakeup";
+
 const nodeCommand = (script, home, platform, middle = "") => (
   `node ${shellArg(join(CORE, script), platform)}${middle} --home ${shellArg(home, platform)}`
 );
@@ -119,6 +122,12 @@ export function claudeSessionSettings(config, agentId, { env = process.env, plat
     autoMode: autoModeRules(timerCommand({ home, platform })),
     statusLine: { type: "command", command: nodeCommand("usage-statusline.mjs", home, platform, forAgent) },
     // Второй хук Stop: ход кончился без ответа в Telegram — одно напоминание (reply-check.mjs).
-    hooks: { SessionStart: [{ hooks: [hook] }], Stop: [{ hooks: [hook, { type: "command", command: nodeCommand("reply-check.mjs", home, platform), timeout: 30 }] }] },
+    // PreToolUse на свои расписания Claude Code — пометка, если рядом писали не владельцы
+    // (schedule-origin.mjs): не отказ, а additionalContext и пометка копии расписания панели.
+    hooks: {
+      SessionStart: [{ hooks: [hook] }],
+      Stop: [{ hooks: [hook, { type: "command", command: nodeCommand("reply-check.mjs", home, platform), timeout: 30 }] }],
+      PreToolUse: [{ matcher: SCHEDULE_HOOK_MATCHER, hooks: [{ type: "command", command: nodeCommand("schedule-origin.mjs", home, platform, ` pretool${forAgent}`), timeout: 30 }] }],
+    },
   };
 }

@@ -212,7 +212,8 @@ function Show-AgentTimersScreen($Row, [scriptblock]$Refresh) {
             $last = $t.lastResult
             $resultText = $(if ($last) { '{0} {1}{2}' -f (Get-TimerResultLabel ([string]$last.status)), (Format-TimerMoment ([string]$last.at)), $(if ($last.detail) { Get-PanelText 'ps.timers.detail' @{ detail = $last.detail } } else { '' }) } else { Get-PanelText 'ps.timers.screen.never' })
             Write-Host ('     ' + (Get-PanelText 'ps.timers.screen.last' @{ result = $resultText; offline = $(if ($t.whenOffline -eq 'start') { Get-PanelText 'ps.timers.offline.start' } else { Get-PanelText 'ps.timers.offline.skip' }) }) +
-                $(if ([string]$t.createdBy -like 'agent:*') { Get-PanelText 'ps.timers.screen.by_agent' } else { '' })) -ForegroundColor $(if ($last -and $last.status -eq 'failed') { 'Red' } else { 'DarkGray' })
+                $(if ([string]$t.createdBy -like 'agent:*') { Get-PanelText 'ps.timers.screen.by_agent' } else { '' }) +
+                $(if ($t.origin -and (@($t.origin.foreignRecent | Where-Object { $_ }).Count -gt 0 -or $t.origin.unknown)) { Get-PanelText 'ps.timers.screen.origin' } else { '' })) -ForegroundColor $(if ($last -and $last.status -eq 'failed') { 'Red' } else { 'DarkGray' })
         }
         Write-Host ''
         Write-Host (Get-PanelText 'ps.timers.screen.keys') -ForegroundColor Yellow

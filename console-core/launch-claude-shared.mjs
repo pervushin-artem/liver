@@ -80,6 +80,9 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   out.AGENT_CONSOLE_MOTION_SCRIPT = join(REPO, "console-core", "motion-note.mjs");
   out.AGENT_CONSOLE_VIDEO_NOTE_SCRIPT = join(REPO, "console-core", "video-note.mjs");
   out.AGENT_CONSOLE_CHAT_LOG_MODULE = join(REPO, "console-core", "chat-log.mjs");
+  // Кто писал, кроме владельца: плагин ведёт журнал, таймеры и письма коллегам получают
+  // пометку (console-core/foreign-log.mjs).
+  out.AGENT_CONSOLE_FOREIGN_LOG_MODULE = join(REPO, "console-core", "foreign-log.mjs");
   out.AGENT_CONSOLE_LANG = readLanguage(env) ?? FALLBACK;
   // Управление компьютером: плагину — файл, где он считает сообщения владельца (новое
   // снимает остановку), и id владельца. Не положено — переменных нет.

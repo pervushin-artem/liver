@@ -39,9 +39,18 @@ function Get-AgentTimerHooks([string]$AgentId, [string]$RepoRoot, [string]$Conso
         command = ('node "{0}" --home "{1}"' -f (ConvertTo-HookPath (Join-Path $RepoRoot 'console-core\reply-check.mjs')), (ConvertTo-HookPath $ConsoleHome))
         timeout = 30
     }
+    # PreToolUse на свои расписания Claude Code (CronCreate, ScheduleWakeup): если рядом писали
+    # не владельцы — не отказ, а пометка модели и копии расписания панели
+    # (console-core\schedule-origin.mjs; то же у Linux и macOS, agent-session.mjs).
+    $scheduleOrigin = [ordered]@{
+        type    = 'command'
+        command = ('node "{0}" pretool --agent {1} --home "{2}"' -f (ConvertTo-HookPath (Join-Path $RepoRoot 'console-core\schedule-origin.mjs')), $AgentId, (ConvertTo-HookPath $ConsoleHome))
+        timeout = 30
+    }
     return [ordered]@{
         SessionStart = @([ordered]@{ hooks = @($hook) })
         Stop         = @([ordered]@{ hooks = @($hook, $replyCheck) })
+        PreToolUse   = @([ordered]@{ matcher = 'CronCreate|ScheduleWakeup'; hooks = @($scheduleOrigin) })
     }
 }
 

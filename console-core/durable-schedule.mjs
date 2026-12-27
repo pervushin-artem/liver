@@ -7,7 +7,7 @@
 // транскрипта, держит её на диске и сама поднимает агента к сроку.
 //
 // ФАЙЛ ОДИН НА ОБЕ РЕАЛИЗАЦИИ. panel-schedule.json рядом с состоянием агента, поля — как
-// пишет PowerShell (Id, Cron, DueAt, Prompt, Recurring, CreatedAt, ResultText, LastRunAt;
+// пишет PowerShell (Id, Cron, DueAt, Prompt, Recurring, CreatedAt, ResultText, LastRunAt, Origin;
 // version, scanOffset), моменты — в виде .NET «o» (семь знаков долей секунды). Каталог
 // агента, перенесённый с Windows на Linux (или прочитанный обеими сторонами), не теряет ни
 // заданий, ни отметок о запуске, ни границы разбора. Каждое решение здесь повторяет
@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { nextRun } from "../codex-bridge/cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { scheduleOriginMap } from "./schedule-origin.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
 // Как сам Claude Code: «Recurring tasks auto-expire after 7 days».
@@ -68,7 +69,15 @@ function normalizeJob(job) {
   return {
     Id: String(job?.Id ?? ""), Cron: String(job?.Cron ?? ""), DueAt: String(job?.DueAt ?? ""), Prompt: String(job?.Prompt ?? ""),
     Recurring: Boolean(job?.Recurring), CreatedAt: String(job?.CreatedAt ?? ""), ResultText: String(job?.ResultText ?? ""), LastRunAt: String(job?.LastRunAt ?? ""),
+    // Строка происхождения (schedule-origin.mjs): задание заведено, когда рядом писали не владельцы.
+    Origin: String(job?.Origin ?? ""),
   };
+}
+
+/** Текст, который панель наберёт агенту: с пометкой происхождения, если она есть (одной строкой). */
+export function jobPrompt(job) {
+  const origin = String(job?.Origin ?? "");
+  return origin ? `${origin} ${String(job?.Prompt ?? "")}` : String(job?.Prompt ?? "");
 }
 
 export function readStore(stateDir) {
@@ -237,7 +246,7 @@ export function jobKey(job) {
  * сохранённого, отметка о запуске живёт по сути задания, истёкшее и выполненное разовое
  * уходят, копии одного задания схлопываются в самое свежее с самым поздним запуском.
  */
-export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_DAYS, deletes = [] } = {}) {
+export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_DAYS, deletes = [], origins = new Map() } = {}) {
   const nowMs = now instanceof Date ? now.getTime() : Number(now);
   const combined = new Map();
   for (const job of stored ?? []) if (job?.Id) combined.set(String(job.Id), job);
@@ -257,7 +266,8 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
     const run = String(job.LastRunAt ?? "");
     if (run > (lastRuns.get(key) ?? "")) lastRuns.set(key, run);
   }
-  for (const job of found ?? []) combined.set(String(job.Id), job);
+  // Пометка хука PreToolUse (schedule-origin.mjs) — по номеру вызова.
+  for (const job of found ?? []) combined.set(String(job.Id), origins.has(String(job.Id)) ? { ...job, Origin: origins.get(String(job.Id)) } : job);
 
   const merged = [];
   for (const job of combined.values()) {
@@ -280,6 +290,8 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
     const sorted = [...group].sort((a, b) => (a.CreatedAt < b.CreatedAt ? -1 : a.CreatedAt > b.CreatedAt ? 1 : 0));
     const winner = sorted.at(-1);
     for (const job of sorted) if (job.LastRunAt > winner.LastRunAt) winner.LastRunAt = job.LastRunAt;
+    // Пометка не теряется, когда агент пересоздаёт то же задание без неё: просьба та же.
+    if (!winner.Origin) winner.Origin = sorted.map((job) => job.Origin).filter(Boolean).at(-1) ?? "";
     unique.push(winner);
   }
   return unique;
@@ -351,7 +363,7 @@ export function selectFirableJobs(jobs, dueMap, processStart, now) {
 export function refreshAgentSchedule(stateDir, transcriptPath, now) {
   const found = readTranscriptCronJobs(transcriptPath, readScanOffset(stateDir));
   if (!found.known) return null;
-  const jobs = mergeDurableSchedule(readStore(stateDir), found.jobs, now, { deletes: found.deletes });
+  const jobs = mergeDurableSchedule(readStore(stateDir), found.jobs, now, { deletes: found.deletes, origins: scheduleOriginMap(stateDir) });
   writeStore(stateDir, jobs, found.offset);
   return jobs;
 }
@@ -470,7 +482,7 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
       const since = processStart(row);
       if (since === null || since === undefined || at - since < CONSOLE_READY_MS) continue;
       try {
-        type(row.agent, item.job.Prompt);
+        type(row.agent, jobPrompt(item.job));
       } catch (error) {
         log(`${row.agent.key}: задание по расписанию не набрано в консоль: ${error.message}`);
         continue; // повторим на следующем тике, пока не истекут 15 минут

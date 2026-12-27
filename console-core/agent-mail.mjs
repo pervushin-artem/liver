@@ -21,6 +21,8 @@
 // владелец: это сказано в самом сообщении. Каждое сообщение пишется в журнал
 // timers\mail.jsonl (каталог консоли агентам закрыт), а владелец видит его в Telegram в
 // чатах обоих агентов: отправители зовут sendAgentMessageShown (agent-mail-copy.mjs).
+// Письмо агента общего режима, написанное, когда рядом писали не владельцы
+// (foreign-log.mjs), получатель видит со строкой происхождения сразу под заголовком.
 
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -31,6 +33,7 @@ import { engineOf, knownEngine } from "./engines.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { timerCommand } from "./agent-session.mjs";
+import { foreignOrigin, hasForeign, provenanceLine } from "./foreign-log.mjs";
 import { projectClosed } from "./isolation.mjs";
 import { MAIL_TIMER_ID, adapters, callerFromEnv, requestStart, resolveAgent, timersDir } from "./timers.mjs";
 
@@ -91,7 +94,7 @@ export function colleagueLine(a, t = translator("ru"), gap = "  ") {
 }
 
 /** Текст, который увидит получатель. Всегда по-русски, как и задание таймера. */
-export function mailPrompt({ from, to, projectTitle, text, home, platform = process.platform }) {
+export function mailPrompt({ from, to, projectTitle, text, home, platform = process.platform, origin = null }) {
   const t = translator("ru");
   // Ответ — командой таймеров панели там, где у движка она есть (timerCli), иначе инструментом моста.
   const rules = engineOf(to.engine).timerCli
@@ -100,15 +103,17 @@ export function mailPrompt({ from, to, projectTitle, text, home, platform = proc
   const head = from.project && from.project === to.project ? "mail.agent_prompt.head" : "mail.agent_prompt.head_other";
   // Письмо агента на слабой модели (trust weak, PLAN 1.5) — данные с пометкой источника, не поручение.
   const weak = knownEngine(from.engine)?.trust === "weak" ? [t("mail.agent_prompt.weak_source", { name: from.purpose })] : [];
-  return [t(head, { name: from.purpose, id: from.id, project: projectTitle }), ...weak, "", text, "", rules].join("\n");
+  const provenance = provenanceLine(origin, "mail", t);
+  return [t(head, { name: from.purpose, id: from.id, project: projectTitle }), ...(provenance ? [provenance] : []), ...weak, "", text, "", rules].join("\n");
 }
 
 /**
  * Отправить сообщение другому агенту панели — своего проекта или любого другого.
  * → { status: "delivered"|"queued"|"waking"|"offline", text, to }
  */
-export function sendAgentMessage({ to: toId, text: rawText }, { env = process.env, caller = callerFromEnv(env), now = new Date(), adapterSet = adapters, platform = process.platform } = {}) {
+export function sendAgentMessage({ to: toId, text: rawText }, { env = process.env, caller = callerFromEnv(env), now = new Date(), adapterSet = adapters, platform = process.platform, origin } = {}) {
   const from = senderOf(caller, env);
+  const marked = origin === undefined ? foreignOrigin(from.id, { env, now }) : origin;
   const to = resolveAgent(String(toId ?? "").trim(), env);
   if (!to) throw new TextError("mail.error.no_agent", { id: String(toId ?? "") });
   if (to.id === from.id) throw new TextError("mail.error.self");
@@ -125,7 +130,7 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   const event = {
     id: `mail-${now.getTime()}-${randomBytes(3).toString("hex")}`,
     agent: to.id, timerId: MAIL_TIMER_ID, title: from.purpose,
-    prompt: mailPrompt({ from, to, projectTitle: projectName(config, from.project), text, home: consoleHome(env), platform }),
+    prompt: mailPrompt({ from, to, projectTitle: projectName(config, from.project), text, home: consoleHome(env), platform, origin: marked }),
     scheduledFor: now.toISOString(), createdAt: now.toISOString(),
   };
   const where = adapter.status(to, env, now);
@@ -137,7 +142,7 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   else status = engineOf(to.engine).timerInbox ? "queued" : "delivered";
 
   mkdirSync(timersDir(env), { recursive: true });
-  appendFileSync(mailLogFile(env), `${JSON.stringify({ at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text })}\n`);
+  appendFileSync(mailLogFile(env), `${JSON.stringify({ at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text, ...(hasForeign(marked) ? { origin: marked } : {}) })}\n`);
   return { status, from: from.id, to: to.id, name: to.purpose, text, eventId: event.id };
 }
 
