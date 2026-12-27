@@ -1,7 +1,7 @@
 // Настоящее окно Electron (без показа на экране) обходит страницы панели и собирает ошибки
 // страницы: исключения, нарушения CSP, ошибки консоли. Запускает tests/test-desktop-e2e.mjs:
 //   electron desktop-e2e.cjs <файл задания JSON> <файл отчёта JSON>
-// Задание: {url, routes: ["/", "/projects", …], waitMs}. Отчёт: {pages: [{route, errors, text}]}.
+// Задание: {url, routes: ["/", "/projects", …], waitMs}. Отчёт: {pages: [{route, errors, text, dock, title}]}.
 // Или {errorPage: <data: URL>} — нажать ссылку страницы ошибки. Отчёт: {navigations, text}.
 const { app, BrowserWindow } = require("electron");
 const fs = require("node:fs");
@@ -62,7 +62,8 @@ app.whenReady().then(async () => {
       const inPage = await win.webContents.executeJavaScript("window.__e2e.slice()");
       const text = await win.webContents.executeJavaScript("((document.querySelector('main') || {}).innerText || '').trim() || document.body.innerText", true).then((x) => String(x).slice(0, 400));
       const dock = await win.webContents.executeJavaScript("(() => { const d = document.querySelector('.term-dock'); return d && !d.hidden ? d.innerText : ''; })()");
-      pages.push({ route, errors: [...errors, ...inPage], text, dock: String(dock).slice(0, 2000) });
+      const title = await win.webContents.executeJavaScript("document.title");
+      pages.push({ route, errors: [...errors, ...inPage], text, dock: String(dock).slice(0, 2000), title: String(title) });
     }
   } catch (error) {
     pages.push({ route: "(load)", errors: [String(error && error.stack || error)], text: "" });

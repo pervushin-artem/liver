@@ -14,6 +14,8 @@ if (handoff) {
 }
 let csrf = sessionStorage.getItem(CSRF_KEY) || "";
 let state = null;
+// Название с версией для заголовка окна: сервер вписал его в <title> страницы (server.mjs).
+let appName = document.title || "Liver";
 
 // Страница открыта в программе Liver (desktop/main.mjs), а не в браузере. Переходы на
 // /liver-relogin и /liver-quit перехватывает программа: войти заново по свежей ссылке и
@@ -180,7 +182,10 @@ async function refresh() {
   const custom = state.panelTitle && !/^(Агенты|Liver)$/.test(state.panelTitle) ? state.panelTitle : "";
   const sub = document.getElementById("panel-title");
   sub.textContent = custom; sub.hidden = !custom;
-  document.title = custom ? `${custom} · Liver` : "Liver";
+  // В заголовке окна — и версия, как у других программ: «Liver 1.3001». Первый заголовок
+  // ставит сервер в index.html; здесь он сохраняется и при своём заголовке панели.
+  if (state.version) appName = `Liver ${state.version}`;
+  document.title = custom ? `${custom} · ${appName}` : appName;
   renderUsage();
   return state;
 }
@@ -1115,13 +1120,16 @@ async function refreshUpdate(force = false) {
   renderUpdate();
 }
 
+/** Версия словами человека: "1.3001.0" → "1.3001" (dash.js, docs/ЭКСПЛУАТАЦИЯ.md). */
+const ver = (v) => globalThis.AgentDash.formatVersion(v);
+
 function renderUpdate() {
   const el = document.getElementById("update");
   if (!el) return;
   el.replaceChildren();
-  if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: update.autoNotice.to })));
+  if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
-    const label = update.kind === "patch" ? t("update.available_patch", { version: update.latest }) : t("update.available_release", { version: update.latest });
+    const label = update.kind === "patch" ? t("update.available_patch", { version: ver(update.latest) }) : t("update.available_release", { version: ver(update.latest) });
     el.append(h("button", { type: "button", class: "update-cta", onclick: openUpdateDialog }, label));
   }
   el.hidden = !el.childElementCount;
@@ -1136,8 +1144,8 @@ function openNoticeDialog() {
     update.autoNotice = null; renderUpdate(); dialog.close();
   } }, t("update.ok"));
   dialog.append(
-    h("h2", {}, t("update.auto_title", { version: n.to })),
-    h("p", { class: "muted" }, t("update.auto_from", { from: n.from, to: n.to })),
+    h("h2", {}, t("update.auto_title", { version: ver(n.to) })),
+    h("p", { class: "muted" }, t("update.auto_from", { from: ver(n.from), to: ver(n.to) })),
     h("h3", {}, t("update.whats_fixed")),
     h("pre", { class: "update-notes" }, n.notes || t("update.no_notes")),
     h("div", { class: "update-actions" }, ok));
@@ -1149,7 +1157,7 @@ function openNoticeDialog() {
 function openUpdateDialog() {
   const dialog = h("dialog", { class: "log-dialog update-dialog" });
   const error = h("p", { class: "callout danger", hidden: true });
-  const go = h("button", { type: "button", class: "primary" }, t("update.confirm", { version: update.latest }));
+  const go = h("button", { type: "button", class: "primary" }, t("update.confirm", { version: ver(update.latest) }));
   const cancel = h("button", { type: "button", onclick: () => dialog.close() }, t("update.cancel"));
   go.addEventListener("click", async () => {
     go.disabled = true; cancel.disabled = true; go.textContent = t("update.running"); error.hidden = true;
@@ -1157,22 +1165,22 @@ function openUpdateDialog() {
       const oldBoot = await healthAnswer().catch(() => null);
       const result = await api("POST", "/api/update", { tag: update.tag });
       if (result.restarting === false) {
-        dialog.replaceChildren(h("h2", {}, t("update.title", { version: result.to })), h("p", { class: "callout danger" }, t("update.restart_failed", { version: result.to, error: result.restartError ?? "" })));
+        dialog.replaceChildren(h("h2", {}, t("update.title", { version: ver(result.to) })), h("p", { class: "callout danger" }, t("update.restart_failed", { version: ver(result.to), error: result.restartError ?? "" })));
         return;
       }
-      dialog.replaceChildren(h("h2", {}, t("update.title", { version: result.to })), h("p", {}, t("update.done", { version: result.to })));
+      dialog.replaceChildren(h("h2", {}, t("update.title", { version: ver(result.to) })), h("p", {}, t("update.done", { version: ver(result.to) })));
       watchRestart(oldBoot?.boot ?? null);
     } catch (e) {
       error.textContent = e.message; error.hidden = false;
-      go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: update.latest });
+      go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: ver(update.latest) });
     }
   });
   dialog.append(
-    h("h2", {}, t("update.title", { version: update.latest })),
-    h("p", { class: "muted" }, t("update.current", { version: update.current })),
+    h("h2", {}, t("update.title", { version: ver(update.latest) })),
+    h("p", { class: "muted" }, t("update.current", { version: ver(update.current) })),
     h("h3", {}, t("update.whats_new")),
     h("pre", { class: "update-notes" }, update.notes || t("update.no_notes")),
-    update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: update.autoFailed.version, error: update.autoFailed.error })) : null,
+    update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: ver(update.autoFailed.version), error: update.autoFailed.error })) : null,
     h("p", { class: "callout" }, t("update.safe")),
     h("p", { class: "hint" }, t("update.restart_note")),
     error,
@@ -1241,7 +1249,7 @@ function showStopped({ agents, agentsStopped, steps, launch }) {
     h("p", { class: "hint" }, t(launch?.browser ? "stop.restart_browser" : launch?.command ? (launch.shortcut ? "stop.restart_command_also" : "stop.restart_command") : launch?.shortcut ? "stop.restart_file_also" : "stop.restart_file")),
     launch?.command || launch?.file ? h("code", { class: "stop-path" }, launch.command ?? launch.file) : null,
     h("p", { class: "hint" }, t("stop.close_tab")))));
-  document.title = t("stop.done_title");
+  document.title = `${t("stop.done_title")} · ${appName}`;
   // В программе Liver «Всё» закрывает и её саму: агентов больше нет, окну показывать нечего.
   // Переход на /liver-quit перехватывает программа (desktop/main.mjs); в браузере его нет.
   if (agents && !left && IN_LIVER_APP) setTimeout(() => location.assign("/liver-quit"), 1500);
@@ -2709,7 +2717,7 @@ async function viewSettings() {
       await refreshUpdate(true);
       if (!update || update.failed) toast(t("settings.update.failed"), true);
       else if (!update.supported) toast(t("update.not_git"), true);
-      else toast(update.available ? (update.kind === "patch" ? t("update.available_patch", { version: update.latest }) : t("update.available_release", { version: update.latest })) : t("settings.update.none"));
+      else toast(update.available ? (update.kind === "patch" ? t("update.available_patch", { version: ver(update.latest) }) : t("update.available_release", { version: ver(update.latest) })) : t("settings.update.none"));
       render();
     } }, t("settings.update.check"));
     const setAuto = (on) => async (e) => {
@@ -2719,7 +2727,7 @@ async function viewSettings() {
     };
     cards.push(h("div", { class: "card" },
       h("div", { class: "set-row" },
-        h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t("settings.update.text", { version: update?.current ?? "?" }))),
+        h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t("settings.update.text", { version: update?.current ? ver(update.current) : "?" }))),
         check),
       ...(update?.supported === false ? [h("p", { class: "muted" }, t("update.not_git"))] : [
         h("h3", {}, t("settings.update.auto")),

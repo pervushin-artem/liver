@@ -17,6 +17,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
+import { formatVersion } from "../console-core/version.mjs";
 import { ffmpegNotice, FFMPEG_FILE, partFiles as partFilesOf, placeFfmpeg as placeFfmpegInto } from "../console-core/runtime-parts.mjs";
 
 // Общие с обновлением (console-core/runtime-parts.mjs): установщик и обновление кладут ffmpeg одинаково.
@@ -122,7 +123,7 @@ const packageFile = (name) => join(REPO, "install", "package", name);
 
 function buildWindows() {
   const iscc = join(process.env["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe");
-  run(iscc, ["/Qp", `/DVersion=${version}`, `/DPayload=${PAYLOAD}`, `/DOutput=${DIST}`, packageFile("windows.iss")]);
+  run(iscc, ["/Qp", `/DVersion=${version}`, `/DDisplayVersion=${formatVersion(version)}`, `/DPayload=${PAYLOAD}`, `/DOutput=${DIST}`, packageFile("windows.iss")]);
 }
 
 function buildMac() {

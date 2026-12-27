@@ -15,10 +15,12 @@
 //   5. самопроверка нового кода отдельным процессом; не прошла — откат на прежнюю
 //      правку, обновление считается несостоявшимся.
 //
-// Мелкие обновления и версии (владелец, 16.12.2026): исправление — метка того же X.Y с
-// новым Z (1.1.1, 1.1.2…), его панель ставит сама и потом говорит, что исправлено; новая
-// версия (1.2.0, 2.0.0) — полоса «Вышла версия» на видном месте и кнопка. checkForUpdate
-// отдаёт обе: patchTag — последнее исправление своей версии, tag — самую новую версию.
+// Мелкие обновления и версии (владелец, 16.12.2026; номера x.yyyy — 27.12.2026,
+// console-core/version.mjs): мелкое обновление — шаг внутри своего старшего номера
+// (1.3001 → 1.3002; у прежних меток — тот же X.Y с новым Z), его панель ставит по
+// настройке автообновления и потом говорит, что нового; новая версия (смена старшего
+// номера, 2.0000; у прежних меток — и новая X.Y) — полоса «Вышла версия» и кнопка.
+// checkForUpdate отдаёт обе: patchTag — последнее мелкое обновление, tag — самую новую.
 // Данные агентов (реестр, токены, доступ, роли, переписки) живут вне репозитория
 // (docs/КОНФИГУРАЦИЯ.md) — обновление кода их не касается. Копия настроек — на
 // случай, если новая версия переведёт их в новый формат, а владелец захочет назад.
@@ -32,26 +34,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { closeDesktopApp, electronBinary } from "../install/install-desktop.mjs";
 import { readLanguage, TextError, translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
+import { compareVersions, currentVersion as versionOf, formatVersion, isSmallStep, nextVersion, SEMVER_TAG } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SEMVER_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
+export { compareVersions, formatVersion, isSmallStep, nextVersion, SEMVER_TAG };
 
-/** Версия кода из VERSION ("1.0.0"); нет файла — "0.0.0". */
+/** Версия кода из VERSION ("1.3001.0"); нет файла — "0.0.0". */
 export function currentVersion(root = REPO_ROOT) {
-  const file = join(root, "VERSION");
-  if (!existsSync(file)) return "0.0.0";
-  return readFileSync(file, "utf8").trim().replace(/^v/, "") || "0.0.0";
-}
-
-export function compareVersions(a, b) {
-  const pa = String(a).replace(/^v/, "").split(".").map(Number);
-  const pb = String(b).replace(/^v/, "").split(".").map(Number);
-  for (let i = 0; i < 3; i++) {
-    const d = (pa[i] || 0) - (pb[i] || 0);
-    if (d) return Math.sign(d);
-  }
-  return 0;
+  return versionOf(root);
 }
 
 const run = promisify(execFile);
@@ -86,24 +77,17 @@ export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root),
   const notesOf = async (t) => {
     try { return (await git(["tag", "--list", t, "--format=%(contents)"])).replace(/-----BEGIN PGP SIGNATURE-----[\s\S]*$/, "").trim(); } catch { return ""; }
   };
-  // Новее текущей, той же X.Y — исправления; «что исправлено» — все они, от нового к старому.
-  const patches = tags.filter((t) => sameLine(t, current) && compareVersions(t, current) > 0);
+  // Новее текущей мелким шагом — мелкие обновления; «что нового» — все они, от нового к старому.
+  const patches = tags.filter((t) => isSmallStep(t, current) && compareVersions(t, current) > 0);
   const patchTag = patches[0] ?? null;
   const patchNotes = (await Promise.all(patches.map(async (t) => {
     const text = await notesOf(t);
-    return text ? `${t.slice(1)}\n${text}` : "";
+    return text ? `${formatVersion(t)}\n${text}` : "";
   }))).filter(Boolean).join("\n\n");
   const notes = available ? (patchTag === tag ? patchNotes : await notesOf(tag)) : "";
-  // release — вышла новая X.Y (полоса и кнопка); patch — только исправления (ставятся сами).
+  // release — новая версия (полоса и кнопка); patch — только мелкие обновления (по настройке сами).
   const kind = !available ? null : patchTag === tag ? "patch" : "release";
   return { supported: true, current, latest, available, notes, tag: available ? tag : null, kind, patchTag, patchVersion: patchTag?.slice(1) ?? null, patchNotes };
-}
-
-/** Одна ли линия версий (X.Y): 1.1.3 и 1.1.0 — да, 1.2.0 и 1.1.9 — нет. */
-export function sameLine(a, b) {
-  const [ma, na] = String(a).replace(/^v/, "").split(".");
-  const [mb, nb] = String(b).replace(/^v/, "").split(".");
-  return ma === mb && na === nb;
 }
 
 /** Копия настроек панели (файлы верхнего уровня AGENT_CONSOLE_HOME) перед обновлением. */
@@ -163,8 +147,8 @@ export async function applyUpdate(tag, {
   if (!SEMVER_TAG.test(String(tag))) throw new TextError("update.bad_tag", { tag });
   if (!(await isGitInstall(root, git))) throw new TextError("update.not_git");
   const from = currentVersion(root);
-  if (compareVersions(tag, from) <= 0) throw new TextError("update.not_newer", { tag, current: from });
-  try { await git(["rev-parse", "--verify", `${tag}^{commit}`]); } catch { throw new TextError("update.no_tag", { tag }); }
+  if (compareVersions(tag, from) <= 0) throw new TextError("update.not_newer", { tag: formatVersion(tag), current: formatVersion(from) });
+  try { await git(["rev-parse", "--verify", `${tag}^{commit}`]); } catch { throw new TextError("update.no_tag", { tag: formatVersion(tag) }); }
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
   if (dirty) throw new TextError("update.dirty");
   let branch = "";
@@ -174,13 +158,13 @@ export async function applyUpdate(tag, {
   // только человек (git merge), и панель говорит об этом прямо.
   if (branch) {
     try { await git(["merge-base", "--is-ancestor", "HEAD", tag]); }
-    catch { throw new TextError("update.diverged", { tag }); }
+    catch { throw new TextError("update.diverged", { tag: formatVersion(tag), gitTag: tag }); }
   }
 
   // Части, которые панель ставит сама (распознавание голоса), — новой версии и до перехода:
   // «обновлено» значит обновлено всё. Не встали (нет сети) — версия не меняется вовсе.
   try { await prepareParts(tag); }
-  catch (error) { throw new TextError("update.parts_failed", { tag, error: partsErrorText(error, env) }); }
+  catch (error) { throw new TextError("update.parts_failed", { tag: formatVersion(tag), error: partsErrorText(error, env) }); }
 
   const backup = backupSettings(env, from, now);
   const previous = await git(["rev-parse", "HEAD"]);
@@ -203,12 +187,12 @@ export async function applyUpdate(tag, {
       restored = head === previous && !changed && sameBranch;
     } catch { restored = false; }
     if (!restored) {
-      throw new TextError("update.rollback_failed", { tag, current: from, command: `git ${rollbackCommand.filter((a) => a !== "--quiet").join(" ")}` });
+      throw new TextError("update.rollback_failed", { tag: formatVersion(tag), current: formatVersion(from), command: `git ${rollbackCommand.filter((a) => a !== "--quiet").join(" ")}` });
     }
     for (const part of parts.filter((p) => p.touched)) {
-      try { await part.install(); } catch { throw new TextError("update.rollback_deps_failed", { tag, current: from }); }
+      try { await part.install(); } catch { throw new TextError("update.rollback_deps_failed", { tag: formatVersion(tag), current: formatVersion(from) }); }
     }
-    throw new TextError(doneKey, { tag, current: from });
+    throw new TextError(doneKey, { tag: formatVersion(tag), current: formatVersion(from) });
   }
 
   try {

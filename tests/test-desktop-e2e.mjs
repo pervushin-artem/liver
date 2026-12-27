@@ -15,6 +15,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { currentVersion, formatVersion } from "../console-core/version.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
 
@@ -57,6 +58,9 @@ test("каждая страница панели в окне Liver — без о
   const pages = await inApp(ROUTES);
   assert.deepEqual(problems(pages), [], "ошибки на страницах");
   for (const page of pages) assert.ok(page.text.trim().length > 0, `${page.route}: страница пустая`);
+  // Заголовок окна — с версией сервера, как у других программ, на каждой странице.
+  const title = `Liver ${formatVersion(currentVersion(ROOT))}`;
+  for (const page of pages) assert.equal(page.title, title, `${page.route}: заголовок без версии`);
 });
 
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -315,6 +319,9 @@ test("программа Liver входит заново сама: после о
     server = await startServer({ env, port, secret, startSupervisor: async () => {} });
     await waitFor(() => count("relogin") >= 1 && count("login") >= 2 && count("load", panelUrl) >= 2, "вход заново после 401");
     assert.equal(count("error"), 1, "после первой ошибки — без ошибок");
+    // Заголовок окна самой программы — с версией и на странице ошибки, и на панели.
+    const titles = events().filter((e) => e.event === "title").map((e) => e.title);
+    assert.ok(titles.length >= 2 && titles.every((x) => x === `Liver ${formatVersion(currentVersion(ROOT))}`), `заголовки окна: ${titles.join(" | ")}`);
   } finally {
     clearInterval(serviceTimer);
     app.kill();

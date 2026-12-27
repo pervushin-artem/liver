@@ -18,6 +18,7 @@ import { accessStatus, beginEnrollment, changeAccessApproved, confirmEnrollment,
 import { createAgent } from "../console-core/provision.mjs";
 import { markSupervisorStarting, startingPath } from "../console-core/agent-status.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
+import { currentVersion, formatVersion } from "../console-core/update.mjs";
 
 const TOKEN = "987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const SECRET = "test-secret-value-1234567890";
@@ -697,6 +698,11 @@ test("статика: только файлы интерфейса, со стр�
     const index = await s.get("/");
     assert.equal(index.status, 200);
     assert.match(index.headers["content-security-policy"], /default-src 'self'/);
+    // Заголовок окна — с версией этого сервера, как у других программ: «Liver 1.3001».
+    const shown = formatVersion(currentVersion());
+    assert.match(shown, /^\d+\.\d{4,}$/);
+    assert.ok(index.text.includes(`<title>Liver ${shown}</title>`), "в заголовке страницы нет версии");
+    assert.equal((await s.get("/api/state")).json.version, shown, "версия для заголовка — в состоянии");
     assert.ok(!/https?:\/\//.test(index.text.replace(/http:\/\/www\.w3\.org[^"]*/g, "")), "без внешних адресов");
     assert.equal((await s.get("/app.js")).status, 200);
     assert.equal((await s.get("/dash.js")).status, 200);

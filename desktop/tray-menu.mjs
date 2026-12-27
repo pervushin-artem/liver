@@ -5,6 +5,19 @@
 // Запуска вместе с системой в меню нет (решение владельца 03.12.2026: по умолчанию не
 // нужен, а кому нужен — настроит средствами системы).
 
+/**
+ * Заголовок окна — всегда с версией, как у других программ: «Liver 1.3001» (просьба
+ * владельца 27.12.2026). Страница панели уже называет версию своего сервера — так и
+ * остаётся; свой заголовок страницы («Остановлено», заголовок панели) — с «· Liver 1.3001».
+ */
+export function windowTitle(pageTitle, version) {
+  const name = version ? `Liver ${version}` : "Liver";
+  const title = String(pageTitle ?? "").trim();
+  if (!title || title === "Liver") return name;
+  if (/\bLiver \d+\.\d{4,}\b/.test(title)) return title;
+  return `${title} · ${name}`;
+}
+
 /** actions — обработчики: open, reload, quit. Выход закрывает только окно и значок. */
 export function trayTemplate(actions, t) {
   return [

@@ -447,6 +447,17 @@
   }
   function isChatAwake(chat) { return Boolean(chat?.state) && !ASLEEP_STATES.has(chat.state); }
 
+  /**
+   * Версия, как её видит человек: "1.3001.0" → "1.3001", прежняя "1.3.0" → "1.3000" (Y·1000 + Z).
+   * Та же формула, что formatVersion в console-core/version.mjs (сверяет tests/test-version.mjs).
+   */
+  function formatVersion(version) {
+    if (version == null || version === "") return "";
+    const [major = 0, minor = 0, patch = 0] = String(version).trim().replace(/^v/, "").split(".").map((p) => Number(p) || 0);
+    const value = minor >= 1000 ? minor : minor * 1000 + patch;
+    return `${major}.${String(value).padStart(4, "0")}`;
+  }
+
   // Сколько страница ждёт новый сервер после «Включить новую версию» и обновления.
   const RESTART_WAIT_MS = 45000;
   /**
@@ -465,7 +476,7 @@
     return "timeout";
   }
 
-  root.AgentDash = { setTranslator, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+  root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

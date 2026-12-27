@@ -298,7 +298,7 @@ test("исправления своей версии — patchTag со всем�
     let info = await checkForUpdate({ root: f.install });
     assert.equal(info.kind, "patch");
     assert.equal(info.patchTag, "v1.0.2");
-    assert.match(info.patchNotes, /1\.0\.2\nИсправлено: голос\n\n1\.0\.1\nИсправлено: видео/);
+    assert.match(info.patchNotes, /1\.0002\nИсправлено: голос\n\n1\.0001\nИсправлено: видео/, "номера — как их видит человек");
     assert.equal(info.notes, info.patchNotes);
     f.release("1.1.0", "Новая версия");
     info = await checkForUpdate({ root: f.install });
@@ -310,6 +310,33 @@ test("исправления своей версии — patchTag со всем�
     info = await checkForUpdate({ root: f.install, fetch: false });
     assert.equal(info.patchTag, null, "на 1.0.2 исправлений 1.0 больше нет");
     assert.equal(info.kind, "release");
+  } finally { f.cleanup(); }
+});
+
+// Номера x.yyyy (владелец, 27.12.2026): с прежней 1.3.0 первый выпуск 1.3001 и следующие —
+// мелкие обновления (по настройке автообновления сами); смена старшего номера — новая версия.
+test("номера x.yyyy: с 1.3.0 выпуски 1.3001, 1.3002 — мелкие обновления; 2.0000 — новая версия", async () => {
+  const f = fixture();
+  try {
+    f.release("1.2.1", "Исправлено: старое");
+    f.release("1.3.0", "Версия 1.3");
+    await checkForUpdate({ root: f.install });
+    await applyUpdate("v1.3.0", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {} });
+    f.release("1.3001.0", "Голос быстрее");
+    let info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.current, info.latest, info.tag, info.kind, info.patchTag], ["1.3.0", "1.3001.0", "v1.3001.0", "patch", "v1.3001.0"]);
+    assert.equal(info.patchNotes, "1.3001\nГолос быстрее");
+    f.release("1.3002.0", "Меньше окон");
+    info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.tag, info.kind, info.patchTag], ["v1.3002.0", "patch", "v1.3002.0"]);
+    assert.equal(info.patchNotes, "1.3002\nМеньше окон\n\n1.3001\nГолос быстрее", "что нового — со всех с установленной");
+    await applyUpdate("v1.3001.0", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {} });
+    assert.equal(currentVersion(f.install), "1.3001.0");
+    f.release("2.0.0", "Вторая версия");
+    info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.tag, info.kind, info.patchTag], ["v2.0.0", "release", "v1.3002.0"], "смена старшего номера — кнопкой, мелкое — своё");
+    assert.equal(info.notes, "Вторая версия");
+    await assert.rejects(applyUpdate("v1.3.0", { env: f.env, root: f.install, selfCheck: async () => {} }), (e) => e.key === "update.not_newer" && e.params.tag === "1.3000" && e.params.current === "1.3001");
   } finally { f.cleanup(); }
 });
 

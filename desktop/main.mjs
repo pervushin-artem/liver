@@ -31,10 +31,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "../console-core/i18n.mjs";
+import { currentVersion, formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
 import { activeStopMark } from "../console-core/panel-stop-mark.mjs";
-import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate } from "./tray-menu.mjs";
+import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate, windowTitle } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hidden = process.argv.includes("--hidden");
@@ -42,6 +43,8 @@ const hidden = process.argv.includes("--hidden");
 const t = (key, params) => panelTranslator()(key, params);
 // Новый вход раньше этого срока после прошлого — панель вход не принимает, а не «сессия истекла».
 const RELOGIN_MIN_MS = 10_000;
+// Версия для заголовка окна — из VERSION каждый раз: после обновления файл уже новый.
+const shownVersion = () => formatVersion(currentVersion(join(here, "..")));
 
 // Проверка в настоящем окне (tests/test-desktop-e2e.mjs): LIVER_TEST_REPORT=<файл> — свой
 // профиль рядом с ним (своя копия программы, не та, что открыта у владельца) и строки
@@ -112,7 +115,7 @@ async function captureForCheck() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: "Liver",
+    width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: windowTitle("", shownVersion()),
     icon: join(here, process.platform === "win32" ? "icon.ico" : "icon.png"), autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -141,6 +144,12 @@ function createWindow() {
   contents.on("render-process-gone", (_event, details) => {
     if (details.reason === "clean-exit" || quitting) return;
     showError(t("desktop.error.crashed", { reason: details.reason }));
+  });
+  // Заголовок окна — заголовок страницы, но всегда с версией (tray-menu.mjs windowTitle).
+  win.on("page-title-updated", (event, title) => {
+    event.preventDefault();
+    win.setTitle(windowTitle(title, shownVersion()));
+    note({ event: "title", title: win.getTitle() });
   });
   contents.on("did-finish-load", () => {
     const url = contents.getURL();

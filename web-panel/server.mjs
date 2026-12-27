@@ -46,7 +46,7 @@ import { createAccounts } from "../console-core/accounts.mjs";
 import { HANDOVER_MESSAGES, agentAlive, changeEngine, changeEngineText } from "../console-core/engine-switch.mjs";
 import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
-import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
+import { applyUpdate, checkForUpdate, currentVersion, formatVersion } from "../console-core/update.mjs";
 import { cleanPartial, ensureVoice, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { detectHardware, effectiveRam } from "../console-core/hardware.mjs";
 import { accelerationView, disableModelServer, installAcceleration, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
@@ -427,6 +427,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     const usage = readUsage(env);
     return {
       panelTitle: config.panelTitle,
+      // Версия словами человека («1.3001») — для заголовка окна (app.js).
+      version: formatVersion(currentVersion()),
       configPath: path,
       configExists: existsSync(path),
       models: CLAUDE_MODELS,
@@ -1672,7 +1674,10 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         // запрещает. Не 'unsafe-inline', а одноразовый nonce на страницу: стили с ним ставит
         // только код страницы (app.js), внедрённая разметка его не знает. Скрипты — как были.
         const nonce = token(16);
-        const page = body.toString("utf8").replace('<meta name="style-nonce" content="">', `<meta name="style-nonce" content="${nonce}">`);
+        // Заголовок окна — с версией этого сервера, как у других программ: «Liver 1.3001».
+        // VERSION читается на каждую страницу: после обновления новый сервер отдаёт новую.
+        const page = body.toString("utf8").replace('<meta name="style-nonce" content="">', `<meta name="style-nonce" content="${nonce}">`)
+          .replace("<title>Liver</title>", `<title>Liver ${formatVersion(currentVersion())}</title>`);
         const csp = securityHeaders["Content-Security-Policy"].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
         res.writeHead(200, { "Content-Type": TYPES[".html"], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...securityHeaders, "Content-Security-Policy": csp });
         return res.end(page);
