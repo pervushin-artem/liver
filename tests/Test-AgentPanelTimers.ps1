@@ -29,10 +29,10 @@ $utf8 = New-Object Text.UTF8Encoding $false
 
 try {
     Write-Host 'Решение по ответу планировщика:' -ForegroundColor Cyan
-    $alive = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Почта'; Dir = 'C:\x\channels\mail'; Статус = 'простаивает'; ProcessId = 10 }
-    $busy = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Работает'; Dir = 'C:\x\channels\busy'; Статус = 'работает'; ProcessId = 11 }
-    $down = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Спит'; Dir = 'C:\x\channels\sleepy'; Статус = 'спит'; ProcessId = 0 }
-    $off = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Выкл'; Dir = 'C:\x\channels\off'; Статус = 'выключен'; ProcessId = 0; Disabled = $true }
+    $alive = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Почта'; Dir = 'C:\x\channels\mail'; Статус = 'простаивает'; StateCode = 'idle'; ProcessId = 10 }
+    $busy = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Работает'; Dir = 'C:\x\channels\busy'; Статус = 'работает'; StateCode = 'working'; ProcessId = 11 }
+    $down = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Спит'; Dir = 'C:\x\channels\sleepy'; Статус = 'спит'; StateCode = 'sleeping'; ProcessId = 0 }
+    $off = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Выкл'; Dir = 'C:\x\channels\off'; Статус = 'выключен'; StateCode = 'disabled'; ProcessId = 0; Disabled = $true }
     $sync = [pscustomobject]@{
         startRequests = @([pscustomobject]@{ agent = 'sleepy' }, [pscustomobject]@{ agent = 'mail' }, [pscustomobject]@{ agent = 'off' }, [pscustomobject]@{ agent = 'ghost' })
         stale = @([pscustomobject]@{ agent = 'mail'; prompt = 'Проверь почту'; eventIds = @('e1') }, [pscustomobject]@{ agent = 'busy'; prompt = 'x'; eventIds = @('e2') },

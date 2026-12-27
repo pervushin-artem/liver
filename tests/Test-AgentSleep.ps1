@@ -49,7 +49,7 @@ Assert-True 'остальной текст ошибки сохранён' ((Hide
 
 Write-Host 'Кого можно усыплять:' -ForegroundColor Cyan
 
-$idle = [pscustomobject]@{ Статус = 'простаивает' }
+$idle = [pscustomobject]@{ StateCode = 'idle'; Статус = 'простаивает' }
 
 # Единственный необратимый исход подсистемы: усыпить агента, которого нечем
 # разбудить. Панель следит за ботом; нет бота — нет пробуждения, и агент остался
@@ -60,18 +60,21 @@ Assert-True 'простаивающий с токеном усыпляется' 
 # Набор статусов выводится ИЗ ИСТОЧНИКА, а не переписывается сюда руками:
 # ручной список разошёлся бы с кодом при первом же новом статусе, и новый статус
 # молча получил бы право на сон. Источник — каталог состояний, по которому
-# супервизор подписывает строки (console-core/agent-states.json); подписи со
-# счётчиком («ДУБЛЬ x2», «СБОЙ API 1/3») проверяются в развёрнутом виде.
+# супервизор подписывает строки (console-core/agent-states.json).
 $catalogPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\agent-states.json'
 $catalog = [IO.File]::ReadAllText($catalogPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-$statuses = @(foreach ($state in @($catalog.states)) {
-    [string]$state.label
-    if ($state.countFormat) { [string]$state.countFormat -f 2, 3 }
-}) | Sort-Object -Unique
-Assert-True 'статусы вычитаны из каталога, а не переписаны сюда' ($statuses.Count -ge 10)
+$codes = @($catalog.states | ForEach-Object { [string]$_.code })
+Assert-True 'коды состояний вычитаны из каталога, а не переписаны сюда' ($codes.Count -ge 10)
 
-$sleepable = @($statuses | Where-Object { Test-CanSleep ([pscustomobject]@{ Статус = $_ }) '123:ABC' })
-Assert-Equal 'спать разрешено ровно одному статусу' ($sleepable -join ',') 'простаивает'
+# Подпись у всех одна и та же — «простаивает»: решает код, а не текст.
+$sleepable = @($codes | Where-Object { Test-CanSleep ([pscustomobject]@{ StateCode = $_; Статус = 'простаивает' }) '123:ABC' })
+Assert-Equal 'спать разрешено ровно одному коду состояния' ($sleepable -join ',') 'idle'
+# Подпись переводится и правится в каталоге: сравнение с русским словом молча выключило
+# бы сон, доставку расписания и ввод таймеров.
+Assert-True 'код idle с другой подписью — спать можно' (Test-CanSleep ([pscustomobject]@{ StateCode = 'idle'; Статус = 'idle (renamed)' }) '123:ABC') $true
+# Код по подписи — для строк ниже: New-Row принимает подпись, как её видит человек.
+$script:codeByLabel = @{}
+foreach ($state in @($catalog.states)) { $script:codeByLabel[[string]$state.label] = [string]$state.code }
 
 Write-Host 'Засыпание по простою:' -ForegroundColor Cyan
 
@@ -86,7 +89,7 @@ Assert-True 'порог 0 выключает засыпание' `
 Assert-True 'без отметки начала простоя не спим' `
     (Test-ShouldAutoSleep $idle '123:ABC' $null $now 30 $noTimers) $false
 Assert-True 'работающего не усыпляем даже после долгого простоя' `
-    (Test-ShouldAutoSleep ([pscustomobject]@{ Статус = 'работает' }) '123:ABC' $now.AddHours(-5) $now 30 $noTimers) $false
+    (Test-ShouldAutoSleep ([pscustomobject]@{ StateCode = 'working'; Статус = 'работает' }) '123:ABC' $now.AddHours(-5) $now 30 $noTimers) $false
 
 Write-Host 'Пробуждение:' -ForegroundColor Cyan
 
@@ -189,7 +192,7 @@ function New-Log([hashtable]$Tokens) {
 }
 
 function New-Row([string]$Dir, [string]$Status, [bool]$Alive) {
-    return [pscustomobject]@{ Dir = $Dir; Статус = $Status; Бот = $Dir; Alive = $Alive }
+    return [pscustomobject]@{ Dir = $Dir; Статус = $Status; StateCode = $script:codeByLabel[$Status]; Бот = $Dir; Alive = $Alive }
 }
 
 $config = @{ IdleMinutes = 30; ProbeSeconds = 10; Cooldown = 90; MaxProbes = 8; TimersTtlMinutes = 5 }

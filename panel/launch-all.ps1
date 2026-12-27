@@ -1499,7 +1499,7 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         }
 
         # Занятому агенту задание не суём: дождёмся, пока он закроет текущий ход.
-        if ([string]$row.Статус -ne 'простаивает') { continue }
+        if ([string]$row.StateCode -ne 'idle') { continue }
 
         Send-AgentPrompt $row (Get-ScheduleJobPrompt $item.Job)
         Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now
@@ -2044,7 +2044,7 @@ function Get-RowStatusColor($Row) {
     # Секретарь отделён цветом намеренно (просьба оператора 03.09.2026): он
     # единственный, кто пишет ОТ ИМЕНИ человека, и спутать его строку с обычным
     # агентом дороже, чем строку любых двух обычных между собой.
-    if ($Row.Провайдер -eq 'Секретарь' -and (Test-RowAlive $Row)) { return [ConsoleColor]::Cyan }
+    if ([string]$Row.Kind -eq 'secretary' -and (Test-RowAlive $Row)) { return [ConsoleColor]::Cyan }
     # Остальное — из каталога состояний (consoleColor): разлогин красным, сбой API
     # пурпурным, работа зелёным; тот же каталог даёт тон карточке веб-панели.
     return (Get-AgentStateConsoleColor ([string]$Row.StateCode))
@@ -2053,9 +2053,9 @@ function Get-RowStatusColor($Row) {
 function Show-AgentDashboardOnce([object[]]$Rows = @()) {
     if ($Rows.Count -eq 0) { $Rows = @(Get-AgentStatusRows) }
     $down = @($Rows | Where-Object { -not (Test-RowAlive $_) })
-    $busy = @($Rows | Where-Object { $_.Статус -eq 'работает' }).Count
-    $idle = @($Rows | Where-Object { $_.Статус -eq 'простаивает' }).Count
-    $stalled = @($Rows | Where-Object { [string]$_.Статус -like 'СБОЙ API*' }).Count
+    $busy = @($Rows | Where-Object { [string]$_.StateCode -eq 'working' }).Count
+    $idle = @($Rows | Where-Object { [string]$_.StateCode -eq 'idle' }).Count
+    $stalled = @($Rows | Where-Object { [string]$_.StateCode -eq 'api-stall' }).Count
 
     Clear-Host
     Write-Host (Get-PanelText 'ps.console.once_title' @{ title = $panelTitle }).ToUpperInvariant() -ForegroundColor Cyan
@@ -2130,9 +2130,9 @@ function Show-InteractiveDashboard([object[]]$Rows, [int]$SelectedIndex, [string
     if ($script:headless) { return }   # без экрана: статус уходит в runtime\status.json
     Reset-UiIfMoved
     $down = @($Rows | Where-Object { -not (Test-RowAlive $_) })
-    $busy = @($Rows | Where-Object { $_.Статус -eq 'работает' }).Count
-    $idle = @($Rows | Where-Object { $_.Статус -eq 'простаивает' }).Count
-    $stalled = @($Rows | Where-Object { [string]$_.Статус -like 'СБОЙ API*' })
+    $busy = @($Rows | Where-Object { [string]$_.StateCode -eq 'working' }).Count
+    $idle = @($Rows | Where-Object { [string]$_.StateCode -eq 'idle' }).Count
+    $stalled = @($Rows | Where-Object { [string]$_.StateCode -eq 'api-stall' })
     $outside = @($Rows | Where-Object { $_.ВнеВкладки })
     $line = 0
     $w = Get-DashboardColumnWidths (Get-UiConsoleWidth)
@@ -2179,8 +2179,8 @@ function Show-InteractiveDashboard([object[]]$Rows, [int]$SelectedIndex, [string
     # состояние большинства, и та же строка ежеминутно красным перечисляет
     # исправный флот как аварию. Оператор так и прочитал её — «какие-то красные
     # строчки, разберись».
-    $asleep = @($down | Where-Object { [string]$_.Статус -like 'спит*' })
-    $broken = @($down | Where-Object { [string]$_.Статус -notlike 'спит*' })
+    $asleep = @($down | Where-Object { [string]$_.StateCode -in @('sleeping', 'sleep-probe-failed') })
+    $broken = @($down | Where-Object { [string]$_.StateCode -notin @('sleeping', 'sleep-probe-failed') })
 
     if ($down.Count -eq 0) {
         Set-UiLine $line (Get-PanelText 'ps.console.all_up' @{ count = $Rows.Count; busy = $busy; idle = $idle; stalled = $stalled.Count }) Green Black; $line++

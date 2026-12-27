@@ -80,6 +80,21 @@ test("супервизор выдаёт РОВНО те состояния, чт
   assert.match(rows, /\$status = Get-AgentStateLabel \$state/);
 });
 
+test("решения PowerShell — по коду состояния, а не по его подписи", () => {
+  // Подпись («простаивает») переводится и правится в каталоге: сравнение с ней молча
+  // выключило бы сон, доставку расписания и ввод таймеров. Сравнивается StateCode.
+  const labels = AGENT_STATES.flatMap((s) => [s.label, ...(s.countFormat ? [s.countFormat.replace(/\s*\{\d\}.*$/, "")] : [])]);
+  for (const dir of ["panel", "agents/claude", "agents/codex"]) {
+    for (const name of readdirSync(join(root, dir)).filter((f) => f.endsWith(".ps1"))) {
+      const code = read(`${dir}/${name}`).split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join("\n");
+      assert.doesNotMatch(code, /\.Статус\s*-(c|i)?(eq|ne|like|notlike|match|notmatch|in|notin)\b/i, `${dir}/${name}: сравнение подписи состояния`);
+      for (const label of labels) {
+        assert.ok(!code.includes(`-eq '${label}'`) && !code.includes(`-ne '${label}'`), `${dir}/${name}: сравнение с подписью «${label}»`);
+      }
+    }
+  }
+});
+
 test("действия супервизора, клавиши консоли и кнопки веба — один набор", () => {
   // Ветки исполнения.
   const invoke = psFunction(launchAll, "Invoke-PanelAction");

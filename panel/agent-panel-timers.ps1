@@ -86,7 +86,7 @@ function Resolve-PanelTimerActions($Sync, [object[]]$Rows, [scriptblock]$IsAlive
         if (-not $engine -or -not $engine.timerInbox) { continue }
         if (-not (& $IsAlive $row)) { continue }
         # Занятому агенту в консоль не вводим: строка смешалась бы с его ходом.
-        if ([string]$row.Статус -ne 'простаивает') { continue }
+        if ([string]$row.StateCode -ne 'idle') { continue }
         $actions += [pscustomobject]@{ Kind = 'inject'; Agent = [string]$stale.agent; Row = $row; Prompt = [string]$stale.prompt; Events = @($stale.eventIds) }
     }
     return $actions

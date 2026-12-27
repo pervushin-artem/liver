@@ -107,7 +107,7 @@ function Test-CanSleep($Row, [string]$Token) {
     if (-not $Token) { return $false }
     # Статусы-аномалии (ДУБЛЬ, НУЖЕН ЛОГИН, СБОЙ API) оператор должен увидеть и
     # разобрать: усыпив их, панель спрячет проблему вместо того, чтобы показать.
-    return ([string]$Row.Статус -eq 'простаивает')
+    return ([string]$Row.StateCode -eq 'idle')
 }
 
 # $Timers — результат Get-ClaudeTimerCount/Get-CodexTimerCount (agent-timers.ps1).
@@ -256,7 +256,7 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
             $State.Probes.Remove($dir)
             Clear-SleepProbeFailure $State $dir
 
-            if ([string]$row.Статус -eq 'простаивает') {
+            if ([string]$row.StateCode -eq 'idle') {
                 if (-not $State.IdleSince.ContainsKey($dir)) { $State.IdleSince[$dir] = $Now }
             }
             else { $State.IdleSince.Remove($dir) }
