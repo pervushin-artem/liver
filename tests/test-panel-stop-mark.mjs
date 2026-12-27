@@ -75,10 +75,13 @@ test("переезд: метка до остановки, снята до под
     const seen = [];
     const stop = async () => { seen.push(["stop", activeStopMark(4300, { dir })?.reason ?? null]); };
     const start = async () => { seen.push(["start", activeStopMark(4300, { dir })?.reason ?? null]); };
-    await withStopped(() => "ok", { env: {}, log: () => {}, stop, start, hold });
+    // Веб-панель и подъём работавших — подменные: настоящие тронули бы панель этой машины.
+    const stopPanel = async () => {};
+    const raise = async () => {};
+    await withStopped(() => "ok", { env: {}, log: () => {}, stop, start, hold, stopPanel, raise });
     assert.deepEqual(seen, [["stop", "move"], ["start", null]]);
     seen.length = 0;
-    await assert.rejects(withStopped(() => { throw new Error("сбой"); }, { env: {}, log: () => {}, stop, start, hold }), /сбой/);
+    await assert.rejects(withStopped(() => { throw new Error("сбой"); }, { env: {}, log: () => {}, stop, start, hold, stopPanel, raise }), /сбой/);
     assert.deepEqual(seen, [["stop", "move"], ["start", null]], "сбой: метка снята, панель поднимается");
   });
   const source = readFileSync(new URL("../install/move-to-liver.mjs", import.meta.url), "utf8");

@@ -79,6 +79,30 @@ function Read-Utf8Text([string]$Path) {
     return [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
 }
 
+# Идёт переезд данных (install/move-to-liver.mjs, install/move-to-projects.mjs), и службу
+# поднимать нельзя: та же метка «панель остановлена нарочно», что у console-core/
+# panel-stop-mark.mjs (moveHold) — файл liver-panel-<пользователь>-<порт>.stopped.json во
+# временной папке пользователя, reason "move", срок не вышел, процесс переезда жив. Иначе $null.
+function Get-MoveHold([string]$Dir = [IO.Path]::GetTempPath(), [datetime]$Now = (Get-Date)) {
+    $port = 0
+    try {
+        $settings = [IO.File]::ReadAllText((Join-Path (Get-AgentConsoleHome) 'web-panel.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $port = [int]$settings.port
+    } catch { return $null }
+    if ($port -le 0) { return $null }
+    $user = ([string]$env:USERNAME) -replace '[^A-Za-z0-9_.-]', '_'
+    if (-not $user) { $user = 'user' }
+    $path = Join-Path $Dir ('liver-panel-{0}-{1}.stopped.json' -f $user, $port)
+    if (-not [IO.File]::Exists($path)) { return $null }
+    try { $mark = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
+    if ([string]$mark.reason -ne 'move') { return $null }
+    $nowMs = [DateTimeOffset]::new($Now.ToUniversalTime()).ToUnixTimeMilliseconds()
+    if (-not ([double]$mark.until -gt $nowMs)) { return $null }
+    $movePid = 0
+    if ([int]::TryParse([string]$mark.pid, [ref]$movePid) -and $movePid -gt 0 -and -not (Get-Process -Id $movePid -ErrorAction SilentlyContinue)) { return $null }
+    return $mark
+}
+
 function Write-Utf8NoBomAtomic([string]$Path, [string]$Text) {
     $dir = Split-Path $Path -Parent
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }

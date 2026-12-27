@@ -86,9 +86,10 @@ import { diskUsage } from "../console-core/disk-usage.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchRestartHelper } from "./restart-launch.mjs";
-import { writeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { moveHold, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
+import { busyAgents, moveActive, readMoveProgress, registryOrNull } from "../console-core/move-progress.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
@@ -314,7 +315,7 @@ function accessSummary(stateDir, env, agentId, engine = "claude") {
 }
 
 /** Подпись причины, по которой статуса нет: каждая значит своё (server.supervisor.<причина>). */
-const SUPERVISOR_REASONS = ["not-started", "starting", "process-gone", "stale", "unreadable"];
+const SUPERVISOR_REASONS = ["not-started", "starting", "process-gone", "stale", "unreadable", "moving"];
 
 const BOT_TOKEN_RE = /^\d{5,12}:[A-Za-z0-9_-]{30,}$/;
 // Имена, которые даёт установщик (install\install.ps1, install\Открыть панель.cmd).
@@ -348,7 +349,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   // «Тестовый вопрос» модели агента — через сервер моделей (control probe, daemon.mjs).
   probeModel = (e, body) => controlRequest(e, "probe", body, { timeoutMs: PROBE_TIMEOUT_MS + 30_000 }),
   platform = process.platform,
-  startProjectsMove = () => launchMove("run", { env: nodeChildEnv(env) }),
+  startProjectsMove = ({ waitMinutes = 0 } = {}) => launchMove("run", { env: nodeChildEnv(env), waitMinutes }),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid) } = {}) {
   if (!secret) throw new Error("panel secret is required");
@@ -531,14 +532,16 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
   // Статус флота — снимок супервизора, а не своё вычисление (console-core/agent-status.mjs).
   function fleet() {
-    const status = readFleetStatus(env);
+    const read = readFleetStatus(env);
+    // Службу остановил переезд каталогов агентов и поднимет сам: это не «не работает».
+    const status = !read.running && moveHold(env, { dir: stopMarkDir }) ? { ...read, reason: "moving" } : read;
     const t = panelTranslator(env);
     // Подписи состояний и действий — на языке панели: супервизор пишет их по-русски
     // (так их видит и консольная панель), а перевод — по коду состояния.
     const label = (code, fallback) => (t.has(`state.${code}.label`) ? t(`state.${code}.label`) : fallback);
     return {
       now: new Date().toISOString(),
-      supervisor: { running: status.running, reason: status.reason, starting: status.reason === "starting",
+      supervisor: { running: status.running, reason: status.reason, starting: status.reason === "starting", moving: status.reason === "moving",
         message: status.running || !SUPERVISOR_REASONS.includes(status.reason) ? "" : t(`server.supervisor.${status.reason}`),
         mode: status.supervisor?.mode ?? null, startedAt: status.supervisor?.startedAt ?? null, writtenAt: status.writtenAt },
       sleepEnabled: status.sleepEnabled,
@@ -958,25 +961,36 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   }
 
   // Каталоги агентов по проектам (install/move-to-projects.mjs): данные в папке Liver, а
-  // раскладка прежняя — страница предлагает разложить.
+  // раскладка прежняя — страница предлагает разложить. busy — кто посреди хода прямо сейчас:
+  // страница предлагает подождать их или остановить сразу. progress — шаг идущего переезда
+  // (console-core/move-progress.mjs), failure — почему не удался прошлый: код и подробности,
+  // текст — на странице, на языке панели.
   let movingSince = 0;
   function layoutView() {
     if (!liverDataRoot(env) || projectsRoot(env)) return { available: false };
     const { moves, problems } = planProjects({ env });
     const last = readMoveResult(env);
-    // Итог новее запуска — переезд закончился (на Linux и macOS этот сервер при нём не выходит).
-    const moving = movingSince > 0 && !(Date.parse(last?.at) >= movingSince) && Date.now() - movingSince < 10 * 60_000;
-    return { available: true, agents: moves.length, problems, moving, error: last?.ok === false ? last.error : "" };
+    const active = moveActive(env);
+    // Между кнопкой и первой записью хода — секунды запуска процесса: «идёт» и тогда.
+    const moving = active || (movingSince > 0 && !(Date.parse(last?.at) >= movingSince) && Date.now() - movingSince < 60_000);
+    const failure = last?.ok === false ? { code: String(last.code ?? "other"), params: last.params ?? {}, error: String(last.error ?? "") } : null;
+    return {
+      available: true, agents: moves.length, problems, moving, error: failure?.error ?? "", failure,
+      busy: moving ? [] : busyAgents(readFleetStatus(env), registryOrNull(env)), progress: active ? readMoveProgress(env) : null,
+    };
   }
 
   const routes = [
     ["GET", /^\/api\/layout$/, () => layoutView()],
-    ["POST", /^\/api\/layout$/, () => {
+    // { wait: минуты } — сначала дождаться занятых (не дольше), без него — прервать их сразу.
+    ["POST", /^\/api\/layout$/, (body) => {
       const view = layoutView();
       if (!view.available || view.moving) throw new HttpError(409, tr("server.layout.not_now"));
       if (view.problems.length) throw new HttpError(409, tr("server.layout.blocked", { problems: view.problems.join("; ") }));
+      const wait = Number(body?.wait ?? 0);
+      if (!Number.isFinite(wait) || wait < 0 || wait > 60) throw new HttpError(400, tr("server.layout.bad_wait"));
       movingSince = Date.now();
-      startProjectsMove();
+      startProjectsMove({ waitMinutes: Math.round(wait) });
       return { started: true };
     }],
     ["GET", /^\/api\/disk$/, () => diskView(false)],
@@ -1140,7 +1154,11 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const result = readCommandResult(env, id);
       return result ? { id, done: true, ok: Boolean(result.ok), message: String(result.message ?? "") } : { id, done: false };
     }],
-    ["POST", /^\/api\/supervisor\/start$/, async () => ({ result: await startSupervisor({ env }) })],
+    ["POST", /^\/api\/supervisor\/start$/, async () => {
+      const result = await startSupervisor({ env });
+      if (result === "held") throw new HttpError(409, tr("server.supervisor.moving"));
+      return { result };
+    }],
     // Чаты агента в режиме «сессия на чат» (Claude и движки под мостом Codex) и разговор одного из них — только чтение
     // (console-core/chat-transcript.mjs). Ключ — только из списка чатов агента; after — байт,
     // до которого окно уже показало разговор.

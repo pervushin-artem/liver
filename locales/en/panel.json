@@ -115,7 +115,7 @@
   "ps.action.model_set": "{bot}: model {model} selected.",
   "ps.action.stop_all_none": "Nobody to stop.",
   "ps.action.stop_all_sleep_tail": "Sleep is on: an agent with a new message will wake up by itself.",
-  "ps.action.stop_all_partial": "Not all agents were stopped: {errors}",
+  "ps.action.stop_all_partial": "Not all agents stopped. Stopped: {stopped}. Not stopped: {failed}",
   "ps.action.stop_all_done": "Stopped {count}.",
   "ps.action.sleep_on": "Sleep is on: an agent idle for {minutes} min is turned off and wakes up on a message.",
   "ps.action.sleep_off": "Sleep is off: agents stay up and use memory all the time.",
@@ -294,5 +294,8 @@
   "ps.provider.local": "This PC",
   "ps.action.starting_local_off": "Starting {name}… Models on this computer are turned off: the agent will answer that it cannot work. Turn them on in the web panel, in Settings.",
   "ps.action.starting_deepseek_off": "Starting {name}… DeepSeek is not on for this agent: the agent will answer that it cannot work. Turn DeepSeek on in the web panel, in Settings.",
-  "ps.timers.screen.origin": "; created while non-owners were writing"
+  "ps.timers.screen.origin": "; created while non-owners were writing",
+  "ps.quit.not_exited": "process {pid} did not exit",
+  "ps.quit.nobody": "nobody",
+  "ps.notice.stopping_all": "Stopping agents: {done} of {total}… {name}"
 }

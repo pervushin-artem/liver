@@ -5,11 +5,16 @@
 // Каталоги переименовываются, а не копируются: всё внутри (разговор, токен, доступы, архив
 // чата, вложения) остаётся тем же, места не прибавляется. Записанные внутри полные пути
 // (архив чата, состояние моста Codex) переписываются на новые. Порядок:
-//   1. служба останавливает агентов, таймеры и веб-панель (stopEverything);
-//   2. каталоги переезжают, каждый — одним переименованием;
+//   0. --wait <мин>: дождаться, пока занятые агенты (посреди хода) закончат, — не дольше
+//      стольких минут; не дождался — переезд не начинается, ничего не остановлено;
+//   1. служба останавливает агентов и таймеры (stopEverything), веб-панель работает и
+//      показывает ход;
+//   2. веб-панель останавливается, каталоги переезжают, каждый — одним переименованием;
 //   3. метка liver-data.json получает layout: 2 — с этого момента панель и агенты берут
 //      каталоги из projects (console-core/paths.mjs, projectsRoot);
-//   4. служба поднимает тех, кто работал.
+//   4. служба и веб-панель поднимаются, служба запускает тех, кто работал (restoreRunning).
+// Каждый шаг пишется в projects-move.progress.json (console-core/move-progress.mjs): его
+// показывает страница, и пока идут шаги 1–2, никто не поднимает службу и сервер заново.
 // Сбой до метки — уже переехавшие возвращаются, служба поднимается как была. Процесс убит или
 // пропало питание — остаётся журнал data/projects-move.pending.json, и следующий запуск панели
 // (web-panel/open.mjs, recoverMove) доводит переезд до конца или возвращает всё назад.
@@ -17,9 +22,10 @@
 // Владелец запускает переезд кнопкой на странице «Место на диске» (web-panel, /api/layout).
 //
 //   node install/move-to-projects.mjs plan           — что и куда; ничего не меняет
-//   node install/move-to-projects.mjs run [--detach] — переезд; --detach: отдельным процессом
-//                                                      с журналом (агент, запустивший его,
-//                                                      тоже остановится)
+//   node install/move-to-projects.mjs run [--detach] [--wait <мин>] — переезд; --detach:
+//                                                      отдельным процессом с журналом (агент,
+//                                                      запустивший его, тоже остановится);
+//                                                      --wait — сначала дождаться занятых
 //   node install/move-to-projects.mjs rollback       — вернуть, с нынешними данными
 
 import { spawn } from "node:child_process";
@@ -33,7 +39,8 @@ import { engineIdOf } from "../console-core/engines.mjs";
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
 import { LIVER_MARKER, OUTSIDE_PROJECT, PROJECTS_LAYOUT, configPath, consoleHome, liverDataRoot, secretaryRoot } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
-import { holdPanelStopped, restoreDecisions, startEverything, stopEverything } from "./move-to-liver.mjs";
+import { busyAgents, registryOrNull, writeMoveProgress } from "../console-core/move-progress.mjs";
+import { MoveError, holdPanelStopped, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel } from "./move-to-liver.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS"];
 // Codex первым: работающий агент старой схемы (вне реестра) сохраняет имя, по нему одобрен доступ.
@@ -75,7 +82,7 @@ function renameAll(pairs, log) {
   try {
     for (const [from, to] of pairs) {
       mkdirSync(dirname(to), { recursive: true });
-      try { renameSync(from, to); } catch (error) { throw new Error(`${from} не перенести (${error.code ?? error.message}): папка занята?`); }
+      try { renameSync(from, to); } catch (error) { throw new MoveError("folder-busy", { path: from }, `${from} не перенести (${error.code ?? error.message}): папка занята?`); }
       done.push([from, to]);
       log(`${from} → ${to}`);
     }
@@ -118,7 +125,7 @@ function finishMove(root, pairs) {
 /** Переименования, метка, записи — с журналом на случай обрыва. layout — раскладка после. */
 function relocate(root, pairs, layout, { log, finish = () => {} }) {
   const live = liveAgentDirs(pairs.map(([from]) => from));
-  if (live.length) throw new Error(`агенты ещё работают: ${live.map((dir) => basename(dir)).join(", ")}`);
+  if (live.length) throw new MoveError("agents-alive", { names: live.map((dir) => basename(dir)).join(", ") }, `агенты ещё работают: ${live.map((dir) => basename(dir)).join(", ")}`);
   writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid: process.pid, layout, pairs })}\n`);
   let done = [];
   try {
@@ -197,36 +204,81 @@ export function readMoveResult(env = process.env) {
 }
 const saveResult = (result, env = process.env) => writeFileAtomic(resultFile(env), `${JSON.stringify({ at: new Date().toISOString(), ...result })}\n`);
 
-/** Переезд отдельным процессом: служба и веб-панель, которая его запустила, остановятся. */
-export function launchMove(command = "run", { env = process.env, spawnImpl = spawn } = {}) {
+/**
+ * Переезд отдельным процессом: служба и веб-панель, которая его запустила, остановятся.
+ * waitMinutes — сначала дождаться занятых агентов (run --wait <мин>); без него занятые
+ * прерываются сразу.
+ */
+export function launchMove(command = "run", { env = process.env, spawnImpl = spawn, waitMinutes = 0 } = {}) {
   const base = dirname(liverDataRoot(env));
   const logFile = join(base, "переезд.log");
   const fd = openSync(logFile, "a");
-  const child = spawnImpl(process.execPath, [fileURLToPath(import.meta.url), command], { detached: true, stdio: ["ignore", fd, fd], windowsHide: true, cwd: base, env });
+  const args = [fileURLToPath(import.meta.url), command, ...(waitMinutes > 0 ? ["--wait", String(waitMinutes)] : [])];
+  const child = spawnImpl(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd], windowsHide: true, cwd: base, env });
   child.unref();
   return { pid: child.pid, logFile };
 }
 
-/** Остановить всё, выполнить действие с данными, поднять всё, как было. */
-export async function withStopped(action, { env = process.env, log, stop = stopEverything, start = startEverything, hold = holdPanelStopped }) {
-  const saved = { decisions: null, stoppedSecretaries: [] };
+/**
+ * Дождаться, пока занятые агенты (посреди хода) закончат: не дольше minutes. Служба тем
+ * временем работает как обычно. Не дождался — MoveError busy-timeout: ничего не остановлено.
+ */
+export async function waitForIdle(env, { minutes, progress = () => {}, log = () => {}, stepMs = 3000, now = () => Date.now() } = {}) {
+  const { readFleetStatus } = await import("../console-core/agent-status.mjs");
+  const until = now() + minutes * 60_000;
+  let lastNames = "";
+  for (;;) {
+    const busy = busyAgents(readFleetStatus(env), registryOrNull(env));
+    if (!busy.length) return;
+    const names = busy.map((a) => a.name).join(", ");
+    if (now() >= until) throw new MoveError("busy-timeout", { names, minutes }, `за ${minutes} мин не закончили: ${names} — переезд не начат, всё работает как было`);
+    if (names !== lastNames) { log(`жду, пока закончат: ${names}`); lastNames = names; }
+    progress({ step: "waiting", names, until: new Date(until).toISOString() });
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
+/**
+ * Остановить всё, выполнить действие с данными, поднять всё, как было: решения службы — те
+ * же, кто работал — снова работает (restoreRunning), и при удаче, и при сбое.
+ * progress(запись шага) — для страницы (writeMoveProgress). Метка «панель остановлена
+ * нарочно» (holdPanelStopped, console-core/panel-stop-mark.mjs) — от остановки до подъёма,
+ * при сбое тоже: пока она стоит, службу и сервер никто не поднимает.
+ */
+export async function withStopped(action, { env = process.env, log, progress = () => {}, stop = stopEverything, stopPanel = stopWebPanel, start = startEverything, raise = restoreRunning, hold = holdPanelStopped } = {}) {
+  const saved = { decisions: null, stoppedSecretaries: [], before: [] };
   const restore = () => restoreDecisions({ panel: consoleHome(env), secretary: secretaryRoot(env) }, saved.decisions, saved.stoppedSecretaries);
-  // Метка «остановлена нарочно» — до остановки и снимается до подъёма, при сбое тоже.
   const release = await hold(env);
+  const comeBack = async () => {
+    release();
+    progress({ step: "starting" });
+    await start(log);
+    progress({ step: "restoring" });
+    await raise(env, saved.before, log).catch((e) => log(`агенты не поднялись: ${e.message}`));
+  };
   let result;
   try {
-    await stop(env, log, saved);
+    progress({ step: "stopping", done: 0, total: 0, waiting: "" });
+    // Веб-панель — после агентов, перед самими папками: до того страница показывает ход.
+    await stop(env, log, saved, { stopPanel: false, progress: ({ done, total, waiting }) => progress({ step: "stopping", done, total, waiting: waiting.join(", ") }) });
+    progress({ step: "moving" });
+    await stopPanel(env, log);
     result = action(restore);
   } catch (error) {
     log(`не удалось, всё осталось на прежних местах: ${error.message}`);
     try { restore(); } catch (e) { log(`решения службы не вернулись: ${e.message}`); }
-    release();
-    await start(log).catch((e) => log(`панель не поднялась: ${e.message}`));
+    await comeBack().catch((e) => log(`панель не поднялась: ${e.message}`));
     throw error;
   }
-  release();
-  await start(log);
+  await comeBack();
   return result;
+}
+
+/** --wait <мин>: сколько ждать занятых агентов, 0 — не ждать. */
+function waitFlag(flags) {
+  const i = flags.indexOf("--wait");
+  const minutes = i >= 0 ? Number(flags[i + 1]) : 0;
+  return Number.isFinite(minutes) && minutes > 0 ? Math.min(Math.round(minutes), 60) : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -241,24 +293,34 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       process.exit(problems.length ? 1 : 0);
     } else if (["run", "rollback"].includes(command) && flags.includes("--detach")) {
       if (command === "run" && problems.length) throw new Error(problems.join("; "));
-      const { pid, logFile } = launchMove(command);
+      const { pid, logFile } = launchMove(command, { waitMinutes: waitFlag(flags) });
       console.log(`Идёт отдельным процессом (pid ${pid}), журнал: ${logFile}`);
     } else if (command === "run") {
       if (problems.length) throw new Error(problems.join("; "));
       rmSync(resultFile(process.env), { force: true });
+      const progress = (step) => { try { writeMoveProgress(process.env, step); } catch (error) { log(`ход переезда не записан: ${error.message}`); } };
+      const failure = (error) => ({ ok: false, error: error.message, code: error.code ?? "other", params: error.params ?? {} });
       // Итог пишется до подъёма панели: поднявшаяся страница уже покажет его.
       const move = (finish) => { const done = moveToProjects({ log, finish }); saveResult({ ok: true }); return done; };
-      try { await withStopped((finish) => { try { return move(finish); } catch (error) { saveResult({ ok: false, error: error.message }); throw error; } }, { log }); } catch (error) {
-        // Служба не остановилась — до данных не дошло.
-        if (readMoveResult() === null) saveResult({ ok: false, error: error.message });
+      try {
+        const minutes = waitFlag(flags);
+        if (minutes > 0) await waitForIdle(process.env, { minutes, progress, log });
+        await withStopped((finish) => { try { return move(finish); } catch (error) { saveResult(failure(error)); throw error; } }, { log, progress });
+      } catch (error) {
+        // Служба не остановилась или занятые не закончили — до данных не дошло.
+        if (readMoveResult() === null) saveResult(failure(error));
+        progress({ step: "failed", code: error.code ?? "other" });
         throw error;
       }
+      progress({ step: "done" });
       log(`готово: ${join(root, "projects")}`);
     } else if (command === "rollback") {
-      await withStopped((finish) => rollbackProjects({ log, finish }), { log });
+      const progress = (step) => { try { writeMoveProgress(process.env, step); } catch (error) { log(`ход отката не записан: ${error.message}`); } };
+      try { await withStopped((finish) => rollbackProjects({ log, finish }), { log, progress }); } catch (error) { progress({ step: "failed", code: error.code ?? "other" }); throw error; }
+      progress({ step: "done" });
       log("вернул прежнюю раскладку");
     } else {
-      console.error("node install/move-to-projects.mjs plan | run [--detach] | rollback [--detach]");
+      console.error("node install/move-to-projects.mjs plan | run [--detach] [--wait <мин>] | rollback [--detach]");
       process.exit(2);
     }
   } catch (error) {

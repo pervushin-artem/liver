@@ -119,7 +119,7 @@
   "ps.action.model_set": "{bot}: выбрана модель {model}.",
   "ps.action.stop_all_none": "Останавливать некого.",
   "ps.action.stop_all_sleep_tail": "Сон включён: агент с новым сообщением проснётся сам.",
-  "ps.action.stop_all_partial": "Остановил не всех: {errors}",
+  "ps.action.stop_all_partial": "Остановил не всех. Остановлены: {stopped}. Не остановились: {failed}",
   "ps.action.stop_all_done": "Остановил {count}.",
   "ps.action.sleep_on": "Сон включён: простаивающий {minutes} мин агент выключается и просыпается на сообщении.",
   "ps.action.sleep_off": "Сон выключен: агенты остаются поднятыми и занимают память постоянно.",
@@ -302,5 +302,8 @@
   "ps.provider.local": "Этот ПК",
   "ps.action.starting_local_off": "Запускаю {name}… Модели на этом компьютере выключены: агент ответит, что работать не может. Включите их в веб-панели, в Настройках.",
   "ps.action.starting_deepseek_off": "Запускаю {name}… DeepSeek для этого агента не включён: агент ответит, что работать не может. Включите DeepSeek в веб-панели, в Настройках.",
-  "ps.timers.screen.origin": "; заведён при сообщениях не владельцев"
+  "ps.timers.screen.origin": "; заведён при сообщениях не владельцев",
+  "ps.quit.not_exited": "процесс {pid} не завершился",
+  "ps.quit.nobody": "никто",
+  "ps.notice.stopping_all": "Останавливаю агентов: {done} из {total}… {name}"
 }

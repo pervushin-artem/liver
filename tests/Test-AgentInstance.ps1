@@ -282,7 +282,9 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     Assert-Equal 'негатив-контроль: замок снят — start открывает вкладку' $script:opened.Count 1
     # «Остановить → Всё»: quit agents гасит агентов и выходит одним действием.
     $script:stoppedRows = @()
-    function Stop-AgentFromRow($Row, [switch]$Drain) { $script:stoppedRows += $Row.Key }
+    function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) { $script:stoppedRows += $Row.Key }
+    . (Join-Path $repoRoot 'panel\agent-quit.ps1')
+    function Test-AgentProcessGone([int]$ProcessId) { return $true }
     function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { }
     function Test-RowAlive($Row) { return $Row.Key -eq $script:aliveKey }
     $script:aliveKey = $heldDir

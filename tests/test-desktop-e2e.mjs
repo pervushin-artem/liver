@@ -29,7 +29,7 @@ const skip = !existsSync(ELECTRON) ? "нет Electron (npm ci в desktop)"
   : process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? "нет экрана (Linux без DISPLAY)" : false;
 
 /** Поднять панель на временных данных, пройти маршруты в окне Electron, вернуть отчёт. */
-async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afterRoute, capture, width } = {}) {
+async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afterRoute, capture, width, textMax } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-e2e-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
   if (settings) { mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true }); writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify(settings)); }
@@ -40,7 +40,7 @@ async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afte
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const { url } = await response.json();
     const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
-    writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
+    writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, textMax, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
     await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { timeout: 150_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
     assert.deepEqual(pages.map((p) => p.route), routes, "открылись все страницы");
@@ -148,6 +148,53 @@ test("служба запускается: окно пишет «запуска�
   const pages = await inApp(["/"], { settings: { language: "ru" }, prepare: (env) => markSupervisorStarting(env), capture: process.env.LIVER_E2E_CAPTURE || undefined });
   assert.match(pages[0].text, /Служба запускается/);
   assert.doesNotMatch(pages[0].text, /никто не управляет|Запустить службу|Включить\n/);
+});
+
+/**
+ * Профиль с данными в папке Liver прежней раскладки — страница «Место» предлагает разложить по
+ * проектам. Подставные пути консоли снимаются: раскладка смотрит в профиль (USERPROFILE, HOME
+ * и XDG_CONFIG_HOME — временные, до живых данных не дойдёт). state(env) — снимок службы, ход
+ * или итог переезда.
+ */
+const layoutProfile = (state) => async (env) => {
+  const home = dirname(env.AGENT_CONSOLE_HOME);
+  for (const name of Object.keys(env)) if (/^AGENT_CONSOLE_/.test(name)) delete env[name];
+  Object.assign(env, { USERPROFILE: home, HOME: home, XDG_CONFIG_HOME: join(home, ".config") });
+  const { saveConfig } = await import("../console-core/config.mjs");
+  const { configPath, consoleHome } = await import("../console-core/paths.mjs");
+  const data = join(home, "Desktop", "Liver", "data");
+  mkdirSync(join(data, "panel", "runtime"), { recursive: true });
+  mkdirSync(join(data, "agents", "claude", "dev"), { recursive: true });
+  writeFileSync(join(data, "liver-data.json"), JSON.stringify({ version: 1 }));
+  writeFileSync(join(consoleHome(env), "settings.json"), JSON.stringify({ language: "ru" }));
+  saveConfig({ version: 1, projects: [{ id: "home", name: "Дом", workDir: join(home, "work") }], agents: [{ id: "dev", engine: "claude", project: "home", purpose: "Разработчик" }] }, configPath(env));
+  await state(env, data);
+};
+const fleetSnapshot = (env, agents) => writeFileSync(join(env.USERPROFILE, "Desktop", "Liver", "data", "panel", "runtime", "status.json"),
+  JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents }));
+
+test("«Разложить по проектам»: занятые и выбор до начала, причина неудачи простыми словами, ход во время — в окне Liver", { skip, timeout: 240_000 }, async () => {
+  const before = await inApp(["/disk"], { textMax: 4000, prepare: layoutProfile((env, data) => {
+    fleetSnapshot(env, [{ key: "claude:dev", kind: "claude", name: "dev", state: "working", pid: process.pid }, { key: "claude:quiet", kind: "claude", name: "quiet", state: "idle", pid: process.pid }]);
+    writeFileSync(join(data, "panel", "projects-move.json"), JSON.stringify({ at: new Date().toISOString(), ok: false, code: "quit-no-answer", params: { seconds: 120, names: "Разработчик" }, error: "служба не выполнила quit agents: нет ответа" }));
+  }) });
+  assert.deepEqual(problems(before), [], "ошибки на странице");
+  const text = before[0].text;
+  assert.match(text, /Сейчас заняты \(1\):\s+Разработчик/, "по назначению из реестра, а не по id");
+  assert.match(text, /Подождать, пока закончат \(до 15 мин\)/);
+  assert.match(text, /Остановить сейчас/);
+  assert.match(text, /их текущая работа оборвётся на полуслове/);
+  assert.match(text, /служба не ответила, когда её попросили остановить агентов \(ждали 120 с\)\. Не остановились: Разработчик\. Папки не тронуты, агенты снова запущены/);
+  assert.doesNotMatch(text, /quit agents|нет ответа/, "не текст журнала");
+
+  const during = await inApp(["/disk"], { textMax: 4000, prepare: layoutProfile(async (env) => {
+    const { writeMoveProgress } = await import("../console-core/move-progress.mjs");
+    fleetSnapshot(env, [{ key: "claude:dev", kind: "claude", name: "dev", state: "working", pid: process.pid }]);
+    writeMoveProgress(env, { step: "stopping", done: 5, total: 7, waiting: "Разработчик" });
+  }) });
+  assert.deepEqual(problems(during), [], "ошибки на странице");
+  assert.match(during[0].text, /Раскладываю…\s+останавливаю агентов: 5 из 7 — ждём Разработчик…/);
+  assert.doesNotMatch(during[0].text, /Остановить сейчас/, "посреди переезда выбора нет");
 });
 
 test("обзор, «Настройки» и страница агента с консолями — в окне без ошибок; ящик — по имени агента, пустая консоль — с пояснением", { skip, timeout: 180_000 }, async () => {

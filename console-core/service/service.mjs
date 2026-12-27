@@ -35,6 +35,7 @@ import { TextError, messageOf, panelTranslator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
 import { createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
 import { consoleHome } from "../paths.mjs";
+import { moveHold } from "../panel-stop-mark.mjs";
 import { hasBackgroundWork, processIdentity, processMemoryMb } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
 import { setAgentModel } from "../provision.mjs";
@@ -154,7 +155,7 @@ export const realTimers = {
 export function createService({
   env = process.env, processes = realProcesses, fleet = () => listFleet({ env }), now = Date.now, log = console.error,
   tokenReady = (agent) => hasToken(agent, { env }), blocked = (agent) => accessBlocked(agent, { env }), unisolated = (agent) => isolationBlocked(agent, { env }), selfCheckFailed = (agent) => isolationSelfCheckFailed(agent), claimed = (agent) => claimedPid(agent),
-  typeInto = (name, text) => createConsoles().type(name, text), stopMs = STOP_MS, timers = realTimers, models = realModels,
+  typeInto = (name, text) => createConsoles().type(name, text), stopMs = STOP_MS, stopLimitMs = stopMs + 15_000, timers = realTimers, models = realModels,
   activity = (agent, pid) => activityOf(agent, pid, { now: now() }), pending = (agent) => pendingWork(agent, { env, now: now() }),
   memory = processMemoryMb, background = hasBackgroundWork, probe = (token) => pendingUpdates(token, { base: apiBaseFromEnv(env) }), token = (agent) => botToken(agent, { env }),
   pause = (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -405,25 +406,37 @@ export function createService({
     }
     // Только живые и те, чей подъём уже в очереди (он доведётся, затем остановка). Спящие
     // остаются спящими: при включённом сне проснутся на новое сообщение.
+    //
+    // Все разом и с пределом на каждого (stopLimitMs): ответ на команду приходит всегда — кто
+    // остановлен, кто нет и почему. Без предела агент, чья очередь занята (подъём посреди
+    // команды), держал бы ответ сколько угодно, и переезд ждал бы его впустую (27.12.2026).
     const stopAll = async () => {
       const alive = agents.filter((agent) => {
         if (busy.has(agent.key)) return true;
         try { return pidOf(agent) > 0; } catch { return true; } // не опознан — пусть stop скажет почему
       });
-      const results = await Promise.allSettled(alive.map((agent) => exclusive(agent, () => stop(agent))));
-      return alive.filter((_, i) => results[i].status === "rejected").map((agent) => agent.key);
+      const tr = panelTranslator(env);
+      const results = await Promise.allSettled(alive.map((agent) => {
+        let timer;
+        const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new TextError("registry.service.stop_timeout", { seconds: Math.max(1, Math.round(stopLimitMs / 1000)) })), stopLimitMs); });
+        return Promise.race([exclusive(agent, () => stop(agent)), limit]).finally(() => clearTimeout(timer));
+      }));
+      const stopped = alive.filter((_, i) => results[i].status === "fulfilled").map((agent) => agent.key);
+      const failed = alive.map((agent, i) => (results[i].status === "rejected" ? `${agent.key} (${messageOf(results[i].reason, tr)})` : null)).filter(Boolean);
+      return { stopped, failed };
     };
+    const partial = ({ stopped, failed }) => answer(false, "registry.service.stop_failed", { stopped: stopped.join(", ") || panelTranslator(env)("ps.quit.nobody"), names: failed.join("; ") });
     const sleepTail = () => (readDecisions().sleepEnabled ? ` ${panelTranslator(env)("ps.action.stop_all_sleep_tail")}` : "");
     if (action === "quit") {
       // Сначала отметка выхода: присмотр, сон и таймеры больше никого не поднимают.
       quitting = true;
       if (value !== "agents") return answer(true, "registry.service.quit");
-      const failed = await stopAll();
-      return failed.length ? answer(false, "registry.service.stop_failed", { names: failed.join(", ") }) : answer(true, "registry.service.quit_all");
+      const outcome = await stopAll();
+      return outcome.failed.length ? partial(outcome) : answer(true, "registry.service.quit_all");
     }
     if (action === "stop-all") {
-      const failed = await stopAll();
-      if (failed.length) return answer(false, "registry.service.stop_failed", { names: failed.join(", ") });
+      const outcome = await stopAll();
+      if (outcome.failed.length) return partial(outcome);
       const done = answer(true, "registry.service.stopped_all");
       return { ...done, message: done.message + sleepTail() };
     }
@@ -792,8 +805,10 @@ export function rotateServiceLog(env = process.env, { max = LOG_MAX_BYTES } = {}
   } catch { return false; }
 }
 
-export async function runService({ env = process.env, platform = process.platform, runDir = defaultRunDir(), log = console.error, wait = waitForStop, timers = realTimers } = {}) {
+export async function runService({ env = process.env, platform = process.platform, runDir = defaultRunDir(), log = console.error, wait = waitForStop, timers = realTimers, hold = moveHold } = {}) {
   refuseOnWindows("panel/launch-all.ps1", platform);
+  // Переезд данных остановил службу нарочно и поднимет её сам (метка «move», panel-stop-mark.mjs).
+  if (hold(env)) { log("идёт переезд каталогов агентов: служба поднимется по его окончании"); return; }
   securePrivateRoots(env, [runDir]);
   const digest = createHash("sha256").update(`service:${consoleHome(env)}`).digest("hex").slice(0, 16);
   const lease = await acquirePosixLease(digest, { runDir });

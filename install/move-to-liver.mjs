@@ -187,10 +187,37 @@ export function rollbackData({ env = process.env, now = Date.now(), log = () => 
 
 // --- служба --------------------------------------------------------------------------
 
-export async function stopEverything(env, log, saved) {
-  const { enqueueCommand, readFleetStatus, waitForCommandResult } = await import("../console-core/agent-status.mjs");
+/**
+ * Ошибка переезда с кодом: страница «Место на диске» показывает её простыми словами на
+ * языке панели (disk.layout.fail.<код>), журнал — сообщением.
+ */
+export class MoveError extends Error {
+  constructor(code, params, message) {
+    super(message);
+    this.code = code;
+    this.params = params;
+  }
+}
+
+const processAlive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
+};
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Сколько ждать ответа службы на quit agents. Служба сама укладывается в ~45 с (agent-quit.ps1, service.mjs). */
+export const QUIT_WAIT_MS = 120_000;
+
+/**
+ * Остановить службу с агентами и таймеры; веб-панель — тоже, если stopPanel (переезд по
+ * проектам гасит её позже, перед самими папками: до того страница показывает ход).
+ * saved получает решения службы (decisions, stoppedSecretaries) и снимок агентов до
+ * остановки (before: кто был запущен — по нему restoreRunning поднимает их снова).
+ * progress({ done, total, waiting }) — пока служба останавливает агентов: сколько
+ * остановилось и кого ещё ждём (по именам). Сбой — MoveError с кодом.
+ */
+export async function stopEverything(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, isAlive = processAlive, stepMs = 500, settleMs = 3000 } = {}) {
+  const { enqueueCommand, readCommandResult, readFleetStatus } = await import("../console-core/agent-status.mjs");
   const { stopDaemon } = await import("../console-core/timers.mjs");
-  const { readPanelSettings } = await import("../web-panel/settings.mjs");
   // Нынешние места (до переезда данных — прежние, после — Liver).
   const legacy = { panel: consoleHome(env), secretary: secretaryRoot(env) };
   saved.decisions = existsSync(join(legacy.panel, "service.json")) ? readFileSync(join(legacy.panel, "service.json")) : null;
@@ -198,26 +225,87 @@ export async function stopEverything(env, log, saved) {
   // метки остаются только у тех, кого владелец остановил сам.
   saved.stoppedSecretaries = existsSync(legacy.secretary) ? readdirSync(legacy.secretary).filter((n) => existsSync(join(legacy.secretary, n, "operator-stop.json"))) : [];
   const status = readFleetStatus(env);
-  if (status.reason === "unreadable") throw new Error("снимок службы не читается: работает ли она — неизвестно");
+  const { agentTitle, registryOrNull } = await import("../console-core/move-progress.mjs");
+  const title = agentTitle(registryOrNull(env));
+  saved.before = status.agents.map(({ key, name, pid, state }) => ({ key, name: title(name), pid, state }));
+  if (status.reason === "unreadable") throw new MoveError("service-unknown", {}, "снимок службы не читается: работает ли она — неизвестно");
   // Служба жива, но снимок старый или она только поднимается: сказать, что агенты стоят, нельзя.
-  if (["stale", "starting"].includes(status.reason)) throw new Error("служба запускается или не отвечает: подождите минуту и повторите");
+  if (["stale", "starting"].includes(status.reason)) throw new MoveError("service-unknown", {}, "служба запускается или не отвечает: подождите минуту и повторите");
   if (status.running) {
     // Одной командой, как «Остановить → Всё»: между остановкой и выходом службы сон не
     // разбудит агента на новое сообщение.
     log("служба: quit agents");
+    const running = saved.before.filter((a) => a.pid);
+    const stillAlive = () => running.filter((a) => isAlive(a.pid));
     const id = enqueueCommand(env, { action: "quit", value: "agents" });
-    const result = await waitForCommandResult(env, id, { timeoutMs: 180_000 });
-    if (!result?.ok) throw new Error(`служба не выполнила quit agents: ${result?.message ?? "нет ответа"}`);
-    for (let i = 0; i < 60 && readFleetStatus(env).running; i++) await new Promise((r) => setTimeout(r, 500));
-    if (readFleetStatus(env).running) throw new Error("служба не вышла");
+    let result = null;
+    let lastLine = "";
+    for (const deadline = Date.now() + quitWaitMs; !(result = readCommandResult(env, id)) && Date.now() < deadline;) {
+      const waiting = stillAlive().map((a) => a.name);
+      progress({ done: running.length - waiting.length, total: running.length, waiting });
+      const line = `останавливаю агентов: ${running.length - waiting.length} из ${running.length}${waiting.length ? ` — ждём ${waiting.join(", ")}` : ""}`;
+      if (line !== lastLine) { log(line); lastLine = line; }
+      await pause(stepMs);
+    }
+    // Агенты, чей процесс ещё жив, — по номерам из снимка до остановки: так их видно и без
+    // ответа службы.
+    const names = () => stillAlive().map((a) => a.name);
+    if (!result) {
+      throw new MoveError("quit-no-answer", { seconds: Math.round(quitWaitMs / 1000), names: names().join(", ") },
+        `служба не ответила на остановку за ${Math.round(quitWaitMs / 1000)} с${names().length ? `; не остановились: ${names().join(", ")}` : ""}`);
+    }
+    log(`служба ответила: ${result.message}`);
+    for (let i = 0; i < 20 && names().length; i++) await pause(stepMs);
+    if (!result.ok || names().length) {
+      throw new MoveError("quit-partial", { names: names().join(", "), message: String(result.message ?? "") },
+        `служба остановила не всех: ${result.message}${names().length ? `; работают: ${names().join(", ")}` : ""}`);
+    }
+    progress({ done: running.length, total: running.length, waiting: [] });
+    for (let i = 0; i < 60 && readFleetStatus(env).running; i++) await pause(stepMs);
+    if (readFleetStatus(env).running) throw new MoveError("service-stayed", {}, "служба не вышла");
   }
   // Только живой по пульсу: номер из старого файла мог достаться чужому процессу.
   if (stopDaemon(env)) log("таймеры: стоп");
-  // Веб-панель — на всех системах: на macOS и Linux она оставалась жить, и удаление или
-  // переезд шли при работающей панели (16.12.2026, аудит систем).
+  if (stopPanel) await stopWebPanel(env, log, { settleMs });
+}
+
+/** Веб-панель — на всех системах: на macOS и Linux она оставалась жить, и удаление или
+ * переезд шли при работающей панели (16.12.2026, аудит систем). */
+export async function stopWebPanel(env, log, { settleMs = 3000, pids = listenerPids } = {}) {
+  const { readPanelSettings } = await import("../web-panel/settings.mjs");
   const { port } = readPanelSettings(env);
-  for (const pid of listenerPids(port)) { log(`веб-панель: стоп (pid ${pid})`); try { process.kill(pid); } catch { /* вышла */ } }
-  await new Promise((r) => setTimeout(r, 3000));
+  for (const pid of pids(port)) { log(`веб-панель: стоп (pid ${pid})`); try { process.kill(pid); } catch { /* вышла */ } }
+  await pause(settleMs);
+}
+
+/** Состояния, в которых агент не запущен: его, если до остановки он работал, поднимает restoreRunning. */
+const DOWN_STATES = new Set(["sleeping", "closed", "stopped", "crashed"]);
+
+/**
+ * После переезда (удачного или нет) — каждый, кто работал до остановки, работает снова:
+ * служба поднимает его командой start. Спавшие остаются спать: это решения службы,
+ * их вернул restoreDecisions. Ждёт, пока служба поднимется (waitMs). Итог — { started, failed }.
+ */
+export async function restoreRunning(env, before, log, { waitMs = 90_000, stepMs = 1000, resultMs = 20_000 } = {}) {
+  const { enqueueCommand, readFleetStatus, waitForCommandResult } = await import("../console-core/agent-status.mjs");
+  const wanted = (before ?? []).filter((a) => a.pid);
+  if (!wanted.length) return { started: [], failed: [] };
+  let status = readFleetStatus(env);
+  for (const deadline = Date.now() + waitMs; !status.running && Date.now() < deadline; status = readFleetStatus(env)) await pause(stepMs);
+  if (!status.running) {
+    log(`служба не поднялась за ${Math.round(waitMs / 1000)} с: агенты не запущены (${wanted.map((a) => a.name).join(", ")})`);
+    return { started: [], failed: wanted.map((a) => a.name) };
+  }
+  const down = wanted.filter((a) => { const now = status.agents.find((x) => x.key === a.key); return now && !now.pid && DOWN_STATES.has(now.state); });
+  const answers = await Promise.all(down.map(async (a) => {
+    const id = enqueueCommand(env, { action: "start", target: a.key });
+    return [a, await waitForCommandResult(env, id, { timeoutMs: resultMs })];
+  }));
+  const started = answers.filter(([, r]) => r?.ok).map(([a]) => a.name);
+  const failed = answers.filter(([, r]) => !r?.ok).map(([a, r]) => `${a.name} (${r?.message ?? "нет ответа"})`);
+  if (started.length) log(`подняты, как работали до остановки: ${started.join(", ")}`);
+  if (failed.length) log(`не поднялись: ${failed.join("; ")}`);
+  return { started, failed };
 }
 
 /** Номера процессов, слушающих порт панели на этой машине. Программы нет — пустой список. */
@@ -278,7 +366,7 @@ export function restoreDecisions(dirs, decisions, stoppedSecretaries) {
 export async function run({ env = process.env, log = console.log } = {}) {
   const { problems } = planMove({ env });
   if (problems.length) throw new Error(problems.join("; "));
-  const saved = { decisions: null, stoppedSecretaries: [] };
+  const saved = { decisions: null, stoppedSecretaries: [], before: [] };
   const release = await holdPanelStopped(env);
   let result;
   try {
@@ -289,10 +377,12 @@ export async function run({ env = process.env, log = console.log } = {}) {
     try { restoreDecisions(legacyDataDirs(env), saved.decisions, saved.stoppedSecretaries); } catch (e) { log(`решения службы не вернулись: ${e.message}`); }
     release();
     await startEverything(log).catch((e) => log(`панель не поднялась: ${e.message}`));
+    await restoreRunning(env, saved.before, log).catch((e) => log(`агенты не поднялись: ${e.message}`));
     throw error;
   }
   release();
   await startEverything(log);
+  await restoreRunning(env, saved.before, log).catch((e) => log(`агенты не поднялись: ${e.message}`));
   log(`готово: данные в ${result.root}; прежние папки — в ${result.oldRoot}`);
   return result;
 }

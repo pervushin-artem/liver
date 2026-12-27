@@ -1,0 +1,309 @@
+// Переезд каталогов агентов по проектам глазами владельца (инцидент 27.12.2026): служба не
+// ответила на quit agents, пока два агента были посреди хода; страница три минуты показывала
+// «Раскладываю…», шапка — «служба не работает», а окно Liver раз в минуту поднимало новые
+// супервизоры и серверы. Здесь, во временных профилях, без настоящей службы:
+//   - ход переезда (console-core/move-progress.mjs) для страницы;
+//   - метка переезда «move» (console-core/panel-stop-mark.mjs) — одна на все переезды:
+//     ensureSupervisor, open.mjs, служба Linux и macOS и шапка панели её уважают;
+//   - остановка с заглушками агентов: кто посреди хода — видно по именам, без ответа службы
+//     переезд называет, кто не остановился, а не «нет ответа»;
+//   - ожидание занятых, откат с возвратом решений службы и запуском тех, кто работал;
+//   - сервер панели: занятые до начала, ход во время, причина неудачи кодом.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { commandsDir, resultsDir, statusPath } from "../console-core/agent-status.mjs";
+import { saveConfig } from "../console-core/config.mjs";
+import { busyAgents, moveActive, moveProgressPath, readMoveProgress, writeMoveProgress } from "../console-core/move-progress.mjs";
+import { clearStopMark, moveHold, writeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { configPath } from "../console-core/paths.mjs";
+import { runService } from "../console-core/service/service.mjs";
+import { ensureSupervisor } from "../console-core/supervisor.mjs";
+import { MoveError, restoreRunning, stopEverything } from "../install/move-to-liver.mjs";
+import { waitForIdle, withStopped } from "../install/move-to-projects.mjs";
+import { launchAuthorization } from "../web-panel/auth.mjs";
+import { openPanel } from "../web-panel/open.mjs";
+import { startServer } from "../web-panel/server.mjs";
+
+const DEAD = 2 ** 30;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function sandbox() {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "move-progress-")));
+  const env = {
+    AGENT_CONSOLE_HOME: join(root, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"),
+    AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root, HOME: root,
+  };
+  mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime"), { recursive: true });
+  // Порт панели — для метки переезда; сама метка — в своей временной папке, не в общей.
+  writeFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), JSON.stringify({ port: 40000 + Math.floor(Math.random() * 20000), secret: "s" }));
+  const marks = join(root, "marks");
+  mkdirSync(marks);
+  return { root, env, marks, port: JSON.parse(readFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), "utf8")).port, done: () => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
+}
+async function withSandbox(fn) { const s = sandbox(); try { await fn(s); } finally { s.done(); } }
+
+/** Снимок службы: живая (pid — этот процесс), свежий пульс. agents — [{name, state, pid}]. */
+function publish(env, agents) {
+  writeFileSync(statusPath(env), JSON.stringify({
+    version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(),
+    agents: agents.map((a) => ({ key: `claude:${a.name}`, kind: "claude", name: a.name, state: a.state, pid: a.pid ?? null, chats: a.chats ?? null })),
+  }));
+}
+
+/** Подменная служба: забирает команды из каталога и решает, что с ними делать. */
+function fakeService(env, onCommand) {
+  const timer = setInterval(() => {
+    const dir = commandsDir(env);
+    for (const name of existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".json")) : []) {
+      let command;
+      try { command = JSON.parse(readFileSync(join(dir, name), "utf8")); rmSync(join(dir, name)); } catch { continue; }
+      const answer = onCommand(command);
+      if (answer) {
+        mkdirSync(resultsDir(env), { recursive: true });
+        writeFileSync(join(resultsDir(env), `${command.id}.json`), JSON.stringify({ id: command.id, ...answer, at: new Date().toISOString() }));
+      }
+    }
+  }, 50);
+  return { stop: () => clearInterval(timer) };
+}
+
+/** Заглушки агентов — настоящие процессы, которые живут, пока их не снимут. */
+function fakeAgents(names) {
+  return names.map((name) => ({ name, child: spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true }) }));
+}
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+async function gone(pid) { for (let i = 0; i < 50 && alive(pid); i++) await sleep(100); return !alive(pid); }
+
+test("ход переезда для страницы: шаги, «идёт» — только у живого процесса; занятые — посреди хода", () => withSandbox(({ env }) => {
+  assert.equal(moveActive(env), false);
+  writeMoveProgress(env, { step: "waiting", names: "Разработчик" });
+  assert.equal(moveActive(env), true);
+  for (const step of ["stopping", "moving", "starting", "restoring"]) { writeMoveProgress(env, { step }); assert.equal(moveActive(env), true, step); }
+  for (const step of ["done", "failed"]) { writeMoveProgress(env, { step }); assert.equal(moveActive(env), false, step); }
+  writeMoveProgress(env, { step: "stopping" }, { pid: DEAD });
+  assert.equal(moveActive(env), false, "процесса переезда нет (убит, пропало питание)");
+  assert.throws(() => writeMoveProgress(env, { step: "что-то" }), /неизвестный шаг/);
+  assert.deepEqual(busyAgents({ running: true, agents: [
+    { key: "claude:a", name: "a", state: "working" }, { key: "claude:b", name: "b", state: "idle" },
+    { key: "claude:c", name: "c", state: "idle", chats: [{ key: "dm-1", state: "working" }] }, { key: "claude:d", name: "d", state: "permission-wait" },
+  ] }).map((a) => a.name), ["a", "c", "d"]);
+  assert.deepEqual(busyAgents({ running: false, agents: [{ key: "claude:a", name: "a", state: "working" }] }), [], "служба не работает — занятых не видно");
+}));
+
+test("одна метка переезда «move»: ensureSupervisor, open.mjs и служба Linux и macOS не поднимают ничего; «stop» и чужой процесс не держат", () => withSandbox(async ({ env, marks, port }) => {
+  const hold = (e) => moveHold(e, { dir: marks });
+  assert.equal(hold(env), null);
+  writeStopMark(port, "stop", { dir: marks });
+  assert.equal(hold(env), null, "«Остановить» — не переезд: службу поднимать можно");
+  writeStopMark(port, "move", { dir: marks });
+  assert.equal(hold(env)?.reason, "move");
+  let spawned = 0;
+  const spawnImpl = () => { spawned++; throw new Error("не должен запускаться"); };
+  assert.equal(await ensureSupervisor({ env, status: { running: false }, spawnImpl, platform: "linux", hold }), "held");
+  assert.equal(await ensureSupervisor({ env, status: { running: false }, spawnImpl, platform: "win32", hold }), "held");
+  assert.equal(spawned, 0);
+  let servers = 0;
+  await assert.rejects(openPanel({ env, settings: { port, secret: "s" }, stopMarkDir: marks, fetchImpl: async () => { throw new Error("нет"); }, startServer: () => { servers++; }, openBrowser: false }), /переезд|being moved/);
+  assert.equal(servers, 0, "сервер не поднят");
+  const logs = [];
+  await runService({ env, platform: "linux", log: (line) => logs.push(line), hold });
+  assert.match(logs.join("\n"), /переезд/, "служба вышла, ничего не подняв");
+  writeStopMark(port, "move", { dir: marks, pid: DEAD });
+  assert.equal(hold(env), null, "процесса переезда нет (убит, пропало питание)");
+  writeStopMark(port, "move", { dir: marks });
+  // Переезд снял метку перед подъёмом — запуск снова идёт обычным путём.
+  clearStopMark(port, { dir: marks, reason: "move" });
+  await assert.rejects(ensureSupervisor({ env, status: { running: false }, spawnImpl, platform: "linux", hold }), /не должен/);
+  assert.equal(spawned, 1);
+}));
+
+test("агенты посреди хода, служба не ответила: переезд называет, кто не остановился, ход «5 из 7 — ждём …» виден", () => withSandbox(async ({ env }) => {
+  const names = ["Один", "Два", "Три", "Четыре", "Пять", "Разработчик", "Тестировщик"];
+  const agents = fakeAgents(names);
+  try {
+    publish(env, agents.map((a, i) => ({ name: a.name, pid: a.child.pid, state: i >= 5 ? "working" : "idle" })));
+    // Служба гасит свободных, а занятых и ответ — нет (как 27.12.2026).
+    const service = fakeService(env, (command) => {
+      if (command.action === "quit") for (const a of agents.slice(0, 5)) a.child.kill();
+      return null;
+    });
+    const steps = [];
+    const saved = {};
+    try {
+      await assert.rejects(stopEverything(env, () => {}, saved, { stopPanel: false, quitWaitMs: 2500, stepMs: 100, progress: (p) => steps.push(p) }), (error) => {
+        assert.ok(error instanceof MoveError);
+        assert.equal(error.code, "quit-no-answer");
+        assert.equal(error.params.names, "Разработчик, Тестировщик");
+        assert.match(error.message, /не ответила на остановку за 3 с; не остановились: Разработчик, Тестировщик/);
+        return true;
+      });
+    } finally { service.stop(); }
+    assert.ok(steps.some((p) => p.done === 5 && p.total === 7 && p.waiting.join() === "Разработчик,Тестировщик"), JSON.stringify(steps.at(-1)));
+    assert.deepEqual(saved.before.map((a) => [a.name, a.state]), names.map((n, i) => [n, i >= 5 ? "working" : "idle"]), "снимок до остановки сохранён — по нему поднимутся");
+  } finally { for (const a of agents) a.child.kill(); }
+}));
+
+test("служба ответила, но остановила не всех — причина её словами и кто работает", () => withSandbox(async ({ env }) => {
+  const agents = fakeAgents(["Один", "Разработчик"]);
+  try {
+    publish(env, agents.map((a) => ({ name: a.name, pid: a.child.pid, state: "idle" })));
+    const service = fakeService(env, (command) => {
+      if (command.action !== "quit") return null;
+      agents[0].child.kill();
+      return { ok: false, message: "Остановил не всех. Остановлены: Один. Не остановились: Разработчик (процесс 1 не завершился)" };
+    });
+    try {
+      await assert.rejects(stopEverything(env, () => {}, {}, { stopPanel: false, quitWaitMs: 5000, stepMs: 50 }), (error) => error.code === "quit-partial" && error.params.names === "Разработчик" && /Не остановились: Разработчик/.test(error.params.message));
+    } finally { service.stop(); }
+  } finally { for (const a of agents) a.child.kill(); }
+}));
+
+test("служба ответила и вышла — остановка удалась, снимок до неё сохранён", () => withSandbox(async ({ env }) => {
+  const agents = fakeAgents(["Один"]);
+  try {
+    publish(env, [{ name: "Один", pid: agents[0].child.pid, state: "idle" }, { name: "Спящий", state: "sleeping" }]);
+    const service = fakeService(env, (command) => {
+      if (command.action !== "quit") return null;
+      agents[0].child.kill();
+      setTimeout(() => rmSync(statusPath(env), { force: true }), 200);   // служба вышла — снимка нет
+      return { ok: true, message: "Агенты остановлены, служба останавливается. Остановил 1." };
+    });
+    const saved = {};
+    try { await stopEverything(env, () => {}, saved, { stopPanel: false, quitWaitMs: 5000, stepMs: 50, settleMs: 0 }); } finally { service.stop(); }
+    assert.ok(await gone(agents[0].child.pid));
+    assert.deepEqual(saved.before.map((a) => [a.name, Boolean(a.pid)]), [["Один", true], ["Спящий", false]]);
+  } finally { for (const a of agents) a.child.kill(); }
+}));
+
+test("после переезда работавшие снова работают, спавшие — спят: служба получает start только для тех, кто работал", () => withSandbox(async ({ env }) => {
+  const before = [
+    { key: "claude:worker", name: "worker", pid: 101, state: "working" }, { key: "claude:idle", name: "idle", pid: 102, state: "idle" },
+    { key: "claude:sleeper", name: "sleeper", pid: null, state: "sleeping" }, { key: "claude:back", name: "back", pid: 104, state: "idle" },
+  ];
+  // Служба поднялась после переезда: работавшие лежат спящими, back уже поднялся сам.
+  publish(env, [{ name: "worker", state: "sleeping" }, { name: "idle", state: "closed" }, { name: "sleeper", state: "sleeping" }, { name: "back", state: "idle", pid: process.pid }]);
+  const started = [];
+  const service = fakeService(env, (command) => { started.push(command.target); return { ok: command.target !== "claude:idle", message: command.target === "claude:idle" ? "нет токена" : "запускаю" }; });
+  const logs = [];
+  try {
+    const result = await restoreRunning(env, before, (line) => logs.push(line), { waitMs: 2000, stepMs: 50, resultMs: 3000 });
+    assert.deepEqual(started.sort(), ["claude:idle", "claude:worker"]);
+    assert.deepEqual(result, { started: ["worker"], failed: ["idle (нет токена)"] });
+    assert.match(logs.join("\n"), /не поднялись: idle \(нет токена\)/, "кто не поднялся и почему — в журнале");
+  } finally { service.stop(); }
+}));
+
+test("неудачный переезд: решения службы и метки секретарей — как до остановки, служба поднята, работавшие запущены; шаги видны по порядку", () => withSandbox(async ({ env }) => {
+  const decisions = `${JSON.stringify({ version: 1, wanted: ["claude:a", "claude:b"], sleeping: ["claude:b"], sleepEnabled: true })}\n`;
+  writeFileSync(join(env.AGENT_CONSOLE_HOME, "service.json"), decisions);
+  for (const name of ["sec-on", "sec-off"]) mkdirSync(join(env.AGENT_CONSOLE_SECRETARY_HOME, name), { recursive: true });
+  writeFileSync(join(env.AGENT_CONSOLE_SECRETARY_HOME, "sec-off", "operator-stop.json"), "{}");
+  const steps = [];
+  const calls = [];
+  // Остановка как настоящая: сохраняет решения, служба меняет их по ходу, потом сбой.
+  const stop = async (e, log, saved, options) => {
+    saved.decisions = readFileSync(join(e.AGENT_CONSOLE_HOME, "service.json"));
+    saved.stoppedSecretaries = ["sec-off"];
+    saved.before = [{ key: "claude:a", name: "a", pid: 1, state: "working" }];
+    writeFileSync(join(e.AGENT_CONSOLE_HOME, "service.json"), JSON.stringify({ wanted: ["claude:a", "claude:b"], sleeping: ["claude:a", "claude:b"] }));
+    writeFileSync(join(e.AGENT_CONSOLE_SECRETARY_HOME, "sec-on", "operator-stop.json"), "{}");
+    assert.equal(options.stopPanel, false, "веб-панель работает, пока останавливаются агенты: страница показывает ход");
+    options.progress({ done: 5, total: 7, waiting: ["Разработчик"] });
+    throw new MoveError("quit-no-answer", { seconds: 120, names: "Разработчик" }, "служба не ответила");
+  };
+  const options = {
+    env, log: () => {}, progress: (p) => steps.push(p), stop, hold: async () => { calls.push("hold"); return () => calls.push("release"); },
+    stopPanel: async () => calls.push("panel-stop"), start: async () => calls.push("start"), raise: async (_e, before) => calls.push(`raise:${before.map((a) => a.name)}`),
+  };
+  await assert.rejects(withStopped(() => calls.push("action"), options), /не ответила/);
+  assert.equal(readFileSync(join(env.AGENT_CONSOLE_HOME, "service.json"), "utf8"), decisions, "решения службы — как до остановки");
+  assert.ok(!existsSync(join(env.AGENT_CONSOLE_SECRETARY_HOME, "sec-on", "operator-stop.json")), "работавший секретарь не остался «остановлен»");
+  assert.ok(existsSync(join(env.AGENT_CONSOLE_SECRETARY_HOME, "sec-off", "operator-stop.json")), "остановленный владельцем — остался");
+  assert.deepEqual(calls, ["hold", "release", "start", "raise:a"], "метка переезда — до остановки и снята до подъёма; папки не тронуты, служба поднята, работавшие запущены");
+  assert.deepEqual(steps.map((p) => p.step), ["stopping", "stopping", "starting", "restoring"]);
+  assert.deepEqual(steps[1], { step: "stopping", done: 5, total: 7, waiting: "Разработчик" });
+
+  // Удача: веб-панель гасится только перед папками, и те же шаги до конца.
+  steps.length = 0; calls.length = 0;
+  options.stop = async (_e, _log, saved) => { saved.before = []; };
+  assert.equal(await withStopped(() => { calls.push("action"); return "ок"; }, options), "ок");
+  assert.deepEqual(calls, ["hold", "panel-stop", "action", "release", "start", "raise:"]);
+  assert.deepEqual(steps.map((p) => p.step), ["stopping", "moving", "starting", "restoring"]);
+}));
+
+test("«подождать, пока закончат»: дождался — дальше; не дождался — переезд не начат, названо кто", () => withSandbox(async ({ env }) => {
+  let polls = 0;
+  const steps = [];
+  const busyFor = (n) => () => { polls++; publish(env, [{ name: "Разработчик", state: polls <= n ? "working" : "idle", pid: process.pid }, { name: "Тихий", state: "idle", pid: process.pid }]); };
+  const tick = busyFor(2);
+  tick();
+  const timer = setInterval(tick, 20);
+  try { await waitForIdle(env, { minutes: 15, stepMs: 30, progress: (p) => steps.push(p) }); } finally { clearInterval(timer); }
+  assert.ok(steps.length >= 1 && steps.every((p) => p.step === "waiting" && p.names === "Разработчик" && p.until), JSON.stringify(steps));
+  publish(env, [{ name: "Разработчик", state: "working", pid: process.pid }]);
+  let clock = 0;
+  await assert.rejects(waitForIdle(env, { minutes: 1, stepMs: 1, now: () => (clock += 20_000) }), (error) => error.code === "busy-timeout" && error.params.names === "Разработчик" && error.params.minutes === 1);
+}));
+
+/** Профиль с данными в папке Liver (прежняя раскладка) и сервер панели на нём. */
+async function withPanel(fn) {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "move-progress-panel-")));
+  const env = { USERPROFILE: home, HOME: home };
+  const data = join(home, "Desktop", "Liver", "data");
+  mkdirSync(join(data, "panel", "runtime"), { recursive: true });
+  mkdirSync(join(data, "agents", "claude", "bot"), { recursive: true });
+  writeFileSync(join(data, "liver-data.json"), JSON.stringify({ version: 1 }));
+  mkdirSync(join(home, "work"), { recursive: true });
+  saveConfig({ version: 1, projects: [{ id: "one", name: "one", workDir: join(home, "work") }], agents: [{ id: "bot", engine: "claude", project: "one" }] }, configPath(env));
+  const launches = [];
+  const secret = "s".repeat(43);
+  const marks = join(home, "marks");
+  mkdirSync(marks);
+  const { server, port } = await startServer({ env, port: 0, secret, stopMarkDir: marks, startProjectsMove: (options) => launches.push(options), startSupervisor: async () => "held" });
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const { url } = await (await fetch(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } })).json();
+    const enter = await fetch(url, { redirect: "manual" });
+    const headers = { Cookie: enter.headers.get("set-cookie").split(";")[0], "X-CSRF-Token": enter.headers.get("location").split("#k=")[1], Origin: base, "Content-Type": "application/json" };
+    const call = async (method, path, body) => { const r = await fetch(`${base}${path}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }); return [r.status, await r.json()]; };
+    await fn({ env, data, call, launches, marks });
+  } finally {
+    server.close(); server.closeAllConnections?.();
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+test("страница «Место»: занятые видны до начала, «подождать» передаёт минуты, ход и причина неудачи — кодом", () => withPanel(async ({ env, data, call, launches, marks }) => {
+  publish(env, [{ name: "Разработчик", state: "working", pid: process.pid }, { name: "Тихий", state: "idle", pid: process.pid }]);
+  let [, view] = await call("GET", "/api/layout");
+  assert.deepEqual(view.busy, [{ key: "claude:Разработчик", name: "Разработчик" }]);
+  assert.equal(view.moving, false);
+  assert.equal((await call("POST", "/api/layout", { wait: 99 }))[0], 400, "больше часа ждать нельзя");
+  assert.equal((await call("POST", "/api/layout", { wait: 15 }))[0], 200);
+  assert.deepEqual(launches, [{ waitMinutes: 15 }]);
+  [, view] = await call("GET", "/api/layout");
+  assert.equal(view.moving, true, "сразу после кнопки — «идёт», ещё до первой записи хода");
+  writeMoveProgress(env, { step: "stopping", done: 5, total: 7, waiting: "Разработчик" });
+  [, view] = await call("GET", "/api/layout");
+  assert.deepEqual([view.moving, view.progress.step, view.progress.done, view.progress.waiting, view.busy], [true, "stopping", 5, "Разработчик", []]);
+  // Служба остановлена переездом (метка «move»): шапка — не «не работает», кнопки «Запустить» нет.
+  writeFileSync(join(data, "panel", "web-panel.json"), JSON.stringify({ port: 45678, secret: "s".repeat(43) }));
+  writeStopMark(45678, "move", { dir: marks });
+  rmSync(statusPath(env));
+  const [, status] = await call("GET", "/api/status");
+  assert.deepEqual([status.supervisor.running, status.supervisor.moving, status.supervisor.reason], [false, true, "moving"]);
+  assert.match(status.supervisor.message, /переезд|move/);
+  assert.equal((await call("POST", "/api/supervisor/start"))[0], 409, "запустить службу посреди переезда нельзя");
+  // Неудача: код и подробности — страница скажет простыми словами.
+  writeMoveProgress(env, { step: "failed", code: "quit-no-answer" });
+  writeFileSync(join(data, "panel", "projects-move.json"), JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), ok: false, code: "quit-no-answer", params: { seconds: 120, names: "Разработчик" }, error: "служба не ответила" }));
+  [, view] = await call("GET", "/api/layout");
+  assert.deepEqual([view.moving, view.failure], [false, { code: "quit-no-answer", params: { seconds: 120, names: "Разработчик" }, error: "служба не ответила" }]);
+  assert.ok(existsSync(moveProgressPath(env)) && readMoveProgress(env).step === "failed");
+  assert.ok(dirname(moveProgressPath(env)).endsWith("panel"));
+}));

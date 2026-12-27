@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
       // Снимок окна: {i} в имени файла — номер страницы (несколько страниц — несколько снимков).
       if (job.capture) fs.writeFileSync(String(job.capture).replace("{i}", String(index)), (await win.webContents.capturePage()).toPNG());
       const inPage = await win.webContents.executeJavaScript("window.__e2e.slice()");
-      const text = await win.webContents.executeJavaScript("((document.querySelector('main') || {}).innerText || '').trim() || document.body.innerText", true).then((x) => String(x).slice(0, 400));
+      const text = await win.webContents.executeJavaScript("((document.querySelector('main') || {}).innerText || '').trim() || document.body.innerText", true).then((x) => String(x).slice(0, job.textMax ?? 400));
       const dock = await win.webContents.executeJavaScript("(() => { const d = document.querySelector('.term-dock'); return d && !d.hidden ? d.innerText : ''; })()");
       const title = await win.webContents.executeJavaScript("document.title");
       pages.push({ route, errors: [...errors, ...inPage], text, dock: String(dock).slice(0, 2000), title: String(title) });

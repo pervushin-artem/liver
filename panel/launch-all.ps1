@@ -65,6 +65,12 @@ if (-not $Once) {
     try { $panelMutexOwned = $script:panelMutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $panelMutexOwned = $true }
 }
+# Переезд каталогов агентов остановил службу нарочно и поднимет её сам: супервизор, которого
+# запустили посреди переезда (ярлык, окно Liver), выходит, ничего не поднимая.
+if ($panelMutexOwned -and $script:headless -and (Get-MoveHold)) {
+    try { $script:panelMutex.ReleaseMutex() } catch { }
+    exit 0
+}
 # Второй супервизор без окна выходит молча: ярлык, нажатый повторно, должен
 # просто открыть браузер, а не повиснуть невидимым окном с вопросом.
 if (-not $panelMutexOwned -and $script:headless) { exit 0 }
@@ -187,7 +193,9 @@ function Get-ProcessSnapshot {
     }
 
     $byId = @{}
-    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
+    # С пределом: зависший WMI (бывает при нехватке памяти) иначе держал бы весь цикл
+    # супервизора — и ответы на команды, и пульс.
+    Get-CimInstance Win32_Process -OperationTimeoutSec 20 -ErrorAction SilentlyContinue | ForEach-Object {
         $byId[[int]$_.ProcessId] = $_
     }
     $script:processSnapshot = [pscustomobject]@{
@@ -632,6 +640,7 @@ function Get-AgentTranscriptPath([string]$Dir) {
 . (Join-Path $PSScriptRoot 'agent-panel-timers.ps1')
 . (Join-Path $PSScriptRoot 'agent-model-server.ps1')
 . (Join-Path $PSScriptRoot 'secretary-watch.ps1')
+. (Join-Path $PSScriptRoot 'agent-quit.ps1')
 $script:activityCache = @{}
 $script:wakeState = @{}
 $wakeMaxAttempts = 3
@@ -1836,7 +1845,10 @@ function Start-AgentFromRow($Row) {
 # («сессия на чат») в этом режиме доделывают принятые ходы и уходят сами; добивать
 # их по таймауту нельзя. Так же служба Linux и macOS (console-core/service). Остановка
 # оператором (клавиша) — без -Drain: ход прерывается, история сохраняется, вкладка закрывается.
-function Stop-AgentFromRow($Row, [switch]$Drain) {
+# -NoWait — только попросить: агенту Codex отдаётся stop.request, а ждёт его и снимает
+# вызывающий (Stop-AgentRowsBounded, ответ 'pending'). -Kill — без вежливой просьбы:
+# дерево процессов сразу (Codex, не вышедший за отведённое время).
+function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) {
     if (-not $Row.ProcessId) { return }
 
     # У каталога может оказаться несколько сессий (см. Get-ClaudeAgentInfo).
@@ -1865,13 +1877,17 @@ function Stop-AgentFromRow($Row, [switch]$Drain) {
     # завершение node.exe посередине tool-call оставляет вызов без результата и
     # после resume даёт "Custom tool call output is missing". Просим мост
     # прервать активный turn, сохранить историю и закрыть вкладку штатно.
-    if ((Get-RowEngine $Row).harness -eq 'codex') {
+    if ((Get-RowEngine $Row).harness -eq 'codex' -and $Kill) {
+        Remove-Item -LiteralPath (Join-Path ([string]$Row.Dir) 'state\stop.request') -Force -ErrorAction SilentlyContinue
+    }
+    elseif ((Get-RowEngine $Row).harness -eq 'codex') {
         $stopRequest = Join-Path ([string]$Row.Dir) 'state\stop.request'
         # Атомарно (временный файл + переименование): мост читает режим по событию
         # появления файла и не должен увидеть его пустым.
         $mode = $(if ($Drain) { 'drain' } else { 'interrupt' })
         Write-Utf8NoBomAtomic $stopRequest ('{0} {1}' -f $mode, [DateTimeOffset]::Now.ToString('O'))
         if ($Drain) { return }
+        if ($NoWait) { return 'pending' }
         $deadline = (Get-Date).AddSeconds(25)
         do {
             Start-Sleep -Milliseconds 100
@@ -2273,13 +2289,18 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
         'stop-all' {
             $alive = @($Rows | Where-Object { Test-RowAlive $_ })
             if ($alive.Count -eq 0) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stop_all_none')) }
-            $errors = @()
-            foreach ($row in $alive) {
-                try { Set-SecretaryOperatorIntent $row $true; Stop-AgentFromRow $row } catch { $errors += ('{0}: {1}' -f $row.Бот, $_.Exception.Message) }
+            # Все сразу и с общим пределом (panel/agent-quit.ps1): занятый агент не держит ни
+            # остальных, ни ответ на команду. Пока ждём, пульс идёт — служба не «зависла».
+            $result = Stop-AgentRowsBounded $alive -OnProgress {
+                param($Done, $Total, $Waiting)
+                if (((Get-Date) - $script:lastPublishAt).TotalSeconds -lt 2) { return }
+                $who = $(if (@($Waiting).Count) { @($Waiting)[0] } else { '' })
+                Publish-PanelStatus $script:latestRows (Get-PanelText 'ps.notice.stopping_all' @{ done = $Done; total = $Total; name = $who })
             }
+            $message = Format-StopRowsResult $result
+            if (@($result.Failed).Count -gt 0) { return (New-PanelActionResult $false $message) }
             $tail = $(if ($script:sleepEnabled) { ' ' + (Get-PanelText 'ps.action.stop_all_sleep_tail') } else { '' })
-            if ($errors.Count -gt 0) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.stop_all_partial' @{ errors = ($errors -join '; ') })) }
-            return (New-PanelActionResult $true ((Get-PanelText 'ps.action.stop_all_done' @{ count = $alive.Count }) + $tail) 1500)
+            return (New-PanelActionResult $true ($message + $tail) 1500)
         }
         'sleep' {
             $enable = $(if ($Value -eq 'on') { $true } elseif ($Value -eq 'off') { $false } else { -not $script:sleepEnabled })

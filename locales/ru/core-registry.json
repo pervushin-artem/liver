@@ -89,7 +89,7 @@
   "registry.service.starting": "{name} запускается",
   "registry.service.stopped": "{name} остановлен",
   "registry.service.stopped_all": "все агенты остановлены",
-  "registry.service.stop_failed": "не остановлены: {names}",
+  "registry.service.stop_failed": "остановлены: {stopped}; не остановились: {names}",
   "registry.service.no_agent": "нет такого агента: {name}",
   "registry.service.no_chat": "нет такого чата: {chat}",
   "registry.service.chat_done": "команда передана чату {chat}",
@@ -165,5 +165,6 @@
   "registry.engine.handover.task": "Восстанови контекст: при необходимости открой историю чата и файлы проекта. Затем коротко напиши владельцу в личку, что ты на связи на новом движке и на чём вы остановились.",
   "registry.engine.handover.chat": "Личка владельца в Telegram — chat_id {chat}: отвечай туда инструментом ответа Telegram.",
   "registry.model.bad_local": "неверное имя локальной модели {model}",
-  "registry.provision.local_disabled": "локальные модели выключены: агента на модели этого компьютера можно завести, когда включён сервер моделей"
+  "registry.provision.local_disabled": "локальные модели выключены: агента на модели этого компьютера можно завести, когда включён сервер моделей",
+  "registry.service.stop_timeout": "не остановился за {seconds} с"
 }

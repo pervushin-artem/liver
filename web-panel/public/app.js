@@ -310,7 +310,7 @@ function renderSupervisorInfo() {
   if (!sup || sup.running) { el.replaceChildren(); el.hidden = true; return; }
   el.hidden = false;
   el.replaceChildren(h("span", { class: "lbl" }, t("sup.label")),
-    sup.starting ? h("span", { class: "dim" }, t("sup.going_up")) : h("span", { class: "bad" }, t("sup.down")));
+    sup.starting ? h("span", { class: "dim" }, t("sup.going_up")) : sup.moving ? h("span", { class: "dim" }, t("sup.moving")) : h("span", { class: "bad" }, t("sup.down")));
 }
 
 function navigate(path) { location.hash = `#${path}`; }
@@ -851,6 +851,8 @@ function supervisorCallout() {
   const sup = fleet?.supervisor;
   if (!sup || sup.running) return null;
   if (sup.starting) return h("section", { class: "callout supervisor", role: "status" }, h("strong", {}, t("sup.going_up_title")), h("span", {}, sup.message));
+  // Службу остановил переезд каталогов агентов и поднимет сам — кнопка «Запустить» не нужна.
+  if (sup.moving) return h("section", { class: "callout supervisor", role: "status" }, h("strong", {}, t("sup.moving_title")), h("span", {}, sup.message));
   return h("section", { class: "callout danger supervisor" },
     h("strong", {}, t("sup.callout_title")),
     h("span", {}, t("sup.callout_text")),
@@ -2759,7 +2761,7 @@ async function viewSettings() {
   cards.push(h("div", { class: "card" }, h("h2", {}, t("settings.service.title")),
     h("p", {}, !sup ? t("sup.down") : sup.running
       ? `${sup.mode === "console" ? t("sup.mode_console") : t("sup.mode_background")}${sup.startedAt ? ` · ${t("common.since", { time: clock(sup.startedAt) })}` : ""}`
-      : sup.starting ? t("sup.going_up_title") : t("sup.callout_text"))));
+      : sup.starting ? t("sup.going_up_title") : sup.moving ? sup.message : t("sup.callout_text"))));
   return cards;
 }
 
@@ -2789,26 +2791,92 @@ function bytesText(n) {
   return `${value >= 100 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
 }
 
-// Каталоги агентов по проектам: у прежних установок они лежат по движкам. Сервер панели на
-// время переезда останавливается; страница ждёт его и перечитывается.
+// Каталоги агентов по проектам: у прежних установок они лежат по движкам. Кто посреди хода,
+// видно до начала: переезд ждёт их (до LAYOUT_WAIT_MINUTES) или прерывает сразу — с
+// предупреждением. Во время переезда — его шаги из projects-move.progress.json; сервер панели
+// останавливается только на перекладку папок, страница ждёт его и перечитывается. Неудача —
+// простыми словами по коду (disk.layout.fail.<код>), а не текстом журнала.
+const LAYOUT_WAIT_MINUTES = 15;
+const LAYOUT_FAILURES = ["busy-timeout", "quit-no-answer", "quit-partial", "service-stayed", "service-unknown", "folder-busy", "agents-alive"];
+
+function layoutStepText(progress) {
+  const p = progress ?? {};
+  if (p.step === "waiting") return t("disk.layout.step.waiting", { names: p.names || "—", time: p.until ? clock(p.until) : "—" });
+  if (p.step === "stopping") {
+    if (!p.total) return t("disk.layout.step.stopping_start");
+    return p.waiting ? t("disk.layout.step.stopping_wait", { done: p.done, total: p.total, names: p.waiting }) : t("disk.layout.step.stopping", { done: p.done, total: p.total });
+  }
+  if (["moving", "starting", "restoring", "done", "failed"].includes(p.step)) return t(`disk.layout.step.${p.step}`);
+  return t("disk.layout.step.launching");
+}
+
+function layoutFailureText(failure) {
+  if (!LAYOUT_FAILURES.includes(failure.code)) return t("disk.layout.failed", { error: failure.error });
+  const params = Object.fromEntries(Object.entries(failure.params ?? {}).map(([k, v]) => [k, v === "" ? t("disk.layout.nobody") : v]));
+  return t(`disk.layout.fail.${failure.code}`, { names: t("disk.layout.nobody"), ...params });
+}
+
+let layoutFollow = null;
 function layoutCard(layout) {
   if (!layout.available) return null;
-  const error = h("p", { class: "callout danger", hidden: !layout.error }, layout.error ? t("disk.layout.failed", { error: layout.error }) : "");
-  const go = h("button", { type: "button", class: "primary", disabled: layout.moving }, t(layout.moving ? "disk.layout.running" : "disk.layout.go"));
-  go.addEventListener("click", async () => {
-    if (!confirm(t("disk.layout.confirm"))) return;
-    go.disabled = true; go.textContent = t("disk.layout.running"); error.hidden = true;
-    try { await api("POST", "/api/layout", {}); } catch (e) { error.textContent = e.message; error.hidden = false; go.disabled = false; go.textContent = t("disk.layout.go"); return; }
-    const wait = setInterval(async () => {
+  const card = h("div", { class: "card", "data-card": "layout" });
+  let offline = false;
+  const render = (view) => card.replaceChildren(...layoutCardBody(view, start));
+  // Следить за переездом: шаги — по мере записи; сервер вернулся с итогом — перечитать.
+  const follow = (view) => {
+    clearInterval(layoutFollow);
+    let last = view;
+    layoutFollow = setInterval(async () => {
+      if (!card.isConnected) { clearInterval(layoutFollow); return; }
       try {
         const now = await api("GET", "/api/layout");
-        if (now.available && now.moving) return;
-        clearInterval(wait);
+        offline = false;
+        if (now.available && now.moving) { last = now; render(now); return; }
+        clearInterval(layoutFollow);
         location.reload();
-      } catch (e) { if (e.status === 401) { clearInterval(wait); location.reload(); } }
-    }, 3000);
-  });
-  return h("div", { class: "card" }, h("h2", {}, t("disk.layout.title")), h("p", {}, t("disk.layout.text", { count: layout.agents })), error, go);
+      } catch (e) {
+        if (e.status === 401) { clearInterval(layoutFollow); return; }
+        // Сервер панели остановлен на перекладку папок: последний шаг остаётся с пометкой.
+        offline = true;
+        render({ ...last, offline });
+      }
+    }, 2000);
+  };
+  async function start(wait, buttons) {
+    for (const b of buttons) b.disabled = true;
+    try { await api("POST", "/api/layout", { wait }); } catch (e) { toast(e.message, true); for (const b of buttons) b.disabled = false; return; }
+    const view = { ...layout, moving: true, progress: null, failure: null, busy: [] };
+    render(view);
+    follow(view);
+  }
+  render(layout);
+  if (layout.moving) follow(layout);
+  return card;
+}
+
+function layoutCardBody(view, start) {
+  const head = h("h2", {}, t("disk.layout.title"));
+  if (view.moving) {
+    return [head, h("p", { class: "callout", role: "status", "data-layout": "progress" }, h("strong", {}, t("disk.layout.running")), " ", layoutStepText(view.progress)),
+      view.offline ? h("p", { class: "hint" }, t("disk.layout.offline")) : null].filter(Boolean);
+  }
+  const error = view.failure ? h("p", { class: "callout danger", "data-layout": "failure" }, layoutFailureText(view.failure)) : null;
+  const text = h("p", {}, t("disk.layout.text", { count: view.agents }));
+  const busy = view.busy ?? [];
+  if (!busy.length) {
+    const go = h("button", { type: "button", class: "primary", "data-act": "layout-go" }, t("disk.layout.go"));
+    go.addEventListener("click", () => { if (confirm(t("disk.layout.confirm"))) start(0, [go]); });
+    return [head, error, text, h("div", { class: "actions" }, go)].filter(Boolean);
+  }
+  const names = busy.map((a) => a.name).join(", ");
+  const wait = h("button", { type: "button", class: "primary", "data-act": "layout-wait" }, t("disk.layout.wait", { minutes: LAYOUT_WAIT_MINUTES }));
+  const now = h("button", { type: "button", class: "danger", "data-act": "layout-now" }, t("disk.layout.now"));
+  wait.addEventListener("click", () => start(LAYOUT_WAIT_MINUTES, [wait, now]));
+  now.addEventListener("click", () => { if (confirm(t("disk.layout.now_confirm", { names }))) start(0, [wait, now]); });
+  return [head, error, text,
+    h("div", { class: "callout", "data-layout": "busy" }, h("strong", {}, t("disk.layout.busy_title", { count: busy.length })), " ", names),
+    h("p", { class: "hint" }, t("disk.layout.busy_hint", { minutes: LAYOUT_WAIT_MINUTES })),
+    h("div", { class: "actions" }, wait, now)].filter(Boolean);
 }
 
 async function viewDisk(refresh = false) {

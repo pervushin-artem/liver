@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { markSupervisorStarting, readFleetStatus } from "./agent-status.mjs";
 import { TextError } from "./i18n.mjs";
+import { moveHold } from "./panel-stop-mark.mjs";
 import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
@@ -70,11 +71,13 @@ async function startNodeService({ env, spawnImpl }) {
 }
 
 /**
- * "running" — уже работает; "started" — запуск отдан; исключение — запуск не
- * удался (код промежуточного шага не 0). Три исхода различимы.
+ * "running" — уже работает; "started" — запуск отдан; "held" — идёт переезд данных, служба
+ * остановлена им нарочно и не поднимается (метка «move», console-core/panel-stop-mark.mjs);
+ * исключение — запуск не удался (код промежуточного шага не 0). Исходы различимы.
  */
-export async function ensureSupervisor({ env = process.env, spawnImpl = spawn, status = readFleetStatus(env), timeoutMs = 20_000, platform = process.platform } = {}) {
+export async function ensureSupervisor({ env = process.env, spawnImpl = spawn, status = readFleetStatus(env), timeoutMs = 20_000, platform = process.platform, hold = moveHold } = {}) {
   if (status.running) return "running";
+  if (hold(env)) return "held";
   const result = await launchSupervisor({ env, spawnImpl, timeoutMs, platform });
   markSupervisorStarting(env);
   return result;

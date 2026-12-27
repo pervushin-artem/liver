@@ -3,7 +3,10 @@
 // pid переезда). Её читают: сторож программы Liver (desktop/server-watch.mjs) — с меткой он
 // сервер не поднимает; open.mjs — во время переезда сервер не поднимает вовсе (иначе панель и
 // служба встали бы на прежних путях данных), а метку «stop» снимает: запуск значком — решение
-// владельца поднять панель снова.
+// владельца поднять панель снова. Метку «move» уважают и все, кто поднимает службу (moveHold):
+// ensureSupervisor (console-core/supervisor.mjs), супервизор Windows при старте (Get-MoveHold
+// в panel/agent-config.ps1 — тот же файл) и служба Linux и macOS (runService); шапка панели
+// пишет «остановлена на переезд», а не «не работает».
 //
 // Метка лежит не в каталоге консоли: переезд данных переносит сам этот каталог. Ключ — порт
 // панели (он переезд переживает) и имя пользователя; папка — временная папка пользователя
@@ -13,6 +16,8 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+
+import { consoleHome } from "./paths.mjs";
 
 export const STOP_MARK_LIMITS = { stop: 30 * 24 * 3600_000, move: 2 * 3600_000 };
 
@@ -57,4 +62,18 @@ export function clearStopMark(port, { dir, reason = null } = {}) {
     if (mark?.reason !== reason) return;
   }
   rmSync(file, { force: true });
+}
+
+/** Порт панели из её настроек (web-panel/settings.mjs, web-panel.json); настроек нет — null. */
+export function panelPort(env = process.env) {
+  try {
+    const port = JSON.parse(readFileSync(join(consoleHome(env), "web-panel.json"), "utf8").replace(/^\uFEFF/, "")).port;
+    return Number.isInteger(port) && port > 0 ? port : null;
+  } catch { return null; }
+}
+
+/** Идёт переезд данных (метка «move»): службу и сервер панели не поднимать. Метка или null. */
+export function moveHold(env = process.env, { dir, now, isAlive } = {}) {
+  const mark = activeStopMark(panelPort(env), { dir, now, isAlive });
+  return mark?.reason === "move" ? mark : null;
 }

@@ -827,6 +827,23 @@ test("служба целиком: одна на каталог, снимок е
   } finally { rmSync(runDir, { recursive: true, force: true }); }
 }));
 
+test("quit agents отвечает всегда и вовремя: агент, чья очередь занята, не держит ответ — кто остановлен, кто нет и почему", () => withWorld(async (t) => {
+  t.fleet = [t.agent("codex", "cx"), t.agent("claude", "chat")];
+  const service = t.make({ stopLimitMs: 300 });
+  await t.command(service, "start", "codex:cx");
+  // Подъём агента chat повис посреди команды (его очередь занята навсегда).
+  const start = t.processes.start;
+  t.processes.start = (a) => (a.key === "claude:chat" ? new Promise(() => {}) : start(a));
+  enqueueCommand(t.env, { action: "start", target: "claude:chat" }, { now: new Date(t.time) });
+  service.tick();
+  const began = Date.now();
+  const result = await t.command(service, "quit", "", "agents");
+  assert.ok(Date.now() - began < 5000, "ответ — за предел на агента, а не никогда");
+  assert.equal(result.ok, false);
+  assert.match(result.message, /остановлены: codex:cx; не остановились: claude:chat \(не остановился за 1 с\)|stopped: codex:cx; not stopped: claude:chat/);
+  assert.equal(service.pidOf(t.fleet[0]), 0, "свободный остановлен");
+}));
+
 test("имена лаунчеров — латиницей: по имени файла узнаётся процесс", () => {
   for (const file of readdirSync(new URL("../console-core/", import.meta.url)).filter((name) => name.startsWith("launch-"))) assert.match(basename(file), /^[\x21-\x7e]+$/);
 });
