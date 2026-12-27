@@ -1,8 +1,9 @@
-// Подготовка Claude для агентов: то, что открывает кнопка «Подключить» (accounts.mjs).
-// Человек видит одно окно: ставится Claude Code, если его нет, плагин Telegram, если его
-// нет, и открывается вход. Что уже есть, не трогается.
+// Подготовка Claude для агентов. Установка панели — это установлено всё (владелец, 27.12.2026):
+// Claude Code и плагин Telegram ставятся сами — установщиком Windows в конце установки и панелью
+// при запуске, если их нет (prepareClaude, `--prepare`). Кнопка «Подключить» (accounts.mjs) —
+// то же и вход; человек видит одно окно. Что уже есть, не трогается.
 //
-//   node console-core/claude-setup.mjs
+//   node console-core/claude-setup.mjs [--prepare]
 //
 // Claude Code ставит его собственный официальный установщик: раздавать его вместе с Liver
 // нельзя. Плагин — официальный, из каталога Anthropic; ему нужна программа bun.
@@ -34,10 +35,14 @@ export function claudeInstaller(platform = process.platform) {
     : ["/bin/bash", ["-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]];
 }
 
-/** Что сделать. run(программа, аргументы) → код выхода. Возвращает true, если всё готово. */
-export function setupClaude({
-  platform = process.platform, log = console.log, t = panelTranslator(), installed = pluginInstalled, exists = existsSync,
-  run = (program, args, options = {}) => spawnSync(program, args, { stdio: "inherit", cwd: homedir(), ...options }).status ?? 1,
+const defaultRun = (program, args, options = {}) => spawnSync(program, args, { stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
+
+/**
+ * Поставить Claude Code и плагин Telegram, если их нет, — без входа. true — всё стоит.
+ * run(программа, аргументы) → код выхода.
+ */
+export function prepareClaude({
+  platform = process.platform, log = console.log, t = panelTranslator(), installed = pluginInstalled, exists = existsSync, run = defaultRun,
 } = {}) {
   const quiet = { stdio: "ignore" };
   const claude = () => claudeProgram({ platform, home: homedir(), exists });
@@ -56,6 +61,16 @@ export function setupClaude({
     if (!installed()) { log(t("claude.setup.plugin_failed")); return false; }
   }
   if (run("bun", ["--version"], quiet) !== 0) log(t("claude.setup.no_bun"));
+  return true;
+}
+
+/** Что делает кнопка «Подключить»: prepareClaude и вход. Возвращает true, если всё готово. */
+export function setupClaude({
+  platform = process.platform, log = console.log, t = panelTranslator(), installed = pluginInstalled, exists = existsSync, run = defaultRun,
+} = {}) {
+  if (!prepareClaude({ platform, log, t, installed, exists, run })) return false;
+  const quiet = { stdio: "ignore" };
+  const claude = () => claudeProgram({ platform, home: homedir(), exists });
   if (run(claude(), ["auth", "status"], quiet) !== 0 && run(claude(), ["auth", "login"]) !== 0) {
     log(t("claude.setup.login_failed"));
     return false;
@@ -65,5 +80,5 @@ export function setupClaude({
 }
 
 if (isMain(import.meta.url)) {
-  process.exitCode = setupClaude() ? 0 : 1;
+  process.exitCode = (process.argv.includes("--prepare") ? prepareClaude() : setupClaude()) ? 0 : 1;
 }

@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { bundledNode, bundledPath } from "../console-core/platform/bundled.mjs";
-import { claudeInstaller, pluginInstalled, setupClaude } from "../console-core/claude-setup.mjs";
+import { claudeInstaller, pluginInstalled, prepareClaude, setupClaude } from "../console-core/claude-setup.mjs";
 import { nodeCommand } from "../desktop/panel-link.mjs";
 import { electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 import { createWithAdmin } from "../install/install.mjs";
@@ -41,11 +41,11 @@ test("PATH: свой Node первым, git и bun человека главне
 });
 
 test("«Подключить» Claude: ставится только то, чего нет; сбой — словами, вход последним", () => {
-  const make = ({ claude, plugin, signedIn = false, broken = "" }) => {
+  const make = ({ claude, plugin, signedIn = false, broken = "", fn = setupClaude }) => {
     const calls = [];
     const state = { claude, plugin };
     const lines = [];
-    const ok = setupClaude({
+    const ok = fn({
       platform: "linux", t: (key) => key, log: (line) => lines.push(line), exists: () => false, installed: () => state.plugin,
       run: (program, args) => {
         if (program === "/bin/bash") { calls.push("install"); state.claude = broken !== "install"; return 0; }
@@ -60,6 +60,10 @@ test("«Подключить» Claude: ставится только то, че�
   };
   assert.deepEqual(make({ claude: false, plugin: false }), { ok: true, calls: ["install", "plugin marketplace", "plugin install", "auth login"], last: "claude.setup.done" });
   assert.deepEqual(make({ claude: true, plugin: true, signedIn: true }).calls, []);
+  // Установка и запуск панели (--prepare): то же без входа — окно входа не открывается.
+  assert.deepEqual(make({ claude: false, plugin: false, fn: prepareClaude }), { ok: true, calls: ["install", "plugin marketplace", "plugin install"], last: "claude.setup.plugin" });
+  assert.deepEqual(make({ claude: true, plugin: true, fn: prepareClaude }).calls, []);
+  assert.equal(make({ claude: false, plugin: false, broken: "install", fn: prepareClaude }).ok, false);
   assert.deepEqual(make({ claude: false, plugin: false, broken: "install" }), { ok: false, calls: ["install"], last: "claude.setup.install_failed" });
   assert.equal(make({ claude: true, plugin: false, broken: "plugin" }).last, "claude.setup.plugin_failed");
   assert.match(claudeInstaller("win32")[1].at(-1), /https:\/\/claude\.ai\/install\.ps1/);
@@ -141,4 +145,16 @@ test("Linux из git: ограничение AppArmor — команды про�
   assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "0" }) }), null);
   assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({}) }), null, "ядро без этой настройки");
   assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1", "/etc/apparmor.d/liver": apparmorProfile(electron) }) }), null);
+});
+
+test("установка = установлено всё: установщик Windows ставит Claude Code и плагин, панель — при запуске", () => {
+  const iss = read("install/package/windows.iss");
+  assert.match(iss, /claude-setup\.mjs"" --prepare"; WorkingDir: "\{app\}\\app"; StatusMsg: "\{cm:PreparingClaude\}"; Flags: runhidden waituntilterminated/);
+  assert.match(iss, /ru\.PreparingClaude=/);
+  assert.match(iss, /en\.PreparingClaude=/);
+  assert.match(iss, /runtime\\voice-seed\\\*"; DestDir: "\{app\}\\app\\runtime\\voice-seed"; Flags: ignoreversion nocompression/, "распознавание голоса — в установщике, без повторного сжатия");
+  const server = read("web-panel/server.mjs");
+  assert.match(server, /panel\.startVoiceAuto\(\);\n\s*panel\.startClaudePrepare\(\);/, "запуск панели доставляет недостающее");
+  assert.match(server, /if \(claudePrep\) throw new HttpError\(409, tr\("claude\.setup\.preparing"\)\)/, "«Подключить» ждёт фоновую установку");
+  assert.match(read("tools/build-package.mjs"), /prepareSeed\(\{ into: join\(RUNTIME, "voice-seed"\) \}\)/);
 });

@@ -88,8 +88,16 @@ assert.ok(existsSync(join(data, "panel")), "панель пишет данные
 const { hasLegacyData } = await load("console-core/paths.mjs");
 assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !hasLegacyData(), "данные появились в другом месте");
 
-// «Подключить» на машине без Claude: настоящая установка Claude Code и плагина, без входа.
+// Claude Code и плагин — часть установки: на Windows их ставит сам установщик, на macOS и Linux —
+// панель при первом запуске (окно выше). Ждём, пока поставит, а не ставим вторым установщиком рядом.
 const { setupClaude, pluginInstalled } = await load("console-core/claude-setup.mjs");
+const { claudeProgram } = await load("console-core/platform/programs.mjs");
+const claudeWorks = () => spawnSync(claudeProgram({ home: homedir() }), ["--version"], { stdio: "ignore" }).status === 0;
+if (win) assert.ok(claudeWorks() && pluginInstalled(), "установщик не поставил Claude Code и плагин");
+for (let i = 0; i < 72 && !(claudeWorks() && pluginInstalled()); i++) await new Promise((r) => setTimeout(r, 5_000));
+console.log(`Claude Code и плагин после установки и первого запуска: ${claudeWorks() && pluginInstalled() ? "стоят" : "нет"}`);
+
+// «Подключить»: то, что не встало, ставится, затем вход (здесь — без входа).
 const asked = [];
 const ready = setupClaude({
   run: (program, args, options = {}) => {

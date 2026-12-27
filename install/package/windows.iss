@@ -43,6 +43,8 @@ en.Failed=Liver was copied but could not be prepared:%n%n%1
 ru.Failed=Liver скопирован, но подготовить его не удалось:%n%n%1
 en.Open=Open Liver
 ru.Open=Открыть Liver
+en.PreparingClaude=Installing Claude Code and the Telegram plugin…
+ru.PreparingClaude=Устанавливаю Claude Code и плагин Telegram…
 en.Stopping=Liver could not be stopped, so nothing was removed. Open Liver, stop all agents and try again.%n%n%1
 ru.Stopping=Liver не удалось остановить, поэтому ничего не удалено. Откройте Liver, остановите всех агентов и повторите.%n%n%1
 en.DataKept=Your agents, chats and settings are kept in %1. Delete this folder yourself if you no longer need them.
@@ -55,6 +57,9 @@ Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Excludes: "\runtime\voice-seed
 Source: "{#Payload}\app\runtime\voice-seed\*"; DestDir: "{app}\app\runtime\voice-seed"; Flags: ignoreversion nocompression
 
 [Run]
+; Установка — это установлено всё: Claude Code (его официальным установщиком — раздавать его нельзя)
+; и плагин Telegram, без входа. Нет сети — панель доставит сама при запуске (claude-setup.mjs).
+Filename: "{app}\app\runtime\node\node.exe"; Parameters: """{app}\app\console-core\claude-setup.mjs"" --prepare"; WorkingDir: "{app}\app"; StatusMsg: "{cm:PreparingClaude}"; Flags: runhidden waituntilterminated; Check: Prepared
 Filename: "{app}\app\desktop\node_modules\electron\dist\electron.exe"; Parameters: """{app}\app\desktop"""; WorkingDir: "{app}\app\desktop"; Description: "{cm:Open}"; Flags: postinstall nowait skipifsilent; Check: Prepared
 
 [UninstallDelete]

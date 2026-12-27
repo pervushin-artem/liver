@@ -604,6 +604,26 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     voiceJobRun((onProgress) => voice.install({ env, onProgress }));
     return voiceView();
   }
+  // Claude Code и плагин Telegram — тоже часть установки (console-core/claude-setup.mjs --prepare):
+  // нет — ставятся при запуске в фоне, без окон; не вышло (нет сети) — повтор через час.
+  // Пока ставятся, «Подключить» ждёт: два установщика разом в одну папку не пускаем.
+  const CLAUDE_RETRY_MS = 3600_000;
+  let claudePrep = null;
+  let claudeRetry = null;
+  function startClaudePrepare() {
+    clearTimeout(claudeRetry);
+    if (claudePrep) return;
+    const script = fileURLToPath(new URL("../console-core/claude-setup.mjs", import.meta.url));
+    try { claudePrep = spawn(process.execPath, [script, "--prepare"], { env, stdio: "ignore", windowsHide: true }); }
+    catch { claudePrep = null; return; }
+    const done = (code) => {
+      claudePrep = null;
+      if (code !== 0) { claudeRetry = setTimeout(startClaudePrepare, CLAUDE_RETRY_MS); claudeRetry.unref?.(); }
+    };
+    claudePrep.once("error", () => done(1));
+    claudePrep.once("exit", (code) => done(code));
+  }
+
   /** При запуске панели: поставить недостающее; не вышло — повторять, пока не встанет. */
   function startVoiceAuto() {
     clearTimeout(voiceRetry);
@@ -1236,7 +1256,10 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     // Claude — расход из снимка строки состояния, Codex — из app-server.
     ["GET", /^\/api\/accounts$/, async () => accountsView(await accounts.status())],
     ["POST", /^\/api\/accounts\/refresh$/, async () => accountsView(await accounts.status({ force: true }))],
-    ["POST", /^\/api\/accounts\/claude\/login$/, () => accounts.loginClaude()],
+    ["POST", /^\/api\/accounts\/claude\/login$/, () => {
+      if (claudePrep) throw new HttpError(409, tr("claude.setup.preparing"));
+      return accounts.loginClaude();
+    }],
     ["POST", /^\/api\/accounts\/codex\/login$/, () => accounts.loginCodex()],
 
     // Мастер нового агента: токен проверяется у самого Telegram (getMe) — человек сразу
@@ -1487,6 +1510,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     handle,
     startAutoUpdate: () => autoUpdater.start(),
     startVoiceAuto,
+    startClaudePrepare,
     setPort(port) { boundPort = port; },
     issueCode() { const code = token(18); codes.set(code, Date.now() + CODE_TTL_MS); return code; },
   };
@@ -1511,6 +1535,7 @@ if (isMain(import.meta.url)) {
   console.log(`web panel: http://127.0.0.1:${port}`);
   panel.startAutoUpdate();
   panel.startVoiceAuto();
+  panel.startClaudePrepare();
   // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
   // консольную; здесь лишь поднимаем его, если он не запущен.
   try { ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }
