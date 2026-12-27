@@ -34,7 +34,6 @@
 
 import { spawn, execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,9 +42,10 @@ import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { cudaVariant, detectHardware, findProgram, GiB, memoryBudget, parseListDevices, pickBackend } from "./hardware.mjs";
 import { TextError } from "./i18n.mjs";
 import {
-  checkModel, configFile, controlRequest, ENGINE_MARKER, engineLibraryEnv, enginesRoot, ensureModelServer, fileStamp, modelCheckFile, modelServerStatus,
+  BUILTIN_TEMPLATE, checkModel, configFile, controlRequest, ENGINE_MARKER, engineLibraryEnv, enginesRoot, ensureModelServer, EXTERNAL_FIELDS, externalState, fileStamp, modelCheckFile, modelServerStatus,
   modelsRoot, readEngineMarker, readModelServer, stopModelServer, verifyEngine,
 } from "./model-server/index.mjs";
+import { ownModelId, readGgufInfo, safeModelFile, SOURCE_NAMES } from "./model-import.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { windowsPowerShellEnv } from "./winps.mjs";
 
@@ -150,9 +150,26 @@ export function localModelsStatus({ env = process.env, catalog = readCatalog() }
     try { bytes = statSync(path).size; state = bytes === model.size ? "installed" : "wrong_size"; } catch {
       try { bytes = statSync(`${path}.part`).size; state = "partial"; } catch { /* нет */ }
     }
-    return { id: model.id, file: model.file, state, bytes, size: model.size, active: config?.enabled === true && config.model === model.file };
+    return { id: model.id, file: model.file, state, bytes, size: model.size, active: config?.enabled === true && !config.modelPath && config.model === model.file };
   });
-  return { engines, models, config: config ? { enabled: config.enabled === true, engine: config.engine ?? null, fallbackEngine: config.fallbackEngine ?? null, model: config.model ?? null } : null };
+  return {
+    engines, models,
+    config: config ? { enabled: config.enabled === true, engine: config.engine ?? null, fallbackEngine: config.fallbackEngine ?? null, model: config.model ?? null, external: externalView(config, catalog) } : null,
+  };
+}
+
+/**
+ * Внешняя модель в настройке (Ollama, LM Studio) для страницы — без пути: откуда, имя, размер,
+ * модель каталога (по sha) и что с файлом сейчас (present / missing / changed). Нет — null.
+ */
+function externalView(config, catalog) {
+  if (typeof config?.modelPath !== "string" || !isAbsolute(config.modelPath)) return null;
+  const same = config.modelSha256 ? catalog.models.find((m) => m.sha256 === config.modelSha256) ?? null : null;
+  const now = externalState({ modelPath: config.modelPath, modelSize: config.modelSize ?? null, modelMtimeMs: config.modelMtimeMs ?? null, modelSha256: config.modelSha256 ?? null });
+  return {
+    source: config.modelSource ?? null, name: config.modelName ?? null, size: Number.isFinite(config.modelSize) ? config.modelSize : null,
+    catalogId: same?.id ?? null, state: now.state,
+  };
 }
 
 /** Стереть папки движков без отметки (обрыв посередине прошлой установки). .part — оставить. */
@@ -167,58 +184,6 @@ export function cleanPartialEngines({ env = process.env } = {}) {
     }
   } catch { /* папки нет */ }
   return removed;
-}
-
-// --- Ollama и LM Studio ---------------------------------------------------------------------
-//
-// Уже скачанное другими программами — только ПРЕДЛОЖИТЬ (PLAN 1.4): список файлов с размером;
-// совпал размер (и у Ollama — sha256 из имени блоба) с моделью каталога — catalogId. Ничего не
-// копируется и не читается целиком.
-
-function walk(root, { depth = 4, limit = 500, match }) {
-  const found = [];
-  const go = (dir, left) => {
-    if (found.length >= limit) return;
-    let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      if (found.length >= limit) return;
-      const p = join(dir, e.name);
-      if (e.isDirectory()) { if (left > 0) go(p, left - 1); } else if (e.isFile() && match(e.name, p)) found.push(p);
-    }
-  };
-  go(root, depth);
-  return found;
-}
-
-export function findExternalModels({ env = process.env, platform = process.platform, home = null, catalog = readCatalog() } = {}) {
-  const user = home ?? (platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
-  const out = [];
-  const bySize = (size) => catalog.models.find((m) => m.size === size) ?? null;
-  for (const root of [join(user, ".lmstudio", "models"), join(user, ".cache", "lm-studio", "models")]) {
-    for (const path of walk(root, { depth: 4, match: (name) => /\.gguf$/i.test(name) && !/^mmproj/i.test(name) })) {
-      let size = 0;
-      try { size = statSync(path).size; } catch { continue; }
-      const same = bySize(size);
-      out.push({ source: "lmstudio", name: relative(root, path).split(sep).join("/"), path, size, catalogId: same && same.file === path.split(sep).pop() ? same.id : null, verified: false });
-    }
-  }
-  const ollama = String(env.OLLAMA_MODELS ?? "").trim() || join(user, ".ollama", "models");
-  const manifests = join(ollama, "manifests");
-  for (const file of walk(manifests, { depth: 5, match: () => true })) {
-    const manifest = readJson(file, null);
-    const layer = manifest?.layers?.find?.((l) => l?.mediaType === "application/vnd.ollama.image.model");
-    const sha = /^sha256:([0-9a-f]{64})$/.exec(String(layer?.digest ?? ""))?.[1];
-    if (!sha) continue;
-    const blob = join(ollama, "blobs", `sha256-${sha}`);
-    let size = 0;
-    try { size = statSync(blob).size; } catch { continue; }
-    const parts = relative(manifests, file).split(sep);
-    const name = `${parts.slice(1, -1).filter((p) => p !== "library").join("/")}:${parts.at(-1)}`;
-    const same = catalog.models.find((m) => m.sha256 === sha) ?? null;
-    out.push({ source: "ollama", name, path: blob, size, sha256: sha, catalogId: same?.id ?? null, verified: Boolean(same) });
-  }
-  return out;
 }
 
 // --- не спать во время загрузки -------------------------------------------------------------
@@ -379,6 +344,23 @@ async function installEngine({ env, catalog, target, backend, variant = backend,
   }
 }
 
+/**
+ * Движок по очереди бэкендов: первый, что встал. Откат на следующий (CPU) — только когда сам
+ * движок не пошёл здесь (проба), а не при обрыве сети. → {engine, fallbackFrom}
+ */
+async function installEngineChain({ backends, env, catalog, ...rest }) {
+  for (const [i, backend] of backends.entries()) {
+    try {
+      return { engine: await installEngine({ env, catalog, backend, ...rest }), fallbackFrom: i ? backends[i - 1] : null };
+    } catch (error) {
+      const last = i === backends.length - 1;
+      if (last || !(error instanceof InstallError) || !["probe_failed", "no_device"].includes(error.code)) throw error;
+      rmSync(join(enginesRoot(env), engineDirName(catalog.engine.build, backend)), { recursive: true, force: true });
+    }
+  }
+  throw new InstallError("no_build", { target: rest.target });
+}
+
 async function placeEngine({ dir, downloads, archives, catalog, build, target, backend, variant, step, platform, fetchImpl, signal, progress, probe, retries, retryDelayMs, env }) {
   const total = archives.reduce((sum, a) => sum + Number(a[2] ?? 0), 0);
   let before = 0;
@@ -516,8 +498,10 @@ export function writeServerConfig(env, { engine, model, enable, acceleration = n
   if (!enable && current.enabled === true) return false;
   const next = {
     ...current, enabled: enable === true, engine, model: model.file, modelId: model.id, modelSha256: model.sha256, template: model.template,
-    contextSize: Number.isInteger(current.contextSize) ? current.contextSize : model.contextSize,
+    contextSize: Number.isInteger(current.contextSize) && !current.modelPath ? current.contextSize : model.contextSize,
   };
+  // Модель каталога в своей папке — внешняя (Ollama, LM Studio) забывается: окно — снова каталога.
+  for (const field of EXTERNAL_FIELDS) delete next[field];
   // Ускорение CUDA (папка сборки CUDA) поверх этого движка: повторная установка и «Включить» его не снимают.
   if (typeof acceleration === "string" && acceleration) { next.engine = acceleration; next.fallbackEngine = engine; }
   else delete next.fallbackEngine;
@@ -591,20 +575,7 @@ export async function installLocalModel({
   const stopAwake = awake();
   try {
     if (signal?.aborted) throw new InstallError("cancelled");
-    let engine = null;
-    let fallbackFrom = null;
-    for (const [i, backend] of backends.entries()) {
-      try {
-        engine = await installEngine({ env, catalog, target: rec.target, backend, platform, fetchImpl, signal, progress, probe, retries, retryDelayMs });
-        break;
-      } catch (error) {
-        const last = i === backends.length - 1;
-        // Откат на CPU — только когда сам движок не пошёл здесь (проба), а не при обрыве сети.
-        if (last || !(error instanceof InstallError) || !["probe_failed", "no_device"].includes(error.code)) throw error;
-        rmSync(join(root, engineDirName(catalog.engine.build, backend)), { recursive: true, force: true });
-        fallbackFrom = backend;
-      }
-    }
+    const { engine, fallbackFrom } = await installEngineChain({ backends, env, catalog, target: rec.target, platform, fetchImpl, signal, progress, probe, retries, retryDelayMs });
 
     let present = false;
     if (existsSync(modelPath)) {
@@ -661,6 +632,159 @@ export async function installLocalModel({
     if (signal?.aborted || error?.code === "ABORTED") throw new InstallError("cancelled");
     throw error;
   } finally { stopAwake(); }
+}
+
+// --- уже скачанная модель (Ollama, LM Studio) --------------------------------------------------
+//
+// Файл используется на месте: ни копии, ни жёсткой ссылки (через диски её не бывает, а копия —
+// ещё гигабайты). В настройку пишутся путь, размер, время и sha, если он известен; сервер моделей
+// сверяет их перед каждым запуском (checkModel): пропал или подменён — понятная ошибка с выходом
+// «выберите снова или скачайте из каталога». Удалить такую модель в Liver — только забыть её.
+
+/** Окно меньше этого агенту не годится: памятка, роль и инструменты Codex — около 10 тысяч токенов. */
+export const MIN_AGENT_CONTEXT = 16_384;
+export const MAX_OWN_CONTEXT = 32_768;
+/** Байт кэша на токен, когда заголовок их не называет: как у обычной 8B (32 слоя × 8 голов × 128 × 2 × f16). */
+export const UNKNOWN_KV_BYTES = 131_072;
+
+/**
+ * Своя модель: на чём пойдёт и какое окно. Окно — из заголовка (не больше 32 768), уменьшается
+ * вдвое до 16 384, пока файл + кэш окна + 1 ГБ не влезут в память бэкенда (hardware.mjs
+ * memoryBudget, как у каталога). Видеокарта — первой, иначе процессор.
+ * → {backend, contextSize, fits, memoryBytes, budgetBytes, kvBytesPerToken, kvEstimated, tooSmall}
+ */
+export function ownModelPlan(hw, rec, { size, info }) {
+  const choice = pickBackend(hw);
+  const kv = Number.isFinite(info?.kvBytesPerToken) && info.kvBytesPerToken > 0 ? info.kvBytesPerToken : UNKNOWN_KV_BYTES;
+  const declared = Number.isInteger(info?.contextLength) && info.contextLength > 0 ? info.contextLength : MAX_OWN_CONTEXT;
+  const base = { kvBytesPerToken: kv, kvEstimated: kv === UNKNOWN_KV_BYTES && !(info?.kvBytesPerToken > 0), tooSmall: declared < MIN_AGENT_CONTEXT };
+  const need = (ctx) => Number(size) + kv * ctx + OVERHEAD_BYTES;
+  const backends = rec?.backends ?? [];
+  let fallback = null;
+  for (const backend of backends) {
+    const budget = memoryBudget(hw, { ...choice, backend }).bytes;
+    for (let ctx = Math.min(declared, MAX_OWN_CONTEXT); ctx >= MIN_AGENT_CONTEXT; ctx = Math.floor(ctx / 2)) {
+      if (need(ctx) <= budget) return { ...base, backend, contextSize: ctx, fits: true, memoryBytes: need(ctx), budgetBytes: budget };
+    }
+    fallback ??= { ...base, backend, contextSize: MIN_AGENT_CONTEXT, fits: false, memoryBytes: need(MIN_AGENT_CONTEXT), budgetBytes: budget };
+  }
+  return fallback ?? { ...base, backend: null, contextSize: MIN_AGENT_CONTEXT, fits: false, memoryBytes: need(MIN_AGENT_CONTEXT), budgetBytes: 0 };
+}
+
+/**
+ * Использовать уже скачанную модель (найдена findExternalModels, model-import.mjs). Совпала с
+ * каталогом по sha256 (у Ollama — из имени блоба; у LM Studio sha считается здесь, если размер как
+ * у модели каталога) — настройки каталога: шаблон, окно. Иначе своя: шаблон из самого файла,
+ * окно и бэкенд — ownModelPlan. Движок ставится, если его нет (как installLocalModel), файл
+ * модели не копируется. enable — включить сервер моделей (страница зовёт с ним).
+ */
+export async function useExternalModel({
+  env = process.env, catalog = readCatalog(), found, enable = false,
+  hardware = null, detect = detectHardware, platform = process.platform, fetchImpl = fetch, onProgress = () => {}, signal = null,
+  freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer, hash = sha256File,
+  retries = DOWNLOAD_RETRIES, retryDelayMs = 2_000,
+} = {}) {
+  const label = { name: String(found?.name ?? ""), source: SOURCE_NAMES[found?.source] ?? "?" };
+  if (!found?.path || !isAbsolute(found.path) || !SOURCE_NAMES[found.source]) throw new InstallError("external_missing", label);
+  let st;
+  try { st = statSync(found.path); } catch { throw new InstallError("external_missing", label); }
+  if (!st.isFile()) throw new InstallError("external_missing", label);
+  const info = readGgufInfo(found.path);
+  if (!info) throw new InstallError("external_not_gguf", label);
+  const progress = (p) => { try { onProgress(p); } catch { /* показ хода не мешает */ } };
+
+  const hw = hardware ?? await detect();
+  const rec = recommend(hw, catalog);
+  if (!rec.available) throw new InstallError(rec.reason, { target: rec.target });
+
+  // Модель каталога? Ollama — sha из имени блоба (бесплатно, Ollama сверил его при скачивании);
+  // LM Studio — считаем сейчас, раз человек выбрал файл: по нему каталог, и подмену файла потом
+  // заметит сверка перед запуском (сам llama-server читает файл вне песочницы агента).
+  let sha = /^[0-9a-f]{64}$/.test(String(found.sha256 ?? "")) ? found.sha256 : null;
+  if (!sha) {
+    progress({ step: "check", file: label.name, done: 0, total: 1 });
+    sha = await hash(found.path);
+    if (signal?.aborted) throw new InstallError("cancelled");
+  }
+  const model = sha ? catalog.models.find((m) => m.sha256 === sha) ?? null : null;
+
+  let plan;
+  if (model) {
+    const offer = rec.models.find((m) => m.id === model.id);
+    plan = { backend: offer.backend, contextSize: model.contextSize, fits: offer.fits, memoryBytes: offer.memoryBytes, budgetBytes: offer.budgetBytes };
+  } else {
+    plan = ownModelPlan(hw, rec, { size: st.size, info });
+    if (plan.tooSmall) throw new InstallError("external_small_context", { ...label, tokens: info.contextLength });
+  }
+  if (!plan.fits || !plan.backend) throw new InstallError("external_no_fit", { ...label, need: gb(plan.memoryBytes), have: gb(plan.budgetBytes) });
+  const backends = plan.backend === "cpu" ? ["cpu"] : [plan.backend, ...rec.backends.filter((b) => b === "cpu")];
+
+  const root = enginesRoot(env);
+  const engineReady = existsSync(join(root, engineDirName(catalog.engine.build, backends[0]), ENGINE_MARKER));
+  checkSpace([{ dir: root, bytes: engineReady ? 0 : archiveBytes(catalog.engine.targets[rec.target][backends[0]] ?? []) * 2 }], freeBytes);
+  cleanPartialEngines({ env });
+
+  const stopAwake = awake();
+  try {
+    if (signal?.aborted) throw new InstallError("cancelled");
+    const { engine, fallbackFrom } = await installEngineChain({ backends, env, catalog, target: rec.target, platform, fetchImpl, signal, progress, probe, retries, retryDelayMs });
+    const engineName = engineDirName(catalog.engine.build, engine.backend);
+
+    progress({ step: "config", done: 0, total: 1 });
+    const fields = {
+      model: safeModelFile(found.path), modelId: model?.id ?? ownModelId(found), template: model?.template ?? BUILTIN_TEMPLATE, contextSize: plan.contextSize,
+      modelPath: resolve(found.path), modelSource: found.source, modelName: label.name.slice(0, 300), modelSize: st.size, modelMtimeMs: st.mtimeMs,
+    };
+    // Sha известен (Ollama, посчитан выше) — записать сверку сразу: первый запуск не считает гигабайты заново.
+    if (sha) {
+      try { await checkModel({ ...fields, modelSha256: sha }, env, { hash: async () => sha }); } catch { /* сверит при запуске */ }
+    }
+    const config = readJson(configFile(env), null);
+    const current = config && typeof config === "object" && !Array.isArray(config) ? config : {};
+    // Без enable включённую настройку не трогаем: работающая модель молча не подменяется.
+    if (!enable && current.enabled === true) return { external: true, source: found.source, name: label.name, catalogId: model?.id ?? null, configWritten: false };
+    const next = { ...current, enabled: enable === true, engine: engineName, ...fields };
+    if (sha) next.modelSha256 = sha; else delete next.modelSha256;
+    // Ускорение CUDA поверх того же движка остаётся (как при переустановке).
+    const accel = accelerationOf(current, root);
+    if (accel?.base === engineName && accel.marker) { next.engine = accel.dir; next.fallbackEngine = engineName; } else delete next.fallbackEngine;
+    if (current.engine !== next.engine) delete next.device;
+    mkdirSync(dirname(configFile(env)), { recursive: true });
+    writeFileAtomic(configFile(env), `${JSON.stringify(next, null, 2)}\n`);
+
+    let serverResult = null;
+    if (enable) {
+      try { serverResult = server.alive(env) ? (await server.reload(env), "reloaded") : server.ensure(env); } catch (error) { serverResult = `failed: ${error?.kind ?? error?.code ?? "error"}`; }
+    }
+    return {
+      external: true, source: found.source, name: label.name, catalogId: model?.id ?? null, verified: Boolean(model),
+      backend: engine.backend, engine: engineName, fallbackFrom, contextSize: plan.contextSize, kvEstimated: plan.kvEstimated ?? false,
+      enabled: enable === true, server: serverResult,
+    };
+  } catch (error) {
+    if (signal?.aborted || error?.code === "ABORTED") throw new InstallError("cancelled");
+    throw error;
+  } finally { stopAwake(); }
+}
+
+/**
+ * Забыть внешнюю модель: сервер на ней выключается, из настройки уходят путь и всё о ней. Сам
+ * файл — Ollama или LM Studio — не трогается никогда. Стоит модель каталога — настройка снова
+ * на ней (выключенной): «Включить» её поднимет.
+ */
+async function forgetExternalModel({ env, catalog, server }) {
+  const config = readJson(configFile(env), null);
+  if (!config?.modelPath) return;
+  if (config.enabled === true) await disableModelServer({ env, server });
+  const fresh = readJson(configFile(env), null) ?? config;
+  const next = { ...fresh, enabled: false };
+  for (const field of [...EXTERNAL_FIELDS, "model", "modelId", "modelSha256", "template", "contextSize"]) delete next[field];
+  writeFileAtomic(configFile(env), `${JSON.stringify(next, null, 2)}\n`);
+  if (readJson(modelCheckFile(env), null)?.path === resolve(config.modelPath)) rmSync(modelCheckFile(env), { force: true });
+  const installed = localModelsStatus({ env, catalog }).models.find((m) => m.state === "installed");
+  const model = installed ? catalog.models.find((m) => m.id === installed.id) : null;
+  const engine = typeof next.fallbackEngine === "string" && next.fallbackEngine ? next.fallbackEngine : next.engine;
+  if (model && typeof engine === "string" && engine) writeServerConfig(env, { engine, model, enable: false, acceleration: next.fallbackEngine ? next.engine : null });
 }
 
 // --- ускорение CUDA ---------------------------------------------------------------------------
@@ -838,7 +962,8 @@ async function removeAcceleration({ env, catalog, server }) {
  * Убрать движок (все сборки) или модель каталога. То, на чём включён сервер моделей, сначала
  * выключается в настройке, и сервер останавливается: на Windows файлы работающего движка не
  * стираются. Чужие файлы (Ollama, LM Studio) не трогаются никогда. what: "acceleration" — убрать
- * ускорение CUDA (модель снова на Vulkan).
+ * ускорение CUDA (модель снова на Vulkan); what: "external" — забыть уже скачанную модель
+ * Ollama или LM Studio (её файл остаётся на месте).
  */
 export async function removeLocalModel({ env = process.env, catalog = readCatalog(), what, model: modelId = null, server = defaultServer } = {}) {
   const config = readJson(configFile(env), null);
@@ -852,13 +977,18 @@ export async function removeLocalModel({ env = process.env, catalog = readCatalo
     await removeAcceleration({ env, catalog, server });
     return localModelsStatus({ env, catalog });
   }
+  if (what === "external") {
+    await forgetExternalModel({ env, catalog, server });
+    return localModelsStatus({ env, catalog });
+  }
   if (what === "model") {
     const model = catalog.models.find((m) => m.id === modelId);
     if (!model) throw new InstallError("unknown_model", { model: String(modelId ?? "") });
-    if (config?.model === model.file) await disable();
+    if (config?.model === model.file && !config.modelPath) await disable();
     const dir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
     const path = join(dir, model.file);
-    rmSync(path, { force: true });
+    // Папка моделей, заданная руками, может оказаться папкой LM Studio: внешний файл не стирается.
+    if (!(typeof config?.modelPath === "string" && resolve(config.modelPath) === resolve(path))) rmSync(path, { force: true });
     rmSync(`${path}.part`, { force: true });
     if (readJson(modelCheckFile(env), null)?.path === path) rmSync(modelCheckFile(env), { force: true });
     return localModelsStatus({ env, catalog });

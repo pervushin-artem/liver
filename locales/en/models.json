@@ -47,5 +47,12 @@
   "models.install.step.remove": "Removing…",
   "models.install.error.acceleration_needs_gpu": "Acceleration is turned on once the model is installed and runs on the graphics card (Vulkan).",
   "models.install.error.acceleration_busy": "The CUDA files are still in use by the model server — turn it off and try again.",
-  "models.server.error.cuda_device_missing": "The CUDA engine does not see the NVIDIA graphics card — the model runs on Vulkan."
+  "models.server.error.cuda_device_missing": "The CUDA engine does not see the NVIDIA graphics card — the model runs on Vulkan.",
+  "models.server.error.external_missing": "Model file {name} is gone: it was deleted or moved in {source}. Pick the model again or download one from the catalog.",
+  "models.server.error.external_changed": "Model file {name} in {source} changed after it was picked — the model server did not start it. Pick the model again or download one from the catalog.",
+  "models.install.error.external_missing": "Model file {name} is no longer in {source}. Refresh the list and pick again.",
+  "models.install.error.external_not_found": "This model is no longer in the list — reload the page and pick again.",
+  "models.install.error.external_not_gguf": "{name} is not a GGUF model file and cannot be run.",
+  "models.install.error.external_small_context": "Model {name} holds only {tokens} tokens of conversation — too little for an agent (16,384 or more needed).",
+  "models.install.error.external_no_fit": "Model {name} does not fit here: it needs about {need} GB of memory, and {have} GB is available for a model."
 }

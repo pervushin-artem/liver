@@ -1028,6 +1028,10 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 .wz-local .wz-warn { margin: 6px 0 0; }
 .lm-external ul { margin: 4px 0 6px 18px; padding: 0; }
 .lm-external h3 { margin: 14px 0 4px; font-size: 13.5px; }
+.lm-external li { margin: 6px 0; overflow-wrap: anywhere; line-height: 1.5; }
+.lm-external li button { margin-left: 4px; vertical-align: middle; }
+.lm-external .wz-warn, .lm-installed .wz-warn { margin: 6px 0; }
+.lm-ext-kind[data-kind="own"] { color: var(--accent); font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .lm-bar > i { transition: none; } }
 /* «Проверка модели» в карточке агента: ответ или ошибка и время вопроса. */
 .ac-probe p { margin: 0 0 8px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }

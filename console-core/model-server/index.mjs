@@ -131,6 +131,9 @@ export function readConfig(env = process.env) {
     modelId: typeof raw.modelId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.modelId) ? raw.modelId : null,
     modelSha256: typeof raw.modelSha256 === "string" && /^[0-9a-f]{64}$/i.test(raw.modelSha256) ? raw.modelSha256.toLowerCase() : null,
     modelsDir: typeof raw.modelsDir === "string" && isAbsolute(raw.modelsDir) ? raw.modelsDir : null,
+    // Модель, уже скачанная Ollama или LM Studio (model-install.mjs useExternalModel): файл на
+    // своём месте, без копии. model — только имя для показа и сверки.
+    ...externalFields(raw),
     template: typeof raw.template === "string" && /^[a-z0-9-]{1,64}$/.test(raw.template) ? raw.template : null,
     contextSize: intIn(raw.contextSize, 2048, 262_144, 32_768),
     parallel: intIn(raw.parallel, 1, 4, 1),
@@ -143,6 +146,20 @@ export function readConfig(env = process.env) {
   if (config.enabled && (!config.engine || !config.model || !config.template)) return { ...config, enabled: false, error: "config" };
   if (!config.modelId && config.model) config.modelId = config.model.replace(/\.gguf$/i, "").toLowerCase();
   return config;
+}
+
+/** Поля внешней модели (modelPath и что о ней записано при выборе); нет пути — все null. */
+export const EXTERNAL_FIELDS = Object.freeze(["modelPath", "modelSource", "modelName", "modelSize", "modelMtimeMs"]);
+function externalFields(raw) {
+  const path = typeof raw.modelPath === "string" && raw.modelPath.length <= 4096 && isAbsolute(raw.modelPath) && !/[\0\r\n]/.test(raw.modelPath) ? raw.modelPath : null;
+  if (!path) return { modelPath: null, modelSource: null, modelName: null, modelSize: null, modelMtimeMs: null };
+  return {
+    modelPath: path,
+    modelSource: ["ollama", "lmstudio"].includes(raw.modelSource) ? raw.modelSource : null,
+    modelName: typeof raw.modelName === "string" ? raw.modelName.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 300) || null : null,
+    modelSize: Number.isSafeInteger(raw.modelSize) && raw.modelSize > 0 ? raw.modelSize : null,
+    modelMtimeMs: Number.isFinite(raw.modelMtimeMs) ? raw.modelMtimeMs : null,
+  };
 }
 
 /** Включены ли локальные модели. Дёшево: без файла — сразу нет. */
@@ -236,6 +253,7 @@ export { sha256File };
  * из прошлой проверки. Без modelSha256 (модель положена вручную) — unverified.
  */
 export async function checkModel(config, env = process.env, { hash = sha256File } = {}) {
+  if (config.modelPath) return checkExternalModel(config, env, { hash });
   const root = modelsRoot(env, config);
   const path = join(root, config.model);
   if (!isInside(root, path) || !existsSync(path)) throw new ModelServerError("model_missing", { file: config.model });
@@ -251,7 +269,52 @@ export async function checkModel(config, env = process.env, { hash = sha256File 
   return { path, size, verified: true };
 }
 
+/** Подпись программы, из которой модель (для текстов ошибок). */
+const SOURCE_NAMES = { ollama: "Ollama", lmstudio: "LM Studio" };
+export const externalLabel = (config) => ({ name: config?.modelName || modelFileName(config?.modelPath), source: SOURCE_NAMES[config?.modelSource] ?? "Ollama / LM Studio" });
+
+/**
+ * Что с файлом внешней модели сейчас, без хеша: present — на месте и тот же по записанным размеру
+ * (и времени, если sha не знаем), missing — его нет (Ollama или LM Studio удалили или переместили),
+ * changed — на его месте другой файл. Не бросает.
+ */
+export function externalState(config) {
+  let st;
+  try { st = statSync(resolve(config.modelPath)); } catch { return { state: "missing" }; }
+  if (!st.isFile()) return { state: "missing" };
+  if (config.modelSize != null && st.size !== config.modelSize) return { state: "changed", size: st.size, mtimeMs: st.mtimeMs };
+  if (!config.modelSha256 && config.modelMtimeMs != null && st.mtimeMs !== config.modelMtimeMs) return { state: "changed", size: st.size, mtimeMs: st.mtimeMs };
+  return { state: "present", size: st.size, mtimeMs: st.mtimeMs };
+}
+
+/**
+ * Внешняя модель (Ollama, LM Studio): файл по своему пути, папки моделей панели не касается.
+ * Пропал — external_missing, подменён (другой размер; без sha — другое время; sha не сошёлся) —
+ * external_changed: обе с подсказкой «выберите снова или скачайте из каталога». Sha известен —
+ * сверка как у своей модели (полный подсчёт, только если сменились размер или время).
+ */
+async function checkExternalModel(config, env, { hash }) {
+  const path = resolve(config.modelPath);
+  const now = externalState(config);
+  if (now.state === "missing") throw new ModelServerError("external_missing", externalLabel(config));
+  if (now.state === "changed") throw new ModelServerError("external_changed", externalLabel(config));
+  const { size, mtimeMs } = now;
+  if (!config.modelSha256) return { path, size, verified: false, external: true };
+  const cached = readJson(modelCheckFile(env), null);
+  let sha = cached?.path === path && cached.size === size && cached.mtimeMs === mtimeMs ? cached.sha256 : null;
+  if (!sha) {
+    sha = await hash(path);
+    writeFileAtomic(modelCheckFile(env), JSON.stringify({ path, size, mtimeMs, sha256: sha }));
+  }
+  if (sha !== config.modelSha256) throw new ModelServerError("external_changed", externalLabel(config));
+  return { path, size, verified: true, external: true };
+}
+
+/** Шаблон разговора «model» — тот, что записан в самом файле GGUF (своя модель): файла шаблона нет. */
+export const BUILTIN_TEMPLATE = "model";
+
 export function templatePath(name) {
+  if (name === BUILTIN_TEMPLATE) return null;
   const path = join(TEMPLATES_DIR, `${name}.jinja`);
   if (!existsSync(path)) throw new ModelServerError("template_missing", { name });
   return path;
@@ -283,7 +346,7 @@ export function cacheRamFor(ramBytes) {
 export function engineArgs({ modelPath, port, template, contextSize, parallel, threads, device, backend, sleepIdleSeconds, cacheRamMiB }) {
   const args = [
     "-m", modelPath, "--host", "127.0.0.1", "--port", String(port),
-    "--no-webui", "--no-slots", "--jinja", "--chat-template-file", template, "--reasoning", "off",
+    "--no-webui", "--no-slots", "--jinja", ...(template ? ["--chat-template-file", template] : []), "--reasoning", "off",
     "-c", String(contextSize), "-np", String(parallel), "--kv-unified",
     "-t", String(threads), "--sleep-idle-seconds", String(sleepIdleSeconds),
   ];

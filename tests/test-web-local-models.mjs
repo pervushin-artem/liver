@@ -41,11 +41,13 @@ const HW_GPU = {
 const HW_WEAK = { ...HW_GPU, memory: { totalBytes: 8 * GiB, availableBytes: 4 * GiB, limitBytes: null }, gpus: [] };
 
 /** Подменённый установщик: что «стоит», что с сервером, как идёт установка. */
-function fakeLocal({ hw = HW_GPU, detectMs = 0, installed = {}, enabled = false, server = null, install = null, external = [], calls = [], acceleration = null, accelerate = null } = {}) {
+function fakeLocal({ hw = HW_GPU, detectMs = 0, installed = {}, enabled = false, server = null, install = null, external = [], calls = [], acceleration = null, accelerate = null, using = null } = {}) {
+  // using — уже скачанная модель в настройке ({source, name, size, catalogId, state}).
   const status = () => ({
-    engines: Object.keys(installed).length ? [{ dir: "b13368-vulkan", build: "b13368", backend: "vulkan", current: true }] : [],
-    models: CATALOG.models.map((m) => ({ id: m.id, file: m.file, state: installed[m.id] ?? "none", bytes: installed[m.id] === "partial" ? 1 * GiB : installed[m.id] ? m.size : 0, size: m.size, active: enabled && installed[m.id] === "installed" })),
-    config: Object.keys(installed).length ? { enabled, engine: "b13368-vulkan", model: CATALOG.models.find((m) => installed[m.id] === "installed")?.file ?? null } : null,
+    engines: Object.keys(installed).length || using ? [{ dir: "b13368-vulkan", build: "b13368", backend: "vulkan", current: true }] : [],
+    models: CATALOG.models.map((m) => ({ id: m.id, file: m.file, state: installed[m.id] ?? "none", bytes: installed[m.id] === "partial" ? 1 * GiB : installed[m.id] ? m.size : 0, size: m.size, active: !using && enabled && installed[m.id] === "installed" })),
+    config: using ? { enabled, engine: "b13368-vulkan", model: "sha256-blob", external: using }
+      : Object.keys(installed).length ? { enabled, engine: "b13368-vulkan", model: CATALOG.models.find((m) => installed[m.id] === "installed")?.file ?? null, external: null } : null,
   });
   return {
     catalog: () => CATALOG,
@@ -60,6 +62,7 @@ function fakeLocal({ hw = HW_GPU, detectMs = 0, installed = {}, enabled = false,
     install: (o) => { calls.push({ install: o.model, enable: o.enable, anyway: o.anyway }); return install ? install(o) : Promise.resolve({ model: o.model }); },
     acceleration: () => acceleration,
     accelerate: (o) => { calls.push({ accelerate: true }); return accelerate ? accelerate(o) : Promise.resolve({ backend: "cuda" }); },
+    useExternal: (o) => { calls.push({ use: o.found.id, enable: o.enable }); return Promise.resolve({ external: true }); },
   };
 }
 
@@ -137,7 +140,7 @@ test("Настройки: не установлено → железо прос�
     onProgress({ step: "model", done: 2 * GiB, total: BIG.size, speed: 25 * 1024 ** 2, eta: 140 });
     signal.addEventListener("abort", () => reject(new InstallError("cancelled")));
   });
-  const localModels = fakeLocal({ detectMs: 2500, calls, install, external: [{ source: "ollama", name: "qwen3:8b", size: 5.2 * GiB, catalogId: null, verified: false }] });
+  const localModels = fakeLocal({ detectMs: 2500, calls, install, external: [{ id: "0123456789abcdef", source: "ollama", name: "qwen3:8b", path: "/x/blob", size: 5.2 * GiB, catalogId: null, verified: false }] });
   const afterRoute = `(async () => {${PAGE_HELPERS}
     if (!await until(() => card(), 5000)) { fail("карточки нет"); return; }
     if (!card().querySelector(".lm-loading")) fail("пока узнаётся железо — нет «Смотрю…»");
@@ -147,7 +150,7 @@ test("Настройки: не установлено → железо прос�
     has(/llama\\.cpp \\(лицензия MIT\\).*Qwen3\\.5 9B \\(лицензия Apache-2\\.0\\)/, "лицензии");
     has(/Скачать: 5\\.\\d ГБ\\. Места нужно 1\\d\\.\\d ГБ с запасом, свободно 120 ГБ/, "размер и место");
     has(/На Windows агент на этой модели видит всё/, "предупреждение Windows");
-    has(/Найдено в других программах.*Ollama: qwen3:8b.*пока не используются/, "Ollama — только список");
+    has(/Уже скачанные модели на этом компьютере.*Ollama: qwen3:8b.*своя модель — без гарантий.*Использовать/, "Ollama — с «Использовать»");
     hasNot(/Всё равно поставить/, "маленькая модель — не на виду, когда подходит большая");
     noOverflow("не установлено");
     card().querySelector('[data-act="install"]').click();
@@ -404,7 +407,7 @@ test("карточка агента на модели этой машины: м�
 
 for (const width of [390, 1070]) {
   test(`узкое окно ${width} px: карточка и мастер без прокрутки вбок`, { skip, timeout: 120_000 }, async () => {
-    const localModels = fakeLocal({ external: [{ source: "lmstudio", name: "Qwen3.5-9B-Instruct-Q4_K_M-very-long-file-name-for-wrapping.gguf", size: 5.6 * GiB }] });
+    const localModels = fakeLocal({ external: [{ id: "fedcba9876543210", source: "lmstudio", name: "lmstudio-community/Qwen3.5-9B-Instruct-GGUF/Qwen3.5-9B-Instruct-Q4_K_M-very-long-file-name-for-wrapping.gguf", size: 5.6 * GiB, info: { title: "Qwen3.5 9B Instruct", sizeLabel: "9B", quant: "Q4_K_M", architecture: "qwen35" } }] });
     const pages = await inApp(["/settings", "/new-agent?fresh=1"], { localModels, width, waitMs: 1500, shot: `w${width}`, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
       if (location.hash.startsWith("#/settings")) { await until(() => card()?.querySelector('[data-act="install"]')); card()?.scrollIntoView(); }
       else { [...document.querySelectorAll(".choice")].find((c) => /Модель на этом компьютере/.test(c.innerText))?.click(); await pause(200); }
@@ -413,3 +416,64 @@ for (const width of [390, 1070]) {
     assert.deepEqual(problems(pages), [], "вылезает за окно");
   });
 }
+
+test("Настройки: уже скачанные модели Ollama и LM Studio — «как в каталоге» и «своя модель», «Использовать» без копии; в работе — «Забыть модель», пропал — причина и каталог", { skip, timeout: 180_000 }, async () => {
+  const calls = [];
+  const external = [
+    { id: "aaaaaaaaaaaaaaaa", source: "ollama", name: "hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M", path: "/o/1", size: BIG.size, catalogId: BIG.id, verified: true, info: { title: "Qwen3.5 9B", sizeLabel: "9B", quant: "Q4_K_M", architecture: "qwen35" } },
+    { id: "bbbbbbbbbbbbbbbb", source: "lmstudio", name: "lmstudio-community/Mistral-7B/Mistral-7B-Q4_K_M.gguf", path: "/l/2", size: 4.4 * GiB, catalogId: null, verified: false, info: { title: "Mistral 7B", sizeLabel: "7B", quant: "Q4_K_M", architecture: "llama" } },
+  ];
+  const listPages = await inApp(["/settings"], { localModels: fakeLocal({ calls, external }), waitMs: 600, shot: "external", afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-external="aaaaaaaaaaaaaaaa"]'))) { fail("нет списка: " + text().slice(0, 300)); return; }
+    has(/Уже скачанные модели на этом компьютере/, "заголовок");
+    has(/без копии и без скачивания/, "подсказка: на месте");
+    has(/Ollama: hf\\.co\\/unsloth\\/Qwen3\\.5-9B-GGUF:Q4_K_M · 5\\.\\d ГБ.*как в каталоге: Qwen3\\.5 9B/, "Ollama — как в каталоге");
+    has(/LM Studio: lmstudio-community\\/Mistral-7B\\/Mistral-7B-Q4_K_M\\.gguf · 4\\.\\d ГБ · Mistral 7B · 7B · Q4_K_M · llama — своя модель — без гарантий/, "LM Studio — своя");
+    has(/Своя модель — без гарантий: панель её не проверяла/, "честное предупреждение");
+    noOverflow("список");
+    window.confirm = () => true;
+    card().querySelector('[data-external="bbbbbbbbbbbbbbbb"] [data-act="use-external"]').click();
+    await pause(400);
+    card().querySelector(".lm-external")?.scrollIntoView();
+  })()` });
+  assert.deepEqual(problems(listPages), [], "ошибки на странице");
+  assert.deepEqual(calls.filter((c) => c.use), [{ use: "bbbbbbbbbbbbbbbb", enable: true }], "выбрана своя модель, сервер включается");
+
+  // В работе: откуда, размер, «как в каталоге», сервер готов, «Забыть модель» — remove external.
+  const inUse = [];
+  const usingPages = await inApp(["/settings"], { localModels: fakeLocal({ calls: inUse, external: [external[0]], enabled: true,
+    using: { source: "ollama", name: external[0].name, size: BIG.size, catalogId: BIG.id, state: "present" },
+    server: { enabled: true, running: true, status: { state: "ready", memory: { rssMb: 6100 } } } }), waitMs: 600, shot: "external-using",
+    // В настройке на диске — путь этой находки: страница видит только «используется».
+    prepare: (env) => { mkdirSync(dirname(configFile(env)), { recursive: true }); writeFileSync(configFile(env), JSON.stringify({ enabled: true, engine: "b13368-vulkan", model: "sha256-blob", template: BIG.template, modelPath: external[0].path, modelSource: "ollama" })); },
+    afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-external-use="present"]'))) { fail("нет блока модели в работе: " + text().slice(0, 300)); return; }
+    has(/Используется: hf\\.co\\/unsloth\\/Qwen3\\.5-9B-GGUF:Q4_K_M из Ollama, 5\\.\\d ГБ/, "что в работе");
+    has(/как в каталоге: Qwen3\\.5 9B/, "по sha — модель каталога");
+    has(/Сервер моделей: готов/, "сервер");
+    has(/используется/, "в списке — отмечена");
+    hasNot(/Установить Qwen3\\.5 9B/, "скачивать не предлагается");
+    if (card().querySelector('[data-act="use-external"]')) fail("у модели в работе — «Использовать»");
+    noOverflow("в работе");
+    card().scrollIntoView();
+    window.confirm = () => true;
+    card().querySelector('[data-act="forget"]').click();
+    await pause(400);
+  })()` });
+  assert.deepEqual(problems(usingPages), [], "ошибки на странице");
+  assert.deepEqual(inUse.filter((c) => c.remove), [{ remove: "external", model: null }], "«Забыть» — только забыть");
+
+  // Файл пропал из LM Studio: причина, выход — выбрать снова или скачать из каталога; включать нечего.
+  const missingPages = await inApp(["/settings"], { localModels: fakeLocal({ external: [], enabled: true,
+    using: { source: "lmstudio", name: "Mistral-7B-Q4_K_M.gguf", size: 4.4 * GiB, catalogId: null, state: "missing" } }), waitMs: 600, shot: "external-missing", afterRoute: `(async () => {${PAGE_HELPERS}
+    if (!await until(() => card()?.querySelector('[data-warn="external-missing"]'))) { fail("нет причины: " + text().slice(0, 300)); return; }
+    has(/Файл модели пропал: его удалили или переместили в LM Studio/, "причина");
+    has(/Своя модель — без гарантий/, "своя — предупреждение");
+    if (!card().querySelector('[data-act="install"]')) fail("нет выхода «скачать из каталога»");
+    if (card().querySelector('[data-act="enable"], [data-act="disable"]')) fail("включать пропавший файл");
+    if (!card().querySelector('[data-act="forget"]')) fail("нет «Забыть модель»");
+    noOverflow("пропал");
+    card().scrollIntoView();
+  })()` });
+  assert.deepEqual(problems(missingPages), [], "ошибки на странице");
+});

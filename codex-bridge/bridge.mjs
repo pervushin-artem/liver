@@ -473,11 +473,13 @@ function appServerArgs(extra = []) {
 
 // --- агент на локальной модели (local-model.mjs) ---------------------------------------------
 
-/** Папки, запись в которые агенту на локальной модели проверяется отдельно: движок, веса,
- *  сервер моделей, свой CODEX_HOME. Нет на диске — проверять нечего. */
+/** Папки, запись в которые агенту на локальной модели проверяется отдельно: движок, веса (и
+ *  папка уже скачанной модели Ollama или LM Studio), сервер моделей, свой CODEX_HOME. Нет на
+ *  диске — проверять нечего. */
 function localProtectedDirs() {
   if (!localModel) return [];
-  return [localServer.modelServerDir(), localServer.enginesRoot(), localServer.modelsRoot(process.env, localServer.readConfig()), localModel.localCodexHome(stateDir)]
+  const config = localServer.readConfig();
+  return [localServer.modelServerDir(), localServer.enginesRoot(), localServer.modelsRoot(process.env, config), ...(config?.modelPath ? [dirname(config.modelPath)] : []), localModel.localCodexHome(stateDir)]
     .filter((dir, i, all) => existsSync(dir) && all.indexOf(dir) === i);
 }
 

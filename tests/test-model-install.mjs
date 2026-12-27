@@ -2,7 +2,7 @@
 // «Установка локальной модели»): каталог закреплён на тег и коммиты, совет по железу, скачивание
 // с запасным адресом, перенаправлением, обрывом и докачкой по свежей ссылке, чужой sha, нехватка
 // места, отмена, проба и откат Vulkan → CPU, отметка движка последней, настройка сервера моделей,
-// удаление, чужие модели Ollama и LM Studio, «не спать», API веб-панели.
+// удаление, «не спать», API веб-панели. Уже скачанные модели Ollama и LM Studio — tests/test-model-import.mjs.
 //
 // Сеть — настоящий HTTP на 127.0.0.1 (Range, 302, обрыв сокета), архив движка собирается в
 // тесте, проба движка подставная; всё пишется только во временную папку. Гигабайтных моделей
@@ -20,7 +20,7 @@ import test from "node:test";
 import { download } from "../console-core/download.mjs";
 import { CUDA_RUNTIMES, cudaVariant, TARGET_BACKENDS } from "../console-core/hardware.mjs";
 import {
-  accelerationView, diskNeed, disableModelServer, findExternalModels, installAcceleration, installLocalModel, installNeeds, keepAwakeCommand, localModelsStatus, memoryNeed, readCatalog, recommend, removeLocalModel, writeServerConfig,
+  accelerationView, diskNeed, disableModelServer, installAcceleration, installLocalModel, installNeeds, keepAwakeCommand, localModelsStatus, memoryNeed, readCatalog, recommend, removeLocalModel, writeServerConfig,
 } from "../console-core/model-install.mjs";
 import { checkModel, configFile, engineLibraryEnv, enginesRoot, modelsRoot, readConfig, readEngineMarker, TEMPLATES_DIR, verifyEngine } from "../console-core/model-server/index.mjs";
 
@@ -625,25 +625,6 @@ test("для страницы: сколько скачать и сколько �
     assert.deepEqual([config.enabled, config.model], [false, "big.gguf"], "выключен, модель запомнена");
     assert.ok(w.serverCalls.includes("stop"));
     assert.equal(await disableModelServer({ env: w.env, server: w.fakeServer }), false, "уже выключен");
-  } finally { await w.cleanup(); }
-});
-
-test("Ollama и LM Studio: только список (совпадение с каталогом по sha / размеру), ничего не копируется", async () => {
-  const w = await world();
-  try {
-    const lm = join(w.root, ".lmstudio", "models", "unsloth", "Qwen");
-    mkdirSync(lm, { recursive: true });
-    writeFileSync(join(lm, "big.gguf"), w.big);
-    writeFileSync(join(lm, "mmproj-F16.gguf"), "x");
-    const ollama = join(w.root, ".ollama", "models");
-    const digest = sha(w.small);
-    mkdirSync(join(ollama, "blobs"), { recursive: true });
-    writeFileSync(join(ollama, "blobs", `sha256-${digest}`), w.small);
-    mkdirSync(join(ollama, "manifests", "registry.ollama.ai", "library", "qwen3.5"), { recursive: true });
-    writeFileSync(join(ollama, "manifests", "registry.ollama.ai", "library", "qwen3.5", "4b"), JSON.stringify({ layers: [{ mediaType: "application/vnd.ollama.image.model", digest: `sha256:${digest}` }] }));
-    const found = findExternalModels({ env: w.env, catalog: w.catalog, home: w.root });
-    assert.deepEqual(found.map((f) => [f.source, f.name, f.catalogId, f.verified]).sort(), [["lmstudio", "unsloth/Qwen/big.gguf", "big", false], ["ollama", "qwen3.5:4b", "small", true]]);
-    assert.ok(!existsSync(modelsRoot(w.env)), "ничего не скопировано");
   } finally { await w.cleanup(); }
 });
 

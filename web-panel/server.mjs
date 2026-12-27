@@ -48,7 +48,8 @@ import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perCh
 import { applyUpdate, checkForUpdate, currentVersion } from "../console-core/update.mjs";
 import { cleanPartial, ensureVoice, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { detectHardware, effectiveRam } from "../console-core/hardware.mjs";
-import { accelerationView, disableModelServer, findExternalModels, installAcceleration, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel } from "../console-core/model-install.mjs";
+import { accelerationView, disableModelServer, installAcceleration, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
+import { findExternalModels } from "../console-core/model-import.mjs";
 import { modelServerStatus } from "../console-core/model-server/index.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
@@ -62,7 +63,7 @@ import {
   scheduleFromInput, stopDaemon, updateTimer,
 } from "../console-core/timers.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
-import { PROBE_TIMEOUT_MS, controlRequest, ensureModelServer, modelServerWanted, readConfig as readModelServerConfig, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
+import { PROBE_TIMEOUT_MS, controlRequest, ensureModelServer, externalLabel, modelServerWanted, readConfig as readModelServerConfig, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
 import {
   disableDeepseek, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, readDeepseekCatalog, removeDeepseekKey, setDeepseekCap, setDeepseekModel,
   deepseekSettings, writeDeepseekKey,
@@ -119,6 +120,8 @@ function localModelsForPage(env, { platform = process.platform, catalog = readCa
   let name = null;
   if (enabled && config.modelId) {
     try { name = catalog().models.find((m) => m.id === config.modelId)?.name ?? null; } catch { name = null; }
+    // Уже скачанная своя модель (Ollama, LM Studio) — её имя оттуда.
+    if (!name && config.modelPath && config.modelName) name = config.modelName;
   }
   let server = null;
   try {
@@ -315,7 +318,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   localModels = {
     catalog: readCatalog, recommend, status: localModelsStatus, install: installLocalModel, remove: removeLocalModel,
     external: findExternalModels, detect: detectHardware, server: modelServerStatus, needs: installNeeds, disable: disableModelServer,
-    accelerate: installAcceleration, acceleration: accelerationView,
+    accelerate: installAcceleration, acceleration: accelerationView, useExternal: useExternalModel,
   },
   deepseekRoutes = {
     hasKey: hasDeepseekKey, writeKey: writeDeepseekKey, removeKey: removeDeepseekKey,
@@ -703,7 +706,15 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       // Ускорение CUDA: null — не предлагается; иначе {cuda, state: none|idle|active, downloadBytes, diskBytes, installedBytes}.
       acceleration: (() => { try { return (localModels.acceleration ?? accelerationView)({ env, catalog, rec: recommendation }); } catch { return null; } })(),
       installed: localModels.status({ env, catalog }),
-      external: localExternal.list.map(({ source, name, size, catalogId, verified }) => ({ source, name, size, catalogId, verified })),
+      // Уже скачанные модели Ollama и LM Studio — без путей: выбирают по id (POST /api/local-models/use).
+      external: (() => {
+        let inUse = null;
+        try { inUse = readModelServerConfig(env)?.modelPath ?? null; } catch { inUse = null; }
+        return localExternal.list.map(({ id, source, name, size, catalogId, verified, info, path }) => ({
+          id, source, name, size, catalogId, verified, inUse: Boolean(inUse && path && inUse === path),
+          info: info ? { architecture: info.architecture ?? null, title: info.title ?? null, sizeLabel: info.sizeLabel ?? null, quant: info.quant ?? null } : null,
+        }));
+      })(),
       server: localModels.server(env),
       // Сколько агентов работает на модели этой машины: выключение и удаление их остановят.
       agents: (() => { try { return loadOrEmpty().agents.filter((a) => isEngine(a.engine) && engineOf(a.engine).modelServer === true).length; } catch { return 0; } })(),
@@ -779,6 +790,31 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         localJob = { running: false, model, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result: dropped ? { ...result, accelerationDropped: dropped } : result };
       })
       .catch((error) => { localJob = { running: false, model, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
+      .finally(() => { if (localAbort === abort) localAbort = null; });
+    return localModelsView();
+  }
+
+  // Уже скачанная модель (Ollama, LM Studio): та же фоновая работа (движок, если его нет, сверка,
+  // настройка), файл модели не копируется. Находку ищем заново по id — путь страница не видит.
+  function findExternal(match) {
+    let list = [];
+    try { list = localModels.external({ env, catalog: localModels.catalog() }); } catch { list = []; }
+    localExternal = { at: clock(), list };
+    return list.find(match) ?? null;
+  }
+  async function startExternalUse(found) {
+    const base = { kind: "external", model: null, name: found.name, source: found.source };
+    claimLocal({ ...base, step: "check" });
+    const abort = new AbortController();
+    localAbort = abort;
+    let hardware;
+    try { hardware = await localHardware(false); } catch (error) { localJob = null; localAbort = null; throw error; }
+    localModels.useExternal({
+      env, hardware, found, enable: true, signal: abort.signal,
+      onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
+    })
+      .then((result) => { localJob = { running: false, ...base, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result }; })
+      .catch((error) => { localJob = { running: false, ...base, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
       .finally(() => { if (localAbort === abort) localAbort = null; });
     return localModelsView();
   }
@@ -909,6 +945,15 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["GET", /^\/api\/local-models$/, () => localModelsView(false)],
     ["POST", /^\/api\/local-models\/refresh$/, () => localModelsView(true)],
     ["POST", /^\/api\/local-models\/install$/, (body) => startLocalInstall(body)],
+    // {id} — уже скачанную модель Ollama или LM Studio (id из external) использовать на месте.
+    ["POST", /^\/api\/local-models\/use$/, (body) => {
+      if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
+      const id = String(body?.id ?? "");
+      if (!/^[0-9a-f]{16}$/.test(id)) throw new HttpError(400, tr("models.install.error.bad_request"));
+      const found = findExternal((m) => m.id === id);
+      if (!found) throw new HttpError(404, tr("models.install.error.external_not_found"));
+      return startExternalUse(found);
+    }],
     // Ускорение CUDA: {enabled: true} — скачать и включить в фоне; {enabled: false} — убрать (снова Vulkan, файлы CUDA стёрты).
     ["POST", /^\/api\/local-models\/acceleration$/, async (body) => {
       if (body?.enabled === true) return startAcceleration();
@@ -927,7 +972,14 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/local-models\/server$/, async (body) => {
       if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
       if (body?.enabled === true) {
-        const id = readModelServerConfig(env)?.modelId ?? null;
+        // Уже скачанная модель: тот же выбор заново (файл пропал — понятный отказ с выходом).
+        const external = readModelServerConfig(env);
+        if (external?.modelPath) {
+          const found = findExternal((m) => m.path === external.modelPath);
+          if (!found) throw new HttpError(409, tr("models.server.error.external_missing", externalLabel(external)));
+          return startExternalUse(found);
+        }
+        const id = external?.modelId ?? null;
         const installed = id && localModels.status({ env, catalog: localModels.catalog() }).models.find((m) => m.id === id && m.state === "installed");
         if (!installed) throw new HttpError(409, tr("models.install.error.nothing_installed"));
         return startLocalInstall({ model: id, enable: true, anyway: true });
@@ -938,7 +990,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/local-models\/remove$/, async (body) => {
       if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
       const what = String(body?.what ?? "");
-      if (!["engine", "model"].includes(what)) throw new HttpError(400, tr("models.install.error.bad_request"));
+      // external — забыть уже скачанную модель Ollama или LM Studio: её файл не стирается никогда.
+      if (!["engine", "model", "external"].includes(what)) throw new HttpError(400, tr("models.install.error.bad_request"));
       await holdLocal("remove", async () => {
         try { await localModels.remove({ env, what, model: body?.model == null ? null : String(body.model) }); } catch (error) { throw new HttpError(400, localError(error)); }
       });

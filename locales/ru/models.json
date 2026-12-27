@@ -47,5 +47,12 @@
   "models.install.step.remove": "Убираю…",
   "models.install.error.acceleration_needs_gpu": "Ускорение включается, когда модель уже установлена и работает на видеокарте (Vulkan).",
   "models.install.error.acceleration_busy": "Файлы CUDA ещё заняты сервером моделей — выключите его и нажмите ещё раз.",
-  "models.server.error.cuda_device_missing": "Движок CUDA не видит видеокарту NVIDIA — модель работает на Vulkan."
+  "models.server.error.cuda_device_missing": "Движок CUDA не видит видеокарту NVIDIA — модель работает на Vulkan.",
+  "models.server.error.external_missing": "Файл модели {name} пропал: его удалили или переместили в {source}. Выберите модель снова или скачайте модель из каталога.",
+  "models.server.error.external_changed": "Файл модели {name} в {source} изменился после выбора — сервер моделей его не запустил. Выберите модель снова или скачайте модель из каталога.",
+  "models.install.error.external_missing": "Файла модели {name} больше нет в {source}. Обновите список и выберите снова.",
+  "models.install.error.external_not_found": "Этой модели больше нет в списке — обновите страницу и выберите снова.",
+  "models.install.error.external_not_gguf": "{name} — не файл модели GGUF, его не запустить.",
+  "models.install.error.external_small_context": "Модель {name} держит только {tokens} токенов разговора — агенту этого мало (нужно от 16 384).",
+  "models.install.error.external_no_fit": "Модель {name} сюда не помещается: ей нужно около {need} ГБ памяти, а под модель есть {have} ГБ."
 }

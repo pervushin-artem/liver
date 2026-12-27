@@ -2266,6 +2266,7 @@ function localErrorKind(kind) {
   if (!kind) return "";
   if (kind === "out_of_memory") return t("local.error_kind.memory");
   if (/^(engine|cuda)/.test(kind)) return t("local.error_kind.engine");
+  if (/^external/.test(kind)) return t("local.error_kind.external");
   if (/^model/.test(kind)) return t("local.error_kind.model");
   return t("local.error_kind.other");
 }
@@ -2292,6 +2293,9 @@ function localHardwareText(v) {
     : t("local.hw.no_fit_ram", { model: main?.name ?? "?", need: sizeText(offer?.memoryBytes), ram });
   return `${pc} ${fit}`;
 }
+
+/** Программы, из которых берутся уже скачанные модели (имена программ не переводятся). */
+const LOCAL_SOURCES = Object.freeze({ ollama: "Ollama", lmstudio: "LM Studio" });
 
 async function localModelsCard() {
   const card = h("div", { class: "card lm-card", "data-card": "local-models" });
@@ -2349,6 +2353,8 @@ async function localModelsCard() {
     const current = installed.find((m) => m.id === activeId) ?? installed[0] ?? null;
     const main = byId(rec.recommended?.model) ?? v.models.find((m) => m.role === "default");
     const small = v.models.find((m) => m.role === "use_anyway");
+    // Уже скачанная модель Ollama или LM Studio в настройке: файл на месте, без копии.
+    const ext = v.installed?.config?.external ?? null;
     const parts = [...head];
 
     if (v.platform === "win32") parts.push(h("div", { class: "callout danger lm-risk" }, h("strong", {}, t("local.windows.title")), t("local.windows.text")));
@@ -2364,7 +2370,7 @@ async function localModelsCard() {
       const bits = [job.total ? t("local.progress.bytes", { done: sizeText(job.done), total: sizeText(job.total) }) : "",
         job.speed ? t("local.progress.speed", { speed: sizeText(job.speed) }) : "", localEta(job.eta)].filter(Boolean);
       parts.push(h("div", { class: "lm-progress", role: "status" },
-        h("b", {}, `${t(`models.install.step.${job.step}`)} ${model ? model.name : ""}`.trim()),
+        h("b", {}, `${t(`models.install.step.${job.step}`)} ${model ? model.name : job.name ?? ""}`.trim()),
         h("div", { class: "lm-bar", "aria-hidden": "true" }, h("i", { style: `width:${percent}%` })),
         h("div", { class: "muted" }, [`${percent}%`, ...bits].join(" · ")),
         h("p", { class: "muted" }, t("local.progress.close_ok")),
@@ -2382,30 +2388,58 @@ async function localModelsCard() {
       parts.push(h("p", { class: "callout" }, t("models.install.step.cancelled")));
     }
 
-    if (current && !running) {
+    // Сервер моделей: состояние, память, причина ошибки — одна строка для своей и для уже скачанной модели.
+    const serverLine = () => {
       const code = localServerCode(v.server);
       const status = v.server?.status;
       const memory = status?.memory?.rssMb ? t("local.server.memory", { mb: status.memory.rssMb }) : "";
       const why = code === "error" ? localErrorKind(status?.lastError?.kind ?? (v.server?.configError ? "config" : "")) : "";
+      return [h("p", { class: `lm-server lm-${code}`, "data-server": code }, h("span", { class: "dim" }, `${t("local.server.label")}: `),
+        h("b", {}, t(`local.server.${code}`)), memory ? ` · ${memory}` : "", why ? ` — ${why}` : ""),
+      code === "off" ? h("p", { class: "muted" }, t("local.server.off_hint")) : null];
+    };
+    const sourceName = (source) => LOCAL_SOURCES[source] ?? source ?? "";
+    const onOff = () => (v.server?.enabled
+      ? h("button", { type: "button", "data-act": "disable", onclick: (e) => {
+        if (v.agents && !confirm(t("local.disable_confirm", { count: v.agents }))) return;
+        call("/api/local-models/server", { enabled: false }, e.currentTarget);
+      } }, t("local.disable"))
+      : h("button", { type: "button", class: "primary", "data-act": "enable", onclick: (e) => call("/api/local-models/server", { enabled: true }, e.currentTarget) }, t("local.enable")));
+
+    if (ext && !running) {
+      // Уже скачанная модель: откуда, как в каталоге или своя, пропал ли файл; «Забыть» файл не стирает.
+      const same = ext.catalogId ? byId(ext.catalogId) : null;
+      const source = sourceName(ext.source);
+      const present = ext.state === "present";
+      parts.push(h("div", { class: "lm-installed", "data-external-use": ext.state },
+        h("p", {}, h("b", {}, t("local.external.using", { model: ext.name ?? "?", source, size: sizeText(ext.size) }))),
+        same ? h("p", { class: "muted" }, t("local.external.catalog", { model: same.name })) : h("p", { class: "wz-warn", "data-warn": "own-model" }, t("local.external.own_warn")),
+        present ? null : h("p", { class: "callout danger", role: "alert", "data-warn": `external-${ext.state}` }, t(ext.state === "changed" ? "local.external.changed" : "local.external.missing", { source })),
+        ...(present ? serverLine() : []),
+        h("div", { class: "actions" },
+          present ? onOff() : null,
+          h("button", { type: "button", class: "ghost", "data-act": "forget", onclick: (e) => {
+            if (!confirm(t("local.external.forget_confirm", { model: ext.name ?? "?", source, count: v.agents ?? 0 }))) return;
+            call("/api/local-models/remove", { what: "external" }, e.currentTarget);
+          } }, t("local.external.forget"))),
+        present ? accelBlock(v.acceleration, v.server?.status) : null));
+    } else if (current && !running) {
+      const code = localServerCode(v.server);
+      const status = v.server?.status;
       parts.push(h("div", { class: "lm-installed" },
         h("p", {}, h("b", {}, t("local.installed", { model: current.name, size: sizeText(current.size) }))),
-        h("p", { class: `lm-server lm-${code}`, "data-server": code }, h("span", { class: "dim" }, `${t("local.server.label")}: `),
-          h("b", {}, t(`local.server.${code}`)), memory ? ` · ${memory}` : "", why ? ` — ${why}` : ""),
-        code === "off" ? h("p", { class: "muted" }, t("local.server.off_hint")) : null,
+        ...serverLine(),
         h("div", { class: "actions" },
-          v.server?.enabled
-            ? h("button", { type: "button", "data-act": "disable", onclick: (e) => {
-              if (v.agents && !confirm(t("local.disable_confirm", { count: v.agents }))) return;
-              call("/api/local-models/server", { enabled: false }, e.currentTarget);
-            } }, t("local.disable"))
-            : h("button", { type: "button", class: "primary", "data-act": "enable", onclick: (e) => call("/api/local-models/server", { enabled: true }, e.currentTarget) }, t("local.enable")),
+          onOff(),
           code === "error" ? h("button", { type: "button", "data-act": "retry", onclick: install(current, current.role === "use_anyway") }, t("local.retry")) : null,
           h("button", { type: "button", class: "ghost", "data-act": "remove", onclick: (e) => {
             if (!confirm(t("local.remove_confirm", { model: current.name, size: sizeText(current.size), count: v.agents ?? 0 }))) return;
             call("/api/local-models/remove", { what: "model", model: current.id }, e.currentTarget);
           } }, t("local.remove", { size: sizeText(current.size) }))),
         accelBlock(v.acceleration, status)));
-    } else if (!running && rec.available && main) {
+    }
+    // Предложение каталога: ничего не стоит — или уже скачанная модель пропала (выход «скачайте из каталога»).
+    if (!running && rec.available && main && (ext ? ext.state !== "present" : !current)) {
       const recommended = rec.recommended?.model === main.id;
       const partial = stateOf(main.id)?.state === "partial";
       const lowDisk = Number.isFinite(v.disk?.freeBytes) && Number.isFinite(main.diskBytes) && v.disk.freeBytes < main.diskBytes;
@@ -2418,7 +2452,7 @@ async function localModelsCard() {
     }
 
     // «Всё равно маленькую»: только за галочкой, с цифрами памяти (PLAN 5.9 — 4B выполнила внедрённую команду).
-    if (!running && rec.available && small && stateOf(small.id)?.state !== "installed" && !current) {
+    if (!running && rec.available && small && stateOf(small.id)?.state !== "installed" && !current && !ext) {
       const offer = offerOf(small.id);
       const go = h("button", { type: "button", class: "danger", "data-act": "anyway", disabled: !localRisky, onclick: install(small, true) }, t("local.small.button", { model: small.name }));
       const box = h("input", { type: "checkbox", checked: localRisky, onchange: (e) => { localRisky = e.target.checked; go.disabled = !localRisky; } });
@@ -2432,10 +2466,28 @@ async function localModelsCard() {
         h("div", { class: "actions" }, go)));
     }
 
+    // «Уже скачанные модели на этом компьютере»: Ollama и LM Studio, «Использовать» — на месте, без копии.
     if (v.external?.length) {
+      const label = (m) => {
+        const same = m.catalogId ? byId(m.catalogId) : null;
+        if (same && m.verified) return h("span", { class: "lm-ext-kind", "data-kind": "catalog" }, t("local.external.catalog", { model: same.name }));
+        if (same) return h("span", { class: "lm-ext-kind", "data-kind": "maybe" }, t("local.external.maybe", { model: same.name }));
+        return h("span", { class: "lm-ext-kind", "data-kind": "own" }, t("local.external.own"));
+      };
+      const use = (m) => (e) => {
+        const own = !(m.catalogId && m.verified);
+        if (own && !m.catalogId && !confirm(t("local.external.own_confirm", { model: m.name }))) return;
+        call("/api/local-models/use", { id: m.id }, e.currentTarget);
+      };
+      const about = (m) => [m.info?.title, m.info?.sizeLabel, m.info?.quant, m.info?.architecture].filter(Boolean).filter((x, i, all) => all.indexOf(x) === i).join(" · ");
       parts.push(h("div", { class: "lm-external" }, h("h3", {}, t("local.external.title")),
-        h("ul", {}, v.external.map((m) => h("li", {}, `${m.source === "ollama" ? "Ollama" : m.source === "lmstudio" ? "LM Studio" : m.source}: ${m.name}${m.size ? ` (${sizeText(m.size)})` : ""}`))),
-        h("p", { class: "muted" }, t("local.external.unused"))));
+        h("p", { class: "muted" }, t("local.external.hint")),
+        h("ul", {}, v.external.map((m) => h("li", { "data-external": m.id },
+          h("b", {}, `${sourceName(m.source)}: ${m.name}`), m.size ? ` · ${sizeText(m.size)}` : "",
+          about(m) ? h("span", { class: "muted" }, ` · ${about(m)}`) : null, " — ", label(m), " ",
+          m.inUse ? h("span", { class: "dim" }, t("local.external.in_use"))
+            : h("button", { type: "button", class: "small", "data-act": "use-external", disabled: running, onclick: use(m) }, t("local.external.use"))))),
+        v.external.some((m) => !m.catalogId) ? h("p", { class: "wz-warn" }, t("local.external.own_warn")) : null));
     }
     card.replaceChildren(...parts.filter(Boolean));
   };

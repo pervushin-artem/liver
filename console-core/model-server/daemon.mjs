@@ -53,7 +53,7 @@ const run = promisify(execFile);
 const LOG_MAX_BYTES = 1024 * 1024;
 const MAX_CONTROL_BODY = 64 * 1024;
 // Что в настройке меняет командную строку движка — после reload движок перезапускается.
-const ENGINE_FIELDS = ["engine", "fallbackEngine", "model", "modelSha256", "modelsDir", "template", "contextSize", "parallel", "threads", "device", "sleepIdleSeconds", "cacheRamMiB"];
+const ENGINE_FIELDS = ["engine", "fallbackEngine", "model", "modelSha256", "modelsDir", "modelPath", "modelSize", "modelMtimeMs", "template", "contextSize", "parallel", "threads", "device", "sleepIdleSeconds", "cacheRamMiB"];
 // Откат CUDA → Vulkan: какие сбои — от самой CUDA. Нет здесь port_busy, model_* и bad_arguments:
 // с Vulkan было бы то же, а откат спрятал бы настоящую причину.
 export const CUDA_FALLBACK_KINDS = Object.freeze([
@@ -68,7 +68,10 @@ export const CUDA_CRASH_LIMIT = 3;
 export const CUDA_CRASH_WINDOW_MS = 10 * 60_000;
 export const CUDA_FALLBACK_KEEP_MS = 7 * 24 * 3600_000; // старше — не верим: драйвер могли обновить
 /** Отпечаток настройки запуска: сменилась — запись об откате CUDA не про неё. */
-export const engineConfigKey = (c) => createHash("sha256").update(JSON.stringify(ENGINE_FIELDS.map((f) => c?.[f] ?? null))).digest("hex").slice(0, 16);
+// Поля уже скачанной модели входят в отпечаток, только когда заданы: у прежних настроек он тот же,
+// и запись об откате CUDA после обновления панели не теряется.
+const OPTIONAL_KEY_FIELDS = new Set(["modelPath", "modelSize", "modelMtimeMs"]);
+export const engineConfigKey = (c) => createHash("sha256").update(JSON.stringify(ENGINE_FIELDS.filter((f) => !OPTIONAL_KEY_FIELDS.has(f) || c?.[f] != null).map((f) => c?.[f] ?? null))).digest("hex").slice(0, 16);
 
 const readJson = (path, fallback) => { try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; } };
 const digest = (value) => createHash("sha256").update(String(value)).digest();
@@ -556,7 +559,7 @@ export async function runDaemon({
     return {
       local: config.enabled === true,
       state: config.enabled === true ? e.state : "off",
-      model: { id: config.modelId, file: config.model, sizeBytes: modelInfo?.size ?? null, verified: modelInfo?.verified ?? null },
+      model: { id: config.modelId, file: config.model, source: config.modelSource ?? null, sizeBytes: modelInfo?.size ?? null, verified: modelInfo?.verified ?? null },
       engine: launchInfo ? { build: launchInfo.build, backend: launchInfo.backend, device: launchInfo.device, threads: launchInfo.threads,
         contextSize: launchInfo.contextSize, parallel: launchInfo.parallel, sleepIdleSeconds: launchInfo.sleepIdleSeconds } : null,
       fallback: fallback ? { ...fallback } : null,
