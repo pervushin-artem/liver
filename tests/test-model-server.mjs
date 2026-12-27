@@ -30,12 +30,14 @@ const FAKE = join(ROOT, "tests", "fixtures", "fake-llama.mjs");
 const GiB = 1024 ** 3;
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Что было у демона, когда ожидание не сбылось: состояние и хвост его журнала (без секретов — их там нет).
+let diagnose = null;
 async function until(fn, { timeoutMs = 20_000, stepMs = 50, what = "условие" } = {}) {
   const end = Date.now() + timeoutMs;
   for (;;) {
     const value = await fn();
     if (value) return value;
-    if (Date.now() > end) throw new Error(`не дождались: ${what}`);
+    if (Date.now() > end) throw new Error(`не дождались: ${what}${diagnose ? `\n${diagnose()}` : ""}`);
     await sleep(stepMs);
   }
 }
@@ -93,6 +95,11 @@ function setup(t, { config = {}, backend = "vulkan", extraEnv = {} } = {}) {
 async function daemon(s, options = {}) {
   const handle = await runDaemon({ env: s.env, hardware: HW, onExitHook: false, engineOptions: { backoffMs: [100], pollMs: 50, healthMs: 200, memoryMs: 60_000, ...options.engineOptions } });
   s.handles.push(handle);
+  diagnose = () => {
+    let tail = "";
+    try { tail = readFileSync(join(s.env.AGENT_CONSOLE_HOME, "model-server", "daemon.log"), "utf8").split("\n").slice(-15).join("\n"); } catch (e) { tail = `журнала нет: ${e.code}`; }
+    return `status=${JSON.stringify(handle.status?.())}\n${tail}`;
+  };
   return handle;
 }
 
