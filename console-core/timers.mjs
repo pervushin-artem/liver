@@ -34,6 +34,7 @@ import { pathToFileURL } from "node:url";
 
 import { nextRun } from "../codex-bridge/cron-schedule.mjs";
 import { ScheduleStore } from "../codex-bridge/schedule-store.mjs";
+import { recordEvent } from "./agent-history.mjs";
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
 import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
@@ -425,7 +426,7 @@ export function addTimer(input, { env = process.env, caller = callerFromEnv(env)
   if (!OFFLINE_POLICIES.includes(whenOffline)) throw new TextError("timer.error.bad_offline");
   const until = isoOrNull(input.until, "timer.error.bad_until");
 
-  return mutate(env, (data) => {
+  const added = mutate(env, (data) => {
     if (data.timers.filter((t) => t.agent === agentId).length >= limits.maxTimers) {
       throw new TextError("timer.error.too_many", { max: limits.maxTimers });
     }
@@ -454,12 +455,21 @@ export function addTimer(input, { env = process.env, caller = callerFromEnv(env)
     data.timers.push(timer);
     return timer;
   });
+  noteTimer(added, "added", caller, env, now);
+  return added;
+}
+
+/** Таймер заведён, убран, на паузе — в историю агента (console-core/agent-history.mjs). */
+function noteTimer(timer, change, caller, env, now = new Date()) {
+  recordEvent(timer.agent, "timer", { change, title: timer.title, by: caller.kind === "agent" ? "agent" : "owner" }, { env, now });
 }
 
 export function updateTimer(id, changes, { env = process.env, caller = callerFromEnv(env), now = new Date() } = {}) {
   const limits = limitsFor(caller);
-  return mutate(env, (data) => {
+  let wasEnabled = null;
+  const updated = mutate(env, (data) => {
     const timer = findTimer(data, id, caller);
+    wasEnabled = timer.enabled;
     if (changes.agent !== undefined && changes.agent !== timer.agent) throw new TextError("timer.error.agent_fixed");
     let rescheduled = false;
     if (changes.schedule !== undefined) {
@@ -500,15 +510,22 @@ export function updateTimer(id, changes, { env = process.env, caller = callerFro
     timer.updatedAt = now.toISOString();
     return timer;
   });
+  const toggled = updated.enabled !== wasEnabled;
+  const other = Object.keys(changes).some((k) => k !== "enabled" && changes[k] !== undefined);
+  if (toggled) noteTimer(updated, updated.enabled ? "resumed" : "paused", caller, env, now);
+  if (other) noteTimer(updated, "changed", caller, env, now);
+  return updated;
 }
 
 export function deleteTimer(id, { env = process.env, caller = callerFromEnv(env) } = {}) {
-  return mutate(env, (data) => {
+  const removed = mutate(env, (data) => {
     const timer = findTimer(data, id, caller);
     data.timers = data.timers.filter((t) => t.id !== id);
     for (const event of readInbox(timer.agent, env)) if (event.timerId === id) rmSync(event.path, { force: true });
     return timer;
   });
+  noteTimer(removed, "removed", caller, env);
+  return removed;
 }
 
 // --- подпись событий ---------------------------------------------------------------------

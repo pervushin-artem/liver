@@ -63,6 +63,7 @@ import { FALLBACK, availableLanguages, loadMessages, messageOf, panelTranslator,
 import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs";
 import { limitText } from "../console-core/usage-limit.mjs";
 import { activityNow, agentActivitySources, buildActivity } from "../console-core/activity-feed.mjs";
+import { SETTING_FIELDS, describeEvent, readEvents, recordEvent } from "../console-core/agent-history.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { createTerminals } from "./terminals.mjs";
 import { createTmuxTerminals } from "./terminals-tmux.mjs";
@@ -408,7 +409,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     return error;
   };
 
-  function changeAccess(id, session, transform) {
+  function changeAccess(id, session, transform, change = "") {
     requireElevation(session);
     const { stateDir, engine } = findAgent(id);
     // Список даёт guard: второе чтение файла здесь захватило бы правку, сделанную после сверки.
@@ -419,7 +420,16 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       checkAccessForEngine(engine, next);
       return next;
     }, { env, how: "panel" });
+    if (change) recordEvent(id, "access", typeof change === "string" ? { change } : change, { env });
     return accessSummary(stateDir, env, id, engine);
+  }
+
+  /** Действие пульта — в историю агента (console-core/agent-history.mjs); у флота агента нет. */
+  function recordAction(command, result) {
+    const [engine, id] = String(command.target ?? "").split(":");
+    if (!id || !knownEngine(engine)) return;
+    if (PANEL_ACTIONS.find((a) => a.id === command.action)?.scope === "fleet") return;
+    recordEvent(id, "action", { action: command.action, ...(command.action === "model" ? { model: String(command.value ?? "") } : {}), ...(result ? { ok: Boolean(result.ok) } : {}) }, { env });
   }
 
   // Статус флота — снимок супервизора, а не своё вычисление (console-core/agent-status.mjs).
@@ -657,6 +667,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (!readFleetStatus(env).running) throw new HttpError(409, tr("server.supervisor_not_running"));
       const id = enqueueCommand(env, command);
       const result = await waitForCommandResult(env, id, { timeoutMs: resultWaitMs });
+      recordAction(command, result);
       return result ? { id, done: true, ok: Boolean(result.ok), message: String(result.message ?? "") } : { id, done: false };
     }],
     ["GET", /^\/api\/actions\/([A-Za-z0-9_-]{8,64})$/, (_, [id]) => {
@@ -696,6 +707,17 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const view = fleet();
       const entry = view.supervisor.running ? view.agents.find((a) => a.key === `${engine}:${id}`) ?? null : null;
       return { cursor, reset, entries, now: activityNow({ entry, states: view.states, last, chat, t }) };
+    }],
+    // История агента — вкладка «История» карточки (console-core/agent-history.mjs): новые
+    // сверху, before — id последней показанной записи.
+    ["GET", /^\/api\/agents\/([a-z0-9-]+)\/history$/, (_, [id], __, url) => {
+      findAgent(id);
+      const before = url.searchParams.get("before");
+      if (before !== null && before !== "" && !/^[0-9a-z]{6,12}-[0-9a-f]{6}$/.test(before)) throw new HttpError(400, tr("server.bad_cursor"));
+      const t = panelTranslator(env);
+      const lang = readLanguage(env) ?? FALLBACK;
+      const { entries, more } = readEvents(id, { env, before: before || null, limit: url.searchParams.get("limit") ?? undefined });
+      return { entries: entries.map((e) => describeEvent(e, t, { lang })), more };
     }],
     ["GET", /^\/api\/logs\/(claude|codex|secretary)\/([^/]{1,80})$/, (_, [kind, name]) => agentLogTail(env, `${kind}:${name}`, { t: panelTranslator(env) })],
 
@@ -784,6 +806,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
           }, { env, how: "panel", dir }),
         } : {}),
       });
+      recordEvent(String(body.id), "created", { engine }, { env });
       return { ...state(session), created: body.id };
     }],
     ["PATCH", /^\/api\/agents\/([a-z0-9-]+)$/, (body, [id], session) => {
@@ -794,6 +817,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (rest.project !== undefined && rest.project !== agent.project && projectsRoot(env) && pluginAlive(stateDir, agent.engine)) throw new HttpError(409, tr("server.agent_online"));
       if (Object.keys(rest).length) saveAgentChanges(loadOrEmpty(), id, rest, { env, path });
       if (defaultModel !== undefined) setAgentModel(id, defaultModel, { env, path });
+      recordSettings(agent, loadOrEmpty().agents.find((a) => a.id === id));
       return state(session);
     }],
     // Сменить движок: тот же бот, люди, роль и история чата (console-core/engine-switch.mjs).
@@ -804,6 +828,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       // Ведущий Claude работает с правами пользователя, без песочницы Codex.
       if (knownEngine(engine)?.harness === "claude" && agent.engine !== engine) elevateIfEnrolled(session);
       const result = await changeEngine(id, engine, { model: body?.model || undefined, env, path });
+      if (agent.engine !== engine) recordEvent(id, "engine", { from: agent.engine, to: engine }, { env });
       return { ...state(session), message: changeEngineText(result, panelTranslator(env)) };
     }],
     // Убрать из реестра. Каталог состояния (токен, доступ, история) и роль
@@ -825,6 +850,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const { config } = findAgent(id);
       requireInstructing(session);
       writePrompt(config, id, body.prompt, env);
+      recordEvent(id, "prompt", {}, { env });
       return { saved: true };
     }],
     ["PUT", /^\/api\/agents\/([a-z0-9-]+)\/token$/, (body, [id], session) => {
@@ -833,38 +859,42 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const { stateDir, engine } = findAgent(id);
       if (engineOf(engine).tokenStore === "codex-token") writeCodexToken(stateDir, body.token, { env });
       else writeBotToken(stateDir, body.token);
+      recordEvent(id, "token", {}, { env });
       return { tokenSet: true };
     }],
     ["POST", /^\/api\/agents\/([a-z0-9-]+)\/access\/users$/, (body, [id], session) =>
-      changeAccess(id, session, (a) => withAllowedUser(a, body.userId))],
+      changeAccess(id, session, (a) => withAllowedUser(a, body.userId), "user-added")],
     ["DELETE", /^\/api\/agents\/([a-z0-9-]+)\/access\/users\/(\d+)$/, (_, [id, user], session) =>
-      changeAccess(id, session, (a) => withoutAllowedUser(a, user))],
+      changeAccess(id, session, (a) => withoutAllowedUser(a, user), "user-removed")],
     ["PUT", /^\/api\/agents\/([a-z0-9-]+)\/access\/dm-policy$/, (body, [id], session) => {
       if (body.policy === "disabled") {
         const { stateDir, engine } = findAgent(id);
         disableAccess(guardKind(engine), id, { env });
+        recordEvent(id, "access", { change: "disabled" }, { env });
         return accessSummary(stateDir, env, id, engine);
       }
-      return changeAccess(id, session, (a) => withDmPolicy(a, body.policy));
+      return changeAccess(id, session, (a) => withDmPolicy(a, body.policy), { change: "dm-policy", policy: String(body.policy ?? "") });
     }],
     ["PUT", /^\/api\/agents\/([a-z0-9-]+)\/access\/groups\/(-\d+)$/, (body, [id, chat], session) =>
       changeAccess(id, session, (a) => withGroup(a, chat, {
         requireMention: body.requireMention !== false,
         allowFrom: Array.isArray(body.allowFrom) ? body.allowFrom : undefined,
-      }))],
+      }), "group-added")],
     ["DELETE", /^\/api\/agents\/([a-z0-9-]+)\/access\/groups\/(-\d+)$/, (_, [id, chat], session) =>
-      changeAccess(id, session, (a) => withoutGroup(a, chat))],
+      changeAccess(id, session, (a) => withoutGroup(a, chat), "group-removed")],
     // Изменение, сделанное в обход панели: одобрить (нужен код) или отменить (сужение — без кода).
     ["POST", /^\/api\/agents\/([a-z0-9-]+)\/access\/approve$/, (body, [id], session) => {
       requireElevation(session);
       const { stateDir, engine } = findAgent(id);
       if (!body.expect) throw new HttpError(400, tr("server.approve_expect_missing"));
       approveAccessVerified(guardKind(engine), id, { env, expect: String(body.expect) });
+      recordEvent(id, "access", { change: "approved" }, { env });
       return accessSummary(stateDir, env, id, engine);
     }],
     ["POST", /^\/api\/agents\/([a-z0-9-]+)\/access\/revert$/, (_, [id]) => {
       const { stateDir, engine } = findAgent(id);
       revertAccess(guardKind(engine), id, { env });
+      recordEvent(id, "access", { change: "reverted" }, { env });
       return accessSummary(stateDir, env, id, engine);
     }],
     // --- таймеры панели ---
@@ -948,6 +978,14 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   }
   function ownerUserIdOf() {
     return isEnrolled(env) ? String(readTotpConfig(env)?.ownerUserId ?? "") : "";
+  }
+
+  /** Правка реестра в историю: модель — отдельной строкой, прочее — названиями полей, без значений. */
+  function recordSettings(before, after) {
+    if (!before || !after) return;
+    if ((before.defaultModel ?? "") !== (after.defaultModel ?? "")) recordEvent(after.id, "model", { from: before.defaultModel ?? "", to: after.defaultModel ?? "" }, { env });
+    const fields = SETTING_FIELDS.filter((f) => JSON.stringify(before[f] ?? null) !== JSON.stringify(after[f] ?? null));
+    if (fields.length) recordEvent(after.id, "settings", { fields, ...(fields.includes("enabled") ? { enabled: after.enabled !== false } : {}) }, { env });
   }
 
   function findAgent(id) {

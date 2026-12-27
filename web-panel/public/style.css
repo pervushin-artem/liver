@@ -811,6 +811,15 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .ac-timer-acts { display: flex; gap: 6px; margin-top: 2px; }
 .ac-timer-acts button { height: 28px; }
 .ac-timers .actions { margin-top: 14px; }
+.ac-hist-hint { margin: 0 0 6px; }
+.ac-hist-list { list-style: none; margin: 0; padding: 0; }
+.ac-hist { display: grid; grid-template-columns: minmax(4.5em, auto) minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.ac-hist-time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 13px; padding-top: 1px; }
+.ac-hist-text { color: var(--ink); overflow-wrap: anywhere; }
+.ac-hist-detail { color: var(--faint); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
+.ac-hist.bad .ac-hist-text { color: var(--accent); font-weight: 600; }
+.ac-hist.warn .ac-hist-text { font-weight: 600; }
+.ac-history .actions { margin-top: 12px; }
 /* Таблица рядом с карточкой: место под карточку и колонки, которые прячутся (cardLayout). */
 @media (min-width: 901px) {
   body.sp-open.on-dash main { margin-right: var(--card-w); }

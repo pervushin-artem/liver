@@ -46,16 +46,19 @@ function splitParts(text) {
 // Тексты для владельца — на языке панели: t (ключи permission.* в locales/). Роутер
 // передаёт переводчик, который берёт язык при каждом вопросе. Ответ агенту при отказе —
 // по-русски: на него опирается памятка агента.
-export function createPermissionRelay({ tg, ownerId, timeoutMs = 10 * 60_000, log = () => {}, onChange = () => {}, t = translator("ru"), dirs = [] }) {
+// onDecision({ tool, decision }) — решение владельца (allow, deny, timeout) для истории агента:
+// только имя инструмента, без самого действия.
+export function createPermissionRelay({ tg, ownerId, timeoutMs = 10 * 60_000, log = () => {}, onChange = () => {}, onDecision = () => {}, t = translator("ru"), dirs = [] }) {
   const pending = new Map();
 
-  function settle(id, behavior, why) {
+  function settle(id, behavior, why, decision = behavior) {
     const p = pending.get(id);
     if (!p) return false;
     pending.delete(id);
     clearTimeout(p.timer);
     p.resolve(behavior === "allow" ? { text: JSON.stringify({ behavior: "allow", updatedInput: JSON.parse(p.input) }) } : deny(why));
     onChange();
+    try { onDecision({ tool: p.tool, decision }); } catch { /* история — не повод сорвать ответ */ }
     return true;
   }
 
@@ -95,11 +98,11 @@ export function createPermissionRelay({ tg, ownerId, timeoutMs = 10 * 60_000, lo
       }
       return new Promise((resolve) => {
         const timer = setTimeout(() => {
-          if (settle(id, "deny", "нет ответа оператора за отведённое время: это не «нет» — продолжай другие задачи, а вопрос задай владельцу сообщением")) {
+          if (settle(id, "deny", "нет ответа оператора за отведённое время: это не «нет» — продолжай другие задачи, а вопрос задай владельцу сообщением", "timeout")) {
             void tg.call("editMessageText", { chat_id: ownerId, message_id: sent.message_id, text: `${text}\n\n${t("permission.timeout_note", { minutes: Math.max(1, Math.round(timeoutMs / 60_000)) })}` }).catch(() => {});
           }
         }, timeoutMs);
-        pending.set(id, { key, input: frozen, resolve, timer, messageId: sent.message_id, text });
+        pending.set(id, { key, tool: String(args?.tool_name ?? "?"), input: frozen, resolve, timer, messageId: sent.message_id, text });
         onChange();
       });
     },

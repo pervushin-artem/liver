@@ -144,6 +144,82 @@ function ConvertTo-AgentStatusSnapshot([object[]]$Rows, $Tracker, $Context) {
     }
 }
 
+# --- История агента: вкладка «История» карточки веб-панели --------------------
+#
+# Тот же журнал, что пишет служба Linux и macOS и читает веб (console-core/agent-history.mjs):
+# %AGENT_CONSOLE_HOME%\agent-history\<id>.jsonl, строка — { id, time, kind, params }, только
+# дописывание, больше 256 КБ — в <id>.jsonl.1. Супервизор пишет смену класса состояния
+# (поле history в agent-states.json): «работает» и «простаивает» — один класс, переходные
+# (null) не пишутся. Сбой записи не роняет пульт.
+$script:agentHistoryMaxBytes = 256KB
+
+function Get-AgentHistoryDir { return (Join-Path (Get-AgentConsoleHome) 'agent-history') }
+
+function ConvertTo-HistoryBase36([long]$Value) {
+    $digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+    $out = ''
+    do { $out = $digits[[int]($Value % 36)] + $out; $Value = [long][math]::Floor($Value / 36) } while ($Value -gt 0)
+    return $out
+}
+
+function Add-AgentHistoryEvent([string]$AgentId, [string]$Kind, $Params, [datetime]$Now = (Get-Date)) {
+    if ($AgentId -cnotmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$') { return $null }
+    try {
+        $dir = Get-AgentHistoryDir
+        if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+        $path = Join-Path $dir ($AgentId + '.jsonl')
+        if ([IO.File]::Exists($path) -and (New-Object IO.FileInfo $path).Length -gt $script:agentHistoryMaxBytes) { Move-Item -LiteralPath $path -Destination "$path.1" -Force }
+        $ms = [DateTimeOffset]::new($Now.ToUniversalTime()).ToUnixTimeMilliseconds()
+        $entry = [ordered]@{
+            id     = '{0}-{1}' -f (ConvertTo-HistoryBase36 $ms), [guid]::NewGuid().ToString('N').Substring(0, 6)
+            time   = ConvertTo-IsoTime $Now
+            kind   = $Kind
+            params = $(if ($Params) { $Params } else { [ordered]@{} })
+        }
+        $line = ConvertTo-Json -InputObject $entry -Compress -Depth 4
+        [IO.File]::AppendAllText($path, $line + "`n", (New-Object Text.UTF8Encoding $false))
+        return $entry
+    }
+    catch { return $null }   # история — удобство: её сбой не должен ронять пульт
+}
+
+# Последний записанный класс состояния: после перезапуска супервизора не повторять его.
+function Get-AgentHistoryLastState([string]$AgentId) {
+    $path = Join-Path (Get-AgentHistoryDir) ($AgentId + '.jsonl')
+    foreach ($file in @($path, "$path.1")) {
+        if (-not [IO.File]::Exists($file)) { continue }
+        $lines = @([IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8))
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            try { $entry = $lines[$i] | ConvertFrom-Json } catch { continue }
+            if ($entry -and [string]$entry.kind -eq 'state' -and $entry.params -and $entry.params.state) { return [string]$entry.params.state }
+        }
+    }
+    return $null
+}
+
+# Смена состояния в историю. $Memory — хеш «id агента → последний класс» на всё время
+# супервизора; агенты без движка (секретарь) не пишутся.
+function Update-AgentHistoryStates($Memory, [object[]]$Rows, [datetime]$Now) {
+    foreach ($row in $Rows) {
+        $engine = Get-RowEngine $row
+        if (-not $engine) { continue }
+        $id = @(([string]$row.Key).Split(':', 2))[-1]
+        $state = $script:agentStates[[string]$row.StateCode]
+        $class = $(if ($state -and $state.history) { [string]$state.history } else { '' })
+        if (-not $class) { continue }
+        if (-not $Memory.ContainsKey($id)) { $Memory[$id] = Get-AgentHistoryLastState $id }
+        $from = $Memory[$id]
+        if ($from -ceq $class) { continue }
+        $Memory[$id] = $class
+        $params = [ordered]@{ state = $class; from = $(if ($from) { [string]$from } else { $null }) }
+        if ($class -eq 'limit') {
+            $params.engine = [string]$engine.id
+            if ($row.LimitUntil) { $params.until = [string]$row.LimitUntil }
+        }
+        [void](Add-AgentHistoryEvent $id 'state' $params $Now)
+    }
+}
+
 function Get-PanelRuntimeDir { return (Join-Path (Get-AgentConsoleHome) 'runtime') }
 
 # Один супервизор на реестр. У реестра по умолчанию имя прежнее — панель старой

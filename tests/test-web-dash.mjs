@@ -456,12 +456,12 @@ test("«Только не спящие»: в списке — агенты с ж
   }
 });
 
-test("карточка агента: вкладки без пустой «Истории», Esc — сначала карточка, потом выбор; раскладка по ширине и колонки таблицы", () => {
+test("карточка агента: вкладки с «Историей» у всех движков, Esc — сначала карточка, потом выбор; раскладка по ширине и колонки таблицы", () => {
   const tabs = (agent) => JSON.parse(JSON.stringify(dash.cardTabs(agent)));
-  assert.deepEqual(tabs({ engine: "claude" }), [{ id: "overview" }, { id: "chat", view: "messages" }, { id: "timers" }]);
+  assert.deepEqual(tabs({ engine: "claude" }), [{ id: "overview" }, { id: "chat", view: "messages" }, { id: "timers" }, { id: "history" }]);
   assert.deepEqual(tabs({ engine: "claude", chatRouting: { mode: "per-chat" } })[1], { id: "chat", view: "chats" }, "«сессия на чат» — разговоры чатов");
   assert.deepEqual(tabs({ engine: "codex", chatRouting: { mode: "per-chat" } })[1], { id: "chat", view: "messages" }, "у Codex сессий чатов нет");
-  assert.ok(!tabs({ engine: "claude" }).some((x) => x.id === "history"), "пустой вкладки «История» нет");
+  assert.equal(tabs({ engine: "codex" }).at(-1).id, "history", "«История» — у обоих движков");
   for (const lang of ["ru", "en"]) {
     const tr = translator(lang);
     for (const { id } of tabs({ engine: "claude" })) assert.ok(tr.has(`card.tab.${id}`), `${lang}: card.tab.${id}`);

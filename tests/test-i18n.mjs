@@ -57,6 +57,7 @@ export const UI_FILES = [
   "console-core/service-text.mjs",
   "console-core/usage-limit.mjs",
   "console-core/activity-feed.mjs",
+  "console-core/agent-history.mjs",
 ];
 const HTML_FILES = ["web-panel/public/index.html"];
 const CYRILLIC = /[А-Яа-яЁё]/;

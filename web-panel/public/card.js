@@ -1,6 +1,6 @@
 // Карточка агента справа на обзоре (макет D, как в CRM): кто он и что с ним — состояние и с
 // какого времени, проект, движок и модель, действия пульта; вкладки «Обзор», «Переписка»,
-// «Таймеры». Выбор агента держит app.js (адрес #/?agent=<id>&chat=<ключ>), карточка его только
+// «Таймеры», «История» (что с агентом случалось — GET /api/agents/<id>/history). Выбор агента держит app.js (адрес #/?agent=<id>&chat=<ключ>), карточка его только
 // читает — LiverCard.show(selection) из applySelection, как и ящик «Работа агента» внизу
 // (terminals.js). × и первый Esc закрывают карточку, выбор и ящик остаются на агенте; второй
 // Esc снимает выбор (AgentDash.escapeStep). Живая работа — в ящике: «Сейчас» карточка берёт из
@@ -18,6 +18,8 @@
   const MESSAGES_POLL_MS = 4000;
   const TIMERS_POLL_MS = 30_000;
   const MAX_CHATS = 6;
+  const HISTORY_PAGE = 50;
+  const HISTORY_FRESH_MS = 30_000;
 
   let sel = { agent: "", chat: "" };
   let dismissed = "";   // агент, чья карточка закрыта (× или Esc): выбор остаётся
@@ -27,6 +29,8 @@
   let activity = null;  // «сейчас» из ленты ящика: { agent, chat, now, state, entries }
   let chat = null, chatFor = "";          // ChatView или лента сообщений выбранного агента
   let timers = null, timersFor = "", timersAt = 0, timersBusy = false;
+  // «История»: { agent, entries, more, at, error } — грузится, когда вкладку открыли.
+  let history = null, historyBusy = false, historySig = "";
   let headSig = "", tabsSig = "", overviewSig = "";
 
   // Элементы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
@@ -36,6 +40,7 @@
     overview: h("div", { class: "ac-panel ac-overview", role: "tabpanel", id: "ac-p-overview", "aria-labelledby": "ac-t-overview", tabindex: "0" }),
     chat: h("div", { class: "ac-panel ac-chat", role: "tabpanel", id: "ac-p-chat", "aria-labelledby": "ac-t-chat" }),
     timers: h("div", { class: "ac-panel ac-timers", role: "tabpanel", id: "ac-p-timers", "aria-labelledby": "ac-t-timers", tabindex: "0" }),
+    history: h("div", { class: "ac-panel ac-history", role: "tabpanel", id: "ac-p-history", "aria-labelledby": "ac-t-history", tabindex: "0" }),
   };
   el.append(head, tabsEl, ...Object.values(panels));
   el.setAttribute("aria-labelledby", "ac-title");
@@ -106,6 +111,7 @@
     if (tab === "overview") paintOverview(row);
     if (tab === "chat") paintChat(row, tabs.find((x) => x.id === "chat").view); else pauseChat();
     if (tab === "timers") loadTimers(row);
+    if (tab === "history") loadHistory(row);
   }
 
   function paintHead(row, layout) {
@@ -305,6 +311,56 @@
       })) : h("p", { class: "hint" }, t("timer.none")),
       h("div", { class: "actions" }, h("button", { type: "button", class: "small primary", onclick: toPage }, t("timer.new")),
         h("button", { type: "button", class: "small ghost", onclick: toPage }, t("card.timers_edit"))),
+    ].filter(Boolean));
+  }
+
+  // --- «История» -------------------------------------------------------------------------
+  // Новые сверху. Повторная загрузка (раз в HISTORY_FRESH_MS, пока вкладка открыта) только
+  // добавляет новые записи сверху: раскрытое «Показать ещё» не схлопывается.
+  async function loadHistory(row, { more = false } = {}) {
+    const id = row.id;
+    const same = history?.agent === id;
+    if (!more && same && Date.now() - history.at < HISTORY_FRESH_MS) return;
+    if (historyBusy) return;
+    if (!same) { history = { agent: id, entries: [], more: false, at: 0, error: "", loaded: false }; historySig = ""; paintHistory(); }
+    historyBusy = true;
+    const last = more ? history.entries[history.entries.length - 1] : null;
+    try {
+      const query = `limit=${HISTORY_PAGE}${last ? `&before=${encodeURIComponent(last.id)}` : ""}`;
+      const data = await api("GET", `/api/agents/${encodeURIComponent(id)}/history?${query}`);
+      if (history?.agent !== id) return;
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      if (more) history.entries = [...history.entries, ...entries.filter((e) => !history.entries.some((x) => x.id === e.id))];
+      else if (!history.loaded) history.entries = entries;
+      else {
+        const known = new Set(history.entries.map((e) => e.id));
+        history.entries = [...entries.filter((e) => !known.has(e.id)), ...history.entries];
+      }
+      if (more || !history.loaded) history.more = Boolean(data.more);
+      history.loaded = true;
+      history.error = "";
+      history.at = Date.now();
+    } catch (error) {
+      if (history?.agent === id) { history.error = error.message; history.at = Date.now(); }
+    } finally { historyBusy = false; }
+    if (sel.agent === id && tab === "history") paintHistory();
+  }
+  function paintHistory() {
+    const sig = JSON.stringify([history?.agent, history?.loaded, history?.error, history?.more, history?.entries.map((e) => e.id)]);
+    if (sig === historySig) return;
+    historySig = sig;
+    if (!history?.loaded && !history?.error) { panels.history.replaceChildren(h("p", { class: "hint" }, t("card.history_loading"))); return; }
+    const row = rowOf(history.agent);
+    const list = history.entries;
+    panels.history.replaceChildren(...[
+      h("p", { class: "hint ac-hist-hint" }, t("card.history_hint")),
+      history.error ? h("div", { class: "callout danger" }, history.error) : null,
+      list.length ? h("ol", { class: "ac-hist-list" }, list.map((e) => h("li", { class: `ac-hist${e.tone ? ` ${e.tone}` : ""}`, "data-kind": e.kind },
+        h("time", { class: "ac-hist-time", datetime: e.time, title: fmtMoment(e.time) }, clock(e.time)),
+        h("div", { class: "ac-hist-main" }, h("div", { class: "ac-hist-text" }, e.text), e.detail ? h("div", { class: "ac-hist-detail" }, e.detail) : null))))
+        : history.loaded ? h("p", { class: "hint" }, t("card.history_empty")) : null,
+      history.more && row ? h("div", { class: "actions" }, h("button", { type: "button", class: "small", "data-act": "history-more",
+        onclick: (ev) => { ev.currentTarget.disabled = true; loadHistory(row, { more: true }); } }, t("card.history_more"))) : null,
     ].filter(Boolean));
   }
 

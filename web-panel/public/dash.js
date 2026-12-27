@@ -352,11 +352,11 @@
   /**
    * Вкладки карточки агента по порядку. «Переписка» у «сессии на чат» — разговоры чатов
    * (chatview.js, view: "chats"), у остальных — сообщения из ленты агента (view: "messages").
-   * «Истории» нет, пока нет ленты событий агента: пустую вкладку карточка не показывает.
+   * «История» — что с агентом случалось (console-core/agent-history.mjs), у всех движков.
    */
   function cardTabs(agent) {
     const perChat = Boolean(caps(agent?.engine)?.perChat) && agent.chatRouting?.mode === "per-chat";
-    return [{ id: "overview" }, { id: "chat", view: perChat ? "chats" : "messages" }, { id: "timers" }];
+    return [{ id: "overview" }, { id: "chat", view: perChat ? "chats" : "messages" }, { id: "timers" }, { id: "history" }];
   }
   /** Esc на обзоре: первый закрывает карточку (выбор и ящик остаются), второй снимает выбор. */
   function escapeStep({ cardOpen = false, selected = false } = {}) {

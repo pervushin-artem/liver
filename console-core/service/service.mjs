@@ -28,6 +28,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync,
 import { basename, join } from "node:path";
 
 import { acquirePosixLease, defaultRunDir } from "../../codex-bridge/posix-lease.mjs";
+import { createStateRecorder } from "../agent-history.mjs";
 import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statusPath, validateCommand } from "../agent-status.mjs";
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError, messageOf, panelTranslator } from "../i18n.mjs";
@@ -164,6 +165,8 @@ export function createService({
   const restarts = new Map(); // key -> состояние перезапусков
   const busy = new Map(); // key -> очередь команд этого агента
   const since = new Map(); // key -> {state, at}
+  // Смены состояния — во вкладку «История» карточки, как у супервизора Windows (agent-history.mjs).
+  const history = createStateRecorder({ env, now });
   let quitting = false;
   const watch = createSleepWatch({ now, probe, log });
 
@@ -719,6 +722,8 @@ export function createService({
       writtenAt: new Date(at).toISOString(), sleepEnabled: readDecisions().sleepEnabled,
       notice: notice && at - notice.at < NOTICE_MS ? `${new Date(notice.at).toTimeString().slice(0, 5)} ${t(notice.key, notice.params)}` : null, agents,
     }));
+    history.note(rows.filter((row) => ENGINES.includes(row.agent.kind))
+      .map((row) => ({ agentId: row.agent.name, engine: row.agent.kind, state: row.state, limitUntil: row.limit?.until ?? null })));
   }
 
   function cleanResults() {

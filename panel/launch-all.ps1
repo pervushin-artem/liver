@@ -2276,6 +2276,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
 # Снимок для веб-панели. Пишется при смене состояния и раз в 15 секунд как
 # пульс: по его свежести веб отличает живой супервизор от упавшего.
 $script:stateTracker = New-AgentStateTracker
+$script:historyStates = @{}   # id агента -> последний класс состояния в его истории
 $script:runtimeDir = Get-PanelRuntimeDir
 $script:statusPath = Join-Path $script:runtimeDir 'status.json'
 $script:commandsDir = Join-Path $script:runtimeDir 'commands'
@@ -2295,6 +2296,7 @@ function Publish-PanelStatus([object[]]$Rows, [string]$Notice = '') {
             Now = $now; SleepEnabled = $script:sleepEnabled; Notice = $script:publishedNotice
         })
         Write-AgentStatusSnapshot $script:statusPath $snapshot
+        Update-AgentHistoryStates $script:historyStates $Rows $now
     }
     catch { }   # снимок — вспомогательный выход; его сбой не должен ронять пульт
     $script:lastPublishAt = $now

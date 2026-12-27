@@ -42,6 +42,7 @@ import { albumRuns } from "./album.mjs";
 import { buildArgs, buildChatSettings, expectedInit, isSecretPath, newSecret, OWNER_TOOLS, sessionEnv, startSession, turnContent } from "./session-runner.mjs";
 import { createLoopGuard } from "./loop-guard.mjs";
 import { createPermissionRelay } from "./permission-relay.mjs";
+import { recordEvent } from "../console-core/agent-history.mjs";
 import { readProfiles, profileFor } from "./chat-profiles.mjs";
 import { createTimerBridge } from "./timer-bridge.mjs";
 import { OPERATOR_CHAT } from "../console-core/timers.mjs";
@@ -231,7 +232,9 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const panelT = (key, params) => translator(readLanguage(env) ?? FALLBACK)(key, params);
   // Свой текст роутера человеку (не слова сессии) — с пометкой «⚙️ Панель:» (console-core/service-text.mjs).
   const sendService = (chatId, text) => tg.call("sendMessage", { chat_id: chatId, text: serviceText(text, panelT) });
-  const relay = createPermissionRelay({ tg, ownerId, log: log.error, dirs: [workDir, spec.dataDir].filter(Boolean), onChange: () => writeStatus(), t: panelT });
+  const relay = createPermissionRelay({ tg, ownerId, log: log.error, dirs: [workDir, spec.dataDir].filter(Boolean), onChange: () => writeStatus(), t: panelT,
+    // Решение владельца — во вкладку «История» карточки агента (console-core/agent-history.mjs).
+    onDecision: ({ tool, decision }) => recordEvent(agentId, "permission", { tool, decision }, { env: genv }) });
   const timers = createTimerBridge({ agentId, consoleHome, env, log,
     route: (chat) => {
       if (chat === OPERATOR_CHAT) return ownerKey ? { key: ownerKey, owner: true } : null;
