@@ -239,7 +239,14 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     # не «закрыт». -Once ничего не запускает; каталоги — временные.
     # Отдельный процесс берёт язык панели из settings.json временного дома.
     [IO.File]::WriteAllText((Join-Path $env:AGENT_CONSOLE_HOME 'settings.json'), '{"language":"ru"}', (New-Object Text.UTF8Encoding $false))
-    $once = $null | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'panel\launch-all.ps1') -Once 2>&1 | Out-String
+    # Вывод дочернего PowerShell — в UTF-8 с обеих сторон: кодовая страница консоли CI (437)
+    # кириллицу не передаёт, а в задании (Start-Job) консоли нет вовсе.
+    $launchAll = (Join-Path $repoRoot 'panel\launch-all.ps1').Replace("'", "''")
+    $savedEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+        $once = $null | & powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding = New-Object Text.UTF8Encoding `$false; & '$launchAll' -Once" 2>&1 | Out-String
+    } finally { [Console]::OutputEncoding = $savedEncoding }
     Assert-True 'супервизор: неодобренный агент — «ДОСТУП НЕ ОДОБРЕН»' ($once -match '(?m)^Claude\s+bot\s.*ДОСТУП НЕ ОДОБРЕН')
 
     Write-Host 'Супервизор: start уважает замок и сверку доступа; «Запустить всех» нет:' -ForegroundColor Cyan
