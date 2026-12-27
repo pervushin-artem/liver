@@ -134,6 +134,8 @@
   "ps.notice.schedule_sweep_failed": "расписание: сбой обхода — {error}",
   "ps.notice.timers_failed": "таймеры: сбой — {error}",
   "ps.notice.schedule_delivery_failed": "расписание: сбой доставки — {error}",
+  "ps.log.schedule_store_failed": "расписание {bot}: не сохраняется копия на диске ({path}) — задания этого обхода в памяти, следующий перечитает транскрипт",
+  "ps.log.schedule_run_failed": "расписание {bot}: задание отправлено, но отметка о выполнении не сохраняется ({path}) — повторно не отправляется, запись повторяется",
   "ps.sleep.probe.empty": "пустой ответ",
   "ps.sleep.probe.unparsed": "ответ не разобран",
   "ps.sleep.probe.refused": "Telegram ответил отказом",

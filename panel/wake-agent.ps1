@@ -20,6 +20,9 @@ if (-not (Test-Path -LiteralPath $MessagePath)) { throw "нет файла со�
 # Сообщение берём из файла, а не из аргумента командной строки: аргументы
 # powershell.exe идут через ANSI-кодировку системы и кириллицу калечат.
 $raw = [IO.File]::ReadAllText($MessagePath, [Text.Encoding]::UTF8)
+# Файл — разовый, свой на каждый ввод (Send-AgentPrompt в launch-all.ps1): прочитан — удаляется,
+# иначе каталог агента копил бы их. Не удалился (занят антивирусом) — ввод всё равно идёт.
+try { [IO.File]::Delete($MessagePath) } catch { }
 # Строка для консоли — как consoleLine в console-core/platform/consoles.mjs: текст бывает
 # чужим (задание таймера пишет агент), а консоль — клавиатура. Управляющие знаки (C0, C1,
 # DEL, разделители строк Unicode; одиночный CR — это Enter) — пробел, одна строка, и чужой

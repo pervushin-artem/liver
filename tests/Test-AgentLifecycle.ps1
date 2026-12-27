@@ -75,6 +75,65 @@ try {
     Assert-True 'через 90 с — новая попытка' ($script:starts -eq 2)
     Assert-True 'тот же отказ второй раз не объявляется' (-not $third) $third
 
+    Write-Host 'Отметка о выполнении не сохранилась:' -ForegroundColor Cyan
+    $script:sent = 0
+    $script:runWrites = 0
+    $script:runWriteOk = $false
+    $script:logged = @()
+    function global:Send-AgentPrompt($Row, [string]$Prompt) { $script:sent++ }
+    function global:Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now) { $script:runWrites++; return $script:runWriteOk }
+    function global:Get-JobKey($Job) { return 'job' }
+    function global:Get-ScheduleJobPrompt($Job) { return 'x' }
+    function global:Get-ScheduleStorePath([string]$Dir) { return (Join-Path $Dir 'panel-schedule.json') }
+    function global:Write-SupervisorLog([string]$Text) { $script:logged += $Text }
+    Import-PanelFunction 'panel\launch-all.ps1' @('Write-SupervisorProblem', 'Clear-SupervisorProblem')
+    $script:supervisorProblems = @{}
+    $idleRow = [pscustomobject]@{ Бот = 'sched'; Dir = 'C:\x\sched'; ProcessId = 7; StateCode = 'idle' }
+    $script:schedulePending = @{ 'C:\x\sched|job' = @{ Dir = 'C:\x\sched'; Job = @{ Prompt = 'x' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    [void](Invoke-ScheduleDelivery @($idleRow))
+    [void](Invoke-ScheduleDelivery @($idleRow))
+    $script:schedulePending['C:\x\sched|job'].Since = (Get-Date).AddMinutes(-60)
+    [void](Invoke-ScheduleDelivery @($idleRow))
+    Assert-True 'задание введено один раз, хотя отметка не записалась' ($script:sent -eq 1) "вводов: $($script:sent)"
+    Assert-True 'задание держится в ожидании и после срока сдачи — обход не поставит его снова' ($script:schedulePending.ContainsKey('C:\x\sched|job'))
+    Assert-True 'запись отметки повторяется' ($script:runWrites -eq 3) "записей: $($script:runWrites)"
+    Assert-True 'сбой записи — в журнале один раз' ($script:logged.Count -eq 1 -and $script:logged[0] -like '*sched*') ($script:logged -join ' | ')
+    $script:runWriteOk = $true
+    [void](Invoke-ScheduleDelivery @($idleRow))
+    Assert-True 'записалась — задание снято, повторного ввода нет' (-not $script:schedulePending.ContainsKey('C:\x\sched|job') -and $script:sent -eq 1)
+
+    Write-Host 'Обход расписания не теряет подъём Codex:' -ForegroundColor Cyan
+    Import-PanelFunction 'panel\launch-all.ps1' @('Invoke-ScheduleSweep')
+    function global:Invoke-CodexScheduleWake($Row, $Now) { return 'codex-wake' }
+    function global:Get-ScheduleDueMap($Requests) { return @{} }
+    $sweep = Invoke-ScheduleSweep @([pscustomobject]@{ Kind = 'codex'; Бот = 'cx'; Dir = 'C:\x\cx'; ProcessId = 0 })
+    Assert-True 'строка о подъёме Codex к сроку доходит до панели' ($sweep -eq 'codex-wake') $sweep
+
+    Write-Host 'Ввод в консоль — свой файл на каждый раз:' -ForegroundColor Cyan
+    Import-PanelFunction 'panel\launch-all.ps1' @('Send-AgentPrompt')
+    $promptDir = Join-Path $root 'prompt-agent'
+    New-Item -ItemType Directory -Force -Path $promptDir | Out-Null
+    $script:wakeArgs = @()
+    function global:Start-Process { param($FilePath, $WindowStyle, $ArgumentList) $script:wakeArgs += [string]$ArgumentList }
+    $wakeScript = Join-Path $repoRoot 'panel\wake-agent.ps1'
+    $wakeLog = Join-Path $root 'wake.log'
+    $promptRow = [pscustomobject]@{ Dir = $promptDir; ProcessId = 999999 }
+    Send-AgentPrompt $promptRow 'задание расписания'
+    Send-AgentPrompt $promptRow 'событие таймера'
+    $files = @(Get-ChildItem -LiteralPath $promptDir -File)
+    $texts = @($files | ForEach-Object { [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) } | Sort-Object)
+    Assert-True 'два ввода в одном тике — два файла, ни один не подменён' ($files.Count -eq 2 -and ($texts -join '|') -eq 'задание расписания|событие таймера') ($texts -join '|')
+    Assert-True 'будильнику передан свой файл' ($script:wakeArgs.Count -eq 2 -and $script:wakeArgs[0] -ne $script:wakeArgs[1] -and $script:wakeArgs[0] -like ('*' + $files[0].Directory.FullName + '*'))
+    function global:Start-Process { throw 'нет powershell' }
+    $threw = $false
+    try { Send-AgentPrompt $promptRow 'не уйдёт' } catch { $threw = $true }
+    Assert-True 'будильник не стартовал — ошибка наружу, файл убран' ($threw -and @(Get-ChildItem -LiteralPath $promptDir -File).Count -eq 2)
+    Remove-Item -Path function:global:Start-Process
+    # Настоящий будильник на несуществующем процессе: ввод не удался, но файл прочитан и убран.
+    $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId 999999 -MessagePath $files[0].FullName -LogPath $wakeLog 2>&1 | Out-Null
+    Assert-True 'будильник удаляет прочитанный файл' (-not (Test-Path -LiteralPath $files[0].FullName))
+    Assert-True 'неудачный ввод записан в журнал будильника' ((Test-Path -LiteralPath $wakeLog) -and ([IO.File]::ReadAllText($wakeLog) -match 'FAIL'))
+
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
     Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)

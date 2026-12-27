@@ -773,6 +773,20 @@ function Write-SupervisorLog([string]$Text) {
     catch { }   # журнал вспомогательный: его сбой не должен ронять пульт
 }
 
+# Повторяющаяся неполадка (не пишется снимок, не сохраняется расписание, не читается
+# реестр) — в журнал один раз на каждый новый текст, а не на каждом тике. Тема снимается
+# Clear-SupervisorProblem, когда снова работает: следующий сбой будет записан заново.
+# Журнал — по-русски, как все журналы; ключ словаря — тот же, что видит панель.
+$script:supervisorProblems = @{}
+function Write-SupervisorProblem([string]$Topic, [string]$Key, [hashtable]$Params = @{}) {
+    $text = Get-PanelText $Key $Params -Lang 'ru'
+    if ($script:supervisorProblems[$Topic] -eq $text) { return $false }
+    $script:supervisorProblems[$Topic] = $text
+    Write-SupervisorLog $text
+    return $true
+}
+function Clear-SupervisorProblem([string]$Topic) { $script:supervisorProblems.Remove($Topic) }
+
 # Сторож секретарей (решение — secretary-watch.ps1, покрыто Test-SecretaryWatch.ps1).
 # Подъём — тем же путём, что «Запустить»: Start-AgentFromRow (замок, доступ, вкладка).
 $script:secretaryWatch = @{}
@@ -1367,13 +1381,22 @@ function Get-ScheduleDueMap($Requests) {
 }
 
 function Send-AgentPrompt($Row, [string]$Prompt) {
-    $file = Join-Path ([string]$Row.Dir) 'panel-schedule-prompt.txt'
+    # Свой файл на каждый ввод: задание расписания и событие таймера бывают у одного агента
+    # в одном тике, а будильник стартует без ожидания — общий файл второй записью подменил
+    # бы первый до чтения (одно потеряно, другое введено дважды). Будильник удаляет файл,
+    # прочитав его.
+    $file = Join-Path ([string]$Row.Dir) ('panel-prompt-{0}.txt' -f [guid]::NewGuid().ToString('N'))
     # Без BOM: будильник читает файл как UTF-8, и метка порядка байт попала бы в
     # начало отправляемой строки.
     [IO.File]::WriteAllText($file, $Prompt, (New-Object Text.UTF8Encoding $false))
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}"' -f
         $wakeScript, [int]$Row.ProcessId, $file, $wakeLog
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $arguments | Out-Null
+    try { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $arguments | Out-Null }
+    catch {
+        # Будильник не стартовал — файл больше никто не прочтёт.
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        throw
+    }
 }
 
 # Подъём спящего Codex к его сроку. Отдельно от заданий Claude, потому что здесь
@@ -1399,6 +1422,9 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
     $now = (Get-Date).ToUniversalTime()
     $requests = @()
     $agents = @{}
+    # Одна строка уведомлений на весь обход: подъём Codex к сроку (ниже) не стирается
+    # заданиями Claude, найденными позже.
+    $notice = ''
 
     foreach ($row in $Rows) {
         # У Codex расписание уже на диске с готовыми сроками, и выполняет его
@@ -1419,7 +1445,10 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
         if (-not $found.Known) { continue }
 
         $jobs = @(Merge-DurableSchedule (Read-ScheduleStore $dir) $found.Jobs $now 0 $found.Deletes (Read-ScheduleOrigins $dir))
-        [void](Write-ScheduleStore $dir $jobs $found.Offset)
+        # Не сохранилось — задания и так в памяти этого обхода; следующий обход перечитает то
+        # же приращение транскрипта. Молчать нельзя: копия расписания на диске стареет.
+        if (Write-ScheduleStore $dir $jobs $found.Offset) { Clear-SupervisorProblem "schedule-store:$dir" }
+        else { [void](Write-SupervisorProblem "schedule-store:$dir" 'ps.log.schedule_store_failed' @{ bot = $row.Бот; path = (Get-ScheduleStorePath $dir) }) }
         if ($jobs.Count -eq 0) { continue }
 
         $start = $null
@@ -1441,7 +1470,6 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
     # когда крон-заданий нет вовсе.
     $dueMap = $(if ($requests.Count -gt 0) { Get-ScheduleDueMap $requests } else { @{} })
 
-    $notice = ''
     foreach ($dir in @($agents.Keys)) {
         $agent = $agents[$dir]
         $perJob = @{}
@@ -1470,6 +1498,17 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         $item = $script:schedulePending[$key]
         $row = $byDir[[string]$item.Dir]
         if (-not $row) { $script:schedulePending.Remove($key); continue }
+
+        # Отправлено, но отметка о выполнении не сохранилась: задание держится в ожидании
+        # (обход не поставит его снова, срок сдачи к нему не относится) и не вводится второй
+        # раз — повторяется только запись отметки.
+        if ($item.Sent) {
+            if (Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now) {
+                $script:schedulePending.Remove($key)
+                Clear-SupervisorProblem "schedule-run:$key"
+            }
+            continue
+        }
 
         if ((($now - $item.Since).TotalMinutes) -ge $scheduleGiveUpMinutes) {
             # Сдаёмся вслух: молчаливый отказ выглядел бы как штатная работа, а
@@ -1502,9 +1541,10 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         if ([string]$row.StateCode -ne 'idle') { continue }
 
         Send-AgentPrompt $row (Get-ScheduleJobPrompt $item.Job)
-        Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now
-        $script:schedulePending.Remove($key)
         $notice = Get-PanelText 'ps.notice.schedule.sent' @{ bot = $row.Бот }
+        if (Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now) { $script:schedulePending.Remove($key); continue }
+        $item.Sent = $true
+        [void](Write-SupervisorProblem "schedule-run:$key" 'ps.log.schedule_run_failed' @{ bot = $row.Бот; path = (Get-ScheduleStorePath ([string]$item.Dir)) })
     }
     return $notice
 }
