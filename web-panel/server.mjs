@@ -59,6 +59,7 @@ import {
   scheduleFromInput, stopDaemon, updateTimer,
 } from "../console-core/timers.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
+import { stopModelServer } from "../console-core/model-server/index.mjs";
 import { FALLBACK, availableLanguages, loadMessages, messageOf, panelTranslator, readConsolesMode, readLanguage, writeConsolesMode, writeLanguage } from "../console-core/i18n.mjs";
 import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs";
 import { limitText } from "../console-core/usage-limit.mjs";
@@ -556,7 +557,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   }
 
   // «Остановить → Всё»: служба одной командой гасит агентов и выходит (quit agents — между
-  // остановкой и выходом никто не поднимет агента заново), потом планировщик таймеров (раньше
+  // остановкой и выходом никто не поднимет агента заново), потом планировщик таймеров и сервер моделей (раньше
   // нельзя: работающая служба подняла бы его снова), консоли, которые остались, и сервер.
   // Codex сохраняет историю до 25 секунд на агента — ждём до трёх минут, а не минуту.
   // Службы нет или она не ответила — агентов остановить некому: страница говорит это прямо,
@@ -573,6 +574,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     const quit = service ? await run("quit", agents ? "agents" : "", agents ? 180_000 : 15_000) : false;
     if (agents) {
       if (stopDaemon(env, { kill: killProcess })) steps.push({ action: "timers", ok: true });
+      // Сервер моделей держит гигабайты памяти — «Всё» гасит и его (вместе с llama-server).
+      try { if (await stopModelServer(env)) steps.push({ action: "models", ok: true }); } catch { /* не запущен */ }
       for (const holder of await terminals.list()) {
         if (!holder.pid) continue;   // tmux: сессии закрывают лаунчеры агентов при остановке
         try { killProcess(holder.pid); steps.push({ action: "console", ok: true, message: holder.id }); } catch { /* уже вышел */ }

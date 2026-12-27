@@ -1,0 +1,13 @@
+{
+  "models.server.error.engine_missing": "Движок локальных моделей не установлен ({dir}).",
+  "models.server.error.engine_marker": "Отметка установки движка повреждена ({dir}) — поставьте движок заново.",
+  "models.server.error.engine_file_missing": "Нет файла движка {file} — его мог удалить антивирус. Поставьте движок заново.",
+  "models.server.error.engine_sha_mismatch": "Файл движка {file} изменён после установки — сервер моделей не запущен. Поставьте движок заново.",
+  "models.server.error.model_missing": "Нет файла модели {file}.",
+  "models.server.error.model_sha_mismatch": "Файл модели {file} не совпадает с проверенным — скачайте модель заново.",
+  "models.server.error.template_missing": "Нет шаблона разговора {name} в программе панели.",
+  "models.server.error.not_running": "Сервер моделей не запущен.",
+  "models.server.error.control_failed": "Сервер моделей не ответил ({status}).",
+  "models.server.error.bad_agent": "Неверный id агента.",
+  "models.server.error.busy": "Сервер моделей занят другим запуском — попробуйте ещё раз."
+}

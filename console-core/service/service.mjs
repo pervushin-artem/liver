@@ -44,6 +44,7 @@ import { clearStartRequest, failPending, listStartRequests, loadTimers, markDeli
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
+import { ensureModelServer } from "../model-server/index.mjs";
 import { ENGINES, knownEngine } from "../engines.mjs";
 import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pendingWork } from "./fleet.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
@@ -126,6 +127,15 @@ export const realProcesses = {
   },
 };
 
+/**
+ * Сервер моделей (console-core/model-server): тот же присмотр «жив ли», что у планировщика
+ * таймеров. Без включённых локальных моделей ensureModelServer ничего не запускает.
+ */
+export const realModels = {
+  ensure: (env) => ensureModelServer(agentEnv(env)),
+};
+const MODELS_ENSURE_MS = 30_000;
+
 /** Таймеры панели; в проверках планировщик подменяется. */
 export const realTimers = {
   ensureDaemon: (env) => ensureDaemon(agentEnv(env)),
@@ -144,7 +154,7 @@ export const realTimers = {
 export function createService({
   env = process.env, processes = realProcesses, fleet = () => listFleet({ env }), now = Date.now, log = console.error,
   tokenReady = (agent) => hasToken(agent, { env }), blocked = (agent) => accessBlocked(agent, { env }), unisolated = (agent) => isolationBlocked(agent, { env }), selfCheckFailed = (agent) => isolationSelfCheckFailed(agent), claimed = (agent) => claimedPid(agent),
-  typeInto = (name, text) => createConsoles().type(name, text), stopMs = STOP_MS, timers = realTimers,
+  typeInto = (name, text) => createConsoles().type(name, text), stopMs = STOP_MS, timers = realTimers, models = realModels,
   activity = (agent, pid) => activityOf(agent, pid, { now: now() }), pending = (agent) => pendingWork(agent, { env, now: now() }),
   memory = processMemoryMb, background = hasBackgroundWork, probe = (token) => pendingUpdates(token, { base: apiBaseFromEnv(env) }), token = (agent) => botToken(agent, { env }),
   pause = (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -602,6 +612,7 @@ export function createService({
 
   // --- таймеры ---------------------------------------------------------------------------
   const raising = new Set(); // агенты, чью просьбу уже исполняем
+  let modelsEnsuredAt = -Infinity;
 
   /**
    * Поднять агента к сроку (таймер, расписание). Решение проверяется в очереди агента: пока
@@ -639,6 +650,10 @@ export function createService({
     if (quitting) return;
     // Сбой планировщика и одной просьбы присмотра за агентами не касается.
     try { timers.ensureDaemon(env); } catch (error) { log(`планировщик таймеров: ${error.message}`); }
+    if (now() - modelsEnsuredAt >= MODELS_ENSURE_MS) {
+      modelsEnsuredAt = now();
+      try { models.ensure(env); } catch (error) { log(`сервер моделей: ${error.message}`); }
+    }
     let requests = [];
     try { requests = timers.requests(env); } catch (error) { log(`просьбы таймеров: ${error.message}`); }
     for (const { agent: id } of requests) {

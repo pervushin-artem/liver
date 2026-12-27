@@ -630,6 +630,7 @@ function Get-AgentTranscriptPath([string]$Dir) {
 . (Join-Path $PSScriptRoot 'agent-wake.ps1')
 . (Join-Path $PSScriptRoot 'channel-plugin.ps1')
 . (Join-Path $PSScriptRoot 'agent-panel-timers.ps1')
+. (Join-Path $PSScriptRoot 'agent-model-server.ps1')
 . (Join-Path $PSScriptRoot 'secretary-watch.ps1')
 $script:activityCache = @{}
 $script:wakeState = @{}
@@ -1485,6 +1486,11 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
 $panelTimersSyncSeconds = 30
 $script:panelTimersNextSync = [DateTime]::MinValue
 $script:panelTimersSync = $null
+# Сервер моделей (console-core\model-server): та же проверка «жив ли» раз в 30 с. Без файла
+# настройки локальных моделей — ни одного вызова node (agent-model-server.ps1).
+$modelServerEnsureSeconds = 30
+$script:modelServerNextEnsure = [DateTime]::MinValue
+$script:modelServerLastError = ''
 
 function Invoke-PanelTimersSync([object[]]$Rows) {
     $sleeping = @($Rows | Where-Object { [string]$_.StateCode -in @('sleeping', 'sleep-probe-failed') } | ForEach-Object { Get-RowAgentId $_ } | Where-Object { $_ })
@@ -2569,6 +2575,16 @@ try {
             try { $timersNotice = Invoke-PanelTimersSync $activeRows }
             catch { $timersNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
             if ($timersNotice) { $notice = $timersNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) }
+        }
+        if ((Get-Date) -ge $script:modelServerNextEnsure) {
+            $script:modelServerNextEnsure = (Get-Date).AddSeconds($modelServerEnsureSeconds)
+            try { $null = Invoke-ModelServerEnsure; $script:modelServerLastError = '' }
+            catch {
+                # Сбой сервера моделей пульт не закрывает и в каждой строке не повторяется.
+                $text = [string]$_.Exception.Message
+                if ($text -ne $script:modelServerLastError) { Write-SupervisorLog "model server: $text" }
+                $script:modelServerLastError = $text
+            }
         }
         $deliveryNotice = ''
         try { $deliveryNotice = Invoke-ScheduleDelivery $activeRows }

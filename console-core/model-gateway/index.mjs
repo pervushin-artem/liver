@@ -27,7 +27,7 @@ export const RESPONSES_PATH = "/v1/responses";
 export const TURN_CLASS_PATH = "/liver/v1/turn-class";
 export const MIN_KEY_LENGTH = 32;
 
-const DEFAULTS = Object.freeze({
+export const GATEWAY_DEFAULTS = Object.freeze({
   port: 0,
   concurrency: 1,
   maxWaiting: 16,
@@ -50,6 +50,19 @@ export const newGatewayKey = () => randomBytes(32).toString("base64url");
 
 const digest = (value) => createHash("sha256").update(String(value)).digest();
 
+/** Отпечаток ключа агента для хранения: sha256 в hex. */
+export const gatewayKeyDigest = (key) => { checkKey(key, "key"); return digest(key).toString("hex"); };
+
+function keyDigest(value, what) {
+  if (value && typeof value === "object") {
+    const hex = String(value.sha256 ?? "");
+    if (!/^[0-9a-f]{64}$/.test(hex)) throw new TypeError(`${what}: sha256 must be 64 hex digits`);
+    return Buffer.from(hex, "hex");
+  }
+  checkKey(value, what);
+  return digest(value);
+}
+
 function checkKey(key, what) {
   if (typeof key !== "string" || key.length < MIN_KEY_LENGTH || !/^[\x21-\x7e]+$/.test(key)) {
     throw new TypeError(`${what}: key must be at least ${MIN_KEY_LENGTH} printable characters`);
@@ -68,13 +81,13 @@ function loopbackUpstream(upstream) {
  * @param {object} options
  * @param {string} options.upstream      адрес llama-server, только loopback (http://127.0.0.1:<порт>)
  * @param {string} options.upstreamKey   ключ шлюза к llama-server (--api-key сервера)
- * @param {Record<string,string>|Map<string,string>} options.agents  id агента → его ключ
+ * @param {Record<string,string|{sha256:string}>|Map<string,string|{sha256:string}>} options.agents  id агента → его ключ или отпечаток ключа
  * @param {string} [options.model]       id модели: подставляется в запрос и в ответ (вместо пути к файлу)
  * @param {(event: object) => void} [options.log]  служебные события без содержимого
  */
 export function createModelGateway(options) {
-  const opts = { ...DEFAULTS, ...options };
-  const upstream = loopbackUpstream(opts.upstream);
+  const opts = { ...GATEWAY_DEFAULTS, ...options };
+  let upstream = loopbackUpstream(opts.upstream);
   checkKey(opts.upstreamKey, "upstreamKey");
   const upstreamDigest = digest(opts.upstreamKey);
   const queue = createQueue({ concurrency: opts.concurrency, maxWaiting: opts.maxWaiting, waitTimeoutMs: opts.queueTimeoutMs });
@@ -86,8 +99,9 @@ export function createModelGateway(options) {
     const entries = map instanceof Map ? [...map] : Object.entries(map ?? {});
     const seen = new Set();
     const next = entries.map(([id, key]) => {
-      checkKey(key, `agent ${id}`);
-      const d = digest(key);
+      // Сервер моделей хранит на диске только отпечатки ключей ({sha256}): ключ из файла
+      // прочёл бы любой агент, а по отпечатку войти нельзя.
+      const d = keyDigest(key, `agent ${id}`);
       const hex = d.toString("hex");
       if (seen.has(hex)) throw new TypeError("two agents share one key");
       if (timingSafeEqual(d, upstreamDigest)) throw new TypeError("agent key equals the upstream key");
@@ -396,6 +410,8 @@ export function createModelGateway(options) {
     get port() { return port; },
     get url() { return port === null ? null : `http://127.0.0.1:${port}/v1`; },
     setAgents,
+    /** Новый адрес llama-server (перезапуск на другом порту); запросы в пути доживают на старом. */
+    setUpstream(next) { upstream = loopbackUpstream(next); upstreamReady = null; },
     /** Чей ход сейчас у агента: "dm" — личка владельца (первым в очереди), "other". */
     setTurnClass(agentId, cls) {
       if (!TURN_CLASSES.includes(cls)) throw new TypeError(`class must be one of: ${TURN_CLASSES.join(", ")}`);

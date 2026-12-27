@@ -111,3 +111,39 @@ export function startFakeLlama({ apiKey, port = 0, script = () => ({ text: "ok" 
     }));
   });
 }
+
+// --- программой: поддельный движок для сервера моделей (tests/test-model-server.mjs) -------
+// node fake-llama.mjs -m <модель> --port <порт> … — как llama-server: ключ берёт из LLAMA_API_KEY,
+// пишет в журнал те же строки, что настоящий («listening», сон). Поведение — переменными:
+// FAKE_LLAMA_RECORD   файл: строка JSON на запуск (argv, есть ли ключ в env и в argv — без ключа)
+// FAKE_LLAMA_LOAD_MS  «грузит модель»: столько порт закрыт
+// FAKE_LLAMA_CRASH_MS упасть через столько после старта (код 1)
+// FAKE_LLAMA_OOM      упасть сразу со строкой нехватки видеопамяти
+// FAKE_LLAMA_SLEEP_MS «уснуть» через столько (строка журнала), FAKE_LLAMA_WAKE_MS — проснуться
+if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFileURL(process.argv[1]).href) {
+  const { appendFileSync } = await import("node:fs");
+  const argv = process.argv.slice(2);
+  const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+  const env = process.env;
+  if (argv.includes("--list-devices")) {
+    process.stdout.write("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 5080 (16302 MiB, 15000 MiB free)\n  Vulkan1: Intel(R) UHD Graphics 770 (16270 MiB, 16000 MiB free)\n");
+    process.exit(0);
+  }
+  const key = env.LLAMA_API_KEY ?? "";
+  if (env.FAKE_LLAMA_RECORD) {
+    appendFileSync(env.FAKE_LLAMA_RECORD, `${JSON.stringify({ pid: process.pid, at: Date.now(), argv, cwd: process.cwd(), keyInEnv: key.length >= 32, keyInArgv: Boolean(key) && argv.some((a) => a.includes(key)) })}\n`);
+  }
+  if (env.FAKE_LLAMA_OOM) {
+    process.stderr.write("ggml_vulkan: Device memory allocation of size 6000000000 failed.\nggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n");
+    process.exit(1);
+  }
+  if (!key) { process.stderr.write("fake: no LLAMA_API_KEY\n"); process.exit(3); }
+  await new Promise((r) => setTimeout(r, Number(env.FAKE_LLAMA_LOAD_MS || 0)));
+  const server = await startFakeLlama({ apiKey: key, port: Number(arg("--port")) });
+  process.stderr.write(`main: model loaded\nmain: server is listening on http://127.0.0.1:${server.port}\n`);
+  if (env.FAKE_LLAMA_CRASH_MS) setTimeout(() => { process.stderr.write("fake: crash\n"); process.exit(1); }, Number(env.FAKE_LLAMA_CRASH_MS));
+  if (env.FAKE_LLAMA_SLEEP_MS) {
+    setTimeout(() => process.stderr.write("srv  handle_sleep: server is entering sleeping state\n"), Number(env.FAKE_LLAMA_SLEEP_MS));
+    if (env.FAKE_LLAMA_WAKE_MS) setTimeout(() => process.stderr.write("srv  handle_sleep: server is exiting sleeping state\n"), Number(env.FAKE_LLAMA_WAKE_MS));
+  }
+}

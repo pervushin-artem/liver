@@ -1,0 +1,444 @@
+// Сервер моделей (console-core/model-server/): настройка и «выключено по умолчанию», проверка
+// движка по sha256, командная строка llama-server без ключа, демон с поддельным движком
+// (tests/fixtures/fake-llama.mjs — скрипт Node вместо llama-server, без модели и видеокарты),
+// перезапуск с выдержкой, сон, канал управления и его защита, ключи агентов отпечатками, один
+// демон на машину, никаких сирот после жёсткого снятия демона, связка с обоими супервизорами.
+import "./fixtures/clean-agent-env.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  CODEX_PROVIDER_LIMITS, DAEMON_SCRIPT, ModelServerError, agentsFile, cacheRamFor, configFile, controlRequest, engineArgs, engineFile,
+  ensureModelServer, issueAgentKey, localModelsEnabled, logFile, modelServerStatus, readConfig, readModelServer, sleepSecondsFor,
+  stateFile, stopModelServer, threadsFor, tokenFile, verifyEngine,
+} from "../console-core/model-server/index.mjs";
+import { kindOfLine } from "../console-core/model-server/engine.mjs";
+import { engineEnv, runDaemon } from "../console-core/model-server/daemon.mjs";
+import { GATEWAY_DEFAULTS, createModelGateway, gatewayKeyDigest, newGatewayKey } from "../console-core/model-gateway/index.mjs";
+import { pidAlive } from "../console-core/timers.mjs";
+import { messageOf, translator } from "../console-core/i18n.mjs";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const FAKE = join(ROOT, "tests", "fixtures", "fake-llama.mjs");
+const GiB = 1024 ** 3;
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, { timeoutMs = 20_000, stepMs = 50, what = "условие" } = {}) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`не дождались: ${what}`);
+    await sleep(stepMs);
+  }
+}
+const HW = {
+  platform: process.platform,
+  cpu: { physicalCores: 12, logicalCores: 20 },
+  memory: { totalBytes: 32 * GiB, availableBytes: 20 * GiB },
+  gpus: [
+    { name: "Intel(R) UHD Graphics 770", vendor: "intel", integrated: true, vramBytes: 16 * GiB },
+    { name: "NVIDIA GeForce RTX 5080", vendor: "nvidia", integrated: false, vramBytes: 16 * GiB },
+  ],
+};
+
+/** Каталог консоли, движок (копия поддельного), модель и настройка — во временной папке. */
+function setup(t, { config = {}, backend = "vulkan", extraEnv = {} } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "model-server-"));
+  const data = join(dir, "data");
+  const env = {
+    ...process.env,
+    AGENT_CONSOLE_HOME: join(data, "panel"),
+    AGENT_CONSOLE_CLAUDE_CHANNELS: join(data, "agents", "claude"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(data, "agents", "codex"),
+    AGENT_CONSOLE_SECRETARY_HOME: join(data, "secretary"),
+    AGENT_CONSOLE_MODEL_ENGINE_RUNNER: "node",
+    FAKE_LLAMA_RECORD: join(dir, "record.jsonl"),
+    ...extraEnv,
+  };
+  for (const name of Object.keys(env)) if (/^FAKE_LLAMA_/.test(name) && !(name in extraEnv) && name !== "FAKE_LLAMA_RECORD") delete env[name];
+  const engineDir = join(data, "runtime", "llama", `b1-${backend}`);
+  mkdirSync(engineDir, { recursive: true });
+  copyFileSync(FAKE, join(engineDir, "llama-server.mjs"));
+  writeFileSync(join(engineDir, "ggml.dll"), "library");
+  const marker = (files) => writeFileSync(join(engineDir, "installed.json"), JSON.stringify({ version: 1, build: "b1", backend, target: "test", server: "llama-server.mjs", files }));
+  marker({ "llama-server.mjs": sha(readFileSync(FAKE)), "ggml.dll": sha("library") });
+  mkdirSync(join(data, "runtime", "models"), { recursive: true });
+  writeFileSync(join(data, "runtime", "models", "tiny-Q4.gguf"), "GGUF fake weights");
+  const writeConfig = (extra = {}) => {
+    mkdirSync(join(data, "panel", "model-server"), { recursive: true });
+    writeFileSync(configFile(env), JSON.stringify({ enabled: true, engine: `b1-${backend}`, model: "tiny-Q4.gguf", template: "qwen35-panel", ...config, ...extra }));
+  };
+  const record = () => (existsSync(env.FAKE_LLAMA_RECORD) ? readFileSync(env.FAKE_LLAMA_RECORD, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const handles = [];
+  const children = [];
+  t.after(async () => {
+    for (const h of handles) await h.stop?.().catch(() => {});
+    await stopModelServer(env).catch(() => {});
+    for (const c of children) { try { process.kill(c.pid, "SIGKILL"); } catch { /* вышел */ } }
+    for (const r of record()) { try { process.kill(r.pid, "SIGKILL"); } catch { /* вышел */ } }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, data, env, engineDir, marker, writeConfig, record, handles, children };
+}
+
+/** Демон в этом же процессе: подставное железо, короткие выдержки. */
+async function daemon(s, options = {}) {
+  const handle = await runDaemon({ env: s.env, hardware: HW, onExitHook: false, engineOptions: { backoffMs: [100], pollMs: 50, healthMs: 200, memoryMs: 60_000, ...options.engineOptions } });
+  s.handles.push(handle);
+  return handle;
+}
+
+function post(port, path, { headers = {}, body = "{}" } = {}) {
+  return new Promise((ok, fail) => {
+    const req = http.request({ host: "127.0.0.1", port, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...headers } }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => { text += c; });
+      res.on("end", () => ok({ status: res.statusCode, text }));
+    });
+    req.on("error", fail);
+    req.end(body);
+  });
+}
+
+// --- чистые решения ---------------------------------------------------------------------------
+
+test("командная строка llama-server: флаги спайка, ключа нет, устройство и бэкенд", () => {
+  const base = { modelPath: "/m/x.gguf", port: 4242, template: "/t/q.jinja", contextSize: 32768, parallel: 1, threads: 10, sleepIdleSeconds: 900, cacheRamMiB: 4096 };
+  const vulkan = engineArgs({ ...base, backend: "vulkan", device: "Vulkan0" });
+  const joined = vulkan.join(" ");
+  for (const part of ["--host 127.0.0.1", "--port 4242", "--no-webui", "--no-slots", "--jinja", "--chat-template-file /t/q.jinja", "--reasoning off",
+    "-c 32768", "-np 1", "--kv-unified", "-t 10", "--sleep-idle-seconds 900", "--cache-ram 4096", "-ngl 99", "--device Vulkan0"]) {
+    assert.ok(joined.includes(part), part);
+  }
+  assert.ok(!vulkan.includes("--api-key") && !vulkan.includes("--api-key-file"), "ключ — только переменной LLAMA_API_KEY");
+  assert.deepEqual(engineArgs({ ...base, backend: "cpu", device: "Vulkan0" }).slice(-4), ["-ngl", "0", "--device", "none"]);
+  assert.ok(!engineArgs({ ...base, backend: "metal", device: "Metal0" }).includes("--device"), "Metal — одно устройство");
+  assert.ok(!engineArgs({ ...base, backend: "vulkan", device: null }).includes("--device"), "устройство не нашлось — без --device (запись в журнале)");
+});
+
+test("потоки, выгрузка и кэш по железу (PLAN 5.2)", () => {
+  assert.equal(threadsFor({ cpu: { physicalCores: 12 } }), 10);
+  assert.equal(threadsFor({ cpu: { physicalCores: 2 } }), 1);
+  assert.equal(threadsFor(null), 2);
+  assert.equal(sleepSecondsFor(16 * GiB), 300);
+  assert.equal(sleepSecondsFor(8 * GiB), 300);
+  assert.equal(sleepSecondsFor(32 * GiB), 900);
+  assert.equal(cacheRamFor(16 * GiB), 1024);
+  assert.equal(cacheRamFor(64 * GiB), 4096);
+});
+
+test("ключи провайдера local у Codex (PLAN 5.10, вопрос 3): без повторов, тишина дольше шлюза", () => {
+  assert.equal(CODEX_PROVIDER_LIMITS.request_max_retries, 0);
+  assert.equal(CODEX_PROVIDER_LIMITS.stream_max_retries, 0);
+  assert.ok(CODEX_PROVIDER_LIMITS.stream_idle_timeout_ms > GATEWAY_DEFAULTS.idleTimeoutMs);
+});
+
+test("вид ошибки движка по строке журнала; окружение движка без чужих LLAMA_* и ключа агента", () => {
+  assert.equal(kindOfLine("ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"), "out_of_memory");
+  assert.equal(kindOfLine("main: couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 80"), "port_busy");
+  assert.equal(kindOfLine("llama_model_load: error loading model: tensor data is not within file bounds"), "model_load_failed");
+  assert.equal(kindOfLine("srv  update_slots: all slots are idle"), null);
+  const env = engineEnv({ PATH: "p", LLAMA_ARG_THREADS: "64", llama_api_key: "old", LIVER_LOCAL_KEY: "agent" }, "k".repeat(43));
+  assert.deepEqual(env, { PATH: "p", LLAMA_API_KEY: "k".repeat(43) });
+});
+
+test("шлюз принимает отпечатки ключей и новый адрес движка", async (t) => {
+  const key = newGatewayKey();
+  const gateway = createModelGateway({ upstream: "http://127.0.0.1:9", upstreamKey: newGatewayKey(), agents: { a: { sha256: gatewayKeyDigest(key) } } });
+  const { port } = await gateway.listen();
+  t.after(() => gateway.close());
+  const call = (k) => post(port, "/liver/v1/turn-class", { headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${k}` }, body: JSON.stringify({ class: "dm" }) });
+  assert.equal((await call(key)).status, 204, "ключ по отпечатку принят");
+  assert.equal((await call(newGatewayKey())).status, 401);
+  assert.throws(() => gateway.setAgents({ a: { sha256: "xyz" } }), /sha256/);
+  assert.throws(() => gateway.setUpstream("http://example.com:80"), /loopback/);
+  gateway.setUpstream("http://127.0.0.1:10");
+  assert.equal(gateway.status().upstreamReady, null);
+});
+
+// --- настройка: выключено по умолчанию --------------------------------------------------------
+
+test("нет настройки — локальные модели выключены, ensure никого не запускает", (t) => {
+  const s = setup(t);
+  let spawned = 0;
+  const spawnImpl = () => { spawned++; return { once() {}, unref() {} }; };
+  assert.equal(readConfig(s.env), null);
+  assert.equal(localModelsEnabled(s.env), false);
+  assert.equal(ensureModelServer(s.env, { spawnImpl }), "disabled");
+  s.writeConfig({ enabled: false });
+  assert.equal(ensureModelServer(s.env, { spawnImpl }), "disabled");
+  writeFileSync(configFile(s.env), "{ broken");
+  assert.deepEqual([readConfig(s.env).enabled, readConfig(s.env).error], [false, "config"]);
+  assert.equal(ensureModelServer(s.env, { spawnImpl }), "disabled");
+  for (const bad of [{ engine: "../escape" }, { model: "..\\x.gguf" }, { template: "../../etc" }, { engine: null }]) {
+    s.writeConfig(bad);
+    assert.equal(localModelsEnabled(s.env), false, JSON.stringify(bad));
+  }
+  assert.equal(spawned, 0);
+  s.writeConfig();
+  let call = null;
+  assert.equal(ensureModelServer(s.env, { spawnImpl: (...args) => { call = args; return { once() {}, unref() {} }; } }), "started");
+  assert.deepEqual([call[1], call[2].detached], [[DAEMON_SCRIPT], true], "демон — отдельный процесс, не ребёнок вызвавшего");
+  const config = readConfig(s.env);
+  assert.deepEqual([config.modelId, config.contextSize, config.parallel], ["tiny-q4", 32768, 1]);
+});
+
+test("проверка движка: sha каждого файла, подмена и пропажа — отказ ключом, не запуск", async (t) => {
+  const s = setup(t);
+  const engine = await verifyEngine(s.engineDir);
+  assert.equal(engine.backend, "vulkan");
+  writeFileSync(join(s.engineDir, "ggml.dll"), "planted");
+  const mismatch = await verifyEngine(s.engineDir).catch((e) => e);
+  assert.ok(mismatch instanceof ModelServerError);
+  assert.equal(mismatch.kind, "engine_sha_mismatch");
+  assert.equal(mismatch.key, "models.server.error.engine_sha_mismatch");
+  assert.match(messageOf(mismatch, translator("en")), /ggml\.dll changed after installation/);
+  rmSync(join(s.engineDir, "ggml.dll"));
+  assert.equal((await verifyEngine(s.engineDir).catch((e) => e)).kind, "engine_file_missing");
+  s.marker({ "llama-server.mjs": sha(readFileSync(FAKE)), "../outside.dll": sha("x") });
+  assert.equal((await verifyEngine(s.engineDir).catch((e) => e)).kind, "engine_marker");
+  s.marker({ "other.exe": sha("x") });
+  assert.equal((await verifyEngine(s.engineDir).catch((e) => e)).kind, "engine_marker", "server обязан быть среди проверяемых файлов");
+  rmSync(join(s.engineDir, "installed.json"));
+  assert.equal((await verifyEngine(s.engineDir).catch((e) => e)).kind, "engine_missing");
+});
+
+// --- демон с поддельным движком ---------------------------------------------------------------
+
+test("демон: движок готов, ключ шлюза — переменной, ключ агента работает через шлюз, канал закрыт", { timeout: 60_000 }, async (t) => {
+  const s = setup(t);
+  s.writeConfig({ threads: 3, cacheRamMiB: 256 });
+  const d = await daemon(s);
+  await until(() => d.status().state === "ready", { what: "движок готов" });
+
+  const [run] = s.record();
+  assert.ok(run.keyInEnv, "ключ к движку пришёл переменной LLAMA_API_KEY");
+  assert.equal(run.keyInArgv, false, "и не командной строкой");
+  assert.equal(run.cwd.toLowerCase(), s.engineDir.toLowerCase(), "рабочая папка — папка движка");
+  const argv = run.argv.join(" ");
+  assert.match(argv, /--device Vulkan0/, "устройство — дискретная по имени из --list-devices, не встроенная");
+  assert.match(argv, /-t 3 /);
+  assert.match(argv, /--sleep-idle-seconds 900/, "32 ГБ — выгрузка через 15 минут");
+  assert.match(argv, /--chat-template-file \S*qwen35-panel\.jinja/);
+
+  const state = readModelServer(s.env);
+  assert.ok(state.alive && state.controlPort && state.gatewayPort);
+  // Без ключа канала, с чужим ключом, из браузера, с чужим Host — отказ.
+  const token = readFileSync(tokenFile(s.env), "utf8").trim();
+  const ctl = (path, headers) => post(state.controlPort, path, { headers: { host: `127.0.0.1:${state.controlPort}`, ...headers } });
+  assert.equal((await ctl("/control/status", {})).status, 401);
+  assert.equal((await ctl("/control/status", { authorization: `Bearer ${newGatewayKey()}` })).status, 401);
+  assert.equal((await ctl("/control/status", { authorization: `Bearer ${token}`, origin: "http://evil.example" })).status, 403);
+  assert.equal((await ctl("/control/status", { authorization: `Bearer ${token}`, host: "evil.example" })).status, 403);
+  assert.equal((await ctl("/control/../status", { authorization: `Bearer ${token}` })).status, 404);
+  assert.equal((await ctl("/control/status", { authorization: `Bearer ${token}` })).status, 200);
+  await assert.rejects(issueAgentKey("../x", s.env), (e) => e.kind === "bad_agent");
+
+  // Ключ агента: выдаёт демон, на диске — только отпечаток; через шлюз ход доходит до движка.
+  const key = await issueAgentKey("helper", s.env);
+  assert.ok(key.length >= 32);
+  const stored = readFileSync(agentsFile(s.env), "utf8");
+  assert.ok(!stored.includes(key) && stored.includes(gatewayKeyDigest(key)));
+  const ask = (k) => post(state.gatewayPort, "/v1/responses", { headers: { host: `127.0.0.1:${state.gatewayPort}`, authorization: `Bearer ${k}` },
+    body: JSON.stringify({ model: "x", input: [{ role: "user", content: [{ type: "input_text", text: "привет" }] }] }) });
+  const answered = await ask(key);
+  assert.equal(answered.status, 200, answered.text);
+  assert.equal(JSON.parse(answered.text).model, "tiny-q4");
+  assert.equal((await ask(newGatewayKey())).status, 401);
+
+  const status = (await controlRequest(s.env, "status")).status;
+  assert.equal(status.state, "ready");
+  assert.deepEqual([status.model.id, status.model.verified, status.engine.backend, status.engine.device, status.agents], ["tiny-q4", false, "vulkan", "Vulkan0", 1]);
+  assert.equal(status.queue.concurrency, 1);
+  assert.ok(status.counters.completed >= 1);
+  const publicStatus = modelServerStatus(s.env);
+  assert.deepEqual([publicStatus.enabled, publicStatus.running], [true, true]);
+
+  // Отозванный ключ больше не входит; новый ключ отменяет прежний.
+  const second = await issueAgentKey("helper", s.env);
+  assert.equal((await ask(key)).status, 401, "прежний ключ агента отменён");
+  assert.equal((await ask(second)).status, 200);
+  await controlRequest(s.env, "revoke-key", { agent: "helper" });
+  assert.equal((await ask(second)).status, 401);
+
+  // Ни ключей, ни текстов — в журнале и в файле состояния.
+  await sleep(50);
+  for (const file of [logFile(s.env), stateFile(s.env)]) {
+    const text = readFileSync(file, "utf8");
+    for (const secret of [key, second, token]) assert.ok(!text.includes(secret), `${file}: ключ`);
+    assert.ok(!text.includes("привет"), `${file}: текст`);
+  }
+
+  // Остановка: движок снят, файлы демона убраны.
+  const enginePid = d.engine.pids.engine;
+  assert.ok(pidAlive(enginePid));
+  await d.stop();
+  await until(() => !pidAlive(enginePid), { what: "движок снят" });
+  assert.ok(!existsSync(stateFile(s.env)) && !existsSync(tokenFile(s.env)) && !existsSync(engineFile(s.env)));
+});
+
+test("подменённый движок не запускается; после переустановки и reload — запускается", { timeout: 60_000 }, async (t) => {
+  const s = setup(t);
+  s.writeConfig({ device: "Vulkan0" });
+  writeFileSync(join(s.engineDir, "ggml.dll"), "planted");
+  const d = await daemon(s);
+  await until(() => d.status().state === "failed", { what: "отказ" });
+  assert.equal(d.status().lastError.kind, "engine_sha_mismatch");
+  await sleep(300);
+  assert.deepEqual(s.record(), [], "движок ни разу не запускался");
+  writeFileSync(join(s.engineDir, "ggml.dll"), "library");
+  await controlRequest(s.env, "reload");
+  await until(() => d.status().state === "ready", { what: "готов после reload" });
+  // Модель с sha: не совпало — отказ; полный sha не пересчитывается, пока файл тот же.
+  s.writeConfig({ device: "Vulkan0", modelSha256: sha("other") });
+  await controlRequest(s.env, "reload");
+  await until(() => d.status().state === "failed", { what: "отказ по модели" });
+  assert.equal(d.status().lastError.kind, "model_sha_mismatch");
+  s.writeConfig({ device: "Vulkan0", modelSha256: sha("GGUF fake weights") });
+  await controlRequest(s.env, "reload");
+  await until(() => d.status().state === "ready", { what: "модель сверена" });
+  assert.equal(d.status().model.verified, true);
+  // Выключили — reload останавливает демона.
+  s.writeConfig({ enabled: false });
+  const answer = await controlRequest(s.env, "reload");
+  assert.equal(answer.stopping, true);
+  assert.equal(await d.stopped, "disabled");
+});
+
+test("падение движка — перезапуск с растущей выдержкой; нехватка памяти видна видом ошибки", { timeout: 60_000 }, async (t) => {
+  const s = setup(t, { extraEnv: { FAKE_LLAMA_CRASH_MS: "300" } });
+  s.writeConfig({ device: "Vulkan0" });
+  const d = await daemon(s, { engineOptions: { backoffMs: [100, 600, 1500] } });
+  await until(() => s.record().length >= 3, { timeoutMs: 30_000, what: "три запуска" });
+  const starts = s.record().map((r) => r.at);
+  const gaps = starts.slice(1).map((at, i) => at - starts[i]);
+  assert.ok(gaps[1] - gaps[0] >= 300, `выдержка растёт: ${gaps.join(", ")}`);
+  assert.ok(d.status().restarts >= 2);
+  assert.equal(d.status().lastError.kind, "engine_exited");
+  await d.stop();
+
+  const oom = setup(t, { extraEnv: { FAKE_LLAMA_OOM: "1" } });
+  oom.writeConfig({ device: "Vulkan0" });
+  const d2 = await daemon(oom, { engineOptions: { backoffMs: [5_000] } });
+  await until(() => d2.status().lastError, { what: "ошибка" });
+  assert.equal(d2.status().lastError.kind, "out_of_memory");
+  assert.equal(d2.status().state, "backoff");
+});
+
+test("сон и пробуждение модели видны в здоровье", { timeout: 60_000 }, async (t) => {
+  const s = setup(t, { extraEnv: { FAKE_LLAMA_SLEEP_MS: "600", FAKE_LLAMA_WAKE_MS: "1800" } });
+  s.writeConfig({ device: "Vulkan0", sleepIdleSeconds: 60 });
+  const d = await daemon(s);
+  await until(() => d.status().state === "sleeping", { what: "уснул" });
+  assert.match(s.record()[0].argv.join(" "), /--sleep-idle-seconds 60/);
+  await until(() => d.status().state === "ready", { what: "проснулся" });
+});
+
+// --- настоящие процессы: один демон, без сирот ------------------------------------------------
+
+test("следующий демон добивает движок прошлого, а чужой процесс с записанным номером не трогает", { timeout: 90_000 }, async (t) => {
+  const s = setup(t);
+  s.writeConfig({ device: "Vulkan0" });
+  const server = join(s.engineDir, "llama-server.mjs");
+  const hold = (extra) => spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", ...extra], { stdio: "ignore", windowsHide: true });
+  const leftover = hold([server]);
+  const stranger = hold([]);
+  s.children.push(leftover, stranger);
+  await until(() => leftover.pid && stranger.pid, { what: "процессы" });
+  await sleep(300);
+  mkdirSync(join(s.data, "panel", "model-server"), { recursive: true });
+  writeFileSync(engineFile(s.env), JSON.stringify({ server, guard: stranger.pid, engine: leftover.pid }));
+  const d = await daemon(s);
+  await until(() => !pidAlive(leftover.pid), { timeoutMs: 60_000, what: "остаток снят" });
+  assert.ok(pidAlive(stranger.pid), "чужой процесс жив: в его командной строке нет guard.mjs");
+  await until(() => d.status().state === "ready", { what: "готов" });
+});
+
+function spawnDaemon(s) {
+  const child = spawn(process.execPath, [DAEMON_SCRIPT], { env: s.env, stdio: "ignore", windowsHide: true });
+  s.children.push(child);
+  return child;
+}
+
+test("один демон на машину; жёстко снятый демон не оставляет движок сиротой", { timeout: 90_000 }, async (t) => {
+  const s = setup(t);
+  s.writeConfig({ device: "Vulkan0", threads: 2, sleepIdleSeconds: 300, cacheRamMiB: 256 });
+  const first = spawnDaemon(s);
+  const second = spawnDaemon(s);
+  const exits = [first, second].map((c) => new Promise((r) => c.once("exit", (code) => r({ pid: c.pid, code }))));
+  const loser = await Promise.race(exits);
+  assert.equal(loser.code, 0, "второй демон видит первого и выходит молча");
+  await until(() => readModelServer(s.env).alive && readModelServer(s.env).status?.state === "ready", { timeoutMs: 30_000, stepMs: 200, what: "демон готов" });
+  const state = readModelServer(s.env);
+  assert.notEqual(state.pid, loser.pid);
+  assert.equal(ensureModelServer(s.env), "running", "ensure не поднимает второго");
+  assert.equal(s.record().length, 1, "движок один");
+
+  const { guard, engine } = JSON.parse(readFileSync(engineFile(s.env), "utf8"));
+  assert.ok(pidAlive(guard) && pidAlive(engine));
+  process.kill(state.pid, "SIGKILL");
+  await until(() => !pidAlive(engine) && !pidAlive(guard), { timeoutMs: 15_000, stepMs: 100, what: "движок снят сторожем" });
+});
+
+test("ensure поднимает демона, stop гасит его вместе с движком", { timeout: 90_000 }, async (t) => {
+  const s = setup(t);
+  s.writeConfig({ device: "Vulkan0", threads: 2, sleepIdleSeconds: 300, cacheRamMiB: 256 });
+  assert.equal(ensureModelServer(s.env), "started");
+  await until(() => readModelServer(s.env).status?.state === "ready", { timeoutMs: 30_000, stepMs: 200, what: "демон готов" });
+  const { pid } = readModelServer(s.env);
+  const { engine } = JSON.parse(readFileSync(engineFile(s.env), "utf8"));
+  assert.equal(await stopModelServer(s.env), true);
+  await until(() => !pidAlive(pid) && !pidAlive(engine), { timeoutMs: 15_000, what: "всё снято" });
+  assert.equal(readModelServer(s.env).alive, false);
+  assert.equal(await stopModelServer(s.env), false, "второй раз останавливать нечего");
+});
+
+test("CLI: агенту недоступен, ключ — только в поток вывода", async (t) => {
+  const s = setup(t);
+  const { runCli } = await import("../console-core/model-server/cli.mjs");
+  const lines = [];
+  const io = { out: (x) => lines.push(x), err: (x) => lines.push(x) };
+  assert.equal(await runCli(["ensure"], { ...s.env, AGENT_CONSOLE_AGENT_ID: "helper" }, io), 1);
+  assert.match(lines.join(""), /не для агента/);
+  lines.length = 0;
+  const out = join(s.dir, "out.json");
+  assert.equal(await runCli(["ensure", "--json-out", out], s.env, io), 0);
+  assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), { result: "disabled" });
+  assert.equal(await runCli(["issue-key", "--agent", "helper", "--json-out", out], s.env, io), 1);
+  assert.match(lines.join(""), /не пишет ключ в файл/);
+});
+
+// --- связка с супервизорами -------------------------------------------------------------------
+
+test("оба супервизора зовут ensure; Windows без файла настройки не зовёт node", async () => {
+  const launchAll = readFileSync(join(ROOT, "panel", "launch-all.ps1"), "utf8");
+  assert.match(launchAll, /^\. \(Join-Path \$PSScriptRoot 'agent-model-server\.ps1'\)/m);
+  assert.match(launchAll, /\$null = Invoke-ModelServerEnsure/);
+  const ps = readFileSync(join(ROOT, "panel", "agent-model-server.ps1"), "utf8");
+  const body = ps.slice(ps.indexOf("function Invoke-ModelServerEnsure"));
+  assert.ok(body.indexOf("Test-Path -LiteralPath (Get-ModelServerConfigPath)") < body.indexOf("& node"), "проверка файла — до node");
+
+  const { createService } = await import("../console-core/service/service.mjs");
+  let calls = 0;
+  let time = 1_000_000;
+  const service = createService({
+    env: { AGENT_CONSOLE_HOME: join(tmpdir(), "model-server-none") }, fleet: () => [], now: () => time, log: () => {},
+    timers: { ensureDaemon() {}, requests: () => [], waiting: () => false, clear() {}, fail() {}, reportSleeping() {}, stale: () => [] },
+    models: { ensure: () => { calls++; } },
+  });
+  service.syncTimers();
+  service.syncTimers();
+  assert.equal(calls, 1, "не чаще раза в 30 с");
+  time += 30_000;
+  service.syncTimers();
+  assert.equal(calls, 2);
+});

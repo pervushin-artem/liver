@@ -1,0 +1,355 @@
+// Сервер моделей: один процесс на машину (daemon.mjs) держит llama-server и шлюз моделей
+// перед ним. Здесь — то, что нужно всем сторонам без запуска самого демона: где лежат файлы,
+// настройка, отметка установленного движка и его проверка, аргументы llama-server, живость
+// демона по пульсу, «поднять, если включено», и защищённый канал управления.
+// Устройство и решения — docs/АРХИТЕКТУРА.md, «Сервер моделей».
+//
+// Выключено по умолчанию: без файла настройки (<каталог консоли>/model-server/config.json с
+// "enabled": true) ensureModelServer ничего не запускает и даже не зовёт node — для всех, кто
+// локальными моделями не пользуется, поведение панели не меняется.
+
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { stripBom, writeFileAtomic } from "../fsutil.mjs";
+import { TextError } from "../i18n.mjs";
+import { isValidId } from "../ids.mjs";
+import { consoleHome, runtimeDir } from "../paths.mjs";
+import { nodeChildEnv } from "../platform/programs.mjs";
+import { beatFresh, pidAlive } from "../timers.mjs";
+import { GATEWAY_DEFAULTS } from "../model-gateway/index.mjs";
+import { sha256File } from "../voice-runtime.mjs";
+import "../platform/exec-search.mjs"; // не искать программы в текущей папке
+
+export const DAEMON_SCRIPT = fileURLToPath(new URL("./daemon.mjs", import.meta.url));
+export const TEMPLATES_DIR = fileURLToPath(new URL("./templates/", import.meta.url));
+export const ENGINE_MARKER = "installed.json";
+export const BEAT_MS = 5_000;
+export const GiB = 1024 ** 3;
+
+// --- где что лежит ------------------------------------------------------------------------
+//
+// Настройка, состояние и ключ канала управления — в каталоге консоли: он закрыт агентам чужих
+// проектов, как ключи таймеров. Движок и веса — в data/runtime (переживают обновление app, не
+// в panel: там секреты); агентам закрыты на запись (PLAN 1.5, этап 4).
+
+export const modelServerDir = (env = process.env) => join(consoleHome(env), "model-server");
+export const configFile = (env = process.env) => join(modelServerDir(env), "config.json");
+export const stateFile = (env = process.env) => join(modelServerDir(env), "daemon.json");
+export const tokenFile = (env = process.env) => join(modelServerDir(env), "control.key");
+export const agentsFile = (env = process.env) => join(modelServerDir(env), "agents.json");
+export const engineFile = (env = process.env) => join(modelServerDir(env), "engine.json");
+export const modelCheckFile = (env = process.env) => join(modelServerDir(env), "model-check.json");
+export const logFile = (env = process.env) => join(modelServerDir(env), "daemon.log");
+export const lockFile = (env = process.env) => join(modelServerDir(env), "claim.lock");
+export const enginesRoot = (env = process.env) => runtimeDir("llama", env);
+export const modelsRoot = (env = process.env, config = null) => (config?.modelsDir ? resolve(config.modelsDir) : runtimeDir("models", env));
+
+export class ModelServerError extends TextError {
+  constructor(kind, params = {}) { super(`models.server.error.${kind}`, params); this.kind = kind; }
+}
+
+function readJson(path, fallback = null) {
+  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
+}
+
+function isInside(root, path) {
+  const rel = relative(resolve(root), resolve(path));
+  return Boolean(rel) && !rel.startsWith("..") && !rel.split(sep).includes("..") && !isAbsolute(rel);
+}
+
+// --- настройка ----------------------------------------------------------------------------
+
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const DEVICE_RE = /^(none|[A-Za-z]+\d+)$/;
+const intIn = (value, min, max, fallback) => (Number.isInteger(value) && value >= min && value <= max ? value : fallback);
+
+/**
+ * Настройка сервера моделей или null (файла нет). Что пишет панель (этап 7) — docs/КОНФИГУРАЦИЯ.md.
+ * Битый файл — {enabled:false, error}: лучше не поднять сервер, чем поднять не тот.
+ */
+export function readConfig(env = process.env) {
+  const file = configFile(env);
+  if (!existsSync(file)) return null;
+  const raw = readJson(file, undefined);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { enabled: false, error: "config" };
+  const name = (v) => (typeof v === "string" && NAME_RE.test(v) && !v.includes("..") ? v : null);
+  const config = {
+    enabled: raw.enabled === true,
+    engine: name(raw.engine),
+    model: name(raw.model),
+    modelId: typeof raw.modelId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.modelId) ? raw.modelId : null,
+    modelSha256: typeof raw.modelSha256 === "string" && /^[0-9a-f]{64}$/i.test(raw.modelSha256) ? raw.modelSha256.toLowerCase() : null,
+    modelsDir: typeof raw.modelsDir === "string" && isAbsolute(raw.modelsDir) ? raw.modelsDir : null,
+    template: typeof raw.template === "string" && /^[a-z0-9-]{1,64}$/.test(raw.template) ? raw.template : null,
+    contextSize: intIn(raw.contextSize, 2048, 262_144, 32_768),
+    parallel: intIn(raw.parallel, 1, 4, 1),
+    threads: intIn(raw.threads, 1, 512, null),
+    device: typeof raw.device === "string" && DEVICE_RE.test(raw.device) ? raw.device : null,
+    sleepIdleSeconds: raw.sleepIdleSeconds === -1 ? -1 : intIn(raw.sleepIdleSeconds, 30, 86_400, null),
+    cacheRamMiB: intIn(raw.cacheRamMiB, 0, 1_048_576, null),
+  };
+  if (config.enabled && (!config.engine || !config.model || !config.template)) return { ...config, enabled: false, error: "config" };
+  if (!config.modelId && config.model) config.modelId = config.model.replace(/\.gguf$/i, "").toLowerCase();
+  return config;
+}
+
+/** Включены ли локальные модели. Дёшево: без файла — сразу нет. */
+export function localModelsEnabled(env = process.env) {
+  try { statSync(configFile(env)); } catch { return false; }
+  return readConfig(env)?.enabled === true;
+}
+
+// --- движок -------------------------------------------------------------------------------
+//
+// Отметка установки — <runtime>/llama/<сборка>-<бэкенд>/installed.json; её пишет установщик
+// (этап 6) последним шагом, как у распознавания голоса:
+//   { "version": 1, "build": "b13368", "backend": "vulkan|cuda|cpu|metal", "target": "win32-x64",
+//     "server": "llama-server.exe", "files": { "<путь внутри папки>": "<sha256>", … } }
+// В files — каждая программа и библиотека движка, server — одна из них. Перед КАЖДЫМ запуском
+// сверяются sha256 всех файлов (PLAN 1.5): подменённую библиотеку движок загрузил бы сам.
+
+export const BACKENDS = Object.freeze(["vulkan", "cuda", "cpu", "metal"]);
+
+export function readEngineMarker(dir) {
+  const marker = join(dir, ENGINE_MARKER);
+  if (!existsSync(marker)) throw new ModelServerError("engine_missing", { dir });
+  const info = readJson(marker, null);
+  const files = info?.files && typeof info.files === "object" ? Object.entries(info.files) : [];
+  if (!info || typeof info.server !== "string" || !BACKENDS.includes(info.backend) || !files.length
+    || !files.some(([name]) => name === info.server)
+    || files.some(([name, sha]) => typeof sha !== "string" || !/^[0-9a-f]{64}$/i.test(sha) || !isInside(dir, join(dir, name)))) {
+    throw new ModelServerError("engine_marker", { dir });
+  }
+  return { ...info, dir, serverPath: join(dir, info.server), files: Object.fromEntries(files.map(([n, s]) => [n, s.toLowerCase()])) };
+}
+
+/** Проверить движок целиком: отметка, каждый файл на месте и с тем же sha256. */
+export async function verifyEngine(dir, { hash = sha256File } = {}) {
+  const engine = readEngineMarker(dir);
+  for (const [name, sha] of Object.entries(engine.files)) {
+    const path = join(dir, name);
+    if (!existsSync(path)) throw new ModelServerError("engine_file_missing", { file: name });
+    if ((await hash(path)) !== sha) throw new ModelServerError("engine_sha_mismatch", { file: name });
+  }
+  return engine;
+}
+
+export { sha256File };
+
+/**
+ * Файл модели: на месте, внутри папки моделей. С modelSha256 — сверка; полный sha (гигабайты)
+ * считается заново, только если сменились размер или время изменения (PLAN 1.5), иначе берётся
+ * из прошлой проверки. Без modelSha256 (модель положена вручную, этап 4) — unverified.
+ */
+export async function checkModel(config, env = process.env, { hash = sha256File } = {}) {
+  const root = modelsRoot(env, config);
+  const path = join(root, config.model);
+  if (!isInside(root, path) || !existsSync(path)) throw new ModelServerError("model_missing", { file: config.model });
+  const { size, mtimeMs } = statSync(path);
+  if (!config.modelSha256) return { path, size, verified: false };
+  const cached = readJson(modelCheckFile(env), null);
+  let sha = cached?.path === path && cached.size === size && cached.mtimeMs === mtimeMs ? cached.sha256 : null;
+  if (!sha) {
+    sha = await hash(path);
+    writeFileAtomic(modelCheckFile(env), JSON.stringify({ path, size, mtimeMs, sha256: sha }));
+  }
+  if (sha !== config.modelSha256) throw new ModelServerError("model_sha_mismatch", { file: config.model });
+  return { path, size, verified: true };
+}
+
+export function templatePath(name) {
+  const path = join(TEMPLATES_DIR, `${name}.jinja`);
+  if (!existsSync(path)) throw new ModelServerError("template_missing", { name });
+  return path;
+}
+
+// --- аргументы llama-server ---------------------------------------------------------------
+
+/** Потоков: физические ядра − 2, но не меньше одного (машина не должна вставать колом). */
+export function threadsFor(hw) {
+  const cores = hw?.cpu?.physicalCores ?? hw?.cpu?.logicalCores ?? null;
+  return Number.isInteger(cores) && cores > 0 ? Math.max(1, cores - 2) : 2;
+}
+
+/** Выгрузка модели после простоя (PLAN 5.2): 5 минут при RAM ≤ 16 ГБ, иначе 15. */
+export function sleepSecondsFor(ramBytes) {
+  return ramBytes != null && ramBytes <= 16 * GiB ? 300 : 900;
+}
+
+/** Кэш префиксов в RAM: у llama-server по умолчанию 8 ГБ — на 16 ГБ машины это много. */
+export function cacheRamFor(ramBytes) {
+  return ramBytes != null && ramBytes <= 16 * GiB ? 1024 : 4096;
+}
+
+/**
+ * Командная строка llama-server. Ключа здесь нет и быть не должно: командную строку видят
+ * все процессы машины (на Linux и macOS — и чужие пользователи); ключ идёт переменной
+ * LLAMA_API_KEY (llama.cpp b13368: `--api-key … (env: LLAMA_API_KEY)`).
+ */
+export function engineArgs({ modelPath, port, template, contextSize, parallel, threads, device, backend, sleepIdleSeconds, cacheRamMiB }) {
+  const args = [
+    "-m", modelPath, "--host", "127.0.0.1", "--port", String(port),
+    "--no-webui", "--no-slots", "--jinja", "--chat-template-file", template, "--reasoning", "off",
+    "-c", String(contextSize), "-np", String(parallel), "--kv-unified",
+    "-t", String(threads), "--sleep-idle-seconds", String(sleepIdleSeconds),
+  ];
+  if (cacheRamMiB != null) args.push("--cache-ram", String(cacheRamMiB));
+  if (backend === "cpu") args.push("-ngl", "0", "--device", "none");
+  else {
+    args.push("-ngl", "99");
+    // Vulkan и CUDA — явное устройство: встроенная видеокарта тоже в списке (Vulkan1 у спайка),
+    // и без --device модель разложилась бы и на неё. Metal — одно устройство.
+    if (device && backend !== "metal") args.push("--device", device);
+  }
+  return args;
+}
+
+// --- демон: живость и запуск --------------------------------------------------------------
+
+/** Состояние демона из файла; alive — процесс жив и отметился не дольше трёх пульсов назад. */
+export function readModelServer(env = process.env) {
+  const file = stateFile(env);
+  const info = readJson(file, null);
+  if (!info) return { alive: false };
+  const beatMs = Number(info.beatMs) > 0 ? Number(info.beatMs) : BEAT_MS;
+  return { ...info, alive: beatFresh(file, beatMs) && pidAlive(info.pid) };
+}
+
+/**
+ * Поднять демона, если локальные модели включены и живого нет. Его зовут оба супервизора
+ * (panel/launch-all.ps1 через cli.mjs ensure и служба Linux/macOS) — не мост: мост снимает
+ * дерево своих процессов, а сервер моделей общий. Возвращает disabled | running | started.
+ */
+export function ensureModelServer(env = process.env, { spawnImpl = spawn } = {}) {
+  if (!localModelsEnabled(env)) return "disabled";
+  if (readModelServer(env).alive) return "running";
+  const child = spawnImpl(process.execPath, [DAEMON_SCRIPT], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
+  child.once?.("error", (error) => console.error(`сервер моделей не запущен: ${error.message}`));
+  child.unref?.();
+  return "started";
+}
+
+/** Захват места демона под замком (O_EXCL). false — уже работает другой. */
+export function claimModelServer(env = process.env, extra = {}) {
+  return withLock(env, () => {
+    const current = readModelServer(env);
+    if (current.alive && current.pid !== process.pid) return false;
+    writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), beatMs: BEAT_MS, ...extra }));
+    return true;
+  });
+}
+
+function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+
+export function withLock(env, fn, { timeoutMs = 10_000 } = {}) {
+  const lock = lockFile(env);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      mkdirSync(dirname(lock), { recursive: true });
+      const fd = openSync(lock, "wx");
+      writeFileSync(fd, JSON.stringify({ pid: process.pid }));
+      closeSync(fd);
+      break;
+    } catch (error) {
+      if (!["EEXIST", "EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
+      const holder = readJson(lock, {});
+      let age = 0;
+      try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез */ }
+      if ((holder.pid && !pidAlive(holder.pid) && age > 200) || age > 30_000) { rmSync(lock, { force: true }); continue; }
+      if (Date.now() > deadline) throw new ModelServerError("busy");
+      sleepSync(25);
+    }
+  }
+  try { return fn(); } finally { rmSync(lock, { force: true }); }
+}
+
+// --- канал управления ---------------------------------------------------------------------
+//
+// HTTP на 127.0.0.1, как у шлюза: Host — ровно 127.0.0.1:<порт>, запрос браузера (Origin,
+// Referer, Sec-Fetch-*) — отказ, ключ — Bearer из control.key в каталоге консоли (0600 под
+// закрытым корнем на Linux и macOS; закрыт агентам чужих проектов — как ключи таймеров). Ключ
+// новый при каждом старте демона. Команды: status, reload, issue-key, revoke-key, stop.
+
+export const CONTROL_COMMANDS = Object.freeze(["status", "reload", "issue-key", "revoke-key", "stop"]);
+
+export function controlRequest(env, command, body = {}, { timeoutMs = 15_000 } = {}) {
+  if (!CONTROL_COMMANDS.includes(command)) return Promise.reject(new TypeError(`unknown command ${command}`));
+  const state = readModelServer(env);
+  if (!state.alive || !state.controlPort) return Promise.reject(new ModelServerError("not_running"));
+  let token;
+  try { token = readFileSync(tokenFile(env), "utf8").trim(); } catch { return Promise.reject(new ModelServerError("not_running")); }
+  const payload = Buffer.from(JSON.stringify(body), "utf8");
+  return new Promise((ok, fail) => {
+    const req = http.request({
+      host: "127.0.0.1", port: state.controlPort, path: `/control/${command}`, method: "POST", timeout: timeoutMs,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": payload.length },
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => { if (text.length < 1_000_000) text += c; });
+      res.on("end", () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* ниже */ }
+        if (res.statusCode === 200 && json) ok(json);
+        else fail(json?.error?.kind ? new ModelServerError(json.error.kind, json.error.params ?? {}) : new ModelServerError("control_failed", { status: res.statusCode }));
+      });
+    });
+    req.on("timeout", () => req.destroy(new ModelServerError("control_failed", { status: "timeout" })));
+    req.on("error", fail);
+    req.end(payload);
+  });
+}
+
+/**
+ * Ключ агента для шлюза (этап 4: его берёт тот, кто запускает `codex app-server`, и кладёт
+ * ТОЛЬКО в окружение app-server как LIVER_LOCAL_KEY). Новый ключ отменяет прежний этого агента.
+ * Демон помнит лишь отпечаток (agents.json): перезапуск демона ключи не сбрасывает.
+ */
+export async function issueAgentKey(agentId, env = process.env) {
+  if (!isValidId(agentId)) throw new ModelServerError("bad_agent");
+  const { key } = await controlRequest(env, "issue-key", { agent: agentId });
+  return key;
+}
+
+/** Остановить демона: просьбой по каналу, не ответил — сигналом живому по пульсу. */
+export async function stopModelServer(env = process.env, { timeoutMs = 20_000, kill = (pid) => process.kill(pid) } = {}) {
+  const state = readModelServer(env);
+  if (!state.alive) return false;
+  try { await controlRequest(env, "stop", {}, { timeoutMs: 5_000 }); } catch { /* ниже — сигналом */ }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && pidAlive(state.pid)) await new Promise((r) => setTimeout(r, 100));
+  if (pidAlive(state.pid)) { try { kill(state.pid); } catch { /* уже вышел */ } }
+  return true;
+}
+
+/** Здоровье для панели (этап 7): из файла демона, без ключей и текстов. */
+export function modelServerStatus(env = process.env) {
+  const config = readConfig(env);
+  const state = readModelServer(env);
+  return {
+    enabled: config?.enabled === true,
+    configError: config?.error ?? null,
+    running: state.alive,
+    pid: state.alive ? state.pid : null,
+    gatewayPort: state.alive ? state.gatewayPort ?? null : null,
+    ...(state.alive && state.status ? { status: state.status } : {}),
+  };
+}
+
+// --- для этапа 4: ключи провайдера local у Codex (PLAN 5.10, вопрос 3) -------------------
+//
+// Повторы делает шлюз (только на прогреве), Codex — никогда: stream_max_retries=0, иначе
+// оборванный ход модели пошёл бы вторым запросом с тем же вводом. Срок тишины потока у Codex —
+// дольше, чем у шлюза: о зависшей модели первым узнаёт шлюз и отвечает понятной ошибкой.
+export const CODEX_PROVIDER_LIMITS = Object.freeze({
+  request_max_retries: 0,
+  stream_max_retries: 0,
+  stream_idle_timeout_ms: GATEWAY_DEFAULTS.idleTimeoutMs + 60_000,
+});
+
+export const modelFileName = (path) => basename(String(path ?? ""));

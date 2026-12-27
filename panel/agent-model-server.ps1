@@ -1,0 +1,34 @@
+﻿# Сервер моделей со стороны консольной панели Windows: супервизор только следит, что
+# демон жив (раз в 30 с), — сам демон, его настройка и проверка движка живут в
+# console-core\model-server (Node), одна реализация на три системы.
+#
+# Выключено по умолчанию: пока нет файла настройки <каталог консоли>\model-server\config.json,
+# супервизор даже не зовёт node — для тех, кто локальными моделями не пользуется, ничего
+# не меняется. Включено ли на самом деле ("enabled": true), решает уже cli.mjs ensure.
+
+$script:modelServerCli = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\model-server\cli.mjs'
+
+function Get-ModelServerConfigPath { return (Join-Path (Get-AgentConsoleHome) 'model-server\config.json') }
+
+# disabled | running | started; сбой запуска node — исключение с текстом ядра.
+function Invoke-ModelServerEnsure {
+    if (-not (Test-Path -LiteralPath (Get-ModelServerConfigPath) -PathType Leaf)) { return 'disabled' }
+    $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-models-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    # Агентская переменная, унаследованная панелью, закрыла бы команду (она не для агента).
+    $savedAgent = $env:AGENT_CONSOLE_AGENT_ID
+    $env:AGENT_CONSOLE_AGENT_ID = $null
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $null = & node $script:modelServerCli 'ensure' '--json-out' $out 2>$null
+        if (-not (Test-Path -LiteralPath $out)) { throw 'node: model server CLI gave no answer' }
+        $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($result.error) { throw [string]$result.error }
+        return [string]$result.result
+    }
+    finally {
+        $env:AGENT_CONSOLE_AGENT_ID = $savedAgent
+        $ErrorActionPreference = $savedPreference
+        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    }
+}

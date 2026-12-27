@@ -1,0 +1,41 @@
+// Сторож движка: node guard.mjs <программа> [аргументы…] — родитель llama-server, сам — ребёнок
+// демона с каналом IPC. Зачем: демон могут снять жёстко (taskkill /F, OOM, SIGKILL), и тогда
+// llama-server остался бы сиротой с гигабайтами видеопамяти. Канал IPC закрывает система при
+// смерти демона любым способом — сторож получает disconnect и снимает движок. Job Object из
+// Node не создать без родных модулей; этот способ одинаков на трёх системах.
+//
+// Сторож понижает приоритет себе и движку (машина владельца важнее модели), номер движка
+// сообщает демону (на случай, если снимут самого сторожа), а вывод движка идёт демону
+// напрямую — через унаследованные stdout и stderr.
+
+import { spawn } from "node:child_process";
+import { constants, setPriority } from "node:os";
+
+import { killTree } from "../platform/processes.mjs";
+import "../platform/exec-search.mjs"; // не искать программы в текущей папке
+
+const [command, ...args] = process.argv.slice(2);
+const lower = (pid) => { try { setPriority(pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* нет прав — не страшно */ } };
+lower(0);
+
+if (!command || !process.send) process.exit(2);
+const child = spawn(command, args, { cwd: process.cwd(), stdio: ["ignore", "inherit", "inherit"], windowsHide: true });
+let stopping = false;
+const stop = () => {
+  if (stopping) return;
+  stopping = true;
+  killTree(child);
+  process.exit(0);
+};
+child.once("spawn", () => {
+  lower(child.pid);
+  try { process.send({ pid: child.pid }); } catch { stop(); }
+});
+child.once("error", (error) => {
+  try { process.send({ error: String(error.code ?? "spawn") }); } catch { /* демона нет */ }
+  process.exit(127);
+});
+child.once("exit", (code, signal) => { if (!stopping) process.exit(code ?? (signal ? 128 : 1)); });
+process.on("disconnect", stop);
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
+if (!process.connected) stop();

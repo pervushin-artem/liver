@@ -79,7 +79,7 @@ test("каждая точка входа, которая пишет состоя
     "web-panel/settings.mjs", "console-core/timers-cli.mjs", "console-core/guard-cli.mjs", "console-core/model-cli.mjs",
     "claude-router/router.mjs", "codex-bridge/bridge.mjs", "secretary-bridge/bridge.mjs",
     "console-core/launch-codex.mjs", "console-core/launch-claude-chats.mjs", "console-core/launch-claude-shared.mjs", "console-core/launch-secretary.mjs",
-    "console-core/service/service.mjs",
+    "console-core/service/service.mjs", "console-core/model-server/daemon.mjs",
   ];
   for (const entry of entries) {
     assert.match(readFileSync(join(ROOT, entry), "utf8"), /^\s*(if \(.*\) )?securePrivateRoots\(/m, `${entry}: нет вызова securePrivateRoots()`);

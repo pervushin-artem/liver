@@ -1,0 +1,13 @@
+{
+  "models.server.error.engine_missing": "The local model engine is not installed ({dir}).",
+  "models.server.error.engine_marker": "The engine install marker is damaged ({dir}) — reinstall the engine.",
+  "models.server.error.engine_file_missing": "Engine file {file} is missing — an antivirus may have removed it. Reinstall the engine.",
+  "models.server.error.engine_sha_mismatch": "Engine file {file} changed after installation — the model server was not started. Reinstall the engine.",
+  "models.server.error.model_missing": "Model file {file} is missing.",
+  "models.server.error.model_sha_mismatch": "Model file {file} does not match the verified one — download the model again.",
+  "models.server.error.template_missing": "Chat template {name} is missing from the panel program.",
+  "models.server.error.not_running": "The model server is not running.",
+  "models.server.error.control_failed": "The model server did not answer ({status}).",
+  "models.server.error.bad_agent": "Invalid agent id.",
+  "models.server.error.busy": "The model server is busy with another start — try again."
+}
