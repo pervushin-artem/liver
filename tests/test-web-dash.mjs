@@ -535,3 +535,14 @@ test("карточка агента читает общий выбор, не д�
   assert.match(code, /noticeBlock\(item, row\)[\s\S]*fixButton\(item, row\)|fixButton\(item, row\)[\s\S]*noticeBlock\(item, row\)/, "плашка решения — тем же «Что делать»");
   assert.match(code, /timerAction\(method, path, body, done, redraw\)/, "кнопки таймеров — те же, что в таблице таймеров");
 });
+
+test("обзор: проект — карточка-раздел с папкой и счётчиками, его агенты — строки внутри", () => {
+  const app = read("web-panel/public/app.js");
+  const css = read("web-panel/public/style.css");
+  assert.match(app, /h\("section", \{ class: `pgrp\$\{collapsed \? " collapsed" : ""\}`, role: "rowgroup"/, "агенты проекта — внутри его раздела");
+  assert.match(app, /h\("span", \{ class: "pj-ic" \}, icon\("folder"\)\)/, "у проекта — значок папки, у агента его нет");
+  assert.match(app, /class: "pj-pill att"/, "«требует внимания» — заметной плашкой");
+  assert.match(css, /\.pgrp \{[^}]*border-radius: 12px/, "проект — карточка, а не строка таблицы");
+  assert.match(css, /\.pgrp \.agent-row \.nm b \{ font-weight: 500; \}/, "имя агента тоньше имени проекта");
+  assert.doesNotMatch(app, /class: "chat-mark" \}, "└"\)/, "отметку чата рисует CSS, без второго символа");
+});

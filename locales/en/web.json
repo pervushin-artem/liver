@@ -213,6 +213,7 @@
     "one": "{count} needs attention",
     "other": "{count} need attention"
   },
+  "dash.group.aria": "Project {name}",
   "dash.group.shown_of": "{count} of {total} shown",
   "dash.group.workdir_title": "working folder: {dir}",
   "dash.group.working": "{count} working",

@@ -750,6 +750,7 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .ac-back { display: none; margin-left: -8px; }
 .ac-meta { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
 .ac-meta .since { color: var(--ink-2); flex: none; }
+.ac-meta > .status { flex: none; }
 .ac-meta .dim { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ac-meta .sep { color: var(--muted); flex: none; }
 .ac-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
@@ -900,3 +901,62 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .seg { display: inline-flex; padding: 3px; gap: 3px; border-radius: var(--radius-sm); background: var(--press); }
 .seg button { height: 30px; border: 0; background: transparent; color: var(--ink-2); font-weight: 500; }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(20, 21, 24, .12); cursor: default; }
+
+/* Обзор: проект — карточка-раздел, агенты внутри неё.
+   Проект: белая карточка с рамкой и скруглением, папка в плашке, имя 15 px, счётчики — плашками.
+   Агент: строка внутри карточки, имя обычного веса с отступом под имя проекта.
+   Свёрнутый проект — та же карточка, только шапка: список свёрнутых — стопка карточек, а не строки. */
+#dash-body { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.pgrp { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(20, 21, 24, .05); }
+.pgrp .grp { height: 52px; padding: 0 14px 0 8px; gap: 12px; border-top: 0; background: var(--surface); }
+.pgrp:not(.collapsed) > .grp { border-bottom: 1px solid var(--line); }
+.pgrp .grp .tg { height: 40px; padding: 0 8px 0 6px; gap: 10px; font-size: 15px; font-weight: 700; letter-spacing: -.01em; min-width: 0; flex: 0 1 auto; }
+.pgrp .grp .tg:hover { background: var(--hover); }
+.pj-name { overflow: hidden; text-overflow: ellipsis; }
+.pj-ic { width: 30px; height: 30px; border-radius: 8px; background: var(--press); color: var(--ink); display: grid; place-items: center; flex: none; }
+.pgrp .grp .tg > svg { color: var(--muted); transform: none; }
+.pgrp.collapsed .grp .tg > svg { transform: rotate(-90deg); }
+.pj-pills { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
+.pj-pill { display: inline-block; border: 0; flex: none; height: 22px; line-height: 22px; padding: 0 9px; border-radius: 11px; background: var(--bg); color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.pj-pill.on { color: var(--ink); font-weight: 650; }
+.pj-pill.att { background: var(--accent-soft); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-line); }
+/* Строки внутри карточки: первая колонка — с отступом под имя проекта, имя агента — не жирное. */
+.pgrp > .row:first-of-type { border-top: 0; }
+.pgrp .agent-row > .nm { padding-left: 38px; }
+.pgrp .agent-row .nm b { font-weight: 500; }
+.pgrp .chat-row > .nm { padding-left: 58px; }
+.pgrp .chat-row .chat-mark { padding: 0; width: 10px; height: 10px; margin-right: 2px; border-left: 1.5px solid var(--line-hover); border-bottom: 1.5px solid var(--line-hover); border-bottom-left-radius: 3px; align-self: flex-start; margin-top: 1px; flex: none; }
+.pgrp .chat-row .nm { align-items: baseline; }
+/* Рядом с карточкой агента и на телефоне — только главное: число агентов, в работе, внимание. */
+body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
+.pgrp .grp .tg { flex: 0 0 auto; max-width: 62%; }
+@media (max-width: 720px) {
+  #dash-body { gap: 8px; padding-top: 8px; }
+  .pgrp .grp { height: 56px; padding: 0 10px 0 4px; }
+  .pj-pill.opt { display: none; }
+  .pgrp .row { padding-left: 30px; }
+  .pgrp .agent-row > .nm { padding-left: 0; }
+  .pgrp .chat-row > .nm { padding-left: 18px; }
+}
+
+/* Отступ имени агента съедает место первой колонки — колонка шире (те же сетки, что в style.css). */
+.row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(120px, 176px) minmax(100px, 150px) minmax(0, 2fr) 200px; }
+@media (max-width: 1340px) { .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(120px, 170px) minmax(0, 1.6fr) 200px; } }
+@media (max-width: 1120px) and (min-width: 721px) { .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(0, 2fr) 200px; } }
+@media (min-width: 1440px) { body.sp-open .row { grid-template-columns: minmax(200px, 1.3fr) 190px minmax(100px, 1fr) 200px; } }
+@media (min-width: 901px) and (max-width: 1439px) { body.sp-open .row { grid-template-columns: minmax(0, 1fr) minmax(0, 190px); } }
+@media (min-width: 901px) { body.sp-wide .row { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 720px) { .row { grid-template-columns: fit-content(62%) minmax(0, 1fr) auto; } }
+/* Телефон: кнопки чата — второй строкой под названием (сейчас три кнопки в одной строке
+   распирают страницу вбок; это и в нынешней панели). */
+@media (max-width: 720px) {
+  .chat-row { grid-template-rows: auto auto; height: auto; padding-top: 8px; padding-bottom: 6px; row-gap: 4px; }
+  .chat-row > .tm-cell { display: none; }
+  .chat-row > .acts { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; gap: 4px; }
+  .chat-row > .acts button.small { height: 32px; padding: 0 8px; }
+}
+@media (max-width: 720px) { .pj-pill.on { display: none; } .pgrp .grp .tg { flex: 0 1 auto; max-width: none; } }
+@media (max-width: 720px) { .pj-pill:not(:first-child):not(.att) { display: none; } }
+
+/* Значок папки не поворачивается вместе со стрелкой свёрнутого проекта. */
+.pgrp .grp .tg .pj-ic svg { transform: none; }

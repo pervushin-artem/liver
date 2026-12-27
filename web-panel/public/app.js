@@ -208,6 +208,7 @@ const ICONS = {
   close: [["path", { d: "M4 4l8 8M12 4l-8 8" }]],
   wide: [["path", { d: "M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9.2 6.8M2.5 13.5l4.3-4.3", "stroke-linejoin": "round" }]],
   back: [["path", { d: "M9.8 3.5 5.3 8l4.5 4.5", "stroke-linejoin": "round" }]],
+  folder: [["path", { d: "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z", "stroke-linejoin": "round" }]],
 };
 
 function icon(name, size = 16) {
@@ -598,7 +599,7 @@ function chatSubRows(row) {
   const on = (chat) => row.registry && selection.agent === row.id && selection.chat === chat.key;
   return chats.map((chat) => h("div", { class: `row chat-row${row.registry ? " pickable" : ""}${on(chat) ? " selected" : ""}`, role: "row", "data-key": `${row.key}/${chat.key}`,
     "data-id": row.registry ? row.id : null, "data-chat": chat.key, onclick: pick(chat) },
-    h("div", { class: "nm", role: "cell", title: chat.blocked ?? "" }, h("span", { class: "chat-mark" }, "└"), h("b", {}, chatTitle(chat)),
+    h("div", { class: "nm", role: "cell", title: chat.blocked ?? "" }, h("span", { class: "chat-mark", "aria-hidden": "true" }), h("b", {}, chatTitle(chat)),
       h("span", { class: "id mono" }, chat.profile === "full" ? t("chat.profile_full") : t("chat.profile_limited_short"))),
     h("div", { class: "st-cell", role: "cell" }, statusBadge({ state: chat.state, label: chat.stateLabel })),
     h("div", { class: "when", role: "cell" }, chat.lastActivity ? ago(chat.lastActivity) : h("span", { class: "none" }, "—")),
@@ -654,9 +655,13 @@ function groupHead(group, visible, attentionKeys) {
   // Фильтр или поиск скрыли часть: первым — сколько видно из скольких, а не общее число.
   const countText = visible !== group.rows.length ? t("dash.group.shown_of", { count: visible, total: group.rows.length }) : t("dash.agents_count", { count: group.rows.length });
   return h("div", { class: `grp${collapsed ? " collapsed" : ""}`, role: "row" },
-    h("button", { class: "tg", type: "button", "aria-expanded": collapsed ? "false" : "true", title: group.workDir ? t("dash.group.workdir_title", { dir: group.workDir }) : null, onclick: toggle }, icon("chevron"), group.name),
-    h("span", { class: "meta" }, `${countText} · ${t("dash.group.working", { count: working })} · ${t("dash.timers_count", { count: timers })}`,
-      attn ? [" · ", h("b", {}, t("dash.group.attention", { count: attn }))] : null),
+    h("button", { class: "tg", type: "button", "aria-expanded": collapsed ? "false" : "true", title: group.workDir ? t("dash.group.workdir_title", { dir: group.workDir }) : null, onclick: toggle },
+      h("span", { class: "pj-ic" }, icon("folder")), h("span", { class: "pj-name" }, group.name), icon("chevron")),
+    h("span", { class: "pj-pills meta" },
+      h("span", { class: "pj-pill" }, countText),
+      h("span", { class: `pj-pill${working ? " on" : ""}` }, t("dash.group.working", { count: working })),
+      h("span", { class: "pj-pill opt" }, t("dash.timers_count", { count: timers })),
+      attn ? h("span", { class: "pj-pill att" }, t("dash.group.attention", { count: attn })) : null),
     group.note ? h("span", { class: "meta dim" }, group.note) : null,
     group.isolation === "separate-user" ? h("span", { class: "meta" }, `· ${t("project.isolation_separate")}`) : null,
     group.id !== OUTSIDE && group.rows.length === 0 ? h("a", { class: "meta", href: `#/new-agent?project=${group.id}` }, t("dash.group.add_agent")) : null);
@@ -918,9 +923,11 @@ function updateDashboard() {
     const visible = group.rows.filter((r) => rowMatches(r, attentionKeys));
     const filtering = dash.q.trim() || dash.filter || dash.awakeOnly;
     if (filtering && visible.length === 0) continue;
-    body.push(groupHead(group, visible.length, attentionKeys));
-    if (dash.collapsed.has(group.id)) continue;
-    for (const row of visible) body.push(agentRow(row, attentionByKey.get(row.key)), ...chatSubRows(row));
+    // Проект — карточка-раздел, его агенты — строки внутри: свёрнутый проект не спутать с агентом.
+    const collapsed = dash.collapsed.has(group.id);
+    const inner = [groupHead(group, visible.length, attentionKeys)];
+    if (!collapsed) for (const row of visible) inner.push(agentRow(row, attentionByKey.get(row.key)), ...chatSubRows(row));
+    body.push(h("section", { class: `pgrp${collapsed ? " collapsed" : ""}`, role: "rowgroup", "aria-label": t("dash.group.aria", { name: group.name }) }, ...inner));
   }
   if (!body.length && rows.length) body.push(h("div", { class: "empty-row" }, t("dash.no_match")));
   document.getElementById("dash-body").replaceChildren(...body);

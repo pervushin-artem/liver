@@ -217,6 +217,7 @@
     "many": "{count} требуют внимания",
     "other": "{count} требуют внимания"
   },
+  "dash.group.aria": "Проект {name}",
   "dash.group.shown_of": "показано {count} из {total}",
   "dash.group.workdir_title": "рабочая папка: {dir}",
   "dash.group.working": "{count} в работе",
