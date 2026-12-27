@@ -66,6 +66,8 @@ export function codexBridgeEnv({ agent, project, promptFile, plan, agentDir }, {
     CODEX_TELEGRAM_LOG_FILE: join(agentDir, "launch.log"),
     CODEX_AGENT_OWNER: agent.id,
     AGENT_CONSOLE_AGENT_ID: agent.id,
+    // Движок сессии: по нему команды владельца отказывают слабой модели (caller.mjs).
+    AGENT_CONSOLE_ENGINE: agent.engine,
     AGENT_CONSOLE_PROJECT_ID: project.id,
     AGENT_PROJECT_DIR: project.workDir,
     AGENT_PROJECT_DATA_DIR: project.dataDir || "",

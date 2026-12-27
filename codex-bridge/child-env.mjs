@@ -65,8 +65,9 @@ const COMMAND_ENV = [
   // Где стоят инструменты разработки: это пути, а не ключи
   "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "GOPATH", "GOROOT", "CARGO_HOME", "RUSTUP_HOME",
   "DOTNET_ROOT", "NVM_DIR", "VIRTUAL_ENV", "PYTHONUTF8", "PYTHONIOENCODING",
-  // Памятка агенту называет эти переменные (console-core/agent-guide.md)
-  "AGENT_CONSOLE_AGENT_ID", "AGENT_CONSOLE_PROJECT_ID", "AGENT_PROJECT_DIR", "AGENT_PROJECT_DATA_DIR",
+  // Памятка агенту называет эти переменные (console-core/agent-guide.md); по движку сессии
+  // команды владельца отказывают слабой модели (console-core/caller.mjs)
+  "AGENT_CONSOLE_AGENT_ID", "AGENT_CONSOLE_ENGINE", "AGENT_CONSOLE_PROJECT_ID", "AGENT_PROJECT_DIR", "AGENT_PROJECT_DATA_DIR",
 ];
 // В адресе прокси бывает пароль, поэтому — только командам, которым разрешена сеть.
 const NETWORK_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"];

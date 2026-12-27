@@ -108,5 +108,7 @@
   "cli.guard.registry.moved": "Folder moved: {from} → {to}.",
   "cli.guard.registry.moved_with_talks": "Folder moved: {from} → {to}. Claude agents' conversations moved with it.",
   "cli.guard.registry.agent_done": "Agent {id}: “{name}”. Takes effect at the next agent start.",
-  "cli.guard.registry.prompt_done": "Instructions saved."
+  "cli.guard.registry.prompt_done": "Instructions saved.",
+  "cli.caller.weak_refused": "{command}: not available to a weak-model agent ({agent}, engine {engine}). Only the owner changes access, the registry, 2FA and the model server — in the web panel or their own console.",
+  "cli.caller.agent_refused": "{command}: for the panel and the owner only, not for an agent"
 }

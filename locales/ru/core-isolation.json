@@ -9,5 +9,5 @@
   "isolation.problem.protected_writable": "агент может писать в служебную папку: {path}",
   "isolation.problem.write_check_failed": "проверка записи не выполнилась ({path}): {error}",
   "isolation.problem.outbox_not_writable": "агент не может писать в папку для отправки: {path}",
-  "isolation.problem.unelevated_reads": "агент на локальной модели работает в песочнице без elevated: запись она закрывает, а чтение — нет, и чужие проекты, токены ботов Claude и каталог консоли его командам читаемы"
+  "isolation.problem.unelevated_reads": "агент на локальной модели работает в песочнице без elevated: запись она закрывает, а чтение и сеть — нет; его команды читают всё, что читает владелец: чужие проекты, токены ботов, каталог консоли с секретом 2FA"
 }

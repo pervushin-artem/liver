@@ -20,7 +20,9 @@ function Invoke-ModelServerEnsure {
     $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-models-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
     # Агентская переменная, унаследованная панелью, закрыла бы команду (она не для агента).
     $savedAgent = $env:AGENT_CONSOLE_AGENT_ID
+    $savedEngine = $env:AGENT_CONSOLE_ENGINE
     $env:AGENT_CONSOLE_AGENT_ID = $null
+    $env:AGENT_CONSOLE_ENGINE = $null
     $savedPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -32,6 +34,7 @@ function Invoke-ModelServerEnsure {
     }
     finally {
         $env:AGENT_CONSOLE_AGENT_ID = $savedAgent
+        $env:AGENT_CONSOLE_ENGINE = $savedEngine
         $ErrorActionPreference = $savedPreference
         Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
     }

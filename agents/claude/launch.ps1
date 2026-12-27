@@ -65,6 +65,8 @@ $log = Join-Path $stateDir 'launch.log'
 $env:TELEGRAM_STATE_DIR = $stateDir
 # Проект — переменными окружения: агенту и его скриптам незачем знать о реестре.
 $env:AGENT_CONSOLE_AGENT_ID = $AgentId
+# Движок сессии: по нему команды владельца отказывают слабой модели (console-core\caller.mjs).
+$env:AGENT_CONSOLE_ENGINE = [string]$agent.Engine
 $env:AGENT_CONSOLE_PROJECT_ID = $project.Id
 $env:AGENT_PROJECT_DIR = $project.WorkDir
 if ($project.DataDir) { $env:AGENT_PROJECT_DATA_DIR = $project.DataDir }
@@ -214,7 +216,7 @@ if ($perChat) {
     # Токен роутер читает сам из .env; владельца — из 2FA, а не из этого файла.
     $baseSettings = $null
     if ($settingsArgs.Count -eq 2 -and (Test-Path -LiteralPath $settingsArgs[1])) { $baseSettings = (Read-Utf8Text $settingsArgs[1]) | ConvertFrom-Json }
-    $sessionEnv = [ordered]@{ AGENT_CONSOLE_AGENT_ID = $AgentId; AGENT_CONSOLE_PROJECT_ID = $project.Id; AGENT_PROJECT_DIR = $project.WorkDir }
+    $sessionEnv = [ordered]@{ AGENT_CONSOLE_AGENT_ID = $AgentId; AGENT_CONSOLE_ENGINE = [string]$agent.Engine; AGENT_CONSOLE_PROJECT_ID = $project.Id; AGENT_PROJECT_DIR = $project.WorkDir }
     if ($project.DataDir) { $sessionEnv['AGENT_PROJECT_DATA_DIR'] = $project.DataDir }
     $routerSpec = [ordered]@{
         version      = 1

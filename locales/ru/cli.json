@@ -108,5 +108,7 @@
   "cli.guard.registry.moved": "Папка перенесена: {from} → {to}.",
   "cli.guard.registry.moved_with_talks": "Папка перенесена: {from} → {to}. Разговоры агентов Claude перенесены вместе с ней.",
   "cli.guard.registry.agent_done": "Агент {id}: «{name}». Подействует со следующего запуска агента.",
-  "cli.guard.registry.prompt_done": "Инструкции записаны."
+  "cli.guard.registry.prompt_done": "Инструкции записаны.",
+  "cli.caller.weak_refused": "{command}: недоступно агенту на слабой модели ({agent}, движок {engine}). Доступы, реестр, 2FA и сервер моделей меняет только владелец — в веб-панели или в своей консоли.",
+  "cli.caller.agent_refused": "{command}: только для панели и владельца, не для агента"
 }

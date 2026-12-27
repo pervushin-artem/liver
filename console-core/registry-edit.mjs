@@ -23,6 +23,7 @@ import { existsSync, readFileSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { readFleetStatus } from "./agent-status.mjs";
+import { weakCaller } from "./caller.mjs";
 import { processAncestors } from "./platform/processes.mjs";
 import { loadConfig, readPrompt, saveConfig, updateAgent, updateProject, writePrompt } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
@@ -46,6 +47,8 @@ export function registryCaller(env = process.env) {
  */
 export function editsWithoutCode({ env = process.env, caller = registryCaller(env), ancestors, fleet } = {}) {
   if (caller.kind !== "agent" || readReach(caller.id, env) !== "computer") return false;
+  // Агенту на слабой модели правка без кода не даётся и с уровнем «весь компьютер» (caller.mjs).
+  if (weakCaller(env)) return false;
   const status = fleet ?? readFleetStatus(env);
   const pids = new Set((status.agents ?? [])
     .filter((row) => row.key.split(":")[1] === caller.id && Number(row.pid) > 0)

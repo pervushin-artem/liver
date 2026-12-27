@@ -25,9 +25,9 @@ import { securePrivateRoots } from "../private-dirs.mjs";
 import { pidAlive, touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
-  BEAT_MS, CONTROL_COMMANDS, ModelServerError, agentsFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
+  BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, ModelServerError, agentsFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
   enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
-  tokenFile, verifyEngine,
+  newControlPipe, tokenFile, verifyEngine,
 } from "./index.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
@@ -82,6 +82,8 @@ function reapLeftovers(env, log) {
 export async function runDaemon({
   env = process.env, hardware = null, detect = detectHardware, engineRunner = env.AGENT_CONSOLE_MODEL_ENGINE_RUNNER,
   engineOptions = {}, onExitHook = true,
+  // Канал управления: на Windows — именованная труба (index.mjs, «канал управления»).
+  controlPipe = process.platform === "win32",
 } = {}) {
   securePrivateRoots(env);
   mkdirSync(modelServerDir(env), { recursive: true });
@@ -219,6 +221,8 @@ export async function runDaemon({
 
   // --- канал управления ---------------------------------------------------------------------
   let controlPort = null;
+  const pipeName = controlPipe ? newControlPipe() : null;
+  const expectedHost = () => (pipeName ? CONTROL_PIPE_HOST : `127.0.0.1:${controlPort}`);
   let finishing = null;
   const answer = (res, code, body) => {
     const text = JSON.stringify(body);
@@ -267,7 +271,7 @@ export async function runDaemon({
     stop: async () => { setImmediate(() => shutdown("stop")); return { stopping: true }; },
   };
   const control = http.createServer((req, res) => {
-    if (String(req.headers.host ?? "").toLowerCase() !== `127.0.0.1:${controlPort}`) return fail(res, 403, "forbidden");
+    if (String(req.headers.host ?? "").toLowerCase() !== expectedHost()) return fail(res, 403, "forbidden");
     if (req.headers.origin !== undefined || req.headers.referer !== undefined || Object.keys(req.headers).some((h) => h.startsWith("sec-fetch-"))) return fail(res, 403, "forbidden");
     const m = /^\/control\/([a-z-]+)$/.exec(String(req.url ?? "").split("?")[0]);
     if (req.method !== "POST" || !m || !CONTROL_COMMANDS.includes(m[1])) return fail(res, 404, "not_found");
@@ -282,13 +286,17 @@ export async function runDaemon({
     });
   });
   control.requestTimeout = 30_000;
-  await new Promise((ok, no) => { control.once("error", no); control.listen(0, "127.0.0.1", () => { controlPort = control.address().port; ok(); }); });
+  await new Promise((ok, no) => {
+    control.once("error", no);
+    if (pipeName) control.listen(pipeName, ok);
+    else control.listen(0, "127.0.0.1", () => { controlPort = control.address().port; ok(); });
+  });
 
   // --- пульс и выход -----------------------------------------------------------------------
   const writeState = () => {
     const current = readJson(stateFile(env), null);
     if (!current || current.pid !== process.pid) return false;   // место занял другой
-    try { writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, controlPort, gatewayPort, status: status() })); }
+    try { writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, ...(pipeName ? { controlPipe: pipeName } : { controlPort }), gatewayPort, status: status() })); }
     catch (error) { log({ event: "write_failed", file: "state", code: error?.code ?? "" }); touchBeat(stateFile(env)); }
     return true;
   };
@@ -324,7 +332,7 @@ export async function runDaemon({
   }
 
   engine.start().catch((error) => log({ event: "start_failed", kind: error?.kind ?? "unknown" }));
-  return { stopped, stop: (reason = "stop") => shutdown(reason), status, get gatewayPort() { return gatewayPort; }, get controlPort() { return controlPort; }, engine };
+  return { stopped, stop: (reason = "stop") => shutdown(reason), status, get gatewayPort() { return gatewayPort; }, get controlPort() { return controlPort; }, get controlPipe() { return pipeName; }, engine };
 }
 
 // Запуск как программы: node console-core/model-server/daemon.mjs

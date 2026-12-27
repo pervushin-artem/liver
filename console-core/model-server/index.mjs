@@ -9,6 +9,7 @@
 // локальными моделями не пользуется, поведение панели не меняется.
 
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -270,24 +271,45 @@ export function withLock(env, fn, { timeoutMs = 10_000 } = {}) {
 
 // --- канал управления ---------------------------------------------------------------------
 //
-// HTTP на 127.0.0.1, как у шлюза: Host — ровно 127.0.0.1:<порт>, запрос браузера (Origin,
-// Referer, Sec-Fetch-*) — отказ, ключ — Bearer из control.key в каталоге консоли (0600 под
-// закрытым корнем на Linux и macOS; закрыт агентам чужих проектов — как ключи таймеров). Ключ
-// новый при каждом старте демона. Команды: status, reload, issue-key, revoke-key, stop.
+// HTTP; запрос браузера (Origin, Referer, Sec-Fetch-*) — отказ, ключ — Bearer из control.key
+// в каталоге консоли, новый при каждом старте демона. Команды: status, reload, issue-key,
+// revoke-key, stop.
+//
+// Где слушает. Linux и macOS — TCP 127.0.0.1, Host ровно 127.0.0.1:<порт>: control.key там
+// под закрытым корнем (0600) и в запрете чтения профиля Codex, песочнице его не прочесть.
+// Windows — именованная труба со случайным именем (controlPipe в daemon.json), Host ровно
+// CONTROL_PIPE_HOST. Песочница Codex без elevated (агент на локальной модели) читает всё, что
+// читает владелец, control.key тоже: её маркер — ограниченный только на запись (WRITE_RESTRICTED)
+// маркер той же учётной записи. Но подключиться к трубе — это открыть её на запись, а запись
+// такой маркер проверяет и по своим ограничивающим SID; у трубы, созданной Node с правами по
+// умолчанию, их нет — подключение из песочницы получает EPERM (исполнением, Codex 0.179,
+// tests/test-local-security.mjs). TCP-порт той же песочнице доступен, поэтому на Windows его нет.
 
 export const CONTROL_COMMANDS = Object.freeze(["status", "reload", "issue-key", "revoke-key", "stop"]);
+export const CONTROL_PIPE_HOST = "liver-model-control";
+const CONTROL_PIPE = /^\\\\\.\\pipe\\liver-model-control-[0-9a-f]{24}$/;
+/** Новое имя трубы канала управления (Windows). */
+export const newControlPipe = () => `\\\\.\\pipe\\liver-model-control-${randomBytes(12).toString("hex")}`;
+/** Канал управления по состоянию демона: { socketPath, host } | { port, host } | null. */
+export function controlEndpoint(state) {
+  if (typeof state?.controlPipe === "string" && CONTROL_PIPE.test(state.controlPipe)) return { socketPath: state.controlPipe, host: CONTROL_PIPE_HOST };
+  if (Number.isInteger(state?.controlPort) && state.controlPort > 0 && state.controlPort < 65_536) return { port: state.controlPort, host: `127.0.0.1:${state.controlPort}` };
+  return null;
+}
 
 export function controlRequest(env, command, body = {}, { timeoutMs = 15_000 } = {}) {
   if (!CONTROL_COMMANDS.includes(command)) return Promise.reject(new TypeError(`unknown command ${command}`));
   const state = readModelServer(env);
-  if (!state.alive || !state.controlPort) return Promise.reject(new ModelServerError("not_running"));
+  const endpoint = controlEndpoint(state);
+  if (!state.alive || !endpoint) return Promise.reject(new ModelServerError("not_running"));
   let token;
   try { token = readFileSync(tokenFile(env), "utf8").trim(); } catch { return Promise.reject(new ModelServerError("not_running")); }
   const payload = Buffer.from(JSON.stringify(body), "utf8");
   return new Promise((ok, fail) => {
     const req = http.request({
-      host: "127.0.0.1", port: state.controlPort, path: `/control/${command}`, method: "POST", timeout: timeoutMs,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": payload.length },
+      ...(endpoint.socketPath ? { socketPath: endpoint.socketPath } : { host: "127.0.0.1", port: endpoint.port }),
+      path: `/control/${command}`, method: "POST", timeout: timeoutMs,
+      headers: { host: endpoint.host, authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": payload.length },
     }, (res) => {
       let text = "";
       res.setEncoding("utf8");

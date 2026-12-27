@@ -65,7 +65,7 @@ export function sharedCommand({ agent, project, prompt }, { session, settingsFil
 
 /** Окружение claude: служебное — по решению сверки доступа, а не по наследству. */
 export function sharedEnv({ agent, project, stateDir }, { access, computer = null, env = process.env }) {
-  const out = { ...env, TELEGRAM_STATE_DIR: stateDir, AGENT_CONSOLE_AGENT_ID: agent.id, AGENT_CONSOLE_PROJECT_ID: project.id, AGENT_PROJECT_DIR: project.workDir };
+  const out = { ...env, TELEGRAM_STATE_DIR: stateDir, AGENT_CONSOLE_AGENT_ID: agent.id, AGENT_CONSOLE_ENGINE: agent.engine, AGENT_CONSOLE_PROJECT_ID: project.id, AGENT_PROJECT_DIR: project.workDir };
   delete out.AGENT_PROJECT_DATA_DIR;
   if (project.dataDir) out.AGENT_PROJECT_DATA_DIR = project.dataDir;
   // Явно в обе стороны: лаунчер, поднятый из сессии другого агента, унаследовал бы его static.

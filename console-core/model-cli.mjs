@@ -3,6 +3,7 @@
 // Меняет реестр и копию model.txt (setAgentModel). Зовёт консольная панель; код выхода
 // не 0 — агента нет в реестре или модель неизвестна. Сообщения — на языке панели.
 
+import { refuseWeakCaller } from "./caller.mjs";
 import { messageOf, panelTranslator } from "./i18n.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { setAgentModel } from "./provision.mjs";
@@ -14,6 +15,7 @@ if (command !== "set" || !id || !model) {
   process.exit(2);
 }
 try {
+  refuseWeakCaller("model-cli set"); // реестр — не дело агента на слабой модели (caller.mjs)
   securePrivateRoots();
   const agent = setAgentModel(id, model);
   console.log(`${agent.id}: ${agent.defaultModel}`);

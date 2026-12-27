@@ -110,7 +110,7 @@ test("Claude по чатам: две сверки, общая сессия от�
   assert.equal(spec.accessStatic, true);
   assert.deepEqual([env.TELEGRAM_APPROVED_ACCESS, env.TELEGRAM_APPROVED_CHATS], [ok.snapshot, '{"full":[]}'], "роутер получает ровно сверенное");
   assert.equal(spec.rolePrompt, "Ты почтальон.");
-  assert.deepEqual(spec.sessionEnv, { AGENT_CONSOLE_AGENT_ID: "a-bot", AGENT_CONSOLE_PROJECT_ID: "a", AGENT_PROJECT_DIR: at("work"), AGENT_PROJECT_DATA_DIR: at("data") });
+  assert.deepEqual(spec.sessionEnv, { AGENT_CONSOLE_AGENT_ID: "a-bot", AGENT_CONSOLE_ENGINE: "claude", AGENT_CONSOLE_PROJECT_ID: "a", AGENT_PROJECT_DIR: at("work"), AGENT_PROJECT_DATA_DIR: at("data") });
   assert.ok(spec.baseSettings.permissions.deny.length > 0);
   const text = JSON.stringify(spec);
   assert.ok(!text.includes(TOKEN) && !/owner/i.test(Object.keys(spec).join()), "ни токена, ни владельца");

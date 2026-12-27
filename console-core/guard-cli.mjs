@@ -16,6 +16,8 @@
 //
 // <агент> — id, а при совпадении имён у разных видов — «вид:id» (claude:seo).
 // Код без --code спрашивается в консоли. `enforce` зовут лаунчеры перед стартом.
+// Агенту на слабой модели (движок с trust "weak") — только status и registry show
+// (console-core/caller.mjs): остальное он мог бы исполнить по внедрённой инструкции.
 // Подробно — docs/БЕЗОПАСНОСТЬ.md, раздел «Кто может командовать агентом».
 //
 // Язык вывода — язык панели (settings.json; пока не выбран — английский): команды
@@ -34,6 +36,7 @@ import { loadConfig } from "./config.mjs";
 import { guardKindOf, isEngine } from "./engines.mjs";
 import { editAgent, editProject, editsWithoutCode, registryView } from "./registry-edit.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
+import { refuseWeakCaller } from "./caller.mjs";
 import { TextError, messageOf, panelTranslator, translator } from "./i18n.mjs";
 
 const t = panelTranslator(process.env);
@@ -124,7 +127,12 @@ function stateText(state) {
 
 const row = (ref, text) => t("cli.guard.row", { ref, text });
 
+/** Что можно агенту на слабой модели (caller.mjs): только показ. Остальное меняет доступы,
+ *  реестр или 2FA, а verify тратит попытки кода владельца. */
+const WEAK_ALLOWED = new Set(["help", "--help", "status"]);
+
 async function main() {
+  if (!WEAK_ALLOWED.has(command) && !(command === "registry" && positionals[0] === "show")) refuseWeakCaller(`guard-cli ${command}`);
   securePrivateRoots();
   switch (command) {
     case "enroll": {

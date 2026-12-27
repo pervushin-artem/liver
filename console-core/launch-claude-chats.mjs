@@ -42,7 +42,7 @@ export function routerSpec({ agent, project, prompt, stateDir, baseSettings }, {
     accessStatic,
     chatRouting: agent.chatRouting,
     sessionEnv: {
-      AGENT_CONSOLE_AGENT_ID: agent.id, AGENT_CONSOLE_PROJECT_ID: project.id, AGENT_PROJECT_DIR: project.workDir,
+      AGENT_CONSOLE_AGENT_ID: agent.id, AGENT_CONSOLE_ENGINE: agent.engine, AGENT_CONSOLE_PROJECT_ID: project.id, AGENT_PROJECT_DIR: project.workDir,
       ...(project.dataDir ? { AGENT_PROJECT_DATA_DIR: project.dataDir } : {}),
     },
   };

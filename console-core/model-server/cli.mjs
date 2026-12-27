@@ -2,7 +2,7 @@
 //
 // Её зовут супервизоры (panel/launch-all.ps1 — ensure раз в 30 с, только если есть файл
 // настройки; служба Linux/macOS зовёт ensureModelServer напрямую) и человек в консоли. Агенту
-// (в окружении AGENT_CONSOLE_AGENT_ID) — ничего: ключи и остановка общего сервера не его дело.
+// (в окружении AGENT_CONSOLE_AGENT_ID или AGENT_CONSOLE_ENGINE) — ничего: ключи и остановка общего сервера не его дело.
 //
 //   ensure                поднять демона, если локальные модели включены и он не запущен
 //   status                здоровье: состояние, модель, память, очередь, последняя ошибка
@@ -13,7 +13,8 @@
 // Общие ключи: --home <каталог консоли>, --json, --json-out <файл> (кроме issue-key).
 
 import { writeFileAtomic } from "../fsutil.mjs";
-import { messageOf, translator } from "../i18n.mjs";
+import { ENGINE_ENV } from "../caller.mjs";
+import { TextError, messageOf, translator } from "../i18n.mjs";
 import { controlRequest, ensureModelServer, issueAgentKey, modelServerStatus, stopModelServer } from "./index.mjs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -42,7 +43,11 @@ export async function runCli(argv, baseEnv = process.env, { out = (s) => process
     else if (typeof options["json-out"] !== "string" && human) out(`${human}\n`);
   };
   try {
-    if (String(env.AGENT_CONSOLE_AGENT_ID ?? "").trim() && command !== "help") throw new Error("сервер моделей — только для панели, не для агента");
+    // Любой агент (переменные его сессии ставит лаунчер) — отказ: ключи и остановка общего
+    // сервера не его дело. Канал управления песочнице на Windows и так недоступен (труба).
+    if ((String(env.AGENT_CONSOLE_AGENT_ID ?? "").trim() || String(env[ENGINE_ENV] ?? "").trim()) && command !== "help" && command !== "--help") {
+      throw new TextError("cli.caller.agent_refused", { command: `model-server ${command}` });
+    }
     switch (command) {
       case "help": case "--help":
         out("node console-core/model-server/cli.mjs ensure | status | reload | stop | issue-key --agent <id> | revoke-key --agent <id> [--home <dir>] [--json] [--json-out <file>]\n");

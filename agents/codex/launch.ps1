@@ -172,6 +172,8 @@ $bridgeEnv = [ordered]@{
     CODEX_TELEGRAM_LOG_FILE          = $script:launchLog
     CODEX_AGENT_OWNER                = $AgentId
     AGENT_CONSOLE_AGENT_ID           = $AgentId
+    # Движок сессии: по нему команды владельца отказывают слабой модели (console-core\caller.mjs).
+    AGENT_CONSOLE_ENGINE             = [string](Get-EngineInfo $agent.Engine).id
     AGENT_CONSOLE_PROJECT_ID         = $project.Id
     AGENT_PROJECT_DIR                = $project.WorkDir
     AGENT_PROJECT_DATA_DIR           = $(if ($project.DataDir) { $project.DataDir } else { '' })

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  CODEX_PROVIDER_LIMITS, DAEMON_SCRIPT, ModelServerError, agentsFile, cacheRamFor, configFile, controlRequest, engineArgs, engineFile,
+  CODEX_PROVIDER_LIMITS, CONTROL_PIPE_HOST, DAEMON_SCRIPT, controlEndpoint, ModelServerError, agentsFile, cacheRamFor, configFile, controlRequest, engineArgs, engineFile,
   ensureModelServer, issueAgentKey, localModelsEnabled, logFile, modelServerStatus, readConfig, readModelServer, sleepSecondsFor,
   stateFile, stopModelServer, threadsFor, tokenFile, verifyEngine,
 } from "../console-core/model-server/index.mjs";
@@ -109,9 +109,11 @@ async function daemon(s, options = {}) {
   return handle;
 }
 
+/** POST на порт 127.0.0.1 или в трубу ({ socketPath }) — канал управления на Windows. */
 function post(port, path, { headers = {}, body = "{}" } = {}) {
   return new Promise((ok, fail) => {
-    const req = http.request({ host: "127.0.0.1", port, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...headers } }, (res) => {
+    const where = typeof port === "object" ? (port.socketPath ? { socketPath: port.socketPath } : { host: "127.0.0.1", port: port.port }) : { host: "127.0.0.1", port };
+    const req = http.request({ ...where, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...headers } }, (res) => {
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (c) => { text += c; });
@@ -244,10 +246,14 @@ test("демон: движок готов, ключ шлюза — переме�
   assert.match(argv, /--chat-template-file \S*qwen35-panel\.jinja/);
 
   const state = readModelServer(s.env);
-  assert.ok(state.alive && state.controlPort && state.gatewayPort);
+  const control = controlEndpoint(state);
+  assert.ok(state.alive && control && state.gatewayPort);
+  // Windows: канал управления — труба, TCP-порта у него нет (песочница без elevated достаёт TCP).
+  if (process.platform === "win32") assert.deepEqual([Boolean(control.socketPath), state.controlPort, control.host], [true, undefined, CONTROL_PIPE_HOST]);
+  else assert.ok(control.port > 0 && !state.controlPipe);
   // Без ключа канала, с чужим ключом, из браузера, с чужим Host — отказ.
   const token = readFileSync(tokenFile(s.env), "utf8").trim();
-  const ctl = (path, headers) => post(state.controlPort, path, { headers: { host: `127.0.0.1:${state.controlPort}`, ...headers } });
+  const ctl = (path, headers) => post(control, path, { headers: { host: control.host, ...headers } });
   assert.equal((await ctl("/control/status", {})).status, 401);
   assert.equal((await ctl("/control/status", { authorization: `Bearer ${newGatewayKey()}` })).status, 401);
   assert.equal((await ctl("/control/status", { authorization: `Bearer ${token}`, origin: "http://evil.example" })).status, 403);
