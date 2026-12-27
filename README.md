@@ -166,6 +166,7 @@ Found a vulnerability? Please report it privately to the maintainer rather than 
 | [docs/КОНФИГУРАЦИЯ.md](docs/КОНФИГУРАЦИЯ.md) | the registry of projects and agents, where files live, environment variables, migration |
 | [docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md) | threat model: web panel, second factor and approved lists, project isolation and its limits |
 | [docs/АГЕНТЫ.md](docs/АГЕНТЫ.md) | what an agent is, how it talks to people and to other panel agents |
+| [docs/ЛОКАЛЬНЫЕ-МОДЕЛИ.md](docs/ЛОКАЛЬНЫЕ-МОДЕЛИ.md) | an agent without a subscription: a free model on this computer (what hardware it needs, setup, limits, safety) or DeepSeek in the cloud by API key (price, consent, daily cap) |
 | [docs/ПЕСОЧНИЦА.md](docs/ПЕСОЧНИЦА.md) | why running programs in chats is off, and the design of the new sandbox |
 | [docs/ЧАТЫ.md](docs/ЧАТЫ.md) | per-chat mode: separate memory and transcript for each chat of a bot |
 | [docs/CODEX.md](docs/CODEX.md) | Codex agents: the bridge, sandbox, file delivery, schedules |
