@@ -76,8 +76,8 @@ test("Claude → Codex: тот же бот, люди, группы и истор
     assert.equal(agent.defaultModel, "gpt-6.2-sol");
     assert.equal(agent.enabled, true);
     assert.equal(agent.purpose, "СММщик");
-    // Адресат в группе — прежний, а «сессии на чат» у моста Codex пока нет: режим общий.
-    assert.deepEqual([agent.chatRouting.mode, agent.chatRouting.unaddressed], ["shared", "first-responder"]);
+    // Режим чатов и адресат в группе — прежние: «сессия на чат» есть и у моста Codex.
+    assert.deepEqual([agent.chatRouting.mode, agent.chatRouting.unaddressed], ["per-chat", "first-responder"]);
     assert.equal(agent.browser, undefined);
     assert.equal(existsSync(s.claudeDir), false);
     assert.equal(readFileSync(join(s.codexDir, "token.test"), "utf8"), TOKEN);

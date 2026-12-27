@@ -39,6 +39,8 @@ export function getAlbumCaptured() { return albumCaptured; }
 let activeTurn = { id: "turn-1", threadId: "thread-1", chatId: "chat-1" };
 // Слоты моста (codex-bridge/chat-slots.mjs): один общий слот с этим ходом.
 const slots = { slotFor: () => ({ key: "shared", activeTurn }) };
+// Общий режим: проверки «сессии на чат» — в test-codex-per-chat.mjs.
+const perChat = false;
 let telegramReceiptStore = { kind: "durable-test-store" };
 let effect = async (args) => ({
   delivered: true,

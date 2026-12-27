@@ -1646,19 +1646,33 @@ function Get-AgentStatusRows {
         # У моста Codex есть точный признак занятости: activeTurnId в state.json
         # заполнен ровно пока идёт turn. Гадать по CPU здесь не нужно.
         $state = 'closed'
+        # Бот старой схемы (без реестра) — Codex.
+        $botEngine = [string]$bot.Engine
+        if (-not $botEngine) { $botEngine = 'codex' }
+        # «Сессия на чат» у моста Codex: чаты и их состояния — в state\router\status.json моста,
+        # формат роутера чатов Claude; принимается, только если его записал этот мост и недавно.
+        $codexRouter = $(if ($process) { Read-ChatRouterStatus $bot.Dir ([int]$process.ProcessId) (Get-EngineInfo $botEngine) } else { $null })
+        $codexLimit = $null
         if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
         if (-not $process -and -not $bot.Enabled) { $state = 'disabled' }
         elseif (-not $process -and $script:accessBlocked[$bot.GuardKey]) { $state = 'access-blocked' }
         elseif (-not $process -and ($bot.IsolationProblem -or (Test-CodexIsolationFailed $bot.Dir))) { $state = 'isolation-blocked' }
         elseif (-not $process) { $state = $(if ($hasToken) { Get-SleepStatusCode $bot.Dir } else { 'need-token' }) }
         elseif (Test-CodexAuthFailure $bot.Dir) { $state = 'need-login' }
+        elseif ($codexRouter) {
+            # Худшее из состояний чатов, как у роутера Claude.
+            $chatStates = @($codexRouter.chats | ForEach-Object { [string]$_.state })
+            $state = 'idle'
+            foreach ($worst in @('isolation-blocked', 'loop-paused', 'limit', 'working', 'queued')) { if ($chatStates -contains $worst) { $state = $worst; break } }
+            if ($state -eq 'limit') {
+                $untils = @($codexRouter.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
+                $codexLimit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }
+            }
+        }
         elseif (Test-CodexAgentBusy $bot.Dir) { $state = 'working' }
         elseif ($codexLimit = Get-CodexUsageLimit $bot.Dir) { $state = 'limit' }
         else { $state = 'idle' }
         $status = Get-AgentStateLabel $state
-        # Бот старой схемы (без реестра) — Codex.
-        $botEngine = [string]$bot.Engine
-        if (-not $botEngine) { $botEngine = 'codex' }
 
         $statusRows += [pscustomobject]@{
             Индекс     = $agentIndex
@@ -1666,7 +1680,8 @@ function Get-AgentStatusRows {
             Kind       = $botEngine
             Key        = ('{0}:{1}' -f $botEngine, (Split-Path $bot.Dir -Leaf))
             StateCode  = $state
-            LastActivity = (Get-NewestFileTime @((Join-Path $bot.Dir 'state\state.json')))
+            LastActivity = $(if ($codexRouter) { Get-ChatRouterLastActivity $codexRouter } else { Get-NewestFileTime @((Join-Path $bot.Dir 'state\state.json')) })
+            Chats        = $(if ($codexRouter) { @($codexRouter.chats) } else { $null })
             Провайдер  = [string](Get-EngineInfo $botEngine).label
             Бот        = $bot.Name
             Роль       = $bot.Role

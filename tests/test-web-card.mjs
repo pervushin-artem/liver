@@ -30,43 +30,45 @@ const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 // Чаты агента: личка владельца работает, группа остановлена сторожем петли.
 const CHATS = [{ key: "dm-42", state: "idle", owner: true }, { key: "grp-5", label: "Походы", state: "loop-paused" }];
 
-async function prepareAgent(env) {
+async function prepareAgent(env, engine = "claude") {
   const { addProject, emptyConfig, loadConfig, saveConfig } = await import("../console-core/config.mjs");
   const { createAgent } = await import("../console-core/provision.mjs");
   const { configPath, stateDirOf } = await import("../console-core/paths.mjs");
   const path = configPath(env);
   saveConfig(addProject(emptyConfig(), { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "home") }), path);
-  createAgent({ id: "planner", engine: "claude", project: "home", purpose: "Планировщик", token: TOKEN, allowedUsers: ["42"], prompt: "роль" }, { env, path, writeToken: () => {} });
+  createAgent({ id: "planner", engine, project: "home", purpose: "Планировщик", token: TOKEN, allowedUsers: ["42"], prompt: "роль" }, { env, path, writeToken: () => {} });
   const config = loadConfig(path);
   const agent = config.agents.find((a) => a.id === "planner");
   agent.chatRouting = { mode: "per-chat", unaddressed: "all" };
   saveConfig(config, path);
-  const router = join(stateDirOf(agent, env), "router");
+  // Статус чатов — по пути движка: у моста Codex — в state\ каталога агента.
+  const { routerStatusPath } = await import("../console-core/engines.mjs");
+  const router = dirname(routerStatusPath(stateDirOf(agent, env), engine));
   mkdirSync(router, { recursive: true });
   writeFileSync(join(router, "status.json"), JSON.stringify({ chats: CHATS.map((c) => ({ ...c, lastActivity: new Date().toISOString() })) }));
 }
 
 /** Служба «работает»: свежий снимок с агентом и его чатами (как пишет супервизор). */
-function writeService(env) {
+function writeService(env, engine = "claude") {
   const now = new Date().toISOString();
   mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime"), { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "runtime", "status.json"), JSON.stringify({
     version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: now }, writtenAt: now,
-    agents: [{ key: "claude:planner", kind: "claude", name: "Планировщик", state: "idle", label: "простаивает", since: now, lastActivity: now,
+    agents: [{ key: `${engine}:planner`, kind: engine, name: "Планировщик", state: "idle", label: "простаивает", since: now, lastActivity: now,
       chats: CHATS.map((c) => ({ key: c.key, label: c.label ?? "", profile: c.owner ? "full" : "restricted", state: c.state, queue: 0, lastActivity: now })) }],
   }));
 }
 
 const fakeAccounts = () => ({ status: async () => ({ claude: { installed: true, connected: true, plan: "max" }, codex: { installed: true, connected: true, plan: "plus" } }) });
 
-async function inApp(routes, { afterRoute, width, height, shot, waitMs = 2500 } = {}) {
+async function inApp(routes, { afterRoute, width, height, shot, waitMs = 2500, engine = "claude" } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-cd-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: "ru", consoles: "liver" }));
-  await prepareAgent(env);
-  writeService(env);
-  const service = setInterval(() => writeService(env), 5000);
+  await prepareAgent(env, engine);
+  writeService(env, engine);
+  const service = setInterval(() => writeService(env, engine), 5000);
   const secret = "cd-e2e-secret-0123456789abcdef";
   const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts: fakeAccounts() });
   try {
@@ -123,7 +125,8 @@ const PAGE_HELPERS = `
   };
 `;
 
-test("«Переписка» карточки у «сессии на чат»: действия показанного чата — те же кнопки и запросы, что на странице агента", { skip, timeout: 150_000 }, async () => {
+// Claude и движок под мостом Codex: у обоих «сессия на чат» и одна и та же «Переписка».
+for (const engine of ["claude", "codex"]) test(`«Переписка» карточки у «сессии на чат» (${engine}): действия показанного чата — те же кнопки и запросы, что на странице агента`, { skip, timeout: 150_000 }, async () => {
   const afterRoute = `(async () => {${PAGE_HELPERS}
     if (location.hash.startsWith("#/agent/")) {
       // Страница агента: те же кнопки у того же чата и тот же запрос.
@@ -147,7 +150,7 @@ test("«Переписка» карточки у «сессии на чат»: �
     acts().querySelector('[data-action="chat-resume-loop"]').click();
     if (!await until(() => window.__sent.length === 1)) { fail("карточка не отправила действие"); return; }
     const sent = window.__sent[0];
-    if (sent.action !== "chat-resume-loop" || sent.target !== "claude:planner" || sent.value !== "grp-5") fail("запрос: " + JSON.stringify(sent));
+    if (sent.action !== "chat-resume-loop" || sent.target !== "${engine}:planner" || sent.value !== "grp-5") fail("запрос: " + JSON.stringify(sent));
     // Сброс — с тем же вопросом, что на странице.
     acts().querySelector('[data-action="chat-reset-context"]').click();
     if (!await until(() => window.__sent.length === 2)) { fail("сброс не ушёл"); return; }
@@ -166,7 +169,7 @@ test("«Переписка» карточки у «сессии на чат»: �
     await until(() => acts()?.dataset.chat === "grp-5");
     noOverflow("карточка");
   })()`;
-  const pages = await inApp(["/?agent=planner&chat=grp-5", "/agent/planner"], { afterRoute, width: 1600, height: 900, shot: "chat-actions" });
+  const pages = await inApp(["/?agent=planner&chat=grp-5", "/agent/planner"], { afterRoute, width: 1600, height: 900, shot: `chat-actions-${engine}`, engine });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 

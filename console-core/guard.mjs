@@ -593,7 +593,8 @@ export const KINDS = {
     tokenFrom: () => "",   // токен Codex зашифрован DPAPI; лаунчер передаёт его сам
     ownerReachable: (projection, owner) => projection.allowFrom.includes(owner),
   },
-  // Кому из чатов агента Claude расширен профиль инструментов (режим «сессия на чат»).
+  // Кому из чатов агента расширен профиль инструментов (режим «сессия на чат»: роутер Claude и
+  // мост Codex). Токен бота Codex лаунчер передаёт сам: здесь — только .env агента Claude.
   // Нет файла — расширений нет: личка владельца full и без него, остальные restricted.
   "claude-chats": {
     labelKey: "guard.kind.claude_chats",

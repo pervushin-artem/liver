@@ -62,6 +62,8 @@ export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
       key: `${kind}:${agent.id}`, kind, name: agent.id, role: agent.role || agent.purpose, model: agent.defaultModel,
       project: agent.project || null, enabled: agent.enabled, stateDir: stateDirOf(agent, env), script: SCRIPTS[shared ? "shared" : caps.harness], arg: agent.id,
       checks: guard.map((name) => ({ kind: name, id: agent.id })), shared,
+      // «Сессия на чат» у движка под мостом Codex: состояние — из status.json моста (activityOf).
+      perChat: caps.harness === "codex" && perChatAgent(agent),
       scripts: caps.harness === "claude" ? [SCRIPTS.claude, SCRIPTS.shared] : [SCRIPTS[caps.harness]],
       unsupported: shared && !consoles(),
     };
@@ -178,6 +180,17 @@ export function isolationSelfCheckFailed(agent) {
   return readJson(join(agent.stateDir, "state", "state.json"))?.isolation?.ok === false;
 }
 
+/**
+ * Состояние агента «сессии на чат» по status.json роутера (Claude) или моста Codex: худшее из
+ * состояний чатов. Лимит подписки общий для всех чатов агента: один чат упёрся — упрётся и любой.
+ */
+function chatsActivity(status, engine) {
+  const chats = Array.isArray(status.chats) ? status.chats : [];
+  const worst = ["isolation-blocked", "loop-paused", "permission-wait", "limit", "working", "queued"].find((state) => chats.some((c) => c.state === state));
+  return { state: worst ?? "idle", chats, lastActivity: chats.map((c) => c.lastActivity).filter(Boolean).sort().at(-1) ?? null,
+    limit: worst === "limit" ? { until: chats.map((c) => (c.state === "limit" ? c.limitUntil : null)).filter(Boolean).sort().at(-1) ?? null, engine } : null };
+}
+
 /** Чем занят живой агент: {state, chats, lastActivity}. pid — процесс лаунчера, он же и мост. */
 export function activityOf(agent, pid, { now = Date.now() } = {}) {
   const starting = { state: "starting", chats: null, lastActivity: null };
@@ -194,11 +207,7 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
     const status = readJson(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
     // Чужой или старый файл остался от прошлого запуска.
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
-    const chats = Array.isArray(status.chats) ? status.chats : [];
-    // Лимит подписки общий для всех чатов агента: один чат упёрся — упрётся и любой другой.
-    const worst = ["isolation-blocked", "loop-paused", "permission-wait", "limit", "working", "queued"].find((state) => chats.some((c) => c.state === state));
-    return { state: worst ?? "idle", chats, lastActivity: chats.map((c) => c.lastActivity).filter(Boolean).sort().at(-1) ?? null,
-      limit: worst === "limit" ? { until: chats.map((c) => (c.state === "limit" ? c.limitUntil : null)).filter(Boolean).sort().at(-1) ?? null, engine: "claude" } : null };
+    return chatsActivity(status, "claude");
   }
   const own = join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "");
   let bridgePid = 0;
@@ -208,6 +217,11 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
   const state = readJson(join(own, "state.json"));
   // Разлогин должен увидеть человек: со сном он выглядел бы обычным спящим.
   if (state?.authFailure) return { ...starting, state: "need-login" };
+  // «Сессия на чат» у моста Codex: чаты и их состояния — в status.json моста, формат роутера Claude.
+  if (agent.perChat) {
+    const status = readJson(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
+    if (status?.pid === pid && now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS) return chatsActivity(status, "codex");
+  }
   if (state?.activeTurnId || state?.startingInput || state?.queuedInputs?.length) return { ...starting, state: "working" };
   // Лимит подписки ChatGPT: мост отметил отказ хода (usageLimit), срок ещё не прошёл.
   if (limitActive(state?.usageLimit, now)) return { ...starting, state: "limit", limit: { until: limitUntil(state.usageLimit, now), engine: "codex" } };

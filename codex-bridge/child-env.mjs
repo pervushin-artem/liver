@@ -22,14 +22,23 @@ export function windowsCmd(env = process.env) {
 // Имена переменных Windows не различают регистр, поэтому сравнение без него.
 const isBotToken = (name) => name.toUpperCase() === "TELEGRAM_BOT_TOKEN";
 
-// Список допущенных от лаунчера (console-core/approved-access.mjs) командам тоже ни к чему.
+// Список допущенных и профили чатов от лаунчера (console-core/approved-access.mjs) командам
+// тоже ни к чему.
 const APPROVED = "TELEGRAM_APPROVED_ACCESS";
-const isHidden = (name) => isBotToken(name) || name.toUpperCase() === APPROVED;
+const APPROVED_CHATS = "TELEGRAM_APPROVED_CHATS";
+const isHidden = (name) => isBotToken(name) || [APPROVED, APPROVED_CHATS].includes(name.toUpperCase());
 
 /** Забрать сверенный список доступа (строка JSON или ""). */
 export function takeApprovedAccess(env = process.env) {
   const value = String(env[APPROVED] ?? "");
   delete env[APPROVED];
+  return value;
+}
+
+/** Забрать сверенные профили чатов «сессии на чат» (строка JSON или ""). */
+export function takeApprovedChats(env = process.env) {
+  const value = String(env[APPROVED_CHATS] ?? "");
+  delete env[APPROVED_CHATS];
   return value;
 }
 

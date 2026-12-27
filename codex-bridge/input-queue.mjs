@@ -45,12 +45,14 @@ export function parseItem(item) {
  * slotOf(item) — ключ слота записи (по умолчанию общий).
  * activeChat(slotKey) — чат идущего хода этого слота или null.
  * canStart() — можно ли начать ещё один ход (предел одновременных ходов); по умолчанию да.
+ * priority(item) — чья запись начинается первой, когда можно начать несколько (меньше — раньше;
+ *   «сессия на чат»: личка владельца — 0). Порядок записей одного слота не меняется.
  * allowed(item) — допущен ли отправитель item.senderId в чате item.chatId СЕЙЧАС: пока сообщение
  *   ждало, доступ могли отозвать.
  * run(item) — начать ход или добавить в ход того же чата; false — сейчас нельзя, подождать.
  * report(item, error) — сообщить отправителю об ошибке.
  */
-export function createInputQueue({ getState, save, slotOf = () => SHARED_SLOT, activeChat, canStart = () => true, allowed, run, report, log = () => {} }) {
+export function createInputQueue({ getState, save, slotOf = () => SHARED_SLOT, activeChat, canStart = () => true, priority = () => 0, allowed, run, report, log = () => {} }) {
   /** Ждать ли записи слота slotKey от чата chatId: слот занят другим чатом или ходов уже предел. */
   const blocked = (slotKey, chatId) => {
     const active = activeChat(slotKey);
@@ -82,14 +84,17 @@ export function createInputQueue({ getState, save, slotOf = () => SHARED_SLOT, a
     async drain() {
       const state = getState();
       for (;;) {
-        // Первая запись, которой можно начаться: занятый слот пропускается вместе со всеми
-        // своими следующими записями, чтобы не нарушить их порядок.
-        const skipped = new Set();
-        const index = state.queuedInputs.findIndex((entry) => {
+        // Первая запись каждого слота — кандидат: занятый слот пропускается вместе со всеми своими
+        // следующими записями, чтобы не нарушить их порядок. Из кандидатов — с меньшим priority,
+        // при равном — пришедшая раньше.
+        const seen = new Set();
+        let index = -1;
+        state.queuedInputs.forEach((entry, at) => {
           const key = slotOf(entry);
-          if (skipped.has(key)) return false;
-          if (blocked(key, entry.chatId)) { skipped.add(key); return false; }
-          return true;
+          if (seen.has(key)) return;
+          seen.add(key);
+          if (blocked(key, entry.chatId)) return;
+          if (index < 0 || priority(entry) < priority(state.queuedInputs[index])) index = at;
         });
         if (index < 0) return;
         const item = state.queuedInputs[index];

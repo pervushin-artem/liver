@@ -170,7 +170,21 @@ try {
     Assert-Equal 'в файле — действие роутера' (([IO.File]::ReadAllText($files[0].FullName) | ConvertFrom-Json).action) 'resume-loop'
     Assert-Equal 'ключ чата чужого вида отвергнут' (Send-ChatControl $row 'dm-5\..\..' 'stop' 'x').Ok $false
     Assert-Equal 'несуществующий чат отвергнут' (Send-ChatControl $row 'grp-999' 'stop' 'x').Ok $false
-    Assert-Equal 'не Claude — отказ' (Send-ChatControl ([pscustomobject]@{ Kind = 'codex'; Dir = $agentDir }) 'dm-5' 'stop' 'x').Ok $false
+    Assert-Equal 'движок без «сессии на чат» — отказ' (Send-ChatControl ([pscustomobject]@{ Kind = 'secretary'; Dir = $agentDir }) 'dm-5' 'stop' 'x').Ok $false
+
+    # Мост Codex в «сессии на чат»: статус и чаты — в state\ каталога агента, тот же формат.
+    $codexDir = Join-Path $temp 'codex\chat-codex'
+    New-Item -ItemType Directory -Force -Path (Join-Path $codexDir 'state\router'), (Join-Path $codexDir 'state\chats\dm-5') | Out-Null
+    $codexStatus = [ordered]@{ pid = 5151; updatedAt = (Get-Date).ToUniversalTime().ToString('o'); live = 1; maxLiveChats = 3; chats = @(
+        [ordered]@{ key = 'dm-5'; state = 'limit'; profile = 'full'; limitUntil = '2026-12-27T12:00:00Z'; lastActivity = '2026-12-27T10:00:00Z' }) }
+    [IO.File]::WriteAllText((Join-Path $codexDir 'state\router\status.json'), (ConvertTo-Json -InputObject $codexStatus -Depth 5), (New-Object Text.UTF8Encoding $false))
+    $codexRead = Read-ChatRouterStatus $codexDir 5151 (Get-EngineInfo 'codex')
+    Assert-Equal 'статус моста Codex принят по пути движка' "$([bool]$codexRead)|$(@($codexRead.chats)[0].state)" 'True|limit'
+    Assert-Equal 'статус моста — не по пути Claude' ([bool](Read-ChatRouterStatus $codexDir 5151)) $false
+    $codexRow = [pscustomobject]@{ Kind = 'codex'; Dir = $codexDir; Бот = 'chat-codex'; ProcessId = 0 }
+    $okCodex = Send-ChatControl $codexRow 'dm-5' 'reset-context' 'заново'
+    $codexFiles = @(Get-ChildItem -LiteralPath (Join-Path $codexDir 'state\chats\dm-5\control') -Filter '*.json')
+    Assert-Equal 'команда чату Codex — в state\chats\<ключ>\control\' "$($okCodex.Ok)|$($codexFiles.Count)" 'True|1'
 }
 finally {
     $env:AGENT_CONSOLE_HOME = $savedHome

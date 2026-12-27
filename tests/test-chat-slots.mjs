@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { SHARED_SLOT, THREAD_FIELDS, createChatSlots, parseThreadRecord, slotKeyOf, threadFileOf } from "../codex-bridge/chat-slots.mjs";
+import { SHARED_SLOT, THREAD_FIELDS, concurrencyLimit, createChatSlots, parseThreadRecord, slotKeyOf, threadFileOf } from "../codex-bridge/chat-slots.mjs";
 
 function setup(t, state = {}) {
   const dir = mkdtempSync(join(tmpdir(), "chat-slots-"));
@@ -27,7 +27,7 @@ test("ключ слота: общий режим — всегда общий; «
 
 test("поля потока: неверные — пусто; набор полей один у общего и у чата", () => {
   assert.deepEqual(parseThreadRecord({ threadId: "t", initialized: 1, activeTurnId: 5, carryOver: "" }), {
-    threadId: "t", initialized: true, activeTurnId: null, lastCompletedTurnId: null, previousThreadId: null, instructionsFingerprint: null, carryOver: null,
+    threadId: "t", initialized: true, activeTurnId: null, lastCompletedTurnId: null, previousThreadId: null, instructionsFingerprint: null, carryOver: null, profile: null,
   });
   assert.deepEqual(Object.keys(parseThreadRecord(null)), [...THREAD_FIELDS]);
 });
@@ -92,9 +92,51 @@ test("переход режимов: общий поток паркуется в
   assert.equal(slots.switchMode(true), "unchanged");
   assert.equal(slots.switchMode(false), "restored");
   assert.deepEqual([box.state.threadId, box.state.lastCompletedTurnId, box.state.instructionsFingerprint, box.state.shared], ["talk", "t5", "F", null]);
-  // Общий начат заново, пока был отложен, — отложенный не затирает новый.
+  // Общий начат заново, пока был отложен, — отложенный не затирает новый, а уходит в
+  // retiredThreadIds: его записи на диске по-прежнему этого агента (disk-usage.mjs).
   slots.switchMode(true);
   box.state.threadId = "new-talk";
-  assert.equal(slots.switchMode(false), "unchanged");
+  assert.equal(slots.switchMode(false), "retired");
   assert.equal(box.state.threadId, "new-talk");
+  assert.equal(box.state.shared, null);
+  assert.deepEqual(box.state.retiredThreadIds, ["talk"]);
+  assert.equal(slots.switchMode(false), "unchanged");
+});
+
+test("переход режимов посреди хода — отказ; повторная парковка не теряет прежний отложенный поток", (t) => {
+  const { box, slots } = setup(t, { threadId: "talk", initialized: true, previousThreadId: "older" });
+  slots.ensure(SHARED_SLOT).activeTurn = { id: "turn-1" };
+  assert.equal(slots.switchMode(true), "busy", "ход не обрывается");
+  assert.equal(box.state.threadId, "talk");
+  slots.get(SHARED_SLOT).activeTurn = null;
+  assert.equal(slots.switchMode(true), "parked");
+  // Осиротевший state.shared (общий режим начал новый поток, а мост упал до записи) — новая парковка
+  // откладывает прежний в retiredThreadIds, а не затирает.
+  box.state.threadId = "second";
+  assert.equal(slots.switchMode(true), "parked");
+  assert.equal(box.state.shared.threadId, "second");
+  assert.deepEqual(box.state.retiredThreadIds, ["talk", "older"]);
+});
+
+test("предел одновременных ходов: общий — один, чаты — min(maxLiveChats, движок)", () => {
+  assert.equal(concurrencyLimit({ perChat: false, maxLiveChats: 5 }), 1);
+  assert.equal(concurrencyLimit({ perChat: true, maxLiveChats: 5, maxConcurrency: 1 }), 1, "модель этой машины — по очереди");
+  assert.equal(concurrencyLimit({ perChat: true, maxLiveChats: 5, maxConcurrency: 4 }), 4, "DeepSeek");
+  assert.equal(concurrencyLimit({ perChat: true, maxLiveChats: 3, maxConcurrency: null }), 3, "Codex — без своего предела");
+});
+
+test("строгий выбор слота («сессия на чат»): без номера потока — ничей, даже если слот один; запасной путь — номер хода", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "chat-slots-strict-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const decorated = [];
+  const slots = createChatSlots({ stateDir: dir, getState: () => ({}), saveState: async () => {}, strict: true, decorate: (slot) => decorated.push(slot.key) });
+  const dm = slots.ensure("dm-7");
+  dm.threadId = "d1";
+  assert.deepEqual(decorated, ["dm-7"]);
+  assert.equal(slots.slotFor(undefined), null);
+  assert.equal(slots.slotFor("alien"), null);
+  dm.activeTurn = { id: "turn-3", threadId: "d1" };
+  assert.equal(slots.slotFor(undefined, "turn-3"), dm);
+  slots.unload(dm);
+  assert.equal(dm.threadId, null, "выгружен: следующий ход продолжит поток заново");
 });

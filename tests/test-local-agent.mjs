@@ -99,7 +99,7 @@ function setup(t, { enabled = true, extraEnv = {} } = {}) {
 
 // --- 1. строка таблицы и ограждения -------------------------------------------------------
 
-test("таблица: local — под мостом Codex, урезанный, слабый, без «сессии на чат» и управления компьютером", () => {
+test("таблица: local — под мостом Codex, урезанный, слабый, без управления компьютером; «сессия на чат» — по одному ходу", () => {
   const local = engineOf("local");
   assert.equal(local.harness, "codex");
   assert.equal(local.modelServer, true);
@@ -108,8 +108,8 @@ test("таблица: local — под мостом Codex, урезанный, �
   assert.equal(local.trust, "weak");
   assert.equal(local.modelSource, "installed");
   // Группы — да, но только со списком допущенных (trust weak: access.mjs, telegram-access.mjs openGroups).
-  assert.deepEqual([local.perChat, local.groups, local.pairing, local.webSearch, local.imageGen, local.needsLogin], [false, true, false, false, false, false]);
-  assert.equal(local.maxConcurrency, 1);
+  assert.deepEqual([local.perChat, local.groups, local.pairing, local.webSearch, local.imageGen, local.needsLogin], [true, true, false, false, false, false]);
+  assert.equal(local.maxConcurrency, 1, "в «сессии на чат» ходы чатов — по очереди");
   assert.deepEqual({ ...local.turnLimits }, { toolCalls: 12, hintAt: 8, identicalCalls: 2, failedRepeats: 3, modelRequests: 16, maxOutputTokens: 1024, gpuSeconds: 180, cpuSeconds: 300, telegramMessages: 5 });
   assert.ok(Object.isFrozen(local.turnLimits), "пределы не меняются на лету");
   for (const id of ["claude", "codex"]) {

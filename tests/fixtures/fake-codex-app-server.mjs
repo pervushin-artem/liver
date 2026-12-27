@@ -6,24 +6,40 @@
 // Сценарий — JSON-массив правил: первое правило, чья строка match есть в тексте хода, задаёт шаги
 // хода. Шаги по порядку:
 //   { "tool": "TelegramReact", "args": {…} }   — вызов инструмента панели (item/tool/call), ответ моста
-//                                              пишется в журнал;
+//                                              пишется в журнал; "threadId" — вызвать от чужого потока;
 //   { "say": "текст" }                         — промежуточное сообщение (commentary);
 //   { "waitFile": "путь" }                     — ждать, пока тест создаст файл;
 //   { "final": { "message": "…", "files": [] } } — финальный ответ (по схеме моста);
 //   { "fail": "текст ошибки" }                 — ход кончается неудачей (status failed) с этой ошибкой.
-// Без подходящего правила — финальный ответ «ok». Номера потоков и ходов свои у каждого потока.
+// Без подходящего правила — финальный ответ «ok». Номера потоков — вида UUID, как у Codex.
 // Журнал — по строке JSON на событие: запросы моста ({ request, params }), ответы инструментов
-// ({ tool, reply }) и конец хода ({ completed, turnId }).
+// ({ tool, reply }), начало хода ({ turnStart, threadId, live } — live: сколько ходов идёт
+// одновременно, с этим) и конец хода ({ completed, turnId }).
+// --rollouts <каталог> — писать rollout потоков, как Codex (<каталог>/2026/12/27/rollout-…-<поток>.jsonl):
+// сообщение человека и ответ модели.
 
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import readline from "node:readline";
 
 const arg = (name) => { const at = process.argv.indexOf(name); return at > 0 ? process.argv[at + 1] : ""; };
 const script = (() => { try { return JSON.parse(readFileSync(arg("--script"), "utf8")); } catch { return []; } })();
 const logFile = arg("--log");
+const rollouts = arg("--rollouts");
 const log = (entry) => { if (logFile) appendFileSync(logFile, `${JSON.stringify(entry)}\n`); };
 
-let nextThread = 1;
+// Номера потоков — сквозные между запусками с одним журналом: перезапущенный мост не получит
+// номер прежнего потока за новый.
+let nextThread = 1 + (logFile && existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter((l) => /"request":"thread\/(start|fork)"/.test(l)).length : 0);
+let live = 0;
+const threadIdOf = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+// Rollout потока, как пишет Codex: по строке JSON на запись, с timestamp.
+function rollout(threadId, type, payload) {
+  if (!rollouts) return;
+  const dir = join(rollouts, "2026", "12", "27");
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(join(dir, `rollout-2026-12-27T00-00-00-${threadId}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`);
+}
 let nextTurn = 1;
 let nextRequest = 1_000_000;
 const pending = new Map();
@@ -38,22 +54,30 @@ async function runTurn(threadId, turnId, input) {
   const text = textOf(input);
   const rule = script.find((r) => text.includes(r.match)) ?? { steps: [{ final: { message: "ok", format: "text", files: [] } }] };
   notify("turn/started", { threadId, turn: { id: turnId } });
+  live++;
+  log({ turnStart: turnId, threadId, live });
+  rollout(threadId, "event_msg", { type: "user_message", message: text });
+  const finish = () => { live--; };
   for (const step of rule.steps ?? []) {
     if (step.tool) {
-      const reply = await ask("item/tool/call", { threadId, turnId, callId: `c${nextRequest}`, tool: step.tool, arguments: step.args ?? {} });
+      const reply = await ask("item/tool/call", { threadId: step.threadId ?? threadId, turnId, callId: `c${nextRequest}`, tool: step.tool, arguments: step.args ?? {} });
       log({ tool: step.tool, reply });
     } else if (step.say !== undefined) {
       notify("item/completed", { threadId, turnId, item: { id: `i${nextRequest++}`, type: "agentMessage", phase: "commentary", text: JSON.stringify({ message: step.say, format: "text", files: [] }) } });
     } else if (step.waitFile) {
       while (!existsSync(step.waitFile)) await sleep(50);
     } else if (step.final) {
-      notify("item/completed", { threadId, turnId, item: { id: `i${nextRequest++}`, type: "agentMessage", phase: "final_answer", text: JSON.stringify({ format: "text", files: [], ...step.final }) } });
+      const text = JSON.stringify({ format: "text", files: [], ...step.final });
+      rollout(threadId, "response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text }] });
+      notify("item/completed", { threadId, turnId, item: { id: `i${nextRequest++}`, type: "agentMessage", phase: "final_answer", text } });
     } else if (step.fail) {
+      finish();
       notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: step.fail } } });
       log({ completed: true, threadId, turnId, match: rule.match ?? null, failed: true });
       return;
     }
   }
+  finish();
   notify("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
   log({ completed: true, threadId, turnId, match: rule.match ?? null });
 }
@@ -74,8 +98,11 @@ lines.on("line", (line) => {
   const reply = (result) => write({ id: message.id, result });
   switch (message.method) {
     case "initialize": return reply({ userAgent: "fake-codex" });
-    case "thread/start": return reply({ thread: { id: `thread-${nextThread++}` } });
-    case "thread/resume": case "thread/fork": return reply({ thread: { id: message.params.threadId } });
+    case "thread/start": return reply({ thread: { id: threadIdOf(nextThread++) } });
+    case "thread/unsubscribe": return reply({ status: "unsubscribed" });
+    case "thread/resume": return reply({ thread: { id: message.params.threadId } });
+    // Ветка — новый поток, как у Codex.
+    case "thread/fork": return reply({ thread: { id: threadIdOf(nextThread++) } });
     case "turn/start": {
       const turnId = `turn-${nextTurn++}`;
       reply({ turn: { id: turnId } });

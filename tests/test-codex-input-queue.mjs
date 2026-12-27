@@ -47,7 +47,9 @@ function bridge({ denied = new Set() } = {}) {
       t.calls.push(["start", id, params.input[0].text]);
       return { turn: { id } };
     } };
-    ${cut("const perChat = false;", "// Агент на локальной модели: идёт подготовка шлюза")}
+    // Общий режим: «сессию на чат» проверяет test-codex-per-chat.mjs.
+    const engineCaps = {}, chatRouting = { mode: "shared" }, decorateSlot = () => {}, turnLimit = 1, ownerKey = "";
+    ${cut("const perChat = engineCaps.perChat", "// Агент на локальной модели: идёт подготовка шлюза")}
     slots.ensure(SHARED_SLOT).threadId = "th";
     ${cut("const inputQueue = createInputQueue({", "async function main() {")}
     ${cut("async function reportSubmitFailure", "function handleCodexNotification")}

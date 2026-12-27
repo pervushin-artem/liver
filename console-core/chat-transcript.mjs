@@ -1,9 +1,11 @@
-// Разговоры чатов агента Claude в режиме «сессия на чат» — для окна панели (docs/ЧАТЫ.md,
+// Разговоры чатов агента в режиме «сессия на чат» — для окна панели (docs/ЧАТЫ.md,
 // «Что видно в панели»). У такого агента в консоли только строка роутера: сами сессии —
-// скрытые `claude -p` по одной на чат (claude-router/session-runner.mjs). Панель
-// показывает список чатов (router/status.json) и разговор выбранного — тем, что Claude
-// Code сам пишет на диск: projects/<папка проекта>/<id сессии>.jsonl. Роутер для этого
-// ничего не пишет: новых файлов с содержимым чатов нет.
+// скрытые `claude -p` по одной на чат (claude-router/session-runner.mjs) или потоки Codex
+// одного app-server (codex-bridge/bridge.mjs). Панель показывает список чатов
+// (router/status.json) и разговор выбранного — тем, что движок сам пишет на диск: Claude Code —
+// projects/<папка проекта>/<id сессии>.jsonl, Codex — rollout потока
+// (sessions/<дата>/rollout-…-<поток>.jsonl). Роутер и мост для этого ничего не пишут: новых
+// файлов с содержимым чатов нет.
 //
 // Только чтение. Ключ чата — шаблоном isChatKey и только из списка чатов агента; id
 // сессии — шаблоном UUID: ни то, ни другое не выводит путь за пределы своих каталогов.
@@ -12,7 +14,8 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rea
 import { join } from "node:path";
 
 import { isChatKey } from "./telegram-gate.mjs";
-import { chatsDirOf, routerStatusPath } from "./engines.mjs";
+import { chatsDirOf, knownEngine, routerStatusPath } from "./engines.mjs";
+import { codexSessionRoots, findCodexThreadRollout } from "./agent-status.mjs";
 import { claudeProjectKey } from "./isolation.mjs";
 import { stripBom } from "./fsutil.mjs";
 
@@ -23,6 +26,7 @@ const TEXT_CHARS = 4000;
 const SHORT_CHARS = 300;
 const THINK_CHARS = 1500;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isCodex = (engine) => knownEngine(engine)?.harness === "codex";
 
 const readJson = (file) => { try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch { return null; } };
 const clip = (text, max) => {
@@ -61,9 +65,13 @@ export function routerChats(stateDir, { ownerUserId = "", engine } = {}) {
   return rows;
 }
 
-/** id сессии чата: chats/<ключ>/session.id, иначе — из status.json. */
+/** id сессии чата: chats/<ключ>/session.id (у Codex — поток из thread.json), иначе — из status.json. */
 export function chatSessionId(stateDir, key, { engine } = {}) {
   if (!isChatKey(key)) return null;
+  if (isCodex(engine)) {
+    const id = readJson(join(chatsDirOf(stateDir, engine, key), "thread.json"))?.threadId;
+    if (SESSION_ID.test(String(id ?? ""))) return String(id).toLowerCase();
+  }
   try {
     const id = readFileSync(join(chatsDirOf(stateDir, engine, key), "session.id"), "utf8").trim();
     if (SESSION_ID.test(id)) return id.toLowerCase();
@@ -195,11 +203,70 @@ export function transcriptEntries(lines) {
  * available: false — у чата ещё нет сессии или её файла на этом компьютере. session — id
  * сессии, к которой относится after: чат начали заново — after чужого файла не действует.
  */
-export function chatTranscript({ stateDir, engine, key, projectsRoot, workDirs = [], after = null, session = null, find = findSessionTranscript }) {
+export function chatTranscript({ stateDir, engine, key, projectsRoot, workDirs = [], after = null, session = null, find = findSessionTranscript, env = process.env }) {
   const sessionId = chatSessionId(stateDir, key, { engine });
   if (!sessionId) return { available: false, sessionId: null, cursor: 0, reset: true, entries: [] };
-  const file = find(projectsRoot, sessionId, { workDirs });
+  const codex = isCodex(engine);
+  const file = codex ? findCodexThreadRollout(sessionId, codexSessionRoots(stateDir, env)) : find(projectsRoot, sessionId, { workDirs });
   if (!file) return { available: false, sessionId, cursor: 0, reset: true, entries: [] };
   const chunk = readTranscriptChunk(file, session && session !== sessionId ? null : after);
-  return { available: true, sessionId, cursor: chunk.cursor, reset: chunk.reset, entries: transcriptEntries(chunk.lines).slice(-MAX_ENTRIES) };
+  return { available: true, sessionId, cursor: chunk.cursor, reset: chunk.reset, entries: (codex ? codexTranscriptEntries : transcriptEntries)(chunk.lines).slice(-MAX_ENTRIES) };
+}
+
+const codexText = (content) => (Array.isArray(content) ? content : [])
+  .filter((b) => ["input_text", "output_text", "text"].includes(b?.type)).map((b) => String(b.text ?? "")).join("\n");
+
+/** Ответ агента Codex — JSON моста {message, files}: в Telegram ушёл message. Не JSON — сам текст. */
+function codexReply(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed?.message === "string") return parsed.message;
+  } catch { /* не JSON */ }
+  return null;
+}
+
+/**
+ * Rollout потока Codex → те же записи, что у транскрипта Claude ({ at, role, kind, text, name?, error? }).
+ * Ввод человека rollout пишет дважды (response_item с вставками обвязки и event_msg user_message):
+ * есть второй — берётся он. Ответ в Telegram — финальный и промежуточный JSON моста, kind reply.
+ */
+export function codexTranscriptEntries(lines) {
+  const records = [];
+  for (const line of lines) { try { records.push(JSON.parse(line)); } catch { /* оборванная строка */ } }
+  const userEvents = records.some((r) => r?.type === "event_msg" && r.payload?.type === "user_message");
+  const out = [];
+  for (const rec of records) {
+    const at = typeof rec?.timestamp === "string" ? rec.timestamp : null;
+    const p = rec?.payload ?? {};
+    if (rec?.type === "event_msg") {
+      if (p.type === "user_message" && String(p.message ?? "").trim()) out.push({ at, role: "user", kind: "text", text: clip(p.message, TEXT_CHARS) });
+      else if (p.type === "error") out.push({ at, role: "assistant", kind: "error", text: clip(p.message, SHORT_CHARS) });
+      continue;
+    }
+    if (rec?.type !== "response_item") continue;
+    if (p.type === "message" && p.role === "user") {
+      const text = codexText(p.content);
+      // Вставки обвязки (<environment_context>, <user_instructions>) — не сообщения.
+      if (!userEvents && text.trim() && !text.trimStart().startsWith("<")) out.push({ at, role: "user", kind: "text", text: clip(text, TEXT_CHARS) });
+    } else if (p.type === "message" && p.role === "assistant") {
+      const text = codexText(p.content);
+      if (!text.trim()) continue;
+      const reply = codexReply(text);
+      if (reply !== null) { if (reply.trim()) out.push({ at, role: "assistant", kind: "reply", name: "reply", text: clip(reply, TEXT_CHARS) }); }
+      else out.push({ at, role: "assistant", kind: "text", text: clip(text, TEXT_CHARS) });
+    } else if (p.type === "reasoning") {
+      const text = (Array.isArray(p.summary) ? p.summary : []).map((b) => String(b?.text ?? "")).join("\n");
+      if (text.trim()) out.push({ at, role: "assistant", kind: "thinking", text: clip(text, THINK_CHARS) });
+    } else if (p.type === "function_call" || p.type === "custom_tool_call") {
+      let input = p.type === "custom_tool_call" ? { input: p.input } : p.arguments;
+      if (typeof input === "string") { try { input = JSON.parse(input); } catch { input = { input }; } }
+      out.push({ at, role: "assistant", kind: "tool", name: oneLine(shortName(p.name), 80), text: toolSummary(input) });
+    } else if (p.type === "local_shell_call") {
+      out.push({ at, role: "assistant", kind: "tool", name: "shell", text: oneLine([].concat(p.action?.command ?? []).join(" "), SHORT_CHARS) });
+    } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
+      const output = typeof p.output === "string" ? p.output : resultText(p.output?.content ?? p.output);
+      out.push({ at, role: "user", kind: "result", text: clip(output, SHORT_CHARS), ...(p.output?.success === false ? { error: true } : {}) });
+    }
+  }
+  return out;
 }

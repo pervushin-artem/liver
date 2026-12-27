@@ -21,7 +21,8 @@ import { chatKeyOf, isChatKey } from "../console-core/telegram-gate.mjs";
 export const SHARED_SLOT = "shared";
 
 /** Поля потока слота: у общего — верхние поля state.json, у чата — thread.json. */
-export const THREAD_FIELDS = Object.freeze(["threadId", "initialized", "activeTurnId", "lastCompletedTurnId", "previousThreadId", "instructionsFingerprint", "carryOver"]);
+// profile — профиль чата, с которым поток начат («сессия на чат»): сменился — поток новый.
+export const THREAD_FIELDS = Object.freeze(["threadId", "initialized", "activeTurnId", "lastCompletedTurnId", "previousThreadId", "instructionsFingerprint", "carryOver", "profile"]);
 
 const text = (value) => (typeof value === "string" && value ? value : null);
 
@@ -36,6 +37,7 @@ export function parseThreadRecord(parsed = {}) {
     previousThreadId: text(source.previousThreadId),
     instructionsFingerprint: text(source.instructionsFingerprint),
     carryOver: text(source.carryOver),
+    profile: text(source.profile),
   };
 }
 
@@ -44,14 +46,34 @@ export function slotKeyOf(chat, { perChat = false } = {}) {
   return perChat ? chatKeyOf(chat) : SHARED_SLOT;
 }
 
+/** Каталог чата «сессии на чат»: state/chats/<ключ> (chatsDirOf таблицы движков). */
+export const chatDirOf = (stateDir, key) => join(stateDir, "chats", key);
+
 /** Файл потока слота чата. */
-export const threadFileOf = (stateDir, key) => join(stateDir, "chats", key, "thread.json");
+export const threadFileOf = (stateDir, key) => join(chatDirOf(stateDir, key), "thread.json");
+
+/** Сколько отложенных навсегда потоков помнить (state.retiredThreadIds): их записи на диске — агенту. */
+export const RETIRED_KEEP = 20;
+
+/**
+ * Сколько ходов разных чатов идёт одновременно: в «сессии на чат» — min(maxLiveChats реестра,
+ * maxConcurrency движка), у движка без предела (null) — maxLiveChats; в общем режиме ход один.
+ * Модель этой машины (local, maxConcurrency 1) — по одному: очередь шлюза держит только его (B9).
+ */
+export function concurrencyLimit({ perChat = false, maxLiveChats = 3, maxConcurrency = null } = {}) {
+  if (!perChat) return 1;
+  const live = Number.isSafeInteger(maxLiveChats) && maxLiveChats > 0 ? maxLiveChats : 3;
+  return Number.isSafeInteger(maxConcurrency) && maxConcurrency > 0 ? Math.min(live, maxConcurrency) : live;
+}
 
 /**
  * getState() — состояние моста (верхние поля — поток общего слота), saveState() — записать его.
- * → слоты: ensure(key), get(key), all(), active(), slotByThread(id), slotFor(id), save(slot), switchMode(perChat).
+ * strict — «сессия на чат»: уведомление без своего потока не достаётся никому (в общем режиме —
+ * единственному слоту, как мост работал всегда). decorate(slot) — дополнить новый слот (профиль чата).
+ * → слоты: ensure(key), get(key), all(), active(), slotByThread(id), slotFor(id, turnId), save(slot),
+ *   unload(slot), switchMode(perChat).
  */
-export function createChatSlots({ stateDir, getState, saveState, log = () => {} }) {
+export function createChatSlots({ stateDir, getState, saveState, log = () => {}, strict = false, decorate = () => {} }) {
   const slots = new Map();
 
   function load(key) {
@@ -72,7 +94,11 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {} 
   }
 
   const ensure = (key) => {
-    if (!slots.has(key)) slots.set(key, create(key));
+    if (!slots.has(key)) {
+      const slot = create(key);
+      decorate(slot);
+      slots.set(key, slot);
+    }
     return slots.get(key);
   };
 
@@ -89,13 +115,20 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {} 
     active: () => [...slots.values()].filter((slot) => slot.activeTurn),
     slotByThread,
     /**
-     * Слот уведомления или вызова инструмента. Без номера потока или с чужим номером — единственный
-     * слот, если он один (так мост работал всегда); при нескольких — ничей (null).
+     * Слот уведомления или вызова инструмента: по потоку, иначе по номеру идущего хода (turnId).
+     * Без них — единственный слот, если он один и режим общий (так мост работал всегда); при
+     * нескольких и в «сессии на чат» — ничей (null): чужое уведомление не достаётся другому чату.
      */
-    slotFor(threadId) {
+    slotFor(threadId, turnId = null) {
       const found = slotByThread(threadId);
       if (found) return found;
-      return slots.size === 1 ? [...slots.values()][0] : null;
+      const byTurn = turnId ? [...slots.values()].find((slot) => slot.activeTurn?.id === turnId) : null;
+      if (byTurn) return byTurn;
+      return !strict && slots.size === 1 ? [...slots.values()][0] : null;
+    },
+    /** Поток слота выгружен из app-server (простой, перезапуск app-server): следующий ход продолжит его (thread/resume). */
+    unload(slot) {
+      slot.threadId = null;
     },
     /** Записать поток слота. */
     save(slot) {
@@ -105,12 +138,23 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {} 
     },
     /**
      * Переход между режимами: в «сессию на чат» общий поток паркуется в state.shared, обратно —
-     * возвращается, если общий за это время не начат заново. → "parked" | "restored" | "unchanged".
+     * возвращается, если общий за это время не начат заново. Идёт ход — режим не меняется
+     * ("busy"): поток посреди хода не откладывают. Отложенный поток, который уже не вернуть
+     * (общий начат заново или поверх него паркуется новый), уходит в state.retiredThreadIds —
+     * его запись на диске остаётся агенту, а не «прочему». → "parked" | "restored" | "retired" |
+     * "unchanged" | "busy".
      */
     switchMode(perChat) {
+      if ([...slots.values()].some((slot) => slot.activeTurn)) return "busy";
       const state = getState();
       const fields = (from) => Object.fromEntries(THREAD_FIELDS.map((name) => [name, from[name] ?? null]));
+      const retire = (record) => {
+        const ids = [record?.threadId, record?.previousThreadId].filter((id) => typeof id === "string" && id);
+        state.retiredThreadIds = [...new Set([...(Array.isArray(state.retiredThreadIds) ? state.retiredThreadIds : []), ...ids])].slice(-RETIRED_KEEP);
+        log(`отложенный общий поток ${record?.threadId ?? "—"} уже не вернуть: он остаётся на диске, агент продолжает нынешний`);
+      };
       if (perChat && state.threadId) {
+        if (state.shared?.threadId) retire(state.shared);
         state.shared = fields(state);
         Object.assign(state, parseThreadRecord());
         slots.delete(SHARED_SLOT);
@@ -121,6 +165,11 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {} 
         state.shared = null;
         slots.delete(SHARED_SLOT);
         return "restored";
+      }
+      if (!perChat && state.threadId && state.shared?.threadId) {
+        retire(state.shared);
+        state.shared = null;
+        return "retired";
       }
       return "unchanged";
     },

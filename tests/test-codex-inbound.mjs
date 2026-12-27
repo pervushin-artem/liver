@@ -19,7 +19,9 @@ async function load({ outsideRepo = false } = {}) {
   const code = `
 const downloads = [];
 let failDownload = false;
-async function downloadTelegramFile(id, suffix) { if (failDownload) throw new Error("file is too big"); downloads.push([id, suffix]); return "inbox/" + id + suffix; }
+// Папка вложений: у ограниченного чата «сессии на чат» — своя (test-codex-per-chat.mjs).
+const inboxDir = "inbox";
+async function downloadTelegramFile(id, suffix, dir) { if (failDownload) throw new Error("file is too big"); downloads.push([id, suffix]); return dir + "/" + id + suffix; }
 async function transcribeVoice() { return "расшифровка"; }
 const { MAX_MOTION_BYTES, SPOKEN_KINDS, motionNote, sheetPathFor } = await import(${JSON.stringify(new URL("../console-core/motion-note.mjs", import.meta.url).href)});
 // Кадры собираются у роликов с «ok» в номере файла: ffmpeg здесь не нужен.

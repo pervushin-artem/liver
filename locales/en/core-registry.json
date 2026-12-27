@@ -118,7 +118,7 @@
   "registry.usage.week": "wk {percent}%",
   "registry.command.unknown_action": "unknown action: {action}",
   "registry.command.need_agent": "an agent is required",
-  "registry.command.need_claude_agent": "a Claude agent is required",
+  "registry.command.need_claude_agent": "an agent of an engine with per-chat sessions is required",
   "registry.command.need_chat": "a chat key is required",
   "registry.command.no_target": "this action takes no target",
   "registry.command.bad_model": "invalid model",

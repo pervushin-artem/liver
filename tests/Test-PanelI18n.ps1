@@ -46,7 +46,7 @@ try {
     Assert-Equal 'подстановка по-русски' (Get-PanelText 'ps.notice.sleep.waking' @{ bot = 'mail' } -Lang ru) 'mail: пришло сообщение — поднимаю.'
     Assert-Equal 'несколько подстановок' (Get-PanelText 'ps.notice.wake.sent' @{ bot = 'b'; attempt = 2; max = 3 } -Lang en) 'b: API failure, waking it up (2/3).'
     Assert-Equal 'неизвестная подстановка остаётся видна' (Get-PanelText 'ps.notice.wake.sent' @{ bot = 'b' } -Lang en) 'b: API failure, waking it up ({attempt}/{max}).'
-    Assert-Equal 'без параметров — текст как есть' (Get-PanelText 'ps.chat.claude_only' -Lang en) 'Chats exist only for Claude agents in "session per chat" mode.'
+    Assert-Equal 'без параметров — текст как есть' (Get-PanelText 'ps.chat.claude_only' -Lang en) 'Chats exist only for agents in "session per chat" mode.'
     Assert-Equal 'ключа нет нигде — виден сам ключ' (Get-PanelText 'ps.no.such.key' -Lang en) 'ps.no.such.key'
     Assert-Equal 'языка нет — английский про запас' (Get-PanelText 'ps.error' @{ message = 'x' } -Lang 'de') 'Error: x'
 

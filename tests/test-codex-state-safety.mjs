@@ -108,7 +108,8 @@ test("права агента: на запись только outbox; мост �
   assert.ok(bridge.indexOf("assertNoPlantedLinks(stateDir);") < bridge.indexOf("mkdir(inboxDir"), "раньше первой записи");
   assert.doesNotMatch(bridge, /writeFile\(join\(outboxDir/);
   const image = bridge.slice(bridge.indexOf("async function materializeGeneratedImage"), bridge.indexOf("async function deliverFiles"));
-  assert.match(image, /join\(imagesDir, `\$\{randomUUID\(\)\}\.png`\)/);
+  // Папка картинок — агента или ограниченного чата «сессии на чат» (его images\).
+  assert.match(image, /join\(dir \?\? imagesDir, `\$\{randomUUID\(\)\}\.png`\)/);
   assert.match(image, /flag: "wx"/);
   assert.match(bridge, /protectedDirs: \[stateDir, inboxDir, imagesDir, dirname\(stateDir\), \.\.\.PROJECT_READONLY_DIRS\.map\(\(name\) => join\(workspace, name\)\), \.\.\.localProtectedDirs\(\)\]/);
 });

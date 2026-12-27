@@ -1104,7 +1104,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       return result ? { id, done: true, ok: Boolean(result.ok), message: String(result.message ?? "") } : { id, done: false };
     }],
     ["POST", /^\/api\/supervisor\/start$/, async () => ({ result: await startSupervisor({ env }) })],
-    // Чаты агента Claude в режиме «сессия на чат» и разговор одного из них — только чтение
+    // Чаты агента в режиме «сессия на чат» (Claude и движки под мостом Codex) и разговор одного из них — только чтение
     // (console-core/chat-transcript.mjs). Ключ — только из списка чатов агента; after — байт,
     // до которого окно уже показало разговор.
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/chats$/, (_, [id]) => {
@@ -1119,7 +1119,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const after = raw !== null && /^\d{1,15}$/.test(raw) ? Number(raw) : null;
       const workDirs = [config.projects.find((p) => p.id === agent.project)?.workDir].filter(Boolean);
       const session = String(url.searchParams.get("session") ?? "").toLowerCase() || null;
-      return { key, ...chatTranscript({ stateDir, engine, key, projectsRoot: claudeProjectsRoot(env), workDirs, after, session }) };
+      return { key, ...chatTranscript({ stateDir, engine, key, projectsRoot: claudeProjectsRoot(env), workDirs, after, session, env }) };
     }],
     // Лента «Что происходит» агента — только чтение (console-core/activity-feed.mjs): ходы,
     // шаги, сообщения, сбои. after — непрозрачный курсор прошлого ответа, chat — ключ чата.
@@ -1433,7 +1433,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     }
   }
 
-  /** Агент, у которого есть чаты роутера: Claude. У Codex их нет — 404, а не пустой список. */
+  /** Агент, у которого бывают чаты «сессии на чат» (engines.json, perChat); у движка без них — 404, а не пустой список. */
   function claudeChatAgent(id) {
     const found = findAgent(id);
     if (!engineOf(found.engine).perChat) throw new HttpError(404, tr("server.no_chat"));

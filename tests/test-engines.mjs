@@ -119,10 +119,12 @@ test("claude и codex: значения таблицы — прежнее пов
   assert.equal(guardKindOf("codex"), "codex-registry");
   assert.deepEqual(guardKindsOf({ engine: "claude", chatRouting: { mode: "shared" } }), ["claude"]);
   assert.deepEqual(guardKindsOf({ engine: "claude", chatRouting: { mode: "per-chat" } }), ["claude", "claude-chats"]);
-  assert.deepEqual(guardKindsOf({ engine: "codex", chatRouting: { mode: "per-chat" } }), ["codex-registry"], "у Codex «сессии на чат» нет");
+  assert.deepEqual(guardKindsOf({ engine: "codex", chatRouting: { mode: "per-chat" } }), ["codex-registry", "claude-chats"], "профили чатов Codex — под той же 2FA");
+  assert.deepEqual(guardKindsOf({ engine: "codex", chatRouting: { mode: "shared" } }), ["codex-registry"]);
   assert.equal(panelKeyOf({ engine: "codex", id: "a" }), "codex:a");
   assert.equal(panelKeyOf({ engine: "claude", id: "a" }), "claude:a");
-  assert.equal(perChatAgent({ engine: "codex", chatRouting: { mode: "per-chat" } }), false);
+  for (const engine of ["codex", "deepseek", "local"]) assert.equal(perChatAgent({ engine, chatRouting: { mode: "per-chat" } }), true, engine);
+  assert.equal(perChatAgent({ engine: "codex", chatRouting: { mode: "shared" } }), false);
   assert.equal(perChatAgent({ engine: "claude", chatRouting: { mode: "per-chat" } }), true);
   // Подписи.
   assert.equal(limitService("claude"), "Claude");
@@ -132,7 +134,7 @@ test("claude и codex: значения таблицы — прежнее пов
   assert.match(promptTemplate({ purpose: "п", engine: "codex" }), /./);
   assert.notEqual(promptTemplate({ purpose: "п", engine: "codex" }), promptTemplate({ purpose: "п", engine: "claude" }));
   assert.deepEqual([claude.replyTool, claude.timerCli, claude.timerInbox, claude.liveModelSwitch, claude.wake, claude.perChat, claude.groups], [true, true, true, true, true, true, true]);
-  assert.deepEqual([codex.replyTool, codex.timerCli, codex.timerInbox, codex.liveModelSwitch, codex.wake, codex.perChat, codex.groups], [false, false, false, false, false, false, true]);
+  assert.deepEqual([codex.replyTool, codex.timerCli, codex.timerInbox, codex.liveModelSwitch, codex.wake, codex.perChat, codex.groups], [false, false, false, false, false, true, true]);
   for (const id of ["codex", "deepseek", "local"]) {
     assert.equal(ENGINE_TABLE[id].groups, true, `${id}: группы — у моста Codex`);
     assert.ok(ENGINE_TABLE[id].registryFields.includes("chatRouting"), `${id}: адресат в группе настраивается`);
@@ -143,11 +145,12 @@ test("claude и codex: значения таблицы — прежнее пов
   assert.equal(config.agents[0].defaultModel, "claude-opus-5-5");
   assert.ok("chatRouting" in config.agents[0] && !("effort" in config.agents[0]));
   assert.equal(config.agents[1].effort, "high");
-  // У агента под мостом Codex chatRouting есть, но режим — всегда общий: «сессию на чат» мост не ведёт.
+  // Прежний агент под мостом Codex остаётся в общем режиме и в своей беседе; «сессия на чат» —
+  // только явным выбором.
   assert.equal(config.agents[1].chatRouting.mode, "shared");
-  assert.equal(normalizeConfig({ projects: [], agents: [{ id: "b", engine: "codex", chatRouting: { mode: "per-chat", unaddressed: "none" } }] }).agents[0].chatRouting.mode, "shared");
+  assert.equal(normalizeConfig({ projects: [], agents: [{ id: "b", engine: "codex", chatRouting: { mode: "per-chat", unaddressed: "none" } }] }).agents[0].chatRouting.mode, "per-chat");
   assert.equal(normalizeConfig({ projects: [], agents: [{ id: "b", engine: "codex", chatRouting: { mode: "per-chat", unaddressed: "none" } }] }).agents[0].chatRouting.unaddressed, "none");
-  assert.throws(() => checkChatRouting({ mode: "per-chat" }, "codex"), (e) => e.key === "registry.routing.per_chat_unsupported" && e.params.engine === "Codex");
+  for (const engine of ["codex", "deepseek", "local"]) assert.doesNotThrow(() => checkChatRouting({ mode: "per-chat" }, engine), engine);
   assert.doesNotThrow(() => checkChatRouting({ mode: "per-chat" }, "claude"));
   assert.doesNotThrow(() => checkChatRouting({ mode: "shared", unaddressed: "first-responder" }, "local"));
   // Виды строк флота.
@@ -189,7 +192,8 @@ test("неизвестный движок отвергается во входн
   assert.throws(() => checkAccessForEngine("nova", { dmPolicy: "allowlist", groups: {} }), unsupported("nova"));
   assert.throws(() => limitService("nova"), unsupported("nova"));
   assert.throws(() => guardKindOf("nova"), unsupported("nova"));
-  assert.throws(() => validateCommand({ action: "chat-stop", target: "codex:a", value: "dm-1" }), (e) => e.key === "registry.command.need_claude_agent");
+  assert.throws(() => validateCommand({ action: "chat-stop", target: "secretary:a", value: "dm-1" }), (e) => e.key === "registry.command.need_claude_agent");
+  assert.doesNotThrow(() => validateCommand({ action: "chat-stop", target: "codex:a", value: "dm-1" }), "у моста Codex — «сессия на чат»");
 
   const { dir, env, path, config } = tempRegistry();
   try {

@@ -20,7 +20,8 @@ import { isolationLaunchPlan } from "./launch-plan.mjs";
 import { refuseOnWindows, resolveLaunchAgent, runLauncher, withGuardedLaunch } from "./launcher.mjs";
 import { codexAgentStateDir, consoleHome } from "./paths.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
-import { APPROVED_ACCESS, setApproved } from "./approved-access.mjs";
+import { APPROVED_ACCESS, APPROVED_CHATS, setApproved } from "./approved-access.mjs";
+import { perChatAgent } from "./engines.mjs";
 import { codexSessionName, createConsoles } from "./platform/consoles.mjs";
 
 const BRIDGE = new URL("../codex-bridge/bridge.mjs", import.meta.url);
@@ -128,12 +129,15 @@ export async function launchCodex(agentId, {
   mkdirSync(join(agentDir, "state"), { recursive: true, mode: 0o700 });
   securePrivateRoots(env, [agentDir]);
   const token = readCodexToken(agentDir, { env });
-  const checks = [{ kind: "codex-registry", id: agentId }];
-  await withGuardedLaunch({ ...guardOptions, stateDir: agentDir, token, checks, env, log }, async ([access]) => {
+  // «Сессия на чат»: профили чатов (chats.json) — под той же сверкой 2FA, что у агента Claude.
+  const perChat = perChatAgent(launch.agent);
+  const checks = [{ kind: "codex-registry", id: agentId }, ...(perChat ? [{ kind: "claude-chats", id: agentId }] : [])];
+  await withGuardedLaunch({ ...guardOptions, stateDir: agentDir, token, checks, env, log }, async ([access, chats]) => {
     for (const text of [...plan.problems, ...plan.warnings]) log(`Изоляция: ${text}`);
     const users = allowedUsers(agentDir);
     applyBridgeEnv(codexBridgeEnv(launch, { users, accessStatic: access.enforced, env }), token, env);
     setApproved(APPROVED_ACCESS, access, env);
+    if (perChat) setApproved(APPROVED_CHATS, chats, env); else delete env[APPROVED_CHATS];
     openConsole(agentId, env.CODEX_TELEGRAM_LOG_FILE);
     await loadBridge();
   });

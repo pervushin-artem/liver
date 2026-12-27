@@ -20,7 +20,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rea
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
-import { findCodexRolloutFile } from "./agent-status.mjs";
+import { codexSessionRoots, findCodexRolloutFile, findCodexThreadRollout } from "./agent-status.mjs";
 import { chatSessionId, findSessionTranscript, routerChats } from "./chat-transcript.mjs";
 import { chatLogRoot, CHAT_LOG_DIR } from "./chat-log.mjs";
 import { engineOf } from "./engines.mjs";
@@ -231,8 +231,11 @@ export function claudeEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null
   return out;
 }
 
-/** Rollout потока Codex → записи. ctx — {t: id хода, e: 1 — ходы по event_msg user_message}. */
-export function codexEntries(lines, ctx, { t, lang = "ru", id }) {
+/**
+ * Rollout потока Codex → записи. ctx — {t: id хода, e: 1 — ходы по event_msg user_message};
+ * fixedChat — чат потока у агента «сессия на чат» (все его записи — этого чата).
+ */
+export function codexEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null }) {
   const out = [];
   const records = [];
   for (const line of lines) {
@@ -245,7 +248,7 @@ export function codexEntries(lines, ctx, { t, lang = "ru", id }) {
     const time = isoOf(rec?.timestamp);
     if (!time) continue;
     const p = rec.payload ?? {};
-    const push = (entry) => out.push({ id: `${id}-${offset}`, time, chat: null, turn: ctx.t ?? null, ...entry });
+    const push = (entry) => out.push({ id: `${id}-${offset}`, time, chat: fixedChat, turn: ctx.t ?? null, ...entry });
     const startTurn = (body) => {
       ctx.t = `${id}-${offset}`;
       push({ kind: "turn", text: turnTrigger(body, t).text });
@@ -343,7 +346,7 @@ export function chatLogSources(dir, { chat = null } = {}) {
 }
 
 export const transcriptSource = (file, { fixedChat = null } = {}) => ({ id: sourceId("c", file), type: "claude", file, fixedChat });
-export const rolloutSource = (file) => ({ id: sourceId("x", file), type: "codex", file });
+export const rolloutSource = (file, { fixedChat = null } = {}) => ({ id: sourceId("x", file), type: "codex", file, fixedChat });
 export const codexLogSource = (file) => ({ id: sourceId("l", file), type: "codexlog", file });
 export { MAX_CHAT_SESSIONS };
 
@@ -380,7 +383,7 @@ export function decodeCursor(cursor) {
 
 function parseSource(source, lines, ctx, opts) {
   if (source.type === "claude") return claudeEntries(lines, ctx, { ...opts, id: source.id, fixedChat: source.fixedChat });
-  if (source.type === "codex") return codexEntries(lines, ctx, { ...opts, id: source.id });
+  if (source.type === "codex") return codexEntries(lines, ctx, { ...opts, id: source.id, fixedChat: source.fixedChat ?? null });
   if (source.type === "codexlog") return codexLogEntries(lines, ctx, { ...opts, id: source.id });
   return chatLogEntries(lines, ctx, { ...opts, id: source.id, chat: source.chat });
 }
@@ -466,8 +469,17 @@ export function agentActivitySources({ engine, stateDir, perChat = false, chat =
   const sources = [];
   // Где лента: у агентов под мостом Codex — его rollout и launch.log, у Claude — транскрипты.
   if (engineOf(engine).harness === "codex") {
-    const rollout = findCodexRolloutFile(stateDir, env);
-    if (rollout) sources.push(rolloutSource(rollout));
+    if (perChat) {
+      // «Сессия на чат» у моста Codex: rollout потока каждого чата (state/chats/<ключ>/thread.json).
+      const keys = chat ? [chat] : routerChats(stateDir, { engine }).slice(0, MAX_CHAT_SESSIONS).map((c) => c.key);
+      for (const key of keys) {
+        const file = findCodexThreadRollout(chatSessionId(stateDir, key, { engine }), codexSessionRoots(stateDir, env));
+        if (file) sources.push(rolloutSource(file, { fixedChat: key }));
+      }
+    } else {
+      const rollout = findCodexRolloutFile(stateDir, env);
+      if (rollout) sources.push(rolloutSource(rollout));
+    }
     sources.push(codexLogSource(join(stateDir, "launch.log")));
   } else if (perChat) {
     const keys = chat ? [chat] : routerChats(stateDir, { engine }).slice(0, MAX_CHAT_SESSIONS).map((c) => c.key);

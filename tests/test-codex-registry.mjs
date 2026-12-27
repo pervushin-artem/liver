@@ -495,8 +495,8 @@ test("сверка доступа: Codex реестра — вид codex-registr
     writeFileSync(join(dir, "agent.json"), JSON.stringify({ allowedUserId: "111" }));
     mkdirSync(join(s.root, "codex", "legacy-cx"), { recursive: true });
     writeFileSync(join(s.root, "codex", "legacy-cx", "agent.json"), JSON.stringify({ allowedUserId: "111" }));
-    assert.deepEqual(listGuardedAgents(s.env).map((a) => `${a.kind}:${a.id}`).sort(), ["codex-registry:alpha-cx", "codex:legacy-cx"],
-      "перенесённый агент сверяется по access.json, а не по мёртвому agent.json");
+    assert.deepEqual(listGuardedAgents(s.env).map((a) => `${a.kind}:${a.id}`).sort(), ["claude-chats:alpha-cx", "codex-registry:alpha-cx", "codex:legacy-cx"],
+      "перенесённый агент сверяется по access.json, а не по мёртвому agent.json; профили чатов — как у Claude, на случай «сессии на чат»");
 
     enrollAt(s.env, Date.now());
     const before = await enforceAtLaunch("codex-registry", "alpha-cx", { env: s.env, dryRun: false });

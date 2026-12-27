@@ -461,7 +461,8 @@ test("карточка агента: вкладки с «Историей» у �
   const tabs = (agent) => JSON.parse(JSON.stringify(dash.cardTabs(agent)));
   assert.deepEqual(tabs({ engine: "claude" }), [{ id: "overview" }, { id: "chat", view: "messages" }, { id: "timers" }, { id: "history" }]);
   assert.deepEqual(tabs({ engine: "claude", chatRouting: { mode: "per-chat" } })[1], { id: "chat", view: "chats" }, "«сессия на чат» — разговоры чатов");
-  assert.deepEqual(tabs({ engine: "codex", chatRouting: { mode: "per-chat" } })[1], { id: "chat", view: "messages" }, "у Codex сессий чатов нет");
+  assert.deepEqual(tabs({ engine: "codex", chatRouting: { mode: "per-chat" } })[1], { id: "chat", view: "chats" }, "у Codex «сессия на чат» — поток на чат");
+  assert.deepEqual(tabs({ engine: "codex", chatRouting: { mode: "shared" } })[1], { id: "chat", view: "messages" });
   assert.equal(tabs({ engine: "codex" }).at(-1).id, "history", "«История» — у обоих движков");
   for (const lang of ["ru", "en"]) {
     const tr = translator(lang);

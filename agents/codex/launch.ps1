@@ -142,6 +142,20 @@ if ($accessGate.State -ne 'approved' -and $accessGate.State -ne 'off') {
     "[$(Get-Date -Format s)] доступ: $($accessGate.Message)" | Out-File -Encoding utf8 -Append $script:launchLog
 }
 
+# «Сессия на чат» (docs/CODEX.md): кому из чатов расширен профиль инструментов (chats.json) —
+# под 2FA, как у агента Claude: расширение в обход панели откатывается, неодобренное не поднимает
+# агента. Мост читает сверенный снимок (TELEGRAM_APPROVED_CHATS) один раз при старте.
+$perChat = [bool]((Get-EngineInfo $agent.Engine).perChat -and $agent.ChatRouting -and [string]$agent.ChatRouting.mode -eq 'per-chat')
+$chatsGate = $null
+if ($perChat) {
+    $chatsGate = Invoke-AgentAccessGate -Kind claude-chats -Id $AgentId -Token $token -DryRun:$DryRun
+    if (-not $chatsGate.Start) { Exit-AgentInstanceLock $instanceLock; Stop-WithMessage 'ps.launcher.chat_profiles' @{ message = $chatsGate.Message } }
+    if ($chatsGate.State -ne 'approved' -and $chatsGate.State -ne 'off') {
+        Write-Host (Get-PanelText 'ps.launcher.chat_profiles' @{ message = $chatsGate.Message }) -ForegroundColor Yellow
+        "[$(Get-Date -Format s)] профили чатов: $($chatsGate.Message)" | Out-File -Encoding utf8 -Append $script:launchLog
+    }
+}
+
 # Кто может писать — ПОСЛЕ сверки: она могла вернуть файл к одобренному. Личка пуста,
 # а группы есть — агент только для групп (как агент Claude с тем же access.json), мост
 # поднимается без TELEGRAM_ALLOWED_USER_ID. Ни лички, ни групп — мост не слышал бы никого,
@@ -208,6 +222,7 @@ if ($DryRun) {
         Env       = $bridgeEnv
         Plan      = $plan
         Access    = $accessGate
+        ChatProfiles = $chatsGate
     }
     return
 }
@@ -218,6 +233,8 @@ try {
     $host.UI.RawUI.WindowTitle = "$($agent.Purpose) - $((Get-EngineInfo $agent.Engine).label) $($agent.DefaultModel)"
     $env:TELEGRAM_BOT_TOKEN = $token
     Set-AgentApprovedAccess 'TELEGRAM_APPROVED_ACCESS' $accessGate
+    if ($chatsGate) { Set-AgentApprovedAccess 'TELEGRAM_APPROVED_CHATS' $chatsGate }
+    else { [Environment]::SetEnvironmentVariable('TELEGRAM_APPROVED_CHATS', $null) }
     foreach ($name in $bridgeEnv.Keys) {
         if ($bridgeEnv[$name]) { [Environment]::SetEnvironmentVariable($name, [string]$bridgeEnv[$name]) }
         else { [Environment]::SetEnvironmentVariable($name, $null) }

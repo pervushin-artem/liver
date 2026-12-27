@@ -134,7 +134,7 @@ export function validateCommand({ action, target, value } = {}) {
   const spec = PANEL_ACTIONS.find((a) => a.id === action);
   if (!spec) throw new TextError("registry.command.unknown_action", { action });
   if (spec.scope === "agent" && !parseAgentKey(target)) throw new TextError("registry.command.need_agent");
-  // Действие чата: цель — агент Claude, значение — ключ чата (docs/ЧАТЫ.md).
+  // Действие чата: цель — агент движка с «сессией на чат» (Claude и движки под мостом Codex), значение — ключ чата (docs/ЧАТЫ.md).
   if (spec.scope === "chat") {
     if (!knownEngine(parseAgentKey(target)?.kind)?.perChat) throw new TextError("registry.command.need_claude_agent");
     if (!/^(dm|grp)-\d{1,20}$/.test(String(value ?? ""))) throw new TextError("registry.command.need_chat");
@@ -306,21 +306,33 @@ export function findCodexRolloutFile(agentDir, env = process.env) {
   if (!existsSync(stateFile)) return null;
   let threadId;
   try { threadId = readJson(stateFile).threadId; } catch { return null; }
+  return findCodexThreadRollout(threadId, codexSessionRoots(agentDir, env));
+}
+
+/**
+ * Где Codex агента пишет rollout: ~/.codex/sessions, у движка со своим CODEX_HOME (модель этой
+ * машины, DeepSeek) — <каталог агента>/codex-home/sessions (codex-bridge/local-model.mjs).
+ */
+export const codexSessionRoots = (agentDir, env = process.env) => [join(agentDir, "codex-home", "sessions"), join(userProfile(env), ".codex", "sessions")];
+
+/** Rollout потока Codex по его номеру: …/sessions/<год>/<месяц>/<день>/rollout-…-<поток>.jsonl, или null. */
+export function findCodexThreadRollout(threadId, roots) {
   if (typeof threadId !== "string" || !/^[0-9a-f-]{16,64}$/i.test(threadId)) return null;
-  const sessions = join(userProfile(env), ".codex", "sessions");
-  // Лента панели спрашивает каждые несколько секунд, а поток бывает начат месяцы назад:
-  // найденный файл помнится, пока он есть.
-  const cacheKey = `${sessions}|${threadId}`;
-  const known = rolloutCache.get(cacheKey);
-  if (known && existsSync(known)) return known;
-  const newestFirst = (dir) => (existsSync(dir) ? readdirSync(dir).sort().reverse() : []);
-  for (const year of newestFirst(sessions)) {
-    for (const month of newestFirst(join(sessions, year))) {
-      for (const day of newestFirst(join(sessions, year, month))) {
-        const dayDir = join(sessions, year, month, day);
-        if (!statSync(dayDir).isDirectory()) continue;
-        const file = readdirSync(dayDir).find((f) => f.endsWith(`-${threadId}.jsonl`));
-        if (file) { rolloutCache.set(cacheKey, join(dayDir, file)); return join(dayDir, file); }
+  for (const sessions of roots) {
+    // Лента панели спрашивает каждые несколько секунд, а поток бывает начат месяцы назад:
+    // найденный файл помнится, пока он есть.
+    const cacheKey = `${sessions}|${threadId}`;
+    const known = rolloutCache.get(cacheKey);
+    if (known && existsSync(known)) return known;
+    const newestFirst = (dir) => (existsSync(dir) ? readdirSync(dir).sort().reverse() : []);
+    for (const year of newestFirst(sessions)) {
+      for (const month of newestFirst(join(sessions, year))) {
+        for (const day of newestFirst(join(sessions, year, month))) {
+          const dayDir = join(sessions, year, month, day);
+          if (!statSync(dayDir).isDirectory()) continue;
+          const file = readdirSync(dayDir).find((f) => f.endsWith(`-${threadId}.jsonl`));
+          if (file) { rolloutCache.set(cacheKey, join(dayDir, file)); return join(dayDir, file); }
+        }
       }
     }
   }

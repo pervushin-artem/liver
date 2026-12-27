@@ -89,7 +89,7 @@
   "ps.console.keys": "↑/↓: select | Enter: start/stop | P: restart | W: wake | M: model | T: timers | X: stop all | S: sleep {sleep} | R: check | Q/Esc: close",
   "ps.common.on": "on",
   "ps.common.off": "off",
-  "ps.chat.claude_only": "Chats exist only for Claude agents in \"session per chat\" mode.",
+  "ps.chat.claude_only": "Chats exist only for agents in \"session per chat\" mode.",
   "ps.chat.bad_key": "invalid chat key: {chat}",
   "ps.chat.no_chat": "agent {bot} has no chat {chat}",
   "ps.chat.router_down": "The router is not running now; the command will run when it starts.",

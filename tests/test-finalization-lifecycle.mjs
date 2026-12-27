@@ -76,6 +76,7 @@ const events = [];
 const requests = [];
 const scheduleTickTasks = new Set();
 let scheduleTimer = null;
+let chatTimer = null;
 let panelServer = null;
 let stopping = false;
 let shutdownPromise = null;

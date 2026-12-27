@@ -56,12 +56,26 @@ export async function claudeSessionIds(stateDir) {
   return ids;
 }
 
-/** Потоки Codex агента: нынешний и прежний, и общий, отложенный на время «сессии на чат» (state.shared). */
+/**
+ * Потоки Codex агента: нынешний и прежний, общий, отложенный на время «сессии на чат»
+ * (state.shared), отложенные навсегда (state.retiredThreadIds) и потоки чатов
+ * (state/chats/<ключ>/thread.json).
+ */
 export async function codexThreadIds(stateDir) {
+  const ids = [];
   try {
     const state = JSON.parse(await readFile(join(stateDir, "state", "state.json"), "utf8"));
-    return new Set([state.threadId, state.previousThreadId, state.shared?.threadId, state.shared?.previousThreadId].filter((id) => typeof id === "string" && ID.test(id)).map((id) => id.toLowerCase()));
-  } catch { return new Set(); }
+    ids.push(state.threadId, state.previousThreadId, state.shared?.threadId, state.shared?.previousThreadId, ...(Array.isArray(state.retiredThreadIds) ? state.retiredThreadIds : []));
+  } catch { /* состояния нет */ }
+  let chats = [];
+  try { chats = await readdir(chatsDirOf(stateDir, "codex")); } catch { /* чатов нет */ }
+  for (const chat of chats) {
+    try {
+      const thread = JSON.parse(await readFile(join(chatsDirOf(stateDir, "codex", chat), "thread.json"), "utf8"));
+      ids.push(thread.threadId, thread.previousThreadId);
+    } catch { /* потока у чата нет */ }
+  }
+  return new Set(ids.filter((id) => typeof id === "string" && ID.test(id)).map((id) => id.toLowerCase()));
 }
 
 /** Файлы разговоров Claude: Map(номер сессии → байты), вместе с папкой сессии (подагенты). */

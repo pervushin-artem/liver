@@ -85,7 +85,7 @@ check(
 );
 check(
   "mid-turn tool ограничен outbox-валидатором",
-  /validateFile:\s*\(requestedPath\)\s*=>\s*validateOutboundFile\(requestedPath,\s*null\)/.test(bridgeSource),
+  /validateFile:\s*\(requestedPath\)\s*=>\s*validateOutboundFile\(requestedPath,\s*null(,\s*dirs)?\)/.test(bridgeSource),
 );
 check("caption включается в multipart", /form\.append\("caption",\s*caption\)/.test(bridgeSource));
 check(
@@ -94,7 +94,7 @@ check(
 );
 check(
   "finalize получает множество уже доставленных файлов",
-  /context\.threadId,\s*context\.deliveredFiles,\s*context\.uncertainDeliveryFiles,\s*context\.id,\s*\)/s.test(bridgeSource),
+  /context\.threadId,\s*context\.deliveredFiles,\s*context\.uncertainDeliveryFiles,\s*context\.id,\s*(context\.dirs,\s*)?\)/s.test(bridgeSource),
 );
 check("числовой Telegram reply id принимается", telegramReplyMessageId(42) === 42);
 check("scheduled synthetic reply id отбрасывается", telegramReplyMessageId("schedule-cron-1") === null);

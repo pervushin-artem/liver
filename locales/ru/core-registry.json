@@ -122,7 +122,7 @@
   "registry.usage.week": "нед {percent}%",
   "registry.command.unknown_action": "неизвестное действие: {action}",
   "registry.command.need_agent": "нужен агент",
-  "registry.command.need_claude_agent": "нужен агент Claude",
+  "registry.command.need_claude_agent": "нужен агент движка с «сессией на чат»",
   "registry.command.need_chat": "нужен ключ чата",
   "registry.command.no_target": "у этого действия нет цели",
   "registry.command.bad_model": "неверная модель",
