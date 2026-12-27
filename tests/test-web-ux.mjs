@@ -112,7 +112,7 @@ function scenario(lang, width) {
     noBot: tr("dash.warn.no_token"), connectBot: tr("dash.connect_bot"), protect: tr("dash.no_2fa_button"),
     showQr: tr("onboard.guard.show_qr"), forDevs: tr("common.for_developers"), outdated: tr("dash.outdated_restart"),
     nowBelow: tr("card.now_below"), details: tr("common.details"), wizardText: tr("wizard.engine.text"),
-    plan: tr("account.connected_plan", { plan: "Max" }), wake: "wake",
+    plan: tr("account.header_plan", { plan: "Max" }), wake: "wake",
   };
   const phone = width <= 720;
   return `(async () => {

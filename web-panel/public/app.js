@@ -219,7 +219,7 @@ function modelLabel(id, engine = "claude") {
 function engineModelText(engine, model) {
   const caps = engineCaps(engine);
   const label = model ? modelLabel(model, engine) : "";
-  if (caps?.modelServer) return `${label} · ${t(caps.modelSource === "api" ? "deepseek.here" : "local.here")}`;
+  if (caps?.modelServer) return label ? `${label} · ${t(caps.modelSource === "api" ? "deepseek.here" : "local.here")}` : kindLabel(engine);
   if (caps?.modelSource === "cache") return label ? `ChatGPT · ${label}` : "ChatGPT";
   return `${kindLabel(engine)} ${label}`.trim();
 }
@@ -315,8 +315,8 @@ function usageBoxes() {
       box.append(...[meter(t("usage.five_hours"), acc.usage.five_hour), meter(t("usage.week"), acc.usage.seven_day),
         acc.usage.stale ? h("span", { class: "dim", title: t("usage.stale_title") }, t("usage.snapshot_ago", { count: acc.usage.age_minutes })) : null].filter(Boolean));
     } else {
-      const plan = acc.plan ? String(acc.plan).charAt(0).toUpperCase() + String(acc.plan).slice(1) : "";
-      box.append(h("span", { class: "dim", title: t("usage.no_limit_yet") }, plan ? t("account.connected_plan", { plan }) : t("account.connected")));
+      const plan = acc.plan ? planName(acc.plan) : "";
+      box.append(h("span", { class: "dim", title: t("usage.no_limit_yet") }, plan ? t("account.header_plan", { plan }) : t("account.connected")));
     }
     boxes.push(box);
   }
@@ -764,8 +764,12 @@ function copyButton(text) {
 }
 
 /** Свёрнутый блок технических значений: [[подпись, значение], …]; пустые значения пропускаются. */
-function techDetails(rows, summary = t("common.details")) {
-  return h("details", { class: "tech" }, h("summary", {}, summary),
+// Раскрытые «Подробнее» по ключу: карточка перерисовывается на каждом опросе (память процесса
+// меняется), и без этого раскрытое схлопывалось под рукой, не дав нажать «Копировать».
+const openTech = new Set();
+function techDetails(rows, summary = t("common.details"), key = "") {
+  return h("details", { class: "tech", open: Boolean(key) && openTech.has(key),
+    ontoggle: key ? (e) => { if (e.currentTarget.open) openTech.add(key); else openTech.delete(key); } : null }, h("summary", {}, summary),
     h("dl", {}, rows.filter(([, value]) => value).map(([label, value]) => [h("dt", {}, label), h("dd", {}, h("code", { class: "mono" }, value), " ", copyButton(value))])));
 }
 
@@ -2070,11 +2074,14 @@ function choice({ selected, title, note, extra, onpick, disabled }) {
   h("span", { class: "choice-body" }, h("b", {}, title), note ? h("span", { class: "choice-note" }, note) : null, extra ?? null));
 }
 
+/** Подписка с заглавной: «max» → «Max». */
+function planName(plan) { return String(plan).charAt(0).toUpperCase() + String(plan).slice(1); }
+
 function accountLine(kind, draw) {
   const acc = accounts?.[kind];
   if (!accounts) return h("span", { class: "choice-status" }, t("wizard.account_checking"));
   if (kind === "codex" && acc?.available === false) return h("span", { class: "choice-status warn" }, t("wizard.codex_missing"));
-  if (acc?.connected) return h("span", { class: "choice-status ok" }, `✓ ${acc.plan ? t("account.connected_plan", { plan: acc.plan }) : t("account.connected")}`);
+  if (acc?.connected) return h("span", { class: "choice-status ok" }, `✓ ${acc.plan ? t("account.connected_plan", { plan: planName(acc.plan) }) : t("account.connected")}`);
   return h("span", { class: "choice-status" }, h("span", { class: "warn" }, t("account.not_connected")), " ",
     h("button", { type: "button", class: "small primary", onclick: (e) => { e.stopPropagation(); connectAccount(kind, draw); } }, kind === "codex" ? t("account.connect_chatgpt") : t("account.connect_claude")));
 }

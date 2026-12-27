@@ -793,3 +793,18 @@ test("консоль в окне: размер — не ниже 40 строк, 
   assert.match(term, /viewHeight: scroller\.clientHeight - padTop/, "отступ слоя учтён: строка курсора у самого края");
   assert.match(css, /html \{[^}]*scrollbar-gutter: stable;/, "полоса прокрутки страницы не сужает консоль, когда ящик выше");
 });
+
+// Проверка 28.12: раскрытое «Подробнее» карточки переживает перерисовку; у мастера подписка —
+// «подключено · подписка Max», а не «· подписка max»; агент модели этой машины без модели — имя движка.
+test("«Подробнее» карточки не схлопывается при перерисовке; подписка в мастере — полной строкой", () => {
+  const app = read("web-panel/public/app.js");
+  assert.match(app, /open: Boolean\(key\) && openTech\.has\(key\)/);
+  assert.match(read("web-panel/public/card.js"), /techDetails\(\[[^\n]*`card:\$\{agent\.id\}`\)/);
+  assert.match(app, /t\("account\.connected_plan", \{ plan: planName\(acc\.plan\) \}\)/);
+  assert.match(app, /return label \? `\$\{label\} · \$\{t\(/);
+  for (const lang of ["ru", "en"]) {
+    const dict = JSON.parse(read(`locales/${lang}/web.json`));
+    assert.doesNotMatch(dict["account.connected_plan"], /^·/, `${lang}: строка мастера начинается с «·»`);
+    assert.match(dict["account.header_plan"], /\{plan\}/);
+  }
+});

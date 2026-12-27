@@ -269,7 +269,7 @@
     // техническое не стирается, а убирается с глаз).
     return h("section", { class: "ac-sec" }, h("div", { class: "lbl" }, t("card.facts")),
       h("dl", { class: "ac-facts" }, list.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-      techDetails([[t("card.fact.id"), agent.id], [t("card.fact.workdir"), project?.workDir ?? ""], [t("card.fact.model_id"), agent.model ?? ""]]));
+      techDetails([[t("card.fact.id"), agent.id], [t("card.fact.workdir"), project?.workDir ?? ""], [t("card.fact.model_id"), agent.model ?? ""]], undefined, `card:${agent.id}`));
   }
   // «Проверка модели» у агента на модели этой машины или DeepSeek: один неизменный вопрос его
   // модели, ответ и время — здесь; в Telegram ничего не уходит (server.mjs, …/probe).
