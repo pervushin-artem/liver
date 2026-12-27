@@ -233,6 +233,11 @@ const sandboxLabels = () => ({
   "danger-full-access": t("codex.sandbox.full_access"),
 });
 const approvalLabels = () => ({ never: t("codex.approval.never"), "on-request": t("codex.approval.on_request"), untrusted: t("codex.approval.untrusted") });
+// Глубина рассуждений словами («Тщательно»), сырое значение («high») — в подсказке варианта.
+const effortLabels = () => ({
+  minimal: t("codex.effort_level.minimal"), low: t("codex.effort_level.low"), medium: t("codex.effort_level.medium"), high: t("codex.effort_level.high"),
+  xhigh: t("codex.effort_level.xhigh"), max: t("codex.effort_level.max"), ultra: t("codex.effort_level.ultra"),
+});
 
 /** Язык для дат и чисел на странице — язык интерфейса. */
 function uiLocale() { return i18n?.lang ?? "ru"; }
@@ -349,7 +354,8 @@ function navigate(path) { location.hash = `#${path}`; }
 // panel-actions.json.
 let fleet = null;
 
-const kindLabel = (kind) => ({ claude: "Claude", codex: "Codex", secretary: t("kind.secretary") })[kind]
+// Подписка словами человека: у движка Codex — «ChatGPT» (слово «Codex» — только в «Подробнее»).
+const kindLabel = (kind) => ({ claude: "Claude", codex: "ChatGPT", secretary: t("kind.secretary") })[kind]
   ?? (engineCaps(kind)?.modelSource === "installed" ? t("engine.local") : engineCaps(kind)?.label ?? kind);
 
 // Где на странице живёт каждое действие пульта. Набор ключей держит тест
@@ -441,7 +447,7 @@ async function runAction(action, target, value, button) {
   }
 }
 
-function actionButton(id, target, { value, primary = false, danger = false, ghost = false, confirmText } = {}) {
+function actionButton(id, target, { value, primary = false, danger = false, ghost = false, confirmText, label } = {}) {
   return h("button", {
     class: `small${primary ? " primary" : ""}${danger ? " danger" : ""}${ghost ? " ghost" : ""}`, "data-action": id, type: "button",
     onclick: (e) => {
@@ -449,7 +455,7 @@ function actionButton(id, target, { value, primary = false, danger = false, ghos
       if (confirmText && !confirm(confirmText)) return;
       runAction(id, target, value, e.currentTarget);
     },
-  }, actionLabel(id));
+  }, label ?? actionLabel(id));
 }
 
 /** Кнопка-значок действия агента в строке обзора: подпись — в подсказке и для чтеца экрана. */
@@ -460,13 +466,20 @@ function actionIcon(id, target, name = id) {
   }, icon(name));
 }
 
-/** Кнопки агента на странице агента: запуск или остановка по живости процесса, перезапуск — у живого. */
+/** Состояния, в которых агент спит и поднимется на сообщение: запуск зовётся «Разбудить». */
+const SLEEP_STATES = new Set(["sleeping", "sleep-probe-failed"]);
+
+/**
+ * Кнопки агента (страница агента и карточка обзора) по состоянию: живой — «Остановить» и
+ * «Перезапустить»; спящий — «Разбудить» (тот же запуск); остановленный — «Запустить». Остановить
+ * спящего служба не умеет (процесса нет), поэтому у него этой кнопки нет.
+ */
 function cardActions(entry, disabled) {
   if (!fleet?.supervisor.running || !entry) return [];
   if (isAlive(entry)) return [actionButton("stop", entry.key), actionButton("restart", entry.key)];
   // «запускается» — окно уже открыто: второй «Запустить» поднял бы дубль.
   if (disabled || entry.state === "need-token" || entry.state === "starting") return [];
-  return [actionButton("start", entry.key, { primary: true })];
+  return [actionButton("start", entry.key, { primary: true, label: SLEEP_STATES.has(entry.state) ? t("agent.live.wake_up") : undefined })];
 }
 
 /** Можно ли предложить «Запустить»: «запускается» уже открыло окно, у выключенного и без токена запускать нечего. */
@@ -670,7 +683,7 @@ function chatsCard(agent) {
   const entry = fleetAgent(agent.key);
   // Режимы — те, что умеет движок (engines.json): у моста Codex «сессии на чат» пока нет.
   const perChatCaps = engineCaps(agent.engine)?.perChat === true;
-  const form = h("form", { class: "inline", onsubmit: async (e) => {
+  const form = h("form", { class: "chat-form", onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     try {
@@ -684,13 +697,15 @@ function chatsCard(agent) {
     } catch (error) { toast(error.message, true); }
   } },
   // Подписи — парами: optionSelect ждёт объект подписей, и массив показывал сырые shared/all.
-  perChatCaps
-    ? h("select", { name: "mode" }, [["shared", t("chat.mode_shared")], ["per-chat", t("chat.mode_per_chat")]].map(([v, label]) => h("option", { value: v, selected: v === (routing.mode ?? "shared") }, label)))
-    : h("input", { type: "hidden", name: "mode", value: "shared" }),
-  h("select", { name: "unaddressed" }, [["all", t("chat.unaddressed_all")], ["first-responder", t("chat.unaddressed_first")], ["none", t("chat.unaddressed_none")]].map(([v, label]) => h("option", { value: v, selected: v === (routing.unaddressed ?? "all") }, label))),
-  h("button", {}, t("common.save")));
+  // Подписи — словами, у каждого выбора — своя: «Разговоры» и «В группе, если ни к кому не обратились».
+  h("div", { class: "two" },
+    perChatCaps
+      ? field(t("chat.mode_label"), h("select", { name: "mode" }, [["shared", t("chat.mode_shared")], ["per-chat", t("chat.mode_per_chat")]].map(([v, label]) => h("option", { value: v, selected: v === (routing.mode ?? "shared"), title: v }, label))))
+      : h("input", { type: "hidden", name: "mode", value: "shared" }),
+    field(t("chat.unaddressed_label"), h("select", { name: "unaddressed" }, [["all", t("chat.unaddressed_all")], ["first-responder", t("chat.unaddressed_first")], ["none", t("chat.unaddressed_none")]].map(([v, label]) => h("option", { value: v, selected: v === (routing.unaddressed ?? "all"), title: v }, label))))),
+  h("div", { class: "actions" }, h("button", {}, t("common.save"))));
   const chats = entry?.chats ?? [];
-  return h("div", { class: "card" }, h("h2", {}, t("chat.title")),
+  return h("div", { class: "card", id: "agent-chats" }, h("h2", {}, t("chat.title")),
     h("p", { class: "hint" }, routing.mode === "per-chat"
       ? t("chat.hint_per_chat")
       : perChatCaps ? t("chat.hint_shared") : t("chat.hint_shared_only")),
@@ -1345,7 +1360,8 @@ function agentLiveBlock(key) {
   const entry = fleetAgent(key);
   const agent = state.agents.find((a) => a.key === key);
   const running = fleet?.supervisor.running;
-  const modelPicker = h("select", { name: "liveModel" }, state.models.map((m) => h("option", { value: m.id, selected: m.id === agent?.model }, m.label)));
+  // Модель здесь не выбирается: выбор один — в «Основном» (agentSettingsCard).
+  const log = h("button", { class: "small", type: "button", "data-act": "log", onclick: () => openLog(key, agent?.purpose ?? key) }, t("log.title_short"));
   return h("div", { class: "card live", id: "agent-live", "data-key": key },
     h("h2", {}, t("agent.live.title")),
     h("div", { class: "row" }, statusBadge(entry, { stale: !running }),
@@ -1353,12 +1369,8 @@ function agentLiveBlock(key) {
       entry?.memoryMb ? h("span", { class: "muted" }, t("agent.live.memory", { mb: entry.memoryMb })) : null),
     entry && stateOf(entry.state)?.hint ? h("p", { class: "hint" }, stateOf(entry.state).hint) : null,
     running ? h("div", { class: "actions" }, ...cardActions(entry, agent && !agent.enabled),
-      AgentDash.wakeOffered(entry, engineCaps(agent?.engine)) ? actionButton("wake", key) : null,
-      h("button", { class: "small ghost", type: "button", onclick: () => openLog(key, agent?.purpose ?? key) }, t("log.title_short"))) :
-      h("p", { class: "hint" }, fleet?.supervisor.message ?? ""),
-    running && key.startsWith("claude:") ? h("div", { class: "inline model-switch" }, modelPicker,
-      h("button", { class: "small", type: "button", "data-action": "model", onclick: (e) => runAction("model", key, modelPicker.value, e.currentTarget) }, actionLabel("model")),
-      h("span", { class: "hint" }, t("agent.live.model_hint"))) : null);
+      AgentDash.wakeOffered(entry, engineCaps(agent?.engine)) ? actionButton("wake", key) : null, log) :
+      [h("p", { class: "hint" }, fleet?.supervisor.message ?? ""), h("div", { class: "actions" }, log)]);
 }
 
 // --- Агент ------------------------------------------------------------------
@@ -1374,8 +1386,9 @@ function modelSelect(value, name = "defaultModel", engine = "claude") {
   return h("select", { name }, options.map((m) => h("option", { value: m.id, selected: m.id === value }, m.label)));
 }
 
+/** Выбор из значений: на виду — подпись словами, сырое значение — в подсказке варианта. */
 function optionSelect(name, values, labels, value) {
-  return h("select", { name }, values.map((v) => h("option", { value: v, selected: v === value }, labels?.[v] ? `${v} — ${labels[v]}` : v)));
+  return h("select", { name }, values.map((v) => h("option", { value: v, selected: v === value, title: v }, labels?.[v] ?? v)));
 }
 
 function checkbox(name, checked, text, hint) {
@@ -1388,7 +1401,7 @@ function codexRunFields(agent) {
   const efforts = engineCaps(agent.engine || "codex")?.efforts ?? state.codex.efforts;
   return [
     h("div", { class: "two" },
-      efforts.length ? field(t("codex.effort"), optionSelect("effort", efforts, null, agent.effort || "high")) : null,
+      efforts.length ? field(t("codex.effort"), optionSelect("effort", efforts, effortLabels(), agent.effort || "high")) : null,
       field(t("codex.approvals"), optionSelect("approvalPolicy", state.codex.approvalPolicies, approvalLabels(), agent.approvalPolicy || "never"))),
   ];
 }
@@ -1440,7 +1453,7 @@ function browserCard(agent) {
       toast(t("agent.saved_after_restart"));
     } catch (error) { toast(error.message, true); button.disabled = false; }
   };
-  return h("div", { class: "card" }, h("h2", {}, t("browser.title")),
+  return h("div", { class: "card", id: "agent-browser" }, h("h2", {}, t("browser.title")),
     h("p", { class: "hint" }, t("browser.hint")),
     agent.browser
       ? h("div", { class: "callout" }, h("strong", {}, t("browser.on")), perChat
@@ -1466,6 +1479,7 @@ function codexIsolationCard(agent) {
     const f = new FormData(e.target);
     save({ sandbox: f.get("sandbox"), networkAccess: f.get("networkAccess") === "on", allowNoIsolation: f.get("allowNoIsolation") === "on" }, e.submitter);
   } }, h("h2", {}, t("isolation.title")));
+  card.id = "agent-isolation";
   const multi = state.projects.length > 1;
   if (!multi) card.append(h("p", { class: "hint" }, t("isolation.single_project")));
   else if (agent.sandbox === "danger-full-access") {
@@ -1473,10 +1487,12 @@ function codexIsolationCard(agent) {
       agent.allowNoIsolation ? t("isolation.no_sandbox_allowed_text") : t("isolation.no_sandbox_blocked_text"),
       agent.allowNoIsolation ? null : h("div", { class: "actions" }, h("button", { type: "button", class: "primary", onclick: (e) => save({ sandbox: "workspace-write" }, e.currentTarget) }, t("isolation.enable_sandbox")))));
   } else {
-    card.append(h("ul", {},
-      h("li", {}, t("isolation.rule_write")),
-      h("li", {}, t("isolation.rule_tokens")),
-      h("li", {}, t("isolation.rule_read"))));
+    // Суть — одной строкой; как именно это устроено — под «Подробнее».
+    card.append(h("p", { class: "hint" }, t("isolation.summary")),
+      h("details", { class: "tech" }, h("summary", {}, t("common.details")), h("ul", {},
+        h("li", {}, t("isolation.rule_write")),
+        h("li", {}, t("isolation.rule_tokens")),
+        h("li", {}, t("isolation.rule_read")))));
   }
   const check = agent.bridge?.isolation;
   if (check) {
@@ -1520,7 +1536,7 @@ function engineDefaultModel(id) {
  * и «Понимаю…», DeepSeek — галочка согласия на этого агента. Код 2FA спрашивает withCode.
  */
 function engineSwitchCard(agent) {
-  const card = h("div", { class: "card", "data-card": "engine" });
+  const card = h("div", { class: "card", id: "agent-engine", "data-card": "engine" });
   const pick = { engine: "", model: "", localRisk: false, cloudConsent: false, error: "", busy: false };
   const windows = state.localModels?.platform === "win32";
   const settings = () => h("a", { href: "#/settings" }, t("nav.settings"));
@@ -1573,7 +1589,9 @@ function engineSwitchCard(agent) {
       ...details(),
       pick.error ? h("p", { class: "wz-error", role: "alert" }, pick.error) : null,
       h("div", { class: "actions" }, h("button", { type: "button", class: "primary", "data-act": "switch-engine", disabled: pick.busy || !pick.engine, onclick: submit },
-        pick.busy ? t("agent.engine.busy") : t("agent.engine.button"))),
+        pick.busy ? t("agent.engine.busy") : t("agent.engine.button")),
+        // Серая кнопка без пояснения непонятна: пока ничего не выбрано — сказать, что выбрать.
+        pick.engine ? null : h("span", { class: "hint", "data-engine": "pick-first" }, t("agent.engine.pick_problem"))),
     ].filter(Boolean));
   }
   draw();
@@ -1581,7 +1599,146 @@ function engineSwitchCard(agent) {
 }
 
 function projectSelect(value) {
-  return h("select", { name: "project" }, state.projects.map((p) => h("option", { value: p.id, selected: p.id === value }, `${p.name} (${p.id})`)));
+  // Название проекта — на виду, его id — в подсказке варианта.
+  return h("select", { name: "project" }, state.projects.map((p) => h("option", { value: p.id, selected: p.id === value, title: p.id }, p.name || p.id)));
+}
+
+/**
+ * Заголовок страницы агента: название, под ним — проект и подписка. Id, папка агента, движок
+ * и id модели не стираются, а лежат под свёрнутым «Подробнее» с «Копировать» (правило владельца).
+ */
+function agentHead(agent) {
+  const project = state.projects.find((p) => p.id === agent.project);
+  const tech = techDetails([
+    [t("agent.tech.id"), agent.id], [t("agent.tech.folder"), agent.stateDir],
+    [t("agent.tech.engine"), agent.engine], [t("agent.tech.model"), agent.model || agent.defaultModel],
+  ], t("common.details"), `agent-head:${agent.id}`);
+  tech.classList.add("agent-tech");
+  return [h("h1", {}, agent.purpose),
+    h("p", { class: "lead agent-lead" }, [project?.name || agent.project, engineTitle(agent.engine)].filter(Boolean).join(" · ")), tech];
+}
+
+/**
+ * Полоса разделов под заголовком: страница длинная (до десятка карточек). Кнопки, а не ссылки:
+ * адрес страницы — маршрут (#/agent/<id>), якорь в нём сломал бы его. Раздел без карточки
+ * (у движка его нет) в полосу не попадает.
+ */
+function agentSectionNav(cards) {
+  const labels = {
+    "agent-live": t("agent.nav.live"), "agent-settings": t("agent.nav.main"), "agent-isolation": t("agent.nav.isolation"),
+    "agent-chats": t("agent.nav.chats"), "agent-browser": t("agent.nav.browser"), "agent-timers": t("agent.nav.timers"),
+    "agent-prompt": t("agent.nav.role"), "agent-token": t("agent.nav.bot"), access: t("agent.nav.access"),
+    "agent-engine": t("agent.nav.engine"), "agent-danger": t("agent.nav.danger"),
+  };
+  return h("nav", { class: "sec-nav", "aria-label": t("agent.nav.label"), "data-scroll-x": "" },
+    cards.filter((c) => labels[c.id]).map((c) => h("button", { type: "button", class: "small ghost", "data-to": c.id,
+      onclick: () => document.getElementById(c.id)?.scrollIntoView({ block: "start", behavior: "smooth" }) }, labels[c.id])));
+}
+
+/**
+ * «Основное»: название, описание, модель, проект, включён ли. Модель — здесь и только здесь.
+ * У Claude она меняется сразу: живого агента действие «model» перезапускает с тем же разговором
+ * (panel/launch-all.ps1); у остальных — со следующего запуска. Сохраняет одна кнопка.
+ */
+function agentSettingsCard(agent) {
+  const caps = engineCaps(agent.engine);
+  const codex = caps?.harness === "codex";
+  const live = caps?.liveModelSwitch === true;
+  const current = live ? agent.model || agent.defaultModel : agent.defaultModel;
+  const modelHint = caps?.modelSource === "api" ? t("deepseek.here") : caps?.modelServer ? t("local.here")
+    : live ? t("agent.model_live_hint") : t("agent.model_next_start");
+  return h("form", { class: "card", id: "agent-settings", onsubmit: async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const model = f.get("defaultModel");
+    const switchLive = live && model !== current && fleet?.supervisor.running && isAlive(fleetAgent(agent.key));
+    const button = e.submitter;
+    if (button) button.disabled = true;
+    try {
+      await withCode(() => api("PATCH", `/api/agents/${agent.id}`, {
+        purpose: f.get("purpose"), role: f.get("role"), project: f.get("project"), enabled: f.get("enabled") === "on",
+        ...(switchLive || model === current ? {} : { defaultModel: model }),
+        ...(codex ? { ...(f.has("effort") ? { effort: f.get("effort") } : {}), approvalPolicy: f.get("approvalPolicy") } : {}),
+      }));
+      if (switchLive) await runAction("model", agent.key, model);
+      else toast(codex ? t("agent.saved_next_start") : t("agent.saved"));
+      await refresh(); render();
+    } catch (error) { toast(error.message, true); if (button) button.disabled = false; }
+  } },
+  h("h2", {}, t("agent.main.title")),
+  h("div", { class: "two" },
+    field(t("agent.name"), h("input", { name: "purpose", value: agent.purpose, required: true })),
+    field(t("agent.role_short"), h("input", { name: "role", value: agent.role }))),
+  h("div", { class: "two" },
+    field(t("agent.model"), modelSelect(current, "defaultModel", agent.engine), modelHint),
+    field(t("dash.col.project"), projectSelect(agent.project), t("agent.project_hint"))),
+  checkbox("enabled", agent.enabled, t("agent.enabled"), t("agent.enabled_hint")),
+  codex ? codexRunFields(agent) : null,
+  h("div", { class: "actions" }, h("button", { class: "primary" }, t("common.save"))));
+}
+
+/** «Роль агента»: инструкция, которую агент читает при запуске; «Сохранить и перезапустить» — чтобы заработала сразу. */
+function agentPromptCard(agent, prompt) {
+  const box = h("textarea", { name: "prompt", spellcheck: "false" });
+  box.value = prompt;
+  const save = async (restart, button) => {
+    button.disabled = true;
+    try {
+      await withCode(() => api("PUT", `/api/agents/${agent.id}/prompt`, { prompt: box.value }), "guard.instruct_code_prompt");
+      // Перезапуск — только живому: остановленного «Сохранить и перезапустить» не поднимает.
+      if (restart && fleet?.supervisor.running && isAlive(fleetAgent(agent.key))) await runAction("restart", agent.key);
+      else toast(t("agent.prompt.saved"));
+    } catch (error) { toast(error.message, true); }
+    finally { button.disabled = false; }
+  };
+  return h("form", { class: "card", id: "agent-prompt", onsubmit: (e) => { e.preventDefault(); save(false, e.submitter ?? e.target.querySelector("button")); } },
+    h("h2", {}, t("agent.prompt.title")), h("p", { class: "hint" }, t("agent.prompt.hint")), box,
+    h("div", { class: "actions" }, h("button", { class: "primary" }, t("agent.prompt.save")),
+      h("button", { type: "button", "data-act": "save-restart", onclick: (e) => save(true, e.currentTarget) }, t("agent.prompt.save_restart"))));
+}
+
+/**
+ * «Бот Telegram»: через какого бота агент отвечает (@имя — getMe по сохранённому токену,
+ * GET /api/agents/<id>/bot), «Заменить бота». Поле токена — под свёрнутым «Заменить токен»;
+ * токена нет — поле на виду и одна кнопка «Подключить бота».
+ */
+function agentTokenCard(agent) {
+  const input = h("input", { type: "password", name: "token", autocomplete: "off", spellcheck: "false", placeholder: "123456789:AA…" });
+  const who = h("p", { class: "bot-who", "data-bot": "" }, agent.tokenSet ? t("agent.token.bot_set") : t("agent.token.missing_hint"));
+  const submit = h("button", { class: agent.tokenSet ? "" : "primary" }, agent.tokenSet ? t("agent.token.replace_bot") : t("agent.token.save"));
+  const form = h("form", { class: "card", id: "agent-token", onsubmit: async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try { await withCode(() => api("PUT", `/api/agents/${agent.id}/token`, { token: input.value })); input.value = ""; await refresh(); render(); toast(t("agent.token.saved")); }
+    catch (error) { toast(error.message, true); submit.disabled = false; }
+  } }, h("h2", {}, t("agent.token.title")), who);
+  const fields = [h("div", { class: "inline" }, input, submit), h("p", { class: "hint" }, t("agent.token.set_hint"))];
+  if (agent.tokenSet) {
+    form.append(h("details", { class: "extra bot-replace" }, h("summary", {}, t("agent.token.replace_token")),
+      h("p", { class: "hint" }, t("agent.token.replace_hint")), ...fields));
+    // Имя бота — у самого Telegram; нет связи — остаётся «Бот подключён».
+    api("GET", `/api/agents/${encodeURIComponent(agent.id)}/bot`).then((bot) => {
+      if (bot?.ok && bot.username) {
+        const link = h("a", { href: `https://t.me/${encodeURIComponent(bot.username)}`, target: "_blank", rel: "noopener" }, `@${bot.username}`);
+        who.replaceChildren(...tNodes("agent.token.bot_is", { bot: link }));
+      } else if (bot?.ok === false && bot.error) {
+        who.replaceChildren(h("span", { class: "warn" }, bot.error));
+      }
+    }).catch(() => {});
+  } else form.append(...fields);
+  return form;
+}
+
+/** «Опасные действия» — последней: убрать агента из панели (файлы остаются на диске). */
+function agentDangerCard(agent) {
+  return h("div", { class: "card danger-zone", id: "agent-danger" }, h("h2", {}, t("agent.danger.title")),
+    h("p", {}, h("strong", {}, t("agent.remove.title"))),
+    h("p", { class: "hint" }, t("agent.remove.hint")),
+    h("div", { class: "actions" }, h("button", { type: "button", class: "danger", onclick: async () => {
+      if (!confirm(t("agent.remove.confirm", { name: agent.purpose }))) return;
+      try { await api("DELETE", `/api/agents/${agent.id}`); await refresh(); toast(t("agent.remove.done")); navigate("/"); }
+      catch (error) { toast(error.message, true); }
+    } }, t("agent.remove.button"))));
 }
 
 async function viewAgent(id) {
@@ -1589,74 +1746,33 @@ async function viewAgent(id) {
   if (!agent) return [h("p", {}, `${t("agent.not_found")} `), h("a", { href: "#/" }, t("agent.to_overview"))];
   const { prompt } = await api("GET", `/api/agents/${id}/prompt`);
   const codex = engineCaps(agent.engine)?.harness === "codex";
-
-  const settings = h("form", { class: "card", id: "agent-settings", onsubmit: async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    try {
-      await withCode(() => api("PATCH", `/api/agents/${id}`, {
-        purpose: f.get("purpose"), role: f.get("role"), defaultModel: f.get("defaultModel"),
-        project: f.get("project"), enabled: f.get("enabled") === "on",
-        ...(codex ? { ...(f.has("effort") ? { effort: f.get("effort") } : {}), approvalPolicy: f.get("approvalPolicy") } : {}),
-      }));
-      await refresh(); render();
-      toast(codex ? t("agent.saved_next_start") : t("agent.saved_default_model"));
-    } catch (error) { toast(error.message, true); }
-  } },
-  h("h2", {}, t("agent.main.title")),
-  h("div", { class: "two" },
-    field(t("agent.name"), h("input", { name: "purpose", value: agent.purpose, required: true })),
-    field(t("agent.role_short"), h("input", { name: "role", value: agent.role }))),
-  h("div", { class: "two" },
-    field(codex ? t("agent.model") : t("agent.default_model"), modelSelect(agent.defaultModel, "defaultModel", agent.engine),
-      engineCaps(agent.engine)?.modelSource === "api" ? t("deepseek.here") : engineCaps(agent.engine)?.modelServer ? t("local.here") : codex ? "Codex" : t("agent.model_now", { model: modelLabel(agent.model) })),
-    field(t("dash.col.project"), projectSelect(agent.project), t("agent.project_hint"))),
-  h("div", { class: "field" }, h("label", {}, h("input", { type: "checkbox", name: "enabled", checked: agent.enabled, style: "width:auto;margin-right:8px" }),
-    t("agent.enabled"), h("span", { class: "hint" }, ` — ${t("agent.enabled_hint")}`))),
-  codex ? codexRunFields(agent) : null,
-  h("div", { class: "actions" }, h("button", { class: "primary" }, t("common.save"))));
-
-  const removeCard = h("div", { class: "card" }, h("h2", {}, t("agent.remove.title")),
-    h("p", { class: "hint" }, t("agent.remove.hint")),
-    h("div", { class: "actions" }, h("button", { type: "button", class: "danger", onclick: async () => {
-      if (!confirm(t("agent.remove.confirm", { name: agent.purpose }))) return;
-      try { await api("DELETE", `/api/agents/${id}`); await refresh(); toast(t("agent.remove.done")); navigate("/"); }
-      catch (error) { toast(error.message, true); }
-    } }, t("agent.remove.button"))));
-
+  const settings = agentSettingsCard(agent);
+  const extras = [...(codex ? [codexIsolationCard(agent)] : []), ...(engineCaps(agent.engine)?.groups ? [chatsCard(agent)] : []), ...(codex ? [] : [browserCard(agent)])];
+  // Изоляция, из-за которой агент не стартует, — первое, что нужно человеку: сразу под «Сейчас».
+  const top = codex && codexIsolationBlocked(agent)
+    ? [agentLiveBlock(agent.key), extras[0], settings, ...extras.slice(1)]
+    : [agentLiveBlock(agent.key), settings, ...extras];
   // «Кто отвечает»: тот же бот, люди, роль и история чата; разговор начинается заново.
-  const engineCard = engineSwitchCard(agent);
-
-  const promptBox = h("textarea", { name: "prompt", spellcheck: "false" });
-  promptBox.value = prompt;
-  const promptForm = h("form", { class: "card", onsubmit: async (e) => {
-    e.preventDefault();
-    try { await withCode(() => api("PUT", `/api/agents/${id}/prompt`, { prompt: promptBox.value }), "guard.instruct_code_prompt"); toast(t("agent.prompt.saved")); }
-    catch (error) { toast(error.message, true); }
-  } }, h("h2", {}, t("agent.prompt.title")), h("p", { class: "hint" }, t("agent.prompt.hint")),
-  promptBox, h("div", { class: "actions" }, h("button", { class: "primary" }, t("agent.prompt.save"))));
-
-  const tokenInput = h("input", { type: "password", name: "token", autocomplete: "off", placeholder: agent.tokenSet ? t("agent.token.placeholder_set") : "123456789:AA…" });
-  const tokenForm = h("form", { class: "card", id: "agent-token", onsubmit: async (e) => {
-    e.preventDefault();
-    try { await withCode(() => api("PUT", `/api/agents/${id}/token`, { token: tokenInput.value })); tokenInput.value = ""; await refresh(); toast(t("agent.token.saved")); }
-    catch (error) { toast(error.message, true); }
-  } }, h("h2", {}, t("agent.token.title")),
-  h("p", { class: "hint" }, agent.tokenSet ? t("agent.token.set_hint") : t("agent.token.missing_hint")),
-  h("div", { class: "inline" }, tokenInput, h("button", {}, agent.tokenSet ? t("agent.token.replace") : t("agent.token.save"))));
-
-  return [
-    overviewBackLink(),
-    h("h1", {}, agent.purpose), h("p", { class: "lead" }, h("span", { class: "mono" }, agent.id), " · ", kindLabel(agent.engine), h("br"), h("span", { class: "hint" }, `${t("agent.files")} `), h("span", { class: "mono hint path" }, agent.stateDir)),
-    // Изоляция, из-за которой агент не стартует, — первое, что нужно человеку: сразу под «Сейчас».
-    ...(codex && codexIsolationBlocked(agent) ? [agentLiveBlock(agent.key), codexIsolationCard(agent), settings]
-      : [agentLiveBlock(agent.key), settings, ...(codex ? [codexIsolationCard(agent)] : []), ...(engineCaps(agent.engine)?.groups ? [chatsCard(agent)] : []), ...(codex ? [] : [browserCard(agent)])]),
-    timersCard(agent), promptForm, tokenForm, accessCard(agent), engineCard, removeCard,
-  ];
+  const cards = [...top, timersCard(agent), agentPromptCard(agent, prompt), agentTokenCard(agent), accessCard(agent), engineSwitchCard(agent), agentDangerCard(agent)];
+  return [overviewBackLink(), ...agentHead(agent), agentSectionNav(cards), ...cards];
 }
 
 // --- Таймеры панели -------------------------------------------------------------
 // Страница «Таймеры», блок на странице агента, окно таймера и «Расписание» — timers.js.
+
+/**
+ * Имена людей доступа, которые панель знает: свой id владельца — «Вы», остальные — подпись их
+ * лички с ботом у «сессии на чат» (чат dm-<id>, подпись — @имя из Telegram). Неизвестный — только id.
+ */
+function knownPeople(agent) {
+  const names = new Map();
+  for (const chat of fleetAgent(agent.key)?.chats ?? []) {
+    const m = /^dm-(\d+)$/.exec(String(chat.key ?? ""));
+    if (m && chat.label) names.set(m[1], String(chat.label));
+  }
+  if (state.guard?.ownerUserId) names.set(String(state.guard.ownerUserId), t("access.you_name"));
+  return names;
+}
 
 function accessCard(agent) {
   const card = h("div", { class: "card", id: "access" });
@@ -1715,12 +1831,22 @@ function accessCard(agent) {
 
     // Свой id владельца (задан при включении защиты) подставляется, пока в списке никого нет.
     const ownerId = state.guard?.ownerUserId && !access.allowFrom.length ? state.guard.ownerUserId : "";
-    const userInput = h("input", { placeholder: t("access.user_placeholder"), inputmode: "numeric", value: ownerId });
+    const userInput = h("input", { name: "userId", placeholder: t("access.user_placeholder"), inputmode: "numeric", value: ownerId });
+    const names = knownPeople(agent);
+    const addUser = () => {
+      const userId = userInput.value.trim();
+      // Не число — сказать словами сразу, не спрашивая код и сервер.
+      if (!/^\d{1,15}$/.test(userId)) { toast(t("wizard.problem.user_digits"), true); return; }
+      call("POST", "/users", { userId });
+    };
     card.append(h("label", {}, t("access.dm_allowed")),
-      h("div", { class: "chips" }, access.allowFrom.length ? access.allowFrom.map((u) => h("span", { class: "chip" }, u,
-        h("button", { type: "button", title: t("access.remove_user"), onclick: () => call("DELETE", `/users/${u}`) }, "×"))) : h("span", { class: "hint" }, t("access.nobody"))),
-      h("div", { class: "inline", style: "margin:8px 0 18px" }, userInput,
-        h("button", { type: "button", onclick: () => call("POST", "/users", { userId: userInput.value }) }, t("access.add"))));
+      // Человек — именем, когда оно известно («Вы», «@имя» из его лички с ботом); id — рядом, приглушённо.
+      h("div", { class: "chips people" }, access.allowFrom.length ? access.allowFrom.map((u) => h("span", { class: "chip person", title: u },
+        names.get(u) ? [h("span", { class: "person-name" }, names.get(u)), " ", h("span", { class: "person-id" }, u)] : u,
+        h("button", { type: "button", title: t("access.remove_user"), "aria-label": `${t("access.remove_user")}: ${names.get(u) ?? u}`, onclick: () => call("DELETE", `/users/${u}`) }, "×"))) : h("span", { class: "hint" }, t("access.nobody"))),
+      h("div", { class: "inline", style: "margin:8px 0 4px" }, userInput,
+        h("button", { type: "button", "data-act": "add-user", onclick: addUser }, t("access.add"))),
+      h("p", { class: "hint", style: "margin:0 0 18px" }, t("access.userinfobot")));
 
     // Движок без групп (Codex) — дальше рисовать нечего.
     if (!caps?.groups) {
@@ -1736,7 +1862,7 @@ function accessCard(agent) {
         p.droppedAt ? ` ${t("access.group.loop_dropped", { at: new Date(p.droppedAt).toLocaleString(uiLocale()) })}` : ""));
     }
     if (access.groups.length) {
-      card.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "chat id"), h("th", {}, t("access.group.mention_only")), h("th", {}, t("access.group.who_commands")), h("th", {}))),
+      card.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("access.group.number")), h("th", {}, t("access.group.mention_only")), h("th", {}, t("access.group.who_commands")), h("th", {}))),
         h("tbody", {}, access.groups.map((g) => h("tr", {},
           h("td", { class: "mono" }, g.id),
           h("td", {}, g.requireMention ? t("common.yes") : h("span", { class: "pill danger" }, t("common.no"))),
@@ -1748,7 +1874,7 @@ function accessCard(agent) {
     // форма ниже («только по упоминанию», командуют те же, что в личке), и тоже под код 2FA.
     if (access.seenGroups?.length) {
       card.append(h("label", {}, t("access.seen.title")), h("p", { class: "hint" }, t("access.seen.hint")),
-        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("access.seen.group")), h("th", {}, "chat id"), h("th", {}, t("access.seen.last")), h("th", {}))),
+        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("access.seen.group")), h("th", {}, t("access.group.number")), h("th", {}, t("access.seen.last")), h("th", {}))),
           h("tbody", {}, access.seenGroups.map((g) => h("tr", {},
             h("td", {}, g.title || "—"),
             h("td", { class: "mono" }, g.id),
@@ -1764,17 +1890,20 @@ function accessCard(agent) {
     const groupId = h("input", { placeholder: t("access.group.id_placeholder") });
     const groupUsers = h("input", { placeholder: t("access.group.users_placeholder") });
     const mention = h("input", { type: "checkbox", checked: true, style: "width:auto;margin-right:6px" });
-    card.append(h("div", { class: "callout", style: "margin-top:14px" }, h("strong", {}, t("access.group.warn_title")),
-      // Подтверждения «yes <код>» в чате — только у движка, где они есть (engines.json,
-      // groupTextApprovals); у моста Codex риск группы — просьбы участников.
-      t(caps?.groupTextApprovals ? "access.group.warn_text" : "access.group.warn_text_codex"),
-      h("ul", {}, h("li", {}, t("access.group.warn_mention")), h("li", {}, t("access.group.warn_trusted")), h("li", {}, t(caps?.groupTextApprovals ? "access.group.warn_dm" : "access.group.warn_per_chat")))),
-    field(t("access.group.new"), groupId), field(t("access.group.who_commands_label"), groupUsers),
-    h("div", { class: "field" }, h("label", {}, mention, t("access.group.mention_only_label"))),
-    h("button", { type: "button", onclick: () => {
-      const list = groupUsers.value.split(",").map((s) => s.trim()).filter(Boolean);
-      call("PUT", `/groups/${encodeURIComponent(groupId.value.trim())}`, { requireMention: mention.checked, allowFrom: list.length ? list : undefined });
-    } }, t("access.group.add")));
+    // Группу проще разрешить из списка выше (бот её уже видел); вписать номер руками — под «Дополнительно».
+    card.append(h("details", { class: "extra group-manual" }, h("summary", {}, t("access.group.manual")),
+      h("div", { class: "callout", style: "margin-top:10px" }, h("strong", {}, t("access.group.warn_title")),
+        // Подтверждения «yes <код>» в чате — только у движка, где они есть (engines.json,
+        // groupTextApprovals); у моста Codex риск группы — просьбы участников. Простыми словами —
+        // на виду, как это устроено технически — в подсказке.
+        h("span", { title: caps?.groupTextApprovals ? t("access.group.warn_text_tech") : null }, t(caps?.groupTextApprovals ? "access.group.warn_text" : "access.group.warn_text_codex")),
+        h("ul", {}, h("li", {}, t("access.group.warn_mention")), h("li", {}, t("access.group.warn_trusted")), h("li", {}, t(caps?.groupTextApprovals ? "access.group.warn_dm" : "access.group.warn_per_chat")))),
+      field(t("access.group.new"), groupId), field(t("access.group.who_commands_label"), groupUsers),
+      h("div", { class: "field" }, h("label", {}, mention, t("access.group.mention_only_label"))),
+      h("button", { type: "button", onclick: () => {
+        const list = groupUsers.value.split(",").map((s) => s.trim()).filter(Boolean);
+        call("PUT", `/groups/${encodeURIComponent(groupId.value.trim())}`, { requireMention: mention.checked, allowFrom: list.length ? list : undefined });
+      } }, t("access.group.add"))));
     if (access.pendingCount) card.append(h("p", { class: "hint" }, t("access.pending_pairings", { count: access.pendingCount })));
   };
   draw(agent.access);
@@ -1834,8 +1963,10 @@ function wizardScreen(draw) {
   if (wizard.created) return wizardDone(wizard.created);
   const steps = AgentDash.WIZARD_STEPS;
   const index = steps.indexOf(wizard.step);
-  const go = (step) => { wizard.step = step; wizard.error = ""; draw(); window.scrollTo({ top: 0 }); };
+  const go = (step) => { wizard.step = step; wizard.error = ""; wizard.flush = null; draw(); window.scrollTo({ top: 0 }); };
   const next = async () => {
+    // Вписанное, но не добавленное («Дальше» вместо «Добавить») — не теряется.
+    if (wizard.flush && wizard.flush() === false) return;
     const problem = AgentDash.wizardProblem(wizard.step, draft, wizardCtx());
     if (problem) { wizard.error = problem; draw(); return; }
     if (wizard.step === "model" && !wizard.promptTouched) await fillWizardPrompt();
@@ -1865,12 +1996,15 @@ function wzQuestion(title, text) {
 }
 
 /** Карточка выбора: кнопка с ролью radio — вся карточка кликабельна, выбор виден рамкой. */
-function choice({ selected, title, note, extra, onpick, disabled }) {
-  return h("div", { class: `choice${selected ? " on" : ""}${disabled ? " off" : ""}`, role: "radio", "aria-checked": selected ? "true" : "false", tabindex: "0",
+function choice({ selected, title, note, extra, onpick, disabled, tip }) {
+  return h("div", { class: `choice${selected ? " on" : ""}${disabled ? " off" : ""}`, role: "radio", "aria-checked": selected ? "true" : "false", tabindex: "0", title: tip,
     onclick: () => onpick(), onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onpick(); } } },
   h("span", { class: "choice-dot", "aria-hidden": "true" }),
   h("span", { class: "choice-body" }, h("b", {}, title), note ? h("span", { class: "choice-note" }, note) : null, extra ?? null));
 }
+
+/** Имя папки из полного пути (последняя часть, и для «C:\\…» и для «/…»). */
+function folderName(path) { return String(path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(path ?? ""); }
 
 /** Подписка с заглавной: «max» → «Max». */
 function planName(plan) { return String(plan).charAt(0).toUpperCase() + String(plan).slice(1); }
@@ -1961,7 +2095,9 @@ function stepProject(draw) {
   const pick = (id) => { d.project = id; d.newProject = false; wizard.error = ""; draw(); };
   return [...wzQuestion(t("wizard.project.title"), t("wizard.project.text")),
     h("div", { class: "choices", role: "radiogroup" },
-      ...state.projects.map((p) => choice({ selected: !d.newProject && d.project === p.id, title: p.name, note: `${p.agentCount ? `${t("wizard.project.agents", { count: p.agentCount })} · ` : ""}${p.workDir}`, onpick: () => pick(p.id) })),
+      // Папка — именем, полный путь — в подсказке (правило владельца: пути с глаз долой).
+      ...state.projects.map((p) => choice({ selected: !d.newProject && d.project === p.id, title: p.name, tip: p.workDir,
+        note: [p.agentCount ? t("wizard.project.agents", { count: p.agentCount }) : "", p.workDir ? t("wizard.project.folder", { folder: folderName(p.workDir) }) : ""].filter(Boolean).join(" · "), onpick: () => pick(p.id) })),
       choice({ selected: d.newProject, title: t("project.new"), note: t("wizard.project.new_note"), onpick: () => { d.newProject = true; wizard.error = ""; draw(); setTimeout(() => nameInput.focus(), 0); },
         extra: d.newProject ? h("label", { class: "wz-label inset", onclick: (e) => e.stopPropagation() }, t("wizard.project.name"), nameInput) : null }))];
 }
@@ -1997,17 +2133,36 @@ function stepBot(draw) {
       h("li", {}, tNodes("wizard.bot.step_newbot", { cmd: h("code", {}, "/newbot") })),
       h("li", {}, tNodes("wizard.bot.step_name", { suffix: h("code", {}, "bot"), example: h("code", {}, "my_helper_bot") })),
       h("li", {}, tNodes("wizard.bot.step_token", { token: h("code", {}, "123456789:AAH…") }))),
-    h("label", { class: "wz-label" }, t("agent.token.title"), h("span", { class: "inline" }, token, reveal)),
+    h("label", { class: "wz-label" }, t("wizard.bot.token_label"), h("span", { class: "inline" }, token, reveal)),
     status,
     h("p", { class: "wz-note" }, t("wizard.bot.note"))];
 }
 
-function stepAccess() {
+/**
+ * Шаг «Кто пишет»: люди — плашками. Свой id владельца (задан при включении защиты) — плашка
+ * «Вы (42)»; другие добавляются по Telegram id полем и «Добавить» (или Enter), × убирает.
+ * Черновик держит список строкой через запятую — как и раньше (AgentDash.wizardUsers).
+ */
+function stepAccess(draw) {
   const d = wizard.draft;
-  const users = h("input", { class: "big mono", inputmode: "numeric", value: d.users, placeholder: "123456789", oninput: (e) => { d.users = e.target.value; } });
-  const own = state.guard?.ownerUserId;
-  return [...wzQuestion(t("wizard.access.title"), own ? t("wizard.access.text_own") : t("wizard.access.text")),
-    h("label", { class: "wz-label" }, t("wizard.access.label"), users),
+  const own = String(state.guard?.ownerUserId ?? "");
+  const list = AgentDash.wizardUsers(d.users);
+  const set = (next) => { d.users = next.join(", "); wizard.error = ""; draw(); };
+  const input = h("input", { class: "big mono", inputmode: "numeric", placeholder: "123456789", "aria-label": t("wizard.access.add_label") });
+  const add = () => {
+    const value = input.value.trim();
+    if (!value) return true;
+    if (!/^\d{3,15}$/.test(value)) { wizard.error = t("wizard.problem.user_digits"); draw(); return false; }
+    set(list.includes(value) ? list : [...list, value]);
+    return true;
+  };
+  wizard.flush = add;
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+  const chip = (u) => h("span", { class: "chip person" }, u === own ? t("access.you_chip", { id: u }) : u,
+    h("button", { type: "button", title: t("access.remove_user"), "aria-label": `${t("access.remove_user")}: ${u}`, onclick: () => set(list.filter((x) => x !== u)) }, "×"));
+  return [...wzQuestion(t("wizard.access.title"), own && list.includes(own) ? t("wizard.access.text_own") : t("wizard.access.text")),
+    h("div", { class: "chips people wz-users" }, list.length ? list.map(chip) : h("span", { class: "hint" }, t("access.nobody"))),
+    h("label", { class: "wz-label" }, t("wizard.access.add_label"), h("span", { class: "inline" }, input, h("button", { type: "button", "data-act": "add-user", onclick: add }, t("access.add")))),
     h("p", { class: "wz-warn" }, t("wizard.access.warn")),
     engineCaps(wizard.draft.engine)?.pairing ? h("p", { class: "wz-note" }, t("wizard.access.later")) : null,
     state.guard?.enrolled ? h("p", { class: "wz-note" }, t("wizard.access.code_note")) : null];
@@ -2034,9 +2189,14 @@ function stepReview(draw) {
   const d = wizard.draft;
   const project = d.newProject ? t("wizard.review.new_project", { name: d.newProjectName }) : state.projects.find((p) => p.id === d.project)?.name ?? d.project;
   const users = AgentDash.wizardUsers(d.users);
+  const own = String(state.guard?.ownerUserId ?? "");
+  // Кто пишет: только владелец — «только вы»; иначе — список, где свой id — «вы».
+  const who = !users.length ? t("wizard.review.nobody_yet")
+    : users.length === 1 && users[0] === own ? t("wizard.review.only_you")
+    : users.map((u) => (u === own ? t("access.you_name") : u)).join(", ");
   const bot = d.tokenCheck?.username ? `@${d.tokenCheck.username}` : t("wizard.review.token_pasted");
   const go = (step) => { wizard.step = step; wizard.error = ""; draw(); };
-  const row = (step, value) => h("div", { class: "sum-row" }, h("dt", {}, wizardTitle(step)), h("dd", {}, value), h("button", { type: "button", class: "small ghost", onclick: () => go(step) }, t("wizard.review.change")));
+  const row = (step, value, label = wizardTitle(step)) => h("div", { class: "sum-row" }, h("dt", {}, label), h("dd", {}, value), h("button", { type: "button", class: "small ghost", onclick: () => go(step) }, t("wizard.review.change")));
   const prompt = h("textarea", { spellcheck: "false", oninput: (e) => { d.prompt = e.target.value; wizard.promptTouched = true; } });
   prompt.value = d.prompt;
   const codex = engineCaps(d.engine)?.harness === "codex";
@@ -2044,11 +2204,13 @@ function stepReview(draw) {
     h("form", { class: "wz-codex", onchange: (e) => { d.codex = codexFieldValues(new FormData(e.currentTarget)); } }, codexFields({ engine: d.engine }))) : null;
   return [...wzQuestion(t("wizard.review.title"), t("wizard.review.text")),
     h("dl", { class: "sum" },
-      row("engine", d.engine === "codex" ? "ChatGPT (Codex)" : d.engine === "local" ? t("engine.local") : engineCaps(d.engine)?.modelSource === "api" ? t("deepseek.engine_label") : "Claude"),
-      row("name", d.purpose + (d.role ? ` — ${d.role}` : "")),
+      row("engine", engineTitle(d.engine)),
+      // Название и описание — разными строками: вместе через тире они читались одним названием.
+      row("name", d.purpose, t("agent.name")),
+      d.role.trim() ? row("name", d.role.trim(), t("wizard.name.role")) : null,
       row("project", project),
       row("bot", bot),
-      row("access", users.length ? users.join(", ") : t("wizard.review.nobody_yet")),
+      row("access", who),
       row("model", modelLabel(d.model, d.engine))),
     h("details", { class: "extra" }, h("summary", {}, t("wizard.review.prompt")), prompt,
       h("div", { class: "actions" }, h("button", { type: "button", class: "small", onclick: async () => { wizard.promptTouched = false; await fillWizardPrompt(); prompt.value = d.prompt; } }, t("wizard.review.rebuild")))),

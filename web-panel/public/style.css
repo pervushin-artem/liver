@@ -383,8 +383,31 @@ details summary:hover { color: var(--ink); }
 /* --- Страница агента ------------------------------------------------------- */
 .live .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; height: auto; padding: 0; border: 0; }
 .live .actions { margin-top: 12px; }
-.model-switch { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
-.model-switch select { max-width: 220px; }
+/* Под заголовком — проект и подписка; id и папка — под «Подробнее» (details.tech). */
+.lead.agent-lead { margin-bottom: 4px; }
+details.agent-tech { margin: 0 0 14px; }
+/* Полоса разделов: прилипает под шапкой, на узком окне прокручивается вбок сама по себе. */
+.sec-nav { position: sticky; top: var(--top-h); z-index: 6; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none;
+  margin: 0 -4px 12px; padding: 6px 4px; background: var(--bg); }
+.sec-nav::-webkit-scrollbar { display: none; }
+.sec-nav button { flex: none; white-space: nowrap; }
+main > .card { scroll-margin-top: calc(var(--top-h) + 52px); }
+.chat-form .two { margin-bottom: 0; }
+/* Подписи выбора «Разговоры» длинные: в узком окне — друг под другом, а не обрезанными в две колонки. */
+@media (max-width: 1000px) { .chat-form .two { grid-template-columns: 1fr; } }
+.chip.person { font-family: inherit; font-size: 12.5px; }
+.chip.person .person-id { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); }
+.bot-who { margin: 0 0 10px; }
+.bot-who .warn { color: var(--accent); }
+.card.danger-zone { border-color: var(--accent-line); }
+.wz-users { margin: 4px 0 14px; }
+@media (max-width: 720px) {
+  /* В совсем узком окне шапка выше и переносится: полоса разделов не прилипает, чтобы не закрывать полэкрана. */
+  .sec-nav { position: static; }
+  main > .card { scroll-margin-top: 12px; }
+  .card .inline { flex-wrap: wrap; }
+  .card .inline input { max-width: none; }
+}
 
 /* --- Расписание ------------------------------------------------------------ */
 .page-head .lead { margin-bottom: 16px; }

@@ -518,7 +518,7 @@ test("доступ: пояснение о группе и подсказка о�
   const ru = JSON.parse(readFileSync(new URL("../locales/ru/web.json", import.meta.url), "utf8"));
   assert.match(ru["access.group.shared_hint"], /пометку/);
   assert.match(ru["access.group.shared_hint_refuse"], /отказывается/);
-  for (const key of ["access.group.shared_hint", "access.group.shared_hint_refuse"]) assert.match(ru[key], /Отдельная сессия на каждый чат.*отдельный агент/, key);
+  for (const key of ["access.group.shared_hint", "access.group.shared_hint_refuse"]) assert.match(ru[key], /Отдельный разговор для каждого чата.*отдельный агент/, key);
 });
 
 // --- второй фактор -------------------------------------------------------------
@@ -927,6 +927,31 @@ test("мастер: токен бота проверяется у Telegram, а �
     const garbage = (await s.send("POST", "/api/telegram/check-token", { token: "привет" })).json;
     assert.equal(garbage.ok, false);
     assert.equal(asked.length, 2, "мусор в Telegram не отправляется");
+  }, { fetchImpl });
+});
+
+// Страница агента: «Бот Telegram» показывает @имя бота — getMe по сохранённому токену. Токен в
+// ответ не уходит; ответ Telegram помнится по отпечатку токена (второе открытие Telegram не
+// спрашивает), без входа — 401, чужой id — 404.
+test("страница агента: имя бота — у Telegram по сохранённому токену, токен не возвращается, ответ помнится", async () => {
+  const asked = [];
+  const fetchImpl = async (url) => {
+    asked.push(String(url));
+    return { status: 200, json: async () => ({ ok: true, result: { is_bot: true, username: "home_test_bot", first_name: "Дом" } }) };
+  };
+  await withPanel(async ({ port, root }) => {
+    assert.equal((await call(port, "GET", "/api/agents/home-bot/bot")).status, 401, "без входа закрыто");
+    const s = await login(port);
+    await s.send("POST", "/api/projects", { id: "home", name: "Дом", workDir: join(root, "w") });
+    await s.send("POST", "/api/agents", { id: "home-bot", project: "home", purpose: "Дом", token: TOKEN });
+    const first = await s.get("/api/agents/home-bot/bot");
+    assert.equal(first.status, 200, first.text);
+    assert.deepEqual(first.json, { ok: true, username: "home_test_bot", name: "Дом", unchecked: false });
+    assert.ok(!first.text.includes(TOKEN) && !first.text.includes(TOKEN.split(":")[1]), "токен в ответе не повторяется");
+    assert.ok(asked.length === 1 && asked[0].startsWith("https://api.telegram.org/bot"), "спрашиваем только Telegram");
+    assert.deepEqual((await s.get("/api/agents/home-bot/bot")).json, first.json);
+    assert.equal(asked.length, 1, "второе открытие страницы Telegram не спрашивает");
+    assert.equal((await s.get("/api/agents/nobody/bot")).status, 404);
   }, { fetchImpl });
 });
 

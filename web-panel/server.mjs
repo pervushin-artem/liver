@@ -27,7 +27,7 @@ import { seenGroupsDirOf, unallowedSeenGroups } from "../console-core/seen-group
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, dirname } from "node:path";
@@ -38,7 +38,7 @@ import {
   summarizeStates, validateCommand, waitForCommandResult,
   CLAUDE_MODELS, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, ENGINES, ISOLATION_MODES, accessRisks, accessWarnings,
   addProject, checkAccessForEngine, codexModels, configPath, createAgent, emptyConfig, formatUsage, hasBotToken,
-  hasCodexToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, leftoverDir, saveAgentChanges, saveConfig, liverDataRoot, projectsRoot,
+  hasCodexToken, openCodexToken, readBotToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, leftoverDir, saveAgentChanges, saveConfig, liverDataRoot, projectsRoot,
   setAgentModel, stateDirOf, stateDirOrProblem, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
@@ -1557,7 +1557,27 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     // видит имя своего бота, а опечатка не всплывает только после «Создать». Токен
     // уходит только в api.telegram.org и в ответе не возвращается.
     ["POST", /^\/api\/telegram\/check-token$/, async (body) => checkBotToken(String(body?.token ?? "").trim())],
+    // Страница агента: имя бота агента (getMe по сохранённому токену). Токен в ответ не уходит.
+    ["GET", /^\/api\/agents\/([a-z0-9-]+)\/bot$/, async (_, [id]) => agentBot(id)],
   ];
+
+  // Имя бота — по отпечатку токена, на 10 минут: страница агента не спрашивает Telegram на
+  // каждом открытии, а замена токена (другой отпечаток) спрашивает сразу. Без связи — не помнится.
+  const botNames = new Map();
+  async function agentBot(id) {
+    const { agent, stateDir } = findAgent(id);
+    const token = engineOf(agent.engine).tokenStore === "codex-token"
+      ? (hasCodexToken(stateDir, { env }) ? openCodexToken(stateDir, { env }) : "")
+      : readBotToken(stateDir);
+    if (!token) return { ok: false, missing: true };
+    const key = createHash("sha256").update(token).digest("hex");
+    const known = botNames.get(id);
+    if (known?.key === key && clock() - known.at < 10 * 60_000) return known.view;
+    const check = await checkBotToken(token);
+    const view = check.ok ? { ok: true, username: check.username, name: check.name, unchecked: check.unchecked === true } : { ok: false, error: check.error };
+    if (!check.unchecked) botNames.set(id, { key, at: clock(), view });
+    return view;
+  }
 
   function accountsView(status) {
     const usage = readUsage(env);
