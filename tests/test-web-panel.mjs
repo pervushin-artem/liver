@@ -930,8 +930,36 @@ test("обновление: панель показывает новую вер�
     const ok = await s.send("POST", "/api/update", { tag: "v1.1.0" });
     assert.equal(ok.json.to, "1.1.0");
     assert.equal(ok.json.restarting, true);
-    await new Promise((r) => setTimeout(r, 400));
-    assert.equal(calls.restart, 1, "после обновления — перезапуск");
+    assert.equal(calls.restart, 1, "после обновления — перезапуск, и ответ — когда он начался");
+  });
+});
+
+test("перезапуск не начался — сервер остаётся, кнопка отвечает 503 с причиной, обновление говорит restarting: false", async () => {
+  const { TextError } = await import("../console-core/i18n.mjs");
+  const seen = [];
+  const updater = { check: async () => ({ supported: true, current: "1.0.0", latest: "1.1.0", available: true, notes: "", tag: "v1.1.0" }), apply: async () => ({ from: "1.0.0", to: "1.1.0", backup: "x" }) };
+  const restartAfterUpdate = async (options) => { seen.push(options); throw new TextError("server.restart_not_started", { details: "detached: no ready mark in 10 s" }); };
+  await withPanelOptions({ updater, restartAfterUpdate }, async ({ port, env }) => {
+    const s = await login(port);
+    const res = await s.send("POST", "/api/restart", {});
+    assert.equal(res.status, 503);
+    assert.match(res.json.error, /restart did not start \(detached: no ready mark in 10 s\)/);
+    assert.equal(seen[0].env, env, "помощник запускается с окружением панели");
+    assert.equal((await s.get("/api/state")).status, 200, "сервер работает дальше");
+    const update = await s.send("POST", "/api/update", { tag: "v1.1.0" });
+    assert.equal(update.status, 200);
+    assert.equal(update.json.restarting, false);
+    assert.match(update.json.restartError, /restart did not start/);
+  });
+});
+
+test("/api/health: метка запуска сервера — по ней страница видит, что ответил новый сервер", async () => {
+  await withPanelOptions({}, async ({ port }) => {
+    const nonce = "abcdefabcdefabcdefabcdef";
+    const a = await call(port, "GET", `/api/health?nonce=${nonce}`);
+    const b = await call(port, "GET", `/api/health?nonce=${nonce}`);
+    assert.match(a.json.boot, /^[A-Za-z0-9_-]{8,}$/);
+    assert.equal(a.json.boot, b.json.boot, "у одного запуска метка одна");
   });
 });
 
@@ -1194,8 +1222,7 @@ test("«Перезапустить панель»: сервер и служба 
     const s = await login(port);
     assert.equal((await call(port, "POST", "/api/restart", { headers: { Cookie: s.cookie } })).status, 403, "без CSRF");
     assert.equal((await s.send("POST", "/api/restart", {})).json.restarting, true);
-    await new Promise((r) => setTimeout(r, 400));
-    assert.equal(restarts, 1);
+    assert.equal(restarts, 1, "ответ — когда помощник перезапуска уже запущен");
   });
 });
 

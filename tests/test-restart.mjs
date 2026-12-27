@@ -1,0 +1,161 @@
+// Перезапуск панели (web-panel/restart.mjs, web-panel/restart-launch.mjs): сервер выходит,
+// только убедившись, что помощник запущен; помощник пишет журнал шагов и ошибок; не начался
+// перезапуск — сервер работает дальше и говорит почему. 27.12.2026 на Windows помощник
+// пропал молча: сервера не стало, служба осталась прежней, окно — на старой странице.
+
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { launchRestartHelper, restartMethods, restartReadyFile, startProcessCommand } from "../web-panel/restart-launch.mjs";
+import { openRestartLog, restartLogName, runRestart } from "../web-panel/restart.mjs";
+
+const FIXTURE = fileURLToPath(new URL("./fixtures/restart-ready.mjs", import.meta.url));
+const RESTART = fileURLToPath(new URL("../web-panel/restart.mjs", import.meta.url));
+
+function withHome(fn) {
+  const root = mkdtempSync(join(tmpdir(), "ac-restart-"));
+  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root, HOME: root };
+  delete env.RESTART_FIXTURE_SILENT;
+  mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
+  return Promise.resolve(fn({ root, env })).finally(() => rmSync(root, { recursive: true, force: true }));
+}
+
+test("помощник запущен и подтвердил готовность — сервер может выходить; метка убрана", async () => {
+  await withHome(async ({ env }) => {
+    const result = await launchRestartHelper({ env, serverPid: 1, script: FIXTURE, readyTimeoutMs: 15_000 });
+    assert.equal(result.method, "detached");
+    assert.ok(Number.isInteger(result.pid));
+    assert.equal(existsSync(restartReadyFile(env)), false, "метка готовности не остаётся");
+  });
+});
+
+test("обычный запуск не удался (spawn 'error') — второй, более отвязанный способ; сервер не падает", async () => {
+  await withHome(async ({ env }) => {
+    const realSpawn = spawn;
+    const spawnImpl = (program, args, options) => {
+      if (options.detached) {
+        const fake = new EventEmitter();
+        fake.unref = () => {};
+        setImmediate(() => fake.emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" })));
+        return fake;
+      }
+      return realSpawn(program, args, options);
+    };
+    const result = await launchRestartHelper({ env, serverPid: 1, script: FIXTURE, spawnImpl, readyTimeoutMs: 20_000 });
+    assert.equal(result.method, restartMethods()[1]);
+  });
+});
+
+test("помощник не подтвердил ни одним способом — ошибка с причинами, сервер не выходит", async () => {
+  await withHome(async ({ env }) => {
+    const silent = { ...env, RESTART_FIXTURE_SILENT: "1" };
+    await assert.rejects(launchRestartHelper({ env: silent, serverPid: 1, script: FIXTURE, readyTimeoutMs: 600 }), (error) => {
+      assert.equal(error.key, "server.restart_not_started");
+      for (const method of restartMethods()) assert.match(error.params.details, new RegExp(`${method}:`));
+      return true;
+    });
+  });
+});
+
+test("способы запуска по системам; Start-Process берёт пути с пробелами в кавычках", () => {
+  assert.deepEqual(restartMethods("win32"), ["detached", "start-process"]);
+  assert.deepEqual(restartMethods("linux"), ["detached", "nohup"]);
+  assert.deepEqual(restartMethods("darwin"), ["detached", "nohup"]);
+  const command = startProcessCommand("C:\\Program Files\\nodejs\\node.exe", ["C:\\Liver app\\web-panel\\restart.mjs", "--wait-pid", "12"]);
+  assert.match(command, /-FilePath 'C:\\Program Files\\nodejs\\node\.exe'/);
+  assert.match(command, /-ArgumentList '"C:\\Liver app\\web-panel\\restart\.mjs" "--wait-pid" "12"'/);
+  assert.match(command, /-WindowStyle Hidden -PassThru/);
+});
+
+/** Подставные шаги перезапуска: что вызвано и в каком порядке. */
+function fakeDeps({ running = true, openFails = 0, appInstalled = true, readyFile } = {}) {
+  const calls = [];
+  let fleetRunning = running;
+  let fails = openFails;
+  return {
+    calls,
+    deps: {
+      readyFile: () => readyFile,
+      openPanel: async (options) => { calls.push(["openPanel", options]); if (fails-- > 0) throw new Error("not started"); },
+      readFleetStatus: () => ({ running: fleetRunning }),
+      enqueueCommand: (_env, command) => { calls.push(["command", command.action]); return "id1"; },
+      waitForCommandResult: async () => { fleetRunning = false; return { ok: true }; },
+      ensureSupervisor: async () => { calls.push(["ensureSupervisor"]); return "started"; },
+      desktopAppInstalled: () => appInstalled,
+      openDesktopApp: () => calls.push(["openDesktopApp"]),
+    },
+  };
+}
+
+test("перезапуск: метка готовности, сразу новый сервер (без браузера и без службы), потом служба, потом окно", async () => {
+  await withHome(async ({ env, root }) => {
+    const readyFile = join(root, "ready.json");
+    const { calls, deps } = fakeDeps({ readyFile });
+    const lines = [];
+    const ok = await runRestart({ env, argv: ["node", "restart.mjs", "--ready", "tok123"], deps, log: (step, text) => lines.push(text ? `${step}: ${text}` : step) });
+    assert.equal(ok, true);
+    assert.equal(JSON.parse(readFileSync(readyFile, "utf8")).token, "tok123");
+    assert.deepEqual(calls.map((c) => c[0] === "command" ? `command:${c[1]}` : c[0]), ["openPanel", "command:quit", "ensureSupervisor", "openDesktopApp"]);
+    assert.equal(calls[0][1].supervise, false);
+    assert.equal(calls[0][1].openBrowser, false, "после перезапуска браузер не открывается");
+    for (const step of ["ready", "server up", "service: quit sent", "service: stopped", "app opened", "done"]) assert.ok(lines.some((l) => l.startsWith(step)), `в журнале «${step}»: ${lines.join(" | ")}`);
+  });
+});
+
+test("--no-browser — окно не трогается; службы не было — quit не шлётся", async () => {
+  await withHome(async ({ env, root }) => {
+    const { calls, deps } = fakeDeps({ running: false, readyFile: join(root, "r.json") });
+    assert.equal(await runRestart({ env, argv: ["node", "restart.mjs", "--no-browser"], deps, log: () => {} }), true);
+    assert.deepEqual(calls.map((c) => c[0]), ["openPanel", "ensureSupervisor"]);
+  });
+});
+
+test("новый сервер не поднялся и со второй попытки — false, ошибки в журнале, службу не поднимаем", async () => {
+  await withHome(async ({ env, root }) => {
+    const { calls, deps } = fakeDeps({ openFails: 2, readyFile: join(root, "r.json") });
+    const lines = [];
+    assert.equal(await runRestart({ env, argv: ["node", "restart.mjs"], deps, log: (step, text) => lines.push(`${step}: ${text}`) }), false);
+    assert.equal(lines.filter((l) => l.startsWith("error: server start")).length, 2);
+    assert.ok(lines.some((l) => l.startsWith("failed")));
+    assert.equal(calls.some((c) => c[0] === "ensureSupervisor"), false);
+  });
+});
+
+test("журнал: строка на шаг со временем и pid; большой — уходит в .1", async () => {
+  await withHome(async ({ root }) => {
+    const file = join(root, "logs", restartLogName);
+    const log = openRestartLog(file);
+    log("start", "x");
+    assert.match(readFileSync(file, "utf8"), /^\d{4}-\d\d-\d\dT[^ ]+ \[\d+\] start: x\n$/);
+    writeFileSync(file, "a".repeat(300 * 1024));
+    openRestartLog(file)("again");
+    assert.ok(existsSync(`${file}.1`));
+    assert.match(readFileSync(file, "utf8"), /again/);
+  });
+});
+
+test("настоящий restart.mjs: порт занят чужим — сервер не поднят, причина в restart.log каталога консоли", async () => {
+  await withHome(async ({ env }) => {
+    const foreign = createServer((_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{\"ok\":true}"); });
+    await new Promise((r) => foreign.listen(0, "127.0.0.1", r));
+    try {
+      writeFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), JSON.stringify({ port: foreign.address().port, secret: "restart-test-secret-0123456789" }));
+      const code = await new Promise((resolve) => {
+        execFile(process.execPath, [RESTART, "--no-browser", "--ready", "tokreal"], { env, timeout: 60_000, windowsHide: true }, (error) => resolve(error ? error.code : 0));
+      });
+      assert.equal(code, 1, "перезапуск не удался — код выхода 1");
+      const log = readFileSync(join(env.AGENT_CONSOLE_HOME, restartLogName), "utf8");
+      for (const step of ["start", "ready", "error: server start (attempt 1)", "error: server start (attempt 2)", "service: was not running", "failed: server not started"]) {
+        assert.ok(log.includes(step), `в журнале «${step}»:\n${log}`);
+      }
+      assert.equal(JSON.parse(readFileSync(restartReadyFile(env), "utf8")).token, "tokreal", "метка готовности — до перезапуска");
+    } finally { foreign.close(); }
+  });
+});

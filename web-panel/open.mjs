@@ -41,9 +41,13 @@ async function probe(base, secret, fetchImpl) {
   return response.ok && signatureMatches(sign(secret, "health", nonce), body?.proof) ? "ours" : "foreign";
 }
 
-/** Сервер панели — отдельный процесс Node; на Electron без системного Node — см. nodeChildEnv. */
+/**
+ * Сервер панели — отдельный процесс Node; на Electron без системного Node — см. nodeChildEnv.
+ * Не запустился (spawn 'error') — не падение вызвавшего: openPanel скажет «не поднялся».
+ */
 export function startServerProcess(env, { spawnImpl = spawn } = {}) {
   const child = spawnImpl(process.execPath, [join(here, "server.mjs")], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
+  child.once?.("error", () => {});
   child.unref();
 }
 

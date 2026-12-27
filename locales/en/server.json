@@ -30,6 +30,7 @@
   "server.no_method": "no such method",
   "server.login_needed": "Sign-in required: open the panel with the Liver app (the «Liver» shortcut).",
   "server.internal": "internal error",
+  "server.restart_not_started": "The panel restart did not start ({details}). The panel keeps running the previous version. Close the Liver app and open it again with the Liver icon.",
   "server.no_language": "no dictionary for language {lang}",
   "server.typing_code_needed": "Enter your second-factor code to type into the agent console: typing stays open for 6 hours.",
   "server.instruct_code_needed": "The agent runs a timer task or its role with full rights: enter your second-factor code. The code opens instructions to agents for 6 hours, like typing into a console.",

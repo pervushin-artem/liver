@@ -1,0 +1,131 @@
+// Запуск помощника перезапуска (web-panel/restart.mjs) сервером панели перед выходом.
+//
+// Сервер выходит, а помощник должен его пережить: дождаться выхода, поднять новый сервер и
+// службу. Если помощник не запустился или умер сразу, панели не остаётся вовсе, а окно
+// показывает прежнюю страницу без сервера (так было 27.12.2026 на Windows). Поэтому:
+// - помощник, загрузив свои модули, пишет метку готовности (runtime/restart-ready.json с
+//   одноразовым токеном), и сервер выходит, только увидев её;
+// - не пришла метка — второй, ещё более отвязанный способ: на Windows — PowerShell
+//   Start-Process (процесс создаёт отдельный powershell, как у супервизора,
+//   console-core/supervisor.mjs), на Linux и macOS — `nohup … &` через sh (процесс отдаётся
+//   init, а не серверу);
+// - не пришла и тогда — ошибка: сервер не выходит и продолжает работать на прежней версии,
+//   страница показывает причину.
+// Ошибки запуска (spawn 'error') ловятся: без обработчика они роняли бы сам сервер.
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { TextError } from "../console-core/i18n.mjs";
+import { consoleHome } from "../console-core/paths.mjs";
+import { nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+
+export const RESTART_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "restart.mjs");
+
+/** Метка готовности помощника: { token, pid }. */
+export const restartReadyFile = (env = process.env) => join(consoleHome(env), "runtime", "restart-ready.json");
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function readyToken(file) {
+  try { return JSON.parse(readFileSync(file, "utf8")).token ?? null; } catch { return null; }
+}
+
+/** Ждать метку с этим токеном; true — пришла. */
+async function waitReady(file, token, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    if (existsSync(file) && readyToken(file) === token) return true;
+    await sleep(100);
+  } while (Date.now() < deadline);
+  return false;
+}
+
+/** Обычный отдельный процесс: detached, без окна и без общего ввода-вывода с сервером. */
+function startDetached({ node, args, env, spawnImpl }) {
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl(node, args, { detached: true, stdio: "ignore", windowsHide: true, env });
+    child.once("error", reject);
+    child.once("spawn", () => { child.unref(); resolve(child.pid ?? null); });
+  });
+}
+
+const psQuote = (value) => `'${String(value).replace(/'/g, "''")}'`;
+
+/** Команда PowerShell: Start-Process помощника в скрытом окне, на выходе — его pid. */
+export function startProcessCommand(node, args) {
+  // В путях Windows кавычек не бывает; каждое слово — в двойных кавычках из-за пробелов.
+  const argumentList = args.map((a) => `"${a}"`).join(" ");
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$p = Start-Process -FilePath ${psQuote(node)} -ArgumentList ${psQuote(argumentList)} -WindowStyle Hidden -PassThru`,
+    "[Console]::Out.Write($p.Id)",
+  ].join("; ");
+}
+
+/** Командная строка sh: помощник в фоне под nohup, на выходе — его pid. */
+export const NOHUP_SCRIPT = 'nohup "$0" "$@" >/dev/null 2>&1 </dev/null & echo $!';
+
+/** Запустить вспомогательную программу и дождаться её выхода; её вывод — pid помощника. */
+function startVia({ program, args, env, spawnImpl, timeoutMs = 20_000 }) {
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl(program, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env });
+    let out = "";
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* уже вышел */ } reject(new Error(`timeout ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
+    child.stdout?.on("data", (c) => { out += c; });
+    child.once("error", (error) => { clearTimeout(timer); reject(error); });
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`exit ${code}`));
+      const pid = Number.parseInt(out.trim(), 10);
+      resolve(Number.isInteger(pid) ? pid : null);
+    });
+  });
+}
+
+/** Способы запуска по порядку: сначала обычный, потом более отвязанный. */
+export function restartMethods(platform = process.platform) {
+  return platform === "win32" ? ["detached", "start-process"] : ["detached", "nohup"];
+}
+
+/**
+ * Запустить помощника перезапуска и убедиться, что он работает. Возвращает
+ * { method, pid }; не запустился ни одним способом — TextError server.restart_not_started.
+ */
+export async function launchRestartHelper({
+  env = process.env, serverPid = process.pid, script = RESTART_SCRIPT, node = process.execPath, extraArgs = [],
+  platform = process.platform, spawnImpl = spawn, readyTimeoutMs = 10_000, kill = (pid) => process.kill(pid),
+} = {}) {
+  const file = restartReadyFile(env);
+  const childEnv = nodeChildEnv(env);
+  const tried = [];
+  for (const method of restartMethods(platform)) {
+    const token = randomBytes(12).toString("hex");
+    rmSync(file, { force: true });
+    const args = [script, "--wait-pid", String(serverPid), "--ready", token, ...extraArgs];
+    let pid = null;
+    try {
+      if (method === "detached") pid = await startDetached({ node, args, env: childEnv, spawnImpl });
+      else if (method === "start-process") {
+        const encoded = Buffer.from(startProcessCommand(node, args), "utf16le").toString("base64");
+        pid = await startVia({ program: windowsProgram("powershell.exe", { platform }), args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], env: windowsPowerShellEnv(childEnv), spawnImpl });
+      } else pid = await startVia({ program: "/bin/sh", args: ["-c", NOHUP_SCRIPT, node, ...args], env: childEnv, spawnImpl });
+    } catch (error) {
+      tried.push(`${method}: ${error.message}`);
+      continue;
+    }
+    if (await waitReady(file, token, readyTimeoutMs)) {
+      rmSync(file, { force: true });
+      return { method, pid };
+    }
+    tried.push(`${method}: no ready mark in ${Math.round(readyTimeoutMs / 1000)} s`);
+    // Запоздавший помощник не должен работать вторым рядом со следующим.
+    if (pid) { try { kill(pid); } catch { /* уже вышел */ } }
+  }
+  throw new TextError("server.restart_not_started", { details: tried.join("; ") });
+}

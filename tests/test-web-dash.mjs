@@ -680,3 +680,38 @@ test("карточка: смена агента убирает кнопки ча
   assert.match(stop, /chatActs\.hidden = true;/);
   assert.match(card, /addEventListener\("resize", \(\) => \{ if \(sel\.agent\) \{ headSig = ""; overviewSig = ""; paint\(\); \} \}\)/);
 });
+
+// После «Включить новую версию»: страница ждёт НОВЫЙ сервер и не молчит, если его нет.
+function fakeClock() {
+  let now = 0;
+  return { now: () => now, sleep: async (ms) => { now += ms; } };
+}
+test("перезапуск: новый сервер — другая метка boot; прежний и молчание не считаются", async () => {
+  const clock = fakeClock();
+  const answers = [{ boot: "old" }, null, null, { boot: "new" }];
+  const seen = [];
+  const result = await dash.waitForRestart({ oldBoot: "old", probe: async () => { const a = answers.shift(); seen.push(a); return a; }, ...clock });
+  assert.equal(result, "back");
+  assert.equal(seen.length, 4, "ждёт, пока не ответит новый");
+});
+test("перезапуск: у прежней версии сервера метки нет — подойдёт любой ответ с меткой; ошибка сети — не ответ", async () => {
+  const clock = fakeClock();
+  const answers = [{ ok: true }, "throw", { boot: "x1" }];
+  const probe = async () => { const a = answers.shift(); if (a === "throw") throw new Error("fetch failed"); return a; };
+  assert.equal(await dash.waitForRestart({ oldBoot: null, probe, ...clock }), "back");
+});
+test("перезапуск: новый сервер не ответил за 45 с — timeout (страница показывает ошибку)", async () => {
+  const clock = fakeClock();
+  let calls = 0;
+  const result = await dash.waitForRestart({ oldBoot: "old", probe: async () => { calls++; return null; }, ...clock });
+  assert.equal(result, "timeout");
+  assert.equal(dash.RESTART_WAIT_MS, 45000);
+  assert.equal(calls, 45, "раз в секунду");
+});
+test("страница: после POST /api/restart и обновления ждёт новый сервер, без него — ясная ошибка", () => {
+  const app = read("web-panel/public/app.js");
+  assert.match(app, /await api\("POST", "\/api\/restart"\);\s*toast\(t\("dash\.outdated_restarting"\)\);\s*watchRestart\(/);
+  assert.match(app, /watchRestart\(oldBoot\?\.boot \?\? null\)/, "и после обновления");
+  assert.match(app, /if \(IN_LIVER_APP\) relogin\(\); else location\.reload\(\);/, "новый сервер — вход заново");
+  assert.match(app, /t\(IN_LIVER_APP \? "dash\.restart_failed" : "dash\.restart_failed_browser"/);
+});

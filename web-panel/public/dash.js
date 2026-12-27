@@ -447,6 +447,25 @@
   }
   function isChatAwake(chat) { return Boolean(chat?.state) && !ASLEEP_STATES.has(chat.state); }
 
+  // Сколько страница ждёт новый сервер после «Включить новую версию» и обновления.
+  const RESTART_WAIT_MS = 45000;
+  /**
+   * Ждать, пока ответит НОВЫЙ сервер: probe() отдаёт ответ /api/health ({ boot }) или null,
+   * если сервер не отвечает. Новый — метка boot есть и не равна прежней (у прежней версии
+   * сервера метки нет: подойдёт любая). "back" — ответил новый, "timeout" — не за timeoutMs.
+   */
+  async function waitForRestart({ oldBoot = null, probe, sleep, now = () => Date.now(), timeoutMs = RESTART_WAIT_MS, everyMs = 1000 }) {
+    const deadline = now() + timeoutMs;
+    while (now() < deadline) {
+      await sleep(everyMs);
+      let answer = null;
+      try { answer = await probe(); } catch { answer = null; }
+      if (answer && answer.boot && answer.boot !== oldBoot) return "back";
+    }
+    return "timeout";
+  }
+
   root.AgentDash = { setTranslator, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES };
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES,
+    waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

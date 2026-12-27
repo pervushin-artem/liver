@@ -552,6 +552,8 @@
   "stop.agents_no_service": "The background service is not running — use “Everything” to stop agents.",
   "dash.outdated_restart": "Switch to the new version",
   "dash.outdated_restarting": "Switching to the new version; the window will sign in again by itself.",
+  "dash.restart_failed": "The panel did not restart: the new server did not answer within {seconds} s. Close the Liver app (tray icon → “Close the app (agents keep running)”) and open it again with the Liver icon. The restart steps and errors are in restart.log in the panel data folder.",
+  "dash.restart_failed_browser": "The panel did not restart: the new server did not answer within {seconds} s. Open the panel again the way you started it (the Liver icon or the start command). The restart steps and errors are in restart.log in the panel data folder.",
   "guard.code_title": "Second-factor code",
   "guard.code_label": "Code",
   "guard.code_ok": "Confirm",

@@ -1,0 +1,52 @@
+// Сторож сервера панели для программы Liver (desktop/main.mjs). Окно показывает страницу,
+// за которой стоит отдельный процесс сервера. Пропал сервер (перезапуск не удался, процесс
+// убит, сбой) — страница остаётся на экране без сервера, и кнопки молча не работают (так было
+// 27.12.2026 после «Включить новую версию»). Сторож раз в несколько секунд спрашивает
+// /api/health; не ответил несколько раз подряд — программа поднимает сервер так же, как при
+// запуске (open.mjs через panel-link.mjs), и входит заново.
+// Не поднимает: пока идёт вход, когда адреса панели ещё нет и когда сервер остановлен нарочно
+// («Остановить», переезд каталогов агентов — страница сообщает об этом переходом на
+// STOPPED_PATH, desktop/tray-menu.mjs); следующий вход снимает отметку.
+// После попытки — пауза: сломанный запуск не перезагружает окно каждые несколько секунд.
+// Без Electron: проверяется обычными тестами (tests/test-desktop.mjs).
+
+import { randomBytes } from "node:crypto";
+
+/** Сколько раз подряд сервер может не ответить, прежде чем его поднимут. */
+export const SERVER_MISSES = 3;
+/** Как часто спрашивать сервер. */
+export const SERVER_PROBE_MS = 5000;
+/** Пауза после попытки поднять сервер. */
+export const SERVER_REVIVE_COOLDOWN_MS = 60_000;
+
+/** Отвечает ли сервер панели: любой ответ /api/health — да, ошибка соединения или срок — нет. */
+export async function serverAnswers(origin, { fetchImpl = fetch, timeoutMs = 3000 } = {}) {
+  try {
+    const response = await fetchImpl(`${origin}/api/health?nonce=${randomBytes(18).toString("base64url")}`, { signal: AbortSignal.timeout(timeoutMs) });
+    return response.status > 0;
+  } catch { return false; }
+}
+
+/**
+ * Сторож: tick() — одна проверка. origin() — адрес панели или null; idle() — false, пока идёт
+ * вход; stopped() — сервер остановлен нарочно; revive() — поднять сервер и войти заново.
+ */
+export function createServerWatch({ origin, probe = serverAnswers, idle = () => true, stopped = () => false, revive, now = () => Date.now(),
+  misses = SERVER_MISSES, cooldownMs = SERVER_REVIVE_COOLDOWN_MS, note = () => {} }) {
+  let failed = 0;
+  let lastRevive = -Infinity;
+  return {
+    async tick() {
+      const base = origin();
+      if (!base || !idle() || stopped()) { failed = 0; return "skip"; }
+      if (await probe(base)) { failed = 0; return "ok"; }
+      failed += 1;
+      if (failed < misses || now() - lastRevive < cooldownMs) return "miss";
+      failed = 0;
+      lastRevive = now();
+      note({ event: "server-gone" });
+      await revive();
+      return "revived";
+    },
+  };
+}

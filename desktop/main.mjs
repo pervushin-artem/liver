@@ -13,7 +13,10 @@
 //   (перезапуск, обновление, сбой) или по сроку;
 // - сервер не знает сессию страницы (ответ 401) — страница переходит на RELOGIN_PATH, и
 //   программа входит заново сама;
-// - страница не загрузилась или окно упало — страница ошибки с кнопкой «Попробовать снова».
+// - страница не загрузилась или окно упало — страница ошибки с кнопкой «Попробовать снова»;
+// - сервер панели пропал (перезапуск не удался, процесс убит) — программа поднимает его
+//   заново тем же open.mjs и входит (desktop/server-watch.mjs); остановленный нарочно
+//   («Остановить», переезд каталогов; страница переходит на STOPPED_PATH) — не поднимает.
 // Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
 // Запуска вместе с системой нет (решение владельца); --hidden — открыть только значок.
 //
@@ -28,6 +31,7 @@ import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
+import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
 import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -52,6 +56,8 @@ let origin = null;
 let quitting = false;
 let loading = null;
 let lastLogin = 0;
+// Сервер остановлен нарочно («Остановить»): сторож его не поднимает до следующего входа.
+let serverStopped = false;
 
 const primary = app.requestSingleInstanceLock();
 if (!primary) app.quit();
@@ -68,6 +74,7 @@ function showError(message) {
 function load() {
   if (!win) return Promise.resolve();
   loading ??= (async () => {
+    serverStopped = false;
     refreshTray();
     try {
       const url = await panelLoginUrl({ electronPath: process.execPath });
@@ -123,6 +130,7 @@ function createWindow() {
     event.preventDefault();
     if (action === "quit") { quitting = true; app.quit(); }
     else if (action === "relogin") relogin();
+    else if (action === "stopped") { serverStopped = true; note({ event: "stopped" }); }
     else if (action === "retry") load();
     else if (action === "external") shell.openExternal(externalUrl(url));
   });
@@ -145,6 +153,18 @@ function createWindow() {
   win.on("close", (event) => { if (!quitting) { event.preventDefault(); win.hide(); } });
   win.once("ready-to-show", () => { if (!hidden) show(); });
   load();
+  watchServer();
+}
+
+// Сторож сервера панели: пропал — поднять и войти заново (desktop/server-watch.mjs).
+function watchServer() {
+  const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => serverStopped, revive: () => load(), note });
+  let busy = false;
+  setInterval(() => {
+    if (busy) return;
+    busy = true;
+    watch.tick().catch(() => {}).finally(() => { busy = false; });
+  }, SERVER_PROBE_MS);
 }
 
 // Проверочная копия (LIVER_TEST_REPORT) на экран не выходит никогда: второй запуск в тесте

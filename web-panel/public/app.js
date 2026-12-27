@@ -905,6 +905,47 @@ function viewDashboard() {
         h("div", { id: "dash-body" })))))];
 }
 
+// Перезапуск панели («Включить новую версию», обновление). Сервер выходит, новый поднимает
+// web-panel/restart.mjs; сессии прежнего сервера умирают вместе с ним. Страница ждёт новый
+// сервер по /api/health (метка boot сменилась) и входит заново: в программе Liver — сама
+// (/liver-relogin), в браузере — перечитывается. Новый не ответил за 45 с — ясная ошибка,
+// а не тишина на прежней странице без сервера (27.12.2026).
+const NONCE_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+async function healthAnswer() {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => NONCE_CHARS[b & 63]).join("");
+  const response = await fetch(`/api/health?nonce=${nonce}`, { cache: "no-store", credentials: "omit" });
+  return response.ok ? response.json() : null;
+}
+async function restartPanel() {
+  const before = await healthAnswer().catch(() => null);
+  await api("POST", "/api/restart");
+  toast(t("dash.outdated_restarting"));
+  watchRestart(before?.boot ?? null);
+}
+let restartWatch = null;
+function watchRestart(oldBoot) {
+  restartWatch ??= globalThis.AgentDash.waitForRestart({
+    oldBoot, probe: healthAnswer, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  }).then((result) => {
+    restartWatch = null;
+    if (result === "back") {
+      if (IN_LIVER_APP) relogin(); else location.reload();
+      return;
+    }
+    showRestartFailed();
+  });
+}
+function showRestartFailed() {
+  const seconds = Math.round(globalThis.AgentDash.RESTART_WAIT_MS / 1000);
+  const dialog = h("dialog", { class: "log-dialog update-dialog", role: "alertdialog" },
+    h("h2", {}, t("dash.outdated_title")),
+    h("p", { class: "callout danger" }, t(IN_LIVER_APP ? "dash.restart_failed" : "dash.restart_failed_browser", { seconds })),
+    h("div", { class: "update-actions" }, h("button", { type: "button", class: "primary", onclick: () => dialog.close() }, t("common.close"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function updateDashboard() {
   const root = document.getElementById("dash");
   if (!root) return;
@@ -921,8 +962,9 @@ function updateDashboard() {
   if (state.outdated) {
     notes.push(h("div", { class: "callout" }, h("strong", {}, t("dash.outdated_title")), t("dash.outdated_text"), " ",
       h("button", { class: "btn", type: "button", onclick: async (e) => {
-        e.currentTarget.disabled = true;
-        try { await api("POST", "/api/restart"); toast(t("dash.outdated_restarting")); } catch (error) { toast(error.message, true); }
+        const button = e.currentTarget;
+        button.disabled = true;
+        try { await restartPanel(); } catch (error) { toast(error.message, true); button.disabled = false; }
       } }, t("dash.outdated_restart"))));
   }
   if (!plan.show && !state.guard?.enrolled) {
@@ -1111,8 +1153,14 @@ function openUpdateDialog() {
   go.addEventListener("click", async () => {
     go.disabled = true; cancel.disabled = true; go.textContent = t("update.running"); error.hidden = true;
     try {
+      const oldBoot = await healthAnswer().catch(() => null);
       const result = await api("POST", "/api/update", { tag: update.tag });
+      if (result.restarting === false) {
+        dialog.replaceChildren(h("h2", {}, t("update.title", { version: result.to })), h("p", { class: "callout danger" }, t("update.restart_failed", { version: result.to, error: result.restartError ?? "" })));
+        return;
+      }
       dialog.replaceChildren(h("h2", {}, t("update.title", { version: result.to })), h("p", {}, t("update.done", { version: result.to })));
+      watchRestart(oldBoot?.boot ?? null);
     } catch (e) {
       error.textContent = e.message; error.hidden = false;
       go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: update.latest });
@@ -1193,6 +1241,9 @@ function showStopped({ agents, agentsStopped, steps, launch }) {
     launch?.command || launch?.file ? h("code", { class: "stop-path" }, launch.command ?? launch.file) : null,
     h("p", { class: "hint" }, t("stop.close_tab")))));
   document.title = t("stop.done_title");
+  // Сервер остановлен нарочно: программа Liver не поднимает его сама (desktop/server-watch.mjs).
+  // Переход перехватывает программа, страница остаётся.
+  if (IN_LIVER_APP) location.assign("/liver-stopped");
   // В программе Liver «Всё» закрывает и её саму: агентов больше нет, окну показывать нечего.
   // Переход на /liver-quit перехватывает программа (desktop/main.mjs); в браузере его нет.
   if (agents && !left && IN_LIVER_APP) setTimeout(() => location.assign("/liver-quit"), 1500);
@@ -2742,6 +2793,8 @@ function layoutCard(layout) {
     if (!confirm(t("disk.layout.confirm"))) return;
     go.disabled = true; go.textContent = t("disk.layout.running"); error.hidden = true;
     try { await api("POST", "/api/layout", {}); } catch (e) { error.textContent = e.message; error.hidden = false; go.disabled = false; go.textContent = t("disk.layout.go"); return; }
+    // Сервер остановится на время переезда нарочно: программа Liver не поднимает его сама.
+    if (IN_LIVER_APP) location.assign("/liver-stopped");
     const wait = setInterval(async () => {
       try {
         const now = await api("GET", "/api/layout");

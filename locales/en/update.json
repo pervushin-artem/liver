@@ -21,6 +21,7 @@
   "update.cancel": "Not now",
   "update.running": "Updating…",
   "update.done": "Updated to {version}. The panel is restarting; the Liver window will sign in again by itself.",
+  "update.restart_failed": "Updated to {version}, but the panel did not restart: {error}",
   "update.version": "Version {version}",
   "update.diverged": "This copy of the panel has its own code changes saved in git, and version {tag} does not build on them. The button will not overwrite them: merge the version with your changes by hand (git merge {tag}).",
   "update.available_patch": "Update {version}: fixes",

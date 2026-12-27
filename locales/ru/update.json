@@ -21,6 +21,7 @@
   "update.cancel": "Не сейчас",
   "update.running": "Обновляю…",
   "update.done": "Обновлено до {version}. Панель перезапускается — окно Liver войдёт в неё заново само.",
+  "update.restart_failed": "Обновлено до {version}, но панель не перезапустилась: {error}",
   "update.version": "Версия {version}",
   "update.diverged": "В этой копии панели есть свои правки кода, сохранённые в git: новая версия {tag} их не продолжает. Кнопка не перетирает их — объедините версию со своими правками вручную (git merge {tag}).",
   "update.available_patch": "Обновление {version}: исправления",

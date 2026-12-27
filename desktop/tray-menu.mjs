@@ -64,6 +64,12 @@ export function contextTemplate(params, t) {
 export const QUIT_PATH = "/liver-quit";
 /** Адрес, которым страница просит войти заново: сервер не знает её сессию (перезапуск, срок). */
 export const RELOGIN_PATH = "/liver-relogin";
+/**
+ * Адрес, которым страница говорит «сервер остановлен нарочно» («Остановить» без закрытия
+ * программы, переезд каталогов агентов): программа не поднимает его заново сама
+ * (desktop/server-watch.mjs) до следующего входа.
+ */
+export const STOPPED_PATH = "/liver-stopped";
 /** Кнопка «Попробовать снова» на странице ошибки программы. */
 export const RETRY_URL = "liver://retry";
 
@@ -75,6 +81,9 @@ function panelPath(url, panelOrigin, path) {
 export const isQuitRequest = (url, panelOrigin) => panelPath(url, panelOrigin, QUIT_PATH);
 /** Переход страницы панели на RELOGIN_PATH — просьба войти заново (чужой адрес — нет). */
 export const isReloginRequest = (url, panelOrigin) => panelPath(url, panelOrigin, RELOGIN_PATH);
+
+/** Переход страницы панели на STOPPED_PATH — сервер остановлен владельцем (чужой адрес — нет). */
+export const isStoppedNotice = (url, panelOrigin) => panelPath(url, panelOrigin, STOPPED_PATH);
 
 /** Адрес самой панели (тот же источник) — открывается в окне программы. */
 export function isPanel(url, panelOrigin) {
@@ -97,12 +106,13 @@ export function externalUrl(url) {
 }
 
 /**
- * Что делать с переходом страницы окна: "quit", "relogin", "retry", "panel" (пустить),
+ * Что делать с переходом страницы окна: "quit", "relogin", "stopped", "retry", "panel" (пустить),
  * "external" (в браузер) или "deny" (молча не пускать).
  */
 export function navigationAction(url, panelOrigin) {
   if (isQuitRequest(url, panelOrigin)) return "quit";
   if (isReloginRequest(url, panelOrigin)) return "relogin";
+  if (isStoppedNotice(url, panelOrigin)) return "stopped";
   if (url === RETRY_URL) return "retry";
   if (isPanel(url, panelOrigin)) return "panel";
   return externalUrl(url) ? "external" : "deny";

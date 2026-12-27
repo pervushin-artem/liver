@@ -85,6 +85,7 @@ import { ASSET_RE, readAssets, watchCode } from "./build-stamp.mjs";
 import { diskUsage } from "../console-core/disk-usage.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { launchRestartHelper } from "./restart-launch.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -94,6 +95,8 @@ import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
 // Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,
 // унаследованная процессом сервера, его права не сужает и не расширяет.
 const OPERATOR = { kind: "operator" };
+// Метка этого запуска сервера (/api/health): сменилась — значит, отвечает уже новый сервер.
+const BOOT_ID = randomBytes(9).toString("base64url");
 
 // QR-код ссылки otpauth для приложения-аутентификатора — готовым SVG с сервера.
 // Кодировщик — web-panel/vendor (MIT); в браузер сторонний скрипт не попадает.
@@ -317,11 +320,14 @@ const BOT_TOKEN_RE = /^\d{5,12}:[A-Za-z0-9_-]{30,}$/;
 const SHORTCUT_NAME = "Liver.lnk";
 const LAUNCH_FILE = "\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043d\u0435\u043b\u044c.cmd";
 
-/** После обновления: перезапуск отдельным процессом (web-panel/restart.mjs), сам сервер выходит. */
-function restartPanelProcess() {
-  const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "restart.mjs"), "--wait-pid", String(process.pid)], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv() });
-  child.unref();
-  setTimeout(() => process.exit(0), 200);
+/**
+ * После обновления и по кнопке «Включить новую версию»: перезапуск отдельным процессом
+ * (web-panel/restart.mjs). Сервер выходит, только когда помощник точно запущен
+ * (web-panel/restart-launch.mjs); не запустился — исключение, сервер работает дальше.
+ */
+async function restartPanelProcess({ env = process.env } = {}) {
+  await launchRestartHelper({ env, serverPid: process.pid });
+  setTimeout(() => process.exit(0), 300);
 }
 
 export function createPanel({ env = process.env, secret, port: expectedPort = null, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
@@ -572,6 +578,12 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     updateCache = { at: clock(), value };
     return withAuto(value);
   }
+  // Перезапуск один за раз: второе нажатие ждёт того же помощника, а не запускает второго.
+  let restartJob = null;
+  function restartOnce() {
+    restartJob ??= Promise.resolve().then(() => restartAfterUpdate({ env })).catch((error) => { restartJob = null; throw error; });
+    return restartJob;
+  }
   /** Поставить версию и перезапуститься — кнопкой и автообновлением, под одним замком. */
   async function installUpdate(tag) {
     if (updating) throw new HttpError(409, tr("update.running"));
@@ -585,7 +597,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       // Не встало — распознавание повторяется, как прежде (если повтор был запущен при старте).
       catch (error) { updating = false; if (voiceAutoOn) startVoiceAuto(); throw error; }
       updateCache = null;
-      setTimeout(() => restartAfterUpdate(), 300);
+      // Версия уже стоит; не начался перезапуск — сервер остаётся на прежней, страница скажет почему.
+      try { await restartOnce(); } catch (error) { return { ...result, restarting: false, restartError: messageOf(error, panelTranslator(env)) }; }
       return { ...result, restarting: true };
     } finally { updating = false; }
   }
@@ -965,7 +978,10 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["POST", /^\/api\/shutdown$/, (body) => shutdown({ agents: body?.agents === true, browser: body?.browser === true })],
     // Панель обновилась на диске, а сервер работает прежней версией: перезапустить сервер и
     // службу тем же путём, что после обновления. Агенты не останавливаются.
-    ["POST", /^\/api\/restart$/, () => { setTimeout(() => restartAfterUpdate(), 300); return { restarting: true }; }],
+    ["POST", /^\/api\/restart$/, async () => {
+      try { await restartOnce(); } catch (error) { throw new HttpError(503, messageOf(error, panelTranslator(env))); }
+      return { restarting: true };
+    }],
     ["GET", /^\/api\/voice$/, () => voiceView()],
     ["POST", /^\/api\/voice\/install$/, () => startVoiceInstall()],
     ["POST", /^\/api\/voice\/remove$/, () => {
@@ -1580,7 +1596,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         // nonce клиента. Подделать её процесс, занявший порт, не может.
         const nonce = url.searchParams.get("nonce") ?? "";
         if (!isNonce(nonce)) return send(res, 400, { error: "nonce required" });
-        return send(res, 200, { ok: true, proof: sign(secret, "health", nonce) });
+        // boot — метка этого запуска сервера: по ней страница видит, что перезапуск прошёл.
+        return send(res, 200, { ok: true, proof: sign(secret, "health", nonce), boot: BOOT_ID });
       }
       if (url.pathname === "/login" && req.method === "GET") {
         const code = url.searchParams.get("code") ?? "";

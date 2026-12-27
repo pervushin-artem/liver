@@ -11,8 +11,9 @@ import { join } from "node:path";
 import { translator } from "../console-core/i18n.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { nodeCommand, panelLoginUrl, parseLoginUrl } from "../desktop/panel-link.mjs";
+import { SERVER_MISSES, createServerWatch, serverAnswers } from "../desktop/server-watch.mjs";
 import {
-  QUIT_PATH, RELOGIN_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, trayTemplate,
+  QUIT_PATH, RELOGIN_PATH, RETRY_URL, STOPPED_PATH, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, trayTemplate,
 } from "../desktop/tray-menu.mjs";
 import { closeDesktopApp, desktopAppPids, electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 
@@ -69,7 +70,8 @@ test("ELECTRON_RUN_AS_NODE не доходит до программы Liver: т
   assert.equal(calls[1].program, process.execPath);
   assert.equal(calls[1].options.env.ELECTRON_RUN_AS_NODE, undefined, "тесты идут под Node — переменная убрана");
   // Все запуски процессов Node этой программы и Electron — через эти функции.
-  assert.match(source("web-panel/server.mjs"), /"restart\.mjs"\), "--wait-pid", String\(process\.pid\)\], \{[^}]*env: nodeChildEnv\(\) \}/);
+  assert.match(source("web-panel/restart-launch.mjs"), /const childEnv = nodeChildEnv\(env\);/);
+  assert.match(source("web-panel/restart-launch.mjs"), /env: windowsPowerShellEnv\(childEnv\)/);
   assert.match(source("console-core/supervisor.mjs"), /env: nodeChildEnv\(scrubbedEnv\(env\)\)/);
   assert.match(source("console-core/supervisor.mjs"), /windowsPowerShellEnv\(desktopAppEnv\(scrubbedEnv\(env\)\)\)/);
 });
@@ -136,9 +138,7 @@ test("сессия умерла — программа входит заново
   assert.ok(app.includes(`location.assign("${RELOGIN_PATH}")`), "страница просит войти заново тем же адресом");
   assert.match(app, /if \(response\.status === 401\) relogin\(\);/);
   assert.doesNotMatch(app, /Sign-in required/, "текст о входе — от сервера, на языке панели");
-  const restart = source("web-panel/restart.mjs");
-  assert.match(restart, /openPanel\(\{ supervise: true, openBrowser: false \}\)/, "после обновления браузер не открывается");
-  assert.match(restart, /openDesktopApp\(\);/);
+  // Перезапуск без браузера и с повторным запуском программы — tests/test-restart.mjs.
   const { openDesktopApp } = await import("../web-panel/open.mjs");
   const calls = [];
   openDesktopApp({ platform: "linux", spawnImpl: (program, args, options) => { calls.push({ program, args, options }); return { unref() {} }; } });
@@ -247,4 +247,51 @@ test("Mac: «Удалить Liver…» в меню программы, толь�
   assert.deepEqual(args.slice(3, 5), ["/Applications/Liver/app/runtime/node/bin/node", "/Applications/Liver/app"]);
   assert.equal(macUninstallCommand({ program: "/src/liver", node: "/src/liver/runtime/node/bin/node", exists: () => true }), null, "копия из git");
   assert.equal(macUninstallCommand({ program: "/src/liver", node: "/x/node", exists: () => false }), null, "без своего Node");
+});
+
+test("сервер панели пропал — программа поднимает его заново и входит; нарочно остановленный — нет", async () => {
+  let now = 0;
+  let up = false;
+  let stopped = false;
+  let idle = true;
+  let origin = "http://127.0.0.1:47821";
+  const revived = [];
+  const watch = createServerWatch({ origin: () => origin, probe: async () => up, idle: () => idle, stopped: () => stopped, revive: async () => { revived.push(now); }, now: () => now, cooldownMs: 60_000 });
+  up = true;
+  assert.equal(await watch.tick(), "ok");
+  up = false;
+  for (let i = 1; i < SERVER_MISSES; i++) assert.equal(await watch.tick(), "miss", "один пропуск — ещё не повод");
+  assert.equal(await watch.tick(), "revived");
+  assert.deepEqual(revived, [0]);
+  for (let i = 0; i < SERVER_MISSES * 2; i++) { now += 5000; await watch.tick(); }
+  assert.equal(revived.length, 1, "после попытки — пауза, окно не перезагружается каждые 15 с");
+  now += 60_000;
+  for (let i = 0; i < SERVER_MISSES; i++) await watch.tick();
+  assert.equal(revived.length, 2);
+  now += 120_000;
+  stopped = true;
+  for (let i = 0; i < SERVER_MISSES * 2; i++) assert.equal(await watch.tick(), "skip", "«Остановить» — сервер не поднимается сам");
+  stopped = false; idle = false;
+  assert.equal(await watch.tick(), "skip", "пока идёт вход — не мешать");
+  idle = true; origin = null;
+  assert.equal(await watch.tick(), "skip", "панель ещё не открывалась");
+  assert.equal(revived.length, 2);
+});
+
+test("сторож: отвечает ли сервер — по настоящему соединению; страница сообщает «остановлен нарочно»", async () => {
+  const { createServer } = await import("node:http");
+  const server = createServer((_req, res) => { res.writeHead(400); res.end(); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal(await serverAnswers(base), true, "любой ответ — сервер жив");
+  await new Promise((r) => server.close(r));
+  assert.equal(await serverAnswers(base), false, "порт закрыт — сервера нет");
+  const origin = "http://127.0.0.1:4000";
+  assert.equal(navigationAction(`${origin}${STOPPED_PATH}`, origin), "stopped");
+  assert.equal(navigationAction(`http://evil.example${STOPPED_PATH}`, origin), "external", "чужой адрес — не сообщение панели");
+  const app = source("web-panel/public/app.js");
+  assert.equal(app.split(`if (IN_LIVER_APP) location.assign("${STOPPED_PATH}");`).length - 1, 2, "после «Остановить» и перед переездом каталогов страница сообщает программе");
+  const main = source("desktop/main.mjs");
+  assert.match(main, /else if \(action === "stopped"\) \{ serverStopped = true;/);
+  assert.match(main, /createServerWatch\(\{ origin: \(\) => origin, idle: \(\) => !loading, stopped: \(\) => serverStopped, revive: \(\) => load\(\)/, "поднимает тем же входом, что при запуске (open.mjs)");
 });
