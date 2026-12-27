@@ -886,3 +886,20 @@ test("учёт и ключ: сбой шлюза после ответа пров
   assert.ok(daemon.indexOf("writeFileAtomic(spendFile(env), text); writeFileAtomic(`${spendFile(env)}.bak`, text);") > 0, "сначала основной файл, потом копия");
   assert.match(daemon, /keyStamp = key \|\| stamp === "none" \? stamp : null;/);
 });
+
+test("цены DeepSeek в docs/ЛОКАЛЬНЫЕ-МОДЕЛИ.md совпадают с каталогом console-core/deepseek.json", () => {
+  const catalog = JSON.parse(readFileSync(new URL("../console-core/deepseek.json", import.meta.url), "utf8"));
+  const doc = readFileSync(new URL("../docs/ЛОКАЛЬНЫЕ-МОДЕЛИ.md", import.meta.url), "utf8");
+  const num = (value) => String(value).replace(".", ",");
+  for (const model of catalog.models) {
+    const p = model.pricePer1M.offPeak;
+    const row = doc.split("\n").find((line) => line.startsWith(`| ${model.label}`));
+    assert.ok(row, `строка цены для ${model.label}`);
+    const cells = row.split("|").slice(2, 5).map((c) => c.trim());
+    const want = [p.inputCacheMiss, p.inputCacheHit, p.output].map((v) => num(v));
+    assert.deepEqual(cells.map((c) => c.replace(/0+$/, "").replace(/,$/, "")), want.map((c) => c.replace(/0+$/, "").replace(/,$/, "")), `цены ${model.label}`);
+    assert.equal(model.pricePer1M.peak.output, p.output * 2, "в пик — вдвое, как сказано в документе");
+  }
+  const checked = catalog.checkedAt ? catalog.checkedAt.slice(0, 10).split("-").reverse().join(".") : null;
+  if (checked) assert.ok(doc.includes(`на ${checked}`), `дата цен ${checked} в документе`);
+});
