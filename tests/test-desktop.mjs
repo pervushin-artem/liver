@@ -13,7 +13,7 @@ import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.m
 import { nodeCommand, panelLoginUrl, parseLoginUrl } from "../desktop/panel-link.mjs";
 import { SERVER_MISSES, createServerWatch, serverAnswers } from "../desktop/server-watch.mjs";
 import {
-  QUIT_PATH, RELOGIN_PATH, RETRY_URL, STOPPED_PATH, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, trayTemplate,
+  QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, trayTemplate,
 } from "../desktop/tray-menu.mjs";
 import { closeDesktopApp, desktopAppPids, electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 
@@ -270,7 +270,7 @@ test("сервер панели пропал — программа подним
   assert.equal(revived.length, 2);
   now += 120_000;
   stopped = true;
-  for (let i = 0; i < SERVER_MISSES * 2; i++) assert.equal(await watch.tick(), "skip", "«Остановить» — сервер не поднимается сам");
+  for (let i = 0; i < SERVER_MISSES * 2; i++) assert.equal(await watch.tick(), "skip", "метка «остановлен нарочно» — сервер не поднимается сам");
   stopped = false; idle = false;
   assert.equal(await watch.tick(), "skip", "пока идёт вход — не мешать");
   idle = true; origin = null;
@@ -278,7 +278,7 @@ test("сервер панели пропал — программа подним
   assert.equal(revived.length, 2);
 });
 
-test("сторож: отвечает ли сервер — по настоящему соединению; страница сообщает «остановлен нарочно»", async () => {
+test("сторож: отвечает ли сервер — по настоящему соединению; «остановлен нарочно» — метка сервера; перезапуск прошёл — вход всегда", async () => {
   const { createServer } = await import("node:http");
   const server = createServer((_req, res) => { res.writeHead(400); res.end(); });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -287,11 +287,11 @@ test("сторож: отвечает ли сервер — по настояще
   await new Promise((r) => server.close(r));
   assert.equal(await serverAnswers(base), false, "порт закрыт — сервера нет");
   const origin = "http://127.0.0.1:4000";
-  assert.equal(navigationAction(`${origin}${STOPPED_PATH}`, origin), "stopped");
-  assert.equal(navigationAction(`http://evil.example${STOPPED_PATH}`, origin), "external", "чужой адрес — не сообщение панели");
+  assert.equal(navigationAction(`${origin}${RESTARTED_PATH}`, origin), "restarted");
+  assert.equal(navigationAction(`http://evil.example${RESTARTED_PATH}`, origin), "external", "чужой адрес — не сообщение панели");
   const app = source("web-panel/public/app.js");
-  assert.equal(app.split(`if (IN_LIVER_APP) location.assign("${STOPPED_PATH}");`).length - 1, 2, "после «Остановить» и перед переездом каталогов страница сообщает программе");
+  assert.ok(app.includes(`location.assign("${RESTARTED_PATH}")`), "новый сервер ответил — страница просит войти");
   const main = source("desktop/main.mjs");
-  assert.match(main, /else if \(action === "stopped"\) \{ serverStopped = true;/);
-  assert.match(main, /createServerWatch\(\{ origin: \(\) => origin, idle: \(\) => !loading, stopped: \(\) => serverStopped, revive: \(\) => load\(\)/, "поднимает тем же входом, что при запуске (open.mjs)");
+  assert.match(main, /else if \(action === "restarted"\) \{ note\(\{ event: "restarted" \}\); load\(\); \}/, "без защиты RELOGIN_MIN_MS: та — для 401");
+  assert.match(main, /createServerWatch\(\{ origin: \(\) => origin, idle: \(\) => !loading, stopped: \(\) => Boolean\(activeStopMark\(new URL\(origin\)\.port\)\), revive: \(\) => load\(\)/, "метку ставит сервер и переезд — и «Остановить» во вкладке браузера тоже; поднимает тем же входом, что при запуске (open.mjs)");
 });

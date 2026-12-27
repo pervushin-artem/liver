@@ -65,11 +65,10 @@ export const QUIT_PATH = "/liver-quit";
 /** Адрес, которым страница просит войти заново: сервер не знает её сессию (перезапуск, срок). */
 export const RELOGIN_PATH = "/liver-relogin";
 /**
- * Адрес, которым страница говорит «сервер остановлен нарочно» («Остановить» без закрытия
- * программы, переезд каталогов агентов): программа не поднимает его заново сама
- * (desktop/server-watch.mjs) до следующего входа.
+ * Адрес, которым страница говорит «перезапуск прошёл, ответил новый сервер»: программа входит
+ * заново всегда, без защиты от частых входов (RELOGIN_MIN_MS в desktop/main.mjs) — та для 401.
  */
-export const STOPPED_PATH = "/liver-stopped";
+export const RESTARTED_PATH = "/liver-restarted";
 /** Кнопка «Попробовать снова» на странице ошибки программы. */
 export const RETRY_URL = "liver://retry";
 
@@ -82,8 +81,8 @@ export const isQuitRequest = (url, panelOrigin) => panelPath(url, panelOrigin, Q
 /** Переход страницы панели на RELOGIN_PATH — просьба войти заново (чужой адрес — нет). */
 export const isReloginRequest = (url, panelOrigin) => panelPath(url, panelOrigin, RELOGIN_PATH);
 
-/** Переход страницы панели на STOPPED_PATH — сервер остановлен владельцем (чужой адрес — нет). */
-export const isStoppedNotice = (url, panelOrigin) => panelPath(url, panelOrigin, STOPPED_PATH);
+/** Переход страницы панели на RESTARTED_PATH — перезапуск прошёл (чужой адрес — нет). */
+export const isRestartedNotice = (url, panelOrigin) => panelPath(url, panelOrigin, RESTARTED_PATH);
 
 /** Адрес самой панели (тот же источник) — открывается в окне программы. */
 export function isPanel(url, panelOrigin) {
@@ -106,13 +105,13 @@ export function externalUrl(url) {
 }
 
 /**
- * Что делать с переходом страницы окна: "quit", "relogin", "stopped", "retry", "panel" (пустить),
+ * Что делать с переходом страницы окна: "quit", "relogin", "restarted", "retry", "panel" (пустить),
  * "external" (в браузер) или "deny" (молча не пускать).
  */
 export function navigationAction(url, panelOrigin) {
   if (isQuitRequest(url, panelOrigin)) return "quit";
   if (isReloginRequest(url, panelOrigin)) return "relogin";
-  if (isStoppedNotice(url, panelOrigin)) return "stopped";
+  if (isRestartedNotice(url, panelOrigin)) return "restarted";
   if (url === RETRY_URL) return "retry";
   if (isPanel(url, panelOrigin)) return "panel";
   return externalUrl(url) ? "external" : "deny";

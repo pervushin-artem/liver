@@ -27,6 +27,7 @@ import { electronBinary } from "../install/install-desktop.mjs";
 import { desktopAppEnv, nodeChildEnv, openUrlCommand } from "../console-core/platform/programs.mjs";
 import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
 import { readPanelSettings } from "./settings.mjs";
+import { activeStopMark, clearStopMark } from "../console-core/panel-stop-mark.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
 
@@ -62,7 +63,7 @@ export function openInBrowser(url, { platform = process.platform, spawnImpl = sp
 export async function openPanel({
   env = process.env, settings = readPanelSettings(env, { create: true }),
   fetchImpl = fetch, startServer = startServerProcess, openUrl = openInBrowser, waitMs = 8000,
-  supervise = false, startSupervisor = ensureSupervisor, openBrowser = true,
+  supervise = false, startSupervisor = ensureSupervisor, openBrowser = true, stopMarkDir = undefined,
 } = {}) {
   const base = `http://127.0.0.1:${settings.port}`;
   const tr = panelTranslator(env);
@@ -71,6 +72,10 @@ export async function openPanel({
   let state = await probe(base, settings.secret, fetchImpl);
   if (state === "foreign") throw foreign();
   if (state === "none") {
+    // Идёт переезд данных: сервер и служба на прежних путях испортили бы его (console-core/panel-stop-mark.mjs).
+    if (activeStopMark(settings.port, { dir: stopMarkDir })?.reason === "move") throw new Error(tr("open.move_running"));
+    // Запуск — решение поднять панель снова: метка «остановлен нарочно» больше не нужна.
+    clearStopMark(settings.port, { dir: stopMarkDir, reason: "stop" });
     startServer(env);
     const deadline = Date.now() + waitMs;
     while ((state = await probe(base, settings.secret, fetchImpl)) !== "ours") {

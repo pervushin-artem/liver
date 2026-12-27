@@ -1,10 +1,13 @@
 // Перезапуск панели после обновления (console-core/update.mjs) и по кнопке «Включить новую
 // версию». Его запускает сервер перед выходом (web-panel/restart-launch.mjs). По шагам:
-// 1. метка готовности (--ready <токен>): сервер выходит, только увидев её;
-// 2. ждёт, пока прежний сервер выйдет (не вышел за 20 с — завершает его);
-// 3. поднимает новый сервер через open.mjs — сразу, чтобы окно не ждало, пока остановится служба;
-// 4. останавливает прежнюю фоновую службу (команда quit) и поднимает её с новым кодом;
-// 5. программа Liver запускается ещё раз: уже открытая показывает окно и входит заново по
+// 1. замок runtime/restart.lock: помощник один за раз (второй выходит, ничего не тронув);
+// 2. метка готовности (--ready <токен>): сервер выходит, только увидев её;
+// 3. ждёт, пока прежний сервер выйдет; не вышел за 20 с — сервер отказался от перезапуска
+//    (помощник опоздал), и помощник выходит, ничего не тронув: работающий сервер не убивается;
+// 4. поднимает новый сервер через open.mjs — сразу, чтобы окно не ждало, пока остановится служба;
+// 5. только если новый сервер поднялся — останавливает прежнюю фоновую службу (команда quit) и
+//    поднимает её с новым кодом; не поднялся — прежняя служба работает дальше;
+// 6. программа Liver запускается ещё раз: уже открытая показывает окно и входит заново по
 //    свежей ссылке (desktop/main.mjs, second-instance), закрытая на время обновления
 //    (обновлялась сама программа) — открывается. Браузер не открывается.
 // Агентов перезапуск службы не трогает.
@@ -16,7 +19,7 @@
 //   node web-panel/restart.mjs [--wait-pid <pid>] [--ready <токен>] [--no-browser]
 //   (--no-browser — не трогать окно)
 
-import { appendFileSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -25,6 +28,8 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Журнал больше этого — прежний уходит в restart.log.1.
 const LOG_LIMIT = 256 * 1024;
+// Замок старше этого — от упавшего помощника, даже если его pid достался другому процессу.
+const LOCK_STALE_MS = 10 * 60_000;
 
 export const restartLogName = "restart.log";
 
@@ -33,6 +38,26 @@ function alive(pid) {
 }
 
 const detail = (error) => String(error?.stack || error?.message || error);
+
+/**
+ * Замок «помощник один за раз». true — взят; false — работает другой помощник (живой pid,
+ * замок свежий). Замок упавшего помощника берётся заново.
+ */
+export function takeRestartLock(file, { now = Date.now(), isAlive = alive } = {}) {
+  mkdirSync(dirname(file), { recursive: true });
+  const body = JSON.stringify({ pid: process.pid, at: now });
+  try { writeFileSync(file, body, { flag: "wx", mode: 0o600 }); return true; } catch (error) { if (error.code !== "EEXIST") throw error; }
+  let held = null;
+  try { held = JSON.parse(readFileSync(file, "utf8")); } catch { held = null; }
+  if (held && held.pid !== process.pid && isAlive(held.pid) && now - Number(held.at) < LOCK_STALE_MS) return false;
+  writeFileSync(file, body, { mode: 0o600 });
+  return true;
+}
+
+/** Снять свой замок (чужой — не трогать). */
+export function releaseRestartLock(file) {
+  try { if (JSON.parse(readFileSync(file, "utf8")).pid === process.pid) rmSync(file, { force: true }); } catch { /* нет замка */ }
+}
 
 /** Журнал шагов: строка на шаг, время и pid. Не пишется — не мешает перезапуску. */
 export function openRestartLog(file) {
@@ -60,11 +85,19 @@ async function defaultDeps() {
  * Весь перезапуск. Возвращает true — сервер поднят; false — нет (причина в журнале).
  * deps — для проверок: подставные шаги вместо настоящих.
  */
-export async function runRestart({ env = process.env, argv = process.argv, log, deps, serverWaitMs = 30_000, killWaitMs = 20_000 } = {}) {
-  const arg = (name) => { const i = argv.indexOf(name); return i > 0 ? argv[i + 1] : null; };
+export async function runRestart({ env = process.env, argv = process.argv, log, deps, serverWaitMs = 30_000, exitWaitMs = 20_000 } = {}) {
   log("start", `node ${process.version}, ${process.platform}, args ${JSON.stringify(argv.slice(2))}`);
   let d;
   try { d = deps ?? await defaultDeps(); } catch (error) { log("error: modules", detail(error)); return false; }
+  const lock = join(dirname(d.readyFile(env)), "restart.lock");
+  try {
+    if (!takeRestartLock(lock)) { log("another restart is running, leaving"); return false; }
+  } catch (error) { log("error: lock", detail(error)); return false; }
+  try { return await restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }); } finally { releaseRestartLock(lock); }
+}
+
+async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
+  const arg = (name) => { const i = argv.indexOf(name); return i > 0 ? argv[i + 1] : null; };
 
   const token = arg("--ready");
   if (token) {
@@ -78,14 +111,11 @@ export async function runRestart({ env = process.env, argv = process.argv, log, 
 
   const pid = Number(arg("--wait-pid"));
   if (Number.isInteger(pid) && pid > 0) {
-    const deadline = Date.now() + killWaitMs;
+    const deadline = Date.now() + exitWaitMs;
     while (alive(pid) && Date.now() < deadline) await sleep(200);
-    if (alive(pid)) {
-      // Прежний сервер держит порт: новый не поднялся бы, окно осталось бы на старом коде.
-      log("old server still running, stopping it", String(pid));
-      try { process.kill(pid); } catch (error) { log("error: stop old server", detail(error)); }
-      for (let i = 0; i < 25 && alive(pid); i++) await sleep(200);
-    }
+    // Сервер не вышел — он не дождался этого помощника и отказался от перезапуска: работающую
+    // панель не трогаем.
+    if (alive(pid)) { log("old server still running: restart cancelled", String(pid)); return false; }
     log("old server gone", String(pid));
   }
 
@@ -101,7 +131,9 @@ export async function runRestart({ env = process.env, argv = process.argv, log, 
     }
   }
 
-  try {
+  // Новый сервер не поднялся — прежняя служба остаётся: без неё агентами не управлял бы никто.
+  if (!up) log("service: left running (no new server)");
+  else try {
     if (d.readFleetStatus(env).running) {
       const id = d.enqueueCommand(env, { action: "quit" });
       log("service: quit sent");

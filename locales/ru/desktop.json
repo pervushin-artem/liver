@@ -18,6 +18,7 @@
   "desktop.link.no_url": "open.mjs завершился с кодом {code} и не дал ссылки входа",
   "open.foreign_port": "На порту {port} отвечает не панель (чужой процесс). Секрет ему не передан. Поменяйте \"port\" в настройках веб-панели.",
   "open.not_started": "Веб-панель не поднялась на {base}.",
+  "open.move_running": "Идёт переезд данных Liver: панель поднимется сама, когда он закончится. Подождите несколько минут и откройте Liver снова.",
   "open.link_refused": "Панель отказала в ссылке входа ({status}).",
   "open.app_missing": "Программа Liver не установлена. Поставьте её: node install/install-desktop.mjs (на Windows — install\\install.ps1).",
   "open.in_browser": "Откройте в браузере: {url}",

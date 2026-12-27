@@ -712,6 +712,6 @@ test("страница: после POST /api/restart и обновления ж�
   const app = read("web-panel/public/app.js");
   assert.match(app, /await api\("POST", "\/api\/restart"\);\s*toast\(t\("dash\.outdated_restarting"\)\);\s*watchRestart\(/);
   assert.match(app, /watchRestart\(oldBoot\?\.boot \?\? null\)/, "и после обновления");
-  assert.match(app, /if \(IN_LIVER_APP\) relogin\(\); else location\.reload\(\);/, "новый сервер — вход заново");
+  assert.match(app, /if \(IN_LIVER_APP\) location\.assign\("\/liver-restarted"\); else location\.reload\(\);/, "новый сервер — вход заново, в программе — без защиты от частых входов");
   assert.match(app, /t\(IN_LIVER_APP \? "dash\.restart_failed" : "dash\.restart_failed_browser"/);
 });

@@ -16,7 +16,8 @@
 // - страница не загрузилась или окно упало — страница ошибки с кнопкой «Попробовать снова»;
 // - сервер панели пропал (перезапуск не удался, процесс убит) — программа поднимает его
 //   заново тем же open.mjs и входит (desktop/server-watch.mjs); остановленный нарочно
-//   («Остановить», переезд каталогов; страница переходит на STOPPED_PATH) — не поднимает.
+//   («Остановить», переезд данных — метка console-core/panel-stop-mark.mjs) — не поднимает;
+// - перезапуск панели прошёл (страница переходит на RESTARTED_PATH) — вход заново всегда.
 // Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
 // Запуска вместе с системой нет (решение владельца); --hidden — открыть только значок.
 //
@@ -32,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
+import { activeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -56,8 +58,6 @@ let origin = null;
 let quitting = false;
 let loading = null;
 let lastLogin = 0;
-// Сервер остановлен нарочно («Остановить»): сторож его не поднимает до следующего входа.
-let serverStopped = false;
 
 const primary = app.requestSingleInstanceLock();
 if (!primary) app.quit();
@@ -74,7 +74,6 @@ function showError(message) {
 function load() {
   if (!win) return Promise.resolve();
   loading ??= (async () => {
-    serverStopped = false;
     refreshTray();
     try {
       const url = await panelLoginUrl({ electronPath: process.execPath });
@@ -130,7 +129,7 @@ function createWindow() {
     event.preventDefault();
     if (action === "quit") { quitting = true; app.quit(); }
     else if (action === "relogin") relogin();
-    else if (action === "stopped") { serverStopped = true; note({ event: "stopped" }); }
+    else if (action === "restarted") { note({ event: "restarted" }); load(); }
     else if (action === "retry") load();
     else if (action === "external") shell.openExternal(externalUrl(url));
   });
@@ -158,7 +157,7 @@ function createWindow() {
 
 // Сторож сервера панели: пропал — поднять и войти заново (desktop/server-watch.mjs).
 function watchServer() {
-  const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => serverStopped, revive: () => load(), note });
+  const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => Boolean(activeStopMark(new URL(origin).port)), revive: () => load(), note });
   let busy = false;
   setInterval(() => {
     if (busy) return;

@@ -35,6 +35,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { loadConfig } from "../console-core/config.mjs";
+import { clearStopMark, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
 import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
 import { LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
@@ -237,6 +238,21 @@ export function listenerPids(port, { platform = process.platform, exec = execFil
   return [];
 }
 
+/**
+ * На время переезда — метка «панель остановлена нарочно» (console-core/panel-stop-mark.mjs):
+ * программа Liver не поднимет сервер и службу на прежних путях, open.mjs откажется. Возвращает
+ * снятие метки — до startEverything, и при сбое тоже. Умер процесс переезда — метка не действует.
+ */
+export async function holdPanelStopped(env, { dir, settings } = {}) {
+  let port = null;
+  try {
+    const read = settings ?? (await import("../web-panel/settings.mjs")).readPanelSettings;
+    port = read(env).port;
+    writeStopMark(port, "move", { dir });
+  } catch { port = null; }
+  return () => { if (port) { try { clearStopMark(port, { dir, reason: "move" }); } catch { /* уже нет */ } } };
+}
+
 export async function startEverything(log, open = fileURLToPath(new URL("../web-panel/open.mjs", import.meta.url))) {
   // Новый процесс: paths.mjs уже видит метку, служба и панель поднимаются на Liver\data.
   log("поднимаю веб-панель и службу");
@@ -263,6 +279,7 @@ export async function run({ env = process.env, log = console.log } = {}) {
   const { problems } = planMove({ env });
   if (problems.length) throw new Error(problems.join("; "));
   const saved = { decisions: null, stoppedSecretaries: [] };
+  const release = await holdPanelStopped(env);
   let result;
   try {
     await stopEverything(env, log, saved);
@@ -270,9 +287,11 @@ export async function run({ env = process.env, log = console.log } = {}) {
   } catch (error) {
     log(`переезд не удался, данные остались на прежних местах: ${error.message}`);
     try { restoreDecisions(legacyDataDirs(env), saved.decisions, saved.stoppedSecretaries); } catch (e) { log(`решения службы не вернулись: ${e.message}`); }
+    release();
     await startEverything(log).catch((e) => log(`панель не поднялась: ${e.message}`));
     throw error;
   }
+  release();
   await startEverything(log);
   log(`готово: данные в ${result.root}; прежние папки — в ${result.oldRoot}`);
   return result;

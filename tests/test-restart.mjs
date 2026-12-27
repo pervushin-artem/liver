@@ -14,7 +14,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { launchRestartHelper, restartMethods, restartReadyFile, startProcessCommand } from "../web-panel/restart-launch.mjs";
-import { openRestartLog, restartLogName, runRestart } from "../web-panel/restart.mjs";
+import { openRestartLog, releaseRestartLock, restartLogName, runRestart, takeRestartLock } from "../web-panel/restart.mjs";
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/restart-ready.mjs", import.meta.url));
 const RESTART = fileURLToPath(new URL("../web-panel/restart.mjs", import.meta.url));
@@ -22,7 +22,7 @@ const RESTART = fileURLToPath(new URL("../web-panel/restart.mjs", import.meta.ur
 function withHome(fn) {
   const root = mkdtempSync(join(tmpdir(), "ac-restart-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root, HOME: root };
-  delete env.RESTART_FIXTURE_SILENT;
+  for (const name of ["RESTART_FIXTURE_SILENT", "RESTART_FIXTURE_DELAY_MS", "RESTART_FIXTURE_WRONG_TOKEN"]) delete env[name];
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   return Promise.resolve(fn({ root, env })).finally(() => rmSync(root, { recursive: true, force: true }));
 }
@@ -125,6 +125,8 @@ test("новый сервер не поднялся и со второй поп�
     assert.equal(lines.filter((l) => l.startsWith("error: server start")).length, 2);
     assert.ok(lines.some((l) => l.startsWith("failed")));
     assert.equal(calls.some((c) => c[0] === "ensureSupervisor"), false);
+    assert.equal(calls.some((c) => c[0] === "command"), false, "прежняя служба не останавливается: нового сервера нет");
+    assert.ok(lines.some((l) => l.startsWith("service: left running")));
   });
 });
 
@@ -152,10 +154,89 @@ test("настоящий restart.mjs: порт занят чужим — сер�
       });
       assert.equal(code, 1, "перезапуск не удался — код выхода 1");
       const log = readFileSync(join(env.AGENT_CONSOLE_HOME, restartLogName), "utf8");
-      for (const step of ["start", "ready", "error: server start (attempt 1)", "error: server start (attempt 2)", "service: was not running", "failed: server not started"]) {
+      for (const step of ["start", "ready", "error: server start (attempt 1)", "error: server start (attempt 2)", "service: left running (no new server)", "failed: server not started"]) {
         assert.ok(log.includes(step), `в журнале «${step}»:\n${log}`);
       }
       assert.equal(JSON.parse(readFileSync(restartReadyFile(env), "utf8")).token, "tokreal", "метка готовности — до перезапуска");
     } finally { foreign.close(); }
+  });
+});
+
+/** Процесс, который просто живёт, пока его не завершат. */
+function sleeper() {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
+  const gone = new Promise((r) => child.once("exit", r));
+  return { child, gone, stop: () => { try { child.kill(); } catch { /* вышел */ } } };
+}
+
+test("запоздавший помощник не оживает: перед отказом завершается и по своему pid, и по pid из метки", async () => {
+  await withHome(async ({ env }) => {
+    // Метка с опозданием: засчитанный неудачным помощник завершён раньше, чем её поставил.
+    const late = { ...env, RESTART_FIXTURE_DELAY_MS: "2500" };
+    await assert.rejects(launchRestartHelper({ env: late, serverPid: 1, script: FIXTURE, readyTimeoutMs: 400 }), /restart_not_started|не начался|did not start/);
+    await new Promise((r) => setTimeout(r, 3500));
+    assert.equal(existsSync(restartReadyFile(env)), false, "завершённый помощник метку уже не поставил");
+    // pid неизвестен (спрятан), но помощник поставил метку с чужим токеном и своим pid — завершается по ней.
+    const wrong = { ...env, RESTART_FIXTURE_WRONG_TOKEN: "1" };
+    const hidden = [];
+    const spawnImpl = (program, args, options) => {
+      const real = spawn(program, args, options);
+      if (!options.detached) return real;
+      hidden.push(new Promise((r) => real.once("exit", r)));
+      const proxy = new EventEmitter();
+      proxy.unref = () => real.unref();
+      real.once("spawn", () => proxy.emit("spawn"));
+      real.once("error", (e) => proxy.emit("error", e));
+      return proxy;
+    };
+    await assert.rejects(launchRestartHelper({ env: wrong, serverPid: 1, script: FIXTURE, spawnImpl, readyTimeoutMs: 1500 }));
+    await Promise.race([hidden[0], new Promise((_, reject) => setTimeout(() => reject(new Error("помощник с чужой меткой жив")), 5000))]);
+  });
+});
+
+test("замок: помощник один за раз; замок упавшего или старого помощника берётся заново", async () => {
+  await withHome(async ({ root }) => {
+    const file = join(root, "runtime", "restart.lock");
+    mkdirSync(join(root, "runtime"), { recursive: true });
+    writeFileSync(file, JSON.stringify({ pid: 999999, at: Date.now() }));
+    assert.equal(takeRestartLock(file, { isAlive: () => true }), false, "живой другой помощник");
+    assert.equal(takeRestartLock(file, { isAlive: () => false }), true, "помощник умер");
+    releaseRestartLock(file);
+    assert.equal(existsSync(file), false);
+    writeFileSync(file, JSON.stringify({ pid: 999999, at: Date.now() - 11 * 60_000 }));
+    assert.equal(takeRestartLock(file, { isAlive: () => true }), true, "замок старше 10 минут");
+    releaseRestartLock(file);
+  });
+});
+
+test("второй помощник при живом первом выходит, ничего не тронув", async () => {
+  await withHome(async ({ env, root }) => {
+    const other = sleeper();
+    try {
+      const readyFile = join(root, "runtime", "restart-ready.json");
+      mkdirSync(join(root, "runtime"), { recursive: true });
+      writeFileSync(join(root, "runtime", "restart.lock"), JSON.stringify({ pid: other.child.pid, at: Date.now() }));
+      const { calls, deps } = fakeDeps({ readyFile });
+      const lines = [];
+      assert.equal(await runRestart({ env, argv: ["node", "restart.mjs", "--ready", "t"], deps, log: (step) => lines.push(step) }), false);
+      assert.deepEqual(calls, []);
+      assert.equal(existsSync(readyFile), false, "метки готовности нет — сервер не выйдет");
+      assert.ok(lines.includes("another restart is running, leaving"));
+    } finally { other.stop(); await other.gone; }
+  });
+});
+
+test("прежний сервер не вышел (отказался от перезапуска) — помощник его не убивает и ничего не делает", async () => {
+  await withHome(async ({ env, root }) => {
+    const server = sleeper();
+    try {
+      const { calls, deps } = fakeDeps({ readyFile: join(root, "r.json") });
+      const lines = [];
+      assert.equal(await runRestart({ env, argv: ["node", "restart.mjs", "--wait-pid", String(server.child.pid)], deps, exitWaitMs: 400, log: (step) => lines.push(step) }), false);
+      assert.deepEqual(calls, []);
+      assert.equal(server.child.exitCode, null, "сервер жив");
+      assert.ok(lines.includes("old server still running: restart cancelled"));
+      assert.equal(existsSync(join(root, "restart.lock")), false, "замок снят");
+    } finally { server.stop(); await server.gone; }
   });
 });

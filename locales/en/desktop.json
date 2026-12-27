@@ -18,6 +18,7 @@
   "desktop.link.no_url": "open.mjs exited with code {code} and gave no sign-in link",
   "open.foreign_port": "Something other than the panel answers on port {port} (another process). The secret was not sent to it. Change \"port\" in the web panel settings.",
   "open.not_started": "The web panel did not start on {base}.",
+  "open.move_running": "The Liver data is being moved: the panel will start by itself when the move finishes. Wait a few minutes and open Liver again.",
   "open.link_refused": "The panel refused a sign-in link ({status}).",
   "open.app_missing": "The Liver app is not installed. Install it: node install/install-desktop.mjs (on Windows: install\\install.ps1).",
   "open.in_browser": "Open in a browser: {url}",

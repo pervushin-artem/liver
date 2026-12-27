@@ -10,7 +10,11 @@
 //   console-core/supervisor.mjs), на Linux и macOS — `nohup … &` через sh (процесс отдаётся
 //   init, а не серверу);
 // - не пришла и тогда — ошибка: сервер не выходит и продолжает работать на прежней версии,
-//   страница показывает причину.
+//   страница показывает причину;
+// - запуск, засчитанный неудачным, не должен ожить позже: перед отказом — ещё одна проверка
+//   метки, потом помощник завершается и по своему pid, и по pid из метки (запоздавший мог её
+//   поставить). Сам помощник один за раз (замок в restart.mjs) и прежний сервер, который не
+//   вышел, не трогает — значит, сервер передумал (restart.mjs).
 // Ошибки запуска (spawn 'error') ловятся: без обработчика они роняли бы сам сервер.
 
 import { spawn } from "node:child_process";
@@ -32,9 +36,10 @@ export const restartReadyFile = (env = process.env) => join(consoleHome(env), "r
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function readyToken(file) {
-  try { return JSON.parse(readFileSync(file, "utf8")).token ?? null; } catch { return null; }
+function readMark(file) {
+  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
 }
+const readyToken = (file) => readMark(file)?.token ?? null;
 
 /** Ждать метку с этим токеном; true — пришла. */
 async function waitReady(file, token, timeoutMs) {
@@ -119,13 +124,18 @@ export async function launchRestartHelper({
       tried.push(`${method}: ${error.message}`);
       continue;
     }
-    if (await waitReady(file, token, readyTimeoutMs)) {
+    // Последняя проверка — сразу перед отказом: помощник мог успеть в последний миг.
+    if (await waitReady(file, token, readyTimeoutMs) || readyToken(file) === token) {
       rmSync(file, { force: true });
       return { method, pid };
     }
     tried.push(`${method}: no ready mark in ${Math.round(readyTimeoutMs / 1000)} s`);
-    // Запоздавший помощник не должен работать вторым рядом со следующим.
-    if (pid) { try { kill(pid); } catch { /* уже вышел */ } }
+    // Запоздавший помощник не должен работать вторым рядом со следующим: его pid — свой и из метки.
+    const late = readMark(file)?.pid;
+    for (const victim of new Set([pid, late].filter((n) => Number.isInteger(n) && n > 0 && n !== serverPid))) {
+      try { kill(victim); } catch { /* уже вышел */ }
+    }
+    rmSync(file, { force: true });
   }
   throw new TextError("server.restart_not_started", { details: tried.join("; ") });
 }

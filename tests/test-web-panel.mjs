@@ -63,7 +63,7 @@ async function withPanel(fn, { enrolled = false, ...panelOptions } = {}) {
       advance(ms) { now += ms; },
     };
   }
-  const { server, port } = await startServer({ env, port: 0, secret: SECRET, clock: () => now, ...panelOptions });
+  const { server, port } = await startServer({ env, port: 0, secret: SECRET, clock: () => now, stopMarkDir: join(root, "stop-marks"), ...panelOptions });
   try { await fn({ port, root, env, otp }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -722,7 +722,7 @@ test("статика: только файлы интерфейса, со стр�
 async function withPanelOptions(options, fn) {
   const root = mkdtempSync(join(tmpdir(), "ac-web-"));
   const env = { AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "channels"), USERPROFILE: root };
-  const { server, port } = await startServer({ env, port: 0, secret: SECRET, ...options });
+  const { server, port } = await startServer({ env, port: 0, secret: SECRET, stopMarkDir: join(root, "stop-marks"), ...options });
   try { await fn({ port, root, env }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -966,11 +966,13 @@ test("/api/health: метка запуска сервера — по ней ст
 test("остановить Liver: службе уходят «остановить всех» и «выключиться», потом сервер выходит", async () => {
   let exited = 0;
   const killed = [];
-  await withPanelOptions({ exitProcess: () => { exited++; }, killProcess: (pid) => killed.push(pid) }, async ({ port, env }) => {
+  await withPanelOptions({ exitProcess: () => { exited++; }, killProcess: (pid) => killed.push(pid) }, async ({ port, env, root }) => {
     const s = await login(port);
     assert.equal((await call(port, "POST", "/api/shutdown", { body: { agents: true }, headers: { Cookie: s.cookie } })).status, 403, "без CSRF не останавливает");
     // Без службы — сразу выход сервера.
     const idle = await s.send("POST", "/api/shutdown", { agents: false });
+    const { activeStopMark } = await import("../console-core/panel-stop-mark.mjs");
+    assert.equal(activeStopMark(port, { dir: join(root, "stop-marks") })?.reason, "stop", "остановлен нарочно — метка для программы Liver, и из вкладки браузера тоже");
     assert.equal(idle.json.stopped, true);
     assert.deepEqual(idle.json.steps, []);
     assert.equal(idle.json.launch.shortcut, null, "значка Liver у этого профиля нет — страница не обещает его");

@@ -33,7 +33,7 @@ import { engineIdOf } from "../console-core/engines.mjs";
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
 import { LIVER_MARKER, OUTSIDE_PROJECT, PROJECTS_LAYOUT, configPath, consoleHome, liverDataRoot, secretaryRoot } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
-import { restoreDecisions, startEverything, stopEverything } from "./move-to-liver.mjs";
+import { holdPanelStopped, restoreDecisions, startEverything, stopEverything } from "./move-to-liver.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS"];
 // Codex первым: работающий агент старой схемы (вне реестра) сохраняет имя, по нему одобрен доступ.
@@ -208,20 +208,24 @@ export function launchMove(command = "run", { env = process.env, spawnImpl = spa
 }
 
 /** Остановить всё, выполнить действие с данными, поднять всё, как было. */
-async function withStopped(action, { env = process.env, log }) {
+export async function withStopped(action, { env = process.env, log, stop = stopEverything, start = startEverything, hold = holdPanelStopped }) {
   const saved = { decisions: null, stoppedSecretaries: [] };
   const restore = () => restoreDecisions({ panel: consoleHome(env), secretary: secretaryRoot(env) }, saved.decisions, saved.stoppedSecretaries);
+  // Метка «остановлена нарочно» — до остановки и снимается до подъёма, при сбое тоже.
+  const release = await hold(env);
   let result;
   try {
-    await stopEverything(env, log, saved);
+    await stop(env, log, saved);
     result = action(restore);
   } catch (error) {
     log(`не удалось, всё осталось на прежних местах: ${error.message}`);
     try { restore(); } catch (e) { log(`решения службы не вернулись: ${e.message}`); }
-    await startEverything(log).catch((e) => log(`панель не поднялась: ${e.message}`));
+    release();
+    await start(log).catch((e) => log(`панель не поднялась: ${e.message}`));
     throw error;
   }
-  await startEverything(log);
+  release();
+  await start(log);
   return result;
 }
 

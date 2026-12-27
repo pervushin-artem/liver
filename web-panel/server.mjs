@@ -86,6 +86,7 @@ import { diskUsage } from "../console-core/disk-usage.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchRestartHelper } from "./restart-launch.mjs";
+import { writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -330,7 +331,7 @@ async function restartPanelProcess({ env = process.env } = {}) {
   setTimeout(() => process.exit(0), 300);
 }
 
-export function createPanel({ env = process.env, secret, port: expectedPort = null, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
+export function createPanel({ env = process.env, secret, port: expectedPort = null, stopMarkDir = undefined, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
   accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
   updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
   voice = { status: voiceStatus, install: installVoice, ensure: ensureVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial },
@@ -936,6 +937,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (!service) steps.push({ action: "agents", ok: false, message: tr("server.shutdown_no_service") });
     }
     terminals.close();
+    // Остановлен нарочно: программа Liver не поднимает сервер сама (console-core/panel-stop-mark.mjs),
+    // в том числе когда «Остановить» нажали во вкладке браузера.
+    try { if (boundPort) writeStopMark(boundPort, "stop", { dir: stopMarkDir }); } catch { /* без метки сторож поднимет сервер */ }
     exitProcess();
     return { stopped: true, agents: Boolean(agents), agentsStopped: Boolean(agents) && quit, steps, launch: launchHint({ browser }) };
   }

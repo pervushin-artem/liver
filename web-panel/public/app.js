@@ -929,7 +929,8 @@ function watchRestart(oldBoot) {
   }).then((result) => {
     restartWatch = null;
     if (result === "back") {
-      if (IN_LIVER_APP) relogin(); else location.reload();
+      // В программе — «перезапуск прошёл»: вход заново всегда, без защиты от частых входов.
+      if (IN_LIVER_APP) location.assign("/liver-restarted"); else location.reload();
       return;
     }
     showRestartFailed();
@@ -1241,9 +1242,6 @@ function showStopped({ agents, agentsStopped, steps, launch }) {
     launch?.command || launch?.file ? h("code", { class: "stop-path" }, launch.command ?? launch.file) : null,
     h("p", { class: "hint" }, t("stop.close_tab")))));
   document.title = t("stop.done_title");
-  // Сервер остановлен нарочно: программа Liver не поднимает его сама (desktop/server-watch.mjs).
-  // Переход перехватывает программа, страница остаётся.
-  if (IN_LIVER_APP) location.assign("/liver-stopped");
   // В программе Liver «Всё» закрывает и её саму: агентов больше нет, окну показывать нечего.
   // Переход на /liver-quit перехватывает программа (desktop/main.mjs); в браузере его нет.
   if (agents && !left && IN_LIVER_APP) setTimeout(() => location.assign("/liver-quit"), 1500);
@@ -2793,8 +2791,6 @@ function layoutCard(layout) {
     if (!confirm(t("disk.layout.confirm"))) return;
     go.disabled = true; go.textContent = t("disk.layout.running"); error.hidden = true;
     try { await api("POST", "/api/layout", {}); } catch (e) { error.textContent = e.message; error.hidden = false; go.disabled = false; go.textContent = t("disk.layout.go"); return; }
-    // Сервер остановится на время переезда нарочно: программа Liver не поднимает его сама.
-    if (IN_LIVER_APP) location.assign("/liver-stopped");
     const wait = setInterval(async () => {
       try {
         const now = await api("GET", "/api/layout");
