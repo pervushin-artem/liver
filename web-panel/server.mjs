@@ -624,6 +624,15 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     claudePrep.once("exit", (code) => done(code));
   }
 
+  // ffmpeg из установщика (console-core/runtime-parts.mjs): у поставленного до того, как он появился
+  // в установщике, его нет — доставляем при запуске; не скачалось — повтор через час.
+  let ffmpegRetry = null;
+  function startFfmpegEnsure() {
+    clearTimeout(ffmpegRetry);
+    import("../console-core/runtime-parts.mjs").then(({ ensureBundledFfmpeg }) => ensureBundledFfmpeg())
+      .catch(() => { ffmpegRetry = setTimeout(startFfmpegEnsure, CLAUDE_RETRY_MS); ffmpegRetry.unref?.(); });
+  }
+
   /** При запуске панели: поставить недостающее; не вышло — повторять, пока не встанет. */
   function startVoiceAuto() {
     clearTimeout(voiceRetry);
@@ -1511,6 +1520,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     startAutoUpdate: () => autoUpdater.start(),
     startVoiceAuto,
     startClaudePrepare,
+    startFfmpegEnsure,
     setPort(port) { boundPort = port; },
     issueCode() { const code = token(18); codes.set(code, Date.now() + CODE_TTL_MS); return code; },
   };
@@ -1536,6 +1546,7 @@ if (isMain(import.meta.url)) {
   panel.startAutoUpdate();
   panel.startVoiceAuto();
   panel.startClaudePrepare();
+  panel.startFfmpegEnsure();
   // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
   // консольную; здесь лишь поднимаем его, если он не запущен.
   try { ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }

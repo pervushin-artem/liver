@@ -340,7 +340,7 @@ test("части версии: таблица голоса берётся из �
   const git = async (args) => { seen.push(args.join(" ")); if (args[1] === "v2.0.0:console-core/voice-parts.json") return JSON.stringify(table); throw new Error("нет"); };
   const ensure = async ({ parts }) => ({ got: parts.version });
   assert.deepEqual(await defaultPrepareParts("v2.0.0", { git, ensure }), { got: "9.9.9" });
-  assert.deepEqual(seen, ["show v2.0.0:console-core/voice-parts.json"]);
+  assert.deepEqual(seen, ["show v2.0.0:tools/package-parts.json", "show v2.0.0:console-core/voice-parts.json"]);
   assert.deepEqual(await defaultPrepareParts("v1.0.0", { git, ensure }), { skipped: "no-table" });
 });
 
@@ -382,4 +382,17 @@ test("части версии: держит обновление только «
     await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, prepareParts: failWith("voice.error.download_failed") }),
       (e) => e.key === "update.parts_failed" && /не удалось скачать/.test(e.params.error) && !/voice\.error/.test(e.params.error));
   } finally { f.cleanup(); }
+});
+
+test("части версии: ffmpeg из таблицы установщика версии; не скачался — держит обновление", async () => {
+  const pkg = { ffmpeg: { base: "https://x/", "linux-x64": ["f.tar.xz", "a".repeat(64)] } };
+  const git = async (args) => {
+    if (args[1] === "v2.0.0:tools/package-parts.json") return JSON.stringify(pkg);
+    throw new Error("нет");
+  };
+  const got = [];
+  await defaultPrepareParts("v2.0.0", { git, ensure: async () => ({}), ensureFfmpeg: async ({ parts }) => { got.push(parts); return { installed: "x" }; } });
+  assert.deepEqual(got, [pkg], "таблица — из самой версии");
+  const offline = async () => { throw Object.assign(new Error("x"), { key: "runtime.error.download_failed", params: { error: "offline" } }); };
+  await assert.rejects(defaultPrepareParts("v2.0.0", { git, ensure: async () => ({}), ensureFfmpeg: offline }), (e) => e.key === "runtime.error.download_failed");
 });
