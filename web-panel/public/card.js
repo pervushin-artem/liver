@@ -316,7 +316,10 @@
     if (chat?.destroy) chat.destroy();
     chat = null;
     chatFor = "";
+    // Кнопки прежнего агента — прочь: иначе у агента без чатов они остались бы и сбросили чужой чат.
     chatActsSig = "";
+    chatActs.replaceChildren();
+    chatActs.hidden = true;
     panels.chat.replaceChildren();
   }
   function pauseChat() {
@@ -471,7 +474,7 @@
     activity = e.detail ?? null;
     if (visible && tab === "overview") { const row = rowOf(sel.agent); if (row) paintOverview(row); }
   });
-  window.addEventListener("resize", () => { if (sel.agent) { headSig = ""; paint(); } });
+  window.addEventListener("resize", () => { if (sel.agent) { headSig = ""; overviewSig = ""; paint(); } });
 
   window.LiverCard = { show, close, reopen, refresh, openChat, showWork, isOpen: () => visible };
 })();

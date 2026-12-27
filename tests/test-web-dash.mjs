@@ -668,3 +668,11 @@ test("«Кто отвечает»: варианты — вся таблица д
   assert.match(dash.engineSwitchProblem({ engine: "deepseek", localRisk: true }, { localNeedsConsent: true }), /Отметьте согласие/);
   assert.equal(dash.engineSwitchProblem({ engine: "deepseek", localRisk: true, cloudConsent: true }, { localNeedsConsent: true }), "");
 });
+
+test("карточка: смена агента убирает кнопки чата прежнего, смена ширины перерисовывает «Сейчас»", () => {
+  const card = readFileSync(new URL("../web-panel/public/card.js", import.meta.url), "utf8");
+  const stop = card.slice(card.indexOf("function stopChat()"), card.indexOf("function pauseChat()"));
+  assert.match(stop, /chatActs\.replaceChildren\(\);/);
+  assert.match(stop, /chatActs\.hidden = true;/);
+  assert.match(card, /addEventListener\("resize", \(\) => \{ if \(sel\.agent\) \{ headSig = ""; overviewSig = ""; paint\(\); \} \}\)/);
+});
