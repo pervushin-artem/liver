@@ -211,7 +211,7 @@ test("обзор, «Настройки» и страница агента с к�
   assert.match(pages[0].dock, /пока ничего не вывел/, "пустая консоль — не белое поле");
   assert.match(pages[1].text, /Настройки[\s\S]*Язык/);
   if (process.platform === "win32") assert.match(pages[1].text, /Где открывать агентов/);
-  assert.match(pages[1].dock, /выберите агента/, "на других страницах — без выбора");
+  assert.equal(pages[1].dock, "", "на других страницах ящика нет");
   assert.match(pages[2].text, /Художник/);
   assert.match(pages[2].dock, /Работа агента: Художник/, "на странице агента ящик — его");
 });

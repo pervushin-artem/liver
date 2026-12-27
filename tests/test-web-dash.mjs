@@ -299,8 +299,8 @@ test("ящик «Работа агента» не закрывает сообщ�
 test("ящик рисует подписи после загрузки словаря, а не ключами", () => {
   const terminals = read("web-panel/public/terminals.js");
   // Элементы ящика создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
-  const created = terminals.split("\n").filter((line) => /^\s*const (handle|bar|feedBox|body|note|foot) = h\(/.test(line));
-  assert.equal(created.length, 6);
+  const created = terminals.split("\n").filter((line) => /^\s*const (handle|bar|feedBox|body|foot) = h\(/.test(line));
+  assert.equal(created.length, 5);
   for (const line of created) assert.doesNotMatch(line, /\bt\(/, line.trim());
   assert.match(terminals, /function paintBar\(\) \{\s*if \(!ready\) return;/, "строка ящика — только со словарём");
   assert.match(terminals, /function paint\(\) \{\s*if \(!ready\) return;/);
@@ -540,12 +540,15 @@ test("карточка агента: вкладки с «Историей» у �
   assert.match(media("(min-width: 901px)"), /body\.sp-wide \.row:not\(\.hd\) > :not\(\.nm\)/, "«Шире» — одни имена");
   assert.match(media("(max-width: 900px)"), /\.agent-card \{ left: var\(--side-w\); width: auto;/, "≤900 px — поверх списка");
   assert.match(media("(max-width: 720px)"), /\.agent-card \{ top: 0; left: 0; z-index: 50; \}/, "телефон — лист во весь экран");
-  // Карточка кончается над ящиком и его строку не закрывает; «Весь экран» ящика её прячет.
+  // Карточка кончается над ящиком и его строку не закрывает; рядом с ней ящик не выше «Пониже».
   const card = cssRule(css, ".agent-card");
   assert.match(card, /bottom: var\(--term-dock, 0px\)/);
   assert.ok(Number(/z-index: (\d+)/.exec(card)[1]) < Number(/z-index:\s*(\d+)/.exec(cssRule(css, ".term-dock"))[1]), "строка ящика — поверх карточки");
-  assert.match(css, /body\.dock-full \.agent-card \{ display: none; \}/);
-  assert.match(read("web-panel/public/terminals.js"), /document\.body\.classList\.toggle\("dock-full", /);
+  const term = read("web-panel/public/terminals.js");
+  assert.doesNotMatch(css + term, /dock-full/, "«Весь экран» карточку не прячет: рядом с ней ящик не выше «Пониже»");
+  assert.match(term, /const capped = \(\) => !host && !phone\(\) && document\.body\.classList\.contains\("sp-open"\);/);
+  assert.match(term, /const heightPx = \(\) => \(capped\(\) \? Math\.min\(sizePx\(size\), sizePx\("low"\)\) : sizePx\(size\)\);/);
+  assert.match(term, /let size = localStorage\.getItem\(SIZE_KEY\) \|\| "low";/, "по умолчанию — «Пониже»");
 });
 
 test("телефон: последняя вкладка карточки — «Работа», ящик переезжает в неё, отдельной полосы на обзоре нет; на компьютере — как было", () => {
@@ -563,8 +566,10 @@ test("телефон: последняя вкладка карточки — «�
   assert.match(code, /window\.AgentDash\.cardTabs\(row\.registry, \{ phone \}\)/);
   assert.match(code, /work: h\("div", \{ class: "ac-panel ac-work", role: "tabpanel", id: "ac-p-work"/);
   const term = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
-  assert.match(term, /const phoneOverview = \(\) => window\.AgentDash\.cardLayout\(window\.innerWidth\)\.mode === "sheet" && routePathOf\(\) === "\/";/);
-  assert.match(term, /dock\.hidden = !\(hasAgents \|\| c\.special\) \|\| \(!host && !c\.special && phoneOverview\(\)\);/, "на обзоре телефона полосы нет");
+  assert.match(term, /const phone = \(\) => window\.AgentDash\.cardLayout\(window\.innerWidth\)\.mode === "sheet";/);
+  assert.match(term, /const phoneOverview = \(\) => phone\(\) && routePathOf\(\) === "\/";/);
+  assert.match(term, /const dockRoute = \(\) => \{ const path = routePathOf\(\); return path === "\/" \|\| path\.startsWith\("\/agent\/"\); \};/, "ящик — только на обзоре и странице агента");
+  assert.match(term, /dock\.hidden = !c\.special && \(!hasAgents \|\| !dockRoute\(\) \|\| \(!host && phone\(\)\)\);/, "на телефоне полосы нет ни на одной странице; консоль входа — везде");
   assert.match(term, /if \(host\) host\.append\(dock\); else spot\.after\(dock\);/, "один ящик переезжает, второй не создаётся");
   assert.match(term, /v === "console" && \(!host \|\| hostShown\)/, "скрытая «Работа» не тянет поток консоли");
   assert.match(term, /"--term-dock", dock\.hidden \|\| host \? "0px"/, "во вкладке ящик места внизу не занимает");
@@ -694,7 +699,7 @@ test("телефон: свёрнутая строка ящика отдаёт м
   const css = read("web-panel/public/style.css");
   const term = read("web-panel/public/terminals.js");
   assert.match(css, /\.term-dock\.collapsed \.term-title \.dim, \.term-dock\.collapsed \.term-pre, \.term-dock\.collapsed \.term-toggle-label \{ display: none; \}/);
-  assert.match(term, /"aria-label": t\(open \? "drawer\.collapse" : "drawer\.expand"\)/, "кнопка без слова всё равно названа для чтеца");
+  assert.match(term, /"aria-label": t\(opened \? "drawer\.collapse" : "drawer\.expand"\)/, "кнопка без слова всё равно названа для чтеца");
   assert.match(css, /\.pj-pills:has\(\.pj-att\) \.pj-pill:first-child \{ display: none; \}/);
 });
 

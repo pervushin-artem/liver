@@ -576,8 +576,7 @@
   "settings.service.title": "Фоновая служба",
   "terminal.blank": "Агент пока ничего не вывел в консоль.",
   "drawer.title": "Работа агента",
-  "drawer.pick": "выберите агента в списке",
-  "drawer.pick_long": "Выберите агента в списке: здесь будет видно, что он делает, и его консоль.",
+  "drawer.pick": "выберите агента в таблице",
   "drawer.waiting": {
     "one": "{count} ждёт вас",
     "few": "{count} ждут вас",
@@ -593,6 +592,7 @@
   "drawer.size_low": "Пониже",
   "drawer.size_half": "Половина",
   "drawer.size_full": "Весь экран",
+  "drawer.size_card": "Выше — когда карточка агента закрыта: ей нужно место",
   "drawer.collapse": "Свернуть",
   "drawer.expand": "Развернуть",
   "drawer.resize": "Изменить высоту «Работы агента»",

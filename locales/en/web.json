@@ -556,8 +556,7 @@
   "settings.service.title": "Background service",
   "terminal.blank": "The agent has not printed anything to the console yet.",
   "drawer.title": "Agent at work",
-  "drawer.pick": "select an agent in the list",
-  "drawer.pick_long": "Select an agent in the list: you will see here what it is doing, and its console.",
+  "drawer.pick": "select an agent in the table",
   "drawer.waiting": {
     "one": "{count} needs you",
     "other": "{count} need you"
@@ -571,6 +570,7 @@
   "drawer.size_low": "Lower",
   "drawer.size_half": "Half",
   "drawer.size_full": "Full screen",
+  "drawer.size_card": "Taller once the agent card is closed: it needs the room",
   "drawer.collapse": "Collapse",
   "drawer.expand": "Expand",
   "drawer.resize": "Resize “Agent at work”",
