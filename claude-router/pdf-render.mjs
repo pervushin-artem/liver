@@ -131,9 +131,11 @@ export async function renderPdf(html, outPdf, { browser, csp = PDF_CSP, printer 
  * PDF в папку, куда пишет и сам агент (outbox чата). Браузер печатает в свою временную папку,
  * а не в outbox: подложенная агентом ссылка на месте <имя>.pdf повела бы запись браузера в
  * чужой файл. В outbox PDF ложится новым файлом (флаг wx ссылку не проходит: появилась
- * снова — отказ, а не запись мимо). Возвращает путь PDF в dir.
+ * снова — отказ, а не запись мимо). Возвращает путь PDF в dir. Временная папка печати
+ * убирается с повторами и без ошибки наружу: на Windows её ещё держит выходящий браузер
+ * (EBUSY), а PDF к этому времени уже в dir — сбой уборки не делает готовый PDF неудачей.
  */
-export async function renderPdfInto(html, dir, name, { render = renderPdf, ...options } = {}) {
+export async function renderPdfInto(html, dir, name, { render = renderPdf, removeTemp = rmSync, ...options } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "chat-pdf-out-"));
   try {
     const bytes = readFileSync(await render(html, join(tmp, "out.pdf"), options));
@@ -143,6 +145,6 @@ export async function renderPdfInto(html, dir, name, { render = renderPdf, ...op
     writeFileSync(out, bytes, { flag: "wx" });
     return out;
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    try { removeTemp(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ещё занята браузером — уберёт система */ }
   }
 }

@@ -91,6 +91,8 @@
   "registry.service.stopped_all": "все агенты остановлены",
   "registry.service.stop_failed": "остановлены: {stopped}; не остановились: {names}",
   "registry.service.no_agent": "нет такого агента: {name}",
+  "registry.agent.bad_project": "{name}: в реестре негодный проект {project} — каталог агента не определить, и он не запускается (остальные агенты работают). Исправьте поле project этого агента в config.json.",
+  "registry.agent.no_state_dir": "{name}: каталог агента не определить ({error}) — он не запускается (остальные агенты работают).",
   "registry.service.no_chat": "нет такого чата: {chat}",
   "registry.service.chat_done": "команда передана чату {chat}",
   "registry.service.refreshed": "состояние обновлено",

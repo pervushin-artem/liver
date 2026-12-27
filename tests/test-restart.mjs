@@ -143,6 +143,37 @@ test("журнал: строка на шаг со временем и pid; бо�
   });
 });
 
+// server.log открыт, пока сервер работает (неделями): предел — и перед каждой записью, а
+// обработчик, падающий на каждом опросе, не заполняет журнал одной и той же строкой.
+test("журнал сервера: растёт — уходит в .1 и во время работы; та же строка за минуту — один раз", async () => {
+  await withHome(async ({ root }) => {
+    const file = join(root, "logs", "server.log");
+    let clock = 1_000_000;
+    const log = openRestartLog(file, { repeatMs: 60_000, now: () => clock });
+    log("GET /api/status", "Error: boom");
+    log("GET /api/status", "Error: boom");
+    clock += 59_000;
+    log("GET /api/status", "Error: boom");
+    log("GET /api/agents", "Error: boom");
+    log("GET /api/status", "Error: other");
+    let lines = readFileSync(file, "utf8").trim().split("\n");
+    assert.equal(lines.length, 3, lines.join("\n"));
+    clock += 1_000;
+    log("GET /api/status", "Error: boom");
+    lines = readFileSync(file, "utf8").trim().split("\n");
+    assert.equal(lines.filter((l) => l.endsWith("GET /api/status: Error: boom")).length, 2, "через минуту — снова");
+    // Тот же открытый журнал: перевалил за 256 КБ — следующая запись уходит в новый файл.
+    writeFileSync(file, "a".repeat(300 * 1024));
+    log("GET /api/x", "late");
+    assert.equal(readFileSync(`${file}.1`, "utf8").length, 300 * 1024);
+    assert.match(readFileSync(file, "utf8"), /^\S+ \[\d+\] GET \/api\/x: late\n$/);
+    // Без repeatMs (restart.log) повторы пишутся: шаги перезапуска считаются.
+    const steps = openRestartLog(join(root, "logs", "steps.log"));
+    steps("error: server start"); steps("error: server start");
+    assert.equal(readFileSync(join(root, "logs", "steps.log"), "utf8").trim().split("\n").length, 2);
+  });
+});
+
 test("настоящий restart.mjs: порт занят чужим — сервер не поднят, причина в restart.log каталога консоли", async () => {
   await withHome(async ({ env }) => {
     const foreign = createServer((_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{\"ok\":true}"); });

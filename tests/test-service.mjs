@@ -124,6 +124,25 @@ test("сам поднимается только тот, кого решено �
   assert.deepEqual(t.started, ["secretary:sec", "codex:cx"]);
 }));
 
+// Агент без каталога (негодный проект в реестре, listFleet → problem): служба его не трогает
+// и не падает, остальные работают, команды и таймер отвечают причиной.
+test("агент без каталога: «закрыт», команды — с причиной, остальных не задевает", () => withWorld(async (t) => {
+  const problem = { key: "registry.agent.bad_project", params: { name: "bad", project: JSON.stringify("../x") } };
+  t.fleet.push({ ...t.agent("claude", "bad"), stateDir: null, problem });
+  const service = t.make();
+  assert.deepEqual(await t.settle(service), { "codex:cx": "closed", "claude:chat": "closed", "secretary:sec": "starting", "claude:bad": "closed" });
+  const reason = panelTranslator(t.env)(problem.key, problem.params);
+  for (const action of ["start", "restart", "stop"]) {
+    const result = await t.command(service, action, "claude:bad");
+    assert.deepEqual([result.ok, result.message], [false, reason], action);
+  }
+  assert.equal((await t.command(service, "start", "codex:cx")).ok, true, "остальные работают");
+  assert.equal((await t.command(service, "stop-all")).ok, true, "общая остановка его не ждёт");
+  assert.ok(!t.started.includes("claude:bad"));
+  const row = readFleetStatus(t.env).agents.find((a) => a.key === "claude:bad");
+  assert.equal(row.state, "closed");
+}));
+
 test("служба перезапущена — агенты те же, второй копии нет; машина перезагружена — со сном спят, без сна поднимаются те же", () => withWorld(async (t) => {
   const first = t.make();
   await t.settle(first);

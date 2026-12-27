@@ -218,6 +218,14 @@ test("команда пульта: проверка до записи, файл 
 
 test("журнал: коротко, без токенов, по виду агента", () => {
   assert.equal(maskSecrets("токен 123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA и ключ sk-abcdefghijklmnopqrstu"), "токен ••• и ключ •••");
+  // Токен внутри адреса Bot API: перед цифрами «bot», границы слова нет. Токены выдуманы.
+  const fake = "123456789:FAKEfakeFAKEfakeFAKEfakeFAKEfake-_";
+  assert.equal(maskSecrets(`GET https://api.telegram.org/bot${fake}/sendMessage 429`), "GET https://api.telegram.org/bot•••/sendMessage 429");
+  assert.equal(maskSecrets(`https://api.telegram.org/file/bot${fake}/photos/file_1.jpg`), "https://api.telegram.org/file/bot•••/photos/file_1.jpg");
+  assert.equal(maskSecrets("Authorization: Bearer fake.TOKEN_value-0123456789abcdef"), "Authorization: Bearer •••");
+  assert.equal(maskSecrets("authorization: bearer FAKEfakeFAKEfake1234"), "authorization: bearer •••");
+  assert.equal(maskSecrets("Bearer short"), "Bearer short", "короткое слово после Bearer — не токен");
+  assert.equal(maskSecrets("порт 8080:80, версия 1.3001"), "порт 8080:80, версия 1.3001");
   const claude = claudeTranscriptEntries([
     JSON.stringify({ type: "user", timestamp: "t1", message: { content: '<channel source="telegram">Привет</channel>' } }),
     JSON.stringify({ type: "assistant", timestamp: "t2", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "секрет" } }, { type: "text", text: "x".repeat(500) }] } }),

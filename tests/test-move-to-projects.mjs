@@ -12,7 +12,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { rewritePaths, saveAgentChanges } from "../console-core/agent-place.mjs";
 import { loadConfig, removeAgent, saveConfig } from "../console-core/config.mjs";
 import { readProjection } from "../console-core/guard.mjs";
-import { claudeDenyRules } from "../console-core/isolation.mjs";
+import { claudeDenyRules, codexIsolationPlan, isolationParts } from "../console-core/isolation.mjs";
+import { listFleet } from "../console-core/service/fleet.mjs";
+import { translator } from "../console-core/i18n.mjs";
 import { agentStateDir, codexAgentStateDir, configPath, projectsRoot } from "../console-core/paths.mjs";
 import { privateRoots } from "../console-core/private-dirs.mjs";
 import { createAgent } from "../console-core/provision.mjs";
@@ -139,6 +141,55 @@ test("id проекта из реестра проверяется при чте
     assert.throws(() => codexAgentStateDir("coder", p.env, bad), (e) => Boolean(e.key), `${bad}: и названный явно`);
   }
   assert.equal(agentStateDir("bot-two", p.env), join(p.data, "projects", "two", "bot-two"), "годные проекты других агентов читаются как прежде");
+}));
+
+// Один агент с негодным проектом (config.json правили руками) — сломан только он: список службы,
+// изоляция других и страница панели работают, у него путей нет, а причина — простыми словами.
+test("негодный проект одного агента не роняет список: он — с причиной и без путей, остальные работают", () => withProfile({ layout: 2 }, async (p) => {
+  // Каталог агента с прежнего, годного проекта остался: его токен закрыт и дальше.
+  p.put("projects/one/bot/.env", "TELEGRAM_BOT_TOKEN=x");
+  const registry = JSON.parse(readFileSync(configPath(p.env), "utf8"));
+  registry.agents.find((a) => a.id === "bot").project = "../../x";
+  writeFileSync(configPath(p.env), JSON.stringify(registry));
+  const config = loadConfig(configPath(p.env));
+
+  const fleet = Object.fromEntries(listFleet({ env: p.env, consoles: () => true }).map((a) => [a.name, a]));
+  assert.deepEqual(Object.keys(fleet).sort(), ["bot", "bot-two", "coder"]);
+  assert.equal(fleet.bot.stateDir, null, "путей у сломанного нет");
+  assert.deepEqual(fleet.bot.problem, { key: "registry.agent.bad_project", params: { name: "bot", project: JSON.stringify("../../x") } });
+  assert.equal(fleet["bot-two"].stateDir, join(p.data, "projects", "two", "bot-two"));
+  assert.equal(fleet["bot-two"].problem, null);
+  for (const lang of ["ru", "en"]) {
+    const text = translator(lang)(fleet.bot.problem.key, fleet.bot.problem.params);
+    assert.match(text, /^bot: .*"\.\.\/\.\.\/x"/, lang);
+    assert.doesNotMatch(text, /registry\.agent/, lang);
+  }
+
+  // Сам он fail-closed: своего расчёта изоляции нет — лаунчер откажет.
+  assert.throws(() => isolationParts(config, "bot", { env: p.env }), (e) => String(e.key).startsWith("registry.id."));
+  // Другим его возможные каталоги закрыты: изолированному проекту two — как чужой агент,
+  // песочнице Codex — как каталог Claude с токеном.
+  const { deny } = claudeDenyRules(config, "bot-two", { env: p.env });
+  assert.ok(deny.some((r) => r.endsWith("/projects/one/bot/**)")), deny.join("\n"));
+  const plan = codexIsolationPlan(config, "coder", { env: p.env });
+  assert.ok(plan.denied.some((d) => d.toLowerCase() === join(p.data, "projects", "one", "bot").toLowerCase()), plan.denied.join("\n"));
+
+  // Страница панели: строка агента — с причиной, остальные — как обычно.
+  const secret = "s".repeat(43);
+  const { server, port } = await startServer({ env: p.env, port: 0, secret, startProjectsMove: () => {} });
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const { url } = await (await fetch(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } })).json();
+    const enter = await fetch(url, { redirect: "manual" });
+    const headers = { Cookie: enter.headers.get("set-cookie").split(";")[0], "X-CSRF-Token": enter.headers.get("location").split("#k=")[1], Origin: base };
+    const response = await fetch(`${base}/api/state`, { headers });
+    assert.equal(response.status, 200);
+    const agents = Object.fromEntries((await response.json()).agents.map((a) => [a.id, a]));
+    assert.match(agents.bot.problem, /^bot: /);
+    assert.equal(agents.bot.stateDir, null);
+    assert.equal(agents["bot-two"].stateDir, join(p.data, "projects", "two", "bot-two"));
+    assert.equal(agents["bot-two"].problem, undefined);
+  } finally { server.close(); server.closeAllConnections?.(); }
 }));
 
 test("пути: удвоенные, прямые черты; похожее имя не задето", () => {

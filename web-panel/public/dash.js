@@ -30,6 +30,9 @@
   function registryWarnings(agent) {
     const warnings = [];
     if (!agent) return warnings;
+    // Каталог агента не определить (негодный проект в реестре): причина сервера — одна, она и
+    // объясняет остальное (бот, доступ не прочитать).
+    if (agent.problem) return [agent.problem];
     if (!agent.tokenSet) warnings.push(tr("dash.warn.no_token"));
     if (agent.access && !agent.access.ok) warnings.push(tr("dash.warn.access_unreadable"));
     // Зовём только по рискам: пояснения к осознанным режимам (группа по белому списку и т. п.) живут на странице агента.
@@ -67,7 +70,7 @@
       else if (caps(row.registry?.engine)?.authFailureKind === "bridge-state" && row.registry.bridge?.isolation && !row.registry.bridge.isolation.ok) fix = { action: row.entry?.pid ? "restart" : "start" };
       else fix = { page: "agent", label: tr("dash.open") };
       // Нет токена — кнопка ведёт прямо к карточке бота на странице агента.
-      if (fix.page && row.registry && !row.registry.tokenSet) fix = { ...fix, focus: "agent-token", ...(state ? {} : { label: tr("dash.connect_bot") }) };
+      if (fix.page && row.registry && !row.registry.tokenSet && !row.registry.problem) fix = { ...fix, focus: "agent-token", ...(state ? {} : { label: tr("dash.connect_bot") }) };
       items.push({
         key: row.key, name: row.name, project: row.projectName ?? "", tag: state ? row.entry.label || state.label : "",
         // Лимит подписки — своей строкой с ответом «когда» (сервер, console-core/usage-limit.mjs).

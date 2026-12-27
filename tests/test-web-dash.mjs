@@ -141,6 +141,13 @@ test("предупреждения реестра — полным списко�
   assert.deepEqual([...dash.registryWarnings({ ...healthyRegistry(), access: { ok: false } })], ["доступ не читается"]);
   // Группа по белому списку — режим работы, а не ошибка: пояснения есть, рисков нет — не зовём.
   assert.deepEqual([...dash.registryWarnings({ ...healthyRegistry(), access: { ok: true, warnings: ["a", "b", "c"], risks: [] } })], []);
+  // Каталог агента не определить (негодный проект в реестре): одна причина сервера, без «бота»
+  // и «доступа» — и кнопка ведёт на страницу агента, а не к карточке токена.
+  const broken = { ...healthyRegistry(), tokenSet: false, access: { ok: false, error: "x" }, problem: "bot: негодный проект" };
+  assert.deepEqual([...dash.registryWarnings(broken)], ["bot: негодный проект"]);
+  const [item] = dash.attentionItems([{ key: "claude:bot", name: "bot", entry: { state: "closed", label: "закрыт" }, registry: broken }], AGENT_STATES);
+  assert.equal(item.hint, "bot: негодный проект");
+  assert.equal(item.fix.focus, undefined);
 });
 
 test("лимит подписки: в «Требуют внимания» — строка сервера со сроком, кнопка ведёт на страницу агента", () => {

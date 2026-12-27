@@ -94,6 +94,15 @@ test("PDF в outbox: браузер печатает в свою папку, п�
   await assert.rejects(renderPdfInto("z", outbox, "net", { render: async (_h, o) => { printedTo = o; throw new Error("сбой"); } }), /сбой/);
   assert.equal(existsSync(join(outbox, "net.pdf")), false);
   assert.equal(existsSync(join(printedTo, "..")), false);
+  // Временную папку ещё держит браузер (Windows, EBUSY): PDF уже в outbox — это успех, а
+  // уборка — с повторами, как у профиля браузера.
+  let removed = null;
+  const busy = (path, opts) => { removed = { path, opts }; throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" }); };
+  assert.equal(await renderPdfInto("w", outbox, "zanyato", { render, removeTemp: busy }), join(outbox, "zanyato.pdf"));
+  assert.equal(readFileSync(join(outbox, "zanyato.pdf"), "utf8"), "%PDF-w");
+  assert.equal(removed.path, join(printedTo, ".."));
+  assert.ok(removed.opts.maxRetries > 0 && removed.opts.recursive, "с повторами");
+  rmSync(removed.path, { recursive: true, force: true });
   assert.match(readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8"), /renderPdfInto\(snap\.bytes, store\.paths\(key\)\.outbox, base,/, "make_pdf роутера печатает через renderPdfInto");
 }));
 

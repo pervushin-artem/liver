@@ -201,7 +201,10 @@ jobs:
         shell: pwsh
         run: node --test --test-timeout=600000 tests/*.mjs
       # Каждый набор — отдельным заданием с пределом 10 минут и закрытым stdin ($null |):
-      # зависший (ждёт Enter, висит на процессе) не съедает всё задание.
+      # зависший (ждёт Enter, висит на процессе) не съедает всё задание. stderr набора
+      # (2>&1) — строками: в shell: powershell GitHub ставит $ErrorActionPreference='stop',
+      # и записи NativeCommandError из задания Receive-Job бросил бы как ошибку — первый
+      # набор, написавший в stderr, оборвал бы шаг, следующие не пошли бы.
       - name: PowerShell tests
         shell: powershell
         run: |
@@ -209,15 +212,16 @@ jobs:
           Get-ChildItem tests\Test-*.ps1 | ForEach-Object {
             $job = Start-Job -ArgumentList $_.FullName -ScriptBlock {
               param($file)
-              $null | powershell -NoProfile -ExecutionPolicy Bypass -File $file
+              $ErrorActionPreference = 'Continue'
+              $null | powershell -NoProfile -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" }
               "exit:$LASTEXITCODE"
             }
             if (Wait-Job $job -Timeout 600) {
-              $out = @(Receive-Job $job)
+              $out = @(Receive-Job $job -ErrorAction Continue)
               $out | Where-Object { $_ -notlike 'exit:*' }
               if (($out | Where-Object { $_ -like 'exit:*' } | Select-Object -Last 1) -ne 'exit:0') { $red += $_.Name }
             } else {
-              Receive-Job $job
+              Receive-Job $job -ErrorAction Continue
               Write-Host "TIMEOUT (600 s): $($_.Name)"
               $red += $_.Name
             }

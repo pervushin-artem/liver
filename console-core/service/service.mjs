@@ -337,8 +337,12 @@ export function createService({
 
   // --- команды --------------------------------------------------------------------------
   const answer = (ok, key, params) => ({ ok, message: panelTranslator(env)(key, params) });
+  // Каталог агента не определить (негодный проект в реестре): ответ — причиной, путей нет.
+  const brokenAnswer = (agent) => (agent?.problem ? answer(false, agent.problem.key, agent.problem.params) : null);
   async function start(agent) {
     const name = agent.key;
+    const broken = brokenAnswer(agent);
+    if (broken) return broken;
     if (agent.unsupported) return answer(false, "registry.service.shared_mode", { name });
     if (!agent.enabled) return answer(false, "registry.service.disabled", { name });
     if (!tokenReady(agent)) return answer(false, "registry.service.no_token", { name });
@@ -395,7 +399,9 @@ export function createService({
 
   async function execute(command) {
     const { action, target, value } = validateCommand(command);
-    const agents = fleet();
+    const listed = fleet();
+    // Агент без каталога (problem) в общих командах не участвует: путей у него нет.
+    const agents = listed.filter((a) => !a.problem);
     if (action === "refresh") return answer(true, "registry.service.refreshed");
     if (action === "sleep") {
       const decisions = readDecisions();
@@ -441,6 +447,8 @@ export function createService({
       return { ...done, message: done.message + sleepTail() };
     }
     const agent = agents.find((a) => a.key === target);
+    const broken = brokenAnswer(listed.find((a) => a.key === target));
+    if (broken) return broken;
     if (PANEL_ACTIONS.find((a) => a.id === action).scope !== "fleet" && !agent) return answer(false, "registry.service.no_agent", { name: target });
     if (CHAT_ACTIONS[action]) return chatControl(agent, value, CHAT_ACTIONS[action]);
     if (action === "start") return exclusive(agent, () => start(agent));
@@ -530,11 +538,13 @@ export function createService({
 
   function supervise() {
     const agents = fleet();
-    if (!booted) bootstrap(agents);
+    if (!booted) bootstrap(agents.filter((a) => !a.problem));
     const { wanted: keys, sleeping, sleepEnabled } = readDecisions();
     let launches = 0;
     return agents.map((agent) => {
       const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: null };
+      // Без каталога: не запущен и не запустится; причина — в ответе на команду.
+      if (agent.problem) return Object.assign(row, { state: "closed" });
       try {
         row.pid = pidOf(agent);
         if (row.pid) {
@@ -636,6 +646,8 @@ export function createService({
   function raiseForWork(agent) {
     return exclusive(agent, async () => {
       if (quitting) return null;
+      const broken = brokenAnswer(agent);
+      if (broken) return broken;
       const decisions = readDecisions();
       if (pidOf(agent) || (isWanted(agent, decisions.wanted) && !decisions.sleeping.has(agent.key))) return answer(true, "registry.service.starting", { name: agent.key });
       if (blocked(agent)) return answer(false, "registry.service.access_blocked", { name: agent.key });
@@ -646,7 +658,11 @@ export function createService({
   /** Просьба планировщика поднять агента. Снимается в конце: упавшая служба её повторит. */
   async function raiseForTimer(id) {
     const agent = fleet().find((a) => a.key === `claude:${id}` || a.key === `codex:${id}`);
-    if (agent && timers.waiting(id, env, agent) && !pidOf(agent)) {
+    const broken = brokenAnswer(agent);
+    if (broken) {
+      timers.fail(id, broken.message, env);
+      log(`${agent.key}: таймер не поднял: ${broken.message}`);
+    } else if (agent && timers.waiting(id, env, agent) && !pidOf(agent)) {
       const result = await raiseForWork(agent);
       if (!result) return; // служба останавливается — просьба остаётся следующей
       if (!result.ok) {
@@ -767,8 +783,10 @@ export function createService({
     const commands = takeCommands();
     if (now() - publishedAt >= PUBLISH_MS || commands.length) {
       publishedAt = now();
-      const rows = supervise();
-      publish(rows);
+      const all = supervise();
+      publish(all);
+      // Дальше — по агентам с каталогом: таймерам и расписанию у «сломанного» читать нечего.
+      const rows = all.filter((row) => !row.agent.problem);
       const asleep = rows.filter((row) => ENGINES.includes(row.agent.kind) && ["sleeping", "sleep-probe-failed"].includes(row.state));
       try { timers.reportSleeping(asleep.map((row) => row.agent.name), env, now()); } catch (error) { log(`список спящих для таймеров: ${error.message}`); }
       syncTimers();

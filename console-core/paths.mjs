@@ -212,6 +212,22 @@ export function stateDirOf(agent, env = process.env) {
   return stateDir(engineIdOf(agent), agent.id, env, agent.project);
 }
 
+/**
+ * Каталог состояния или причина, почему его нет: { stateDir, problem }. Для списков всех
+ * агентов (служба, веб-панель): один агент с негодным проектом, вписанным руками, не роняет
+ * список — у него stateDir: null (путей нет, запускать нечего), problem — ключ словаря.
+ */
+export function stateDirOrProblem(agent, env = process.env) {
+  try {
+    return { stateDir: stateDirOf(agent, env), problem: null };
+  } catch (error) {
+    const name = String(agent?.id ?? "");
+    return { stateDir: null, problem: String(error?.key ?? "").startsWith("registry.id.")
+      ? { key: "registry.agent.bad_project", params: { name, project: JSON.stringify(agent?.project ?? "") } }
+      : { key: "registry.agent.no_state_dir", params: { name, error: String(error?.message ?? error) } } };
+  }
+}
+
 /** Домашняя папка самого Codex (config.toml, models_cache.json). */
 export function codexHome(env = process.env) {
   const override = String(env.CODEX_HOME ?? "").trim();

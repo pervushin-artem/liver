@@ -87,6 +87,8 @@
   "registry.service.stopped_all": "all agents stopped",
   "registry.service.stop_failed": "stopped: {stopped}; not stopped: {names}",
   "registry.service.no_agent": "no such agent: {name}",
+  "registry.agent.bad_project": "{name}: the registry has an invalid project {project}, so the agent's folder cannot be determined and it does not start (the other agents keep working). Fix this agent's project field in config.json.",
+  "registry.agent.no_state_dir": "{name}: the agent's folder cannot be determined ({error}), so it does not start (the other agents keep working).",
   "registry.service.no_chat": "no such chat: {chat}",
   "registry.service.chat_done": "command sent to chat {chat}",
   "registry.service.refreshed": "status refreshed",

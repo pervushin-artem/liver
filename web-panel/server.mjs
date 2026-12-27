@@ -39,7 +39,7 @@ import {
   CLAUDE_MODELS, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, ENGINES, ISOLATION_MODES, accessRisks, accessWarnings,
   addProject, checkAccessForEngine, codexModels, configPath, createAgent, emptyConfig, formatUsage, hasBotToken,
   hasCodexToken, idFromName, idProblem, loadConfig, promptTemplate, readAccess, readPrompt, readUsage, removeAgent, leftoverDir, saveAgentChanges, saveConfig, liverDataRoot, projectsRoot,
-  setAgentModel, stateDirOf, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
+  setAgentModel, stateDirOf, stateDirOrProblem, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
 import { createAccounts } from "../console-core/accounts.mjs";
@@ -419,8 +419,10 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   if (!secret) throw new Error("panel secret is required");
   // Сбои обработчиков — в server.log каталога консоли (открывается при первом сбое): stdout и
   // stderr сервера никуда не ведут (open.mjs). Токены и ключи в тексте ошибки — замаскированы.
+  // Журнал ограничен и во время работы (больше 256 КБ — в server.log.1), а та же ошибка того
+  // же обработчика в пределах минуты не пишется снова: опрос страницы повторяет запрос.
   let serverLog = null;
-  const failed = (where, text) => (logError ?? (serverLog ??= openRestartLog(join(consoleHome(env), "server.log"))))(where, maskSecrets(text));
+  const failed = (where, text) => (logError ?? (serverLog ??= openRestartLog(join(consoleHome(env), "server.log"), { repeatMs: 60_000 })))(where, maskSecrets(text));
   // Страница и все словари — той же версии, что и этот сервер (build-stamp.mjs).
   const assets = readAssets(publicDir);
   for (const { id } of availableLanguages()) loadMessages(id);
@@ -472,11 +474,23 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     // Агент незнакомого движка (реестр более новой версии) не показывается: этой версии нечем
     // им управлять, а его каталог и доступ она не знает. Его действия отвергает findAgent.
     const agents = config.agents.filter((agent) => isEngine(agent.engine)).map((agent) => {
-      const stateDir = stateDirOf(agent, env);
+      const { stateDir, problem } = stateDirOrProblem(agent, env);
       const caps = engineOf(agent.engine);
       const codex = caps.harness === "codex";
       const own = allTimers.filter((t) => t.agent === agent.id);
       const active = own.filter((t) => t.enabled && !timerEnded(t)).sort((a, b) => String(a.nextFireAt).localeCompare(String(b.nextFireAt)));
+      const timers = { total: own.length, active: active.length, next: active[0]?.nextFireAt ?? null,
+        failed: own.filter((t) => t.lastResult?.status === "failed").length };
+      // Каталог не определить (негодный проект в реестре): строка этого агента — с причиной
+      // (problem, «Требуют внимания»), файлов его не читаем; остальные агенты — как обычно.
+      if (problem) {
+        const text = panelTranslator(env)(problem.key, problem.params);
+        return {
+          key: `${agent.engine}:${agent.id}`, id: agent.id, engine: agent.engine, project: agent.project, purpose: agent.purpose, role: agent.role,
+          defaultModel: agent.defaultModel, model: agent.defaultModel, enabled: agent.enabled,
+          tokenSet: false, alive: false, stateDir: null, access: { ok: false, error: text, guard: null }, problem: text, timers,
+        };
+      }
       return {
         key: `${agent.engine}:${agent.id}`, id: agent.id, engine: agent.engine, project: agent.project, purpose: agent.purpose, role: agent.role,
         // Модель на ходу (model.txt) — у движка, который её так меняет; иначе — из реестра.
@@ -491,8 +505,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
           approvalPolicy: agent.approvalPolicy, allowNoIsolation: agent.allowNoIsolation,
           bridge: codexBridgeState(stateDir, panelTranslator(env)),
         } : { browser: agent.browser === true }),
-        timers: { total: own.length, active: active.length, next: active[0]?.nextFireAt ?? null,
-          failed: own.filter((t) => t.lastResult?.status === "failed").length },
+        timers,
       };
     });
     const usage = readUsage(env);

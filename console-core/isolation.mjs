@@ -19,7 +19,8 @@ import { PROJECT_READONLY_DIRS } from "../codex-bridge/sandbox-profile.mjs";
 import { engineOf, isEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
-import { agentRoots, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf } from "./paths.mjs";
+import { idIssue } from "./id-rules.mjs";
+import { agentRoots, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf, stateDirOrProblem } from "./paths.mjs";
 import { claudeDenyPath, isPathWithin, pathKey } from "./platform/paths.mjs";
 
 /** Настоящий путь; несуществующий хвост — как есть. Не узнать — null. */
@@ -31,6 +32,25 @@ export function realPathOf(path) {
       tail.unshift(basename(current));
     }
   }
+}
+
+/**
+ * Каталоги состояния ДРУГОГО агента — чтобы закрыть их. Обычно один. Проект агента в реестре
+ * негоден (вписан руками) — каталог не вычислить: закрываются все места, где он может лежать
+ * (каталог с его id в каждом корне агентов), а не падает изоляция всех остальных. Сам такой
+ * агент не запускается: его собственный расчёт (stateDirOf) по-прежнему бросает.
+ */
+function otherStateDirs(agent, env) {
+  const { stateDir, problem } = stateDirOrProblem(agent, env);
+  if (!problem) return [stateDir];
+  if (idIssue(agent.id)) return [];
+  const found = [];
+  for (const { root, depth } of agentRoots(env)) {
+    if (!existsSync(root)) continue;
+    const parents = depth === 1 ? [root] : readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(root, e.name));
+    for (const parent of parents) if (existsSync(join(parent, agent.id))) found.push(join(parent, agent.id));
+  }
+  return found;
 }
 
 /** Проект, чьей папке принадлежит путь (самый глубокий); пусто — ничей. */
@@ -112,7 +132,7 @@ export function isolationParts(config, agentId, { env = process.env, realPath = 
   // Агент движка, которого эта версия не знает (реестр от более новой панели), здесь не
   // запускается и где держит состояние — неизвестно: его пропускаем, а не роняем изоляцию всех.
   for (const other of config.agents.filter((a) => isEngine(a.engine) && a.project !== agent.project && closed(a.project))) {
-    add(stateDirOf(other, env), `state-${engineOf(other.engine).harness}`); // каталог local устроен как у Codex
+    for (const dir of otherStateDirs(other, env)) add(dir, `state-${engineOf(other.engine).harness}`); // каталог local устроен как у Codex
     add(dirname(resolveFromHome(other.promptFile || `agents/${other.id}/prompt.md`, env)), "prompt");
   }
   // Агенты вне реестра закрыты, если их проект закрыт (ничей — когда изолирован свой) —
@@ -259,7 +279,7 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
   // там открытым текстом) закрыты и в своём проекте, и при одном проекте. Ни одной
   // песочнице Codex они не нужны, так что общий запрет Windows никому не мешает.
   for (const path of [
-    ...config.agents.filter((a) => isEngine(a.engine) && engineOf(a.engine).tokenStore === "env-file").map((a) => stateDirOf(a, env)),
+    ...config.agents.filter((a) => isEngine(a.engine) && engineOf(a.engine).tokenStore === "env-file").flatMap((a) => otherStateDirs(a, env)),
     ...unregisteredAgentDirs(config, env).filter((o) => o.kind === "outside-secretary").map((o) => o.dir),
   ]) {
     const covered = denied.some((d) => isPathWithin(path, d)) || parts.own.some((mine) => isPathWithin(mine, path));

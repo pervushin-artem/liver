@@ -77,6 +77,13 @@ test("CI: кэш npm и Electron, предел времени у тестов No
   assert.ok(job("test").indexOf("actions/cache@") < job("test").indexOf("node node_modules/electron/install.js"), "кэш — до загрузки Electron");
   assert.match(job("test"), /node --test --test-timeout=\d+ tests\/\*\.mjs/);
   assert.match(job("test"), /Start-Job -ArgumentList \$_\.FullName[\s\S]*\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file[\s\S]*Wait-Job \$job -Timeout \d+/);
+  // В shell: powershell у GitHub $ErrorActionPreference='stop': stderr набора без 2>&1
+  // приходит из задания записями NativeCommandError, Receive-Job бросает их, и первый
+  // набор, написавший в stderr, обрывает шаг — следующие не идут.
+  assert.match(job("test"), /\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file 2>&1 \| ForEach-Object \{ "\$_" \}\n\s+"exit:\$LASTEXITCODE"/);
+  const receives = job("test").match(/Receive-Job \$job[^\n)]*/g) ?? [];
+  assert.ok(receives.length >= 2, "оба Receive-Job: готовое задание и по пределу времени");
+  for (const r of receives) assert.match(r, /-ErrorAction Continue/, r);
 });
 
 // Плагин и bun для тестов правок плагина — одна находка (tests/helpers/plugin.mjs), и задание

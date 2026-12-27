@@ -14,7 +14,7 @@ import { stripBom } from "../fsutil.mjs";
 import { accessStatus } from "../guard.mjs";
 import { pathOwnerProject } from "../isolation.mjs";
 import { isolationLaunchPlan } from "../launch-plan.mjs";
-import { configPath, secretaryRoot, stateDirOf } from "../paths.mjs";
+import { configPath, secretaryRoot, stateDirOrProblem } from "../paths.mjs";
 import { createConsoles } from "../platform/consoles.mjs";
 import { readInbox } from "../timers.mjs";
 import { limitActive, limitUntil } from "../usage-limit.mjs";
@@ -43,8 +43,9 @@ function readJson(file) {
 }
 
 /**
- * Все агенты: {key, kind, name, role, model, project, enabled, stateDir, script, arg, checks,
- * scripts, shared, unsupported}. scripts — чьи процессы считать своими. shared — Claude в общем режиме: живёт в консоли tmux
+ * Все агенты: {key, kind, name, role, model, project, enabled, stateDir, problem, script, arg, checks,
+ * scripts, shared, unsupported}. problem — {key, params}, если каталог агента не определить
+ * (stateDir тогда null): такого служба не запускает и не опрашивает. scripts — чьи процессы считать своими. shared — Claude в общем режиме: живёт в консоли tmux
  * (launch-claude-shared.mjs); unsupported — запустить нечем: нет tmux.
  */
 export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
@@ -58,9 +59,12 @@ export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
     // Общий режим — одна сессия в консоли tmux: у ведущего Claude без «сессии на чат».
     const shared = caps.harness === "claude" && !perChatAgent(agent);
     const guard = guardKindsOf(agent);
+    // Каталог не определить (негодный проект в реестре) — только этот агент «сломан»: путей
+    // у него нет, служба его не трогает, а команды отвечают причиной (problem).
+    const { stateDir, problem } = stateDirOrProblem(agent, env);
     return {
       key: `${kind}:${agent.id}`, kind, name: agent.id, role: agent.role || agent.purpose, model: agent.defaultModel,
-      project: agent.project || null, enabled: agent.enabled, stateDir: stateDirOf(agent, env), script: SCRIPTS[shared ? "shared" : caps.harness], arg: agent.id,
+      project: agent.project || null, enabled: agent.enabled, stateDir, problem, script: SCRIPTS[shared ? "shared" : caps.harness], arg: agent.id,
       checks: guard.map((name) => ({ kind: name, id: agent.id })), shared,
       // «Сессия на чат» у движка под мостом Codex: состояние — из status.json моста (activityOf).
       perChat: caps.harness === "codex" && perChatAgent(agent),
@@ -80,7 +84,7 @@ export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
       // Режим виден в таблице: спутать «черновики» с «отвечает сам от вашего имени» — самая
       // дорогая ошибка чтения этой строки (панель Windows показывает его в колонке модели).
       autoReply: settings.draftMode === false,
-      project, enabled: true, stateDir, script: SCRIPTS.secretary, arg: stateDir,
+      project, enabled: true, stateDir, problem: null, script: SCRIPTS.secretary, arg: stateDir,
       checks: [{ kind: "secretary", id: entry.name, dir: stateDir }], scripts: [SCRIPTS.secretary], shared: false, unsupported: false,
     });
   }

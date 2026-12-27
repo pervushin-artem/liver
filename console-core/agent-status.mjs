@@ -187,7 +187,11 @@ export async function waitForCommandResult(env, id, { timeoutMs = 2500, stepMs =
 const MAX_TAIL_BYTES = 256 * 1024;
 const MAX_TEXT = 240;
 const SECRET_PATTERNS = [
-  /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g,             // токен Telegram-бота
+  // Токен Telegram-бота — и внутри адреса Bot API (…/bot123:AA…/sendMessage, …/file/bot…):
+  // перед цифрами там буква, границы слова нет. Хвост не ограничен границей: токен,
+  // кончающийся на «-», иначе маскировался бы без последних знаков.
+  /(?<![0-9])\d{6,12}:[A-Za-z0-9_-]{30,}/g,
+  /(?<=\bBearer\s+)[A-Za-z0-9._~+\/=-]{16,}/gi,    // заголовок Authorization: Bearer …
   /\b(sk|rk|pk)-[A-Za-z0-9_-]{16,}\b/g,           // ключи API
   /\b(gh[pousr]_[A-Za-z0-9]{20,})\b/g,            // токены GitHub
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT
