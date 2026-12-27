@@ -43,8 +43,9 @@ kept apart in both directions, within the limits described honestly in
 [docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md). The panel folder and bot tokens
 are always closed to agents; access lists are read-only to them.
 
-The control panel is the **Liver app**: the web panel in its own window (the server listens
-on `127.0.0.1` only). A background service starts agents, puts idle ones to sleep, and wakes
+The control panel is the **Liver app**: the web panel in its own window on the computer
+where the agents run (the server listens on `127.0.0.1` only, so other devices cannot open
+it). From your phone you work with the agents through Telegram. A background service starts agents, puts idle ones to sleep, and wakes
 them on a new message or timer: on Windows the hidden supervisor `panel/launch-all.ps1
 -Headless`, on Linux and macOS `console-core/service/service.mjs`.
 
