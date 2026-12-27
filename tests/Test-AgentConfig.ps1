@@ -80,6 +80,22 @@ $claudeBots = @(
     try { & (Join-Path $repoRoot 'install\migrate-legacy-launchers.ps1') -LegacyRepo $legacy -OutHome $migrated | Out-Null } catch { $refused = $true }
     Assert-True 'существующий реестр без -Force не перезаписывается' $refused
 
+    # Источник — коммит истории git: файлы достаются байт в байт (BOM и кириллица целы), без
+    # строки для cmd из имён файлов истории.
+    $history = Join-Path $root 'history-repo'
+    New-Item -ItemType Directory -Force -Path $history | Out-Null
+    Copy-Item -LiteralPath (Join-Path $legacy 'panel') -Destination $history -Recurse
+    Copy-Item -LiteralPath (Join-Path $legacy 'agents') -Destination $history -Recurse
+    $null = & git -C $history init -q 2>&1
+    $null = & git -C $history add -A 2>&1
+    $null = & git -C $history -c user.name=test -c user.email=test@example.invalid -c core.autocrlf=false commit -q -m legacy 2>&1
+    $fromGit = Join-Path $root 'migrated-git'
+    & (Join-Path $repoRoot 'install\migrate-legacy-launchers.ps1') -GitRef HEAD -Repo $history -OutHome $fromGit -ProjectId 'demo' | Out-Null
+    $env:AGENT_CONSOLE_HOME = $fromGit
+    $gitConfig = Read-AgentConsoleConfig
+    Assert-Equal 'переезд из истории git: агент и рабочая папка' "$($gitConfig.Agents[0].Id)|$($gitConfig.Projects[0].WorkDir)" "demo-mail|$sampleWork"
+    Assert-Equal 'переезд из истории git: роль дословно' ([IO.File]::ReadAllText((Join-Path $fromGit 'agents\demo-mail\prompt.md'), $utf8)) ("Роль: «почта». Читай runbooks/X.md; отвечай через reply.`n")
+
     Write-Host 'Изоляция проектов:' -ForegroundColor Cyan
     $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
     $workA = Join-Path $root 'work\alpha'; $workB = Join-Path $root 'work\home'

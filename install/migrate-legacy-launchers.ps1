@@ -35,6 +35,23 @@ if ((Test-Path -LiteralPath $configFile) -and -not $Force) {
     throw "Реестр уже есть: $configFile. Перезаписывать живой реестр молча нельзя — добавьте -Force, если это намеренно."
 }
 
+# `git show <объект>` в файл байт в байт. Аргументы — по правилам CommandLineToArgvW (каждый в
+# кавычках, «\» перед кавычкой удваивается): данные не становятся флагами и не делятся.
+function Save-GitShowBytes([string]$Repository, [string]$Object, [string]$Target) {
+    $quote = { param([string]$v) '"' + [regex]::Replace([regex]::Replace($v, '(\\*)"', { param($m) ($m.Groups[1].Value * 2) + '\"' }), '(\\+)$', { param($m) $m.Groups[1].Value * 2 }) + '"' }
+    $startInfo = New-Object Diagnostics.ProcessStartInfo
+    $startInfo.FileName = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $startInfo.Arguments = (@('-C', $Repository, 'show', $Object) | ForEach-Object { & $quote $_ }) -join ' '
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($startInfo)
+    $stream = [IO.File]::Create($Target)
+    try { $process.StandardOutput.BaseStream.CopyTo($stream) } finally { $stream.Dispose() }
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "git show $Object не удался (код $($process.ExitCode))" }
+}
+
 $scratch = $null
 try {
     if ($GitRef) {
@@ -47,9 +64,9 @@ try {
             if ($file -ne 'panel/launch-all.ps1' -and $file -notmatch '^agents/claude/[^/]+/launch\.ps1$') { continue }
             $target = Join-Path $scratch ($file -replace '/', '\')
             New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
-            # Через cmd: перенаправление PowerShell 5.1 перекодировало бы байты.
-            & cmd /c ('git -C "{0}" show "{1}:{2}" > "{3}"' -f $Repo, $GitRef, $file, $target)
-            if ($LASTEXITCODE -ne 0) { throw "git show $GitRef`:$file не удался" }
+            # Байты — потоком процесса прямо в файл: перенаправление PowerShell 5.1 перекодировало
+            # бы их, а строка для cmd, собранная из имён файлов истории, отдала бы их разбору cmd.
+            Save-GitShowBytes $Repo ('{0}:{1}' -f $GitRef, $file) $target
         }
         $LegacyRepo = $scratch
     }
