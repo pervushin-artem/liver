@@ -404,6 +404,9 @@ details summary:hover { color: var(--ink); }
 .log-dialog { width: min(880px, 94vw); max-height: 86vh; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lift); }
 .log-dialog::backdrop { background: rgba(20, 21, 24, .32); }
 .code-dialog { width: min(420px, 94vw); }
+.notices-dialog details { border-top: 1px solid var(--line); padding: 8px 0; }
+.notices-dialog summary { cursor: pointer; font-weight: 600; }
+.notices-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; font: 12px/1.45 "JetBrains Mono", monospace; color: var(--ink-2); }
 .code-dialog p { white-space: pre-line; }
 .code-dialog input { width: 100%; font: 600 22px/1.2 "JetBrains Mono", monospace; letter-spacing: .25em; text-align: center; padding: 10px; }
 .log-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

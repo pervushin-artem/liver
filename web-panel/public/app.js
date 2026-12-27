@@ -156,6 +156,21 @@ function askCode(text) {
   });
 }
 
+/** Лицензии панели и программ в её установке — окно с текстами (Настройки → «Обновления»). */
+async function openNotices() {
+  let notices = [];
+  try { ({ notices } = await api("GET", "/api/notices")); } catch (error) { toast(error.message, true); return; }
+  const dialog = h("dialog", { class: "log-dialog notices-dialog" });
+  const close = () => { if (dialog.open) dialog.close(); dialog.remove(); };
+  dialog.append(h("h2", {}, t("settings.notices_title")),
+    h("p", { class: "muted" }, t("settings.notices_text")),
+    ...notices.map((n) => h("details", {}, h("summary", {}, n.name), h("pre", {}, n.text))),
+    h("div", { class: "update-actions" }, h("button", { type: "button", class: "primary", onclick: close }, t("settings.notices_close"))));
+  dialog.addEventListener("close", close);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 async function refresh() {
   state = await api("GET", "/api/state");
   globalThis.AgentDash.setEngines(state.engineCaps);
@@ -2519,7 +2534,8 @@ async function viewSettings() {
         h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
           h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),
           h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on"))),
-        h("p", { class: "muted" }, t("settings.update.auto_text"))])));
+        h("p", { class: "muted" }, t("settings.update.auto_text"))]),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "small ghost", "data-act": "notices", onclick: () => openNotices() }, t("settings.notices")))));
   }
 
   cards.push(await voiceCard());

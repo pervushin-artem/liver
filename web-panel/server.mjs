@@ -72,6 +72,7 @@ import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs
 import { limitText } from "../console-core/usage-limit.mjs";
 import { activityNow, agentActivitySources, buildActivity } from "../console-core/activity-feed.mjs";
 import { SETTING_FIELDS, describeEvent, readEvents, recordEvent } from "../console-core/agent-history.mjs";
+import { readNotices } from "../console-core/notices.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { createTerminals } from "./terminals.mjs";
 import { createTmuxTerminals } from "./terminals-tmux.mjs";
@@ -1008,6 +1009,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       const entry = view.supervisor.running ? view.agents.find((a) => a.key === `${engine}:${id}`) ?? null : null;
       return { cursor, reset, entries, now: activityNow({ entry, states: view.states, last, chat, t }) };
     }],
+    // Лицензии панели и программ в установке (console-core/notices.mjs).
+    ["GET", /^\/api\/notices$/, () => ({ notices: readNotices() })],
     // История агента — вкладка «История» карточки (console-core/agent-history.mjs): новые
     // сверху, before — id последней показанной записи.
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/history$/, (_, [id], __, url) => {

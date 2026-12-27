@@ -60,6 +60,11 @@ for (const name of ["ffmpeg", "ffprobe"]) {
   assert.equal(result.status, 0, `${name} по PATH: ${result.stderr || result.error}`);
 }
 assert.ok(existsSync(join(app, "runtime", "NOTICE-ffmpeg.txt")), "нет лицензии ffmpeg");
+// Настройки → «Лицензии» видят тексты панели и ffmpeg в самой установке.
+const { readNotices } = await import(pathToFileURL(join(app, "console-core", "notices.mjs")).href);
+const notices = readNotices().map((n) => n.name);
+console.log(`лицензии в установке: ${notices.join(", ")}`);
+for (const name of ["Liver", "ffmpeg"]) assert.ok(notices.includes(name), `нет лицензии ${name} в окне «Лицензии»`);
 // Обновление: git из установки видит GitHub по https, файлы не считаются изменёнными.
 const git = (...args) => execFileSync(join(app, own.git), args, { cwd: app, encoding: "utf8" }).trim();
 assert.equal(git("status", "--porcelain"), "");

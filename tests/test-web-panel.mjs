@@ -1281,3 +1281,12 @@ test("«Остановить → Всё» без службы: консоли, �
     } finally { h.holder.close(); }
   }, { killProcess: (pid) => killed.push(pid), exitProcess: () => { exits++; }, terminals });
 });
+
+test("лицензии: /api/notices отдаёт хотя бы лицензию панели", async () => {
+  await withPanel(async ({ port }) => {
+    const s = await login(port);
+    const res = await s.get("/api/notices");
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.json.notices[0].name, "Liver");
+  });
+});
