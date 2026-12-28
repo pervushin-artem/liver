@@ -546,6 +546,30 @@ test("адрес Bot API — только в известных местах; н
   assert.ok(mentionsTelegramApi("x.ps1", "$u = 'https://api.telegram.org/bot'") && !mentionsTelegramApi("x.ps1", "# api.telegram.org"));
 });
 
+// Адрес метода собирается тоже только в общем клиенте: `/bot${токен}` в другом месте — это
+// запрос мимо общего клиента (сроки, повтор, токен вне текста ошибки, подмена только в тестах)
+// с адресом из переменной, который скан api.telegram.org не видит. Список — равенством.
+const BOT_URL_COPIES = [
+  { file: "console-core/plugin-reply-patch.mjs", why: "текст вставки в чужой Telegram-плагин: скачивание вложения своим fetch (см. TELEGRAM_API_COPIES)" },
+  { file: "panel/agent-sleep.ps1", why: "проба очереди спящего агента в супервизоре PowerShell (см. TELEGRAM_API_COPIES)" },
+];
+const BOT_URL_JS = /\/bot\\?\$\{|\/bot["'`]\s*\+|\/bot["'`]\s*\.concat\(/;
+const BOT_URL_PS = /\/bot(?:\{\d+\}|\$)/;
+export const buildsBotUrl = (file, text) => (isPs(file) ? BOT_URL_PS.test(powershellCode(text)) : BOT_URL_JS.test(codeOnly(text, { strings: false })));
+
+test("адрес метода Bot API (/bot${токен}) собирает только общий клиент", () => {
+  const files = productFiles((f) => isJs(f) || isPs(f)).filter((f) => buildsBotUrl(f, source(f)));
+  assert.ok(files.includes(TELEGRAM_API_HOME), "обход не сломан: общий клиент собирает адрес");
+  assert.deepEqual(files.filter((f) => f !== TELEGRAM_API_HOME && !BOT_URL_COPIES.some((e) => e.file === f)), [], "запрос к Bot API — через общий клиент console-core/telegram-api.mjs");
+  assert.deepEqual(BOT_URL_COPIES.filter((e) => !files.includes(e.file)).map((e) => e.file), [], "копию убрали — убрать из BOT_URL_COPIES");
+  // Негатив-контроль: адрес из переменной, без api.telegram.org — тоже копия.
+  for (const bad of ["fetch(`${base}/bot${token}/sendMessage`)", "const u = `${api}/file/bot${t}/${p}`;", 'const u = base + "/bot" + token;', "const INSERT = `fetch(\\`https://x/file/bot\\${TOKEN}/\\`)`;"]) {
+    assert.ok(buildsBotUrl("x.mjs", bad), bad);
+  }
+  assert.ok(buildsBotUrl("x.ps1", "$u = ('{1}/bot{0}/getMe' -f $Token, $base)") && buildsBotUrl("x.ps1", '$u = "$base/bot$Token/getMe"'));
+  assert.ok(!buildsBotUrl("x.mjs", "// `${base}/bot${token}`") && !buildsBotUrl("x.mjs", 'const robot = "bot";') && !buildsBotUrl("x.ps1", "# /bot{0}"));
+});
+
 // --- 8. помощники — в одном месте ------------------------------------------------------------
 
 // readJson и pidAlive объявляются только в console-core/fsutil.mjs и
