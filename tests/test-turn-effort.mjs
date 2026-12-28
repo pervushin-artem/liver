@@ -15,6 +15,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { RPC_HELPERS, UNNUMBERED_TURN_DECL } from "./helpers/bridge-source.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bridgeSource = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
@@ -54,6 +55,8 @@ const ladder = JSON.parse(ladderMatch[1]);
 
 const harness = `
 let appServer = null;
+${UNNUMBERED_TURN_DECL}
+${RPC_HELPERS}
 let effort = "high";
 let sent = null;
 const state = { activeTurnId: null };

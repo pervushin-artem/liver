@@ -15,7 +15,7 @@ import { childEnv, commandEnvArgs, takeApprovedAccess, takeApprovedChats, takeBo
 import { defaultPython, transcribeVoice, voiceNote } from "./voice-transcriber.mjs";
 import { assertNoPlantedLinks, checkWriteLimits } from "./state-safety.mjs";
 import { createInputQueue, parseItem, parseQueued } from "./input-queue.mjs";
-import { SHARED_SLOT, chatDirOf, concurrencyLimit, createChatSlots, parseThreadRecord, retireThreads, slotKeyOf } from "./chat-slots.mjs";
+import { SHARED_SLOT, THREAD_FIELDS, chatDirOf, concurrencyLimit, createChatSlots, parseThreadRecord, retireThreads, slotKeyOf } from "./chat-slots.mjs";
 import { chatKeysOnDisk, chatState, createChatStatus, takeChatControls } from "./chat-router-status.mjs";
 import { profileFor, readProfiles } from "../claude-router/chat-profiles.mjs";
 import { chatIdOfKey, isChatKey } from "../console-core/telegram-gate.mjs";
@@ -40,8 +40,8 @@ import { noteSeenGroup } from "../console-core/seen-groups.mjs";
 import { CHAT_UPDATES, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { NO_SHARED, OWNER_ONLY_TEXT, OWNER_TOOL_DEFS, OWNER_TOOL_NAMES, chatHistory, chatLogStore, listChats, noChatText, sharedText } from "../claude-router/owner-history.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
-import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
-import { createRestartPlan, parseRequestTimeout, parseRestartDelays } from "./app-server-restart.mjs";
+import { carryOverText, readPreviousDialogue, withoutCutMessage } from "./thread-carryover.mjs";
+import { createRestartPlan, isSlowAnswer, parseRequestTimeout, parseRestartDelays, timeoutVerdict } from "./app-server-restart.mjs";
 import { startPanelTools } from "./panel-tools.mjs";
 import { createComputerTools } from "./computer-tools.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
@@ -162,6 +162,8 @@ const requestTimeoutMs = parseRequestTimeout(process.env.AGENT_CONSOLE_APPSERVER
 // сообщения человека).
 // isolationNoticed — владельцу уже сказано, что изоляция при подъёме не подтвердилась.
 const restart = { timer: null, running: false, gaveUp: false, isolationNoticed: false };
+// Ход, чей turn/start ушёл, а ответа с номером не пришло: в записи потока — вместо номера.
+const UNNUMBERED_TURN = "unknown";
 
 const EFFORT_LADDER = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -341,7 +343,13 @@ const streamItems = new Set();
 // уходит отсюда, когда завершён, а остатки оборванных ходов — когда не идёт ни один ход:
 // иначе набор рос бы всё время жизни моста.
 const streamedItemsEver = new Set();
+// Поднятый целиком app-server (изоляция проверена, markReady): только такой виден ходам и
+// запросам (rpc). Поднимающийся живёт в своей переменной до конца подъёма (startCodexBackend,
+// ensureLocalBackend): «не готов» — то же, что «нет».
 let appServer = null;
+// Подъёмы app-server — по одному (exclusiveBackend): локальный путь перед ходом и подъём после
+// сбоя не запускают второй процесс одновременно с первым.
+let backendChain = Promise.resolve();
 let controlWatcher = null;
 let shutdownPromise = null;
 let shutdownMode = null;
@@ -630,20 +638,22 @@ async function noteGroupPrivacy(me) {
 
 // Изоляция проверяется исполнением на каждом старте (см. verifyIsolation): запрет,
 // которого нет на деле, не должен выглядеть включённым. Провал — мост не стартует,
-// а причина остаётся в launch.log и в state.isolation для панели.
-async function checkIsolationOrStop() {
+// а причина остаётся в launch.log и в state.isolation для панели. client — поднимающийся
+// app-server: ходам он ещё не виден, проверка идёт его собственными запросами.
+async function checkIsolationOrStop(client) {
   // Агент на локальной модели проверяется всегда: без профиля (Windows, песочница без
   // elevated) — песочницей хода, той же, что получат его команды.
   if (!permissions && !localModel) {
     state.isolation = null;
     return;
   }
+  const request = (method, params) => client.request(method, params);
   const existingPaths = new Set((permissions?.filesystem ?? []).map(([path]) => path).filter((path) => path !== ":root" && existsSync(path)));
   const result = permissions
-    ? await checkIsolation({ request: rpc, permissions, workspace, existingPaths })
+    ? await checkIsolation({ request, permissions, workspace, existingPaths })
     : { ok: true, checked: 0, issues: [] };
   result.issues.push(...await checkWriteLimits({
-    request: rpc, workspace,
+    request, workspace,
     protectedDirs: [stateDir, inboxDir, imagesDir, dirname(stateDir), ...PROJECT_READONLY_DIRS.map((name) => join(workspace, name)), ...localProtectedDirs()],
     writableDir: sandbox === "read-only" ? "" : outboxDir,
     sandboxPolicy: permissions ? null : buildSandboxPolicy(),
@@ -654,7 +664,7 @@ async function checkIsolationOrStop() {
   state.isolation = { at: new Date().toISOString(), ok: result.ok, checked: result.checked, problems: result.problems, issues: result.issues };
   await saveState();
   if (!result.ok) {
-    await appServer.stop().catch(() => {});
+    await client.stop().catch(() => {}); // уборка: процесс мог уже завершиться сам
     const error = new Error(`изоляция проекта не подтвердилась — агент не запущен: ${result.problems.join("; ")}`);
     error.isolation = true;
     throw error;
@@ -711,8 +721,15 @@ function localNoticeError(key) {
  * Перезапуск посреди хода оборвал бы его: в «сессии на чат» ходы других чатов идут, пока этот
  * чат готовится, — тогда app-server не трогается и ответ null: сообщение ждёт в очереди, а
  * перезапуск — конца последнего хода (turn/completed запускает очередь).
+ * Подъёмы — по одному (exclusiveBackend): второй вызов ждёт первый и видит уже поднятый.
  */
-async function ensureLocalBackend() {
+function ensureLocalBackend() {
+  return exclusiveBackend(ensureLocalBackendNow);
+}
+
+async function ensureLocalBackendNow() {
+  // Остановка уже прошла ожидание подъёма (requestShutdown): новый процесс пережил бы мост.
+  if (stopping) throw appServerError("stopped", "мост останавливается — app-server не поднимается");
   const gateway = localModel.readLocalGateway(process.env, engineCaps.id);
   const mark = gateway.ok ? null : gateway.reason;
   if (!state.localModels || state.localModels.ok !== gateway.ok || (state.localModels.reason ?? null) !== mark) {
@@ -748,30 +765,24 @@ async function ensureLocalBackend() {
   // Короткий базовый промпт — только урезанной сборке; DeepSeek получает промпт Codex целиком.
   const instructionsFile = slimProfile ? localModel.writeLocalBaseInstructions(codexHome) : null;
   if (!slimProfile) mkdirSync(codexHome, { recursive: true });
-  const client = new AppServerClient(codexExecutable, workspace, handleCodexNotification,
+  const client = newAppServerClient(
     appServerArgs(localModel.localAppServerArgs({ port: gateway.port, contextWindow: gateway.contextWindow, instructionsFile, engine: engineCaps.id, profile: engineCaps.toolProfile })),
-    { extraEnv: localModel.localAppServerEnv({ codexHome, key: local.key }), onExit: handleAppServerExit });
-  appServer = client;
+    { extraEnv: localModel.localAppServerEnv({ codexHome, key: local.key }) });
   try {
     await client.start();
+    // Модель хода (turnModel) и порт — уже этого шлюза: по ним потоки ниже и начнутся.
     local.port = gateway.port;
     local.gateway = gateway;
-    await checkIsolationOrStop();
+    await checkIsolationOrStop(client);
+    // Общий режим — поток сразу (запросами поднимающегося); «сессия на чат» — потоки
+    // продолжатся перед своим ходом.
+    if (perChat) for (const slot of slots.all()) slots.unload(slot);
+    else for (const slot of slots.all().length ? slots.all() : [slots.ensure(SHARED_SLOT)]) await initializeCodexThread(slot, clientRequest(client));
+    publishBackend(client);
   } catch (error) {
     // Не поднялся — не считать его живым: следующий подъём начнётся с чистого листа.
-    if (appServer === client) { appServer = null; local.port = null; }
+    local.port = null;
     await client.stop().catch(() => {}); // уборка: процесс мог уже завершиться сам
-    throw error;
-  }
-  try {
-    // Общий режим — поток сразу; «сессия на чат» — потоки продолжатся перед своим ходом.
-    if (perChat) for (const slot of slots.all()) slots.unload(slot);
-    else for (const slot of slots.all().length ? slots.all() : [slots.ensure(SHARED_SLOT)]) await initializeCodexThread(slot);
-    client.markReady();
-  } catch (error) {
-    // Иначе следующие ходы сочли бы app-server готовым и падали бы до смены порта или ключа.
-    if (appServer === client) { appServer = null; local.port = null; }
-    await client.stop().catch(() => {});
     throw error;
   }
   console.log(`[модель] ${gateway.modelId || model} через шлюз 127.0.0.1:${gateway.port}${gateway.backend ? ` (${gateway.backend})` : ""}`);
@@ -779,19 +790,49 @@ async function ensureLocalBackend() {
 }
 
 /** Поднять app-server Codex и проверить изоляцию. Потоки слотов продолжатся перед своим ходом. */
-async function startCodexBackend() {
-  const client = new AppServerClient(codexExecutable, workspace, handleCodexNotification, appServerArgs(), { onExit: handleAppServerExit });
-  appServer = client;
-  try {
-    await client.start();
-    await checkIsolationOrStop();
-  } catch (error) {
-    if (appServer === client) appServer = null;
-    // Уборка: процесс мог уже завершиться сам — тогда снимать нечего.
-    await client.stop().catch(() => {});
-    throw error;
-  }
+function startCodexBackend() {
+  return exclusiveBackend(async () => {
+    // Остановка уже прошла ожидание подъёма (requestShutdown): новый процесс пережил бы мост.
+    if (stopping) throw appServerError("stopped", "мост останавливается — app-server не поднимается");
+    const client = newAppServerClient(appServerArgs());
+    try {
+      await client.start();
+      await checkIsolationOrStop(client);
+      publishBackend(client);
+    } catch (error) {
+      // Уборка: процесс мог уже завершиться сам — тогда снимать нечего.
+      await client.stop().catch(() => {});
+      throw error;
+    }
+  });
+}
+
+/** app-server с обработчиками моста; виден ходам он станет только в publishBackend. */
+function newAppServerClient(args, { extraEnv } = {}) {
+  return new AppServerClient(codexExecutable, workspace, handleCodexNotification, args, {
+    extraEnv, onExit: handleAppServerExit,
+    // Ходы с номером: от них зависит, считать ли запрос без ответа зависанием (timeoutVerdict).
+    liveTurns: () => slots.active().filter((slot) => slot.activeTurn?.id).length,
+  });
+}
+
+/** Запросы поднимающегося app-server (потоки до publishBackend). */
+const clientRequest = (client) => (method, params) => client.request(method, params);
+
+/**
+ * Поднят целиком — теперь его видят ходы и rpc. markReady и присвоение — в одном такте: выход
+ * процесса между ними прийти не может, а вышедший раньше отклоняется (markReady бросает).
+ */
+function publishBackend(client) {
   client.markReady();
+  appServer = client;
+}
+
+/** Подъём app-server по одному: следующий ждёт конца предыдущего (удачного или нет). */
+function exclusiveBackend(task) {
+  const run = backendChain.then(task);
+  backendChain = run.catch(() => {}); // неудачу получит сам вызвавший — цепочке она безразлична
+  return run;
 }
 
 /** Ошибка app-server с видом для человека (errorForOwner): stopped, timeout, down, failed. */
@@ -801,7 +842,7 @@ function appServerError(kind, detail) {
   return error;
 }
 
-/** Запрос к app-server. Его нет (завершился, поднимается) — понятный отказ, а не TypeError. */
+/** Запрос к app-server. Его нет (завершился, ещё поднимается) — понятный отказ, а не TypeError. */
 function rpc(method, params) {
   if (!appServer) return Promise.reject(appServerError("down", `${method}: Codex app-server не запущен`));
   return appServer.request(method, params);
@@ -818,7 +859,7 @@ function rpc(method, params) {
  * режимах, кроме остановки моста. Сообщения, пришедшие за это время, ждут в очереди.
  */
 function handleAppServerExit(client) {
-  // Завершился, пока поднимался, — отказ получит тот, кто его поднимал.
+  // Завершился, пока поднимался (ходам не виден), — отказ получит тот, кто его поднимал.
   if (client !== appServer || !client.ready) return;
   appServer = null;
   if (localModel) { local.port = null; local.restartWaiting = false; }
@@ -846,7 +887,9 @@ function handleAppServerExit(client) {
   chatStatus?.write();
   // Мост останавливается: заново не поднимать; очередь дождётся следующего запуска.
   if (stopping) { console.warn("[app-server] идёт остановка моста — заново не поднимается"); return; }
-  scheduleRestart(restartPlan.exited(Date.now() - client.startedAt));
+  // Снят как зависший — неудача, сколько бы ни проработал (иначе зависание раз в две минуты
+  // поднималось бы вечно).
+  scheduleRestart(restartPlan.exited(Date.now() - client.startedAt, { hung: client.abandoned, now: Date.now() }));
 }
 
 /** Следующий шаг подъёма app-server (restartPlan): попытка через паузу или отказ с вестью владельцу. */
@@ -1062,6 +1105,9 @@ function requestShutdown(reason, mode = "drain") {
         unlink(pidFile).catch(() => {}),
         unlink(stopRequestFile).catch(() => {}),
       ]);
+      // Идущий подъём (запуск моста, подъём после сбоя) — дождаться: поднимающийся app-server
+      // ходам ещё не виден, и без этого остался бы жить после выхода моста.
+      await backendChain;
       await appServer?.stop();
       await panelServer?.close();
       await bridgeInstanceLease?.release();
@@ -1200,14 +1246,14 @@ async function dispatchScheduledWake({ kind, id, prompt }) {
  * разговор. Он остаётся тем же, а после сжатия Codex берёт новые уже сам (исполнением, 0.166).
  * Не дописались — уйдут с первым сообщением: работать молча по старой роли агент не должен.
  */
-async function applyInstructions(slot) {
+async function applyInstructions(slot, request = rpc) {
   const record = slot.record;
   // Ограниченный профиль «сессии на чат» — свои указания и свой отпечаток.
   const fingerprint = slot.limited?.fingerprint ?? instructionsFingerprint;
   if (record.instructionsFingerprint === fingerprint) return;
   const text = translator("ru")("codex.instructions.updated", { text: slot.limited?.instructions ?? developerInstructions });
   try {
-    await rpc("thread/inject_items", { threadId: slot.threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }] });
+    await request("thread/inject_items", { threadId: slot.threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }] });
     console.log("[Codex] Указания агента изменились: новые дописаны в тот же разговор");
   } catch (error) {
     console.warn(`[Codex] Новые указания уйдут с первым сообщением: ${formatError(error)}`);
@@ -1223,14 +1269,14 @@ async function applyInstructions(slot) {
  * отписывается. Команды и картинки гостю выключает config потока: его app-server сам не помнит,
  * поэтому мост передаёт его при каждом start, resume и fork (проверено исполнением, B10).
  */
-async function checkGuestThread(slot, response, how) {
+async function checkGuestThread(slot, response, how, request = rpc) {
   if (!slot.limited) return;
   const type = response?.sandbox?.type ?? null;
   if (type === "readOnly") return;
   slot.blocked = `sandbox:${type ?? "none"}`;
   console.error(`[изоляция] ${slot.key}: поток после ${how} — песочница ${type ?? "не названа"}, а не «только чтение»: чат закрыт до «Перезапустить»`);
   const threadId = response?.thread?.id;
-  if (threadId) await rpc("thread/unsubscribe", { threadId }).catch(() => {});
+  if (threadId) await request("thread/unsubscribe", { threadId }).catch(() => {}); // поток и так не берётся
   // Новый поток (start, fork) не берётся, но его запись на диске — этого агента.
   if (threadId && threadId !== slot.record.threadId) retireThreads(state, [threadId]);
   slot.threadId = null;
@@ -1238,9 +1284,34 @@ async function checkGuestThread(slot, response, how) {
   throw localNoticeError("codex.chat.blocked");
 }
 
-/** Поток слота: прежний (resume), ветка после обрыва (fork) или новый (start). */
-async function initializeCodexThread(slot) {
+/**
+ * Поток слота: прежний (resume), ветка после обрыва (fork) или новый (start). request — запросы
+ * app-server: обычно rpc, при подъёме — поднимающегося (ходам он ещё не виден).
+ *
+ * Запись потока (поля THREAD_FIELDS) меняется, только если всё удалось: не удалось на любом шаге
+ * (app-server завершился, не ответил, отказал) — запись возвращается как была, а созданный по пути
+ * поток (ветка, новый) остаётся агенту (retireThreads). Иначе обрыв между шагами оставил бы
+ * запись без потока или с пустым новым, и разговор после подъёма пропал бы молча.
+ */
+async function initializeCodexThread(slot, request = rpc) {
   const record = slot.record;
+  const before = Object.fromEntries(THREAD_FIELDS.map((field) => [field, record[field]]));
+  const created = [];
+  try {
+    await openCodexThread(slot, request, created);
+  } catch (error) {
+    Object.assign(record, before);
+    slot.threadId = null;
+    retireThreads(state, created);
+    throw error;
+  }
+}
+
+async function openCodexThread(slot, request, created) {
+  const record = slot.record;
+  // Оборванный ход без номера (turn/start ушёл, ответа не было): его сообщение ждёт в очереди и
+  // уйдёт снова — в перенос переписки оно не берётся, иначе агент увидел бы его дважды.
+  const cutUnnumbered = record.activeTurnId === UNNUMBERED_TURN;
   // Профиль изоляции и sandbox взаимоисключающие (схема app-server): с профилем
   // песочницу задаёт он, без него — прежний режим из реестра/agent.json.
   // Ограниченный профиль «сессии на чат» (slot.limited): только чтение, свой канал инструментов,
@@ -1274,12 +1345,13 @@ async function initializeCodexThread(slot) {
     console.warn(`[Codex] Предыдущий процесс оборвался во время turn ${record.activeTurnId}.`);
     if (record.lastCompletedTurnId) {
       try {
-        const recovered = await rpc("thread/fork", {
+        const recovered = await request("thread/fork", {
           threadId: record.threadId,
           lastTurnId: record.lastCompletedTurnId,
           ...common,
         });
-        await checkGuestThread(slot, recovered, "thread/fork");
+        created.push(recovered?.thread?.id);
+        await checkGuestThread(slot, recovered, "thread/fork", request);
         record.previousThreadId = record.threadId;
         slot.threadId = recovered.thread.id;
         record.threadId = slot.threadId;
@@ -1287,7 +1359,7 @@ async function initializeCodexThread(slot) {
         // Ветка обрезана по последнему целому ходу: указания, дописанные после него, в неё не
         // попали. Дописать всегда — повтор безвреден, а старая роль нет.
         record.instructionsFingerprint = null;
-        await applyInstructions(slot);
+        await applyInstructions(slot, request);
         await slots.save(slot);
         console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${slot.threadId}`);
         return;
@@ -1306,13 +1378,13 @@ async function initializeCodexThread(slot) {
 
   if (record.threadId) {
     try {
-      const resumed = await rpc("thread/resume", {
+      const resumed = await request("thread/resume", {
         threadId: record.threadId,
         ...common,
       });
-      await checkGuestThread(slot, resumed, "thread/resume");
+      await checkGuestThread(slot, resumed, "thread/resume", request);
       slot.threadId = resumed.thread.id;
-      await applyInstructions(slot);
+      await applyInstructions(slot, request);
       await slots.save(slot);
       console.log(`[Codex] Продолжен thread ${slot.threadId}`);
       return;
@@ -1324,19 +1396,26 @@ async function initializeCodexThread(slot) {
     }
   }
 
-  const started = await rpc("thread/start", {
+  const started = await request("thread/start", {
     ...common,
     serviceName: "telegram_codex_bridge",
   });
-  await checkGuestThread(slot, started, "thread/start");
+  created.push(started?.thread?.id);
+  await checkGuestThread(slot, started, "thread/start", request);
   slot.threadId = started.thread.id;
   record.threadId = slot.threadId;
   record.initialized = true;
   record.instructionsFingerprint = slot.limited?.fingerprint ?? instructionsFingerprint;
   if (slot.profile && slot.key !== SHARED_SLOT) record.profile = slot.profile;
   if (carryFrom) {
-    const entries = await readPreviousDialogue(rpc, carryFrom);
-    record.carryOver = carryOverText(entries);
+    // readPreviousDialogue сбой чтения прощает (переносить нечего), а app-server, завершившийся
+    // или не ответивший, — нет: после подъёма переписка прочитается, а пустой перенос её потерял бы.
+    let down = null;
+    // Уже не ответил — запасной запрос не шлётся: ещё 120 с ожидания и второй отказ подряд.
+    const reading = (method, params) => (down ? Promise.reject(down) : request(method, params)).catch((error) => { if (error?.appServerKind) down ??= error; throw error; });
+    const entries = await readPreviousDialogue(reading, carryFrom);
+    if (down) throw down;
+    record.carryOver = carryOverText(cutUnnumbered ? withoutCutMessage(entries) : entries);
     if (record.carryOver) console.log(`[Codex] Переписка прежнего thread (${entries.length} реплик) уйдёт агенту с первым сообщением`);
   }
   await slots.save(slot);
@@ -1744,12 +1823,16 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
       outputSchema: telegramResponseSchema,
     });
     context.id = response.turn.id;
-    if (context.limits) {
+    // Быстрый ход мог кончиться раньше, чем дошёл этот ответ (turn/started и turn/completed —
+    // тем же куском вывода): тогда ни предела, ни отметки «ход идёт» — иначе запись потока
+    // считала бы его оборванным, и следующий запуск продолжил бы разговор веткой.
+    const running = slot.activeTurn === context;
+    if (context.limits && running) {
       const seconds = localModel.turnSeconds(engineCaps.turnLimits, local.gateway?.backend);
       context.limitTimer = setTimeout(() => applyLimit(context, context.limits.timedOut()), seconds * 1000);
       context.limitTimer.unref?.();
     }
-    slot.record.activeTurnId = context.id;
+    if (running) slot.record.activeTurnId = context.id;
     if (carried && slot.record.carryOver === carried) slot.record.carryOver = null;
     await slots.save(slot);
     console.log(`[turn] Начат ${context.id}`);
@@ -1763,9 +1846,13 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     // turn/start ушёл, а ответа нет (app-server завершился или не ответил): ход мог начаться и
     // оборваться — поток продолжится веткой до последнего целого хода, как после обрыва.
     if (turnRequested && error?.appServerKind && !slot.record.activeTurnId) {
-      slot.record.activeTurnId = context.id ?? "unknown";
+      slot.record.activeTurnId = context.id ?? UNNUMBERED_TURN;
       await slots.save(slot).catch((saveError) => console.warn(`[слоты] ${formatError(saveError)}`));
     }
+    // turn/start не ответил, а процесс жив (идут ходы других чатов): ход мог начаться в нём и
+    // идти без хозяина. Поток слота выгружается — следующий ход продолжит его веткой до последнего
+    // целого хода, а события того хода ни одному ходу слота не достанутся.
+    if (turnRequested && error?.appServerKind === "timeout") slots.unload(slot);
     // app-server завершился — сообщение ждёт подъёма в очереди и уйдёт после него, один раз.
     if (error?.appServerKind === "stopped") return false;
     throw error;
@@ -2395,7 +2482,7 @@ async function downloadTelegramFile(fileId, suffix, dir = inboxDir) {
 }
 
 class AppServerClient {
-  constructor(executable, cwd, notificationHandler, extraArgs = [], { extraEnv = {}, onExit = null } = {}) {
+  constructor(executable, cwd, notificationHandler, extraArgs = [], { extraEnv = {}, onExit = null, liveTurns = () => 0 } = {}) {
     this.executable = executable;
     this.extraArgs = extraArgs;
     // Добавка к окружению моста (агент на локальной модели: CODEX_HOME и ключ шлюза).
@@ -2404,6 +2491,11 @@ class AppServerClient {
     this.notificationHandler = notificationHandler;
     // Завершился сам, не по stop(): мосту — снять идущие ходы (handleAppServerExit).
     this.onExit = onExit;
+    // Сколько ходов идёт (timeoutVerdict): запрос без ответа при идущих ходах ещё не зависание.
+    this.liveTurns = liveTurns;
+    // Запросов подряд без ответа; любой ответ — с нуля. abandoned — снят как зависший.
+    this.timeoutsInRow = 0;
+    this.abandoned = false;
     this.nextId = 1;
     this.pending = new Map();
     this.child = null;
@@ -2483,7 +2575,11 @@ class AppServerClient {
     this.notify("initialized", {});
   }
 
-  /** Запрос; ответа нет за requestTimeoutMs — отказ (вид timeout), поздний ответ отбрасывается. */
+  /**
+   * Запрос; ответа нет за requestTimeoutMs — отказ (вид timeout), поздний ответ отбрасывается.
+   * Отказ — только этому запросу: ходы других чатов идут дальше. Процесс снимается как
+   * зависший, только когда это явно зависание (timeoutVerdict).
+   */
   request(method, params = {}) {
     // Процесс уже завершился, а канал ещё принимает запись: ответа не будет — отказ сразу.
     if (this.exited) return Promise.reject(appServerError("stopped", `${method}: Codex app-server уже завершился`));
@@ -2491,9 +2587,11 @@ class AppServerClient {
     return new Promise((resolveRequest, rejectRequest) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
-        console.error(`[app-server] ${method}: нет ответа за ${requestTimeoutMs / 1000} с — запрос отклонён, процесс считается зависшим`);
+        if (!isSlowAnswer(method)) this.timeoutsInRow++;
+        const verdict = timeoutVerdict({ method, timeoutsInRow: this.timeoutsInRow, liveTurns: this.liveTurns() });
+        console.error(`[app-server] ${method}: нет ответа за ${requestTimeoutMs / 1000} с — запрос отклонён${verdict === "kill" ? ", процесс завис: снимаю и поднимаю заново" : ""}`);
         rejectRequest(appServerError("timeout", `${method}: Codex app-server не ответил за ${requestTimeoutMs} мс`));
-        this.abandon();
+        if (verdict === "kill") this.abandon();
       }, requestTimeoutMs);
       timer.unref?.();
       const settle = (done) => (value) => { clearTimeout(timer); done(value); };
@@ -2527,6 +2625,8 @@ class AppServerClient {
     }
 
     if (Object.hasOwn(message, "id") && (Object.hasOwn(message, "result") || Object.hasOwn(message, "error"))) {
+      // Ответил, пусть и поздно, — процесс жив: счёт запросов без ответа с нуля.
+      this.timeoutsInRow = 0;
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
@@ -2590,7 +2690,10 @@ class AppServerClient {
 
   /** Завис: снять процесс без просьбы остановиться — выход придёт как сбой, и мост поднимет его заново. */
   abandon() {
-    if (this.child && this.child.exitCode === null && !this.stopRequested) killTree(this.child);
+    if (this.child && this.child.exitCode === null && !this.stopRequested) {
+      this.abandoned = true;
+      killTree(this.child);
+    }
   }
 
   async stop(timeoutMs = 5000) {

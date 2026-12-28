@@ -304,7 +304,8 @@ function renderUsage() {
   el.hidden = el.childElementCount === 0;
 }
 
-/** По аккаунту — блок шапки; те же блоки — в «Настройках» в узком окне, где шапке не до них. */
+/** По аккаунту — блок шапки; те же блоки — в «Настройках»: там они целиком при любой ширине окна
+ *  (в шапке не влезшее обрезается, а в узком окне расхода в ней нет). */
 function usageBoxes() {
   const boxes = [];
   const providers = [
@@ -1632,10 +1633,21 @@ function agentSectionNav(cards) {
     "agent-prompt": t("agent.nav.role"), "agent-token": t("agent.nav.bot"), access: t("agent.nav.access"),
     "agent-engine": t("agent.nav.engine"), "agent-danger": t("agent.nav.danger"),
   };
-  return h("nav", { class: "sec-nav", "aria-label": t("agent.nav.label") },
+  const nav = h("nav", { class: "sec-nav", "aria-label": t("agent.nav.label") },
     cards.filter((c) => labels[c.id]).map((c) => h("button", { type: "button", class: "small ghost", "data-to": c.id,
       onclick: () => document.getElementById(c.id)?.scrollIntoView({ block: "start", behavior: "smooth" }) }, labels[c.id])));
+  // Полоса переносится на вторую и третью строку при любой ширине: её высота — в --sec-nav-h,
+  // от неё отступ карточки при прокрутке (scroll-margin-top, style.css). Полоса на странице одна:
+  // прежнюю наблюдать незачем.
+  secNavObserver.disconnect();
+  secNavObserver.observe(nav);
+  return nav;
 }
+const secNavObserver = new ResizeObserver((entries) => {
+  const box = entries.at(-1)?.borderBoxSize?.[0];
+  // Снятая со страницы полоса сообщает высоту 0 — та ничего не значит.
+  if (box?.blockSize > 0) document.documentElement.style.setProperty("--sec-nav-h", `${Math.ceil(box.blockSize)}px`);
+});
 
 /**
  * «Основное»: название, описание, модель, проект, включён ли. Модель — здесь и только здесь.
@@ -2765,9 +2777,10 @@ async function viewSettings() {
   const sup = fleet?.supervisor;
   const terminals = await api("GET", "/api/terminals").catch(() => null);
   const cards = [h("h1", {}, t("nav.settings"))];
-  // Подписки и их расход: в узком окне (до 900 px) шапка их не показывает (style.css) — они здесь.
+  // Подписки и их расход целиком: шапка обрезает не влезшее, а в узком окне (до 900 px) расхода
+  // в ней нет вовсе (style.css).
   const usage = usageBoxes();
-  if (usage.length) cards.push(h("div", { class: "card narrow-only", id: "settings-usage" }, h("h2", {}, t("settings.usage.title")), h("div", { class: "usage" }, usage)));
+  if (usage.length) cards.push(h("div", { class: "card", id: "settings-usage" }, h("h2", {}, t("settings.usage.title")), h("div", { class: "usage" }, usage)));
 
   cards.push(h("div", { class: "card set-row" },
     h("div", {}, h("h2", {}, t("settings.language")), h("p", { class: "muted" }, t("settings.language_text"))),

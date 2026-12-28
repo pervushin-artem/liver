@@ -86,6 +86,7 @@ async function prepareLocalAgent(env) {
 }
 
 /** Панель на временных данных с подменённым установщиком; маршруты — в окне Electron. */
+const notConnected = { status: async () => ({ claude: { installed: true, connected: false }, codex: { installed: true, connected: false } }) };
 async function inApp(routes, { localModels, platform = "win32", prepare, afterRoute, width, shot, waitMs = 1500 } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-lm-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
@@ -93,7 +94,8 @@ async function inApp(routes, { localModels, platform = "win32", prepare, afterRo
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: "ru", consoles: "liver" }));
   await prepare?.(env);
   const secret = "lm-e2e-secret-0123456789abcdef";
-  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, localModels, platform });
+  // Аккаунты — не этой машины: оба не подключены, в шапке — «Подключить» (как на чистой машине CI).
+  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, localModels, platform, accounts: notConnected });
   try {
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const { url } = await response.json();

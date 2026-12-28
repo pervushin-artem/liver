@@ -14,7 +14,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { REQUEST_TIMEOUT_MS, RESTART_DELAYS_MS, createRestartPlan, parseRequestTimeout, parseRestartDelays } from "../codex-bridge/app-server-restart.mjs";
+import { REQUEST_TIMEOUT_MS, RESTART_DELAYS_MS, RESTART_WINDOW_MAX, STUCK_AFTER_TIMEOUTS, createRestartPlan, isSlowAnswer, parseRequestTimeout, parseRestartDelays, timeoutVerdict } from "../codex-bridge/app-server-restart.mjs";
+import { withoutCutMessage } from "../codex-bridge/thread-carryover.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 
@@ -25,6 +27,7 @@ const CODEX_REDIRECT = pathToFileURL(join(ROOT, "tests", "fixtures", "codex-redi
 const TOKEN = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const OWNER = "111";
 const GUEST = "222";
+const GUEST2 = "333";
 const ME = "agent_one_bot";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,7 +44,8 @@ async function until(fn, { timeoutMs = 30_000, what = "условие" } = {}) {
 // --- план подъёма --------------------------------------------------------------------------------
 
 test("план подъёма: паузы по порядку, после последней — отказ и одна весть владельцу; долгая работа — счёт с начала; новое сообщение — ещё круг без второй вести", () => {
-  const plan = createRestartPlan({ delays: [10, 20, 30], stableMs: 1000 });
+  // Окно равно пределу устойчивой работы: проработал его — и сбой новый, и весть снова.
+  const plan = createRestartPlan({ delays: [10, 20, 30], stableMs: 1000, windowMs: 1000 });
   assert.deepEqual(plan.exited(5), { delay: 10 });
   assert.deepEqual(plan.failed(), { delay: 20 });
   assert.deepEqual(plan.exited(999), { delay: 30 }, "снова вышел, не проработав предела, — та же неудача");
@@ -54,6 +58,74 @@ test("план подъёма: паузы по порядку, после пос
   assert.deepEqual(plan.exited(1000), { delay: 10 }, "проработал предел — сбой новый");
   plan.failed(); plan.failed();
   assert.deepEqual(plan.failed(), { giveUp: true, notify: true }, "о новом сбое — снова весть");
+});
+
+test("план подъёма: снятый как зависший — неудача, сколько бы ни проработал", () => {
+  const plan = createRestartPlan({ delays: [10, 20], stableMs: 1000, windowMs: 60_000 });
+  let now = 0;
+  assert.deepEqual(plan.exited(5000, { hung: true, now: now += 5000 }), { delay: 10 });
+  assert.deepEqual(plan.exited(5000, { hung: true, now: now += 5000 }), { delay: 20 }, "счёт не начат заново");
+  assert.deepEqual(plan.exited(5000, { hung: true, now: now += 5000 }), { giveUp: true, notify: true });
+  // Негатив-контроль: тот же срок без зависания — сбой новый.
+  const fresh = createRestartPlan({ delays: [10, 20], stableMs: 1000, windowMs: 60_000 });
+  assert.deepEqual(fresh.exited(5000, { now: 1 }), { delay: 10 });
+  assert.deepEqual(fresh.exited(5000, { now: 2 }), { delay: 10 });
+});
+
+test("план подъёма: падает чуть реже предела — окно выходов: отказ и одна весть; новое сообщение — ещё круг без второй вести; старые выходы окно покидают", () => {
+  const stableMs = 1000, windowMs = 60_000;
+  const plan = createRestartPlan({ delays: [10, 20, 30], stableMs, windowMs });
+  let now = 0;
+  for (let i = 1; i < RESTART_WINDOW_MAX; i++) assert.deepEqual(plan.exited(stableMs + 1, { now: now += stableMs + 1 }), { delay: 10 }, `выход ${i}: каждый — «новый» сбой`);
+  assert.deepEqual(plan.exited(stableMs + 1, { now: now += stableMs + 1 }), { giveUp: true, notify: true }, `${RESTART_WINDOW_MAX} выходов в окне — отказ`);
+  assert.deepEqual(plan.rearm(), { delay: 10 }, "человек написал — ещё круг");
+  for (let i = 1; i < RESTART_WINDOW_MAX; i++) plan.exited(stableMs + 1, { now: now += stableMs + 1 });
+  assert.deepEqual(plan.exited(stableMs + 1, { now: now += stableMs + 1 }), { giveUp: true, notify: false }, "тот же сбой — второй вести нет");
+  // Проработал целое окно — сбой новый, о нём снова весть.
+  plan.rearm();
+  assert.deepEqual(plan.exited(windowMs, { now: now += windowMs }), { delay: 10 });
+  for (let i = 2; i < RESTART_WINDOW_MAX; i++) plan.exited(stableMs + 1, { now: now += stableMs + 1 });
+  assert.deepEqual(plan.exited(stableMs + 1, { now: now += stableMs + 1 }), { giveUp: true, notify: true });
+  // Редкие выходы (реже окна) окно не копят.
+  const rare = createRestartPlan({ delays: [10], stableMs, windowMs });
+  for (let i = 0; i < RESTART_WINDOW_MAX * 2; i++) assert.deepEqual(rare.exited(stableMs + 1, { now: i * windowMs }), { delay: 10 });
+});
+
+test("запрос без ответа: процесс снимается, только когда это явно зависание", () => {
+  assert.equal(timeoutVerdict({ method: "turn/start", timeoutsInRow: 1, liveTurns: 0 }), "kill", "ходов нет — ответить мешать нечему");
+  assert.equal(timeoutVerdict({ method: "turn/start", timeoutsInRow: 1, liveTurns: 2 }), "reject", "идут ходы — отказ только запросу");
+  assert.equal(timeoutVerdict({ method: "turn/steer", timeoutsInRow: STUCK_AFTER_TIMEOUTS, liveTurns: 2 }), "kill", "подряд без ответа — завис");
+  assert.ok(isSlowAnswer("turn/interrupt") && !isSlowAnswer("turn/start"));
+  for (const liveTurns of [0, 3]) assert.equal(timeoutVerdict({ method: "turn/interrupt", timeoutsInRow: 99, liveTurns }), "reject", "turn/interrupt Codex вправе подтвердить поздно");
+});
+
+test("перенос переписки: последнее сообщение человека без ответа убирается, ответ агента — нет", () => {
+  const user = { role: "user", text: "вопрос" }, agent = { role: "agent", text: "ответ" };
+  assert.deepEqual(withoutCutMessage([user, agent, user]), [user, agent]);
+  assert.deepEqual(withoutCutMessage([user, agent]), [user, agent]);
+  assert.deepEqual(withoutCutMessage([]), []);
+});
+
+test("мост по исходнику: app-server виден ходам только поднятым целиком, подъёмы — по одному", () => {
+  const src = bridgeSource;
+  // Присвоение живого app-server — одно, в publishBackend, после markReady; остальные — null.
+  const sets = [...src.matchAll(/\bappServer = ([^;]+);/g)].map((m) => m[1]);
+  assert.deepEqual(sets.filter((value) => value !== "null"), ["client"], `присвоения: ${sets.join(", ")}`);
+  assert.match(src, /function publishBackend\(client\) \{\s*client\.markReady\(\);\s*appServer = client;\s*\}/);
+  const body = (name) => { const from = src.indexOf(name); assert.ok(from >= 0, name); return src.slice(from, from + src.slice(from).search(/\n\}\n/)); };
+  for (const name of ["async function ensureLocalBackendNow", "function startCodexBackend"]) {
+    const fn = body(name);
+    const at = (needle) => fn.indexOf(needle);
+    assert.ok(at("await checkIsolationOrStop(client)") > at("await client.start()"), `${name}: изоляция — на запущенном`);
+    assert.ok(at("publishBackend(client)") > at("await checkIsolationOrStop(client)"), `${name}: виден — только после проверки изоляции`);
+    // Внутри try: вышедший до markReady не остаётся видимым, процесс снимается.
+    assert.ok(at("publishBackend(client)") < fn.lastIndexOf("} catch (error) {"), `${name}: markReady внутри try`);
+  }
+  assert.match(body("async function ensureLocalBackendNow"), /await initializeCodexThread\(slot, clientRequest\(client\)\)/, "поток общего режима — запросами поднимающегося");
+  assert.match(body("function ensureLocalBackend()"), /return exclusiveBackend\(ensureLocalBackendNow\);/);
+  assert.match(body("function startCodexBackend"), /return exclusiveBackend\(/);
+  assert.match(body("async function checkIsolationOrStop"), /client\.request\(method, params\)/);
+  assert.doesNotMatch(body("async function checkIsolationOrStop"), /\b(rpc|appServer)\b/, "проверка изоляции — только запросами проверяемого");
 });
 
 test("сроки из переменных: испорченное — умолчание", () => {
@@ -76,7 +148,7 @@ function setup(t) {
   // Владелец — из 2FA: ему мост пишет сам.
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));
   s.accessFile = join(s.agentDir, "access.json");
-  writeFileSync(s.accessFile, JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER, GUEST], groups: {} }));
+  writeFileSync(s.accessFile, JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER, GUEST, GUEST2], groups: {} }));
   utimesSync(s.accessFile, new Date(), new Date(Date.now() + 1000));
   return s;
 }
@@ -284,4 +356,121 @@ test("мост: app-server не ответил на запрос — отказ 
     // Ход мог начаться в зависшем процессе: поток — веткой до последнего целого хода, не новый.
     assert.equal(requests(s, "thread/start").length, 1, "новый разговор не начат");
     assert.deepEqual(requests(s, "thread/fork").map((fork) => fork.threadId), [thread]);
+  });
+
+test("мост (per-chat): запрос без ответа при идущем ходе другого чата — отказ только ему, ход соседа идёт дальше; два подряд без ответа — процесс снят",
+  { timeout: 120_000 }, async (t) => {
+    const s = setup(t);
+    const release = join(s.root, "release");
+    const release2 = join(s.root, "release2");
+    const hangAll = join(s.root, "hang-all");
+    const script = [
+      { hangAll },
+      { match: "ЗАВИСНИ", hangTurnStart: true },
+      { match: "ДОЛГО2", steps: [{ waitFile: release2 }, { final: { message: "долго2" } }] },
+      { match: "ДОЛГО", steps: [{ waitFile: release }, { final: { message: "долго" } }] },
+      { match: "ПОТОМ", steps: [{ final: { message: "потом" } }] },
+    ];
+    const bot = await startFakeBotApi({ username: ME });
+    const bridge = startBridge(s, bot, script, { timeoutMs: "2500", restartMs: "200,200,200", mode: "per-chat" });
+    await up(s, bridge);
+    const live = () => readLog(s).filter((e) => e.turnStart).length;
+
+    // 1. Ход гостя идёт; запрос владельца без ответа — отказ ему, процесс не тронут, ход гостя
+    // кончается ответом.
+    dm(bot, GUEST, "ДОЛГО");
+    await until(() => live() === 1, { what: () => `ход гостя идёт\n${bridge.output()}` });
+    dm(bot, OWNER, "ЗАВИСНИ раз");
+    await until(() => count(textsTo(bot, OWNER), "codex.appserver.timeout") === 1, { what: () => `отказ по пределу\n${bridge.output()}` });
+    assert.equal(appServers(s), 1, "процесс не снят: ход соседа идёт");
+    writeFileSync(release, "");
+    await until(() => textsTo(bot, GUEST).includes("долго"), { what: () => `ход гостя закончился ответом\n${bridge.output()}` });
+    assert.equal(count(textsTo(bot, GUEST), "codex.appserver.stopped"), 0, "ход гостя не оборван");
+    // Ход, который мог начаться без ответа, без хозяина: следующий ход владельца — веткой потока.
+    dm(bot, OWNER, "ПОТОМ");
+    await until(() => textsTo(bot, OWNER).includes("потом"), { what: () => `следующий ход владельца\n${bridge.output()}` });
+    assert.equal(appServers(s), 1);
+    const threadOf = (marker) => requests(s, "turn/start").find((p) => turnText(p).includes(marker))?.threadId;
+    assert.notEqual(threadOf("ПОТОМ"), threadOf("ЗАВИСНИ раз"), "поток без ответа на turn/start не продолжен как есть");
+
+    // 2. Снова ход гостя, а app-server перестал отвечать на всё: запрос владельца без ответа —
+    // отказ; следующий запрос без единого ответа между ними — второй подряд: процесс завис, снят
+    // и поднят заново, ход гостя оборван.
+    dm(bot, GUEST, "ДОЛГО2");
+    // Ходы до него: гостя и «ПОТОМ» владельца.
+    await until(() => live() === 3, { what: () => `второй ход гостя идёт\n${bridge.output()}` });
+    writeFileSync(hangAll, "");
+    dm(bot, OWNER, "ЗАВИСНИ два");
+    await until(() => count(textsTo(bot, OWNER), "codex.appserver.timeout") === 2, { what: () => `второй отказ\n${bridge.output()}` });
+    assert.equal(appServers(s), 1, "один запрос без ответа при идущем ходе — ещё не зависание");
+    unlinkSync(hangAll); // этот процесс завис насовсем, а поднятый заново — отвечает
+    dm(bot, GUEST2, "ЗАВИСНИ три");
+    await until(() => appServers(s) === 2, { what: () => `зависший снят и поднят\n${bridge.output()}` });
+    await until(() => count(textsTo(bot, GUEST), "codex.appserver.stopped") === 1, { what: () => `гостю — «оборвано»\n${bridge.output()}` });
+    assert.equal(bridge.child.exitCode, null, "мост жив");
+  });
+
+test("мост (per-chat): app-server завершился посреди начала нового потока вместо прежнего — запись потока цела, после подъёма переписка прежнего перенесена",
+  { timeout: 120_000 }, async (t) => {
+    const s = setup(t);
+    const bot = await startFakeBotApi({ username: ME });
+    // Первый запуск: разговор лички владельца.
+    // Ход без паузы: turn/completed приходит тем же куском, что ответ на turn/start, — запись всё
+    // равно «ход завершён» (а не оборван: иначе второй запуск продолжил бы поток веткой).
+    const first = startBridge(s, bot, [{ match: "ПРИВЕТ", steps: [{ final: { message: "привет" } }] }], { mode: "per-chat" });
+    await up(s, first);
+    dm(bot, OWNER, "ПРИВЕТ");
+    await until(() => textsTo(bot, OWNER).includes("привет"), { what: () => `первый ответ\n${first.output()}` });
+    // Ход записан завершённым (иначе второй запуск продолжил бы поток веткой, а не thread/resume).
+    await until(() => ownerRecord(s, "per-chat").lastCompletedTurnId && !ownerRecord(s, "per-chat").activeTurnId, { what: () => `ход записан\n${first.output()}` });
+    const thread = ownerRecord(s, "per-chat").threadId;
+    assert.ok(thread);
+    writeFileSync(join(s.stateDir, "stop.request"), "drain");
+    await Promise.race([first.exited, sleep(15_000)]);
+    assert.notEqual(first.child.exitCode, null, "первый мост завершился");
+    assert.ok(!existsSync(join(s.stateDir, "bridge.pid")), "свой pid мост убрал сам");
+
+    // Второй запуск: прежний поток не продолжить, а на новом потоке app-server завершается.
+    const crash = join(s.root, "thread-start-crash");
+    writeFileSync(crash, "");
+    const script = [
+      { failResume: true },
+      { exitOnThreadStart: crash },
+      { threadTurns: { [thread]: [{ items: [{ type: "userMessage", content: [{ type: "text", text: "СТАРЫЙ вопрос" }] }, { type: "agentMessage", text: JSON.stringify({ message: "СТАРЫЙ ответ", files: [] }) }] }] } },
+      { match: "ПОТОМ", steps: [{ final: { message: "потом" } }] },
+    ];
+    const bridge = startBridge(s, bot, script, { restartMs: "200,200,200", mode: "per-chat" });
+    await up(s, bridge);
+    dm(bot, OWNER, "ПОТОМ после сбоя");
+    await until(() => textsTo(bot, OWNER).includes("потом"), { what: () => `ответ после подъёма\n${bridge.output()}` });
+    assert.equal(appServers(s), 3, `второй запуск: app-server завершился и поднят заново\n${bridge.output()}`);
+    const turn = requests(s, "turn/start").find((p) => turnText(p).includes("ПОТОМ после сбоя"));
+    assert.ok(turn && turnText(turn).includes("СТАРЫЙ ответ"), `переписка прежнего потока перенесена: ${turn && turnText(turn)}`);
+    assert.equal(turnsWith(s, "ПОТОМ после сбоя"), 1, "сообщение передано один раз");
+    assert.equal(ownerRecord(s, "per-chat").previousThreadId, thread, "прежний поток — прежним");
+    assert.notEqual(ownerRecord(s, "per-chat").threadId, thread);
+  });
+
+test("мост: самый первый ход оборвался, не получив номера, — сообщение уходит из очереди один раз, без копии в переносе переписки",
+  { timeout: 120_000 }, async (t) => {
+    const s = setup(t);
+    const crash = join(s.root, "turn-start-crash");
+    // Поток общего режима — первый (thread/start при запуске моста), в нём — только этот вопрос.
+    const thread = "00000000-0000-4000-8000-000000000001";
+    const script = [
+      { exitOnTurnStart: crash },
+      { threadTurns: { [thread]: [{ items: [{ type: "userMessage", content: [{ type: "text", text: "ПЕРВЫЙ вопрос" }] }] }] } },
+      { match: "ПЕРВЫЙ", steps: [{ final: { message: "первый" } }] },
+    ];
+    const bot = await startFakeBotApi({ username: ME });
+    const bridge = startBridge(s, bot, script, { restartMs: "200,200,200" });
+    await up(s, bridge);
+    assert.equal(bridgeState(s).threadId, thread);
+    writeFileSync(crash, "");
+    dm(bot, OWNER, "ПЕРВЫЙ вопрос");
+    await until(() => textsTo(bot, OWNER).includes("первый"), { what: () => `ответ после подъёма\n${bridge.output()}` });
+    const sent = requests(s, "turn/start").filter((p) => turnText(p).includes("ПЕРВЫЙ вопрос"));
+    assert.equal(sent.length, 2, "оборванный и повтор из очереди");
+    assert.equal(turnText(sent[1]).split("ПЕРВЫЙ вопрос").length - 1, 1, `в повторе — один раз: ${turnText(sent[1])}`);
+    assert.equal(requests(s, "thread/start").length, 2, "ветке не от чего начаться — новый поток с переносом");
   });

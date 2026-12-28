@@ -48,6 +48,15 @@ export function dialogueFromTurns(turns) {
   return entries;
 }
 
+/**
+ * Переписка без последнего сообщения человека, если им она кончается: ход оборвался, не успев
+ * получить номер, и это сообщение уйдёт агенту снова из очереди (docs/CODEX.md, «app-server
+ * завершился сам»). Кончается ответом агента — ничего не убирается.
+ */
+export function withoutCutMessage(entries) {
+  return entries.length && entries.at(-1).role === "user" ? entries.slice(0, -1) : entries;
+}
+
 /** Конец переписки прежнего потока; [] — если прочитать её не вышло. */
 export async function readPreviousDialogue(request, threadId, { limits = CARRYOVER_LIMITS, log = console } = {}) {
   if (!threadId) return [];

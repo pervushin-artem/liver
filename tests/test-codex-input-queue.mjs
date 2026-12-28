@@ -7,14 +7,9 @@ import { readFileSync } from "node:fs";
 
 import { MAX_QUEUED, createInputQueue, parseItem, parseQueued } from "../codex-bridge/input-queue.mjs";
 import { SHARED_SLOT, createChatSlots, slotKeyOf } from "../codex-bridge/chat-slots.mjs";
+import { RPC_HELPERS, cutBridge } from "./helpers/bridge-source.mjs";
 
-const source = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-function cut(from, to) {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, `${from} … ${to}`);
-  return source.slice(start, end);
-}
+const cut = cutBridge;
 
 function bridge({ denied = new Set() } = {}) {
   const t = { calls: [], sent: [], finalized: [], disk: null, steer: async () => ({}), denied };
@@ -47,7 +42,7 @@ function bridge({ denied = new Set() } = {}) {
       t.calls.push(["start", id, params.input[0].text]);
       return { turn: { id } };
     } };
-    ${cut("/** Запрос к app-server. Его нет", "/**\n * app-server завершился сам")}
+    ${RPC_HELPERS}
     // Общий режим: «сессию на чат» проверяет test-codex-per-chat.mjs.
     // Набор «уже шло в консоль» (bridge.mjs): завершение хода его чистит.
     const streamedItemsEver = new Set();

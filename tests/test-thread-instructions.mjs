@@ -13,6 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
+import { RPC_HELPERS, UNNUMBERED_TURN_DECL } from "./helpers/bridge-source.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
@@ -32,8 +33,10 @@ const i18nUrl = pathToFileURL(join(here, "..", "console-core", "i18n.mjs")).href
 const slotsUrl = pathToFileURL(join(here, "..", "codex-bridge", "chat-slots.mjs")).href;
 const harness = `
 import { translator } from "${i18nUrl}";
-import { carryOverText, readPreviousDialogue } from "${carryoverUrl}";
-import { SHARED_SLOT, createChatSlots } from "${slotsUrl}";
+import { carryOverText, readPreviousDialogue, withoutCutMessage } from "${carryoverUrl}";
+import { SHARED_SLOT, THREAD_FIELDS, createChatSlots, retireThreads } from "${slotsUrl}";
+${UNNUMBERED_TURN_DECL}
+${RPC_HELPERS}
 let state = null;
 let appServer = null;
 // Общий слот моста (chat-slots.mjs): его поток — верхние поля state.

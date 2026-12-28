@@ -150,6 +150,15 @@ function scenario(lang, width) {
       const usage = document.getElementById("usage");
       ${noUsage ? `if ([...usage.querySelectorAll(".meter, .dim")].some(visible)) fail("расход подписки в узком окне виден в шапке");`
         : `if (!usage.innerText.includes(T.plan)) fail("шапка: " + usage.innerText);`}
+      // Аккаунт с «Подключить» и длинной подписью не распирает страницу вбок: шапка обрезает не
+      // влезшее при любой ширине шире 720 px (уже — расход переносится строкой ниже).
+      ${sheet ? "" : `const long = document.createElement("span");
+      long.className = "acct";
+      long.append(Object.assign(document.createElement("span"), { className: "lbl", textContent: "W".repeat(160) }),
+        Object.assign(document.createElement("button"), { type: "button", className: "small primary connect", textContent: "W".repeat(40) }));
+      usage.append(long);
+      noOverflow("шапка с длинным «Подключить»");
+      long.remove();`}
       // Плашка «Установлена новая версия»: кнопка справа.
       const outdated = document.querySelector('[data-note="outdated"]');
       if (!outdated) fail("нет плашки новой версии");
@@ -234,6 +243,25 @@ function scenario(lang, width) {
       const wake = document.querySelector('#agent-live [data-action="wake"]');
       if (route === "#/agent/planner" && wake) fail("«Разбудить» у работающего агента");
       if (route === "#/agent/mail" && !wake) fail("нет «Разбудить» у простаивающего агента Claude");
+      // Карточка, к которой прокрутили из полосы разделов, не уходит под полосу — при любом числе
+      // её строк (полоса переносится): отступ карточки не меньше низа полосы. Полоса в три строки —
+      // ограничением её ширины (не зависит от ширины окна).
+      const nav = document.querySelector("main .sec-nav");
+      if (nav && getComputedStyle(nav).position === "sticky") {
+        const under = () => {
+          const card = document.getElementById("agent-token");
+          const margin = parseFloat(getComputedStyle(card).scrollMarginTop);
+          const bottom = parseFloat(getComputedStyle(nav).top) + nav.getBoundingClientRect().height;
+          if (margin < bottom) fail("карточка уходит под полосу разделов: отступ " + margin + " < " + bottom);
+        };
+        under();
+        nav.style.maxWidth = "220px";
+        await pause(200);
+        if (nav.getBoundingClientRect().height < 100) fail("полоса разделов не перенеслась: " + nav.getBoundingClientRect().height);
+        under();
+        nav.style.maxWidth = "";
+        await pause(200);
+      }
       // Плашка 2FA карточки доступа — та же кнопка, что на обзоре.
       if (!document.querySelector('#access [data-act="enroll"]')) fail("в карточке доступа нет кнопки «" + T.protect + "»");
       return;
@@ -250,7 +278,8 @@ function scenario(lang, width) {
       await pause(300);
       noOverflow("настройки");
       raw("настройки", document.querySelector("main").innerText);
-      if (visible(document.getElementById("settings-usage")) !== ${noUsage}) fail("подписки в «Настройках» " + (${noUsage} ? "не видны в узком окне" : "видны, хотя они в шапке"));
+      // Расход целиком — в «Настройках» при любой ширине: шапка не влезшее обрезает.
+      if (!visible(document.getElementById("settings-usage"))) fail("подписки в «Настройках» не видны");
     }
   })()`;
 }

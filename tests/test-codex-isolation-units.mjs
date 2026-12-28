@@ -169,10 +169,11 @@ test("мост: изоляция проверяется до первого хо
   const source = await readFile(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
   const main = source.slice(source.indexOf("async function main()"), source.indexOf("async function checkIsolationOrStop"));
   const at = (needle) => main.indexOf(needle);
-  // Запуск — startCodexBackend: app-server, затем проверка изоляции; он же поднимает заново после сбоя.
-  const backend = source.slice(source.indexOf("async function startCodexBackend"), source.indexOf("function appServerError"));
-  assert.ok(backend.indexOf("await checkIsolationOrStop()") > backend.indexOf("await client.start()"), "проверка — на запущенном app-server");
-  assert.ok(backend.indexOf("await checkIsolationOrStop()") < backend.indexOf("client.markReady()"), "готов — только после проверки");
+  // Запуск — startCodexBackend: app-server, затем проверка изоляции его же запросами; виден ходам
+  // (publishBackend) — только после неё. Он же поднимает заново после сбоя.
+  const backend = source.slice(source.indexOf("function startCodexBackend"), source.indexOf("function newAppServerClient"));
+  assert.ok(backend.indexOf("await checkIsolationOrStop(client)") > backend.indexOf("await client.start()"), "проверка — на запущенном app-server");
+  assert.ok(backend.indexOf("await checkIsolationOrStop(client)") < backend.indexOf("publishBackend(client)"), "готов — только после проверки");
   assert.ok(at("await startCodexBackend()") > 0 && at("await startCodexBackend()") < at("await initializeCodexThread("), "до создания thread");
   assert.ok(at("await startCodexBackend()") < at('telegram("getUpdates"'), "до приёма сообщений");
   const handle = source.slice(source.indexOf("async function handleUpdate"), source.indexOf("async function submitToCodex"));

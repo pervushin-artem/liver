@@ -23,6 +23,12 @@
 // завершается сам на initialize, не ответив (сбой при каждом подъёме).
 // Правило { "exitOnFork": "путь" } (без match) — есть этот файл: app-server удаляет его и
 // завершается сам на thread/fork, не ответив (сбой посреди продолжения потока, один раз).
+// Правила { "exitOnThreadStart": "путь" } и { "exitOnTurnStart": "путь" } (без match) — так же, на
+// thread/start и на turn/start (ход без номера: ответа на turn/start нет).
+// Правило { "hangAll": "путь" } (без match) — увидев этот файл, app-server больше не отвечает ни на
+// один запрос до конца своей жизни (завис целиком), а идущие ходы продолжаются; следующий процесс
+// без файла отвечает.
+// Правило { "failResume": true } (без match) — thread/resume отвечает ошибкой (поток не продолжить).
 // Правило с "hangTurnStart": true — на turn/start хода с этим match app-server не отвечает
 // никогда (запрос без ответа; предел ожидания моста).
 // command/exec (проверка записи моста у local и deepseek, state-safety.mjs): проба в outbox
@@ -57,6 +63,7 @@ function rollout(threadId, type, payload) {
   appendFileSync(join(dir, `rollout-2026-12-27T00-00-00-${threadId}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`);
 }
 let nextTurn = 1;
+let hung = false;
 let nextRequest = 1_000_000;
 const pending = new Map();
 const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -116,7 +123,13 @@ lines.on("line", (line) => {
   if (!message.method) return;
   log({ request: message.method, params: message.params });
   if (message.id === undefined) return; // уведомление (initialized)
+  const hang = script.find((rule) => rule.hangAll)?.hangAll;
+  if (hung || (hang && existsSync(hang))) { hung = true; return; }
   const reply = (result) => write({ id: message.id, result });
+  const exitOn = (name, code) => {
+    const file = script.find((rule) => rule[name])?.[name];
+    if (file && existsSync(file)) { unlinkSync(file); process.exit(code); }
+  };
   const sandbox = () => {
     const mode = message.params?.sandbox;
     if (mode === "read-only") return script.find((rule) => rule.threadSandbox)?.threadSandbox ?? { type: "readOnly", networkAccess: false };
@@ -128,7 +141,7 @@ lines.on("line", (line) => {
       if (crash && existsSync(crash)) process.exit(3);
       return reply({ userAgent: "fake-codex" });
     }
-    case "thread/start": return reply({ thread: { id: threadIdOf(nextThread++) }, sandbox: sandbox() });
+    case "thread/start": exitOn("exitOnThreadStart", 5); return reply({ thread: { id: threadIdOf(nextThread++) }, sandbox: sandbox() });
     case "thread/unsubscribe": return reply({ status: "unsubscribed" });
     case "thread/turns/list": {
       const turns = script.find((rule) => rule.threadTurns)?.threadTurns?.[message.params?.threadId];
@@ -139,7 +152,9 @@ lines.on("line", (line) => {
       if (probe && basename(dirname(probe)) === "outbox") { mkdirSync(probe, { recursive: true }); return reply({ exitCode: 0, stdout: "", stderr: "" }); }
       return reply({ exitCode: 1, stdout: "", stderr: "access denied" });
     }
-    case "thread/resume": return reply({ thread: { id: message.params.threadId }, sandbox: sandbox() });
+    case "thread/resume":
+      if (script.some((rule) => rule.failResume)) return write({ id: message.id, error: { message: "thread not found" } });
+      return reply({ thread: { id: message.params.threadId }, sandbox: sandbox() });
     // Ветка — новый поток, как у Codex.
     case "thread/fork": {
       const crash = script.find((rule) => rule.exitOnFork)?.exitOnFork;
@@ -147,6 +162,7 @@ lines.on("line", (line) => {
       return reply({ thread: { id: threadIdOf(nextThread++) }, sandbox: sandbox() });
     }
     case "turn/start": {
+      exitOn("exitOnTurnStart", 6);
       if (script.some((rule) => rule.hangTurnStart && textOf(message.params?.input).includes(rule.match))) return;
       const turnId = `turn-${nextTurn++}`;
       reply({ turn: { id: turnId } });

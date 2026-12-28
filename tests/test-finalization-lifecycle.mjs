@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { RPC_HELPERS } from "./helpers/bridge-source.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
@@ -104,6 +105,11 @@ const appServer = {
   async stop() { events.push("app-stop"); },
 };
 const bridgeInstanceLease = { async release() { events.push("lease-release"); } };
+// Подъём app-server после сбоя (bridge.mjs restart, backendChain): остановка отменяет ждущий и ждёт идущий.
+const restart = { timer: null };
+let backendChain = Promise.resolve();
+export function holdBackendStart(promise) { backendChain = promise.then(() => events.push("backend-started")); }
+${RPC_HELPERS}
 async function runBridgeScheduleTick() { return scheduleTickEffect(); }
 function formatError(error) { return String(error); }
 function runLifecycleTransition(task) {
@@ -308,6 +314,20 @@ check("режим остановки: interrupt распознаётся",
   operatorStop.stopModeFromRequest("interrupt 2026-10-31T10:00:00Z") === "interrupt");
 check("режим остановки: drain и неизвестное содержимое — drain",
   ["drain 2026-10-31", "2026-10-31T10:00:00Z", "", null].every((text) => operatorStop.stopModeFromRequest(text) === "drain"));
+
+console.log("Остановка ждёт идущий подъём app-server:");
+const starting = await loadShutdownHarness("backend-start");
+let releaseStart;
+starting.holdBackendStart(new Promise((resolve) => { releaseStart = resolve; }));
+const startingStop = starting.requestShutdown("operator", "interrupt");
+await new Promise((resolve) => setTimeout(resolve, 50));
+check("пока app-server поднимается, остановка не завершает процесс", !starting.events.includes("process-exit"));
+releaseStart();
+await startingStop;
+check("поднявшийся app-server остановлен до выхода процесса",
+  starting.events.indexOf("backend-started") >= 0
+    && starting.events.indexOf("backend-started") < starting.events.indexOf("app-stop")
+    && starting.events.indexOf("app-stop") < starting.events.indexOf("process-exit"));
 
 console.log("«Остановить» во время дренажа сна прерывает ход:");
 const upgraded = await loadShutdownHarness("drain-then-interrupt");

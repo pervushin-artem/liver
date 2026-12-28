@@ -391,9 +391,9 @@ details.agent-tech { margin: 0 0 14px; }
 .sec-nav { position: sticky; top: var(--top-h); z-index: 6; display: flex; flex-wrap: wrap; gap: 2px;
   margin: 0 -4px 12px; padding: 6px 4px; background: var(--bg); }
 .sec-nav button { flex: none; white-space: nowrap; }
-main > .card { scroll-margin-top: calc(var(--top-h) + 52px); }
-/* Полоса в две строки (окно уже ~1100 px): карточка, к которой прокрутили, не уходит под неё. */
-@media (min-width: 721px) and (max-width: 1100px) { main > .card { scroll-margin-top: calc(var(--top-h) + 92px); } }
+/* Карточка, к которой прокрутили, не уходит под полосу при любом числе её строк: высоту полосы
+   меряет страница (--sec-nav-h, agentSectionNav в app.js); 12 px — её нижний отступ. */
+main > .card { scroll-margin-top: calc(var(--top-h) + var(--sec-nav-h, 40px) + 12px); }
 .chat-form .two { margin-bottom: 0; }
 /* Подписи выбора «Разговоры» длинные: в узком окне — друг под другом, а не обрезанными в две колонки. */
 @media (max-width: 1000px) { .chat-form .two { grid-template-columns: 1fr; } }
@@ -1125,19 +1125,18 @@ button.copy { height: 22px; padding: 0 6px; font-size: 11.5px; vertical-align: b
 
 /* --- Шапка: «Claude · подписка Max» — названием, а не заглавными --------------------------- */
 .acct > .lbl { text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--ink); }
-/* Узкое окно (до 900 px): расход подписки не помещается в шапку — он в «Настройках»;
-   «Подключить» остаётся. Шире — шапка не распирает страницу: не влезло — обрезается справа. */
-/* clip с запасом 4 px: рамка фокуса кнопки «Подключить» не срезается. Аккаунт с «Подключить»
-   не сжимается — обрезается расход, а не кнопка. */
-@media (min-width: 901px) { #usage { min-width: 0; overflow: clip; overflow-clip-margin: 4px; } }
+/* Шапка не распирает страницу (окно шире 720 px; уже — расход переносится строкой ниже): не
+   влезло — обрезается справа. clip с запасом 4 px: рамка фокуса кнопки «Подключить» не
+   срезается. Аккаунт с «Подключить» не сжимается — обрезается расход, а не кнопка. Расход
+   целиком — всегда в «Настройках» (#settings-usage). */
+@media (min-width: 721px) { #usage { min-width: 0; overflow: clip; overflow-clip-margin: 4px; } }
 #usage .acct:has(.connect) { flex: none; }
-.narrow-only { display: none; }
+/* Узкое окно (до 900 px): расход в шапку не помещается вовсе — только «Подключить». */
 @media (max-width: 900px) {
   #usage:not(:has(.connect)), #usage .acct:not(:has(.connect)) { display: none; }
-  .card.narrow-only { display: block; }
-  #settings-usage .usage { flex-direction: column; align-items: flex-start; gap: 10px; }
-  #settings-usage .acct + .acct { padding-left: 0; border-left: 0; }
 }
+#settings-usage .usage { flex-direction: column; align-items: flex-start; gap: 10px; }
+#settings-usage .acct + .acct { padding-left: 0; border-left: 0; }
 
 /* --- Таймеры (timers.js) --------------------------------------------------- */
 /* Страницы «Таймеры» и «Расписание» — шире обычной: пять колонок и строки запусков не жмутся. */
