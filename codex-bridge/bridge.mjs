@@ -39,7 +39,7 @@ import { snapshotAgentFile } from "./agent-send-file.mjs";
 import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
 import { CHAT_UPDATES, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
-import { NO_TIMEOUTS, createTelegramApi } from "../console-core/telegram-api.mjs";
+import { createBridgeTelegramApi } from "./telegram-client.mjs";
 import { VIDEO_EXTS } from "../console-core/telegram-chat-actions.mjs";
 import { NO_SHARED, OWNER_ONLY_TEXT, OWNER_TOOL_DEFS, OWNER_TOOL_NAMES, chatHistory, chatLogStore, listChats, noChatText, sharedText } from "../claude-router/owner-history.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
@@ -217,17 +217,8 @@ await Promise.all([
   mkdir(outboxDir, { recursive: true }),
 ]);
 
-// Клиент Bot API (console-core/telegram-api.mjs). Адрес зашит: подмена переменной окружения
-// дала бы способ увести токен на чужой сервер (тесты подменяют fetch, telegram-redirect.mjs).
-// Сроков нет, как и прежде; обрыв сети до ответа — повтор (06.11.2026: «Ошибка моста:
-// fetch failed» в чате, а сообщение человека пропадало). Загрузку файла не повторяем.
-const tg = createTelegramApi(token, {
-  timeouts: NO_TIMEOUTS,
-  retryDelaysMs: [1000, 3000, 8000],
-  onRetry: (error, ms) => console.warn(`[сеть] ${error.message}${error.cause?.code ? ` (${error.cause.code})` : ""} — повтор через ${ms / 1000} с`),
-  onResult: (method, payload, result) => chatLog.called(method, payload, result),
-  mimeTypeFor,
-});
+// Клиент Bot API (telegram-client.mjs): общий клиент ядра со сроками попытки и повтором обрыва.
+const tg = createBridgeTelegramApi(token, { onResult: (method, payload, result) => chatLog.called(method, payload, result) });
 const roleInstructions = roleFile
   ? (await readFile(roleFile, "utf8")).trim()
   : "Ты — персональный агент Codex. Отвечай оператору по-русски.";
@@ -2860,21 +2851,6 @@ function matchesCommand(text, command) {
 
 function claimsAttachment(text) {
   return /(прикрепил(?:а|и)?|отправил(?:а|и)?\s+(?:вам\s+)?(?:файл|картин|изображ|документ)|attached|sent\s+(?:the\s+)?(?:file|image|document))/iu.test(text);
-}
-
-function mimeTypeFor(filePath) {
-  return {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-    ".pdf": "application/pdf",
-    ".txt": "text/plain",
-    ".json": "application/json",
-    ".csv": "text/csv",
-    ".zip": "application/zip",
-  }[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 }
 
 /**

@@ -11,6 +11,7 @@ const bridgePath = join(here, "..", "codex-bridge", "bridge.mjs");
 const helpersUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-file-reply.mjs")).href;
 const clientUrl = pathToFileURL(join(here, "..", "console-core", "telegram-api.mjs")).href;
 const actionsUrl = pathToFileURL(join(here, "..", "console-core", "telegram-chat-actions.mjs")).href;
+const clientOfBridgeUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-client.mjs")).href;
 const source = await readFile(bridgePath, "utf8");
 
 function cut(from, to) {
@@ -25,6 +26,7 @@ import { extname } from "node:path";
 import { shouldRetryPhotoAsDocument, telegramReplyMessageId } from ${JSON.stringify(helpersUrl)};
 import { NO_TIMEOUTS, createTelegramApi } from ${JSON.stringify(clientUrl)};
 import { VIDEO_EXTS } from ${JSON.stringify(actionsUrl)};
+import { mimeTypeFor } from ${JSON.stringify(clientOfBridgeUrl)};
 const chatLog = { called() {} };
 // Клиент Bot API — общий (console-core/telegram-api.mjs), как у моста; fetch тест подменяет на ходу.
 const tg = createTelegramApi("1:test", { base: "https://telegram.invalid", timeouts: NO_TIMEOUTS, mimeTypeFor });
@@ -34,7 +36,7 @@ let allowedChats = new Set(["chat-1"]);
 const accessGate = { chatAllowed: (id) => allowedChats.has(id) };
 export function setAllowedChats(ids) { allowedChats = new Set(ids); }
 ${cut("async function sendFile", "async function downloadTelegramFile")}
-${cut("function mimeTypeFor", "async function sendText")}
+${cut("function assertOutbound", "async function sendText")}
 export { sendAlbum, sendFile, telegramUpload };
 `;
 const upload = await import(`data:text/javascript,${encodeURIComponent(moduleText)}`);

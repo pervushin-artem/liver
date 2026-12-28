@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { APPROVED_ACCESS, readApproved } from "../console-core/approved-access.mjs";
-import { NO_TIMEOUTS, createTelegramApi } from "../console-core/telegram-api.mjs";
+import { createTelegramApi } from "../console-core/telegram-api.mjs";
 import { ConversationStore, recentMessages } from "./store.mjs";
 import { PendingStore } from "./pending.mjs";
 import { OperatorDialogue, buildOperatorPrompt, parseOperatorDecision } from "./operator.mjs";
@@ -72,10 +72,11 @@ export function loadConfig(stateDir, env = process.env) {
   };
 }
 
-// Клиент Bot API — общий (console-core/telegram-api.mjs); сроков нет: getUpdates держит
-// соединение 50 с сам, а ответ клиенту не обрывается посреди отправки.
+// Клиент Bot API — общий (console-core/telegram-api.mjs), со сроками по умолчанию: зависшее
+// соединение обрывается, а не держит секретаря. Длинный опрос getUpdates (50 с) клиент ждёт
+// дольше его timeout.
 async function callApi(token, method, payload) {
-  return createTelegramApi(token, { timeouts: NO_TIMEOUTS }).call(method, payload ?? {});
+  return createTelegramApi(token).call(method, payload ?? {});
 }
 
 export class Secretary {

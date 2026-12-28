@@ -3,10 +3,10 @@
 // службы (service/sleep.mjs). Адрес api.telegram.org записан только здесь.
 //
 // Что общее у всех: адрес, токен не попадает в текст ошибки, вид ошибки (TelegramError),
-// сроки запросов, повтор при обрыве сети, загрузка файла и альбома, скачивание вложения.
-// Что у отправителя своё, задаётся при создании клиента: сроки (у моста Codex и секретаря
-// их нет — длинный опрос getUpdates держит соединение сам), повтор обрыва (только мост
-// Codex), тип файла в multipart (мост Codex), запись отправленного в архив чата (onResult).
+// сроки запросов (у каждой попытки свой; длинный опрос getUpdates — дольше своего timeout),
+// повтор при обрыве сети, загрузка файла и альбома, скачивание вложения.
+// Что у отправителя своё, задаётся при создании клиента: повтор обрыва (только мост Codex),
+// тип файла в multipart (мост Codex), запись отправленного в архив чата (onResult).
 //
 // Не здесь: правка Telegram-плагина Claude (console-core/plugin-reply-patch.mjs — текст
 // вставки в чужой код, сеть у него своя, grammy) и супервизор Windows на PowerShell
@@ -63,9 +63,23 @@ export class TelegramError extends Error {
   }
 }
 
-/** Сроки по умолчанию (роутер чатов); 0 — без срока. */
+/**
+ * Сроки одной попытки по умолчанию — у всех отправителей: без срока зависшее соединение
+ * держало мост Codex и секретаря навсегда. 0 — без срока (только тесты).
+ */
 export const DEFAULT_TIMEOUTS = Object.freeze({ call: 30_000, upload: 120_000, album: 180_000, download: 120_000 });
 export const NO_TIMEOUTS = Object.freeze({ call: 0, upload: 0, album: 0, download: 0 });
+
+/**
+ * getUpdates — длинный опрос: Telegram держит ответ до payload.timeout секунд. Срок попытки —
+ * не меньше этого и запаса на сеть, иначе пустой опрос обрывался бы как зависший.
+ */
+export const LONG_POLL_GRACE_MS = 15_000;
+export function attemptTimeout(method, payload, timeoutMs, graceMs = LONG_POLL_GRACE_MS) {
+  if (!(timeoutMs > 0) || method !== "getUpdates") return timeoutMs;
+  const poll = Math.max(0, Number(payload?.timeout) || 0) * 1000;
+  return Math.max(timeoutMs, poll + graceMs);
+}
 
 /** Обрыв до ответа Telegram («fetch failed»): соединение не состоялось, повтор не задвоит. */
 export const isNetworkFailure = (error) => error instanceof TypeError && /fetch failed/i.test(error.message);
@@ -83,13 +97,14 @@ function assertSnapshot(snapshot) {
  * token — токен бота; base — адрес API (TELEGRAM_API или apiBaseFromEnv);
  * fetchImpl — по умолчанию globalThis.fetch в момент запроса (тесты подменяют его на ходу);
  * onResult(method, payload, result) — после успешного ответа; timeouts — сроки по видам
- * запросов (0 — без срока); retryDelaysMs — паузы повторов при обрыве сети (JSON-методы и
+ * запросов (0 — без срока); longPollGraceMs — запас сверх timeout длинного опроса;
+ * retryDelaysMs — паузы повторов при обрыве сети (JSON-методы и
  * скачивание; загрузку файла не повторяем: Telegram мог его уже принять); onRetry(error, ms) —
  * строка в журнал о повторе; mimeTypeFor(fileName) — тип части multipart ("" — без типа).
  */
 export function createTelegramApi(token, {
   base = TELEGRAM_API, fetchImpl = (...args) => globalThis.fetch(...args), onResult = () => {},
-  timeouts = DEFAULT_TIMEOUTS, retryDelaysMs = [], onRetry = () => {}, mimeTypeFor = () => "",
+  timeouts = DEFAULT_TIMEOUTS, longPollGraceMs = LONG_POLL_GRACE_MS, retryDelaysMs = [], onRetry = () => {}, mimeTypeFor = () => "",
 } = {}) {
   const secret = String(token ?? "");
   // Пустой токен или с символами адреса увёл бы запрос на другой путь.
@@ -140,7 +155,7 @@ export function createTelegramApi(token, {
     const init = payload === undefined
       ? {}
       : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) };
-    return send(`${apiBase}/${method}${query ? `?${query}` : ""}`, init, { retry: true, signal, timeoutMs });
+    return send(`${apiBase}/${method}${query ? `?${query}` : ""}`, init, { retry: true, signal, timeoutMs: attemptTimeout(method, payload, timeoutMs, longPollGraceMs) });
   }
 
   /** JSON-метод Bot API → result; отказ — TelegramError. */
