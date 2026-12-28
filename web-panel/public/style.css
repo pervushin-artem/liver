@@ -392,7 +392,7 @@ details.agent-tech { margin: 0 0 14px; }
   margin: 0 -4px 12px; padding: 6px 4px; background: var(--bg); }
 .sec-nav button { flex: none; white-space: nowrap; }
 /* Карточка, к которой прокрутили, не уходит под полосу при любом числе её строк: высоту полосы
-   меряет страница (--sec-nav-h, agentSectionNav в app.js); 12 px — её нижний отступ. */
+   меряет страница (--sec-nav-h, agentSectionNav в app-agent.js); 12 px — её нижний отступ. */
 main > .card { scroll-margin-top: calc(var(--top-h) + var(--sec-nav-h, 40px) + 12px); }
 .chat-form .two { margin-bottom: 0; }
 /* Подписи выбора «Разговоры» длинные: в узком окне — друг под другом, а не обрезанными в две колонки. */
@@ -1073,7 +1073,7 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
   .pj-pills:has(.pj-att) .pj-pill:first-child { display: none; }
 }
 
-/* Настройки → «Модели на этом компьютере» (app.js localModelsCard) и вариант мастера. */
+/* Настройки → «Модели на этом компьютере» (app-local-models.js localModelsCard) и вариант мастера. */
 .lm-card p { overflow-wrap: anywhere; }
 .lm-hw { font-size: 14px; line-height: 1.5; }
 .lm-progress { margin: 0 0 14px; max-width: 760px; }

@@ -23,7 +23,7 @@ import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ELECTRON = join(ROOT, "desktop", "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");
 const HARNESS = join(ROOT, "tests", "fixtures", "desktop-e2e.cjs");
-// Все страницы панели (web-panel/public/app.js, render).
+// Все страницы панели (маршрутизация — render в web-panel/public/app.js).
 export const ROUTES = ["/", "/projects", "/new-agent", "/privacy", "/disk", "/timers", "/schedule", "/settings"];
 
 const skip = !existsSync(ELECTRON) ? "нет Electron (npm ci в desktop)"

@@ -583,7 +583,8 @@ test("доступ: пояснение о группе и подсказка о�
   const app = readFileSync(new URL("../web-panel/public/app-agent.js", import.meta.url), "utf8");
   assert.match(app, /caps\.sharedGroupOrders === "refuse" \? "access\.group\.shared_hint_refuse" : "access\.group\.shared_hint"/);
   assert.match(app, /caps\?\.groupTextApprovals \? "access\.group\.warn_text" : "access\.group\.warn_text_codex"/);
-  assert.doesNotMatch(app, /harness === "codex" \? "access\.group/);
+  // Нигде в коде страницы — не только в этом файле.
+  assert.doesNotMatch(appScripts().map((name) => readFileSync(new URL(`../web-panel/public/${name}`, import.meta.url), "utf8")).join("\n"), /harness === "codex" \? "access\.group/);
   assert.match(app, /caps\?\.groupTextApprovals \? "access\.group\.warn_dm" : "access\.group\.warn_per_chat"/);
   const ru = JSON.parse(readFileSync(new URL("../locales/ru/web.json", import.meta.url), "utf8"));
   assert.match(ru["access.group.shared_hint"], /пометку/);
