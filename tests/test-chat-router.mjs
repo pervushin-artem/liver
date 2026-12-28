@@ -240,6 +240,25 @@ test("голосовое доходит текстом; не расшифров�
   } finally { await t.close(); rmSync(log, { force: true }); }
 });
 
+test("расшифровки голосовых в памяти роутера — с пределом: вытесненное расшифровывается снова, недавнее — нет", async () => {
+  const log = join(tmpdir(), `fake-whisper-${process.pid}-${Date.now()}-cap.log`);
+  const voice = (id) => dm(OWNER, undefined, { text: undefined, voice: { file_id: id, duration: 3, mime_type: "audio/ogg", file_size: 100 } });
+  const runs = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0);
+  const t = await setup({ spec: { voiceTranscriptsLimit: 2, voicePython: process.execPath, voiceScript: fileURLToPath(new URL("./fixtures/fake-whisper.mjs", import.meta.url)) }, env: { FAKE_WHISPER_LOG: log } });
+  try {
+    const heard = async (id, text, n) => {
+      t.api.push(voice(id));
+      await waitFor(() => t.turns().filter((e) => e.ev === "turn" && e.text.includes(text)).length >= n, 15_000, `ход с «${text}» №${n}`);
+    };
+    for (const [id, text] of [["c1", "раз"], ["c2", "два"], ["c3", "три"]]) { t.api.addFile(id, text); await heard(id, text, 1); }
+    assert.equal(runs(), 3);
+    await heard("c1", "раз", 2);   // вытеснено двумя следующими — расшифровка снова
+    assert.equal(runs(), 4, "предел держится: старейшая расшифровка ушла из памяти");
+    await heard("c3", "три", 2);   // среди двух последних — из памяти
+    assert.equal(runs(), 4, "недавняя расшифровка не повторяется");
+  } finally { await t.close(); rmSync(log, { force: true }); }
+});
+
 test("стикер доходит всегда: превью анимированного — картинкой, без превью — пометкой", async () => {
   const t = await setup();
   try {

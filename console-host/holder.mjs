@@ -19,11 +19,19 @@
 // строки с эмодзи съезжают и оставляют на экране куски прежних кадров).
 //
 // Ничего с экрана и ничего из ввода не пишется на диск: там бывают коды входа.
+//
+// Медленный зритель не копит память держателя: вывод ему пишется в очередь канала, и если там
+// больше STREAM_BACKLOG_LIMIT (console-core/bounded.mjs) сверх его снимка, держатель рвёт канал.
+// Сервер панели закрывает поток окна, окно подключается заново и получает свежий снимок —
+// экран тот же, без дыр. Тот же предел — у вывода, который копится новому зрителю, пока
+// невидимый терминал готовит снимок: под очень большим потоком (вывод огромного файла) новый
+// зритель может переподключаться, пока поток не стихнет, — память держателя важнее.
 
 import { chmodSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 
+import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
 
@@ -55,14 +63,26 @@ export const pipePath = (name, platform = process.platform) =>
  * Порядок: сначала канал, потом агент. Не открылся канал — агент НЕ запущен, и запустивший
  * может спокойно открыть прежнюю вкладку; наоборот вышла бы вторая копия агента (ДУБЛЬ).
  */
-export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = CONSOLE_MIN_ROWS, runtimeName = "", platform = process.platform, onExit = () => {} }) {
+export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = CONSOLE_MIN_ROWS, runtimeName = "", platform = process.platform, backlogLimit = STREAM_BACKLOG_LIMIT, onExit = () => {} }) {
   const key = newKey();
   const name = `liver-console-${newNonce()}`;
   const path = pipePath(name, platform);
   const statusFile = join(statusDir, STATUS_FILE);
   const clients = new Set();   // подписанные на вывод
-  const waiting = new Map();   // ждут снимка: socket → вывод, пришедший за это время
+  const waiting = new Map();   // ждут снимка: socket → {out: вывод, пришедший за это время, size: его знаков}
   const sockets = new Set();   // все подключения: при закрытии рвутся все, иначе процесс не выйдет
+  const snapshotSize = new Map(); // socket → длина отданного ему снимка: он законно ждёт в очереди канала
+
+  // Отставший зритель — вон (см. начало файла): он переподключится и получит свежий снимок.
+  function dropLagging(socket) {
+    clients.delete(socket);
+    waiting.delete(socket);
+    socket.destroy();
+  }
+  function deliver(socket, message) {
+    if (streamLagging(socket, backlogLimit, snapshotSize.get(socket))) dropLagging(socket);
+    else send(socket, message);
+  }
 
   const screen = new runtime.headless.Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
   const serializer = new runtime.serialize.SerializeAddon();
@@ -87,7 +107,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
     send(socket, { type: "hello", protocol: PROTOCOL, nonce: holderNonce });
     socket.setTimeout(10_000, () => { if (!trusted) socket.destroy(); });
     socket.on("error", () => {});
-    socket.on("close", () => { clients.delete(socket); waiting.delete(socket); sockets.delete(socket); });
+    socket.on("close", () => { clients.delete(socket); waiting.delete(socket); sockets.delete(socket); snapshotSize.delete(socket); });
     lineReader(socket, (message) => {
       if (closed) return;
       if (!trusted) {
@@ -110,13 +130,13 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
         // когда разобрано всё, что уже пришло, а вывод, пришедший за это время, копим и
         // отдаём следом — иначе у нового зрителя выпал бы кусок экрана.
         if (clients.has(socket) || waiting.has(socket)) break;
-        waiting.set(socket, []);
+        waiting.set(socket, { out: [], size: 0 });
         screen.write("", () => {
           const held = waiting.get(socket);
           waiting.delete(socket);
           if (!held || socket.destroyed || closed) return;
-          send(socket, { type: "snapshot", data: serializer.serialize({ scrollback: SCROLLBACK }), cols: screen.cols, rows: screen.rows, title, unicode: widths.table });
-          for (const out of held) send(socket, { type: "out", data: out });
+          snapshotSize.set(socket, send(socket, { type: "snapshot", data: serializer.serialize({ scrollback: SCROLLBACK }), cols: screen.cols, rows: screen.rows, title, unicode: widths.table }));
+          for (const out of held.out) send(socket, { type: "out", data: out });
           clients.add(socket);
         });
         break;
@@ -135,7 +155,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
         if (!size || !child || exited !== null || (size.cols === screen.cols && size.rows === screen.rows)) break;
         child.resize(size.cols, size.rows);
         screen.resize(size.cols, size.rows);
-        for (const client of clients) send(client, { type: "size", cols: size.cols, rows: size.rows });
+        for (const client of clients) deliver(client, { type: "size", cols: size.cols, rows: size.rows });
         break;
       }
       default:
@@ -149,8 +169,13 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
       if (closed) return;   // ConPTY может отдать хвост вывода уже после выхода программы
       screen.write(data);
       const out = Buffer.from(data, "utf8").toString("base64");
-      for (const client of clients) send(client, { type: "out", data: out });
-      for (const held of waiting.values()) held.push(out);
+      for (const client of clients) deliver(client, { type: "out", data: out });
+      // Ждущий снимка копит вывод в памяти держателя — с тем же пределом.
+      for (const [socket, held] of waiting) {
+        held.out.push(out);
+        held.size += out.length;
+        if (held.size > backlogLimit) dropLagging(socket);
+      }
     });
     child.onExit(({ exitCode }) => {
       exited = exitCode ?? 0;

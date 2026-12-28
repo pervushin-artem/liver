@@ -825,7 +825,7 @@ test("консоль в окне: размер — не ниже 40 строк, 
 
   const term = read("web-panel/public/terminals.js");
   assert.doesNotMatch(term, /fit\.fit\(\)/, "экран в окне не подгоняется под ящик сам: он размера консоли");
-  assert.match(term, /if \(message\.type === "snapshot"\) \{\s*term\.reset\(\);\s*useWidths\(message\.unicode\);\s*fitToConsole\(message\);/, "снимок — в экран его размера и с шириной знаков его консоли, до записи");
+  assert.match(term, /if \(message\.type === "snapshot"\) \{[^}]*?\{ resync\(controller, id\); return; \}\s*feed\.shown = true;\s*term\.reset\(\);\s*useWidths\(message\.unicode\);\s*fitToConsole\(message\);\s*term\.write\(data,/, "снимок — в экран его размера и с шириной знаков его консоли, до записи");
   assert.match(term, /allowProposedApi: true/, "term.unicode — предлагаемый API xterm.js");
   assert.match(term, /message\.type === "size"\) \{\s*fitToConsole\(message\);/, "размер, заданный другим окном");
   assert.match(term, /consoleSizeRequest\(\{ proposed, last: lastSize, visible: isOpen\(\) && !body\.hidden, pageHidden: document\.hidden, dragging \}\)/);
@@ -1152,4 +1152,32 @@ test("«Посчитано N мин назад»: подпись тикает с
   assert.match(app, /liveText\(h\("span", \{ class: "muted", "data-live": "disk-counted"[^\n]{0,200}?\(at\) => AgentDash\.countedText\(data\.computedAt, at\)\)/, "страница «Место» рисует подпись часами, а не строкой на момент отрисовки");
   assert.match(app, /const liveClock = AgentDash\.createLiveClock\(\{ visible: \(\) => document\.visibilityState === "visible" \}\);/);
   assert.match(app, /document\.addEventListener\("visibilitychange", \(\) => liveClock\.tick\(\)\);/);
+});
+
+// xterm.js копит вывод в своей очереди; скрытая вкладка разбирает его редко, и очередь росла
+// бы без предела (выше 50 МБ xterm.js отказывает в записи). Окно считает неразобранное.
+test("консоль в окне: неразобранный вывод сверх снимка — не больше CONSOLE_BACKLOG_LIMIT, потом свежий снимок; успевающее окно пишет всё", () => {
+  const limit = dash.CONSOLE_BACKLOG_LIMIT;
+  assert.ok(limit >= 1024 * 1024 && limit < 50 * 1024 * 1024, "ниже порога, где xterm.js отказывает в записи");
+  const fast = dash.consoleBacklog(100);
+  assert.equal(fast.snapshot(90), true, "снимок почти с предел — законно");
+  for (let i = 0; i < 1000; i++) { assert.equal(fast.add(60), true, "вывод сразу после большого снимка не отставание"); fast.done(60); }
+  fast.done(90);
+  assert.equal(fast.over, false);
+  const slow = dash.consoleBacklog(100);
+  assert.equal(slow.snapshot(10), true);
+  assert.equal(slow.add(60), true);
+  assert.equal(slow.add(60), false, "сверх предела и снимка — не писать");
+  assert.equal(slow.pending, 70, "не записанное не в счёт");
+  slow.done(70);
+  assert.equal(slow.add(1), false, "отставшее окно ждёт свежего снимка, а не пишет дальше с дырой");
+  // Кадры tmux: новый кадр, пока прежние не разобраны сверх предела, — тоже отставание.
+  const frames = dash.consoleBacklog(100);
+  for (let i = 0; i < 3; i++) assert.equal(frames.snapshot(40), true);
+  assert.equal(frames.snapshot(40), false);
+  const page = read("web-panel/public/terminals.js");
+  assert.match(page, /if \(!backlog\.add\(bytes\.length\)\) \{ resync\(controller, id\); return; \}\s*term\.write\(bytes, \(\) => backlog\.done\(bytes\.length\)\);/, "окно считает каждый вывод и снимает счёт по разбору");
+  assert.match(page, /if \(!backlog\.snapshot\(data\.length\)\) \{ resync\(controller, id\); return; \}[\s\S]{0,300}?term\.write\(data, \(\) => backlog\.done\(data\.length\)\);/, "и каждый снимок (кадры tmux)");
+  assert.match(page, /term\.write\("", \(\) => \{ if \(stream === controller\) openStream\(id, \{ keepInput: true \}\); \}\);/, "свежий снимок — после разбора отданного, напечатанное не теряется");
+  assert.match(page, /if \(stream === controller && feed\.shown && !feed\.ended\) \{ resync\(controller, id\); return; \}/, "поток, закрытый отставшему окну, открывается заново сразу");
 });

@@ -219,21 +219,33 @@
   // --- поток экрана ------------------------------------------------------------------
   const decode = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
-  function closeStream() {
+  function closeStream({ keepInput = false } = {}) {
     stream?.abort();
     stream = null;
     streamFor = "";
     // Напечатанное в прежнюю консоль и ещё не отправленное — не в новую; размер новой
-    // консоли (после перезапуска агента — снова 120x40) узнаётся из её снимка.
+    // консоли (после перезапуска агента — снова 120x40) узнаётся из её снимка. Свежий снимок
+    // той же консоли (resync) напечатанное не теряет.
+    if (keepInput) return;
     pending = "";
     pendingHuman = false;
     lastSize = "";
     asked = "";
   }
 
-  async function openStream(id) {
-    closeStream();
+  // Окно отстало (AgentDash.consoleBacklog): поток закрывается, и, когда xterm.js разберёт уже
+  // отданное (иначе старый хвост лёг бы поверх снимка), та же консоль открывается заново —
+  // свежий снимок. Пока ждём, на экран консоли переключиться могли: тогда заново не открываем.
+  function resync(controller, id) {
+    controller.abort();
+    term.write("", () => { if (stream === controller) openStream(id, { keepInput: true }); });
+  }
+
+  async function openStream(id, { keepInput = false } = {}) {
+    closeStream({ keepInput });
     const controller = new AbortController();
+    // shown — пришёл снимок; ended — консоль сообщила выход или поток оборвался ошибкой.
+    const feed = { controller, id, backlog: window.AgentDash.consoleBacklog(), shown: false, ended: false };
     stream = controller;
     streamFor = id;
     const view = ensureTerm();
@@ -256,30 +268,45 @@
         while ((i = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, i);
           buffer = buffer.slice(i + 1);
-          if (line) onMessage(JSON.parse(line));
+          if (controller.signal.aborted) return;
+          if (line) onMessage(JSON.parse(line), feed);
         }
       }
     } catch (error) {
       if (controller.signal.aborted) return;
+      feed.ended = true;
       view.write(`\r\n\x1b[31m${error.message}\x1b[0m\r\n`);
     }
+    // Поток со снимком кончился сам, без выхода консоли и без ошибки (держатель или сервер
+    // отключили отставшее окно): та же консоль — заново, тем же путём, что resync: после разбора
+    // отданного и без потери напечатанного. Иначе экран стоял бы до следующего опроса, а клавиши
+    // в паузе пропадали бы. Без снимка — только следующим опросом: так повтор не крутится.
+    if (stream === controller && feed.shown && !feed.ended) { resync(controller, id); return; }
     if (stream === controller) { stream = null; streamFor = ""; }
   }
 
-  function onMessage(message) {
+  function onMessage(message, feed) {
+    const { controller, id, backlog } = feed;
     if (message.type === "snapshot") {
+      // Кадры tmux идут один за другим: и они ждут разбора в той же очереди.
+      const data = String(message.data ?? "");
+      if (!backlog.snapshot(data.length)) { resync(controller, id); return; }
+      feed.shown = true;
       term.reset();
       useWidths(message.unicode);
       fitToConsole(message);
-      term.write(message.data);
+      term.write(data, () => backlog.done(data.length));
       // Пустой экран не должен выглядеть белым полем: агент ещё ничего не вывел.
       if (!String(message.data ?? "").trim()) term.write(`[90m${t("terminal.blank")}[0m`);
       sendSize();
     } else if (message.type === "out") {
-      term.write(decode(message.data));
+      const bytes = decode(message.data);
+      if (!backlog.add(bytes.length)) { resync(controller, id); return; }
+      term.write(bytes, () => backlog.done(bytes.length));
     } else if (message.type === "size") {
       fitToConsole(message);
     } else if (message.type === "exit") {
+      feed.ended = true;
       term.write(`\r\n\x1b[90m${t("terminal.exited", { code: message.code })}\x1b[0m\r\n`);
       setTimeout(poll, 500);
     }

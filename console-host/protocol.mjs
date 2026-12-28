@@ -49,4 +49,10 @@ export function matches(expected, actual) {
   return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }
 
-export const send = (socket, message) => { if (!socket.destroyed) socket.write(`${JSON.stringify(message)}\n`); };
+/** Отправить сообщение строкой JSON; возвращает её длину (0 — канал уже закрыт). */
+export function send(socket, message) {
+  if (socket.destroyed) return 0;
+  const line = `${JSON.stringify(message)}\n`;
+  socket.write(line);
+  return line.length;
+}

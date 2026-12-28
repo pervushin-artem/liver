@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { consoleSize } from "../console-host/protocol.mjs";
+import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
 import { TMUX_SOCKET } from "../console-core/platform/consoles.mjs";
 import { CLAUDE_LOGIN_SESSION } from "../console-core/accounts.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
@@ -41,7 +42,7 @@ export function frame(screen, cursor) {
 /** Байты ввода — для `send-keys -H` (tmux 3.0+): любые клавиши, кириллица, вставка. */
 export const hexKeys = (data) => [...Buffer.from(String(data), "utf8")].map((b) => b.toString(16).padStart(2, "0"));
 
-export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, heartbeatMs = 15_000, env = process.env } = {}) {
+export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, heartbeatMs = 15_000, env = process.env, backlogLimit = STREAM_BACKLOG_LIMIT } = {}) {
   async function list() {
     let out = "";
     try { out = await tmux(["list-sessions", "-F", "#{session_name}"]); } catch { return []; }   // нет сервера — нет консолей
@@ -84,13 +85,16 @@ export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, he
         busy = true;
         try {
           const shot = await capture(session);
-          if (shot.data !== last) { last = shot.data; line({ type: "snapshot", ...shot, title: id.replace(/^claude-/, "") }); }
+          // Кадр — экран целиком: окну, которое не успевает читать (в очереди потока больше
+          // backlogLimit), новые кадры не копятся, а пропускаются — следующий кадр после того,
+          // как очередь разойдётся, вернёт ему экран (last не меняется: он уйдёт обязательно).
+          if (shot.data !== last && !streamLagging(res, backlogLimit)) { last = shot.data; line({ type: "snapshot", ...shot, title: id.replace(/^claude-/, "") }); }
         } catch {
           if (!(await alive(session))) { line({ type: "exit", code: 0 }); end(); }
         } finally { busy = false; }
       };
       const timer = setInterval(tick, frameMs);
-      const beat = setInterval(() => line({ type: "ping" }), heartbeatMs);
+      const beat = setInterval(() => { if (!streamLagging(res, backlogLimit)) line({ type: "ping" }); }, heartbeatMs);
       res.on("close", end);
       line({ type: "info", title: id.replace(/^claude-/, "") });
       await tick();

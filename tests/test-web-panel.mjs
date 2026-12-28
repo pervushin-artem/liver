@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { startServer, timerGivesWork, widensAgent, widensProject } from "../web-panel/server.mjs";
+import { MAX_LOGIN_CODES, startServer, timerGivesWork, widensAgent, widensProject } from "../web-panel/server.mjs";
 import { cleanPanelOptions, profileEnv } from "./helpers/clean-machine.mjs";
 import { launchAuthorization, sign } from "../web-panel/auth.mjs";
 import { codeStamp, watchCode } from "../web-panel/build-stamp.mjs";
@@ -68,7 +68,8 @@ async function withPanel(fn, { enrolled = false, ...panelOptions } = {}) {
     };
   }
   const { server, port } = await startServer({ env, port: 0, secret: SECRET, clock: () => now, stopMarkDir: join(root, "stop-marks"), ...cleanPanelOptions(), ...panelOptions });
-  try { await fn({ port, root, env, otp }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+  const clock = { advance(ms) { now += ms; } };
+  try { await fn({ port, root, env, otp, clock }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 }
 
 async function login(port) {
@@ -234,6 +235,26 @@ test("вход — только от того же пользователя; ч�
     release();
     assert.deepEqual((await Promise.all(both)).map((r) => r.status).sort(), [303, 403]);
   }, { samePeer });
+});
+
+// Неиспользованные коды входа не копятся всё время жизни сервера: срок и предел числа.
+test("неиспользованные коды входа: истёкший не пускает, разом помнится не больше MAX_LOGIN_CODES", async () => {
+  await withPanel(async ({ port, clock }) => {
+    const link = async () => {
+      const issued = await call(port, "POST", "/api/launch-code", { headers: { Authorization: launchAuthorization(SECRET).header } });
+      assert.equal(issued.status, 200);
+      const url = new URL(issued.json.url);
+      return url.pathname + url.search;
+    };
+    const stale = await link();
+    clock.advance(61_000);
+    assert.equal((await call(port, "GET", stale)).status, 403, "срок ссылки прошёл");
+    const links = [];
+    for (let i = 0; i <= MAX_LOGIN_CODES; i++) links.push(await link());
+    assert.equal((await call(port, "GET", links[0])).status, 403, "сверх предела самая старая ссылка забыта");
+    assert.equal((await call(port, "GET", links[1])).status, 303, "остальные — в силе");
+    assert.equal((await call(port, "GET", links.at(-1))).status, 303);
+  });
 });
 
 test("подпись запроса ссылки одноразовая: перехваченный заголовок не повторить", async () => {

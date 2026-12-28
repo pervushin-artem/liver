@@ -669,6 +669,43 @@
     return Math.round(Math.min(max, Math.max(0, top)));
   }
 
+  // --- очередь вывода консоли в окне (terminals.js) ------------------------------
+  // term.write у xterm.js не пишет сразу, а копит вывод (и кадры tmux) в своей очереди и
+  // разбирает его кусками по таймеру. Скрытая вкладка разбирает раз в секунду, и под быстрым
+  // выводом очередь росла бы без предела, а выше 50 МБ xterm.js отказывает в записи («write
+  // data discarded») — экран рвётся. Сверх снимка в очереди — не больше CONSOLE_BACKLOG_LIMIT
+  // знаков (то же число, что STREAM_BACKLOG_LIMIT у держателя и сервера,
+  // console-core/bounded.mjs): дальше окно перестаёт писать и, когда очередь разойдётся,
+  // открывает поток заново — свежий снимок возвращает экран целиком. Окно, которое успевает,
+  // столько не копит никогда.
+  const CONSOLE_BACKLOG_LIMIT = 4 * 1024 * 1024;
+  /**
+   * Счёт неразобранного: snapshot(n) или add(n) перед term.write, done(n) — из его колбэка.
+   * Снимок держателя бывает почти с предел (прокрутка), он законно лежит в очереди целиком —
+   * как у сервера, предел считается сверх него. false — окно отстало: этот и следующий вывод
+   * не писать, нужен свежий снимок.
+   */
+  function consoleBacklog(limit = CONSOLE_BACKLOG_LIMIT) {
+    let pending = 0, allowance = 0, over = false;
+    const refuse = () => { over = true; return false; };
+    return {
+      snapshot(chars) {
+        if (over || pending > limit) return refuse();   // кадры tmux — пока прежние не разобраны, не новый
+        pending += chars;
+        allowance = chars;
+        return true;
+      },
+      add(chars) {
+        if (over || pending + chars > limit + allowance) return refuse();
+        pending += chars;
+        return true;
+      },
+      done(chars) { pending = Math.max(0, pending - chars); },
+      get pending() { return pending; },
+      get over() { return over; },
+    };
+  }
+
   // --- разговоры чатов (chatview.js) ---------------------------------------------
   /**
    * Какой чат показать: прежний выбор, пока такой чат есть; иначе личка владельца; иначе
@@ -885,7 +922,7 @@
   }
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, consoleUnicode, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, consoleUnicode, CONSOLE_MIN_ROWS, CONSOLE_BACKLOG_LIMIT, consoleBacklog, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
     relWhen, exactWhen, clockOf, agoText, countedText, createLiveClock, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

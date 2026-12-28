@@ -24,6 +24,7 @@
 // - Никаких внешних CDN: все файлы интерфейса — из web-panel/public.
 
 import { seenGroupsDirOf, unallowedSeenGroups } from "../console-core/seen-groups.mjs";
+import { dropExpired, setBounded } from "../console-core/bounded.mjs";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -263,6 +264,11 @@ export function timerPreview(body, t, now = new Date()) {
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "public");
 const MAX_BODY = 256 * 1024;
 const CODE_TTL_MS = 60_000;
+// Одноразовые коды ссылок входа, ещё не использованные. Живут CODE_TTL_MS; просроченные
+// убираются при выдаче нового кода, а разом их не больше MAX_LOGIN_CODES: за минуту человек
+// открывает панель ярлыком считанные разы, а сервер живёт неделями и без уборки помнил бы
+// каждую выданную и брошенную ссылку. Сверх предела уходит самая старая ссылка.
+export const MAX_LOGIN_CODES = 16;
 const SESSION_TTL_MS = 12 * 3600_000;
 
 // Шрифты (Onest, JetBrains Mono; лицензия OFL — web-panel/fonts-license) лежат рядом:
@@ -434,10 +440,18 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   // Ответы сервера — на языке панели (console-core/i18n.mjs): он один на машину.
   const tr = (key, params) => panelTranslator(env)(key, params);
   const path = configPath(env);
-  const codes = new Map();      // одноразовый код -> срок
+  const codes = new Map();      // одноразовый код -> срок (issueLoginCode)
   const usedNonces = new Map(); // nonce запроса ссылки -> до какого времени помнить
   const sessions = new Map();   // id сессии -> { csrf, expires }
   let boundPort = expectedPort;
+
+  function issueLoginCode() {
+    const now = clock();
+    dropExpired(codes, now);
+    const code = token(18);
+    setBounded(codes, code, now + CODE_TTL_MS, MAX_LOGIN_CODES);
+    return code;
+  }
 
   const loadOrEmpty = () => loadConfig(path) ?? emptyConfig();
   // Консоли — с проектом агента и пометкой «сессия на чат»: ящик «Работа агента»
@@ -1805,8 +1819,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
           return send(res, 401, { error: "forbidden" });
         }
         usedNonces.set(auth.nonce, now + 2 * CLOCK_SKEW_MS);   // повтор перехваченного заголовка не пройдёт
-        const code = token(18);
-        codes.set(code, now + CODE_TTL_MS);
+        const code = issueLoginCode();
         const link = `${origin()}/login?code=${code}`;
         return send(res, 200, { url: link, proof: sign(secret, "launch-url", auth.nonce, link) });
       }
@@ -1820,7 +1833,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       }
       if (url.pathname === "/login" && req.method === "GET") {
         const code = url.searchParams.get("code") ?? "";
-        const valid = () => codes.get(code) >= Date.now();
+        const valid = () => codes.get(code) >= clock();
         // Ссылка видна в аргументах браузера, и чужой пользователь компьютера мог открыть её
         // первым. Его попытка код не сжигает: владелец войдёт по этой же ссылке.
         if (valid() && !(await samePeer({ clientPort: req.socket.remotePort, serverPort: boundPort }))) {
@@ -1833,6 +1846,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         const id = token(32);
         const csrf = token(24);
         const group = sessionOf(req)?.group ?? token(16);   // тот же браузер — та же группа
+        // Сессии ушедших вкладок убираются здесь: каждый вход добавляет новую.
+        dropExpired(sessions, Date.now(), (session) => session.expires);
         sessions.set(id, { csrf, group, expires: Date.now() + SESSION_TTL_MS });
         res.writeHead(303, {
           Location: `/#k=${csrf}`,
@@ -1922,7 +1937,6 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     startClaudePrepare,
     startFfmpegEnsure,
     setPort(port) { boundPort = port; },
-    issueCode() { const code = token(18); codes.set(code, Date.now() + CODE_TTL_MS); return code; },
   };
 }
 

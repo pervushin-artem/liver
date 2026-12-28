@@ -62,6 +62,27 @@ test("кадр: строки — с \r\n, курсор на место; пото
   assert.ok(fake.calls.some((a) => a[0] === "capture-pane" && a.includes("=agent-dev:")), "точное имя сессии");
 });
 
+// Окно не читает поток: кадры не копятся в очереди, а пропускаются; разошлась очередь —
+// следующий кадр возвращает окну экран.
+test("отставшему окну кадры не копятся: пропускаются, пока очередь не разойдётся, потом — свежий кадр", async () => {
+  const fake = fakeTmux({ screens: ["один\n", "два\n", "три\n", "четыре\n"] });
+  const t = createTmuxTerminals({ tmux: fake.tmux, frameMs: 20, backlogLimit: 100 });
+  const res = fakeRes();
+  res.writableLength = 0;
+  assert.equal(await t.stream("claude-dev", res), true);
+  try {
+    assert.equal(res.lines.filter((l) => l.type === "snapshot").length, 1);
+    res.writableLength = 101;   // окно перестало читать
+    await wait(150);
+    assert.equal(res.lines.filter((l) => l.type === "snapshot").length, 1, "кадры не копятся");
+    res.writableLength = 0;     // прочитало
+    await wait(150);
+  } finally { res.handlers.close(); }
+  const snaps = res.lines.filter((l) => l.type === "snapshot");
+  assert.ok(snaps.length >= 2, "после очереди — свежий кадр");
+  assert.match(snaps.at(-1).data, /четыре/, "окну — последний экран");
+});
+
 test("сессия пропала — поток сообщает выход и закрывается; чужие id не доходят до tmux", async () => {
   const fake = fakeTmux();
   const t = createTmuxTerminals({ tmux: fake.tmux, frameMs: 20 });

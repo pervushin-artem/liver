@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { MAX_QUEUED, createInputQueue, parseItem, parseQueued } from "../codex-bridge/input-queue.mjs";
 import { SHARED_SLOT, createChatSlots, slotKeyOf } from "../codex-bridge/chat-slots.mjs";
+import { createStreamedItems } from "../codex-bridge/streamed-items.mjs";
 import { RPC_HELPERS, cutBridge } from "./helpers/bridge-source.mjs";
 
 const cut = cutBridge;
@@ -45,7 +46,7 @@ function bridge({ denied = new Set() } = {}) {
     ${RPC_HELPERS}
     // Общий режим: «сессию на чат» проверяет test-codex-per-chat.mjs.
     // Набор «уже шло в консоль» (bridge.mjs): завершение хода его чистит.
-    const streamedItemsEver = new Set();
+    const streamedItemsEver = createStreamedItems();
     const engineCaps = {}, chatRouting = { mode: "shared" }, decorateSlot = () => {}, turnLimit = 1, ownerKey = "";
     ${cut("const perChat = engineCaps.perChat", "// Агент на локальной модели: идёт подготовка шлюза")}
     slots.ensure(SHARED_SLOT).threadId = "th";
@@ -57,7 +58,7 @@ function bridge({ denied = new Set() } = {}) {
     t.settle = async () => { for (let i = 0; i < 20; i++) { await chain; await new Promise((r) => setTimeout(r, 0)); } };
     t.state = () => state;
   `;
-  new Function("t", "createInputQueue", "createChatSlots", "SHARED_SLOT", "slotKeyOf", code)(t, queueUrl.createInputQueue, createChatSlots, SHARED_SLOT, slotKeyOf);
+  new Function("t", "createInputQueue", "createChatSlots", "SHARED_SLOT", "slotKeyOf", "createStreamedItems", code)(t, queueUrl.createInputQueue, createChatSlots, SHARED_SLOT, slotKeyOf, createStreamedItems);
   return t;
 }
 

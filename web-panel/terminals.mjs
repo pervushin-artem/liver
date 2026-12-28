@@ -5,11 +5,17 @@
 // Поток в окно — строки JSON в ответе на GET (fetch + ReadableStream: нужен заголовок CSRF,
 // которого EventSource не шлёт). Ввод — POST по одному куску, окно шлёт их по очереди.
 // Экран и ввод не пишутся ни на диск, ни в журнал: там бывают коды входа.
+//
+// Окно, которое не успевает читать, не копит память сервера: в очереди его потока сверх
+// снимка больше STREAM_BACKLOG_LIMIT (console-core/bounded.mjs) — поток закрывается, окно
+// открывает его снова и получает свежий снимок. Место в MAX_STREAMS поток держит до закрытия
+// соединения, а не до своего конца: зависшая вкладка с недочитанным хвостом — тоже в пределе.
 
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { runtimeDir } from "../console-core/agent-status.mjs";
+import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
 import { connectHolder, holderFresh, readHolderStatus } from "../console-host/client.mjs";
 import { STATUS_FILE } from "../console-host/holder.mjs";
 
@@ -42,7 +48,7 @@ export function listHolders(env, { isAlive = alive } = {}) {
  * Возвращает {list, stream(id, res, onEnd), input(id, data), resize(id, cols, rows), close}.
  * Поток: info, snapshot (экран, его размер и таблица ширин знаков), out, size (размер сменился — задало любое окно), exit, ping.
  */
-export function createTerminals({ env = process.env, connect = connectHolder, isAlive = alive, heartbeatMs = HEARTBEAT_MS } = {}) {
+export function createTerminals({ env = process.env, connect = connectHolder, isAlive = alive, heartbeatMs = HEARTBEAT_MS, backlogLimit = STREAM_BACKLOG_LIMIT } = {}) {
   const writers = new Map();   // id → Promise<client>: одно подключение на консоль для ввода и размера
   let streams = 0;
 
@@ -82,24 +88,32 @@ export function createTerminals({ env = process.env, connect = connectHolder, is
       try { client = await connect(status); } catch (error) { streams--; throw error; }
       if (res.destroyed || res.socket?.destroyed) { streams--; client.close(); return true; }
       res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-      const line = (message) => { if (!res.writableEnded) res.write(`${JSON.stringify(message)}\n`); };
-      const beat = setInterval(() => line({ type: "ping" }), heartbeatMs);
-      let ended = false;
+      const line = (message) => {
+        if (res.writableEnded) return 0;
+        const text = `${JSON.stringify(message)}\n`;
+        res.write(text);
+        return text.length;
+      };
+      // Снимок законно лежит в очереди целиком; сверх него — не больше backlogLimit.
+      let snapshotSize = 0;
+      const push = (message) => { if (streamLagging(res, backlogLimit, snapshotSize)) end(); else line(message); };
+      const beat = setInterval(() => push({ type: "ping" }), heartbeatMs);
+      let ended = false, released = false;
+      const release = () => { if (!released) { released = true; streams--; } };
       const end = () => {
         if (ended) return;
         ended = true;
-        streams--;
         clearInterval(beat);
         client.close();
         if (!res.writableEnded) res.end();
       };
       // unicode — таблица ширин знаков держателя (console-core/console-width.mjs): окно считает по ней.
-      client.on("snapshot", (m) => line({ type: "snapshot", data: m.data, cols: m.cols, rows: m.rows, title: m.title, unicode: m.unicode }))
-        .on("out", (m) => line({ type: "out", data: m.data }))
-        .on("size", (m) => line({ type: "size", cols: m.cols, rows: m.rows }))
+      client.on("snapshot", (m) => { snapshotSize = line({ type: "snapshot", data: m.data, cols: m.cols, rows: m.rows, title: m.title, unicode: m.unicode }); })
+        .on("out", (m) => push({ type: "out", data: m.data }))
+        .on("size", (m) => push({ type: "size", cols: m.cols, rows: m.rows }))
         .on("exit", (m) => { line({ type: "exit", code: m.code }); end(); })
         .on("close", end);
-      res.on("close", end);
+      res.on("close", () => { release(); end(); });
       line({ type: "info", title: client.info.title, cols: client.info.cols, rows: client.info.rows });
       client.subscribe();
       return true;

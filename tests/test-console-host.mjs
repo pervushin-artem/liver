@@ -52,12 +52,12 @@ function fakeRuntime() {
 
 const spec = { file: "powershell.exe", args: ["-File", "launch.ps1", "-AgentId", "a"], cwd: tmpdir(), env: { X: "1" }, title: "Агент A" };
 
-async function withHolder(fn, { parseMs = 0 } = {}) {
+async function withHolder(fn, { parseMs = 0, backlogLimit } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
   const fake = fakeRuntime();
   fake.runtime.headless.Terminal.parseMs = parseMs;
   const exits = [];
-  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, onExit: (code) => exits.push(code) });
+  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, backlogLimit, onExit: (code) => exits.push(code) });
   await holder.ready;
   try { await fn({ holder, dir, child: fake.spawned[0], exits }); } finally { holder.close(); rmSync(dir, { recursive: true, force: true }); }
 }
@@ -537,6 +537,51 @@ test("установка библиотек: вторая установка н�
   } finally { rmSync(host, { recursive: true, force: true }); }
 });
 
+// Медленный зритель: держатель писал ему без оглядки, и очередь канала росла без предела.
+test("медленный зритель не копит память держателя: отставший отключается, читающий получает весь вывод", { timeout: 60_000 }, async () => {
+  await withHolder(async ({ dir, child }) => {
+    const status = readHolderStatus(join(dir, STATUS_FILE));
+    const fast = await connectHolder(status);
+    let fastText = "";
+    fast.on("out", (m) => { fastText += Buffer.from(m.data, "base64").toString("utf8"); });
+    fast.subscribe();
+    // Медленный: проходит проверку, получает снимок и больше не читает.
+    const slow = connect(status.pipe);
+    slow.on("error", () => {});
+    let slowClosed = false;
+    const closed = new Promise((resolve) => slow.on("close", () => { slowClosed = true; resolve(); }));
+    const nonce = newNonce();
+    await new Promise((resolve) => lineReader(slow, (m) => {
+      if (m.type === "hello") send(slow, { type: "auth", nonce, proof: sign(status.key, "client", m.nonce) });
+      else if (m.type === "ready") send(slow, { type: "subscribe" });
+      else if (m.type === "snapshot") { slow.pause(); resolve(); }
+    }));
+    await tick();
+    // 2,5 МБ вывода (3,4 МБ в base64) — в разы больше предела и буфера канала системы (и снимок со всем этим
+    // выводом ещё меньше предела строки канала, MAX_LINE).
+    const chunk = "x".repeat(64 * 1024);
+    let sent = 0;
+    for (let i = 0; i < 40; i++) { child.emit(chunk); sent += chunk.length; await tick(5); }
+    // Не читающий сокет обрыва не замечает: читаем снова — и видим конец канала, а не весь вывод.
+    let slowGot = 0;
+    slow.on("data", (data) => { slowGot += data.length; });
+    slow.resume();
+    await Promise.race([closed, tick(5000)]);
+    assert.ok(slowClosed, `отставший зритель не отключён после ${sent} знаков вывода`);
+    // Вывод уходит base64 в строках JSON: весь он — больше 4/3 sent.
+    assert.ok(slowGot < sent, `отставшему досталась только часть вывода: ${slowGot} знаков из ${Math.ceil(sent / 3) * 4} в base64`);
+    for (let i = 0; i < 200 && fastText.length < sent; i++) await tick(20);
+    assert.equal(fastText.length, sent, "читающий зритель получил весь вывод");
+    assert.ok(/^x+$/.test(fastText));
+    // Переподключение — свежий снимок со всем выводом.
+    const again = await connectHolder(status);
+    const snap = await new Promise((resolve) => { again.on("snapshot", (m) => resolve(m.data)); again.subscribe(); });
+    assert.equal(snap.length, "SNAP:".length + sent);
+    again.close();
+    fast.close();
+  }, { backlogLimit: 1024 * 1024 });
+});
+
 test("сервер: окно ушло, пока шло подключение к держателю, — подписка закрыта, место в пределе свободно", async () => {
   const { createTerminals, consolesRoot } = await import("../web-panel/terminals.mjs");
   const { mkdirSync, writeFileSync } = await import("node:fs");
@@ -557,6 +602,44 @@ test("сервер: окно ушло, пока шло подключение к
     assert.equal(await terminals.stream("claude-dev", res), true, "предел не исчерпан брошенными запросами");
     assert.equal(subscribed, 1);
     onClose();
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// Окно не читает поток (зависшая вкладка): сервер копил бы его вывод без предела.
+test("сервер: окно отстало сверх предела — поток закрыт (окно откроет его и получит свежий снимок); успевающее получает всё", async () => {
+  const { createTerminals, consolesRoot } = await import("../web-panel/terminals.mjs");
+  const home = mkdtempSync(join(tmpdir(), "ac-term-"));
+  const env = { AGENT_CONSOLE_HOME: home };
+  try {
+    const dir = join(consolesRoot(env), "claude-dev");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, STATUS_FILE), JSON.stringify({ protocol: 1, pid: process.pid, pipe: "x", key: "k", agentId: "dev" }));
+    const limit = 1000;
+    const open = async () => {
+      const handlers = {};
+      const client = { closed: 0, info: {}, on(type, fn) { handlers[type] = fn; return client; }, subscribe() {}, close() { client.closed++; }, emit: (type, m) => handlers[type]?.(m) };
+      // writableLength — как у настоящего ответа: всё записанное, пока окно не прочитало (read()).
+      const res = { destroyed: false, writableEnded: false, writableLength: 0, lines: [], writeHead() {}, write(text) { res.lines.push(JSON.parse(text)); res.writableLength += text.length; }, end() { res.writableEnded = true; }, on(event, fn) { if (event === "close") res.close = fn; }, read() { res.writableLength = 0; } };
+      const terminals = createTerminals({ env, connect: async () => client, backlogLimit: limit });
+      assert.equal(await terminals.stream("claude-dev", res), true);
+      return { client, res };
+    };
+    const big = "S".repeat(5000);   // снимок больше предела законно лежит в очереди целиком
+    const outs = (res) => res.lines.filter((l) => l.type === "out").map((l) => l.data);
+
+    const fast = await open();
+    fast.client.emit("snapshot", { data: big, cols: 120, rows: 40 });
+    for (let i = 0; i < 50; i++) { fast.client.emit("out", { data: `o${i}` }); fast.res.read(); }
+    assert.equal(outs(fast.res).length, 50, "успевающее окно получило весь вывод");
+    assert.equal(fast.res.writableEnded, false);
+    fast.res.close();
+
+    const slow = await open();
+    slow.client.emit("snapshot", { data: big, cols: 120, rows: 40 });
+    for (let i = 0; i < 200; i++) slow.client.emit("out", { data: "x".repeat(50) });
+    assert.equal(slow.res.writableEnded, true, "отставшему окну поток закрыт");
+    assert.equal(slow.client.closed, 1, "подписка у держателя снята");
+    assert.ok(slow.res.writableLength <= big.length + limit + 300, `в очереди ${slow.res.writableLength}`);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

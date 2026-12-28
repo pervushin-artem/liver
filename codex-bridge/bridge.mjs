@@ -63,6 +63,7 @@ import { engineOf } from "../console-core/engines.mjs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 import { TelegramFileReceiptStore } from "./telegram-receipt-store.mjs";
+import { createStreamedItems } from "./streamed-items.mjs";
 import {
   deliverPendingFiles,
   executeTelegramAlbumReply,
@@ -356,9 +357,9 @@ let localPreparing = false;
 let submitChain = Promise.resolve();
 const streamItems = new Set();
 // Элементы, чей текст уже шёл в консоль потоком: готовую мысль не печатать второй раз. Элемент
-// уходит отсюда, когда завершён, а остатки оборванных ходов — когда не идёт ни один ход:
-// иначе набор рос бы всё время жизни моста.
-const streamedItemsEver = new Set();
+// уходит отсюда, когда завершён, остатки оборванного хода — с его turn/completed, всё — когда
+// не идёт ни один ход или упал app-server (streamed-items.mjs): набор не растёт всё время жизни моста.
+const streamedItemsEver = createStreamedItems();
 // Поднятый целиком app-server (изоляция проверена, markReady): только такой виден ходам и
 // запросам (rpc). Поднимающийся живёт в своей переменной до конца подъёма (startCodexBackend,
 // ensureLocalBackend): «не готов» — то же, что «нет».
@@ -1889,12 +1890,12 @@ function handleCodexNotification(message) {
   }
 
   if (method === "item/reasoning/summaryTextDelta") {
-    streamConsole(params.itemId, "мысль", params.delta);
+    streamConsole(params.itemId, "мысль", params.delta, params.turnId);
     return;
   }
 
   if (method === "item/commandExecution/outputDelta") {
-    streamConsole(params.itemId, "вывод", params.delta);
+    streamConsole(params.itemId, "вывод", params.delta, params.turnId);
     return;
   }
 
@@ -1932,12 +1933,13 @@ function handleCodexNotification(message) {
   if (method === "item/completed") {
     endConsoleStream(params.item.id);
     handleCompletedItem(params.item, activeTurn);
-    streamedItemsEver.delete(params.item.id);
+    streamedItemsEver.complete(params.item.id);
     return;
   }
 
   if (method === "turn/completed") {
     endConsoleStream();
+    streamedItemsEver.endTurn(params.turn.id);
     const context = activeTurn;
     if (!context || context.id !== params.turn.id) return;
     slot.activeTurn = null;
@@ -2829,11 +2831,11 @@ async function ownerTool(name, args, context, callThread) {
   return { success: true, text: chatHistory(store, chat, { limit: args?.limit }) };
 }
 
-function streamConsole(itemId, label, delta) {
+function streamConsole(itemId, label, delta, turnId) {
   if (!streamItems.has(itemId)) {
     endConsoleStream();
     streamItems.add(itemId);
-    streamedItemsEver.add(itemId);
+    streamedItemsEver.add(itemId, turnId);
     process.stdout.write(`[${label}] `);
   }
   process.stdout.write(delta);

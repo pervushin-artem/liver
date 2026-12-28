@@ -236,8 +236,13 @@ test("мост: сбой записи состояния и отметок от�
   assert.doesNotMatch(bridgeSource, /saveState\(\)\.catch\(\(\) => \{\}\)/);
   assert.match(bridgeSource, /function stateNotSaved\(error\) \{\s*console\.warn\(/);
   // Набор «уже шло в консоль» не растёт всё время жизни моста: элемент уходит по завершении,
-  // остатки — когда ходов нет или app-server упал.
-  assert.match(bridgeSource, /handleCompletedItem\(params\.item, activeTurn\);\s*streamedItemsEver\.delete\(params\.item\.id\);/);
+  // остатки оборванного хода — с его turn/completed (поведение — tests/test-bounded.mjs), всё — когда ходов
+  // нет или app-server упал.
+  assert.match(bridgeSource, /const streamedItemsEver = createStreamedItems\(\);/);
+  assert.match(bridgeSource, /streamedItemsEver\.add\(itemId, turnId\);/);
+  assert.equal(bridgeSource.match(/streamConsole\(params\.itemId, "[^"]+", params\.delta, params\.turnId\)/g)?.length, 2, "номер хода — у обоих потоков в консоль");
+  assert.match(bridgeSource, /handleCompletedItem\(params\.item, activeTurn\);\s*streamedItemsEver\.complete\(params\.item\.id\);/);
+  assert.match(bridgeSource, /if \(method === "turn\/completed"\) \{\s*endConsoleStream\(\);\s*streamedItemsEver\.endTurn\(params\.turn\.id\);/);
   assert.match(bridgeSource, /slot\.record\.lastCompletedTurnId = params\.turn\.id;\s*if \(!anyActiveTurn\(\)\) streamedItemsEver\.clear\(\);/);
   assert.match(bridgeSource, /оборваны ходы: [^\n]*\n\s*streamedItemsEver\.clear\(\);/);
   const receipts = readFileSync(join(ROOT, "codex-bridge", "telegram-file-reply.mjs"), "utf8");

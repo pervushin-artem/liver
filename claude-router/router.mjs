@@ -61,6 +61,7 @@ import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { chatNewsText, createShownSet } from "../console-core/chat-news.mjs";
 import { busyText, createBusyNotice } from "../console-core/busy-notice.mjs";
+import { setBounded } from "../console-core/bounded.mjs";
 import { limitActive, limitText, limitUntil, parseUsageLimit } from "../console-core/usage-limit.mjs";
 import { renderPdfInto } from "./pdf-render.mjs";
 import { sandboxMissing } from "./sandbox.mjs";
@@ -88,6 +89,11 @@ export function readToken(stateDir) {
 }
 
 /** Чем расшифровывать голосовые. Свой скрипт — только в тестах. */
+// Расшифровки голосовых в памяти роутера нужны, пока голосовое ждёт в очереди (prepareItem):
+// столько разом не ждёт никогда, а роутер живёт неделями и без предела копил бы текст каждого
+// голосового. Вытесненное и пришедшее снова расшифровывается ещё раз — и только.
+const VOICE_TRANSCRIPTS_LIMIT = 64;
+
 function voiceOptions(spec, env) {
   if (spec.voiceScript && env.AGENT_CONSOLE_TEST !== "1") throw new Error("voiceScript в спецификации допустим только в тестах");
   return {
@@ -789,7 +795,15 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     // Голосовое и речь из кружка агент получает текстом, как у Codex и плагина; файл остаётся (download_attachment).
     const voice = item.attachment && SPOKEN_KINDS.includes(item.attachment.kind) ? item.attachment : null;
     if (voice && !item.voiceNote) {
-      if (!transcripts.has(voice.file_id)) transcripts.set(voice.file_id, transcribeAttachment(key, voice));
+      if (!transcripts.has(voice.file_id)) {
+        // Не вышло — забыть, чтобы в следующий раз попробовать снова; но только свою запись:
+        // вытесненную и заведённую заново для того же файла не трогать.
+        const pending = transcribeAttachment(key, voice).then(({ note, failed }) => {
+          if (failed && transcripts.get(voice.file_id) === pending) transcripts.delete(voice.file_id);
+          return note;
+        });
+        setBounded(transcripts, voice.file_id, pending, transcriptsLimit);
+      }
       item.voiceNote = await transcripts.get(voice.file_id);
       item.text = `${item.text}\n${item.voiceNote}`;
       chatLog.heard(item.chat.chatId, item.messageId, item.voiceNote);
@@ -799,19 +813,21 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   // Готовые расшифровки — в памяти по номеру файла: сообщение из очереди перечитывается с
   // диска перед каждой попыткой, и занятый чат иначе расшифровывал бы одно голосовое снова.
+  // Помнятся последние VOICE_TRANSCRIPTS_LIMIT (предел в тесте — spec.voiceTranscriptsLimit).
+  const transcriptsLimit = Number(spec.voiceTranscriptsLimit ?? VOICE_TRANSCRIPTS_LIMIT);
   const transcripts = new Map();
+  /** Расшифровка голосового: {note — текст для агента, failed — не вышло}. */
   async function transcribeAttachment(key, voice) {
-    if (Number(voice.size ?? 0) > MAX_MOTION_BYTES) return voiceNote({ error: "больше 20 МБ" });
+    if (Number(voice.size ?? 0) > MAX_MOTION_BYTES) return { note: voiceNote({ error: "больше 20 МБ" }), failed: false };
     let path = "";
     try {
       path = await downloadInto(key, voice.file_id);
       const text = await transcribeVoice(path, voiceOptions(spec, env));
       log(`чат ${key}: голосовое расшифровано (${text.length} знаков)`);
-      return voiceNote({ text, path });
+      return { note: voiceNote({ text, path }), failed: false };
     } catch (e) {
       log.error(`чат ${key}: голосовое не расшифровано: ${e.message}`);
-      transcripts.delete(voice.file_id); // в следующий раз попробовать снова
-      return voiceNote({ path, error: e.message });
+      return { note: voiceNote({ path, error: e.message }), failed: true };
     }
   }
 
