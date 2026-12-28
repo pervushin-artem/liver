@@ -132,6 +132,11 @@ try {
         $text = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
         foreach ($m in [regex]::Matches($text, "'(ps\.[a-z0-9_.]+)'")) { $used[$m.Groups[1].Value] = $file.Name }
     }
+    # Служба Linux и macOS (console-core, Node) пишет в тот же журнал теми же ключами panel.json.
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'console-core') -Filter '*.mjs' -Recurse)) {
+        $text = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
+        foreach ($m in [regex]::Matches($text, '["''`](ps\.[a-z0-9_.]+)["''`]')) { $used[$m.Groups[1].Value] = $file.Name }
+    }
     Assert-True 'код спрашивает ключи (сканер не пуст)' ($used.Count -gt 100) ("найдено {0}" -f $used.Count)
     $ru = Get-PanelMessages 'ru'
     $en = Get-PanelMessages 'en'
