@@ -342,6 +342,7 @@ test("мастер: модель этой машины — с пределами
     const wz = () => (document.querySelector(".wz")?.innerText ?? "").replace(/\\s+/g, " ");
     const local = [...document.querySelectorAll(".choice")].find((c) => /Модель на этом компьютере/.test(c.innerText));
     if (!local) { fail("нет варианта «Модель на этом компьютере»: " + wz().slice(0, 300)); return; }
+    if (local.classList.contains("off") || local.getAttribute("aria-disabled") === "true") fail("при включённом сервере вариант неактивен");
     local.click();
     await pause(200);
     if (!/до 12 действий и 5 сообщений, 3–5 минут; экран компьютера и поиск в интернете ему недоступны/.test(wz())) fail("пределы: " + wz().slice(0, 400));
@@ -376,11 +377,27 @@ test("мастер: модель этой машины — с пределами
   })()` });
   assert.deepEqual(problems(linux), [], "мастер на Linux");
 
-  // Сервер моделей выключен — варианта нет, есть подсказка, где поставить.
+  // Сервер моделей выключен — вариант на месте, но неактивен: причина словами и кнопка к карточке «Настроек»,
+  // ни щелчок, ни Enter его не выбирают.
+  const ru = JSON.parse(readFileSync(join(ROOT, "locales", "ru", "web.json"), "utf8"));
   const off = await inApp(["/new-agent?fresh=1"], { localModels: fakeLocal(), waitMs: 1200, afterRoute: `(async () => {${PAGE_HELPERS}
-    const wz = (document.querySelector(".wz")?.innerText ?? "").replace(/\\s+/g, " ");
-    if ([...document.querySelectorAll(".choice")].some((c) => /Модель на этом компьютере/.test(c.innerText))) fail("вариант при выключенном сервере");
-    if (!/без подписки — на модели этого компьютера: поставьте её в разделе Настройки/.test(wz)) fail("нет подсказки: " + wz.slice(0, 300));
+    const why = ${JSON.stringify(ru["wizard.engine.local_off"])}, open = ${JSON.stringify(ru["wizard.engine.open_settings"])};
+    const wz = () => (document.querySelector(".wz")?.innerText ?? "").replace(/\\s+/g, " ");
+    const local = () => document.querySelector('.choice[data-engine="local"]');
+    if (!await until(() => local())) { fail("вариант при выключенном сервере пропал: " + wz().slice(0, 300)); return; }
+    const c = local();
+    if (!c.classList.contains("off") || c.getAttribute("aria-disabled") !== "true") fail("вариант при выключенном сервере активен");
+    if (c.querySelector(".wz-local, .wz-consent")) fail("у неактивного варианта — пределы или галочка");
+    if (!c.innerText.includes(why)) fail("нет причины: " + c.innerText.replace(/\\s+/g, " ").slice(0, 300));
+    const link = c.querySelector("a.btn");
+    if (link?.textContent !== open || link.getAttribute("href") !== "#/settings?focus=local-models") fail("кнопка в «Настройки»: " + (link && link.getAttribute("href")));
+    c.click();
+    c.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await pause(200);
+    if (local().getAttribute("aria-checked") === "true" || document.querySelector('.choice[aria-checked="true"]')) fail("неактивный вариант выбрался");
+    [...document.querySelectorAll(".wz-foot button")].find((b) => /Дальше/.test(b.textContent))?.click();
+    await pause(200);
+    if (/Шаг 2 из/.test(wz())) fail("без выбора пустило дальше");
   })()` });
   assert.deepEqual(problems(off), [], "мастер без локальной модели");
 });
