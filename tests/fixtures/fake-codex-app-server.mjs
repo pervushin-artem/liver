@@ -19,6 +19,12 @@
 // без него ответ называет песочницу по параметру sandbox, как Codex.
 // Правило { "threadTurns": { "<поток>": [ходы thread/turns/list] } } (без match) — что отвечает
 // thread/turns/list этому потоку (прежняя переписка); без него — пустой ответ.
+// Правило { "exitOnStart": "путь" } (без match) — пока тест держит этот файл, app-server
+// завершается сам на initialize, не ответив (сбой при каждом подъёме).
+// Правило { "exitOnFork": "путь" } (без match) — есть этот файл: app-server удаляет его и
+// завершается сам на thread/fork, не ответив (сбой посреди продолжения потока, один раз).
+// Правило с "hangTurnStart": true — на turn/start хода с этим match app-server не отвечает
+// никогда (запрос без ответа; предел ожидания моста).
 // command/exec (проверка записи моста у local и deepseek, state-safety.mjs): проба в outbox
 // пишется, в остальные папки — нет, как под песочницей хода.
 // Без подходящего правила — финальный ответ «ok». Номера потоков — вида UUID, как у Codex.
@@ -28,7 +34,7 @@
 // --rollouts <каталог> — писать rollout потоков, как Codex (<каталог>/2026/12/27/rollout-…-<поток>.jsonl):
 // сообщение человека и ответ модели.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import readline from "node:readline";
 
@@ -117,7 +123,11 @@ lines.on("line", (line) => {
     return mode === "workspace-write" ? { type: "workspaceWrite" } : mode === "danger-full-access" ? { type: "dangerFullAccess" } : null;
   };
   switch (message.method) {
-    case "initialize": return reply({ userAgent: "fake-codex" });
+    case "initialize": {
+      const crash = script.find((rule) => rule.exitOnStart)?.exitOnStart;
+      if (crash && existsSync(crash)) process.exit(3);
+      return reply({ userAgent: "fake-codex" });
+    }
     case "thread/start": return reply({ thread: { id: threadIdOf(nextThread++) }, sandbox: sandbox() });
     case "thread/unsubscribe": return reply({ status: "unsubscribed" });
     case "thread/turns/list": {
@@ -131,8 +141,13 @@ lines.on("line", (line) => {
     }
     case "thread/resume": return reply({ thread: { id: message.params.threadId }, sandbox: sandbox() });
     // Ветка — новый поток, как у Codex.
-    case "thread/fork": return reply({ thread: { id: threadIdOf(nextThread++) }, sandbox: sandbox() });
+    case "thread/fork": {
+      const crash = script.find((rule) => rule.exitOnFork)?.exitOnFork;
+      if (crash && existsSync(crash)) { unlinkSync(crash); process.exit(4); }
+      return reply({ thread: { id: threadIdOf(nextThread++) }, sandbox: sandbox() });
+    }
     case "turn/start": {
+      if (script.some((rule) => rule.hangTurnStart && textOf(message.params?.input).includes(rule.match))) return;
       const turnId = `turn-${nextTurn++}`;
       reply({ turn: { id: turnId } });
       void runTurn(message.params.threadId, turnId, message.params.input);

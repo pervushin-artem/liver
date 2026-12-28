@@ -41,6 +41,7 @@ import { CHAT_UPDATES, chatLogChatIds, chatLogFile, createChatLog } from "../con
 import { NO_SHARED, OWNER_ONLY_TEXT, OWNER_TOOL_DEFS, OWNER_TOOL_NAMES, chatHistory, chatLogStore, listChats, noChatText, sharedText } from "../claude-router/owner-history.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue } from "./thread-carryover.mjs";
+import { createRestartPlan, parseRequestTimeout, parseRestartDelays } from "./app-server-restart.mjs";
 import { startPanelTools } from "./panel-tools.mjs";
 import { createComputerTools } from "./computer-tools.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
@@ -153,6 +154,14 @@ const extraWritableRoots = (() => {
 const userProfile = process.env.USERPROFILE ?? homedir();
 const generatedImagesRoot = resolve(join(userProfile, ".codex", "generated_images"));
 const codexExecutable = process.env.CODEX_CLI_PATH?.trim() || bundledCodexPath();
+// app-server завершился сам — подъём с паузами и пределом (app-server-restart.mjs); запрос без
+// ответа отклоняется через requestTimeoutMs. Переменные — для проверок с короткими сроками.
+const restartPlan = createRestartPlan({ delays: parseRestartDelays(process.env.AGENT_CONSOLE_APPSERVER_RESTART_MS) });
+const requestTimeoutMs = parseRequestTimeout(process.env.AGENT_CONSOLE_APPSERVER_TIMEOUT_MS);
+// Подъём: timer — ждёт паузы, running — идёт попытка, gaveUp — попытки кончились (до нового
+// сообщения человека).
+// isolationNoticed — владельцу уже сказано, что изоляция при подъёме не подтвердилась.
+const restart = { timer: null, running: false, gaveUp: false, isolationNoticed: false };
 
 const EFFORT_LADDER = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -538,9 +547,7 @@ async function main() {
       console.warn(`[модель] ${error.message} Агент отвечает об этом и ждёт сервер моделей.`);
     }
   } else {
-    appServer = new AppServerClient(codexExecutable, workspace, handleCodexNotification, appServerArgs(), { onExit: handleAppServerExit });
-    await appServer.start();
-    await checkIsolationOrStop();
+    await startCodexBackend();
     // В «сессии на чат» потоки чатов продолжаются лениво — перед первым ходом своего чата.
     if (!perChat) await initializeCodexThread(slots.ensure(SHARED_SLOT));
   }
@@ -633,10 +640,10 @@ async function checkIsolationOrStop() {
   }
   const existingPaths = new Set((permissions?.filesystem ?? []).map(([path]) => path).filter((path) => path !== ":root" && existsSync(path)));
   const result = permissions
-    ? await checkIsolation({ request: (method, params) => appServer.request(method, params), permissions, workspace, existingPaths })
+    ? await checkIsolation({ request: rpc, permissions, workspace, existingPaths })
     : { ok: true, checked: 0, issues: [] };
   result.issues.push(...await checkWriteLimits({
-    request: (method, params) => appServer.request(method, params), workspace,
+    request: rpc, workspace,
     protectedDirs: [stateDir, inboxDir, imagesDir, dirname(stateDir), ...PROJECT_READONLY_DIRS.map((name) => join(workspace, name)), ...localProtectedDirs()],
     writableDir: sandbox === "read-only" ? "" : outboxDir,
     sandboxPolicy: permissions ? null : buildSandboxPolicy(),
@@ -648,7 +655,9 @@ async function checkIsolationOrStop() {
   await saveState();
   if (!result.ok) {
     await appServer.stop().catch(() => {});
-    throw new Error(`изоляция проекта не подтвердилась — агент не запущен: ${result.problems.join("; ")}`);
+    const error = new Error(`изоляция проекта не подтвердилась — агент не запущен: ${result.problems.join("; ")}`);
+    error.isolation = true;
+    throw error;
   }
   console.log(permissions
     ? `[изоляция] профиль ${PERMISSION_PROFILE_ID}: проверено запретов ${result.checked}, рабочая папка доступна.`
@@ -743,19 +752,22 @@ async function ensureLocalBackend() {
     appServerArgs(localModel.localAppServerArgs({ port: gateway.port, contextWindow: gateway.contextWindow, instructionsFile, engine: engineCaps.id, profile: engineCaps.toolProfile })),
     { extraEnv: localModel.localAppServerEnv({ codexHome, key: local.key }), onExit: handleAppServerExit });
   appServer = client;
-  await client.start();
-  local.port = gateway.port;
-  local.gateway = gateway;
   try {
+    await client.start();
+    local.port = gateway.port;
+    local.gateway = gateway;
     await checkIsolationOrStop();
   } catch (error) {
-    if (appServer === client) appServer = null;
+    // Не поднялся — не считать его живым: следующий подъём начнётся с чистого листа.
+    if (appServer === client) { appServer = null; local.port = null; }
+    await client.stop().catch(() => {}); // уборка: процесс мог уже завершиться сам
     throw error;
   }
   try {
     // Общий режим — поток сразу; «сессия на чат» — потоки продолжатся перед своим ходом.
     if (perChat) for (const slot of slots.all()) slots.unload(slot);
     else for (const slot of slots.all().length ? slots.all() : [slots.ensure(SHARED_SLOT)]) await initializeCodexThread(slot);
+    client.markReady();
   } catch (error) {
     // Иначе следующие ходы сочли бы app-server готовым и падали бы до смены порта или ключа.
     if (appServer === client) { appServer = null; local.port = null; }
@@ -766,34 +778,140 @@ async function ensureLocalBackend() {
   return gateway;
 }
 
+/** Поднять app-server Codex и проверить изоляцию. Потоки слотов продолжатся перед своим ходом. */
+async function startCodexBackend() {
+  const client = new AppServerClient(codexExecutable, workspace, handleCodexNotification, appServerArgs(), { onExit: handleAppServerExit });
+  appServer = client;
+  try {
+    await client.start();
+    await checkIsolationOrStop();
+  } catch (error) {
+    if (appServer === client) appServer = null;
+    // Уборка: процесс мог уже завершиться сам — тогда снимать нечего.
+    await client.stop().catch(() => {});
+    throw error;
+  }
+  client.markReady();
+}
+
+/** Ошибка app-server с видом для человека (errorForOwner): stopped, timeout, down, failed. */
+function appServerError(kind, detail) {
+  const error = new Error(detail);
+  error.appServerKind = kind;
+  return error;
+}
+
+/** Запрос к app-server. Его нет (завершился, поднимается) — понятный отказ, а не TypeError. */
+function rpc(method, params) {
+  if (!appServer) return Promise.reject(appServerError("down", `${method}: Codex app-server не запущен`));
+  return appServer.request(method, params);
+}
+
 /**
  * app-server завершился сам, не по просьбе моста: turn/completed идущих ходов уже не придёт, и без
  * этого их чаты «печатали» бы вечно, отметка «не владельца» висела бы, а очередь стояла. Каждый
  * ход с номером снимается: «печатает» гаснет, его чату — что ход оборван, отметка хода — по
  * оставшимся. Ход без номера (turn/start ещё в пути) сообщит о себе сам: его запрос отклонён.
  * Номер оборванного хода остаётся в записи потока: поток продолжится веткой до последнего целого
- * хода, как после обрыва моста. У local и deepseek app-server поднимется к следующему ходу.
+ * хода, как после обрыва моста; остальные потоки — тем же потоком (thread/resume) перед своим
+ * ходом. app-server поднимается заново с паузами (scheduleRestart) у всех движков и в обоих
+ * режимах, кроме остановки моста. Сообщения, пришедшие за это время, ждут в очереди.
  */
 function handleAppServerExit(client) {
-  if (stopping || client !== appServer) return;
-  if (localModel) { appServer = null; local.port = null; local.restartWaiting = false; }
+  // Завершился, пока поднимался, — отказ получит тот, кто его поднимал.
+  if (client !== appServer || !client.ready) return;
+  appServer = null;
+  if (localModel) { local.port = null; local.restartWaiting = false; }
   const cut = [];
   for (const slot of slots.all()) {
     const context = slot.activeTurn;
+    // Новый app-server потоков не знает: каждый продолжится перед своим ходом.
+    slots.unload(slot);
     if (!context?.id) continue;
     slot.activeTurn = null;
     clearInterval(context.typingTimer);
     clearTimeout(context.limitTimer);
     cut.push(slot.key);
     if (slot.key !== SHARED_SLOT) void slots.save(slot).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
-    if (!context.suppressDelivery) void reportTrouble(context.chatId, context.replyTo, say("codex.appserver.stopped")).catch((error) => console.warn(`[app-server] чату ${context.chatId} не сообщено: ${formatError(error)}`));
+    if (context.suppressDelivery) continue;
+    // Весть — как доставка ответа: остановка моста (сон) ждёт её, а не обрывает.
+    const notice = reportTrouble(context.chatId, context.replyTo, say("codex.appserver.stopped")).catch((error) => console.warn(`[app-server] чату ${context.chatId} не сообщено: ${formatError(error)}`));
+    finalizationTasks.add(notice);
+    void notice.finally(() => finalizationTasks.delete(notice));
   }
   console.error(`[app-server] завершился посреди работы; оборваны ходы: ${cut.join(", ") || "нет"}`);
   streamedItemsEver.clear();
   try { writeTurnOrigin(stateDir, slots.active().some((slot) => slot.activeTurn?.foreign)); } catch (error) { console.warn(`[ход] отметка хода не снята: ${formatError(error)}`); }
   void saveState().catch(stateNotSaved);
   chatStatus?.write();
+  // Мост останавливается: заново не поднимать; очередь дождётся следующего запуска.
+  if (stopping) { console.warn("[app-server] идёт остановка моста — заново не поднимается"); return; }
+  scheduleRestart(restartPlan.exited(Date.now() - client.startedAt));
+}
+
+/** Следующий шаг подъёма app-server (restartPlan): попытка через паузу или отказ с вестью владельцу. */
+function scheduleRestart(decision) {
+  clearTimeout(restart.timer);
+  restart.timer = null;
+  if (stopping) return;
+  if (decision.giveUp) {
+    restart.gaveUp = true;
+    console.error("[app-server] поднять заново не удалось, попытки кончились: следующее сообщение человека попробует снова");
+    if (decision.notify) notifyOwner("codex.appserver.failed_owner");
+    // Ждущим в очереди — что сообщение не передано (submitToCodex), а не молчание.
+    pumpInputs();
+    return;
+  }
+  restart.gaveUp = false;
+  console.warn(`[app-server] поднимаю заново через ${decision.delay / 1000} с`);
+  restart.timer = setTimeout(() => {
+    restart.timer = null;
+    restart.running = true;
+    void runLifecycleTransition(attemptRestart).catch((error) => console.error(`[app-server] ${formatError(error)}`));
+  }, decision.delay);
+  restart.timer.unref?.();
+}
+
+/** Попытка подъёма (под runLifecycleTransition: не наслаивается на ходы и остановку). */
+async function attemptRestart() {
+  if (stopping) { restart.running = false; return; }
+  try {
+    if (localModel) await ensureLocalBackend();
+    else await startCodexBackend();
+  } catch (error) {
+    restart.running = false;
+    if (stopping) return;
+    // Сервер моделей выключен — app-server тут ни при чём: следующий ход скажет об этом сам.
+    if (error?.localNotice) {
+      console.warn(`[app-server] ${error.message}`);
+      pumpInputs();
+      return;
+    }
+    console.error(`[app-server] не поднялся: ${formatError(error)}`);
+    // Изоляция не подтвердилась — не сбой процесса, повтор не поможет: как при запуске, без
+    // попыток; владельцу — один раз, ждущим — отказ. Новое сообщение человека проверит снова.
+    if (error?.isolation) {
+      restart.gaveUp = true;
+      if (!restart.isolationNoticed) notifyOwner("codex.appserver.isolation_owner");
+      restart.isolationNoticed = true;
+      pumpInputs();
+      return;
+    }
+    scheduleRestart(restartPlan.failed());
+    return;
+  }
+  restart.running = false;
+  restart.isolationNoticed = false;
+  if (stopping) return;
+  console.log("[app-server] поднят заново: разговоры продолжатся перед своими ходами");
   pumpInputs();
+}
+
+/** Владельцу в личку от панели: app-server не поднимается, агент не отвечает (key — текст словаря). */
+function notifyOwner(key) {
+  const owner = ownerChat();
+  if (!owner) { console.warn(`[app-server] писать владельцу некуда: ${tr(key)}`); return; }
+  void sendText(owner, say(key)).catch((error) => console.error(`[app-server] владельцу не отправлено: ${formatError(error)}`));
 }
 
 /** Модель хода: у local — та, что стоит на сервере моделей (одна на машину). */
@@ -904,6 +1022,8 @@ function requestShutdown(reason, mode = "drain") {
   }
   shutdownMode = mode;
   stopping = true;
+  clearTimeout(restart.timer);
+  restart.timer = null;
   if (scheduleTimer) {
     clearInterval(scheduleTimer);
     scheduleTimer = null;
@@ -974,7 +1094,7 @@ async function interruptForStop() {
       turn.stopInterrupted = true;
       turn.suppressDelivery = true;
       console.log(`[Codex] Прерываю активный turn ${turn.id} и жду сохранения истории…`);
-      return appServer.request("turn/interrupt", { threadId: turn.threadId, turnId: turn.id });
+      return rpc("turn/interrupt", { threadId: turn.threadId, turnId: turn.id });
     }));
     await waitForIdle(20000);
   } catch (error) {
@@ -1087,7 +1207,7 @@ async function applyInstructions(slot) {
   if (record.instructionsFingerprint === fingerprint) return;
   const text = translator("ru")("codex.instructions.updated", { text: slot.limited?.instructions ?? developerInstructions });
   try {
-    await appServer.request("thread/inject_items", { threadId: slot.threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }] });
+    await rpc("thread/inject_items", { threadId: slot.threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }] });
     console.log("[Codex] Указания агента изменились: новые дописаны в тот же разговор");
   } catch (error) {
     console.warn(`[Codex] Новые указания уйдут с первым сообщением: ${formatError(error)}`);
@@ -1110,7 +1230,7 @@ async function checkGuestThread(slot, response, how) {
   slot.blocked = `sandbox:${type ?? "none"}`;
   console.error(`[изоляция] ${slot.key}: поток после ${how} — песочница ${type ?? "не названа"}, а не «только чтение»: чат закрыт до «Перезапустить»`);
   const threadId = response?.thread?.id;
-  if (threadId) await appServer.request("thread/unsubscribe", { threadId }).catch(() => {});
+  if (threadId) await rpc("thread/unsubscribe", { threadId }).catch(() => {});
   // Новый поток (start, fork) не берётся, но его запись на диске — этого агента.
   if (threadId && threadId !== slot.record.threadId) retireThreads(state, [threadId]);
   slot.threadId = null;
@@ -1154,7 +1274,7 @@ async function initializeCodexThread(slot) {
     console.warn(`[Codex] Предыдущий процесс оборвался во время turn ${record.activeTurnId}.`);
     if (record.lastCompletedTurnId) {
       try {
-        const recovered = await appServer.request("thread/fork", {
+        const recovered = await rpc("thread/fork", {
           threadId: record.threadId,
           lastTurnId: record.lastCompletedTurnId,
           ...common,
@@ -1172,7 +1292,9 @@ async function initializeCodexThread(slot) {
         console.log(`[Codex] История восстановлена до последнего завершённого turn; новый thread ${slot.threadId}`);
         return;
       } catch (error) {
-        if (slot.blocked) throw error;
+        // app-server завершился или не ответил — ветку не отвергли: запись потока не трогаем,
+        // после подъёма она попробует снова (иначе разговор подменился бы новым молча).
+        if (slot.blocked || error?.appServerKind) throw error;
         console.warn(`[Codex] Не удалось создать безопасную ветку истории: ${formatError(error)}`);
       }
     }
@@ -1184,7 +1306,7 @@ async function initializeCodexThread(slot) {
 
   if (record.threadId) {
     try {
-      const resumed = await appServer.request("thread/resume", {
+      const resumed = await rpc("thread/resume", {
         threadId: record.threadId,
         ...common,
       });
@@ -1195,14 +1317,14 @@ async function initializeCodexThread(slot) {
       console.log(`[Codex] Продолжен thread ${slot.threadId}`);
       return;
     } catch (error) {
-      if (slot.blocked) throw error;
+      if (slot.blocked || error?.appServerKind) throw error;
       console.warn(`[Codex] Не удалось продолжить прежний thread: ${formatError(error)}`);
       record.previousThreadId = record.threadId;
       carryFrom = record.threadId;
     }
   }
 
-  const started = await appServer.request("thread/start", {
+  const started = await rpc("thread/start", {
     ...common,
     serviceName: "telegram_codex_bridge",
   });
@@ -1213,7 +1335,7 @@ async function initializeCodexThread(slot) {
   record.instructionsFingerprint = slot.limited?.fingerprint ?? instructionsFingerprint;
   if (slot.profile && slot.key !== SHARED_SLOT) record.profile = slot.profile;
   if (carryFrom) {
-    const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), carryFrom);
+    const entries = await readPreviousDialogue(rpc, carryFrom);
     record.carryOver = carryOverText(entries);
     if (record.carryOver) console.log(`[Codex] Переписка прежнего thread (${entries.length} реплик) уйдёт агенту с первым сообщением`);
   }
@@ -1298,6 +1420,12 @@ async function handleUpdate(update) {
   }
 
   if (matchesCommand(text, "/new")) {
+    // app-server завершился и поднимается (или попытки кончились): разговор не трогаем.
+    if (!appServer && (!localModel || restart.timer || restart.running || restart.gaveUp)) {
+      if (restart.gaveUp) scheduleRestart(restartPlan.rearm());
+      await sendText(chatId, errorForOwner(appServerError("down", "/new: Codex app-server не запущен")), message.message_id);
+      return;
+    }
     if (localModel && !anyActiveTurn()) {
       try { await ensureLocalBackend(); } catch (error) {
         await sendText(chatId, errorForOwner(error), message.message_id);
@@ -1309,7 +1437,7 @@ async function handleUpdate(update) {
       const interruptedTurn = slot.activeTurn;
       interruptedTurn.suppressDelivery = true;
       try {
-        await appServer.request("turn/interrupt", { threadId: interruptedTurn.threadId, turnId: interruptedTurn.id });
+        await rpc("turn/interrupt", { threadId: interruptedTurn.threadId, turnId: interruptedTurn.id });
         await waitForIdle(10000, slot);
         if (interruptedTurn.chatId !== chatId) {
           await sendText(interruptedTurn.chatId, say("codex.new.interrupted"), interruptedTurn.replyTo).catch(() => {});
@@ -1470,6 +1598,9 @@ function markTurnOrigin(context) {
 async function acceptInput(chatId, messageId, input, { scheduled = false, chatType = "private", senderId = chatId } = {}) {
   const slot = slots.ensure(slotKeyFor(chatId, chatType));
   const foreign = foreignInput({ scheduled, chatType, senderId });
+  // Попытки поднять app-server кончились, а человек пишет снова — ещё один ограниченный круг, а
+  // сообщение ждёт его в очереди. Пробуждение по расписанию круга не начинает: повторялось бы без конца.
+  if (!appServer && restart.gaveUp && !scheduled && !stopping) scheduleRestart(restartPlan.rearm());
   if (!inputQueue.mustWait(chatId, slot.key) && (await submitToCodex(slot, chatId, messageId, input, { foreign })) !== false) return;
   const otherChat = slot.activeTurn !== null && slot.activeTurn.chatId !== chatId;
   await inputQueue.add({ chatId, chatType, senderId, messageId, input, scheduled });
@@ -1493,7 +1624,7 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     // модель увидит сообщение.
     if (foreign && !turn.foreign) { turn.foreign = true; markTurnOrigin(turn); }
     try {
-      await appServer.request("turn/steer", {
+      await rpc("turn/steer", {
         threadId: turn.threadId,
         expectedTurnId: turn.id,
         clientUserMessageId: `telegram-${messageId}`,
@@ -1504,12 +1635,23 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
       console.log(`[steer] Сообщение #${messageId} добавлено в активный turn ${turn.id}`);
       return;
     } catch (error) {
-      if (!/active|in-flight|expected|turn/i.test(formatError(error))) throw error;
+      // app-server завершился или не ответил — это не «ход уже кончился»: отказ словами.
+      // app-server завершился — ход оборван, а сообщение ждёт подъёма в очереди и уйдёт после него.
+      if (error?.appServerKind === "stopped") return false;
+      if (error?.appServerKind || !/active|in-flight|expected|turn/i.test(formatError(error))) throw error;
       // Ход слота не сбрасывается: turn/completed ещё придёт, и без него готовый ответ
       // этого хода никому не ушёл бы. Очередь продолжит после него.
       console.warn(`[steer] Активный ход уже завершился; сообщение подождёт следующего: ${formatError(error)}`);
       return false;
     }
+  }
+
+  // app-server завершился сам и поднимается — сообщение ждёт в очереди и уйдёт после подъёма;
+  // попытки кончились — отказ словами. Остановка моста: очередь дождётся следующего запуска.
+  if (!appServer) {
+    if (restart.timer || restart.running || stopping) return false;
+    if (restart.gaveUp) throw appServerError("failed", "Codex app-server не поднялся после всех попыток");
+    if (!localModel) throw appServerError("down", "Codex app-server не запущен");
   }
 
   // Агент на локальной модели: шлюз жив и app-server смотрит в него (перезапуск — только
@@ -1570,6 +1712,7 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     }, 4000),
   };
   slot.activeTurn = context;
+  let turnRequested = false;
 
   try {
     // «Сессия на чат»: поток чата продолжается (или начинается) перед его ходом, а не при старте.
@@ -1587,7 +1730,8 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     // Перенесённая переписка — перед первым сообщением нового потока (не в turn/steer:
     // туда она попала бы посреди хода).
     const carried = slot.record.carryOver;
-    const response = await appServer.request("turn/start", {
+    turnRequested = true;
+    const response = await rpc("turn/start", {
       threadId: slot.threadId,
       clientUserMessageId: `telegram-${messageId}`,
       input: carried ? [textInput(carried), ...input] : input,
@@ -1616,6 +1760,14 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     clearInterval(context.typingTimer);
     clearTimeout(context.limitTimer);
     if (slot.activeTurn === context) slot.activeTurn = null;
+    // turn/start ушёл, а ответа нет (app-server завершился или не ответил): ход мог начаться и
+    // оборваться — поток продолжится веткой до последнего целого хода, как после обрыва.
+    if (turnRequested && error?.appServerKind && !slot.record.activeTurnId) {
+      slot.record.activeTurnId = context.id ?? "unknown";
+      await slots.save(slot).catch((saveError) => console.warn(`[слоты] ${formatError(saveError)}`));
+    }
+    // app-server завершился — сообщение ждёт подъёма в очереди и уйдёт после него, один раз.
+    if (error?.appServerKind === "stopped") return false;
     throw error;
   }
 }
@@ -2255,9 +2407,21 @@ class AppServerClient {
     this.nextId = 1;
     this.pending = new Map();
     this.child = null;
+    // ready — поднят целиком (изоляция проверена): только такой, завершившись сам, поднимается
+    // заново; startedAt — сколько он проработал (restartPlan.exited).
+    this.ready = false;
+    this.exited = false;
+    this.startedAt = 0;
+  }
+
+  /** Поднят целиком. Завершился раньше — отказ: тот, кто поднимал, попробует снова. */
+  markReady() {
+    if (this.exited) throw appServerError("stopped", "Codex app-server завершился, пока поднимался");
+    this.ready = true;
   }
 
   async start() {
+    this.startedAt = Date.now();
     // PowerShell shell snapshots пока не поддерживаются самим Codex и только
     // создают шумовой WARN; отключаем их для этого Windows-моста.
     this.child = spawn(this.executable, ["app-server", "--stdio", "--disable", "shell_snapshot", ...(this.extraArgs ?? [])], {
@@ -2295,7 +2459,8 @@ class AppServerClient {
       if (!this.stopRequested) console.error(`[app-server stdin] ${formatError(error)}`);
     });
     this.child.on("exit", (code, signal) => {
-      const error = new Error(`Codex app-server stopped: code=${code}, signal=${signal}`);
+      this.exited = true;
+      const error = appServerError("stopped", `Codex app-server stopped: code=${code}, signal=${signal}`);
       this.rejectPending(error);
       if (!stopping && !this.stopRequested) console.error(error.message);
       if (!this.stopRequested) this.onExit?.(this);
@@ -2318,12 +2483,23 @@ class AppServerClient {
     this.notify("initialized", {});
   }
 
+  /** Запрос; ответа нет за requestTimeoutMs — отказ (вид timeout), поздний ответ отбрасывается. */
   request(method, params = {}) {
+    // Процесс уже завершился, а канал ещё принимает запись: ответа не будет — отказ сразу.
+    if (this.exited) return Promise.reject(appServerError("stopped", `${method}: Codex app-server уже завершился`));
     const id = this.nextId++;
     return new Promise((resolveRequest, rejectRequest) => {
-      this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest, method });
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(id)) return;
+        console.error(`[app-server] ${method}: нет ответа за ${requestTimeoutMs / 1000} с — запрос отклонён, процесс считается зависшим`);
+        rejectRequest(appServerError("timeout", `${method}: Codex app-server не ответил за ${requestTimeoutMs} мс`));
+        this.abandon();
+      }, requestTimeoutMs);
+      timer.unref?.();
+      const settle = (done) => (value) => { clearTimeout(timer); done(value); };
+      this.pending.set(id, { resolve: settle(resolveRequest), reject: settle(rejectRequest), method });
       // Не записалось — запрос не ждёт ответа, которого не будет.
-      try { this.write({ method, id, params }); } catch (error) { this.pending.delete(id); rejectRequest(error); }
+      try { this.write({ method, id, params }); } catch (error) { this.pending.delete(id); clearTimeout(timer); rejectRequest(error); }
     });
   }
 
@@ -2337,7 +2513,7 @@ class AppServerClient {
   }
 
   write(message) {
-    if (!this.child?.stdin?.writable) throw new Error("Codex app-server stdin is unavailable");
+    if (!this.child?.stdin?.writable) throw appServerError("stopped", "Codex app-server stdin is unavailable");
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
@@ -2410,6 +2586,11 @@ class AppServerClient {
       id,
       error: { code: -32601, message: `Unsupported app-server request: ${method}` },
     });
+  }
+
+  /** Завис: снять процесс без просьбы остановиться — выход придёт как сбой, и мост поднимет его заново. */
+  abandon() {
+    if (this.child && this.child.exitCode === null && !this.stopRequested) killTree(this.child);
   }
 
   async stop(timeoutMs = 5000) {
@@ -2556,7 +2737,7 @@ async function ownerTool(name, args, context, callThread) {
   const chat = String(args?.chat ?? "");
   if (chat === "shared") {
     if (!sharedThread) return { success: true, text: NO_SHARED };
-    const entries = await readPreviousDialogue((method, params) => appServer.request(method, params), sharedThread, { limits: { turns: 100 } });
+    const entries = await readPreviousDialogue(rpc, sharedThread, { limits: { turns: 100 } });
     return { success: true, text: sharedText(entries.map((entry) => ({ who: entry.role === "user" ? "человек" : "агент", text: entry.text })), { limit: args?.limit }) };
   }
   if (!isChatKey(chat) || !keys().includes(chat)) return { success: false, text: noChatText(chat) };
@@ -3017,6 +3198,8 @@ let lastLoginHelpAt = 0;
 /** Текст об ошибке для человека. Разлогин — инструкция (не чаще раза в 30 минут). */
 function errorForOwner(error) {
   if (error?.localNotice) return serviceText(formatError(error), tr);
+  // app-server завершился, не ответил вовремя, не запущен, не поднялся (appServerError).
+  if (error?.appServerKind) return say(`codex.appserver.${error.appServerKind}`);
   // Облачный поставщик (DeepSeek) ответил ошибкой — вид её ставит шлюз (liver_cloud_<вид>).
   const cloudKind = localModel ? cloudErrorKind(formatError(error)) : null;
   if (cloudKind) return serviceText(tr(`codex.cloud.error.${cloudKind}`), tr);
