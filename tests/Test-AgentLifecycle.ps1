@@ -230,8 +230,9 @@ try {
 
     Write-Host 'События таймера в консоль — доставлены только по квитанции:' -ForegroundColor Cyan
     Import-PanelFunction 'panel\launch-all.ps1' @('Get-TimerInputKey', 'Start-TimerConsoleInput', 'Update-TimerConsoleInputs', 'Complete-TimerConsoleInput', 'Repair-TimerConsoleInputs',
-        'Request-TimerConsoleClaim', 'Undo-TimerConsoleClaim', 'Save-TimerTypedMark')
+        'Request-TimerConsoleClaim', 'Undo-TimerConsoleClaim', 'Save-TimerTypedMark', 'Save-TimerDeliveredMark')
     $script:timerInputs = @{}
+    $script:timerMarkRetries = @{}
     $script:marked = @()
     # Ядро таймеров (timers.mjs claimConsole) — заглушкой: захват всегда удаётся, если не сказано иначе.
     $script:claims = @(); $script:releases = @(); $script:claimOk = $true
@@ -306,6 +307,31 @@ try {
     $script:marked = @()
     Save-TimerTypedMark ([pscustomobject]@{ Kind = 'mark'; Agent = 'tm'; Row = $null; Events = @('e1') })
     Assert-True 'набранное прежде — только отметка доставки' (($script:marked -join ' | ') -eq 'delivered --agent tm --events e1 --via console' -and $script:attempts.Count -eq 0) ($script:marked -join ' | ')
+
+    Write-Host 'Отметка не записалась — одна строка журнала на набор и растущая пауза (как у службы):' -ForegroundColor Cyan
+    # Набрано, отметка не записалась; после перезапуска обмена ядро отдаёт тот же набор
+    # действием mark, а учёт ввода повторяет отметку сам. Обе дороги — одна тема и одна пауза.
+    $script:markCalls = 0; $script:markOk = $false
+    function global:Invoke-TimersCli([string[]]$Arguments, $InputObject = $null) {
+        if ($Arguments[0] -eq 'delivered') { $script:markCalls++; if (-not $script:markOk) { throw 'диск занят' } }
+    }
+    $script:logged = @(); $script:supervisorProblems = @{}; $script:timerMarkRetries = @{}
+    $markKey = Get-TimerInputKey 'tm' @('e5')
+    $script:timerInputs = @{ $markKey = @{ Agent = 'tm'; Events = @('e5'); Row = $timerRow; Typed = $true } }
+    $t0 = Get-Date
+    [void](Complete-TimerConsoleInput $markKey $t0)
+    $markAction = [pscustomobject]@{ Kind = 'mark'; Agent = 'tm'; Row = $timerRow; Events = @('e5') }
+    Save-TimerTypedMark $markAction $t0.AddSeconds(1)
+    Assert-True 'до конца паузы отметка не повторяется ни одной дорогой' ($script:markCalls -eq 1) "попыток: $($script:markCalls)"
+    Save-TimerTypedMark $markAction $t0.AddSeconds(11)
+    [void](Complete-TimerConsoleInput $markKey $t0.AddSeconds(12))
+    Assert-True 'после первой паузы (10 с) — повтор, вторая пауза — 20 с' ($script:markCalls -eq 2) "попыток: $($script:markCalls)"
+    Assert-True 'одна неудача отметки — одна строка журнала' (@($script:logged | Where-Object { $_ -like '*отметка о доставке*' }).Count -eq 1) ($script:logged -join ' | ')
+    Assert-True 'тема журнала — ключ набора, одна на обе дороги' ((@($script:supervisorProblems.Keys | Where-Object { $_ -like 'timer-mark:*' }) -join ',') -eq "timer-mark:$markKey") (@($script:supervisorProblems.Keys) -join ',')
+    $script:markOk = $true
+    $done = Complete-TimerConsoleInput $markKey $t0.AddSeconds(32)
+    Assert-True 'после второй паузы отметка записалась, учёт и тема сняты' ($done -and $script:markCalls -eq 3 -and $script:timerInputs.Count -eq 0 -and $script:timerMarkRetries.Count -eq 0 -and -not $script:supervisorProblems.ContainsKey("timer-mark:$markKey")) "попыток: $($script:markCalls)"
+    $script:timerInputs = @{}
     Remove-Item -Path function:global:Invoke-TimersCli
 
     Write-Host 'Обход расписания не теряет подъём Codex:' -ForegroundColor Cyan
@@ -451,7 +477,7 @@ try {
         $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
         New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
         Import-PanelFunction 'panel\agent-config.ps1' @('Get-AgentConsoleHome', 'Get-AgentConsoleConfigPath', 'Read-AgentConsoleConfig', 'Read-Utf8Text')
-        Import-PanelFunction 'panel\launch-all.ps1' @('Update-BotsFromRegistry', 'Test-RegistryChanged')
+        Import-PanelFunction 'panel\launch-all.ps1' @('Update-BotsFromRegistry', 'Test-RegistryChanged', 'Get-RegistryStamp')
         function global:Get-ClaudeBotsFromConfig($Config) { return @($Config.Agents | ForEach-Object { $_.Id }) }
         function global:Get-CodexBotsFromConfig($Config) { return @() }
         $configFile = Join-Path $env:AGENT_CONSOLE_HOME 'config.json'
@@ -473,6 +499,20 @@ try {
         Assert-True 'исправленный реестр читается' (($script:claudeBots -join ',') -eq 'fresh') ($script:claudeBots -join ',')
         Assert-True 'тема снята — следующая порча будет записана' (-not $script:supervisorProblems.ContainsKey('registry'))
         Assert-True 'строка о нечитаемом реестре снята с панели' (-not $script:publishedNotice)
+        # Удалённый реестр: дата отсутствующего файла у .NET — 1601 год; проверка не должна
+        # считать его изменённым на каждом опросе команд (300 мс) и переснимать процессы.
+        Remove-Item -LiteralPath $configFile -Force
+        Update-BotsFromRegistry
+        Assert-True 'удалённый реестр не считается изменённым после первой проверки' (-not (Test-RegistryChanged))
+        Assert-True 'удалённый реестр — список агентов прежний' (($script:claudeBots -join ',') -eq 'fresh') ($script:claudeBots -join ',')
+        # Испорченный уже к запуску: первый проход строк читает его тем же путём — причина в журнал.
+        [IO.File]::WriteAllText($configFile, '{"agents": [', (New-Object Text.UTF8Encoding $false))
+        $script:registryStamp = [DateTime]::MaxValue
+        $script:logged = @(); $script:supervisorProblems = @{}; $script:publishedNotice = ''
+        Assert-True 'испорченный к запуску реестр проверяется первым проходом' (Test-RegistryChanged)
+        Update-BotsFromRegistry
+        Assert-True 'испорченный к запуску реестр — причина в журнал и в строку панели' ($script:logged.Count -eq 1 -and $script:publishedNotice -eq (Get-PanelText 'ps.notice.registry_unreadable')) ($script:logged -join ' | ')
+        Assert-True 'и дальше реестр не считается изменённым' (-not (Test-RegistryChanged))
     }
     finally { $env:AGENT_CONSOLE_HOME = $savedHome }
 

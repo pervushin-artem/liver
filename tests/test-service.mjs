@@ -967,10 +967,90 @@ test("набрано, а квитанция в событии и отметка 
   await Promise.all(service.tick());
   assert.equal(typed.length, 1, "набранное помнится до записи квитанции");
   busy = false;
+  // Отметка не записалась дважды подряд — следующая попытка через вторую паузу (20 с).
   t.time += 5_000;
+  await Promise.all(service.tick());
+  assert.equal(readInbox("sh", t.env).length, 1, "до конца паузы отметка не повторяется");
+  t.time += 20_000;
   await Promise.all(service.tick());
   assert.equal(typed.length, 1);
   assert.deepEqual(readInbox("sh", t.env), [], "квитанция и отметка записались");
+  const marks = t.logs.filter((line) => line.includes("отметка о доставке не записалась"));
+  assert.equal(marks.length, 1, `одна неудача отметки — одна строка журнала: ${marks.join(" | ")}`);
+}));
+
+test("ввод события таймера не удаётся — в журнал один раз, повтор с растущей паузой, как у Windows", () => withWorld(async (t) => {
+  const { add, fire } = sharedTimerWorld(t);
+  const mail = add("Проверь почту");
+  const attempts = [];
+  let broken = true;
+  const service = t.make({
+    activity: () => ({ state: "idle", chats: null, lastActivity: null }),
+    typeInto: (name, text) => { attempts.push(t.time); if (broken) throw new Error("tmux занят"); },
+    timers: { ...t.timers, requests: () => [] },
+  });
+  await t.command(service, "start", "claude:sh");
+  t.alive.get(service.pidOf(t.fleet[0])).created = t.time - CONSOLE_READY_MS;
+  fire(mail);
+  t.time += 61_000;
+  const first = t.time;
+  await Promise.all(service.tick());
+  assert.equal(attempts.length, 1);
+  // Служба проходит раз в 5 с; повтор — через 10 с, потом через 20 с.
+  for (let i = 0; i < 12; i++) { t.time += 5_000; await Promise.all(service.tick()); }
+  assert.deepEqual(attempts.map((at) => at - first), [0, 10_000, 30_000], "пауза 10 с, затем 20 с, а не каждый проход");
+  const failures = t.logs.filter((line) => line.includes("строка не напечатана"));
+  assert.equal(failures.length, 1, `одна неудача — одна строка журнала: ${failures.join(" | ")}`);
+  assert.match(failures[0], /tmux занят/, "причина — в строке");
+  assert.equal(readInbox("sh", t.env).length, 1, "событие не потеряно: ждёт в ящике");
+  broken = false;
+  t.time += 40_000;
+  await Promise.all(service.tick());
+  assert.deepEqual(readInbox("sh", t.env), [], "после паузы набрано и отмечено");
+  assert.equal(loadTimers(t.env).timers[0].lastResult.via, "console");
+}));
+
+test("ядро не отвечает на захват событий — одна строка журнала и пауза, а не попытка каждый проход", () => withWorld(async (t) => {
+  const { add, fire } = sharedTimerWorld(t);
+  const mail = add("Проверь почту");
+  let claims = 0;
+  const service = t.make({
+    activity: () => ({ state: "idle", chats: null, lastActivity: null }),
+    typeInto: () => assert.fail("без захвата не набирают"),
+    timers: { ...t.timers, requests: () => [], claim: () => { claims++; throw new Error("хранилище занято"); } },
+  });
+  await t.command(service, "start", "claude:sh");
+  t.alive.get(service.pidOf(t.fleet[0])).created = t.time - CONSOLE_READY_MS;
+  fire(mail);
+  t.time += 61_000;
+  await Promise.all(service.tick());
+  for (let i = 0; i < 5; i++) { t.time += 5_000; await Promise.all(service.tick()); }
+  assert.equal(claims, 2, `попыток захвата за 25 с (пауза 10 с, затем 20 с): ${claims}`);
+  assert.equal(t.logs.filter((line) => line.includes("не захвачены")).length, 1, t.logs.join(" | "));
+}));
+
+test("испорченный реестр: агенты — по прежнему списку, причина — в журнал один раз и в строку уведомлений; исправили — строка снята", () => withWorld(async (t) => {
+  const config = join(t.env.AGENT_CONSOLE_HOME, "config.json");
+  writeFileSync(config, JSON.stringify({ version: 1, projects: [{ id: "p", name: "P", workDir: join(t.root, "w") }], agents: [{ id: "cx", engine: "codex", project: "p", purpose: "Т" }] }));
+  const service = t.make({ fleet: () => listFleet({ env: t.env }), unisolated: (agent) => isolationBlocked(agent, { env: t.env }) });
+  const keys = () => readFleetStatus(t.env).agents.map((a) => a.key);
+  t.time += 5_000;
+  await Promise.all(service.tick());
+  assert.ok(keys().includes("codex:cx"));
+  writeFileSync(config, "{\"agents\": [");
+  for (let i = 0; i < 5; i++) { t.time += 5_000; await Promise.all(service.tick()); }
+  assert.ok(keys().includes("codex:cx"), "агент не пропал из снимка");
+  const lines = t.logs.filter((line) => line.includes("реестр"));
+  assert.equal(lines.length, 1, `одна строка за пять проходов: ${t.logs.join(" | ")}`);
+  assert.match(lines[0], /config\.json/, "в журнале — какой файл");
+  const shown = readFleetStatus(t.env).notice ?? "";
+  assert.ok(shown.endsWith(panelTranslator(t.env)("ps.notice.registry_unreadable")), `строка уведомлений: ${shown}`);
+  assert.ok(!shown.includes(t.env.AGENT_CONSOLE_HOME), "в строке уведомлений — без пути");
+  writeFileSync(config, JSON.stringify({ version: 1, projects: [{ id: "p", name: "P", workDir: join(t.root, "w") }], agents: [{ id: "cx", engine: "codex", project: "p", purpose: "Т" }, { id: "cy", engine: "codex", project: "p", purpose: "Т" }] }));
+  t.time += 5_000;
+  await Promise.all(service.tick());
+  assert.ok(keys().includes("codex:cy"), "исправленный реестр читается");
+  assert.equal(readFleetStatus(t.env).notice, null, "строка о нечитаемом реестре снята");
 }));
 
 test("слушатель ожил, пока событие набирается в консоль, — событие доставляется одним путём", () => withWorld(async (t) => {

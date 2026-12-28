@@ -160,17 +160,28 @@ $claudeBots = @(Get-ClaudeBotsFromConfig $script:agentConfig)
 # пойман на полуслове) оставляет прежний список, но его дата запоминается: иначе каждая
 # проверка команд (300 мс) считала бы реестр изменённым и переснимала все процессы машины.
 # Причина — в журнал и строку панели один раз; следующая запись файла читается заново.
+# Удалённый файл — тоже одна дата (MinValue), а не «изменился» на каждой проверке: дата
+# отсутствующего файла у .NET — 1601 год, и с ней проверка снимала бы процессы трижды в секунду.
+# Реестр, испорченный уже к запуску, читается первым проходом строк тем же путём: причина —
+# в журнал, в строку панели — коротко.
+function Get-RegistryStamp {
+    $path = Get-AgentConsoleConfigPath
+    try { if ([IO.File]::Exists($path)) { return [IO.File]::GetLastWriteTimeUtc($path) } }
+    catch { }   # дата не читается — как нет файла: список агентов прежний
+    return [DateTime]::MinValue
+}
 $script:registryNotice = ''
-$script:registryStamp = $(try { [IO.File]::GetLastWriteTimeUtc((Get-AgentConsoleConfigPath)) } catch { [DateTime]::MinValue })
+$script:registryStamp = $(if ($script:configNotice -and -not $script:agentConfig) { [DateTime]::MaxValue } else { Get-RegistryStamp })
 function Test-RegistryChanged {
-    try { return ([IO.File]::GetLastWriteTimeUtc((Get-AgentConsoleConfigPath)) -ne $script:registryStamp) } catch { return $false }
+    return ((Get-RegistryStamp) -ne $script:registryStamp)
 }
 function Update-BotsFromRegistry {
     $path = Get-AgentConsoleConfigPath
-    if (-not [IO.File]::Exists($path)) { return }
-    $stamp = [IO.File]::GetLastWriteTimeUtc($path)
+    $stamp = Get-RegistryStamp
     if ($stamp -eq $script:registryStamp) { return }
     $script:registryStamp = $stamp
+    # Файла нет — список прежний (как у нечитаемого): удалённый на ходу реестр не гасит флот.
+    if ($stamp -eq [DateTime]::MinValue) { return }
     try { $config = Read-AgentConsoleConfig $path }
     catch {
         if (Write-SupervisorProblem 'registry' 'ps.log.registry_unreadable' @{ error = $_.Exception.Message }) {
@@ -1722,6 +1733,7 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
     $actions = @(Resolve-PanelTimerActions $sync $Rows { param($row) Test-RowAlive $row })
     $now = Get-Date
     $seen = @{}
+    $marked = @{}
     if (@($actions | Where-Object Kind -eq 'start').Count -gt 0) {
         # Строка могла устареть на секунды: запуск по ней поднял бы второй экземпляр.
         $script:processSnapshot = $null
@@ -1742,7 +1754,10 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
                 }
             }
             'clear' { $null = Invoke-TimersCli @('clear-start', '--agent', $action.Agent) }
-            'mark' { Save-TimerTypedMark $action }
+            'mark' {
+                $marked[(Get-TimerInputKey $action.Agent @($action.Events))] = $true
+                Save-TimerTypedMark $action $now
+            }
             'inject' {
                 $seen[(Get-TimerInputKey $action.Agent @($action.Events))] = $true
                 $injected = Start-TimerConsoleInput $action $now
@@ -1751,6 +1766,10 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
         }
     }
     Repair-TimerConsoleInputs $seen $now
+    # Пауза отметки набора, которого обмен больше не просит и который не ждёт отметки, — забыть.
+    foreach ($key in @($(if ($script:timerMarkRetries) { $script:timerMarkRetries.Keys }))) {
+        if (-not $marked.ContainsKey($key) -and -not $script:timerInputs.ContainsKey($key)) { $script:timerMarkRetries.Remove($key) }
+    }
     return $notice
 }
 
@@ -1840,13 +1859,33 @@ function Undo-TimerConsoleClaim([string]$Key) {
     Clear-SupervisorProblem "timer-release:$Key"
 }
 
+# Отметка «доставлено» набранного набора. Тема журнала и пауза — по ключу набора
+# (Get-TimerInputKey), одни и те же у действия mark и у завершения ввода: одна неудача — одна
+# строка журнала. Не записалась — повтор с растущей паузой (Set-ConsoleInputRetry), как у
+# захвата и ввода; так же у службы Linux и macOS. Повтор отметки историю не дублирует.
+$script:timerMarkRetries = @{}
+function Save-TimerDeliveredMark([string]$Key, [string]$Agent, [string[]]$Events, [string]$Bot, $Now) {
+    if (-not $script:timerMarkRetries) { $script:timerMarkRetries = @{} }
+    $retry = $script:timerMarkRetries[$Key]
+    if ($retry -and $Now -lt $retry.RetryAt) { return $false }
+    try { $null = Invoke-TimersCli @('delivered', '--agent', $Agent, '--events', (@($Events) -join ','), '--via', 'console') }
+    catch {
+        [void](Write-SupervisorProblem "timer-mark:$Key" 'ps.log.timer_mark_failed' @{ bot = $Bot; error = $_.Exception.Message })
+        if (-not $retry) { $retry = @{ Failures = 0; RetryAt = [DateTime]::MinValue }; $script:timerMarkRetries[$Key] = $retry }
+        Set-ConsoleInputRetry $retry $Now
+        return $false
+    }
+    $script:timerMarkRetries.Remove($Key)
+    Clear-SupervisorProblem "timer-mark:$Key"
+    return $true
+}
+
 # Действие mark: события набраны (квитанция в событии), а отметка не записана — например,
-# панель перезапустилась между вводом и отметкой. Повтор отметки историю не дублирует.
-function Save-TimerTypedMark($Action) {
+# панель перезапустилась между вводом и отметкой.
+function Save-TimerTypedMark($Action, $Now = (Get-Date)) {
     $bot = $(if ($Action.Row) { [string]$Action.Row.Бот } else { [string]$Action.Agent })
-    try { $null = Invoke-TimersCli @('delivered', '--agent', $Action.Agent, '--events', (@($Action.Events) -join ','), '--via', 'console') }
-    catch { [void](Write-SupervisorProblem "timer-mark:$($Action.Agent)" 'ps.log.timer_mark_failed' @{ bot = $bot; error = $_.Exception.Message }); return }
-    Clear-SupervisorProblem "timer-mark:$($Action.Agent)"
+    $key = Get-TimerInputKey $Action.Agent @($Action.Events)
+    [void](Save-TimerDeliveredMark $key ([string]$Action.Agent) @($Action.Events) $bot $Now)
 }
 
 # Каждый тик, пока есть ввод событий: будильник закончил — итог. Возвращает строку уведомления.
@@ -1865,7 +1904,7 @@ function Update-TimerConsoleInputs($Now) {
 
 # Квитанция есть: события напечатаны — отметить доставленными. Не записалось — помнятся
 # напечатанными (второй раз не набираются), запись повторяет следующий обмен с таймерами.
-function Complete-TimerConsoleInput([string]$Key) {
+function Complete-TimerConsoleInput([string]$Key, $Now = (Get-Date)) {
     $entry = $script:timerInputs[$Key]
     if (-not $entry.Typed) {
         # Будильник вышел с кодом 0, а файл квитанции не записал: пишем его сами — по нему ядро
@@ -1875,12 +1914,7 @@ function Complete-TimerConsoleInput([string]$Key) {
         catch { [void](Write-SupervisorProblem "timer-receipt:$Key" 'ps.log.console_receipt_write' @{ path = $receipt; error = $_.Exception.Message }) }
     }
     $entry.Typed = $true
-    try { $null = Invoke-TimersCli @('delivered', '--agent', $entry.Agent, '--events', (@($entry.Events) -join ','), '--via', 'console') }
-    catch {
-        [void](Write-SupervisorProblem "timer-mark:$Key" 'ps.log.timer_mark_failed' @{ bot = $entry.Row.Бот; error = $_.Exception.Message })
-        return ''
-    }
-    Clear-SupervisorProblem "timer-mark:$Key"
+    if (-not (Save-TimerDeliveredMark $Key $entry.Agent @($entry.Events) ([string]$entry.Row.Бот) $Now)) { return '' }
     Clear-SupervisorProblem "console-input:$Key"
     Confirm-ConsoleInputDone ([string]$entry.Row.Dir) $Key
     $script:timerInputs.Remove($Key)
@@ -1892,7 +1926,7 @@ function Complete-TimerConsoleInput([string]$Key) {
 function Repair-TimerConsoleInputs([hashtable]$Seen, $Now) {
     foreach ($key in @($script:timerInputs.Keys)) {
         $entry = $script:timerInputs[$key]
-        if ($entry.Typed) { [void](Complete-TimerConsoleInput $key); continue }
+        if ($entry.Typed) { [void](Complete-TimerConsoleInput $key $Now); continue }
         if ($Seen.ContainsKey($key)) { continue }
         $attempt = $script:consoleInputs[$key]
         if ($attempt -and $attempt.Process) { continue }
@@ -2855,7 +2889,9 @@ $lastSignature = Get-StatusSignature $rows
 $script:latestRows = $rows
 $script:nextCommandCheck = [DateTime]::MinValue
 $script:nextResultsCleanup = [DateTime]::MinValue
-Publish-PanelStatus $rows $notice
+# Испорченный к запуску реестр: веб-панели — короткая строка без пути (её поставил первый проход
+# строк, Update-BotsFromRegistry), окну — полная причина.
+Publish-PanelStatus $rows $(if ($script:registryNotice) { $script:registryNotice } else { $notice })
 $eventPrefix = "AgentConsole-$PID-"
 
 function Remove-AgentProcessSubscriptions {

@@ -327,6 +327,25 @@ test("исполнитель: заведённое после старта claud
   assert.equal(v.typed.length, 1);
 }));
 
+test("исполнитель: задание не набирается в консоль — в журнал один раз, повтор с растущей паузой (как у Windows)", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  t.row = { ...t.row, pid: 4242, state: "idle" };
+  t.consoleStart = Date.parse("2026-09-03T06:00:00Z");
+  t.schedule.sweep([t.row]);
+  const attempts = [];
+  let broken = true;
+  const deliver = () => t.schedule.deliver([t.row], { start: async () => ({ ok: true }), type: () => { attempts.push(t.time); if (broken) throw new Error("tmux занят"); } });
+  const first = t.time;
+  await deliver();
+  for (let i = 0; i < 12; i++) { t.time += 5_000; await deliver(); }
+  assert.deepEqual(attempts.map((at) => at - first), [0, 10_000, 30_000], "пауза 10 с, затем 20 с, а не каждый проход");
+  assert.equal(t.logs.filter((line) => line.includes("не набрано")).length, 1, t.logs.join(" | "));
+  broken = false;
+  t.time += 40_000;
+  await deliver();
+  assert.equal(t.schedule.pending, 0, "после паузы набрано");
+}));
+
 test("исполнитель: подъём упал ошибкой ключом словаря — причина в строке уведомлений ключом, а не текстом ядра", () => withDir(async (dir) => {
   const seen = [];
   const t = runner(dir, [useHourly, resHourly], { notify: (key, params) => seen.push([key, params]) });

@@ -31,11 +31,13 @@ import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
 import { createStateRecorder } from "../agent-history.mjs";
 import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statusPath, validateCommand } from "../agent-status.mjs";
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
-import { TextError, messageOf, panelTranslator } from "../i18n.mjs";
+import { TextError, messageOf, panelTranslator, translator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
+import { createRetryGate } from "../console-retry.mjs";
 import { CONSOLE_READY_MS, createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
 import { consoleHome } from "../paths.mjs";
 import { moveHold } from "../panel-stop-mark.mjs";
+import { createProblemLog } from "../problem-log.mjs";
 import { hasBackgroundWork, processIdentity, processMemoryMb } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
 import { setAgentModel } from "../provision.mjs";
@@ -50,7 +52,7 @@ import { nodeChildEnv } from "../platform/programs.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
 import { ensureModelServer } from "../model-server/index.mjs";
 import { ENGINES, chatsDirOf, knownEngine, routerDirOf } from "../engines.mjs";
-import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork } from "./fleet.mjs";
+import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem } from "./fleet.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
 import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt } from "./restart-policy.mjs";
 import { OUTDATED_IDLE_MINUTES, codeChangedAt, isOutdated } from "../agent-code.mjs";
@@ -167,7 +169,7 @@ export function createService({
   memory = processMemoryMb, background = hasBackgroundWork, probe = (token) => pendingUpdates(token, { base: apiBaseFromEnv(env) }), token = (agent) => botToken(agent, { env }),
   pause = (ms) => new Promise((done) => setTimeout(done, ms)),
   transcriptOf = (agent) => sharedTranscriptPath(agent.stateDir, claudeProjectsRoot(env)), scheduleTimeZone,
-  codeChanged = () => codeChangedAt({ env }),
+  codeChanged = () => codeChangedAt({ env }), registry = () => registryProblem(env),
 } = {}) {
   const startedAt = now();
   // Когда сменился код агентов (console-core/agent-code.mjs): отпечаток — раз в минуту.
@@ -296,6 +298,10 @@ export function createService({
   // как у супервизора Windows. Тексты — те же ключи ps.notice.*; через NOTICE_MS строка гаснет.
   let notice = null;
   const notify = (key, params) => { notice = { key, params, at: now() }; };
+  // Повторяющаяся неполадка — в журнал один раз (как Write-SupervisorProblem у Windows).
+  // Журнал — по-русски, как все журналы; ключ словаря — тот же, что у супервизора Windows.
+  const logText = translator("ru");
+  const problems = createProblemLog(log);
   const wakesSeen = new Map();
 
   // --- сон --------------------------------------------------------------------------------
@@ -543,9 +549,30 @@ export function createService({
     writeDecisions(decisions);
   }
 
+  /**
+   * Реестр не читается — как у супервизора Windows: агенты — по прежнему списку (readRegistry),
+   * причина — в журнал один раз, в строку уведомлений — коротко, без пути. Исправили — строка
+   * снята, следующая порча будет записана заново. Возвращает true, пока реестр испорчен.
+   */
+  function checkRegistry() {
+    const broken = registry();
+    if (broken) {
+      if (problems.report("registry", "ps.log.registry_unreadable", logText("ps.log.registry_unreadable", { error: messageOf(broken, logText) }))) notify("ps.notice.registry_unreadable");
+      return true;
+    }
+    if (problems.has("registry")) {
+      problems.clear("registry");
+      if (notice?.key === "ps.notice.registry_unreadable") notice = null;
+    }
+    return false;
+  }
+
   function supervise() {
+    const registryBroken = checkRegistry();
     const agents = fleet();
-    if (!booted) bootstrap(agents.filter((a) => !a.problem));
+    // Первый проход — по прочитанному реестру: иначе агенты, которых испорченный реестр
+    // спрятал, после исправления поднялись бы мимо правил первого прохода (сон, порция).
+    if (!booted && !registryBroken) bootstrap(agents.filter((a) => !a.problem));
     const { wanted: keys, sleeping, sleepEnabled } = readDecisions();
     let launches = 0;
     return agents.map((agent) => {
@@ -712,30 +739,68 @@ export function createService({
    * вводом в консоль общего режима, и только простаивающему (строка смешалась бы с ходом).
    * Только что поднятому (разбуженному этим же таймером) — когда экран claude встал, как у
    * расписания: набранное в поднимающийся экран пропало бы, а событие уже считалось бы
-   * доставленным. Отметка — только после ввода; не вышло — событие ждёт следующего тика.
+   * доставленным. Отметка — только после ввода.
    *
    * Одно событие — один доставщик (timers.mjs claimConsole): события захватываются до ввода,
    * и слушатель, оживший посреди него, их не берёт. Набранное помечается в самом событии —
    * второй раз его не набирают и после перезапуска службы, в каком бы наборе оно ни оказалось,
-   * а не записанную отметку «доставлено» повторяет следующий тик (stale.typed).
+   * а не записанную отметку «доставлено» повторяет следующий проход (stale.typed).
+   *
+   * Неудача захвата, ввода или отметки — как у супервизора Windows: в журнал один раз на
+   * набор и вид сбоя (problems), повтор — с растущей паузой (console-retry.mjs). Ключ набора —
+   * агент и его события, как Get-TimerInputKey; темы журнала — те же, что у Windows.
    */
   // Набрано, а квитанция в событии не записалась (хранилище занято): помним здесь, пока
   // квитанция или отметка не запишется, — иначе захват протух бы и событие набралось снова.
   // «агент|событие»; снимается, когда событие ушло из ящика.
   const unmarked = new Set();
+  const timerRetries = createRetryGate();
+  const timerInputKey = (agent, ids) => `timer|${agent}|${[...ids].sort().join(",")}`;
+  // Отметка — своя пауза: её неудача не должна откладывать ввод нового набора и наоборот.
+  const markRetryKey = (key) => `mark|${key}`;
+  /** Отметить набранное доставленным; не вышло — в журнал один раз, повтор с паузой. */
+  function saveTimerMark(agent, ids, key) {
+    try { timers.delivered(agent, ids, env); }
+    catch (error) {
+      problems.report(`timer-mark:${key}`, "ps.log.timer_mark_failed", logText("ps.log.timer_mark_failed", { bot: agent, error: error.message }));
+      timerRetries.fail(markRetryKey(key), now());
+      return false;
+    }
+    timerRetries.ok(markRetryKey(key));
+    problems.clear(`timer-mark:${key}`);
+    problems.clear(`timer-receipt:${key}`);
+    return true;
+  }
+  /** Пометка «набрано» в событиях; не вышло — помним набранное в памяти (unmarked). */
+  function saveTimerTyped(agent, ids, key) {
+    try { timers.typed(agent, ids, env, now()); return true; }
+    catch (error) {
+      for (const id of ids) unmarked.add(`${agent}|${id}`);
+      problems.report(`timer-receipt:${key}`, "ps.log.timer_typed_failed", logText("ps.log.timer_typed_failed", { bot: agent, error: error.message }));
+      return false;
+    }
+  }
   function injectStale(rows) {
     let stale = [];
-    try { stale = timers.stale?.(env, now()) ?? []; } catch (error) { log(`таймеры, недоставленные: ${error.message}`); }
+    try { stale = timers.stale?.(env, now()) ?? []; problems.clear("timer-stale"); }
+    catch (error) {
+      // Ящик не прочитан — паузы и память о наборах не трогаем: ничего не изменилось.
+      problems.report("timer-stale", "failed", `таймеры, недоставленные: ${error.message}`);
+      return;
+    }
     const inbox = new Set(stale.flatMap((item) => [...item.eventIds, ...(item.typed ?? []), ...(item.pending ?? [])].map((id) => `${item.agent}|${id}`)));
     for (const key of unmarked) if (!inbox.has(key)) unmarked.delete(key);
+    const seen = new Set();
     for (const item of stale) {
       const remembered = [...item.eventIds, ...(item.pending ?? [])].filter((id) => unmarked.has(`${item.agent}|${id}`));
-      if (remembered.length) {
-        try { timers.typed(item.agent, remembered, env, now()); } catch (error) { log(`${item.agent}: таймер, квитанция ввода: ${error.message}`); }
-      }
       const typed = [...(item.typed ?? []), ...remembered];
       if (typed.length) {
-        try { timers.delivered(item.agent, typed, env); } catch (error) { log(`${item.agent}: отметка доставки таймера: ${error.message}`); }
+        const key = timerInputKey(item.agent, typed);
+        seen.add(key);
+        if (timerRetries.ready(markRetryKey(key), now())) {
+          if (remembered.length) saveTimerTyped(item.agent, remembered, key);
+          saveTimerMark(item.agent, typed, key);
+        }
       }
       // Строка несёт все свободные события разом: пока набранное не отмечено, новые ждут.
       if (!item.eventIds.length || remembered.length) continue;
@@ -743,26 +808,41 @@ export function createService({
       if (!row?.agent.shared || !row.pid || row.state !== "idle") continue;
       const since = processStart(row);
       if (since === null || now() - since < CONSOLE_READY_MS) continue;
-      try {
-        if (!timers.claim(item.agent, item.eventIds, env, now())) continue;   // забрал слушатель или ввод уже идёт
-        try { typeInto(sessionName(row.agent.name), item.prompt); }
-        catch (error) {
-          try { timers.release(item.agent, item.eventIds, env, now()); } catch (releaseError) { log(`${row.agent.key}: таймер, снятие захвата: ${releaseError.message}`); }
-          throw error;
-        }
-      } catch (error) { log(`${row.agent.key}: таймер вводом в консоль: ${error.message}`); continue; }
-      // Набрано. Квитанция в событиях — раньше отметки: не запишется отметка, второй раз не наберём.
-      try { timers.typed(item.agent, item.eventIds, env, now()); }
+      const key = timerInputKey(item.agent, item.eventIds);
+      seen.add(key);
+      if (!timerRetries.ready(key, now())) continue;
+      const bot = row.agent.name;
+      let claimed;
+      try { claimed = timers.claim(item.agent, item.eventIds, env, now()); }
       catch (error) {
-        for (const id of item.eventIds) unmarked.add(`${item.agent}|${id}`);
-        log(`${row.agent.key}: таймер, квитанция ввода: ${error.message}`);
+        // Ядро не ответило: набор ждёт повтора, а не выбрасывается.
+        problems.report(`timer-claim:${key}`, "ps.log.timer_claim_failed", logText("ps.log.timer_claim_failed", { bot, error: error.message }));
+        timerRetries.fail(key, now());
+        continue;
       }
-      try {
-        timers.delivered(item.agent, item.eventIds, env);
-        notify("ps.notice.timers.injected", { bot: row.agent.name });
+      problems.clear(`timer-claim:${key}`);
+      if (!claimed) continue;   // забрал слушатель или ввод уже идёт
+      try { typeInto(sessionName(row.agent.name), item.prompt); }
+      catch (error) {
+        problems.report(`console-input:${key}`, "ps.log.console_type_failed", logText("ps.log.console_type_failed", { bot, error: error.message }));
+        timerRetries.fail(key, now());
+        try { timers.release(item.agent, item.eventIds, env, now()); problems.clear(`timer-release:${key}`); }
+        catch (releaseError) { problems.report(`timer-release:${key}`, "ps.log.timer_release_failed", logText("ps.log.timer_release_failed", { bot, error: releaseError.message })); }
+        continue;
+      }
+      timerRetries.ok(key);
+      problems.clear(`console-input:${key}`);
+      // Набрано. Квитанция в событиях — раньше отметки: не запишется отметка, второй раз не наберём.
+      saveTimerTyped(item.agent, item.eventIds, key);
+      if (saveTimerMark(item.agent, item.eventIds, key)) {
+        notify("ps.notice.timers.injected", { bot });
         log(`${row.agent.key}: таймер доставлен вводом в консоль`);
-      } catch (error) { log(`${row.agent.key}: отметка доставки таймера: ${error.message}`); }
+      }
     }
+    // Набор, которого ящик больше не просит (события забрал слушатель, их стало больше,
+    // агент пропал), — паузу и темы журнала забыть: память не растёт.
+    timerRetries.retain((key) => seen.has(key.replace(/^mark\|/, "")));
+    problems.retain((topic) => !topic.includes(":timer|") || seen.has(topic.slice(topic.indexOf(":") + 1)));
   }
 
   // --- долговечное расписание ------------------------------------------------------------

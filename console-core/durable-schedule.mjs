@@ -20,6 +20,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 
+import { consoleRetryDelayMs } from "./console-retry.mjs";
 import { nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
@@ -399,7 +400,7 @@ export const CONSOLE_READY_MS = 60_000;
  * Строка (row) — строка присмотра службы: { agent, pid, state }.
  */
 export function createDurableSchedule({ now = Date.now, log = () => {}, notify = () => {}, transcriptOf, processStart, timeZone } = {}) {
-  const pending = new Map(); // «каталог|задание» -> { stateDir, agentKey, job, since, launchedAt, startFailed }
+  const pending = new Map(); // «каталог|задание» -> { stateDir, agentKey, job, since, launchedAt, startFailed, typeFailures, typeRetryAt }
   let nextSweep = 0;
 
   /** Обход раз в минуту: какие задания подошли к сроку. */
@@ -435,7 +436,7 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
       for (const job of selectFirableJobs(jobs, perJob, start, at)) {
         const key = `${dir}|${job.Id}`;
         if (pending.has(key)) continue;
-        pending.set(key, { stateDir: dir, agentKey: row.agent.key, job, since: at, launchedAt: null, startFailed: false });
+        pending.set(key, { stateDir: dir, agentKey: row.agent.key, job, since: at, launchedAt: null, startFailed: false, typeFailures: 0, typeRetryAt: -Infinity });
         notify("ps.notice.schedule.due", { bot: row.agent.name });
       }
     }
@@ -484,11 +485,16 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
       if (row.state !== "idle") continue;
       const since = processStart(row);
       if (since === null || since === undefined || at - since < CONSOLE_READY_MS) continue;
+      // Не набралось — повтор с растущей паузой (console-retry.mjs), в журнал — один раз на
+      // задание, как у супервизора Windows (Start-TrackedConsoleInput).
+      if (at < item.typeRetryAt) continue;
       try {
         type(row.agent, jobPrompt(item.job));
       } catch (error) {
-        log(`${row.agent.key}: задание по расписанию не набрано в консоль: ${error.message}`);
-        continue; // повторим на следующем тике, пока не истекут 15 минут
+        item.typeFailures++;
+        item.typeRetryAt = at + consoleRetryDelayMs(item.typeFailures);
+        if (item.typeFailures === 1) log(`${row.agent.key}: задание по расписанию не набрано в консоль: ${error.message}; повтор с растущей паузой`);
+        continue; // повторим после паузы, пока не истекут 15 минут
       }
       markJobRun(item.stateDir, jobKey(item.job), at);
       pending.delete(key);

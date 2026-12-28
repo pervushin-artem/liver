@@ -21,8 +21,11 @@
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 
-$script:consoleInputRetrySeconds = 10     # первая пауза перед повтором; дальше — вдвое, до 10 мин
-$script:consoleInputRetryMaxSeconds = 600
+# Пауза перед повтором: первая и предел (дальше — вдвое). Одна правда с службой Linux и macOS —
+# console-core\console-retry.json (его читает console-core\console-retry.mjs).
+$script:consoleRetryTable = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\console-retry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+$script:consoleInputRetrySeconds = [int]$script:consoleRetryTable.firstSeconds
+$script:consoleInputRetryMaxSeconds = [int]$script:consoleRetryTable.maxSeconds
 $script:consoleInputReceiptHours = 2      # квитанция старше — от прошлого срабатывания, не наша
 $script:consoleInputLeftoverHours = 24    # брошенные файлы ввода и квитанции старше — мусор
 

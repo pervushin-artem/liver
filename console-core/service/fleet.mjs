@@ -38,6 +38,31 @@ export const harnessOf = (agent) => knownEngine(agent?.kind)?.harness ?? String(
 /** Движок агента флота для путей (engines.mjs); не движок (секретарь) — движок по умолчанию. */
 export const pathEngineOf = (agent) => knownEngine(agent?.kind)?.id;
 
+// Реестр для службы. Разобранный помнится, пока текст файла тот же: флот собирается каждые
+// несколько секунд. Испорченный (правка руками, запись на полуслове) — служба работает по
+// последнему прочитанному списку, как супервизор Windows (Update-BotsFromRegistry), а
+// причину отдаёт registryProblem: служба пишет её в журнал один раз. Нет файла — агентов нет.
+const registries = new Map(); // путь реестра -> { raw, config, error }
+export function readRegistry(env = process.env) {
+  const path = configPath(env);
+  const known = registries.get(path);
+  let raw;
+  try { raw = readFileSync(path, "utf8"); }
+  catch (error) {
+    if (error.code !== "ENOENT") return remember(path, { raw: undefined, config: known?.config ?? null, error });
+    raw = null;
+  }
+  if (known && known.raw === raw) return known;
+  try { return remember(path, { raw, config: raw === null ? null : loadConfig(path), error: null }); }
+  catch (error) { return remember(path, { raw, config: known?.config ?? null, error }); }
+}
+function remember(path, entry) {
+  registries.set(path, entry);
+  return entry;
+}
+/** Почему реестр не читается (ошибка ядра с ключом словаря) или null. */
+export const registryProblem = (env = process.env) => readRegistry(env).error;
+
 function readJson(file) {
   try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch { return null; }
 }
@@ -49,7 +74,7 @@ function readJson(file) {
  * (launch-claude-shared.mjs); unsupported — запустить нечем: нет tmux.
  */
 export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
-  const config = loadConfig(configPath(env));
+  const { config } = readRegistry(env);
   // Агента незнакомого движка (реестр более новой версии) служба не поднимает вовсе — ни им
   // самим, ни как агента Claude; validateConfig называет его проблемой реестра.
   const fleet = (config?.agents ?? []).filter((agent) => isEngine(agent.engine)).map((agent) => {
@@ -111,7 +136,7 @@ export function accessBlocked(agent, { env = process.env, status = accessStatus 
  */
 export function isolationBlocked(agent, { env = process.env, plan = isolationLaunchPlan } = {}) {
   if (harnessOf(agent) !== "codex") return false;
-  const config = loadConfig(configPath(env));
+  const { config } = readRegistry(env);
   const entry = config?.agents?.find((a) => a.id === agent.name);
   // Нет в реестре — решать нечего: старой схеме изоляцию проверяет сам мост.
   if (!entry || entry.allowNoIsolation) return false;

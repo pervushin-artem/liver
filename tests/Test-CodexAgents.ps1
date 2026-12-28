@@ -292,7 +292,7 @@ try {
     Write-Host 'Супервизор видит новых, включённых и выключенных агентов Codex сразу:' -ForegroundColor Cyan
     # Настоящие функции из launch-all.ps1 разбором; реестр меняется так же, как его
     # меняет веб-панель, — перезаписью config.json.
-    foreach ($fnName in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'Update-BotsFromRegistry', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
+    foreach ($fnName in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'Update-BotsFromRegistry', 'Get-RegistryStamp', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }
