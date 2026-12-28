@@ -15,6 +15,7 @@
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-instance.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
@@ -28,8 +29,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
 }
 function Assert-True([string]$Name, [bool]$Actual) { Assert-Equal $Name $Actual $true }
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('ac-instance-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$root = New-TestTempDir 'ac-instance'
 $saved = @{}
 foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'AGENT_CONSOLE_INSTANCE_WAIT_SECONDS', 'AGENT_CONSOLE_TELEGRAM_API', 'AGENT_CONSOLE_PLUGIN_HOME', 'PATH')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
@@ -318,7 +318,7 @@ finally {
     foreach ($child in $children) { Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue }
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
     Start-Sleep -Milliseconds 300
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

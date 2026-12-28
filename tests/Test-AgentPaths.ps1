@@ -5,6 +5,7 @@
 # и ни один путь не уходит за пределы корня агентов.
 # Всё — во временной папке с раскладкой по проектам (liver-data.json, layout 2): живые
 # данные не трогаются.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 
@@ -60,9 +61,10 @@ try {
     try { $null = Get-ClaudeAgentStateDir 'bad' } catch { $thrown = $_.Exception.Message }
     Assert-True 'проект из реестра (без явного) проверяется так же' ($thrown -eq $badProblem) $thrown
     foreach ($id in @('..\x', '..', 'a/b', 'CON')) {
-        $threw = $false
-        try { $null = Get-AgentStateDirIn 'claude' $id 'alpha' } catch { $threw = $true }
-        Assert-True "негодный id агента «$id» — исключение" $threw
+        $thrown = ''
+        try { $null = Get-AgentStateDirIn 'claude' $id 'alpha' } catch { $thrown = $_.Exception.Message }
+        # Тот же ключ, что у stateDir в console-core\paths.mjs (tests/test-move-to-projects.mjs).
+        Assert-True "негодный id агента «$id» — исключение registry.agent.bad_id" ($thrown -and $thrown -eq (Get-PanelText 'registry.agent.bad_id' @{ name = (ConvertTo-Json -InputObject $id -Compress) })) $thrown
     }
 
     Write-Host 'Каталог или причина:' -ForegroundColor Cyan
@@ -124,10 +126,27 @@ try {
     try { $null = Get-RegisteredAgentProject 'good' } catch { $second = $_.Exception.Message }
     Assert-True 'испорченный реестр — исключение, а не пустой проект' ($first -and $first -eq $second) "$first / $second"
     Assert-True 'разбор помнится по дате файла' ([string]$script:agentProjects.Error -eq $first)
+
+    Write-Host 'Уборка временной папки (tests\helpers\TestTemp.ps1):' -ForegroundColor Cyan
+    # Лаунчер в -DryRun переходит в рабочую папку агента внутри временной; из такой папки
+    # PowerShell не удаляет ничего, и тест оставлял её в %TEMP%.
+    $probe = New-TestTempDir 'ac-paths-probe'
+    $inner = Join-Path $probe 'work\Рабочая папка'
+    New-Item -ItemType Directory -Force -Path $inner | Out-Null
+    [IO.File]::WriteAllText((Join-Path $inner 'f.txt'), 'x')
+    $before = Get-Location
+    Set-Location -LiteralPath $inner
+    $plain = $true
+    try { Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction Stop } catch { $plain = $false }
+    Assert-True 'негатив-контроль: из своей текущей папки Remove-Item не удаляет' ((-not $plain) -and (Test-Path -LiteralPath (Join-Path $inner 'f.txt')))
+    Assert-True 'Remove-TestTempDir убирает папку, в которой стоит набор' ((Remove-TestTempDir $probe) -and -not (Test-Path -LiteralPath $probe))
+    Assert-True 'и уводит текущее место из неё' (-not (Get-Location).ProviderPath.StartsWith($probe, [StringComparison]::OrdinalIgnoreCase))
+    Set-Location -LiteralPath $before
+    Assert-True 'нет папки — нечего убирать' (Remove-TestTempDir $probe)
 }
 finally {
     foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

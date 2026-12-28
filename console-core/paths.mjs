@@ -174,7 +174,15 @@ function channelsRoot(env, engine) {
   return projects ? join(projects, OUTSIDE_PROJECT) : resolve(dataDir(env, dirEngineOf(engine)));
 }
 
+// Ошибка пути ключом словаря (как Get-AgentStateDirIn в panel\agent-config.ps1): панель скажет
+// её на своём языке; stateDirOrProblem отдаёт ключ как есть.
+const pathError = (message, key, params) => Object.assign(new Error(message), { key, params });
+
 function stateDir(engine, agentId, env, project) {
+  // id агента — имя каталога: «..\\x», «a/b» или «con», вписанные в config.json руками или
+  // пришедшие запросом, вывели бы каталог с токеном за пределы корня агентов. Правило — то же,
+  // что у id реестра (id-rules.mjs) и у Test-AgentId на PowerShell.
+  if (idIssue(agentId)) throw pathError(`bad agent id: ${JSON.stringify(String(agentId ?? ""))}`, "registry.agent.bad_id", { name: JSON.stringify(String(agentId ?? "")) });
   const projects = channelsOverride(env, engine) ? null : projectsRoot(env);
   const owner = projects ? project || registeredProject(agentId, env) : "";
   // id проекта проверяется и здесь, а не только при записи реестра: «..\\..\\x», вписанный в
@@ -222,7 +230,9 @@ export function stateDirOrProblem(agent, env = process.env) {
     return { stateDir: stateDirOf(agent, env), problem: null };
   } catch (error) {
     const name = String(agent?.id ?? "");
-    return { stateDir: null, problem: String(error?.key ?? "").startsWith("registry.id.")
+    const key = String(error?.key ?? "");
+    if (key === "registry.agent.bad_id") return { stateDir: null, problem: { key, params: error.params } };
+    return { stateDir: null, problem: key.startsWith("registry.id.")
       ? { key: "registry.agent.bad_project", params: { name, project: JSON.stringify(agent?.project ?? "") } }
       : { key: "registry.agent.no_state_dir", params: { name, error: String(error?.message ?? error) } } };
   }

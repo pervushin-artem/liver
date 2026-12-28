@@ -8,31 +8,36 @@
 # Скрипт ОБЯЗАН запускаться отдельным процессом, а не внутри панели: чтобы
 # присоединиться к чужой консоли, нужно сперва отсоединиться от своей
 # (FreeConsole), а панель после этого потеряет собственный экран.
+#
+# Один ввод в консоль за раз. Будильник стартует без ожидания, а вводов в одном тике
+# бывает несколько (задание расписания, событие таймера, пробуждение): два процесса,
+# печатающие в один буфер ввода разом, перемешали бы буквы, и Ctrl+U второго стёр бы
+# недопечатанное первым. Поэтому — именованный мьютекс на консоль агента (номер её
+# процесса), как замок экземпляра лаунчера (agent-instance.ps1): второй ждёт, пока первый
+# допечатает и нажмёт Enter, и печатает своё целиком. Не дождался — ввода нет, причина в
+# журнале будильника. Убитый держатель замок не держит: ядро отдаёт брошенный мьютекс.
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][string]$MessagePath,
-    [string]$LogPath
+    [string]$LogPath,
+    [int]$LockWaitSeconds = 30
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'agent-instance.ps1')   # Enter-NamedMutex
 
-if (-not (Test-Path -LiteralPath $MessagePath)) { throw "нет файла сообщения: $MessagePath" }
-# Сообщение берём из файла, а не из аргумента командной строки: аргументы
-# powershell.exe идут через ANSI-кодировку системы и кириллицу калечат.
-$raw = [IO.File]::ReadAllText($MessagePath, [Text.Encoding]::UTF8)
-# Файл — разовый, свой на каждый ввод (Send-AgentPrompt в launch-all.ps1): прочитан — удаляется,
-# иначе каталог агента копил бы их. Не удалился (занят антивирусом) — ввод всё равно идёт.
-try { [IO.File]::Delete($MessagePath) } catch { }
-# Строка для консоли — как consoleLine в console-core/platform/consoles.mjs: текст бывает
-# чужим (задание таймера пишет агент), а консоль — клавиатура. Управляющие знаки (C0, C1,
-# DEL, разделители строк Unicode; одиночный CR — это Enter) — пробел, одна строка, и чужой
-# текст не начинает строку: «!» — команда оболочки мимо разрешений, «/» — команда Claude
-# Code, «#» — запись в память.
-$message = [regex]::Replace($raw, '[\x00-\x1F\x7F-\x9F\u2028\u2029]+', ' ')
-$message = ([regex]::Replace($message, '\s+', ' ')).Trim()
-if ($message -match '^[!/#&@\\]') { $message = 'Панель: ' + $message }
-if ($message -eq '') { throw "файл сообщения пуст: $MessagePath" }
+function Get-ConsoleInputMutexName([int]$TargetProcessId) { return ('Local\AgentConsole-Console-Input-{0}' -f $TargetProcessId) }
 
+function Write-WakeLog([string]$Line) {
+    if (-not $LogPath) { return }
+    $stamp = (Get-Date).ToString('s')
+    # Пишем через .NET: собственной консоли у процесса уже нет. Журнал общий у всех
+    # будильников: занятый соседом файл не делает отправленный ввод неудачным.
+    try { [IO.File]::AppendAllText($LogPath, "[$stamp] pid=$ProcessId $Line" + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { }
+}
+
+# Сборка C# — до чтения файла: прочитанный (и удалённый) файл значит «сейчас берёт замок и
+# печатает», без паузы на компиляцию между ними.
 Add-Type -Language CSharp -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -172,20 +177,39 @@ public static class AgentConsoleInjector
 }
 '@
 
+if (-not (Test-Path -LiteralPath $MessagePath)) { throw "нет файла сообщения: $MessagePath" }
+# Сообщение берём из файла, а не из аргумента командной строки: аргументы
+# powershell.exe идут через ANSI-кодировку системы и кириллицу калечат.
+$raw = [IO.File]::ReadAllText($MessagePath, [Text.Encoding]::UTF8)
+# Файл — разовый, свой на каждый ввод (Send-AgentPrompt в launch-all.ps1): прочитан — удаляется,
+# иначе каталог агента копил бы их. Не удалился (занят антивирусом) — ввод всё равно идёт.
+try { [IO.File]::Delete($MessagePath) } catch { }
+# Строка для консоли — как consoleLine в console-core/platform/consoles.mjs: текст бывает
+# чужим (задание таймера пишет агент), а консоль — клавиатура. Управляющие знаки (C0, C1,
+# DEL, разделители строк Unicode; одиночный CR — это Enter) — пробел, одна строка, и чужой
+# текст не начинает строку: «!» — команда оболочки мимо разрешений, «/» — команда Claude
+# Code, «#» — запись в память.
+$message = [regex]::Replace($raw, '[\x00-\x1F\x7F-\x9F\u2028\u2029]+', ' ')
+$message = ([regex]::Replace($message, '\s+', ' ')).Trim()
+if ($message -match '^[!/#&@\\]') { $message = 'Панель: ' + $message }
+if ($message -eq '') { throw "файл сообщения пуст: $MessagePath" }
+
+$waitClock = [Diagnostics.Stopwatch]::StartNew()
+$lock = Enter-NamedMutex (Get-ConsoleInputMutexName $ProcessId) ([Math]::Min([Math]::Max(0, $LockWaitSeconds), 3600) * 1000)
+$waited = $waitClock.ElapsedMilliseconds
+if (-not $lock) {
+    Write-WakeLog ("FAIL console busy: another input was still typing after {0} s, nothing sent" -f $LockWaitSeconds)
+    exit 1
+}
 $result = ''
 $failure = ''
 try {
-    $result = [AgentConsoleInjector]::Send($ProcessId, $message, 700)
+    try { $result = [AgentConsoleInjector]::Send($ProcessId, $message, 700) }
+    catch { $failure = $_.Exception.Message }
 }
-catch {
-    $failure = $_.Exception.Message
-}
+finally { $lock.ReleaseMutex(); $lock.Dispose() }
 
-if ($LogPath) {
-    $stamp = (Get-Date).ToString('s')
-    $line = if ($failure) { "[$stamp] pid=$ProcessId FAIL $failure" } else { "[$stamp] pid=$ProcessId $result" }
-    # Пишем через .NET: собственной консоли у процесса уже нет.
-    [IO.File]::AppendAllText($LogPath, $line + [Environment]::NewLine, [Text.Encoding]::UTF8)
-}
+$lockNote = " (waited for the console $waited ms)"
+if ($failure) { Write-WakeLog ("FAIL $failure" + $lockNote) } else { Write-WakeLog ($result + $lockNote) }
 if ($failure) { exit 1 }
 exit 0

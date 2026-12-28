@@ -15,7 +15,7 @@ import { readProjection } from "../console-core/guard.mjs";
 import { claudeDenyRules, codexIsolationPlan, isolationParts } from "../console-core/isolation.mjs";
 import { listFleet } from "../console-core/service/fleet.mjs";
 import { translator } from "../console-core/i18n.mjs";
-import { agentStateDir, codexAgentStateDir, configPath, projectsRoot } from "../console-core/paths.mjs";
+import { agentStateDir, codexAgentStateDir, configPath, projectsRoot, stateDirOrProblem } from "../console-core/paths.mjs";
 import { privateRoots } from "../console-core/private-dirs.mjs";
 import { createAgent } from "../console-core/provision.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
@@ -141,6 +141,31 @@ test("id проекта из реестра проверяется при чте
     assert.throws(() => codexAgentStateDir("coder", p.env, bad), (e) => Boolean(e.key), `${bad}: и названный явно`);
   }
   assert.equal(agentStateDir("bot-two", p.env), join(p.data, "projects", "two", "bot-two"), "годные проекты других агентов читаются как прежде");
+}));
+
+// id агента — имя каталога: проверяется в самом построителе пути тем же правилом, что
+// Test-AgentId в panel\agent-config.ps1 (tests/Test-AgentPaths.ps1), в обеих раскладках.
+test("негодный id агента не строит путь: исключение ключом словаря, а не каталог вне корня", async () => {
+  for (const marker of [{}, { layout: 2 }]) await withProfile(marker, (p) => {
+    for (const bad of ["..\\x", "../x", "..", "a/b", "Bot", "con", "", "a".repeat(65)]) {
+      for (const build of [agentStateDir, codexAgentStateDir]) {
+        assert.throws(() => build(bad, p.env, "one"), (e) => e.key === "registry.agent.bad_id" && e.params.name === JSON.stringify(bad), `${JSON.stringify(marker)} ${JSON.stringify(bad)}`);
+      }
+    }
+    assert.ok(agentStateDir("bot", p.env).endsWith(join("", "bot")), "негатив-контроль: годный id — путь");
+  });
+});
+
+test("негодный id агента в списке всех агентов: причина ключом словаря и без путей", () => withProfile({ layout: 2 }, (p) => {
+  // Реестр такого агента не загружает (loadConfig); stateDirOrProblem зовут и с записью
+  // целиком — ответ тот же, что у PowerShell (Get-AgentStateDirOrProblem).
+  const found = stateDirOrProblem({ id: "../escape", engine: "claude", project: "one" }, p.env);
+  assert.deepEqual(found, { stateDir: null, problem: { key: "registry.agent.bad_id", params: { name: JSON.stringify("../escape") } } });
+  for (const lang of ["ru", "en"]) {
+    const text = translator(lang)(found.problem.key, found.problem.params);
+    assert.ok(text.includes('"../escape"') && !/registry\.agent/.test(text), `${lang}: ${text}`);
+  }
+  assert.equal(stateDirOrProblem({ id: "bot", engine: "claude", project: "one" }, p.env).stateDir, join(p.data, "projects", "one", "bot"), "негатив-контроль");
 }));
 
 // Один агент с негодным проектом (config.json правили руками) — сломан только он: список службы,

@@ -89,6 +89,7 @@
   "registry.service.no_agent": "no such agent: {name}",
   "registry.agent.bad_project": "{name}: the registry has an invalid project {project}, so the agent's folder cannot be determined and it does not start (the other agents keep working). Fix this agent's project field in config.json.",
   "registry.agent.no_state_dir": "{name}: the agent's folder cannot be determined ({error}), so it does not start (the other agents keep working).",
+  "registry.agent.bad_id": "The registry has an agent with an invalid id {name}: its folder cannot be determined, so it does not start (the other agents keep working). Fix the id in the registry.",
   "registry.service.no_chat": "no such chat: {chat}",
   "registry.service.chat_done": "command sent to chat {chat}",
   "registry.service.refreshed": "status refreshed",

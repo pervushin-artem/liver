@@ -230,12 +230,13 @@ test("расписание таймера: русский словарь гов�
   ]);
 });
 
-// Окно агента (лаунчеры) говорит на языке панели: всё, что видит человек, — через
-// Get-PanelText по ключу ps.launcher.*. Строки журнала (… | Out-File) остаются как есть.
+// Окно агента (лаунчеры) и скрипты установки Windows говорят на языке панели: всё, что
+// видит человек, — через Get-PanelText по ключу ps.*. Строки журнала (… | Out-File)
+// остаются как есть.
 const LAUNCHER_FILES = [
   ...readdirSync(join(root, "agents"), { recursive: true }).map(String).filter((f) => f.endsWith(".ps1")).map((f) => `agents/${f.replaceAll("\\", "/")}`),
   "panel/agent-runtime.ps1",
-  "install/start-panel.ps1",
+  ...readdirSync(join(root, "install")).filter((f) => f.endsWith(".ps1")).map((f) => `install/${f}`),
 ];
 const SHOWN = /\b(Write-Host|Stop-WithMessage|Exit-AlreadyRunning|throw|MessageBox)\b/;
 const PS_KEY = /^ps\.[a-z0-9_.]+$/;
@@ -246,6 +247,7 @@ const isSentence = (s) => !PS_KEY.test(s) && (CYRILLIC.test(s) || /[A-Za-z]{2,}[
 
 test("лаунчеры: текст в окне — только ключами Get-PanelText", () => {
   assert.ok(LAUNCHER_FILES.includes("agents/claude/launch.ps1") && LAUNCHER_FILES.includes("agents/codex/launch-telegram-agent.ps1"), "лаунчеры найдены");
+  assert.ok(LAUNCHER_FILES.includes("install/start-panel.ps1") && LAUNCHER_FILES.includes("install/migrate-legacy-launchers.ps1"), "скрипты установки найдены");
   const found = [];
   const missing = [];
   for (const rel of LAUNCHER_FILES) {
@@ -256,7 +258,7 @@ test("лаунчеры: текст в окне — только ключами G
       if (SHOWN.test(code)) for (const s of psLiterals(code).filter(isSentence)) found.push(`${rel}:${i + 1} ${s}`);
     });
   }
-  assert.deepEqual(found, [], "фраза прямо в коде лаунчера — перенесите в locales/*/panel.json (ps.launcher.*)");
+  assert.deepEqual(found, [], "фраза прямо в коде — перенесите в locales/*/panel.json (ps.launcher.*, ps.install.*, ps.migrate.*)");
   assert.deepEqual(missing, [], "ключа нет в словаре");
 });
 

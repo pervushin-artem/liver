@@ -6,6 +6,7 @@
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $repoRoot 'panel\agent-panel-timers.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
@@ -18,8 +19,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
 }
 function Assert-True([string]$Name, [bool]$Actual) { Assert-Equal $Name $Actual $true }
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('ac-ptimers-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$root = New-TestTempDir 'ac-ptimers'
 $saved = @{}
 foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_AGENT_ID')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
@@ -129,7 +129,7 @@ finally {
     }
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
     Start-Sleep -Milliseconds 300
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

@@ -4,6 +4,7 @@
 # (настройка с "enabled": false) — его проверяет tests/test-model-server.mjs.
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
@@ -16,8 +17,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
     else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: ждали '{1}', получили '{2}'" -f $Name, $Expected, $Actual) -ForegroundColor Red }
 }
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('ac-models-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$root = New-TestTempDir 'ac-models'
 $saved = @{}
 foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'AGENT_CONSOLE_AGENT_ID')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'data\panel'
@@ -76,7 +76,7 @@ try {
 }
 finally {
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

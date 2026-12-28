@@ -9,6 +9,7 @@
 # Вторая половина — связка с настоящим кодом панели: Invoke-SecretaryWatch и действия
 # «Остановить»/«Запустить» достаются из launch-all.ps1 разбором AST (файл целиком
 # подключать нельзя — он поднимает агентов) и выполняются с подменённым запуском.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'secretary-watch.ps1')
 . (Join-Path $panelDir 'i18n.ps1')   # тексты уведомлений супервизора
@@ -76,7 +77,7 @@ try {
     Clear-SecretaryOperatorStop $dir
     Assert-True 'снять отсутствующую — не ошибка' (-not (Test-SecretaryOperatorStop $dir))
 }
-finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
 Write-Host 'Неодобренный доступ — не поднимаем:' -ForegroundColor Cyan
 $state = @{}
@@ -237,7 +238,7 @@ try {
 }
 finally {
     Remove-Item Function:\Get-Date -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $runtime -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $runtime)) { $script:failed++ }
 }
 
 Write-Host ''

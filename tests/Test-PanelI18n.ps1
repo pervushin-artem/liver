@@ -8,6 +8,7 @@
 #      обоих языков, а ru/en panel.json — с одинаковыми ключами;
 #   4. насквозь: уведомление супервизора попадает в runtime\status.json по-английски,
 #      когда в settings.json — "en", а журнал supervisor.log остаётся русским.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $panelDir = Join-Path $repoRoot 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
@@ -192,7 +193,7 @@ try {
 }
 finally {
     $env:AGENT_CONSOLE_HOME = $savedHome
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $temp)) { $script:failed++ }
 }
 
 Write-Host ''

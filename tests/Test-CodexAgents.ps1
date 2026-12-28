@@ -2,6 +2,7 @@
 # лаунчер (-DryRun и отказы), узнавание живой сессии и строка в панели.
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
@@ -18,8 +19,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
 function Assert-True([string]$Name, [bool]$Actual) { Assert-Equal $Name $Actual $true }
 function Set-Sorted($Items) { return ((@($Items) | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\').ToLowerInvariant() } | Sort-Object -Unique) -join ';') }
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('ac-codex-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$root = New-TestTempDir 'ac-codex'
 $saved = @{}
 foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'CODEX_HOME')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
@@ -336,7 +336,7 @@ try {
 }
 finally {
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

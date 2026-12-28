@@ -4,6 +4,7 @@
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-timer-hooks.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
@@ -17,8 +18,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
 }
 function Assert-True([string]$Name, [bool]$Actual) { Assert-Equal $Name $Actual $true }
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('ac-config-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$root = New-TestTempDir 'ac-config'
 $saved = @{}
 foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'AGENT_CONSOLE_CLAUDE_JSON')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
@@ -79,6 +79,20 @@ $claudeBots = @(
     $refused = $false
     try { & (Join-Path $repoRoot 'install\migrate-legacy-launchers.ps1') -LegacyRepo $legacy -OutHome $migrated | Out-Null } catch { $refused = $true }
     Assert-True 'существующий реестр без -Force не перезаписывается' $refused
+    # Отказ — ключом словаря на языке панели (settings.json дома), а не фразой в коде.
+    $migratedConfig = Join-Path ([IO.Path]::GetFullPath($migrated)) 'config.json'
+    foreach ($lang in @('ru', 'en')) {
+        [IO.File]::WriteAllText((Join-Path $migrated 'settings.json'), ('{"language":"' + $lang + '"}'), $utf8)
+        $refusal = ''
+        try { & (Join-Path $repoRoot 'install\migrate-legacy-launchers.ps1') -LegacyRepo $legacy -OutHome $migrated | Out-Null } catch { $refusal = $_.Exception.Message }
+        Assert-Equal "отказ переезда — на языке панели ($lang)" $refusal (Get-PanelText 'ps.migrate.registry_exists' @{ path = $migratedConfig } -Lang $lang)
+    }
+    Remove-Item -LiteralPath (Join-Path $migrated 'settings.json') -Force
+    $noList = Join-Path $root 'no-list.ps1'
+    [IO.File]::WriteAllText($noList, "`$other = @()`r`n", $utf8)
+    $listError = ''
+    try { $null = Get-LegacyClaudeBotList $noList } catch { $listError = $_.Exception.Message }
+    Assert-Equal 'нет списка $claudeBots — текст словаря' $listError (Get-PanelText 'ps.migrate.no_bot_list' @{ path = $noList })
 
     # Источник — коммит истории git: файлы достаются байт в байт (BOM и кириллица целы), без
     # строки для cmd из имён файлов истории.
@@ -566,7 +580,7 @@ $claudeBots = @(
 }
 finally {
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

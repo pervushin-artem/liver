@@ -25,6 +25,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Сообщения человеку — на языке панели (Get-PanelText, ключи ps.migrate.* в
+# locales/*/panel.json; i18n.ps1 подключает agent-config.ps1).
 # $PSScriptRoot в значениях параметров Windows PowerShell 5.1 ещё пуст.
 if (-not $Repo) { $Repo = Split-Path $PSScriptRoot -Parent }
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-config.ps1')
@@ -32,7 +34,7 @@ if (-not $Repo) { $Repo = Split-Path $PSScriptRoot -Parent }
 $OutHome = [IO.Path]::GetFullPath($OutHome)
 $configFile = Join-Path $OutHome 'config.json'
 if ((Test-Path -LiteralPath $configFile) -and -not $Force) {
-    throw "Реестр уже есть: $configFile. Перезаписывать живой реестр молча нельзя — добавьте -Force, если это намеренно."
+    throw (Get-PanelText 'ps.migrate.registry_exists' @{ path = $configFile })
 }
 
 # `git show <объект>` в файл байт в байт. Аргументы — по правилам CommandLineToArgvW (каждый в
@@ -51,7 +53,7 @@ function Save-GitShowBytes([string]$Repository, [string]$Object, [string]$Target
         $stream = [IO.File]::Create($Target)
         try { $process.StandardOutput.BaseStream.CopyTo($stream) } finally { $stream.Dispose() }
         $process.WaitForExit()
-        if ($process.ExitCode -ne 0) { throw "git show $Object не удался (код $($process.ExitCode))" }
+        if ($process.ExitCode -ne 0) { throw (Get-PanelText 'ps.migrate.git_show_failed' @{ object = $Object; code = $process.ExitCode }) }
     }
     finally { $process.Dispose() }
 }
@@ -63,7 +65,7 @@ try {
         $scratch = Join-Path ([IO.Path]::GetTempPath()) ('ac-legacy-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $scratch | Out-Null
         $files = @(& git -C $Repo ls-tree -r --name-only $GitRef -- panel/launch-all.ps1 agents/claude)
-        if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "в $GitRef нет старых launcher'ов" }
+        if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw (Get-PanelText 'ps.migrate.no_legacy_in_ref' @{ ref = $GitRef }) }
         foreach ($file in $files) {
             if ($file -ne 'panel/launch-all.ps1' -and $file -notmatch '^agents/claude/[^/]+/launch\.ps1$') { continue }
             $target = Join-Path $scratch ($file -replace '/', '\')
@@ -74,18 +76,18 @@ try {
         }
         $LegacyRepo = $scratch
     }
-    if (-not $LegacyRepo) { throw 'Укажите -LegacyRepo или -GitRef.' }
+    if (-not $LegacyRepo) { throw (Get-PanelText 'ps.migrate.no_source') }
 
     $bots = @(Get-LegacyClaudeBotList (Join-Path $LegacyRepo 'panel\launch-all.ps1'))
-    if ($bots.Count -eq 0) { throw 'список агентов в старом launch-all.ps1 пуст' }
+    if ($bots.Count -eq 0) { throw (Get-PanelText 'ps.migrate.empty_list') }
 
     $agents = @()
     $workDirs = @()
     foreach ($bot in $bots) {
         $id = [string]$bot.Dir
-        if (-not (Test-AgentId $id)) { throw "id $id не годится для реестра" }
+        if (-not (Test-AgentId $id)) { throw (Get-PanelText 'ps.migrate.bad_id' @{ id = $id }) }
         $launcher = Join-Path $LegacyRepo "agents\claude\$id\launch.ps1"
-        if (-not (Test-Path -LiteralPath $launcher)) { throw "нет старого launcher'а: $launcher" }
+        if (-not (Test-Path -LiteralPath $launcher)) { throw (Get-PanelText 'ps.migrate.no_launcher' @{ path = $launcher }) }
         $legacy = ConvertFrom-LegacyClaudeLauncher $launcher
         if ($legacy.WorkDir) { $workDirs += $legacy.WorkDir }
 
@@ -102,7 +104,7 @@ try {
     }
 
     $distinct = @($workDirs | Select-Object -Unique)
-    if ($distinct.Count -ne 1) { throw ("ожидалась одна рабочая папка у всех launcher'ов, найдено: {0}" -f ($distinct -join ' | ')) }
+    if ($distinct.Count -ne 1) { throw (Get-PanelText 'ps.migrate.work_dirs' @{ dirs = ($distinct -join ' | ') }) }
     $workDir = $distinct[0]
     $name = $(if ($ProjectName) { $ProjectName } else { Split-Path $workDir -Leaf })
 
@@ -113,9 +115,10 @@ try {
         agents     = $agents
     }
     Write-Utf8NoBomAtomic $configFile ((ConvertTo-Json -InputObject $config -Depth 6) + "`n")
-    Write-Host ("Реестр собран: {0} (проект «{1}», агентов {2})" -f $configFile, $name, $agents.Count) -ForegroundColor Green
+    Write-Host (Get-PanelText 'ps.migrate.done' @{ path = $configFile; project = $name; count = $agents.Count }) -ForegroundColor Green
     [pscustomobject]@{ ConfigFile = $configFile; Agents = $agents.Count; WorkDir = $workDir }
 }
 finally {
+    # Уборка временной папки при выходе: её неудача на итог переезда не влияет.
     if ($scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 }

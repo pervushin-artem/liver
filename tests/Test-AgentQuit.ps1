@@ -11,6 +11,7 @@
 # снимок WMI на всех, WMI без ответа — процессы всё равно сняты, и с детьми (taskkill /T), а
 # не подтверждённое снятие дерева — отказ, даже когда корень вышел; номер вышедшего агента,
 # доставшийся другому процессу, не считается агентом.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
 . (Join-Path $panelDir 'agent-quit.ps1')
@@ -119,7 +120,7 @@ try {
     }
     finally {
         $env:AGENT_CONSOLE_HOME = $savedHome
-        Remove-Item -LiteralPath $home2 -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Remove-TestTempDir $home2)) { $script:failed++ }
     }
 
     Write-Host 'Номер вышедшего агента у другого процесса — не агент:' -ForegroundColor Cyan
@@ -141,11 +142,16 @@ try {
     Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $panelDir 'launch-all.ps1'), [ref]$tokens, [ref]$errors)
-    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Stop-AgentTree', 'Stop-ProcessTreeWithoutWmi', 'New-AgentTreeUnconfirmedError')) {
+    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Stop-AgentTree', 'Stop-ProcessTreeWithoutWmi', 'New-AgentTreeUnconfirmedError', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     function Get-RowEngine($Row) { return [pscustomobject]@{ harness = 'claude' } }
+    # Сбой WMI супервизор пишет в журнал (Write-SupervisorProblem): здесь — в список, а не в файл.
+    $script:supervisorLog = New-Object System.Collections.Generic.List[string]
+    function Write-SupervisorLog([string]$Text) { $script:supervisorLog.Add($Text) }
+    $script:supervisorProblems = @{}
+    $script:lastGoodProcesses = $null
     $script:processSnapshot = $null
     $script:processSnapshotHoldUntil = [DateTime]::MinValue
     $script:cimCalls = 0
@@ -173,6 +179,7 @@ try {
     $elapsed = ((Get-Date) - $began).TotalSeconds
     Assert-True 'WMI без ответа — процессы агентов всё равно сняты (taskkill /T)' (@($result.Stopped).Count -eq 3 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
     Assert-True 'и за предел, с одним обращением к WMI' ($elapsed -lt 15 -and $script:cimCalls -le 2) ("{0:N1} с, обращений: {1}" -f $elapsed, $script:cimCalls)
+    Assert-True 'сбой WMI записан в журнал супервизора один раз' (@($script:supervisorLog).Count -eq 1) (@($script:supervisorLog) -join ' | ')
 
     # Агент — лаунчер с дочерним процессом (как claude.exe, app-server Codex, дети MCP).
     # Windows не снимает детей вместе с родителем: снять один корень — дети продолжают писать
@@ -220,7 +227,7 @@ try {
         Assert-True 'не подтверждено снятие дерева — агент не остановлен, хотя корень вышел, причина названа' (@($result.Stopped).Count -eq 0 -and @($result.Failed).Count -eq 1 -and $result.Failed[0].Reason -match 'дочерние') ($result | ConvertTo-Json -Compress -Depth 3)
         Remove-Item Function:\Stop-ProcessTreeWithoutWmi
     }
-    finally { Remove-Item -LiteralPath $treeDir -Recurse -Force -ErrorAction SilentlyContinue }
+    finally { if (-not (Remove-TestTempDir $treeDir)) { $script:failed++ } }
     $script:wmiHung = $false
 }
 finally {

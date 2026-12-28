@@ -3,6 +3,7 @@
 # Формы записей взяты с ЖИВОГО транскрипта 03.09.2026: задание было создано
 # по-настоящему, снято с диска и затем удалено. Придуманные по памяти формы
 # проверяли бы фантазию автора, а не разбор.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-schedule.ps1')
 
 $failed = 0
@@ -187,7 +188,7 @@ try {
     Set-Content -LiteralPath (Get-ScheduleStorePath $dir) -Value 'не json' -Encoding UTF8
     Assert-Equal 'битый файл не роняет панель' (@(Read-ScheduleStore $dir)).Count 0
 }
-finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
 Write-Host 'Схлопывание одинаковых заданий:' -ForegroundColor Cyan
 
@@ -281,7 +282,7 @@ try {
     [void](Write-ScheduleStore $dir2 @() 4242)
     Assert-Equal 'граница сохраняется и читается' (Read-ScheduleScanOffset $dir2) 4242
 }
-finally { Remove-Item -LiteralPath $dir2 -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $dir2)) { $script:failed++ } }
 
 Write-Host 'Сроки Codex:' -ForegroundColor Cyan
 
@@ -302,7 +303,7 @@ try {
     Assert-True 'без файла расписания — это знание, а не незнание' (Get-CodexNextDue $dir $moment).Known
     Assert-Equal 'и срока нет' (Get-CodexNextDue $dir $moment).DueAt $null
 }
-finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
 # Берётся САМЫЙ РАННИЙ срок из всех: поднять агента надо к первому из них, а не к
 # любому. Здесь разовое пробуждение раньше крона.
@@ -312,19 +313,19 @@ try {
     $due = Get-CodexNextDue $dir $moment
     Assert-Equal 'взят самый ранний срок из крона и пробуждения' ($due.DueAt.ToString('o')) '2026-09-03T05:28:51.8320000Z'
 }
-finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
 # Просроченное по TTL задание мост при подъёме просто удалит. Поднимать ради него
 # агента — значит будить машину впустую, причём каждый час.
 $dir = New-CodexAgent '{"version":1,"crons":[{"jobId":"a","expression":"7 * * * *","nextRunAt":"2026-09-03T03:07:00.000Z","expiresAt":"2026-09-01T00:00:00.000Z"}],"wakeups":[],"locks":0}'
 try { Assert-Equal 'протухшее задание срока не даёт' (Get-CodexNextDue $dir $moment).DueAt $null }
-finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
 # Битый файл — незнание. Считать его «расписаний нет» значило бы позволить агенту
 # уснуть навсегда с живым расписанием, которое некому прочитать.
 $dir = New-CodexAgent 'не json'
 try { Assert-True 'битое расписание — незнание' (-not (Get-CodexNextDue $dir $moment).Known) }
-finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
 Write-Host 'Когда поднимать Codex:' -ForegroundColor Cyan
 
@@ -377,7 +378,7 @@ try {
     # транскрипта на каждом выполнении — 1,2 с заморозки панели на файле в 244 МБ.
     Assert-Equal 'граница разбора не сбрасывается' (Read-ScheduleScanOffset $runDir) 10484278
 }
-finally { Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $runDir)) { $script:failed++ } }
 
 # Ключ задания — то, ЧТО оно делает, а не каким вызовом заведено. Иначе
 # пересоздание задания агентом каждый раз обнуляло бы его историю.

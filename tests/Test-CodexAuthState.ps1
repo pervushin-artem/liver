@@ -7,6 +7,7 @@
 #
 # Функции достаются из launch-all.ps1 разбором AST: целиком его подключить нельзя —
 # при загрузке он ПОДНИМАЕТ агентов. Проверяется код панели, а не его копия.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 $launchAll = Join-Path $panelDir 'launch-all.ps1'
 
@@ -127,7 +128,7 @@ try {
     Assert-True 'транскрипт Claude «API Error: 429» -> не лимит' ($null -eq (Get-ClaudeTranscriptLimit $transcript))
 }
 finally {
-    foreach ($d in $dirs) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($d in $dirs) { if (-not (Remove-TestTempDir $d)) { $script:failed++ } }
 }
 
 Write-Host ''

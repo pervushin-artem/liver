@@ -10,6 +10,7 @@
 # загрузке поднимает пульт.
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $repoRoot 'panel\i18n.ps1')
 Set-PanelLanguageOverride 'ru'
 
@@ -34,8 +35,7 @@ function Import-PanelFunction([string]$File, [string[]]$Names) {
 Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive', 'Test-AnyRowAlive', 'Get-SupervisorTickMilliseconds', 'Get-AgentToken')
 Import-PanelFunction 'panel\agent-config.ps1' @('Write-Utf8NoBomAtomic')
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('ac-lifecycle-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$root = New-TestTempDir 'ac-lifecycle'
 try {
     Write-Host 'Сон гасит роутер чатов мягко:' -ForegroundColor Cyan
     $script:killed = @()
@@ -144,6 +144,44 @@ try {
     $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId 999999 -MessagePath $files[0].FullName -LogPath $wakeLog 2>&1 | Out-Null
     Assert-True 'будильник удаляет прочитанный файл' (-not (Test-Path -LiteralPath $files[0].FullName))
     Assert-True 'неудачный ввод записан в журнал будильника' ((Test-Path -LiteralPath $wakeLog) -and ([IO.File]::ReadAllText($wakeLog) -match 'FAIL'))
+
+    Write-Host 'Один ввод в консоль за раз (замок будильника на консоль агента):' -ForegroundColor Cyan
+    # Замок держит этот процесс — как держал бы другой будильник, который ещё печатает.
+    $lockPid = 999998
+    $held = New-Object Threading.Mutex($false, ('Local\AgentConsole-Console-Input-{0}' -f $lockPid))
+    [void]$held.WaitOne()
+    $heldNow = $true
+    $waiter = $null
+    try {
+        $busyFile = Join-Path $promptDir 'busy.txt'
+        [IO.File]::WriteAllText($busyFile, 'второй ввод', (New-Object Text.UTF8Encoding $false))
+        $busyLog = Join-Path $root 'wake-busy.log'
+        $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId $lockPid -MessagePath $busyFile -LogPath $busyLog -LockWaitSeconds 1 2>&1 | Out-Null
+        $busyText = $(if (Test-Path -LiteralPath $busyLog) { [IO.File]::ReadAllText($busyLog) } else { '' })
+        Assert-True 'консоль занята другим вводом — второй не печатает, причина в журнале' ($LASTEXITCODE -ne 0 -and $busyText -match 'console busy' -and $busyText -notmatch 'AttachConsole') $busyText
+        Assert-True 'и прочитанный файл ввода убран' (-not (Test-Path -LiteralPath $busyFile))
+
+        # Первый допечатал (замок свободен), пока второй ждал, — второй печатает своё.
+        $waitFile = Join-Path $promptDir 'wait.txt'
+        [IO.File]::WriteAllText($waitFile, 'ввод после первого', (New-Object Text.UTF8Encoding $false))
+        $waitLog = Join-Path $root 'wake-wait.log'
+        # Полным именем: выше в наборе Start-Process подменён заглушками.
+        $waiter = Microsoft.PowerShell.Management\Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}" -LockWaitSeconds 30' -f $wakeScript, $lockPid, $waitFile, $waitLog)
+        # Файл ввода будильник удаляет, прочитав, — дальше он берёт замок.
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Test-Path -LiteralPath $waitFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+        Start-Sleep -Milliseconds 1500
+        $held.ReleaseMutex(); $heldNow = $false
+        [void]$waiter.WaitForExit(30000)
+        $waitText = $(if (Test-Path -LiteralPath $waitLog) { [IO.File]::ReadAllText($waitLog) } else { '' })
+        $waitedMs = $(if ($waitText -match 'waited for the console (\d+) ms') { [int]$Matches[1] } else { -1 })
+        Assert-True 'замок освободился — второй ввод дождался и пошёл в консоль' ($waiter.HasExited -and $waitText -match 'AttachConsole' -and $waitText -notmatch 'console busy' -and $waitedMs -ge 1000) $waitText
+    }
+    finally {
+        if ($heldNow) { $held.ReleaseMutex() }
+        $held.Dispose()
+        if ($waiter -and -not $waiter.HasExited) { $waiter.Kill() }
+    }
 
     Write-Host 'Сбой записи снимка и ответа веб-панели не глотается:' -ForegroundColor Cyan
     Import-PanelFunction 'panel\launch-all.ps1' @('Publish-PanelStatus', 'Send-PanelCommandResult')
@@ -294,7 +332,7 @@ try {
     Assert-True 'найденный токен — из памяти' ($script:tokenReads -eq 2)
 }
 finally {
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

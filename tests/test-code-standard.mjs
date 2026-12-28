@@ -1,6 +1,7 @@
 // Правила эталона кода (docs/ЭТАЛОН-КОДА.md), которые проверяются по исходникам:
 //   1. направления зависимостей между слоями — по импортам всех файлов JS;
-//   2. кодировки: PowerShell с не-ASCII — UTF-8 с BOM, файлы для Node — без BOM.
+//   2. кодировки: PowerShell с не-ASCII — UTF-8 с BOM, файлы для Node — без BOM;
+//   3. наборы PowerShell убирают временные папки через Remove-TestTempDir, а не молча.
 //
 // Отступления, которые ещё не исправлены, записаны здесь же списком исключений, у каждого —
 // причина. Список только сокращается: запись, которая больше ничего не находит, — ошибка.
@@ -201,4 +202,23 @@ test("файлы для Node и оболочки — без BOM (кроме на
   assert.deepEqual(withBom.filter((f) => !BOM_EXCEPTIONS.some((e) => e.file === f)), []);
   assert.deepEqual(BOM_EXCEPTIONS.filter((e) => !withBom.includes(e.file)).map((e) => e.file), [], "исключение больше не нужно — убрать его");
   assert.ok(hasBom(Buffer.from("\uFEFF{}")), "негатив-контроль");
+});
+
+// --- 3. уборка за собой в наборах PowerShell --------------------------------------------
+
+// Молчаливое `Remove-Item -Recurse … -ErrorAction SilentlyContinue` оставляло папки в %TEMP%:
+// PowerShell не удаляет папку, в которой стоит его текущее место (лаунчер в -DryRun переходит
+// в рабочую папку агента), и молчит. Папки убирает Remove-TestTempDir
+// (tests/helpers/TestTemp.ps1): уходит из папки, повторяет и считает неудачу провалом.
+const SILENT = String.raw`(?:SilentlyContinue|-(?:ErrorAction|ea)\s+(?:Ignore|0)\b)`;
+const SILENT_RECURSE = new RegExp(String.raw`\bRemove-Item\b[^\n]*-Recurse[^\n]*${SILENT}|\bRemove-Item\b[^\n]*${SILENT}[^\n]*-Recurse`, "i");
+
+test("наборы PowerShell убирают временные папки через Remove-TestTempDir, а не молча", () => {
+  const suites = repoFiles((f) => /^tests\/Test-[^/]+\.ps1$/.test(f));
+  assert.ok(suites.includes("tests/Test-AgentConfig.ps1"), "обход не сломан");
+  assert.deepEqual(suites.filter((f) => SILENT_RECURSE.test(readFileSync(join(root, f), "utf8"))), []);
+  const users = suites.filter((f) => /\bRemove-TestTempDir\b/.test(readFileSync(join(root, f), "utf8")));
+  assert.deepEqual(users.filter((f) => !/helpers\\TestTemp\.ps1/.test(readFileSync(join(root, f), "utf8"))), [], "Remove-TestTempDir без подключения помощника");
+  for (const line of ["Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue", "Remove-Item $d -Recurse -ea 0", "Remove-Item $d -ErrorAction Ignore -Recurse"]) assert.ok(SILENT_RECURSE.test(line), `негатив-контроль: ${line}`);
+  assert.ok(!SILENT_RECURSE.test("Remove-Item -LiteralPath $root -Recurse -Force"), "громкое удаление — не молчаливое");
 });

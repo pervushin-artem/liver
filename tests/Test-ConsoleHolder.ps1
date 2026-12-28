@@ -3,6 +3,7 @@
 # console-host\start.mjs, исходы запуска держателя и узнавание сессии «в Liver».
 # Держатель подменён скриптами node: агенты не запускаются.
 
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
@@ -15,8 +16,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
     else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: ждали '{1}', получили '{2}'" -f $Name, $Expected, $Actual) -ForegroundColor Red }
 }
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('ac-holder-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$root = New-TestTempDir 'ac-holder'
 $savedHome = $env:AGENT_CONSOLE_HOME
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
 New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
@@ -154,7 +154,7 @@ try {
 finally {
     $env:AGENT_CONSOLE_HOME = $savedHome
     Start-Sleep -Milliseconds 300
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 
 Write-Host ''

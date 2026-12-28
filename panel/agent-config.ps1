@@ -255,7 +255,7 @@ function Get-AgentStateDirIn([string]$Engine, [string]$AgentId, [string]$Project
     # id агента и проекта проверяются здесь, в самом построителе пути, а не только при записи
     # реестра: вписанный руками «..\..\x» вывел бы каталог с токеном за пределы корня агентов
     # (stateDir в console-core\paths.mjs). Негодный — исключение, а не путь.
-    if (-not (Test-AgentId $AgentId)) { throw (New-AgentPathError 'registry.agent.no_state_dir' @{ name = $AgentId; error = (Get-PanelText 'registry.id.charset') }) }
+    if (-not (Test-AgentId $AgentId)) { throw (New-AgentPathError 'registry.agent.bad_id' @{ name = (ConvertTo-Json -InputObject ([string]$AgentId) -Compress) }) }
     $caps = Get-EngineInfo $Engine
     $override = [Environment]::GetEnvironmentVariable([string]$caps.channelsEnv)
     $projects = $(if ($override) { $null } else { Get-ProjectsRoot })
@@ -915,7 +915,7 @@ function Write-AgentSettings($Config, [string]$AgentId, [string]$StatusLineComma
 function ConvertFrom-LegacyClaudeLauncher([string]$Path) {
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
-    if ($errors -and $errors.Count) { throw "$Path не разбирается: $($errors[0].Message)" }
+    if ($errors -and $errors.Count) { throw (Get-PanelText 'ps.migrate.parse_failed' @{ path = $Path; error = $errors[0].Message }) }
 
     $commands = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
     $workDir = $null; $prompt = $null; $model = $null
@@ -944,7 +944,7 @@ function ConvertFrom-LegacyClaudeLauncher([string]$Path) {
             }
         }
     }
-    if (-not $prompt) { throw "$Path`: не найден промпт в вызове claude" }
+    if (-not $prompt) { throw (Get-PanelText 'ps.migrate.no_prompt' @{ path = $Path }) }
     return [pscustomobject]@{ WorkDir = $workDir; Prompt = $prompt; DefaultModel = $model }
 }
 
@@ -955,7 +955,7 @@ function Get-LegacyClaudeBotList([string]$PanelScript) {
     $assignment = $ast.Find({ param($n)
         $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
         $n.Left.Extent.Text -eq '$claudeBots' }, $true)
-    if (-not $assignment) { throw "$PanelScript`: нет списка `$claudeBots" }
+    if (-not $assignment) { throw (Get-PanelText 'ps.migrate.no_bot_list' @{ path = $PanelScript }) }
     $bots = @()
     foreach ($table in $assignment.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $true)) {
         $entry = @{}

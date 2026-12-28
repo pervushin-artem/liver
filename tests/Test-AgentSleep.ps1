@@ -1,4 +1,5 @@
 ﻿# Проверка сна и пробуждения агентов исполнением, а не чтением.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-sleep.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-timers.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
@@ -164,9 +165,9 @@ try {
         finally { $env:PSModulePath = $savedModulePath }
         Assert-Equal 'каталоги PowerShell 7 убираются, каталоги 5.1 остаются' (Get-DesktopModulePath 'C:\Users\user\Documents\PowerShell\Modules;C:\Program Files\PowerShell\Modules;c:\program files\powershell\7\Modules;C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules\') 'C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules\'
     }
-    finally { Remove-Item -LiteralPath $codexAgent -Recurse -Force -ErrorAction SilentlyContinue }
+    finally { if (-not (Remove-TestTempDir $codexAgent)) { $script:failed++ } }
 }
-finally { Remove-Item -LiteralPath $tempAgent -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $tempAgent)) { $script:failed++ } }
 
 Write-Host 'Автомат сна:' -ForegroundColor Cyan
 
@@ -583,7 +584,7 @@ try {
     Set-Content -LiteralPath $scheduleFile -Encoding UTF8 -Value 'не json'
     Assert-True 'битое расписание — незнание, а не ноль' (-not (Get-CodexTimerCount $codexDir).Known)
 }
-finally { Remove-Item -LiteralPath $codexDir -Recurse -Force -ErrorAction SilentlyContinue }
+finally { if (-not (Remove-TestTempDir $codexDir)) { $script:failed++ } }
 
 # И сквозь автомат: агент с таймером не усыпляется, сколько бы ни простаивал.
 $log = New-Log @{ 'A' = '111:AAA' }
