@@ -34,6 +34,6 @@ test("лицензии: кнопка в Настройках, маршрут с�
   assert.ok(server.includes("[\"GET\", /^\\/api\\/notices$/, () => ({ notices: readNotices() })]"), "маршрут — шаблоном, как остальные");
   for (const lang of ["ru", "en"]) {
     const dict = JSON.parse(readFileSync(new URL(`../locales/${lang}/update.json`, import.meta.url), "utf8"));
-    for (const key of ["settings.notices", "settings.notices_title", "settings.notices_text", "settings.notices_close"]) assert.ok(dict[key], `${lang} ${key}`);
+    for (const key of ["settings.notices_show", "settings.notices_card_text", "settings.notices_title", "settings.notices_text", "settings.notices_close"]) assert.ok(dict[key], `${lang} ${key}`);
   }
 });

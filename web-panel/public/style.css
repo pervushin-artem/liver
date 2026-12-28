@@ -1141,8 +1141,6 @@ button.copy { height: 22px; padding: 0 6px; font-size: 11.5px; vertical-align: b
 /* --- Таймеры (timers.js) --------------------------------------------------- */
 /* Страницы «Таймеры» и «Расписание» — шире обычной: пять колонок и строки запусков не жмутся. */
 body.wide-main main { max-width: 1440px; }
-.tmr-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
-.tmr-head-row h1 { margin: 0; }
 .tmr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 12px; }
 .tmr-bar select { width: auto; min-width: 200px; max-width: 100%; }
 .tmr-filter { flex-wrap: wrap; }
@@ -1249,3 +1247,43 @@ body.wide-main main { max-width: 1440px; }
 @media (max-width: 720px) {
   .timer-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
 }
+
+/* --- Проекты, Место, Доступ, Настройки ---------------------------------------- */
+/* Заголовок страницы с кнопкой справа («Место» — «Пересчитать»). */
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.page-head h1 { margin: 0; }
+.page-loading { padding: 24px 0; }
+.page-error .actions { margin: 10px 0 4px; }
+/* Проект — карточкой: название, число агентов, «только свои файлы»; техника — под «Подробнее». */
+.pj-card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.pj-card-head h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.check-line { display: flex; align-items: flex-start; gap: 10px; font-weight: 400; max-width: 760px; }
+.check-line input { margin-top: 2px; flex: none; }
+.check-line strong { display: block; font-weight: 600; color: var(--ink); }
+.project-card details.tech .field { margin: 10px 0 0; max-width: 520px; }
+/* Место: числа не переносятся («4.2 КБ» в одну строку), таблица в узком окне прокручивается
+   сама, а не растягивает страницу. */
+.table-scroll { overflow-x: auto; }
+.disk-table th.num, .disk-table td.num { text-align: right; }
+.disk-table td.num { white-space: nowrap; }
+/* Доступ: агент — строкой: имя, кто может писать, «Изменить». */
+.who-list { list-style: none; margin: 4px 0 14px; padding: 0; }
+.who-list li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.who-list li:last-child { border-bottom: 0; }
+.who-name { font-weight: 600; min-width: 0; flex: 0 1 240px; overflow-wrap: anywhere; }
+.who-text { flex: 1; min-width: 0; }
+.who-list a.btn.small { height: 28px; padding: 0 10px; font-size: 12.5px; flex: none; }
+.danger-text { color: var(--accent); }
+@media (max-width: 720px) {
+  .who-list li { flex-wrap: wrap; gap: 4px 12px; }
+  .who-name { flex-basis: 100%; }
+  .set-row { flex-wrap: wrap; }
+}
+/* Мастер: вариант, который сейчас выбрать нельзя (модель не поставлена, DeepSeek не включён), —
+   на месте и того же размера, но приглушён; почему — словами, кнопка — в «Настройки». */
+.choice.off { cursor: default; background: var(--surface-2); border-style: dashed; }
+.choice.off:hover { border-color: var(--line); }
+.choice.off > .choice-body > b, .choice.off .choice-note { color: var(--muted); }
+.choice.off .choice-dot { border-style: dashed; }
+.choice.off .actions { margin-top: 6px; }
+.choice.off a.btn.small { height: 28px; padding: 0 10px; font-size: 12.5px; }
