@@ -384,7 +384,6 @@ const JS_ALLOWED = [
   { file: "web-panel/public/app.js", text: 'kind === "codex" ? t("account.connected_chatgpt")', why: "подпись входа поставщика" },
   { file: "web-panel/public/app.js", text: 'selected: wizard.draft.engine === "claude"', why: "выбор движка в мастере — по имени" },
   { file: "web-panel/public/app.js", text: 'selected: wizard.draft.engine === "codex"', why: "выбор движка в мастере — по имени" },
-  { file: "web-panel/public/app.js", text: 'd.engine === "codex" ? "ChatGPT (Codex)"', why: "подпись движка в сводке мастера (и Codex, и Local — одна строка)" },
   { file: "web-panel/public/app.js", text: 'const selected = d.engine === "deepseek";', why: "выбор движка в мастере — по имени" },
   { file: "web-panel/public/app.js", text: 'const selected = d.engine === "local";', why: "выбор движка в мастере — по имени" },
   { file: "codex-bridge/local-model.mjs", text: 'if (engine === "deepseek") {', why: "формат своего файла: облачный шлюз DeepSeek — свой раздел в состоянии сервера моделей" },
