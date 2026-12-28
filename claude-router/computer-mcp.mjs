@@ -12,6 +12,11 @@
 // чтения и правки агенту туда закрыты. ПРЕДЕЛ: командой оболочки агент их переписать может —
 // в общем режиме остановку держат запрет и памятка, а не отдельный процесс, как роутер.
 //
+// Сообщения владельца, пришедшие посреди работы за компьютером, Claude Code отдаст только после
+// хода. Поэтому ответ каждого инструмента несёт новое из ленты его лички (chat-log.mjs; пишет
+// её плагин после проверки доступа), ничего не забирая (console-core/chat-news.mjs). Чей чат —
+// AGENT_CONSOLE_COMPUTER_OWNER от лаунчера: инструменты есть, только когда пишет один владелец.
+//
 // Протокол MCP — вручную, как у chat-mcp.mjs. STDOUT — только протокол.
 
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -20,6 +25,8 @@ import { createInterface } from "node:readline";
 
 import { COMPUTER_TOOL_DEFS, COMPUTER_TOOLS, LEASE_TOOLS, STOPPED_TEXT, computerInstructions, createComputer, platformDriver } from "./computer.mjs";
 import { computerLease } from "../console-core/computer-lease.mjs";
+import { chatLogFile } from "../console-core/chat-log.mjs";
+import { chatNewsText, createChatLogNews, sessionDelivery, writeNewsShown } from "../console-core/chat-news.mjs";
 
 const STATE = String(process.env.COMPUTER_STATE_DIR ?? "").trim();
 if (!STATE) {
@@ -46,6 +53,22 @@ process.on("exit", () => computer.close());
 for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(signal, () => process.exit(0));
 
 let resumedAt = null;
+
+// Лента лички владельца: нет владельца — вставок нет.
+const OWNER = String(process.env.AGENT_CONSOLE_COMPUTER_OWNER ?? "").trim();
+// В начале работы — и пришедшее посреди хода до первого вызова: чего нет в транскрипте сессии.
+const delivered = sessionDelivery(STATE);
+const news = createChatLogNews({ file: () => (OWNER ? chatLogFile(STATE, OWNER) : null), delivered: (id) => delivered(OWNER, id) });
+/** Текст ответа инструмента name с новыми сообщениями чата (и отметка «прочитано» для плагина). */
+function withNews(text, name) {
+  let fresh = [];
+  try { fresh = news.take(); } catch (error) { console.error(`[computer-mcp] лента чата не прочитана: ${error.message}`); }
+  // computer_done — работа кончилась: пришедшее после него — вход следующего хода.
+  if (name === "computer_done") news.end();
+  if (!fresh.length) return text;
+  try { writeNewsShown(STATE, OWNER, Math.max(...fresh.map((m) => m.id))); } catch (error) { console.error(`[computer-mcp] отметка прочитанного не записана: ${error.message}`); }
+  return `${text}\n\n${chatNewsText(fresh)}`;
+}
 
 const INSTRUCTIONS = computerInstructions();
 
@@ -82,9 +105,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       result = await computer.call(name, msg.params?.arguments ?? {});
     } catch (error) {
       if (error.stopped) writeFileSync(STOP, String(ownerSeq()));
-      return fail(msg.id, `${name}: ${error.message}`);
+      return fail(msg.id, withNews(`${name}: ${error.message}`, name));
     }
-    const content = [...(result.image ? [{ type: "image", data: result.image.toString("base64"), mimeType: "image/png" }] : []), { type: "text", text: result.text }];
+    const content = [...(result.image ? [{ type: "image", data: result.image.toString("base64"), mimeType: "image/png" }] : []), { type: "text", text: withNews(result.text, name) }];
     return send({ jsonrpc: "2.0", id: msg.id, result: { content } });
   }
   if (msg.id !== undefined && msg.method) send({ jsonrpc: "2.0", id: msg.id, result: {} });

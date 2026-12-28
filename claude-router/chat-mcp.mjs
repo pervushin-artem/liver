@@ -110,6 +110,14 @@ if (process.env.CHAT_COMPUTER_TOOLS === "1") {
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(signal, () => process.exit(0));
 }
 
+// Сообщения владельца, пришедшие посреди хода, ждут в очереди роутера до его конца. Ответ
+// каждого инструмента компьютера несёт их (computer_news, console-core/chat-news.mjs):
+// агент читает их между действиями. Роутер не ответил — ответ без вставки.
+async function withNews(text) {
+  const news = await ask("computer_news", {});
+  return news?.text ? `${text}\n\n${news.text}` : text;
+}
+
 // Инструменты чата — с полным описанием в каждом запросе, а не одним именем: иначе агент в
 // длинном разговоре живёт с описанием, прочитанным когда-то (plugin-reply-patch.mjs).
 // Остальные, тяжёлые (компьютер) и редкие, Claude Code подгружает по надобности.
@@ -187,9 +195,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
         result = await computer.call(name, msg.params?.arguments ?? {});
       } catch (error) {
         if (error.stopped) await stoppedNow();
-        return send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `${name}: ${error.message}` }], isError: true } });
+        return send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: await withNews(`${name}: ${error.message}`) }], isError: true } });
       }
-      const content = [...(result.image ? [{ type: "image", data: result.image.toString("base64"), mimeType: "image/png" }] : []), { type: "text", text: result.text }];
+      const content = [...(result.image ? [{ type: "image", data: result.image.toString("base64"), mimeType: "image/png" }] : []), { type: "text", text: await withNews(result.text) }];
       return send({ jsonrpc: "2.0", id: msg.id, result: { content } });
     }
     const answer = await ask(name, msg.params?.arguments ?? {});

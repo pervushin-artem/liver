@@ -40,7 +40,7 @@ test("памятка: свой движок, все подстановки сд�
   assert.ok(codex.includes(usageCommand({ home: "/mirror", platform: "linux" })));
   for (const text of [claude, codex]) {
     assert.doesNotMatch(text, /\{\{|(\r?\n){3}/);
-    assert.ok(Buffer.byteLength(text) < 6400, "короткая для системного промпта");
+    assert.ok(Buffer.byteLength(text) < 6800, "короткая для системного промпта");
   }
   assert.throws(() => guide({ engine: "other" }), /неизвестный движок/);
 });

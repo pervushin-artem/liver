@@ -280,7 +280,7 @@ if ($computer -and $computer.enabled) {
     if (-not $nodeExe) { $nodeExe = 'node' }
     $mcpConfig = [ordered]@{ mcpServers = [ordered]@{ computer = [ordered]@{
         type = 'stdio'; command = $nodeExe; args = @((Join-Path $repoRoot 'claude-router\computer-mcp.mjs'))
-        env = [ordered]@{ COMPUTER_STATE_DIR = $stateDir } } } }
+        env = [ordered]@{ COMPUTER_STATE_DIR = $stateDir; AGENT_CONSOLE_COMPUTER_OWNER = [string]$computer.ownerId } } } }
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force -Path $computerDir | Out-Null
         Write-Utf8NoBomAtomic $mcpFile ($mcpConfig | ConvertTo-Json -Depth 6)
@@ -335,6 +335,8 @@ $env:AGENT_CONSOLE_CHAT_LOG_MODULE = Join-Path $repoRoot 'console-core\chat-log.
 $env:AGENT_CONSOLE_FOREIGN_LOG_MODULE = Join-Path $repoRoot 'console-core\foreign-log.mjs'
 # Группы, где бот есть, но не разрешены: плагин отмечает их для карточки доступа (console-core\seen-groups.mjs).
 $env:AGENT_CONSOLE_SEEN_GROUPS_MODULE = Join-Path $repoRoot 'console-core\seen-groups.mjs'
+# Агент занят долгим делом, а человек ждёт ответа: плагин один раз пишет за него (console-core\busy-notice.mjs).
+$env:AGENT_CONSOLE_BUSY_NOTICE_MODULE = Join-Path $repoRoot 'console-core\busy-notice.mjs'
 # Вопрос о разрешении плагин пишет на языке панели (вставка permission).
 $env:AGENT_CONSOLE_LANG = Get-PanelLanguage
 claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model --channels plugin:telegram@claude-plugins-official 2>> $log

@@ -50,6 +50,7 @@ import { createComputerTools } from "./computer-tools.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { busyText, createBusyNotice, startBusyTicks } from "../console-core/busy-notice.mjs";
 import { cloudErrorKind } from "../console-core/model-gateway/chat-completions.mjs";
 import { clearUsageLimit, limitActive, limitText, limitUntil, noteUsageLimit } from "../console-core/usage-limit.mjs";
 import { PANEL_TIMERS_TOOL, executePanelTimers } from "./panel-timers-tool.mjs";
@@ -217,8 +218,19 @@ await Promise.all([
   mkdir(outboxDir, { recursive: true }),
 ]);
 
+// Агент занят долгим ходом, а человек в личке ждёт: панель один раз скажет за него
+// (console-core/busy-notice.mjs). Ждёт — сообщение, пришедшее посреди хода: в него оно
+// добавлено (turn/steer), но модель увидит его только после текущего действия, а долгая
+// команда держит его; начала новое действие (item/started) — видела. Занят — идёт всё тот же
+// ход; новый ход уже получил сообщение входом.
+const busyNotice = createBusyNotice({
+  send: (chatId) => sendText(chatId, busyText(tr)),
+  isBusy: (chatId, { mark }) => Boolean(mark) && slots.get(slotKeyFor(chatId))?.activeTurn === mark,
+  log: (text) => console.warn(`[занятость] ${text}`),
+});
+startBusyTicks(busyNotice, { log: (text) => console.warn(`[занятость] ${text}`) });
 // Клиент Bot API (telegram-client.mjs): общий клиент ядра со сроками попытки и повтором обрыва.
-const tg = createBridgeTelegramApi(token, { onResult: (method, payload, result) => chatLog.called(method, payload, result) });
+const tg = createBridgeTelegramApi(token, { onResult: (method, payload, result) => { chatLog.called(method, payload, result); busyNotice.called(method, payload); } });
 const roleInstructions = roleFile
   ? (await readFile(roleFile, "utf8")).trim()
   : "Ты — персональный агент Codex. Отвечай оператору по-русски.";
@@ -1454,6 +1466,7 @@ async function handleUpdate(update) {
   }
   const reactions = chatLog.received(message);
   if (!group) await computerTools.ownerMessage?.();
+  busyNotice.received(message, slots.get(slotKeyFor(chatId, chatType))?.activeTurn ?? null);
   // «Сессия на чат»: подпись чата и время для панели (status.json); в каталог они не попадают.
   if (perChat) {
     const chatSlot = slots.ensure(slotKeyFor(chatId, chatType));
@@ -1900,6 +1913,8 @@ function handleCodexNotification(message) {
   if (method === "item/started") {
     endConsoleStream();
     const item = params.item;
+    // Новое действие модель начала, уже видя добавленное в ход (turn/steer): ждущие прочитаны.
+    if (activeTurn) busyNotice.answered(activeTurn.chatId);
     // Инструменты панели считает runPanelTool (там же отказ повтору), остальное — здесь.
     if (activeTurn?.limits && !(item.type === "mcpToolCall" && item.server === PANEL_SERVER)) {
       const key = localModel.itemCallKey(item);

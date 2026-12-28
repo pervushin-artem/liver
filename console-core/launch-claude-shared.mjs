@@ -85,6 +85,8 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   out.AGENT_CONSOLE_FOREIGN_LOG_MODULE = join(REPO, "console-core", "foreign-log.mjs");
   // Группы, где бот есть, но не разрешены: плагин отмечает их для карточки доступа.
   out.AGENT_CONSOLE_SEEN_GROUPS_MODULE = join(REPO, "console-core", "seen-groups.mjs");
+  // Агент занят долгим делом, а человек ждёт ответа: плагин один раз пишет за него.
+  out.AGENT_CONSOLE_BUSY_NOTICE_MODULE = join(REPO, "console-core", "busy-notice.mjs");
   out.AGENT_CONSOLE_LANG = readLanguage(env) ?? FALLBACK;
   // Управление компьютером: плагину — файл, где он считает сообщения владельца (новое
   // снимает остановку), и id владельца. Не положено — переменных нет.
@@ -173,7 +175,7 @@ export async function launchClaudeShared(agentId, {
     if (computer.enabled) {
       mcpFile = join(dirname(settingsFile), "computer-mcp.json");
       mkdirSync(join(stateDir, "computer"), { recursive: true, mode: 0o700 });
-      writePrivate(mcpFile, JSON.stringify({ mcpServers: { computer: { type: "stdio", command: process.execPath, args: [join(REPO, "claude-router", "computer-mcp.mjs")], env: { COMPUTER_STATE_DIR: stateDir } } } }, null, 2));
+      writePrivate(mcpFile, JSON.stringify({ mcpServers: { computer: { type: "stdio", command: process.execPath, args: [join(REPO, "claude-router", "computer-mcp.mjs")], env: { COMPUTER_STATE_DIR: stateDir, AGENT_CONSOLE_COMPUTER_OWNER: computer.ownerId } } } }, null, 2));
     } else log(`управление компьютером выключено: ${computer.reason}`);
     try { for (const r of patchPlugin()) log(`reply-patch: ${r.state}\t${r.file}`); } catch (error) { log(`reply-patch: ${error.message}`); }
     // Вето в общем кэше CLI не дало бы плагину стартовать ни у кого — снять до запуска.

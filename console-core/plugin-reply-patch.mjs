@@ -929,6 +929,53 @@ export function applySeenGroupsPatch(source) {
   return { text: out, state: "patched" };
 }
 
+// --- Агент занят, человек ждёт ------------------------------------------------------
+// Сообщение в личке ждёт дольше двух минут, а агент всё это время в одном ходе и в чат не
+// написал — плагин один раз пишет за него с пометкой панели: сообщение получено, агент занят,
+// компьютер можно забрать Ctrl+Esc (console-core/busy-notice.mjs; занятость — по снимку
+// супервизора, прочитанное посреди хода — отметка MCP-сервера компьютера). Модуль — по пути от
+// лаунчера (AGENT_CONSOLE_BUSY_NOTICE_MODULE); нет его или он сломан — плагин работает как прежде.
+// Входящее — после проверки доступа и перехвата ответа на запрос разрешения.
+export const BUSY_MARK = "agent-console: busy v1";
+const BUSY_EDITS = [
+  ["let botUsername = ''\n", `let botUsername = ''
+// ${BUSY_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+const agentConsoleBusy: any = await (async () => {
+  const file = process.env.AGENT_CONSOLE_BUSY_NOTICE_MODULE
+  if (!file) return undefined
+  try {
+    const { pathToFileURL } = await import('node:url')
+    const mod = await import(pathToFileURL(file).href)
+    return mod.createPluginBusyNotice({ stateDir: STATE_DIR, send: (chatId: string, text: string) => bot.api.sendMessage(chatId, text),
+      log: (m: string) => process.stderr.write('telegram channel: ' + m + '\\n') })
+  } catch (err) {
+    process.stderr.write('telegram channel: busy notice is off: ' + err + '\\n')
+    return undefined
+  }
+})()
+bot.api.config.use(async (prev, method, payload, signal) => {
+  const res = await prev(method, payload, signal)
+  if (res.ok) { try { agentConsoleBusy?.called(method, payload) } catch { /* занятость — подсказка: её сбой ответ не трогает */ } }
+  return res
+})
+`],
+  ["  // Typing indicator — signals \"processing\" until we reply (or ~5s elapses).\n", `  try { agentConsoleBusy?.received(ctx.message) } catch { /* занятость — подсказка: её сбой доставку не держит */ }
+  // Typing indicator — signals "processing" until we reply (or ~5s elapses).
+`],
+];
+
+export function applyBusyPatch(source) {
+  if (source.includes(BUSY_MARK)) return { text: source, state: "already" };
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let out = source;
+  for (const [from, to] of BUSY_EDITS) {
+    const parts = out.split(from.replaceAll("\n", eol));
+    if (parts.length !== 2) return { text: source, state: "no-anchor" };
+    out = parts.join(to.replaceAll("\n", eol));
+  }
+  return { text: out, state: "patched" };
+}
+
 // --- Описания инструментов всегда перед агентом ----------------------------------
 // Claude Code показывает инструменты MCP только именами, а описание отдаёт по запросу
 // (ToolSearch). Запросив его однажды, агент в длинном разговоре живёт со старым: новых
@@ -1242,7 +1289,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, BUSY_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -1282,12 +1329,13 @@ function patchOne(file, write) {
     const poll = applyPollPatch(edit.text);
     const foreign = applyForeignLogPatch(poll.text);
     const seen = applySeenGroupsPatch(foreign.text);
-    const loaded = { ...loaded0, text: seen.text };
+    const busyPatch = applyBusyPatch(seen.text);
+    const loaded = { ...loaded0, text: busyPatch.text };
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) write(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}` };
   }
 }
 

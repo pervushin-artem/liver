@@ -58,6 +58,8 @@ import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice-transcriber.mjs";
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { chatNewsText, createShownSet } from "../console-core/chat-news.mjs";
+import { busyText, createBusyNotice } from "../console-core/busy-notice.mjs";
 import { limitActive, limitText, limitUntil, parseUsageLimit } from "../console-core/usage-limit.mjs";
 import { renderPdfInto } from "./pdf-render.mjs";
 import { sandboxMissing } from "./sandbox.mjs";
@@ -129,7 +131,15 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const token = readToken(stateDir);
   const chatLog = createChatLog({ fileFor: (id) => (chatAllowed(loadAccess(), id) ? chatLogFile(stateDir, id) : null), log: log.error });
   assertBotToken(token);
-  const tg = createTelegramApi(token, { base: apiBaseFromEnv(env), fetchImpl, onResult: chatLog.called });
+  // Агент занят долгим ходом, а человек в личке ждёт: панель один раз скажет за него
+  // (console-core/busy-notice.mjs). Занят — ход чата идёт; прочитал — показано посреди хода.
+  const busy = createBusyNotice({
+    send: (chatId) => sendService(chatId, busyText(panelT)),
+    isBusy: (chatId) => Boolean(chats.get(`dm-${chatId}`)?.inTurn),
+    isRead: (chatId, messageId) => Boolean(computerStates.get(`dm-${chatId}`)?.shown.has(messageId)),
+    log: (text) => log.error(text),
+  });
+  const tg = createTelegramApi(token, { base: apiBaseFromEnv(env), fetchImpl, onResult: (method, payload, result) => { chatLog.called(method, payload, result); busy.called(method, payload); } });
   const home = env.USERPROFILE || homedir();
   // Владелец — Telegram id из 2FA, и только оттуда: файл спецификации пишет лаунчер, но
   // доверять ему право «кто владелец» значило бы отдать профиль full любому, кто может
@@ -342,9 +352,10 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     if (!chat || !chatAllowed(access, chat.chatId)) return { error: "этот чат больше не допущен (access.json)" };
     if (OWNER_TOOLS.includes(tool)) return ownerTool(key, tool, args);
     // Действие с компьютером выполняет MCP-процесс сессии, но только после этого «да».
-    if (tool === "computer_gate" || tool === "computer_stopped") {
+    if (tool === "computer_gate" || tool === "computer_stopped" || tool === "computer_news") {
       if (!ownerKey || key !== ownerKey) return { error: "управление компьютером — только в личке владельца" };
       const st = computerState(key);
+      if (tool === "computer_news") return { text: chatNewsText(computerNews(st, store.queued(key).filter((i) => !c.sent.has(i.file)))) };
       return computerGateStep(st, tool, Date.now(), args);
     }
     const owned = store.owned(key);
@@ -736,6 +747,8 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   function sendTurn(key, items, { reminder = false } = {}) {
     const c = chatOf(key);
     if (!c.proc || !c.proc.send(turnContent(items))) return false;
+    // Отданное ходом агент прочитал: занятость в этом чате больше не о нём.
+    if (items.some((i) => !i.system && !i.contextOnly)) busy.answered(chatIdOfKey(key));
     // Остановку управления компьютером снимает сообщение владельца, которое агент УЖЕ
     // получил, — а не пришедшее: иначе «стоп, не трогай» владельца, пока агент доделывал
     // ход, само открывало бы компьютер агенту, ещё не прочитавшему его (аудит 03.12.2026).
@@ -877,6 +890,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       for (const key of store.listKeys()) {
         try { dispatchChat(key); } catch (e) { chatFailed(key, e); }
       }
+      busy.tick().catch((e) => log.error(`занятость: ${e.message}`));
       writeStatus();
     } catch (e) {
       log.error(`обход чатов: ${e.message}`);
@@ -1000,6 +1014,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     try { store.appendHistory(key, { id: item.messageId, ts: item.ts, user: item.user || item.userId, ...(fromBot ? { bot: true } : {}), text: String(item.text ?? "").slice(0, 600) }); }
     catch (e) { log.error(`чат ${key}: лента не записана: ${e.message}`); }
     if (!answerable) return;
+    if (!fromBot) busy.received(message);
     void tg.call("sendChatAction", { chat_id: message.chat.id, action: "typing" }).catch(() => {});
     if (access.ackReaction) void tg.call("setMessageReaction", { chat_id: message.chat.id, message_id: message.message_id, reaction: [{ type: "emoji", emoji: access.ackReaction }] }).catch(() => {});
   }
@@ -1008,7 +1023,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   // не напишет в личку. Номер его последнего сообщения, а не время: часы тут ни при чём.
   const computerStates = new Map();
   function computerState(key) {
-    if (!computerStates.has(key)) computerStates.set(key, { ownerSeq: 0, ownerAt: null, stoppedAt: null, stopTime: null, resumedAt: null });
+    if (!computerStates.has(key)) computerStates.set(key, { ownerSeq: 0, ownerAt: null, stoppedAt: null, stopTime: null, resumedAt: null, shown: createShownSet() });
     return computerStates.get(key);
   }
 
@@ -1143,6 +1158,16 @@ export function computerGateStep(st, tool, now = Date.now(), args = {}) {
   const fresh = lifted || st.ownerSeq !== st.resumedAt;
   st.resumedAt = st.ownerSeq;
   return { text: fresh ? "fresh" : "ok", ownerAt: st.ownerAt ?? null };
+}
+
+/**
+ * Сообщения лички владельца, пришедшие посреди хода (они ждут в очереди до его конца), для
+ * вставки в ответ инструмента компьютера (console-core/chat-news.mjs). Очередь не трогается:
+ * после хода они уйдут обычной доставкой. st.shown — показанные: дважды не показывать.
+ */
+export function computerNews(st, queued) {
+  const people = (queued ?? []).filter((i) => i && !i.system && !i.contextOnly && !i.fromBot && i.messageId);
+  return st.shown.fresh(people.map((i) => ({ id: i.messageId, from: i.user || i.userId || "", text: i.text ?? "" })));
 }
 
 export function sweepOrphans(store, log = () => {}) {
