@@ -504,7 +504,7 @@
   "wizard.done.title": "Agent \"{name}\" is ready",
   "wizard.engine.claude_note": "Claude Code by Anthropic. Best for code, long tasks, and working with files.",
   "wizard.engine.codex_note": "Runs on your ChatGPT subscription from OpenAI.",
-  "wizard.engine.text": "The agent runs on one of your subscriptions. You can switch it later on the agent's page.",
+  "wizard.engine.text": "The agent thinks on one of your subscriptions or on a model on this computer. You can switch this later on the agent's page.",
   "wizard.engine.title": "Who will do the agent's thinking?",
   "wizard.model.text": "You can change the model at any time on the agent's page.",
   "wizard.model.title": "Which model will it think with?",
