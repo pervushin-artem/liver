@@ -86,9 +86,17 @@ $claudeBots = @(
     New-Item -ItemType Directory -Force -Path $history | Out-Null
     Copy-Item -LiteralPath (Join-Path $legacy 'panel') -Destination $history -Recurse
     Copy-Item -LiteralPath (Join-Path $legacy 'agents') -Destination $history -Recurse
-    $null = & git -C $history init -q 2>&1
-    $null = & git -C $history add -A 2>&1
-    $null = & git -C $history -c user.name=test -c user.email=test@example.invalid -c core.autocrlf=false commit -q -m legacy 2>&1
+    # stderr git (подсказки init, предупреждения о концах строк) в PowerShell 5.1 при
+    # ErrorActionPreference=Stop стал бы исключением.
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $gitSettings = @('-c', 'init.defaultBranch=main', '-c', 'core.autocrlf=false', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid')
+        $null = & git @gitSettings -C $history init -q 2>&1
+        $null = & git @gitSettings -C $history add -A 2>&1
+        $null = & git @gitSettings -C $history commit -q -m legacy 2>&1
+    }
+    finally { $ErrorActionPreference = $savedPreference }
     $fromGit = Join-Path $root 'migrated-git'
     & (Join-Path $repoRoot 'install\migrate-legacy-launchers.ps1') -GitRef HEAD -Repo $history -OutHome $fromGit -ProjectId 'demo' | Out-Null
     $env:AGENT_CONSOLE_HOME = $fromGit

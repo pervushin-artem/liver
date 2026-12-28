@@ -41,15 +41,19 @@ function Save-GitShowBytes([string]$Repository, [string]$Object, [string]$Target
     $quote = { param([string]$v) '"' + [regex]::Replace([regex]::Replace($v, '(\\*)"', { param($m) ($m.Groups[1].Value * 2) + '\"' }), '(\\+)$', { param($m) $m.Groups[1].Value * 2 }) + '"' }
     $startInfo = New-Object Diagnostics.ProcessStartInfo
     $startInfo.FileName = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $startInfo.Arguments = (@('-C', $Repository, 'show', $Object) | ForEach-Object { & $quote $_ }) -join ' '
+    # --end-of-options: ссылка, начинающаяся с «-», — объект, а не флаг git.
+    $startInfo.Arguments = (@('-C', $Repository, 'show', '--end-of-options', $Object) | ForEach-Object { & $quote $_ }) -join ' '
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = $true
     $startInfo.CreateNoWindow = $true
     $process = [Diagnostics.Process]::Start($startInfo)
-    $stream = [IO.File]::Create($Target)
-    try { $process.StandardOutput.BaseStream.CopyTo($stream) } finally { $stream.Dispose() }
-    $process.WaitForExit()
-    if ($process.ExitCode -ne 0) { throw "git show $Object не удался (код $($process.ExitCode))" }
+    try {
+        $stream = [IO.File]::Create($Target)
+        try { $process.StandardOutput.BaseStream.CopyTo($stream) } finally { $stream.Dispose() }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "git show $Object не удался (код $($process.ExitCode))" }
+    }
+    finally { $process.Dispose() }
 }
 
 $scratch = $null

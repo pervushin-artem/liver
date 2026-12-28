@@ -110,6 +110,9 @@ try {
         $result = Invoke-PanelAction $action $row '' @($row)
         Assert-True "действие «$action» — отказ с причиной" ($result -and -not $result.Ok -and $result.Message -eq $badProblem) $(if ($result) { $result.Message } else { 'нет ответа' })
     }
+    # Действие флота (выход, «проверить», сон) выбранная строка сломанного агента не блокирует.
+    $fleet = Invoke-PanelAction 'refresh' $row '' @($row)
+    Assert-True 'действие флота при выбранном сломанном агенте — не отказ его причиной' (-not $fleet -or $fleet.Message -ne $badProblem)
     $thrown = ''
     try { Start-AgentFromRow $row } catch { $thrown = $_.Exception.Message }
     Assert-True 'запуск в обход действия тоже отказывает' ($thrown -eq $badProblem) $thrown

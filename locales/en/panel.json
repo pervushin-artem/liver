@@ -139,6 +139,7 @@
   "ps.log.registry_unreadable": "the registry cannot be read; agents follow the previous list until the file is fixed: {error}",
   "ps.log.process_list_failed": "could not get the Windows process list ({error}); agent states follow the previous snapshot",
   "ps.log.process_list_empty": "WMI returned an empty list",
+  "ps.notice.registry_unreadable": "The agent registry (config.json) cannot be read; agents follow the previous list until the file is fixed. The reason is in the supervisor log.",
   "ps.sleep.probe.empty": "empty response",
   "ps.sleep.probe.unparsed": "the response could not be parsed",
   "ps.sleep.probe.refused": "Telegram refused the request",

@@ -143,6 +143,7 @@
   "ps.log.registry_unreadable": "реестр не читается, агенты — по прежнему списку, пока файл не исправят: {error}",
   "ps.log.process_list_failed": "список процессов Windows не получен ({error}) — состояние агентов по прежнему снимку",
   "ps.log.process_list_empty": "WMI вернул пустой список",
+  "ps.notice.registry_unreadable": "Реестр агентов (config.json) не читается — агенты работают по прежнему списку, пока файл не исправят. Причина — в журнале супервизора.",
   "ps.sleep.probe.empty": "пустой ответ",
   "ps.sleep.probe.unparsed": "ответ не разобран",
   "ps.sleep.probe.refused": "Telegram ответил отказом",

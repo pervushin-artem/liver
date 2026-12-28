@@ -86,21 +86,23 @@ try {
     function global:Get-ScheduleJobPrompt($Job) { return 'x' }
     function global:Get-ScheduleStorePath([string]$Dir) { return (Join-Path $Dir 'panel-schedule.json') }
     function global:Write-SupervisorLog([string]$Text) { $script:logged += $Text }
-    Import-PanelFunction 'panel\launch-all.ps1' @('Write-SupervisorProblem', 'Clear-SupervisorProblem')
+    Import-PanelFunction 'panel\launch-all.ps1' @('Write-SupervisorProblem', 'Clear-SupervisorProblem', 'Repair-ScheduleRunMarks')
     $script:supervisorProblems = @{}
+    $script:scheduleUnmarked = @{}
     $idleRow = [pscustomobject]@{ Бот = 'sched'; Dir = 'C:\x\sched'; ProcessId = 7; StateCode = 'idle' }
     $script:schedulePending = @{ 'C:\x\sched|job' = @{ Dir = 'C:\x\sched'; Job = @{ Prompt = 'x' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     [void](Invoke-ScheduleDelivery @($idleRow))
     [void](Invoke-ScheduleDelivery @($idleRow))
-    $script:schedulePending['C:\x\sched|job'].Since = (Get-Date).AddMinutes(-60)
-    [void](Invoke-ScheduleDelivery @($idleRow))
+    [void](Invoke-ScheduleDelivery @())
     Assert-True 'задание введено один раз, хотя отметка не записалась' ($script:sent -eq 1) "вводов: $($script:sent)"
-    Assert-True 'задание держится в ожидании и после срока сдачи — обход не поставит его снова' ($script:schedulePending.ContainsKey('C:\x\sched|job'))
-    Assert-True 'запись отметки повторяется' ($script:runWrites -eq 3) "записей: $($script:runWrites)"
+    Assert-True 'введённое помнится отдельно — пропажа строки агента его не сбрасывает' ($script:scheduleUnmarked.ContainsKey('C:\x\sched|job') -and $script:schedulePending.Count -eq 0)
+    Assert-True 'тики доставки запись не повторяют' ($script:runWrites -eq 1) "записей: $($script:runWrites)"
+    Repair-ScheduleRunMarks
+    Assert-True 'запись отметки повторяет обход' ($script:runWrites -eq 2) "записей: $($script:runWrites)"
     Assert-True 'сбой записи — в журнале один раз' ($script:logged.Count -eq 1 -and $script:logged[0] -like '*sched*') ($script:logged -join ' | ')
     $script:runWriteOk = $true
-    [void](Invoke-ScheduleDelivery @($idleRow))
-    Assert-True 'записалась — задание снято, повторного ввода нет' (-not $script:schedulePending.ContainsKey('C:\x\sched|job') -and $script:sent -eq 1)
+    Repair-ScheduleRunMarks
+    Assert-True 'записалась — отметка снята, повторного ввода нет' ($script:scheduleUnmarked.Count -eq 0 -and $script:sent -eq 1 -and -not $script:supervisorProblems.ContainsKey('schedule-run:C:\x\sched|job'))
 
     Write-Host 'Обход расписания не теряет подъём Codex:' -ForegroundColor Cyan
     Import-PanelFunction 'panel\launch-all.ps1' @('Invoke-ScheduleSweep')
@@ -110,7 +112,7 @@ try {
     Assert-True 'строка о подъёме Codex к сроку доходит до панели' ($sweep -eq 'codex-wake') $sweep
 
     Write-Host 'Ввод в консоль — свой файл на каждый раз:' -ForegroundColor Cyan
-    Import-PanelFunction 'panel\launch-all.ps1' @('Send-AgentPrompt')
+    Import-PanelFunction 'panel\launch-all.ps1' @('Send-AgentPrompt', 'Start-ConsoleInput', 'Send-AgentWake')
     $promptDir = Join-Path $root 'prompt-agent'
     New-Item -ItemType Directory -Force -Path $promptDir | Out-Null
     $script:wakeArgs = @()
@@ -128,7 +130,16 @@ try {
     $threw = $false
     try { Send-AgentPrompt $promptRow 'не уйдёт' } catch { $threw = $true }
     Assert-True 'будильник не стартовал — ошибка наружу, файл убран' ($threw -and @(Get-ChildItem -LiteralPath $promptDir -File).Count -eq 2)
-    Remove-Item -Path function:global:Start-Process
+    # Пробуждение упавших — всех разом: каждому свой файл (прочитавший первым удалил бы общий).
+    $wakeRuntime = Join-Path $root 'wake-runtime'
+    function global:Get-PanelRuntimeDir { return $wakeRuntime }
+    $script:wakeArgs = @()
+    function global:Start-Process { param($FilePath, $WindowStyle, $ArgumentList) $script:wakeArgs += [string]$ArgumentList }
+    Send-AgentWake ([pscustomobject]@{ ProcessId = 11 })
+    Send-AgentWake ([pscustomobject]@{ ProcessId = 12 })
+    $wakeFiles = @(Get-ChildItem -LiteralPath $wakeRuntime -File)
+    Assert-True 'два пробуждения в одном тике — два файла' ($wakeFiles.Count -eq 2 -and $script:wakeArgs.Count -eq 2 -and $script:wakeArgs[0] -ne $script:wakeArgs[1]) ($script:wakeArgs -join ' | ')
+    Remove-Item -Path function:global:Start-Process, function:global:Get-PanelRuntimeDir
     # Настоящий будильник на несуществующем процессе: ввод не удался, но файл прочитан и убран.
     $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId 999999 -MessagePath $files[0].FullName -LogPath $wakeLog 2>&1 | Out-Null
     Assert-True 'будильник удаляет прочитанный файл' (-not (Test-Path -LiteralPath $files[0].FullName))
@@ -178,11 +189,11 @@ try {
         [IO.File]::WriteAllText($configFile, '{"agents": [', (New-Object Text.UTF8Encoding $false))
         $script:registryStamp = [DateTime]::MinValue
         $script:claudeBots = @('old')
-        $script:logged = @(); $script:supervisorProblems = @{}; $script:publishedNotice = ''
+        $script:logged = @(); $script:supervisorProblems = @{}; $script:publishedNotice = ''; $script:registryNotice = ''
         Update-BotsFromRegistry
         Assert-True 'после неудачного чтения реестр не считается изменённым' (-not (Test-RegistryChanged))
         Assert-True 'прежний список агентов остаётся' (($script:claudeBots -join ',') -eq 'old')
-        Assert-True 'причина — в журнал и строку панели' ($script:logged.Count -eq 1 -and $script:publishedNotice -like '*config.json*') ("$($script:logged -join ' | ') / $($script:publishedNotice)")
+        Assert-True 'причина — в журнал, в строку панели — коротко, без пути' ($script:logged.Count -eq 1 -and $script:logged[0] -like '*config.json*' -and $script:publishedNotice -eq (Get-PanelText 'ps.notice.registry_unreadable') -and -not $script:publishedNotice.Contains($env:AGENT_CONSOLE_HOME)) ("$($script:logged -join ' | ') / $($script:publishedNotice)")
         [IO.File]::WriteAllText($configFile, '{"agents": [{', (New-Object Text.UTF8Encoding $false))
         [IO.File]::SetLastWriteTimeUtc($configFile, (Get-Date).ToUniversalTime().AddSeconds(5))
         Update-BotsFromRegistry
@@ -192,6 +203,7 @@ try {
         Update-BotsFromRegistry
         Assert-True 'исправленный реестр читается' (($script:claudeBots -join ',') -eq 'fresh') ($script:claudeBots -join ',')
         Assert-True 'тема снята — следующая порча будет записана' (-not $script:supervisorProblems.ContainsKey('registry'))
+        Assert-True 'строка о нечитаемом реестре снята с панели' (-not $script:publishedNotice)
     }
     finally { $env:AGENT_CONSOLE_HOME = $savedHome }
 

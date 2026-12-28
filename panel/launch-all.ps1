@@ -160,6 +160,7 @@ $claudeBots = @(Get-ClaudeBotsFromConfig $script:agentConfig)
 # пойман на полуслове) оставляет прежний список, но его дата запоминается: иначе каждая
 # проверка команд (300 мс) считала бы реестр изменённым и переснимала все процессы машины.
 # Причина — в журнал и строку панели один раз; следующая запись файла читается заново.
+$script:registryNotice = ''
 $script:registryStamp = $(try { [IO.File]::GetLastWriteTimeUtc((Get-AgentConsoleConfigPath)) } catch { [DateTime]::MinValue })
 function Test-RegistryChanged {
     try { return ([IO.File]::GetLastWriteTimeUtc((Get-AgentConsoleConfigPath)) -ne $script:registryStamp) } catch { return $false }
@@ -172,10 +173,16 @@ function Update-BotsFromRegistry {
     $script:registryStamp = $stamp
     try { $config = Read-AgentConsoleConfig $path }
     catch {
-        if (Write-SupervisorProblem 'registry' 'ps.log.registry_unreadable' @{ error = $_.Exception.Message }) { $script:publishedNotice = Format-PanelError $_.Exception.Message }
+        if (Write-SupervisorProblem 'registry' 'ps.log.registry_unreadable' @{ error = $_.Exception.Message }) {
+            # В строке панели — коротко, без путей; причина целиком — в журнале.
+            $script:registryNotice = Get-PanelText 'ps.notice.registry_unreadable'
+            $script:publishedNotice = $script:registryNotice
+        }
         return
     }
     Clear-SupervisorProblem 'registry'
+    if ($script:registryNotice -and $script:publishedNotice -eq $script:registryNotice) { $script:publishedNotice = '' }
+    $script:registryNotice = ''
     $script:agentConfig = $config
     $script:claudeBots = @(Get-ClaudeBotsFromConfig $config)
     $script:codexBots = @(Get-CodexBotsFromConfig $config)
@@ -770,15 +777,9 @@ function Get-WakeAttempts([string]$Dir) {
 # консоли, нужно сперва отсоединиться от своей, а панель потеряла бы экран.
 function Send-AgentWake($Row) {
     if (-not (Test-Path -LiteralPath $wakeScript)) { throw (Get-PanelText 'ps.wake.no_script' @{ path = $wakeScript }) }
-    # Текст — на языке панели (ps.wake.message); будильник читает его из файла. Без BOM:
-    # метка порядка байт попала бы в начало набранной строки.
-    $runtime = Get-PanelRuntimeDir
-    if (-not [IO.Directory]::Exists($runtime)) { [void][IO.Directory]::CreateDirectory($runtime) }
-    $messageFile = Join-Path $runtime 'wake-message.txt'
-    [IO.File]::WriteAllText($messageFile, (Get-PanelText 'ps.wake.message'), (New-Object Text.UTF8Encoding $false))
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}"' -f
-        $wakeScript, [int]$Row.ProcessId, $messageFile, $wakeLog
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $arguments | Out-Null
+    # Текст — на языке панели (ps.wake.message); файл — свой на каждое пробуждение
+    # (Start-ConsoleInput): упавших будят всех разом.
+    Start-ConsoleInput (Get-PanelRuntimeDir) ([int]$Row.ProcessId) (Get-PanelText 'ps.wake.message')
 }
 
 # Возвращает текст для строки уведомления или пустую строку.
@@ -1403,6 +1404,7 @@ $script:codexWokeAt = @{}           # каталог -> когда его пос
 $scheduleDueScript = Join-Path $PSScriptRoot 'schedule-due.mjs'
 $script:scheduleNextSweep = [DateTime]::MinValue
 $script:schedulePending = @{}       # «каталог|задание» -> что ждёт доставки
+$script:scheduleUnmarked = @{}      # «каталог|задание» -> введено, но отметка о выполнении не записалась
 
 # Расчёт сроков отдан node: рабочий разбор cron-выражений уже есть в
 # codex-bridge/cron-schedule.mjs и покрыт тестами. Второй разбор на PowerShell
@@ -1435,17 +1437,20 @@ function Get-ScheduleDueMap($Requests) {
     return $result
 }
 
-function Send-AgentPrompt($Row, [string]$Prompt) {
-    # Свой файл на каждый ввод: задание расписания и событие таймера бывают у одного агента
-    # в одном тике, а будильник стартует без ожидания — общий файл второй записью подменил
-    # бы первый до чтения (одно потеряно, другое введено дважды). Будильник удаляет файл,
-    # прочитав его.
-    $file = Join-Path ([string]$Row.Dir) ('panel-prompt-{0}.txt' -f [guid]::NewGuid().ToString('N'))
+function Send-AgentPrompt($Row, [string]$Prompt) { Start-ConsoleInput ([string]$Row.Dir) ([int]$Row.ProcessId) $Prompt }
+
+# Ввод строки в консоль агента будильником (wake-agent.ps1). Свой файл на каждый ввод: задание
+# расписания, событие таймера и пробуждение бывают в одном тике (пробуждение — у всех упавших
+# разом), а будильник стартует без ожидания — общий файл второй записью подменил бы первый до
+# чтения, а прочитавший первым удалил бы его у остальных. Будильник удаляет свой файл, прочитав.
+function Start-ConsoleInput([string]$Dir, [int]$ProcessId, [string]$Text) {
+    if (-not [IO.Directory]::Exists($Dir)) { [void][IO.Directory]::CreateDirectory($Dir) }
+    $file = Join-Path $Dir ('panel-prompt-{0}.txt' -f [guid]::NewGuid().ToString('N'))
     # Без BOM: будильник читает файл как UTF-8, и метка порядка байт попала бы в
     # начало отправляемой строки.
-    [IO.File]::WriteAllText($file, $Prompt, (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText($file, $Text, (New-Object Text.UTF8Encoding $false))
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}"' -f
-        $wakeScript, [int]$Row.ProcessId, $file, $wakeLog
+        $wakeScript, $ProcessId, $file, $wakeLog
     try { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $arguments | Out-Null }
     catch {
         # Будильник не стартовал — файл больше никто не прочтёт.
@@ -1480,6 +1485,7 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
     # Одна строка уведомлений на весь обход: подъём Codex к сроку (ниже) не стирается
     # заданиями Claude, найденными позже.
     $notice = ''
+    Repair-ScheduleRunMarks
 
     foreach ($row in $Rows) {
         # У Codex расписание уже на диске с готовыми сроками, и выполняет его
@@ -1534,7 +1540,7 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
         }
         foreach ($job in @(Select-FirableJobs $agent.Jobs $perJob $agent.Start $now)) {
             $key = '{0}|{1}' -f $dir, $job.Id
-            if ($script:schedulePending.ContainsKey($key)) { continue }
+            if ($script:schedulePending.ContainsKey($key) -or $script:scheduleUnmarked.ContainsKey($key)) { continue }
             $script:schedulePending[$key] = @{ Dir = $dir; Job = $job; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false }
             $notice = Get-PanelText 'ps.notice.schedule.due' @{ bot = $agent.Row.Бот }
         }
@@ -1553,17 +1559,6 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         $item = $script:schedulePending[$key]
         $row = $byDir[[string]$item.Dir]
         if (-not $row) { $script:schedulePending.Remove($key); continue }
-
-        # Отправлено, но отметка о выполнении не сохранилась: задание держится в ожидании
-        # (обход не поставит его снова, срок сдачи к нему не относится) и не вводится второй
-        # раз — повторяется только запись отметки.
-        if ($item.Sent) {
-            if (Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now) {
-                $script:schedulePending.Remove($key)
-                Clear-SupervisorProblem "schedule-run:$key"
-            }
-            continue
-        }
 
         if ((($now - $item.Since).TotalMinutes) -ge $scheduleGiveUpMinutes) {
             # Сдаёмся вслух: молчаливый отказ выглядел бы как штатная работа, а
@@ -1597,11 +1592,26 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
 
         Send-AgentPrompt $row (Get-ScheduleJobPrompt $item.Job)
         $notice = Get-PanelText 'ps.notice.schedule.sent' @{ bot = $row.Бот }
-        if (Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now) { $script:schedulePending.Remove($key); continue }
-        $item.Sent = $true
+        $script:schedulePending.Remove($key)
+        if (Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now) { continue }
+        # Отправлено, но отметка о выполнении не сохранилась: задание помнится отправленным
+        # (обход не поставит его снова, даже если строка агента пропадёт и вернётся), а запись
+        # отметки повторяет обход — раз в минуту, а не каждый тик.
+        $script:scheduleUnmarked[$key] = @{ Dir = [string]$item.Dir; JobKey = (Get-JobKey $item.Job); At = $now }
         [void](Write-SupervisorProblem "schedule-run:$key" 'ps.log.schedule_run_failed' @{ bot = $row.Бот; path = (Get-ScheduleStorePath ([string]$item.Dir)) })
     }
     return $notice
+}
+
+# Повтор несохранённых отметок о выполнении (Invoke-ScheduleDelivery) — из обхода расписания.
+function Repair-ScheduleRunMarks {
+    foreach ($key in @($script:scheduleUnmarked.Keys)) {
+        $mark = $script:scheduleUnmarked[$key]
+        if (Set-ScheduleJobRun $mark.Dir $mark.JobKey $mark.At) {
+            $script:scheduleUnmarked.Remove($key)
+            Clear-SupervisorProblem "schedule-run:$key"
+        }
+    }
 }
 
 # --- Таймеры панели -------------------------------------------------------------
@@ -2395,8 +2405,9 @@ function Send-ChatControl($Row, [string]$ChatKey, [string]$Action, [string]$What
 function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Rows) {
     $needsRow = @($script:panelActions.Actions | Where-Object { $_.id -eq $Action -and $_.scope -in @('agent', 'chat') }).Count -gt 0
     if ($needsRow -and -not $Row) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.no_agent')) }
-    # Агент без каталога (негодный проект в реестре): любое действие с ним — отказ с причиной.
-    if ($Row -and $Row.Problem) { return (New-PanelActionResult $false ([string]$Row.Problem)) }
+    # Агент без каталога (негодный проект в реестре): действие с ним — отказ с причиной. Действия
+    # флота (выход, сон, «остановить всех») выбранная строка не касается.
+    if ($needsRow -and $Row.Problem) { return (New-PanelActionResult $false ([string]$Row.Problem)) }
     $name = $(if ($Row) { '{0}/{1}' -f (Get-RowProviderLabel $Row), $Row.Бот } else { '' })
     switch ($Action) {
         'start' {
