@@ -50,5 +50,10 @@
   "computer.lease.freed_failed": "[Panel] The computer is free: agent “{name}” could not start a reservation.",
   "computer.lease.stop_key_none": "there is no banner with Ctrl+Esc (Liver's Electron was not found)",
   "computer.lease.stop_key_start": "the banner with Ctrl+Esc did not start",
-  "computer.lease.stop_key_shortcut": "the banner could not take Ctrl+Esc (the shortcut is taken by the system or unavailable, e.g. on Wayland)"
+  "computer.lease.stop_key_shortcut": "the banner could not take Ctrl+Esc (the shortcut is taken by the system or unavailable, e.g. on Wayland)",
+  "computer.input.blocked": "Input blocked by Windows: the focused window runs as administrator — {window}. The agent's mouse and keyboard do not reach such a window, and you cannot switch to another window yourself. Ask the owner to switch to the right window or close this one, then try again.",
+  "computer.input.blocked_unnamed": "Input blocked by Windows: the focused window runs as administrator. The agent's mouse and keyboard do not reach such a window, and you cannot switch to another window yourself. Ask the owner to switch to the right window or close this one, then try again.",
+  "computer.input.missed": "The cursor did not reach ({x}, {y}): Windows did not let the mouse move there, so the action was not done. This happens when the focused window runs as administrator or a program confines the mouse to its area (a game). Take a screenshot and check what has focus; if it is an administrator window, ask the owner to switch to the right window or close it.",
+  "computer.input.closed": "Input seems to be blocked by Windows: the focused window belongs to a program Windows keeps the agent out of (usually one running as administrator) — {window}. Ask the owner to switch to the right window or close this one, then try again; you cannot switch yourself.",
+  "computer.input.closed_unnamed": "Input seems to be blocked by Windows: the focused window belongs to a program Windows keeps the agent out of (usually one running as administrator). Ask the owner to switch to the right window or close this one, then try again; you cannot switch yourself."
 }

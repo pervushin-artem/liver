@@ -255,7 +255,11 @@ function heldFrom(result) {
 // следа. В stderr — stdout у MCP-процесса занят протоколом.
 const warnDefault = (text) => console.error(`[компьютер] ${text}`);
 
-export function processDriver(command, { env = process.env, killAfterMs = 3000, warn = warnDefault } = {}) {
+/**
+ * foreground — помощник отвечает на команду foreground (окно в фокусе и уровни целостности,
+ * computer-win.ps1): createComputer спрашивает её перед вводом.
+ */
+export function processDriver(command, { env = process.env, killAfterMs = 3000, warn = warnDefault, foreground = false } = {}) {
   let child = null;
   let nextId = 1;
   let held = { keys: [], buttons: [] };
@@ -294,10 +298,13 @@ export function processDriver(command, { env = process.env, killAfterMs = 3000, 
       waiting.delete(msg.id);
       if (msg.ok) w.resolve(msg);
       else if (msg.error === "HUMAN" || msg.error === "STOPPED") w.reject(Object.assign(new Error(STOPPED_TEXT), { stopped: true }));
+      // Windows не дала поставить курсор: почему — объясняет createComputer (окно в фокусе).
+      else if (msg.error === "NOPLACE") w.reject(Object.assign(new Error("Windows не дала поставить курсор в точку"), { noPlace: true }));
       else w.reject(new Error(msg.error || "ошибка управления компьютером"));
     });
   };
   return {
+    reportsForeground: foreground,
     call(op) {
       if (!child) start();
       const id = nextId++;
@@ -951,7 +958,7 @@ export function platformDriver({ platform = process.platform, env = process.env,
   if (command) return processDriver(command, { env });
   if (platform === "win32") {
     const ps = windowsProgram("powershell.exe", { platform, env });
-    return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: windowsPowerShellEnv({ ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) }) });
+    return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: windowsPowerShellEnv({ ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) }), foreground: true });
   }
   const notice = uiTexts(env).notice;
   if (platform === "darwin") {
@@ -994,6 +1001,55 @@ export function ownerIdleReader({ platform = process.platform, env = process.env
     }
     return null;
   };
+}
+
+// --- Дойдёт ли ввод (Windows, UIPI) ------------------------------------------------------
+// Windows не пропускает мышь и клавиатуру агента к окну, чей процесс выше по уровню
+// целостности («Диспетчер задач», программа «от имени администратора»), и SendInput при этом
+// может отвечать успехом. Помощник computer-win.ps1 даёт факты (команда foreground), решает
+// inputBlocked ниже; курсор до нажатия сверяет сам помощник — с допуском PLACE_TOLERANCE_PX
+// из команды. Повышать права агента (UAC, uiAccess) владелец не разрешил.
+
+// Уровень обычной программы пользователя: свой уровень не узнали — считаем таким.
+const MEDIUM_INTEGRITY = 0x2000;
+
+/**
+ * Ввод не дойдёт: окно в фокусе выше нашего уровня или его процесс (токен) Windows открыть не
+ * дала. self — наш уровень (-1 — не узнать), fg — { level, denied } окна в фокусе или null.
+ */
+export function inputBlocked(self, fg) {
+  if (!fg) return false;
+  if (fg.denied === true) return true;
+  const own = Number.isFinite(self) && self >= 0 ? self : MEDIUM_INTEGRITY;
+  return Number.isFinite(fg.level) && fg.level > own;
+}
+
+// Сколько курсор может не дойти до точки агента без отказа: округление у мониторов с другим
+// масштабом. Дальше — помощник Windows бросает действие до нажатия (NOPLACE): допуск уходит
+// ему в команде (tolerance), сверяет он — только он знает, где курсор встал, до клика.
+export const PLACE_TOLERANCE_PX = 3;
+
+const WINDOW_LABEL_MAX = 80;
+/** Окно для текста агенту: «заголовок» (программа); без того и другого — null. */
+export function windowLabel(fg) {
+  const clean = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+  let title = clean(fg?.title);
+  if (title.length > WINDOW_LABEL_MAX) title = `${title.slice(0, WINDOW_LABEL_MAX - 1)}…`;
+  const app = clean(fg?.app).slice(0, 40);
+  if (title && app) return `«${title}» (${app})`;
+  if (title) return `«${title}»`;
+  return app || null;
+}
+
+/**
+ * Что сказать агенту, когда ввод не дойдёт: t — переводчик (console-core/i18n.mjs). Уровень
+ * окна известен — «с правами администратора»; только отказ в доступе — осторожнее: так бывает и
+ * у программ под чужим пользователем или с защитой от читов.
+ */
+export function inputBlockedText(t, fg) {
+  const window = windowLabel(fg);
+  const key = Number.isFinite(fg?.level) && fg.level >= 0 ? "computer.input.blocked" : "computer.input.closed";
+  return window ? t(key, { window }) : t(`${key}_unnamed`);
 }
 
 /** Уменьшение прямоугольника w x h так, чтобы влезть в max: [ow, oh]. */
@@ -1176,6 +1232,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
     const mods = parseModifiers(args.modifiers).filter((m) => !held.some((k) => MODIFIER_NAMES[k] === m));
     const from = await cursorNow();
     const out = { ...op, stepMs: 8 };
+    if (driver.reportsForeground) out.tolerance = PLACE_TOLERANCE_PX;
     if (mods.length) out.mods = mods;
     if (from) out.path = humanPath(from, target, { rand }).points.flat();
     return out;
@@ -1188,8 +1245,35 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
     return { image: shot.image, text: `${done} ${shot.text}` };
   }
 
-  async function act(op, args, done) {
-    await call(op);
+  // Ввод, который Windows не пропустит (UIPI), — понятный отказ агенту, а не «Клик (x, y)».
+  // Спрашивает только драйвер, который умеет (computer-win.ps1); не ответил — ввод идёт как
+  // обычно, а промах курсора всё равно заметит сверка ниже.
+  async function foreground() {
+    if (!driver.reportsForeground) return null;
+    try { return await call({ op: "foreground" }); } catch (error) {
+      if (error.stopped) throw error;
+      warn(`окно в фокусе не узнать: ${error.message}`);
+      return null;
+    }
+  }
+  async function assertInputReaches() {
+    const f = await foreground();
+    if (f && inputBlocked(f.self, f.fg)) throw new Error(inputBlockedText(leaseTr(), f.fg));
+  }
+  // Курсор не дошёл до точки (Windows отказала или молча не сдвинула): почему — по окну в фокусе.
+  async function notReached(args) {
+    const f = await foreground();
+    if (f && inputBlocked(f.self, f.fg)) return new Error(inputBlockedText(leaseTr(), f.fg));
+    return new Error(leaseText("computer.input.missed", { x: args.x, y: args.y }));
+  }
+
+  // checked — проверка уже была (печать кусками).
+  async function act(op, args, done, { checked = false } = {}) {
+    if (!checked) await assertInputReaches();
+    try { await call(op); } catch (error) {
+      if (error.noPlace) throw await notReached(args);
+      throw error;
+    }
     return finish(args, done);
   }
 
@@ -1287,11 +1371,12 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
           // Кусками по TYPE_CHUNK отдельными командами: между ними защита владельца (Linux и
           // macOS) сверяет мышь, и длинная печать не держит его без ответа минуту.
           const chars = [...text];
+          await assertInputReaches();
           for (let i = 0; i + TYPE_CHUNK < chars.length; i += TYPE_CHUNK) {
             await call({ op: "type", text: Buffer.from(chars.slice(i, i + TYPE_CHUNK).join(""), "utf8").toString("base64") });
           }
           const tail = chars.slice(Math.floor((chars.length - 1) / TYPE_CHUNK) * TYPE_CHUNK).join("");
-          return act({ op: "type", text: Buffer.from(tail, "utf8").toString("base64") }, args, `Напечатал ${text.length} зн.`);
+          return act({ op: "type", text: Buffer.from(tail, "utf8").toString("base64") }, args, `Напечатал ${text.length} зн.`, { checked: true });
         }
         case "computer_key": {
           const keys = parseKeys(args.keys);
@@ -1317,6 +1402,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
           // Отпустить только то, что зажал этот вызов: зажатое раньше остаётся.
           const before = currentHeld();
           const up = { op: "up", keys: keys.filter((k) => !before.keys.includes(normKey(k))), ...(button && !before.buttons.includes(button) ? { button } : {}) };
+          await assertInputReaches();
           await call(down);
           await wait(ms);
           await call(up).catch(releaseAfterFailure);
@@ -1333,6 +1419,8 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
         }
         case "computer_sequence": {
           const plan = sequencePlan(args.actions);
+          // Серия только из отпусканий — как computer_release: пробуется всегда.
+          if (plan.some((step) => step.op && step.op.op !== "up")) await assertInputReaches();
           try {
             for (const step of plan) {
               if (step.wait !== undefined) await wait(step.wait);

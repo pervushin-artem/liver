@@ -1036,7 +1036,7 @@ test("помощник Windows: печать, путь мыши, сдвиг и �
     const body = ps.slice(ps.indexOf(`public static void ${fn}`), ps.indexOf(`public static void ${fn}`) + 700);
     assert.match(body, /CheckStop\(\)/, fn);
   }
-  assert.match(ps, /\$inner\.Message -eq 'STOPPED'/);
+  assert.match(ps, /@\('STOPPED', 'NOPLACE'\) -contains \$inner\.Message/);
   // Исполнением: StopRequested — и ни одного нажатия: бросает до первого шага.
   const probe = [
     "$ErrorActionPreference = 'Stop'",

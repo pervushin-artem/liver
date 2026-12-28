@@ -37,11 +37,20 @@ rl.on("line", (line) => {
   if (cmd.op === process.env.FAKE_COMPUTER_FAIL_ON) return out({ id: cmd.id, ok: false, error: "драйвер не смог" });
   // Простой ввода человека (computer-win.ps1, команда idle): FAKE_COMPUTER_IDLE_MS, без него — не узнать.
   if (cmd.op === "idle") return out({ id: cmd.id, ok: true, ...(process.env.FAKE_COMPUTER_IDLE_MS ? { idleMs: Number(process.env.FAKE_COMPUTER_IDLE_MS) } : {}) });
+  // Окно в фокусе и уровни целостности (computer-win.ps1, команда foreground): FAKE_COMPUTER_FOREGROUND — JSON-ответ.
+  if (cmd.op === "foreground") return out({ id: cmd.id, ok: true, ...JSON.parse(process.env.FAKE_COMPUTER_FOREGROUND || '{"self":8192,"fg":null}') });
+  // FAKE_COMPUTER_NOPLACE_ON — команда, на которой Windows «не дала поставить курсор» (NOPLACE).
+  if (cmd.op === process.env.FAKE_COMPUTER_NOPLACE_ON) return out({ id: cmd.id, ok: false, error: "NOPLACE" });
   // Окна: FAKE_COMPUTER_WINDOWS — JSON-список, иначе два окна на основном мониторе.
   if (cmd.op === "windows") return out({ id: cmd.id, ok: true, windows: JSON.parse(process.env.FAKE_COMPUTER_WINDOWS || '[{"id":"11","title":"Документ — Word","app":"WINWORD","x":100,"y":200,"w":1600,"h":900},{"id":"22","title":"Почта","app":"chrome","x":-200,"y":-1300,"w":800,"h":600}]') });
   const stop = process.env.FAKE_COMPUTER_STOP_FILE;
   if (stop && existsSync(stop)) { rmSync(stop); return out({ id: cmd.id, ok: false, error: "STOPPED" }); }
   if (process.env.FAKE_COMPUTER_HUMAN === "1") return out({ id: cmd.id, ok: false, error: "HUMAN" });
   if (cmd.op === "down") { (cmd.keys ?? []).forEach((k) => held.keys.add(String(k).toLowerCase())); if (cmd.button) held.buttons.add(cmd.button); return out({ id: cmd.id, ok: true, ...heldInfo() }); }
+  // Курсор встал не в точку (FAKE_COMPUTER_PLACED "x,y") дальше допуска команды — NOPLACE до нажатия, как computer-win.ps1.
+  if (["move", "click", "drag", "scroll"].includes(cmd.op) && process.env.FAKE_COMPUTER_PLACED && Number.isFinite(cmd.tolerance)) {
+    const [px, py] = process.env.FAKE_COMPUTER_PLACED.split(",").map(Number);
+    if (Math.abs(px - cmd.x) > cmd.tolerance || Math.abs(py - cmd.y) > cmd.tolerance) return out({ id: cmd.id, ok: false, error: "NOPLACE" });
+  }
   return out({ id: cmd.id, ok: true });
 });

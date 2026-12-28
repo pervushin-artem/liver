@@ -8,8 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import { spawnSync } from "node:child_process";
 
-import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
+import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, PLACE_TOLERANCE_PX, inputBlocked, inputBlockedText, windowLabel, MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
 import { addAgent, addProject, emptyConfig, saveConfig } from "../console-core/config.mjs";
+import { translator } from "../console-core/i18n.mjs";
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));
 
@@ -953,4 +956,183 @@ test("Windows: снимок с курсором и без — код компи�
     assert.ok(existsSync(join(out, "with.png")) && existsSync(join(out, "without.png")));
     assert.equal(r.stdout.trim().split(/\s+/).at(-1), "0", "полупрозрачная тень не стала тёмной");
   } finally { rmSync(out, { recursive: true, force: true }); }
+});
+
+// Windows (UIPI, 28.12.2026): пока в фокусе окно с правами администратора («Диспетчер задач»),
+// Windows молча не пропускает мышь и клавиатуру агента, а инструменты отвечали «Клик (x, y)».
+test("Windows UIPI: окно выше нашего уровня или закрытое для нас — ввод не дойдёт; ниже и равное — дойдёт", () => {
+  const MEDIUM = 0x2000, HIGH = 0x3000, SYSTEM = 0x4000, LOW = 0x1000;
+  assert.equal(inputBlocked(MEDIUM, { level: HIGH, denied: false }), true, "администратор над обычным");
+  assert.equal(inputBlocked(MEDIUM, { level: SYSTEM, denied: false }), true);
+  assert.equal(inputBlocked(MEDIUM, { level: -1, denied: true }), true, "процесс не открыть — тоже знак прав выше");
+  assert.equal(inputBlocked(MEDIUM, { level: MEDIUM, denied: false }), false, "равный уровень");
+  assert.equal(inputBlocked(MEDIUM, { level: LOW, denied: false }), false, "песочница браузера ниже");
+  assert.equal(inputBlocked(HIGH, { level: HIGH, denied: false }), false, "агент сам запущен администратором");
+  assert.equal(inputBlocked(MEDIUM, { level: -1, denied: false }), false, "уровень не узнать без отказа — не мешать");
+  assert.equal(inputBlocked(MEDIUM, null), false, "фокуса нет");
+  assert.equal(inputBlocked(-1, { level: HIGH, denied: false }), true, "свой уровень не узнали — считаем обычным");
+  assert.equal(inputBlocked(-1, { level: MEDIUM, denied: false }), false);
+});
+
+test("Windows UIPI: текст агенту называет окно — на каждом языке, без переносов и с пределом длины", () => {
+  for (const lang of ["ru", "en"]) {
+    const t = translator(lang);
+    const fg = { title: "Диспетчер задач", app: "Taskmgr", level: 0x3000 };
+    const text = inputBlockedText(t, fg);
+    assert.equal(text, t("computer.input.blocked", { window: "«Диспетчер задач» (Taskmgr)" }), lang);
+    assert.doesNotMatch(text, /\{window\}/);
+    assert.equal(inputBlockedText(t, { title: "", app: "", level: 0x3000 }), t("computer.input.blocked_unnamed"), `${lang}: без имени`);
+    // Только отказ в доступе (уровень не узнать) — без утверждения «администратор»: так бывает и у чужого пользователя, защиты от читов.
+    assert.equal(inputBlockedText(t, { title: "Игра", app: "game", level: -1, denied: true }), t("computer.input.closed", { window: "«Игра» (game)" }), lang);
+    assert.equal(inputBlockedText(t, { title: "", app: "", level: -1, denied: true }), t("computer.input.closed_unnamed"), lang);
+    assert.notEqual(t("computer.input.closed", { window: "x" }), t("computer.input.blocked", { window: "x" }), lang);
+    assert.notEqual(t("computer.input.missed", { x: 1, y: 2 }), "computer.input.missed", `${lang}: перевод есть`);
+  }
+  assert.equal(windowLabel({ title: "", app: "mmc" }), "mmc");
+  assert.equal(windowLabel({ title: "a\nb\tc", app: "" }), "«a b c»");
+  assert.equal(windowLabel({ title: "x".repeat(500), app: "" }).length, 80 + 2);
+  assert.equal(windowLabel(null), null);
+});
+
+function withWinFake(env, fn) {
+  const dir = mkdtempSync(join(tmpdir(), "computer-"));
+  const log = join(dir, "ops.log");
+  const driver = processDriver([process.execPath, FAKE], { env: { ...process.env, FAKE_COMPUTER_LOG: log, ...env }, foreground: true });
+  const warnings = [];
+  const computer = createComputer({ driver, env: { ...process.env, AGENT_CONSOLE_LANG: "en" }, dir: join(dir, "shots"), wait: async () => {}, warn: (w) => warnings.push(w) });
+  const ops = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  return fn({ computer, ops, warnings, t: translator("en") }).finally(() => { computer.close(); rmSync(dir, { recursive: true, force: true }); });
+}
+
+const ELEVATED = JSON.stringify({ self: 0x2000, fg: { title: "Диспетчер задач", app: "Taskmgr", pid: 4242, level: 0x3000, denied: false } });
+
+test("Windows UIPI: в фокусе окно администратора — клик, печать, клавиша, серия и удержание не шлют ввод и говорят почему", () => withWinFake({ FAKE_COMPUTER_FOREGROUND: ELEVATED }, async ({ computer, ops, t }) => {
+  await computer.call("computer_screenshot", {});
+  const blocked = inputBlockedText(t, JSON.parse(ELEVATED).fg);
+  assert.match(blocked, /«Диспетчер задач» \(Taskmgr\)/);
+  const is = (e) => e.message === blocked && !e.stopped;
+  await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), is);
+  await assert.rejects(computer.call("computer_move", { x: 10, y: 10 }), is);
+  await assert.rejects(computer.call("computer_drag", { x: 10, y: 10, to_x: 20, to_y: 20 }), is);
+  await assert.rejects(computer.call("computer_scroll", { x: 10, y: 10, amount: 3 }), is);
+  await assert.rejects(computer.call("computer_type", { text: "привет" }), is);
+  await assert.rejects(computer.call("computer_key", { keys: "ctrl+s" }), is);
+  await assert.rejects(computer.call("computer_move_by", { dx: 5, dy: 0 }), is);
+  await assert.rejects(computer.call("computer_hold", { keys: "w" }), is);
+  await assert.rejects(computer.call("computer_sequence", { actions: [{ action: "key", keys: "w" }] }), is);
+  const sent = ops().map((o) => o.op);
+  for (const op of ["click", "move", "drag", "scroll", "type", "keys", "moveBy", "down"]) assert.ok(!sent.includes(op), `${op} не отправлен`);
+  assert.equal(sent.filter((o) => o === "foreground").length, 9, "проверка перед каждым инструментом ввода");
+  // Отпустить и закончить — всегда, без проверки; серия только из отпусканий — тоже.
+  await computer.call("computer_release", { screenshot: false });
+  await computer.call("computer_sequence", { actions: [{ action: "key_up", keys: "w" }, { action: "mouse_up" }], screenshot: false });
+  // Неверные аргументы — своя ошибка, а не «заблокировано», и без лишнего вопроса помощнику.
+  await assert.rejects(computer.call("computer_type", { text: "" }), /text: пусто/);
+  await assert.rejects(computer.call("computer_key", { keys: "ctrl+esc" }), /Ctrl\+Esc/);
+  await computer.call("computer_done", {});
+  assert.equal(ops().filter((o) => o.op === "foreground").length, 9);
+}));
+
+test("Windows UIPI: процесс окна не открыть — тоже отказ; обычное окно — ввод идёт", async () => {
+  const denied = JSON.stringify({ self: 0x2000, fg: { title: "", app: "", pid: 0, level: -1, denied: true } });
+  await withWinFake({ FAKE_COMPUTER_FOREGROUND: denied }, async ({ computer, t }) => {
+    await computer.call("computer_screenshot", {});
+    await assert.rejects(computer.call("computer_key", { keys: "enter" }), (e) => e.message === t("computer.input.closed_unnamed"));
+  });
+  const normal = JSON.stringify({ self: 0x2000, fg: { title: "Документ — Word", app: "WINWORD", pid: 7, level: 0x2000, denied: false } });
+  await withWinFake({ FAKE_COMPUTER_FOREGROUND: normal }, async ({ computer, ops }) => {
+    await computer.call("computer_screenshot", {});
+    const r = await computer.call("computer_click", { x: 10, y: 10, screenshot: false });
+    assert.match(r.text, /\(10, 10\)/);
+    await computer.call("computer_type", { text: "ok", screenshot: false });
+    assert.deepEqual(ops().map((o) => o.op).filter((o) => ["foreground", "click", "type"].includes(o)), ["foreground", "click", "foreground", "type"]);
+    assert.equal(ops().find((o) => o.op === "click").tolerance, PLACE_TOLERANCE_PX, "допуск сверки курсора — помощнику, сверка до нажатия");
+  });
+});
+
+test("Windows UIPI: курсор не встал в точку или Windows отказала — не «Клик», а причина; окно администратора — его имя", async () => {
+  // Помощник бросает действие до нажатия (NOPLACE), если курсор дальше допуска из команды.
+  const missed = (t) => (e) => e.message === t("computer.input.missed", { x: 700, y: 300 });
+  await withWinFake({ FAKE_COMPUTER_PLACED: "1,1" }, async ({ computer, t }) => {
+    await computer.call("computer_screenshot", {});
+    await assert.rejects(computer.call("computer_click", { x: 700, y: 300 }), missed(t));
+    await assert.rejects(computer.call("computer_move", { x: 700, y: 300 }), missed(t));
+    await assert.rejects(computer.call("computer_drag", { x: 700, y: 300, to_x: 10, to_y: 10 }), missed(t));
+    await assert.rejects(computer.call("computer_scroll", { x: 700, y: 300, amount: 2 }), missed(t));
+  });
+  await withWinFake({ FAKE_COMPUTER_NOPLACE_ON: "click" }, async ({ computer, t }) => {
+    await computer.call("computer_screenshot", {});
+    await assert.rejects(computer.call("computer_click", { x: 700, y: 300 }), missed(t));
+  });
+  // Окно администратора появилось между проверкой и кликом: отказ объясняется им.
+  // Первая проверка — фокуса нет, вторая (после NOPLACE) — окно администратора.
+  let n = 0;
+  const fgThen = JSON.parse(ELEVATED);
+  const t = translator("en");
+  const own = createComputer({
+    driver: { reportsForeground: true, async call(op) {
+      if (op.op === "foreground") return n++ ? fgThen : { self: 0x2000, fg: null };
+      if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 1000, h: 500, primary: true }], cx: 0, cy: 0 };
+      if (op.op === "screenshot") { writeFileSync(op.path, "png"); return { ow: op.ow, oh: op.oh }; }
+      if (op.op === "click") throw Object.assign(new Error("NOPLACE"), { noPlace: true });
+      return {};
+    }, close() {} },
+    env: { ...process.env, AGENT_CONSOLE_LANG: "en" }, wait: async () => {},
+  });
+  try {
+    await own.call("computer_screenshot", {});
+    await assert.rejects(own.call("computer_click", { x: 500, y: 250 }), (e) => e.message === inputBlockedText(t, fgThen.fg));
+    assert.equal(n, 2);
+  } finally { own.close(); }
+});
+
+test("Windows UIPI: проверка не ответила — ввод идёт, сбой в журнале; драйвер без проверки (Linux, Mac) — её не спрашивают", async () => {
+  await withWinFake({ FAKE_COMPUTER_FAIL_ON: "foreground" }, async ({ computer, ops, warnings }) => {
+    await computer.call("computer_screenshot", {});
+    await computer.call("computer_key", { keys: "enter", screenshot: false });
+    assert.ok(ops().some((o) => o.op === "keys"));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /драйвер не смог/);
+  });
+  await withFake({}, async ({ computer, ops }) => {
+    await computer.call("computer_screenshot", {});
+    await computer.call("computer_key", { keys: "enter", screenshot: false });
+    assert.ok(!ops().some((o) => o.op === "foreground"));
+  });
+});
+
+test("Windows: помощник даёт факты UIPI — уровни целостности компилируются и читаются, проверка ничего не нажимает", { skip: process.platform !== "win32" }, () => {
+  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const probe = [
+    "$ErrorActionPreference = 'Stop'",
+    `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
+    "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
+    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+    "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
+    // Только уровни и флаг: заголовок окна этой машины в вывод теста не идёт.
+    "$f = [LiverDesk]::Foreground(); $lvl = 'none'; if ($f) { $lvl = \"$($f.Level) $($f.Denied)\" }",
+    "Write-Output \"$([LiverDesk]::SelfLevel()) $lvl\"",
+  ].join("; ");
+  const r = spawnSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", probe], { env: windowsPowerShellEnv(process.env), windowsHide: true, encoding: "utf8", timeout: 120_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const [self] = r.stdout.trim().split(" ");
+  assert.ok(Number(self) >= 0x1000, `свой уровень прочитан: ${r.stdout}`);
+  const ps = readFileSync(script, "utf8");
+  // Команда foreground не включает перехват ввода (не в списке Assert-Free) и не нажимает.
+  assert.doesNotMatch(ps.match(/@\('screenshot'[^)]*\)/)[0], /foreground/);
+  const body = ps.slice(ps.indexOf("    'foreground' {"), ps.indexOf("    'resume'"));
+  assert.doesNotMatch(body, /Send|Put|Place|Keys|Click/);
+  // Ответ foreground — те поля, что читает computer.mjs (inputBlocked, windowLabel).
+  for (const key of ["self =", "fg =", "title =", "app =", "level =", "denied ="]) assert.ok(body.includes(key), key);
+  // Курсор ставится только через Put/Place: отказ Windows не остаётся молчаливым, а курсор
+  // дальше допуска из команды (tolerance) — NOPLACE до нажатия кнопки.
+  assert.equal(ps.match(/SetCursorPos\(/g).length, 2, "объявление и Put");
+  const place = ps.slice(ps.indexOf("static void Place("), ps.indexOf("public static void Move("));
+  assert.match(place, /Math\.Abs\(at\.X - x\) > Tolerance[\s\S]*NOPLACE/);
+  assert.match(ps, /\[LiverDesk\]::Tolerance = \$\(if \(\$null -ne \$cmd\.tolerance\)/);
+  for (const fn of ["public static void Click(", "public static void Scroll(", "public static void Drag(", "public static void DragPath("]) {
+    const b = ps.slice(ps.indexOf(fn), ps.indexOf(fn) + 400);
+    assert.ok(b.indexOf("Place(x, y)") >= 0 && (b.indexOf("Send(") < 0 || b.indexOf("Place(x, y)") < b.indexOf("Send(")), `${fn}: курсор сверен до нажатия`);
+  }
+  assert.match(ps, /@\('STOPPED', 'NOPLACE'\) -contains \$inner\.Message/);
 });
