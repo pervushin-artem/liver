@@ -964,7 +964,7 @@ test("Windows UIPI: окно выше нашего уровня или закр�
   const MEDIUM = 0x2000, HIGH = 0x3000, SYSTEM = 0x4000, LOW = 0x1000;
   assert.equal(inputBlocked(MEDIUM, { level: HIGH, denied: false }), true, "администратор над обычным");
   assert.equal(inputBlocked(MEDIUM, { level: SYSTEM, denied: false }), true);
-  assert.equal(inputBlocked(MEDIUM, { level: -1, denied: true }), true, "процесс не открыть — тоже знак прав выше");
+  assert.equal(inputBlocked(MEDIUM, { level: -1, denied: true }), false, "только отказ в доступе (защита от читов, чужой пользователь) — не отказ заранее");
   assert.equal(inputBlocked(MEDIUM, { level: MEDIUM, denied: false }), false, "равный уровень");
   assert.equal(inputBlocked(MEDIUM, { level: LOW, denied: false }), false, "песочница браузера ниже");
   assert.equal(inputBlocked(HIGH, { level: HIGH, denied: false }), false, "агент сам запущен администратором");
@@ -1033,11 +1033,21 @@ test("Windows UIPI: в фокусе окно администратора — к
   assert.equal(ops().filter((o) => o.op === "foreground").length, 9);
 }));
 
-test("Windows UIPI: процесс окна не открыть — тоже отказ; обычное окно — ввод идёт", async () => {
-  const denied = JSON.stringify({ self: 0x2000, fg: { title: "", app: "", pid: 0, level: -1, denied: true } });
-  await withWinFake({ FAKE_COMPUTER_FOREGROUND: denied }, async ({ computer, t }) => {
+test("Windows UIPI: процесс окна не открыть — ввод идёт (игры с защитой от читов), курсор не встал — понятный текст; обычное окно — ввод идёт", async () => {
+  const denied = JSON.stringify({ self: 0x2000, fg: { title: "CS2", app: "cs2", pid: 9, level: -1, denied: true } });
+  await withWinFake({ FAKE_COMPUTER_FOREGROUND: denied }, async ({ computer, ops }) => {
     await computer.call("computer_screenshot", {});
-    await assert.rejects(computer.call("computer_key", { keys: "enter" }), (e) => e.message === t("computer.input.closed_unnamed"));
+    await computer.call("computer_key", { keys: "w", screenshot: false });
+    await computer.call("computer_type", { text: "gg", screenshot: false });
+    await computer.call("computer_click", { x: 10, y: 10, screenshot: false });
+    await computer.call("computer_move_by", { dx: 50, dy: 0, screenshot: false });
+    const sent = ops().map((o) => o.op);
+    for (const op of ["keys", "type", "click", "moveBy"]) assert.ok(sent.includes(op), `${op} отправлен`);
+  });
+  // Тот же закрытый процесс, а курсор не встал: отказ называет окно, осторожно, без «администратора».
+  await withWinFake({ FAKE_COMPUTER_FOREGROUND: denied, FAKE_COMPUTER_PLACED: "1,1" }, async ({ computer, t }) => {
+    await computer.call("computer_screenshot", {});
+    await assert.rejects(computer.call("computer_click", { x: 700, y: 300 }), (e) => e.message === t("computer.input.closed", { window: "«CS2» (cs2)" }));
   });
   const normal = JSON.stringify({ self: 0x2000, fg: { title: "Документ — Word", app: "WINWORD", pid: 7, level: 0x2000, denied: false } });
   await withWinFake({ FAKE_COMPUTER_FOREGROUND: normal }, async ({ computer, ops }) => {

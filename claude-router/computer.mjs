@@ -1014,12 +1014,13 @@ export function ownerIdleReader({ platform = process.platform, env = process.env
 const MEDIUM_INTEGRITY = 0x2000;
 
 /**
- * Ввод не дойдёт: окно в фокусе выше нашего уровня или его процесс (токен) Windows открыть не
- * дала. self — наш уровень (-1 — не узнать), fg — { level, denied } окна в фокусе или null.
+ * Ввод не дойдёт — отказать заранее: уровень окна в фокусе известен и выше нашего. Только отказ
+ * в доступе (уровень не узнать) — не отказ: так бывает и у игр с защитой от читов, и у окна под
+ * чужим пользователем, а ввод к ним доходит; мышь тогда держит сверка курсора (NOPLACE).
+ * self — наш уровень (-1 — не узнать), fg — { level } окна в фокусе или null.
  */
 export function inputBlocked(self, fg) {
   if (!fg) return false;
-  if (fg.denied === true) return true;
   const own = Number.isFinite(self) && self >= 0 ? self : MEDIUM_INTEGRITY;
   return Number.isFinite(fg.level) && fg.level > own;
 }
@@ -1263,7 +1264,8 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
   // Курсор не дошёл до точки (Windows отказала или молча не сдвинула): почему — по окну в фокусе.
   async function notReached(args) {
     const f = await foreground();
-    if (f && inputBlocked(f.self, f.fg)) return new Error(inputBlockedText(leaseTr(), f.fg));
+    // Курсор не встал, а процесс окна закрыт для нас — вероятно, оно и мешает: сказать об этом.
+    if (f && (inputBlocked(f.self, f.fg) || f.fg?.denied === true)) return new Error(inputBlockedText(leaseTr(), f.fg));
     return new Error(leaseText("computer.input.missed", { x: args.x, y: args.y }));
   }
 
