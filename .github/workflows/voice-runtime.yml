@@ -216,8 +216,11 @@ jobs:
           grep -E "ggml_vulkan|ggml_cuda|backend|GPU" log.txt || true
           grep -qi "country" said.txt
           # Vulkan на Linux — на программной видеокарте Mesa: путь через Vulkan прошёл целиком.
+          # Видеокарту-процессор (lavapipe) ggml сам не берёт — только названную GGML_VK_VISIBLE_DEVICES.
           if [ "${{ matrix.backend }}" = vulkan ] && [ "${{ runner.os }}" = Linux ]; then
-            grep -q "using Vulkan" log.txt || echo "::warning::whisper-cli не взял Vulkan на lavapipe — проверить разбор журнала в console-core/voice-gpu.mjs"
+            GGML_VK_VISIBLE_DEVICES=0 "$exe" -m tiny.bin -f whisper/samples/jfk.wav -t 2 -nt 2> vk.txt | tee said-vk.txt || true
+            grep -E "ggml_vulkan|using Vulkan" vk.txt || true
+            { grep -q "using Vulkan" vk.txt && grep -qi "country" said-vk.txt; } || echo "::warning::whisper-cli не распознал речь через Vulkan на lavapipe — проверить разбор журнала в console-core/voice-gpu.mjs"
           fi
       - name: Debian 12 check
         if: runner.os == 'Linux'
