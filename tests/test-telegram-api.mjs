@@ -98,7 +98,7 @@ test("срок: зависший запрос обрывается; NO_TIMEOUTS 
   const own = new AbortController();
   await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: NO_TIMEOUTS }).call("getMe", {}, { signal: own.signal });
   assert.equal(signal, own.signal, "без срока — только свой signal");
-  assert.deepEqual(DEFAULT_TIMEOUTS, { call: 30_000, upload: 120_000, album: 180_000, download: 120_000 });
+  assert.deepEqual(DEFAULT_TIMEOUTS, { call: 30_000, upload: 600_000, album: 600_000, download: 120_000 });
 });
 
 test("повтор: только обрыв до ответа и только JSON-методы и скачивание; загрузка — без повтора", async () => {
