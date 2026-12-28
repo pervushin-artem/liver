@@ -9,8 +9,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nextRun } from "../codex-bridge/cron-schedule.mjs";
-import { ScheduleStore } from "../codex-bridge/schedule-store.mjs";
+import { nextRun } from "../console-core/cron-schedule.mjs";
+import { ScheduleStore } from "../console-core/schedule-store.mjs";
 import { runScheduleTick, scheduleDayKey } from "../codex-bridge/schedule-runner.mjs";
 
 let failed = 0;

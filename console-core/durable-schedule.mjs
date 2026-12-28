@@ -14,13 +14,13 @@
 // функцию PowerShell с тем же именем; расходиться им нельзя — проверяет
 // tests/test-durable-schedule.mjs на файле, записанном самим PowerShell.
 //
-// Сроки cron считает codex-bridge/cron-schedule.mjs — тот же разбор, что у моста Codex и
+// Сроки cron считает console-core/cron-schedule.mjs — тот же разбор, что у моста Codex и
 // у panel/schedule-due.mjs. Второго разбора нет.
 
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 
-import { nextRun } from "../codex-bridge/cron-schedule.mjs";
+import { nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { scheduleOriginMap } from "./schedule-origin.mjs";

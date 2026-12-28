@@ -10,8 +10,9 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
-import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID, PROJECT_READONLY_DIRS } from "../codex-bridge/sandbox-profile.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
+import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID } from "../codex-bridge/sandbox-profile.mjs";
+import { PROJECT_READONLY_DIRS } from "../console-core/isolation.mjs";
 import { assertNoPlantedLinks, makeDirCommand, verifyWriteLimits } from "../codex-bridge/state-safety.mjs";
 import { codexElevatedSandbox, codexIsolationPlan } from "../console-core/isolation.mjs";
 

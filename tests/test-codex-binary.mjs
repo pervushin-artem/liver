@@ -1,4 +1,4 @@
-// Какой Codex запускают мост и панель (codex-bridge/codex-binary.mjs): тот, что
+// Какой Codex запускают мост и панель (console-core/platform/codex-binary.mjs): тот, что
 // поставлен по package-lock.json, на любой системе, и никогда — случайный из PATH.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { listCommand, readCommand } from "../codex-bridge/sandbox-profile.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -34,7 +34,7 @@ test("на этой системе программа на месте и ров�
 });
 
 test("путь к Codex собирается в одном месте, поиска в PATH нет", () => {
-  for (const dir of ["codex-bridge", "console-core", "web-panel", "claude-router"]) {
+  for (const dir of ["codex-bridge", "console-core", "console-core/platform", "web-panel", "claude-router"]) {
     for (const file of readdirSync(join(ROOT, dir)).filter((name) => name.endsWith(".mjs") && name !== "codex-binary.mjs")) {
       assert.doesNotMatch(readFileSync(join(ROOT, dir, file), "utf8"), /codex-win32-x64|x86_64-pc-windows-msvc|: "codex"\)/, `${dir}/${file}`);
     }

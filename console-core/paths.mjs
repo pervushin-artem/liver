@@ -83,7 +83,7 @@ export function legacyDataDirs(env = process.env) {
 
 /**
  * Есть ли данные в прежнем месте. Папка run в нём — не данные: на Linux и macOS там сокеты
- * запущенных мостов (codex-bridge/posix-lease.mjs), и появляются они у любой установки.
+ * запущенных мостов (console-core/platform/posix-lease.mjs), и появляются они у любой установки.
  */
 export function hasLegacyData(env = process.env) {
   try { return readdirSync(legacyDataDirs(env).panel).join() !== "run"; } catch { return false; }

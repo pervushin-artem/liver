@@ -3,7 +3,7 @@
 // Расписание ошибается тихо: неверно посчитанный «следующий запуск» выглядит как
 // работающий агент, который просто не проснулся. Поэтому проверяем не форму
 // выражения, а КОНКРЕТНЫЕ моменты времени, включая московскую зону и границы суток.
-import { parseCron, nextRun, zonedParts, CronError } from "../codex-bridge/cron-schedule.mjs";
+import { parseCron, nextRun, zonedParts, CronError } from "../console-core/cron-schedule.mjs";
 
 let failed = 0;
 let passed = 0;

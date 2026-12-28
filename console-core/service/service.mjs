@@ -27,7 +27,7 @@ import { spawn } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync } from "node:fs";
 import { basename, join } from "node:path";
 
-import { acquirePosixLease, defaultRunDir } from "../../codex-bridge/posix-lease.mjs";
+import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
 import { createStateRecorder } from "../agent-history.mjs";
 import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statusPath, validateCommand } from "../agent-status.mjs";
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";

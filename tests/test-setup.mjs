@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { checkMachine } from "../install/setup.mjs";
 

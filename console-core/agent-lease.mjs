@@ -1,12 +1,12 @@
 // Один запущенный экземпляр на каталог агента и на бота (Linux и macOS). Замок — сокет
-// процесса (codex-bridge/posix-lease.mjs): процесс умер, хоть от SIGKILL, — замок свободен.
+// процесса (console-core/platform/posix-lease.mjs): процесс умер, хоть от SIGKILL, — замок свободен.
 // На Windows те же два замка — мьютексы лаунчера (panel/agent-instance.ps1). Два потребителя
 // одного бота не получают сообщений, даже если каталоги у них разные.
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 
-import { acquirePosixLease, defaultRunDir } from "../codex-bridge/posix-lease.mjs";
+import { acquirePosixLease, defaultRunDir } from "./platform/posix-lease.mjs";
 import { pathKey } from "./platform/paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 

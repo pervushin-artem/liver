@@ -54,7 +54,7 @@ export async function realDataRoots(env) {
 /**
  * Каталоги, которых не было (before — снимок missing), а теперь есть. Прежний каталог панели
  * только с папкой run — не данные: там сокеты замков мостов на Linux и macOS
- * (codex-bridge/posix-lease.mjs, всегда в настоящем профиле).
+ * (console-core/platform/posix-lease.mjs, всегда в настоящем профиле).
  */
 export function createdRoots(missing, exists = existsSync, list = readdirSync) {
   return missing.filter((dir) => {

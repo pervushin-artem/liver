@@ -21,10 +21,10 @@ export async function bridgeLeasePipeName(stateDir) {
   return `\\\\.\\pipe\\agent-console-codex-bridge-${digest}`;
 }
 
-// Linux и macOS: Unix-сокет (posix-lease.mjs). Модули — по месту: мост может жить
+// Linux и macOS: Unix-сокет (console-core/platform/posix-lease.mjs). Модули — по месту: мост может жить
 // и вне репозитория (старый лаунчер Windows копирует его к себе).
 async function acquireOnPosix(stateDir) {
-  const { acquirePosixLease, defaultRunDir } = await import("./posix-lease.mjs");
+  const { acquirePosixLease, defaultRunDir } = await import("../console-core/platform/posix-lease.mjs");
   const { securePrivateDir } = await import("../console-core/private-dirs.mjs");
   await mkdir(resolve(stateDir), { recursive: true });
   const real = await realpath(resolve(stateDir));

@@ -31,7 +31,7 @@ import { stateDirOf } from "../console-core/paths.mjs";
 import { configFile, controlEndpoint, readModelServer, stopModelServer, tokenFile } from "../console-core/model-server/index.mjs";
 import { runDaemon } from "../console-core/model-server/daemon.mjs";
 import { commandEnvArgs } from "../codex-bridge/child-env.mjs";
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));

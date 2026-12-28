@@ -30,7 +30,7 @@ import {
   LOCAL_KEY_ENV, SLIM_PANEL_TOOLS, createTurnLimits, itemCallKey, callKey, localAppServerArgs, localAppServerEnv, localMemo,
   postTurnClass, readLocalGateway, turnClassOf, turnSeconds, writeLocalBaseInstructions,
 } from "../codex-bridge/local-model.mjs";
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { commandEnvArgs } from "../codex-bridge/child-env.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 

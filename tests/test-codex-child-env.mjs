@@ -9,7 +9,7 @@ import { join } from "node:path";
 import readline from "node:readline";
 
 import { childEnv, commandEnvArgs, takeApprovedAccess, takeBotToken } from "../codex-bridge/child-env.mjs";
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 
 const FAKE = "FAKE-TOKEN-12345";
 const bridgeDir = new URL("../codex-bridge/", import.meta.url);

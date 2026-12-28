@@ -99,13 +99,6 @@ export function importsOf(file, src) {
 // Отступления от направлений: каждое — общий код, который лежит не в своём слое. Чинится
 // переносом модуля в ядро (или в свой слой), после чего запись отсюда удаляется.
 const LAYER_EXCEPTIONS = [
-  { from: "console-core/accounts.mjs", to: "codex-bridge/codex-binary.mjs", why: "поиск программы codex лежит в мосте Codex; его место — console-core/platform/" },
-  { from: "console-core/agent-lease.mjs", to: "codex-bridge/posix-lease.mjs", why: "замок POSIX лежит в мосте Codex; его место — ядро" },
-  { from: "console-core/durable-schedule.mjs", to: "codex-bridge/cron-schedule.mjs", why: "разбор cron лежит в мосте Codex; его место — ядро" },
-  { from: "console-core/isolation.mjs", to: "codex-bridge/sandbox-profile.mjs", why: "перечень каталогов песочницы лежит в мосте Codex; его место — ядро (изоляция)" },
-  { from: "console-core/platform/endpoint.mjs", to: "codex-bridge/posix-lease.mjs", why: "замок POSIX лежит в мосте Codex; его место — ядро" },
-  { from: "console-core/timers.mjs", to: "codex-bridge/cron-schedule.mjs", why: "разбор cron лежит в мосте Codex; его место — ядро" },
-  { from: "console-core/timers.mjs", to: "codex-bridge/schedule-store.mjs", why: "хранилище расписаний лежит в мосте Codex; его место — ядро" },
   { from: "console-core/update.mjs", to: "install/install-desktop.mjs", why: "поиск и закрытие программы Liver лежат в установщике; их место — ядро" },
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-log.mjs", why: "журнал моста — общий код в мосте Codex; его место — ядро" },
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-instance-lease.mjs", why: "замок экземпляра моста — общий код в мосте Codex; его место — ядро" },
@@ -120,8 +113,6 @@ const LAYER_EXCEPTIONS = [
   { from: "codex-bridge/bridge.mjs", to: "claude-router/pdf-render.mjs", why: "печать PDF — общий код в роутере Claude; его место — ядро" },
   { from: "codex-bridge/bridge.mjs", to: "claude-router/video-meta.mjs", why: "замер видео — общий код в роутере Claude; его место — ядро" },
   { from: "codex-bridge/computer-tools.mjs", to: "claude-router/computer.mjs", why: "управление компьютером — общий код в роутере Claude; его место — ядро" },
-  { from: "secretary-bridge/schedule.mjs", to: "codex-bridge/cron-schedule.mjs", why: "часовые пояса — общий код в мосте Codex; его место — ядро" },
-  { from: "install/setup.mjs", to: "codex-bridge/codex-binary.mjs", why: "поиск программы codex лежит в мосте Codex; его место — console-core/platform/" },
   { from: "install/move-app-to-liver.mjs", to: "web-panel/open.mjs", why: "запуск панели после переноса — код веб-сервера; общее — в ядро" },
   { from: "install/move-to-liver.mjs", to: "web-panel/settings.mjs", why: "настройки панели лежат у веб-сервера; их место — ядро" },
   { from: "web-panel/open.mjs", to: "install/install-desktop.mjs", why: "поиск программы Liver лежит в установщике; его место — ядро" },
@@ -170,7 +161,7 @@ test("зависимости: негатив-контроль проверки",
   assert.match(edgeProblem("codex-bridge/bridge.mjs", "claude-router/router.mjs"), /мост codex-bridge импортирует мост claude-router/);
   assert.match(edgeProblem("web-panel/server.mjs", "codex-bridge/bridge.mjs"), /веб-сервер импортирует мосты/);
   assert.equal(edgeProblem("web-panel/server.mjs", "console-core/paths.mjs"), null);
-  assert.equal(edgeProblem("console-core/launch-codex.mjs", "codex-bridge/codex-binary.mjs"), null, "лаунчер грузит свой мост");
+  assert.equal(edgeProblem("console-core/launch-codex.mjs", "codex-bridge/bridge.mjs"), null, "лаунчер грузит свой мост");
   assert.equal(edgeProblem("codex-bridge/bridge.mjs", "codex-bridge/bridge-log.mjs"), null);
   // Импорт находится в любой форме, комментарий — нет.
   const src = [
@@ -320,7 +311,6 @@ const PLATFORM_DECISIONS = new Map(Object.entries({
   "codex-bridge/bridge-instance-lease.mjs": 2,
   "codex-bridge/bridge.mjs": 2,
   "codex-bridge/child-env.mjs": 1,
-  "codex-bridge/codex-binary.mjs": 1,
   "codex-bridge/local-model.mjs": 2,
   "codex-bridge/outbound-file-snapshot.mjs": 2,
   "codex-bridge/sandbox-profile.mjs": 2,

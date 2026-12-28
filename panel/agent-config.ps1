@@ -704,7 +704,7 @@ function Get-CodexIsolationPlan($Config, [string]$AgentId) {
         # из которого модель отправляет файлы (как writableRoots без профиля).
         $map.Add(@((Join-Path (Get-AgentStateDir $agent) 'state\outbox'), $ownMode))
         # Служебные папки проекта — только чтение: тот же список, что PROJECT_READONLY_DIRS
-        # в codex-bridge\sandbox-profile.mjs.
+        # в console-core\isolation.mjs.
         if ($ownMode -eq 'write') {
             $ownDirs = $(if ($project) { @($project.WorkDir, $project.DataDir) } else { @() })
             foreach ($path in @($ownDirs) + @($openDirs)) {

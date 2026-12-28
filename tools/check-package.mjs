@@ -71,7 +71,7 @@ assert.equal(git("status", "--porcelain"), "");
 git("fetch", "--tags", "--quiet", "origin");
 const { checkForUpdate } = await load("console-core/update.mjs");
 assert.equal((await checkForUpdate({ root: app, fetch: false })).supported, true);
-const { bundledCodexPath } = await load("codex-bridge/codex-binary.mjs");
+const { bundledCodexPath } = await load("console-core/platform/codex-binary.mjs");
 console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true, encoding: "utf8" }).trim());
 
 // Распознавание голоса приехало с установщиком: ставится из него, сеть не нужна.

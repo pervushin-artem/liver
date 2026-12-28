@@ -36,14 +36,6 @@ export const issue = (key, params = {}) => ({ key: `isolation.problem.${key}`, p
 export const issueText = (item, t = translator("ru")) => t(item.key, item.params);
 const errorText = (error) => (error instanceof Error ? error.message : String(error));
 
-/**
- * Папки в корне проекта и данных, из которых Claude, Codex или git берут команды и
- * настройки. Агенту Codex они только для чтения. Сам Codex закрывает .git, .codex и
- * .agents, лишь если папка уже есть: новую вместе с хуком создавала одна команда
- * (исполнением, 0.166). Тот же список — в panel/agent-config.ps1.
- */
-export const PROJECT_READONLY_DIRS = [".git", ".claude", ".codex", ".agents"];
-
 export const PERMISSION_PROFILE_ID = "agentconsole";
 const MODES = ["read", "write", "none"];
 

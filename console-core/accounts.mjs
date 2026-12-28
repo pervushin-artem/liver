@@ -24,7 +24,7 @@ import { homedir } from "node:os";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "./platform/codex-binary.mjs";
 import { pluginInstalled } from "./claude-setup.mjs";
 import { TextError, panelTranslator } from "./i18n.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";

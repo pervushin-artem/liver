@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "./platform/codex-binary.mjs";
 import { agentGuide } from "./agent-session.mjs";
 import { readCodexToken } from "./codex-token.mjs";
 import { stripBom } from "./fsutil.mjs";

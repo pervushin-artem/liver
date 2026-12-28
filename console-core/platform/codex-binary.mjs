@@ -6,8 +6,11 @@
 // изоляция проектов проверена на этой. Нет программы — ошибка запуска, а не замена.
 // Своя программа — только явно, через CODEX_CLI_PATH.
 
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Программа ставится npm в каталог моста Codex (codex-bridge/node_modules).
+const BRIDGE_DIR = fileURLToPath(new URL("../../codex-bridge/", import.meta.url));
 
 const TARGETS = {
   "linux-x64": "x86_64-unknown-linux-musl",
@@ -19,7 +22,7 @@ const TARGETS = {
 };
 
 export function bundledCodexPath({
-  platform = process.platform, arch = process.arch, bridgeDir = dirname(fileURLToPath(import.meta.url)),
+  platform = process.platform, arch = process.arch, bridgeDir = BRIDGE_DIR,
 } = {}) {
   const target = TARGETS[`${platform}-${arch}`];
   if (!target) throw new Error(`Codex не выпускается для ${platform}-${arch}`);

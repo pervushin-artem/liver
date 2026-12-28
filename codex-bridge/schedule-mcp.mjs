@@ -12,8 +12,8 @@
 // STDOUT — ТОЛЬКО ПРОТОКОЛ. Любая отладочная печать в stdout ломает MCP-канал: клиент
 // читает поток как последовательность JSON-RPC сообщений. Всё человеческое — в stderr.
 import { createInterface } from "node:readline";
-import { nextRun, CronError } from "./cron-schedule.mjs";
-import { ScheduleStore } from "./schedule-store.mjs";
+import { nextRun, CronError } from "../console-core/cron-schedule.mjs";
+import { ScheduleStore } from "../console-core/schedule-store.mjs";
 import { FOREIGN_SCHEDULE_REFUSAL, foreignTurn } from "./turn-origin.mjs";
 
 const stateDir = process.env.CODEX_AGENT_STATE_DIR;

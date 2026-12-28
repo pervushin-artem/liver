@@ -32,8 +32,8 @@ import { uptime } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { nextRun } from "../codex-bridge/cron-schedule.mjs";
-import { ScheduleStore } from "../codex-bridge/schedule-store.mjs";
+import { nextRun } from "./cron-schedule.mjs";
+import { ScheduleStore } from "./schedule-store.mjs";
 import { recordEvent } from "./agent-history.mjs";
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";

@@ -1407,7 +1407,7 @@ $script:schedulePending = @{}       # «каталог|задание» -> чт�
 $script:scheduleUnmarked = @{}      # «каталог|задание» -> введено, но отметка о выполнении не записалась
 
 # Расчёт сроков отдан node: рабочий разбор cron-выражений уже есть в
-# codex-bridge/cron-schedule.mjs и покрыт тестами. Второй разбор на PowerShell
+# console-core/cron-schedule.mjs и покрыт тестами. Второй разбор на PowerShell
 # разошёлся бы с первым молча — расхождение всплыло бы через сутки не
 # сработавшим заданием.
 function Get-ScheduleDueMap($Requests) {

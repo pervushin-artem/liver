@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { posix, resolve } from "node:path";
 
-import { defaultRunDir } from "../../codex-bridge/posix-lease.mjs";
+import { defaultRunDir } from "./posix-lease.mjs";
 import { securePrivateDir } from "../private-dirs.mjs";
 
 // sun_path: 104 байта на macOS, 108 на Linux, вместе с завершающим нулём.

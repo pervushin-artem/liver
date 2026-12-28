@@ -1,7 +1,7 @@
 // Расчёт «каким заданиям пора сработать» для панели.
 //
 // Существует ради одного: НЕ писать второй разбор cron-выражений. Рабочий разбор
-// уже есть в codex-bridge/cron-schedule.mjs, он покрыт тестами и используется
+// уже есть в console-core/cron-schedule.mjs, он покрыт тестами и используется
 // мостом Codex. Вторая реализация на PowerShell неминуемо разошлась бы с первой,
 // причём молча — расхождение проявилось бы через сутки не сработавшим заданием.
 //
@@ -21,7 +21,7 @@
 import { readFileSync } from "node:fs";
 
 // Сам расчёт — общий со службой Linux и macOS (console-core/durable-schedule.mjs), а разбор
-// cron под ним — codex-bridge/cron-schedule.mjs.
+// cron под ним — console-core/cron-schedule.mjs.
 import { dueVerdicts } from "../console-core/durable-schedule.mjs";
 
 function readStdin() {

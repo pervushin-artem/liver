@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
 import { createModelGateway, newGatewayKey } from "../console-core/model-gateway/index.mjs";
 import { startFakeLlama } from "./fixtures/fake-llama.mjs";

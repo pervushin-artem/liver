@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке

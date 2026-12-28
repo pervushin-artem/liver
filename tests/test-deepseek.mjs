@@ -28,7 +28,7 @@ import { configFile, controlRequest, deepseekConfig, issueAgentKey, modelServerS
 import { runDaemon } from "../console-core/model-server/daemon.mjs";
 import { gatewayAgentModel } from "../console-core/provision.mjs";
 import { localAppServerArgs, readLocalGateway } from "../codex-bridge/local-model.mjs";
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startFakeDeepseek } from "./fixtures/fake-deepseek.mjs";

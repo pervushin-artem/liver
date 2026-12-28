@@ -16,7 +16,7 @@ import { createModelGateway, newGatewayKey, RESPONSES_PATH, TURN_CLASS_PATH } fr
 import { IMAGE_NOTE, PLAIN_FINAL_NOTE, createSseRewriter, prepareRequest, transformEvent, unwrapFinal, wrapFinal } from "../console-core/model-gateway/transform.mjs";
 import { createQueue } from "../console-core/model-gateway/queue.mjs";
 import { MODEL_PATH, startFakeLlama } from "./fixtures/fake-llama.mjs";
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
 
 const SCHEMA = { type: "json_schema", name: "codex_output_schema", strict: true, schema: { type: "object", properties: { message: { type: "string" }, format: { type: "string" }, files: { type: "array", items: { type: "string" } } }, required: ["message", "format", "files"], additionalProperties: false } };

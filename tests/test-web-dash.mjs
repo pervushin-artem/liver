@@ -14,7 +14,7 @@ import { AGENT_STATES } from "../console-core/index.mjs";
 import { engineTableForPage } from "../console-core/engines.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { computeNext, scheduleFromInput, validateSchedule } from "../console-core/timers.mjs";
-import { nextRun, zonedParts } from "../codex-bridge/cron-schedule.mjs";
+import { nextRun, zonedParts } from "../console-core/cron-schedule.mjs";
 import { pageScripts } from "./helpers/page-scripts.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");

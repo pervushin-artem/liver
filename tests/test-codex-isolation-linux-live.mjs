@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
 
-import { bundledCodexPath } from "../codex-bridge/codex-binary.mjs";
+import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID, verifyIsolation } from "../codex-bridge/sandbox-profile.mjs";
 
 const skip = process.platform !== "linux" ? "только Linux"

@@ -15,13 +15,20 @@ import { homedir } from "node:os";
 import { readReach } from "./guard.mjs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { PROJECT_READONLY_DIRS } from "../codex-bridge/sandbox-profile.mjs";
 import { engineOf, isEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
 import { idIssue } from "./id-rules.mjs";
 import { agentRoots, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf, stateDirOrProblem } from "./paths.mjs";
 import { claudeDenyPath, isPathWithin, pathKey } from "./platform/paths.mjs";
+
+/**
+ * Папки в корне проекта и данных, из которых Claude, Codex или git берут команды и
+ * настройки. Агенту Codex они только для чтения. Сам Codex закрывает .git, .codex и
+ * .agents, лишь если папка уже есть: новую вместе с хуком создавала одна команда
+ * (исполнением, 0.166). Тот же список — в panel/agent-config.ps1.
+ */
+export const PROJECT_READONLY_DIRS = [".git", ".claude", ".codex", ".agents"];
 
 /** Настоящий путь; несуществующий хвост — как есть. Не узнать — null. */
 export function realPathOf(path) {

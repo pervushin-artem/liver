@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ScheduleStore } from "../codex-bridge/schedule-store.mjs";
+import { ScheduleStore } from "../console-core/schedule-store.mjs";
 
 let failed = 0;
 let passed = 0;

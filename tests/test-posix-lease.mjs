@@ -1,4 +1,4 @@
-// Единственность процесса на Linux/macOS (codex-bridge/posix-lease.mjs) —
+// Единственность процесса на Linux/macOS (console-core/platform/posix-lease.mjs) —
 // исполнением, настоящими процессами и сокетами. На Windows сокетов-файлов у Node
 // нет, там своя проверка: test-bridge-instance-lease.mjs. Запускает CI на Ubuntu.
 import { test } from "node:test";
@@ -9,11 +9,11 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { acquirePosixLease, probeSocket } from "../codex-bridge/posix-lease.mjs";
+import { acquirePosixLease, probeSocket } from "../console-core/platform/posix-lease.mjs";
 
 const skip = process.platform === "win32" && "Unix-сокеты есть только на Linux/macOS";
 const DIGEST = "0123456789abcdef";
-const MODULE = new URL("../codex-bridge/posix-lease.mjs", import.meta.url).href;
+const MODULE = new URL("../console-core/platform/posix-lease.mjs", import.meta.url).href;
 
 function tempRun() {
   const dir = mkdtempSync(join(tmpdir(), "lease-"));
