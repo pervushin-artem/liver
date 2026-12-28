@@ -48,7 +48,32 @@
       "version": "12.8.1",
       "minCc": 6.1
     },
-    "targets": {}
+    "targets": {
+      "linux-x64": {
+        "cuda": [
+          "whisper-1.9.6-linux-x64-cuda.tar.gz",
+          "0e08c757197542a05da4333b8e3c6f40802170db9a50b833e766d854683bef45",
+          696308092
+        ],
+        "vulkan": [
+          "whisper-1.9.6-linux-x64-vulkan.tar.gz",
+          "84c699950d23fd731dd648f8df0b8adf068d8e2409053fb5b77e2e62f1aa2fe4",
+          22317013
+        ]
+      },
+      "win32-x64": {
+        "cuda": [
+          "whisper-1.9.6-win32-x64-cuda.zip",
+          "342eb2669549459a1b55ed8a4f6107319602457fc558763fb816b8dd969cdd96",
+          660492148
+        ],
+        "vulkan": [
+          "whisper-1.9.6-win32-x64-vulkan.zip",
+          "0aabc29f02ef9ced660f287095907d2bbb4a6021561e6b09f18bdbf419c1cf69",
+          18048674
+        ]
+      }
+    }
   },
   "model": {
     "name": "small-q5_1",
