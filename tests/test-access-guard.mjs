@@ -35,6 +35,8 @@ function sandbox() {
     AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"),
     AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"),
     USERPROFILE: root,
+    // Тревога владельцу идёт на поддельный Bot API (env.AGENT_CONSOLE_TELEGRAM_API): подмена — только в тестах.
+    AGENT_CONSOLE_TEST: "1",
   };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   return { root, env, cleanup: () => rmSync(root, { recursive: true, force: true }) };
@@ -223,6 +225,29 @@ test("что считается расширением, а что сужение
       assert.equal(accessStatus("claude", "x", { env }).state, expected, name);
     }
   } finally { cleanup(); }
+});
+
+test("тревога владельцу: адрес Bot API подменяется только в тестах и на петле", async () => {
+  const { env, cleanup } = sandbox();
+  const tg = await fakeTelegram();
+  try {
+    enroll(env);
+    writeAccess(env, "a", { dmPolicy: "allowlist", allowFrom: [OWNER], groups: {} });
+    approve(env, "a");
+    const widen = () => writeAccess(env, "a", { dmPolicy: "allowlist", allowFrom: [OWNER, STRANGER], groups: {} });
+    // Не тест — подмена не действует: токен не уходит на подставленный адрес.
+    for (const bad of [{ AGENT_CONSOLE_TEST: "", AGENT_CONSOLE_TELEGRAM_API: tg.url }, { AGENT_CONSOLE_TELEGRAM_API: tg.url.replace("127.0.0.1", "example.invalid") }]) {
+      widen();
+      const decision = await enforceAtLaunch("claude", "a", { env: { ...env, ...bad }, fetchImpl: (...args) => globalThis.fetch(...args) });
+      assert.equal(decision.start, true);
+      assert.deepEqual(readAccessFile(env, "a").allowFrom, [OWNER], "откат — и без тревоги");
+    }
+    assert.equal(tg.sent.length, 0, "ничего не ушло на подменный адрес");
+    // Негатив-контроль: в тесте и на петле — уходит.
+    widen();
+    await enforceAtLaunch("claude", "a", { env: { ...env, AGENT_CONSOLE_TELEGRAM_API: tg.url } });
+    assert.equal(tg.sent.length, 1);
+  } finally { tg.close(); cleanup(); }
 });
 
 test("запуск: расширение в обход панели откатывается, откладывается и уходит владельцу", async () => {

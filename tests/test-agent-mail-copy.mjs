@@ -22,7 +22,7 @@ async function sandbox(run) {
   const dir = mkdtempSync(join(tmpdir(), "ac-mail-copy-"));
   const env = {
     ...process.env, AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"),
-    LIVER_DATA_DIR: join(dir, "data"), USERPROFILE: dir, HOME: dir, AGENT_CONSOLE_TELEGRAM_API: "https://api.test",
+    LIVER_DATA_DIR: join(dir, "data"), USERPROFILE: dir, HOME: dir, AGENT_CONSOLE_TEST: "1", AGENT_CONSOLE_TELEGRAM_API: "http://127.0.0.1:9",
   };
   const access = (path, allowFrom) => { mkdirSync(path, { recursive: true }); writeFileSync(join(path, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom, groups: {} })); };
   try {
@@ -47,7 +47,7 @@ async function sandbox(run) {
 test("владелец видит сообщение дословно в чатах обоих агентов, без звука, и оно в архиве чата", () => sandbox(async ({ dir, env, calls, fetchImpl, tokenOf }) => {
   const result = await sendAgentMessageShown({ to: "artist", text: "Нарисуй суп" }, { env, caller, fetchImpl, tokenOf });
   assert.deepEqual(result.hidden, []);
-  const by = (id) => calls.find((c) => c.url === `https://api.test/bot${TOKENS[id]}/sendMessage`);
+  const by = (id) => calls.find((c) => c.url === `http://127.0.0.1:9/bot${TOKENS[id]}/sendMessage`);
   assert.deepEqual([by("artist").chat_id, by("artist").text, by("artist").disable_notification], ["42", "📩 Сообщение от агента «Повар»\n\nНарисуй суп", true]);
   assert.equal(by("cook").text, "📤 Сообщение агенту «Художник»\n\nНарисуй суп");
   assert.match(readFileSync(join(dir, "channels", "cook", "chat-log", "42.jsonl"), "utf8"), /Нарисуй суп/);
@@ -55,6 +55,16 @@ test("владелец видит сообщение дословно в чат�
   assert.match(readFileSync(join(dir, "codex", "artist", "state", "chat-log", "42.jsonl"), "utf8"), /Нарисуй суп/);
   assert.doesNotMatch(mailResultText(result), /не вышло/);
 }));
+
+test("чужой адрес Bot API из окружения — копия не уходит никуда: подмена только в тестах и на петле", async () => {
+  for (const override of [{ AGENT_CONSOLE_TELEGRAM_API: "https://api.example" }, { AGENT_CONSOLE_TEST: "", AGENT_CONSOLE_TELEGRAM_API: "http://127.0.0.1:9" }]) {
+    await sandbox(async ({ env, calls, fetchImpl, tokenOf }) => {
+      const result = await sendAgentMessageShown({ to: "artist", text: "x" }, { env: { ...env, ...override }, caller, fetchImpl, tokenOf });
+      assert.equal(calls.length, 0, JSON.stringify(override));
+      assert.deepEqual(result.hidden.map((h) => h.agent).sort(), ["artist", "cook"], "обе копии не показаны");
+    });
+  }
+});
 
 test("длинное сообщение доходит целиком", () => sandbox(async ({ env, calls, fetchImpl, tokenOf }) => {
   const text = "я".repeat(3990) + "конец";

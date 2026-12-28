@@ -44,7 +44,7 @@ import { TextError, messageOf as messageOfText, panelTranslator, translator } fr
 import { agentStateDir, codexAgentStateDir, codexChannelsRoot, configPath, consoleHome, secretaryRoot, securityDir } from "./paths.mjs";
 import { base32Decode, generateSecret, matchTotp, otpauthUri } from "./totp.mjs";
 import { serviceText } from "./service-text.mjs";
-import { createTelegramApi, ownerMessageApiBase } from "./telegram-api.mjs";
+import { apiBaseFromEnv, createTelegramApi } from "./telegram-api.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const MAX_FAILURES = 5;
@@ -877,7 +877,8 @@ export async function alertOwner(env, kind, id, message, { token = "", dir = "",
   const botToken = token || kindOf(kind).tokenFrom(sourcePath(kind, id, env, dir), env);
   if (!botToken) return { sent: false, reason: t("guard.alert.no_token") };
   try {
-    const tg = createTelegramApi(botToken, { base: ownerMessageApiBase(env), fetchImpl });
+    // Подмена адреса — только в тестах и на петле: иначе отказ (уходит в причину ниже).
+    const tg = createTelegramApi(botToken, { base: apiBaseFromEnv(env), fetchImpl });
     const response = await tg.request("sendMessage", { chat_id: owner, text: serviceText(message, panelTranslator(env)) }, { timeoutMs: 10_000 });
     return response.ok ? { sent: true } : { sent: false, reason: t("guard.alert.http", { status: response.status }) };
   } catch (error) {

@@ -17,7 +17,7 @@ import { readBotToken } from "./envfile.mjs";
 import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard.mjs";
 import { messageOf, panelTranslator } from "./i18n.mjs";
 import { stateDirOf } from "./paths.mjs";
-import { createTelegramApi, ownerMessageApiBase } from "./telegram-api.mjs";
+import { apiBaseFromEnv, createTelegramApi } from "./telegram-api.mjs";
 import { resolveAgent } from "./timers.mjs";
 
 const TELEGRAM_TEXT = 4096;
@@ -45,8 +45,10 @@ async function show(agent, text, { env, fetchImpl, tokenOf }) {
   const stateDir = stateDirOf(agent, env);
   const token = tokenOf ? tokenOf(agent) : engineOfAgent(agent).tokenStore === "codex-token" ? openCodexToken(stateDir, { env }) : readBotToken(stateDir);
   if (!token) throw new Error("no token");
+  // Подмена адреса — только в тестах и на петле; иначе отказ, а не токен на чужой сервер.
+  const base = apiBaseFromEnv(env);
   let tg;
-  try { tg = createTelegramApi(token, { base: ownerMessageApiBase(env), fetchImpl }); } catch { throw new Error("no token"); } // токен не того вида — как его нет
+  try { tg = createTelegramApi(token, { base, fetchImpl }); } catch { throw new Error("no token"); } // токен не того вида — как его нет
   // Тот же архив, что пишет движок: у Codex он в state — иначе копия не видна агенту в истории чата.
   const chatLog = createChatLog({ fileFor: (id) => chatLogFile(chatLogRoot(agent.engine, stateDir), id) });
   for (let at = 0; at < text.length; at += TELEGRAM_TEXT) {

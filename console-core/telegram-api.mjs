@@ -17,9 +17,9 @@ export const TELEGRAM_API = "https://api.telegram.org";
 const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 
 /**
- * Адрес API для роутера чатов и службы. Подменяется ТОЛЬКО в тестах: нужно и
- * AGENT_CONSOLE_TEST=1, и адрес на петле (127.0.0.1, ::1, localhost). Иначе одна переменная
- * окружения уводила бы токен бота на чужой сервер.
+ * Адрес API из окружения: роутер чатов, служба, тревога 2FA, копия письма агента. Подменяется
+ * ТОЛЬКО в тестах: нужно и AGENT_CONSOLE_TEST=1, и адрес на петле (127.0.0.1, ::1,
+ * localhost). Иначе одна переменная окружения уводила бы токен бота на чужой сервер.
  */
 export function apiBaseFromEnv(env = process.env) {
   const override = String(env.AGENT_CONSOLE_TELEGRAM_API ?? "").trim();
@@ -29,15 +29,6 @@ export function apiBaseFromEnv(env = process.env) {
   try { url = new URL(override); } catch { throw new Error("AGENT_CONSOLE_TELEGRAM_API — не адрес"); }
   if (url.protocol !== "http:" || !LOOPBACK.has(url.hostname)) throw new Error("подменный Bot API допустим только на петле (http://127.0.0.1:…)");
   return override.replace(/\/$/, "");
-}
-
-/**
- * Адрес API для сообщений владельцу от панели (тревога 2FA, копия письма агента): подмена
- * без условий, как было в этих модулях до общего клиента. Ужесточить до apiBaseFromEnv —
- * отдельным решением вместе с их тестами.
- */
-export function ownerMessageApiBase(env = process.env) {
-  return String(env.AGENT_CONSOLE_TELEGRAM_API || TELEGRAM_API).replace(/\/$/, "");
 }
 
 /** Токен Bot API настоящего вида (цифры:ключ). Роутер и панель отказывают в другом до запроса. */
@@ -89,7 +80,7 @@ function assertSnapshot(snapshot) {
 }
 
 /**
- * token — токен бота; base — адрес API (TELEGRAM_API, apiBaseFromEnv, ownerMessageApiBase);
+ * token — токен бота; base — адрес API (TELEGRAM_API или apiBaseFromEnv);
  * fetchImpl — по умолчанию globalThis.fetch в момент запроса (тесты подменяют его на ходу);
  * onResult(method, payload, result) — после успешного ответа; timeouts — сроки по видам
  * запросов (0 — без срока); retryDelaysMs — паузы повторов при обрыве сети (JSON-методы и

@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 
 import {
-  DEFAULT_TIMEOUTS, NO_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken, ownerMessageApiBase,
+  DEFAULT_TIMEOUTS, NO_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken,
 } from "../console-core/telegram-api.mjs";
 
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -187,14 +187,12 @@ test("токен: пустой или с символами адреса — о�
   assert.throws(() => assertBotToken("111:TEST"), /неверного вида/);
 });
 
-test("адрес из окружения: роутер и служба — только тест и петля; сообщения владельцу — как прежде", () => {
+test("адрес из окружения: у всех отправителей — только тест и петля", () => {
   assert.equal(apiBaseFromEnv({}), TELEGRAM_API);
   assert.equal(apiBaseFromEnv({ AGENT_CONSOLE_TEST: "1", AGENT_CONSOLE_TELEGRAM_API: "http://127.0.0.1:9/" }), "http://127.0.0.1:9");
   assert.throws(() => apiBaseFromEnv({ AGENT_CONSOLE_TELEGRAM_API: "http://127.0.0.1:9" }), /только в тестах/);
   assert.throws(() => apiBaseFromEnv({ AGENT_CONSOLE_TEST: "1", AGENT_CONSOLE_TELEGRAM_API: "https://evil.example" }), /на петле/);
   assert.throws(() => apiBaseFromEnv({ AGENT_CONSOLE_TEST: "1", AGENT_CONSOLE_TELEGRAM_API: "не адрес" }), /не адрес/);
-  assert.equal(ownerMessageApiBase({}), TELEGRAM_API);
-  assert.equal(ownerMessageApiBase({ AGENT_CONSOLE_TELEGRAM_API: "https://api.test/" }), "https://api.test");
 });
 
 test("настоящий HTTP: поддельный Bot API на петле — запрос, multipart и отказ доходят как надо", async () => {
