@@ -47,6 +47,7 @@ function bridge({ denied = new Set() } = {}) {
       t.calls.push(["start", id, params.input[0].text]);
       return { turn: { id } };
     } };
+    ${cut("/** Запрос к app-server. Его нет", "/**\n * app-server завершился сам")}
     // Общий режим: «сессию на чат» проверяет test-codex-per-chat.mjs.
     // Набор «уже шло в консоль» (bridge.mjs): завершение хода его чистит.
     const streamedItemsEver = new Set();

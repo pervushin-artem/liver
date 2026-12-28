@@ -437,9 +437,10 @@ test("мост: пока готовится шлюз, второе сообще�
   assert.match(submit, /if \(localPreparing\) return false;\s*localPreparing = true;/);
   assert.ok(submit.indexOf("localPreparing = true") < submit.indexOf("await ensureLocalBackend()"));
   assert.match(submit, /finally \{\s*localPreparing = false;/);
-  const ensure = src.slice(src.indexOf("async function ensureLocalBackend"), src.indexOf("function handleAppServerExit"));
+  const from = src.indexOf("async function ensureLocalBackend");
+  const ensure = src.slice(from, from + src.slice(from).search(/\r?\n\}\r?\n/)); // тело функции, где бы она ни стояла
   // «Сессия на чат»: под идущими ходами других чатов app-server не перезапускается — сообщение ждёт.
   assert.match(ensure, /if \(appServer && anyActiveTurn\(\)\) \{[\s\S]*?return null;/);
   assert.ok(ensure.indexOf("anyActiveTurn()") < ensure.indexOf("previous.stop()"), "проверка — до остановки прежнего app-server");
-  assert.match(ensure, /await initializeCodexThread\(slot\);\s*\} catch \(error\) \{[\s\S]*?appServer = null; local\.port = null;/);
+  assert.match(ensure, /await initializeCodexThread\(slot\);\s*client\.markReady\(\);\s*\} catch \(error\) \{[\s\S]*?appServer = null; local\.port = null;/);
 });
