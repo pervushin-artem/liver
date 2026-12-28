@@ -24,23 +24,28 @@ export function writeFileAtomic(path, text) {
   }
 }
 
-// На Windows переименование открытого чужим процессом файла изредка отказывает
-// (EPERM/EBUSY): антивирус или читатель держат его долю секунды.
-function renameRetrying(from, to) {
-  let lastError;
-  for (let attempt = 0; attempt < 10; attempt++) {
-    try {
-      renameSync(from, to);
-      return;
-    } catch (error) {
-      lastError = error;
-      if (!["EPERM", "EBUSY", "EACCES"].includes(error.code)) break;
-      // Синхронная пауза без холостого цикла: функция синхронная намеренно.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30 * (attempt + 1));
+// Файл, открытый чужим процессом, на Windows изредка не даётся долю секунды (EPERM/EBUSY/
+// EACCES): антивирус или читатель держат его. Такие сбои повторяются с растущей паузой, прочие —
+// сразу исключение. Повтор одинаков на всех системах: на Linux и macOS те же коды — нехватка
+// прав, и лишние доли секунды перед тем же исключением ничего не меняют.
+const TRANSIENT_CODES = ["EPERM", "EBUSY", "EACCES"];
+/** Сбой «файл сейчас занят» (повторить позже), а не «нет файла» или «испорчен». */
+export const isTransientFsError = (error) => TRANSIENT_CODES.includes(error?.code);
+function retryTransient(fn, { attempts, stepMs }) {
+  for (let attempt = 1; ; attempt++) {
+    try { return fn(); } catch (error) {
+      if (!isTransientFsError(error) || attempt >= attempts) throw error;
+      // Синхронная пауза без холостого цикла: функции синхронные намеренно.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stepMs * attempt);
     }
   }
-  throw lastError;
 }
+
+// Переименование — до 10 попыток (пауз в сумме ~1,4 с): без него запись не состоится вовсе.
+const renameRetrying = (from, to) => retryTransient(() => renameSync(from, to), { attempts: 10, stepMs: 30 });
+// Чтение файла состояния — коротко (пауз в сумме ~60 мс): его читают на горячем пути (роутер
+// перед каждой записью состояния чата), а не прочитанный файл и так не перезаписывается.
+const readTextRetrying = (path) => retryTransient(() => readFileSync(path, "utf8"), { attempts: 3, stepMs: 20 });
 
 /** Отказ создать файл-замок («wx») означает «занято», а не сбой. На Windows имя, которое
  *  другой процесс только что удалил, миг даёт EPERM/EBUSY/EACCES вместо EEXIST; на
@@ -61,7 +66,8 @@ export function stripBom(text) {
 //   readJsonOrDefault — нет, не читается или испорчен: fallback (отметки и пульсы, которые
 //                       только читаются). Прочитанное так и переписанное поверх стирает
 //                       испорченный файл молча: для такого — readJsonState;
-//   readJsonState     — файл состояния: испорченный откладывается в сторону, null.
+//   readJsonState     — файл состояния: испорченный откладывается в сторону, null; занятый
+//                       перечитывается коротко, потом исключение (не пустое поверх живого).
 
 /** JSON, без которого нельзя: нет файла, не читается или испорчен — исключение. */
 export function readJsonRequired(path) {
@@ -93,12 +99,13 @@ export function corruptAsidePath(path, now = new Date()) {
  * Файл состояния JSON. Нет файла — null. Испорчен (не JSON или не прошёл valid) — он
  * откладывается в сторону (corruptAsidePath), onCorrupt({ path, aside, error }) сообщает об
  * этом один раз (после переноса файла на месте нет), и возвращается null: начать с чистого.
- * Сбой чтения (занят, нет прав) и неудачный перенос — исключение: пустое состояние поверх
- * живого файла стёрло бы его при следующей записи. Файл не теряется ни в одном из случаев.
+ * Сбой чтения (занят, нет прав) повторяется коротко (readTextRetrying), не прошёл — исключение,
+ * как и неудачный перенос: пустое состояние поверх живого файла стёрло бы его при следующей
+ * записи. Тот, кто зовёт, при исключении запись пропускает. Файл не теряется ни в одном случае.
  */
 export function readJsonState(path, { onCorrupt = () => {}, valid = (value) => value !== null && typeof value === "object" && !Array.isArray(value), now = () => new Date() } = {}) {
   let text;
-  try { text = readFileSync(path, "utf8"); } catch (error) {
+  try { text = readTextRetrying(path); } catch (error) {
     if (error?.code === "ENOENT") return null;
     throw error;
   }

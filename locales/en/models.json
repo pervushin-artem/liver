@@ -10,6 +10,8 @@
   "models.server.error.control_failed": "The model server did not answer ({status}).",
   "models.server.error.bad_agent": "Invalid agent id.",
   "models.server.error.busy": "The model server is busy with another start — try again.",
+  "models.server.error.config_unreadable": "The model server settings can't be read right now ({code}) — another program (often an antivirus) is holding the file. The settings were not changed; try again in a minute.",
+  "models.server.error.agents_unreadable": "The model server's list of agent keys can't be read right now — another program (often an antivirus) is holding it. Nothing was changed; try again in a minute.",
   "models.install.error.running": "A local model is already being installed.",
   "models.install.error.not_running": "No installation is running.",
   "models.install.error.bad_request": "Invalid request.",

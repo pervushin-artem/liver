@@ -23,15 +23,15 @@
 // работает, если включено хоть одно: локальные модели или DeepSeek.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs";
 import http from "node:http";
-import { join, resolve as resolvePath } from "node:path";
+import { basename, join, resolve as resolvePath } from "node:path";
 import { execFile } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { costOf, deepseekKeyPath, isPlausibleDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog } from "../deepseek.mjs";
-import { readJsonOrDefault, stripBom, writeFileAtomic } from "../fsutil.mjs";
+import { isTransientFsError, readJsonOptional, readJsonOrDefault, readJsonState, stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { detectHardware, effectiveRam, listedDevice, pickDevice } from "../hardware.mjs";
 import { isValidId } from "../ids.mjs";
 import { RESPONSES_PATH, createModelGateway, gatewayKeyDigest, newGatewayKey } from "../model-gateway/index.mjs";
@@ -43,7 +43,7 @@ import { touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
   BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, cudaFallbackFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
-  enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
+  appendDaemonLog, enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
   newControlPipe, tokenFile, verifyEngine, PROBE_TIMEOUT_MS, engineLibraryEnv,
 } from "./index.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -82,7 +82,7 @@ function createLog(env) {
     try {
       if (++written % 200 === 0 && statSync(file).size > LOG_MAX_BYTES) { copyFileSync(file, `${file}.1`); truncateSync(file, 0); }
     } catch { /* файла ещё нет */ }
-    try { appendFileSync(file, `${new Date().toISOString()} ${JSON.stringify(event)}\n`, { mode: 0o600 }); } catch { /* журнал не важнее работы */ }
+    appendDaemonLog(env, event);
   };
 }
 
@@ -238,13 +238,31 @@ export async function runDaemon({
 
   // Отпечатки ключей агентов: id → { sha256, engine } (прежний вид — строка, это local).
   let agentDigests = {};
+  // agents.json пишется поверх (выдача и отзыв ключа): испорченный откладывается рядом, строка
+  // в журнал, начало с чистого; не читается — в памяти остаётся прежний список, файл не тронут,
+  // а выдача и отзыв ключа отказывают (agents_unreadable), пока файл снова не прочитается.
+  let agentsLoaded = false;
   const loadAgents = () => {
-    const raw = readJsonOrDefault(agentsFile(env), {})?.agents ?? {};
+    let data;
+    try {
+      data = readJsonState(agentsFile(env), { onCorrupt: ({ aside, error }) => log({ event: "agents_corrupt", aside: basename(aside), error: String(error?.message ?? error) }) });
+    } catch (error) {
+      if (agentsLoaded) log({ event: "read_failed", file: "agents", code: error?.code ?? "" });
+      agentsLoaded = false;
+      return;
+    }
+    agentsLoaded = true;
+    const raw = data?.agents && typeof data.agents === "object" ? data.agents : {};
     agentDigests = Object.fromEntries(Object.entries(raw)
       .map(([id, v]) => [id, typeof v === "string" ? { sha256: v, engine: "local" } : { sha256: String(v?.sha256 ?? ""), engine: String(v?.engine ?? "local") }])
       .filter(([id, v]) => isValidId(id) && /^[0-9a-f]{64}$/.test(v.sha256) && GATEWAY_ENGINES.includes(v.engine)));
   };
   const saveAgents = () => writeFileAtomic(agentsFile(env), JSON.stringify({ agents: agentDigests }));
+  /** Перед правкой списка: не прочитан — прочитать; не читается — отказ, а не пустое поверх. */
+  const agentsForEdit = () => {
+    if (!agentsLoaded) loadAgents();
+    if (!agentsLoaded) throw new ModelServerError("agents_unreadable");
+  };
   // Раздел deepseek настройки — как он сейчас на диске (перечитывается, когда файл сменился).
   // Согласия, предел дня и «включён» действуют сразу, без reload: панель, снявшая согласие или
   // опустившая предел, не должна ждать, пока до демона дойдёт команда. config.deepseek — то,
@@ -536,11 +554,12 @@ export async function runDaemon({
     },
     onPort: (port) => { gateway?.setUpstream(`http://127.0.0.1:${port}`); },
     onPids: (pids) => {
+      // engine.json — только номера процессов этого демона и путь его движка: всё это есть в
+      // памяти, файл пишется целиком без чтения. Прочитать старый было бы лишним (сторонних полей
+      // в нём нет), а испорченный или занятый — повод потерять номера, а не сохранить их.
       // Сбой записи (антивирус, диск полон) не должен ронять демона вместе с моделью.
-      try {
-        const current = readJsonOrDefault(engineFile(env), {});
-        writeFileAtomic(engineFile(env), JSON.stringify({ ...current, ...pids }));
-      } catch (error) { log({ event: "write_failed", file: "engine", code: error?.code ?? "" }); }
+      try { writeFileAtomic(engineFile(env), JSON.stringify({ server: engineInfo?.serverPath ?? null, guard: pids.guard ?? null, engine: pids.engine ?? null })); }
+      catch (error) { log({ event: "write_failed", file: "engine", code: error?.code ?? "" }); }
     },
     ...engineOptions,
   });
@@ -637,6 +656,7 @@ export async function runDaemon({
         if (!fresh?.enabled || !cloud) throw new ModelServerError("deepseek_disabled");
         if (!Object.hasOwn(fresh.consents ?? {}, body.agent)) throw new ModelServerError("deepseek_consent");
       }
+      agentsForEdit();
       const key = newGatewayKey();
       agentDigests[body.agent] = { sha256: gatewayKeyDigest(key), engine: engineId };
       saveAgents();
@@ -658,6 +678,7 @@ export async function runDaemon({
     },
     "revoke-key": async (body) => {
       if (!isValidId(body?.agent)) throw new ModelServerError("bad_agent");
+      agentsForEdit();
       const had = Object.hasOwn(agentDigests, body.agent);
       delete agentDigests[body.agent];
       saveAgents();
@@ -708,7 +729,12 @@ export async function runDaemon({
 
   // --- пульс и выход -----------------------------------------------------------------------
   const writeState = () => {
-    const current = readJsonOrDefault(stateFile(env), null);
+    let current;
+    // Занятый на миг файл (антивирус) — не «место занял другой»: пропустить этот пульс.
+    try { current = readJsonOptional(stateFile(env)); } catch (error) {
+      if (isTransientFsError(error)) { log({ event: "read_failed", file: "state", code: error.code }); return true; }
+      current = null;
+    }
     if (!current || current.pid !== process.pid) return false;   // место занял другой
     try { writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, ...(pipeName ? { controlPipe: pipeName } : { controlPort }), gatewayPort, deepseekPort: cloudPort, status: status() })); }
     catch (error) { log({ event: "write_failed", file: "state", code: error?.code ?? "" }); touchBeat(stateFile(env)); }

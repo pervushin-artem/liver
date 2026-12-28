@@ -125,7 +125,9 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   // Проверки подменяют драйвер управления компьютером (настоящий двигал бы мышь).
   const computerTestEnv = env.AGENT_CONSOLE_TEST === "1" && Array.isArray(spec.computerDriver) ? { CHAT_COMPUTER_DRIVER: JSON.stringify(spec.computerDriver), AGENT_CONSOLE_TEST: "1" } : {};
   const chatRouting = { ...normalizeChatRouting(spec.chatRouting), ...(env.AGENT_CONSOLE_TEST === "1" ? spec.chatRoutingTest ?? {} : {}) };
-  const store = createChatStore({ stateDir, consoleHome, agentId });
+  // Журнал заводится ниже (ему нужен каталог роутера): строка о файле состояния чата
+  // приходит только с первой записью состояния, когда журнал уже есть.
+  const store = createChatStore({ stateDir, consoleHome, agentId, onProblem: (text) => log.error(text) });
   const logFile = join(store.routerDir, "router.log");
   // Непредвиденный console.error (из библиотек) — сбой; свои события роутер пишет с уровнем:
   // «сессия поднята» и «засыпает» — info, а не error (docs/ЧАТЫ.md, «Где что лежит»).

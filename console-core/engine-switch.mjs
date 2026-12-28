@@ -41,6 +41,7 @@ import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-s
 import { ownerChatOf } from "./agent-mail-copy.mjs";
 import { gatewayAgentModel } from "./provision.mjs";
 import { forgetDeepseekAgent, recordDeepseekConsent } from "./deepseek.mjs";
+import { readConfigForWrite } from "./model-server/index.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 /** Вид агента в 2FA и в командах панели (таблица движков, engines.mjs). */
@@ -179,6 +180,9 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
   const approved = enrolled ? getApproval(env, guardKindOf(before.engine), id) : null;
   const wasApproved = Boolean(approved?.valid) && canonical(approved.projection) === canonical(readProjection(guardKindOf(before.engine), id, { env }).projection);
   const schedules = ownSchedules(before.engine, from, now);
+  // Согласие DeepSeek пишется в настройку сервера моделей уже после переноса: занятая настройка
+  // отказывает здесь, пока ничего не сдвинуто, а не посреди (перенос был бы, согласия — нет).
+  readConfigForWrite(env);
 
   // Токен в формате Codex пишется первым, ещё на старом месте: шифрование — единственный шаг,
   // который может не удаться, и тогда не сдвинуто ничего.

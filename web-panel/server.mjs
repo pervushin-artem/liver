@@ -1495,9 +1495,11 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ["DELETE", /^\/api\/agents\/([a-z0-9-]+)$/, async (_, [id], session) => {
       const { agent, stateDir } = findAgent(id);
       if (pluginAlive(stateDir, agent.engine)) throw new HttpError(409, tr("server.agent_online"));
+      // Согласие DeepSeek снимается до удаления из реестра: не снялось (настройка занята) — отказ,
+      // и агент на месте; наоборот осталось бы согласие на id, который получит новый агент.
+      if (forgetDeepseekAgent(id, { env })) await deepseekRevoke();
       forgetReach(id, env);
       saveConfig(removeAgent(loadOrEmpty(), id), path);
-      if (forgetDeepseekAgent(id, { env })) await deepseekRevoke();
       return state(session);
     }],
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/prompt$/, (_, [id]) => {

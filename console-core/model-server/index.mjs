@@ -10,13 +10,13 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ENGINES, ENGINE_TABLE } from "../engines.mjs";
-import { readJsonOrDefault, writeFileAtomic } from "../fsutil.mjs";
+import { readJsonOrDefault, readJsonState, writeFileAtomic } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
@@ -144,6 +144,27 @@ export function readConfig(env = process.env) {
   if (config.enabled && (!config.engine || !config.model || !config.template)) return { ...config, enabled: false, error: "config" };
   if (!config.modelId && config.model) config.modelId = config.model.replace(/\.gguf$/i, "").toLowerCase();
   return config;
+}
+
+/** Строка журнала демона (daemon.log): время и событие JSON. Сбой записи журнала работе не мешает. */
+export function appendDaemonLog(env, event) {
+  try { appendFileSync(logFile(env), `${new Date().toISOString()} ${JSON.stringify(event)}\n`, { mode: 0o600 }); } catch { /* журнал не важнее работы */ }
+}
+
+/**
+ * Настройка как есть — для правки и записи поверх (model-install.mjs, deepseek.mjs); null — файла
+ * нет. Испорченная откладывается рядом (config.json.corrupt-<время>), об этом строка в журнале
+ * демона (daemon.log), и правка начинается с чистого. Не читается (занята дольше короткого
+ * повтора) — ModelServerError config_unreadable: записи не будет, файл цел, владелец видит причину.
+ */
+export function readConfigForWrite(env = process.env) {
+  try {
+    return readJsonState(configFile(env), {
+      onCorrupt: ({ aside, error }) => appendDaemonLog(env, { event: "config_corrupt", aside: basename(aside), error: String(error?.message ?? error) }),
+    });
+  } catch (error) {
+    throw new ModelServerError("config_unreadable", { code: String(error?.code ?? error?.message ?? error) });
+  }
 }
 
 /** Поля внешней модели (modelPath и что о ней записано при выборе); нет пути — все null. */

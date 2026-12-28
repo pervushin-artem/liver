@@ -16,13 +16,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { dpapiProtect, dpapiUnprotect, dpapiUnprotectAsync } from "./codex-token.mjs";
-import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
 import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 import { MIN_KEY_LENGTH } from "./model-gateway/index.mjs";
-import { CONSENT_VERSION, configFile, deepseekConfig, readConfig } from "./model-server/index.mjs";
+import { CONSENT_VERSION, configFile, deepseekConfig, readConfig, readConfigForWrite } from "./model-server/index.mjs";
 
 export const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "deepseek.json");
 /** Версия текста согласия (живёт в model-server/index.mjs: по ней разбирается настройка). */
@@ -31,7 +31,7 @@ export { CONSENT_VERSION };
 let cached = null;
 /** Каталог моделей и цен DeepSeek (выходит с панелью; дата и ссылки — в самом файле). */
 export function readDeepseekCatalog() {
-  cached ??= JSON.parse(stripBom(readFileSync(CATALOG_FILE, "utf8")));
+  cached ??= readJsonRequired(CATALOG_FILE);
   return cached;
 }
 
@@ -142,15 +142,10 @@ export function removeDeepseekKey({ env = process.env, platform = process.platfo
 // него (consents) — демон без неё не выдаёт ему ключ шлюза. Запасным движком DeepSeek не
 // становится никогда: такого пути в коде нет.
 
-function rawConfig(env) {
-  try {
-    const raw = JSON.parse(stripBom(readFileSync(configFile(env), "utf8")));
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  } catch { return {}; }
-}
-
+// Раздел пишется поверх всей настройки: читает её readConfigForWrite (испорченная отложена рядом,
+// занятая — исключение и записи нет), иначе выбор модели и движка молча стёрлись бы.
 function writeSection(env, change) {
-  const raw = rawConfig(env);
+  const raw = readConfigForWrite(env) ?? {};
   const current = raw.deepseek && typeof raw.deepseek === "object" && !Array.isArray(raw.deepseek) ? raw.deepseek : {};
   const next = { ...raw, deepseek: change(current) };
   mkdirSync(dirname(configFile(env)), { recursive: true });

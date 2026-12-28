@@ -44,7 +44,7 @@ import { cudaVariant, detectHardware, findProgram, GiB, memoryBudget, parseListD
 import { TextError } from "./i18n.mjs";
 import {
   BUILTIN_TEMPLATE, checkModel, configFile, controlRequest, ENGINE_MARKER, engineLibraryEnv, enginesRoot, ensureModelServer, EXTERNAL_FIELDS, externalState, fileStamp, modelCheckFile, modelServerStatus,
-  modelsRoot, readEngineMarker, readModelServer, stopModelServer, verifyEngine,
+  modelsRoot, readConfigForWrite, readEngineMarker, readModelServer, stopModelServer, verifyEngine,
 } from "./model-server/index.mjs";
 import { ownModelId, readGgufInfo, safeModelFile, SOURCE_NAMES } from "./model-import.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
@@ -451,7 +451,7 @@ export function installNeeds({ env = process.env, catalog = readCatalog(), rec =
  */
 export async function disableModelServer({ env = process.env, server = defaultServer } = {}) {
   const file = configFile(env);
-  const config = readJsonOrDefault(file, null);
+  const config = readConfigForWrite(env);
   const was = config?.enabled === true;
   if (was) writeFileAtomic(file, `${JSON.stringify({ ...config, enabled: false }, null, 2)}\n`);
   // DeepSeek живёт в том же демоне: при нём демон только выгружает движок (reload), а не уходит.
@@ -490,8 +490,7 @@ function checkSpace(needs, freeBytes) {
  */
 export function writeServerConfig(env, { engine, model, enable, acceleration = null }) {
   const file = configFile(env);
-  const raw = readJsonOrDefault(file, null);
-  const current = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const current = readConfigForWrite(env) ?? {};
   if (!enable && current.enabled === true) return false;
   const next = {
     ...current, enabled: enable === true, engine, model: model.file, modelId: model.id, modelSha256: model.sha256, template: model.template,
@@ -770,8 +769,7 @@ export async function useExternalModel({
     if (sha) {
       try { await checkModel({ ...fields, modelSha256: sha }, env, { hash: async () => sha }); } catch { /* сверит при запуске */ }
     }
-    const config = readJsonOrDefault(configFile(env), null);
-    const current = config && typeof config === "object" && !Array.isArray(config) ? config : {};
+    const current = readConfigForWrite(env) ?? {};
     // Без enable включённую настройку не трогаем: работающая модель молча не подменяется.
     if (!enable && current.enabled === true) return { external: true, source: found.source, name: label.name, catalogId: model?.id ?? null, configWritten: false };
     const next = { ...current, enabled: enable === true, engine: engineName, ...fields };
@@ -807,7 +805,7 @@ async function forgetExternalModel({ env, catalog, server }) {
   const config = readJsonOrDefault(configFile(env), null);
   if (!config?.modelPath) return;
   if (config.enabled === true) await disableModelServer({ env, server });
-  const fresh = readJsonOrDefault(configFile(env), null) ?? config;
+  const fresh = readConfigForWrite(env) ?? config;
   const next = { ...fresh, enabled: false };
   for (const field of [...EXTERNAL_FIELDS, "model", "modelId", "modelSha256", "template", "contextSize"]) delete next[field];
   writeFileAtomic(configFile(env), `${JSON.stringify(next, null, 2)}\n`);
@@ -938,7 +936,7 @@ export async function installAcceleration({
       platform, fetchImpl, signal, progress, probe, retries, retryDelayMs,
     });
     progress({ step: "config", done: 0, total: 1 });
-    const fresh = readJsonOrDefault(configFile(env), null) ?? config;
+    const fresh = readConfigForWrite(env) ?? config;
     const next = { ...fresh, engine: cudaDir, fallbackEngine: base };
     if (fresh.engine !== cudaDir) delete next.device; // устройство Vulkan для CUDA не годится
     writeFileAtomic(configFile(env), `${JSON.stringify(next, null, 2)}\n`);
@@ -962,9 +960,9 @@ export async function installAcceleration({
 async function removeAcceleration({ env, catalog, server }) {
   const root = enginesRoot(env);
   const file = configFile(env);
-  const config = readJsonOrDefault(file, null);
+  const config = readConfigForWrite(env);
   const inUse = accelerationOf(config, root);
-  if (config && typeof config === "object" && (inUse || "fallbackEngine" in config)) {
+  if (config && (inUse || "fallbackEngine" in config)) {
     const next = { ...config };
     if (inUse) {
       next.engine = inUse.base ?? engineDirName(catalog.engine.build, "vulkan");

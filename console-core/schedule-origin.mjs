@@ -15,9 +15,9 @@
 // Само задание в памяти Claude Code сработает без пометки: его текст панель не меняет.
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
-import { writeFileAtomic, stripBom } from "./fsutil.mjs";
+import { readJsonOrDefault, readJsonState, writeFileAtomic } from "./fsutil.mjs";
 import { foreignOrigin, hasForeign, provenanceLine, whoText } from "./foreign-log.mjs";
 import { translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
@@ -33,12 +33,11 @@ const KEEP_MS = 8 * 24 * 60 * 60_000;
 
 export const originFile = (stateDir) => join(stateDir, ORIGIN_FILE);
 
-/** [{ id, at, note }] — пометки вызовов; нет файла или он битый — пусто. */
+const entriesOf = (data) => (Array.isArray(data?.entries) ? data.entries.filter((e) => e && typeof e.id === "string" && typeof e.note === "string") : []);
+
+/** [{ id, at, note }] — пометки вызовов; нет файла, не читается или битый — пусто (только чтение). */
 export function readScheduleOrigins(stateDir) {
-  try {
-    const entries = JSON.parse(stripBom(readFileSync(originFile(stateDir), "utf8")))?.entries;
-    return Array.isArray(entries) ? entries.filter((e) => e && typeof e.id === "string" && typeof e.note === "string") : [];
-  } catch { return []; }
+  return entriesOf(readJsonOrDefault(originFile(stateDir), null));
 }
 
 /** id вызова → строка происхождения: так её берёт слияние копии расписания. */
@@ -46,9 +45,17 @@ export function scheduleOriginMap(stateDir) {
   return new Map(readScheduleOrigins(stateDir).map((e) => [e.id, e.note]));
 }
 
-export function recordScheduleOrigin(stateDir, { id, note, now = new Date() }) {
+/**
+ * Добавить пометку. Файл пишется поверх прочитанного, поэтому читает его readJsonState:
+ * испорченный отложен рядом (schedule-origin.json.corrupt-<время>), строка об этом — onProblem
+ * (у хука — stderr), и список начат с чистого; не читается — исключение, файл не тронут.
+ */
+export function recordScheduleOrigin(stateDir, { id, note, now = new Date(), onProblem = (text) => process.stderr.write(`${text}\n`) }) {
   const nowMs = now.getTime();
-  const kept = readScheduleOrigins(stateDir).filter((e) => e.id !== id && nowMs - Date.parse(e.at ?? "") < KEEP_MS);
+  const current = readJsonState(originFile(stateDir), {
+    onCorrupt: ({ aside, error }) => onProblem(`schedule-origin: ${ORIGIN_FILE} испорчен (${error.message}) — отложен в ${basename(aside)}, начат заново`),
+  });
+  const kept = entriesOf(current).filter((e) => e.id !== id && nowMs - Date.parse(e.at ?? "") < KEEP_MS);
   writeFileAtomic(originFile(stateDir), `${JSON.stringify({ version: 1, entries: [...kept, { id, at: now.toISOString(), note }].slice(-KEEP) }, null, 2)}\n`);
 }
 
@@ -65,7 +72,10 @@ export function preToolOutput(agentId, input, { env = process.env, now = new Dat
   const agent = resolveAgent(String(agentId ?? ""), env);
   const id = String(input?.tool_use_id ?? "");
   if (agent?.stateDir && id) {
-    try { recordScheduleOrigin(agent.stateDir, { id, note: provenanceLine(origin, "schedule"), now }); } catch { /* пометка копии — удобство, вызов идёт дальше */ }
+    // Пометка копии — удобство: не записалась (файл занят) — строка в stderr хука, вызов идёт дальше.
+    try { recordScheduleOrigin(agent.stateDir, { id, note: provenanceLine(origin, "schedule"), now }); } catch (error) {
+      process.stderr.write(`schedule-origin: пометка не записана (${error?.code ?? error?.message ?? error})\n`);
+    }
   }
   const t = translator("ru");
   const context = origin.foreignRecent?.length
