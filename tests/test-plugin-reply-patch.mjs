@@ -54,7 +54,7 @@ test("подпись: все якоря в установленном плаги
   const r = clean ? applyCaptionPatch(clean) : { state: "patched", text: src };
   assert.equal(r.state, "patched");
   // + по одному упоминанию в ветках видео и альбома, если плагин уже дополнен ими.
-  assert.equal((r.text.match(/captionFirst/g) ?? []).length, (src.includes("agent-console: video v") ? 5 : 4) + (src.includes("agent-console: album v") ? 1 : 0), "объявление, цикл текста, фото, документ");
+  assert.equal((r.text.match(/captionFirst/g) ?? []).length, (src.includes("agent-console: video v") ? 5 : 4) + (src.includes("agent-console: album v") ? 1 : 0) + (src.includes("agent-console: animation v") ? 1 : 0), "объявление, цикл текста, фото, документ");
   assert.equal(applyCaptionPatch(r.text).state, "already");
   assert.equal(applyCaptionPatch("const x = 1\n").state, "no-anchor", "чужой файл не трогается");
 });
