@@ -223,7 +223,9 @@ function scan() {
   let psStarts = 0;
   const shellOpens = new Map();
   for (const file of tracked()) {
-    const text = readFileSync(join(ROOT, file), "utf8").replace(/^\uFEFF/, "");
+    // Сам этот файл — примеры запусков и список исключений, не запуски.
+    if (file === "tests/test-no-windows.mjs") continue;
+    const text = readFileSync(join(ROOT, file), "utf8").replace(/^\uFEFF/, "").replaceAll("\r\n", "\n") /* копия с CRLF (Windows) — то же, что LF */;
     const ps = /\.psm?1$/.test(file);
     const lists = [];
     if (!ps) {
