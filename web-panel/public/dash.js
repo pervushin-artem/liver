@@ -178,6 +178,52 @@
     catch { date = `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`; }
     return tr("when.date", { date, time });
   }
+  /** «5 мин назад»: сколько прошло от iso до now (мс). Негодный момент — пусто. */
+  function agoText(iso, now) {
+    const ms = now - Date.parse(iso);
+    if (!Number.isFinite(ms)) return "";
+    const min = Math.round(ms / 60000);
+    if (min < 1) return tr("time.just_now");
+    if (min < 60) return tr("time.minutes_ago", { count: min });
+    const hours = Math.round(min / 60);
+    if (hours < 48) return tr("time.hours_ago", { count: hours });
+    const days = Math.round(hours / 24);
+    if (days < 60) return tr("time.days_ago", { count: days });
+    return tr("time.months_ago", { count: Math.round(days / 30) });
+  }
+  /** «Посчитано 5 мин назад» у подсчёта места на момент now. Негодный момент — пусто. */
+  function countedText(iso, now) {
+    const at = Date.parse(iso);
+    if (!Number.isFinite(at)) return "";
+    return now - at < 60_000 ? tr("disk.counted_now") : tr("disk.counted", { ago: agoText(iso, now) });
+  }
+  /**
+   * Часы для подписей «N мин назад»: страница отдаёт сюда update(now) каждой подписи, и
+   * она тикает на месте, без запроса к серверу и без перерисовки страницы. update возвращает
+   * false — подписи больше нет (узел ушёл со страницы), её забывают. Один таймер на всех и
+   * только пока есть подписи; в скрытой вкладке не тикает (tick при возврате — сразу).
+   */
+  function createLiveClock({ everyMs = 30_000, now = () => Date.now(), setTimer = (fn, ms) => setInterval(fn, ms), clearTimer = (id) => clearInterval(id), visible = () => true } = {}) {
+    const items = new Set();
+    let timer = null;
+    const stopIfIdle = () => { if (!items.size && timer !== null) { clearTimer(timer); timer = null; } };
+    function tick() {
+      if (!visible()) return;
+      const at = now();
+      for (const update of [...items]) if (update(at) === false) items.delete(update);
+      stopIfIdle();
+    }
+    return {
+      add(update) {
+        if (update(now()) === false) return;
+        items.add(update);
+        if (timer === null) timer = setTimer(tick, everyMs);
+      },
+      tick,
+      get size() { return items.size; },
+      get running() { return timer !== null; },
+    };
+  }
   /** Точный момент для подсказки. */
   function exactWhen(iso) {
     const d = new Date(iso ?? NaN);
@@ -810,6 +856,6 @@
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
-    relWhen, exactWhen, clockOf, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
+    relWhen, exactWhen, clockOf, agoText, countedText, createLiveClock, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

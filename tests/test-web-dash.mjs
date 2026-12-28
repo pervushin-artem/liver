@@ -1105,3 +1105,50 @@ test("страница: разметка — только через h(), ни �
   }
   assert.deepEqual(htmlSinks("if (old.outerHTML === next.outerHTML) return false;\n// el.innerHTML = x"), []);
 });
+
+// «Посчитано N мин назад» на странице «Место» тикает на месте: часы страницы обновляют подпись
+// без запроса к серверу, пока она на странице и вкладка открыта.
+test("«Посчитано N мин назад»: подпись тикает сама, без запроса; ушла со страницы — забыта", () => {
+  const start = Date.parse("2026-12-28T10:00:00Z");
+  const computedAt = new Date(start).toISOString();
+  const ru = translator("ru");
+  const counted = (min) => ru("disk.counted", { ago: ru("time.minutes_ago", { count: min }) });
+  assert.equal(dash.countedText(computedAt, start + 5_000), ru("disk.counted_now"));
+  assert.equal(dash.countedText(computedAt, start + 5 * 60_000), counted(5));
+  assert.equal(dash.countedText("не дата", start), "");
+  assert.equal(dash.agoText(computedAt, start + 3 * 3600_000), ru("time.hours_ago", { count: 3 }));
+
+  let clock = start;
+  let visible = true;
+  const timers = new Map();
+  let nextId = 1;
+  const live = dash.createLiveClock({
+    everyMs: 30_000, now: () => clock, visible: () => visible,
+    setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; },
+    clearTimer: (id) => timers.delete(id),
+  });
+  // Узел страницы — тем же путём, что liveText в app.js: есть на странице или нет.
+  const node = { isConnected: true, textContent: "" };
+  live.add((at) => { if (!node.isConnected) return false; node.textContent = dash.countedText(computedAt, at); return true; });
+  assert.equal(node.textContent, ru("disk.counted_now"), "текст — сразу");
+  assert.deepEqual([...timers.values()].map((x) => x.ms), [30_000], "один таймер, раз в 30 с — не реже раза в минуту");
+  const fire = () => [...timers.values()].forEach((x) => x.fn());
+  clock += 61_000; fire();
+  assert.equal(node.textContent, counted(1), "минута прошла — подпись сменилась без перерисовки");
+  visible = false;
+  clock += 120_000; fire();
+  assert.equal(node.textContent, counted(1), "скрытая вкладка не тикает");
+  visible = true;
+  live.tick();
+  assert.equal(node.textContent, counted(3), "вкладку открыли — сразу верно");
+  node.isConnected = false;
+  clock += 60_000; fire();
+  assert.equal(live.size, 0, "узел ушёл со страницы — забыт");
+  assert.equal(timers.size, 0, "подписей нет — таймер снят");
+  assert.equal(live.running, false);
+
+  const app = read("web-panel/public/app.js");
+  assert.match(app, /liveText\(h\("span", \{ class: "muted", "data-live": "disk-counted"[^\n]{0,200}?\(at\) => AgentDash\.countedText\(data\.computedAt, at\)\)/, "страница «Место» рисует подпись часами, а не строкой на момент отрисовки");
+  assert.match(app, /const liveClock = AgentDash\.createLiveClock\(\{ visible: \(\) => document\.visibilityState === "visible" \}\);/);
+  assert.match(app, /document\.addEventListener\("visibilitychange", \(\) => liveClock\.tick\(\)\);/);
+});

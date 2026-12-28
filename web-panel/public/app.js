@@ -392,17 +392,23 @@ function clock(iso) {
   const yesterday = new Date(today.getTime() - 86_400_000);
   return d.toDateString() === yesterday.toDateString() ? t("time.yesterday_at", { time }) : `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)} ${time}`;
 }
-function ago(iso) {
-  const ms = Date.now() - Date.parse(iso);
-  if (!Number.isFinite(ms)) return "";
-  const min = Math.round(ms / 60000);
-  if (min < 1) return t("time.just_now");
-  if (min < 60) return t("time.minutes_ago", { count: min });
-  const hours = Math.round(min / 60);
-  if (hours < 48) return t("time.hours_ago", { count: hours });
-  const days = Math.round(hours / 24);
-  if (days < 60) return t("time.days_ago", { count: days });
-  return t("time.months_ago", { count: Math.round(days / 30) });
+function ago(iso) { return AgentDash.agoText(iso, Date.now()); }
+
+// Подписи «N мин назад», которым не нужна перерисовка страницы, тикают на месте: раз в 30 с,
+// только в открытой вкладке, без запроса к серверу (AgentDash.createLiveClock).
+const liveClock = AgentDash.createLiveClock({ visible: () => document.visibilityState === "visible" });
+document.addEventListener("visibilitychange", () => liveClock.tick());
+/** Узел el с текстом render(now), который обновляется сам. Ушёл со страницы — забыт. */
+function liveText(el, render) {
+  let away = 0;
+  liveClock.add((at) => {
+    // До вставки узел не на странице: даём ему два тика, потом забываем.
+    if (el.isConnected) away = 0;
+    else if (++away > 2) return false;
+    el.textContent = render(at);
+    return true;
+  });
+  return el;
 }
 
 /**
@@ -3138,15 +3144,15 @@ async function viewDisk(refresh = false) {
     } catch (error) { toast(error.message, true); button.disabled = false; button.textContent = t("disk.refresh"); }
   } }, t("disk.refresh"));
   const counted = new Date(data.computedAt);
-  const countedText = !Number.isFinite(counted.getTime()) ? "" : Date.now() - counted.getTime() < 60_000 ? t("disk.counted_now") : t("disk.counted", { ago: ago(data.computedAt) });
+  const countedNow = AgentDash.countedText(data.computedAt, Date.now());
   const agents = rows.length
     ? h("div", { class: "table-scroll" }, h("table", { class: "disk-table" }, h("thead", {}, h("tr", {}, [t("disk.col.agent"), t("disk.col.project"), t("disk.col.files"), t("disk.col.transcripts"), t("disk.col.total")].map((x, i) => h("th", { class: i > 1 ? "num" : null }, x)))),
       h("tbody", {}, rows)))
     : h("div", { "data-empty": "agents" }, h("p", { class: "muted" }, t("disk.no_agents")),
       h("div", { class: "actions" }, h("a", { class: "btn primary", href: "#/new-agent?fresh=1" }, t("nav.new_agent"))));
   return [h("div", { class: "page-head" }, h("h1", {}, t("disk.title")), button),
-    h("p", { class: "lead" }, t("disk.lead", { total: bytesText(total) }), countedText ? " " : null,
-      countedText ? h("span", { class: "muted", title: counted.toLocaleString(uiLocale()) }, countedText) : null),
+    h("p", { class: "lead" }, t("disk.lead", { total: bytesText(total) }), countedNow ? " " : null,
+      countedNow ? liveText(h("span", { class: "muted", "data-live": "disk-counted", title: counted.toLocaleString(uiLocale()) }), (at) => AgentDash.countedText(data.computedAt, at)) : null),
     ...[layoutCard(layout)].filter(Boolean),
     h("div", { class: "card" }, h("h2", {}, t("disk.agents")), agents,
       rows.length ? techDetails(data.agents.map((a) => [a.purpose || a.name, a.name]), t("disk.ids"), "disk:ids") : null),
