@@ -232,6 +232,16 @@ test("ffmpeg в установочном файле: закреплённые с
   assert.match(read("codex-bridge/voice-transcriber.mjs"), /ffmpeg = "ffmpeg" \} = \{\}\) \{/);
 }));
 
+test("проверка установщика обновляет кодом прошлой версии — отдельным процессом на её файлах", () => {
+  // Модуль, загруженный из новой версии, после отката на прошлую метку подтягивал бы свои новые
+  // файлы (выпуск 1.3001 упал на runtime-parts.mjs) — а у человека обновляет код прошлой версии.
+  const check = readFileSync(new URL("../tools/check-package.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const block = check.slice(check.indexOf('git("checkout", "-q", "-B", "main", previous);'), check.indexOf("finally {", check.indexOf('git("checkout", "-q", "-B", "main", previous);')));
+  assert.match(block, /spawnSync\(process\.execPath, \["--input-type=module", "-e", script\]/);
+  assert.match(block, /m\.applyUpdate\(/);
+  assert.doesNotMatch(block, /await applyUpdate\(/, "не модулем новой версии");
+});
+
 test("Linux: всё для работы ставит сам пакет — управление компьютером и распаковка частей обновления — в Depends", () => {
   const control = read("install/package/linux/control");
   const depends = /^Depends: (.+)$/m.exec(control)[1].split(/,\s*/);

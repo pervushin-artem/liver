@@ -150,17 +150,29 @@ assert.ok(ready && pluginInstalled(), "Claude не подготовлен");
 // установки). Потом возвращаем код, с которым она поставлена: дальше — проверка удаления.
 const orig = git("rev-parse", "HEAD");
 const tags = git("tag", "--list", "v*").split(/\r?\n/).filter(Boolean);
-const { applyUpdate, compareVersions, currentVersion } = await load("console-core/update.mjs");
+const { compareVersions, currentVersion } = await load("console-core/update.mjs");
 tags.sort((a, b) => compareVersions(b, a));
 if (tags.length >= 2) {
   const [latest, previous] = tags;
   git("checkout", "-q", "-B", "main", previous);
   try {
-    const info = await checkForUpdate({ root: app, fetch: false });
-    assert.equal(info.available, true, `с ${previous} не видно ${latest}`);
-    assert.equal(info.tag, latest);
-    const result = await applyUpdate(latest, { root: app, env: { ...process.env, AGENT_CONSOLE_HOME: join(data, "panel") } });
-    assert.equal(currentVersion(app), latest.slice(1), `обновилось не до ${latest}: ${JSON.stringify(result)}`);
+    // Обновляет код прошлой версии — как у человека: кнопка поставленной панели зовёт её
+    // собственный update.mjs. Поэтому отдельным процессом Node на файлах прошлой метки, а не
+    // модулем, загруженным выше из новой версии: тот подтягивал бы свои новые файлы, которых в
+    // прошлой метке нет (так выпуск 1.3001 упал на runtime-parts.mjs).
+    const updateUrl = pathToFileURL(join(app, "console-core", "update.mjs")).href;
+    const script = [
+      `const m = await import(${JSON.stringify(updateUrl)});`,
+      `const info = await m.checkForUpdate({ root: ${JSON.stringify(app)}, fetch: false });`,
+      `if (!info.available || info.tag !== ${JSON.stringify(latest)}) { console.error("нет обновления: " + JSON.stringify(info)); process.exit(2); }`,
+      `const result = await m.applyUpdate(${JSON.stringify(latest)}, { root: ${JSON.stringify(app)} });`,
+      `console.log("applied: " + JSON.stringify(result));`,
+    ].join("\n");
+    const updated = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      stdio: "inherit", windowsHide: true, env: { ...process.env, AGENT_CONSOLE_HOME: join(data, "panel") },
+    });
+    assert.equal(updated.status, 0, `обновление кодом ${previous} до ${latest} не прошло`);
+    assert.equal(currentVersion(app), latest.slice(1), `обновилось не до ${latest}`);
     assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "обновление оставило изменённые файлы");
     console.log(`update: ${previous} → ${latest}`);
   } finally { git("checkout", "-q", "-B", "main", orig); }
