@@ -1,16 +1,23 @@
 // Правила эталона кода (docs/ЭТАЛОН-КОДА.md), которые проверяются по исходникам:
 //   1. направления зависимостей между слоями — по импортам всех файлов JS;
 //   2. кодировки: PowerShell с не-ASCII — UTF-8 с BOM, файлы для Node — без BOM;
-//   3. наборы PowerShell убирают временные папки через Remove-TestTempDir, а не молча.
+//   3. наборы PowerShell убирают временные папки через Remove-TestTempDir, а не молча;
+//   4–10. сканеры исходников: решения по системе — через console-core/platform/; PowerShell
+//      из Node — полным путём и с windowsPowerShellEnv(); один адрес Bot API; readJson и
+//      pidAlive — в одном месте; пустой catch — с причиной; решения — по коду состояния.
 //
 // Отступления, которые ещё не исправлены, записаны здесь же списком исключений, у каждого —
 // причина. Список только сокращается: запись, которая больше ничего не находит, — ошибка.
+// Где отступлений много, список — храповик: число находок на файл; выросло — ошибка,
+// уменьшилось — число поправить.
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+
+import { codeOnly } from "./helpers/js-source.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -252,4 +259,448 @@ test("сервер панели в тестах — на чистой машин
   assert.deepEqual(unclean.filter((f) => !PANEL_SERVER_NOT_CLEAN.has(f)), [], "новый тест с сервером панели — через tests/helpers/clean-machine.mjs");
   assert.deepEqual([...PANEL_SERVER_NOT_CLEAN.keys()].filter((f) => !unclean.includes(f)), [], "переведённый или удалённый тест — убрать из списка исключений");
   assert.ok(startsPanel('import { startServer } from "../web-panel/server.mjs";\nawait startServer({ env })') && !usesCleanMachine('import { x } from "../web-panel/server.mjs";'), "негатив-контроль");
+});
+
+// --- 4. сканеры исходников: общие помощники -----------------------------------------------
+
+/** Текст файла: без BOM, переводы строк — LF (копия с CRLF — то же самое). */
+const source = (file) => readFileSync(join(root, file), "utf8").replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+const lineAt = (text, index) => text.slice(0, index).split("\n").length;
+const isJs = (f) => /\.(mjs|js|cjs)$/.test(f);
+const isPs = (f) => /\.(ps1|psm1)$/i.test(f);
+// Чужой код, вложенный в репозиторий как есть: его правила — не наши.
+const FOREIGN = new Set(["web-panel/public/xterm.js"]);
+/** Код продукта: всё, кроме тестов и чужого. */
+const productFiles = (pick) => repoFiles((f) => pick(f) && !f.startsWith("tests/") && !FOREIGN.has(f));
+
+/** Текст PowerShell без комментариев (# и <# #>), номера строк прежние. */
+function powershellCode(text) {
+  return text.replace(/<#[\s\S]*?#>/g, (m) => m.replace(/[^\n]/g, " "))
+    .split("\n").map((line) => line.replace(/(^|\s)#.*$/, "$1")).join("\n");
+}
+
+/**
+ * Сверка с храповиком: found — Map(файл → число находок), allowed — то же из списка исключений.
+ * Возвращает два списка: что выросло или появилось (новое нарушение) и что устарело (находок
+ * стало меньше — число в списке уменьшить, ноль — запись убрать). Оба должны быть пусты.
+ */
+export function ratchet(found, allowed) {
+  const grew = [];
+  const stale = [];
+  for (const [file, n] of found) {
+    const was = allowed.get(file) ?? 0;
+    if (n > was) grew.push(`${file}: ${n} (разрешено ${was})`);
+  }
+  for (const [file, was] of allowed) {
+    const n = found.get(file) ?? 0;
+    if (n < was) stale.push(`${file}: ${n} вместо ${was} — уменьшить число в списке${n ? "" : " (убрать запись)"}`);
+  }
+  return { grew, stale };
+}
+
+test("храповик: рост и новый файл — нарушение, уменьшение — устаревшее исключение", () => {
+  const allowed = new Map([["a.mjs", 2], ["b.mjs", 1]]);
+  assert.deepEqual(ratchet(new Map([["a.mjs", 2], ["b.mjs", 1]]), allowed), { grew: [], stale: [] });
+  assert.equal(ratchet(new Map([["a.mjs", 3], ["b.mjs", 1]]), allowed).grew.length, 1, "выросло");
+  assert.equal(ratchet(new Map([["a.mjs", 2], ["b.mjs", 1], ["c.mjs", 1]]), allowed).grew.length, 1, "новый файл");
+  assert.equal(ratchet(new Map([["a.mjs", 1], ["b.mjs", 1]]), allowed).stale.length, 1, "уменьшилось — поправить список");
+  assert.match(ratchet(new Map([["a.mjs", 2]]), allowed).stale[0], /убрать запись/, "исправлено целиком");
+});
+
+// --- 5. решения по системе — через console-core/platform/ ------------------------------------
+
+// «Все системы»: решение по системе принимает функция из console-core/platform/, а не своё
+// сравнение с "win32", "darwin" или "linux" по коду. Считаются сравнения (===, !==, ==, !=,
+// case) с именем системы в коде продукта; значение по умолчанию `platform = process.platform`
+// решением не считается — это подача системы для проверок. Число на файл только уменьшается:
+// решение перенесли в platform/ — уменьшить число. Источник списка — аудит кода (P1, H).
+const PLATFORM_DECISIONS = new Map(Object.entries({
+  "claude-router/computer.mjs": 7,
+  "claude-router/pdf-electron.mjs": 1,
+  "codex-bridge/bridge-instance-lease.mjs": 2,
+  "codex-bridge/bridge.mjs": 2,
+  "codex-bridge/child-env.mjs": 1,
+  "codex-bridge/codex-binary.mjs": 1,
+  "codex-bridge/local-model.mjs": 2,
+  "codex-bridge/outbound-file-snapshot.mjs": 2,
+  "codex-bridge/sandbox-profile.mjs": 2,
+  "codex-bridge/state-safety.mjs": 1,
+  "codex-bridge/telegram-receipt-store.mjs": 1,
+  "codex-bridge/transcribe-voice.mjs": 1,
+  "codex-bridge/voice-transcriber.mjs": 2,
+  "console-core/accounts.mjs": 3,
+  "console-core/agent-place.mjs": 1,
+  "console-core/agent-session.mjs": 2,
+  "console-core/claude-setup.mjs": 1,
+  "console-core/codex-token.mjs": 6,
+  "console-core/deepseek.mjs": 5,
+  "console-core/engine-switch.mjs": 1,
+  "console-core/fsutil.mjs": 1,
+  "console-core/guard.mjs": 1,
+  "console-core/hardware.mjs": 13,
+  "console-core/isolation.mjs": 2,
+  "console-core/launcher.mjs": 1,
+  "console-core/model-import.mjs": 2,
+  "console-core/model-install.mjs": 8,
+  "console-core/model-server/daemon.mjs": 1,
+  "console-core/model-server/engine.mjs": 1,
+  "console-core/model-server/index.mjs": 1,
+  "console-core/panel-stop-mark.mjs": 2,
+  "console-core/paths.mjs": 2,
+  "console-core/plugin-reply-patch.mjs": 3,
+  "console-core/private-dirs.mjs": 1,
+  "console-core/runtime-parts.mjs": 6,
+  "console-core/supervisor.mjs": 1,
+  "console-core/update.mjs": 3,
+  "console-core/voice-runtime.mjs": 6,
+  "console-core/workspace-trust.mjs": 1,
+  "console-host/holder.mjs": 1,
+  "console-host/runtime.mjs": 3,
+  "desktop/main.mjs": 1,
+  "desktop/tray-menu.mjs": 1,
+  "install/autostart.mjs": 1,
+  "install/install-desktop.mjs": 11,
+  "install/install.mjs": 8,
+  "install/move-app-to-liver.mjs": 1,
+  "install/move-to-liver.mjs": 2,
+  "install/setup.mjs": 3,
+  "install/uninstall.mjs": 1,
+  "secretary-bridge/bridge.mjs": 1,
+  "secretary-bridge/compose.mjs": 1,
+  "tools/build-package.mjs": 2,
+  "tools/check-install.mjs": 1,
+  "tools/check-package.mjs": 3,
+  "tools/portable-tests.mjs": 2,
+  "web-panel/public/app.js": 4,
+  "web-panel/public/dash.js": 2,
+  "web-panel/restart-launch.mjs": 1,
+  "web-panel/server.mjs": 6,
+}));
+const OS_NAME = String.raw`["'](?:win32|darwin|linux)["']`;
+const PLATFORM_DECISION_RE = new RegExp(String.raw`(?:===?|!==?)\s*${OS_NAME}|${OS_NAME}\s*(?:===?|!==?)|\bcase\s+${OS_NAME}\s*:|\[\s*${OS_NAME}(?:\s*,\s*${OS_NAME})*\s*\]\s*\.includes\(|\bplatform\s*\.\s*startsWith\(`, "g");
+// Не видит: сравнение с постоянной, таблицу { win32: … }[platform], регулярное выражение — ревью.
+/** Число решений по имени системы в тексте JS (комментарии и регулярные выражения не в счёт). */
+export const platformDecisions = (text) => (codeOnly(text, { strings: false }).match(PLATFORM_DECISION_RE) ?? []).length;
+
+test("решения по системе — функциями console-core/platform/; старые — храповиком, только уменьшаются", () => {
+  const files = productFiles(isJs).filter((f) => !f.startsWith("console-core/platform/"));
+  assert.ok(files.includes("web-panel/server.mjs"), "обход не сломан");
+  const found = new Map(files.map((f) => [f, platformDecisions(source(f))]).filter(([, n]) => n));
+  assert.ok([...found.values()].reduce((a, b) => a + b, 0) > 50, "находки видны");
+  const { grew, stale } = ratchet(found, PLATFORM_DECISIONS);
+  assert.deepEqual(grew, [], "новое решение по системе — функцией из console-core/platform/ (docs/ЭТАЛОН-КОДА.md, «Все системы»)");
+  assert.deepEqual(stale, [], "решение перенесли — поправить PLATFORM_DECISIONS");
+  assert.equal(platformDecisions('if (process.platform === "win32") a(); switch (p) { case "linux": b(); }\nconst x = "darwin" !== os;\n["win32", "darwin"].includes(platform);\nprocess.platform.startsWith("win");'), 5, "негатив-контроль");
+  assert.equal(platformDecisions('// if (platform === "win32")\nconst re = /=== "linux"/; function f(platform = process.platform) {}'), 0, "комментарий, регулярное выражение и подача по умолчанию — не решения");
+});
+
+// --- 6. Windows PowerShell из Node: полным путём и с windowsPowerShellEnv() ---------------------
+
+// Имя программы строкой ("powershell.exe", "pwsh") — поиск по PATH, а не System32
+// («Программы — полным путём»). Полный путь — windowsProgram("powershell.exe"). Здесь — код
+// продукта и инструменты; сам поиск — console-core/platform/exec-search.mjs.
+const POWERSHELL_BY_NAME = [
+  { file: "console-core/guard.mjs", count: 1, why: "путь собран от systemTool (System32 по Windows API, не по SystemRoot из окружения) — защита каталога не доверяет переменным; перевести, когда windowsProgram сможет так же" },
+  { file: "console-core/hardware.mjs", count: 1, why: "имя пробы в заметках о железе («powershell»), а не запуск: запускается windowsProgram" },
+  { file: "tools/check-install.mjs", count: 1, why: "проверка установки на машине GitHub: файл копируется в RUNNER_TEMP и идёт без репозитория рядом, импортировать windowsProgram неоткуда" },
+  { file: "tools/check-package.mjs", count: 1, why: "проверка пакета на машине GitHub: идёт без репозитория рядом, импортировать windowsProgram неоткуда" },
+];
+// Без учёта регистра; ровно "PowerShell" — имя инструмента Claude Code, а не программа.
+const PS_LITERAL = /(["'`])(?:[^"'`\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?\1/gi;
+
+/** Строки-имена PowerShell без пути (не внутри другой строки и не аргумент windowsProgram). */
+export function powershellByName(text) {
+  const kept = codeOnly(text, { strings: false });
+  const blanked = codeOnly(text);
+  const out = [];
+  for (const m of kept.matchAll(PS_LITERAL)) {
+    if (blanked[m.index] !== m[1] || /[\\/]/.test(m[0]) || m[0].slice(1, -1) === "PowerShell") continue;
+    if (/\bwindowsProgram\(\s*$/.test(kept.slice(Math.max(0, m.index - 20), m.index))) continue;
+    out.push(lineAt(text, m.index));
+  }
+  return out;
+}
+
+const CHILD_CALL = /(?<![\w$.])((?:[\w$]+\.)?(?:spawn|spawnSync|execFile|execFileSync|exec|execSync|run|[\w$]*Impl))\s*\(/g;
+/** Конец выражения в скобках/фигурных скобках от открывающей at; code — без строк и комментариев. */
+function closing(code, at) {
+  const open = code[at];
+  const close = open === "(" ? ")" : "}";
+  let depth = 0;
+  for (let i = at; i < code.length; i++) {
+    if (code[i] === open) depth++;
+    else if (code[i] === close && --depth === 0) return i;
+  }
+  return code.length - 1;
+}
+/** Первый аргумент вызова: до запятой на верхнем уровне. */
+function firstArgument(code, from, to) {
+  let depth = 0;
+  for (let i = from; i < to; i++) {
+    if ("([{".includes(code[i])) depth++;
+    else if (")]}".includes(code[i])) depth--;
+    else if (code[i] === "," && depth === 0) return [from, i];
+  }
+  return [from, to];
+}
+
+/**
+ * Запуски Windows PowerShell из JS: вызов (spawn, execFile, run…), первый аргумент которого —
+ * PowerShell, или объект с полем file/program — PowerShell. Каждый — [{ line, clean }]: clean —
+ * в вызове или объекте есть windowsPowerShellEnv(.
+ */
+export function powershellLaunches(text) {
+  const code = codeOnly(text);
+  const kept = codeOnly(text, { strings: false });
+  // Переменные, которым присвоен PowerShell (const ps = windowsProgram("powershell.exe")), —
+  // тоже упоминание: иначе запуск через них проходил бы мимо.
+  const vars = [...kept.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*([^;\n]*)/g)].filter((m) => /powershell|pwsh/i.test(m[2])).map((m) => m[1]);
+  const pattern = new RegExp(["powershell", "pwsh", ...vars.map((v) => String.raw`(?<![\w$.])${v.replace(/\$/g, "\\$")}(?![\w$])`)].join("|"), "i");
+  const mentions = (a, b) => pattern.test(kept.slice(a, b));
+  const out = [];
+  for (const m of code.matchAll(CHILD_CALL)) {
+    const open = m.index + m[0].length - 1;
+    if (/function\s*$/.test(code.slice(Math.max(0, m.index - 12), m.index))) continue;
+    const end = closing(code, open);
+    if (/^\s*\{/.test(code.slice(end + 1, end + 40))) continue; // объявление метода
+    const [a, b] = firstArgument(code, open + 1, end);
+    if (!mentions(a, b)) continue;
+    out.push({ line: lineAt(text, m.index), clean: /\bwindowsPowerShellEnv\(/.test(kept.slice(m.index, end + 1)) });
+  }
+  for (const m of code.matchAll(/\b(?:file|program)\s*:\s*/g)) {
+    const valueEnd = firstArgument(code, m.index + m[0].length, code.length)[1];
+    if (!mentions(m.index + m[0].length, Math.min(valueEnd, code.indexOf("\n", m.index) + 1 || code.length))) continue;
+    let depth = 0;
+    let start = m.index;
+    for (; start >= 0; start--) {
+      if (code[start] === "}") depth++;
+      else if (code[start] === "{" && depth-- === 0) break;
+    }
+    if (start < 0) continue;
+    out.push({ line: lineAt(text, m.index), clean: /\bwindowsPowerShellEnv\(/.test(kept.slice(start, closing(code, start) + 1)) });
+  }
+  return out;
+}
+
+// Запуски powershell.exe без windowsPowerShellEnv(): под pwsh 7 (шаг CI с shell: pwsh) 5.1
+// унаследует чужой PSModulePath и не загрузит свои модули (console-core/winps.mjs). Число на
+// файл только уменьшается. В коде продукта исключений нет.
+const LEGACY_TEST_LAUNCH = "тест запускает powershell.exe без windowsPowerShellEnv(): из pwsh 7 у 5.1 не грузятся свои модули — перевести";
+const POWERSHELL_WITHOUT_ENV = [
+  { file: "tests/test-agent-status.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-claude-shared.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-codex-registry.mjs", count: 1, why: "негатив-контроль: нарочно отравленный PSModulePath воспроизводит сбой раннера" },
+  { file: "tests/test-computer-lease.mjs", count: 2, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-computer.mjs", count: 4, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-console-host.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-durable-schedule.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-engines.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-install.mjs", count: 2, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-move-to-projects.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-outbound-file-snapshot.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
+  { file: "tests/test-package.mjs", count: 2, why: LEGACY_TEST_LAUNCH },
+  { file: "tools/check-install.mjs", count: 1, why: "проверка установки на машине GitHub: идёт без репозитория рядом, импортировать windowsPowerShellEnv неоткуда; шаг — в powershell, не pwsh" },
+  { file: "tools/check-package.mjs", count: 1, why: "проверка пакета на машине GitHub: идёт без репозитория рядом, импортировать windowsPowerShellEnv неоткуда" },
+];
+
+test("PowerShell из Node — полным путём (windowsProgram), не именем", () => {
+  const files = productFiles(isJs).filter((f) => f !== "console-core/platform/exec-search.mjs");
+  const found = new Map(files.map((f) => [f, powershellByName(source(f)).length]).filter(([, n]) => n));
+  const { grew, stale } = ratchet(found, new Map(POWERSHELL_BY_NAME.map((e) => [e.file, e.count])));
+  assert.deepEqual(grew, [], "powershell.exe по имени — windowsProgram(\"powershell.exe\") (docs/ЭТАЛОН-КОДА.md, «Программы — полным путём»)");
+  assert.deepEqual(stale, [], "исключение больше не нужно — поправить POWERSHELL_BY_NAME");
+  assert.ok(POWERSHELL_BY_NAME.every((e) => e.why), "у исключения — причина");
+  assert.deepEqual(powershellByName('spawn("powershell.exe", []);\nconst o = { file: \'pwsh\' };\nexecFile("PowerShell.EXE");\njoin(dir, "v1.0", "powershell.exe");'), [1, 2, 3, 4], "негатив-контроль");
+  assert.deepEqual(powershellByName('const TOOLS = ["Bash", "PowerShell"];'), [], "имя инструмента Claude Code — не программа");
+  assert.deepEqual(powershellByName('spawn(windowsProgram("powershell.exe"), []);\nconst c = "Start-Process \'powershell.exe\'"; // "powershell"\nconst p = "C:\\\\x\\\\powershell.exe";'), [], "полный путь, команда внутри строки и комментарий — не имя");
+});
+
+test("каждый запуск powershell.exe из Node — с windowsPowerShellEnv(); старые — храповиком", () => {
+  const files = repoFiles((f) => isJs(f) && !FOREIGN.has(f) && f !== "tests/test-code-standard.mjs");
+  const all = files.map((f) => [f, powershellLaunches(source(f))]);
+  assert.ok(all.flatMap(([, l]) => l).filter((l) => l.clean).length > 15, "запуски видны");
+  const found = new Map(all.map(([f, l]) => [f, l.filter((x) => !x.clean).length]).filter(([, n]) => n));
+  const { grew, stale } = ratchet(found, new Map(POWERSHELL_WITHOUT_ENV.map((e) => [e.file, e.count])));
+  assert.deepEqual(grew, [], "запуск powershell.exe — с env: windowsPowerShellEnv(…) (docs/ЭТАЛОН-КОДА.md, «powershell.exe из Node»)");
+  assert.deepEqual(stale, [], "запуск переведён — поправить POWERSHELL_WITHOUT_ENV");
+  assert.ok(POWERSHELL_WITHOUT_ENV.every((e) => e.why && /^(tests|tools)\//.test(e.file)), "в коде продукта исключений нет; у исключения — причина");
+  // Негатив-контроль: вызов, объект запуска и чистые формы.
+  const dirty = (body) => powershellLaunches(body).filter((l) => !l.clean).length;
+  assert.equal(dirty('execFileSync(windowsProgram("powershell.exe"), ["-Command", "x"], { windowsHide: true });'), 1);
+  assert.equal(dirty('execFileSync(windowsProgram("powershell.exe"), ["-Command", "x"], { windowsHide: true, env: windowsPowerShellEnv() });'), 0);
+  assert.equal(dirty('const POWERSHELL = () => x;\nrun(POWERSHELL(), ["-File", f], { env: process.env });'), 1);
+  assert.equal(dirty('return { file: windowsProgram("powershell.exe"), args, env: { ...env } };'), 1, "объект запуска");
+  assert.equal(dirty('return { file: windowsProgram("powershell.exe"), args, env: windowsPowerShellEnv(env) };'), 0);
+  assert.equal(dirty('spawn(process.execPath, ["-e", "powershell"]);\nconst t = { file: "node" };'), 0, "PowerShell не программа запуска");
+  assert.equal(powershellLaunches('spawn(powershell, ["-NoProfile"], { env: windowsPowerShellEnv(env) });').length, 1, "переменная с именем powershell — тоже запуск");
+  assert.equal(dirty('const ps = windowsProgram("powershell.exe");\nspawn(ps, ["-NoProfile"], { env: process.env });'), 1, "через переменную с другим именем");
+  assert.equal(dirty('const ps = windowsProgram("powershell.exe");\nspawn(ps, [], { env: windowsPowerShellEnv() });\nspawn(psx, []);'), 0);
+});
+
+// --- 7. один адрес Bot API ---------------------------------------------------------------------
+
+// Адрес Bot API (api.telegram.org) — в одном модуле ядра (общий клиент Telegram, B1 аудита).
+// Пока его нет — список копий; новая копия — красный тест. Тесты не в счёте: они подменяют
+// адрес. Переносят клиент в ядро — список сокращается до одного файла.
+const TELEGRAM_API_COPIES = [
+  { file: "claude-router/telegram-api.mjs", why: "клиент Bot API роутера чатов; общий клиент — в ядро (B1)" },
+  { file: "codex-bridge/bridge.mjs", why: "свой клиент Bot API моста Codex (B1)" },
+  { file: "console-core/agent-mail-copy.mjs", why: "копия письма агенту — свой вызов Bot API (B1)" },
+  { file: "console-core/guard.mjs", why: "разрешённый адрес в правилах защиты сети агента: не клиент, а список" },
+  { file: "console-core/plugin-reply-patch.mjs", why: "правка Telegram-плагина: адрес в тексте вставки в чужой код" },
+  { file: "panel/agent-sleep.ps1", why: "тревога владельцу из супервизора PowerShell (P1: супервизор — на Node)" },
+  { file: "secretary-bridge/bridge.mjs", why: "свой клиент Bot API секретаря (B1)" },
+  { file: "web-panel/server.mjs", why: "проверка токена бота из панели — свой вызов Bot API (B1)" },
+];
+export const mentionsTelegramApi = (file, text) => /api\.telegram\.org/.test(isPs(file) ? powershellCode(text) : codeOnly(text, { strings: false }));
+
+test("адрес Bot API — только в известных местах; новая копия — в общий клиент", () => {
+  const files = productFiles((f) => isJs(f) || isPs(f)).filter((f) => mentionsTelegramApi(f, source(f)));
+  assert.deepEqual(files.filter((f) => !TELEGRAM_API_COPIES.some((e) => e.file === f)), [], "адрес api.telegram.org — через общий клиент Telegram");
+  assert.deepEqual(TELEGRAM_API_COPIES.filter((e) => !files.includes(e.file)).map((e) => e.file), [], "копию убрали — убрать из TELEGRAM_API_COPIES");
+  assert.ok(mentionsTelegramApi("x.mjs", 'fetch(`https://api.telegram.org/bot${t}/getMe`)') && !mentionsTelegramApi("x.mjs", "// https://api.telegram.org"), "негатив-контроль");
+  assert.ok(mentionsTelegramApi("x.ps1", "$u = 'https://api.telegram.org/bot'") && !mentionsTelegramApi("x.ps1", "# api.telegram.org"));
+});
+
+// --- 8. помощники — в одном месте ------------------------------------------------------------
+
+// readJson и pidAlive объявляются только в console-core/fsutil.mjs и
+// console-core/platform/processes.mjs (H1, H2 аудита): у 14 копий readJson — четыре разных
+// смысла (с BOM и без, null или исключение). Список копий только сокращается.
+const HELPER_HOMES = { readJson: "console-core/fsutil.mjs", pidAlive: "console-core/platform/processes.mjs" };
+const HELPER_COPIES = [
+  { file: "claude-router/chat-store.mjs", name: "readJson" },
+  { file: "console-core/agent-status.mjs", name: "readJson" },
+  { file: "console-core/chat-transcript.mjs", name: "readJson" },
+  { file: "console-core/guard.mjs", name: "readJson" },
+  { file: "console-core/i18n.mjs", name: "readJson" },
+  { file: "console-core/migrate-codex.mjs", name: "readJson" },
+  { file: "console-core/model-import.mjs", name: "readJson" },
+  { file: "console-core/model-install.mjs", name: "readJson" },
+  { file: "console-core/model-server/daemon.mjs", name: "readJson" },
+  { file: "console-core/model-server/index.mjs", name: "readJson" },
+  { file: "console-core/service/fleet.mjs", name: "readJson" },
+  { file: "console-core/service/service.mjs", name: "readJson" },
+  { file: "console-core/timers.mjs", name: "pidAlive" },
+  { file: "console-core/timers.mjs", name: "readJson" },
+  { file: "console-host/runtime.mjs", name: "pidAlive" },
+  { file: "tests/test-workspace-trust.mjs", name: "readJson" },
+  { file: "web-panel/auto-update.mjs", name: "readJson" },
+];
+export function helperDeclarations(text) {
+  const code = codeOnly(text);
+  return [...code.matchAll(/\bfunction\s+(readJson|pidAlive)\b|\b(?:const|let|var)\s+(readJson|pidAlive)\s*=/g)].map((m) => m[1] ?? m[2]);
+}
+
+test("readJson и pidAlive объявлены только в fsutil и platform; копии — списком", () => {
+  const found = [];
+  for (const f of repoFiles((x) => isJs(x) && !FOREIGN.has(x) && x !== "tests/test-code-standard.mjs")) {
+    for (const name of helperDeclarations(source(f))) if (HELPER_HOMES[name] !== f) found.push(`${f}: ${name}`);
+  }
+  const listed = HELPER_COPIES.map((e) => `${e.file}: ${e.name}`);
+  assert.deepEqual(found.filter((x) => !listed.includes(x)), [], "свой readJson или pidAlive — брать из console-core/fsutil.mjs и console-core/platform/processes.mjs");
+  assert.deepEqual(listed.filter((x) => !found.includes(x)), [], "копию убрали — убрать из HELPER_COPIES");
+  assert.deepEqual(helperDeclarations("function readJson(p) {}\nconst pidAlive = (p) => 1;\n// function readJson() {}\nreadJson(x);"), ["readJson", "pidAlive"], "негатив-контроль");
+});
+
+// --- 9. пустой catch — только с причиной ---------------------------------------------------
+
+// Ошибка, проглоченная молча, прячет сбой там, где сохраняется состояние (T2 аудита). Пустой
+// catch {} или .catch(() => {}) допустим только с комментарием-причиной внутри или в конце
+// строки. Код продукта, JS и PowerShell. Старые — числом на файл, только уменьшаются.
+const SILENT_CATCHES = new Map(Object.entries({
+  "claude-router/computer-overlay.mjs": 2,
+  "claude-router/computer-win.ps1": 11,
+  "claude-router/computer.mjs": 6,
+  "claude-router/permission-relay.mjs": 3,
+  "claude-router/router.mjs": 5,
+  "codex-bridge/bridge.mjs": 20,
+  "codex-bridge/group-chat.mjs": 1,
+  "codex-bridge/outbound-file-snapshot.mjs": 1,
+  "codex-bridge/telegram-file-reply.mjs": 4,
+  "codex-bridge/telegram-receipt-store.mjs": 6,
+  "codex-bridge/thread-carryover.mjs": 1,
+  "console-core/agent-mail-copy.mjs": 1,
+  "console-core/computer-lease.mjs": 2,
+  "console-core/download.mjs": 2,
+  "console-core/hardware.mjs": 1,
+  "console-core/model-gateway/index.mjs": 4,
+  "console-core/model-server/daemon.mjs": 4,
+  "console-core/service/service.mjs": 1,
+  "console-core/service/sleep.mjs": 1,
+  "console-host/start.mjs": 1,
+  "desktop/main.mjs": 3,
+  "install/start-panel.ps1": 1,
+  "panel/agent-config.ps1": 1,
+  "panel/agent-instance.ps1": 4,
+  "panel/agent-quit.ps1": 5,
+  "panel/agent-schedule.ps1": 4,
+  "panel/agent-status.ps1": 2,
+  "panel/agent-timers.ps1": 1,
+  "panel/i18n.ps1": 1,
+  "panel/launch-all.ps1": 11,
+  "panel/wake-agent.ps1": 2,
+  "secretary-bridge/bridge.mjs": 1,
+  "web-panel/open.mjs": 1,
+  "web-panel/public/app.js": 16,
+  "web-panel/public/terminals.js": 1,
+  "web-panel/server.mjs": 1,
+}));
+const JS_EMPTY_CATCH = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}|\.catch\(\s*(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(?:\{\s*\}|undefined|null|void 0)\s*\)/g;
+const PS_EMPTY_CATCH = /\bcatch\s*(?:\[[^\]\n]*\]\s*,?\s*)*\{\s*\}/gi;
+
+/** Пустые catch без причины: номера строк. */
+export function silentCatches(file, text) {
+  const out = [];
+  if (isPs(file)) {
+    const code = powershellCode(text);
+    for (const m of code.matchAll(PS_EMPTY_CATCH)) {
+      const end = m.index + m[0].length;
+      const eol = text.indexOf("\n", end);
+      // Причина — комментарий внутри скобок (# или <# #>) или в конце строки.
+      if (!/#/.test(text.slice(m.index, eol < 0 ? text.length : eol))) out.push(lineAt(text, m.index));
+    }
+    return out;
+  }
+  for (const m of codeOnly(text).matchAll(JS_EMPTY_CATCH)) {
+    const end = m.index + m[0].length;
+    const eol = text.indexOf("\n", end);
+    const reason = /\/\/|\/\*/.test(text.slice(m.index, end)) || /^[\s;,)]*(?:\/\/|\/\*)/.test(text.slice(end, eol < 0 ? text.length : eol));
+    if (!reason) out.push(lineAt(text, m.index));
+  }
+  return out;
+}
+
+test("пустой catch — только с комментарием-причиной; старые — храповиком", () => {
+  const files = productFiles((f) => isJs(f) || isPs(f));
+  const found = new Map(files.map((f) => [f, silentCatches(f, source(f)).length]).filter(([, n]) => n));
+  const { grew, stale } = ratchet(found, SILENT_CATCHES);
+  assert.deepEqual(grew, [], "пустой catch — с причиной в комментарии: catch { /* почему можно молчать */ } (docs/ЭТАЛОН-КОДА.md, «Ошибки не глотаются молча»)");
+  assert.deepEqual(stale, [], "причину вписали или ошибку обработали — поправить SILENT_CATCHES");
+  assert.deepEqual(silentCatches("x.mjs", "try { a(); } catch {}\np.catch(() => {});\ntry { b(); } catch (e) { }\nq.catch(() => null);"), [1, 2, 3, 4], "негатив-контроль JS");
+  assert.deepEqual(silentCatches("x.mjs", "try { a(); } catch { /* нет файла — норма */ }\np.catch(() => {}); // уже закрыт\nconst s = \"catch {}\";\ntry { b(); } catch (e) { log(e); }"), [], "с причиной, в строке и с обработкой — не пустые");
+  assert.deepEqual(silentCatches("x.ps1", "try { a } catch {}\ntry { b } catch [System.IO.IOException] { }\ntry { c } catch { } # файла нет — норма\ntry { d } catch { Write-Warning $_ }\n# catch {}\ntry { e } catch {\n  # файла нет — норма\n}\ntry { f } catch { <# занят #> }"), [1, 2], "негатив-контроль PowerShell; причина внутри скобок — не пустой");
+});
+
+// --- 10. решения — по коду состояния, не по русской подписи ------------------------------------
+
+// Подпись состояния (console-core/agent-states.json, поле label) — для человека; решения
+// принимаются по code. Сравнение с подписью ломается при её правке и на другом языке (T5).
+const STATE_LABELS = JSON.parse(readFileSync(join(root, "console-core", "agent-states.json"), "utf8")).states.map((s) => s.label);
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const LABEL = `["'](?:${STATE_LABELS.map(escapeRe).join("|")})["']`;
+const JS_LABEL_COMPARE = new RegExp(String.raw`(?:===?|!==?)\s*${LABEL}|${LABEL}\s*(?:===?|!==?)|\bcase\s+${LABEL}\s*:|\.(?:includes|startsWith|endsWith)\(\s*${LABEL}\s*\)`, "g");
+const PS_LABEL_COMPARE = new RegExp(String.raw`-(?:c|i)?(?:eq|ne|like|notlike|match|notmatch|in|notin|contains|notcontains)\s+${LABEL}|${LABEL}\s+-(?:c|i)?(?:eq|ne|in|notin|contains|notcontains)\b|^\s*${LABEL}\s*\{`, "gim");
+export function labelComparisons(file, text) {
+  return (isPs(file) ? powershellCode(text).match(PS_LABEL_COMPARE) : codeOnly(text, { strings: false }).match(JS_LABEL_COMPARE)) ?? [];
+}
+
+test("решения по состоянию — по коду из agent-states.json, а не по русской подписи", () => {
+  assert.ok(STATE_LABELS.includes("простаивает") && STATE_LABELS.length > 15, "подписи прочитаны");
+  const files = productFiles((f) => isJs(f) || isPs(f));
+  const found = files.flatMap((f) => labelComparisons(f, source(f)).map((m) => `${f}: ${m.trim()}`));
+  assert.deepEqual(found, [], "сравнивать StateCode / state, а не подпись");
+  assert.equal(labelComparisons("x.mjs", 'if (row.label === "простаивает") a();\nswitch (s) { case "спит": b(); }').length, 2, "негатив-контроль JS");
+  assert.equal(labelComparisons("x.ps1", "if ($row.Статус -eq 'простаивает') { a }\nswitch ($s) {\n  'спит' { b }\n}").length, 2, "негатив-контроль PowerShell");
+  assert.equal(labelComparisons("x.ps1", "# $row.Статус -eq 'простаивает'\nif ($row.StateCode -eq 'idle') { a }").length, 0);
 });

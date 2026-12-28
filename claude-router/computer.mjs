@@ -43,7 +43,8 @@ import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { LEASE_IDLE_MS } from "../console-core/computer-lease.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 import { configPath } from "../console-core/paths.mjs";
-import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { electronBinary } from "../install/install-desktop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -949,8 +950,8 @@ export function uiTexts(env = process.env, name = agentDisplayName(env), { moveH
 export function platformDriver({ platform = process.platform, env = process.env, command, exec = run, overlay } = {}) {
   if (command) return processDriver(command, { env });
   if (platform === "win32") {
-    const ps = join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: { ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) } });
+    const ps = windowsProgram("powershell.exe", { platform, env });
+    return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: windowsPowerShellEnv({ ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) }) });
   }
   const notice = uiTexts(env).notice;
   if (platform === "darwin") {

@@ -18,6 +18,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { runtimeDir as panelRuntimeDir } from "../console-core/agent-status.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { createHolder, STATUS_FILE } from "./holder.mjs";
 import { connectHolder, readHolderStatus } from "./client.mjs";
 import { loadRuntime, runtimeName } from "./runtime.mjs";
@@ -51,11 +53,12 @@ export function parseArgs(argv) {
 export function launchSpec({ kind, agent, title }, env = process.env) {
   const flag = kind === "codex-legacy" ? "-AgentDir" : "-AgentId";
   return {
-    file: "powershell.exe",
+    file: windowsProgram("powershell.exe", { env }),
     args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", LAUNCHERS[kind], flag, agent],
     cwd: REPO,
-    // Лаунчер в консоли Liver не ждёт Enter после отказа (Wait-LauncherExit).
-    env: { ...scrubbedEnv(env), AGENT_CONSOLE_HOSTED: "1" },
+    // Лаунчер в консоли Liver не ждёт Enter после отказа (Wait-LauncherExit). Без PSModulePath
+    // от PowerShell 7 (console-core/winps.mjs).
+    env: windowsPowerShellEnv({ ...scrubbedEnv(env), AGENT_CONSOLE_HOSTED: "1" }),
     title,
   };
 }

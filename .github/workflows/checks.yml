@@ -158,7 +158,7 @@ jobs:
       - name: Telegram plugin (latest)
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/server.ts" https://raw.githubusercontent.com/anthropics/claude-plugins-official/main/external_plugins/telegram/server.ts
-          PLUGIN_SERVER_TS="$RUNNER_TEMP/server.ts" node --test --test-concurrency=1 $(grep -l 'helpers/plugin.mjs' tests/*.mjs) tests/test-media-safety.mjs
+          PLUGIN_SERVER_TS="$RUNNER_TEMP/server.ts" node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 $(grep -l 'helpers/plugin.mjs' tests/*.mjs) tests/test-media-safety.mjs
 
   test:
     needs: gate
@@ -196,10 +196,12 @@ jobs:
       # (tests/test-console-host.mjs), без них эти проверки пропускаются.
       - name: Console host libraries
         run: node console-host/runtime.mjs install
-      # Предел на тест (10 мин): зависший не съедает всё задание.
+      # Предел на тест (10 мин): зависший не съедает всё задание. Песочница
+      # (tests/helpers/sandbox.mjs) — до загрузки каждого теста: каталоги панели — временные,
+      # созданный тестом настоящий каталог данных — красный тест.
       - name: Node tests
         shell: pwsh
-        run: node --test --test-timeout=600000 tests/*.mjs
+        run: node --import ./tests/helpers/sandbox.mjs --test --test-timeout=600000 tests/*.mjs
       # Каждый набор — отдельным заданием с пределом 10 минут и закрытым stdin ($null |):
       # зависший (ждёт Enter, висит на процессе) не съедает всё задание. stderr набора
       # (2>&1) — строками: в shell: powershell GitHub ставит $ErrorActionPreference='stop',

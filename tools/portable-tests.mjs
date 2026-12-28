@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { isMain } from "../console-core/platform/is-main.mjs";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TIMEOUT_MS = 180_000;
+export const SANDBOX = "./tests/helpers/sandbox.mjs";
 
 /** Что не так: results — Map(файл -> прошёл ли), known — список известных отказов. */
 export function compare(results, known) {
@@ -42,7 +43,8 @@ export function knownFailures(platform = process.platform) {
 function runFile(file) {
   return new Promise((done) => {
     // Своя группа процессов: по таймеру снимается и то, что запустил сам тест.
-    const child = spawn(process.execPath, ["--test", join("tests", file)], { windowsHide: true, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    // Песочница тестов (tests/helpers/sandbox.mjs) — до загрузки теста, как в шаге Windows.
+    const child = spawn(process.execPath, ["--import", SANDBOX, "--test", join("tests", file)], { windowsHide: true, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     let output = "";
     let timedOut = false;
     const add = (chunk) => { output = (output + chunk).slice(-20_000); };

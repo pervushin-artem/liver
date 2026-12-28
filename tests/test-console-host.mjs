@@ -14,6 +14,7 @@ import { connectHolder, readHolderStatus } from "../console-host/client.mjs";
 import { createHolder, STATUS_FILE } from "../console-host/holder.mjs";
 import { CONSOLE_MIN_ROWS, consoleSize, lineReader, newNonce, send, sign } from "../console-host/protocol.mjs";
 import { loadRuntime, pruneRuntimes, runtimeDir, runtimeName, runtimeReady } from "../console-host/runtime.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 
 function fakeRuntime() {
   const spawned = [];
@@ -293,10 +294,11 @@ test("точка входа: команда — лаунчер этого реп
   assert.equal(parseArgs(["--kind", "codex-legacy", "--agent", "relative"]), null, "каталог старой схемы — абсолютный и существующий");
   const options = parseArgs(["--kind", "claude", "--agent", "dev-1", "--title", "Разработчик"]);
   assert.deepEqual(options, { kind: "claude", agent: "dev-1", title: "Разработчик" });
-  const launch = launchSpec(options, { PATH: "p", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", MCP_TIMEOUT: "1", claudecode: "1" });
-  assert.equal(launch.file, "powershell.exe");
+  const launch = launchSpec(options, { PATH: "p", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", MCP_TIMEOUT: "1", claudecode: "1", PSModulePath: "C:/pwsh7/Modules" });
+  if (process.platform === "win32") assert.match(launch.file, /System32[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i, "Windows PowerShell — полным путём");
+  else assert.equal(launch.file, windowsProgram("powershell.exe"));
   assert.deepEqual(launch.args.slice(-3), [LAUNCHERS.claude, "-AgentId", "dev-1"]);
-  assert.deepEqual(launch.env, { PATH: "p", AGENT_CONSOLE_HOSTED: "1" }, "переменные сессии Claude вычищены, как Start-ScrubbedProcess; лаунчер знает, что он в консоли Liver");
+  assert.deepEqual(launch.env, { PATH: "p", AGENT_CONSOLE_HOSTED: "1" }, "переменные сессии Claude и PSModulePath от PowerShell 7 вычищены, как Start-ScrubbedProcess; лаунчер знает, что он в консоли Liver");
   assert.deepEqual(scrubbedEnv({ A: "1" }), { A: "1" });
   const legacy = parseArgs(["--kind", "codex-legacy", "--agent", tmpdir()]);
   assert.deepEqual(launchSpec(legacy).args.slice(-2), ["-AgentDir", tmpdir()]);

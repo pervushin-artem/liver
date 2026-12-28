@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { panelTranslator } from "./i18n.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 import { claudeProgram } from "./platform/programs.mjs";
+import { windowsPowerShellEnv } from "./winps.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 const PLUGIN = "telegram@claude-plugins-official";
@@ -61,8 +62,7 @@ export function prepareClaude({
   if (!works()) {
     log(t("claude.setup.installing"));
     // Liver открыли из PowerShell 7: его папки модулей ломают Windows PowerShell 5.1.
-    const { PSModulePath: _drop, ...env } = process.env;
-    run(...claudeInstaller(platform), { env });
+    run(...claudeInstaller(platform), { env: windowsPowerShellEnv() });
     if (!works()) { log(t("claude.setup.install_failed")); return false; }
   }
   if (!installed()) {

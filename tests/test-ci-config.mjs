@@ -75,7 +75,7 @@ test("CI: кэш npm и Electron, предел времени у тестов No
   assert.match(job("test"), /desktop\/package-lock\.json\n/);
   assert.match(job("test"), /uses: actions\/cache@[0-9a-f]{40} # v\S+\n\s+with:\n\s+path: ~\/AppData\/Local\/electron\/Cache\n\s+key: electron-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('desktop\/package-lock\.json'\) \}\}/);
   assert.ok(job("test").indexOf("actions/cache@") < job("test").indexOf("node node_modules/electron/install.js"), "кэш — до загрузки Electron");
-  assert.match(job("test"), /node --test --test-timeout=\d+ tests\/\*\.mjs/);
+  assert.match(job("test"), /node (?:--import \S+ )?--test --test-timeout=\d+ tests\/\*\.mjs/);
   assert.match(job("test"), /Start-Job -ArgumentList \$_\.FullName[\s\S]*\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file[\s\S]*Wait-Job \$job -Timeout \d+/);
   // В shell: powershell у GitHub $ErrorActionPreference='stop': stderr набора без 2>&1
   // приходит из задания записями NativeCommandError, Receive-Job бросает их, и первый
@@ -97,7 +97,7 @@ test("тесты плагина находят его и bun только чер
     assert.doesNotMatch(text, /for \(const candidate of \[[^\]]*\.bun/, `${file}: bun — через BUN`);
   }
   const workflow = readFileSync(join(workflowsDir, "checks.yml"), "utf8");
-  assert.match(workflow, /PLUGIN_SERVER_TS="\$RUNNER_TEMP\/server\.ts" node --test --test-concurrency=1 \$\(grep -l 'helpers\/plugin\.mjs' tests\/\*\.mjs\)/);
+  assert.match(workflow, /PLUGIN_SERVER_TS="\$RUNNER_TEMP\/server\.ts" node (?:--import \S+ )?--test --test-concurrency=1 \$\(grep -l 'helpers\/plugin\.mjs' tests\/\*\.mjs\)/);
 });
 
 // Установка запускает powershell.exe и с правами администратора: по имени его нашёл бы PATH.
