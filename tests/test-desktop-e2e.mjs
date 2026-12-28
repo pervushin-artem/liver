@@ -216,14 +216,16 @@ test("обзор, «Настройки» и страница агента с к�
   assert.match(pages[2].dock, /Работа агента: Художник/, "на странице агента ящик — его");
 });
 
-test("узкое окно: список агентов без прокрутки вбок, ящик свёрнут и не укорачивает меню, меню сворачивается кнопкой", { skip, timeout: 180_000 }, async () => {
+// Окно владельца ~1070 px (раньше список уходил в рамку с ползунком) и окно на половину экрана.
+for (const width of [1070, 760]) test(`узкое окно ${width} px: список агентов без прокрутки вбок, ящик свёрнут и не укорачивает меню, меню сворачивается кнопкой`, { skip, timeout: 180_000 }, async () => {
   const ids = Array.from({ length: 10 }, (_, i) => `home-agent-${i}`);
   const terminals = fakeTerminals(ids.map((id) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: `Агент с длинным именем ${id} — Claude Opus` })));
   const prepare = (env) => prepareAgents(env, ids.map((id) => [id, "home", `Агент с длинным именем ${id}`]));
-  // Окно владельца ~1070 px: раньше список уходил в рамку с ползунком.
   const afterRoute = `(async () => {
     const sc = document.querySelector(".tbl-scroll");
     if (sc && sc.scrollWidth > sc.clientWidth + 1) window.__e2e.push("список шире окна: " + sc.scrollWidth + " > " + sc.clientWidth);
+    const page = document.documentElement;
+    if (page.scrollWidth > page.clientWidth + 1) window.__e2e.push("страница шире окна: " + page.scrollWidth + " > " + page.clientWidth);
     const dock = document.querySelector(".term-dock");
     if (!dock || dock.hidden || !dock.classList.contains("collapsed")) window.__e2e.push("ящик не свёрнут по умолчанию");
     else if (Math.round(dock.getBoundingClientRect().height) !== 40) window.__e2e.push("свёрнутый ящик: " + dock.getBoundingClientRect().height + " px");
@@ -240,8 +242,8 @@ test("узкое окно: список агентов без прокрутки
     btn.click();
     if (document.body.classList.contains("side-mini")) window.__e2e.push("меню не развернулось");
   })()`;
-  const pages = await inApp(["/"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 4000, width: 1070, afterRoute,
-    capture: process.env.LIVER_E2E_NARROW || undefined });
+  const pages = await inApp(["/"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 4000, width, afterRoute,
+    capture: process.env.LIVER_E2E_NARROW ? process.env.LIVER_E2E_NARROW.replace(/(\.png)?$/, `-${width}$1`) : undefined });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 

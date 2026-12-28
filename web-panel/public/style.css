@@ -63,7 +63,7 @@
 * { box-sizing: border-box; }
 /* Место под полосу прокрутки страницы занято всегда: ящик «Работа агента» выше — страница
    длиннее, и появившаяся полоса сужала бы окно, а с ним консоль агента: смена ширины — полная
-   перерисовка у Claude Code (terminals.js). Только шире телефона: там ящика на страницах нет, а
+   перерисовка у Claude Code (terminals.js). Только в окне шире 720 px: в более узком ящика на страницах нет, а
    пустая полоса справа была бы видна под карточкой-листом во весь экран. */
 html { -webkit-text-size-adjust: 100%; }
 @media (min-width: 721px) { html { scrollbar-gutter: stable; } }
@@ -386,12 +386,14 @@ details summary:hover { color: var(--ink); }
 /* Под заголовком — проект и подписка; id и папка — под «Подробнее» (details.tech). */
 .lead.agent-lead { margin-bottom: 4px; }
 details.agent-tech { margin: 0 0 14px; }
-/* Полоса разделов: прилипает под шапкой, на узком окне прокручивается вбок сама по себе. */
-.sec-nav { position: sticky; top: var(--top-h); z-index: 6; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none;
+/* Полоса разделов: прилипает под шапкой; в узком окне переносится на вторую строку, а не
+   уезжает вбок: прокрутки вбок мышью без полосы не видно, и последние разделы терялись. */
+.sec-nav { position: sticky; top: var(--top-h); z-index: 6; display: flex; flex-wrap: wrap; gap: 2px;
   margin: 0 -4px 12px; padding: 6px 4px; background: var(--bg); }
-.sec-nav::-webkit-scrollbar { display: none; }
 .sec-nav button { flex: none; white-space: nowrap; }
 main > .card { scroll-margin-top: calc(var(--top-h) + 52px); }
+/* Полоса в две строки (окно уже ~1100 px): карточка, к которой прокрутили, не уходит под неё. */
+@media (min-width: 721px) and (max-width: 1100px) { main > .card { scroll-margin-top: calc(var(--top-h) + 92px); } }
 .chat-form .two { margin-bottom: 0; }
 /* Подписи выбора «Разговоры» длинные: в узком окне — друг под другом, а не обрезанными в две колонки. */
 @media (max-width: 1000px) { .chat-form .two { grid-template-columns: 1fr; } }
@@ -469,12 +471,12 @@ button.ev:hover { background: var(--hover); }
   .row > .eng, .hd > :nth-child(4) { display: none; }
   .row > .nm .id { display: none; }
 }
-@media (max-width: 1120px) and (min-width: 721px) {
+@media (max-width: 1140px) and (min-width: 721px) {
   .row { grid-template-columns: minmax(160px, 1.3fr) 190px minmax(0, 2fr) var(--acts-w); }
   .row > .when, .hd > :nth-child(3) { display: none; }
 }
 
-/* --- Телефон: строки в две линии, действия флота прижаты к низу ------------- */
+/* --- Окно до 720 px: шапка в две строки, меню — за кнопкой, крупнее цели нажатия --- */
 @media (max-width: 720px) {
   body { font-size: 14px; }
   :root { --side-w: 0px; }
@@ -483,7 +485,7 @@ button.ev:hover { background: var(--hover); }
   .nav-toggle { display: inline-flex; width: 36px; height: 36px; padding: 0; border-color: transparent; background: transparent; }
   .usage { order: 5; width: 100%; flex-wrap: wrap; white-space: normal; gap: 4px 8px; font-size: 13px; }
   .meter .until { display: none; }
-  /* Меню на телефоне — выезжает поверх страницы по кнопке. */
+  /* Меню — выезжает поверх страницы по кнопке. */
   .side { display: none; top: 0; width: 240px; z-index: 60; box-shadow: var(--shadow-lift); padding-top: 16px; }
   body.nav-open .side { display: flex; }
   .side a span, .side .stop-btn span { display: inline; }
@@ -523,20 +525,6 @@ button.ev:hover { background: var(--hover); }
   .search input { height: 38px; font-size: 15px; }
   .sel { height: 40px; min-width: 0; width: 128px; flex: none; }
   #dash-collapse { display: none; }
-  .tbl-in { min-width: 0; }
-  .hd { display: none; }
-  .row {
-    grid-template-columns: fit-content(62%) minmax(0, 1fr) auto; grid-template-rows: 22px 20px; column-gap: 8px; row-gap: 2px;
-    height: 60px; padding: 0 6px 0 14px; align-content: center;
-  }
-  .row > .nm { grid-column: 1; grid-row: 1; }
-  .row > .nm .id { display: none; }
-  .row > .st-cell { grid-column: 2; grid-row: 1; }
-  .row > .when { display: none; }
-  .row > .tm-cell { grid-column: 1 / 3; grid-row: 2; font-size: 12.5px; }
-  .row > .acts { grid-column: 3; grid-row: 1 / 3; }
-  .row > .acts > .ib:not(.more-btn), .row > .acts > .ib-gap, .row > .acts > .fix { display: none; }
-  .more-btn { display: inline-flex; width: 40px; height: 40px; }
   .grp { height: 44px; padding: 0 12px 0 4px; }
   .grp .meta { font-size: 12.5px; }
 }
@@ -583,7 +571,7 @@ details.extra > summary:hover { color: var(--ink); }
 .lead .path { word-break: break-all; }
 
 /* --- Шапка: кнопка «Новый агент» и аккаунты провайдеров -------------------------- */
-a.btn.new-agent { height: 32px; padding: 0 12px 0 10px; gap: 6px; font-size: 13px; font-weight: 600; }
+a.btn.new-agent { height: 32px; padding: 0 12px 0 10px; gap: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .acct { display: inline-flex; align-items: center; gap: 10px; }
 .acct + .acct { padding-left: 18px; border-left: 1px solid var(--line); }
 .acct .connect { height: 26px; font-weight: 600; }
@@ -767,7 +755,7 @@ body { padding-bottom: var(--term-dock, 0px); }
 button.linkish { flex: none; height: auto; padding: 0; border: 0; border-radius: 0; background: none; color: var(--ink); font-size: 12.5px; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
 button.linkish:hover { color: var(--accent); }
 @media (max-width: 960px) and (min-width: 721px) { .term-bar .term-sizes, .term-say .hint { display: none; } }
-/* Телефон: ящик — во всю ширину; развёрнутый — лист во весь экран. */
+/* Окно до 720 px: ящик — во всю ширину; развёрнутый — лист во весь экран. */
 @media (max-width: 720px) {
   .term-dock { left: 0; }
   .term-dock:not(.collapsed) { top: 0; height: auto; z-index: 55; }
@@ -785,8 +773,10 @@ button.linkish:hover { color: var(--accent); }
    Между шапкой и ящиком «Работа агента»: кончается над ним (--term-dock) и его строку не
    закрывает. Таблица при открытой карточке (body.sp-open) прячет колонки — те же границы, что
    у AgentDash.cardLayout: ≥1440 px — без «Движка» и «Таймеров»; 901–1439 px — «агент ·
-   состояние»; «Шире» — одни имена; ≤900 px — карточка поверх списка; телефон — лист. */
-:root { --card-w: 460px; }
+   состояние»; «Шире» — одни имена; ≤900 px — карточка поверх списка; ≤720 px — лист. */
+/* 460 px; в окне 901–1050 px — уже, до 360 px: таблице рядом остаётся место под «агент · состояние». */
+/* На body, а не :root: --side-w меняет body.side-mini, и при свёрнутом меню карточка шире. */
+body { --card-w: clamp(360px, calc(100vw - var(--side-w) - 400px), 460px); }
 /* Колонка действий строки агента: четыре значка и кнопка «что сделать» («Сменить модель») целиком. */
 :root { --acts-w: 250px; }
 .agent-card { position: fixed; top: var(--top-h); right: 0; bottom: var(--term-dock, 0px); z-index: 35; width: var(--card-w); display: flex; flex-direction: column;
@@ -885,8 +875,8 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
   body.sp-wide .att { grid-template-columns: minmax(0, 1fr) auto; }
   body.sp-wide .att > :nth-child(2), body.sp-wide .att-hint, body.sp-wide .att-name .dim, body.sp-wide .attn h2 .rest { display: none; }
 }
-/* Рядом с карточкой агента таблица узкая: строка «Требуют внимания» — в две строки, как на
-   телефоне (имя и метка, ниже причина), а не обрезки «Аналитик про… Лим…». */
+/* Рядом с карточкой агента таблица узкая: строка «Требуют внимания» — в две строки, как в
+   узком окне (имя и метка, ниже причина), а не обрезки «Аналитик про… Лим…». */
 @media (min-width: 901px) and (max-width: 1439px) {
   body.sp-open:not(.sp-wide) .att { grid-template-columns: fit-content(60%) minmax(0, 1fr) auto; grid-template-rows: 20px 18px; column-gap: 8px; row-gap: 2px; height: 54px; padding: 0 6px 0 10px; }
   body.sp-open:not(.sp-wide) .att-name { grid-column: 1; grid-row: 1; }
@@ -901,7 +891,7 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
   .ac-back { display: inline-flex; }
   .ac-wide { display: none; }
 }
-/* Телефон: лист во весь экран над строкой ящика. */
+/* Окно до 720 px: лист во весь экран над строкой ящика. */
 @media (max-width: 720px) {
   .agent-card { top: 0; left: 0; z-index: 50; }
   .ac-head { padding: 10px 12px 10px 14px; }
@@ -910,7 +900,7 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
   .ac-meta .sep { display: none; }
   .ac-meta .dim { flex-basis: 100%; }
   .ac-acts button { height: 36px; }
-  /* Пять вкладок (с «Работой») помещаются в 390 px; уже — прокручиваются, выбранная видна. */
+  /* Пять вкладок (с «Работой») помещаются и в узком листе; не влезли — прокручиваются, выбранная видна. */
   .ac-tabs { padding: 0 4px; gap: 0; }
   .ac-tabs [role="tab"] { height: 44px; padding: 0 8px; font-size: 13.5px; }
   .ac-panel { padding: 12px 14px 16px; }
@@ -924,7 +914,7 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .ac-chat-acts { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); }
 .ac-chat-acts[hidden] { display: none; }
 .ac-chat-acts button { height: 30px; }
-/* Телефон: ящик «Работа агента» — во вкладке «Работа» карточки (terminals.js, LiverDock.embed):
+/* Окно до 720 px: ящик «Работа агента» — во вкладке «Работа» карточки (terminals.js, LiverDock.embed):
    на месте вкладки, всегда развёрнут, без ручки высоты; отдельной полосы внизу нет. */
 .ac-work { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .term-dock.embedded { position: relative; inset: auto; z-index: auto; flex: 1; min-height: 0; height: auto; border-top: 0; box-shadow: none; }
@@ -999,22 +989,20 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .pgrp .chat-row > .nm { padding-left: 58px; }
 .pgrp .chat-row .chat-mark { padding: 0; width: 10px; height: 10px; margin-right: 2px; border-left: 1.5px solid var(--line-hover); border-bottom: 1.5px solid var(--line-hover); border-bottom-left-radius: 3px; align-self: flex-start; margin-top: 1px; flex: none; }
 .pgrp .chat-row .nm { align-items: baseline; }
-/* Рядом с карточкой агента и на телефоне — только главное: число агентов, в работе, внимание. */
+/* Рядом с карточкой агента и в самом узком окне — только главное: число агентов, в работе, внимание. */
 body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 .pgrp .grp .tg { flex: 0 0 auto; max-width: 62%; }
 @media (max-width: 720px) {
   #dash-body { gap: 8px; padding-top: 8px; }
   .pgrp .grp { height: 56px; padding: 0 10px 0 4px; }
   .pj-pill.opt { display: none; }
-  .pgrp .row { padding-left: 30px; }
-  .pgrp .agent-row > .nm { padding-left: 0; }
-  .pgrp .chat-row > .nm { padding-left: 18px; }
 }
 
 /* Отступ имени агента съедает место первой колонки — колонка шире (те же сетки, что в style.css). */
 .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(120px, 176px) minmax(100px, 150px) minmax(0, 2fr) var(--acts-w); }
 @media (max-width: 1340px) { .row { grid-template-columns: minmax(180px, 1.4fr) 180px minmax(96px, 140px) minmax(84px, 1.6fr) var(--acts-w); } }
-@media (max-width: 1120px) and (min-width: 721px) { .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(0, 2fr) var(--acts-w); } }
+/* Пять колонок с отступом имени занимают ~1135 px окна: до 1140 px — без «Последнего сообщения». */
+@media (max-width: 1140px) and (min-width: 721px) { .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(0, 2fr) var(--acts-w); } }
 /* Рядом с карточкой у таблицы ~740 px: колонки уже, чтобы значки «Журнал» и «Настройки» не
    срезались за краем, а «Последнее сообщение» — короткой подписью (полная — в подсказке). */
 @media (min-width: 1440px) {
@@ -1024,14 +1012,46 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 }
 @media (min-width: 901px) and (max-width: 1439px) { body.sp-open .row { grid-template-columns: minmax(0, 1fr) minmax(0, 190px); } }
 @media (min-width: 901px) { body.sp-wide .row { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 720px) { .row { grid-template-columns: fit-content(62%) minmax(0, 1fr) auto; } }
-/* Телефон: кнопки чата — второй строкой под названием (сейчас три кнопки в одной строке
-   распирают страницу вбок; это и в нынешней панели). */
-@media (max-width: 720px) {
+/* Окно 901–1100 px: со значками действий (250 px) колонке таймеров не остаётся места (до
+   ~965 px строка и вовсе не помещается) — значки уходят в меню «⋯», колонка действий — одна
+   кнопка. Рядом с карточкой (901–1439 px) колонки действий нет вовсе. */
+@media (min-width: 901px) and (max-width: 1100px) {
+  :root { --acts-w: 44px; }
+  .row > .acts > .ib:not(.more-btn), .row > .acts > .ib-gap, .row > .acts > .fix { display: none; }
+  .more-btn { display: inline-flex; }
+  .hd > .acts { visibility: hidden; }
+}
+/* Узкое окно (до 900 px): строка агента — в две линии (имя и состояние; ближайший таймер),
+   действия — в меню «⋯». Одной строкой колонки уже не помещаются рядом с боковым меню. */
+@media (max-width: 900px) {
+  .hd { display: none; }
+  .row {
+    grid-template-columns: fit-content(62%) minmax(0, 1fr) auto; grid-template-rows: 22px 20px; column-gap: 8px; row-gap: 2px;
+    height: 60px; padding: 0 6px 0 14px; align-content: center;
+  }
+  .row > .nm { grid-column: 1; grid-row: 1; }
+  .row > .nm .id { display: none; }
+  .row > .st-cell { grid-column: 2; grid-row: 1; }
+  .row > .when { display: none; }
+  .row > .tm-cell { grid-column: 1 / 3; grid-row: 2; font-size: 12.5px; }
+  .row > .acts { grid-column: 3; grid-row: 1 / 3; }
+  .row > .acts > .ib:not(.more-btn), .row > .acts > .ib-gap, .row > .acts > .fix { display: none; }
+  .more-btn { display: inline-flex; width: 40px; height: 40px; }
+  .pgrp .row { padding-left: 30px; }
+  .pgrp .agent-row > .nm { padding-left: 0; }
+  .pgrp .chat-row > .nm { padding-left: 18px; }
+}
+/* До 1100 px: кнопки чата — второй строкой под названием (в колонку действий из одной
+   кнопки «⋯» они не помещаются и распирали бы страницу вбок). */
+@media (max-width: 1100px) {
   .chat-row { grid-template-rows: auto auto; height: auto; padding-top: 8px; padding-bottom: 6px; row-gap: 4px; }
   .chat-row > .tm-cell { display: none; }
   .chat-row > .acts { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; gap: 4px; }
   .chat-row > .acts button.small { height: 32px; padding: 0 8px; }
+}
+/* Рядом с карточкой (901–1439 px) у строки чата колонки действий нет — второй строки тоже. */
+@media (min-width: 901px) and (max-width: 1100px) {
+  body.sp-open .chat-row { grid-template-rows: none; padding-top: 0; padding-bottom: 0; row-gap: 0; }
 }
 @media (max-width: 720px) { .pj-pill.on { display: none; } .pgrp .grp .tg { flex: 0 1 auto; max-width: none; } }
 @media (max-width: 720px) { .pj-pill:not(:first-child):not(.pj-att) { display: none; } }
@@ -1042,7 +1062,7 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 /* Окно ≤ 1340: колонка таймеров узкая — один ближайший таймер, остальные числом («+1»). */
 @media (max-width: 1340px) and (min-width: 721px) { .tms .tm + .tm { display: none; } }
 
-/* Телефон, свёрнутая строка ящика: место — тому, что ждёт владельца. Подпись «выберите
+/* Окно до 720 px, свёрнутая строка ящика: место — тому, что ждёт владельца. Подпись «выберите
    агента» и слово «Развернуть» уходят (у кнопки остаётся стрелка и подпись для чтеца),
    в шапке проекта при «требует внимания» — только эта плашка. */
 @media (max-width: 720px) {
@@ -1105,11 +1125,16 @@ button.copy { height: 22px; padding: 0 6px; font-size: 11.5px; vertical-align: b
 
 /* --- Шапка: «Claude · подписка Max» — названием, а не заглавными --------------------------- */
 .acct > .lbl { text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--ink); }
-/* Телефон: расход подписки не помещается в шапку (он есть в «Настройках»); «Подключить» остаётся. */
-.phone-only { display: none; }
-@media (max-width: 720px) {
+/* Узкое окно (до 900 px): расход подписки не помещается в шапку — он в «Настройках»;
+   «Подключить» остаётся. Шире — шапка не распирает страницу: не влезло — обрезается справа. */
+/* clip с запасом 4 px: рамка фокуса кнопки «Подключить» не срезается. Аккаунт с «Подключить»
+   не сжимается — обрезается расход, а не кнопка. */
+@media (min-width: 901px) { #usage { min-width: 0; overflow: clip; overflow-clip-margin: 4px; } }
+#usage .acct:has(.connect) { flex: none; }
+.narrow-only { display: none; }
+@media (max-width: 900px) {
   #usage:not(:has(.connect)), #usage .acct:not(:has(.connect)) { display: none; }
-  .card.phone-only { display: block; }
+  .card.narrow-only { display: block; }
   #settings-usage .usage { flex-direction: column; align-items: flex-start; gap: 10px; }
   #settings-usage .acct + .acct { padding-left: 0; border-left: 0; }
 }
@@ -1125,7 +1150,7 @@ body.wide-main main { max-width: 1440px; }
 .tmr-filter b { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--muted); }
 .tmr-card { padding: 4px 16px; }
 .tmr-empty p, .empty p { margin: 0 auto 14px; max-width: 560px; }
-/* Список сам решает, таблица он или карточки: по своей ширине (страница, карточка, телефон). */
+/* Список сам решает, таблица он или карточки: по своей ширине (страница, карточка, узкое окно). */
 .tmr-list { container: tmr / inline-size; }
 /* Колонки — общие на весь список (subgrid): строки разной длины не сдвигают колонки. */
 .tmr-grid { display: grid; grid-template-columns: minmax(200px, 2fr) minmax(170px, 1.5fr) 150px minmax(170px, 1.5fr) auto; column-gap: 12px; }
@@ -1173,7 +1198,7 @@ body.wide-main main { max-width: 1440px; }
 .tmr-badge.b-on::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .tmr-badge.b-agent_off, .tmr-badge.b-queued { color: var(--amber); border-color: var(--amber-line); background: var(--amber-soft); }
 .tmr-badge.b-agent_gone, .tmr-badge.b-failed { color: #fff; border-color: var(--accent); background: var(--accent); }
-/* Узко (телефон, карточка агента, окно уже ~1040 px): каждая строка — карточка. */
+/* Узко (карточка агента, окно уже ~1040 px): каждая строка — карточка. */
 @container tmr (max-width: 1039px) {
   .tmr-head { display: none; }
   .tmr-grid { display: block; }
@@ -1196,7 +1221,7 @@ body.wide-main main { max-width: 1440px; }
   .tmr-bar select { min-width: 0; width: 100%; }
 }
 
-/* Окно «Новый таймер» / «Изменить таймер»: на компьютере — окно, на телефоне — весь экран. */
+/* Окно «Новый таймер» / «Изменить таймер»: в окне шире 720 px — окно, уже — весь экран. */
 .timer-dialog { width: min(640px, 94vw); }
 .timer-form h2 { margin-top: 0; }
 .timer-form textarea.plain { min-height: 92px; }

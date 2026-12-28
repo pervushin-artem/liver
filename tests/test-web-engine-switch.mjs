@@ -123,7 +123,7 @@ const PAGE_HELPERS = `
     const shown = (document.querySelector("main")?.innerText ?? "") + " " + (document.getElementById("agent-card")?.innerText ?? "");
     if (/\\bnull\\b|undefined|NaN|\\{[a-z_]+\\}|(agent\\.engine|probe|local|deepseek)\\.[a-z]/.test(shown)) fail(where + ": сырой текст: " + shown.replace(/\\s+/g, " ").match(/.{0,120}(\\bnull\\b|undefined|NaN|\\{[a-z_]+\\}|(agent\\.engine|probe|local|deepseek)\\.[a-z]).{0,40}/)?.[0]);
     const doc = document.documentElement;
-    if (doc.scrollWidth > window.innerWidth + 1) fail(where + ": страница шире окна " + doc.scrollWidth + " > " + window.innerWidth);
+    if (doc.scrollWidth > doc.clientWidth + 1) fail(where + ": страница шире окна " + doc.scrollWidth + " > " + doc.clientWidth);
     for (const el of document.querySelectorAll('[data-card="engine"] *, #agent-card [data-sec="probe"] *')) {
       const r = el.getBoundingClientRect();
       if (r.width && r.right > window.innerWidth + 1) { fail(where + ": вылезает " + el.tagName + "." + el.className + " " + Math.round(r.right) + " > " + window.innerWidth); break; }
@@ -266,7 +266,7 @@ test("карточка агента на модели этой машины: «�
   assert.deepEqual(problems(codex), [], "Codex");
 });
 
-for (const width of [390, 1070]) {
+for (const width of [700, 760, 1070]) {
   test(`узкое окно ${width} px: «Кто отвечает» и «Проверка модели» без прокрутки вбок`, { skip, timeout: 120_000 }, async () => {
     const pages = await inApp(["/agent/coder", "/?agent=helper"], { width, waitMs: 2200, shot: `w${width}`, afterRoute: `(async () => {${PAGE_HELPERS}
       if (location.hash.startsWith("#/agent/")) {

@@ -7,7 +7,7 @@
 // Esc снимает выбор (AgentDash.escapeStep). Живая работа — в ящике: «Сейчас» карточка берёт из
 // его ленты (событие liver:activity), «ход виден внизу ↓» разворачивает его (LiverDock.expand).
 // У «сессии на чат» под заголовком разговора в «Переписке» — действия показанного чата, те же кнопки, что
-// на странице агента и в строке чата таблицы (chatButtons). Телефон (раскладка sheet): карточка —
+// на странице агента и в строке чата таблицы (chatButtons). Окно до 720 px (раскладка sheet): карточка —
 // лист во весь экран, ящик переезжает в её последнюю вкладку «Работа» (LiverDock.embed), а
 // отдельной полосы внизу нет.
 // Опирается на app.js (h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
@@ -49,7 +49,7 @@
     chat: h("div", { class: "ac-panel ac-chat", role: "tabpanel", id: "ac-p-chat", "aria-labelledby": "ac-t-chat" }),
     timers: h("div", { class: "ac-panel ac-timers", role: "tabpanel", id: "ac-p-timers", "aria-labelledby": "ac-t-timers", tabindex: "0" }),
     history: h("div", { class: "ac-panel ac-history", role: "tabpanel", id: "ac-p-history", "aria-labelledby": "ac-t-history", tabindex: "0" }),
-    // Телефон: сюда переезжает ящик «Работа агента» (terminals.js).
+    // Окно до 720 px: сюда переезжает ящик «Работа агента» (terminals.js).
     work: h("div", { class: "ac-panel ac-work", role: "tabpanel", id: "ac-p-work", "aria-labelledby": "ac-t-work" }),
   };
   // Действия чата над его разговором («сессия на чат»).
@@ -89,13 +89,13 @@
   }
   /**
    * Открыть закрытую карточку снова (кнопка «Журнал» строки, «→ в Переписке»). work — человек
-   * просит работу агента: на телефоне карточка откроется на вкладке «Работа».
+   * просит работу агента: в окне до 720 px карточка откроется на вкладке «Работа».
    */
   function reopen({ work = false } = {}) {
     dismissed = "";
     if (work && layoutNow().mode === "sheet") { tab = "work"; tabsSig = ""; }
   }
-  /** Телефон: работа агента — вкладка «Работа» карточки (LiverDock.expand). false — не телефон. */
+  /** Окно до 720 px: работа агента — вкладка «Работа» карточки (LiverDock.expand). false — окно шире. */
   function showWork() {
     if (layoutNow().mode !== "sheet") return false;
     reopen({ work: true });
@@ -141,7 +141,7 @@
     const layout = layoutNow();
     document.body.classList.toggle("sp-open", visible);
     document.body.classList.toggle("sp-wide", visible && layout.wide);
-    // Телефон: ящик — во вкладке «Работа» открытой карточки, иначе — на своём месте внизу.
+    // Окно до 720 px: ящик — во вкладке «Работа» открытой карточки, иначе — на своём месте внизу.
     const phone = layout.mode === "sheet";
     if (!visible || !phone) window.LiverDock?.embed(null);
     if (!visible) { stopChat(); headSig = ""; tabsSig = ""; overviewSig = ""; return; }
@@ -200,7 +200,7 @@
         tabsEl.querySelector(`[data-tab="${to}"]`)?.focus();
       },
     }, t(`card.tab.${id}`))));
-    // Узкий телефон: вкладки прокручиваются, выбранная — на виду.
+    // Самое узкое окно: вкладки прокручиваются, выбранная — на виду.
     const on = tabsEl.querySelector('[aria-selected="true"]');
     if (on && tabsEl.scrollWidth > tabsEl.clientWidth) tabsEl.scrollLeft = Math.max(0, on.offsetLeft + on.offsetWidth - tabsEl.clientWidth);
   }

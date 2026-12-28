@@ -1,5 +1,5 @@
 // Карточка агента на обзоре в настоящем окне программы Liver (Electron без показа на экране):
-// действия чата «сессии на чат» в «Переписке» и телефонная раскладка (лист и вкладка «Работа»).
+// действия чата «сессии на чат» в «Переписке» и раскладка самого узкого окна (лист и вкладка «Работа»).
 // Панель — настоящий сервер на временных данных; служба подменена свежим снимком
 // runtime/status.json (pid — этот процесс), чаты агента — статусом его роутера. Запрос действия
 // страница шлёт в подменённый fetch (ответ задан в тесте): видно, что карточка и страница агента
@@ -119,7 +119,7 @@ const PAGE_HELPERS = `
   }
   const noOverflow = (where) => {
     const doc = document.documentElement;
-    if (doc.scrollWidth > window.innerWidth + 1) fail(where + ": страница шире окна " + doc.scrollWidth + " > " + window.innerWidth);
+    if (doc.scrollWidth > doc.clientWidth + 1) fail(where + ": страница шире окна " + doc.scrollWidth + " > " + doc.clientWidth);
     for (const el of document.querySelectorAll("#agent-card *")) {
       const r = el.getBoundingClientRect();
       if (r.width && r.right > window.innerWidth + 1 && !el.closest(".ac-tabs, .chatview-side, .xterm")) { fail(where + ": вылезает " + el.tagName + "." + el.className + " " + Math.round(r.right) + " > " + window.innerWidth); break; }
@@ -177,22 +177,22 @@ for (const engine of ["claude", "codex"]) test(`«Переписка» карт�
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
-test("телефон 390 px: карточка — лист, ящик — её последняя вкладка «Работа», полосы внизу нет, вбок не прокручивается", { skip, timeout: 150_000 }, async () => {
+test("узкое окно 700 px: карточка — лист, ящик — её последняя вкладка «Работа», полосы внизу нет, вбок не прокручивается", { skip, timeout: 150_000 }, async () => {
   const afterRoute = `(async () => {${PAGE_HELPERS}
     const dock = () => document.getElementById("term-dock");
     if (!await until(() => ac() && !ac().hidden && ac().querySelector('[data-tab]'))) { fail("карточка не открылась"); return; }
     const r = ac().getBoundingClientRect();
-    // Видимая ширина без полосы прокрутки: на Windows CI она занимает 15 px, на телефоне — поверх.
+    // Видимая ширина без полосы прокрутки: на Windows она занимает 15 px.
     if (r.left > 1 || Math.abs(r.right - document.documentElement.clientWidth) > 1 || r.top > 1) fail("карточка — не лист во весь экран: " + JSON.stringify(r));
     const tabs = [...ac().querySelectorAll('[role="tab"]')];
     if (tabs.at(-1)?.dataset.tab !== "work" || tabs.at(-1).textContent !== "Работа") fail("последняя вкладка: " + tabs.map((x) => x.dataset.tab + "=" + x.textContent).join(","));
     if (!dock().closest("#ac-p-work")) fail("ящик не во вкладке «Работа»");
     if (dock().getBoundingClientRect().height > 0) fail("ящик виден поверх, пока вкладка не открыта");
     if (getComputedStyle(document.body).getPropertyValue("--term-dock").trim() !== "0px") fail("место под полосу внизу: " + getComputedStyle(document.body).getPropertyValue("--term-dock"));
-    // «Переписка» на телефоне — те же действия чата.
+    // «Переписка» листа — те же действия чата.
     ac().querySelector('[data-tab="chat"]').click();
-    if (!await until(() => acts() && !acts().hidden)) fail("на телефоне нет действий чата");
-    noOverflow("Переписка 390");
+    if (!await until(() => acts() && !acts().hidden)) fail("в листе нет действий чата");
+    noOverflow("Переписка 700");
     tabs.at(-1).click();
     if (!await until(() => !dock().hidden && dock().getBoundingClientRect().height > 100)) { fail("во вкладке «Работа» ящика не видно"); return; }
     const tab = ac().querySelector('[data-tab="work"]').getBoundingClientRect();
@@ -201,14 +201,14 @@ test("телефон 390 px: карточка — лист, ящик — её п
     if (d.top < p.top - 1 || d.bottom > p.bottom + 1) fail("ящик не на месте вкладки: " + JSON.stringify({ d, p }));
     if (!dock().querySelector('[data-view="activity"]') || !dock().querySelector('[data-view="console"]')) fail("нет «Что происходит | Консоль»");
     if (dock().querySelector('[data-size], [data-act="toggle"]')) fail("во вкладке — высоты или «Свернуть»");
-    noOverflow("Работа 390");
-    // × закрывает лист: ящик возвращается на место, но полосы на обзоре телефона нет.
+    noOverflow("Работа 700");
+    // × закрывает лист: ящик возвращается на место, но полосы на обзоре самого узкого окна нет.
     ac().querySelector('[data-act="close"]').click();
     if (!await until(() => ac().hidden)) { fail("лист не закрылся"); return; }
     await pause(300);
     if (dock().closest("#agent-card")) fail("ящик остался в закрытой карточке");
-    if (!dock().hidden) fail("на обзоре телефона видна полоса ящика");
-    // «Журнал» строки на телефоне открывает лист сразу на «Работе».
+    if (!dock().hidden) fail("на обзоре самого узкого окна видна полоса ящика");
+    // «Журнал» строки в самом узком окне открывает лист сразу на «Работе».
     const log = document.querySelector('.agent-row[data-id="planner"] [data-act="log"]');
     if (!log) fail("в строке агента нет «Журнал»");
     else {
@@ -220,29 +220,31 @@ test("телефон 390 px: карточка — лист, ящик — её п
     ac().querySelector('[data-tab="work"]').click();
     await pause(300);
   })()`;
-  const pages = await inApp(["/?agent=planner"], { afterRoute, width: 390, height: 800, shot: "phone-work" });
+  const pages = await inApp(["/?agent=planner"], { afterRoute, width: 700, height: 800, shot: "sheet-work" });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
-test("компьютер 1600 px: вкладки «Работа» нет, ящик — полосой внизу, как было", { skip, timeout: 150_000 }, async () => {
+// Рядом со списком (1600), «агент · состояние» (1000) и поверх списка (760): вкладки «Работа» нет.
+for (const width of [1600, 1000, 760]) test(`окно ${width} px: вкладки «Работа» нет, ящик — полосой внизу, вбок не прокручивается`, { skip, timeout: 150_000 }, async () => {
   const afterRoute = `(async () => {${PAGE_HELPERS}
     if (!await until(() => ac() && !ac().hidden && ac().querySelector('[data-tab]'))) { fail("карточка не открылась"); return; }
-    if (ac().querySelector('[data-tab="work"]')) fail("на компьютере — вкладка «Работа»");
+    if (ac().querySelector('[data-tab="work"]')) fail("в окне шире 720 px — вкладка «Работа»");
     const dock = document.getElementById("term-dock");
     if (dock.closest("#agent-card") || dock.hidden || dock.classList.contains("embedded")) fail("ящик не внизу");
+    noOverflow("карточка ${width}");
   })()`;
-  const pages = await inApp(["/?agent=planner"], { afterRoute, width: 1600, height: 900 });
+  const pages = await inApp(["/?agent=planner"], { afterRoute, width, height: 900, shot: `card-${width}` });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
-// Шапка карточки → страница агента → обратно. Сценарий один для компьютера и телефона:
+// Шапка карточки → страница агента → обратно. Сценарий один для широкого и самого узкого окна:
 // «Страницы» в шапке нет, «Настройки» открывают страницу агента с начала (scrollY 0, без
 // ?focus), «← Обзор» и «назад» браузера возвращают тот же адрес, карточку на той же вкладке,
 // ящик с тем же агентом, высотой и видом, прокрутку и поиск списка. На странице агента ящик
 // нарочно сворачивают: вернуться должно то, что было на обзоре. Снимки: cd-back-<шаг>.png.
-const BACK_SCENARIO = (phone) => `(async () => {${PAGE_HELPERS}
+const BACK_SCENARIO = (sheet) => `(async () => {${PAGE_HELPERS}
   const dock = () => document.getElementById("term-dock");
-  const shot = async (name) => { console.log("__e2e_shot:cd-back-${phone ? "phone" : "wide"}-" + name); await pause(1200); };
+  const shot = async (name) => { console.log("__e2e_shot:cd-back-${sheet ? "sheet" : "wide"}-" + name); await pause(1200); };
   const cardTab = () => ac().querySelector('[role="tab"][aria-selected="true"]')?.dataset.tab;
   const dockSig = () => JSON.stringify({ ...(window.LiverDock.snapshot?.() ?? {}), collapsed: dock().classList.contains("collapsed"), hidden: dock().hidden,
     inCard: Boolean(dock().closest("#agent-card")), height: dock().style.getPropertyValue("--term-height"),
@@ -256,7 +258,7 @@ const BACK_SCENARIO = (phone) => `(async () => {${PAGE_HELPERS}
   const search = document.querySelector('#dash-table input[type="search"]');
   search.value = "о";
   search.dispatchEvent(new Event("input", { bubbles: true }));
-  ${phone ? `ac().querySelector('[data-tab="work"]').click();` : `ac().querySelector('[data-tab="timers"]').click();
+  ${sheet ? `ac().querySelector('[data-tab="work"]').click();` : `ac().querySelector('[data-tab="timers"]').click();
   window.LiverDock.expand("console");
   await until(() => dock().querySelector('[data-size="low"]'));
   dock().querySelector('[data-size="low"]').click();`}
@@ -265,7 +267,7 @@ const BACK_SCENARIO = (phone) => `(async () => {${PAGE_HELPERS}
   await pause(300);
   const before = { hash: location.hash, tab: cardTab(), dock: dockSig(), scroll: window.scrollY, q: search.value };
   if (before.scroll < 100) fail("список не прокрутился: " + before.scroll);
-  if (before.tab !== "${phone ? "work" : "timers"}") fail("вкладка карточки до ухода: " + before.tab);
+  if (before.tab !== "${sheet ? "work" : "timers"}") fail("вкладка карточки до ухода: " + before.tab);
   await shot("1-overview");
   const back = async (how) => {
     const settings = ac().querySelector('[data-act="settings"]');
@@ -292,13 +294,13 @@ const BACK_SCENARIO = (phone) => `(async () => {${PAGE_HELPERS}
     if (Math.abs(window.scrollY - before.scroll) > 2) fail(how + ": прокрутка " + window.scrollY + " вместо " + before.scroll);
     const q = document.querySelector('#dash-table input[type="search"]').value;
     if (q !== before.q) fail(how + ": поиск «" + q + "» вместо «" + before.q + "»");
-    ${phone ? `if (!dock().closest("#ac-p-work")) fail(how + ": ящик не во вкладке «Работа»");` : `if (dock().closest("#agent-card")) fail(how + ": ящик в карточке");`}
+    ${sheet ? `if (!dock().closest("#ac-p-work")) fail(how + ": ящик не во вкладке «Работа»");` : `if (dock().closest("#agent-card")) fail(how + ": ящик в карточке");`}
     noOverflow(how + ": обзор");
   };
   await back("link");
   await shot("3-back");
   await back("history");
-  ${phone ? "" : `// Пришли на страницу агента «назад» браузера, а до неё была другая страница: «← Обзор»
+  ${sheet ? "" : `// Пришли на страницу агента «назад» браузера, а до неё была другая страница: «← Обзор»
   // ведёт на обзор, а не шагом назад на «Таймеры» (проверка 28.12).
   const go = async (hash, ready) => { location.hash = hash; if (!await until(ready)) fail("не открылось " + hash); await pause(300); };
   await go("#/timers", () => location.hash === "#/timers");
@@ -318,7 +320,7 @@ test("компьютер 1600 px: «Страницы» в карточке не�
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
-test("телефон 390 px: «Настройки» листа — страница агента с начала, назад — лист на «Работе» с ящиком внутри", { skip, timeout: 150_000 }, async () => {
-  const pages = await inApp(["/?agent=planner"], { afterRoute: BACK_SCENARIO(true), width: 390, height: 800, shot: "back-phone", extra: 24 });
+test("узкое окно 700 px: «Настройки» листа — страница агента с начала, назад — лист на «Работе» с ящиком внутри", { skip, timeout: 150_000 }, async () => {
+  const pages = await inApp(["/?agent=planner"], { afterRoute: BACK_SCENARIO(true), width: 700, height: 800, shot: "back-sheet", extra: 24 });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });

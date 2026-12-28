@@ -125,7 +125,7 @@ const PAGE_HELPERS = `
     const shown = text() + " " + (document.querySelector(".wz")?.innerText ?? "") + " " + (document.getElementById("agent-card")?.innerText ?? "");
     if (/\bnull\b|undefined|NaN|\{[a-z_]+\}|local\.[a-z]/.test(shown)) fail(where + ": сырой текст: " + shown.match(/.{0,40}(\bnull\b|undefined|NaN|\{[a-z_]+\}|local\.[a-z]).{0,40}/)?.[0]);
     const doc = document.documentElement;
-    if (doc.scrollWidth > window.innerWidth + 1) fail(where + ": страница шире окна " + doc.scrollWidth + " > " + window.innerWidth);
+    if (doc.scrollWidth > doc.clientWidth + 1) fail(where + ": страница шире окна " + doc.scrollWidth + " > " + doc.clientWidth);
     for (const el of document.querySelectorAll('[data-card="local-models"] *, .wz-card *')) {
       const r = el.getBoundingClientRect();
       if (r.width && r.right > window.innerWidth + 1) { fail(where + ": вылезает " + el.tagName + "." + el.className + " " + Math.round(r.right) + " > " + window.innerWidth); break; }
@@ -405,7 +405,7 @@ test("карточка агента на модели этой машины: м�
   assert.deepEqual(problems(page), [], "страница агента");
 });
 
-for (const width of [390, 1070]) {
+for (const width of [700, 760, 1070]) {
   test(`узкое окно ${width} px: карточка и мастер без прокрутки вбок`, { skip, timeout: 120_000 }, async () => {
     const localModels = fakeLocal({ external: [{ id: "fedcba9876543210", source: "lmstudio", name: "lmstudio-community/Qwen3.5-9B-Instruct-GGUF/Qwen3.5-9B-Instruct-Q4_K_M-very-long-file-name-for-wrapping.gguf", size: 5.6 * GiB, info: { title: "Qwen3.5 9B Instruct", sizeLabel: "9B", quant: "Q4_K_M", architecture: "qwen35" } }] });
     const pages = await inApp(["/settings", "/new-agent?fresh=1"], { localModels, width, waitMs: 1500, shot: `w${width}`, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}

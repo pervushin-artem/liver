@@ -1,5 +1,5 @@
 // Обзор, шапка, плашки и окна панели в настоящем окне программы Liver (Electron без показа на
-// экране), 1440 и 390 px, по-русски и по-английски. Панель — настоящий сервер на временных
+// экране), в широком окне (1440 и 1200 px) и узком (1000, 940, 760 и 700 px), по-русски и по-английски. Панель — настоящий сервер на временных
 // данных: два проекта, четыре агента (работает, простаивает без токена, спит, ChatGPT), 2FA не
 // включена, на диске «новая версия». Служба подменена свежим runtime/status.json.
 // Что держит: в окнах обновления, «Что исправлено» и «Остановить» нет текста «null»; шапка
@@ -114,7 +114,7 @@ function scenario(lang, width) {
     nowBelow: tr("card.now_below"), details: tr("common.details"), wizardText: tr("wizard.engine.text"),
     plan: tr("account.header_plan", { plan: "Max" }), wake: "wake",
   };
-  const phone = width <= 720;
+  const sheet = width <= 720, noUsage = width <= 900;
   return `(async () => {
     const T = ${JSON.stringify(T)};
     const shot = (name) => { console.log("__e2e_shot:ux-${lang}-${width}-" + name); return new Promise((r) => setTimeout(r, 2000)); };
@@ -123,7 +123,7 @@ function scenario(lang, width) {
     const until = async (check, ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end) { if (check()) return true; await pause(120); } return false; };
     const visible = (el) => Boolean(el) && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
     const raw = (where, text) => { if (/\\bnull\\b|\\bundefined\\b|NaN|\\[object /.test(text)) fail(where + ": сырой текст: " + text.replace(/\\s+/g, " ").slice(0, 300)); };
-    const noOverflow = (where) => { const d = document.documentElement; if (d.scrollWidth > window.innerWidth + 1) fail(where + ": страница шире окна " + d.scrollWidth + " > " + window.innerWidth); };
+    const noOverflow = (where) => { const d = document.documentElement; if (d.scrollWidth > d.clientWidth + 1) fail(where + ": страница шире окна " + d.scrollWidth + " > " + d.clientWidth); };
     const route = location.hash;
     if (route === "#/") {
       if (!await until(() => document.querySelector('.agent-row[data-id="planner"]'))) { fail("обзор не загрузился"); return; }
@@ -135,7 +135,7 @@ function scenario(lang, width) {
       if ([...document.querySelectorAll(".agent-row .nm")].some((c) => c.children.length > 1)) fail("рядом с именем агента — лишняя надпись (что не так — кнопкой в «Действиях»)");
       const nm = document.querySelector('.agent-row[data-id="planner"] .nm');
       if (!nm.title.includes("planner")) fail("id не в подсказке строки: " + nm.title);
-      ${phone ? "" : `const head = [...document.querySelectorAll(".row.hd > *")].map((x) => x.textContent);
+      ${sheet ? "" : `const head = [...document.querySelectorAll(".row.hd > *")].map((x) => x.textContent);
       if (!head.includes(T.colModel)) fail("нет колонки «Модель»: " + head.join("|"));
       const eng = (id) => document.querySelector('.agent-row[data-id="' + id + '"] .eng');
       if (!/^Claude \\S/.test(eng("planner").textContent)) fail("модель Claude: " + eng("planner").textContent);
@@ -146,9 +146,9 @@ function scenario(lang, width) {
       // Фильтры: «Скрыть спящих», «Требуют внимания».
       if (!document.querySelector(".awake-toggle").textContent.includes(T.hideSleeping)) fail("переключатель сна: " + document.querySelector(".awake-toggle").textContent);
       if (![...document.querySelectorAll(".counts .cnt")].some((b) => b.textContent.startsWith(T.attention))) fail("нет сегмента «" + T.attention + "»");
-      // Шапка: «Claude · подписка Max»; на телефоне расхода нет.
+      // Шапка: «Claude · подписка Max»; в узком окне (до 900 px) расхода нет — он в «Настройках».
       const usage = document.getElementById("usage");
-      ${phone ? `if (visible(usage) && usage.getBoundingClientRect().height > 0 && usage.querySelector(".meter, .dim")) fail("расход подписки на телефоне виден");`
+      ${noUsage ? `if ([...usage.querySelectorAll(".meter, .dim")].some(visible)) fail("расход подписки в узком окне виден в шапке");`
         : `if (!usage.innerText.includes(T.plan)) fail("шапка: " + usage.innerText);`}
       // Плашка «Установлена новая версия»: кнопка справа.
       const outdated = document.querySelector('[data-note="outdated"]');
@@ -156,7 +156,7 @@ function scenario(lang, width) {
       else {
         const btn = outdated.querySelector("button");
         if (!btn || btn.textContent !== T.outdated) fail("кнопка плашки: " + (btn && btn.textContent));
-        else if (!${phone} && btn.getBoundingClientRect().left < outdated.getBoundingClientRect().left + outdated.getBoundingClientRect().width / 2) fail("кнопка плашки не справа");
+        else if (!${sheet} && btn.getBoundingClientRect().left < outdated.getBoundingClientRect().left + outdated.getBoundingClientRect().width / 2) fail("кнопка плашки не справа");
       }
       // «Требуют внимания»: без токена — «не подключён бот Telegram» и «Подключить бота».
       const att = document.querySelector('.att[data-key="claude:mail"]');
@@ -223,7 +223,7 @@ function scenario(lang, width) {
       if (!more || more.open || !more.querySelector("summary").textContent.includes(T.details)) fail("в карточке нет свёрнутого «Подробнее»");
       else if (!more.textContent.includes("planner") || !more.querySelector("[data-copy]")) fail("в «Подробнее» нет id и кнопки копирования");
       if (visible(ac.querySelector(".ac-path"))) fail("путь проекта виден без «Подробнее»");
-      ${phone ? "" : `if (!ac.querySelector('[data-act="to-drawer"]')?.textContent.includes(T.nowBelow)) fail("ссылка в ящик: " + ac.querySelector('[data-act="to-drawer"]')?.textContent);`}
+      ${sheet ? "" : `if (!ac.querySelector('[data-act="to-drawer"]')?.textContent.includes(T.nowBelow)) fail("ссылка в ящик: " + ac.querySelector('[data-act="to-drawer"]')?.textContent);`}
       return;
     }
     if (route === "#/agent/planner" || route === "#/agent/mail") {
@@ -250,12 +250,13 @@ function scenario(lang, width) {
       await pause(300);
       noOverflow("настройки");
       raw("настройки", document.querySelector("main").innerText);
+      if (visible(document.getElementById("settings-usage")) !== ${noUsage}) fail("подписки в «Настройках» " + (${noUsage} ? "не видны в узком окне" : "видны, хотя они в шапке"));
     }
   })()`;
 }
 
 const ROUTES = ["/", "/?agent=planner", "/agent/planner", "/agent/mail", "/new-agent", "/settings"];
-for (const lang of ["ru", "en"]) for (const width of [1440, 390]) {
+for (const lang of ["ru", "en"]) for (const width of [1440, 1200, 1000, 940, 760, 700]) {
   test(`${lang}, ${width} px: обзор, карточка, плашки и окна — без «null», id и нулей, шапка таблицы цела, 2FA — кнопкой`, { skip, timeout: 180_000 }, async () => {
     const pages = await inApp(ROUTES, { lang, width, height: width > 720 ? 900 : 844, afterRoute: scenario(lang, width), shot: `${lang}-${width}` });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
@@ -264,13 +265,13 @@ for (const lang of ["ru", "en"]) for (const width of [1440, 390]) {
 
 // Ящик «Работа агента» — только там, где выбирают агента: обзор и страница агента. На других
 // страницах его нет совсем, даже если человек оставил его развёрнутым; без выбора он не
-// разворачивается; по умолчанию — «Пониже»; рядом с открытой карточкой — не выше «Пониже»; на
-// телефоне ни одну страницу не закрывает (работа агента — во вкладке «Работа» карточки).
+// разворачивается; по умолчанию — «Пониже»; рядом с открытой карточкой — не выше «Пониже»; в
+// самом узком окне (≤720 px) ни одну страницу не закрывает (работа агента — во вкладке «Работа» карточки).
 const DOCK_ROUTES = ["/", "/?agent=planner", "/agent/planner", "/timers", "/schedule", "/projects", "/disk", "/privacy", "/settings", "/new-agent"];
 function dockScenario(lang, width) {
   const tr = translator(lang);
   const T = { pick: tr("drawer.pick"), title: tr("drawer.title"), capped: tr("drawer.size_card") };
-  const phone = width <= 720;
+  const sheet = width <= 720;
   return `(async () => {
     const T = ${JSON.stringify(T)};
     const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -288,7 +289,7 @@ function dockScenario(lang, width) {
       // Человек оставил ящик развёрнутым — без выбора он всё равно свёрнут и развернуть нечего.
       window.LiverDock.restore({ open: true });
       await pause(300);
-      if (${phone}) { if (!dock().hidden) fail("на обзоре телефона — полоса ящика"); return; }
+      if (${sheet}) { if (!dock().hidden) fail("на обзоре самого узкого окна — полоса ящика"); return; }
       if (dock().hidden) { fail("на обзоре нет ящика"); return; }
       if (!dock().classList.contains("collapsed")) fail("без выбора ящик развёрнут");
       if (dock().querySelector('[data-act="toggle"]')) fail("без выбора — кнопка «Развернуть»");
@@ -299,9 +300,9 @@ function dockScenario(lang, width) {
     if (path === "/") {
       const ac = document.getElementById("agent-card");
       if (!await until(() => ac && !ac.hidden)) { fail("карточка не открылась"); return; }
-      if (${phone}) {
-        // Телефон: ящик — только во вкладке «Работа» листа, внизу полосы нет.
-        if (!dock().closest("#agent-card") && !dock().hidden) fail("на телефоне ящик — не во вкладке «Работа»");
+      if (${sheet}) {
+        // Самое узкое окно: ящик — только во вкладке «Работа» листа, внизу полосы нет.
+        if (!dock().closest("#agent-card") && !dock().hidden) fail("в самом узком окне ящик — не во вкладке «Работа»");
         if (reserved() !== "0px") fail("место под полосу внизу: " + reserved());
         return;
       }
@@ -330,7 +331,7 @@ function dockScenario(lang, width) {
       return;
     }
     if (path.startsWith("/agent/")) {
-      if (${phone}) { if (!dock().hidden) fail("на телефоне ящик закрывает страницу агента"); return; }
+      if (${sheet}) { if (!dock().hidden) fail("в самом узком окне ящик закрывает страницу агента"); return; }
       if (!await until(() => !dock().hidden && dock().innerText.includes(T.title))) { fail("на странице агента нет ящика"); return; }
       if (!dock().querySelector('[data-act="toggle"]')) fail("на странице агента нельзя развернуть ящик");
       return;
@@ -342,15 +343,15 @@ function dockScenario(lang, width) {
     if (reserved() !== "0px") fail("место под ящик: " + reserved());
   })()`;
 }
-for (const lang of ["ru", "en"]) for (const width of [1440, 390]) {
-  test(`${lang}, ${width} px: ящик «Работа агента» — только на обзоре и странице агента, без выбора не разворачивается, «Пониже» по умолчанию и рядом с карточкой, телефон не закрывает`, { skip, timeout: 180_000 }, async () => {
+for (const lang of ["ru", "en"]) for (const width of [1440, 760, 700]) {
+  test(`${lang}, ${width} px: ящик «Работа агента» — только на обзоре и странице агента, без выбора не разворачивается, «Пониже» по умолчанию и рядом с карточкой, в самом узком окне не закрывает`, { skip, timeout: 180_000 }, async () => {
     const pages = await inApp(DOCK_ROUTES, { lang, width, height: width > 720 ? 900 : 844, afterRoute: dockScenario(lang, width), shot: `dock-${lang}-${width}`, waitMs: 1500 });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
     for (const page of pages.slice(3)) assert.equal(page.dock, "", `${page.route}: ящика нет`);
   });
 }
 
-for (const [lang, width] of [["ru", 1440], ["en", 390]]) test(`${lang}, ${width} px: без входа — страница HTML на языке панели, команды — под «Для разработчика»`, { skip, timeout: 120_000 }, async () => {
+for (const [lang, width] of [["ru", 1440], ["en", 700]]) test(`${lang}, ${width} px: без входа — страница HTML на языке панели, команды — под «Для разработчика»`, { skip, timeout: 120_000 }, async () => {
   const tr = translator(lang);
   const afterRoute = `(async () => {
     const fail = (what) => window.__e2e.push(what);
@@ -359,7 +360,7 @@ for (const [lang, width] of [["ru", 1440], ["en", 390]]) test(`${lang}, ${width}
     if (document.documentElement.lang !== ${JSON.stringify(lang)}) fail("язык страницы: " + document.documentElement.lang);
     const dev = document.querySelector("details");
     if (!dev || dev.open || !dev.textContent.includes("open.mjs --browser")) fail("команды не под «Для разработчика»");
-    if (document.documentElement.scrollWidth > window.innerWidth + 1) fail("страница шире окна");
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) fail("страница шире окна");
   })()`;
   const pages = await inApp(["/"], { lang, width, height: width > 720 ? 900 : 844, login: false, afterRoute, shot: `${lang}-${width}-signin`, waitMs: 1200 });
   // Ошибка консоли «401» — ответ самой страницы входа, она и ожидается.

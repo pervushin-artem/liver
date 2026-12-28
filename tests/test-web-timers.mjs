@@ -1,5 +1,6 @@
 // Страницы «Таймеры» и «Расписание» в настоящем окне программы Liver (Electron без показа на
-// экране), на компьютере (1440 px) и телефоне (390 px), по-русски и по-английски:
+// экране), в широком окне (1440 px) и узком (1000, 760 и 700 px: карточка рядом со списком,
+// поверх списка и листом во всё окно), по-русски и по-английски:
 // страница не шире окна, в строках нет сырых cron, номеров и ключей словаря (они — под
 // «Подробнее»), окно таймера открывается со всех мест: со страницы «Таймеры», со страницы
 // агента, из вкладки «Таймеры» карточки и щелчком по запуску в «Расписании».
@@ -111,7 +112,7 @@ const AFTER = `(async () => {
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   const noOverflow = (what) => {
     const doc = document.documentElement;
-    if (doc.scrollWidth > window.innerWidth + 1) fail(what + ": страница шире окна " + doc.scrollWidth + " > " + window.innerWidth);
+    if (doc.scrollWidth > doc.clientWidth + 1) fail(what + ": страница шире окна " + doc.scrollWidth + " > " + doc.clientWidth);
     const scope = document.querySelector("dialog[open]") ?? document.querySelector("main");
     for (const el of scope.querySelectorAll("*")) {
       const r = el.getBoundingClientRect();
@@ -195,7 +196,7 @@ const AFTER = `(async () => {
 })()`;
 
 const ROUTES = ["/timers", "/schedule", "/agent/planner", "/?agent=planner"];
-for (const lang of ["ru", "en"]) for (const [width, height] of [[1440, 900], [390, 844]]) {
+for (const lang of ["ru", "en"]) for (const [width, height] of [[1440, 900], [1000, 900], [760, 844], [700, 844]]) {
   test(`таймеры и расписание (${lang}, ${width} px): без вылезания, без сырых cron и номеров, окно таймера — отовсюду`, { skip, timeout: 170_000 }, async () => {
     const pages = await inApp(ROUTES, { lang, afterRoute: AFTER, width, height });
     const problems = pages.filter((p) => p.errors.length).map((p) => `${p.route}: ${p.errors.join(" | ")}`);

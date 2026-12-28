@@ -137,10 +137,10 @@ const PAGE_HELPERS = `
   const visible = (el) => Boolean(el) && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
   const noOverflow = (where) => {
     const d = document.documentElement;
-    if (d.scrollWidth > window.innerWidth + 1) fail(where + ": страница шире окна " + d.scrollWidth + " > " + window.innerWidth);
+    if (d.scrollWidth > d.clientWidth + 1) fail(where + ": страница шире окна " + d.scrollWidth + " > " + d.clientWidth);
     const main = document.querySelector("main");
     for (const el of main.querySelectorAll("*")) {
-      if (!visible(el) || el.closest("[data-scroll-x]")) continue;
+      if (!visible(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width && r.right > window.innerWidth + 1) { fail(where + ": вылезает " + el.tagName + "." + el.className + " «" + (el.textContent || "").trim().slice(0, 40) + "» " + Math.round(r.right) + " > " + window.innerWidth); break; }
     }

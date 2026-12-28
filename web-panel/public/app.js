@@ -304,7 +304,7 @@ function renderUsage() {
   el.hidden = el.childElementCount === 0;
 }
 
-/** По аккаунту — блок шапки; те же блоки — в «Настройках» на телефоне, где шапке не до них. */
+/** По аккаунту — блок шапки; те же блоки — в «Настройках» в узком окне, где шапке не до них. */
 function usageBoxes() {
   const boxes = [];
   const providers = [
@@ -569,7 +569,7 @@ function timerCell(row) {
     chips.length > shown.length ? h("span", { class: "more" }, `+${chips.length - shown.length}`) : null);
 }
 
-/** Меню «⋯» строки на телефоне: те же действия, что значками на широком экране. */
+/** Меню «⋯» строки в узком окне: те же действия, что значками в широком. */
 function openRowMenu(anchor, items) {
   document.querySelector(".row-menu")?.remove();
   const menu = h("div", { class: "row-menu", role: "menu" }, items.filter(Boolean).map(([label, fn, cls]) =>
@@ -749,7 +749,7 @@ function groupHead(group, visible, attentionKeys) {
 
 function attentionStrip(items, rows) {
   if (!items.length) return null;
-  // На телефоне полоса не должна занимать весь экран: три строки и «Ещё».
+  // В окне до 720 px полоса не должна занимать весь экран: три строки и «Ещё».
   const LIMIT = window.matchMedia("(max-width: 720px)").matches ? 3 : 6;
   const shown = dash.attentionOpen ? items : items.slice(0, LIMIT);
   const byKey = new Map(rows.map((r) => [r.key, r]));
@@ -1632,7 +1632,7 @@ function agentSectionNav(cards) {
     "agent-prompt": t("agent.nav.role"), "agent-token": t("agent.nav.bot"), access: t("agent.nav.access"),
     "agent-engine": t("agent.nav.engine"), "agent-danger": t("agent.nav.danger"),
   };
-  return h("nav", { class: "sec-nav", "aria-label": t("agent.nav.label"), "data-scroll-x": "" },
+  return h("nav", { class: "sec-nav", "aria-label": t("agent.nav.label") },
     cards.filter((c) => labels[c.id]).map((c) => h("button", { type: "button", class: "small ghost", "data-to": c.id,
       onclick: () => document.getElementById(c.id)?.scrollIntoView({ block: "start", behavior: "smooth" }) }, labels[c.id])));
 }
@@ -2765,9 +2765,9 @@ async function viewSettings() {
   const sup = fleet?.supervisor;
   const terminals = await api("GET", "/api/terminals").catch(() => null);
   const cards = [h("h1", {}, t("nav.settings"))];
-  // Подписки и их расход: на телефоне шапка их не показывает (style.css) — они здесь.
+  // Подписки и их расход: в узком окне (до 900 px) шапка их не показывает (style.css) — они здесь.
   const usage = usageBoxes();
-  if (usage.length) cards.push(h("div", { class: "card phone-only", id: "settings-usage" }, h("h2", {}, t("settings.usage.title")), h("div", { class: "usage" }, usage)));
+  if (usage.length) cards.push(h("div", { class: "card narrow-only", id: "settings-usage" }, h("h2", {}, t("settings.usage.title")), h("div", { class: "usage" }, usage)));
 
   cards.push(h("div", { class: "card set-row" },
     h("div", {}, h("h2", {}, t("settings.language")), h("p", { class: "muted" }, t("settings.language_text"))),
@@ -3185,7 +3185,7 @@ document.getElementById("side-collapse").addEventListener("click", () => {
   applySideMini(mini);
 });
 
-// Меню на телефоне: боковая панель выезжает по кнопке и прячется по выбору раздела или щелчку мимо.
+// Меню в окне до 720 px: боковая панель выезжает по кнопке и прячется по выбору раздела или щелчку мимо.
 document.getElementById("nav-toggle").addEventListener("click", (e) => {
   e.stopPropagation();
   const open = document.body.classList.toggle("nav-open");

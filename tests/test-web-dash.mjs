@@ -351,7 +351,7 @@ test("выбор агента — один, в адресе обзора; ящи
   for (const s of [{ agent: "a-1" }, { agent: "a-1", chat: "dm-5" }]) assert.deepEqual(sel(dash.selectionHash(s)), { chat: "", ...s }, "туда и обратно");
 
   const terminals = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
-  assert.match(terminals, /window\.LiverDock = \{ show, expand, embed, activity, snapshot, restore \};/, "у ящика один вход выбора — show; expand только разворачивает, embed — место на телефоне, activity — «сейчас» для карточки, snapshot/restore — возврат на обзор как был");
+  assert.match(terminals, /window\.LiverDock = \{ show, expand, embed, activity, snapshot, restore \};/, "у ящика один вход выбора — show; expand только разворачивает, embed — место в окне до 720 px, activity — «сейчас» для карточки, snapshot/restore — возврат на обзор как был");
   assert.doesNotMatch(/function expand\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "expand не меняет выбор");
   assert.doesNotMatch(/function embed\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "embed не меняет выбор");
   assert.match(terminals, /function show\(agentId, \{ chat = "" \} = \{\}\)/);
@@ -535,7 +535,8 @@ test("карточка агента: вкладки с «Историей» у �
   assert.deepEqual(lay(1180), { mode: "narrow", canWiden: true, wide: false, hide: ["last_message", "engine", "timers", "actions"] }, "1180 px: «агент · состояние»");
   assert.deepEqual(lay(1180, true).hide, ["status", "last_message", "engine", "timers", "actions"], "«Шире» — одни имена");
   assert.deepEqual(lay(900, true), { mode: "overlay", canWiden: false, wide: false, hide: [] }, "≤900 px — поверх списка, «Шире» нет");
-  assert.equal(lay(390).mode, "sheet");
+  assert.equal(lay(700).mode, "sheet");
+  assert.equal(lay(760).mode, "overlay", "окно на половину экрана — карточка поверх списка");
 
   // Те же границы и колонки — в style.css: колонка → ячейка строки и номер заголовка.
   const css = read("web-panel/public/style.css");
@@ -552,7 +553,7 @@ test("карточка агента: вкладки с «Историей» у �
   }
   assert.match(media("(min-width: 901px)"), /body\.sp-wide \.row:not\(\.hd\) > :not\(\.nm\)/, "«Шире» — одни имена");
   assert.match(media("(max-width: 900px)"), /\.agent-card \{ left: var\(--side-w\); width: auto;/, "≤900 px — поверх списка");
-  assert.match(media("(max-width: 720px)"), /\.agent-card \{ top: 0; left: 0; z-index: 50; \}/, "телефон — лист во весь экран");
+  assert.match(media("(max-width: 720px)"), /\.agent-card \{ top: 0; left: 0; z-index: 50; \}/, "≤720 px — лист во весь экран");
   // Карточка кончается над ящиком и его строку не закрывает; рядом с ней ящик не выше «Пониже».
   const card = cssRule(css, ".agent-card");
   assert.match(card, /bottom: var\(--term-dock, 0px\)/);
@@ -564,17 +565,17 @@ test("карточка агента: вкладки с «Историей» у �
   assert.match(term, /let size = localStorage\.getItem\(SIZE_KEY\) \|\| "low";/, "по умолчанию — «Пониже»");
 });
 
-test("телефон: последняя вкладка карточки — «Работа», ящик переезжает в неё, отдельной полосы на обзоре нет; на компьютере — как было", () => {
+test("окно до 720 px: последняя вкладка карточки — «Работа», ящик переезжает в неё, отдельной полосы на обзоре нет; в окне шире — как было", () => {
   const tabs = (agent, opts) => JSON.parse(JSON.stringify(dash.cardTabs(agent, opts)));
   for (const agent of [{ engine: "claude" }, { engine: "claude", chatRouting: { mode: "per-chat" } }, { engine: "codex" }]) {
-    assert.deepEqual(tabs(agent, { phone: true }), [...tabs(agent), { id: "work" }], "телефон — те же вкладки и «Работа» последней");
-    assert.ok(!tabs(agent).some((x) => x.id === "work"), "на компьютере «Работы» нет: ящик внизу");
+    assert.deepEqual(tabs(agent, { phone: true }), [...tabs(agent), { id: "work" }], "лист — те же вкладки и «Работа» последней");
+    assert.ok(!tabs(agent).some((x) => x.id === "work"), "в окне шире 720 px «Работы» нет: ящик внизу");
   }
   for (const lang of ["ru", "en"]) for (const key of ["card.tab.work", "card.now_work", "card.chat_actions"]) assert.ok(translator(lang).has(key), `${lang}: ${key}`);
   const code = read("web-panel/public/card.js").replace(/\/\/.*$/gm, "");
-  // Телефон — та же граница, что у раскладки sheet: карточка решает, где ящик.
+  // Граница — та же, что у раскладки sheet: карточка решает, где ящик.
   assert.match(code, /const phone = layout\.mode === "sheet";\s*if \(!visible \|\| !phone\) window\.LiverDock\?\.embed\(null\);/);
-  // Поток консоли — только пока «Работа» на виду (на «Обзоре» телефона он не нужен).
+  // Поток консоли — только пока «Работа» на виду (на «Обзоре» листа он не нужен).
   assert.match(code, /if \(phone\) window\.LiverDock\?\.embed\(panels\.work, \{ shown: tab === "work" \}\);/);
   assert.match(code, /window\.AgentDash\.cardTabs\(row\.registry, \{ phone \}\)/);
   assert.match(code, /work: h\("div", \{ class: "ac-panel ac-work", role: "tabpanel", id: "ac-p-work"/);
@@ -582,14 +583,14 @@ test("телефон: последняя вкладка карточки — «�
   assert.match(term, /const phone = \(\) => window\.AgentDash\.cardLayout\(window\.innerWidth\)\.mode === "sheet";/);
   assert.match(term, /const phoneOverview = \(\) => phone\(\) && routePathOf\(\) === "\/";/);
   assert.match(term, /const dockRoute = \(\) => \{ const path = routePathOf\(\); return path === "\/" \|\| path\.startsWith\("\/agent\/"\); \};/, "ящик — только на обзоре и странице агента");
-  assert.match(term, /dock\.hidden = !c\.special && \(!hasAgents \|\| !dockRoute\(\) \|\| \(!host && phone\(\)\)\);/, "на телефоне полосы нет ни на одной странице; консоль входа — везде");
+  assert.match(term, /dock\.hidden = !c\.special && \(!hasAgents \|\| !dockRoute\(\) \|\| \(!host && phone\(\)\)\);/, "в окне до 720 px полосы нет ни на одной странице; консоль входа — везде");
   assert.match(term, /if \(host\) host\.append\(dock\); else spot\.after\(dock\);/, "один ящик переезжает, второй не создаётся");
   assert.match(term, /v === "console" && \(!host \|\| hostShown\)/, "скрытая «Работа» не тянет поток консоли");
   assert.match(term, /"--term-dock", dock\.hidden \|\| host \? "0px"/, "во вкладке ящик места внизу не занимает");
-  assert.match(term, /if \(phoneOverview\(\) && window\.LiverCard\?\.showWork\(\)\)/, "«Развернуть» на телефоне — вкладка «Работа»");
+  assert.match(term, /if \(phoneOverview\(\) && window\.LiverCard\?\.showWork\(\)\)/, "«Развернуть» в окне до 720 px — вкладка «Работа»");
   const css = read("web-panel/public/style.css");
   assert.match(cssRule(css, ".term-dock.embedded"), /position: relative; inset: auto;/, "во вкладке — не поверх окна");
-  assert.ok(css.indexOf(".term-dock.embedded {") > css.indexOf(".term-dock:not(.collapsed) { top: 0;"), "правило вкладки — после телефонного правила полосы");
+  assert.ok(css.indexOf(".term-dock.embedded {") > css.indexOf(".term-dock:not(.collapsed) { top: 0;"), "правило вкладки — после правила полосы для окна до 720 px");
 });
 
 test("действия чата «сессии на чат»: одни на странице агента, в строке таблицы и в «Переписке» карточки", () => {
@@ -702,13 +703,13 @@ test("строка агента: кнопка «что сделать» цели
   const css = read("web-panel/public/style.css");
   assert.match(css, /:root \{ --acts-w: 250px; \}/);
   const grids = css.split("\n").filter((l) => /\.row[^{]*\{[^}]*grid-template-columns/.test(l) || /^\s+display: grid; grid-template-columns: minmax\(160px/.test(l));
-  for (const line of grids.filter((l) => /190px [^)]/.test(l) && !/sp-wide|720px|fit-content/.test(l))) assert.match(line, /var\(--acts-w\)/, line.trim());
+  for (const line of grids.filter((l) => /190px [^)]/.test(l) && !/sp-wide|fit-content/.test(l))) assert.match(line, /var\(--acts-w\)/, line.trim());
   assert.match(css, /\.fix \{\r?\n\s+flex: none;/, "кнопка не сжимается до «Смен…»");
   assert.match(css, /\.tms \.tm \+ \.tm \{ display: none; \}/);
   assert.match(css, /\.hd > \* \{ white-space: nowrap;/, "заголовок колонки — в одну строку");
 });
 
-test("телефон: свёрнутая строка ящика отдаёт место тому, что ждёт владельца; у кнопки-стрелки есть подпись", () => {
+test("окно до 720 px: свёрнутая строка ящика отдаёт место тому, что ждёт владельца; у кнопки-стрелки есть подпись", () => {
   const css = read("web-panel/public/style.css");
   const term = read("web-panel/public/terminals.js");
   assert.match(css, /\.term-dock\.collapsed \.term-title \.dim, \.term-dock\.collapsed \.term-pre, \.term-dock\.collapsed \.term-toggle-label \{ display: none; \}/);
