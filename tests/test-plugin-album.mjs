@@ -1,4 +1,5 @@
-// Альбом в Telegram-плагине (14.11.2026): картинки подряд — одним сообщением.
+// Альбом в Telegram-плагине (14.11.2026): картинки подряд — одним сообщением; GIF — анимацией
+// (вставка animation v1), как у роутера и моста Codex.
 // Проверка исполнением: настоящий цикл отправки из установленного server.ts после
 // всех правок панели гоняется в bun с подставным bot.api.
 import test from "node:test";
@@ -9,8 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  ALBUM_MARK, applyAlbumPatch, applyCaptionPatch, applyReplyPatch, applyVideoPatch,
+  ALBUM_MARK, ANIMATION_MARK, applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyNotePatch, applyReplyPatch, applyVideoPatch,
 } from "../console-core/plugin-reply-patch.mjs";
+import { ANIMATION_EXTS, PHOTO_EXTS } from "../console-core/telegram-chat-actions.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const installed = PLUGIN_SERVER;
@@ -19,9 +21,12 @@ const bun = BUN;
 /** Плагин после всех правок панели (с нуля или поверх уже применённых). */
 function patchedSource() {
   const src = readFileSync(installed, "utf8");
-  const text = applyAlbumPatch(applyVideoPatch(applyCaptionPatch(applyReplyPatch(src).text).text).text);
-  assert.ok(["patched", "already"].includes(text.state), text.state);
-  return text.text.replaceAll("\r\n", "\n");
+  // Порядок — как у patchPluginServer.
+  const album = applyAlbumPatch(applyNotePatch(applyVideoPatch(applyCaptionPatch(applyReplyPatch(src).text).text).text).text);
+  assert.ok(["patched", "already"].includes(album.state), album.state);
+  const animation = applyAnimationPatch(album.text);
+  assert.ok(["patched", "already"].includes(animation.state), animation.state);
+  return animation.text.replaceAll("\r\n", "\n");
 }
 
 test("альбом: якоря в установленном плагине находятся, правка одна", { skip: pluginSkip() }, () => {
@@ -37,11 +42,14 @@ function runLoop(source, args, mode = "ok") {
   const start = source.indexOf("        const chunks = chunk(text, limit, mode)");
   const end = source.indexOf("        const result =", start);
   assert.ok(start > 0 && end > start, "цикл отправки найден");
+  // Списки видов файла — те, что стоят в плагине после правок.
+  const lists = ["PHOTO_EXTS", "agentConsoleAnimationExts"].map((name) => new RegExp(`^const ${name} = .*$`, "m").exec(source)?.[0]);
+  assert.ok(lists.every(Boolean), "списки видов файла найдены");
   const harness = `
 import { extname } from 'path'
 class GrammyError extends Error {}
 class InputFile { p: string; constructor(p: string) { this.p = p } }
-const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])
+${lists.join("\n")}
 const calls: any[] = []
 let id = 100
 const MODE = ${JSON.stringify(mode)}
@@ -50,6 +58,7 @@ const bot = { api: {
   sendPhoto: async (_c: any, i: any, o: any) => { calls.push(['photo', i.p, o?.caption ?? null]); return { message_id: id++ } },
   sendDocument: async (_c: any, i: any, o: any) => { calls.push(['doc', i.p, o?.caption ?? null]); return { message_id: id++ } },
   sendVideo: async (_c: any, i: any) => { calls.push(['video', i.p]); return { message_id: id++ } },
+  sendAnimation: async (_c: any, i: any, o: any) => { calls.push(['animation', i.p, o?.caption ?? null]); return { message_id: id++ } },
   sendMediaGroup: async (_c: any, media: any[], o: any) => {
     if (MODE === 'reject') throw new GrammyError('Bad Request: PHOTO_INVALID_DIMENSIONS')
     if (MODE === 'network') throw new Error('fetch failed')
@@ -114,4 +123,31 @@ test("альбом: одна картинка и файлы без картин�
   const src = patchedSource();
   assert.deepEqual(runLoop(src, { text: "x", files: ["a.png"] }).calls, [["photo", "a.png", "x"]]);
   assert.deepEqual(runLoop(src, { text: "x", files: ["a.pdf", "b.png", "c.pdf"] }).calls, [["doc", "a.pdf", "x"], ["photo", "b.png", null], ["doc", "c.pdf", null]]);
+});
+
+test("GIF: списки видов файла в плагине — из ядра, правка одна", { skip: pluginSkip() }, () => {
+  const out = patchedSource();
+  assert.equal((out.match(new RegExp(ANIMATION_MARK, "g")) ?? []).length, 1);
+  const set = (name) => JSON.parse(new RegExp(`^const ${name} = new Set\\((\\[.*\\])\\)$`, "m").exec(out)[1].replaceAll("'", '"'));
+  assert.deepEqual(set("PHOTO_EXTS"), [...PHOTO_EXTS], "фото — как у роутера и моста Codex");
+  assert.deepEqual(set("agentConsoleAnimationExts"), [...ANIMATION_EXTS]);
+  assert.ok(out.includes(".gif as an animation"), "модель знает, как уйдёт GIF");
+  assert.equal(applyAnimationPatch(out).state, "already");
+  assert.equal(applyAnimationPatch("const x = 1\n").state, "no-anchor", "чужой файл не трогается");
+});
+
+test("GIF — анимацией, .png/.jpg/.webp — фото, .mp4 — документом или по video видео; GIF разрывает альбом", { skip: skipRun }, () => {
+  const src = patchedSource();
+  const one = (file, extra = {}) => runLoop(src, { text: "x", files: [file], ...extra }).calls;
+  assert.deepEqual(one("a.gif"), [["animation", "a.gif", "x"]]);
+  assert.deepEqual(one("b.png"), [["photo", "b.png", "x"]]);
+  assert.deepEqual(one("c.JPG"), [["photo", "c.JPG", "x"]]);
+  assert.deepEqual(one("d.webp"), [["photo", "d.webp", "x"]]);
+  assert.deepEqual(one("e.mp4"), [["doc", "e.mp4", "x"]], "без video — документом, как у роутера");
+  assert.deepEqual(one("e.mp4", { video: "video" }).map((c) => c.slice(0, 2)), [["video", "e.mp4"]]);
+  assert.deepEqual(runLoop(src, { text: "Серия", files: ["b.png", "a.gif", "c.jpg", "d.webp"] }).calls, [
+    ["photo", "b.png", "Серия"],
+    ["animation", "a.gif", null],
+    ["album", ["c.jpg", "d.webp"], [null, null], null],
+  ]);
 });

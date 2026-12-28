@@ -483,7 +483,7 @@ console.log("Оригинал картинки документом (asDocument)
   check("тот же файл документом — новая отправка, а не повтор", sends.length === 2 && doc.replayed === false);
   check("флаг доходит до отправки", sends[1]?.[4]?.asDocument === true && !sends[0]?.[4]?.asDocument);
   check("в схеме инструмента есть asDocument", TELEGRAM_FILE_REPLY_TOOL.inputSchema.properties.asDocument?.type === "boolean");
-  check("мост шлёт документом при asDocument", /if \(!asDocument && \[/.test(bridgeSource));
+  check("мост шлёт документом при asDocument", /const kind = asDocument \? "document" : fileKindOf\(preparedFile\.fileName\);/.test(bridgeSource));
 }
 
 console.log("Ролик кружком (videoNote):");

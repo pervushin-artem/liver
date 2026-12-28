@@ -23,7 +23,7 @@ import { writeFileAtomic } from "./fsutil.mjs";
 import { availableLanguages, translator } from "./i18n.mjs";
 import { SAFE_INPUT_ARGS } from "./media-input.mjs";
 import { NOTE_EXTS } from "./video-note.mjs";
-import { VIDEO_EXTS } from "./telegram-chat-actions.mjs";
+import { ANIMATION_EXTS, PHOTO_EXTS, VIDEO_EXTS } from "./telegram-chat-actions.mjs";
 import { describePermission } from "./permission-summary.mjs";
 import { serviceText } from "./service-text.mjs";
 
@@ -997,23 +997,18 @@ export function applyAlwaysLoadPatch(source) {
 }
 
 // --- Правка подписи и снятие реакции ---------------------------------------------
-// Как у моста Codex (16.12.2026, аудит движков): edit_message правит и подпись своего фото
-// или файла — editMessageText на ней отвечает «there is no text in the message to edit»;
-// react с пустым emoji снимает реакцию, а не шлёт пустую. Якоря — из исходного плагина.
-export const EDIT_MARK = "agent-console: edit v1";
-const EDIT_EDITS = [
-  [`        await bot.api.setMessageReaction(args.chat_id as string, Number(args.message_id), [
-          { type: 'emoji', emoji: args.emoji as ReactionTypeEmoji['emoji'] },
-        ])`, `        // ${EDIT_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
-        await bot.api.setMessageReaction(args.chat_id as string, Number(args.message_id), args.emoji ? [
-          { type: 'emoji', emoji: args.emoji as ReactionTypeEmoji['emoji'] },
-        ] : [])`],
-  [`        const edited = await bot.api.editMessageText(
-          args.chat_id as string,
-          Number(args.message_id),
-          args.text as string,
-          ...(editParseMode ? [{ parse_mode: editParseMode }] : []),
-        )`, `        let edited: any
+// Как у роутера и моста Codex (editOwnMessage, reactionOf в console-core/telegram-chat-actions.mjs;
+// плагин наш модуль импортировать не может, поэтому тот же порядок — своим текстом, а
+// tests/test-plugin-edit.mjs гоняет его в bun рядом с editOwnMessage на одних случаях):
+// - edit_message правит и подпись своего фото или файла: editMessageText на ней отвечает
+//   «there is no text in the message to edit» — тогда editMessageCaption (v1, 16.12.2026);
+// - правка с разметкой MarkdownV2, которая не разобралась («can't parse entities»), уходит тем
+//   же текстом обычным, как и подпись (v2);
+// - react с пустым emoji снимает реакцию, а не шлёт пустую (v1).
+// Якоря — из исходного плагина; вставка v1 обновляется до v2.
+export const EDIT_MARK = "agent-console: edit v2";
+const EDIT_V1_MARK = "agent-console: edit v1";
+const EDIT_V1_TRY = `        let edited: any
         try {
           edited = await bot.api.editMessageText(
             args.chat_id as string,
@@ -1025,19 +1020,52 @@ const EDIT_EDITS = [
           // Подпись к фото или файлу: текста у такого сообщения нет.
           if (!/no text in the message/i.test(String((err as Error)?.message ?? err))) throw err
           edited = await bot.api.editMessageCaption(args.chat_id as string, Number(args.message_id), { caption: args.text as string, ...(editParseMode ? { parse_mode: editParseMode } : {}) })
+        }`;
+const EDIT_V1_EDITS = [
+  [`        await bot.api.setMessageReaction(args.chat_id as string, Number(args.message_id), [
+          { type: 'emoji', emoji: args.emoji as ReactionTypeEmoji['emoji'] },
+        ])`, `        // ${EDIT_V1_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+        await bot.api.setMessageReaction(args.chat_id as string, Number(args.message_id), args.emoji ? [
+          { type: 'emoji', emoji: args.emoji as ReactionTypeEmoji['emoji'] },
+        ] : [])`],
+  [`        const edited = await bot.api.editMessageText(
+          args.chat_id as string,
+          Number(args.message_id),
+          args.text as string,
+          ...(editParseMode ? [{ parse_mode: editParseMode }] : []),
+        )`, EDIT_V1_TRY],
+];
+const EDIT_V1_TO_V2 = [
+  [`// ${EDIT_V1_MARK} (`, `// ${EDIT_MARK} (`],
+  [EDIT_V1_TRY, `        let edited: any
+        {
+          // Как editOwnMessage (console-core/telegram-chat-actions.mjs).
+          const why = (err: unknown) => String((err as Error)?.message ?? err)
+          const editAs = async (mode: 'MarkdownV2' | undefined) => {
+            try {
+              return await bot.api.editMessageText(args.chat_id as string, Number(args.message_id), args.text as string, ...(mode ? [{ parse_mode: mode }] : []))
+            } catch (err) {
+              // Подпись к фото или файлу: текста у такого сообщения нет.
+              if (!/no text in the message/i.test(why(err))) throw err
+              return await bot.api.editMessageCaption(args.chat_id as string, Number(args.message_id), { caption: args.text as string, ...(mode ? { parse_mode: mode } : {}) })
+            }
+          }
+          try {
+            edited = await editAs(editParseMode)
+          } catch (err) {
+            // Разметка не разобралась — тот же текст обычным.
+            if (!editParseMode || !/can't parse entities/i.test(why(err))) throw err
+            edited = await editAs(undefined)
+          }
         }`],
 ];
 
 export function applyEditPatch(source) {
   if (source.includes(EDIT_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
-  for (const [from, to] of EDIT_EDITS) {
-    const parts = out.split(from.replaceAll("\n", eol));
-    if (parts.length !== 2) return { text: source, state: "no-anchor" };
-    out = parts.join(to.replaceAll("\n", eol));
-  }
-  return { text: out, state: "patched" };
+  const update = source.includes(EDIT_V1_MARK);
+  const text = applyEdits(source, update ? EDIT_V1_TO_V2 : [...EDIT_V1_EDITS, ...EDIT_V1_TO_V2]);
+  if (text === null) return { text: source, state: "no-anchor" };
+  return { text, state: update ? "updated" : "patched" };
 }
 
 // --- Опрос ----------------------------------------------------------------------
@@ -1165,6 +1193,36 @@ export function applyAlbumPatch(source) {
   return { text: out, state: "patched" };
 }
 
+// --- GIF анимацией ---------------------------------------------------------------
+// Плагин слал .gif через sendPhoto, и в чате оставался один первый кадр. Как у роутера и моста
+// Codex: GIF уходит sendAnimation, фото — только картинки PHOTO_EXTS (в альбом GIF не входит:
+// sendMediaGroup анимаций не берёт). Списки пишутся в плагин из console-core/telegram-chat-actions.mjs.
+// Якорь ветки — из правки кружка, поэтому идёт после неё; все якоря или ничего.
+export const ANIMATION_MARK = "agent-console: animation v1";
+const extList = (exts) => `[${exts.map((ext) => `'${ext}'`).join(", ")}]`;
+const ANIMATION_EDITS = [
+  ["const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])\n", [
+    `// ${ANIMATION_MARK} (agent-console/console-core/plugin-reply-patch.mjs)`,
+    `const PHOTO_EXTS = new Set(${extList(PHOTO_EXTS)})`,
+    `const agentConsoleAnimationExts = new Set(${extList(ANIMATION_EXTS)})`,
+    "",
+  ].join("\n")],
+  ["          } else if (PHOTO_EXTS.has(ext)) {\n", [
+    "          } else if (agentConsoleAnimationExts.has(ext)) {",
+    "            const sent = await bot.api.sendAnimation(chat_id, input, captionFirst && f === files[0] ? { ...(opts ?? {}), caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : opts)",
+    "            sentIds.push(sent.message_id)",
+    "          } else if (PHOTO_EXTS.has(ext)) {",
+    "",
+  ].join("\n")],
+  ["Images send as photos (inline preview); other types as documents.", "Images send as photos (inline preview), .gif as an animation; other types as documents."],
+];
+
+export function applyAnimationPatch(source) {
+  if (source.includes(ANIMATION_MARK)) return { text: source, state: "already" };
+  const text = applyEdits(source, ANIMATION_EDITS);
+  return text === null ? { text: source, state: "no-anchor" } : { text, state: "patched" };
+}
+
 // Пауза по требованию Telegram (24.11.2026). На 429 Telegram отвечает «повторите через N
 // секунд», и каждый запрос раньше срока продлевает запрет. Цикл опроса плагина ждал
 // 1…15 с при запрете в 32 с и не выходил из него никогда: только что заведённый бот не
@@ -1289,7 +1347,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, BUSY_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, ANIMATION_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, BUSY_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -1317,7 +1375,8 @@ function patchOne(file, write) {
     const video = applyVideoPatch(caption.text);
     const note = applyNotePatch(video.text);
     const album = applyAlbumPatch(note.text);
-    const flood = applyFloodPatch(album.text);
+    const animation = applyAnimationPatch(album.text);
+    const flood = applyFloodPatch(animation.text);
     const access = applyAccessPatch(flood.text);
     const inbound = applyInboundPatch(access.text);
     const voice = applyVoicePatch(inbound.text);
@@ -1335,7 +1394,7 @@ function patchOne(file, write) {
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) write(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}` };
   }
 }
 

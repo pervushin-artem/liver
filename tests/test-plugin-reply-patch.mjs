@@ -80,8 +80,9 @@ import { applyEditPatch, EDIT_MARK } from "../console-core/plugin-reply-patch.mj
 test("правка: подпись своего фото правится editMessageCaption, пустой emoji снимает реакцию", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
   const r = src.includes(EDIT_MARK) ? { state: "already", text: src } : applyEditPatch(src);
-  assert.ok(["patched", "already"].includes(r.state), r.state);
+  assert.ok(["patched", "updated", "already"].includes(r.state), r.state);
   assert.match(r.text, /no text in the message[\s\S]{0,200}bot\.api\.editMessageCaption\(/);
+  assert.match(r.text, /can't parse entities[\s\S]{0,120}editAs\(undefined\)/, "разметка не разобралась — обычным (поведение — tests/test-plugin-edit.mjs)");
   assert.match(r.text, /args\.emoji \? \[[\s\S]{0,120}\] : \[\]\)/);
   assert.equal(applyEditPatch(r.text).state, "already");
   assert.equal(applyEditPatch("const x = 1\n").state, "no-anchor");

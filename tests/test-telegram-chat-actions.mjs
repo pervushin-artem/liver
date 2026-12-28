@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { VIDEO_EXTS, assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
+import { ANIMATION_EXTS, PHOTO_EXTS, VIDEO_EXTS, assertHtmlFile, editOwnMessage, fileKindOf, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
 
 /** Bot API понарошку: fail(method, payload) → текст ошибки или null. */
 function fakeCall(fail = () => null) {
@@ -60,6 +60,15 @@ test("реакция, имя PDF, HTML и ролики", () => {
   assert.deepEqual([...VIDEO_EXTS], [".mp4", ".m4v", ".mov"]);
 });
 
+test("вид файла: .gif — анимация (sendPhoto оставил бы первый кадр), картинки — фото, ролики — видео", () => {
+  assert.deepEqual([...PHOTO_EXTS], [".jpg", ".jpeg", ".png", ".webp"]);
+  assert.deepEqual([...ANIMATION_EXTS], [".gif"]);
+  for (const [name, kind] of [["a.gif", "animation"], ["A.GIF", "animation"], ["b.png", "photo"], ["c.jpg", "photo"], ["c.JPEG", "photo"], ["d.webp", "photo"],
+    ["e.mp4", "video"], ["e.MOV", "video"], ["f.pdf", "document"], ["gif", "document"], ["dir.png/file", "document"], [null, "document"]]) {
+    assert.equal(fileKindOf(name), kind, String(name));
+  }
+});
+
 test("роутер, мост Codex и вставка плагина берут действия из ядра, своих копий нет", () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const router = read("claude-router/router.mjs");
@@ -75,6 +84,14 @@ test("роутер, мост Codex и вставка плагина берут �
   for (const [name, src] of [["роутер", router], ["мост Codex", bridge], ["вставка плагина", read("console-core/plugin-reply-patch.mjs")]]) {
     assert.doesNotMatch(src, /const VIDEO_EXTS =/, `${name}: свой список роликов`);
   }
+  // Свой список картинок — только у плагина: якорь на его исходный список, вставка пишет список
+  // ядра (равенство — tests/test-plugin-album.mjs).
+  for (const [name, src] of [["роутер", router], ["мост Codex", bridge], ["файлы Codex", read("codex-bridge/telegram-file-reply.mjs")]]) {
+    assert.doesNotMatch(src, /\[\s*["']\.jpe?g["'],/, `${name}: свой список картинок`);
+  }
+  assert.match(router, /fileKindOf\(snap\.fileName\)/, "роутер: вид файла — из ядра");
+  assert.match(bridge, /fileKindOf\(preparedFile\.fileName\)/, "мост Codex: вид файла — из ядра");
+  assert.match(read("codex-bridge/telegram-file-reply.mjs"), /fileKindOf\(fileName\) === "photo"/, "альбом Codex — те же фото");
   assert.doesNotMatch(bridge, /function splitText\(/, "мост Codex делит текст общим chunkText");
   assert.match(bridge, /chunkText\(String\(text\), 3900, "newline"\)/);
 });

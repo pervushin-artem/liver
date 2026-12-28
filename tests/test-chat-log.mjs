@@ -141,7 +141,6 @@ async function waitFor(fn, what) {
 }
 
 test("настоящий плагин: агент видит свой кружок в чате, листает чат и получает реакцию", { skip: !bun || !existsSync(modules) || !hasFfmpeg ? "нет bun, плагина или ffmpeg" : false, timeout: 120_000 }, () => withDir(async (root) => {
-  const api = await startFakeBotApi();
   const dir = join(root, ".claude", "plugins", "cache", "claude-plugins-official", "telegram", "9.9.9");
   const state = join(root, "state");
   mkdirSync(dir, { recursive: true });
@@ -150,12 +149,14 @@ test("настоящий плагин: агент видит свой кружо
   const server = join(dir, "server.ts");
   writeFileSync(server, readFileSync(installed, "utf8"));
   const [{ state: patched }] = patchPluginServer(root);
-  assert.match(patched, /chat log (patched|already), always load (patched|already), edit (patched|already), poll (patched|already), foreign log (patched|already), seen groups (patched|already)$/);
+  assert.match(patched, /chat log (patched|already), always load (patched|already), edit (patched|updated|already), poll (patched|already), foreign log (patched|already), seen groups (patched|already), busy (patched|already)$/);
   const text = readFileSync(server, "utf8");
   assert.equal(text.split(CHATLOG_MARK).length, 2);
   assert.deepEqual(applyChatLogPatch(text), { text, state: "already" });
   const broken = text.replace(CHATLOG_MARK, "-").replace("let botUsername = ''", "let other = ''");
   assert.deepEqual(applyChatLogPatch(broken), { text: broken, state: "no-anchor" });
+  // Поддельный Bot API — после проверок правки: упавшая проверка не оставляет его открытым (тест висел).
+  const api = await startFakeBotApi();
   writeFileSync(server, text.replace("new Bot(TOKEN)", `new Bot(TOKEN, { client: { apiRoot: ${JSON.stringify(api.url)} } })`).replaceAll("https://api.telegram.org/file", `${api.url}/file`));
   writeFileSync(join(state, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: [String(CHAT)], groups: {}, pending: {} }));
   const clip = join(root, "clip.mp4");

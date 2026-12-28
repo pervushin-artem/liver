@@ -15,7 +15,7 @@
 
 import { createServer } from "node:net";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -23,7 +23,7 @@ import { homedir } from "node:os";
 import { attachLogFile, createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { acquireBridgeInstanceLease } from "../codex-bridge/bridge-instance-lease.mjs";
 import { SECRETS, snapshotAgentFile } from "../console-core/agent-outbound-file.mjs";
-import { VIDEO_EXTS, assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
+import { assertHtmlFile, editOwnMessage, fileKindOf, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
 import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { lineReader } from "../console-core/json-lines.mjs";
 import { APPROVED_ACCESS, APPROVED_CHATS, readApproved } from "../console-core/approved-access.mjs";
@@ -70,7 +70,6 @@ import "../console-core/platform/exec-search.mjs"; // не искать прог
 import { isMain } from "../console-core/platform/is-main.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const PHOTO_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const REMINDER = "[Роутер чатов] Ход закончился, а в чат ничего не отправлено: обычный текст хода собеседник не видит. Отправь ответ инструментом reply. Если отвечать нечего, отправь короткий статус.";
 
@@ -400,10 +399,10 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
           // Альбом (14.11.2026): картинки подряд — одним сообщением, до 10 штук, порядок
           // файлов сохраняется. Telegram явно отклонил альбом — эти картинки уходят по
           // одной; обрыв сети — ошибка без повтора, иначе альбом мог прийти дважды.
-          const albums = albumRuns(snapshots.map((s) => PHOTO_EXTS.has(extname(s.fileName).toLowerCase())));
+          const albums = albumRuns(snapshots.map((s) => fileKindOf(s.fileName) === "photo"));
           for (let i = 0; i < snapshots.length; i++) {
             const snap = snapshots[i];
-            const photo = PHOTO_EXTS.has(extname(snap.fileName).toLowerCase());
+            const kind = fileKindOf(snap.fileName);
             const extra = replyTo !== undefined && replyMode !== "off" ? { reply_parameters: { message_id: replyTo } } : {};
             if (captionFirst && i === 0) Object.assign(extra, { caption: text }, parseMode ? { parse_mode: parseMode } : {});
             const albumSize = albums.get(i);
@@ -424,7 +423,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
               sent.push(v.message_id);
               continue;
             }
-            if ((args.video === "video" || args.video === "both") && VIDEO_EXTS.includes(extname(snap.fileName).toLowerCase())) {
+            if ((args.video === "video" || args.video === "both") && kind === "video") {
               // Ролик по выбору агента (09.11.2026): video — плеер прямо в чате, both — ещё и
               // исходник документом. Видео отклонено — уходит документ, подпись с ним.
               let videoSent = false;
@@ -448,7 +447,9 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
               }
               continue;
             }
-            const r = await tg.upload(photo ? "sendPhoto" : "sendDocument", photo ? "photo" : "document", chat.chatId, snap, extra);
+            // GIF — анимацией: sendPhoto оставил бы от него первый кадр (console-core/telegram-chat-actions.mjs).
+            const [method, field] = kind === "photo" ? ["sendPhoto", "photo"] : kind === "animation" ? ["sendAnimation", "animation"] : ["sendDocument", "document"];
+            const r = await tg.upload(method, field, chat.chatId, snap, extra);
             sent.push(r.message_id);
           }
           if (chat.kind === "grp" && sent.length) addressing.noteOwnReply(key);

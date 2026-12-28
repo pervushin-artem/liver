@@ -20,7 +20,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     const id = nextMessage++;
     const result = { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(body.chat_id) }, from: { id: 42, is_bot: true, username } };
     if (method === "sendMessage") return { ...result, text: body.text };
-    const kind = { sendPhoto: "photo", sendDocument: "document", sendVideo: "video", sendVideoNote: "video_note" }[method];
+    const kind = { sendPhoto: "photo", sendDocument: "document", sendVideo: "video", sendVideoNote: "video_note", sendAnimation: "animation" }[method];
     const file = { file_id: `sent${id}`, file_unique_id: `s${id}`, file_size: upload?.bytes.length ?? 0 };
     const path = `sent/${id}.${upload?.name.split(".").pop() ?? "bin"}`;
     paths.set(file.file_id, path);
@@ -28,7 +28,8 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     const media = kind === "photo" ? [{ ...file, width: 800, height: 600 }]
       : kind === "document" ? { ...file, file_name: upload?.name }
         : { ...file, duration: Number(body.duration) || 0, ...(kind === "video_note" ? { length: Number(body.length) } : { width: Number(body.width) || 0, height: Number(body.height) || 0 }) };
-    return { ...result, [kind]: media, ...(body.caption ? { caption: body.caption } : {}) };
+    // Как настоящий Telegram: у анимации в ответе есть и document.
+    return { ...result, [kind]: media, ...(kind === "animation" ? { document: { ...file, file_name: upload?.name } } : {}), ...(body.caption ? { caption: body.caption } : {}) };
   }
 
   const server = createServer(async (req, res) => {
@@ -81,7 +82,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     if (heldMethod?.method === method) await heldMethod.gate;
     switch (method) {
       case "getMe": return ok({ id: 42, is_bot: true, username, ...me });
-      case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": return ok(message(method, body, uploads[0]));
+      case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": case "sendAnimation": return ok(message(method, body, uploads[0]));
       case "sendMediaGroup":
         if (rejectAlbums) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" })); }
         return ok((body.media ?? []).map((m, i) => ({ ...message("sendPhoto", { chat_id: body.chat_id, caption: m.caption }, uploads[i]), media_group_id: "g1" })));

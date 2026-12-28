@@ -48,7 +48,7 @@ const okAlbum = (calls) => async (chatId, prepared, replyTo, caption) => {
 console.log("Контракт инструмента:");
 check("от 2 до 10 картинок", TELEGRAM_ALBUM_REPLY_TOOL.inputSchema.properties.filePaths.minItems === 2 && TELEGRAM_ALBUM_REPLY_TOOL.inputSchema.properties.filePaths.maxItems === ALBUM_MAX_ITEMS && ALBUM_MAX_ITEMS === 10);
 check("набор полей ровно такой", JSON.stringify(Object.keys(TELEGRAM_ALBUM_REPLY_TOOL.inputSchema.properties).sort()) === JSON.stringify(["caption", "filePaths", "idempotencyKey"]));
-check("картинки jpg/png/webp — да, pdf — нет", isAlbumPhoto("x.PNG") && isAlbumPhoto("x.jpeg") && isAlbumPhoto("x.webp") && !isAlbumPhoto("x.pdf"));
+check("картинки jpg/png/webp — да, pdf и gif (анимация) — нет", isAlbumPhoto("x.PNG") && isAlbumPhoto("x.jpeg") && isAlbumPhoto("x.webp") && !isAlbumPhoto("x.pdf") && !isAlbumPhoto("x.gif"));
 check("мост регистрирует оба инструмента", /const panelTools = \[TELEGRAM_FILE_REPLY_TOOL, TELEGRAM_ALBUM_REPLY_TOOL,/.test(bridgeSource));
 check("финальная доставка получает sendAlbum", /sendFile,\s*sendAlbum,\s*chatId,/.test(bridgeSource));
 check("агенту сказано про альбомы", /TelegramAlbumReply, от 2 до 10 картинок/.test(bridgeSource));

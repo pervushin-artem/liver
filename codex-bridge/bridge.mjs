@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync, watch } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -40,7 +40,7 @@ import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
 import { CHAT_UPDATES, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { createBridgeTelegramApi } from "./telegram-client.mjs";
-import { VIDEO_EXTS } from "../console-core/telegram-chat-actions.mjs";
+import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
 import { NO_SHARED, OWNER_ONLY_TEXT, OWNER_TOOL_DEFS, OWNER_TOOL_NAMES, chatHistory, chatLogStore, listChats, noChatText, sharedText } from "../claude-router/owner-history.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue, withoutCutMessage } from "./thread-carryover.mjs";
@@ -243,7 +243,7 @@ const deliveryRules = (restricted) => `
 - Финальный ответ обязан соответствовать заданной JSON-схеме: message — текст оператору, files — массив абсолютных путей файлов для реальной отправки.
 - Для немедленной отправки готового файла во время активного хода используй TelegramFileReply: один файл и однозначная подпись за один вызов. Вызов возвращает delivered=true и telegramMessageId только после подтверждения Telegram.
 - Несколько картинок сразу (варианты, серия обложек, раскадровка) отправляй альбомом — TelegramAlbumReply, от 2 до 10 картинок одним сообщением с общей подписью. Больше 10 — несколькими альбомами. Не склеивай картинки в коллаж ради отправки и не шли серию по одной. В финальном files картинки подряд мост тоже сам собирает в альбом.
-- Картинку без сжатия или ролик файлом для скачивания (исходник для монтажа) отправляй TelegramFileReply с asDocument: true. Без флага картинка уходит фото с предпросмотром, а ролик .mp4, .m4v или .mov — видео с плеером прямо в чате.
+- Картинку без сжатия или ролик файлом для скачивания (исходник для монтажа) отправляй TelegramFileReply с asDocument: true. Без флага картинка уходит фото с предпросмотром, .gif — анимацией, а ролик .mp4, .m4v или .mov — видео с плеером прямо в чате.
 - Попросили кружок (видеосообщение) — отправь ролик TelegramFileReply с videoNote: true, до 60 секунд; годится и ролик, который прислал оператор. Квадрат и формат делает мост.
 - Отреагировать на сообщение, поправить своё, собрать PDF из HTML, выложить опрос и закрыть его с итогами — TelegramReact, TelegramEditMessage, MakePdf, TelegramPoll, TelegramStopPoll.
 ${restricted ? "- В этом чате песочница только на чтение: скопировать файл в outbox нельзя. TelegramFileReply отправляет файл папки проекта. После успешного подтверждения не добавляй этот же файл повторно в files финального ответа." : `- Перед TelegramFileReply скопируй файл в ${outboxDir}. После успешного подтверждения не добавляй этот же файл повторно в files финального ответа.`}
@@ -2378,8 +2378,8 @@ async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocum
   if (videoNote) {
     return telegramUpload("sendVideoNote", chatId, "video_note", preparedFile, replyTo, null, { length: videoNote.length, duration: videoNote.duration });
   }
-  const extension = extname(preparedFile.fileName).toLowerCase();
-  if (!asDocument && VIDEO_EXTS.includes(extension)) {
+  const kind = asDocument ? "document" : fileKindOf(preparedFile.fileName);
+  if (kind === "video") {
     // Ролик — плеером в чате, с размерами и обложкой; квадрат 0:00 мост переотправит сам.
     let body = null;
     try {
@@ -2399,12 +2399,14 @@ async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocum
       console.warn(`[sendVideo] ${formatError(error)}; Telegram явно отклонил видео, повторяю как документ`);
     }
   }
-  if (!asDocument && [".jpg", ".jpeg", ".png", ".webp"].includes(extension)) {
+  // GIF — анимацией: sendPhoto оставил бы от него первый кадр (console-core/telegram-chat-actions.mjs).
+  if (kind === "photo" || kind === "animation") {
+    const method = kind === "photo" ? "sendPhoto" : "sendAnimation";
     try {
-      return await telegramUpload("sendPhoto", chatId, "photo", preparedFile, replyTo, caption);
+      return await telegramUpload(method, chatId, kind, preparedFile, replyTo, caption);
     } catch (error) {
       if (!shouldRetryPhotoAsDocument(error)) throw error;
-      console.warn(`[sendPhoto] ${formatError(error)}; Telegram явно отклонил фото, повторяю как документ`);
+      console.warn(`[${method}] ${formatError(error)}; Telegram явно отклонил ${kind === "photo" ? "фото" : "анимацию"}, повторяю как документ`);
     }
   }
   return telegramUpload("sendDocument", chatId, "document", preparedFile, replyTo, caption);

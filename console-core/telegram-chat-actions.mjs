@@ -3,10 +3,33 @@
 // Кто может действовать в каком чате, решает отправитель; здесь — то, как действие делается.
 //
 // Плагин Telegram Claude (общий режим) — чужой код: те же правила в нём держит вставка
-// console-core/plugin-reply-patch.mjs, своим текстом (edit v1, video v6).
+// console-core/plugin-reply-patch.mjs, своим текстом (edit v2, video v6, animation v1).
+
+import { extname } from "node:path";
 
 /** Ролики, которые по выбору агента уходят плеером в чате (sendVideo), а не документом. */
 export const VIDEO_EXTS = Object.freeze([".mp4", ".m4v", ".mov"]);
+
+/** Картинки: уходят фото (sendPhoto), подряд — альбомом (sendMediaGroup). */
+export const PHOTO_EXTS = Object.freeze([".jpg", ".jpeg", ".png", ".webp"]);
+
+/**
+ * GIF — анимацией (sendAnimation): sendPhoto оставил бы от него один первый кадр. В альбом не
+ * входит: sendMediaGroup анимаций не принимает.
+ */
+export const ANIMATION_EXTS = Object.freeze([".gif"]);
+
+/**
+ * Как файл уходит в чат по расширению: "photo", "animation", "video" (ролик: плеером или
+ * документом — решает выбор агента у отправителя) или "document".
+ */
+export function fileKindOf(fileName) {
+  const ext = extname(String(fileName ?? "")).toLowerCase();
+  if (PHOTO_EXTS.includes(ext)) return "photo";
+  if (ANIMATION_EXTS.includes(ext)) return "animation";
+  if (VIDEO_EXTS.includes(ext)) return "video";
+  return "document";
+}
 
 /** Реакция для setMessageReaction: пустой emoji снимает реакцию, а не ставит пустую. */
 export function reactionOf(emoji) {

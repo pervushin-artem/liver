@@ -12,6 +12,7 @@ const helpersUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-file
 const clientUrl = pathToFileURL(join(here, "..", "console-core", "telegram-api.mjs")).href;
 const actionsUrl = pathToFileURL(join(here, "..", "console-core", "telegram-chat-actions.mjs")).href;
 const clientOfBridgeUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-client.mjs")).href;
+const videoMetaUrl = pathToFileURL(join(here, "..", "claude-router", "video-meta.mjs")).href;
 const source = await readFile(bridgePath, "utf8");
 
 function cut(from, to) {
@@ -22,10 +23,13 @@ function cut(from, to) {
 }
 
 const moduleText = `
-import { extname } from "node:path";
 import { shouldRetryPhotoAsDocument, telegramReplyMessageId } from ${JSON.stringify(helpersUrl)};
 import { NO_TIMEOUTS, createTelegramApi } from ${JSON.stringify(clientUrl)};
-import { VIDEO_EXTS } from ${JSON.stringify(actionsUrl)};
+import { fileKindOf } from ${JSON.stringify(actionsUrl)};
+import { sendVideoChecked } from ${JSON.stringify(videoMetaUrl)};
+// Замер ролика — без ffprobe: здесь проверяется, каким методом файл уходит.
+const videoMeta = async () => ({ meta: { width: 640, height: 360, duration: 3 }, thumb: null });
+function telegram() { throw new Error("в этой проверке мост не зовёт JSON-методы"); }
 import { mimeTypeFor } from ${JSON.stringify(clientOfBridgeUrl)};
 const chatLog = { called() {} };
 // Клиент Bot API — общий (console-core/telegram-api.mjs), как у моста; fetch тест подменяет на ходу.
@@ -129,6 +133,31 @@ try {
     /fetch failed/,
   );
   check("после network failure был ровно один HTTP-вызов", seen.length === 1);
+
+  console.log("Каким методом уходит файл (общий fileKindOf, console-core/telegram-chat-actions.mjs):");
+  globalThis.fetch = async (url, options) => {
+    seen.push({ url, options });
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 803 } }) };
+  };
+  for (const [name, method, field] of [["a.gif", "sendAnimation", "animation"], ["b.png", "sendPhoto", "photo"], ["c.JPG", "sendPhoto", "photo"], ["d.webp", "sendPhoto", "photo"], ["e.mp4", "sendVideo", "video"], ["f.txt", "sendDocument", "document"]]) {
+    seen.length = 0;
+    await upload.sendFile("chat-1", { fileName: name, bytes: Buffer.from(name) }, 42, "Подпись");
+    check(`${name} — ${method}`, seen.length === 1 && seen[0].url.endsWith(`/${method}`) && seen[0].options.body.get(field) instanceof Blob, seen.map((x) => x.url).join(", "));
+    check(`${name} — подпись при файле`, seen[0]?.options?.body?.get("caption") === "Подпись");
+  }
+  for (const name of ["a.gif", "b.png", "e.mp4"]) {
+    seen.length = 0;
+    await upload.sendFile("chat-1", { fileName: name, bytes: Buffer.from(name) }, 42, null, { asDocument: true });
+    check(`${name} с asDocument — документом`, seen.length === 1 && seen[0].url.endsWith("/sendDocument"));
+  }
+  seen.length = 0;
+  globalThis.fetch = async (url, options) => {
+    seen.push({ url, options });
+    if (seen.length === 1) return { ok: false, status: 400, json: async () => ({ ok: false, description: "Bad Request: wrong file" }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 804 } }) };
+  };
+  await upload.sendFile("chat-1", { fileName: "a.gif", bytes: Buffer.from("gif") }, 42, "GIF");
+  check("анимация отклонена явно — один повтор документом с подписью", seen.length === 2 && /sendAnimation$/.test(seen[0].url) && /sendDocument$/.test(seen[1].url) && seen[1].options.body.get("caption") === "GIF");
 
   console.log("Альбом (sendMediaGroup):");
   seen.length = 0;

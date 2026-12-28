@@ -439,6 +439,28 @@ test("reply: картинки подряд уходят альбомом, док
   } finally { await t.close(); }
 });
 
+// GIF — анимацией (sendAnimation): sendPhoto оставил бы первый кадр. Правило — общее
+// fileKindOf (console-core/telegram-chat-actions.mjs), у моста Codex и плагина то же.
+test("reply: .gif — анимацией, .png/.jpg/.webp — фото, .mp4 по video — видео, остальное — документом", async () => {
+  const t = await setup();
+  try {
+    const names = ["a.gif", "b.png", "e.mp4", "c.JPG", "f.txt", "d.webp"];
+    for (const n of names) writeFileSync(join(t.workDir, n), "fake");
+    t.api.push(dm(STRANGER, DO({ call: "reply", args: { text: "Виды", files: names.map((n) => join(t.workDir, n)), video: "video" } })));
+    const turn = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 1), 60_000, "ход с файлами");
+    assert.deepEqual(turn.results.map((r) => r.isError), [false], JSON.stringify(turn.results));
+    // Ролик из текста ушёл квадратом 0:00 и переотправлен (см. тест видео) — здесь важен первый вызов на файл.
+    const order = [...new Set(t.api.calls.filter((c) => /^send(Animation|MediaGroup|Photo|Document|Video)$/.test(c.method)).map((c) => `${c.method}:${c.body.fileNames.join("+")}`))];
+    assert.deepEqual(order, ["sendAnimation:a.gif", "sendPhoto:b.png", "sendVideo:e.mp4", "sendPhoto:c.JPG", "sendDocument:f.txt", "sendPhoto:d.webp"]);
+    assert.equal(t.api.sent("sendAnimation")[0].caption, "Виды", "подпись — у первого файла, анимации");
+
+    t.api.push(dm(STRANGER, DO({ call: "reply", args: { text: "Серия", files: ["b.png", "a.gif", "c.JPG", "d.webp"].map((n) => join(t.workDir, n)) } })));
+    await waitFor(() => t.api.sent("sendMediaGroup").length === 1, 15_000, "альбом");
+    assert.deepEqual(t.api.sent("sendMediaGroup")[0].fileNames, ["c.JPG", "d.webp"], "GIF в альбом не входит и разрывает серию");
+    assert.deepEqual(t.api.sent("sendAnimation").map((b) => b.fileName), ["a.gif", "a.gif"]);
+  } finally { await t.close(); }
+});
+
 // Живой случай 02.11.2026: в группе попросили PDF — «создание файлов мне закрыто».
 // Ограниченный чат пишет HTML в свою папку файлов, а PDF печатает роутер.
 const hasBrowser = (await import("../claude-router/pdf-render.mjs")).findBrowser() !== null;

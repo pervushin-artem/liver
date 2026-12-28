@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
+
+import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
 import {
   fingerprintTelegramEffect,
   fingerprintTelegramPayload,
@@ -62,18 +64,17 @@ export const TELEGRAM_FILE_REPLY_TOOL = Object.freeze({
 export const ALBUM_MAX_ITEMS = 10;
 // Потолок файлов за ход: защита от потока сообщений. Альбом считается по числу картинок.
 export const MAX_FILES_PER_TURN = 30;
-export const ALBUM_PHOTO_EXTENSIONS = Object.freeze([".jpg", ".jpeg", ".png", ".webp"]);
 
+/** Картинка альбома — то, что уходит фото (console-core/telegram-chat-actions.mjs); GIF — нет, он анимация. */
 export function isAlbumPhoto(fileName) {
-  const name = String(fileName ?? "").toLowerCase();
-  return ALBUM_PHOTO_EXTENSIONS.some((extension) => name.endsWith(extension));
+  return fileKindOf(fileName) === "photo";
 }
 
 export const TELEGRAM_ALBUM_REPLY_TOOL = Object.freeze({
   type: "function",
   name: "TelegramAlbumReply",
   description:
-    "Немедленно отправить оператору альбом — от 2 до 10 картинок одним сообщением с общей подписью, как пачку фото в Telegram, — и дождаться подтверждения. Для серии картинок (варианты, обложки, раскадровка) используй его, а не коллаж и не отправку по одной. Только jpg/png/webp; документы и оригиналы без сжатия — TelegramFileReply.",
+    "Немедленно отправить оператору альбом — от 2 до 10 картинок одним сообщением с общей подписью, как пачку фото в Telegram, — и дождаться подтверждения. Для серии картинок (варианты, обложки, раскадровка) используй его, а не коллаж и не отправку по одной. Только jpg/png/webp; GIF (уйдёт анимацией), документы и оригиналы без сжатия — TelegramFileReply.",
   inputSchema: {
     type: "object",
     properties: {
@@ -113,7 +114,7 @@ export function shouldRetryPhotoAsDocument(error) {
   // before the connection died. Retry only after an explicit 4xx rejection.
   const status = Number(error?.telegramHttpStatus);
   if (Number.isInteger(status)) return status >= 400 && status < 500;
-  return /^Telegram sendPhoto failed: (?:Bad Request\b|Request Entity Too Large\b|Unauthorized\b|Forbidden\b|Not Found\b|Conflict\b|Too Many Requests\b|HTTP 4\d\d\b)/i.test(message);
+  return /^Telegram send(?:Photo|Animation|Video) failed: (?:Bad Request\b|Request Entity Too Large\b|Unauthorized\b|Forbidden\b|Not Found\b|Conflict\b|Too Many Requests\b|HTTP 4\d\d\b)/i.test(message);
 }
 
 export function telegramDeliveryMayBeUncertain(error) {

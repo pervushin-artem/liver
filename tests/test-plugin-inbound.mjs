@@ -135,7 +135,7 @@ test("после обновления плагина новая версия д�
     };
     put("0.0.7");
     const states = () => patchPluginServer(home).map((r) => r.state);
-    const good = /^(?!.*no-anchor).*inbound (patched|updated|already), voice (patched|upgraded|already), motion (patched|already), permission (patched|updated|already), chat log (patched|already), always load (patched|already), edit (patched|already), poll (patched|already), foreign log (patched|already), seen groups (patched|already), busy (patched|already)$/;
+    const good = /^(?!.*no-anchor).*inbound (patched|updated|already), voice (patched|upgraded|already), motion (patched|already), permission (patched|updated|already), chat log (patched|already), always load (patched|already), edit (patched|updated|already), poll (patched|already), foreign log (patched|already), seen groups (patched|already), busy (patched|already)$/;
     for (const state of states()) assert.match(state, good);
     put("0.0.8");
     const after = states();
