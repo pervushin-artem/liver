@@ -387,12 +387,23 @@ test("chat_history: отправленное видно, каким его по�
     const reply = first.results[0].text;
     const id = /^sent \(id: (\d+)\)\nВ чате у человека это выглядит так:\n#\1 .* ты: \[фото, 800×600/.exec(reply)?.[1];
     assert.ok(id, reply);
-    const before = t.turns().filter((e) => e.ev === "turn").length;
-    t.api.push({ message_reaction: { chat: { id: STRANGER, type: "private" }, message_id: Number(id), user: { id: STRANGER, username: "x\"y" }, new_reaction: [{ type: "emoji", emoji: "👍" }] } });
-    await new Promise((r) => setTimeout(r, 1500));
-    assert.equal(t.turns().filter((e) => e.ev === "turn").length, before, "реакция хода не начинает");
+    // Ходы только этого чата, по порядку записи: чат владельца идёт параллельно (его ход и
+    // напоминание «ничего не отправлено») и под нагрузкой CI заканчивается позже — общий счёт
+    // ходов рос без реакции. Сессия владельца узнаётся по его сообщению, напоминание — в ней же.
+    const strangerTurns = () => {
+      const all = t.turns();
+      const owner = new Set(all.filter((e) => e.ev === "turn" && e.text.includes(`user_id="${OWNER}"`)).map((e) => e.sid));
+      return all.filter((e) => e.ev === "turn" && !owner.has(e.sid));
+    };
+    const before = strangerTurns().length;
+    // Без паузы «чтобы ничего не случилось»: роутер принял реакцию (offset за ней — она уже в
+    // очереди чата), затем следующее сообщение. Ход с перепиской обязан быть СЛЕДУЮЩИМ ходом
+    // этого чата и нести реакцию; начни реакция свой ход, он записался бы раньше.
+    const reaction = t.api.push({ message_reaction: { chat: { id: STRANGER, type: "private" }, message_id: Number(id), user: { id: STRANGER, username: "x\"y" }, new_reaction: [{ type: "emoji", emoji: "👍" }] } });
+    await waitFor(() => t.router.offset > reaction.update_id, 15_000, "реакция принята");
     t.api.push(dm(STRANGER, [DO({ call: "chat_history", args: {} }), DO({ call: "chat_history", args: { message_id: id } }), DO({ call: "chat_history", args: { query: "секрет", chat_id: String(OWNER) } })].join("\n")));
     const turn = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 3), 15_000, "ход с перепиской");
+    assert.equal(strangerTurns().findIndex((e) => e.results?.length === 3), before, "реакция хода не начинает");
     assert.match(turn.text, /reactions="👍 от x_y на твоё #\d+ «фото/);
     const [page, opened, search] = turn.results.map((r) => r.text);
     assert.match(page, /ты \(реакция 👍 от x"y\): \[фото, 800×600/);

@@ -46,12 +46,18 @@ const nvidia = (gb) => ({ vendor: "nvidia", name: "NVIDIA GeForce RTX", vramByte
 // /gh-bad/* — 404 (первый адрес движка), /gh/* — архивы; /hf/<файл> — 302 на /cdn/<файл>?sig=N,
 // подпись одноразовая (как короткоживущая ссылка CDN). drop[файл] = N — первый ответ CDN рвётся
 // после N байт; slow[файл] — отдаёт кусок и ждёт (для отмены).
+//
+// Обрыв — не по таймеру, а когда клиент ПРОЧИТАЛ все N байт (net.fetch считает прочитанное).
+// Иначе обрыв гонится с чтением: fetch при ошибке тела выбрасывает принятые, но ещё не
+// прочитанные куски, и под нагрузкой (CI Windows) .part получал 64 КБ из 100 000 — докачка
+// честно шла с 65409, а тест ждал 100000.
 
 async function fakeNet(files) {
   const calls = [];
   const signatures = new Set();
   const drop = {};
   const slow = {};
+  const held = new Map(); // файл → {cut, destroy}: ответ отдал N байт и ждёт, пока клиент их прочтёт
   let sig = 0;
   const sockets = new Set();
   const server = http.createServer((req, res) => {
@@ -67,7 +73,8 @@ async function fakeNet(files) {
       if (drop[name] != null) {
         const cut = drop[name];
         delete drop[name];
-        res.write(slice.subarray(0, cut), () => setTimeout(() => req.socket.destroy(), 20));
+        held.set(name, { cut, destroy: () => req.socket.destroy() });
+        res.write(slice.subarray(0, cut));
         return;
       }
       if (slow[name]) { res.write(slice.subarray(0, 1024)); return; } // и ждать, пока клиент не уйдёт
@@ -95,7 +102,27 @@ async function fakeNet(files) {
   server.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   const base = `http://127.0.0.1:${server.address().port}`;
-  return { base, calls, drop, slow, close: () => { for (const s of sockets) s.destroy(); return new Promise((ok) => server.close(ok)); } };
+  // fetch для установки: тело оборванного ответа отдаётся по запросу читателя (highWaterMark 0 —
+  // ничего не копится впрок), и сокет рвётся только после того, как прочитаны все N байт.
+  const cuttingFetch = async (url, init) => {
+    const res = await fetch(url, init);
+    const name = decodeURIComponent(new URL(res.url).pathname.split("/").pop());
+    const hold = held.get(name);
+    if (!hold || !res.body) return res;
+    held.delete(name);
+    const reader = res.body.getReader();
+    let got = 0;
+    const body = new ReadableStream({
+      async pull(controller) {
+        if (got >= hold.cut) hold.destroy();
+        const { done, value } = await reader.read();
+        if (done) controller.close(); else { got += value.length; controller.enqueue(value); }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    }, { highWaterMark: 0 });
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+  return { base, calls, drop, slow, fetch: cuttingFetch, close: () => { for (const s of sockets) s.destroy(); return new Promise((ok) => server.close(ok)); } };
 }
 
 /** Мир: временная папка, архивы движка (vulkan, cpu), две маленькие модели, каталог, сеть. */
@@ -157,7 +184,7 @@ async function world() {
   };
   const opts = (extra = {}) => ({
     env, catalog, hardware: machine({ gpu: { vendor: "amd", name: "AMD Radeon RX 7800 XT", vramBytes: 16 * GiB } }), platform: process.platform,
-    probe, freeBytes: () => 1e15, retryDelayMs: 10, server: fakeServer,
+    probe, freeBytes: () => 1e15, retryDelayMs: 10, server: fakeServer, fetchImpl: net.fetch,
     awake: () => { awake.started++; return () => { awake.stopped++; }; }, ...extra,
   });
   return {
