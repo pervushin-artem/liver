@@ -222,3 +222,34 @@ test("наборы PowerShell убирают временные папки че�
   for (const line of ["Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue", "Remove-Item $d -Recurse -ea 0", "Remove-Item $d -ErrorAction Ignore -Recurse"]) assert.ok(SILENT_RECURSE.test(line), `негатив-контроль: ${line}`);
   assert.ok(!SILENT_RECURSE.test("Remove-Item -LiteralPath $root -Recurse -Force"), "громкое удаление — не молчаливое");
 });
+
+// Сервер панели в тесте — на чистой машине (tests/helpers/clean-machine.mjs): иначе он видит
+// аккаунты, профиль, данные, железо и метки версий компьютера, где его запустили, и у
+// разработчика проверяет не то, что в CI. Список ещё не переведённых только сокращается.
+const PANEL_SERVER_NOT_CLEAN = new Map(Object.entries({
+  "tests/test-activity-feed.mjs": "профиль — временный USERPROFILE, подмены аккаунтов и обновлений ещё не переведены на помощника",
+  "tests/test-agent-history.mjs": "то же",
+  "tests/test-agent-probe.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
+  "tests/test-chat-view.mjs": "профиль — временный USERPROFILE, помощник ещё не подключён",
+  "tests/test-codex-registry.mjs": "то же",
+  "tests/test-computer-lease.mjs": "то же",
+  "tests/test-deepseek.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
+  "tests/test-engines.mjs": "профиль — временный USERPROFILE, помощник ещё не подключён",
+  "tests/test-model-import.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
+  "tests/test-model-install.mjs": "то же",
+  "tests/test-move-progress.mjs": "профиль — временный USERPROFILE, помощник ещё не подключён",
+  "tests/test-move-to-projects.mjs": "свой временный профиль с папкой Liver (раскладка по проектам), аккаунты и обновления ещё не подменены",
+  "tests/test-voice-runtime.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
+}));
+const startsPanel = (text) => /\b(startServer|createPanel)\(/.test(text) && /["']\.\.\/web-panel\/server\.mjs["']/.test(text);
+const usesCleanMachine = (text) => /from "\.\/helpers\/clean-machine\.mjs"/.test(text);
+
+test("сервер панели в тестах — на чистой машине; исключения — списком с причиной", () => {
+  // Сам этот тест называет сервер в негатив-контроле, но его не поднимает.
+  const files = repoFiles((f) => /^tests\/[^/]+\.mjs$/.test(f) && f !== "tests/test-code-standard.mjs").filter((f) => startsPanel(readFileSync(join(root, f), "utf8")));
+  assert.ok(files.includes("tests/test-web-panel.mjs"), "обход не сломан");
+  const unclean = files.filter((f) => !usesCleanMachine(readFileSync(join(root, f), "utf8")));
+  assert.deepEqual(unclean.filter((f) => !PANEL_SERVER_NOT_CLEAN.has(f)), [], "новый тест с сервером панели — через tests/helpers/clean-machine.mjs");
+  assert.deepEqual([...PANEL_SERVER_NOT_CLEAN.keys()].filter((f) => !unclean.includes(f)), [], "переведённый или удалённый тест — убрать из списка исключений");
+  assert.ok(startsPanel('import { startServer } from "../web-panel/server.mjs";\nawait startServer({ env })') && !usesCleanMachine('import { x } from "../web-panel/server.mjs";'), "негатив-контроль");
+});

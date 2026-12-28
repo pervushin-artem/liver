@@ -53,6 +53,7 @@
   "registry.id.empty": "id не задан",
   "registry.id.too_long": "id длиннее {max} знаков",
   "registry.id.charset": "id: только строчная латиница, цифры и дефис между ними",
+  "registry.id.not_folder": "id должен быть именем одной папки: без косых черт и двоеточий, не . и не ..",
   "registry.id.reserved": "id «{id}» — имя устройства Windows, каталог с таким именем не работает",
   "registry.id.bad_user": "не похоже на Telegram user id: «{value}»",
   "registry.id.bad_group": "не похоже на id группы (ожидается отрицательное число): «{value}»",

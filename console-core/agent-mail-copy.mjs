@@ -15,7 +15,7 @@ import { openCodexToken } from "./codex-token.mjs";
 import { engineOfAgent, guardKindOf } from "./engines.mjs";
 import { readBotToken } from "./envfile.mjs";
 import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard.mjs";
-import { panelTranslator } from "./i18n.mjs";
+import { messageOf, panelTranslator } from "./i18n.mjs";
 import { stateDirOf } from "./paths.mjs";
 import { resolveAgent } from "./timers.mjs";
 
@@ -71,7 +71,7 @@ export async function sendAgentMessageShown(message, { env = process.env, caller
     [to, `${t("mail.copy.received", { name: from.purpose })}\n\n${result.text}`],
     [from, `${t("mail.copy.sent", { name: to.purpose })}\n\n${result.text}`],
   ];
-  const errors = await Promise.all(copies.map(([agent, text]) => show(agent, text, { env, fetchImpl, tokenOf }).then(() => null, (error) => ({ agent: agent.id, name: agent.purpose, error: error.message }))));
+  const errors = await Promise.all(copies.map(([agent, text]) => show(agent, text, { env, fetchImpl, tokenOf }).then(() => null, (error) => ({ agent: agent.id, name: agent.purpose, error: messageOf(error, t) }))));
   const hidden = errors.filter(Boolean);
   if (hidden.length) {
     try { appendFileSync(mailLogFile(env), `${JSON.stringify({ at: new Date().toISOString(), id: result.eventId, hidden })}\n`); } catch { /* журнал — не повод терять ответ */ }

@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { currentVersion, formatVersion } from "../console-core/version.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ELECTRON = join(ROOT, "desktop", "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");
@@ -31,11 +32,11 @@ const skip = !existsSync(ELECTRON) ? "нет Electron (npm ci в desktop)"
 /** Поднять панель на временных данных, пройти маршруты в окне Electron, вернуть отчёт. */
 async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afterRoute, capture, width, textMax } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-e2e-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
+  const env = cleanEnv(home);
   if (settings) { mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true }); writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify(settings)); }
   await prepare?.(env);
   const secret = "e2e-secret-0123456789abcdef";
-  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, ...(terminals ? { terminals } : {}) });
+  const server = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {}, ...(terminals ? { terminals } : {}) });
   try {
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const { url } = await response.json();
@@ -333,8 +334,9 @@ test("программа Liver входит заново сама: после о
   const home = mkdtempSync(join(tmpdir(), "ac-e2e-app-"));
   const panelHome = join(home, "panel");
   const report = join(home, "report.jsonl");
-  const env = { ...process.env, AGENT_CONSOLE_HOME: panelHome, AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary"), LIVER_NODE: process.execPath, LIVER_TEST_REPORT: report };
-  delete env.ELECTRON_RUN_AS_NODE;
+  // Профиль и данные — временные (tests/helpers/clean-machine.mjs): программа не видит папки Liver
+  // и аккаунтов этого компьютера, как на машине CI.
+  const env = { ...cleanEnv(home), LIVER_NODE: process.execPath, LIVER_TEST_REPORT: report };
   mkdirSync(join(panelHome, "runtime"), { recursive: true });
   // Служба «работает» (снимок свежий, pid — этот процесс): open.mjs не поднимает настоящую.
   const fakeService = () => writeFileSync(join(panelHome, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents: [] }));
@@ -356,7 +358,7 @@ test("программа Liver входит заново сама: после о
     await waitFor(() => count("load", "data:") >= 1, "страница ошибки");
     assert.match(events().find((e) => e.event === "error").message, new RegExp(`${port}`), "в ошибке — порт и что не так");
     await new Promise((r) => foreign.close(r));
-    server = await startServer({ env, port, secret, startSupervisor: async () => {} });
+    server = await startServer({ env, port, secret, ...cleanPanelOptions(), startSupervisor: async () => {} });
     // Ярлык «Liver» ещё раз: вторая копия не запускается, первая входит заново.
     const second = spawn(ELECTRON, [desktop], { windowsHide: true, env, stdio: "ignore" });
     await new Promise((r) => second.once("exit", r));
@@ -365,7 +367,7 @@ test("программа Liver входит заново сама: после о
     await sleep(11_000);   // раньше программа сочла бы это отказом во входе (RELOGIN_MIN_MS)
     server.server.closeAllConnections();
     await new Promise((r) => server.server.close(r));
-    server = await startServer({ env, port, secret, startSupervisor: async () => {} });
+    server = await startServer({ env, port, secret, ...cleanPanelOptions(), startSupervisor: async () => {} });
     await waitFor(() => count("relogin") >= 1 && count("login") >= 2 && count("load", panelUrl) >= 2, "вход заново после 401");
     assert.equal(count("error"), 1, "после первой ошибки — без ошибок");
     // Заголовок окна самой программы — с версией и на странице ошибки, и на панели.

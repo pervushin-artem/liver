@@ -25,6 +25,7 @@ import { promisify } from "node:util";
 
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { translator } from "../console-core/i18n.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -72,7 +73,7 @@ const fakeAccounts = () => ({ status: async () => ({ claude: { installed: true, 
 
 async function inApp(routes, { lang, afterRoute, width, height, shot, login = true, waitMs = 2500 }) {
   const home = mkdtempSync(join(tmpdir(), "ac-ux-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
+  const env = cleanEnv(home);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: lang, consoles: "liver" }));
   await prepare(env);
@@ -80,7 +81,7 @@ async function inApp(routes, { lang, afterRoute, width, height, shot, login = tr
   const service = setInterval(() => writeService(env), 5000);
   const secret = "ux-e2e-secret-0123456789abcdef";
   // codeChanged: на диске другая версия — плашка «Установлена новая версия».
-  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts: fakeAccounts(), codeChanged: () => true });
+  const server = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {}, accounts: fakeAccounts(), codeChanged: () => true });
   try {
     let url = `http://127.0.0.1:${server.port}/`;
     if (login) {

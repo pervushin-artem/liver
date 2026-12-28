@@ -4,7 +4,9 @@
 // меняют решения защиты, и тест у агента и на чистой машине проверял бы разное.
 // Импортировать ПЕРВЫМ: модули ниже могут прочитать окружение при загрузке.
 
-export const AGENT_ENV = /^(TELEGRAM_|AGENT_)/i;
+import { AGENT_ENV } from "../helpers/agent-env.mjs";
+
+export { AGENT_ENV };
 
 export function stripAgentEnv(env = process.env) {
   for (const name of Object.keys(env)) if (AGENT_ENV.test(name)) delete env[name];

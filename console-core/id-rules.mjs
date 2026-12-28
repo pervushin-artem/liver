@@ -18,3 +18,18 @@ export function idIssue(value) {
   if (RESERVED_RE.test(id)) return { key: "registry.id.reserved", params: { id } };
   return null;
 }
+
+/**
+ * Имя папки агента, которое не выводит путь за пределы своего корня, — для агентов, чей id —
+ * имя уже существующей папки, а не id реестра (Codex старой схемы, секретарь): такие имена
+ * старше правила id и бывают с заглавными и «_», поэтому правило id к ним не применяется.
+ * Отказ: пусто, длиннее предела, разделители путей, «.» и «..», имя устройства Windows.
+ */
+export function folderNameIssue(value) {
+  const name = String(value ?? "");
+  if (!name) return { key: "registry.id.empty", params: {} };
+  if (name.length > ID_MAX_LENGTH) return { key: "registry.id.too_long", params: { max: ID_MAX_LENGTH } };
+  if (/[\\/:\0]/.test(name) || name === "." || name === "..") return { key: "registry.id.not_folder", params: {} };
+  if (RESERVED_RE.test(name.toLowerCase().replace(/\..*$/, ""))) return { key: "registry.id.reserved", params: { id: name } };
+  return null;
+}

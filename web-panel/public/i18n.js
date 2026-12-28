@@ -34,12 +34,28 @@
   function create(messages, lang, fallback = {}) {
     const own = messages ?? {};
     const spare = fallback ?? {};
-    function t(key, params) {
+    function render(key, params, depth) {
       const value = Object.prototype.hasOwnProperty.call(own, key) ? own[key]
         : Object.prototype.hasOwnProperty.call(spare, key) ? spare[key] : undefined;
       if (value === undefined) return key;
-      return fill(pick(value, params, lang), params);
+      return fill(pick(value, params, lang), nested(params, depth));
     }
+    // Подстановка — вложенная фраза { key, params } (ошибка ядра ключом словаря внутри
+    // другой фразы): она тоже на этом языке, а не готовым текстом на языке того, кто её
+    // поймал. Ключа нет в словаре (чужая ошибка со своим key) — её text, а не сам ключ, как
+    // у messageOf. Глубина ограничена: данные из файла не зациклят перевод.
+    function nested(params, depth) {
+      if (!params || typeof params !== "object") return params;
+      let out = null;
+      for (const [name, value] of Object.entries(params)) {
+        if (!value || typeof value !== "object" || typeof value.key !== "string") continue;
+        if (!out) out = { ...params };
+        const known = Object.prototype.hasOwnProperty.call(own, value.key) || Object.prototype.hasOwnProperty.call(spare, value.key);
+        out[name] = known && depth < 3 ? render(value.key, value.params, depth + 1) : String(value.text ?? value.key);
+      }
+      return out || params;
+    }
+    const t = (key, params) => render(key, params, 0);
     t.has = (key) => Object.prototype.hasOwnProperty.call(own, key) || Object.prototype.hasOwnProperty.call(spare, key);
     t.lang = lang;
     return t;

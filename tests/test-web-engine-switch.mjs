@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { readCatalog } from "../console-core/model-install.mjs";
 import { CONSENT_VERSION, configFile } from "../console-core/model-server/index.mjs";
 
@@ -67,13 +68,13 @@ const fakeDeepseek = (keySaved) => ({ hasKey: () => keySaved, writeKey: () => {}
 /** Панель на временных данных; маршруты — в окне Electron без показа на экране. */
 async function inApp(routes, { platform = "win32", local = true, deepseek = true, keySaved = true, afterRoute, width, shot, waitMs = 1500 } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-es-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
+  const env = cleanEnv(home);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: "ru", consoles: "liver" }));
   writeModels(env, { local, deepseek });
   await prepareAgents(env);
   const secret = "es-e2e-secret-0123456789abcdef";
-  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, localModels: fakeModels(), deepseekRoutes: fakeDeepseek(keySaved), accounts: fakeAccounts(), platform });
+  const server = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {}, localModels: fakeModels(), deepseekRoutes: fakeDeepseek(keySaved), accounts: fakeAccounts(), platform });
   try {
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const { url } = await response.json();

@@ -234,7 +234,8 @@ export function stateDirOrProblem(agent, env = process.env) {
     if (key === "registry.agent.bad_id") return { stateDir: null, problem: { key, params: error.params } };
     return { stateDir: null, problem: key.startsWith("registry.id.")
       ? { key: "registry.agent.bad_project", params: { name, project: JSON.stringify(agent?.project ?? "") } }
-      : { key: "registry.agent.no_state_dir", params: { name, error: String(error?.message ?? error) } } };
+      // Причина ключом словаря — вложенной фразой: её переведёт тот, кто покажет (i18n.js).
+      : { key: "registry.agent.no_state_dir", params: { name, error: key ? { key, params: error.params ?? {}, text: String(error.message ?? "") } : String(error?.message ?? error) } } };
   }
 }
 

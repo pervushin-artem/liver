@@ -53,6 +53,7 @@
   "registry.id.empty": "id is not set",
   "registry.id.too_long": "id is longer than {max} characters",
   "registry.id.charset": "id: only lowercase Latin letters, digits and hyphens between them",
+  "registry.id.not_folder": "id must be the name of a single folder: no slashes or colons, not . or ..",
   "registry.id.reserved": "id \"{id}\" is a Windows device name: a folder with that name does not work",
   "registry.id.bad_user": "does not look like a Telegram user id: \"{value}\"",
   "registry.id.bad_group": "does not look like a group id (a negative number is expected): \"{value}\"",

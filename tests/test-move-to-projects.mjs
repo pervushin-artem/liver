@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { rewritePaths, saveAgentChanges } from "../console-core/agent-place.mjs";
 import { loadConfig, removeAgent, saveConfig } from "../console-core/config.mjs";
-import { readProjection } from "../console-core/guard.mjs";
+import { accessStatus, readProjection } from "../console-core/guard.mjs";
 import { claudeDenyRules, codexIsolationPlan, isolationParts } from "../console-core/isolation.mjs";
 import { listFleet } from "../console-core/service/fleet.mjs";
 import { translator } from "../console-core/i18n.mjs";
@@ -166,6 +166,33 @@ test("негодный id агента в списке всех агентов: 
     assert.ok(text.includes('"../escape"') && !/registry\.agent/.test(text), `${lang}: ${text}`);
   }
   assert.equal(stateDirOrProblem({ id: "bot", engine: "claude", project: "one" }, p.env).stateDir, join(p.data, "projects", "one", "bot"), "негатив-контроль");
+}));
+
+test("каталог агента не определить по другой причине: она ключом словаря, на языке смотрящего", () => withProfile({ layout: 2 }, (p) => {
+  const found = stateDirOrProblem({ id: "bot", engine: "nope", project: "one" }, p.env);
+  assert.equal(found.stateDir, null);
+  assert.equal(found.problem.key, "registry.agent.no_state_dir");
+  assert.equal(found.problem.params.name, "bot");
+  assert.deepEqual([found.problem.params.error.key, found.problem.params.error.params], ["registry.agent.engine_unsupported", { engine: "nope" }], "причина — ключом словаря");
+  const cyrillic = /[\u0400-\u04FF]/;
+  const inEnglish = translator("en")(found.problem.key, found.problem.params);
+  assert.ok(inEnglish.includes("nope") && !cyrillic.test(inEnglish), inEnglish);
+  assert.ok(cyrillic.test(translator("ru")(found.problem.key, found.problem.params)));
+}));
+
+// Сверка доступа такого агента в панели: причина — на языке панели, без английской вставки
+// из текста исключения (ключ словаря переводит смотрящий).
+test("негодный проект агента: сверка доступа говорит причину на языке панели", () => withProfile({ layout: 2 }, (p) => {
+  const registry = JSON.parse(readFileSync(configPath(p.env), "utf8"));
+  registry.agents.find((a) => a.id === "bot").project = "../../x";
+  writeFileSync(configPath(p.env), JSON.stringify(registry));
+  const cyrillic = /[\u0400-\u04FF]/;
+  const inEnglish = accessStatus("claude", "bot", { env: p.env, t: translator("en") });
+  assert.equal(inEnglish.state, "error");
+  assert.ok(!cyrillic.test(inEnglish.error) && !/registry\.id\./.test(inEnglish.error), inEnglish.error);
+  const inRussian = accessStatus("claude", "bot", { env: p.env, t: translator("ru") });
+  assert.ok(cyrillic.test(inRussian.error) && !/bad project|registry\.id\./.test(inRussian.error), inRussian.error);
+  assert.equal(accessStatus("claude", "bot-two", { env: p.env }).state, "off", "негатив-контроль: агент с годным проектом сверяется");
 }));
 
 // Один агент с негодным проектом (config.json правили руками) — сломан только он: список службы,

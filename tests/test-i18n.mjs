@@ -218,6 +218,23 @@ test("переводчик: подстановки, формы числа, за�
   assert.equal(t("nope"), "nope");
 });
 
+// Ошибка ядра ключом словаря внутри другой фразы ({ error: { key, params } }) — на языке
+// переводчика, а не готовым текстом на языке того, кто её поймал.
+test("переводчик: вложенная фраза ключом — на том же языке, глубина ограничена", () => {
+  const t = createTranslator({ outer: "Не читается: {error}", inner: "негодный id {id}", deep: "[{x}]" }, "ru", { only: "fallback {n}" });
+  assert.equal(t("outer", { error: { key: "inner", params: { id: "a/b" } } }), "Не читается: негодный id a/b");
+  assert.equal(t("outer", { error: { key: "only", params: { n: 1 } } }), "Не читается: fallback 1", "запасной язык — и во вложенной");
+  assert.equal(t("outer", { error: "как есть" }), "Не читается: как есть", "строка — без изменений");
+  assert.equal(t("outer", { error: { key: "other.lib.error", params: {}, text: "socket closed" } }), "Не читается: socket closed", "ключа нет в словаре — текст ошибки, а не ключ");
+  assert.equal(t("outer", { error: { key: "other.lib.error" } }), "Не читается: other.lib.error", "нет и текста — ключ");
+  const loop = { key: "deep", params: {} };
+  loop.params.x = loop;
+  assert.equal(t("deep", { x: loop }), "[[[[deep]]]]", "петля в данных не зацикливает перевод");
+  const params = { error: { key: "inner", params: { id: "x" } } };
+  t("outer", params);
+  assert.deepEqual(params, { error: { key: "inner", params: { id: "x" } } }, "параметры вызывающего не меняются");
+});
+
 test("расписание таймера: русский словарь говорит то же, что консоль, английский — по-английски", async () => {
   const { describeSchedule } = await import("../console-core/timers.mjs");
   const { translator } = await import("../console-core/i18n.mjs");

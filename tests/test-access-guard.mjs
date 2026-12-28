@@ -15,9 +15,10 @@ import test from "node:test";
 import {
   LOCKOUT_MS, MAX_FAILURES, accessStatus, approvalTarget, approveAccess, approveAccessVerified, beginEnrollment, changeAccessApproved, changeAccessWithCode, changeManyWithCode,
   confirmEnrollment, disableAccess, enforceAtLaunch, forgetReach, getApproval, isEnrolled, listPending, readProjection, readReach, restrictToCurrentUser, revertAccess,
-  snapshotAll, verifyCode, writeApproval,
+  KINDS, snapshotAll, verifyCode, writeApproval,
 } from "../console-core/guard.mjs";
 import { base32Decode, hotp, totp } from "../console-core/totp.mjs";
+import { translator } from "../console-core/i18n.mjs";
 import { withAllowedUser, withGroup, withoutAllowedUser, withoutGroup } from "../console-core/access.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -411,6 +412,86 @@ test("переезд: snapshot одобряет текущие списки вс
     }
     const again = snapshotAll({ env });   // без кода: одобрять нечего
     assert.ok(again.every((p) => p.action === "unchanged"));
+  } finally { cleanup(); }
+});
+
+// Путь файла доступа строится из id у всех видов, и у тех, чей путь собирает guard.mjs сам
+// (прежний Codex, профили чатов, секретарь): негодный id — отказ ключом словаря, а не файл за
+// пределами корня. Текст — на языке смотрящего, без вставок на чужом языке.
+const CYRILLIC = /[\u0400-\u04FF]/;
+test("негодный id агента: файл доступа не ищется за корнем, причина — на языке панели", () => {
+  const { root, env, cleanup } = sandbox();
+  try {
+    // Чужой файл там, куда вывел бы «..\\x» из каждого корня: прочитай его сверка — у неё
+    // была бы проекция с посторонним (негатив-контроль на сам обход).
+    for (const base of [root, env.AGENT_CONSOLE_HOME]) {
+      mkdirSync(join(base, "x"), { recursive: true });
+      for (const name of ["access.json", "agent.json", "chats.json", "secretary.json"]) {
+        writeFileSync(join(base, "x", name), JSON.stringify({ dmPolicy: "allowlist", allowFrom: [STRANGER], allowedUserId: STRANGER, operatorChatId: STRANGER }));
+      }
+    }
+    const en = translator("en");
+    const ru = translator("ru");
+    // У агентов реестра — правило id; у видов, чей id — имя прежней папки (Codex старой схемы,
+    // секретарь), — имя одной папки: «Old_Bot» прошлых версий читается (ниже).
+    for (const kind of Object.keys(KINDS)) {
+      for (const bad of ["..\\x", "../x", "a/b", "con", "", "..", ...(KINDS[kind].folderId ? [] : ["Bad_Id"])]) {
+        const label = `${kind}:${JSON.stringify(bad)}`;
+        assert.throws(() => readProjection(kind, bad, { env }), (e) => e.key === "guard.error.bad_id" && e.params.id === JSON.stringify(bad), label);
+        const inEnglish = accessStatus(kind, bad, { env, t: en });
+        assert.equal(inEnglish.state, "error", label);
+        assert.equal(inEnglish.current, undefined, `${label}: чужой файл не прочитан`);
+        assert.ok(inEnglish.error.includes(JSON.stringify(bad)) && !CYRILLIC.test(inEnglish.error), `${label}: ${inEnglish.error}`);
+        const inRussian = accessStatus(kind, bad, { env, t: ru }).error;
+        assert.ok(CYRILLIC.test(inRussian) && !/invalid|cannot|registry\.|guard\./.test(inRussian), `${label}: ${inRussian}`);
+      }
+    }
+    // Негатив-контроль: годный id каждого вида читается как обычно.
+    const put = (path, value) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(value)); };
+    writeAccess(env, "ok", { dmPolicy: "allowlist", allowFrom: [OWNER] });
+    put(join(env.AGENT_CONSOLE_CODEX_CHANNELS, "ok", "access.json"), { dmPolicy: "allowlist", allowFrom: [OWNER], groups: {} });
+    put(join(env.AGENT_CONSOLE_HOME, "agents", "ok", "chats.json"), { chats: { [`dm-${OWNER}`]: { profile: "full" } } });
+    put(join(env.AGENT_CONSOLE_CODEX_CHANNELS, "Old_Bot", "agent.json"), { allowedUserId: OWNER });
+    put(join(env.AGENT_CONSOLE_SECRETARY_HOME, "Old_Bot", "secretary.json"), { operatorChatId: OWNER, businessOwnerUsername: "owner" });
+    const readable = { claude: "ok", "codex-registry": "ok", "claude-chats": "ok", codex: "Old_Bot", secretary: "Old_Bot" };
+    assert.deepEqual(Object.keys(readable).sort(), Object.keys(KINDS).sort(), "каждый вид проверен");
+    for (const [kind, id] of Object.entries(readable)) {
+      const status = accessStatus(kind, id, { env, t: en });
+      assert.ok(status.state !== "error" && status.current && JSON.stringify(status.current).includes(OWNER), `${kind}:${id}: ${JSON.stringify(status)}`);
+    }
+  } finally { cleanup(); }
+});
+
+// Сверка с каталогом в аргументах (лаунчер секретаря и Codex старой схемы) берёт файл из
+// каталога, но имя отложенного изменения — из id: «..» в нём вывел бы запись за security\pending.
+test("сверка с каталогом: id с разделителями не выводит отложенное за пределы security\\pending", async () => {
+  const { root, env, cleanup } = sandbox();
+  try {
+    enroll(env);
+    const dir = join(root, "legacy");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "agent.json"), JSON.stringify({ allowedUserId: STRANGER }));
+    const escaped = join(env.AGENT_CONSOLE_HOME, "escaped.json");
+    await assert.rejects(enforceAtLaunch("codex", "x/../../../escaped", { env, dir, fetchImpl: async () => ({ ok: true }) }), (e) => e.key === "guard.error.bad_id");
+    assert.equal(existsSync(escaped), false, "за пределами pending ничего не записано");
+    // Негатив-контроль: годное имя прежней папки — отложенное в pending, агент не поднят.
+    const decision = await enforceAtLaunch("codex", "Old_Bot", { env, dir, fetchImpl: async () => ({ ok: true }) });
+    assert.equal(decision.start, false);
+    assert.deepEqual(readdirSync(join(env.AGENT_CONSOLE_HOME, "security", "pending")), ["codex-Old_Bot.json"]);
+  } finally { cleanup(); }
+});
+
+test("разовое одобрение всех: ошибка агента — на языке того, кто смотрит", () => {
+  const { env, cleanup } = sandbox();
+  try {
+    // id вписан в реестр руками — реестр его не загрузил бы, а список сверки читает файл как есть.
+    writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({ version: 1, projects: [], agents: [{ id: "Bad_Id", engine: "claude" }] }));
+    const [inEnglish] = snapshotAll({ env, dryRun: true, t: translator("en") });
+    assert.equal(inEnglish.action, "error");
+    assert.ok(inEnglish.error.includes('"Bad_Id"') && !CYRILLIC.test(inEnglish.error), inEnglish.error);
+    const [inRussian] = snapshotAll({ env, dryRun: true, t: translator("ru") });
+    assert.ok(CYRILLIC.test(inRussian.error) && !/invalid|registry\./.test(inRussian.error), inRussian.error);
+    assert.equal(snapshotAll({ env, dryRun: true })[0].error, inRussian.error, "без переводчика — по-русски, как прежде");
   } finally { cleanup(); }
 });
 

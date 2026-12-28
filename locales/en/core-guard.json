@@ -3,6 +3,7 @@
   "guard.error.acl_failed": "could not restrict the secrets directory to the current user",
   "guard.error.store_busy": "the 2FA store is busy with another process, try again",
   "guard.error.key_corrupt": "the signing key is corrupted",
+  "guard.error.bad_id": "invalid agent id {id} ({reason}): its access file cannot be located",
   "guard.error.unknown_kind": "unknown agent kind {kind}",
   "guard.error.not_enrolled_approve": "2FA is not enabled, nothing to approve with",
   "guard.code.not_enrolled": "2FA is not enabled: node console-core/guard-cli.mjs enroll",

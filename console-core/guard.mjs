@@ -37,6 +37,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, 
 import { join, resolve } from "node:path";
 
 import { engineOf, isEngine } from "./engines.mjs";
+import { folderNameIssue, idIssue } from "./id-rules.mjs";
 import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, messageOf as messageOfText, panelTranslator, translator } from "./i18n.mjs";
@@ -67,14 +68,9 @@ const FILES = {
 // одобрения считаются по проекции, а не по тексту: язык на них не влияет.
 const ru = () => translator("ru");
 
-/** Фраза { key, params } на языке t; вложенные фразы в params переводятся тоже. */
+/** Фраза { key, params } на языке t; вложенные фразы в params переводит сам t (i18n.js). */
 export function renderText(item, t = ru()) {
-  if (typeof item === "string") return item;
-  const params = {};
-  for (const [name, value] of Object.entries(item?.params ?? {})) {
-    params[name] = value && typeof value === "object" && value.key ? renderText(value, t) : value;
-  }
-  return t(item.key, params);
+  return typeof item === "string" ? item : t(item.key, item.params);
 }
 const renderAll = (items, t) => items.map((item) => renderText(item, t));
 const text = (key, params = {}) => ({ key, params });
@@ -563,6 +559,8 @@ export const KINDS = {
   },
   codex: {
     labelKey: "guard.kind.codex",
+    // id — имя прежней папки агента, а не id реестра (folderNameIssue).
+    folderId: true,
     source: (id, env) => join(codexChannelsRoot(env), id, "agent.json"),
     read: (path) => readJson(path) ?? {},
     project: (raw) => ({ allowedUserId: String(raw?.allowedUserId ?? "").trim() }),
@@ -621,6 +619,7 @@ export const KINDS = {
   },
   secretary: {
     labelKey: "guard.kind.secretary",
+    folderId: true,
     source: (id, env) => join(secretaryRoot(env), id, "secretary.json"),
     read: (path) => readJson(path) ?? {},
     project: (raw) => ({
@@ -643,9 +642,22 @@ function kindOf(kind) {
   return spec;
 }
 
+/** id, из которого строится путь: «..\\x», «a/b», «con» или пустой вывели бы файл за пределы
+ *  корня. У агентов реестра — правило id (как stateDir в paths.mjs), у видов, чей id — имя
+ *  прежней папки (folderId: Codex старой схемы, секретарь), — имя одной папки: такие имена
+ *  старше правила id и бывают с заглавными и «_», и данные прошлых версий должны читаться. */
+function checkPathId(id, folder) {
+  const issue = folder ? folderNameIssue(id) : idIssue(id);
+  if (issue) throw new TextError("guard.error.bad_id", { id: JSON.stringify(String(id ?? "")), reason: issue });
+}
+
 /** Каталог вне стандартного корня (лаунчер секретаря получает -AgentDir) — путь из него. */
 function sourcePath(kind, id, env, dir) {
-  if (!dir) return kindOf(kind).source(id, env);
+  const spec = kindOf(kind);
+  if (!dir) {
+    checkPathId(id, spec.folderId);
+    return spec.source(id, env);
+  }
   const name = { claude: "access.json", codex: "agent.json", "codex-registry": "access.json", "claude-chats": "chats.json", secretary: "secretary.json" }[kind];
   return join(resolve(dir), name);
 }
@@ -729,7 +741,12 @@ export function forgetReach(id, env = process.env) {
   });
 }
 
-function pendingPath(env, kind, id) { return join(securityDir(env), FILES.pending, `${kind}-${id}.json`); }
+// Имя отложенного — из id и при каталоге в аргументах (там id сам путь не строит): «..» и
+// разделители вывели бы запись и удаление за пределы security\pending.
+function pendingPath(env, kind, id) {
+  checkPathId(id, true);
+  return join(securityDir(env), FILES.pending, `${kind}-${id}.json`);
+}
 
 export function readPending(env, kind, id) {
   try { return readJson(pendingPath(env, kind, id)); } catch { return null; }
@@ -815,7 +832,7 @@ export function accessStatus(kind, id, { env = process.env, dir = "", t = ru() }
   const base = { kind, id, enrolled: isEnrolled(env) };
   let current;
   try { current = readProjection(kind, id, { env, dir }); }
-  catch (error) { return { ...base, state: "error", error: t("guard.status.unreadable", { error: error.message }) }; }
+  catch (error) { return { ...base, state: "error", error: t("guard.status.unreadable", { error: messageOfText(error, t) }) }; }
   const pending = readPending(env, kind, id);
   const result = { ...base, source: current.path, current: current.projection, pending: describePending(kind, pending, null, t) };
   if (!base.enrolled) {
@@ -1070,7 +1087,7 @@ export function listGuardedAgents(env = process.env) {
  * меняет (одобренное и так совпадает). dryRun — показать, ничего не писать и кода не требовать.
  * expect — показанный план: набор агентов или любой список с тех пор изменился — отказ.
  */
-export function snapshotAll({ env = process.env, code = "", dryRun = false, now = Date.now(), expect = null } = {}) {
+export function snapshotAll({ env = process.env, code = "", dryRun = false, now = Date.now(), expect = null, t = ru() } = {}) {
   const plan = listGuardedAgents(env).map(({ kind, id }) => {
     try {
       const { projection } = readProjection(kind, id, { env });
@@ -1078,7 +1095,7 @@ export function snapshotAll({ env = process.env, code = "", dryRun = false, now 
       const same = approval?.valid && canonical(approval.projection) === canonical(projection);
       return { kind, id, projection, action: same ? "unchanged" : "approve" };
     } catch (error) {
-      return { kind, id, action: "error", error: error.message };
+      return { kind, id, action: "error", error: messageOfText(error, t) };
     }
   });
   if (dryRun) return plan;

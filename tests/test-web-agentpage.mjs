@@ -29,6 +29,7 @@ import { promisify } from "node:util";
 
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { beginEnrollment, confirmEnrollment } from "../console-core/guard.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
@@ -96,7 +97,7 @@ const fakeFetch = async (url) => (String(url).includes("api.telegram.org")
 
 async function inApp(routes, { lang, afterRoute, width, height, shotDir = "", enrolled = false, waitMs = 2500, servicePid = process.pid }) {
   const home = mkdtempSync(join(tmpdir(), "ac-ap-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary"), CODEX_HOME: join(home, "codex-home") };
+  const env = { ...cleanEnv(home), CODEX_HOME: join(home, "codex-home") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: lang, consoles: "liver" }));
   await prepare(env);
@@ -108,7 +109,7 @@ async function inApp(routes, { lang, afterRoute, width, height, shotDir = "", en
   writeService(env, servicePid);
   const service = setInterval(() => writeService(env, servicePid), 4000);
   const secret = "ap-e2e-secret-0123456789abcdef";
-  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts: fakeAccounts(), fetchImpl: fakeFetch });
+  const server = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {}, accounts: fakeAccounts(), fetchImpl: fakeFetch });
   try {
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const url = (await response.json()).url;

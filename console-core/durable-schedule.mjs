@@ -473,7 +473,8 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         }, (error) => {
           if (!item.startFailed) {
             item.startFailed = true;
-            notify("ps.notice.schedule.start_failed", { bot, reason: error.message });
+            // Ошибка ключом словаря — вложенной фразой: строку переведёт страница на своём языке.
+            notify("ps.notice.schedule.start_failed", { bot, reason: error?.key ? { key: error.key, params: error.params ?? {}, text: String(error.message ?? "") } : String(error?.message ?? error) });
           }
           log(`${row.agent.key}: не поднят к заданию по расписанию: ${error.message}`);
         }));

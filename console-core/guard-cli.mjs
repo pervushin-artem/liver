@@ -175,7 +175,7 @@ async function main() {
     }
     case "snapshot": {
       const dryRun = flag("--dry-run");
-      const preview = snapshotAll({ dryRun: true });
+      const preview = snapshotAll({ dryRun: true, t });
       for (const item of preview) {
         const what = item.action === "unchanged" ? t("cli.guard.snapshot.unchanged")
           : item.action === "approve" ? t("cli.guard.snapshot.approve")
@@ -186,7 +186,7 @@ async function main() {
       if (dryRun) { console.log(t("cli.guard.snapshot.dry_run")); return 0; }
       if (!preview.some((p) => p.action === "approve")) { console.log(t("cli.guard.snapshot.nothing")); return 0; }
       // Одобряется ровно показанное, а не то, что окажется в файлах после ввода кода.
-      snapshotAll({ code: await code(), expect: preview });
+      snapshotAll({ code: await code(), expect: preview, t });
       console.log(t("cli.guard.snapshot.done"));
       return 0;
     }
@@ -322,7 +322,7 @@ try {
   process.exitCode = await main();
 } catch (error) {
   // JSON и enforce читают программы (лаунчер, панель): там текст ядра по-русски.
-  if (flag("--json")) printJson({ start: false, state: "error", message: error.message });
+  if (flag("--json")) printJson({ start: false, state: "error", message: messageOf(error, translator("ru")) });
   else {
     const out = command === "enforce" ? translator("ru") : t;
     console.error(out("cli.guard.error", { error: messageOf(error, out) }));

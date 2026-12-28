@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { startServer, timerGivesWork, widensAgent, widensProject } from "../web-panel/server.mjs";
+import { cleanPanelOptions, profileEnv } from "./helpers/clean-machine.mjs";
 import { launchAuthorization, sign } from "../web-panel/auth.mjs";
 import { codeStamp, watchCode } from "../web-panel/build-stamp.mjs";
 import { openPanel } from "../web-panel/open.mjs";
@@ -52,7 +53,7 @@ async function withPanel(fn, { enrolled = false, ...panelOptions } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ac-web-"));
   const env = {
     AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "channels"),
-    AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root,
+    AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), ...profileEnv(root),
   };
   let now = 1_900_000_000_000;
   let otp = null;
@@ -65,7 +66,7 @@ async function withPanel(fn, { enrolled = false, ...panelOptions } = {}) {
       advance(ms) { now += ms; },
     };
   }
-  const { server, port } = await startServer({ env, port: 0, secret: SECRET, clock: () => now, stopMarkDir: join(root, "stop-marks"), ...panelOptions });
+  const { server, port } = await startServer({ env, port: 0, secret: SECRET, clock: () => now, stopMarkDir: join(root, "stop-marks"), ...cleanPanelOptions(), ...panelOptions });
   try { await fn({ port, root, env, otp }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -825,8 +826,8 @@ test("статика: только файлы интерфейса, со стр�
 // проверяется сервер, а не PowerShell (тот — tests/Test-AgentStatus.ps1).
 async function withPanelOptions(options, fn) {
   const root = mkdtempSync(join(tmpdir(), "ac-web-"));
-  const env = { AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "channels"), USERPROFILE: root };
-  const { server, port } = await startServer({ env, port: 0, secret: SECRET, stopMarkDir: join(root, "stop-marks"), ...options });
+  const env = { AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "channels"), ...profileEnv(root) };
+  const { server, port } = await startServer({ env, port: 0, secret: SECRET, stopMarkDir: join(root, "stop-marks"), ...cleanPanelOptions(), ...options });
   try { await fn({ port, root, env }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 }
 

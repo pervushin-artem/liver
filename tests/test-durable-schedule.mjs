@@ -15,6 +15,7 @@ import {
   CONSOLE_READY_MS, GIVE_UP_MS, PENDING_CAP_BYTES, RELAUNCH_MS, SWEEP_MS, createDurableSchedule, dueVerdicts, handledInSession, isoRoundTrip, jobKey, markJobRun,
   mergeDurableSchedule, readScanOffset, readStore, readTranscriptCronJobs, refreshAgentSchedule, selectFirableJobs, sharedTranscriptPath, storePath, writeStore,
 } from "../console-core/durable-schedule.mjs";
+import { translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(REPO, "tests", "fixtures", "durable-schedule-powershell.json");
@@ -324,6 +325,27 @@ test("исполнитель: заведённое после старта claud
   v.time += CONSOLE_READY_MS;
   await v.deliver();
   assert.equal(v.typed.length, 1);
+}));
+
+test("исполнитель: подъём упал ошибкой ключом словаря — причина в строке уведомлений ключом, а не текстом ядра", () => withDir(async (dir) => {
+  const seen = [];
+  const t = runner(dir, [useHourly, resHourly], { notify: (key, params) => seen.push([key, params]) });
+  t.schedule.sweep([t.row]);
+  await t.schedule.deliver([t.row], {
+    start: async () => { throw Object.assign(new Error("bad agent id"), { key: "registry.agent.bad_id", params: { name: "\"x\"" } }); },
+    type: () => {},
+  });
+  const failed = seen.find(([key]) => key === "ps.notice.schedule.start_failed");
+  assert.deepEqual(failed?.[1].reason, { key: "registry.agent.bad_id", params: { name: "\"x\"" }, text: "bad agent id" });
+  const text = translator("en")(failed[0], failed[1]);
+  assert.ok(!/[\u0400-\u04FF]/.test(text) && !text.includes("registry.agent") && !text.includes("bad agent id"), text);
+
+  // Негатив-контроль: ошибка без ключа — её текст как есть.
+  const plain = [];
+  const u = runner(join(dir, "plain"), [useHourly, resHourly], { notify: (key, params) => plain.push([key, params]) });
+  u.schedule.sweep([u.row]);
+  await u.schedule.deliver([u.row], { start: async () => { throw new Error("boom"); }, type: () => {} });
+  assert.equal(plain.find(([key]) => key === "ps.notice.schedule.start_failed")?.[1].reason, "boom");
 }));
 
 test("исполнитель: отказ подъёма сказан один раз, через 15 минут — сдаётся вслух; агент «по чатам» и Codex не трогаются", () => withDir(async (dir) => {
