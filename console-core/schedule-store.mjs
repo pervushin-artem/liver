@@ -8,12 +8,20 @@
 // Запись идёт через временный файл + rename: оборванная на середине запись не оставит
 // половину расписания (rename атомарен, частично записанный tmp просто останется мусором).
 //
+// Правки «прочитал — изменил — записал» идут под замком файла (file-lock.mjs): расписание
+// правят несколько процессов — мост, его инструмент расписаний и планировщик таймеров
+// панели (пробуждение спящего моста). Без замка запись одного в ту же миллисекунду затирала
+// пробуждение другого, и агент не просыпался, хотя в панели стояло «передано».
+//
 // Изоляция по владельцу сделана сразу, хотя Codex-агент пока один: у каждой записи есть
 // `owner` (каталог состояния агента), и удаление чужого невозможно. Добавлять это потом,
 // когда агентов станет двое, значит переписывать хранилище на живых данных.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+
+import { withFileLock } from "./file-lock.mjs";
+import { writeFileAtomic } from "./fsutil.mjs";
 
 const EMPTY = { version: 1, crons: [], wakeups: [], locks: {} };
 
@@ -27,7 +35,7 @@ export class ScheduleStore {
     if (!existsSync(this.locksDir)) mkdirSync(this.locksDir, { recursive: true });
   }
 
-  read() {
+  read({ strict = false } = {}) {
     try {
       const parsed = JSON.parse(readFileSync(this.file, "utf8"));
       return {
@@ -37,6 +45,9 @@ export class ScheduleStore {
         locks: parsed.locks && typeof parsed.locks === "object" ? parsed.locks : {},
       };
     } catch (error) {
+      // Правка (strict) не начинается с пустого, если файл просто не прочитался (занят
+      // антивирусом): запись поверх стёрла бы всё расписание.
+      if (strict && error?.code && error.code !== "ENOENT") throw error;
       // Нет файла — первый запуск. Битый файл — тоже начинаем с чистого, но ГРОМКО:
       // молча потерянное расписание выглядит как «агент больше не просыпается».
       if (error?.code !== "ENOENT") console.error(`[schedule] файл расписаний повреждён, начинаю заново: ${error}`);
@@ -44,10 +55,20 @@ export class ScheduleStore {
     }
   }
 
+  /** Правка под замком: fn(data) меняет данные и возвращает { result, changed }. */
+  mutate(fn) {
+    return withFileLock(`${this.file}.lock`, () => {
+      const data = this.read({ strict: true });
+      const { result, changed } = fn(data);
+      if (changed) this.write(data);
+      return result;
+      // Держат миллисекунды: замок упавшего процесса снимается через 5 с, раньше, чем ждущий
+      // (10 с) сдастся, — иначе мост после сбоя минуту не мог бы записать расписание.
+    }, { staleMs: 5000, busy: () => new Error(`schedule store busy: ${this.file}`) });
+  }
+
   write(data) {
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-    renameSync(tmp, this.file);
+    writeFileAtomic(this.file, JSON.stringify(data, null, 2));
   }
 
   /** Имя файла-замка из произвольного ключа.
@@ -102,38 +123,38 @@ export class ScheduleStore {
   }
 
   addCron({ owner, expression, timezone, prompt, idempotencyKey, dedupeKey, nextRunAt, expiresAt }) {
-    const data = this.read();
-    // Идемпотентность: повтор того же запроса возвращает уже созданное задание, а не
-    // плодит близнеца. Иначе агент, не получивший ответа из-за обрыва, задвоил бы расписание.
-    if (idempotencyKey) {
-      const existing = data.crons.find((c) => c.owner === owner && c.idempotencyKey === idempotencyKey);
-      if (existing) return { job: existing, created: false };
-    }
-    const job = {
-      jobId: randomUUID(),
-      owner,
-      expression,
-      timezone,
-      prompt,
-      idempotencyKey: idempotencyKey || null,
-      dedupeKey: dedupeKey || null,
-      createdAt: new Date().toISOString(),
-      nextRunAt,
-      expiresAt,
-      lastRunAt: null,
-    };
-    data.crons.push(job);
-    this.write(data);
-    return { job, created: true };
+    return this.mutate((data) => {
+      // Идемпотентность: повтор того же запроса возвращает уже созданное задание, а не
+      // плодит близнеца. Иначе агент, не получивший ответа из-за обрыва, задвоил бы расписание.
+      if (idempotencyKey) {
+        const existing = data.crons.find((c) => c.owner === owner && c.idempotencyKey === idempotencyKey);
+        if (existing) return { result: { job: existing, created: false }, changed: false };
+      }
+      const job = {
+        jobId: randomUUID(),
+        owner,
+        expression,
+        timezone,
+        prompt,
+        idempotencyKey: idempotencyKey || null,
+        dedupeKey: dedupeKey || null,
+        createdAt: new Date().toISOString(),
+        nextRunAt,
+        expiresAt,
+        lastRunAt: null,
+      };
+      data.crons.push(job);
+      return { result: { job, created: true }, changed: true };
+    });
   }
 
   removeCron({ owner, jobId }) {
-    const data = this.read();
-    const index = data.crons.findIndex((c) => c.jobId === jobId && c.owner === owner);
-    if (index < 0) return false;
-    data.crons.splice(index, 1);
-    this.write(data);
-    return true;
+    return this.mutate((data) => {
+      const index = data.crons.findIndex((c) => c.jobId === jobId && c.owner === owner);
+      if (index < 0) return { result: false, changed: false };
+      data.crons.splice(index, 1);
+      return { result: true, changed: true };
+    });
   }
 
   listCrons(owner) {
@@ -141,32 +162,32 @@ export class ScheduleStore {
   }
 
   addWakeup({ owner, prompt, runAt, idempotencyKey, dedupeKey }) {
-    const data = this.read();
-    if (idempotencyKey) {
-      const existing = data.wakeups.find((w) => w.owner === owner && w.idempotencyKey === idempotencyKey);
-      if (existing) return { wakeup: existing, created: false };
-    }
-    const wakeup = {
-      wakeupId: randomUUID(),
-      owner,
-      prompt,
-      runAt,
-      idempotencyKey: idempotencyKey || null,
-      dedupeKey: dedupeKey || null,
-      createdAt: new Date().toISOString(),
-    };
-    data.wakeups.push(wakeup);
-    this.write(data);
-    return { wakeup, created: true };
+    return this.mutate((data) => {
+      if (idempotencyKey) {
+        const existing = data.wakeups.find((w) => w.owner === owner && w.idempotencyKey === idempotencyKey);
+        if (existing) return { result: { wakeup: existing, created: false }, changed: false };
+      }
+      const wakeup = {
+        wakeupId: randomUUID(),
+        owner,
+        prompt,
+        runAt,
+        idempotencyKey: idempotencyKey || null,
+        dedupeKey: dedupeKey || null,
+        createdAt: new Date().toISOString(),
+      };
+      data.wakeups.push(wakeup);
+      return { result: { wakeup, created: true }, changed: true };
+    });
   }
 
   removeWakeup({ owner, wakeupId }) {
-    const data = this.read();
-    const index = data.wakeups.findIndex((w) => w.wakeupId === wakeupId && w.owner === owner);
-    if (index < 0) return false;
-    data.wakeups.splice(index, 1);
-    this.write(data);
-    return true;
+    return this.mutate((data) => {
+      const index = data.wakeups.findIndex((w) => w.wakeupId === wakeupId && w.owner === owner);
+      if (index < 0) return { result: false, changed: false };
+      data.wakeups.splice(index, 1);
+      return { result: true, changed: true };
+    });
   }
 
   listWakeups(owner) {
@@ -186,12 +207,12 @@ export class ScheduleStore {
 
   /** Отметить состоявшийся тик и назначить следующий (или снять задание по TTL). */
   markCronRun({ jobId, nextRunAt, lastRunAt = new Date().toISOString() }) {
-    const data = this.read();
-    const job = data.crons.find((c) => c.jobId === jobId);
-    if (!job) return null;
-    job.lastRunAt = lastRunAt;
-    job.nextRunAt = nextRunAt;
-    this.write(data);
-    return job;
+    return this.mutate((data) => {
+      const job = data.crons.find((c) => c.jobId === jobId);
+      if (!job) return { result: null, changed: false };
+      job.lastRunAt = lastRunAt;
+      job.nextRunAt = nextRunAt;
+      return { result: job, changed: true };
+    });
   }
 }

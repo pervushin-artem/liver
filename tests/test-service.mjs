@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 import { PANEL_ACTIONS, commandsDir, enqueueCommand, readCommandResult, readFleetStatus, statusPath } from "../console-core/agent-status.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { loadConfig } from "../console-core/config.mjs";
+import { CONSOLE_READY_MS } from "../console-core/durable-schedule.mjs";
 import { processIdentity, processMemoryMb, treeMemory } from "../console-core/platform/processes.mjs";
 import { accessBlocked, activityOf, isolationBlocked, listFleet } from "../console-core/service/fleet.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
@@ -439,8 +440,14 @@ test("недоставленное событие таймера — вводо�
   await t.command(service, "start", "claude:sh");
   await t.command(service, "start", "claude:chat");
   assert.deepEqual(typed, [], "занят — не вводим");
+  // Разбужен этим же таймером: экран claude ещё встаёт — набранное в него пропало бы, а
+  // событие уже считалось бы доставленным.
+  t.alive.get(service.pidOf(t.fleet[0])).created = t.time;
   state = "idle";
   t.time += 10_000;
+  await Promise.all(service.tick());
+  assert.deepEqual([typed, delivered], [[], []], "только что поднятому — не вводим и не отмечаем");
+  t.time += CONSOLE_READY_MS;
   await Promise.all(service.tick());
   assert.deepEqual(typed, [["agent-sh", "[Таймер панели агентов] Почта"]], "по чатам — у роутера своя доставка");
   assert.deepEqual(delivered, [["sh", ["e1"]]]);
@@ -889,4 +896,33 @@ test("quit agents («Остановить → Всё»): служба гасит
   const next = t.make({ probe: async () => 0, token: () => "x" });
   assert.deepEqual(await t.settle(next), { "codex:cx": "sleeping", "secretary:sec": "stopped", "claude:chat": "closed" });
   assert.deepEqual(t.started, []);
+}));
+
+test("событие таймера набрано, а отметка не записалась — второй раз не набирается, повторяется только отметка", () => withWorld(async (t) => {
+  t.fleet = [t.agent("claude", "sh", { shared: true })];
+  const typed = [];
+  const marks = [];
+  let stale = [{ agent: "sh", eventIds: ["e1"], prompt: "[Таймер панели агентов] Почта" }];
+  let markFails = true;
+  const service = t.make({
+    activity: () => ({ state: "idle", chats: null, lastActivity: null }),
+    typeInto: (name, text) => typed.push([name, text]),
+    timers: { ...t.timers, stale: () => stale, delivered: (id, ids) => { marks.push([id, ids]); if (markFails) throw new Error("диск занят"); } },
+  });
+  await t.command(service, "start", "claude:sh");
+  t.alive.get(service.pidOf(t.fleet[0])).created = t.time - CONSOLE_READY_MS;
+  t.time += 60_000;
+  await Promise.all(service.tick());
+  t.time += 60_000;
+  await Promise.all(service.tick());
+  assert.equal(typed.length, 1, "набрано один раз");
+  assert.equal(marks.length, 2, "отметка повторена");
+  markFails = false;
+  t.time += 60_000;
+  await Promise.all(service.tick());
+  stale = [];
+  t.time += 60_000;
+  await Promise.all(service.tick());
+  assert.equal(typed.length, 1);
+  assert.deepEqual(marks.at(-1), ["sh", ["e1"]]);
 }));

@@ -368,3 +368,10 @@ test("исполнитель: отказ подъёма сказан один р
     assert.equal(other.schedule.pending, 0, agent.key);
   }
 }));
+
+test("супервизор Windows ждёт подъёма экрана столько же, сколько служба (CONSOLE_READY_MS)", () => {
+  const ps = readFileSync(join(REPO, "panel", "launch-all.ps1"), "utf8");
+  const found = /^\$consoleReadySeconds = (\d+)\b/m.exec(ps);
+  assert.ok(found, "в panel/launch-all.ps1 нет $consoleReadySeconds");
+  assert.equal(Number(found[1]) * 1000, CONSOLE_READY_MS);
+});

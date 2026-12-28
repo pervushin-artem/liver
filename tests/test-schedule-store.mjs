@@ -6,6 +6,8 @@
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { ScheduleStore } from "../console-core/schedule-store.mjs";
 
 let failed = 0;
@@ -85,6 +87,32 @@ try {
   const reopened = new ScheduleStore(dir);
   check("расписание читается новым процессом", reopened.listCrons(OWNER).length === 1);
   check("файл лежит на диске", existsSync(join(dir, "schedule.json")));
+
+  console.log("Несколько процессов правят расписание разом:");
+  // Мост, его инструмент расписаний и планировщик таймеров панели пишут один файл. Без замка
+  // «прочитал — дописал — записал» одного затирал запись другого: пробуждение спящего моста
+  // от таймера пропадало, а в панели стояло «передано».
+  const raceDir = mkdtempSync(join(tmpdir(), "codex-schedule-race-"));
+  try {
+    const storeUrl = pathToFileURL(join(import.meta.dirname, "..", "console-core", "schedule-store.mjs")).href;
+    const writer = (tag) => new Promise((resolve, reject) => {
+      const code = `const { ScheduleStore } = await import(${JSON.stringify(storeUrl)}); const s = new ScheduleStore(process.argv[1]);`
+        + ` for (let i = 0; i < 40; i++) s.addWakeup({ owner: "o", prompt: "p", runAt: "2026-08-21T06:34:00.000Z", idempotencyKey: "${tag}-" + i });`;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", code, raceDir], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+      let err = "";
+      child.stderr.on("data", (d) => { err += d; });
+      child.on("error", reject);
+      child.on("exit", (status) => (status === 0 ? resolve() : reject(new Error(err || `exit ${status}`))));
+    });
+    const runs = await Promise.allSettled([writer("a"), writer("b"), writer("c")]);
+    const crashed = runs.filter((r) => r.status === "rejected").map((r) => String(r.reason?.message ?? r.reason).split("\n")[0]);
+    check("ни один писатель не упал", crashed.length === 0, crashed.join(" | "));
+    const wakeups = new ScheduleStore(raceDir).listWakeups("o");
+    check("ни одно пробуждение не затёрто соседом", wakeups.length === 120, `осталось ${wakeups.length} из 120`);
+    check("замок файла снят после правок", !existsSync(join(raceDir, "schedule.json.lock")));
+  } finally {
+    rmSync(raceDir, { recursive: true, force: true });
+  }
 
   console.log("Битый файл не роняет мост:");
   writeFileSync(join(dir, "schedule.json"), "{ это не json", "utf8");

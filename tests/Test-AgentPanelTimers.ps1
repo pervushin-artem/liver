@@ -68,6 +68,10 @@ try {
     function Find-RowByKey([object[]]$Rows, [string]$Key) { return @($Rows | Where-Object { $_.Key -eq $Key })[0] }
     function Test-RowAlive($Row) { return ([int]$Row.ProcessId -gt 0) }
     . ([scriptblock]::Create($fn.Extent.Text))
+    # Учёт ввода событий в консоль (console-input.ps1) — настоящий, здесь он пуст.
+    $repair = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Repair-TimerConsoleInputs' }, $true)
+    . ([scriptblock]::Create($repair.Extent.Text))
+    $script:timerInputs = @{}
     $notice = Invoke-PanelTimersSync @($sleepyRow)
     $trace = $script:calls -join ' | '
     Assert-True 'спящий передан планировщику как спящий' ((@($script:cliInputs['panel-sync'].sleeping) -join ',') -eq 'sleepy')
@@ -81,7 +85,7 @@ try {
     Assert-True 'удачный подъём сбоем не помечается, просьба снята' ((-not ($script:calls -join '|').Contains('start-failed')) -and ($script:calls -join '|').Contains('cli:clear-start --agent sleepy'))
     Assert-Equal 'сводка по таймерам агента' (Get-AgentTimersSummaryText @([pscustomobject]@{ enabled = $true; title = 'Почта'; nextFireAt = '2026-10-31T12:00:00Z'; lastResult = $null })) ('таймеров 1, активных 1; ближайший «Почта» в {0}.' -f ([DateTime]::Parse('2026-10-31T12:00:00Z').ToLocalTime().ToString('dd.MM HH:mm')))
     Assert-Equal 'сводка без таймеров' (Get-AgentTimersSummaryText @()) 'таймеров нет.'
-    Remove-Item function:Invoke-TimersCli, function:Invoke-PanelActionSafely, function:Start-AgentFromRow, function:Start-AgentTabs, function:Get-AgentStatusRows, function:Get-ActiveRows, function:Find-RowByKey, function:Test-RowAlive, function:Invoke-PanelTimersSync
+    Remove-Item function:Invoke-TimersCli, function:Invoke-PanelActionSafely, function:Start-AgentFromRow, function:Start-AgentTabs, function:Get-AgentStatusRows, function:Get-ActiveRows, function:Find-RowByKey, function:Test-RowAlive, function:Invoke-PanelTimersSync, function:Repair-TimerConsoleInputs
     . (Join-Path $repoRoot 'panel\agent-panel-timers.ps1')
 
     Write-Host 'Ввод оператора:' -ForegroundColor Cyan

@@ -33,7 +33,7 @@ import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statu
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError, messageOf, panelTranslator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
-import { createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
+import { CONSOLE_READY_MS, createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
 import { consoleHome } from "../paths.mjs";
 import { moveHold } from "../panel-stop-mark.mjs";
 import { hasBackgroundWork, processIdentity, processMemoryMb } from "../platform/processes.mjs";
@@ -703,15 +703,33 @@ export function createService({
   /**
    * Как консольная панель Windows: событие таймера, которое слушатель сессии не забрал, —
    * вводом в консоль общего режима, и только простаивающему (строка смешалась бы с ходом).
+   * Только что поднятому (разбуженному этим же таймером) — когда экран claude встал, как у
+   * расписания: набранное в поднимающийся экран пропало бы, а событие уже считалось бы
+   * доставленным. Отметка — только после ввода; не вышло — событие ждёт следующего тика.
    */
+  // Набрано, но отметка «доставлено» не записалась: событие ещё в ящике, и второй раз его не
+  // набирают — повторяют только отметку. «агент|событие»; снимается, когда событие ушло из ящика.
+  const typedEvents = new Set();
   function injectStale(rows) {
     let stale = [];
     try { stale = timers.stale?.(env, now()) ?? []; } catch (error) { log(`таймеры, недоставленные: ${error.message}`); }
+    const waiting = new Set(stale.flatMap((item) => item.eventIds.map((id) => `${item.agent}|${id}`)));
+    for (const key of typedEvents) if (!waiting.has(key)) typedEvents.delete(key);
     for (const item of stale) {
       const row = rows.find((r) => harnessOf(r.agent) === "claude" && r.agent.name === item.agent);
+      const typed = item.eventIds.filter((id) => typedEvents.has(`${item.agent}|${id}`));
+      if (typed.length) {
+        // Строка с этими событиями уже набрана: только отметка; новые события ждут её —
+        // строка ящика несёт все события разом и набрала бы прежние второй раз.
+        try { timers.delivered(item.agent, typed, env); } catch (error) { log(`${item.agent}: отметка доставки таймера: ${error.message}`); }
+        continue;
+      }
       if (!row?.agent.shared || !row.pid || row.state !== "idle") continue;
+      const since = processStart(row);
+      if (since === null || now() - since < CONSOLE_READY_MS) continue;
       try {
         typeInto(sessionName(row.agent.name), item.prompt);
+        for (const id of item.eventIds) typedEvents.add(`${item.agent}|${id}`);
         timers.delivered(item.agent, item.eventIds, env);
         notify("ps.notice.timers.injected", { bot: row.agent.name });
         log(`${row.agent.key}: таймер доставлен вводом в консоль`);

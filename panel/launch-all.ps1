@@ -692,6 +692,7 @@ function Get-AgentTranscriptPath([string]$Dir) {
 . (Join-Path $PSScriptRoot 'agent-wake.ps1')
 . (Join-Path $PSScriptRoot 'channel-plugin.ps1')
 . (Join-Path $PSScriptRoot 'agent-panel-timers.ps1')
+. (Join-Path $PSScriptRoot 'console-input.ps1')
 . (Join-Path $PSScriptRoot 'agent-model-server.ps1')
 . (Join-Path $PSScriptRoot 'secretary-watch.ps1')
 . (Join-Path $PSScriptRoot 'agent-quit.ps1')
@@ -1437,26 +1438,77 @@ function Get-ScheduleDueMap($Requests) {
     return $result
 }
 
-function Send-AgentPrompt($Row, [string]$Prompt) { Start-ConsoleInput ([string]$Row.Dir) ([int]$Row.ProcessId) $Prompt }
+# Будильник (wake-agent.ps1) — отдельным процессом без окна. -ReceiptPath — у ввода с учётом
+# (console-input.ps1): квитанция значит «напечатано и Enter нажат».
+function Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId) {
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}"' -f
+        $wakeScript, $ProcessId, $File, $wakeLog
+    if ($Receipt) { $arguments += (' -ReceiptPath "{0}"' -f $Receipt) }
+    $process = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList $arguments
+    # Ручка — сразу: без неё у процесса из Start-Process после выхода нет кода выхода.
+    if ($process) { $null = $process.Handle }
+    return $process
+}
 
-# Ввод строки в консоль агента будильником (wake-agent.ps1). Свой файл на каждый ввод: задание
-# расписания, событие таймера и пробуждение бывают в одном тике (пробуждение — у всех упавших
-# разом), а будильник стартует без ожидания — общий файл второй записью подменил бы первый до
-# чтения, а прочитавший первым удалил бы его у остальных. Будильник удаляет свой файл, прочитав.
+# Ввод без учёта — только пробуждение после сбоя: его повторяет свой счётчик попыток
+# (Invoke-AgentAutoWake), а потерять строку «продолжай» не страшно. Свой файл на каждый
+# ввод: пробуждение — у всех упавших разом, общий файл второй записью подменил бы первый.
+# Будильник удаляет свой файл после попытки.
 function Start-ConsoleInput([string]$Dir, [int]$ProcessId, [string]$Text) {
     if (-not [IO.Directory]::Exists($Dir)) { [void][IO.Directory]::CreateDirectory($Dir) }
     $file = Join-Path $Dir ('panel-prompt-{0}.txt' -f [guid]::NewGuid().ToString('N'))
     # Без BOM: будильник читает файл как UTF-8, и метка порядка байт попала бы в
     # начало отправляемой строки.
     [IO.File]::WriteAllText($file, $Text, (New-Object Text.UTF8Encoding $false))
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}"' -f
-        $wakeScript, $ProcessId, $file, $wakeLog
-    try { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $arguments | Out-Null }
+    try { Start-WakeProcess $file '' $ProcessId | Out-Null }
     catch {
         # Будильник не стартовал — файл больше никто не прочтёт.
         Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
         throw
     }
+}
+
+# Ввод с учётом (задание расписания, событие таймера) — console-input.ps1: строка держится,
+# пока будильник не положит квитанцию, и источник отмечает доставку только по ней.
+$script:consoleInputs = New-ConsoleInputQueue
+# Только что поднятой сессии строку не набираем: экран claude ещё встаёт (и диалог доверия к
+# папке принял бы Enter за ответ). Столько же ждёт служба Linux и macOS —
+# console-core\durable-schedule.mjs, CONSOLE_READY_MS.
+$consoleReadySeconds = 60
+
+function Test-ConsoleInputReady($Row, $Now) {
+    $running = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue
+    if (-not $running) { return $false }
+    $problem = 'console-start:' + [string]$Row.Dir
+    try { $ready = ((($Now - $running.StartTime).TotalSeconds) -ge $consoleReadySeconds) }
+    catch {
+        # Время старта не прочитать (процесс с повышенными правами): не печатаем вслепую, но
+        # причину «не доставляется» видно в журнале — один раз.
+        [void](Write-SupervisorProblem $problem 'ps.log.console_input_no_start_time' @{ bot = $Row.Бот; error = $_.Exception.Message })
+        return $false
+    }
+    Clear-SupervisorProblem $problem
+    return $ready
+}
+
+# Попытка ввода с учётом; отказ запуска будильника — в журнал (попытка засчитана, повтор после
+# паузы). Возвращает итог Start-ConsoleInputAttempt или 'failed'.
+function Start-TrackedConsoleInput([string]$Key, $Row, [string]$Text, $Now) {
+    try {
+        return (Start-ConsoleInputAttempt $script:consoleInputs $Key ([string]$Row.Dir) ([int]$Row.ProcessId) $Text {
+            param($File, $Receipt, $TargetPid) Start-WakeProcess $File $Receipt $TargetPid
+        } $Now)
+    }
+    catch {
+        Write-ConsoleInputFailure $Key $Row
+        return 'failed'
+    }
+}
+
+# Неудача ввода — в журнал один раз на ввод (Write-SupervisorProblem): повторы с паузой
+# журнал не засыпают. Снимается доставкой (Clear-SupervisorProblem в Complete-*).
+function Write-ConsoleInputFailure([string]$Key, $Row) {
+    [void](Write-SupervisorProblem "console-input:$Key" 'ps.log.console_input_failed' @{ bot = $Row.Бот })
 }
 
 # Подъём спящего Codex к его сроку. Отдельно от заданий Claude, потому что здесь
@@ -1558,15 +1610,23 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
     foreach ($key in @($script:schedulePending.Keys)) {
         $item = $script:schedulePending[$key]
         $row = $byDir[[string]$item.Dir]
-        if (-not $row) { $script:schedulePending.Remove($key); continue }
+        $inputKey = 'schedule|' + $key
+        if (-not $row) { Remove-ConsoleInput $script:consoleInputs $inputKey; $script:schedulePending.Remove($key); continue }
+
+        # Строка уже у будильника: задание выполнено, только когда он положил квитанцию.
+        $inputState = Update-ConsoleInput $script:consoleInputs $inputKey $now
+        if ($inputState -eq 'sent') { $notice = Complete-ScheduleDelivery $key $item $row $now; continue }
+        if ($inputState -eq 'failed') { Write-ConsoleInputFailure $inputKey $row }
 
         if ((($now - $item.Since).TotalMinutes) -ge $scheduleGiveUpMinutes) {
             # Сдаёмся вслух: молчаливый отказ выглядел бы как штатная работа, а
             # задание при этом не выполнено.
+            Remove-ConsoleInput $script:consoleInputs $inputKey
             $script:schedulePending.Remove($key)
             $notice = Get-PanelText 'ps.notice.schedule.gave_up' @{ bot = $row.Бот; minutes = $scheduleGiveUpMinutes }
             continue
         }
+        if ($inputState -eq 'pending') { continue }
 
         if (-not (Test-RowAlive $row)) {
             if (-not $item.LaunchedAt -or ((($now - $item.LaunchedAt).TotalSeconds) -ge $scheduleRelaunchSeconds)) {
@@ -1587,20 +1647,33 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
             continue
         }
 
-        # Занятому агенту задание не суём: дождёмся, пока он закроет текущий ход.
+        # Занятому агенту задание не суём: дождёмся, пока он закроет текущий ход. Только что
+        # поднятому — дадим экрану подняться. Неудачная попытка — повтор после паузы.
         if ([string]$row.StateCode -ne 'idle') { continue }
+        if ($inputState -eq 'failed' -or $inputState -eq 'waiting') { continue }
+        if (-not (Test-ConsoleInputReady $row $now)) { continue }
 
-        Send-AgentPrompt $row (Get-ScheduleJobPrompt $item.Job)
-        $notice = Get-PanelText 'ps.notice.schedule.sent' @{ bot = $row.Бот }
-        $script:schedulePending.Remove($key)
-        if (Set-ScheduleJobRun ([string]$item.Dir) (Get-JobKey $item.Job) $now) { continue }
+        $inputState = Start-TrackedConsoleInput $inputKey $row (Get-ScheduleJobPrompt $item.Job) $now
+        if ($inputState -eq 'sent') { $notice = Complete-ScheduleDelivery $key $item $row $now }
+    }
+    return $notice
+}
+
+# Будильник положил квитанцию: задание выполнено. Возвращает строку уведомления.
+function Complete-ScheduleDelivery([string]$Key, $Item, $Row, $Now) {
+    $script:schedulePending.Remove($Key)
+    Clear-SupervisorProblem "console-input:schedule|$Key"
+    # Квитанция будильника снимается только после отметки: иначе панель, перезапущенная
+    # с несохранённой отметкой, напечатала бы задание второй раз.
+    if (Set-ScheduleJobRun ([string]$Item.Dir) (Get-JobKey $Item.Job) $Now) { Confirm-ConsoleInputDone ([string]$Item.Dir) "schedule|$Key" }
+    else {
         # Отправлено, но отметка о выполнении не сохранилась: задание помнится отправленным
         # (обход не поставит его снова, даже если строка агента пропадёт и вернётся), а запись
         # отметки повторяет обход — раз в минуту, а не каждый тик.
-        $script:scheduleUnmarked[$key] = @{ Dir = [string]$item.Dir; JobKey = (Get-JobKey $item.Job); At = $now }
-        [void](Write-SupervisorProblem "schedule-run:$key" 'ps.log.schedule_run_failed' @{ bot = $row.Бот; path = (Get-ScheduleStorePath ([string]$item.Dir)) })
+        $script:scheduleUnmarked[$Key] = @{ Dir = [string]$Item.Dir; JobKey = (Get-JobKey $Item.Job); At = $Now }
+        [void](Write-SupervisorProblem "schedule-run:$Key" 'ps.log.schedule_run_failed' @{ bot = $Row.Бот; path = (Get-ScheduleStorePath ([string]$Item.Dir)) })
     }
-    return $notice
+    return (Get-PanelText 'ps.notice.schedule.sent' @{ bot = $Row.Бот })
 }
 
 # Повтор несохранённых отметок о выполнении (Invoke-ScheduleDelivery) — из обхода расписания.
@@ -1608,6 +1681,7 @@ function Repair-ScheduleRunMarks {
     foreach ($key in @($script:scheduleUnmarked.Keys)) {
         $mark = $script:scheduleUnmarked[$key]
         if (Set-ScheduleJobRun $mark.Dir $mark.JobKey $mark.At) {
+            Confirm-ConsoleInputDone $mark.Dir "schedule|$key"
             $script:scheduleUnmarked.Remove($key)
             Clear-SupervisorProblem "schedule-run:$key"
         }
@@ -1642,6 +1716,8 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
     $script:panelTimersSync = $sync
     $notice = ''
     $actions = @(Resolve-PanelTimerActions $sync $Rows { param($row) Test-RowAlive $row })
+    $now = Get-Date
+    $seen = @{}
     if (@($actions | Where-Object Kind -eq 'start').Count -gt 0) {
         # Строка могла устареть на секунды: запуск по ней поднял бы второй экземпляр.
         $script:processSnapshot = $null
@@ -1663,13 +1739,99 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
             }
             'clear' { $null = Invoke-TimersCli @('clear-start', '--agent', $action.Agent) }
             'inject' {
-                Send-AgentPrompt $action.Row $action.Prompt
-                $null = Invoke-TimersCli @('delivered', '--agent', $action.Agent, '--events', (@($action.Events) -join ','), '--via', 'console')
-                $notice = Get-PanelText 'ps.notice.timers.injected' @{ bot = $action.Row.Бот }
+                $seen[(Get-TimerInputKey $action.Agent @($action.Events))] = $true
+                $injected = Start-TimerConsoleInput $action $now
+                if ($injected) { $notice = $injected }
             }
         }
     }
+    Repair-TimerConsoleInputs $seen $now
     return $notice
+}
+
+# События таймеров, которые панель набирает в консоль сессии без слушателя. Доставленными
+# (timers.mjs delivered) они отмечаются только по квитанции будильника (console-input.ps1):
+# не дождался он замка консоли — события остаются в ящике и набираются снова. Ключ ввода —
+# агент и набор событий; у агента одновременно один ввод, иначе новый набор (старые события и
+# новое) напечатал бы старые второй раз.
+$script:timerInputs = @{}
+
+function Get-TimerInputKey([string]$Agent, [string[]]$Events) {
+    return ('timer|{0}|{1}' -f $Agent, ((@($Events) | Sort-Object) -join ','))
+}
+
+# Ввод по действию inject (Resolve-PanelTimerActions): агент жив и простаивает.
+function Start-TimerConsoleInput($Action, $Now) {
+    $key = Get-TimerInputKey $Action.Agent @($Action.Events)
+    foreach ($other in @($script:timerInputs.Keys)) {
+        $known = $script:timerInputs[$other]
+        if ($known.Agent -ne $Action.Agent -or $other -eq $key) { continue }
+        # Прежний набор ещё у будильника или напечатан, но не отмечен — новый подождёт.
+        $attempt = $script:consoleInputs[$other]
+        if ($known.Typed -or ($attempt -and $attempt.Process)) { return '' }
+        # Прежний набор не напечатан, а событий стало больше: его заменяет полный.
+        Remove-ConsoleInput $script:consoleInputs $other
+        $script:timerInputs.Remove($other)
+    }
+    if (-not $script:timerInputs.ContainsKey($key)) {
+        $script:timerInputs[$key] = @{ Agent = [string]$Action.Agent; Events = @($Action.Events); Row = $Action.Row; Typed = $false }
+    }
+    $entry = $script:timerInputs[$key]
+    $entry.Row = $Action.Row
+    if ($entry.Typed) { return '' }
+    $state = Update-ConsoleInput $script:consoleInputs $key $Now
+    if ($state -eq 'failed') { Write-ConsoleInputFailure $key $Action.Row }
+    if ($state -eq 'none' -or $state -eq 'ready') {
+        if (-not (Test-ConsoleInputReady $Action.Row $Now)) { return '' }
+        $state = Start-TrackedConsoleInput $key $Action.Row ([string]$Action.Prompt) $Now
+    }
+    if ($state -eq 'sent') { return (Complete-TimerConsoleInput $key) }
+    return ''
+}
+
+# Каждый тик, пока есть ввод событий: будильник закончил — итог. Возвращает строку уведомления.
+function Update-TimerConsoleInputs($Now) {
+    $notice = ''
+    foreach ($key in @($script:timerInputs.Keys)) {
+        $entry = $script:timerInputs[$key]
+        if ($entry.Typed) { continue }   # отметку повторяет обмен с таймерами (Repair-TimerConsoleInputs)
+        $state = Update-ConsoleInput $script:consoleInputs $key $Now
+        if ($state -eq 'sent') { $done = Complete-TimerConsoleInput $key; if ($done) { $notice = $done } }
+        elseif ($state -eq 'failed') { Write-ConsoleInputFailure $key $entry.Row }
+        elseif ($state -eq 'none') { $script:timerInputs.Remove($key) }
+    }
+    return $notice
+}
+
+# Квитанция есть: события напечатаны — отметить доставленными. Не записалось — помнятся
+# напечатанными (второй раз не набираются), запись повторяет следующий обмен с таймерами.
+function Complete-TimerConsoleInput([string]$Key) {
+    $entry = $script:timerInputs[$Key]
+    $entry.Typed = $true
+    try { $null = Invoke-TimersCli @('delivered', '--agent', $entry.Agent, '--events', (@($entry.Events) -join ','), '--via', 'console') }
+    catch {
+        [void](Write-SupervisorProblem "timer-mark:$Key" 'ps.log.timer_mark_failed' @{ bot = $entry.Row.Бот; error = $_.Exception.Message })
+        return ''
+    }
+    Clear-SupervisorProblem "timer-mark:$Key"
+    Clear-SupervisorProblem "console-input:$Key"
+    Confirm-ConsoleInputDone ([string]$entry.Row.Dir) $Key
+    $script:timerInputs.Remove($Key)
+    return (Get-PanelText 'ps.notice.timers.injected' @{ bot = $entry.Row.Бот })
+}
+
+# После обмена с таймерами: повторить несохранённые отметки и снять с учёта ввод, которого
+# этот обмен больше не просит (события забрал слушатель, агент пропал), если будильника нет.
+function Repair-TimerConsoleInputs([hashtable]$Seen, $Now) {
+    foreach ($key in @($script:timerInputs.Keys)) {
+        $entry = $script:timerInputs[$key]
+        if ($entry.Typed) { [void](Complete-TimerConsoleInput $key); continue }
+        if ($Seen.ContainsKey($key)) { continue }
+        $attempt = $script:consoleInputs[$key]
+        if ($attempt -and $attempt.Process) { continue }
+        Remove-ConsoleInput $script:consoleInputs $key
+        $script:timerInputs.Remove($key)
+    }
 }
 
 # Строка агента, чей каталог не определить (негодный проект в реестре): путей нет, процесса
@@ -2859,6 +3021,11 @@ try {
         $deliveryNotice = ''
         try { $deliveryNotice = Invoke-ScheduleDelivery $activeRows }
         catch { $deliveryNotice = Get-PanelText 'ps.notice.schedule_delivery_failed' @{ error = $_.Exception.Message } }
+        if ($script:consoleInputs.Count -gt 0) { Clear-AbandonedConsoleInputs $script:consoleInputs (Get-Date) }
+        if ($script:timerInputs.Count -gt 0) {
+            try { $injectNotice = Update-TimerConsoleInputs (Get-Date); if ($injectNotice) { $deliveryNotice = $injectNotice } }
+            catch { $deliveryNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
+        }
         if ($deliveryNotice) {
             $notice = $deliveryNotice
             $refreshAfter = (Get-Date).AddMilliseconds(700)

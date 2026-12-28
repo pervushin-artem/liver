@@ -15,11 +15,19 @@
 # недопечатанное первым. Поэтому — именованный мьютекс на консоль агента (номер её
 # процесса), как замок экземпляра лаунчера (agent-instance.ps1): второй ждёт, пока первый
 # допечатает и нажмёт Enter, и печатает своё целиком. Не дождался — ввода нет, причина в
-# журнале будильника. Убитый держатель замок не держит: ядро отдаёт брошенный мьютекс.
+# журнале будильника и код выхода 1. Убитый держатель замок не держит: ядро отдаёт
+# брошенный мьютекс.
+#
+# Квитанция (-ReceiptPath). Будильник не знает, что за текст он печатает, и не решает, что с
+# ним будет при неудаче: текст держит супервизор (panel/console-input.ps1) и повторяет, пока не
+# получит квитанцию. Квитанция пишется ТОЛЬКО после Enter; файл ввода читается уже под замком
+# консоли. Поэтому второй будильник того же ввода (панель перезапустилась, пока первый ждал
+# замка) видит квитанцию первого и не печатает текст второй раз.
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][string]$MessagePath,
     [string]$LogPath,
+    [string]$ReceiptPath,
     [int]$LockWaitSeconds = 30
 )
 
@@ -36,8 +44,8 @@ function Write-WakeLog([string]$Line) {
     try { [IO.File]::AppendAllText($LogPath, "[$stamp] pid=$ProcessId $Line" + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { }
 }
 
-# Сборка C# — до чтения файла: прочитанный (и удалённый) файл значит «сейчас берёт замок и
-# печатает», без паузы на компиляцию между ними.
+# Сборка C# — до замка консоли: замок держится только на время печати, без паузы на
+# компиляцию.
 Add-Type -Language CSharp -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -177,35 +185,67 @@ public static class AgentConsoleInjector
 }
 '@
 
-if (-not (Test-Path -LiteralPath $MessagePath)) { throw "нет файла сообщения: $MessagePath" }
-# Сообщение берём из файла, а не из аргумента командной строки: аргументы
-# powershell.exe идут через ANSI-кодировку системы и кириллицу калечат.
-$raw = [IO.File]::ReadAllText($MessagePath, [Text.Encoding]::UTF8)
-# Файл — разовый, свой на каждый ввод (Send-AgentPrompt в launch-all.ps1): прочитан — удаляется,
-# иначе каталог агента копил бы их. Не удалился (занят антивирусом) — ввод всё равно идёт.
-try { [IO.File]::Delete($MessagePath) } catch { }
 # Строка для консоли — как consoleLine в console-core/platform/consoles.mjs: текст бывает
 # чужим (задание таймера пишет агент), а консоль — клавиатура. Управляющие знаки (C0, C1,
 # DEL, разделители строк Unicode; одиночный CR — это Enter) — пробел, одна строка, и чужой
 # текст не начинает строку: «!» — команда оболочки мимо разрешений, «/» — команда Claude
 # Code, «#» — запись в память.
-$message = [regex]::Replace($raw, '[\x00-\x1F\x7F-\x9F\u2028\u2029]+', ' ')
-$message = ([regex]::Replace($message, '\s+', ' ')).Trim()
-if ($message -match '^[!/#&@\\]') { $message = 'Панель: ' + $message }
-if ($message -eq '') { throw "файл сообщения пуст: $MessagePath" }
+function ConvertTo-ConsoleLine([string]$raw) {
+    $message = [regex]::Replace($raw, '[\x00-\x1F\x7F-\x9F\u2028\u2029]+', ' ')
+    $message = ([regex]::Replace($message, '\s+', ' ')).Trim()
+    if ($message -match '^[!/#&@\\]') { $message = 'Панель: ' + $message }
+    return $message
+}
+
+# Файл ввода — разовый (Start-ConsoleInputAttempt в panel/console-input.ps1): после попытки он
+# удаляется в любом случае, текст для повтора держит супервизор. Не удалился (занят
+# антивирусом) — не беда: следующая попытка перепишет его, а старые убирает супервизор.
+function Remove-MessageFile {
+    try { [IO.File]::Delete($MessagePath) } catch { Write-WakeLog ("note: input file not removed: " + $_.Exception.Message) }
+}
 
 $waitClock = [Diagnostics.Stopwatch]::StartNew()
-$lock = Enter-NamedMutex (Get-ConsoleInputMutexName $ProcessId) ([Math]::Min([Math]::Max(0, $LockWaitSeconds), 3600) * 1000)
+$lockName = Get-ConsoleInputMutexName $ProcessId
+$lock = Enter-NamedMutex $lockName 0
+if (-not $lock) {
+    # Запись — до ожидания: по журналу видно, кто кого ждал (и тест знает, что будильник ждёт).
+    Write-WakeLog 'wait: another input is typing into this console'
+    $lock = Enter-NamedMutex $lockName ([Math]::Min([Math]::Max(0, $LockWaitSeconds), 3600) * 1000)
+}
 $waited = $waitClock.ElapsedMilliseconds
 if (-not $lock) {
+    # Ввода нет — и текст не потерян: файл на месте, квитанции нет, супервизор повторит.
     Write-WakeLog ("FAIL console busy: another input was still typing after {0} s, nothing sent" -f $LockWaitSeconds)
     exit 1
 }
 $result = ''
 $failure = ''
 try {
-    try { $result = [AgentConsoleInjector]::Send($ProcessId, $message, 700) }
-    catch { $failure = $_.Exception.Message }
+    if ($ReceiptPath -and (Test-Path -LiteralPath $ReceiptPath)) {
+        # Этот ввод уже напечатал другой будильник, пока этот ждал замка.
+        $result = 'ok: already typed by another wake (receipt present), nothing sent'
+        Remove-MessageFile
+    }
+    elseif (-not (Test-Path -LiteralPath $MessagePath)) { $failure = "no input file: $MessagePath" }
+    else {
+        # Сообщение берём из файла, а не из аргумента командной строки: аргументы
+        # powershell.exe идут через ANSI-кодировку системы и кириллицу калечат.
+        $message = ''
+        try { $message = ConvertTo-ConsoleLine ([IO.File]::ReadAllText($MessagePath, [Text.Encoding]::UTF8)) }
+        catch { $failure = 'input file not readable: ' + $_.Exception.Message }
+        if (-not $failure -and $message -eq '') { $failure = "input file is empty: $MessagePath" }
+        if (-not $failure) {
+            try { $result = [AgentConsoleInjector]::Send($ProcessId, $message, 700) }
+            catch { $failure = $_.Exception.Message }
+        }
+        # Квитанция — до снятия замка и только после Enter: второй будильник того же ввода
+        # ждёт этот замок и по квитанции поймёт, что печатать уже не нужно.
+        if (-not $failure -and $ReceiptPath) {
+            try { [IO.File]::WriteAllText($ReceiptPath, (Get-Date).ToUniversalTime().ToString('o'), (New-Object Text.UTF8Encoding $false)) }
+            catch { $result += '; receipt not written: ' + $_.Exception.Message }
+        }
+        Remove-MessageFile
+    }
 }
 finally { $lock.ReleaseMutex(); $lock.Dispose() }
 

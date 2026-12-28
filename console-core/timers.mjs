@@ -38,7 +38,8 @@ import { recordEvent } from "./agent-history.mjs";
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
 import { foreignOrigin, hasForeign, mergeOrigin, provenanceLine, splitProvenance } from "./foreign-log.mjs";
-import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
+import { writeFileAtomic, stripBom } from "./fsutil.mjs";
+import { withFileLock } from "./file-lock.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
 import { codexChannelsRoot, configPath, consoleHome, stateDirOf } from "./paths.mjs";
@@ -136,43 +137,17 @@ export function touchBeat(file) {
   try { utimesSync(file, t, t); return true; } catch { return false; }
 }
 
-function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-
 function readJson(path, fallback = null) {
   try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
 }
 
 // --- замок хранилища ------------------------------------------------------------
 //
-// O_EXCL при создании файла — проверка и захват одной операцией ОС. Замок держат
-// миллисекунды; оставшийся от упавшего процесса снимается по смерти владельца или
-// по возрасту (30 с — на порядки дольше любого настоящего удержания).
+// Общий замок на файл (file-lock.mjs): держат миллисекунды; оставшийся от упавшего процесса
+// снимается по смерти владельца или по возрасту.
 export function withStoreLock(env, fn, { timeoutMs = 10_000 } = {}) {
-  const lock = join(timersDir(env), "store.lock");
   mkdirSync(timersDir(env), { recursive: true });
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      const fd = openSync(lock, "wx");
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-      closeSync(fd);
-      break;
-    } catch (error) {
-      if (!isLockContention(error)) throw error;
-      const holder = readJson(lock, {});
-      // Замок исчез сам — возраст 0: не снимать, а через паузу попробовать снова.
-      // Повтор в обход паузы и срока при постоянном отказе был бы вечным циклом.
-      let age = 0;
-      try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез */ }
-      if ((holder.pid && !pidAlive(holder.pid) && age > 200) || age > 30_000) {
-        rmSync(lock, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline) throw new TextError("timer.error.store_busy");
-      sleepSync(25);
-    }
-  }
-  try { return fn(); } finally { rmSync(lock, { force: true }); }
+  return withFileLock(join(timersDir(env), "store.lock"), fn, { timeoutMs, alive: pidAlive, busy: () => new TextError("timer.error.store_busy") });
 }
 
 // --- хранилище -----------------------------------------------------------------
@@ -885,11 +860,8 @@ export const adapters = {
     deliver(agent, event) {
       // Хранилищем самого моста, а не своей копией формата: разойтись с ним молча
       // значило бы пробуждения, которых мост не видит. Повтор с тем же
-      // idempotencyKey второго пробуждения не создаёт.
-      // Предел честно: хранилище моста пишет «прочитал — дописал — записал» без
-      // замка, и запись моста в ту же миллисекунду могла бы затереть наше
-      // пробуждение. Окно — доли миллисекунды раз в срабатывание; если пробуждение
-      // потеряется, в панели останется «передано», а агент не проснётся.
+      // idempotencyKey второго пробуждения не создаёт. Правка — под замком файла
+      // расписания (schedule-store.mjs): запись моста в ту же миллисекунду его не затрёт.
       const store = new ScheduleStore(join(agent.stateDir, "state"));
       const { created } = store.addWakeup({ owner: "panel-timers", prompt: formatPrompt([event]), runAt: event.createdAt, idempotencyKey: event.id });
       return { status: "delivered", ...detailOf(created ? "timer.detail.codex_passed" : "timer.detail.codex_already") };
