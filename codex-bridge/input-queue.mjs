@@ -49,12 +49,15 @@ export function parseItem(item) {
  *   «сессия на чат»: личка владельца — 0). Порядок записей одного слота не меняется.
  * allowed(item) — допущен ли отправитель item.senderId в чате item.chatId СЕЙЧАС: пока сообщение
  *   ждало, доступ могли отозвать.
+ * waiting(slotKey) — слот сейчас не принимает ходов (thread.json чата не читается): его записи
+ *   ждут, а записи других слотов идут мимо них.
  * run(item) — начать ход или добавить в ход того же чата; false — сейчас нельзя, подождать.
  * report(item, error) — сообщить отправителю об ошибке.
  */
-export function createInputQueue({ getState, save, slotOf = () => SHARED_SLOT, activeChat, canStart = () => true, priority = () => 0, allowed, run, report, log = () => {} }) {
-  /** Ждать ли записи слота slotKey от чата chatId: слот занят другим чатом или ходов уже предел. */
+export function createInputQueue({ getState, save, slotOf = () => SHARED_SLOT, activeChat, canStart = () => true, priority = () => 0, allowed, run, report, log = () => {}, waiting = () => false }) {
+  /** Ждать ли записи слота slotKey от чата chatId: слот не принимает ходов, занят другим чатом или ходов уже предел. */
   const blocked = (slotKey, chatId) => {
+    if (waiting(slotKey)) return true;
     const active = activeChat(slotKey);
     return active === null ? !canStart() : active !== chatId;
   };

@@ -11,11 +11,16 @@
 // обратном переходе — как session.shared.id у агентов Claude (console-core/session-state.mjs).
 //
 // Живое (идущий ход, номер потока в этом запуске) — в объекте слота, на диске его нет.
+//
+// thread.json — файл состояния (state-file.mjs): испорченный откладывается рядом, и чат
+// начинается с чистого листа; занятый (антивирус) не подменяется пустым — слот «не прочитан»
+// (slot.unread): ходов и записей у него нет, пока файл не прочитается (ready), иначе новый поток
+// лёг бы поверх номера прежнего и разговор чата пропал бы. Не записался — повтор раз в retryMs.
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
-import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
+import { readJsonState, writeFileAtomic } from "../console-core/fsutil.mjs";
+import { RETRY_MS, createStateWriter, why } from "./state-file.mjs";
 import { chatKeyOf, isChatKey } from "../console-core/telegram-gate.mjs";
 
 export const SHARED_SLOT = "shared";
@@ -93,20 +98,49 @@ export function concurrencyLimit({ perChat = false, maxLiveChats = 3, maxConcurr
  * getState() — состояние моста (верхние поля — поток общего слота), saveState() — записать его.
  * strict — «сессия на чат»: уведомление без своего потока не достаётся никому (в общем режиме —
  * единственному слоту, как мост работал всегда). decorate(slot) — дополнить новый слот (профиль чата).
- * → слоты: ensure(key), get(key), all(), active(), slotByThread(id), slotFor(id, turnId), save(slot),
- *   unload(slot), switchMode(perChat).
+ * reread(slot) — слот «не прочитан» прочитался: record заменён прочитанным (дополнить живое).
+ * → слоты: ensure(key), get(key), all(), active(), slotByThread(id), slotFor(id, turnId), ready(slot),
+ *   save(slot), unload(slot), switchMode(perChat), stop().
  */
-export function createChatSlots({ stateDir, getState, saveState, log = () => {}, strict = false, decorate = () => {} }) {
+export function createChatSlots({ stateDir, getState, saveState, log = () => {}, strict = false, decorate = () => {}, reread = () => {}, retryMs = RETRY_MS }) {
   const slots = new Map();
+  const writers = new Map();
 
+  /** thread.json чата → { record, unread }: unread — ошибка чтения (файл занят), record тогда пуст. */
   function load(key) {
+    const file = threadFileOf(stateDir, key);
     try {
-      const parsed = JSON.parse(stripBom(readFileSync(threadFileOf(stateDir, key), "utf8")));
-      return { ...parseThreadRecord(parsed), limit: parseChatLimit(parsed?.limit) };
+      const parsed = readJsonState(file, {
+        onCorrupt: ({ aside, error }) => log(`слот ${key}: thread.json испорчен (${error.message}) — отложен в ${basename(aside)}, поток с чистого листа`),
+      });
+      return { record: { ...parseThreadRecord(parsed), limit: parseChatLimit(parsed?.limit) }, unread: null };
     } catch (error) {
-      if (error?.code !== "ENOENT") log(`слот ${key}: thread.json не читается — поток с чистого листа (${error.message})`);
-      return { ...parseThreadRecord(), limit: null };
+      return { record: { ...parseThreadRecord(), limit: null }, unread: error };
     }
+  }
+
+  /** Слот «не прочитан» — прочитать снова. true — слот годен (прочитан теперь или был). */
+  function ready(slot) {
+    if (!slot?.unread) return true;
+    const { record, unread } = load(slot.key);
+    if (unread) return false;
+    slot.record = record;
+    slot.unread = null;
+    log(`слот ${slot.key}: thread.json прочитан — чат продолжает свой поток`);
+    reread(slot);
+    return true;
+  }
+
+  function writerOf(slot) {
+    if (!writers.has(slot.key)) {
+      const file = threadFileOf(stateDir, slot.key);
+      writers.set(slot.key, createStateWriter({
+        name: `слот ${slot.key}: thread.json`, log, retryMs,
+        serialize: () => `${JSON.stringify(slot.record, null, 2)}\n`,
+        write: (text) => writeFileAtomic(file, text),
+      }));
+    }
+    return writers.get(slot.key);
   }
 
   function create(key) {
@@ -115,7 +149,9 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {},
       return { key, threadId: null, activeTurn: null, get record() { return getState(); } };
     }
     if (!isChatKey(key)) throw new Error(`неверный ключ слота: ${key}`);
-    return { key, threadId: null, activeTurn: null, record: load(key) };
+    const { record, unread } = load(key);
+    if (unread) log(`слот ${key}: thread.json не читается (${why(unread)}) — чат ждёт, пока файл прочитается; поверх не пишется`);
+    return { key, threadId: null, activeTurn: null, record, unread };
   }
 
   const ensure = (key) => {
@@ -155,12 +191,22 @@ export function createChatSlots({ stateDir, getState, saveState, log = () => {},
     unload(slot) {
       slot.threadId = null;
     },
-    /** Записать поток слота. */
+    ready,
+    /**
+     * Записать поток слота. Слот «не прочитан» и файл всё ещё не читается — записи нет (поверх
+     * номера прежнего потока не пишется), отказ. Не легла — отказ, повтор раз в retryMs.
+     */
     save(slot) {
       if (slot.key === SHARED_SLOT) return saveState();
-      writeFileAtomic(threadFileOf(stateDir, slot.key), `${JSON.stringify(slot.record, null, 2)}\n`);
-      return Promise.resolve();
+      if (!ready(slot)) {
+        return Promise.reject(Object.assign(new Error(`слот ${slot.key}: thread.json не читается — поверх не пишется`), { code: slot.unread?.code, noted: true }));
+      }
+      return writerOf(slot).save();
     },
+    /** Конец моста: записи потоков, ждавшие повтора, — ещё раз сейчас (state-file.mjs, flush). */
+    flush: () => Promise.all([...writers.values()].map((writer) => writer.flush())),
+    /** Снять назначенные повторы записи (тесты). */
+    stop() { for (const writer of writers.values()) writer.stop(); },
     /**
      * Переход между режимами: в «сессию на чат» общий поток паркуется в state.shared, обратно —
      * возвращается, если общий за это время не начат заново. Идёт ход — режим не меняется

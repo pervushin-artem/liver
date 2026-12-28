@@ -17,6 +17,8 @@
   "codex.appserver.failed_owner": "The agent's service process (Codex) keeps stopping and could not be restarted, so the agent is not answering right now. Restart the agent in the panel; the reason is in the agent's log. The next message will also try to bring it back.",
   "codex.appserver.isolation_owner": "The agent's service process (Codex) stopped, and on restart the project isolation could not be confirmed, so the agent is not answering until this is fixed. What exactly is wrong is shown on the agent's page in the panel; restart the agent once it is fixed.",
   "codex.chat.blocked": "This chat is closed: the check of its conversation restrictions failed (the sandbox is not read-only). The owner can press “Restart” for this chat in the panel.",
+  "codex.chat.unreadable": "This chat's conversation file is held by another program right now (an antivirus, for example). Your message is accepted and will reach the agent as soon as the file is free — no need to send it again.",
+  "codex.chat.unreadable_new": "This chat's conversation file is held by another program right now (an antivirus, for example), so a new conversation was not started and the previous one is untouched. Try /new again in a minute.",
   "codex.group.error": "Couldn't reply: something failed on the agent's side. The owner has the details.",
   "codex.group.error_owner": "Failure in group {chat}. Members only got \"couldn't reply\"; the details are here:\n\n{detail}",
   "codex.status": "Working. Model: {model}; reasoning: {effort}. Access: {sandbox}; network {network}; approvals: {approvals}. Codex: {busy}; queued: {queued}. Conversation: {thread}.",

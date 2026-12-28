@@ -31,7 +31,8 @@ export function writeFileAtomic(path, text) {
 const TRANSIENT_CODES = ["EPERM", "EBUSY", "EACCES"];
 /** Сбой «файл сейчас занят» (повторить позже), а не «нет файла» или «испорчен». */
 export const isTransientFsError = (error) => TRANSIENT_CODES.includes(error?.code);
-function retryTransient(fn, { attempts, stepMs }) {
+/** fn() с повтором на «занято» (isTransientFsError): attempts попыток, пауза stepMs × номер попытки. */
+export function retryTransient(fn, { attempts, stepMs }) {
   for (let attempt = 1; ; attempt++) {
     try { return fn(); } catch (error) {
       if (!isTransientFsError(error) || attempt >= attempts) throw error;

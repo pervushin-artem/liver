@@ -244,7 +244,8 @@ const mention = (name, text) => ({ text: `@${name} ${text}`, entities: [{ type: 
 test("мост: сбой записи состояния и отметок отправки файлов не глушится молча; память консоли не растёт", () => {
   const bridgeSource = readFileSync(BRIDGE, "utf8");
   assert.doesNotMatch(bridgeSource, /saveState\(\)\.catch\(\(\) => \{\}\)/);
-  assert.match(bridgeSource, /function stateNotSaved\(error\) \{\s*console\.warn\(/);
+  // Строка о сбое — одна на серию: повторы той же серии помечены noted (codex-bridge/state-file.mjs).
+  assert.match(bridgeSource, /function stateNotSaved\(error\) \{\s*if \(!error\?\.noted\) console\.warn\(/);
   // Набор «уже шло в консоль» не растёт всё время жизни моста: элемент уходит по завершении,
   // остатки оборванного хода — с его turn/completed (поведение — tests/test-bounded.mjs), всё — когда ходов
   // нет или app-server упал.

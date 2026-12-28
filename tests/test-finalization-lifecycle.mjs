@@ -84,7 +84,9 @@ let shutdownPromise = null;
 let shutdownMode = null;
 let activeTurn = null;
 // Слоты моста (codex-bridge/chat-slots.mjs) — один общий, его ход — activeTurn.
-const slots = { active: () => (activeTurn ? [{ key: "shared", activeTurn }] : []) };
+const slots = { active: () => (activeTurn ? [{ key: "shared", activeTurn }] : []), flush: async () => true };
+// Запись состояния, ждавшая повтора, — ещё раз перед выходом (codex-bridge/state-file.mjs, flush).
+const stateWriter = { flush: async () => true };
 const anyActiveTurn = () => slots.active().length > 0;
 let scheduleTickEffect = async () => {};
 let waitForIdleEffect = async () => { activeTurn = null; };

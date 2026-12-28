@@ -14,7 +14,9 @@ import { homedir } from "node:os";
 import { childEnv, commandEnvArgs, takeApprovedAccess, takeApprovedChats, takeBotToken } from "./child-env.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "./voice-transcriber.mjs";
 import { assertNoPlantedLinks, checkWriteLimits } from "./state-safety.mjs";
-import { createInputQueue, parseItem, parseQueued } from "./input-queue.mjs";
+import { createInputQueue } from "./input-queue.mjs";
+import { loadBridgeState } from "./bridge-state.mjs";
+import { createStateWriter } from "./state-file.mjs";
 import { SHARED_SLOT, THREAD_FIELDS, chatDirOf, concurrencyLimit, createChatSlots, parseThreadRecord, retireThreads, slotKeyOf } from "./chat-slots.mjs";
 import { chatKeysOnDisk, chatState, createChatStatus, takeChatControls } from "./chat-router-status.mjs";
 import { profileFor, readProfiles } from "../claude-router/chat-profiles.mjs";
@@ -307,7 +309,26 @@ const telegramResponseSchema = {
   additionalProperties: false,
 };
 
-let state = await loadState();
+// state.json (bridge-state.mjs): испорченный отложен рядом; занятый дольше повтора — мост не
+// стартует (исключение ниже), а не начинает с пустого поверх живого файла.
+let state;
+try { state = loadBridgeState(stateFile, { log: (message) => console.warn(`[state] ${message}`) }); } catch (error) {
+  console.error(`[fatal] ${formatError(error)}`);
+  throw error;
+}
+// Записи state.json — по одной, снимок в момент вызова (saveState). Не легла — отказ тому, кто
+// зовёт (смещение Telegram откатывается), а запись нынешнего состояния повторяется раз в 10 с,
+// пока не ляжет; в журнале — строка на серию сбоев и на восстановление (state-file.mjs).
+const stateWriter = createStateWriter({
+  name: "state.json",
+  log: (message) => console.warn(`[state] ${message}`),
+  serialize: () => JSON.stringify(state, null, 2),
+  write: async (snapshot) => {
+    const temporary = `${stateFile}.tmp`;
+    await writeFile(temporary, snapshot, "utf8");
+    await renameWithRetry(temporary, stateFile);
+  },
+});
 let stateSaveChain = Promise.resolve();
 // Управление компьютером: только агенту, которому пишет один владелец (computer-tools.mjs).
 const ownerUserId = process.env.AGENT_CONSOLE_AGENT_ID?.trim() ? String(readTotpConfig()?.ownerUserId ?? "") : "";
@@ -346,7 +367,20 @@ const perChat = engineCaps.perChat === true && chatRouting.mode === "per-chat";
 // который читают и ходы групп, и участник группы мог бы потом выспросить архив у модели. У агента
 // на локальной модели их нет — урезанный набор слабой модели (SLIM_PANEL_TOOLS).
 if (perChat && ownerUserId && !localModel) panelTools.push(...OWNER_TOOL_DEFS.map((tool) => ({ type: "function", ...tool })));
-const slots = createChatSlots({ stateDir, getState: () => state, saveState, strict: perChat, log: (message) => console.warn(`[слоты] ${message}`), decorate: (slot) => decorateSlot(slot) });
+// thread.json чата не читается (антивирус) — слот «не прочитан»: ходов и записей нет, пока файл
+// не прочитается (chat-slots.mjs, ready); прочитался — лимит чата из прочитанного.
+const slots = createChatSlots({ stateDir, getState: () => state, saveState, strict: perChat, log: (message) => console.warn(`[слоты] ${message}`), decorate: (slot) => decorateSlot(slot), reread: (slot) => { slot.limit = slot.record.limit ?? null; } });
+/** Сбой записи thread.json: о серии сбоев слоты сказали сами (noted) — здесь только прочее. */
+function slotNotSaved(error) {
+  if (!error?.noted) console.warn(`[слоты] ${formatError(error)}`);
+}
+// Сообщения чата, чей thread.json не читается, ждут в очереди: она пробуется снова раз в 10 с.
+let unreadPump = null;
+function retryUnreadLater() {
+  if (unreadPump) return;
+  unreadPump = setTimeout(() => { unreadPump = null; pumpInputs(); }, 10_000);
+  unreadPump.unref?.();
+}
 
 /** Слот сообщения чата chatId (вид чата — private, group, supergroup). */
 const slotKeyFor = (chatId, chatType = "private") => slotKeyOf({ id: chatId, type: chatType }, { perChat });
@@ -484,6 +518,9 @@ async function applyChatAction(slot, action) {
   if (slot.activeTurn) { slot.after = action; return; }
   await unloadSlot(slot);
   if (action === "reset-context") {
+    // thread.json не читается — номер прежнего потока неизвестен: он не ушёл бы в
+    // retiredThreadIds, а его запись на диске стала бы «прочей». Команда ждёт прочтения файла.
+    if (!slots.ready(slot)) { console.warn(`[чаты] ${slot.key}: thread.json не читается — «Начать заново» не выполнена, нажмите позже`); return; }
     // Прежний поток чата — агенту и дальше (место на диске), а не «прочему».
     retireThreads(state, [slot.record.threadId, slot.record.previousThreadId]);
     await saveState();
@@ -500,8 +537,14 @@ function handleChatControls() {
     if (action === "resume-loop") { if (key.startsWith("grp-")) loopGuard.resume(key); continue; }
     if (action === "restart") slot.blocked = null;
     if (slot.activeTurn) { slot.after = slot.after === "reset-context" ? slot.after : action; continue; }
-    void runLifecycleTransition(() => applyChatAction(slot, action)).then(() => chatStatus?.write());
+    void runLifecycleTransition(() => applyChatAction(slot, action)).then(() => chatStatus?.write(), chatActionFailed);
   }
+}
+
+/** Команда панели чату не выполнилась (например, не записалось состояние): строка, а не падение моста. */
+function chatActionFailed(error) {
+  if (!error?.noted) console.warn(`[чаты] команда панели не выполнена: ${formatError(error)}`);
+  chatStatus?.write();
 }
 
 /** Конец хода чата: время для панели, команда, ждавшая конца хода, иначе — отсчёт простоя. */
@@ -509,7 +552,7 @@ function afterChatTurn(slot) {
   slot.lastActivity = new Date().toISOString();
   const action = slot.after;
   slot.after = null;
-  if (action) void runLifecycleTransition(() => applyChatAction(slot, action)).then(() => chatStatus?.write());
+  if (action) void runLifecycleTransition(() => applyChatAction(slot, action)).then(() => chatStatus?.write(), chatActionFailed);
   else scheduleIdleUnload(slot);
   chatStatus?.write();
 }
@@ -519,6 +562,13 @@ const inputQueue = createInputQueue({
   getState: () => state,
   save: saveState,
   slotOf: (item) => slotKeyFor(item.chatId, item.chatType),
+  // thread.json чата не читается: его сообщения ждут (повтор раз в 10 с), остальные чаты — мимо.
+  waiting: (key) => {
+    const slot = slots.get(key);
+    if (!slot?.unread || slots.ready(slot)) return false;
+    retryUnreadLater();
+    return true;
+  },
   activeChat: (key) => slots.get(key)?.activeTurn?.chatId ?? null,
   // «Сессия на чат»: ходов разных чатов не больше turnLimit; личка владельца — первой в очереди.
   canStart: () => slots.active().length < turnLimit,
@@ -535,7 +585,7 @@ function pumpInputs() {
   if (stopping || !state.queuedInputs.length) return;
   void runLifecycleTransition(async () => {
     if (!stopping) await inputQueue.drain();
-  }).catch((error) => console.error(`[очередь] ${formatError(error)}`));
+  }).catch((error) => { if (!error?.noted) console.error(`[очередь] ${formatError(error)}`); });
 }
 
 async function main() {
@@ -890,7 +940,7 @@ function handleAppServerExit(client) {
     clearInterval(context.typingTimer);
     clearTimeout(context.limitTimer);
     cut.push(slot.key);
-    if (slot.key !== SHARED_SLOT) void slots.save(slot).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
+    if (slot.key !== SHARED_SLOT) void slots.save(slot).catch(slotNotSaved);
     if (context.suppressDelivery) continue;
     // Весть — как доставка ответа: остановка моста (сон) ждёт её, а не обрывает.
     const notice = reportTrouble(context.chatId, context.replyTo, say("codex.appserver.stopped")).catch((error) => console.warn(`[app-server] чату ${context.chatId} не сообщено: ${formatError(error)}`));
@@ -1116,6 +1166,8 @@ function requestShutdown(reason, mode = "drain") {
       // Drain every started finalization before closing the app-server/process.
       await waitForFinalizations();
       await stateSaveChain.catch(() => {});
+      // Запись, ждавшая повтора (файл был занят), — ещё раз перед выходом (state-file.mjs, flush).
+      await Promise.all([stateWriter.flush(), slots.flush()]);
 
       controlWatcher?.close();
       await Promise.all([
@@ -1383,7 +1435,9 @@ async function openCodexThread(slot, request, created) {
       } catch (error) {
         // app-server завершился или не ответил — ветку не отвергли: запись потока не трогаем,
         // после подъёма она попробует снова (иначе разговор подменился бы новым молча).
-        if (slot.blocked || error?.appServerKind) throw error;
+        // Ветка взята, а thread.json не записался (noted) — это не «ветку отвергли»: новый
+        // поток вместо неё подменил бы разговор; откат записи — в initializeCodexThread.
+        if (slot.blocked || error?.appServerKind || error?.noted) throw error;
         console.warn(`[Codex] Не удалось создать безопасную ветку истории: ${formatError(error)}`);
       }
     }
@@ -1406,7 +1460,8 @@ async function openCodexThread(slot, request, created) {
       console.log(`[Codex] Продолжен thread ${slot.threadId}`);
       return;
     } catch (error) {
-      if (slot.blocked || error?.appServerKind) throw error;
+      // Поток продолжен, а thread.json не записался (noted): не начинать вместо него новый.
+      if (slot.blocked || error?.appServerKind || error?.noted) throw error;
       console.warn(`[Codex] Не удалось продолжить прежний thread: ${formatError(error)}`);
       record.previousThreadId = record.threadId;
       carryFrom = record.threadId;
@@ -1517,6 +1572,11 @@ async function handleUpdate(update) {
   }
 
   if (matchesCommand(text, "/new")) {
+    // thread.json чата не читается: прежний поток неизвестен — не сбрасывать его вслепую.
+    if (!slots.ready(slot)) {
+      await sendText(chatId, say("codex.chat.unreadable_new"), message.message_id);
+      return;
+    }
     // app-server завершился и поднимается (или попытки кончились): разговор не трогаем.
     if (!appServer && (!localModel || restart.timer || restart.running || restart.gaveUp)) {
       if (restart.gaveUp) scheduleRestart(restartPlan.rearm());
@@ -1617,7 +1677,7 @@ async function handleGroupMessage(message, reactions) {
   if (!answerable) {
     const described = describeMessage(message);
     groupContext.add(chatId, contextLine(message, addr.header, described?.text ?? messageText(message)));
-    await saveState().catch((error) => console.warn(`[группы] контекст не записан: ${formatError(error)}`));
+    await saveState().catch(stateNotSaved);
     console.log(`[группы] ${key}: #${message.message_id} — только контекст (${addr.reason})`);
     return;
   }
@@ -1705,6 +1765,8 @@ async function acceptInput(chatId, messageId, input, { scheduled = false, chatTy
   // В группе — без служебного «занят»: группе он шум, ответ придёт своим ходом.
   if (otherChat && !scheduled && chatType === "private") {
     await sendText(chatId, say("codex.busy_other_chat"), messageId).catch(() => {});
+  } else if (slot.unread && !slots.ready(slot) && !scheduled && chatType === "private") {
+    await sendText(chatId, say("codex.chat.unreadable"), messageId).catch(() => {});
   }
   pumpInputs();
 }
@@ -1714,6 +1776,9 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
   refreshUsageMirror();
   // Самопроверка потока гостя не прошла: ходов в этом чате нет, пока панель не нажмёт «Перезапустить».
   if (slot.blocked) throw localNoticeError("codex.chat.blocked");
+  // thread.json чата не читается: ход начал бы новый поток поверх номера прежнего — сообщение
+  // ждёт в очереди, пока файл прочитается (chat-slots.mjs, ready).
+  if (!slots.ready(slot)) { retryUnreadLater(); return false; }
   // Пока идёт запрос, ход может завершиться и ход слота — смениться.
   const turn = slot.activeTurn;
   if (turn?.id) {
@@ -1865,7 +1930,7 @@ async function submitToCodex(slot, chatId, messageId, input, { foreign = false }
     // оборваться — поток продолжится веткой до последнего целого хода, как после обрыва.
     if (turnRequested && error?.appServerKind && !slot.record.activeTurnId) {
       slot.record.activeTurnId = context.id ?? UNNUMBERED_TURN;
-      await slots.save(slot).catch((saveError) => console.warn(`[слоты] ${formatError(saveError)}`));
+      await slots.save(slot).catch(slotNotSaved);
     }
     // turn/start не ответил, а процесс жив (идут ходы других чатов): ход мог начаться в нём и
     // идти без хозяина. Поток слота выгружается — следующий ход продолжит его веткой до последнего
@@ -1954,7 +2019,7 @@ function handleCodexNotification(message) {
     }
     if (perChat) afterChatTurn(slot);
     // Общий слот записывается с состоянием моста ниже, слот чата — своим файлом.
-    if (slot.key !== SHARED_SLOT) void slots.save(slot).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
+    if (slot.key !== SHARED_SLOT) void slots.save(slot).catch(slotNotSaved);
     state.finalizingTurnIds = [...new Set([...state.finalizingTurnIds, params.turn.id])];
     // Ход прошёл — значит авторизация рабочая. Признак снимаем здесь, по ФАКТУ успеха,
     // а не по перезапуску моста: перезапуск разлогин не чинит и снимать метку не вправе.
@@ -2082,7 +2147,7 @@ function trackTurnFinalization(context, turn) {
       if (deliveryResolved) {
         state.finalizingTurnIds = state.finalizingTurnIds.filter((turnId) => turnId !== turn.id);
       }
-      await saveState().catch((error) => console.warn(`[state] ${formatError(error)}`));
+      await saveState().catch((error) => { if (!error?.noted) console.warn(`[state] ${formatError(error)}`); });
     }
   })();
   finalizationTasks.add(task);
@@ -2136,7 +2201,7 @@ async function finalizeTurn(context, turn) {
       // Чат помнит свой лимит и после перезапуска моста (thread.json).
       if (limited && limited.key !== SHARED_SLOT) {
         limited.record.limit = { at: limit.at ?? null, until: limit.until ?? null };
-        await slots.save(limited).catch((error) => console.warn(`[слоты] ${formatError(error)}`));
+        await slots.save(limited).catch(slotNotSaved);
       }
       console.log(`[лимит] Лимит ChatGPT исчерпан${limit.until ? ` до ${new Date(limit.until).toLocaleString()}` : ""}.`);
       await saveState().catch(stateNotSaved);
@@ -2960,79 +3025,6 @@ async function telegram(method, payload = {}) {
   return { ok: true, result: await tg.call(method, payload) };
 }
 
-async function loadState() {
-  try {
-    const parsed = JSON.parse(await readFile(stateFile, "utf8"));
-    return {
-      updateOffset: Number(parsed.updateOffset) || 0,
-      threadId: typeof parsed.threadId === "string" ? parsed.threadId : null,
-      initialized: Boolean(parsed.initialized),
-      activeTurnId: typeof parsed.activeTurnId === "string" ? parsed.activeTurnId : null,
-      lastCompletedTurnId: typeof parsed.lastCompletedTurnId === "string" ? parsed.lastCompletedTurnId : null,
-      previousThreadId: typeof parsed.previousThreadId === "string" ? parsed.previousThreadId : null,
-      instructionsFingerprint:
-        typeof parsed.instructionsFingerprint === "string" ? parsed.instructionsFingerprint : null,
-      computerStopped: parsed.computerStopped === true,
-      carryOver: typeof parsed.carryOver === "string" && parsed.carryOver ? parsed.carryOver : null,
-      // Общий поток, отложенный на время «сессии на чат» (chat-slots.mjs, switchMode).
-      shared: parsed.shared && typeof parsed.shared === "object" ? parseThreadRecord(parsed.shared) : null,
-      // Отложенные общие потоки, которые уже не вернуть: их записи на диске — этого агента (disk-usage).
-      retiredThreadIds: Array.isArray(parsed.retiredThreadIds) ? parsed.retiredThreadIds.filter((id) => typeof id === "string" && id) : [],
-      // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
-      authFailure: parsed.authFailure && typeof parsed.authFailure === "object" ? parsed.authFailure : null,
-      // Лимит подписки — тоже: {at, until, message}; снимается успешным ходом или сроком.
-      usageLimit: parsed.usageLimit && typeof parsed.usageLimit === "object" ? parsed.usageLimit : null,
-      finalizingTurnIds: Array.isArray(parsed.finalizingTurnIds)
-        ? [...new Set(parsed.finalizingTurnIds.filter((value) => typeof value === "string" && value))]
-        : [],
-      pendingDispatchUpdateIds: Array.isArray(parsed.pendingDispatchUpdateIds)
-        ? [...new Set(parsed.pendingDispatchUpdateIds.filter((value) => Number.isSafeInteger(value) && value >= 0))]
-        : [],
-      pendingScheduleDispatchIds: Array.isArray(parsed.pendingScheduleDispatchIds)
-        ? [...new Set(parsed.pendingScheduleDispatchIds.filter((value) => typeof value === "string" && value))]
-        : [],
-      queuedInputs: parseQueued(parsed.queuedInputs),
-      startingInput: parseItem(parsed.startingInput),
-      // Группы (group-chat.mjs): сторож петли, «свои» номера сообщений, контекст до ответа агента.
-      groupLoops: plainObject(parsed.groupLoops),
-      ownedMessages: plainObject(parsed.ownedMessages),
-      groupContext: plainObject(parsed.groupContext),
-      botPrivacy: parsed.botPrivacy === true,
-    };
-  } catch (error) {
-    if (error?.code !== "ENOENT") console.warn(`State reset: ${formatError(error)}`);
-    return {
-      updateOffset: 0,
-      threadId: null,
-      initialized: false,
-      activeTurnId: null,
-      lastCompletedTurnId: null,
-      previousThreadId: null,
-      instructionsFingerprint: null,
-      computerStopped: false,
-      carryOver: null,
-      shared: null,
-      retiredThreadIds: [],
-      authFailure: null,
-      usageLimit: null,
-      finalizingTurnIds: [],
-      pendingDispatchUpdateIds: [],
-      pendingScheduleDispatchIds: [],
-      queuedInputs: [],
-      startingInput: null,
-      groupLoops: {},
-      ownedMessages: {},
-      groupContext: {},
-      botPrivacy: false,
-    };
-  }
-}
-
-/** Объект из state.json или пустой: массив и прочее — не он. */
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-
 // На Windows переименование поверх файла, который кто-то держит открытым на
 // чтение, отказывает EPERM/EBUSY. state.json читает панель;
 // замер ревью 31.10.2026: при читателе раз в 25 мс отказывала каждая третья
@@ -3052,17 +3044,13 @@ async function renameWithRetry(from, to) {
 
 // Сбой записи состояния не молчит: в нём смещение Telegram, завершённые ходы и отметки входа и
 // предела — без строки в журнале потеря видна только по повтору сообщений после перезапуска.
+// Строка о сбое — одна на серию (state-file.mjs, noted), повтор записи назначен там же.
 function stateNotSaved(error) {
-  console.warn(`[state] не записано: ${formatError(error)}`);
+  if (!error?.noted) console.warn(`[state] не записано: ${formatError(error)}`);
 }
 
 function saveState() {
-  const snapshot = JSON.stringify(state, null, 2);
-  stateSaveChain = stateSaveChain.catch(() => {}).then(async () => {
-    const temporary = `${stateFile}.tmp`;
-    await writeFile(temporary, snapshot, "utf8");
-    await renameWithRetry(temporary, stateFile);
-  });
+  stateSaveChain = stateWriter.save();
   return stateSaveChain;
 }
 
