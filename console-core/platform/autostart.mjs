@@ -105,7 +105,7 @@ function refuseForeign(options) {
   if (autostartStatus(options) === "foreign") throw new Error(`${autostartFile(options)} создан не панелью — не меняю`);
 }
 
-const systemctl = (...args) => run("systemctl", ["--user", ...args], { timeout: 30_000 });
+const systemctl = (...args) => run("systemctl", ["--user", ...args], { windowsHide: true, timeout: 30_000 });
 
 /** Включить. Панель сейчас не запускается — только при следующем входе в систему. */
 export async function enableAutostart({ node = process.execPath, uid = process.getuid?.(), control = systemctl, ...options } = {}) {

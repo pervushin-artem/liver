@@ -61,7 +61,7 @@ async function startNodeService({ env, spawnImpl }) {
   securePrivateDir(home);
   const log = openSync(join(home, "service.log"), "a", 0o600);
   try {
-    const child = spawnImpl(process.execPath, [join(repoRoot, "console-core", "service", "service.mjs")], {
+    const child = spawnImpl(process.execPath, [join(repoRoot, "console-core", "service", "service.mjs")], { windowsHide: true,
       detached: true, stdio: ["ignore", log, log], env: nodeChildEnv(scrubbedEnv(env)),
     });
     await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });

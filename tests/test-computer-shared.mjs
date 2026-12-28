@@ -37,7 +37,7 @@ test("плагин считает сообщения владельца для �
 });
 
 function startServer(stateDir, env) {
-  const child = spawn(process.execPath, [SERVER], {
+  const child = spawn(process.execPath, [SERVER], { windowsHide: true,
     env: { ...process.env, AGENT_CONSOLE_TEST: "1", COMPUTER_STATE_DIR: stateDir, COMPUTER_DRIVER: JSON.stringify([process.execPath, FAKE]), ...env },
     stdio: ["pipe", "pipe", "inherit"],
   });

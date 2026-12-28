@@ -32,7 +32,7 @@ function linuxStamp(pid) {
 
 function posixIdentity(pid) {
   // LC_ALL=C и UTC — чтобы время не зависело от языка и часового пояса машины.
-  return parsePsIdentity(execFileSync("/bin/ps", ["-ww", "-o", "lstart=", "-o", "command=", "-p", String(pid)], {
+  return parsePsIdentity(execFileSync("/bin/ps", ["-ww", "-o", "lstart=", "-o", "command=", "-p", String(pid)], { windowsHide: true,
     encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
   }));
 }
@@ -97,7 +97,7 @@ export function processAncestors(pid = process.pid) {
       ? execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
         "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.ParentProcessId }"],
       { encoding: "utf8", windowsHide: true, timeout: 45_000, env: windowsPowerShellEnv() })
-      : execFileSync("/bin/ps", ["-A", "-o", "pid=", "-o", "ppid="], { encoding: "utf8", timeout: 10_000 });
+      : execFileSync("/bin/ps", ["-A", "-o", "pid=", "-o", "ppid="], { windowsHide: true, encoding: "utf8", timeout: 10_000 });
     return ancestorsIn(parsePidTable(text), pid);
   } catch { return null; }
 }
@@ -135,7 +135,7 @@ export function hasWorkingDescendants(text, pid) {
 /** Идёт ли у агента фоновая работа (Linux и macOS). Не удалось узнать — «да»: усыпить значило бы её оборвать. */
 export function hasBackgroundWork(pid) {
   try {
-    return hasWorkingDescendants(execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], {
+    return hasWorkingDescendants(execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], { windowsHide: true,
       encoding: "utf8", timeout: 15_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
     }), pid);
   } catch { return true; }
@@ -168,7 +168,7 @@ export function treeMemory(text, pids) {
 export function processMemoryMb(pids) {
   if (!pids.length) return new Map();
   try {
-    const text = execFileSync("/bin/ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "rss="], {
+    const text = execFileSync("/bin/ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "rss="], { windowsHide: true,
       encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
     });
     return new Map([...treeMemory(text, pids)].map(([pid, kb]) => [pid, Math.round(kb / 1024)]));

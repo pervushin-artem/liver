@@ -219,7 +219,7 @@
   "ps.usage.week": "week",
   "ps.usage.window_reset": "{window}: window reset",
   "ps.usage.line": "Claude subscription: {parts} (snapshot {age} min ago)",
-  "ps.console.holder_failed": "[Liver] the console “{title}” could not open inside Liver; opening a Windows Terminal tab.",
+  "ps.console.holder_failed": "[Liver] the console “{title}” could not open inside Liver; the agent is not started. No window opens on its own: Windows Terminal tabs are turned on in Settings.",
   "ps.action.quit_all": "Agents stopped, the service is stopping.",
   "ps.launcher.enter_to_close": "Press Enter to close the window.",
   "ps.start.title": "Agent panel",

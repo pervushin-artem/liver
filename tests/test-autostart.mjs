@@ -93,7 +93,7 @@ test("XDG_CONFIG_HOME учитывается, только если путь п�
   assert.equal(at("cfg"), `/h/.config/systemd/user/${UNIT}`);
 });
 
-const found = (program) => process.platform !== "win32" && !spawnSync(program, ["--version"], { stdio: "ignore" }).error;
+const found = (program) => process.platform !== "win32" && !spawnSync(program, ["--version"], { windowsHide: true, stdio: "ignore" }).error;
 
 test("systemd принимает файл с трудными путями", { skip: !(process.platform === "linux" && found("systemd-analyze")) && "нет systemd-analyze" }, () => withHome(async (home) => {
   const script = join(home, "Папка 100% $HOME", "open.mjs");
@@ -102,7 +102,7 @@ test("systemd принимает файл с трудными путями", { s
   const check = (text) => {
     const file = join(home, UNIT);
     writeFileSync(file, text);
-    const r = spawnSync("systemd-analyze", ["--user", "verify", file], { encoding: "utf8", env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? home } });
+    const r = spawnSync("systemd-analyze", ["--user", "verify", file], { windowsHide: true, encoding: "utf8", env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? home } });
     return `${r.status}\n${r.stdout}${r.stderr}`;
   };
   const unit = systemdUnit({ node: process.execPath, script, vars: { PATH: `${process.env.PATH}:/x y/100%` } });
@@ -113,7 +113,7 @@ test("systemd принимает файл с трудными путями", { s
 test("macOS принимает файл с трудными путями", { skip: process.platform !== "darwin" && "только macOS" }, () => withHome(async (home) => {
   const file = join(home, "a.plist");
   writeFileSync(file, launchAgentPlist({ node: process.execPath, script: HARD, vars: { PATH: HARD } }));
-  const read = (key) => spawnSync("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", file], { encoding: "utf8" });
+  const read = (key) => spawnSync("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", file], { windowsHide: true, encoding: "utf8" });
   assert.equal(read("ProgramArguments.1").stdout.replace(/\n$/, ""), HARD);
   assert.equal(read("EnvironmentVariables.PATH").stdout.replace(/\n$/, ""), HARD);
 }));

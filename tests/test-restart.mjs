@@ -46,7 +46,7 @@ test("обычный запуск не удался (spawn 'error') — втор
         setImmediate(() => fake.emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" })));
         return fake;
       }
-      return realSpawn(program, args, options);
+      return realSpawn(program, args, { windowsHide: true, ...options });
     };
     const result = await launchRestartHelper({ env, serverPid: 1, script: FIXTURE, spawnImpl, readyTimeoutMs: 20_000 });
     assert.equal(result.method, restartMethods()[1]);
@@ -211,7 +211,7 @@ test("запоздавший помощник не оживает: перед о
     const wrong = { ...env, RESTART_FIXTURE_WRONG_TOKEN: "1" };
     const hidden = [];
     const spawnImpl = (program, args, options) => {
-      const real = spawn(program, args, options);
+      const real = spawn(program, args, { windowsHide: true, ...options });
       if (!options.detached) return real;
       hidden.push(new Promise((r) => real.once("exit", r)));
       const proxy = new EventEmitter();

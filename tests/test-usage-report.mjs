@@ -62,10 +62,10 @@ test("снимка нет — не «не вижу», а объяснение", 
 
 test("команда исполняется настоящим node и печатает отчёт", () => {
   withHome({ five_hour: { used_percentage: 5, resets_at: Date.now() / 1000 + 3600 }, captured_at: new Date().toISOString() }, (home) => {
-    const run = spawnSync(process.execPath, [join(ROOT, "console-core", "usage-report.mjs"), "--home", home], { encoding: "utf8" });
+    const run = spawnSync(process.execPath, [join(ROOT, "console-core", "usage-report.mjs"), "--home", home], { windowsHide: true, encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /5 часов: использовано 5%/);
-    const json = spawnSync(process.execPath, [join(ROOT, "console-core", "usage-report.mjs"), "--home", home, "--json"], { encoding: "utf8" });
+    const json = spawnSync(process.execPath, [join(ROOT, "console-core", "usage-report.mjs"), "--home", home, "--json"], { windowsHide: true, encoding: "utf8" });
     assert.equal(JSON.parse(json.stdout).five_hour.used_percentage, 5);
   });
 });

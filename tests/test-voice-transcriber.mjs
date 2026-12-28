@@ -176,14 +176,14 @@ const wav = readFileSync(f); process.stdout.write(" кружок " + wav.readUIn
 });
 
 let realFfmpeg = true;
-try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); } catch { realFfmpeg = false; }
+try { execFileSync("ffmpeg", ["-version"], { windowsHide: true, stdio: "ignore" }); } catch { realFfmpeg = false; }
 
 test("настоящий ffmpeg: m4a → WAV 16 кГц моно; список воспроизведения под видом m4a не открывается", { skip: realFfmpeg ? false : "нет ffmpeg", timeout: 60_000 }, async () => {
   const { ffmpegWav } = await import("../codex-bridge/voice-transcriber.mjs");
   const dir = mkdtempSync(join(tmpdir(), "voice-ffr-"));
   try {
     const m4a = join(dir, "a.m4a");
-    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=44100", "-ac", "2", "-c:a", "aac", m4a]);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=44100", "-ac", "2", "-c:a", "aac", m4a], { windowsHide: true });
     const wav = await ffmpegWav(m4a);
     assert.ok(wav, "WAV не собран");
     const head = readFileSync(wav);

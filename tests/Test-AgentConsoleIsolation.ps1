@@ -95,16 +95,21 @@ try {
             'негатив-контроль: прежний способ отдаёт потомку КОНСОЛЬ ПАНЕЛИ (измерение различает)'
     }
 
-    # Проверяемый способ: своё окно.
-    Start-ScrubbedConsoleProcess 'powershell.exe' $args 'Проба изоляции' | Out-Null
-    $lines = Wait-ForLines $report 2
-    Assert-True ($lines.Count -ge 2) 'новый способ: потомок отчитался'
-    if ($lines.Count -ge 2) {
-        $parts = $lines[1] -split '\|'
-        Assert-True ($parts[0] -ne [string]$parentHandle) 'агент получает СВОЮ консоль, а не консоль панели'
-        Assert-True ($parts[0] -ne '0') 'у агента есть настоящее консольное окно'
-        Assert-True ($parts[1] -eq '<нет>') 'очистка окружения CLAUDE* пережила запуск через новое окно'
+    # Проверяемый способ: своё окно. Оно настоящее и видно на экране, поэтому открывается
+    # только на машине GitHub (или по LIVER_TEST_WINDOWS=1): на компьютере владельца тест
+    # окон не открывает (tests/test-no-windows.mjs).
+    if ($env:GITHUB_ACTIONS -eq 'true' -or $env:LIVER_TEST_WINDOWS -eq '1') {
+        Start-ScrubbedConsoleProcess 'powershell.exe' $args 'Проба изоляции' | Out-Null
+        $lines = Wait-ForLines $report 2
+        Assert-True ($lines.Count -ge 2) 'новый способ: потомок отчитался'
+        if ($lines.Count -ge 2) {
+            $parts = $lines[1] -split '\|'
+            Assert-True ($parts[0] -ne [string]$parentHandle) 'агент получает СВОЮ консоль, а не консоль панели'
+            Assert-True ($parts[0] -ne '0') 'у агента есть настоящее консольное окно'
+            Assert-True ($parts[1] -eq '<нет>') 'очистка окружения CLAUDE* пережила запуск через новое окно'
+        }
     }
+    else { Write-Host '  ПРОПУСК своё окно агента: открылось бы на экране — проверяется на GitHub (GITHUB_ACTIONS) или с LIVER_TEST_WINDOWS=1' -ForegroundColor DarkGray }
 }
 finally {
     $env:CLAUDE_CONSOLE_PROBE_MARKER = $null

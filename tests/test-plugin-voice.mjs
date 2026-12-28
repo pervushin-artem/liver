@@ -47,7 +47,7 @@ test("настоящий плагин со всеми правками разб�
   const dir = mkdtempSync(join(tmpdir(), "plugin-voice-"));
   try {
     writeFileSync(join(dir, "server.ts"), permission.text);
-    execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { stdio: "ignore" });
+    execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { windowsHide: true, stdio: "ignore" });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

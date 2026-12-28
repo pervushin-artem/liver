@@ -107,7 +107,7 @@ console.log(JSON.stringify(loadAccess()))
 `);
     const run = (env) => {
       const { TELEGRAM_ACCESS_MODE: _mode, TELEGRAM_APPROVED_ACCESS: _approved, ...clean } = process.env;
-      return spawnSync(bun, ["run", join(dir, "h.ts")], { encoding: "utf8", timeout: 20_000, env: { ...clean, ...env } });
+      return spawnSync(bun, ["run", join(dir, "h.ts")], { windowsHide: true, encoding: "utf8", timeout: 20_000, env: { ...clean, ...env } });
     };
     const approved = { dmPolicy: "allowlist", allowFrom: ["111"], groups: {}, mentionPatterns: [] };
     for (let restart = 0; restart < 2; restart++) {
@@ -213,7 +213,7 @@ console.log(JSON.stringify({ out, replies }))
   try {
     const file = join(dir, "h.ts");
     writeFileSync(file, harness);
-    const r = spawnSync(bun, ["run", file], { encoding: "utf8", timeout: 20_000 });
+    const r = spawnSync(bun, ["run", file], { windowsHide: true, encoding: "utf8", timeout: 20_000 });
     assert.equal(r.status, 0, r.stderr);
     const result = JSON.parse(r.stdout.trim().split("\n").at(-1));
     return { ...result, sent: result.out.filter((n) => n.method === "notifications/claude/channel").map((n) => n.params) };

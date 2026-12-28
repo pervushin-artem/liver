@@ -45,7 +45,7 @@ export function claudeInstaller(platform = process.platform) {
     : ["/bin/bash", ["-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]];
 }
 
-const defaultRun = (program, args, options = {}) => spawnSync(program, args, { stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
+const defaultRun = (program, args, options = {}) => spawnSync(program, args, { windowsHide: true, stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
 
 /**
  * Поставить Claude Code и плагин Telegram, если их нет, — без входа. true — всё стоит.

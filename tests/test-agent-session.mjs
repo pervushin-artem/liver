@@ -21,10 +21,10 @@ test("аргумент команды: в кавычках Linux и macOS нич
 
 test("настоящая оболочка получает опасное имя без изменений", { skip: process.platform === "win32" && "только Linux и macOS" }, () => {
   for (const name of HOSTILE) {
-    assert.equal(execFileSync("/bin/sh", ["-c", `printf %s ${shellArg(name)}`], { encoding: "utf8" }), name);
+    assert.equal(execFileSync("/bin/sh", ["-c", `printf %s ${shellArg(name)}`], { windowsHide: true, encoding: "utf8" }), name);
   }
   // Негатив-контроль: в двойных кавычках команда из имени исполнилась бы.
-  assert.equal(execFileSync("/bin/sh", ["-c", "printf %s \"a$(echo X)b\""], { encoding: "utf8" }), "aXb");
+  assert.equal(execFileSync("/bin/sh", ["-c", "printf %s \"a$(echo X)b\""], { windowsHide: true, encoding: "utf8" }), "aXb");
 });
 
 const guide = (extra) => agentGuide({ engine: "claude", agentId: "a-bot", projectId: "a", projectDir: "/p", dataDir: "", home: "/h", usageHome: "/h", platform: "linux", ...extra });

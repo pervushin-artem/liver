@@ -118,12 +118,12 @@ test("защита ffmpeg стоит перед входным файлом во
 });
 
 let ffmpeg = true;
-try { for (const program of ["ffmpeg", "ffprobe"]) execFileSync(program, ["-version"], { stdio: "ignore" }); } catch { ffmpeg = false; }
+try { for (const program of ["ffmpeg", "ffprobe"]) execFileSync(program, ["-version"], { windowsHide: true, stdio: "ignore" }); } catch { ffmpeg = false; }
 
 test("ffmpeg: список воспроизведения под видом ролика не открывает другой файл; настоящие ролики работают", { skip: ffmpeg ? false : "нет ffmpeg", timeout: 120_000 }, () => withDir(async (dir) => {
   const make = (name, ...args) => {
     const file = join(dir, name);
-    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=2", ...args, file]);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=2", ...args, file], { windowsHide: true });
     return file;
   };
   const secret = make("secret.mp4", "-pix_fmt", "yuv420p");
@@ -134,7 +134,7 @@ test("ffmpeg: список воспроизведения под видом ро
     hls: "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nsecret.ts\n#EXT-X-ENDLIST\n",
   };
   const opens = (input, guard) => {
-    try { return execFileSync("ffprobe", ["-v", "error", ...guard, "-show_entries", "format=format_name", "-of", "default=nw=1:nk=1", input], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; }
+    try { return execFileSync("ffprobe", ["-v", "error", ...guard, "-show_entries", "format=format_name", "-of", "default=nw=1:nk=1", input], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; }
   };
   for (const [name, text] of Object.entries(fakes)) {
     const input = join(dir, "clip.mp4");

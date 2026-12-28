@@ -20,19 +20,19 @@ test("parseProbe: размеры, длительность округляетс�
 });
 
 let hasFfmpeg = true;
-try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); execFileSync("ffprobe", ["-version"], { stdio: "ignore" }); } catch { hasFfmpeg = false; }
+try { execFileSync("ffmpeg", ["-version"], { windowsHide: true, stdio: "ignore" }); execFileSync("ffprobe", ["-version"], { windowsHide: true, stdio: "ignore" }); } catch { hasFfmpeg = false; }
 
 test("videoMeta: вертикальный ролик — 1080×1920, обложка JPEG не больше 320 px", { skip: hasFfmpeg ? false : "нет ffmpeg" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "vm-test-"));
   try {
     const clip = join(dir, "v.mp4");
-    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=10:duration=2", "-pix_fmt", "yuv420p", clip]);
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=10:duration=2", "-pix_fmt", "yuv420p", clip], { windowsHide: true });
     const { meta, thumb } = await videoMeta(readFileSync(clip));
     assert.deepEqual(meta, { width: 1080, height: 1920, duration: 2 });
     assert.ok(thumb && thumb[0] === 0xff && thumb[1] === 0xd8, "обложка — JPEG");
     const thumbFile = join(dir, "t.jpg");
     writeFileSync(thumbFile, thumb);
-    const dims = parseProbe(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", thumbFile], { encoding: "utf8" }));
+    const dims = parseProbe(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", thumbFile], { windowsHide: true, encoding: "utf8" }));
     assert.equal(dims.height, 320, "большая сторона — 320");
     assert.ok(dims.width < dims.height, "обложка тоже вертикальная");
   } finally { rmSync(dir, { recursive: true, force: true }); }

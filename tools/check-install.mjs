@@ -17,7 +17,7 @@ assert.ok(existsSync(join(app, ".git")), "без .git панель не обно
 accessSync(app, constants.W_OK);
 if (process.platform !== "win32") assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
 else {
-  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `[IO.Directory]::GetAccessControl('${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" });
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `[IO.Directory]::GetAccessControl('${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { windowsHide: true, encoding: "utf8" });
   assert.match(rights, /S-1-5-18/);
   assert.doesNotMatch(rights, /S-1-1-0\b|S-1-5-11\b|S-1-5-32-545\b/, "данные видны другим пользователям");
 }
@@ -25,7 +25,7 @@ else {
 const icon = { win32: "Liver.lnk", darwin: "Liver.app" }[process.platform] ?? "liver.desktop";
 assert.ok(existsSync(join(homedir(), "Desktop", icon)), `нет ярлыка ${icon}`);
 
-const out = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { encoding: "utf8", timeout: 90_000 });
+const out = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { windowsHide: true, encoding: "utf8", timeout: 90_000 });
 assert.match(out, /http:\/\/127\.0\.0\.1:\d+/);
 assert.ok(readdirSync(join(data, "panel")).length > 0, "панель не пишет в data рядом с программой");
 assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !existsSync(join(homedir(), ".agent-console")), "данные появились в другом месте");
@@ -43,10 +43,10 @@ saveConfig(addAgent(addProject(emptyConfig(), { id: "demo", name: "Demo", workDi
 mkdirSync(agentStateDir("demo-bot"), { recursive: true });
 assert.equal(agentStateDir("demo-bot"), join(data, "agents", "claude", "demo-bot"));
 writeFileSync(join(agentStateDir("demo-bot"), "session.id"), "s-1");
-execFileSync(process.execPath, [join(app, "install", "move-to-projects.mjs"), "run"], { stdio: "inherit", timeout: 240_000, cwd: homedir() });
+execFileSync(process.execPath, [join(app, "install", "move-to-projects.mjs"), "run"], { windowsHide: true, stdio: "inherit", timeout: 240_000, cwd: homedir() });
 assert.equal(readFileSync(join(data, "projects", "demo", "demo-bot", "session.id"), "utf8"), "s-1");
 assert.ok(!existsSync(join(data, "agents")));
-const again = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { encoding: "utf8", timeout: 90_000 });
+const again = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { windowsHide: true, encoding: "utf8", timeout: 90_000 });
 assert.match(again, /http:\/\/127\.0\.0\.1:\d+/, "панель после переезда отвечает");
 console.log(`ok: ${base}`);
 process.exit(0);

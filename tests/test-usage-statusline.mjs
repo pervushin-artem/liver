@@ -15,7 +15,7 @@ import { formatUsage, readUsage, usagePath } from "../console-core/usage.mjs";
 const script = join(dirname(fileURLToPath(import.meta.url)), "..", "console-core", "usage-statusline.mjs");
 
 function run(home, input, agent = "alpha-seo") {
-  const result = spawnSync(process.execPath, [script, "--agent", agent, "--home", home], {
+  const result = spawnSync(process.execPath, [script, "--agent", agent, "--home", home], { windowsHide: true,
     input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);

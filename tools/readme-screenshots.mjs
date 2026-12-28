@@ -111,7 +111,7 @@ try {
     try {
       // Асинхронно: сервер панели — в этом же процессе, и синхронный запуск не дал бы ему ответить.
       await run(browser, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", `--user-data-dir=${profile}`,
-        `--window-size=${process.env.SHOT_SIZE ?? "1680,520"}`, ...(process.env.SHOT_SCALE ? [`--force-device-scale-factor=${process.env.SHOT_SCALE}`] : []), "--virtual-time-budget=6000", `--screenshot=${file}`, url], { timeout: 90_000 });
+        `--window-size=${process.env.SHOT_SIZE ?? "1680,520"}`, ...(process.env.SHOT_SCALE ? [`--force-device-scale-factor=${process.env.SHOT_SCALE}`] : []), "--virtual-time-budget=6000", `--screenshot=${file}`, url], { windowsHide: true, timeout: 90_000 });
       console.log("снимок:", file);
     } finally { try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* браузер ещё держит файл */ } }
   }
@@ -123,7 +123,7 @@ try {
     const file = join(outDir, `telegram-${lang}${process.env.SHOT_SUFFIX ?? ""}.png`);
     try {
       await run(browser, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", `--user-data-dir=${profile}`,
-        "--window-size=1200,590", `--screenshot=${file}`, pathToFileURL(page).href], { timeout: 90_000 });
+        "--window-size=1200,590", `--screenshot=${file}`, pathToFileURL(page).href], { windowsHide: true, timeout: 90_000 });
       console.log("снимок:", file);
     } finally { try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* браузер ещё держит файл */ } }
   }

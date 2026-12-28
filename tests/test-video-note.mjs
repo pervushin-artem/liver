@@ -26,7 +26,7 @@ const clipOf = (dir, name, filter, ...args) => {
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", filter, ...args, file], { windowsHide: true });
   return file;
 };
-const probe = (file) => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,width,height,pix_fmt:format=duration:format_tags", "-of", "json", file], { encoding: "utf8" }));
+const probe = (file) => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,width,height,pix_fmt:format=duration:format_tags", "-of", "json", file], { windowsHide: true, encoding: "utf8" }));
 /** Средний цвет кадра: [r, g, b]. */
 const colorAt = (file) => [...execFileSync("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])];
 
@@ -70,12 +70,12 @@ test("готовый HDR-кружок: видео байт в байт, HLG и 1
   assert.deepEqual([note.length, note.duration], [720, 2]);
   const out = join(dir, "out.mp4");
   writeFileSync(out, note.bytes);
-  const info = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,color_transfer,color_primaries:format_tags", "-of", "json", out], { encoding: "utf8" }));
+  const info = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,color_transfer,color_primaries:format_tags", "-of", "json", out], { windowsHide: true, encoding: "utf8" }));
   const { codec_name, codec_tag_string, pix_fmt, color_transfer, color_primaries } = info.streams[0];
   assert.deepEqual([codec_name, codec_tag_string, pix_fmt, color_transfer, color_primaries], ["hevc", "hvc1", "yuv420p10le", "arib-std-b67", "bt2020"]);
   assert.equal(info.streams[1].codec_name, "aac");
   assert.ok(!JSON.stringify(info).includes("secret-place"));
-  const frames = (file) => execFileSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-f", "framemd5", "-"], { encoding: "utf8" }).split(/\r?\n/).filter((l) => l && !l.startsWith("#")).map((l) => l.split(",").at(-1).trim());
+  const frames = (file) => execFileSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-f", "framemd5", "-"], { windowsHide: true, encoding: "utf8" }).split(/\r?\n/).filter((l) => l && !l.startsWith("#")).map((l) => l.split(",").at(-1).trim());
   assert.deepEqual(frames(out), frames(clip), "кадры те же");
   const wide = make("wide.mp4", "640x360");
   const usual = await videoNoteFromSnapshot({ bytes: readFileSync(wide), fileName: "wide.mp4" });
@@ -91,11 +91,11 @@ test("длиннее минуты, не видео, список воспрои�
   await assert.rejects(from(readFileSync(long), { ffprobe: "no-such-ffprobe" }), /нет ffprobe/);
   await assert.rejects(videoNoteFromSnapshot({ bytes: Buffer.from("x"), fileName: "a.png" }), /кружок делается из видео/);
   // Так зовёт вставка в плагин: причина — в JSON, кириллица цела.
-  const run = spawnSync(process.execPath, [CLI, long, join(dir, "n.mp4")], { encoding: "utf8" });
+  const run = spawnSync(process.execPath, [CLI, long, join(dir, "n.mp4")], { windowsHide: true, encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.match(JSON.parse(run.stdout).error, /раздели ролик на части/);
   const short = clipOf(dir, "ролик.mp4", "color=red:s=64x64:r=5:d=1", "-pix_fmt", "yuv420p");
-  assert.deepEqual(JSON.parse(spawnSync(process.execPath, [CLI, short, join(dir, "n.mp4")], { encoding: "utf8" }).stdout), { ok: true, length: 640, duration: 1 });
+  assert.deepEqual(JSON.parse(spawnSync(process.execPath, [CLI, short, join(dir, "n.mp4")], { windowsHide: true, encoding: "utf8" }).stdout), { ok: true, length: 640, duration: 1 });
 }));
 
 test("лаунчеры передают плагину скрипт кружков", () => {
@@ -125,7 +125,7 @@ test("настоящий плагин: вставка одна, повтор н�
   }
   if (!bun && !PLUGIN_FORCED) return;
   writeFileSync(join(dir, "server.ts"), text);
-  execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { stdio: "ignore" });
+  execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { windowsHide: true, stdio: "ignore" });
 }));
 
 test("канал чатов говорит о кружке и в указаниях сервера", () => {

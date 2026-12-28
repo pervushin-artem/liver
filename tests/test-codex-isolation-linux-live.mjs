@@ -20,7 +20,7 @@ const skip = process.platform !== "linux" ? "только Linux"
   : !existsSync(bundledCodexPath()) ? "нет Codex моста (npm ci в codex-bridge)" : false;
 
 async function withAppServer(permissions, cwd, run) {
-  const child = spawn(bundledCodexPath(), ["app-server", "--stdio", "--disable", "shell_snapshot", ...appServerPermissionArgs(permissions)], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(bundledCodexPath(), ["app-server", "--stdio", "--disable", "shell_snapshot", ...appServerPermissionArgs(permissions)], { windowsHide: true, cwd, stdio: ["pipe", "pipe", "pipe"] });
   const exited = new Promise((done) => child.once("close", done));
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr += chunk; });

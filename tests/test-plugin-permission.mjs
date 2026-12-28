@@ -159,7 +159,7 @@ console.log(JSON.stringify({ notes, sent, edits, more, label: labelFor('allow'),
   delete env.AGENT_PROJECT_DATA_DIR;
   delete env.AGENT_CONSOLE_LANG;
   if (lang) env.AGENT_CONSOLE_LANG = lang;
-  return JSON.parse(execFileSync(bun, [script], { env, encoding: "utf8" }));
+  return JSON.parse(execFileSync(bun, [script], { windowsHide: true, env, encoding: "utf8" }));
 }
 
 test("язык панели в каждой надписи; без ответа запрос закрывается сам; ответ текстом снимает срок", { skip: bunSkip() }, () => {

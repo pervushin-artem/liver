@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 import { applyUpdate, checkForUpdate, compareVersions, currentVersion, defaultInstallHost, defaultPrepareParts } from "../console-core/update.mjs";
 
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const git = (cwd, ...args) => execFileSync("git", args, { windowsHide: true, cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "ac-update-"));
@@ -114,7 +114,7 @@ const boom = async () => { throw new Error("boom"); };
 /** Настоящий git, в котором можно сломать отдельные команды. */
 const brokenGit = (f, intercept) => async (args) => {
   await intercept(args);
-  return (await promisify(execFile)("git", args, { cwd: f.install })).stdout.trim();
+  return (await promisify(execFile)("git", args, { windowsHide: true, cwd: f.install })).stdout.trim();
 };
 
 test("откат возвращает и библиотеки Codex — и после самопроверки, и после сорванного npm ci", async () => {
@@ -348,7 +348,7 @@ test("обновление: части новой версии — до пере
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
     const order = [];
-    const realGit = (args) => new Promise((ok, fail) => execFile("git", args, { cwd: f.install }, (e, out) => (e ? fail(e) : ok(String(out).trim()))));
+    const realGit = (args) => new Promise((ok, fail) => execFile("git", args, { windowsHide: true, cwd: f.install }, (e, out) => (e ? fail(e) : ok(String(out).trim()))));
     const tracking = async (args) => { if (args[0] === "merge" || args[0] === "checkout") order.push("checkout"); return realGit(args); };
     await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); throw new Error("нет сети"); } }),
       (e) => e.key === "update.parts_failed" && /нет сети/.test(e.params.error));

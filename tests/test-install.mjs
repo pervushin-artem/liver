@@ -69,7 +69,7 @@ test("папка программ: права один раз и только н
   const base = join(programs, "Liver");
   assert.throws(() => placeLiver({ base, repo, ...quiet, admin: () => { throw new Error("нет"); } }), /Нет права писать/);
   assert.ok(existsSync(join(repo, "README.md")));
-  execFileSync("chmod", ["755", programs]);
+  execFileSync("chmod", ["755", programs], { windowsHide: true });
 }));
 
 test("запрос прав: Windows — новая папка только владельцу, по SID; Linux и macOS — sudo install", () => {
@@ -96,7 +96,7 @@ test("новая папка Liver закрыта от других пользо�
   if (process.platform !== "win32") { assert.equal(statSync(base).mode & 0o777, 0o700); return; }
   // Вне профиля (здесь профилем названа другая папка) — настоящий icacls: ни наследования, ни «Все».
   closeFromOthers(base, { home: join(dir, "profile") });
-  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `$a = [IO.Directory]::GetAccessControl('${base}'); $a.AreAccessRulesProtected; $a.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" }).trim().split(/\r?\n/);
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `$a = [IO.Directory]::GetAccessControl('${base}'); $a.AreAccessRulesProtected; $a.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { windowsHide: true, encoding: "utf8" }).trim().split(/\r?\n/);
   assert.equal(rights.shift(), "True");
   assert.equal(new Set(rights).size, 3, rights.join());
   assert.ok(rights.every((sid) => sid === "S-1-5-18" || sid === "S-1-5-32-544" || sid.startsWith("S-1-5-21-")), rights.join());
@@ -134,10 +134,10 @@ test("данные — рядом с установленной программ
   const env = { ...process.env, ...HOME };
   for (const name of ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS", "AGENT_CONSOLE_SECRETARY_HOME"]) delete env[name];
   const paths = pathToFileURL(join(app, "console-core", "paths.mjs")).href;
-  assert.equal(execFileSync(process.execPath, ["--input-type=module", "-e", `import { consoleHome } from "${paths}"; process.stdout.write(consoleHome())`], { env, encoding: "utf8" }), join(base, "data", "panel"));
+  assert.equal(execFileSync(process.execPath, ["--input-type=module", "-e", `import { consoleHome } from "${paths}"; process.stdout.write(consoleHome())`], { windowsHide: true, env, encoding: "utf8" }), join(base, "data", "panel"));
   if (process.platform !== "win32") return;
   for (const script of [". .\\agent-config.ps1; Get-AgentConsoleHome", ". .\\i18n.ps1; Get-PanelI18nHome"]) {
-    const out = execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${script}`], { env, cwd: join(app, "panel"), encoding: "utf8" });
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${script}`], { windowsHide: true, env, cwd: join(app, "panel"), encoding: "utf8" });
     assert.equal(out.trim(), join(base, "data", "panel"), script);
   }
 }));

@@ -23,7 +23,7 @@ import { computerStatus } from "../console-core/computer-status.mjs";
 const SERVER = fileURLToPath(new URL("../claude-router/computer-mcp.mjs", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));
 const STATUS_CLI = fileURLToPath(new URL("../console-core/computer-status.mjs", import.meta.url));
-const statusCli = (env, agent, ...extra) => spawnSync(process.execPath, [STATUS_CLI, "--home", env.AGENT_CONSOLE_HOME, "--agent", agent, ...extra], { encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_HOME: "" } });
+const statusCli = (env, agent, ...extra) => spawnSync(process.execPath, [STATUS_CLI, "--home", env.AGENT_CONSOLE_HOME, "--agent", agent, ...extra], { windowsHide: true, encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_HOME: "" } });
 const LEASE_MODULE = pathToFileURL(fileURLToPath(new URL("../console-core/computer-lease.mjs", import.meta.url))).href;
 // Подставные часы — от настоящего «сейчас», а не от числа: машина CI загружена минуты назад,
 // и аренда «с 10:00 сегодня» для неё взята до загрузки — считалась бы брошенной (27.12.2026).
@@ -345,7 +345,7 @@ test("Windows: GetLastInputInfo в помощнике компилируется
     "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
     "Write-Output ([LiverDesk]::IdleMs())",
   ].join("; ");
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(Number(r.stdout.trim()) >= 0, r.stdout);
   // Команда idle не требует свободного рабочего стола и не включает перехват.
@@ -397,7 +397,7 @@ test("команда для скриптов: код 0 — у этого аге�
     assert.equal(JSON.parse(mine.stdout).state, "mine");
     const other = statusCli(env, "beta");
     assert.deepEqual([other.status, other.stdout.trim()], [3, "other"]);
-    assert.equal(spawnSync(process.execPath, [STATUS_CLI, "status", "--home", env.AGENT_CONSOLE_HOME], { encoding: "utf8" }).status, 2, "без --agent — ошибка");
+    assert.equal(spawnSync(process.execPath, [STATUS_CLI, "status", "--home", env.AGENT_CONSOLE_HOME], { windowsHide: true, encoding: "utf8" }).status, 2, "без --agent — ошибка");
     assert.equal(readFileSync(leaseFile(env), "utf8"), before, "только чтение");
     a.ownerTook();
     assert.deepEqual([statusCli(env, "alpha").status, statusCli(env, "alpha").stdout.trim()], [3, "owner"]);
@@ -477,7 +477,7 @@ test("двое одновременно: из восьми процессов а
       setTimeout(() => process.exit(0), ${go - Date.now()} + 3000);`;
     const ids = ["alpha", "beta", "gamma", "a4", "a5", "a6", "a7", "a8"];
     const results = await Promise.all(ids.map((id) => new Promise((resolve) => {
-      const child = spawn(process.execPath, ["--input-type=module", "-e", script, id], { env, stdio: ["ignore", "pipe", "inherit"] });
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script, id], { windowsHide: true, env, stdio: ["ignore", "pipe", "inherit"] });
       let out = "";
       child.stdout.on("data", (c) => { out += c; });
       child.on("exit", () => resolve(out.trim()));
@@ -488,7 +488,7 @@ test("двое одновременно: из восьми процессов а
 });
 
 function startServer(env) {
-  const child = spawn(process.execPath, [SERVER], { env, stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [SERVER], { windowsHide: true, env, stdio: ["pipe", "pipe", "inherit"] });
   const waiting = new Map();
   createInterface({ input: child.stdout }).on("line", (line) => { const m = JSON.parse(line); waiting.get(m.id)?.(m); waiting.delete(m.id); });
   let id = 0;
@@ -1049,7 +1049,7 @@ test("помощник Windows: печать, путь мыши, сдвиг и �
     "foreach ($call in @({ [LiverDesk]::Type('x') }, { [LiverDesk]::MoveBy([int[]]@(5, 5), 0) }, { [LiverDesk]::Glide([int[]]@(1, 1), 0) })) { try { & $call; $out += 'ran' } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $out += $e.Message } }",
     "Write-Output ($out -join ',')",
   ].join("; ");
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "STOPPED,STOPPED,STOPPED");
 });

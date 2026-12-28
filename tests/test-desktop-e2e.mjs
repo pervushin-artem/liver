@@ -41,7 +41,7 @@ async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afte
     const { url } = await response.json();
     const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
     writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, textMax, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
-    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { timeout: 150_000 });
+    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 150_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
     assert.deepEqual(pages.map((p) => p.route), routes, "открылись все страницы");
     return pages;
@@ -309,7 +309,7 @@ test("страница ошибки: «Попробовать снова» до�
   try {
     const jobFile = join(dir, "job.json"), reportFile = join(dir, "report.json");
     writeFileSync(jobFile, JSON.stringify({ errorPage: errorPage("порт занят", translator("ru")) }));
-    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { timeout: 50_000 });
+    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 50_000 });
     const report = JSON.parse(readFileSync(reportFile, "utf8"));
     assert.match(report.text, /Панель не открылась[\s\S]*порт занят[\s\S]*Попробовать снова/);
     assert.deepEqual(report.navigations, [RETRY_URL]);
@@ -349,14 +349,14 @@ test("программа Liver входит заново сама: после о
   const panelUrl = `http://127.0.0.1:${port}/`;
   const desktop = join(ROOT, "desktop");
   let server = null;
-  const app = spawn(ELECTRON, [desktop, "--hidden"], { env, stdio: "ignore" });
+  const app = spawn(ELECTRON, [desktop, "--hidden"], { windowsHide: true, env, stdio: "ignore" });
   try {
     await waitFor(() => count("load", "data:") >= 1, "страница ошибки");
     assert.match(events().find((e) => e.event === "error").message, new RegExp(`${port}`), "в ошибке — порт и что не так");
     await new Promise((r) => foreign.close(r));
     server = await startServer({ env, port, secret, startSupervisor: async () => {} });
     // Ярлык «Liver» ещё раз: вторая копия не запускается, первая входит заново.
-    const second = spawn(ELECTRON, [desktop], { env, stdio: "ignore" });
+    const second = spawn(ELECTRON, [desktop], { windowsHide: true, env, stdio: "ignore" });
     await new Promise((r) => second.once("exit", r));
     await waitFor(() => count("login") >= 1 && count("load", panelUrl) >= 1, "вход после второго запуска");
     // Сервер перезапущен (обновление, сбой): прежней сессии он не знает, страница получает 401.

@@ -19,7 +19,7 @@ import "../console-core/platform/exec-search.mjs"; // не искать прог
 export const MIN_NODE = 22;
 const BRIDGE_DIR = fileURLToPath(new URL("../codex-bridge/", import.meta.url));
 const exec = promisify(execFile);
-const runProgram = async (program, args, options = {}) => (await exec(program, args, { encoding: "utf8", timeout: 30_000, ...options })).stdout.trim();
+const runProgram = async (program, args, options = {}) => (await exec(program, args, { windowsHide: true, encoding: "utf8", timeout: 30_000, ...options })).stdout.trim();
 
 /**
  * Что с машиной: [{ level: "ok" | "warn" | "error", text }]. Ошибка — без этого панель не

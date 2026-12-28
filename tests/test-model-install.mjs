@@ -112,7 +112,7 @@ async function world() {
     writeFileSync(join(src, "LICENSE"), "MIT");
     if (process.platform !== "win32") symlinkSync("libggml.so.1.3.0", join(src, "libggml.so.1"));
     const file = join(root, `${backend}.tar.gz`);
-    execFileSync(tarBin, ["-czf", file, "-C", join(root, `src-${backend}`), "llama-b13368"]);
+    execFileSync(tarBin, ["-czf", file, "-C", join(root, `src-${backend}`), "llama-b13368"], { windowsHide: true });
     return readFileSync(file);
   };
   const vulkan = archive("vulkan");
@@ -123,7 +123,7 @@ async function world() {
   mkdirSync(rtSrc, { recursive: true });
   writeFileSync(join(rtSrc, "libcudart.so.13"), "fake cudart");
   writeFileSync(join(rtSrc, "libcublas.so.13"), "fake cublas");
-  execFileSync(tarBin, ["-czf", join(root, "cudart.tar.gz"), "-C", join(root, "src-cudart"), "cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64"]);
+  execFileSync(tarBin, ["-czf", join(root, "cudart.tar.gz"), "-C", join(root, "src-cudart"), "cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64"], { windowsHide: true });
   const cudart = readFileSync(join(root, "cudart.tar.gz"));
   const big = Buffer.alloc(300_000);
   for (let i = 0; i < big.length; i++) big[i] = (i * 7) % 251;

@@ -142,12 +142,12 @@ export async function runApp({ env = process.env, log = console.log, repo = REPO
     if (changed.length) { saveConfig(next, configPath(env)); log(`проекты на новом месте: ${changed.join(", ")}`); }
   });
   step(log, failures, "разговоры Claude Code", () => { for (const dest of copyClaudeTranscripts({ env, from: repo, to: target, log })) log(`разговоры: ${dest}`); });
-  step(log, failures, "git worktree repair", () => execFileSync("git", ["worktree", "repair"], { cwd: target, stdio: "ignore" }));
+  step(log, failures, "git worktree repair", () => execFileSync("git", ["worktree", "repair"], { windowsHide: true, cwd: target, stdio: "ignore" }));
   if (process.platform === "win32") {
     step(log, failures, "ярлыки", () => {
       // Ярлык автозапуска install.ps1 пишет только с -Autostart: был — обновить и его.
       const startup = join(env.APPDATA || join(homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk");
-      execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(target, "install", "install.ps1"), ...(existsSync(startup) ? ["-Autostart"] : [])], { stdio: "ignore", env: windowsPowerShellEnv() });
+      execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(target, "install", "install.ps1"), ...(existsSync(startup) ? ["-Autostart"] : [])], { windowsHide: true, stdio: "ignore", env: windowsPowerShellEnv() });
       log("ярлыки обновлены");
     });
   }

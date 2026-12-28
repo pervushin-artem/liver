@@ -28,7 +28,7 @@ const check = (name, condition, details = "") => {
 
 class McpClient {
   constructor(env) {
-    this.child = spawn(process.execPath, [server], {
+    this.child = spawn(process.execPath, [server], { windowsHide: true,
       env: { ...process.env, ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });

@@ -132,7 +132,7 @@ console.log(JSON.stringify(out))
 `;
   const file = join(stateDir, "h.ts");
   writeFileSync(file, harness);
-  const r = spawnSync(bun, ["run", file], { encoding: "utf8", timeout: 60_000, env: { ...process.env, AGENT_CONSOLE_SEEN_GROUPS_MODULE: "", ...moduleEnv } });
+  const r = spawnSync(bun, ["run", file], { windowsHide: true, encoding: "utf8", timeout: 60_000, env: { ...process.env, AGENT_CONSOLE_SEEN_GROUPS_MODULE: "", ...moduleEnv } });
   assert.equal(r.status, 0, r.stderr);
   return { actions: JSON.parse(r.stdout.trim().split("\n").at(-1)), stderr: r.stderr };
 }

@@ -55,7 +55,7 @@ test("системные программы на этой машине есть 
 
 test("настоящий запуск: подложенная программа не запускается, без защиты — запускается", { skip: windowsOnly, timeout: 120_000 }, () => {
   const whoami = windowsProgram("whoami.exe");
-  const who = execFileSync(whoami, { encoding: "utf8" }).trim().toLowerCase();
+  const who = execFileSync(whoami, { windowsHide: true, encoding: "utf8" }).trim().toLowerCase();
   const root = mkdtempSync(join(tmpdir(), "exec-search-"));
   try {
     for (const dir of ["project", "clean"]) mkdirSync(join(root, dir));

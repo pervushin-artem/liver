@@ -139,7 +139,7 @@ test("перенос папки: только при остановленных 
 test("команда registry: show без кода, project и agent — только с кодом", () => {
   const w = world({ t0: Date.now() });
   try {
-    const run = (extra, ...args) => spawnSync(process.execPath, [CLI, ...args], { env: { ...process.env, AGENT_CONSOLE_AGENT_ID: "", ...w.env, ...extra }, encoding: "utf8" });
+    const run = (extra, ...args) => spawnSync(process.execPath, [CLI, ...args], { windowsHide: true, env: { ...process.env, AGENT_CONSOLE_AGENT_ID: "", ...w.env, ...extra }, encoding: "utf8" });
     const shown = run({ AGENT_CONSOLE_AGENT_ID: "a-bot" }, "registry", "show", "a");
     assert.equal(shown.status, 0, shown.stderr);
     assert.match(shown.stdout, /a-bot/);

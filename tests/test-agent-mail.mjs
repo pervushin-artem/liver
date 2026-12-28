@@ -144,7 +144,7 @@ test("спящий получатель Codex: панель его будит, �
 test("команда агента: agents — коллеги проекта, send — отправка; флаги с путём по-прежнему закрыты", () => {
   const { env, done } = sandbox();
   try {
-    const run = (...args) => spawnSync(process.execPath, [CLI, "--home", env.AGENT_CONSOLE_HOME, ...args], { env: { ...env, AGENT_CONSOLE_AGENT_ID: "buyer" }, encoding: "utf8" });
+    const run = (...args) => spawnSync(process.execPath, [CLI, "--home", env.AGENT_CONSOLE_HOME, ...args], { windowsHide: true, env: { ...env, AGENT_CONSOLE_AGENT_ID: "buyer" }, encoding: "utf8" });
     const list = run("agents");
     assert.equal(list.status, 0, list.stderr);
     assert.match(list.stdout, /cook  «Повар» — меню/);

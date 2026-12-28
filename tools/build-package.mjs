@@ -34,7 +34,7 @@ const win = process.platform === "win32";
 const TARGET = `${process.platform}-${process.arch}`;
 const parts = JSON.parse(readFileSync(join(REPO, "tools", "package-parts.json"), "utf8"));
 const version = readFileSync(join(REPO, "VERSION"), "utf8").trim();
-const run = (program, args, options = {}) => execFileSync(program, args, { stdio: "inherit", ...options });
+const run = (program, args, options = {}) => execFileSync(program, args, { windowsHide: true, stdio: "inherit", ...options });
 const tar = win ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"; // bsdtar Windows понимает и zip
 
 async function part(name) {
@@ -91,7 +91,7 @@ async function buildPayload() {
   rmSync(DIST, { recursive: true, force: true });
   mkdirSync(APP, { recursive: true });
   const git = (...args) => run("git", args, { cwd: APP });
-  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).trim();
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { windowsHide: true, cwd: REPO, encoding: "utf8" }).trim();
   git("init", "--quiet", "-b", "main");
   git("config", "core.autocrlf", "false");
   git("fetch", "--quiet", "--tags", pathToFileURL(REPO).href, sha);
@@ -114,7 +114,7 @@ async function buildPayload() {
   if (win) run(node, [join(APP, "console-host", "runtime.mjs"), "install"], { cwd: APP, env });
   // Скрытое Inno Setup по маске «*» не берёт, а без .git программа не обновится.
   if (win) run("attrib.exe", ["-h", join(APP, ".git")]);
-  const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: APP, encoding: "utf8" });
+  const dirty = execFileSync("git", ["status", "--porcelain"], { windowsHide: true, cwd: APP, encoding: "utf8" });
   if (dirty) throw new Error(`собранная программа отличается от коммита, и обновиться она не сможет:\n${dirty}`);
 }
 

@@ -67,7 +67,7 @@ try {
     $status = Join-Path (Get-ConsoleHolderDir 'claude' 'dev-1') 'holder.json'
     $fake = { param($body) $file = Join-Path $root ('fake-' + [guid]::NewGuid().ToString('N') + '.mjs'); [IO.File]::WriteAllText($file, $body); $file }
     $consoleHostStart = & $fake 'process.exit(3);'
-    Assert-Equal 'нет библиотек (3) — точно не запущен, откроется вкладка' (Start-ConsoleHolder $claudeTab) 'failed'
+    Assert-Equal 'нет библиотек (3) — точно не запущен' (Start-ConsoleHolder $claudeTab) 'failed'
     $consoleHostStart = & $fake 'process.exit(2);'
     Assert-Equal 'неверные аргументы (2) — тоже' (Start-ConsoleHolder $claudeTab) 'failed'
     $consoleHostStart = & $fake 'process.exit(5);'
@@ -89,6 +89,28 @@ try {
     $consoleHostStart = $realHostStart
     Assert-Equal 'чужая вкладка — не в держатель' (Start-ConsoleHolder (& $tab 'C:\x.ps1' @('-AgentId', 'a'))) 'failed'
 
+    Write-Host 'Держатель не поднялся — окно на экране владельца само не открывается:' -ForegroundColor Cyan
+    # Настоящий Start-AgentTabs; запуски окон подменены записью, держатель — «точно не запущен».
+    $tabsFn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-AgentTabs' }, $true)
+    $windowsOpened = & {
+        $opened = New-Object Collections.Generic.List[string]
+        . ([scriptblock]::Create($tabsFn.Extent.Text))
+        function Clear-ChannelPluginAuthVeto { [pscustomobject]@{ Status = 'none' } }
+        function Start-ConsoleHolder($Tab) { 'failed' }
+        function Start-ScrubbedProcess { $opened.Add('process'); $null }
+        function Start-ScrubbedConsoleProcess { $opened.Add('console') }
+        $counts = @()
+        foreach ($mode in @('liver', 'terminal')) {
+            $opened.Clear()
+            Set-Content -LiteralPath $settings -Value ('{"consoles":"' + $mode + '"}') -Encoding UTF8
+            Start-AgentTabs @($claudeTab) 6>$null | Out-Null
+            $counts += $opened.Count
+        }
+        , $counts
+    }
+    Assert-Equal 'режим «В окне Liver»: ни вкладки, ни окна' $windowsOpened[0] 0
+    Assert-Equal 'негатив-контроль: режим вкладок открывает окно' ($windowsOpened[1] -gt 0) $true
+
     Write-Host 'Аргументы с пробелом и косой чертой в конце доходят как есть:' -ForegroundColor Cyan
     $values = @('C:\x y\', 'a"b', 'C:\p q\\"r', 'простой')
     $line = (@($values | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' ')
@@ -98,6 +120,7 @@ try {
     $info.FileName = (Get-Command node.exe).Source
     $info.Arguments = ('"{0}" {1}' -f $echo, $line)
     $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $p = [Diagnostics.Process]::Start($info)

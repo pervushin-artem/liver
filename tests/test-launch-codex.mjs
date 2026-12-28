@@ -153,7 +153,7 @@ test("владелец замка убит SIGKILL — замок свободе
   const module = new URL("../console-core/agent-lease.mjs", import.meta.url).href;
   const child = spawn(process.execPath, ["--input-type=module", "-e",
     `const { acquireAgentLease } = await import(${JSON.stringify(module)}); await acquireAgentLease(...process.argv.slice(1, 3), { runDir: process.argv[3] }); console.log("held"); setInterval(() => {}, 1000)`,
-    agentDir, TOKEN, runDir], { stdio: ["ignore", "pipe", "inherit"] });
+    agentDir, TOKEN, runDir], { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
   const exited = new Promise((done) => child.once("exit", done));
   await new Promise((done, fail) => { child.stdout.once("data", done); child.once("exit", () => fail(new Error("замок не взят"))); });
   await assert.rejects(acquireAgentLease(agentDir, TOKEN, { runDir }), AgentAlreadyRunningError);
@@ -164,7 +164,7 @@ test("владелец замка убит SIGKILL — замок свободе
 
 test("токен, поставленный внутри процесса, не виден в /proc/<pid>/environ", { skip: process.platform !== "linux" && "только Linux" }, async () => {
   const read = async (env, code) => {
-    const child = spawn(process.execPath, ["-e", `${code}; console.log("ready"); setInterval(() => {}, 1000)`], { env: { PATH: process.env.PATH, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+    const child = spawn(process.execPath, ["-e", `${code}; console.log("ready"); setInterval(() => {}, 1000)`], { windowsHide: true, env: { PATH: process.env.PATH, ...env }, stdio: ["ignore", "pipe", "inherit"] });
     const exited = new Promise((done) => child.once("exit", done));
     await new Promise((done) => child.stdout.once("data", done));
     try { return readFileSync(`/proc/${child.pid}/environ`, "utf8"); } finally { child.kill("SIGKILL"); await exited; }

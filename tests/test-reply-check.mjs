@@ -35,8 +35,8 @@ test("второй раз не напоминает; нет транскрипт
     const transcript = join(dir, "t.jsonl");
     writeFileSync(transcript, lines.join("\n") + "\n");
     const script = new URL("../console-core/reply-check.mjs", import.meta.url);
-    const out = execFileSync(process.execPath, [script.pathname.replace(/^\/([A-Za-z]:)/, "$1"), "--home", dir], { input: JSON.stringify({ transcript_path: transcript }), encoding: "utf8" });
+    const out = execFileSync(process.execPath, [script.pathname.replace(/^\/([A-Za-z]:)/, "$1"), "--home", dir], { windowsHide: true, input: JSON.stringify({ transcript_path: transcript }), encoding: "utf8" });
     assert.deepEqual(JSON.parse(out), { decision: "block", reason: REMINDER });
-    assert.equal(execFileSync(process.execPath, [script.pathname.replace(/^\/([A-Za-z]:)/, "$1")], { input: "не json", encoding: "utf8" }), "");
+    assert.equal(execFileSync(process.execPath, [script.pathname.replace(/^\/([A-Za-z]:)/, "$1")], { windowsHide: true, input: "не json", encoding: "utf8" }), "");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

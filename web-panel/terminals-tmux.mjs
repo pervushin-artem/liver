@@ -23,7 +23,7 @@ export const SEND_BATCH = 1000;   // байт на одну команду send-
 const SESSION = /^agent-([a-z0-9][a-z0-9-]{0,63})$/;
 const CODEX_SESSION = /^codex-([a-z0-9][a-z0-9-]{0,63})$/;
 
-const defaultTmux = async (args) => (await run("tmux", ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, ...args], { encoding: "utf8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 })).stdout;
+const defaultTmux = async (args) => (await run("tmux", ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, ...args], { windowsHide: true, encoding: "utf8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 })).stdout;
 
 /** id вкладки ↔ сессия tmux: claude-<id> ↔ agent-<id>, codex-<id> ↔ codex-<id> (журнал моста); вход в Claude — login-claude. */
 const sessionOf = (id) => (String(id) === CLAUDE_LOGIN_SESSION ? CLAUDE_LOGIN_SESSION

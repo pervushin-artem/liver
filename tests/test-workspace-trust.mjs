@@ -122,10 +122,10 @@ test("путь не из реестра не доверяется: только 
     }
     assert.equal(ensureProjectTrusted({ projectId: "ghost", env: s.env }).state, "refused");
     // CLI пути не принимает: и ключа --dir, и позиционного пути у него нет.
-    const out = execFileSync(process.execPath, [CLI, "ensure", "--agent", s.work, "--json"], { env: { ...process.env, ...s.env }, encoding: "utf8" });
+    const out = execFileSync(process.execPath, [CLI, "ensure", "--agent", s.work, "--json"], { windowsHide: true, env: { ...process.env, ...s.env }, encoding: "utf8" });
     assert.equal(JSON.parse(out).state, "refused");
     let usage = 0;
-    try { execFileSync(process.execPath, [CLI, "ensure", "--dir", s.work], { env: { ...process.env, ...s.env }, stdio: "pipe" }); }
+    try { execFileSync(process.execPath, [CLI, "ensure", "--dir", s.work], { windowsHide: true, env: { ...process.env, ...s.env }, stdio: "pipe" }); }
     catch (error) { usage = error.status; }
     assert.equal(usage, 2, "--dir — не ключ CLI");
     assert.equal(readFileSync(s.file, "utf8"), text, "файл не тронут");
@@ -253,7 +253,7 @@ test("dry-run ничего не пишет; CLI check и ensure отвечают
     const text = readFileSync(s.file, "utf8");
     assert.equal(ensureProjectTrusted({ agentId: "alpha-dev", env: s.env, dryRun: true }).state, "would-trust");
     assert.equal(readFileSync(s.file, "utf8"), text);
-    const run = (...args) => execFileSync(process.execPath, [CLI, ...args], { env: { ...process.env, ...s.env }, encoding: "utf8" });
+    const run = (...args) => execFileSync(process.execPath, [CLI, ...args], { windowsHide: true, env: { ...process.env, ...s.env }, encoding: "utf8" });
     assert.equal(run("check", "--agent", "alpha-dev").trim(), "false");
     const out = run("ensure", "--agent", "alpha-dev", "--json");
     assert.match(out, /^[\x00-\x7f]*$/, "вывод только ASCII");

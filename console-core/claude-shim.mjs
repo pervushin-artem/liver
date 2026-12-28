@@ -53,7 +53,7 @@ export function runShim(file, {
     try { writeFileAtomic(spec.exitFile, JSON.stringify({ code, signal: signal ?? null, at: new Date().toISOString() })); } catch { /* лаунчер увидит конец по сессии */ }
     exit(code ?? 1);
   };
-  const child = spawnChild(spec.argv[0], spec.argv.slice(1), { cwd: spec.cwd, env: shimEnv(spec.env, paneEnv), stdio: ["inherit", "inherit", err] });
+  const child = spawnChild(spec.argv[0], spec.argv.slice(1), { windowsHide: true, cwd: spec.cwd, env: shimEnv(spec.env, paneEnv), stdio: ["inherit", "inherit", err] });
   // tmux — свой сервер, вне группы процессов лаунчера: убили лаунчер (SIGKILL службы, нехватка
   // памяти) — claude остался бы отвечать в Telegram, а панель показывала бы агента закрытым.
   if (spec.launcherPid) {

@@ -214,7 +214,7 @@ app.whenReady().then(() => {
     const { response } = await dialog.showMessageBox({ type: "warning", buttons: [t("desktop.uninstall.confirm"), t("desktop.uninstall.cancel")], defaultId: 1, cancelId: 1,
       message: t("desktop.uninstall.title"), detail: t("desktop.uninstall.detail") });
     if (response !== 0) return;
-    spawn(removal[0], removal[1], { detached: true, stdio: "ignore" }).unref();
+    spawn(removal[0], removal[1], { windowsHide: true, detached: true, stdio: "ignore" }).unref();
     quitting = true;
     app.quit();
   }) });

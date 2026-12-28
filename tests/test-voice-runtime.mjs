@@ -39,7 +39,7 @@ function world() {
   writeFileSync(join(src, `whisper-cli${exe}`), "fake engine");
   writeFileSync(join(src, "LICENSE-whisper.cpp.txt"), "MIT");
   const archive = join(root, "engine.tar.gz");
-  execFileSync(tarBin, ["-czf", archive, "-C", join(root, "src"), "whisper-1.9.6"]);
+  execFileSync(tarBin, ["-czf", archive, "-C", join(root, "src"), "whisper-1.9.6"], { windowsHide: true });
   const engine = readFileSync(archive);
   const model = Buffer.from("fake model ".repeat(1000));
   const parts = {

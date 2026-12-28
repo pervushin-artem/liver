@@ -111,12 +111,12 @@ test("каталог секретов — только текущему поль
   const { env, cleanup } = sandbox();
   try {
     enroll(env);
-    const out = execFileSync(systemTool("icacls.exe"), [join(env.AGENT_CONSOLE_HOME, "security")], { encoding: "utf8" });
-    const sid = /"(S-1-[0-9-]+)"/.exec(execFileSync(systemTool("whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }))[1];
+    const out = execFileSync(systemTool("icacls.exe"), [join(env.AGENT_CONSOLE_HOME, "security")], { windowsHide: true, encoding: "utf8" });
+    const sid = /"(S-1-[0-9-]+)"/.exec(execFileSync(systemTool("whoami.exe"), ["/user", "/fo", "csv", "/nh"], { windowsHide: true, encoding: "utf8" }))[1];
     const entries = out.split(/\r?\n/).filter((l) => /:\(/.test(l));
     assert.equal(entries.length, 1, `одна запись доступа, а не ${entries.length}`);
     assert.ok(!/\(I\)/.test(out), "наследованных записей нет");
-    const user = execFileSync(systemTool("whoami.exe"), { encoding: "utf8" }).trim().toLowerCase();
+    const user = execFileSync(systemTool("whoami.exe"), { windowsHide: true, encoding: "utf8" }).trim().toLowerCase();
     assert.ok(entries[0].toLowerCase().includes(user) || entries[0].includes(sid), "единственная запись — текущий пользователь");
   } finally { cleanup(); }
 });
@@ -130,21 +130,21 @@ test("ограничение каталога снимает и уже стоя�
   try {
     const dir = join(root, "secrets");
     mkdirSync(dir);
-    execFileSync(systemTool("icacls.exe"), [dir, "/inheritance:d", "/grant", "*S-1-5-32-545:(OI)(CI)R", "/grant", "*S-1-1-0:(OI)(CI)M"], { stdio: "pipe" });
-    const before = execFileSync(systemTool("icacls.exe"), [dir], { encoding: "utf8" }).split(/\r?\n/).filter((l) => /:\(/.test(l));
+    execFileSync(systemTool("icacls.exe"), [dir, "/inheritance:d", "/grant", "*S-1-5-32-545:(OI)(CI)R", "/grant", "*S-1-1-0:(OI)(CI)M"], { windowsHide: true, stdio: "pipe" });
+    const before = execFileSync(systemTool("icacls.exe"), [dir], { windowsHide: true, encoding: "utf8" }).split(/\r?\n/).filter((l) => /:\(/.test(l));
     assert.ok(before.length >= 3, "до ограничения на каталоге есть явные записи других учётных записей");
     restrictToCurrentUser(dir);
     restrictToCurrentUser(dir);   // повторно — тот же результат
-    const out = execFileSync(systemTool("icacls.exe"), [dir], { encoding: "utf8" });
+    const out = execFileSync(systemTool("icacls.exe"), [dir], { windowsHide: true, encoding: "utf8" });
     const entries = out.split(/\r?\n/).filter((l) => /:\(/.test(l));
     assert.equal(entries.length, 1, `одна запись доступа, а не ${entries.length}`);
     assert.ok(!/\(I\)/.test(out), "наследованных записей нет");
-    const user = execFileSync(systemTool("whoami.exe"), { encoding: "utf8" }).trim().toLowerCase();
+    const user = execFileSync(systemTool("whoami.exe"), { windowsHide: true, encoding: "utf8" }).trim().toLowerCase();
     assert.ok(entries[0].toLowerCase().includes(user), "единственная запись — текущий пользователь");
     assert.match(entries[0], /\(OI\)\(CI\)\(F\)/, "полный доступ, наследуется файлами и подкаталогами");
     // Файл, созданный после ограничения, наследует ровно эту одну запись.
     writeFileSync(join(dir, "secret.txt"), "x");
-    const file = execFileSync(systemTool("icacls.exe"), [join(dir, "secret.txt")], { encoding: "utf8" }).split(/\r?\n/).filter((l) => /:\(/.test(l));
+    const file = execFileSync(systemTool("icacls.exe"), [join(dir, "secret.txt")], { windowsHide: true, encoding: "utf8" }).split(/\r?\n/).filter((l) => /:\(/.test(l));
     assert.equal(file.length, 1, `у файла одна запись, а не ${file.length}`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -460,7 +460,7 @@ test("guard-cli enforce: JSON только ASCII (его читает PowerShell
   try {
     enroll(env);
     writeAccess(env, "a", { dmPolicy: "allowlist", allowFrom: [STRANGER], groups: {} });
-    const run = spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), "enforce", "--kind", "claude", "--id", "a", "--json"], {
+    const run = spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), "enforce", "--kind", "claude", "--id", "a", "--json"], { windowsHide: true,
       env: { ...process.env, ...env }, encoding: "utf8",
     });
     assert.equal(run.status, 3);
@@ -469,7 +469,7 @@ test("guard-cli enforce: JSON только ASCII (его читает PowerShell
     assert.equal(decision.start, false);
     assert.match(decision.message, /не одобрен/);
 
-    const status = spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), "status", "--json"], { env: { ...process.env, ...env }, encoding: "utf8" });
+    const status = spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), "status", "--json"], { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" });
     assert.equal(status.status, 0);
     assert.ok(!status.stdout.includes(readFileSync(join(env.AGENT_CONSOLE_HOME, "security", "totp.json"), "utf8").match(/"secret": "([A-Z2-7]+)"/)[1]), "секрет в статус не попадает");
   } finally { cleanup(); }
@@ -577,7 +577,7 @@ test("следы прежней 2FA: включить заново поверх 
       for (const name of Object.keys(saved)) if (name !== keep) rmSync(join(security, name));
       assert.equal(isEnrolled(env), false, keep);
       assert.throws(() => beginEnrollment(env, { now: T0 }), /часть её файлов осталась/, `остался только ${keep}`);
-      const cli = spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), "enroll", "--confirm", "000000"], { env: { ...process.env, ...env }, encoding: "utf8" });
+      const cli = spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), "enroll", "--confirm", "000000"], { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" });
       assert.notEqual(cli.status, 0, `guard-cli: остался только ${keep}`);
       assert.match(`${cli.stdout}${cli.stderr}`, /some of its files remain/, "язык не выбран — английский");
       assert.equal(existsSync(join(security, "totp.json")) && keep !== "totp.json", false, "новый секрет не записан");
@@ -663,7 +663,7 @@ test("guard-cli grant: неверный код откатывает измене
     writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({ version: 1, projects: [{ id: "p", workDir: env.AGENT_CONSOLE_HOME }], agents: [{ id: "a", engine: "claude", project: "p" }] }));
     writeAccess(env, "a", { dmPolicy: "allowlist", allowFrom: [], groups: {} });
     snapshotAll({ env, code: totp(key, now / 1000), now });
-    const cli = (...args) => spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
+    const cli = (...args) => spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), ...args], { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" });
 
     const bad = cli("grant", "a", "--user", STRANGER, "--code", "000000");
     assert.notEqual(bad.status, 0);
@@ -689,7 +689,7 @@ test("guard-cli grant: несколько изменений у нескольк
     const start = { dmPolicy: "allowlist", allowFrom: [OWNER, STRANGER], groups: { "-100": { requireMention: true, allowFrom: [OWNER, STRANGER] } } };
     for (const id of ["a", "b"]) writeAccess(env, id, start);
     snapshotAll({ env, code: totp(key, now / 1000), now });
-    const cli = (...args) => spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
+    const cli = (...args) => spawnSync(process.execPath, [join(ROOT, "console-core", "guard-cli.mjs"), ...args], { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" });
     const files = () => ["a", "b"].map((id) => readFileSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, id, "access.json"), "utf8"));
     const before = files();
 
@@ -754,7 +754,7 @@ test("guard-cli и model-cli: вывод на языке панели, enforce �
   try {
     writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({ version: 1, projects: [{ id: "p", workDir: env.AGENT_CONSOLE_HOME }], agents: [{ id: "a", engine: "claude", project: "p" }] }));
     writeAccess(env, "a", { dmPolicy: "allowlist", allowFrom: [STRANGER], groups: {} });
-    const run = (script, ...args) => spawnSync(process.execPath, [join(ROOT, "console-core", script), ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
+    const run = (script, ...args) => spawnSync(process.execPath, [join(ROOT, "console-core", script), ...args], { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" });
     const guard = (...args) => run("guard-cli.mjs", ...args);
 
     // Язык не выбран — английский.
@@ -1080,7 +1080,7 @@ test("окружение машины не участвует: ни в тест�
   assert.deepEqual(Object.keys(process.env).filter((name) => AGENT_ENV.test(name)), []);
   const { env, cleanup } = sandbox();
   try {
-    const child = spawnSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify(Object.keys(process.env)))"], { env: { ...process.env, ...env }, encoding: "utf8" });
+    const child = spawnSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify(Object.keys(process.env)))"], { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" });
     const leaked = JSON.parse(child.stdout).filter((name) => AGENT_ENV.test(name) && !(name in env));
     assert.deepEqual(leaked, [], "дочерний процесс получает только окружение песочницы");
   } finally { cleanup(); }

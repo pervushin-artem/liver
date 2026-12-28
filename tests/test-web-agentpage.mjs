@@ -116,7 +116,7 @@ async function inApp(routes, { lang, afterRoute, width, height, shotDir = "", en
     const capture = SHOTS && shotDir ? join(SHOTS, shotDir, `${TAG}-page-{i}.png`) : undefined;
     if (capture) mkdirSync(dirname(capture), { recursive: true });
     writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, width, height }));
-    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { timeout: 280_000 });
+    await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 280_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
     assert.deepEqual(pages.map((p) => p.route), routes, "открылись все страницы");
     return pages;

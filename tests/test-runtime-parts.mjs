@@ -24,7 +24,7 @@ function world() {
   for (const name of ["ffmpeg", "ffprobe", "ffplay"]) writeFileSync(join(src, `${name}${exe}`), `fake ${name}`);
   writeFileSync(join(root, "src", "ffmpeg-n9.1-test", "LICENSE.txt"), "LGPL text");
   const archive = join(root, "ff.tar.gz");
-  execFileSync(tarBin, ["-czf", archive, "-C", join(root, "src"), "ffmpeg-n9.1-test"]);
+  execFileSync(tarBin, ["-czf", archive, "-C", join(root, "src"), "ffmpeg-n9.1-test"], { windowsHide: true });
   const body = readFileSync(archive);
   const target = `${process.platform}-${process.arch}`;
   const parts = { ffmpeg: { base: "https://example.test/", [target]: ["ff.tar.gz", sha(body)] } };

@@ -48,7 +48,7 @@ const WINDOWS = process.platform === "win32";
 function decryptLikeLauncher(stateDir, env = process.env) {
   if (!WINDOWS) return readCodexToken(stateDir, { env });
   const script = "$s = (Get-Content -LiteralPath $env:TOKEN_FILE -Raw).Trim() | ConvertTo-SecureString; $p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($p))";
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env: windowsPowerShellEnv({ ...process.env, TOKEN_FILE: join(stateDir, "token.dpapi") }) });
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, encoding: "utf8", env: windowsPowerShellEnv({ ...process.env, TOKEN_FILE: join(stateDir, "token.dpapi") }) });
   return r.stdout;
 }
 
@@ -171,7 +171,7 @@ test("токен на Linux и macOS: только свой закрытый ф�
     chmodSync(file, 0o700);
     refused();
     rmSync(file, { recursive: true });
-    assert.equal(spawnSync("mkfifo", ["-m", "600", file]).status, 0);
+    assert.equal(spawnSync("mkfifo", ["-m", "600", file], { windowsHide: true }).status, 0);
     refused();
     for (const name of ["a b", "-x", "a.token"]) assert.throws(() => codexTokenPath(join(s.root, "codex", name), options), /недопустимое имя/);
   } finally { s.done(); }
@@ -196,7 +196,7 @@ test("токен Codex шифруется и под PSModulePath от PowerShell
     const PSModulePath = pwsh7ModulePath(s.root);
     const poisoned = { ...process.env, PSModulePath };
     // Сначала — что окружение действительно воспроизводит сбой раннера.
-    const probe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; ConvertTo-SecureString 'x' -AsPlainText -Force | Out-Null"], { encoding: "utf8", env: poisoned });
+    const probe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; ConvertTo-SecureString 'x' -AsPlainText -Force | Out-Null"], { windowsHide: true, encoding: "utf8", env: poisoned });
     // Сбой зависит от сборки Windows: где он не воспроизводится, проверять нечего — пропуск
     // с причиной, а не ложный отказ. На раннере CI он воспроизводится.
     if (probe.status === 0) { t.skip("здесь Windows PowerShell 5.1 загружает модуль и при таком PSModulePath — сбой не воспроизводится"); return; }
@@ -324,12 +324,12 @@ test("перенос: CLI с --dry-run ничего не пишет", () => {
     writeFileSync(join(s.root, "codex", "a1", "r.md"), "роль");
     const before = readFileSync(s.path, "utf8");
     const cli = join(import.meta.dirname, "..", "install", "import-codex-agents.mjs");
-    const dry = spawnSync(process.execPath, [cli, "--dry-run", "--home", s.env.AGENT_CONSOLE_HOME, "--codex-channels", join(s.root, "codex")], { encoding: "utf8" });
+    const dry = spawnSync(process.execPath, [cli, "--dry-run", "--home", s.env.AGENT_CONSOLE_HOME, "--codex-channels", join(s.root, "codex")], { windowsHide: true, encoding: "utf8" });
     assert.equal(dry.status, 0, dry.stderr);
     assert.match(dry.stdout, /\+ a1 → проект alpha/);
     assert.match(dry.stdout, /ничего не записано/);
     assert.equal(readFileSync(s.path, "utf8"), before);
-    const real = spawnSync(process.execPath, [cli, "--home", s.env.AGENT_CONSOLE_HOME, "--codex-channels", join(s.root, "codex")], { encoding: "utf8" });
+    const real = spawnSync(process.execPath, [cli, "--home", s.env.AGENT_CONSOLE_HOME, "--codex-channels", join(s.root, "codex")], { windowsHide: true, encoding: "utf8" });
     assert.equal(real.status, 0, real.stderr);
     assert.equal(loadConfig(s.path).agents[0].id, "a1");
   } finally { s.done(); }

@@ -62,7 +62,7 @@ export async function peerIsSameUser({ clientPort, serverPort, platform = proces
   }
   if (platform === "darwin") {
     try {
-      const { stdout } = await run("/usr/sbin/lsof", ["-nP", "-a", "-u", String(uid), `-iTCP:${clientPort}`, "-sTCP:ESTABLISHED", "-Fn"], { timeout: 5000 });
+      const { stdout } = await run("/usr/sbin/lsof", ["-nP", "-a", "-u", String(uid), `-iTCP:${clientPort}`, "-sTCP:ESTABLISHED", "-Fn"], { windowsHide: true, timeout: 5000 });
       return listedByLsof(stdout, { clientPort, serverPort });
     } catch { return false; } // код 1 — таких подключений нет
   }

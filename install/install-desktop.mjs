@@ -68,7 +68,7 @@ function listProcesses(platform) {
       "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='electron.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }"], { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() });
     return out.split(/\r?\n/).filter(Boolean).map((line) => { const [pid, command = ""] = line.split("\t"); return { pid: Number(pid), command }; });
   }
-  const out = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
+  const out = execFileSync("ps", ["-eo", "pid=,args="], { windowsHide: true, encoding: "utf8" });
   return out.split("\n").map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(Boolean).map((m) => ({ pid: Number(m[1]), command: m[2] }));
 }
 
@@ -100,7 +100,7 @@ export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform
 /** Настоящий рабочий стол Windows (его могли перенести, например в OneDrive); иначе undefined — обычное место. */
 export function desktopFolder(platform = process.platform) {
   if (platform !== "win32") return undefined;
-  return execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"], { encoding: "utf8", env: windowsPowerShellEnv() }).trim();
+  return execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"], { windowsHide: true, encoding: "utf8", env: windowsPowerShellEnv() }).trim();
 }
 
 /** macOS: собрать Liver.app и положить значок на рабочий стол. */
@@ -109,7 +109,7 @@ function installBundle(plan) {
   writeFileSync(plan.plist, plan.info);
   writeFileSync(plan.script, plan.content);
   chmodSync(plan.script, 0o755);
-  try { execFileSync("/usr/bin/sips", ["-s", "format", "icns", plan.iconSource, "--out", plan.icon], { stdio: "ignore" }); } catch { /* будет обычный значок */ }
+  try { execFileSync("/usr/bin/sips", ["-s", "format", "icns", plan.iconSource, "--out", plan.icon], { windowsHide: true, stdio: "ignore" }); } catch { /* будет обычный значок */ }
   try {
     // Прежний значок этой же панели, открывавший терминал.
     if (existsSync(plan.old) && readFileSync(plan.old, "utf8").includes("# Liver: agent panel")) rmSync(plan.old);
@@ -149,16 +149,16 @@ export function install({ repo = REPO, platform = process.platform, log = consol
   if (!existsSync(RUNTIME_DIR) || !existsSync(electronBinary(appDir, platform))) {
     const npm = platform === "win32" ? "npm.cmd" : "npm";
     log(t("install.desktop.electron"));
-    execFileSync(npm, ["install", "--no-audit", "--no-fund"], { cwd: appDir, stdio: "inherit", shell: platform === "win32" });
+    execFileSync(npm, ["install", "--no-audit", "--no-fund"], { windowsHide: true, cwd: appDir, stdio: "inherit", shell: platform === "win32" });
   }
   // Бывает, что npm не скачивает сам Electron (скрипты установки отключены) — докачать.
-  if (!existsSync(electronBinary(appDir, platform))) execFileSync(process.execPath, [join(appDir, "node_modules", "electron", "install.js")], { stdio: "inherit" });
+  if (!existsSync(electronBinary(appDir, platform))) execFileSync(process.execPath, [join(appDir, "node_modules", "electron", "install.js")], { windowsHide: true, stdio: "inherit" });
   const desktopDir = desktopFolder(platform);
   const plan = launcherPlan({ repo, platform, ...(desktopDir ? { desktopDir } : {}) });
   if (plan.kind === "shortcut") {
     // Путь с кириллицей — через переменные окружения, а не в тексте команды.
     const script = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L_PATH); $s.TargetPath=$env:L_TARGET; $s.Arguments=$env:L_ARGS; $s.WorkingDirectory=$env:L_DIR; $s.IconLocation=$env:L_ICON; $s.Description=$env:L_DESC; $s.Save()";
-    execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", script], { env: { ...windowsPowerShellEnv(), L_PATH: plan.path, L_TARGET: plan.target, L_ARGS: plan.args, L_DIR: plan.workDir, L_ICON: plan.icon, L_DESC: t("desktop.tray.tooltip") }, stdio: "inherit" });
+    execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", script], { windowsHide: true, env: { ...windowsPowerShellEnv(), L_PATH: plan.path, L_TARGET: plan.target, L_ARGS: plan.args, L_DIR: plan.workDir, L_ICON: plan.icon, L_DESC: t("desktop.tray.tooltip") }, stdio: "inherit" });
   } else if (plan.kind === "bundle") {
     installBundle(plan);
   } else {
@@ -170,7 +170,7 @@ export function install({ repo = REPO, platform = process.platform, log = consol
       writeFileSync(plan.desktopPath, plan.content);
       chmodSync(plan.desktopPath, 0o755);
       // GNOME запускает значок со стола только после «Разрешить запуск»: отмечаем сразу, где это умеют.
-      try { execFileSync("gio", ["set", plan.desktopPath, "metadata::trusted", "true"], { stdio: "ignore" }); } catch { /* не GNOME */ }
+      try { execFileSync("gio", ["set", plan.desktopPath, "metadata::trusted", "true"], { windowsHide: true, stdio: "ignore" }); } catch { /* не GNOME */ }
       log(t("install.desktop.done", { path: plan.desktopPath }));
     }
   }

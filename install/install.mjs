@@ -48,7 +48,7 @@ const psQuoted = (text) => `'${String(text).replaceAll("'", "''")}'`;
 
 const inAnyCase = (path, dir) => `${resolve(path).toLowerCase()}\\`.startsWith(`${resolve(dir).toLowerCase()}\\`);
 const currentSid = (run) => {
-  const sid = String(run(POWERSHELL(), ["-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8", env: windowsPowerShellEnv() })).trim();
+  const sid = String(run(POWERSHELL(), ["-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { windowsHide: true, encoding: "utf8", env: windowsPowerShellEnv() })).trim();
   if (!/^S-1-[\d-]+$/.test(sid)) throw new Error("no SID");
   return sid;
 };
@@ -62,7 +62,7 @@ const grants = (sid) => [sid, "S-1-5-18", "S-1-5-32-544"].map((id) => `*${id}:(O
 export function closeFromOthers(dir, { platform = process.platform, run = execFileSync, home = homedir() } = {}) {
   if (platform !== "win32") { chmodSync(dir, 0o700); return; }
   if (inAnyCase(dir, home)) return;
-  run(ICACLS(), [dir, "/inheritance:r", "/grant:r", ...grants(currentSid(run))], { stdio: "ignore" });
+  run(ICACLS(), [dir, "/inheritance:r", "/grant:r", ...grants(currentSid(run))], { windowsHide: true, stdio: "ignore" });
 }
 
 /**
@@ -73,14 +73,14 @@ export function closeFromOthers(dir, { platform = process.platform, run = execFi
 export function createWithAdmin(dir, { platform = process.platform, run = execFileSync, uid = process.getuid?.(), gid = process.getgid?.() } = {}) {
   if (platform !== "win32") {
     const owned = ["-o", String(uid), "-g", String(gid), "-m", "700"];
-    run("sudo", ["install", "-d", ...owned, dir], { stdio: "inherit" });
+    run("sudo", ["install", "-d", ...owned, dir], { windowsHide: true, stdio: "inherit" });
     return;
   }
   const sid = currentSid(run);
   const quoted = psQuoted(dir);
   const inner = `$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Path ${quoted} | Out-Null; & ${psQuoted(ICACLS())} ${quoted} /inheritance:r /grant:r ${grants(sid).map((g) => `'${g}'`).join(" ")} | Out-Null; exit $LASTEXITCODE`;
   const encoded = Buffer.from(inner, "utf16le").toString("base64");
-  run(POWERSHELL(), ["-NoProfile", "-Command", `$ErrorActionPreference='Stop'; $p = Start-Process -FilePath ${psQuoted(POWERSHELL())} -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; exit $p.ExitCode`], { stdio: ["ignore", "ignore", "ignore"], env: windowsPowerShellEnv() });
+  run(POWERSHELL(), ["-NoProfile", "-Command", `$ErrorActionPreference='Stop'; $p = Start-Process -FilePath ${psQuoted(POWERSHELL())} -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; exit $p.ExitCode`], { windowsHide: true, stdio: ["ignore", "ignore", "ignore"], env: windowsPowerShellEnv() });
 }
 
 /** Папка Liver для выбранного места; человек мог назвать и саму папку Liver. */
@@ -221,7 +221,7 @@ async function main() {
   }
   if (!existsSync(join(app, ".git"))) console.log(t("install.place.no_git"));
   for (const step of installSteps({ app, autostart, packaged: existsSync(RUNTIME_DIR) })) {
-    try { execFileSync(step.program, step.args, { cwd: step.cwd, stdio: "inherit", shell: step.shell === true, env: step.env ?? process.env }); } catch (error) {
+    try { execFileSync(step.program, step.args, { windowsHide: true, cwd: step.cwd, stdio: "inherit", shell: step.shell === true, env: step.env ?? process.env }); } catch (error) {
       if (!step.optional) throw new Error(t("install.place.step_failed", { path: app }), { cause: error });
       console.log(t(step.optional));
     }

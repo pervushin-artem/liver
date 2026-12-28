@@ -33,7 +33,7 @@ export function consoleLine(text) {
 /** Одинарные кавычки для sh: tmux запускает команду сессии через оболочку. */
 export const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 
-const runTmux = (args) => execFileSync("tmux", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+const runTmux = (args) => execFileSync("tmux", args, { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
 
 /** run(args) — вызов tmux (в тестах подменяется). Все команды — на сокете liver, с UTF-8. */
 export function createConsoles({ run = runTmux } = {}) {

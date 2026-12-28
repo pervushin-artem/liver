@@ -260,7 +260,7 @@ test("PowerShell называет те же места и те же запрет
   const env = { ...process.env, ...p.env };
   for (const name of Object.keys(env)) if (/^AGENT_CONSOLE_(HOME|CLAUDE_CHANNELS|CODEX_CHANNELS|SECRETARY_HOME)$/.test(name)) delete env[name];
   const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; . '${join(ROOT, "panel", "agent-config.ps1")}'; $c = Read-AgentConsoleConfig; ConvertTo-Json -Compress -Depth 4 @{ bot = (Get-ClaudeAgentStateDir 'bot'); two = (Get-AgentStateDir $c.Agents[1]); coder = (Get-CodexAgentStateDir 'coder'); none = (Get-ClaudeAgentStateDir 'none'); deny = @((Get-ProjectIsolationRules $c 'bot').Deny) }`;
-  const ps = JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { env, encoding: "utf8" }));
+  const ps = JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { windowsHide: true, env, encoding: "utf8" }));
   assert.equal(ps.bot, agentStateDir("bot", p.env));
   assert.equal(ps.two, agentStateDir("bot-two", p.env));
   assert.equal(ps.coder, codexAgentStateDir("coder", p.env));
@@ -268,6 +268,6 @@ test("PowerShell называет те же места и те же запрет
   const node = execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { claudeDenyRules } from ${JSON.stringify(pathToFileURL(join(ROOT, "console-core", "isolation.mjs")).href)};
     import { loadConfig } from ${JSON.stringify(pathToFileURL(join(ROOT, "console-core", "config.mjs")).href)};
-    process.stdout.write(JSON.stringify(claudeDenyRules(loadConfig(), "bot").deny));`], { env, encoding: "utf8" });
+    process.stdout.write(JSON.stringify(claudeDenyRules(loadConfig(), "bot").deny));`], { windowsHide: true, env, encoding: "utf8" });
   assert.deepEqual([...ps.deny].sort(), JSON.parse(node).sort());
 }));

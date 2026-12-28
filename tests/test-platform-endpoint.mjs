@@ -67,7 +67,7 @@ test("клиент с другой рабочей папкой подключа�
 
 test("имена каналов Windows не собираются мимо общего модуля", () => {
   const root = new URL("..", import.meta.url);
-  const files = execFileSync("git", ["ls-files", "-z", "*.mjs"], { cwd: root, encoding: "utf8" }).split("\0").filter((f) => f && !f.startsWith("tests/"));
+  const files = execFileSync("git", ["ls-files", "-z", "*.mjs"], { windowsHide: true, cwd: root, encoding: "utf8" }).split("\0").filter((f) => f && !f.startsWith("tests/"));
   const found = files.filter((file) => /pipe\\\\agent-console/.test(readFileSync(new URL(file, root), "utf8")));
   assert.deepEqual(found.filter((f) => f !== "console-core/platform/endpoint.mjs"), ["codex-bridge/bridge-instance-lease.mjs"], "владение моста — только ветка Windows");
 });

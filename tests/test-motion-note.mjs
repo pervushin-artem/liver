@@ -45,7 +45,7 @@ test("prepareMotion и командная строка: настоящий ро�
     assert.match(bad.note, /кадры собрать не вышло/);
     // Так зовёт вставка в плагин: JSON в stdout, кириллица цела.
     rmSync(done.sheet);
-    const run = spawnSync(process.execPath, [CLI, clip], { encoding: "utf8" });
+    const run = spawnSync(process.execPath, [CLI, clip], { windowsHide: true, encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
     const out = JSON.parse(run.stdout);
     assert.equal(out.sheet, done.sheet);
@@ -97,6 +97,6 @@ test("настоящий плагин со всеми правками, вклю
   const dir = mkdtempSync(join(tmpdir(), "plugin-motion-"));
   try {
     writeFileSync(join(dir, "server.ts"), permission.text);
-    execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { stdio: "ignore" });
+    execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { windowsHide: true, stdio: "ignore" });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

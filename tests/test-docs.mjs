@@ -33,7 +33,7 @@ const READMES = ["README.md", "README.ru.md"];
 const allDocs = () => [...READMES, ...docFiles(), "console-core/agent-guide.md"];
 
 function trackedFiles() {
-  return execFileSync("git", ["-C", root, "ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+  return execFileSync("git", ["-C", root, "ls-files", "-z"], { windowsHide: true, encoding: "utf8" }).split("\0").filter(Boolean);
 }
 
 /** Текст раздела «## <заголовок>» до следующего заголовка того же или старшего уровня. */

@@ -78,7 +78,7 @@ test("Windows — отказ без запуска программ; неизв�
   assert.match(levels(await m.check(), "error"), /install\.ps1/);
   assert.deepEqual(m.calls, []);
   // Язык панели ещё не выбран (пустой AGENT_CONSOLE_HOME) — по-английски.
-  const r = spawnSync(process.execPath, [SETUP, "--chek"], { encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_HOME: join(tmpdir(), "ac-setup-no-lang") } });
+  const r = spawnSync(process.execPath, [SETUP, "--chek"], { windowsHide: true, encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_HOME: join(tmpdir(), "ac-setup-no-lang") } });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /^usage: node install\/setup\.mjs/);
   assert.match(levels(await machine({ platform: "win32", t: translator("en") }).check(), "error"), /^This command is for Linux and macOS/);
@@ -88,7 +88,7 @@ const skip = process.platform === "win32" ? "только Linux и macOS"
   : process.getuid() === 0 ? "тесты идут от root"
     : !existsSync(bundledCodexPath()) && "нет Codex моста (npm ci в codex-bridge)";
 test("настоящая машина: --check находит Node, git, ps и запускает Codex", { skip }, () => {
-  const r = spawnSync(process.execPath, [SETUP, "--check"], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnSync(process.execPath, [SETUP, "--check"], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /ok +Node \d+/);
   assert.match(r.stdout, /ok +git version/);

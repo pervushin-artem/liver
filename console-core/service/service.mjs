@@ -116,7 +116,7 @@ export const realProcesses = {
     const err = harnessOf(agent) === "codex" ? out : open("launch.log");
     try {
       // Своя группа: агент переживает службу, а принудительная остановка снимает и его программы.
-      const child = spawn(process.execPath, [agent.script, agent.arg], { detached: true, stdio: ["ignore", out, err], env: nodeChildEnv(agentEnv(env)) });
+      const child = spawn(process.execPath, [agent.script, agent.arg], { windowsHide: true, detached: true, stdio: ["ignore", out, err], env: nodeChildEnv(agentEnv(env)) });
       child.unref();
       return new Promise((done, fail) => {
         child.once("spawn", () => done(child.pid));

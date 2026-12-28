@@ -324,7 +324,7 @@ test("проход статуса не дорожает со временем: �
     "$script:processSnapshotHoldUntil = [DateTime]::MinValue; $null = Get-ProcessSnapshot; $out += $script:cimCalls",
     "$out -join '|'",
   ].join("\n");
-  const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "-"], { input: script, encoding: "utf8" }).trim();
+  const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "-"], { windowsHide: true, input: script, encoding: "utf8" }).trim();
   assert.equal(out.split(/\r?\n/).pop(), "Opus 5.5|claude-x-unknown|1|2");
   assert.doesNotMatch(psFunction(launchAll, "Get-ClaudeModelLabel"), /Where-Object|Select-Object/);
   const rows = psFunction(launchAll, "Get-AgentStatusRows");

@@ -256,7 +256,7 @@ test("настоящая псевдоконсоль: снимок с кирил�
     setTimeout(() => process.exit(9), 30000);
   `;
   const { spawn } = await import("node:child_process");
-  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { windowsHide: true, stdio: "ignore" });
   const exited = new Promise((r) => child.on("exit", r));
   try {
     const file = join(dir, STATUS_FILE);

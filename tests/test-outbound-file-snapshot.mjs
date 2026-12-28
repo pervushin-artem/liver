@@ -171,7 +171,7 @@ try {
   const longDir = join(root, "long outbox directory name");
   await mkdir(longDir, { recursive: true });
   const shortDir = process.platform === "win32"
-    ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write((New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LONG_DIR).ShortPath)"], { encoding: "utf8", env: { ...process.env, LONG_DIR: longDir } }).stdout.trim()
+    ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write((New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LONG_DIR).ShortPath)"], { windowsHide: true, encoding: "utf8", env: { ...process.env, LONG_DIR: longDir } }).stdout.trim()
     : "";
   if (!shortDir || shortDir.toLowerCase() === longDir.toLowerCase()) {
     console.log("  SKIP короткие имена на этом томе не создаются");

@@ -100,7 +100,7 @@ async function daemon(s, options = {}) {
     try { tail = readFileSync(join(s.env.AGENT_CONSOLE_HOME, "model-server", "daemon.log"), "utf8").split("\n").slice(-6).join("\n"); } catch (e) { tail = `журнала нет: ${e.code}`; }
     // Сводка portable-tests показывает только строки с «error:» — каждой строке своя метка.
     const runs = s.record().length;
-    const probe = spawnSync(process.execPath, [FAKE, "--port", "0"], { env: { ...s.env, LLAMA_API_KEY: "k".repeat(40) }, timeout: 3000, encoding: "utf8" });
+    const probe = spawnSync(process.execPath, [FAKE, "--port", "0"], { windowsHide: true, env: { ...s.env, LLAMA_API_KEY: "k".repeat(40) }, timeout: 3000, encoding: "utf8" });
     const lines = [`status=${JSON.stringify(handle.status?.())}`, `fake runs recorded=${runs}`,
       `fake direct: code=${probe.status} signal=${probe.signal} err=${String(probe.error?.code ?? "")} stderr=${JSON.stringify(String(probe.stderr ?? "").slice(0, 600))}`,
       ...tail.split("\n")];

@@ -244,8 +244,8 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
   try { text = await git(["show", `${tag}:console-core/voice-parts.json`]); } catch { return { skipped: "no-table" }; }
   let parts;
   try { parts = JSON.parse(String(text).replace(/^\uFEFF/, "")); } catch { return { skipped: "bad-table" }; }
-  const run = ensure ?? (await import("./voice-runtime.mjs")).ensureVoice;
-  try { return await run({ env, parts }); }
+  const runVoice = ensure ?? (await import("./voice-runtime.mjs")).ensureVoice;
+  try { return await runVoice({ env, parts }); }
   catch (error) {
     // Держит обновление только то, что пройдёт само: не скачалось (сеть). Сборка не запустилась
     // на этой машине, мало места, нет сборки — обновлению не мешает: панель скажет об этом в

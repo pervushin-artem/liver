@@ -30,7 +30,7 @@ function contender(dir) {
       process.stdout.write(lease ? "held\\n" : "busy\\n");
     });
     setInterval(() => {}, 1000);`;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code], { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
   let out = "";
   child.stdout.on("data", (chunk) => { out += chunk; });
   const line = async (pattern) => { while (!pattern.test(out)) await once(child.stdout, "data"); return pattern.exec(out)[0]; };

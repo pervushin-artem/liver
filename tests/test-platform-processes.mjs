@@ -59,7 +59,7 @@ test("сирота снимается, только если это точно �
 test("killTree снимает процесс вместе с потомками (как сессию claude с её MCP-серверами)", async () => {
   const { TREE_SPAWN, killTree } = await import("../console-core/platform/processes.mjs");
   // Родитель поднимает потомка (как claude — MCP-сервер) и печатает его pid.
-  const parentCode = "const { spawn } = require('node:child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000);";
+  const parentCode = "const { spawn } = require('node:child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000);";
   const parent = spawn(process.execPath, ["-e", parentCode], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, ...TREE_SPAWN });
   const grandchild = await new Promise((resolve, reject) => {
     parent.stdout.once("data", (d) => resolve(Number(String(d).trim())));

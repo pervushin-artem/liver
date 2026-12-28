@@ -111,8 +111,8 @@ test("папка Liver закрыта одинаково, чем бы её ни 
 
 test("Windows: папка создаётся настоящим сценарием и закрыта от других", { skip: process.platform === "win32" ? false : "только Windows" }, () => withDir((dir) => {
   const base = join(dir, "It's Мой", "Liver");
-  execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "install", "package", "prepare-folder.ps1"), "-Path", base], { env: { ...process.env, USERPROFILE: join(dir, "profile") } });
-  const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", "$a = [IO.Directory]::GetAccessControl($env:BASE); $a.AreAccessRulesProtected; $a.Access.Count"], { encoding: "utf8", env: { ...process.env, BASE: base } });
+  execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "install", "package", "prepare-folder.ps1"), "-Path", base], { windowsHide: true, env: { ...process.env, USERPROFILE: join(dir, "profile") } });
+  const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", "$a = [IO.Directory]::GetAccessControl($env:BASE); $a.AreAccessRulesProtected; $a.Access.Count"], { windowsHide: true, encoding: "utf8", env: { ...process.env, BASE: base } });
   assert.deepEqual(out.trim().split(/\r?\n/), ["True", "3"]);
 }));
 
@@ -134,7 +134,7 @@ test("сборка: у каждой чужой программы адрес htt
   for (const file of ["place.sh", "macos-postinstall.sh", "linux/postinst", "linux/prerm", "linux/liver"]) {
     const path = join(ROOT, "install", "package", file);
     assert.doesNotMatch(readFileSync(path, "utf8"), /\r/, `${file}: CRLF оболочка не поймёт`);
-    if (process.platform !== "win32") execFileSync("sh", ["-n", path]);
+    if (process.platform !== "win32") execFileSync("sh", ["-n", path], { windowsHide: true });
   }
   // place.sh меняет рабочую папку: архив с относительным путём он бы не нашёл.
   assert.match(read("install/package/macos-postinstall.sh"), /"\$PWD\/payload\.tar\.gz"/);

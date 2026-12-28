@@ -786,7 +786,7 @@ test("настоящие процессы: запуск, опознание но
   const script = join(t.root, "launch-папка.mjs");
   const ascii = join(t.root, "launch-test.mjs");
   for (const file of [script, ascii]) writeFileSync(file, `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
-    if (process.argv[2] === "stubborn") { process.on("SIGTERM", () => {}); const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]); writeFileSync(${JSON.stringify(join(t.root, "child"))}, String(c.pid)); }
+    if (process.argv[2] === "stubborn") { process.on("SIGTERM", () => {}); const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { windowsHide: true }); writeFileSync(${JSON.stringify(join(t.root, "child"))}, String(c.pid)); }
     console.log("token=" + (process.env.TELEGRAM_BOT_TOKEN ?? "нет")); setInterval(() => {}, 1000);`);
   t.fleet = [t.agent("codex", "soft", { script: ascii, arg: "soft" }), t.agent("codex", "stubborn", { script: ascii, arg: "stubborn" })];
   const make = () => createService({ env: { ...process.env, ...t.env, TELEGRAM_BOT_TOKEN: "чужой" }, fleet: () => t.fleet, tokenReady: () => true, blocked: () => false, log: () => {}, stopMs: 1500 });

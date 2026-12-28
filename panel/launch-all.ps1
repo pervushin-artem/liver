@@ -410,17 +410,17 @@ function Start-AgentTabs([object[]]$Tabs) {
         'failed'  { Write-Host (Get-PanelText 'ps.channel.veto_failed' @{ error = $veto.Error }) -ForegroundColor Yellow }
     }
 
+    # В режиме «В окне Liver» окно на экране владельца само не открывается никогда: держатель
+    # не поднялся — агент не запущен, причина — в строке пульта. Вкладку Windows Terminal
+    # владелец выбирает сам в «Настройках» (tests/Test-ConsoleHolder.ps1).
     if ((Get-ConsolesMode) -eq 'liver') {
-        $left = @()
         foreach ($tab in $Tabs) {
             $result = Start-ConsoleHolder $tab
             if ($result -eq 'failed') {
                 Write-Host (Get-PanelText 'ps.console.holder_failed' @{ title = [string]$tab.Title }) -ForegroundColor Yellow
-                $left += $tab
             }
         }
-        if ($left.Count -eq 0) { return }
-        $Tabs = $left
+        return
     }
 
     $terminal = Get-Command wt.exe -ErrorAction SilentlyContinue

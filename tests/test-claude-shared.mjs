@@ -536,7 +536,7 @@ test("будильник Windows разбирает строку так же, к
   const cases = ["x\r!calc", "a\u001bb\u0003c", "  /clear", "#mem", "текст\nдальше"];
   for (const input of cases) {
     const ps = `$raw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(input).toString("base64")}'))\n${script.slice(start, end)}\n[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write($message)`;
-    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8" });
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { windowsHide: true, encoding: "utf8" });
     assert.equal(out, consoleLine(input), JSON.stringify(input));
   }
 });

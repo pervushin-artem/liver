@@ -111,7 +111,7 @@ console.log(JSON.stringify({ calls, out }))
     const file = join(dir, "h.ts");
     writeFileSync(file, harness);
     const chatLogModule = fileURLToPath(new URL("../console-core/chat-log.mjs", import.meta.url));
-    const r = spawnSync(bun, ["run", file], { encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_CHAT_LOG_MODULE: chatLogModule } });
+    const r = spawnSync(bun, ["run", file], { windowsHide: true, encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_CHAT_LOG_MODULE: chatLogModule } });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim().split("\n").at(-1));
   } finally { rmSync(dir, { recursive: true, force: true }); }

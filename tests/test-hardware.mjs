@@ -527,7 +527,7 @@ test("живой прогон на этой машине: форма и врем
   assert.ok(memoryBudget(hw, choice).bytes >= 0);
 
   // CLI для поддержки: JSON без домашнего каталога и имени пользователя.
-  const out = execFileSync(process.execPath, [fileURLToPath(new URL("../console-core/hardware.mjs", import.meta.url)), "--json"], { encoding: "utf8", timeout: 50_000 });
+  const out = execFileSync(process.execPath, [fileURLToPath(new URL("../console-core/hardware.mjs", import.meta.url)), "--json"], { windowsHide: true, encoding: "utf8", timeout: 50_000 });
   const parsed = JSON.parse(out);
   assert.deepEqual(Object.keys(parsed), ["hardware", "backend", "budget"]);
   assert.ok(!out.toLowerCase().includes(homedir().toLowerCase().replace(/\\/g, "\\\\")) && !out.toLowerCase().includes(homedir().toLowerCase()), "нет домашнего каталога");

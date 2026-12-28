@@ -227,7 +227,7 @@
   "ps.usage.week": "неделя",
   "ps.usage.window_reset": "{window}: окно сброшено",
   "ps.usage.line": "Подписка Claude — {parts} (снимок {age} мин назад)",
-  "ps.console.holder_failed": "[Liver] консоль «{title}» внутри Liver не открылась — открываю вкладку Windows Terminal.",
+  "ps.console.holder_failed": "[Liver] консоль «{title}» внутри Liver не открылась — агент не запущен. Окно само не открывается: вкладки Windows Terminal включаются в «Настройках».",
   "ps.action.quit_all": "Агенты остановлены, служба останавливается.",
   "ps.launcher.enter_to_close": "Enter — закрыть окно.",
   "ps.start.title": "Панель агентов",

@@ -29,7 +29,7 @@ accessSync(app, constants.W_OK);
 assert.equal(JSON.parse(readFileSync(join(data, "liver-data.json"), "utf8")).layout, 2);
 if (!win) assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
 else {
-  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `[IO.Directory]::GetAccessControl('${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { encoding: "utf8" });
+  const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `[IO.Directory]::GetAccessControl('${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { windowsHide: true, encoding: "utf8" });
   assert.match(rights, /S-1-5-18/);
   assert.doesNotMatch(rights, /S-1-1-0\b|S-1-5-11\b|S-1-5-32-545\b/, "данные видны другим пользователям");
 }
@@ -47,7 +47,7 @@ const own = win
   : { git: "runtime/bin/git", bun: "runtime/bin/bun", tmux: "runtime/bin/tmux", ffmpeg: "runtime/bin/ffmpeg", ffprobe: "runtime/bin/ffprobe", ...(process.platform === "darwin" ? { cliclick: "runtime/bin/cliclick" } : {}) };
 const versionArg = { tmux: "-V", cliclick: "-V", ffmpeg: "-version", ffprobe: "-version" };
 for (const [name, path] of Object.entries(own)) {
-  const result = spawnSync(join(app, path), [versionArg[name] ?? "--version"], { encoding: "utf8" });
+  const result = spawnSync(join(app, path), [versionArg[name] ?? "--version"], { windowsHide: true, encoding: "utf8" });
   assert.equal(result.status, 0, `${name}: ${result.stderr || result.error}`);
   console.log(`${name}: ${result.stdout.trim().split(/\r?\n/)[0]}`);
 }
@@ -56,7 +56,7 @@ for (const [name, path] of Object.entries(own)) {
 const ownEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
 ownEnv.PATH = bundledPath("");
 for (const name of ["ffmpeg", "ffprobe"]) {
-  const result = spawnSync(name, ["-version"], { encoding: "utf8", env: ownEnv });
+  const result = spawnSync(name, ["-version"], { windowsHide: true, encoding: "utf8", env: ownEnv });
   assert.equal(result.status, 0, `${name} по PATH: ${result.stderr || result.error}`);
 }
 assert.ok(existsSync(join(app, "runtime", "NOTICE-ffmpeg.txt")), "нет лицензии ffmpeg");
@@ -66,13 +66,13 @@ const notices = readNotices().map((n) => n.name);
 console.log(`лицензии в установке: ${notices.join(", ")}`);
 for (const name of ["Liver", "ffmpeg"]) assert.ok(notices.includes(name), `нет лицензии ${name} в окне «Лицензии»`);
 // Обновление: git из установки видит GitHub по https, файлы не считаются изменёнными.
-const git = (...args) => execFileSync(join(app, own.git), args, { cwd: app, encoding: "utf8" }).trim();
+const git = (...args) => execFileSync(join(app, own.git), args, { windowsHide: true, cwd: app, encoding: "utf8" }).trim();
 assert.equal(git("status", "--porcelain"), "");
 git("fetch", "--tags", "--quiet", "origin");
 const { checkForUpdate } = await load("console-core/update.mjs");
 assert.equal((await checkForUpdate({ root: app, fetch: false })).supported, true);
 const { bundledCodexPath } = await load("codex-bridge/codex-binary.mjs");
-console.log(execFileSync(bundledCodexPath(), ["--version"], { encoding: "utf8" }).trim());
+console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true, encoding: "utf8" }).trim());
 
 // Распознавание голоса приехало с установщиком: ставится из него, сеть не нужна.
 {
@@ -89,12 +89,12 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { encoding: "utf8" }
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP, "liver-media-"));
   try {
     const clip = join(dir, "clip.mp4");
-    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=2", "-c:v", "mpeg4", clip]);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=2", "-c:v", "mpeg4", clip], { windowsHide: true });
     const { videoNoteFromSnapshot } = await load("console-core/video-note.mjs");
     const note = await videoNoteFromSnapshot({ bytes: readFileSync(clip), fileName: "clip.mp4" });
     assert.equal(note.length, 640);
     const audio = join(dir, "a.m4a");
-    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", audio]);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", audio], { windowsHide: true });
     const { transcribeVoice } = await load("codex-bridge/voice-transcriber.mjs");
     const heard = await transcribeVoice(audio, { python: join(dir, "нет-python") }).then(() => "", (error) => error.message);
     assert.doesNotMatch(heard, /Python|faster-whisper/, "m4a ушёл в Python, а не в whisper.cpp");
@@ -113,7 +113,7 @@ if (process.platform === "linux") {
   await new Promise((r) => setTimeout(r, 30_000));
   assert.equal(exited, null, "программа закрылась сама");
   window.unref();
-  execFileSync("import", ["-window", "root", shot]);
+  execFileSync("import", ["-window", "root", shot], { windowsHide: true });
 } else {
   rmSync(shot, { force: true });
   const opened = spawnSync(electronBinary(join(app, "desktop")), [join(app, "desktop")], { env: { ...process.env, LIVER_CAPTURE: shot }, encoding: "utf8", timeout: 120_000 });
@@ -128,7 +128,7 @@ assert.ok(!existsSync(join(homedir(), "Desktop", "Liver")) && !hasLegacyData(), 
 // установщик, на macOS и Linux — place.sh из пакета. Панель при запуске — только запасной путь.
 const { setupClaude, pluginInstalled, pluginInstallPath } = await load("console-core/claude-setup.mjs");
 const { claudeProgram } = await load("console-core/platform/programs.mjs");
-const claudeWorks = () => spawnSync(claudeProgram({ home: homedir() }), ["--version"], { stdio: "ignore" }).status === 0;
+const claudeWorks = () => spawnSync(claudeProgram({ home: homedir() }), ["--version"], { windowsHide: true, stdio: "ignore" }).status === 0;
 assert.ok(claudeWorks() && pluginInstalled(), "установщик не поставил Claude Code и плагин");
 const pluginDir = pluginInstallPath();
 assert.ok(pluginDir && existsSync(join(pluginDir, "node_modules")), `установщик не поставил библиотеки плагина: ${pluginDir}`);
@@ -140,7 +140,7 @@ const asked = [];
 const ready = setupClaude({
   run: (program, args, options = {}) => {
     asked.push(args.join(" "));
-    return args[0] === "auth" ? 0 : spawnSync(program, args, { stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
+    return args[0] === "auth" ? 0 : spawnSync(program, args, { windowsHide: true, stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
   },
 });
 assert.ok(ready && pluginInstalled(), "Claude не подготовлен");

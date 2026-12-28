@@ -70,7 +70,7 @@ export function loadOwnerMarkers(env = process.env) {
 }
 
 function trackedFiles() {
-  const out = execFileSync("git", ["-C", root, "ls-files", "-z"], { encoding: "utf8" });
+  const out = execFileSync("git", ["-C", root, "ls-files", "-z"], { windowsHide: true, encoding: "utf8" });
   return out.split("\0").filter(Boolean);
 }
 

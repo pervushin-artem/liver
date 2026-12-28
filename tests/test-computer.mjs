@@ -323,7 +323,7 @@ test("Windows: код плашки и курсора компилируется 
     "$hx = 0; $hy = 0; $c = [LiverOverlay]::CursorArt('Агент', 1.0, [ref]$hx, [ref]$hy)",
     "Write-Output \"$($b.Width)x$($b.Height) $($c.Width)x$($c.Height) $hx,$hy\"",
   ].join("; ");
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
   const [banner, cursor, hot] = r.stdout.trim().split(" ");
   assert.ok(Number(banner.split("x")[0]) > 400, banner);
@@ -348,7 +348,7 @@ test("Windows: свечение по краям без линий в 1 пикс�
     "  Write-Output ('{0}x{1} {2} {3} {4} {5} {6} {7}' -f $w, $h, $bmp.GetPixel($x, 0).A, $bmp.GetPixel($x, $band).A, $bmp.GetPixel($x, $h - $band).A, $bmp.GetPixel($x, $h - 1).A, $bmp.GetPixel($w - $band, $y).A, $bmp.GetPixel($w - 1, $y).A)",
     "}",
   ].join("; ");
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split(/\r?\n/);
   assert.equal(lines.length, 4, r.stdout);
@@ -673,15 +673,15 @@ test("macOS: прокрутка колесом, все мониторы и по�
 test("macOS: сценарий CoreGraphics разбирается и зовёт только нужные функции", { skip: process.platform === "darwin" ? false : "проверка исполнением — на macOS" }, async () => {
   const { execFileSync } = await import("node:child_process");
   // «info» на настоящем Mac: мониторы и курсор читаются, разрешения — булевы.
-  const info = JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, '"info"'], { encoding: "utf8" }));
+  const info = JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, '"info"'], { windowsHide: true, encoding: "utf8" }));
   assert.ok(info.screens.length >= 1 && info.screens[0].primary && info.screens[0].w > 0, JSON.stringify(info));
   assert.ok([true, false, null].includes(info.ax) && [true, false, null].includes(info.rec), "разрешения: да, нет или неизвестно");
   // Пустой список событий — сценарий целиком разобран, функции CoreGraphics найдены.
-  assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, "[]"], { encoding: "utf8" }).trim(), "ok");
+  assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", MAC_EVENTS_JXA, "[]"], { windowsHide: true, encoding: "utf8" }).trim(), "ok");
   for (const fn of ["CGEventCreateScrollWheelEvent2", "CGEventCreateKeyboardEvent", "CGEventCreateMouseEvent", "CGEventPost", "CGEventSetFlags"]) {
     // Тот же пролог, что у сценария: недостающие функции он объявляет сам.
     const probe = `${MAC_EVENTS_JXA.slice(0, MAC_EVENTS_JXA.indexOf("function run"))}; typeof $.${fn}`;
-    assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", probe], { encoding: "utf8" }).trim(), "function", fn);
+    assert.equal(execFileSync("osascript", ["-l", "JavaScript", "-e", probe], { windowsHide: true, encoding: "utf8" }).trim(), "function", fn);
   }
 });
 
@@ -773,7 +773,7 @@ test("Windows: зажатое отпускается при любом конц�
 test("Windows: помощник разбирается PowerShell без ошибок (не запуская)", { skip: process.platform !== "win32" }, () => {
   const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
   const probe = `$e = $null; $t = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${script.replaceAll("'", "''")}', [ref]$t, [ref]$e); Write-Output $e.Count`;
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 60_000 });
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, encoding: "utf8", timeout: 60_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "0");
 });
@@ -873,7 +873,7 @@ test("плашка: настоящий Electron программы запуск�
   const { spawn } = await import("node:child_process");
   const { electronPrinter } = await import("../claude-router/pdf-render.mjs");
   const { ELECTRON_RUN_AS_NODE: _drop, ...env } = process.env;
-  const child = spawn(electronPrinter(), [fileURLToPath(new URL("../claude-router/computer-overlay.mjs", import.meta.url))], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...env, LIVER_COMPUTER_UI: JSON.stringify({ banner: "B", hint: "H", agent: "A" }) } });
+  const child = spawn(electronPrinter(), [fileURLToPath(new URL("../claude-router/computer-overlay.mjs", import.meta.url))], { windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...env, LIVER_COMPUTER_UI: JSON.stringify({ banner: "B", hint: "H", agent: "A" }) } });
   try {
     const seen = [];
     child.on("message", (m) => seen.push(m));
@@ -948,7 +948,7 @@ test("Windows: снимок с курсором и без — код компи�
       "$dark = 0; for ($i = 0; $i -lt $art.Width; $i++) { for ($j = 0; $j -lt $art.Height; $j++) { $a = $art.GetPixel($i, $j); $p = $bg.GetPixel($i, $j); if ($a.A -gt 0 -and $a.A -lt 80 -and $p.R -lt 120) { $dark++ } } }",
       "Write-Output $dark",
     ].join("; ");
-    const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8", timeout: 120_000 });
+    const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(existsSync(join(out, "with.png")) && existsSync(join(out, "without.png")));
     assert.equal(r.stdout.trim().split(/\s+/).at(-1), "0", "полупрозрачная тень не стала тёмной");

@@ -47,7 +47,7 @@ async function main() {
     const startup = join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk");
     rmSync(startup, { force: true });
   } else {
-    try { execFileSync(process.execPath, [join(REPO, "install", "autostart.mjs"), "off"], { stdio: "ignore" }); } catch { /* не было */ }
+    try { execFileSync(process.execPath, [join(REPO, "install", "autostart.mjs"), "off"], { windowsHide: true, stdio: "ignore" }); } catch { /* не было */ }
   }
   for (const path of removeLaunchers({ desktopDir: desktopFolder() })) log(`- ${path}`);
 }

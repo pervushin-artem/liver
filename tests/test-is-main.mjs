@@ -16,9 +16,9 @@ test("isMain: прямой запуск, импорт и путь через с�
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const helper = pathToFileURL(join(ROOT, "console-core", "platform", "is-main.mjs")).href;
   const real = join(dir, "real");
-  spawnSync(process.execPath, ["-e", `require("fs").mkdirSync(${JSON.stringify(real)})`]);
+  spawnSync(process.execPath, ["-e", `require("fs").mkdirSync(${JSON.stringify(real)})`], { windowsHide: true });
   writeFileSync(join(real, "cli.mjs"), `import { isMain } from ${JSON.stringify(helper)};\nconsole.log(isMain(import.meta.url) ? "main" : "imported");\n`);
-  const run = (file) => { const r = spawnSync(process.execPath, [file], { encoding: "utf8" }); return r.stdout.trim() || `stderr: ${r.stderr}`; };
+  const run = (file) => { const r = spawnSync(process.execPath, [file], { windowsHide: true, encoding: "utf8" }); return r.stdout.trim() || `stderr: ${r.stderr}`; };
   assert.equal(run(join(real, "cli.mjs")), "main");
   writeFileSync(join(dir, "use.mjs"), `import ${JSON.stringify(pathToFileURL(join(real, "cli.mjs")).href)};\n`);
   assert.equal(run(join(dir, "use.mjs")), "imported");

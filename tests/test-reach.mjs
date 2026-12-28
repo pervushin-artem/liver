@@ -106,7 +106,7 @@ test("команда reach: кодом — весь компьютер, без �
   // Команда сверяет код по настоящим часам: 2FA включена «сейчас», код — следующего шага.
   const w = world({ t0: Date.now() });
   try {
-    const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { env: { ...process.env, ...w.env }, encoding: "utf8" });
+    const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { windowsHide: true, env: { ...process.env, ...w.env }, encoding: "utf8" });
     const bad = run("reach", "нет-такого", "computer", "--code", "123456");
     assert.notEqual(bad.status, 0);
     const code = totp(w.key, (Date.now() + 30_000) / 1000);

@@ -80,7 +80,7 @@ test("таймер переживает перезапуск: его видит 
     const timer = addTimer(hourly(), { env: s.env, caller: OPERATOR, now: T0 });
     assert.equal(timer.until, null, "бессрочный");
     assert.equal(timer.nextFireAt, at(minutes(60)).toISOString(), "первый срок — через интервал, а не сразу");
-    const listed = spawnSync(process.execPath, [CLI, "list", "--json"], { env: s.env, encoding: "utf8" });
+    const listed = spawnSync(process.execPath, [CLI, "list", "--json"], { windowsHide: true, env: s.env, encoding: "utf8" });
     assert.equal(listed.status, 0, listed.stderr);
     const timers = JSON.parse(listed.stdout).timers;
     assert.equal(timers.length, 1);
@@ -118,7 +118,7 @@ test("нет дубля: два планировщика одновременн�
     writeFileSync(timersFile(s.env), JSON.stringify(data));
     fakeListening(s.env, "mail");
     const run = () => new Promise((resolve) => {
-      const child = spawn(process.execPath, [CLI, "tick", "--json"], { env: s.env });
+      const child = spawn(process.execPath, [CLI, "tick", "--json"], { windowsHide: true, env: s.env });
       let out = "";
       child.stdout.on("data", (c) => { out += c; });
       child.on("close", (code) => resolve({ code, out }));
@@ -178,7 +178,7 @@ test("агент управляет только своими таймерами
 
     // То же через командную строку, как её вызовет агент из своей сессии.
     const agentEnv = { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail" };
-    const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { env: agentEnv, encoding: "utf8" });
+    const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { windowsHide: true, env: agentEnv, encoding: "utf8" });
     assert.notEqual(cli("add", "--agent", "other", "--every", "1h", "--prompt", "x").status, 0);
     assert.notEqual(cli("tick").status, 0, "служебные команды агенту закрыты");
     assert.notEqual(cli("delete", foreign.id).status, 0);
@@ -212,7 +212,7 @@ test("сессия чата видит и меняет только таймер
     // То же командой, как её вызовет сессия группы.
     fakeListening(s.env, "mail");
     for (const timer of [panel, owner, group, legacy]) fireNow(timer.id, { env: s.env, caller: OPERATOR, now: at(minutes(1)) });
-    const cli = (...args) => spawnSync(process.execPath, [CLI, ...args, "--json"], {
+    const cli = (...args) => spawnSync(process.execPath, [CLI, ...args, "--json"], { windowsHide: true,
       env: { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail", AGENT_CONSOLE_CHAT_KEY: "grp-9", AGENT_CONSOLE_CHAT_OWNER: "" }, encoding: "utf8",
     });
     assert.deepEqual(JSON.parse(cli("list").stdout).timers.map((t) => t.id), [group.id]);
@@ -334,11 +334,11 @@ test("испорченный timers.json не превращается в «та
 
 /** Подставная «сессия Claude»: процесс, чей номер слушатель получит в CLAUDE_PID. */
 function fakeSession() {
-  return spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  return spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { windowsHide: true, stdio: "ignore" });
 }
 
 function startListener(env, sessionPid, hookEvent = "SessionStart") {
-  const child = spawn(process.execPath, [LISTENER, "--agent", "mail", "--home", env.AGENT_CONSOLE_HOME], {
+  const child = spawn(process.execPath, [LISTENER, "--agent", "mail", "--home", env.AGENT_CONSOLE_HOME], { windowsHide: true,
     env: { ...env, CLAUDE_PID: String(sessionPid), AGENT_CONSOLE_TIMER_POLL_MS: "100" },
   });
   let out = "";
@@ -457,7 +457,7 @@ test("супервизор отказался поднять агента: жд�
     tick({ env: s.env, now: at(minutes(61)) });
     assert.equal(listStartRequests(s.env).length, 1);
     const cli = spawnSync(process.execPath, [CLI, "--home", s.env.AGENT_CONSOLE_HOME, "start-failed", "--agent", "mail", "--input", writeInput(s.dir, { reason: "не поднят: список доступа не одобрен" }), "--json"],
-      { env: { ...s.env, AGENT_CONSOLE_HOME: "" }, encoding: "utf8" });
+      { windowsHide: true, env: { ...s.env, AGENT_CONSOLE_HOME: "" }, encoding: "utf8" });
     assert.equal(cli.status, 0, cli.stderr);
     assert.equal(JSON.parse(cli.stdout).failed, 1);
     const stored = loadTimers(s.env).timers.find((t) => t.id === timer.id);
@@ -467,7 +467,7 @@ test("супервизор отказался поднять агента: жд�
     assert.equal(listStartRequests(s.env).length, 0);
     assert.equal(failPending("mail", "x", { env: s.env }), 0, "повтор ничего не трогает");
     // Агенту эта служебная команда закрыта.
-    const agent = spawnSync(process.execPath, [CLI, "start-failed", "--agent", "mail"], { env: { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail" }, encoding: "utf8" });
+    const agent = spawnSync(process.execPath, [CLI, "start-failed", "--agent", "mail"], { windowsHide: true, env: { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail" }, encoding: "utf8" });
     assert.notEqual(agent.status, 0);
   } finally { s.done(); }
 });
@@ -476,7 +476,7 @@ test("--home задаёт каталог консоли команде — та�
   const s = sandbox();
   try {
     const env = { ...s.env, AGENT_CONSOLE_HOME: join(s.dir, "elsewhere"), AGENT_CONSOLE_AGENT_ID: "mail" };
-    const added = spawnSync(process.execPath, [CLI, "--home", s.env.AGENT_CONSOLE_HOME, "add", "--every", "1h", "--prompt", "Почта", "--json"], { env, encoding: "utf8" });
+    const added = spawnSync(process.execPath, [CLI, "--home", s.env.AGENT_CONSOLE_HOME, "add", "--every", "1h", "--prompt", "Почта", "--json"], { windowsHide: true, env, encoding: "utf8" });
     assert.equal(added.status, 0, added.stderr);
     assert.equal(loadTimers(s.env).timers.length, 1, "записано в каталог из --home");
     assert.equal(existsSync(join(s.dir, "elsewhere", "timers.json")), false);
@@ -496,7 +496,7 @@ import { AGENT_ALLOWED_FLAGS, foreverHint } from "../console-core/timers-cli.mjs
 /** Запуск CLI как агент (лаунчер ставит AGENT_CONSOLE_AGENT_ID). */
 function asAgentCli(s, args) {
   return spawnSync(process.execPath, [CLI, "--home", s.env.AGENT_CONSOLE_HOME, ...args],
-    { env: { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail" }, encoding: "utf8" });
+    { windowsHide: true, env: { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail" }, encoding: "utf8" });
 }
 
 test("агент не читает секрет через --prompt-file (PoC: green→red)", () => {
@@ -545,7 +545,7 @@ test("оператор: --prompt-file не читает каталоги сек�
     mkdirSync(join(s.env.AGENT_CONSOLE_HOME, "security"), { recursive: true });
     writeFileSync(join(s.env.AGENT_CONSOLE_HOME, "security", "guard.key"), "HMAC-KEY-CANARY");
     writeFileSync(join(s.env.AGENT_CONSOLE_CLAUDE_CHANNELS, "mail", ".env"), "TELEGRAM_BOT_TOKEN=TOKEN-CANARY");
-    const op = (file) => spawnSync(process.execPath, [CLI, "--home", s.env.AGENT_CONSOLE_HOME, "add", "--agent", "mail", "--every", "1h", "--prompt-file", file, "--json"], { env: s.env, encoding: "utf8" });
+    const op = (file) => spawnSync(process.execPath, [CLI, "--home", s.env.AGENT_CONSOLE_HOME, "add", "--agent", "mail", "--every", "1h", "--prompt-file", file, "--json"], { windowsHide: true, env: s.env, encoding: "utf8" });
     for (const [file, canary] of [
       [join(s.env.AGENT_CONSOLE_HOME, "security", "guard.key"), "HMAC-KEY-CANARY"],
       [join(s.env.AGENT_CONSOLE_CLAUDE_CHANNELS, "mail", ".env"), "TOKEN-CANARY"],
@@ -572,7 +572,7 @@ test("usage-report: второй --home и лишние флаги инертн�
     const other = join(s.dir, "other");
     mkdirSync(other, { recursive: true });
     writeFileSync(join(other, "usage.json"), JSON.stringify({ captured_at: new Date().toISOString(), five_hour: { used_percentage: 99, resets_at: null }, seven_day: { used_percentage: 99, resets_at: null } }));
-    const r = spawnSync(process.execPath, [usageScript, "--home", s.env.AGENT_CONSOLE_HOME, "--home", other, "--json"], { env: { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail" }, encoding: "utf8" });
+    const r = spawnSync(process.execPath, [usageScript, "--home", s.env.AGENT_CONSOLE_HOME, "--home", other, "--json"], { windowsHide: true, env: { ...s.env, AGENT_CONSOLE_AGENT_ID: "mail" }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(JSON.parse(r.stdout).five_hour.used_percentage, 11, "первый (закреплённый правилом) --home, второй игнорируется");
   } finally { s.done(); }

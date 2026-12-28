@@ -42,7 +42,7 @@ export function knownFailures(platform = process.platform) {
 function runFile(file) {
   return new Promise((done) => {
     // Своя группа процессов: по таймеру снимается и то, что запустил сам тест.
-    const child = spawn(process.execPath, ["--test", join("tests", file)], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    const child = spawn(process.execPath, ["--test", join("tests", file)], { windowsHide: true, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     let output = "";
     let timedOut = false;
     const add = (chunk) => { output = (output + chunk).slice(-20_000); };

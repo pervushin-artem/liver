@@ -68,7 +68,7 @@ test("следующий номер: последняя метка + 0.0001; м�
 test("tools/next-version.mjs: метка из git, --write — VERSION и desktop/package.json", () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-next-version-"));
   try {
-    const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const git = (...args) => execFileSync("git", args, { windowsHide: true, cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     git("init", "-q", "-b", "main");
     git("config", "user.email", "test@example.com");
     git("config", "user.name", "t");
@@ -81,7 +81,7 @@ test("tools/next-version.mjs: метка из git, --write — VERSION и deskto
     git("tag", "-a", "v1.3.0", "-m", "Liver 1.3");
     git("tag", "runtime-whisper-1.9.6");
     assert.deepEqual(nextRelease(dir), { tag: "v1.3001.0", version: "1.3001.0", shown: "1.3001" });
-    const out = execFileSync(process.execPath, [join(ROOT, "tools", "next-version.mjs"), "--root", dir, "--write"], { encoding: "utf8" }).trim();
+    const out = execFileSync(process.execPath, [join(ROOT, "tools", "next-version.mjs"), "--root", dir, "--write"], { windowsHide: true, encoding: "utf8" }).trim();
     assert.equal(out, "v1.3001.0");
     assert.equal(readFileSync(join(dir, "VERSION"), "utf8"), "1.3001.0\n");
     assert.equal(readFileSync(join(dir, "desktop", "package.json"), "utf8"), pkg.replace('"1.0.0"', '"1.3001.0"'), "меняется только version");

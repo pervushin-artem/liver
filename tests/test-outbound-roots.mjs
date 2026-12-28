@@ -121,7 +121,7 @@ test("именованный канал вместо файла — отказ, 
   await withWorld(async ({ at }) => {
     const root = { base: at(), path: at("outbox") };
     mkdirSync(root.path);
-    assert.equal(spawnSync("mkfifo", [join(root.path, "f")]).status, 0);
+    assert.equal(spawnSync("mkfifo", [join(root.path, "f")], { windowsHide: true }).status, 0);
     await assert.rejects(snapshotOutboundFile(join(root.path, "f"), { allowedRoots: [root] }), /не обычный файл/);
   });
 });
