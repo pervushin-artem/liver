@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 export const WIDTHS_FILE = fileURLToPath(new URL("./conpty-widths.json", import.meta.url));
 
 /** Ширина знака cp: 2 — в одном из диапазонов wide ([[от, до], …] по возрастанию), иначе 1. */
-export function widthOf(wide, cp) {
+function widthOf(wide, cp) {
   let lo = 0, hi = wide.length - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
@@ -42,8 +42,8 @@ export function widthOf(wide, cp) {
  * charProperties — упакованное значение xterm.js: ширина в битах 1–2, бит 0 «склеить с
  * прежним знаком» не ставится никогда.
  */
-export function conptyUnicode(file = WIDTHS_FILE) {
-  const { wide } = JSON.parse(readFileSync(file, "utf8"));
+export function conptyUnicode() {
+  const { wide } = JSON.parse(readFileSync(WIDTHS_FILE, "utf8"));
   const version = `liver-conpty-${createHash("sha256").update(JSON.stringify(wide)).digest("hex").slice(0, 12)}`;
   const width = (cp) => (cp < 32 ? 0 : widthOf(wide, cp));
   return {

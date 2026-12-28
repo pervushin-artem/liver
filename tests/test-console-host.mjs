@@ -205,7 +205,7 @@ test("ширина знаков как у ConPTY: эмодзи — 2 клетк�
   }
   // Без таблицы (tmux, держатель прежней версии) и с чужим именем набора — обычная ширина xterm.js.
   const dash = pageDash();
-  for (const bad of [undefined, null, {}, { version: table.version }, { version: "6", wide: [] }, { version: "11", wide: table.wide }]) assert.equal(dash.consoleUnicode(bad), null, JSON.stringify(bad));
+  for (const bad of [undefined, null, {}, { version: table.version }, { version: "6", wide: [] }, { version: "11", wide: table.wide }, { version: table.version, wide: [[5]] }, { version: table.version, wide: [[10, 20], [15, 30]] }, { version: table.version, wide: [[1, "x"]] }, { version: table.version, wide: [[0, 0x110000]] }]) assert.equal(dash.consoleUnicode(bad), null, JSON.stringify(bad));
 });
 
 test("держатель считает ширину по таблице ConPTY и отдаёт её окну со снимком", async () => {

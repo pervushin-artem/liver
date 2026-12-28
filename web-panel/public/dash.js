@@ -621,6 +621,13 @@
   function consoleUnicode(table) {
     const wide = table?.wide;
     if (!Array.isArray(wide) || typeof table.version !== "string" || !/^liver-conpty-[0-9a-f]+$/.test(table.version)) return null;
+    // Испорченная таблица не должна ронять разбор вывода на каждом знаке: пары целых по возрастанию.
+    if (wide.length > 4096) return null;
+    let last = -1;
+    for (const range of wide) {
+      if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isInteger) || range[0] <= last || range[1] < range[0] || range[1] > 0x10ffff) return null;
+      last = range[1];
+    }
     const width = (cp) => {
       if (cp < 32) return 0;
       let lo = 0, hi = wide.length - 1;

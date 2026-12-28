@@ -292,7 +292,8 @@
   function useWidths(table) {
     const provider = window.AgentDash.consoleUnicode(table);
     if (provider && !term.unicode.versions.includes(provider.version)) term.unicode.register(provider);
-    term.unicode.activeVersion = provider ? provider.version : "6";
+    const version = provider ? provider.version : "6";
+    if (term.unicode.activeVersion !== version) term.unicode.activeVersion = version;   // tmux шлёт снимок на каждый кадр
   }
 
   // --- размер: экран в окне — всегда размера консоли ----------------------------------
