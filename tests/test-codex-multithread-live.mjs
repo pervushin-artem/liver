@@ -211,7 +211,10 @@ test("B3: sandboxPolicy хода — у каждого потока своя, д
   const mkdir = (path) => (process.platform === "win32" ? `cmd /d /c mkdir "${path}"` : `mkdir -- '${path}'`);
   const model = await fakeModel((r) => {
     const said = lastUserText(r.body).match(/probe-[a-z0-9-]+/)?.[0];
-    const answered = r.body.input.some((i) => i.type === "function_call_output" && JSON.stringify(r.body.input.slice(r.body.input.findLastIndex((x) => x.role === "user"))).includes(i.call_id));
+    // Ответ на команду этого хода — элемент function_call_output после последнего сообщения
+    // человека. Не поиск call_id в тексте: у сообщений Codex id вида msg_01a2bc2a-… (UUIDv7,
+    // начало — время), и «c2» в нём то есть, то нет — тест падал по часам.
+    const answered = r.body.input.slice(r.body.input.findLastIndex((x) => x.role === "user")).some((i) => i.type === "function_call_output");
     if (!said || answered) return null;
     return { type: "function_call", id: `fc${r.n}`, call_id: `c${r.n}`, name: "exec_command", arguments: JSON.stringify({ cmd: mkdir(join(dir.cwd, said)), yield_time_ms: 10_000 }) };
   });

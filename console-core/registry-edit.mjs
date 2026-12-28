@@ -43,7 +43,8 @@ export function registryCaller(env = process.env) {
 
 /**
  * Правит ли спрашивающий реестр без кода: агент с уровнем «весь компьютер», и команда —
- * потомок его процесса из снимка службы. ancestors и fleet — для тестов.
+ * потомок его процесса из снимка службы. ancestors и fleet — для тестов; ancestors: null —
+ * «предков не узнать» (как отказ processAncestors), а не «узнать самим».
  */
 export function editsWithoutCode({ env = process.env, caller = registryCaller(env), ancestors, fleet } = {}) {
   if (caller.kind !== "agent" || readReach(caller.id, env) !== "computer") return false;
@@ -54,7 +55,7 @@ export function editsWithoutCode({ env = process.env, caller = registryCaller(en
     .filter((row) => row.key.split(":")[1] === caller.id && Number(row.pid) > 0)
     .map((row) => Number(row.pid)));
   if (!pids.size) return false;
-  const chain = ancestors ?? processAncestors();
+  const chain = ancestors === undefined ? processAncestors() : ancestors;
   return Boolean(chain?.some((pid) => pids.has(pid)));
 }
 
