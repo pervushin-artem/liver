@@ -16,8 +16,11 @@ import {
   QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, permissionAllowed, trayTemplate,
 } from "../desktop/tray-menu.mjs";
 import { closeDesktopApp, desktopAppPids, electronBinary, launcherPlan } from "../install/install-desktop.mjs";
+import { appScripts } from "./helpers/page-scripts.mjs";
 
 const source = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
+// Код страницы целиком (app-*.js и корень app.js): для проверок «нигде на странице».
+const appCode = () => appScripts().map((name) => source(`web-panel/public/${name}`)).join("\n");
 const ru = translator("ru");
 const en = translator("en");
 
@@ -123,7 +126,7 @@ test("наружу — только https, http не на этот компью�
   assert.match(main, /setWindowOpenHandler\(\(\{ url \}\) => \{\s*const target = externalUrl\(url\);\s*if \(target\) shell\.openExternal\(target\);\s*return \{ action: "deny" \};/);
   assert.doesNotMatch(main, /openExternal\(url\)/, "в браузер уходит только проверенный адрес");
   // Подключение ChatGPT в программе — без пустого окна about:blank в браузере.
-  assert.match(source("web-panel/public/app.js"), /const tab = IN_LIVER_APP \? null : window\.open\("about:blank", "_blank"\);/);
+  assert.match(source("web-panel/public/app-state.js"), /const tab = IN_LIVER_APP \? null : window\.open\("about:blank", "_blank"\);/);
 });
 
 test("разрешения: только запись в буфер и только самой панели; микрофон, камера и прочее — никому", () => {
@@ -151,7 +154,7 @@ test("сессия умерла — программа входит заново
   const main = source("desktop/main.mjs");
   assert.match(main, /app\.on\("second-instance", \(\) => \{ show\(\); load\(\); \}\)/, "ярлык «Liver» при открытой программе — свежий вход");
   assert.match(main, /else if \(action === "relogin"\) relogin\(\);/);
-  const app = source("web-panel/public/app.js");
+  const app = appCode();
   assert.ok(app.includes(`location.assign("${RELOGIN_PATH}")`), "страница просит войти заново тем же адресом");
   assert.match(app, /if \(response\.status === 401\) relogin\(\);/);
   assert.doesNotMatch(app, /Sign-in required/, "текст о входе — от сервера, на языке панели");
@@ -184,7 +187,7 @@ test("«Остановить → Всё» закрывает программу:
   assert.equal(isQuitRequest(`${origin}/`, origin), false);
   assert.equal(isQuitRequest(`${origin}${QUIT_PATH}`, null), false, "панель ещё не открыта");
   assert.match(source("desktop/main.mjs"), /if \(action === "quit"\) \{ quitting = true; app\.quit\(\); \}/);
-  assert.ok(source("web-panel/public/app.js").includes(`location.assign("${QUIT_PATH}")`), "страница просит тем же адресом");
+  assert.ok(source("web-panel/public/app-lifecycle.js").includes(`location.assign("${QUIT_PATH}")`), "страница просит тем же адресом");
 });
 
 test("значок запуска: ярлык на Windows, Liver.app на macOS, пункт меню на Linux; автозапуска нет", () => {
@@ -306,7 +309,7 @@ test("сторож: отвечает ли сервер — по настояще
   const origin = "http://127.0.0.1:4000";
   assert.equal(navigationAction(`${origin}${RESTARTED_PATH}`, origin), "restarted");
   assert.equal(navigationAction(`http://evil.example${RESTARTED_PATH}`, origin), "external", "чужой адрес — не сообщение панели");
-  const app = source("web-panel/public/app.js");
+  const app = source("web-panel/public/app-lifecycle.js");
   assert.ok(app.includes(`location.assign("${RESTARTED_PATH}")`), "новый сервер ответил — страница просит войти");
   const main = source("desktop/main.mjs");
   assert.match(main, /else if \(action === "restarted"\) \{ note\(\{ event: "restarted" \}\); load\(\); \}/, "без защиты RELOGIN_MIN_MS: та — для 401");

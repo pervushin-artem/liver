@@ -92,7 +92,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
   screen.unicode.activeVersion = widths.table.version;
   // На запросы программы (позиция курсора, атрибуты устройства, режимы) отвечает невидимый
   // терминал держателя — ровно один ответ, сколько бы окон ни смотрело и даже без окон.
-  // xterm.js в окне эти запросы глотает (app.js), иначе ответов было бы по одному от зрителя.
+  // xterm.js в окне эти запросы глотает (terminals.js), иначе ответов было бы по одному от зрителя.
   screen.onData?.((reply) => { if (child && exited === null) child.write(reply); });
 
   let child = null;

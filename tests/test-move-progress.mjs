@@ -414,7 +414,7 @@ test("страница «Место»: никто не занят — «Разл
   assert.equal((await call("POST", "/api/layout", { wait: 0 }))[0], 200);
   assert.deepEqual(launches, [{ waitMinutes: 0 }]);
   // Страница отправляет interrupt только с кнопки «Остановить сейчас».
-  const app = readFileSync(new URL("../web-panel/public/app.js", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../web-panel/public/app-disk.js", import.meta.url), "utf8");
   assert.match(app, /start\(\{ wait: 0 \}, \[go\]\)/);
   assert.match(app, /disk\.layout\.now_confirm[^\n]*start\(\{ wait: 0, interrupt: true \}/);
 }));

@@ -28,7 +28,7 @@ export const CLAUDE_MODELS = [
 export const DEFAULT_CLAUDE_MODEL = ENGINE_TABLE.claude.defaultModel;
 export const ISOLATION_MODES = ["shared-user", "separate-user"];
 // Не перевод, а метка в реестре: «Агенты» — заголовок по умолчанию, его узнают
-// страница (app.js) и консольная панель (panel/*.ps1). Поэтому кодами, а не словарём.
+// страница (app-state.js) и консольная панель (panel/*.ps1). Поэтому кодами, а не словарём.
 export const DEFAULT_PANEL_TITLE = "\u0410\u0433\u0435\u043d\u0442\u044b";
 
 // --- Codex ---------------------------------------------------------------------

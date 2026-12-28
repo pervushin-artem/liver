@@ -545,7 +545,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     const usage = readUsage(env);
     return {
       panelTitle: config.panelTitle,
-      // Версия словами человека («1.3001») — для заголовка окна (app.js).
+      // Версия словами человека («1.3001») — для заголовка окна (app-state.js).
       version: formatVersion(currentVersion()),
       configPath: path,
       configExists: existsSync(path),
@@ -1875,7 +1875,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
         return res.end();
       }
 
-      // Страница входа сама по себе: на неё уходит вкладка браузера без токена страницы (app.js).
+      // Страница входа сама по себе: на неё уходит вкладка браузера без токена страницы (app.js, app-api.js).
       if (url.pathname === "/signin" && req.method === "GET") return sendSignin(res, 200);
 
       const cookieSession = sessionOf(req);
@@ -1930,7 +1930,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
       if (name === "index.html") {
         // Терминал (xterm.js) рисует экран своими элементами <style>, а style-src 'self' их
         // запрещает. Не 'unsafe-inline', а одноразовый nonce на страницу: стили с ним ставит
-        // только код страницы (app.js), внедрённая разметка его не знает. Скрипты — как были.
+        // только код страницы (terminals.js), внедрённая разметка его не знает. Скрипты — как были.
         const nonce = token(16);
         // Заголовок окна — с версией этого сервера, как у других программ: «Liver 1.3001».
         // VERSION читается на каждую страницу: после обновления новый сервер отдаёт новую.

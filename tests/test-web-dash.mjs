@@ -15,10 +15,13 @@ import { engineTableForPage } from "../console-core/engines.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { computeNext, scheduleFromInput, validateSchedule } from "../console-core/timers.mjs";
 import { nextRun, zonedParts } from "../console-core/cron-schedule.mjs";
-import { pageScripts } from "./helpers/page-scripts.mjs";
+import { appScripts, pageScripts } from "./helpers/page-scripts.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
+// Код страницы целиком — корень app.js и его части app-*.js в порядке index.html: для проверок
+// «нигде больше» и «в одном месте». Проверка одной функции читает её файл.
+const appCode = () => appScripts().map((name) => read(`web-panel/public/${name}`)).join("\n");
 
 function loadDash() {
   const sandbox = {};
@@ -45,9 +48,9 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
-    "терминал и словарь, вычисления — до кода страницы; таймеры, разговоры, лента, карточка агента и ящик «Работа агента» — после app.js, на чьих api/h/t они стоят");
-  const page = read("web-panel/public/app.js") + read("web-panel/public/timers.js");
+  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "welcome.js", "app-api.js", "app-i18n.js", "app-dom.js", "app-guard.js", "app-state.js", "app-overview.js", "app-lifecycle.js", "app-agent.js", "app-wizard.js", "app-settings.js", "app-local-models.js", "app-disk.js", "app.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
+    "терминал и словарь, вычисления — до кода страницы; таймеры, разговоры, лента, карточка агента и ящик «Работа агента» — после кода страницы (app-*.js, корень app.js — последним), на чьих api/h/t они стоят; части кода страницы — по порядку: имя, нужное при загрузке, объявлено раньше");
+  const page = appCode() + read("web-panel/public/timers.js");
   for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES", "relWhen", "timerActions", "lastRunLine", "timerFormOf", "timerBodyOf"]) {
     assert.ok(name in dash, `dash.js не отдаёт ${name}`);
     assert.match(page, new RegExp(`\\b${name}\\b`));
@@ -105,7 +108,7 @@ test("без токена — «Подключить бота» прямо к к
   const [action] = dash.attentionItems([{ key: "claude:x", name: "x", entry: { state: "crashed", label: crashed.label }, registry: { ...healthyRegistry(), tokenSet: false } }], AGENT_STATES);
   assert.deepEqual({ ...action.fix }, { action: crashed.fix.action });
   // Карточка токена на странице агента — с тем же id.
-  assert.match(read("web-panel/public/app.js"), /class: "card", id: "agent-token"/);
+  assert.match(read("web-panel/public/app-agent.js"), /class: "card", id: "agent-token"/);
 });
 
 test("«Разбудить» — только у живого стоящего агента движка с будильником, не у работающего и не у спящего", () => {
@@ -286,11 +289,11 @@ test("мастер «Новый агент»: порядок шагов и по�
 });
 
 test("страница не зовёт prompt(): в программе Liver (Electron) его нет — код спрашивает своё окно", () => {
-  for (const file of ["app.js", "dash.js", "welcome.js", "i18n.js", "chatview.js", "activity.js", "card.js", "terminals.js"]) {
+  for (const file of [...appScripts(), "dash.js", "welcome.js", "i18n.js", "chatview.js", "activity.js", "card.js", "terminals.js"]) {
     const text = read(`web-panel/public/${file}`).replace(/\/\/.*$/gm, "");
     assert.doesNotMatch(text, /(?:window\.|\b)prompt\s*\(/, `${file}: prompt()`);
   }
-  assert.match(read("web-panel/public/app.js"), /const code = await askCode\(/);
+  assert.match(read("web-panel/public/app-guard.js"), /const code = await askCode\(/);
 });
 
 /** Правило style.css для селектора (первое, в том числе внутри @media). */
@@ -328,7 +331,7 @@ test("ящик «Работа агента» не закрывает сообщ�
   assert.match(read("web-panel/public/terminals.js"), new RegExp(`const COLLAPSED_HEIGHT = ${collapsed};`));
   // Выбранный агент — чёрной чертой слева (класс selected, а не sel: .sel — выбор проекта).
   assert.match(cssRule(css, ".agent-row.selected"), /box-shadow: inset 3px 0 0 var\(--ink\)/);
-  assert.match(read("web-panel/public/app.js"), /row\.id === selection\.agent \? " selected" : ""/);
+  assert.match(read("web-panel/public/app-overview.js"), /row\.id === selection\.agent \? " selected" : ""/);
   // Прежних вкладок, групп проектов и плашки замка нет ни в стилях, ни в коде.
   for (const gone of [".term-tab", ".term-group", ".term-lock {", ".term-lock,", "term-tabs"]) assert.ok(!css.includes(gone), `style.css: ${gone}`);
 });
@@ -342,7 +345,7 @@ test("ящик рисует подписи после загрузки слов�
   assert.match(terminals, /function paintBar\(\) \{\s*if \(!ready\) return;/, "строка ящика — только со словарём");
   assert.match(terminals, /function paint\(\) \{\s*if \(!ready\) return;/);
   assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);\s*setInterval\(poll, POLL_MS\);/, "опрос — когда словарь загружен");
-  assert.match(read("web-panel/public/app.js"), /translateStatic\(\);\s*i18nLoaded\(\);/);
+  assert.match(read("web-panel/public/app-i18n.js"), /translateStatic\(\);\s*i18nLoaded\(\);/);
 });
 
 test("ящик: печать под кодом — строка с объяснением и «Ввести код» у места ввода; где открывать агентов — в «Настройках»; пустой экран — с пояснением", () => {
@@ -352,7 +355,7 @@ test("ящик: печать под кодом — строка с объясн�
   assert.match(terminals, /askCode\(t\("terminal\.code_prompt"\)\)[\s\S]*api\("POST", "\/api\/elevate"/, "код открывает печать");
   assert.doesNotMatch(terminals, /term-lock"|typing_locked/, "прежней плашки «Печать — по коду» в строке нет");
   assert.doesNotMatch(terminals, /consoles-mode/, "переключатель режима — не в ящике");
-  assert.match(read("web-panel/public/app.js"), /api\("PUT", "\/api\/consoles-mode"/, "он в «Настройках»");
+  assert.match(read("web-panel/public/app-settings.js"), /api\("PUT", "\/api\/consoles-mode"/, "он в «Настройках»");
   assert.match(terminals, /t\("terminal\.blank"\)/, "пустая консоль — не белое поле");
   // «Сказать агенту»: текст, потом Enter, тем же входом консоли и под тем же кодом.
   assert.match(terminals, /await withCode\(\(\) => send\(text\), "terminal\.code_prompt"\);\s*await new Promise\(\(r\) => setTimeout\(r, 200\)\);\s*await send\("\\r"\);/);
@@ -382,8 +385,8 @@ test("выбор агента — один, в адресе обзора; ящи
   assert.doesNotMatch(terminals, /role: "tab|tablist|term-tab/, "вкладок нет");
   assert.doesNotMatch(terminals, /localStorage[^\n]*(agent|tab)/i, "ящик не помнит своего агента");
   assert.doesNotMatch(terminals, /\.terminals\.map\(/, "списка консолей на выбор нет");
-  const app = read("web-panel/public/app.js").replace(/\/\/.*$/gm, "");
-  assert.equal((app.match(/LiverDock\.show\(/g) ?? []).length, 1, "app.js зовёт ящик в одном месте");
+  const app = appCode().replace(/\/\/.*$/gm, "");
+  assert.equal((app.match(/LiverDock\.show\(/g) ?? []).length, 1, "код страницы зовёт ящик в одном месте");
   assert.match(app, /function applySelection\(\) \{[\s\S]*?window\.LiverDock\.show\(selection\.agent, \{ chat: selection\.chat \}\);/);
   assert.match(app, /const open = row\.registry \? \(\) => toggleSelection\(row\.id\)/, "щелчок по строке выбирает агента");
   assert.match(app, /e\.key !== "Escape"[\s\S]{0,500}escapeStep\([\s\S]{0,300}LiverCard\.close\(\);\s*else if \(step === "clear"\) clearSelection\(\);/, "Esc: сначала карточка, потом выбор");
@@ -459,7 +462,7 @@ test("лента «Что происходит»: опрос с after=<курс�
   assert.match(activity, /const replace = cursor === null \|\| Boolean\(data\?\.reset\);/);
   assert.match(activity, /if \(error\.status === 404\) \{\s*state = "unavailable";/);
   assert.match(activity, /t\("activity\.unavailable"\)/);
-  assert.match(read("web-panel/public/app.js"), /error\.status = response\.status;/, "api() отдаёт код ответа");
+  assert.match(read("web-panel/public/app-api.js"), /error\.status = response\.status;/, "api() отдаёт код ответа");
   const terminals = read("web-panel/public/terminals.js");
   assert.match(terminals, /const FEED_FAST_MS = 2000;/, "пока ленту видно — раз в 2 с");
   assert.match(terminals, /if \(!feed \|\| document\.visibilityState !== "visible"\) return;/, "скрытое окно не спрашивает");
@@ -507,7 +510,7 @@ test("разговоры чатов: какой чат показать и ка�
   }
   // Разговор чата — окном «Смотреть разговор» со страницы агента; ящик внизу показывает
   // работу чата лентой, без своего списка чатов.
-  assert.match(read("web-panel/public/app.js"), /window\.ChatView\.openDialog\(/, "разговор — из карточки «Чаты»");
+  assert.match(read("web-panel/public/app-agent.js"), /window\.ChatView\.openDialog\(/, "разговор — из карточки «Чаты»");
   assert.doesNotMatch(read("web-panel/public/terminals.js"), /ChatView/, "ящик не держит своих чатов");
   assert.match(read("web-panel/public/chatview.js"), /const POLL_MS = 2000;/);
 });
@@ -526,7 +529,7 @@ test("«Только не спящие»: в списке — агенты с ж
   assert.equal(dash.isAwake({ state: "working", chats: [chat("working")] }), true);
   assert.equal(dash.isAwake({ state: "idle", chats: null }), true, "агент с одной сессией — по своему состоянию");
   assert.equal(dash.isChatAwake(chat("sleeping")), false);
-  const app = read("web-panel/public/app.js");
+  const app = read("web-panel/public/app-overview.js");
   assert.match(app, /dash\.awakeOnly && !AgentDash\.isAwake\(row\.entry\)/, "фильтр строк учитывает переключатель и чаты агента");
   assert.match(app, /localStorage\.setItem\(AWAKE_KEY/, "выбор помнится в браузере");
   assert.match(app, /dash\.awakeOnly \? all\.filter\(\(chat\) => AgentDash\.isChatAwake\(chat\)\)/, "спящие чаты под агентом прячутся");
@@ -630,7 +633,7 @@ test("действия чата «сессии на чат»: одни на ст
   const actions = JSON.parse(read("console-core/panel-actions.json"));
   const known = new Set((actions.actions ?? actions).map((a) => a.id));
   for (const st of AGENT_STATES.map((s) => s.code)) for (const a of dash.chatActions({ state: st })) assert.ok(known.has(a.id), `${st}: ${a.id}`);
-  const app = read("web-panel/public/app.js");
+  const app = read("web-panel/public/app-overview.js");
   assert.match(app, /function chatButtons\(agentKey, chat\) \{\s*return AgentDash\.chatActions\(chat\)\.map\(\(a\) => actionButton\(a\.id, agentKey, \{ value: chat\.key,/, "страница и таблица — из общего списка");
   const card = read("web-panel/public/card.js").replace(/\/\/.*$/gm, "");
   assert.match(card, /chatActs\.replaceChildren\(\.\.\.chatButtons\(row\.entry\.key, item\)\)/, "карточка — те же кнопки и запросы");
@@ -664,7 +667,7 @@ test("карточка агента читает общий выбор, не д�
   assert.match(read("web-panel/public/activity.js"), /onOpenChat && \(r\.kind === "in" \|\| r\.kind === "out"\)/);
   assert.equal(dash.activityRows([{ kind: "in", text: "x", chat: "dm-1" }])[0].chat, "dm-1", "строке ленты известен её чат");
   // «Журнал» строки агента реестра — карточка и ящик на «Что происходит»; без реестра — прежнее окно.
-  const app = read("web-panel/public/app.js");
+  const app = appCode();
   assert.match(app, /const showLog = row\.registry \? \(\) => openAgentWork\(row\.id\) : \(\) => openLog\(row\.key, row\.name\);/);
   assert.match(app, /function openAgentWork\(id\) \{\s*window\.LiverCard\?\.reopen\(\{ work: true \}\);\s*selectAgent\(id\);\s*window\.LiverDock\?\.expand\("activity"\);/);
   // «Сейчас» — из ленты ящика, «ход виден внизу ↓» разворачивает его; действия — те же, что в пульте.
@@ -678,7 +681,7 @@ test("карточка агента читает общий выбор, не д�
 });
 
 test("обзор: проект — карточка-раздел с папкой и счётчиками, его агенты — строки внутри", () => {
-  const app = read("web-panel/public/app.js");
+  const app = appCode();
   const css = read("web-panel/public/style.css");
   assert.match(app, /h\("section", \{ class: `pgrp\$\{collapsed \? " collapsed" : ""\}`, role: "rowgroup"/, "агенты проекта — внутри его раздела");
   assert.match(app, /h\("span", \{ class: "pj-ic" \}, icon\("folder"\)\)/, "у проекта — значок папки, у агента его нет");
@@ -689,38 +692,36 @@ test("обзор: проект — карточка-раздел с папкой
 });
 
 test("поиск раскрывает свёрнутый проект с найденным агентом, а сам выбор «свёрнуто» не трогает", () => {
-  const app = read("web-panel/public/app.js");
+  const app = appCode();
   assert.match(app, /function groupCollapsed\(group\) \{ return dash\.collapsed\.has\(group\.id\) && !dash\.q\.trim\(\); \}/);
   const uses = app.match(/dash\.collapsed\.has\(group\.id\)/g) ?? [];
   assert.equal(uses.length, 1, "шапка и строки проекта спрашивают одно и то же: groupCollapsed");
 });
 
 test("страница агента: блок «Сейчас» не дёргает страницу — тот же вид и выбор модели не трогает, ниже прежнего не становится", async () => {
-  const app = read("web-panel/public/app.js");
-  const start = app.indexOf("function replaceLiveBlock(");
-  const end = app.slice(start).search(/\r?\n\}\r?\n/);
-  const body = app.slice(start, start + end) + "\n}";
-  const replaceLiveBlock = new Function(`${body}; return replaceLiveBlock;`)();
+  // Файл страницы агента целиком — в отдельном контексте: при загрузке он только объявляет
+  // (docs/АРХИТЕКТУРА.md, «Код страницы»), а нужный DOM — подставной.
+  const document = { activeElement: null, body: {} };
+  const page = { document, ResizeObserver: class { observe() {} disconnect() {} } };
+  runInNewContext(read("web-panel/public/app-agent.js"), page, { filename: "app-agent.js" });
+  const { replaceLiveBlock } = page;
   const el = (html, height = 0) => {
     const node = { outerHTML: html, offsetHeight: height, style: { minHeight: "" }, replaced: null,
       contains: (x) => x === node.child, child: {}, replaceWith(n) { node.replaced = n; } };
     return node;
   };
-  globalThis.document = { activeElement: null, body: {} };
-  try {
-    const same = el("<div>a</div>", 120);
-    assert.equal(replaceLiveBlock(same, el("<div>a</div>")), false, "тот же вид — без замены");
-    const focused = el("<div>a</div>", 120);
-    document.activeElement = focused.child;
-    assert.equal(replaceLiveBlock(focused, el("<div>b</div>")), false, "человек выбирает модель — без замены");
-    document.activeElement = null;
-    const old = el("<div>a</div>", 120);
-    const next = el("<div>b</div>");
-    assert.equal(replaceLiveBlock(old, next), true);
-    assert.equal(old.replaced, next);
-    assert.equal(next.style.minHeight, "120px", "новый блок не ниже прежнего");
-  } finally { delete globalThis.document; }
-  assert.match(app, /if \(live && live\.dataset\.key\) replaceLiveBlock\(live, agentLiveBlock\(live\.dataset\.key\)\);/);
+  const same = el("<div>a</div>", 120);
+  assert.equal(replaceLiveBlock(same, el("<div>a</div>")), false, "тот же вид — без замены");
+  const focused = el("<div>a</div>", 120);
+  document.activeElement = focused.child;
+  assert.equal(replaceLiveBlock(focused, el("<div>b</div>")), false, "человек выбирает модель — без замены");
+  document.activeElement = null;
+  const old = el("<div>a</div>", 120);
+  const next = el("<div>b</div>");
+  assert.equal(replaceLiveBlock(old, next), true);
+  assert.equal(old.replaced, next);
+  assert.equal(next.style.minHeight, "120px", "новый блок не ниже прежнего");
+  assert.match(read("web-panel/public/app-state.js"), /if \(live && live\.dataset\.key\) replaceLiveBlock\(live, agentLiveBlock\(live\.dataset\.key\)\);/);
 });
 
 test("строка агента: кнопка «что сделать» целиком, колонка действий одна на все сетки, таймер в узком окне — один", () => {
@@ -797,7 +798,7 @@ test("перезапуск: новый сервер не ответил за 45 
   assert.equal(calls, 45, "раз в секунду");
 });
 test("страница: после POST /api/restart и обновления ждёт новый сервер, без него — ясная ошибка", () => {
-  const app = read("web-panel/public/app.js");
+  const app = read("web-panel/public/app-lifecycle.js");
   assert.match(app, /await api\("POST", "\/api\/restart"\);\s*toast\(t\("dash\.outdated_restarting"\)\);\s*watchRestart\(/);
   assert.match(app, /watchRestart\(oldBoot\?\.boot \?\? null\)/, "и после обновления");
   assert.match(app, /if \(IN_LIVER_APP\) location\.assign\("\/liver-restarted"\); else location\.reload\(\);/, "новый сервер — вход заново, в программе — без защиты от частых входов");
@@ -847,7 +848,7 @@ test("консоль в окне: размер — не ниже 40 строк, 
 // Проверка 28.12: раскрытое «Подробнее» карточки переживает перерисовку; у мастера подписка —
 // «подключено · подписка Max», а не «· подписка max»; агент модели этой машины без модели — имя движка.
 test("«Подробнее» карточки не схлопывается при перерисовке; подписка в мастере — полной строкой", () => {
-  const app = read("web-panel/public/app.js");
+  const app = appCode();
   assert.match(app, /open: Boolean\(key\) && openTech\.has\(key\)/);
   assert.match(read("web-panel/public/card.js"), /techDetails\(\[[^\n]*`card:\$\{agent\.id\}`\)/);
   assert.match(app, /t\("account\.connected_plan", \{ plan: planName\(acc\.plan\) \}\)/);
@@ -1054,7 +1055,7 @@ test("расписание на сутки вперёд: завтрашние ч
 
 test("страница «Таймеры»: одно окно таймера со всех трёх мест, тексты пользователя — только текстом", () => {
   const timers = read("web-panel/public/timers.js").replace(/\/\/.*$/gm, "");
-  const app = read("web-panel/public/app.js").replace(/\/\/.*$/gm, "");
+  const app = appCode().replace(/\/\/.*$/gm, "");
   // Создают и меняют таймер только через openTimerDialog: на странице «Таймеры», агента, в «Расписании» и в карточке.
   assert.match(timers, /function viewTimers\(\)[\s\S]*?openTimerDialog\(/);
   assert.match(timers, /function timersCard\(agent\)[\s\S]*?openTimerDialog\(\{ agentId: agent\.id/);
@@ -1148,7 +1149,7 @@ test("«Посчитано N мин назад»: подпись тикает с
   assert.equal(timers.size, 0, "подписей нет — таймер снят");
   assert.equal(live.running, false);
 
-  const app = read("web-panel/public/app.js");
+  const app = appCode();
   assert.match(app, /liveText\(h\("span", \{ class: "muted", "data-live": "disk-counted"[^\n]{0,200}?\(at\) => AgentDash\.countedText\(data\.computedAt, at\)\)/, "страница «Место» рисует подпись часами, а не строкой на момент отрисовки");
   assert.match(app, /const liveClock = AgentDash\.createLiveClock\(\{ visible: \(\) => document\.visibilityState === "visible" \}\);/);
   assert.match(app, /document\.addEventListener\("visibilitychange", \(\) => liveClock\.tick\(\)\);/);

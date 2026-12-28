@@ -22,6 +22,7 @@ import { markSupervisorStarting, startingPath } from "../console-core/agent-stat
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { currentVersion, formatVersion } from "../console-core/update.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
+import { appScripts, pageScriptTags } from "./helpers/page-scripts.mjs";
 
 const TOKEN = "987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const SECRET = "test-secret-value-1234567890";
@@ -579,7 +580,7 @@ test("доступ: пояснение о группе и подсказка о�
     for (const id of ["codex", "deepseek", "local"]) assert.deepEqual([caps[id].groupTextApprovals, caps[id].sharedGroupOrders], [false, "refuse"], id);
   }, { enrolled: true });
   // Карточка выбирает тексты по полям движка, а не сравнением имени.
-  const app = readFileSync(new URL("../web-panel/public/app.js", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../web-panel/public/app-agent.js", import.meta.url), "utf8");
   assert.match(app, /caps\.sharedGroupOrders === "refuse" \? "access\.group\.shared_hint_refuse" : "access\.group\.shared_hint"/);
   assert.match(app, /caps\?\.groupTextApprovals \? "access\.group\.warn_text" : "access\.group\.warn_text_codex"/);
   assert.doesNotMatch(app, /harness === "codex" \? "access\.group/);
@@ -825,8 +826,8 @@ test("статика: только файлы интерфейса, со стр�
     assert.ok(index.text.includes(`<title>Liver ${shown}</title>`), "в заголовке страницы нет версии");
     assert.equal((await s.get("/api/state")).json.version, shown, "версия для заголовка — в состоянии");
     assert.ok(!/https?:\/\//.test(index.text.replace(/http:\/\/www\.w3\.org[^"]*/g, "")), "без внешних адресов");
-    assert.equal((await s.get("/app.js")).status, 200);
-    assert.equal((await s.get("/dash.js")).status, 200);
+    // Каждый скрипт страницы (код страницы — частями app-*.js) сервер отдаёт.
+    for (const name of pageScriptTags(index.text)) assert.equal((await s.get(`/${name}`)).status, 200, name);
     // Шрифты отдаёт сама панель — внешний шрифтовый сервис узнавал бы о каждом её открытии.
     const font = await s.get("/onest-cyrillic.woff2");
     assert.equal(font.status, 200);
@@ -1245,7 +1246,7 @@ test("остановить Liver: службе уходят «остановит
 // (владелец, 04.12.2026: «минимализм», «кнопка выключения сна вредная»).
 test("шапка и боковое меню: расход в шапке, разделы со значками сбоку, сон и язык — в «Настройках»", () => {
   const html = readFileSync(new URL("../web-panel/public/index.html", import.meta.url), "utf8");
-  const app = readFileSync(new URL("../web-panel/public/app.js", import.meta.url), "utf8");
+  const app = appScripts().map((name) => readFileSync(new URL(`../web-panel/public/${name}`, import.meta.url), "utf8")).join("\n");
   const header = html.slice(html.indexOf('<header class="top">'), html.indexOf("</header>"));
   for (const id of ["usage", "update", "sup"]) assert.ok(header.includes(`id="${id}"`), id);
   assert.ok(!header.includes("<nav"), "разделов в шапке нет");

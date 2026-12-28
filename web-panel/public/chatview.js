@@ -2,8 +2,8 @@
 // панели»). Сессии чатов — скрытые `claude -p`, в консоли агента только строка роутера:
 // здесь слева — его чаты, справа — разговор выбранного, как в консоли обычного агента:
 // что сессия получила, что думала и вызывала (коротко) и что ответила. Только просмотр.
-// Опирается на app.js (api, h, t, clock, ago, statusBadge, chatTitle) и dash.js
-// (AgentDash.chatDefault, AgentDash.chatEntryView). Использует app.js: окно «Смотреть
+// Опирается на код страницы (app-*.js: api, h, t, clock, ago, statusBadge, chatTitle) и dash.js
+// (AgentDash.chatDefault, AgentDash.chatEntryView). Использует app-agent.js: окно «Смотреть
 // разговор» из карточки «Чаты» страницы агента, и card.js: «Переписка» карточки агента.
 "use strict";
 

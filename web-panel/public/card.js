@@ -10,7 +10,7 @@
 // на странице агента и в строке чата таблицы (chatButtons). Окно до 720 px (раскладка sheet): карточка —
 // лист во весь экран, ящик переезжает в её последнюю вкладку «Работа» (LiverDock.embed), а
 // отдельной полосы внизу нет.
-// Опирается на app.js (h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
+// Опирается на код страницы (app-*.js: h, t, api, icon, toast, state, fleet, dashRows, attentionItems, fixButton,
 // cardActions, chatButtons, statusBadge, sinceText, clock, ago, engineModelText, techDetails, chatTitle, localServerCode,
 // sandboxLabels, timerChips, navigate, LiverSelection), timers.js (timerList, openTimerDialog, newTimerButton,
 // daemonDownNote — тот же список и то же окно таймера, что на страницах), dash.js (relWhen, exactWhen —
@@ -62,7 +62,7 @@
   const layoutNow = () => window.AgentDash.cardLayout(window.innerWidth, { wide });
   const chatName = (c) => (c.owner ? t("chatview.owner_dm") : chatTitle(c));
   // Модель словами, как в колонке «Модель» обзора: «Claude Opus 5.5», «ChatGPT · …», у модели
-  // этой машины — «Qwen3.5 9B · на этом компьютере» (engineModelText, app.js).
+  // этой машины — «Qwen3.5 9B · на этом компьютере» (engineModelText, app-state.js).
   const capital = (text) => String(text).charAt(0).toUpperCase() + String(text).slice(1);
   const local = (agent) => engineCaps(agent.engine)?.modelServer === true;
   const modelText = (row) => engineModelText(row.registry.engine, row.modelId);
@@ -472,7 +472,7 @@
     ].filter(Boolean));
   }
 
-  /** Перерисовать по свежему снимку (опрос статуса и реестра в app.js). */
+  /** Перерисовать по свежему снимку (опрос статуса и реестра — app-state.js, app.js). */
   function refresh() { if (sel.agent) paint(); }
 
   document.addEventListener("liver:activity", (e) => {

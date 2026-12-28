@@ -11,7 +11,7 @@
 //
 // Состояние таймера (state) считает сервер (web-panel/server.mjs, timerViews); метка, действия,
 // порядок, время словами и поля окна — чистые вычисления dash.js (AgentDash), их проверяет
-// tests/test-web-dash.mjs. Опирается на app.js: h, t, api, icon, toast, state, refresh, withCode,
+// tests/test-web-dash.mjs. Опирается на код страницы (app-*.js): h, t, api, icon, toast, state, refresh, withCode,
 // navigate, restartPanel, openRowMenu, field, uiLocale, actionLabel, runAction, fleet, pad2, copyButton.
 "use strict";
 

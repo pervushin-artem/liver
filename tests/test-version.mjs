@@ -14,6 +14,7 @@ import test from "node:test";
 import { translator } from "../console-core/i18n.mjs";
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, nextVersion, parseVersion, SEMVER_TAG } from "../console-core/version.mjs";
 import { windowTitle } from "../desktop/tray-menu.mjs";
+import { appScripts } from "./helpers/page-scripts.mjs";
 import { nextRelease, writeVersion } from "../tools/next-version.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -133,8 +134,8 @@ test("страница показывает версию той же форму�
   assert.equal(ru("update.available_patch", { version: page("1.3001.0") }), "Обновление 1.3001");
   assert.equal(en("update.available_patch", { version: page("1.3001.0") }), "Update 1.3001");
   assert.equal(ru("update.available_release", { version: page("2.0.0") }), "Вышла версия 2.0000");
-  // Все показы версий в app.js — через ver() (formatVersion), а не сырым номером.
-  const app = readFileSync(join(ROOT, "web-panel", "public", "app.js"), "utf8");
+  // Все показы версий в коде страницы (app-*.js, app.js) — через ver() (formatVersion), а не сырым номером.
+  const app = appScripts().map((name) => readFileSync(join(ROOT, "web-panel", "public", name), "utf8")).join("\n");
   assert.doesNotMatch(app, /version: (update|n|result)\??\.[\w.]+\s*[,}]/, "версия показана без formatVersion");
   assert.doesNotMatch(app, /\{ from: n\.from/);
 });

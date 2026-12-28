@@ -22,3 +22,10 @@ export function pageScripts(html) {
   if (missing.length) throw new Error(`в index.html нет вложенных скриптов ${missing.join(", ")} — убрать их из VENDOR_SCRIPTS`);
   return tags.filter((name) => !VENDOR_SCRIPTS.includes(name));
 }
+
+/** Код страницы: части app-*.js и корень app.js — в порядке index.html (docs/АРХИТЕКТУРА.md, «Код страницы»). */
+export function appScripts(html) {
+  const parts = pageScripts(html).filter((name) => name === "app.js" || name.startsWith("app-"));
+  if (parts.at(-1) !== "app.js") throw new Error("корень страницы app.js — последним из app*.js в index.html");
+  return parts;
+}

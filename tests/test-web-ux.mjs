@@ -479,7 +479,7 @@ function pagesScenario(lang, width) {
       if (!btn || btn.getBoundingClientRect().top >= h1.getBoundingClientRect().bottom) fail("«Пересчитать» не в строке заголовка");
       if (!main().querySelector(".lead").innerText.includes(T.countedNow)) fail("время подсчёта не словами: " + main().querySelector(".lead").innerText);
       if (!main().querySelector(".lead [title]")?.title) fail("точное время подсчёта — не в подсказке");
-      // Подпись тикает на месте часами страницы (liveText в app.js), а не застывает до перерисовки.
+      // Подпись тикает на месте часами страницы (liveText в app-state.js), а не застывает до перерисовки.
       if (!main().querySelector('.lead [data-live="disk-counted"]') || !liveClock.running || liveClock.size < 1) fail("время подсчёта не тикает на месте");
       for (const cell of document.querySelectorAll(".disk-table td.num")) {
         const range = document.createRange(); range.selectNodeContents(cell);

@@ -1,0 +1,208 @@
+// Страница панели: жизнь самой панели — лицензии, перезапуск сервера, обновление, «Остановить».
+"use strict";
+
+/** Лицензии панели и программ в её установке — окно с текстами (Настройки → «Обновления»). */
+async function openNotices() {
+  let notices = [];
+  try { ({ notices } = await api("GET", "/api/notices")); } catch (error) { toast(error.message, true); return; }
+  const dialog = h("dialog", { class: "log-dialog notices-dialog" });
+  const close = () => { if (dialog.open) dialog.close(); dialog.remove(); };
+  dialog.append(h("h2", {}, t("settings.notices_title")),
+    h("p", { class: "muted" }, t("settings.notices_text")),
+    ...notices.map((n) => h("details", {}, h("summary", {}, n.name), h("pre", {}, n.text))),
+    h("div", { class: "update-actions" }, h("button", { type: "button", class: "primary", onclick: close }, t("settings.notices_close"))));
+  dialog.addEventListener("close", close);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// Перезапуск панели («Включить новую версию», обновление). Сервер выходит, новый поднимает
+// web-panel/restart.mjs; сессии прежнего сервера умирают вместе с ним. Страница ждёт новый
+// сервер по /api/health (метка boot сменилась) и входит заново: в программе Liver — сама
+// (/liver-relogin), в браузере — перечитывается. Новый не ответил за 45 с — ясная ошибка,
+// а не тишина на прежней странице без сервера (27.12.2026).
+const NONCE_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+async function healthAnswer() {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => NONCE_CHARS[b & 63]).join("");
+  const response = await fetch(`/api/health?nonce=${nonce}`, { cache: "no-store", credentials: "omit" });
+  return response.ok ? response.json() : null;
+}
+async function restartPanel() {
+  const before = await healthAnswer().catch(() => null);
+  await api("POST", "/api/restart");
+  toast(t("dash.outdated_restarting"));
+  watchRestart(before?.boot ?? null);
+}
+let restartWatch = null;
+function watchRestart(oldBoot) {
+  restartWatch ??= globalThis.AgentDash.waitForRestart({
+    oldBoot, probe: healthAnswer, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  }).then((result) => {
+    restartWatch = null;
+    if (result === "back") {
+      // В программе — «перезапуск прошёл»: вход заново всегда, без защиты от частых входов.
+      if (IN_LIVER_APP) location.assign("/liver-restarted"); else location.reload();
+      return;
+    }
+    showRestartFailed();
+  });
+}
+function showRestartFailed() {
+  const seconds = Math.round(globalThis.AgentDash.RESTART_WAIT_MS / 1000);
+  const dialog = h("dialog", { class: "log-dialog update-dialog", role: "alertdialog" },
+    h("h2", {}, t("dash.outdated_title")),
+    h("p", { class: "callout danger" }, t(IN_LIVER_APP ? "dash.restart_failed" : "dash.restart_failed_browser", { seconds })),
+    h("div", { class: "update-actions" }, h("button", { type: "button", class: "primary", onclick: () => dialog.close() }, t("common.close"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// --- Обновление панели ----------------------------------------------------------
+// Вышла новая версия или исправление (1.1.3) — в шапке заметная кнопка (владелец,
+// 16.12.2026: «на видном месте»). По ней — что нового и «Обновить»: сервер ставит версию
+// (console-core/update.mjs) и перезапускает панель. Включённое в настройках автообновление
+// ставит исправления само — тогда в шапке «Обновлено до X», по ней — что исправлено.
+let update = null;
+
+async function refreshUpdate(force = false) {
+  try { update = await api(force ? "POST" : "GET", force ? "/api/update/check" : "/api/update", force ? {} : undefined); }
+  catch { return; }
+  renderUpdate();
+}
+
+/** Версия словами человека: "1.3001.0" → "1.3001" (dash.js, docs/ЭКСПЛУАТАЦИЯ.md). */
+const ver = (v) => globalThis.AgentDash.formatVersion(v);
+
+function renderUpdate() {
+  const el = document.getElementById("update");
+  if (!el) return;
+  el.replaceChildren();
+  if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
+  if (update?.available) {
+    const label = update.kind === "patch" ? t("update.available_patch", { version: ver(update.latest) }) : t("update.available_release", { version: ver(update.latest) });
+    el.append(h("button", { type: "button", class: "update-cta", onclick: openUpdateDialog }, label));
+  }
+  el.hidden = !el.childElementCount;
+}
+
+/** Что исправило автообновление; «Понятно» убирает записку. */
+function openNoticeDialog() {
+  const n = update.autoNotice;
+  const dialog = h("dialog", { class: "log-dialog update-dialog" });
+  const ok = h("button", { type: "button", class: "primary", onclick: async () => {
+    try { await api("POST", "/api/update/notice/dismiss", {}); } catch { /* закроем и так */ }
+    update.autoNotice = null; renderUpdate(); dialog.close();
+  } }, t("update.ok"));
+  dialog.append(
+    h("h2", {}, t("update.auto_title", { version: ver(n.to) })),
+    h("p", { class: "muted" }, t("update.auto_from", { from: ver(n.from), to: ver(n.to) })),
+    h("h3", {}, t("update.whats_fixed")),
+    h("pre", { class: "update-notes" }, n.notes || t("update.no_notes")),
+    h("div", { class: "update-actions" }, ok));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function openUpdateDialog() {
+  const dialog = h("dialog", { class: "log-dialog update-dialog" });
+  const error = h("p", { class: "callout danger", hidden: true });
+  const go = h("button", { type: "button", class: "primary" }, t("update.confirm", { version: ver(update.latest) }));
+  const cancel = h("button", { type: "button", onclick: () => dialog.close() }, t("update.cancel"));
+  go.addEventListener("click", async () => {
+    go.disabled = true; cancel.disabled = true; go.textContent = t("update.running"); error.hidden = true;
+    try {
+      const oldBoot = await healthAnswer().catch(() => null);
+      const result = await api("POST", "/api/update", { tag: update.tag });
+      if (result.restarting === false) {
+        dialog.replaceChildren(h("h2", {}, t("update.title", { version: ver(result.to) })), h("p", { class: "callout danger" }, t("update.restart_failed", { version: ver(result.to), error: result.restartError ?? "" })));
+        return;
+      }
+      dialog.replaceChildren(h("h2", {}, t("update.title", { version: ver(result.to) })), h("p", {}, t("update.done", { version: ver(result.to) })));
+      watchRestart(oldBoot?.boot ?? null);
+    } catch (e) {
+      error.textContent = e.message; error.hidden = false;
+      go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: ver(update.latest) });
+    }
+  });
+  // DOM append(null) вписал бы текст «null» (так было под «Что нового», 28.12.2026): пустое — мимо.
+  dialog.append(...[
+    h("h2", {}, t("update.title", { version: ver(update.latest) })),
+    h("p", { class: "muted" }, t("update.current", { version: ver(update.current) })),
+    h("h3", {}, t("update.whats_new")),
+    h("pre", { class: "update-notes" }, update.notes || t("update.no_notes")),
+    update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: ver(update.autoFailed.version), error: update.autoFailed.error })) : null,
+    h("p", { class: "callout" }, t("update.safe")),
+    h("p", { class: "hint" }, t("update.restart_note")),
+    error,
+    h("div", { class: "update-actions" }, cancel, go)].filter(Boolean));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// --- Остановить ------------------------------------------------------------------
+// Одна кнопка в шапке на все остановки (владелец 03.12.2026: «не дублировать функционал»):
+// всех агентов (Liver и служба работают, агенты проснутся на новое сообщение) или всё.
+// Новую версию панель включает перезапуском сервера и службы (кнопка в подсказке
+// об обновлении), а не остановкой.
+function openStopDialog() {
+  let mode = "agents";
+  const dialog = h("dialog", { class: "log-dialog stop-dialog" });
+  const error = h("p", { class: "callout danger", hidden: true });
+  const choices = h("div", { class: "choices" });
+  const running = Boolean(fleet?.supervisor.running);
+  if (!running) mode = "all";
+  const paint = () => choices.replaceChildren(
+    choice({ selected: mode === "agents", disabled: !running, title: t("stop.agents"), note: t(running ? "stop.agents_note" : "stop.agents_no_service"), onpick: () => { if (running) { mode = "agents"; paint(); } } }),
+    choice({ selected: mode === "all", title: t("stop.all"), note: t("stop.all_note"), onpick: () => { mode = "all"; paint(); } }));
+  paint();
+  const cancel = h("button", { type: "button", onclick: () => dialog.close() }, t("stop.cancel"));
+  const go = h("button", { type: "button", class: "danger-solid" }, t("stop.confirm"));
+  go.addEventListener("click", async () => {
+    go.disabled = true; cancel.disabled = true; go.textContent = t("stop.running"); error.hidden = true;
+    try {
+      if (mode === "agents") {
+        dialog.close();
+        await runAction("stop-all", null, undefined, null);
+        return;
+      }
+      const result = await api("POST", "/api/shutdown", { agents: mode === "all", browser: !IN_LIVER_APP });
+      dialog.close();
+      showStopped(result);
+    } catch (e) {
+      error.textContent = e.message; error.hidden = false;
+      go.disabled = false; cancel.disabled = false; go.textContent = t("stop.confirm");
+    }
+  });
+  dialog.append(h("h2", {}, t("stop.title")), h("p", { class: "muted" }, t("stop.lead")), choices, error, h("div", { class: "update-actions" }, cancel, go));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/**
+ * После остановки: сервера больше нет, страница говорит, как запустить снова. Агентов
+ * остановить не удалось (службы не было, не ответила, кто-то не остановился) — так и сказано,
+ * а не «всё остановлено», и программа Liver не закрывается сама: это надо прочитать.
+ */
+function showStopped({ agents, agentsStopped, steps, launch }) {
+  stopped = true;
+  const left = agents && !agentsStopped;
+  const problems = (steps ?? []).filter((s) => !s.ok && s.message).map((s) => s.message);
+  document.body.replaceChildren(h("div", { class: "welcome" }, h("div", { class: "welcome-card" },
+    h("div", { class: "wordmark", "aria-hidden": "true" }, "LIVER", h("i", {}, "_")),
+    h("h1", {}, t("stop.done_title")),
+    h("p", { class: "lead" }, t(left ? "stop.done_partial" : "stop.done_all")),
+    left ? h("p", { class: "callout danger" }, problems.join(" ")) : null,
+    launch?.shortcut ? h("p", { class: "hint" }, t("stop.restart_shortcut")) : null,
+    launch?.shortcut ? h("code", { class: "stop-path" }, launch.shortcut) : null,
+    h("p", { class: "hint" }, t(launch?.browser ? "stop.restart_browser" : launch?.command ? (launch.shortcut ? "stop.restart_command_also" : "stop.restart_command") : launch?.shortcut ? "stop.restart_file_also" : "stop.restart_file")),
+    launch?.command || launch?.file ? h("code", { class: "stop-path" }, launch.command ?? launch.file) : null,
+    h("p", { class: "hint" }, t("stop.close_tab")))));
+  document.title = `${t("stop.done_title")} · ${appName}`;
+  // В программе Liver «Всё» закрывает и её саму: агентов больше нет, окну показывать нечего.
+  // Переход на /liver-quit перехватывает программа (desktop/main.mjs); в браузере его нет.
+  if (agents && !left && IN_LIVER_APP) setTimeout(() => location.assign("/liver-quit"), 1500);
+}

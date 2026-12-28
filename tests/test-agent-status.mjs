@@ -21,6 +21,7 @@ import {
   commandsDir, enqueueCommand, ensureSupervisor, maskSecrets, parseAgentKey, readFleetStatus, resultsDir,
   statusPath, summarizeStates, supervisorLaunchCommand, validateCommand,
 } from "../console-core/index.mjs";
+import { appScripts } from "./helpers/page-scripts.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
@@ -118,8 +119,8 @@ test("действия супервизора, клавиши консоли и 
     if (actions.length > 1) assert.deepEqual(actions.sort(), ["start", "stop"], `клавиша ${key}`);
   }
 
-  // Кнопки веба: у каждого действия есть место на странице.
-  const app = read("web-panel/public/app.js");
+  // Кнопки веба: у каждого действия есть место на странице (код страницы — app-*.js и app.js).
+  const app = appScripts().map((name) => read(`web-panel/public/${name}`)).join("\n");
   const placement = /const ACTION_PLACEMENT = \{([\s\S]*?)\};/.exec(app)?.[1] ?? "";
   const placed = new Set([...placement.matchAll(/"?([a-z-]+)"?\s*:/g)].map((m) => m[1]));
   assert.deepEqual([...placed].sort(), [...ids].sort());

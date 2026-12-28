@@ -4,7 +4,7 @@
 "use strict";
 
 (function (root) {
-  // Переводчик страницы (app.js ставит его после загрузки словаря); без него — ключи.
+  // Переводчик страницы (app-i18n.js ставит его после загрузки словаря); без него — ключи.
   let tr = (key) => key;
   function setTranslator(fn) { tr = typeof fn === "function" ? fn : (key) => key; }
   // Таблица возможностей движков (console-core/engines.json): её отдаёт сервер в /api/state
@@ -833,7 +833,7 @@
   }
   /**
    * Действия над одним чатом «сессии на чат» по его состоянию — одни на странице агента,
-   * в строке чата таблицы и в «Переписке» карточки (app.js chatButtons). id — действие пульта
+   * в строке чата таблицы и в «Переписке» карточки (app-overview.js chatButtons). id — действие пульта
    * (console-core/panel-actions.json), значение — ключ чата; confirm — ключ вопроса перед ним.
    */
   function chatActions(chat) {
