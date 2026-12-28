@@ -51,6 +51,8 @@ jobs:
         env:
           PART: ${{ inputs.part }}
         run: |
+          # CUDA на Windows — на windows-2022: CUDA 12.8 принимает Visual Studio не новее 2022, а с
+          # Visual Studio 2026 (windows-latest) её разбор кода падает даже с -allow-unsupported-compiler.
           all='[
             {"target":"win32-x64","os":"windows-latest","backend":"cpu"},
             {"target":"win32-arm64","os":"windows-11-arm","backend":"cpu"},
@@ -60,7 +62,7 @@ jobs:
             {"target":"linux-arm64","os":"ubuntu-22.04-arm","backend":"cpu"},
             {"target":"win32-x64","os":"windows-latest","backend":"vulkan"},
             {"target":"linux-x64","os":"ubuntu-22.04","backend":"vulkan"},
-            {"target":"win32-x64","os":"windows-latest","backend":"cuda"},
+            {"target":"win32-x64","os":"windows-2022","backend":"cuda"},
             {"target":"linux-x64","os":"ubuntu-22.04","backend":"cuda"}
           ]'
           case "$PART" in
@@ -105,7 +107,10 @@ jobs:
             echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
             echo "$sdk/bin" >> "$GITHUB_PATH"
             # Программная видеокарта Mesa (lavapipe) — проверить путь через Vulkan без настоящей.
+            # Загрузчика Vulkan (libvulkan) в SDK для Linux нет: сборка ссылается на системный
+            # libvulkan.so.1 — тот же, что у человека даёт система.
             sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1
+            echo "VULKAN_LIB=/usr/lib/x86_64-linux-gnu/libvulkan.so.1" >> "$GITHUB_ENV"
           fi
       - name: CUDA toolkit
         if: matrix.backend == 'cuda'
@@ -127,6 +132,8 @@ jobs:
             cp -r x/*/. "$root"/ && rm -rf x part.arc
           done
           test -f "$root/EULA.txt"
+          # Библиотеки redist для Linux лежат в lib, а nvcc ищет их в lib64 (nvcc.profile).
+          [ "${{ runner.os }}" = Windows ] || ln -s lib "$root/lib64"
           echo "CUDA_ROOT=$root" >> "$GITHUB_ENV"
       - name: Configure
         if: ${{ !(matrix.backend == 'cuda' && runner.os == 'Windows') }}
@@ -148,7 +155,7 @@ jobs:
             darwin-x64) extra=(-DBUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
           esac
           case "${{ matrix.backend }}" in
-            vulkan) extra+=(-DGGML_VULKAN=ON) ;;
+            vulkan) extra+=(-DGGML_VULKAN=ON ${VULKAN_LIB:+"-DVulkan_LIBRARY=$VULKAN_LIB"}) ;;
             cuda) extra+=(-DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCHS" "-DCUDAToolkit_ROOT=$CUDA_ROOT" "-DCMAKE_CUDA_COMPILER=$CUDA_ROOT/bin/nvcc") ;;
           esac
           cmake -S whisper -B build "${common[@]}" "${extra[@]}"
@@ -164,7 +171,7 @@ jobs:
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
           call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cmake -S whisper -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_CURL=OFF -DWHISPER_SDL2=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCUDAToolkit_ROOT=%CUDA_ROOT%" "-DCMAKE_CUDA_COMPILER=%CUDA_ROOT%\bin\nvcc.exe" -DCMAKE_CUDA_FLAGS=-allow-unsupported-compiler || exit /b 1
+          cmake -S whisper -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_CURL=OFF -DWHISPER_SDL2=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCUDAToolkit_ROOT=%CUDA_ROOT%" "-DCMAKE_CUDA_COMPILER=%CUDA_ROOT%\bin\nvcc.exe" || exit /b 1
           cmake --build build -j 4 --target whisper-cli whisper-server || exit /b 1
       - name: Pack
         shell: bash
