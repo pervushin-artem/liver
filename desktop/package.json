@@ -1,7 +1,7 @@
 {
   "name": "liver-desktop",
   "productName": "Liver",
-  "version": "1.0.0",
+  "version": "1.3001.0",
   "description": "Панель агентов в собственном окне со значком в трее",
   "type": "module",
   "main": "main.mjs",
