@@ -15,6 +15,8 @@
 // Сообщение, принятое перед самым сном, Telegram уже не покажет: оно лежит на диске у
 // агента. Поэтому работа на диске (fleet.mjs, pendingWork) тоже не даёт спать и будит.
 
+import { createTelegramApi } from "../telegram-api.mjs";
+
 export const IDLE_MS = 30 * 60_000; // столько простоя до сна
 export const PROBE_MS = 10_000; // как часто спрашивать Telegram об одном спящем
 export const FLOOD_MS = 60_000; // пауза после 429: ранний запрос продлевает запрет
@@ -29,21 +31,22 @@ export function hideToken(text) {
 
 /** Сколько обновлений ждёт бота. Не удалось узнать — исключение, а не ноль: с нулём агент не проснулся бы. */
 export async function pendingUpdates(token, { base, fetchImpl = globalThis.fetch }) {
-  const response = await fetchImpl(`${base}/bot${token}/getWebhookInfo`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+  const tg = createTelegramApi(token, { base, fetchImpl });
+  const response = await tg.request("getWebhookInfo", undefined, { timeoutMs: PROBE_TIMEOUT_MS });
   const body = await response.json().catch(() => null);
   const count = body?.result?.pending_update_count;
   if (!response.ok || body?.ok !== true || !Number.isSafeInteger(count) || count < 0) {
     throw Object.assign(new Error(hideToken(body?.description || `HTTP ${response.status}`)), { flood: response.status === 429 });
   }
-  return count > 0 && await onlyQuiet(token, { base, fetchImpl }) ? 0 : count;
+  return count > 0 && await onlyQuiet(tg) ? 0 : count;
 }
 
 export const QUIET_UPDATES = ["edited_message", "message_reaction"];
 const PEEK_LIMIT = 100;
 
-async function onlyQuiet(token, { base, fetchImpl }) {
+async function onlyQuiet(tg) {
   try {
-    const response = await fetchImpl(`${base}/bot${token}/getUpdates?timeout=0&limit=${PEEK_LIMIT}`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const response = await tg.request("getUpdates", undefined, { timeoutMs: PROBE_TIMEOUT_MS, query: `timeout=0&limit=${PEEK_LIMIT}` });
     const body = await response.json();
     const waiting = response.ok && body?.ok === true && Array.isArray(body.result) ? body.result : [];
     return waiting.length > 0 && waiting.length < PEEK_LIMIT && waiting.every((update) => QUIET_UPDATES.some((kind) => update[kind]));

@@ -17,6 +17,7 @@ import { readBotToken } from "./envfile.mjs";
 import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard.mjs";
 import { messageOf, panelTranslator } from "./i18n.mjs";
 import { stateDirOf } from "./paths.mjs";
+import { createTelegramApi, ownerMessageApiBase } from "./telegram-api.mjs";
 import { resolveAgent } from "./timers.mjs";
 
 const TELEGRAM_TEXT = 4096;
@@ -44,17 +45,16 @@ async function show(agent, text, { env, fetchImpl, tokenOf }) {
   const stateDir = stateDirOf(agent, env);
   const token = tokenOf ? tokenOf(agent) : engineOfAgent(agent).tokenStore === "codex-token" ? openCodexToken(stateDir, { env }) : readBotToken(stateDir);
   if (!token) throw new Error("no token");
-  const api = String(env.AGENT_CONSOLE_TELEGRAM_API || "https://api.telegram.org").replace(/\/$/, "");
+  let tg;
+  try { tg = createTelegramApi(token, { base: ownerMessageApiBase(env), fetchImpl }); } catch { throw new Error("no token"); } // токен не того вида — как его нет
   // Тот же архив, что пишет движок: у Codex он в state — иначе копия не видна агенту в истории чата.
   const chatLog = createChatLog({ fileFor: (id) => chatLogFile(chatLogRoot(agent.engine, stateDir), id) });
   for (let at = 0; at < text.length; at += TELEGRAM_TEXT) {
     const payload = { chat_id: chat, text: text.slice(at, at + TELEGRAM_TEXT), disable_notification: true, link_preview_options: { is_disabled: true } };
     let response;
     try {
-      response = await fetchImpl(`${api}/bot${token}/sendMessage`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10_000),
-      });
-    } catch (error) { throw new Error(`network ${error.name}`); } // в тексте ошибки fetch бывает адрес с токеном
+      response = await tg.request("sendMessage", payload, { timeoutMs: 10_000 });
+    } catch (error) { throw new Error(`network ${error.name}`); } // наружу только класс ошибки
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const body = await response.json().catch(() => null);
     if (body?.ok) chatLog.called("sendMessage", payload, body.result);

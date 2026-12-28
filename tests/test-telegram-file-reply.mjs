@@ -87,7 +87,8 @@ check(
   "mid-turn tool ограничен outbox-валидатором",
   /validateFile:\s*\(requestedPath\)\s*=>\s*validateOutboundFile\(requestedPath,\s*null(,\s*dirs)?\)/.test(bridgeSource),
 );
-check("caption включается в multipart", /form\.append\("caption",\s*caption\)/.test(bridgeSource));
+// Сам multipart — общий клиент (console-core/telegram-api.mjs); исполнением проверяет test-telegram-upload.mjs.
+check("caption включается в multipart", /\(caption \? \{ caption \} : \{\}\)/.test(bridgeSource) && /tg\.upload\(method, fieldName, chatId, preparedFile, extra, attachments\)/.test(bridgeSource));
 check(
   "после mid-turn доставки автогенерации не утекают в финал",
   /implicitGeneratedFiles\s*=\s*context\.midTurnFileReplyUsed\s*\?\s*\[\]\s*:\s*\[\.\.\.context\.generatedFiles\]/.test(bridgeSource),

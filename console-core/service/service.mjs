@@ -40,7 +40,7 @@ import { hasBackgroundWork, processIdentity, processMemoryMb } from "../platform
 import { securePrivateRoots } from "../private-dirs.mjs";
 import { setAgentModel } from "../provision.mjs";
 import { claudeProjectsRoot } from "../session-state.mjs";
-import { apiBaseFromEnv } from "../../claude-router/telegram-api.mjs";
+import { apiBaseFromEnv } from "../telegram-api.mjs";
 import { clearStartRequest, failPending, listStartRequests, loadTimers, markDelivered, readInbox, staleEvents, writePanelState } from "../timers.mjs";
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";

@@ -9,6 +9,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const bridgePath = join(here, "..", "codex-bridge", "bridge.mjs");
 const helpersUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-file-reply.mjs")).href;
+const clientUrl = pathToFileURL(join(here, "..", "console-core", "telegram-api.mjs")).href;
 const source = await readFile(bridgePath, "utf8");
 
 function cut(from, to) {
@@ -21,8 +22,10 @@ function cut(from, to) {
 const moduleText = `
 import { extname } from "node:path";
 import { shouldRetryPhotoAsDocument, telegramReplyMessageId } from ${JSON.stringify(helpersUrl)};
-const apiBase = "https://telegram.invalid/bot-test";
+import { NO_TIMEOUTS, createTelegramApi } from ${JSON.stringify(clientUrl)};
 const chatLog = { called() {} };
+// Клиент Bot API — общий (console-core/telegram-api.mjs), как у моста; fetch тест подменяет на ходу.
+const tg = createTelegramApi("1:test", { base: "https://telegram.invalid", timeouts: NO_TIMEOUTS, mimeTypeFor });
 function formatError(error) { return error instanceof Error ? error.message : String(error); }
 // Куда писать можно — список доступа (assertOutbound моста, вырезан вместе с отправкой).
 let allowedChats = new Set(["chat-1"]);
@@ -78,6 +81,8 @@ try {
     Buffer.from(await form?.get("photo")?.arrayBuffer()).equals(fileBytes),
   );
   check("числовой reply_parameters добавлен", JSON.parse(form?.get("reply_parameters"))?.message_id === 42);
+  check("поля multipart — в прежнем порядке моста", JSON.stringify([...(form?.keys() ?? [])]) === JSON.stringify(["chat_id", "reply_parameters", "caption", "photo"]), JSON.stringify([...(form?.keys() ?? [])]));
+  check("часть файла — с типом по расширению", form?.get("photo")?.type === "image/png");
 
   writeFileSync(file, Buffer.from("replacement bytes at original path"));
   seen.length = 0;

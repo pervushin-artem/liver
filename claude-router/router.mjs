@@ -39,7 +39,7 @@ import { localDiskRoot } from "../console-core/platform/paths.mjs";
 import { processIdentity } from "../console-core/platform/processes.mjs";
 import { createChatStore, readJson, writeJson } from "./chat-store.mjs";
 import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
-import { apiBaseFromEnv, createTelegramApi, TelegramError } from "./telegram-api.mjs";
+import { apiBaseFromEnv, assertBotToken, createTelegramApi, TelegramError } from "../console-core/telegram-api.mjs";
 import { albumRuns } from "./album.mjs";
 import { buildArgs, buildChatSettings, expectedInit, isSecretPath, newSecret, OWNER_TOOLS, sessionEnv, startSession, turnContent } from "./session-runner.mjs";
 import { createLoopGuard } from "./loop-guard.mjs";
@@ -129,6 +129,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const lease = await acquireBridgeInstanceLease(store.routerDir);
   const token = readToken(stateDir);
   const chatLog = createChatLog({ fileFor: (id) => (chatAllowed(loadAccess(), id) ? chatLogFile(stateDir, id) : null), log: log.error });
+  assertBotToken(token);
   const tg = createTelegramApi(token, { base: apiBaseFromEnv(env), fetchImpl, onResult: chatLog.called });
   const home = env.USERPROFILE || homedir();
   // Владелец — Telegram id из 2FA, и только оттуда: файл спецификации пишет лаунчер, но

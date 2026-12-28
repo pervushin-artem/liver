@@ -97,6 +97,7 @@ import { busyAgents, moveActive, readMoveProgress, registryOrNull } from "../con
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
+import { createTelegramApi } from "../console-core/telegram-api.mjs";
 
 // Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,
 // унаследованная процессом сервера, его права не сужает и не расширяет.
@@ -1555,7 +1556,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
 
     // Мастер нового агента: токен проверяется у самого Telegram (getMe) — человек сразу
     // видит имя своего бота, а опечатка не всплывает только после «Создать». Токен
-    // уходит только в api.telegram.org и в ответе не возвращается.
+    // уходит только в Telegram (console-core/telegram-api.mjs) и в ответе не возвращается.
     ["POST", /^\/api\/telegram\/check-token$/, async (body) => {
       const { permanent, ...view } = await checkBotToken(String(body?.token ?? "").trim());
       return view;
@@ -1617,7 +1618,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   async function checkBotToken(token) {
     if (!BOT_TOKEN_RE.test(token)) return { ok: false, error: tr("server.token_shape"), permanent: true };
     try {
-      const res = await fetchImpl(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(10_000) });
+      const res = await createTelegramApi(token, { fetchImpl }).request("getMe", undefined, { timeoutMs: 10_000 });
       const data = await res.json().catch(() => null);
       if (data?.ok && data.result?.is_bot) return { ok: true, username: String(data.result.username ?? ""), name: String(data.result.first_name ?? "") };
       if (res.status === 401 || res.status === 404) return { ok: false, error: tr("server.token_unknown"), permanent: true };

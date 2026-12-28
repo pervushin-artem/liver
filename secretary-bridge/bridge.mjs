@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { APPROVED_ACCESS, readApproved } from "../console-core/approved-access.mjs";
+import { NO_TIMEOUTS, createTelegramApi } from "../console-core/telegram-api.mjs";
 import { ConversationStore, recentMessages } from "./store.mjs";
 import { PendingStore } from "./pending.mjs";
 import { OperatorDialogue, buildOperatorPrompt, parseOperatorDecision } from "./operator.mjs";
@@ -33,8 +34,6 @@ import {
   DEFAULT_CONFIG, isGenerationStale, isTrustedConnection, servedAccountId, isWithinReplyWindow,
   nextWorkingMoment, parseOperatorCommand, parseSendApproval, plannedReplyAt, resolveOperatorTarget,
 } from "./schedule.mjs";
-
-const API = "https://api.telegram.org";
 
 /** Кто управляет и чей аккаунт — при 2FA из сверки лаунчера, а не из файла. */
 export function loadConfig(stateDir, env = process.env) {
@@ -73,15 +72,10 @@ export function loadConfig(stateDir, env = process.env) {
   };
 }
 
+// Клиент Bot API — общий (console-core/telegram-api.mjs); сроков нет: getUpdates держит
+// соединение 50 с сам, а ответ клиенту не обрывается посреди отправки.
 async function callApi(token, method, payload) {
-  const response = await fetch(`${API}/bot${token}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload ?? {}),
-  });
-  const data = await response.json().catch(() => ({ ok: false, description: "ответ не разобран" }));
-  if (!data.ok) throw new Error(`${method}: ${data.description ?? "отказ Telegram"}`);
-  return data.result;
+  return createTelegramApi(token, { timeouts: NO_TIMEOUTS }).call(method, payload ?? {});
 }
 
 export class Secretary {

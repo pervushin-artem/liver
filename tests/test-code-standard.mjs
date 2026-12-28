@@ -539,24 +539,20 @@ test("каждый запуск powershell.exe из Node — с windowsPowerShel
 
 // --- 7. один адрес Bot API ---------------------------------------------------------------------
 
-// Адрес Bot API (api.telegram.org) — в одном модуле ядра (общий клиент Telegram, B1 аудита).
-// Пока его нет — список копий; новая копия — красный тест. Тесты не в счёте: они подменяют
-// адрес. Переносят клиент в ядро — список сокращается до одного файла.
+// Адрес Bot API (api.telegram.org) — в одном модуле ядра: общий клиент Telegram
+// console-core/telegram-api.mjs. Остальное — список копий с причиной; новая копия — красный
+// тест. Тесты не в счёте: они подменяют адрес.
+const TELEGRAM_API_HOME = "console-core/telegram-api.mjs";
 const TELEGRAM_API_COPIES = [
-  { file: "claude-router/telegram-api.mjs", why: "клиент Bot API роутера чатов; общий клиент — в ядро (B1)" },
-  { file: "codex-bridge/bridge.mjs", why: "свой клиент Bot API моста Codex (B1)" },
-  { file: "console-core/agent-mail-copy.mjs", why: "копия письма агенту — свой вызов Bot API (B1)" },
-  { file: "console-core/guard.mjs", why: "разрешённый адрес в правилах защиты сети агента: не клиент, а список" },
-  { file: "console-core/plugin-reply-patch.mjs", why: "правка Telegram-плагина: адрес в тексте вставки в чужой код" },
-  { file: "panel/agent-sleep.ps1", why: "тревога владельцу из супервизора PowerShell (P1: супервизор — на Node)" },
-  { file: "secretary-bridge/bridge.mjs", why: "свой клиент Bot API секретаря (B1)" },
-  { file: "web-panel/server.mjs", why: "проверка токена бота из панели — свой вызов Bot API (B1)" },
+  { file: "console-core/plugin-reply-patch.mjs", why: "текст вставки в чужой Telegram-плагин (Bun, grammy): скачивание вложения — с того же адреса, куда ходит grammy плагина; наши модули он для сети не грузит" },
+  { file: "panel/agent-sleep.ps1", why: "проба очереди спящего агента в супервизоре PowerShell: модуль Node ему не импортировать (P1: супервизор — на Node)" },
 ];
 export const mentionsTelegramApi = (file, text) => /api\.telegram\.org/.test(isPs(file) ? powershellCode(text) : codeOnly(text, { strings: false }));
 
 test("адрес Bot API — только в известных местах; новая копия — в общий клиент", () => {
   const files = productFiles((f) => isJs(f) || isPs(f)).filter((f) => mentionsTelegramApi(f, source(f)));
-  assert.deepEqual(files.filter((f) => !TELEGRAM_API_COPIES.some((e) => e.file === f)), [], "адрес api.telegram.org — через общий клиент Telegram");
+  assert.ok(files.includes(TELEGRAM_API_HOME), "адрес — в общем клиенте Telegram");
+  assert.deepEqual(files.filter((f) => f !== TELEGRAM_API_HOME && !TELEGRAM_API_COPIES.some((e) => e.file === f)), [], "адрес api.telegram.org — через общий клиент Telegram (console-core/telegram-api.mjs)");
   assert.deepEqual(TELEGRAM_API_COPIES.filter((e) => !files.includes(e.file)).map((e) => e.file), [], "копию убрали — убрать из TELEGRAM_API_COPIES");
   assert.ok(mentionsTelegramApi("x.mjs", 'fetch(`https://api.telegram.org/bot${t}/getMe`)') && !mentionsTelegramApi("x.mjs", "// https://api.telegram.org"), "негатив-контроль");
   assert.ok(mentionsTelegramApi("x.ps1", "$u = 'https://api.telegram.org/bot'") && !mentionsTelegramApi("x.ps1", "# api.telegram.org"));

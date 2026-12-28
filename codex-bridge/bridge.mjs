@@ -38,6 +38,7 @@ import { snapshotAgentFile } from "./agent-send-file.mjs";
 import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
 import { CHAT_UPDATES, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
+import { NO_TIMEOUTS, createTelegramApi } from "../console-core/telegram-api.mjs";
 import { NO_SHARED, OWNER_ONLY_TEXT, OWNER_TOOL_DEFS, OWNER_TOOL_NAMES, chatHistory, chatLogStore, listChats, noChatText, sharedText } from "../claude-router/owner-history.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue, withoutCutMessage } from "./thread-carryover.mjs";
@@ -214,8 +215,17 @@ await Promise.all([
   mkdir(outboxDir, { recursive: true }),
 ]);
 
-const apiBase = `https://api.telegram.org/bot${token}`;
-const fileBase = `https://api.telegram.org/file/bot${token}`;
+// Клиент Bot API (console-core/telegram-api.mjs). Адрес зашит: подмена переменной окружения
+// дала бы способ увести токен на чужой сервер (тесты подменяют fetch, telegram-redirect.mjs).
+// Сроков нет, как и прежде; обрыв сети до ответа — повтор (06.11.2026: «Ошибка моста:
+// fetch failed» в чате, а сообщение человека пропадало). Загрузку файла не повторяем.
+const tg = createTelegramApi(token, {
+  timeouts: NO_TIMEOUTS,
+  retryDelaysMs: [1000, 3000, 8000],
+  onRetry: (error, ms) => console.warn(`[сеть] ${error.message}${error.cause?.code ? ` (${error.cause.code})` : ""} — повтор через ${ms / 1000} с`),
+  onResult: (method, payload, result) => chatLog.called(method, payload, result),
+  mimeTypeFor,
+});
 const roleInstructions = roleFile
   ? (await readFile(roleFile, "utf8")).trim()
   : "Ты — персональный агент Codex. Отвечай оператору по-русски.";
@@ -2396,28 +2406,14 @@ async function sendFile(chatId, preparedFile, replyTo, caption = null, { asDocum
 async function sendAlbum(chatId, preparedFiles, replyTo, caption = null) {
   if (!Array.isArray(preparedFiles) || preparedFiles.length < 2) throw new Error("в альбоме минимум две картинки");
   assertOutbound(chatId);
-  const form = new FormData();
-  form.append("chat_id", chatId);
-  const replyMessageId = telegramReplyMessageId(replyTo);
-  if (replyMessageId) form.append("reply_parameters", JSON.stringify({ message_id: replyMessageId }));
-  const media = preparedFiles.map((file, index) => {
+  for (const file of preparedFiles) {
     if (!file || !Buffer.isBuffer(file.bytes) || typeof file.fileName !== "string") {
       throw new Error("исходящий файл не подготовлен как неизменяемый snapshot");
     }
-    form.append(`p${index}`, new Blob([file.bytes], { type: mimeTypeFor(file.fileName) }), file.fileName);
-    return { type: "photo", media: `attach://p${index}`, ...(index === 0 && caption ? { caption } : {}) };
-  });
-  form.append("media", JSON.stringify(media));
-  const response = await fetch(`${apiBase}/sendMediaGroup`, { method: "POST", body: form });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok || !body.ok) {
-    const error = new Error(`Telegram sendMediaGroup failed: ${body.description ?? `HTTP ${response.status}`}`);
-    error.telegramHttpStatus = response.status;
-    error.telegramResponseReceived = true;
-    throw error;
   }
-  chatLog.called("sendMediaGroup", { chat_id: chatId }, body.result);
-  return body;
+  const replyMessageId = telegramReplyMessageId(replyTo);
+  const extra = { ...(replyMessageId ? { reply_parameters: { message_id: replyMessageId } } : {}), ...(caption ? { caption } : {}) };
+  return { ok: true, result: await tg.uploadAlbum(chatId, preparedFiles, extra) };
 }
 
 const VIDEO_EXTS = [".mp4", ".m4v", ".mov"];
@@ -2432,33 +2428,11 @@ async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, 
     throw new Error("исходящий файл не подготовлен как неизменяемый snapshot");
   }
   assertOutbound(chatId);
-  const form = new FormData();
-  form.append("chat_id", chatId);
   const replyMessageId = telegramReplyMessageId(replyTo);
-  if (replyMessageId) form.append("reply_parameters", JSON.stringify({ message_id: replyMessageId }));
-  if (caption) form.append("caption", caption);
-  for (const [name, value] of Object.entries(fields)) form.append(name, String(value));
-  form.append(
-    fieldName,
-    new Blob([preparedFile.bytes], { type: mimeTypeFor(preparedFile.fileName) }),
-    preparedFile.fileName,
-  );
-  // Дополнительные файлы-параметры (обложка ролика): частью attach://, как требует Bot API.
-  for (const [name, file] of Object.entries(attachments)) {
-    if (!file || !Buffer.isBuffer(file.bytes)) continue;
-    form.append(name, `attach://${name}_file`);
-    form.append(`${name}_file`, new Blob([file.bytes]), file.fileName ?? name);
-  }
-  const response = await fetch(`${apiBase}/${method}`, { method: "POST", body: form });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok || !body.ok) {
-    const error = new Error(`Telegram ${method} failed: ${body.description ?? `HTTP ${response.status}`}`);
-    error.telegramHttpStatus = response.status;
-    error.telegramResponseReceived = true;
-    throw error;
-  }
-  chatLog.called(method, { chat_id: chatId }, body.result);
-  return body;
+  const extra = { ...(replyMessageId ? { reply_parameters: { message_id: replyMessageId } } : {}), ...(caption ? { caption } : {}) };
+  for (const [name, value] of Object.entries(fields)) extra[name] = String(value);
+  // attachments — дополнительные файлы-параметры (обложка ролика), частью attach://.
+  return { ok: true, result: await tg.upload(method, fieldName, chatId, preparedFile, extra, attachments) };
 }
 
 /** Подтверждение отправки и то, чем файл стал в чате. */
@@ -2469,9 +2443,8 @@ function withReceipt(ack, chatId, ids) {
 
 async function fetchTelegramFile(fileId) {
   const info = await telegram("getFile", { file_id: fileId });
-  const response = await fetchWithRetry(`${fileBase}/${info.result.file_path}`);
-  if (!response.ok) throw new Error(`Telegram file download failed: HTTP ${response.status}`);
-  return { bytes: Buffer.from(await response.arrayBuffer()), filePath: info.result.file_path };
+  // Предел — у Bot API (20 МБ); свой мост не ставил и не ставит.
+  return { bytes: await tg.download(info.result.file_path, { maxBytes: Infinity }), filePath: info.result.file_path };
 }
 
 async function downloadTelegramFile(fileId, suffix, dir = inboxDir) {
@@ -2998,37 +2971,10 @@ function splitText(text, limit) {
   return chunks;
 }
 
-// Сетевой сбой до Telegram («fetch failed»: соединение оборвалось, ответа не было).
-// Раньше он сразу превращался в «Ошибка моста: fetch failed» в чате, и сообщение
-// человека пропадало (06.11.2026). Повторяем только такой сбой — когда Telegram
-// ответил, повтор уже не нужен и мог бы задвоить отправку.
-const NETWORK_RETRY_DELAYS_MS = [1000, 3000, 8000];
-async function fetchWithRetry(url, options) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await fetch(url, options);
-    } catch (error) {
-      const network = error instanceof TypeError && /fetch failed/i.test(error.message);
-      if (!network || attempt >= NETWORK_RETRY_DELAYS_MS.length) throw error;
-      console.warn(`[сеть] ${error.message}${error.cause?.code ? ` (${error.cause.code})` : ""} — повтор через ${NETWORK_RETRY_DELAYS_MS[attempt] / 1000} с`);
-      await delay(NETWORK_RETRY_DELAYS_MS[attempt]);
-    }
-  }
-}
-
+/** JSON-метод Bot API в допущенный чат; ответ — { ok, result }, как его отдаёт Telegram. */
 async function telegram(method, payload = {}) {
   assertOutbound(payload.chat_id);
-  const response = await fetchWithRetry(`${apiBase}/${method}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok || !body.ok) {
-    throw new Error(`Telegram ${method} failed: ${body.description ?? `HTTP ${response.status}`}`);
-  }
-  chatLog.called(method, payload, body.result);
-  return body;
+  return { ok: true, result: await tg.call(method, payload) };
 }
 
 async function loadState() {
