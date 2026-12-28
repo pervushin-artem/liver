@@ -1,29 +1,8 @@
 // Распознавание разлогина Codex — исполнением, на реальных текстах отказов.
 //
-// Функции достаются из bridge.mjs разбором исходника: импортировать модуль целиком
-// нельзя — он при загрузке ПОДНИМАЕТ мост (нужен токен, сеть, Telegram). Проверяется
-// код моста, а не его копия: правка шаблонов немедленно отражается здесь.
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-
-const here = dirname(fileURLToPath(import.meta.url));
-const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
-
-const start = source.indexOf("const AUTH_FAILURE_PATTERNS");
-const end = source.indexOf("// Отметить/снять разлогин");
-if (start < 0 || end < 0) {
-  console.error("в bridge.mjs не найден блок распознавания разлогина — тест устарел вместе с мостом");
-  process.exit(1);
-}
-const { isAuthFailure } = await import(
-  "data:text/javascript," +
-    encodeURIComponent(
-      source.slice(start, end) +
-        "\nfunction formatError(error){return error instanceof Error?error.message:String(error);}" +
-        "\nexport { isAuthFailure };"
-    )
-);
+// Настоящая функция моста (codex-bridge/owner-errors.mjs): правка шаблонов немедленно
+// отражается здесь.
+import { isAuthFailure } from "../codex-bridge/owner-errors.mjs";
 
 let failed = 0;
 let passed = 0;

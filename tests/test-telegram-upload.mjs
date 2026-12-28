@@ -1,49 +1,39 @@
-// Multipart and fallback behavior of the bridge's real upload functions, with
-// fetch mocked locally so nothing is sent to Telegram.
+// Multipart и запасной путь настоящих функций отправки моста (sendFile, sendAlbum из
+// telegram-outbound.mjs) с настоящим клиентом Bot API моста (telegram-client.mjs); fetch
+// подменяется здесь же, в Telegram ничего не уходит.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { pathToFileURL, fileURLToPath } from "node:url";
+import { join } from "node:path";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const bridgePath = join(here, "..", "codex-bridge", "bridge.mjs");
-const helpersUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-file-reply.mjs")).href;
-const clientUrl = pathToFileURL(join(here, "..", "console-core", "telegram-api.mjs")).href;
-const actionsUrl = pathToFileURL(join(here, "..", "console-core", "telegram-chat-actions.mjs")).href;
-const clientOfBridgeUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-client.mjs")).href;
-const videoMetaUrl = pathToFileURL(join(here, "..", "claude-router", "video-meta.mjs")).href;
-const source = await readFile(bridgePath, "utf8");
+// Замер ролика — без ffprobe: здесь проверяется, каким методом файл уходит. Подмена — только
+// для telegram-outbound.mjs; остальное из video-meta.mjs (sendVideoChecked) — настоящее.
+const videoMetaUrl = new URL("../claude-router/video-meta.mjs", import.meta.url).href;
+const fakeVideoMeta = `export * from ${JSON.stringify(videoMetaUrl)};
+export const videoMeta = async () => ({ meta: { width: 640, height: 360, duration: 3 }, thumb: null });`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (/\/codex-bridge\/telegram-outbound\.mjs$/.test(context.parentURL ?? "") && specifier === "../claude-router/video-meta.mjs") {
+      return { url: `data:text/javascript,${encodeURIComponent(fakeVideoMeta)}`, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const { createTelegramOutbound } = await import("../codex-bridge/telegram-outbound.mjs");
+const { createBridgeTelegramApi } = await import("../codex-bridge/telegram-client.mjs");
 
-function cut(from, to) {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  if (start < 0 || end < 0) throw new Error(`block not found: ${from}`);
-  return source.slice(start, end);
-}
-
-const moduleText = `
-import { shouldRetryPhotoAsDocument, telegramReplyMessageId } from ${JSON.stringify(helpersUrl)};
-import { NO_TIMEOUTS, createTelegramApi } from ${JSON.stringify(clientUrl)};
-import { fileKindOf } from ${JSON.stringify(actionsUrl)};
-import { sendVideoChecked } from ${JSON.stringify(videoMetaUrl)};
-// Замер ролика — без ffprobe: здесь проверяется, каким методом файл уходит.
-const videoMeta = async () => ({ meta: { width: 640, height: 360, duration: 3 }, thumb: null });
-function telegram() { throw new Error("в этой проверке мост не зовёт JSON-методы"); }
-import { mimeTypeFor } from ${JSON.stringify(clientOfBridgeUrl)};
-const chatLog = { called() {} };
-// Клиент Bot API — общий (console-core/telegram-api.mjs), как у моста; fetch тест подменяет на ходу.
-const tg = createTelegramApi("1:test", { base: "https://telegram.invalid", timeouts: NO_TIMEOUTS, mimeTypeFor });
-function formatError(error) { return error instanceof Error ? error.message : String(error); }
-// Куда писать можно — список доступа (assertOutbound моста, вырезан вместе с отправкой).
+// Куда писать можно — список доступа (assertOutbound моста, общий для всего исходящего).
 let allowedChats = new Set(["chat-1"]);
-const accessGate = { chatAllowed: (id) => allowedChats.has(id) };
-export function setAllowedChats(ids) { allowedChats = new Set(ids); }
-${cut("async function sendFile", "async function downloadTelegramFile")}
-${cut("function assertOutbound", "async function sendText")}
-export { sendAlbum, sendFile, telegramUpload };
-`;
-const upload = await import(`data:text/javascript,${encodeURIComponent(moduleText)}`);
+const upload = {
+  ...createTelegramOutbound({
+    accessGate: { chatAllowed: (id) => allowedChats.has(id) },
+    chatLog: { called() {} },
+    runtime: {},
+    // Клиент Bot API моста; fetch тест подменяет на ходу.
+    tg: createBridgeTelegramApi("1:test", { base: "https://telegram.invalid" }),
+  }),
+  setAllowedChats(ids) { allowedChats = new Set(ids); },
+};
 
 let failed = 0;
 let passed = 0;
@@ -73,13 +63,14 @@ const preparedFile = { fileName: "cover.png", bytes: fileBytes };
 const originalFetch = globalThis.fetch;
 
 try {
+  // Картинка (cover.png) уходит sendPhoto: поле «photo» в multipart.
   console.log("Multipart одного файлового сообщения:");
   const seen = [];
   globalThis.fetch = async (url, options) => {
     seen.push({ url, options });
     return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 801 } }) };
   };
-  const ack = await upload.telegramUpload("sendPhoto", "chat-1", "photo", preparedFile, 42, "Русская подпись");
+  const ack = await upload.sendFile("chat-1", preparedFile, 42, "Русская подпись");
   const form = seen[0]?.options?.body;
   check("получен Telegram ack", ack?.result?.message_id === 801);
   check("подпись находится в том же multipart", form?.get("caption") === "Русская подпись");
@@ -94,14 +85,14 @@ try {
 
   writeFileSync(file, Buffer.from("replacement bytes at original path"));
   seen.length = 0;
-  await upload.telegramUpload("sendPhoto", "chat-1", "photo", preparedFile, 42, "После подмены пути");
+  await upload.sendFile("chat-1", preparedFile, 42, "После подмены пути");
   check(
     "подмена файла на диске после snapshot не меняет upload",
     Buffer.from(await seen[0]?.options?.body?.get("photo")?.arrayBuffer()).equals(fileBytes),
   );
 
   seen.length = 0;
-  await upload.telegramUpload("sendPhoto", "chat-1", "photo", preparedFile, "schedule-cron-1", "Подпись");
+  await upload.sendFile("chat-1", preparedFile, "schedule-cron-1", "Подпись");
   check("synthetic id планировщика не попадает в Telegram", seen[0]?.options?.body?.get("reply_parameters") === null);
 
   console.log("Безопасный photo → document fallback:");

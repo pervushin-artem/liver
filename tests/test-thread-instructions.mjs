@@ -7,86 +7,57 @@
 // rollout треда новой роли не оказалось ни разу; агент отработал по старой и
 // ничем этого не показал.
 //
-// Функции достаются из bridge.mjs разбором исходника: импортировать модуль целиком
-// нельзя — он при загрузке ПОДНИМАЕТ мост (нужен токен, сеть, Telegram). Проверяется
-// код моста, а не его копия.
-import { readFile } from "node:fs/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { dirname, join } from "node:path";
-import { RPC_HELPERS, UNNUMBERED_TURN_DECL } from "./helpers/bridge-source.mjs";
+// Настоящие модули моста: поток слота — codex-threads.mjs, запросы к app-server — rpc из
+// app-server-lifecycle.mjs, слоты — chat-slots.mjs; подставлен только app-server.
+import { createAppServerLifecycle } from "../codex-bridge/app-server-lifecycle.mjs";
+import { SHARED_SLOT, createChatSlots } from "../codex-bridge/chat-slots.mjs";
+import { createCodexThreads } from "../codex-bridge/codex-threads.mjs";
+import { bridgeFile } from "./helpers/bridge-source.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
-
-function cut(fromMarker, toMarker) {
-  const start = source.indexOf(fromMarker);
-  const end = source.indexOf(toMarker);
-  if (start < 0 || end < 0 || end <= start) {
-    console.error(`в bridge.mjs не найден блок "${fromMarker}" — тест устарел вместе с мостом`);
-    process.exit(1);
-  }
-  return source.slice(start, end);
-}
-
-const carryoverUrl = pathToFileURL(join(here, "..", "codex-bridge", "thread-carryover.mjs")).href;
-const i18nUrl = pathToFileURL(join(here, "..", "console-core", "i18n.mjs")).href;
-const slotsUrl = pathToFileURL(join(here, "..", "codex-bridge", "chat-slots.mjs")).href;
-const harness = `
-import { translator } from "${i18nUrl}";
-import { carryOverText, readPreviousDialogue, withoutCutMessage } from "${carryoverUrl}";
-import { SHARED_SLOT, THREAD_FIELDS, createChatSlots, retireThreads } from "${slotsUrl}";
-${UNNUMBERED_TURN_DECL}
-${RPC_HELPERS}
-let state = null;
-let appServer = null;
-// Общий слот моста (chat-slots.mjs): его поток — верхние поля state.
-let slots = null;
-let slot = null;
-let instructionsFingerprint = "";
 const calls = [];
 const saved = [];
-const model = "gpt-test";
-// Мост агента Codex: модулей локальной модели нет (codex-bridge/local-model.mjs).
-const localModel = null, turnModel = () => model;
-const workspace = "C:/workspace";
-const approvalPolicy = "never";
-const sandbox = "workspace-write";
+let state = null;
+// Общий слот моста (chat-slots.mjs): его поток — верхние поля state.
+let slot = null;
+let threads = null;
 let permissions = null;
-const PERMISSION_PROFILE_ID = "agentconsole";
 function usePermissions(value) { permissions = value; }
-const developerInstructions = "РОЛЬ";
-const panelServer = { config: { "mcp_servers.panel": {} } };
 function saveState() { saved.push(JSON.parse(JSON.stringify(state))); return Promise.resolve(); }
-function formatError(error) { return error instanceof Error ? error.message : String(error); }
+
 function setUp(nextState, fingerprint, responses) {
   state = nextState;
-  instructionsFingerprint = fingerprint;
-  slots = createChatSlots({ stateDir: "", getState: () => state, saveState });
-  slot = slots.ensure(SHARED_SLOT);
   calls.length = 0;
   saved.length = 0;
-  appServer = {
-    request(method, params) {
-      calls.push(method);
-      calls.push({ method, params });
-      if (responses[method]) return Promise.resolve(responses[method]);
-      return Promise.reject(new Error("не поддержано: " + method));
+  const runtime = {
+    panelServer: { config: { "mcp_servers.panel": {} } },
+    appServer: {
+      request(method, params) {
+        calls.push(method);
+        calls.push({ method, params });
+        if (responses[method]) return Promise.resolve(responses[method]);
+        return Promise.reject(new Error("не поддержано: " + method));
+      },
     },
   };
+  const slots = createChatSlots({ stateDir: "", getState: () => state, saveState });
+  slot = slots.ensure(SHARED_SLOT);
+  // Мост агента Codex: модулей локальной модели нет (codex-bridge/local-model.mjs).
+  const bridge = {
+    runtime, slots, state, permissions, localModel: null, model: "gpt-test",
+    workspace: "C:/workspace", approvalPolicy: "never", sandbox: "workspace-write",
+    developerInstructions: "РОЛЬ", instructionsFingerprint: fingerprint, chatStatus: null,
+  };
+  Object.assign(bridge, createAppServerLifecycle(bridge));
+  threads = createCodexThreads(bridge);
+  Object.assign(bridge, threads);
 }
-const initialize = () => initializeCodexThread(slot);
-export { setUp, calls, saved, initialize as initializeCodexThread, usePermissions };
-export function currentState() { return state; }
-export function currentThreadId() { return slot.threadId; }
-`;
 
-const module = await import(
-  "data:text/javascript," +
-    encodeURIComponent(
-      cut("async function applyInstructions", "async function handleUpdate") +
-        harness,
-    )
-);
+const module = {
+  setUp, calls, saved, usePermissions,
+  initializeCodexThread: () => threads.initializeCodexThread(slot),
+  currentState: () => state,
+  currentThreadId: () => slot.threadId,
+};
 
 let failed = 0;
 let passed = 0;
@@ -100,9 +71,11 @@ const check = (name, condition) => {
   }
 };
 
-// Вырезанный кусок получает translator от обвязки, и пропавший импорт в самом мосте тест не
-// видел: новые указания роняли бы мост (16.12.2026).
-check("мост импортирует translator и readLanguage", /^import \{[^}]*\btranslator\b[^}]*\} from "\.\.\/console-core\/i18n\.mjs";$/m.test(source) && /\breadLanguage\b[^}]*\} from "\.\.\/console-core\/i18n\.mjs"/.test(source));
+// Пропавший импорт translator роняли бы новые указания (16.12.2026): теперь модуль исполняется
+// целиком, а язык моста читается в bridge-texts.mjs.
+check("поток импортирует translator, тексты моста — readLanguage",
+  /^import \{[^}]*\btranslator\b[^}]*\} from "\.\.\/console-core\/i18n\.mjs";$/m.test(bridgeFile("codex-threads.mjs"))
+    && /\breadLanguage\b[^}]*\} from "\.\.\/console-core\/i18n\.mjs"/.test(bridgeFile("bridge-texts.mjs")));
 
 const answers = {
   "thread/resume": { thread: { id: "resumed" } },

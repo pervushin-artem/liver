@@ -1,48 +1,66 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+// Обновление Telegram и пробуждение по расписанию — под отметкой в state.json: настоящие
+// dispatchTelegramUpdate (telegram-dispatch.mjs) и пробуждение планировщика (schedule-glue.mjs)
+// с подставными записью состояния, доступом и отправкой.
+import { mock } from "node:test";
+import { createScheduleGlue } from "../codex-bridge/schedule-glue.mjs";
+import { createTelegramDispatch } from "../codex-bridge/telegram-dispatch.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
-const start = source.indexOf("async function dispatchTelegramUpdate");
-const end = source.indexOf("async function initializeCodexThread", start);
-if (start < 0 || end < 0) throw new Error("dispatchTelegramUpdate block not found");
-
-const harness = `
-let state = { updateOffset: 0, pendingDispatchUpdateIds: [], pendingScheduleDispatchIds: [] };
+const state = { updateOffset: 0, pendingDispatchUpdateIds: [], pendingScheduleDispatchIds: [], queuedInputs: [] };
 let failures = 0;
-let handleEffect = async () => {};
+let handleEffect = () => {};
 let sendEffect = async () => {};
 let submitEffect = async () => {};
-let stopping = false;
-const allowedUserId = "operator";
 const events = [];
-async function saveState() {
-  events.push({
-    type: "save",
-    offset: state.updateOffset,
-    pending: [...state.pendingDispatchUpdateIds],
-    pendingSchedule: [...state.pendingScheduleDispatchIds],
-  });
-  if (failures > 0) { failures--; throw new Error("state save failed"); }
+const bridge = {
+  state,
+  runtime: { stopping: false },
+  // Первое, что делает обработка сообщения лички, — правило доступа (зовётся без await, поэтому
+  // сбой обработки здесь — синхронный): здесь оно и есть «обработка».
+  accessGate: {
+    gate: (message) => { events.push({ type: "handle", id: message.message_id }); handleEffect(); return "drop"; },
+    listsGroup: () => true,
+  },
+  async saveState() {
+    events.push({
+      type: "save",
+      offset: state.updateOffset,
+      pending: [...state.pendingDispatchUpdateIds],
+      pendingSchedule: [...state.pendingScheduleDispatchIds],
+    });
+    if (failures > 0) { failures--; throw new Error("state save failed"); }
+  },
+  // Сбой в личке — как есть (reportTrouble моста; группы — test-codex-groups.mjs).
+  async reportTrouble() { events.push({ type: "report" }); return sendEffect(); },
+  async sendText(...args) { events.push({ type: "notify", text: String(args[1]) }); },
+  ownerChat: () => "operator",
+  async acceptInput(...args) { events.push({ type: "submit" }); return submitEffect(...args); },
+  runLifecycleTransition: (fn) => fn(),
+  pumpInputs() {},
+  // Одно задание cron без замка: каждый тик будит его снова.
+  scheduleStore: {
+    due: () => ({ expired: [], crons: [{ jobId: "job-1", owner: "agent", expression: "* * * * *", prompt: "tick" }], wakeups: [] }),
+    markCronRun() {},
+  },
+  scheduleTimezone: "UTC",
+};
+const { dispatchTelegramUpdate } = createTelegramDispatch(bridge);
+const glue = createScheduleGlue(bridge);
+const dispatch = {
+  state,
+  events,
+  dispatchTelegramUpdate,
+  failNextSaves(count) { failures = count; },
+  configure(handle, send = async () => {}) { handleEffect = handle; sendEffect = send; },
+  configureSubmit(submit) { submitEffect = submit; },
+};
+// Тик планировщика — раз в 30 с (startScheduleTimer): часы подставные, тик — по команде.
+mock.timers.enable({ apis: ["setInterval"] });
+glue.startScheduleTimer();
+async function scheduleTick() {
+  mock.timers.tick(30_000);
+  await glue.waitForScheduleTicks();
 }
-async function handleUpdate(update) { events.push({ type: "handle", id: update.update_id }); return handleEffect(update); }
-async function sendText(...args) { events.push({ type: "report" }); return sendEffect(...args); }
-// Сбой в личке — как есть (reportTrouble моста; группы — test-codex-groups.mjs).
-const ownerChat = () => allowedUserId;
-const reportTrouble = (chatId, replyTo, detail) => (replyTo === undefined ? sendText(chatId, detail) : sendText(chatId, detail, replyTo));
-const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
-const say = tr; // пометку панели проверяет test-service-text.mjs
-async function acceptInput(...args) { events.push({ type: "submit" }); return submitEffect(...args); }
-function formatError(error) { return String(error); }
-function safeErrorForTelegram(error) { return String(error); }
-export { dispatchTelegramUpdate, dispatchScheduledWake, state, events };
-export function failNextSaves(count) { failures = count; }
-export function configure(handle, send = async () => {}) { handleEffect = handle; sendEffect = send; }
-export function configureSubmit(submit) { submitEffect = submit; }
-${source.slice(start, end)}
-`;
-const dispatch = await import(`data:text/javascript,${encodeURIComponent(harness)}`);
+const MESSAGE = { message_id: 1, chat: { id: 7, type: "private" }, from: { id: 7 } };
 
 let failed = 0;
 let passed = 0;
@@ -60,7 +78,7 @@ console.log("Durable Telegram update dispatch:");
 dispatch.failNextSaves(1);
 let firstError = null;
 try {
-  await dispatch.dispatchTelegramUpdate({ update_id: 41, message: { chat: { id: 7 } } });
+  await dispatch.dispatchTelegramUpdate({ update_id: 41, message: MESSAGE });
 } catch (error) {
   firstError = error;
 }
@@ -68,7 +86,7 @@ check("marker save failure prevents offset advance and handler effect",
   Boolean(firstError) && dispatch.state.updateOffset === 0
     && !dispatch.events.some((event) => event.type === "handle"));
 
-await dispatch.dispatchTelegramUpdate({ update_id: 41, message: { chat: { id: 7 } } });
+await dispatch.dispatchTelegramUpdate({ update_id: 41, message: MESSAGE });
 const handleAt = dispatch.events.findIndex((event) => event.type === "handle");
 const durableAdvanceAt = dispatch.events.findIndex((event) =>
   event.type === "save" && event.offset === 42 && event.pending.includes(41));
@@ -77,35 +95,33 @@ check("pending marker is durable no later than offset advance",
 check("successful handling clears marker", dispatch.state.pendingDispatchUpdateIds.length === 0);
 
 dispatch.configure(
-  async () => { throw new Error("handler failed"); },
+  () => { throw new Error("handler failed"); },
   async () => { throw new Error("report failed"); },
 );
-await dispatch.dispatchTelegramUpdate({ update_id: 42, message: { chat: { id: 7 } } });
+await dispatch.dispatchTelegramUpdate({ update_id: 42, message: MESSAGE });
 check("unreported handler failure retains recovery marker",
   dispatch.state.pendingDispatchUpdateIds.includes(42));
 
 dispatch.configure(
-  async () => { throw new Error("handler failed"); },
+  () => { throw new Error("handler failed"); },
   async () => {},
 );
-await dispatch.dispatchTelegramUpdate({ update_id: 43, message: { chat: { id: 7 } } });
+await dispatch.dispatchTelegramUpdate({ update_id: 43, message: MESSAGE });
 check("confirmed error report permits marker clearance",
   !dispatch.state.pendingDispatchUpdateIds.includes(43));
 
 console.log("Durable scheduled wake dispatch:");
 const submitsBeforeFailure = dispatch.events.filter((event) => event.type === "submit").length;
 dispatch.failNextSaves(1);
-let scheduleSaveError = null;
-try {
-  await dispatch.dispatchScheduledWake({ kind: "cron", id: "job-1", prompt: "tick" });
-} catch (error) {
-  scheduleSaveError = error;
-}
+const failureStart = dispatch.events.length;
+await scheduleTick();
+// Отказ пробуждения планировщик не глотает молча: оператор узнаёт причину (schedule-runner.mjs).
+const scheduleSaveError = dispatch.events.slice(failureStart).some((event) => event.type === "notify" && /state save failed/.test(event.text));
 check("schedule marker save failure prevents turn effect",
-  Boolean(scheduleSaveError)
+  scheduleSaveError
     && dispatch.events.filter((event) => event.type === "submit").length === submitsBeforeFailure);
 const scheduleRetryStart = dispatch.events.length;
-await dispatch.dispatchScheduledWake({ kind: "cron", id: "job-1", prompt: "tick" });
+await scheduleTick();
 const scheduleRetryEvents = dispatch.events.slice(scheduleRetryStart);
 const retrySubmitAt = scheduleRetryEvents.findIndex((event) => event.type === "submit");
 const retryMarkerSaveAt = scheduleRetryEvents.findIndex((event) =>
@@ -113,6 +129,8 @@ const retryMarkerSaveAt = scheduleRetryEvents.findIndex((event) =>
 check("schedule retry persists marker before starting turn",
   retryMarkerSaveAt >= 0 && retryMarkerSaveAt < retrySubmitAt);
 check("accepted schedule turn clears start marker", dispatch.state.pendingScheduleDispatchIds.length === 0);
+
+mock.timers.reset();
 
 console.log("");
 if (failed) {

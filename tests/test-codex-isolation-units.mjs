@@ -12,6 +12,7 @@ import test from "node:test";
 import { createAccessGate } from "../codex-bridge/telegram-access.mjs";
 import { appServerPermissionArgs, checkIsolation, deniedPaths, issueText, listCommand, parsePermissions, readCommand, verifyIsolation } from "../codex-bridge/sandbox-profile.mjs";
 import { TextError, messageOf, translator } from "../console-core/i18n.mjs";
+import { bridgeFile, bridgeSource } from "./helpers/bridge-source.mjs";
 import {
   EFFECT_DEDUPE_WINDOW_MS, fingerprintTelegramEffect, fingerprintTelegramPayload, TelegramFileReceiptStore,
 } from "../codex-bridge/telegram-receipt-store.mjs";
@@ -166,8 +167,9 @@ test("квитанции: финальное вложение дедуплици
 // Что делают сами шаги, проверено исполнением выше и в test-codex-isolation-live.mjs.
 test("мост: изоляция проверяется до первого хода и до опроса Telegram; доступ — через access.json", async () => {
   const { readFile } = await import("node:fs/promises");
-  const source = await readFile(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
-  const main = source.slice(source.indexOf("async function main()"), source.indexOf("async function checkIsolationOrStop"));
+  const source = bridgeSource;
+  const root = bridgeFile("bridge.mjs");
+  const main = root.slice(root.indexOf("async function main()"), root.indexOf("function stateNotSaved"));
   const at = (needle) => main.indexOf(needle);
   // Запуск — startCodexBackend: app-server, затем проверка изоляции его же запросами; виден ходам
   // (publishBackend) — только после неё. Он же поднимает заново после сбоя.
@@ -176,15 +178,15 @@ test("мост: изоляция проверяется до первого хо
   assert.ok(backend.indexOf("await checkIsolationOrStop(client)") < backend.indexOf("publishBackend(client)"), "готов — только после проверки");
   assert.ok(at("await startCodexBackend()") > 0 && at("await startCodexBackend()") < at("await initializeCodexThread("), "до создания thread");
   assert.ok(at("await startCodexBackend()") < at('telegram("getUpdates"'), "до приёма сообщений");
-  const handle = source.slice(source.indexOf("async function handleUpdate"), source.indexOf("async function submitToCodex"));
+  const handle = source.slice(source.indexOf("async function handleUpdate"), source.indexOf("async function submitInput"));
   // Личка и группы — одно правило плагина (gateMessage): список, «только по упоминанию».
-  assert.match(handle, /if \(accessGate\.gate\(message, botUsername\) !== "deliver"\)/);
+  assert.match(handle, /if \(accessGate\.gate\(message, runtime\.botUsername\) !== "deliver"\)/);
 });
 
 test("ступени рассуждения: ядро и мост — один список", async () => {
   const { readFile } = await import("node:fs/promises");
   const { CODEX_EFFORTS } = await import("../console-core/config.mjs");
-  const source = await readFile(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  const source = bridgeSource;
   assert.deepEqual(JSON.parse(/const EFFORT_LADDER = (\[[^\]]*\]);/.exec(source)[1]), CODEX_EFFORTS);
 });
 
@@ -234,7 +236,7 @@ test("копия расхода для Codex: только окна и врем�
 
 test("мост обновляет копию расхода перед каждым ходом", async () => {
   const { readFile } = await import("node:fs/promises");
-  const source = await readFile(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
-  const submit = source.slice(source.indexOf("async function submitToCodex"), source.indexOf("async function submitToCodex") + 200);
+  const source = bridgeSource;
+  const submit = source.slice(source.indexOf("async function submitToCodex"), source.indexOf("async function submitToCodex") + 200).replace(/\n  /g, "\n");
   assert.match(submit, /^async function submitToCodex\(slot, chatId, messageId, input(?:, \{ foreign = false \} = \{\})?\) \{\r?\n\s+refreshUsageMirror\(\);/);
 });

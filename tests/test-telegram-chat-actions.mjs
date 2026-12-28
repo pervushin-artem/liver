@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { ANIMATION_EXTS, PHOTO_EXTS, VIDEO_EXTS, assertHtmlFile, editOwnMessage, fileKindOf, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 /** Bot API понарошку: fail(method, payload) → текст ошибки или null. */
 function fakeCall(fail = () => null) {
@@ -73,7 +74,7 @@ test("роутер, мост Codex и вставка плагина берут �
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const router = read("claude-router/router.mjs");
   const tools = read("codex-bridge/telegram-chat-tools.mjs");
-  const bridge = read("codex-bridge/bridge.mjs");
+  const bridge = bridgeSource;
   for (const [name, src] of [["роутер", router], ["инструменты Codex", tools]]) {
     assert.match(src, /editOwnMessage\(/, name);
     assert.match(src, /reactionOf\(args\.emoji\)/, name);

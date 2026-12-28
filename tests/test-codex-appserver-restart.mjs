@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { REQUEST_TIMEOUT_MS, RESTART_DELAYS_MS, RESTART_WINDOW_MAX, STUCK_AFTER_TIMEOUTS, createRestartPlan, isSlowAnswer, parseRequestTimeout, parseRestartDelays, timeoutVerdict } from "../codex-bridge/app-server-restart.mjs";
 import { withoutCutMessage } from "../codex-bridge/thread-carryover.mjs";
-import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { bridgeFile, bridgeSource } from "./helpers/bridge-source.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 
@@ -107,16 +107,17 @@ test("перенос переписки: последнее сообщение �
 });
 
 test("мост по исходнику: app-server виден ходам только поднятым целиком, подъёмы — по одному", () => {
-  const src = bridgeSource;
-  // Присвоение живого app-server — одно, в publishBackend, после markReady; остальные — null.
-  const sets = [...src.matchAll(/\bappServer = ([^;]+);/g)].map((m) => m[1]);
+  // Присвоение живого app-server — одно на весь мост, в publishBackend, после markReady; остальные — null.
+  const sets = [...bridgeSource.matchAll(/\bappServer = ([^;]+);/g)].map((m) => m[1]);
   assert.deepEqual(sets.filter((value) => value !== "null"), ["client"], `присвоения: ${sets.join(", ")}`);
-  assert.match(src, /function publishBackend\(client\) \{\s*client\.markReady\(\);\s*appServer = client;\s*\}/);
-  const body = (name) => { const from = src.indexOf(name); assert.ok(from >= 0, name); return src.slice(from, from + src.slice(from).search(/\n\}\n/)); };
+  const src = bridgeFile("app-server-lifecycle.mjs");
+  assert.match(src, /function publishBackend\(client\) \{\s*client\.markReady\(\);\s*runtime\.appServer = client;\s*\}/);
+  // Тело функции фабрики — до закрывающей скобки на её отступе (функции модуля — внутри createAppServerLifecycle).
+  const body = (name) => { const from = src.indexOf(name); assert.ok(from >= 0, name); return src.slice(from, from + src.slice(from).search(/\n  \}\n/)); };
   for (const name of ["async function ensureLocalBackendNow", "function startCodexBackend"]) {
     const fn = body(name);
     const at = (needle) => fn.indexOf(needle);
-    assert.ok(at("await checkIsolationOrStop(client)") > at("await client.start()"), `${name}: изоляция — на запущенном`);
+    assert.ok(at("await client.start()") >= 0 && at("await checkIsolationOrStop(client)") > at("await client.start()"), `${name}: изоляция — на запущенном`);
     assert.ok(at("publishBackend(client)") > at("await checkIsolationOrStop(client)"), `${name}: виден — только после проверки изоляции`);
     // Внутри try: вышедший до markReady не остаётся видимым, процесс снимается.
     assert.ok(at("publishBackend(client)") < fn.lastIndexOf("} catch (error) {"), `${name}: markReady внутри try`);

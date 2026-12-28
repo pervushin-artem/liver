@@ -15,6 +15,7 @@ import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID } from
 import { PROJECT_READONLY_DIRS } from "../console-core/isolation.mjs";
 import { assertNoPlantedLinks, makeDirCommand, verifyWriteLimits } from "../codex-bridge/state-safety.mjs";
 import { codexElevatedSandbox, codexIsolationPlan } from "../console-core/isolation.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 function withState(run) {
   const root = mkdtempSync(join(tmpdir(), "state-safety-"));
@@ -103,7 +104,7 @@ test("права агента: на запись только outbox; мост �
   assert.deepEqual([danger.problems.length + danger.warnings.length, [...danger.problemKeys, ...danger.warningKeys]], [1, ["isolation.problem.danger_full_access"]]);
   assert.match([...danger.problems, ...danger.warnings][0], /^песочница danger-full-access/);
 
-  const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const bridge = bridgeSource;
   assert.match(bridge, /writableRoots: \[outboxDir, \.\.\.extraWritableRoots\]/);
   assert.ok(bridge.indexOf("assertNoPlantedLinks(stateDir);") > 0);
   assert.ok(bridge.indexOf("assertNoPlantedLinks(stateDir);") < bridge.indexOf("mkdir(inboxDir"), "раньше первой записи");

@@ -1,46 +1,72 @@
 // Что мост Codex передаёт модели из сообщения Telegram — настоящим buildCodexInput с
 // подставленными скачиванием и расшифровкой. 30.11.2026: ссылки терялись, у видео с
 // подписью терялось само видео, а опрос мост отвергал.
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MAX_MOTION_BYTES } from "../console-core/motion-note.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
-const source = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-const cut = (from, to) => {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, `в bridge.mjs нет блока «${from}»`);
-  return source.slice(start, end);
-};
+// Подмены модулей только для telegram-inbound.mjs: расшифровка без Python (всегда «расшифровка»),
+// лист кадров без ffmpeg — у роликов с «ok» в номере файла (номер — содержимое скачанного файла).
+// Копия модуля «вне репозитория» (?outside) не находит общих модулей ядра (telegram-gate, telegram-content).
+const real = (path) => new URL(path, import.meta.url).href;
+const fakeVoice = `export * from ${JSON.stringify(real("../codex-bridge/voice-transcriber.mjs"))};
+export async function transcribeVoice() { return "расшифровка"; }`;
+const fakeMotion = `import { readFileSync } from "node:fs";
+import { motionNote, sheetPathFor } from ${JSON.stringify(real("../console-core/motion-note.mjs"))};
+export * from ${JSON.stringify(real("../console-core/motion-note.mjs"))};
+export async function prepareMotion(clip) { const sheet = readFileSync(clip, "utf8").includes("ok") ? sheetPathFor(clip) : null; return { clip, sheet, note: motionNote({ clip, sheet }) }; }`;
+const dataUrl = (code) => `data:text/javascript,${encodeURIComponent(code)}`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const parent = context.parentURL ?? "";
+    if (/\/codex-bridge\/telegram-inbound\.mjs(\?|$)/.test(parent)) {
+      if (specifier === "./voice-transcriber.mjs") return { url: dataUrl(fakeVoice), shortCircuit: true };
+      if (specifier === "../console-core/motion-note.mjs") return { url: dataUrl(fakeMotion), shortCircuit: true };
+      if (parent.endsWith("?outside") && /telegram-(gate|content)\.mjs$/.test(specifier)) return { url: "data:text/javascript,throw 1", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+// Вложения скачиваются по-настоящему (getFile → download → файл в папке вложений) — во временную папку.
+const root = mkdtempSync(join(tmpdir(), "codex-inbound-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+const inbox = join(root, "inbox");
+mkdirSync(inbox);
 
 async function load({ outsideRepo = false } = {}) {
-  const core = (name) => (outsideRepo ? "data:text/javascript,throw 1" : new URL(`../console-core/${name}`, import.meta.url).href);
-  const code = `
-const downloads = [];
-let failDownload = false;
-// Папка вложений: у ограниченного чата «сессии на чат» — своя (test-codex-per-chat.mjs).
-const inboxDir = "inbox";
-async function downloadTelegramFile(id, suffix, dir) { if (failDownload) throw new Error("file is too big"); downloads.push([id, suffix]); return dir + "/" + id + suffix; }
-async function transcribeVoice() { return "расшифровка"; }
-const { MAX_MOTION_BYTES, SPOKEN_KINDS, motionNote, sheetPathFor } = await import(${JSON.stringify(new URL("../console-core/motion-note.mjs", import.meta.url).href)});
-// Кадры собираются у роликов с «ok» в номере файла: ffmpeg здесь не нужен.
-async function prepareMotion(clip) { const sheet = clip.includes("ok") ? sheetPathFor(clip) : null; return { clip, sheet, note: motionNote({ clip, sheet }) }; }
-const { voiceNote } = await import(${JSON.stringify(new URL("../codex-bridge/voice-transcriber.mjs", import.meta.url).href)});
-const defaultPython = () => "python";
-const sanitizeFileName = (name) => name;
-const safeErrorForTelegram = (error) => error.message;
-const heard = [];
-const chatLog = { heard: (...args) => heard.push(args) };
-const console = { log() {}, warn() {} };
-${cut("let replySummary =", "async function materializeGeneratedImage")}
-export { buildCodexInput, downloads };
-export const setFail = (value) => { failDownload = value; };
-// ${outsideRepo}`
-    .replace('"../console-core/telegram-gate.mjs"', JSON.stringify(core("telegram-gate.mjs")))
-    .replace('"../console-core/telegram-content.mjs"', JSON.stringify(core("telegram-content.mjs")));
-  assert.ok(!code.includes('"../console-core'));
-  return import(`data:text/javascript,${encodeURIComponent(code)}`);
+  const { createTelegramInbound } = await import(`../codex-bridge/telegram-inbound.mjs${outsideRepo ? "?outside" : ""}`);
+  let failDownload = false;
+  const downloads = [];
+  const heard = [];
+  const bridge = {
+    // Папка вложений: у ограниченного чата «сессии на чат» — своя (test-codex-per-chat.mjs).
+    inboxDir: inbox,
+    runtime: { botUsername: "" },
+    chatLog: { heard: (...args) => heard.push(args) },
+    // Скачанный файл содержит свой file_id: по нему подставной лист кадров решает, вышли ли кадры.
+    tg: { download: async (filePath) => Buffer.from(filePath) },
+    async telegram(method, payload) {
+      assert.equal(method, "getFile");
+      if (failDownload) throw new Error("file is too big");
+      downloads.push(payload.file_id);
+      return { ok: true, result: { file_path: payload.file_id } };
+    },
+  };
+  const { buildCodexInput } = createTelegramInbound(bridge);
+  // Имя скачанного — <папка вложений>/<время в мс><суффикс>: в проверках — «inbox/T<суффикс>».
+  const normalize = (value) => value.replaceAll(`${inbox}\\`, "inbox/").replaceAll(`${inbox}/`, "inbox/").replace(/inbox\/\d{13}/g, "inbox/T");
+  const build = async (...args) => (await buildCodexInput(...args)).map((entry) => ({
+    ...entry,
+    ...(entry.text !== undefined ? { text: normalize(entry.text) } : {}),
+    ...(entry.path !== undefined ? { path: normalize(entry.path) } : {}),
+  }));
+  return { buildCodexInput: build, downloads, setFail: (value) => { failDownload = value; } };
 }
 
 const BASE = { message_id: 7, chat: { id: 1 }, from: { id: 1 } };
@@ -54,8 +80,8 @@ test("ссылки — в тексте и подписи; обычные соо�
   assert.deepEqual(texts(photo), ["он [говорил](https://a.example)"]);
   assert.equal(photo.at(-1).type, "localImage");
   assert.deepEqual(texts(await buildCodexInput({ ...BASE, photo: [{ file_id: "p" }] })), [], "фото без подписи — только картинка");
-  assert.match(texts(await buildCodexInput({ ...BASE, voice: { file_id: "v" } })).join(), /^\[голосовое сообщение[^]*может ошибаться[^]*Файл: inbox\/v\.oga\]\nрасшифровка$/);
-  assert.match(texts(await buildCodexInput({ ...BASE, document: { file_id: "d", file_name: "a.txt" } })).join(), /^К сообщению приложен локальный файл: inbox\/d-a\.txt/);
+  assert.match(texts(await buildCodexInput({ ...BASE, voice: { file_id: "v" } })).join(), /^\[голосовое сообщение[^]*может ошибаться[^]*Файл: inbox\/T\.oga\]\nрасшифровка$/);
+  assert.match(texts(await buildCodexInput({ ...BASE, document: { file_id: "d", file_name: "a.txt" } })).join(), /^К сообщению приложен локальный файл: inbox\/T-a\.txt/);
 });
 
 test("опрос с источником, видео с подписью и незнакомый вид доходят; не скачалось — сказано", async () => {
@@ -65,7 +91,7 @@ test("опрос с источником, видео с подписью и не
   assert.equal(poll[1], "[опрос] Как?\n1. а");
   const video = texts(await bridge.buildCodexInput({ ...BASE, video: { file_id: "v", file_name: "клип.mp4" }, caption: "он говорил", caption_entities: ENTITIES }));
   assert.equal(video[0], "он [говорил](https://a.example)");
-  assert.match(video[1], /^\[ролик — кадры собрать не вышло\. Сам ролик: inbox\/v-клип\.mp4/);
+  assert.match(video[1], /^\[ролик — кадры собрать не вышло\. Сам ролик: inbox\/T-_\.mp4/);
   assert.match(texts(await bridge.buildCodexInput({ ...BASE, hologram: { title: "x" } }))[0], /неподдерживаемого типа: hologram; message_id 7/);
   assert.deepEqual(await bridge.buildCodexInput({ ...BASE, pinned_message: {} }), [], "служебное — ничего");
   bridge.setFail(true);
@@ -82,10 +108,10 @@ test("ролик: лист кадров картинкой и путь к сам
   const bridge = await load();
   bridge.setFail(false); // модуль общий с тестами выше
   const note = await bridge.buildCodexInput({ ...BASE, video_note: { file_id: "ok1", length: 240, duration: 5, file_size: 1000 } });
-  assert.deepEqual(note.filter((e) => e.type === "localImage").map((e) => e.path), ["inbox/ok1-video_note-frames.png"], "лист кадров — картинкой");
+  assert.deepEqual(note.filter((e) => e.type === "localImage").map((e) => e.path), ["inbox/T-video_note-frames.png"], "лист кадров — картинкой");
   const said = texts(note).join("\n");
-  assert.match(said, /\[картинка — 9 кадров ролика по порядку[^\]]*файл кадров: inbox\/ok1-video_note-frames\.png\. Сам ролик: inbox\/ok1-video_note/);
-  assert.match(said, /\[голосовое сообщение — ниже расшифровка[^\]]*Файл: inbox\/ok1-video_note\]\nрасшифровка/, "речь из кружка расшифрована");
+  assert.match(said, /\[картинка — 9 кадров ролика по порядку[^\]]*файл кадров: inbox\/T-video_note-frames\.png\. Сам ролик: inbox\/T-video_note/);
+  assert.match(said, /\[голосовое сообщение — ниже расшифровка[^\]]*Файл: inbox\/T-video_note\]\nрасшифровка/, "речь из кружка расшифрована");
   // GIF Telegram присылает и как animation, и как document с тем же файлом.
   const gif = await bridge.buildCodexInput({ ...BASE, animation: { file_id: "ok2", file_size: 10 }, document: { file_id: "ok2", file_name: "a.gif.mp4" } });
   assert.doesNotMatch(texts(gif).join("\n"), /К сообщению приложен локальный файл: /, "GIF — ролик, а не документ");
@@ -93,7 +119,7 @@ test("ролик: лист кадров картинкой и путь к сам
   assert.doesNotMatch(texts(gif).join("\n"), /голосовое/, "у GIF речь не расшифровывается");
   const big = await bridge.buildCodexInput({ ...BASE, video: { file_id: "ok3", file_size: MAX_MOTION_BYTES + 1 } });
   assert.equal(big.filter((e) => e.type === "localImage").length, 0, "больше 20 МБ — без кадров");
-  assert.match(texts(big).join("\n"), /\(video\): inbox\/ok3/, "но файл назван");
+  assert.match(texts(big).join("\n"), /\(video\): inbox\/T-video/, "но файл назван");
 });
 
 // Кто пишет (16.12.2026): Claude получает отправителя полями, Codex — строкой от моста.
@@ -112,8 +138,7 @@ test("строка отправителя: имя в «», id, владелец 
   }
   assert.equal(senderLine({ from: { id: 7 } }, ""), "[пишет id 7]", "владелец не задан — о нём ни слова");
   assert.equal(senderLine({}), "");
-  const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
-  assert.match(bridge, /const sender = senderLine\(message, ownerUserId\);\s+if \(sender\) input\.unshift/, "строка — первой во вход Codex");
+  assert.match(bridgeSource, /const sender = senderLine\(message, ownerUserId\);\s+if \(sender\) input\.unshift/, "строка — первой во вход Codex");
 });
 
 test("файл больше 20 МБ не скачался — сообщение с текстом всё равно доходит, причина названа", async () => {

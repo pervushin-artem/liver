@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 import { VOICE_MARK, applyAccessPatch, applyPermissionPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch } from "../console-core/plugin-reply-patch.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const SYNTHETIC = [
   "  const imagePath = downloadImage ? await downloadImage() : undefined",
@@ -99,7 +100,7 @@ test("голосовые v3: язык панели и 10 минут, как у �
   const text = applyVoicePatch(SYNTHETIC).text;
   assert.match(text, /'--language', \/\^\[a-z\]\{2,3\}\$\/\.test\(process\.env\.AGENT_CONSOLE_LANG \?\? ''\)/);
   assert.ok(text.includes(`timeout: ${TIMEOUT_MS},`), "срок тот же, что у моста");
-  const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  const bridge = bridgeSource;
   assert.match(bridge, /transcribeVoice\(path, \{ python, language: voiceLanguage\(\) \}\)/, "мост Codex — на языке панели");
   assert.match(bridge, /process\.env\.AGENT_CONSOLE_PYTHON/, "мост Codex понимает общий выбор Python");
 });

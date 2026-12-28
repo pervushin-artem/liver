@@ -1,167 +1,156 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { RPC_HELPERS } from "./helpers/bridge-source.mjs";
+// Финальная доставка, остановка и пробуждения по расписанию в одном жизненном цикле моста —
+// настоящими модулями (turn-finalization.mjs, bridge-shutdown.mjs, schedule-glue.mjs, rpc из
+// app-server-lifecycle.mjs) с подставленными эффектами: Telegram, app-server и диск — свои.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mock } from "node:test";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
-const trackStart = source.indexOf("function trackTurnFinalization");
-const trackEnd = source.indexOf("async function finalizeTurn", trackStart);
-const waitStart = source.indexOf("function runLifecycleTransition");
-const waitEnd = source.indexOf("function safeErrorForTelegram", waitStart);
-const scheduleTrackStart = source.indexOf("function trackScheduleTick");
-const scheduleTrackEnd = source.indexOf("function startControlWatcher", scheduleTrackStart);
-const shutdownStart = source.indexOf("function requestShutdown");
-const shutdownEnd = source.indexOf("async function dispatchTelegramUpdate", shutdownStart);
-const scheduledWakeStart = source.indexOf("async function dispatchScheduledWake");
-const scheduledWakeEnd = source.indexOf("async function initializeCodexThread", scheduledWakeStart);
-if ([
-  trackStart,
-  trackEnd,
-  waitStart,
-  waitEnd,
-  scheduleTrackStart,
-  scheduleTrackEnd,
-  shutdownStart,
-  shutdownEnd,
-  scheduledWakeStart,
-  scheduledWakeEnd,
-].some((value) => value < 0)) {
-  throw new Error("finalization lifecycle blocks not found");
-}
+import { createAppServerLifecycle } from "../codex-bridge/app-server-lifecycle.mjs";
+import { createShutdown, stopModeFromRequest } from "../codex-bridge/bridge-shutdown.mjs";
+import { createScheduleGlue } from "../codex-bridge/schedule-glue.mjs";
+import { createTurnFinalization } from "../codex-bridge/turn-finalization.mjs";
+import { bridgeFile, bridgeSource } from "./helpers/bridge-source.mjs";
 
-const harness = `
-const finalizationTasks = new Set();
-const events = [];
-const savedStates = [];
-let stateSaveFailures = 0;
-let releaseFinalize;
-const finalizeGate = new Promise((resolve) => { releaseFinalize = resolve; });
-let state = { finalizingTurnIds: ["turn-1"] };
-async function saveState() {
-  savedStates.push([...state.finalizingTurnIds]);
-  if (stateSaveFailures > 0) {
-    stateSaveFailures--;
-    throw new Error("state write failed");
-  }
-}
-let finalizeEffect = async () => { events.push("finalize-start"); await finalizeGate; events.push("finalize-end"); };
-let sendTextEffect = async () => {};
-async function finalizeTurn(...args) { return finalizeEffect(...args); }
-async function sendText(...args) { return sendTextEffect(...args); }
-// Сбой в личке — как есть (reportTrouble моста; группы — test-codex-groups.mjs).
-const ownerChat = () => allowedUserId;
-const reportTrouble = (chatId, replyTo, detail) => (replyTo === undefined ? sendText(chatId, detail) : sendText(chatId, detail, replyTo));
-const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
-const say = tr; // пометку панели проверяет test-service-text.mjs
-async function delay() {}
-function safeErrorForTelegram(error) { return String(error); }
-function formatError(error) { return String(error); }
-let lifecycleTransitionChain = Promise.resolve();
-export { trackTurnFinalization, waitForFinalizations, runLifecycleTransition, events, savedStates, finalizationTasks, releaseFinalize, state };
-export function configure(nextFinalize, nextSendText = async () => {}) {
-  finalizeEffect = nextFinalize;
-  sendTextEffect = nextSendText;
-}
-export function failNextStateSaves(count) { stateSaveFailures = count; }
-${source.slice(trackStart, trackEnd)}
-${source.slice(waitStart, waitEnd)}
-`;
-const lifecycle = await import(`data:text/javascript,${encodeURIComponent(harness)}`);
+// pid и stop.request остановки — во временной папке (их нет: unlink молча не находит).
+const scratch = mkdtempSync(join(tmpdir(), "codex-finalization-"));
 
-async function loadShutdownHarness(label) {
-  const shutdownBlock = source.slice(shutdownStart, shutdownEnd)
-    .replace("process.exit(0);", 'events.push("process-exit");');
-  const shutdownHarness = `
-const events = [];
-const requests = [];
-const scheduleTickTasks = new Set();
-let scheduleTimer = null;
-let chatTimer = null;
-let panelServer = null;
-let stopping = false;
-let shutdownPromise = null;
-let shutdownMode = null;
-let activeTurn = null;
-// Слоты моста (codex-bridge/chat-slots.mjs) — один общий, его ход — activeTurn.
-const slots = { active: () => (activeTurn ? [{ key: "shared", activeTurn }] : []), flush: async () => true };
-// Запись состояния, ждавшая повтора, — ещё раз перед выходом (codex-bridge/state-file.mjs, flush).
-const stateWriter = { flush: async () => true };
-const anyActiveTurn = () => slots.active().length > 0;
-let scheduleTickEffect = async () => {};
-let waitForIdleEffect = async () => { activeTurn = null; };
-let lifecycleTransitionChain = Promise.resolve();
-let stateSaveChain = Promise.resolve();
-let state = { pendingScheduleDispatchIds: [], queuedInputs: [] };
-let drainEffect = async () => {};
-const inputQueue = { drain: () => drainEffect() };
-export function queueForStop(items, effect) { state.queuedInputs = items; drainEffect = () => effect(state, (turn) => { activeTurn = turn; }); }
-const allowedUserId = "operator";
-const ownerChat = () => allowedUserId; // личка владельца для пробуждений (bridge.mjs ownerChat)
-const pidFile = "bridge.pid";
-const stopRequestFile = "stop.request";
-const controlWatcher = { close() { events.push("watcher-close"); } };
-const appServer = {
-  // turn/interrupt ends the active turn, as the app-server does.
-  async request(method) { requests.push(method); if (method === "turn/interrupt") activeTurn = null; },
-  async stop() { events.push("app-stop"); },
-};
-const bridgeInstanceLease = { async release() { events.push("lease-release"); } };
-// Подъём app-server после сбоя (bridge.mjs restart, backendChain): остановка отменяет ждущий и ждёт идущий.
-const restart = { timer: null };
-let backendChain = Promise.resolve();
-export function holdBackendStart(promise) { backendChain = promise.then(() => events.push("backend-started")); }
-${RPC_HELPERS}
-async function runBridgeScheduleTick() { return scheduleTickEffect(); }
-function formatError(error) { return String(error); }
-function runLifecycleTransition(task) {
-  const run = lifecycleTransitionChain.catch(() => {}).then(async () => {
-    events.push("lifecycle-enter");
-    return task();
-  });
-  lifecycleTransitionChain = run.catch(() => {});
-  return run;
-}
-// A bounded wait (interrupt path) never blocks on the natural-end gate: it either
-// sees the turn gone or fails like the real one does on timeout.
-async function waitForIdle(timeoutMs = null) {
-  if (timeoutMs !== null) { if (activeTurn) throw new Error("turn did not stop"); return; }
-  return waitForIdleEffect();
-}
-async function waitForFinalizations() { events.push("finalizations-drained"); }
-async function unlink(file) { events.push("unlink:" + file); }
-async function saveState() { events.push("save-state"); }
-async function acceptInput() { events.push("submit"); }
-export {
-  dispatchScheduledWake,
-  events,
-  requests,
-  requestShutdown,
-  runLifecycleTransition,
-  stopModeFromRequest,
-  stopping,
-  trackScheduleTick,
-};
-export function configureTick(effect) { scheduleTickEffect = effect; }
-export function acceptTurn(turn, completionGate) {
-  activeTurn = turn;
-  // Like the real waitForIdle: returns as soon as the turn is gone — naturally
-  // (completionGate) or because turn/interrupt ended it.
-  waitForIdleEffect = async () => {
-    events.push("wait-natural-turn");
-    let natural = false;
-    void completionGate.then(() => { natural = true; });
-    while (activeTurn === turn && !natural) await new Promise((resolve) => setTimeout(resolve, 10));
-    if (natural) { activeTurn = null; events.push("turn-natural-end"); }
+// Финальная доставка (turn-finalization.mjs): finalizeTurn настоящий, его эффект — отправка
+// ответа (sendLongText) — подставной; ответ об ошибке — reportTrouble моста.
+function loadFinalization() {
+  const events = [];
+  const savedStates = [];
+  let stateSaveFailures = 0;
+  let releaseFinalize;
+  const finalizeGate = new Promise((resolve) => { releaseFinalize = resolve; });
+  const state = { finalizingTurnIds: ["turn-1"] };
+  let finalizeEffect = async () => { events.push("finalize-start"); await finalizeGate; events.push("finalize-end"); };
+  let sendTextEffect = async () => {};
+  const bridge = {
+    engineCaps: {}, finalizationTasks: new Set(), slots: {}, state,
+    async saveState() {
+      savedStates.push([...state.finalizingTurnIds]);
+      if (stateSaveFailures > 0) {
+        stateSaveFailures--;
+        throw new Error("state write failed");
+      }
+    },
+    sendLongText: (...args) => finalizeEffect(...args),
+    deliverFiles: async () => ({ sent: 0, skipped: 0, errors: [] }),
+    // Личка: сторож петли групп не мешает (у группы он проверен в test-codex-groups.mjs).
+    groupSendVerdict: () => ({ ok: true }), groupSent: () => {},
+    // Сбой в личке — как есть (reportTrouble моста; группы — test-codex-groups.mjs).
+    reportTrouble: (chatId, replyTo, detail) => sendTextEffect(chatId, detail, replyTo),
+  };
+  Object.assign(bridge, createTurnFinalization(bridge));
+  return {
+    events, savedStates, state, releaseFinalize, finalizationTasks: bridge.finalizationTasks,
+    trackTurnFinalization: (context, turn) => bridge.trackTurnFinalization(finalTurnContext(context), { status: "completed", ...turn }),
+    waitForFinalizations: bridge.waitForFinalizations,
+    configure(nextFinalize, nextSendText = async () => {}) { finalizeEffect = nextFinalize; sendTextEffect = nextSendText; },
+    failNextStateSaves(count) { stateSaveFailures = count; },
   };
 }
-${source.slice(scheduleTrackStart, scheduleTrackEnd)}
-${source.slice(scheduledWakeStart, scheduledWakeEnd)}
-${shutdownBlock}
-// unique harness: ${label}
-`;
-  return import(`data:text/javascript,${encodeURIComponent(shutdownHarness)}`);
+
+/** Ход, как его собирает submitToCodex (turns.mjs): готовый ответ без файлов. */
+function finalTurnContext(extra) {
+  return {
+    id: "turn", threadId: "th", dirs: null, finalText: JSON.stringify({ message: "готово", files: [] }),
+    files: new Set(), generatedFiles: new Set(), deliveredFiles: new Set(), uncertainDeliveryFiles: new Map(),
+    attachmentTasks: [], deliveryChain: Promise.resolve(), midTurnFileReplyUsed: false, spoke: false,
+    suppressDelivery: false, limitStopped: null, ...extra,
+  };
 }
+
+// Остановка (bridge-shutdown.mjs) и пробуждения (schedule-glue.mjs). process.exit в конце
+// остановки — отметка в событиях той остановки, что последней отпустила аренду моста.
+const realExit = process.exit;
+let exitEvents = null;
+process.exit = () => { exitEvents?.push("process-exit"); };
+
+function loadShutdownHarness(_label) {
+  const events = [];
+  const requests = [];
+  let activeTurn = null;
+  let waitForIdleEffect = async () => { activeTurn = null; };
+  let drainEffect = async () => {};
+  let saveGate = Promise.resolve();
+  const state = { pendingScheduleDispatchIds: [], queuedInputs: [] };
+  const runtime = {
+    stopping: false, shutdownMode: null, shutdownPromise: null, scheduleTimer: null, chatTimer: null, panelServer: null,
+    backendChain: Promise.resolve(), stateSaveChain: Promise.resolve(),
+    appServer: {
+      // turn/interrupt ends the active turn, as the app-server does.
+      async request(method) { requests.push(method); if (method === "turn/interrupt") activeTurn = null; },
+      async stop() { events.push("app-stop"); },
+    },
+    bridgeInstanceLease: { async release() { events.push("lease-release"); exitEvents = events; } },
+  };
+  // Слоты моста (codex-bridge/chat-slots.mjs) — один общий, его ход — activeTurn. Первый взгляд
+  // остановки на слоты — уже под очередью переходов (shutdown-lifecycle).
+  const active = () => (activeTurn ? [{ key: "shared", activeTurn }] : []);
+  const bridge = {
+    runtime, state, stateDir: scratch,
+    pidFile: join(scratch, "bridge.pid"), stopRequestFile: join(scratch, "stop.request"),
+    // Подъём app-server после сбоя (restart, backendChain): остановка отменяет ждущий и ждёт идущий.
+    restart: { timer: null },
+    slots: {
+      active() { if (runtime.stopping && !events.includes("shutdown-lifecycle")) events.push("shutdown-lifecycle"); return active(); },
+      flush: async () => true,
+    },
+    // Запись состояния, ждавшая повтора, — ещё раз перед выходом (codex-bridge/state-file.mjs, flush).
+    stateWriter: { flush: async () => true },
+    inputQueue: { drain: () => drainEffect() },
+    anyActiveTurn: () => active().length > 0,
+    // A bounded wait (interrupt path) never blocks on the natural-end gate: it either
+    // sees the turn gone or fails like the real one does on timeout.
+    async waitForIdle(timeoutMs = null) {
+      if (timeoutMs !== null) { if (activeTurn) throw new Error("turn did not stop"); return; }
+      return waitForIdleEffect();
+    },
+    async waitForFinalizations() { events.push("finalizations-drained"); },
+    async saveState() { events.push("save-state"); await saveGate; },
+    async acceptInput() { events.push("submit"); },
+    ownerChat: () => "operator", // личка владельца для пробуждений (telegram-outbound.mjs ownerChat)
+    pumpInputs: () => {},
+    sendText: async () => {},
+    scheduleTimezone: "UTC",
+    // Расписание (schedule-store.mjs): в тике одно разовое пробуждение.
+    scheduleStore: {
+      due() { events.push("tick-start"); return { expired: [], crons: [], wakeups: [{ owner: "agent", wakeupId: "job-1", prompt: "work" }] }; },
+      removeWakeup: () => true,
+    },
+  };
+  const { rpc } = createAppServerLifecycle(bridge);
+  const glue = createScheduleGlue(bridge);
+  Object.assign(bridge, { rpc }, createShutdown(bridge), glue, {
+    // Тики дренированы — остановка идёт дальше (tick-end прежнего теста).
+    async waitForScheduleTicks() { await glue.waitForScheduleTicks(); events.push("ticks-drained"); },
+  });
+  return {
+    events, requests, runtime,
+    requestShutdown: bridge.requestShutdown,
+    runLifecycleTransition: bridge.runLifecycleTransition,
+    startScheduleTimer: bridge.startScheduleTimer,
+    queueForStop(items, effect) { state.queuedInputs = items; drainEffect = () => effect(state, (turn) => { activeTurn = turn; }); },
+    holdBackendStart(promise) { runtime.backendChain = promise.then(() => events.push("backend-started")); },
+    holdStateSave(promise) { saveGate = promise; },
+    acceptTurn(turn, completionGate) {
+      activeTurn = turn;
+      // Like the real waitForIdle: returns as soon as the turn is gone — naturally
+      // (completionGate) or because turn/interrupt ended it.
+      waitForIdleEffect = async () => {
+        events.push("wait-natural-turn");
+        let natural = false;
+        void completionGate.then(() => { natural = true; });
+        while (activeTurn === turn && !natural) await new Promise((resolve) => setTimeout(resolve, 10));
+        if (natural) { activeTurn = null; events.push("turn-natural-end"); }
+      };
+    },
+  };
+}
+
+const lifecycle = loadFinalization();
 
 let failed = 0;
 let passed = 0;
@@ -222,15 +211,16 @@ check("guard снят только после retry и финализации",
   !lifecycle.state.finalizingTurnIds.includes("turn-4"));
 
 console.log("Единый lifecycle mutex:");
+const mutex = loadShutdownHarness("mutex");
 const transitionEvents = [];
 let releaseFirst;
 const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
-const firstTransition = lifecycle.runLifecycleTransition(async () => {
+const firstTransition = mutex.runLifecycleTransition(async () => {
   transitionEvents.push("first-start");
   await firstGate;
   transitionEvents.push("first-end");
 });
-const secondTransition = lifecycle.runLifecycleTransition(async () => {
+const secondTransition = mutex.runLifecycleTransition(async () => {
   transitionEvents.push("second-start");
 });
 for (let attempt = 0; attempt < 5 && !transitionEvents.length; attempt++) await Promise.resolve();
@@ -313,9 +303,9 @@ check("interrupt: процесс завершился после останов�
   operatorStop.events.indexOf("app-stop") >= 0
     && operatorStop.events.indexOf("app-stop") < operatorStop.events.indexOf("process-exit"));
 check("режим остановки: interrupt распознаётся",
-  operatorStop.stopModeFromRequest("interrupt 2026-10-31T10:00:00Z") === "interrupt");
+  stopModeFromRequest("interrupt 2026-10-31T10:00:00Z") === "interrupt");
 check("режим остановки: drain и неизвестное содержимое — drain",
-  ["drain 2026-10-31", "2026-10-31T10:00:00Z", "", null].every((text) => operatorStop.stopModeFromRequest(text) === "drain"));
+  ["drain 2026-10-31", "2026-10-31T10:00:00Z", "", null].every((text) => stopModeFromRequest(text) === "drain"));
 
 console.log("Остановка ждёт идущий подъём app-server:");
 const starting = await loadShutdownHarness("backend-start");
@@ -348,34 +338,34 @@ check("остановка не ждала естественного конца 
 console.log("Controlled shutdown дренирует начатый schedule tick:");
 const scheduled = await loadShutdownHarness("schedule-tick");
 let releaseTick;
-const tickGate = new Promise((resolve) => { releaseTick = resolve; });
-scheduled.configureTick(async () => {
-  scheduled.events.push("tick-start");
-  await tickGate;
-  await scheduled.runLifecycleTransition(() => scheduled.dispatchScheduledWake({
-    kind: "cron",
-    id: "job-1",
-    prompt: "work",
-  }));
-  scheduled.events.push("tick-end");
-});
-const trackedTick = scheduled.trackScheduleTick();
+// Тик вошёл в schedule-store и будит агента; пробуждение ждёт записи отметки (pendingScheduleDispatchIds).
+scheduled.holdStateSave(new Promise((resolve) => { releaseTick = resolve; }));
+mock.timers.enable({ apis: ["setInterval"] });
+scheduled.startScheduleTimer();
+mock.timers.tick(30_000);
 await waitForEvent(scheduled.events, "tick-start");
+await waitForEvent(scheduled.events, "save-state");
 const scheduledShutdown = scheduled.requestShutdown("test rollout");
+await new Promise((resolve) => setTimeout(resolve, 20));
 check("shutdown ждёт уже вошедший в schedule-store tick", !scheduled.events.includes("app-stop"));
 releaseTick();
-await Promise.all([trackedTick, scheduledShutdown]);
+await scheduledShutdown;
+mock.timers.reset();
 check("pre-stop tick достигает submit даже после stopping=true",
-  scheduled.stopping === true && scheduled.events.includes("submit"));
+  scheduled.runtime.stopping === true && scheduled.events.includes("submit"));
 check("schedule submit завершён до shutdown lifecycle",
-  scheduled.events.indexOf("submit") < scheduled.events.indexOf("tick-end")
-    && scheduled.events.indexOf("tick-end") < scheduled.events.lastIndexOf("lifecycle-enter")
-    && scheduled.events.indexOf("tick-end") < scheduled.events.indexOf("app-stop"));
+  scheduled.events.indexOf("submit") >= 0
+    && scheduled.events.indexOf("submit") < scheduled.events.indexOf("ticks-drained")
+    && scheduled.events.indexOf("ticks-drained") < scheduled.events.indexOf("shutdown-lifecycle")
+    && scheduled.events.indexOf("ticks-drained") < scheduled.events.indexOf("app-stop"));
+check("таймер расписания снят остановкой", scheduled.runtime.scheduleTimer === null);
 
 console.log("Порядок shutdown и /new:");
-const shutdown = source.slice(shutdownStart, shutdownEnd);
+const shutdownSource = bridgeFile("bridge-shutdown.mjs");
+const shutdown = shutdownSource.slice(shutdownSource.indexOf("function requestShutdown"), shutdownSource.indexOf("async function drainInputsForStop"));
 check("shutdown дренирует finalization до app-server stop",
-  shutdown.indexOf("await waitForFinalizations()") < shutdown.indexOf("await appServer?.stop()"));
+  shutdown.indexOf("await waitForFinalizations()") >= 0
+    && shutdown.indexOf("await waitForFinalizations()") < shutdown.indexOf("await runtime.appServer?.stop()"));
 // "drain by default never interrupts an accepted turn" is checked by EXECUTION
 // above (requestShutdown without a mode, the turn completes naturally); the
 // interrupt branch exists on purpose for the operator's Stop, so a text search
@@ -383,25 +373,30 @@ check("shutdown дренирует finalization до app-server stop",
 check("режим по умолчанию — drain (сигнатура requestShutdown)",
   /function requestShutdown\(reason, mode = "drain"\)/.test(shutdown));
 check("shutdown дренирует schedule tick до lifecycle stop",
-  shutdown.indexOf("await waitForScheduleTicks()") < shutdown.indexOf("await runLifecycleTransition"));
-const newStart = source.indexOf('if (matchesCommand(text, "/new"))');
-const newEnd = source.indexOf("void telegram", newStart);
-const newBlock = source.slice(newStart, newEnd);
+  shutdown.indexOf("await waitForScheduleTicks()") >= 0
+    && shutdown.indexOf("await waitForScheduleTicks()") < shutdown.indexOf("await runLifecycleTransition"));
+const dispatchSource = bridgeFile("telegram-dispatch.mjs");
+const newStart = dispatchSource.indexOf('if (matchesCommand(text, "/new"))');
+const newEnd = dispatchSource.indexOf("void telegram", newStart);
+const newBlock = dispatchSource.slice(newStart, newEnd);
 check("/new дренирует finalization до сброса thread",
-  newBlock.indexOf("await waitForFinalizations()") < newBlock.indexOf("slot.record.threadId = null"));
-check("restart guard читает durable finalizingTurnIds", source.includes("finalizingTurnIds"));
-const dispatchStart = source.indexOf("async function dispatchTelegramUpdate");
-const dispatchEnd = source.indexOf("async function initializeCodexThread", dispatchStart);
-const dispatchBlock = source.slice(dispatchStart, dispatchEnd);
+  newStart >= 0 && newBlock.indexOf("await waitForFinalizations()") >= 0
+    && newBlock.indexOf("await waitForFinalizations()") < newBlock.indexOf("slot.record.threadId = null"));
+check("restart guard читает durable finalizingTurnIds", bridgeSource.includes("finalizingTurnIds"));
+const dispatchStart = dispatchSource.indexOf("async function dispatchTelegramUpdate");
+const dispatchBlock = dispatchSource.slice(dispatchStart, dispatchSource.indexOf("\n  }\n", dispatchStart));
 check("pending dispatch пишется до advance offset",
-  dispatchBlock.indexOf("await saveState()") < dispatchBlock.indexOf("state.updateOffset = updateId + 1"));
+  dispatchStart >= 0 && dispatchBlock.indexOf("await saveState()") >= 0
+    && dispatchBlock.indexOf("await saveState()") < dispatchBlock.indexOf("state.updateOffset = updateId + 1"));
 check("Telegram update и shutdown идут через один mutex",
-  source.includes("runLifecycleTransition(() => dispatchTelegramUpdate(update))")
+  bridgeFile("bridge.mjs").includes("runLifecycleTransition(() => dispatchTelegramUpdate(update))")
     && shutdown.includes("await runLifecycleTransition(async () =>"));
 check("scheduled wake использует тот же mutex и durable start marker",
-  source.includes("() => dispatchScheduledWake({ kind, id, prompt })")
-    && source.includes("pendingScheduleDispatchIds"));
+  bridgeFile("schedule-glue.mjs").includes("() => dispatchScheduledWake({ kind, id, prompt })")
+    && bridgeSource.includes("pendingScheduleDispatchIds"));
 
+process.exit = realExit;
+rmSync(scratch, { recursive: true, force: true });
 console.log("");
 if (failed) {
   console.log(`ПРОВАЛЕНО проверок: ${failed} из ${failed + passed}`);

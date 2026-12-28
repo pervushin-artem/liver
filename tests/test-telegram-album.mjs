@@ -1,9 +1,8 @@
 // Альбомы Codex-моста: несколько картинок одним сообщением (sendMediaGroup).
 // Без них агент склеивал серию обложек в коллаж и слал архив (14.11.2026).
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import {
   ALBUM_MAX_ITEMS,
   deliverPendingFiles,
@@ -12,6 +11,8 @@ import {
   TELEGRAM_ALBUM_REPLY_TOOL,
 } from "../codex-bridge/telegram-file-reply.mjs";
 import { TelegramFileReceiptStore } from "../codex-bridge/telegram-receipt-store.mjs";
+// Что мост подключает (корень и модули) — проверки по тексту; поведение — исполнением ниже.
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 let failed = 0;
 let passed = 0;
@@ -21,9 +22,6 @@ function check(name, condition, details = "") {
 async function rejects(name, action, pattern) {
   try { await action(); check(name, false, "ожидался отказ"); } catch (error) { check(name, pattern.test(String(error?.message || error)), String(error?.message || error)); }
 }
-
-const here = dirname(fileURLToPath(import.meta.url));
-const bridgeSource = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
 
 const file = (name, n) => ({ canonicalPath: resolve(`C:/outbox/${name}`), fileName: name, sha256: String(n).repeat(64).slice(0, 64), bytes: Buffer.from(name) });
 const files = {

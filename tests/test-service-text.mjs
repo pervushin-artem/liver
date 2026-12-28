@@ -10,6 +10,7 @@ import { availableLanguages, translator } from "../console-core/i18n.mjs";
 import { SERVICE_PREFIX_KEY, isServiceText, serviceText } from "../console-core/service-text.mjs";
 import { finalFallbackKey, finalReplyText } from "../codex-bridge/final-reply.mjs";
 import { createPermissionRelay } from "../claude-router/permission-relay.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const langs = availableLanguages().map((l) => l.id);
@@ -45,7 +46,7 @@ test("мост Codex: заглушка хода помечена, ответ м�
 });
 
 test("мост Codex: каждый свой текст человеку идёт через say(), голым tr() — ни один", () => {
-  const bridge = read("codex-bridge/bridge.mjs");
+  const bridge = bridgeSource;
   assert.match(bridge, /function say\(key, params\) \{\s*return serviceText\(tr\(key, params\), tr\);/);
   // Голым tr("…") не уходит ни один текст: tr() остаётся для частей помеченного codex.status
   // (tr(условие ? "…" : "…")) и для перевода внутри say().

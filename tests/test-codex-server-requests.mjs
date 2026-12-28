@@ -1,23 +1,16 @@
-// Запросы Codex к мосту и скрытые модерацией ответы — настоящим кодом bridge.mjs
-// с подставленными эффектами, без Telegram и без хода модели.
+// Запросы Codex к мосту и скрытые модерацией ответы — настоящими модулями моста
+// (app-server-client.mjs, turns.mjs) с подставленными эффектами, без Telegram и без хода модели.
 //
 // 30.11.2026: на item/permissions/requestApproval мост выдавал ВСЁ, что просили
 // (файлы и сеть, на всю сессию), мимо изоляции проекта, хотя docs/CODEX.md обещает
 // отказ на каждый запрос. Подтвердить в Telegram некому — ответ всегда «ничего».
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
-const source = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
-
-function block(from, to) {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, `в bridge.mjs нет блока «${from}»`);
-  return source.slice(start, end);
-}
-
-const load = (code) => import(`data:text/javascript,${encodeURIComponent(code)}`);
+import { defineAppServerClient } from "../codex-bridge/app-server-client.mjs";
+import { createStreamedItems } from "../codex-bridge/streamed-items.mjs";
+import { createTurns, parseCodexResponse } from "../codex-bridge/turns.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const ASKED = {
   network: { enabled: true },
@@ -25,18 +18,24 @@ const ASKED = {
 };
 
 async function answer(method, params, { policy, sandbox }) {
-  const { AppServerClient } = await load(`
-    const approvalPolicy = ${JSON.stringify(policy)};
-    const sandbox = ${JSON.stringify(sandbox)};
-    ${block("class AppServerClient", "function streamConsole")}
-    export { AppServerClient };`);
+  // Песочница клиенту не нужна: ответ не должен зависеть от неё и при её наличии в мосте.
+  const AppServerClient = defineAppServerClient({ approvalPolicy: policy, sandbox, requestTimeoutMs: 1000, runtime: { stopping: false } });
   const client = new AppServerClient("unused", "unused", () => {});
   const writes = [];
   client.write = (message) => writes.push(message);
-  client.handleServerRequest({ id: 7, method, params });
+  const quiet = silence();
+  try { client.handleServerRequest({ id: 7, method, params }); } finally { quiet.restore(); }
   assert.equal(writes.length, 1, "ровно один ответ — иначе ход повиснет");
   assert.equal(writes[0].id, 7);
   return writes[0].result;
+}
+
+/** Консоль на время вызова — в список: журнал проверяется так же, как Telegram. */
+function silence() {
+  const logs = [];
+  const saved = { log: console.log, warn: console.warn, error: console.error };
+  for (const name of Object.keys(saved)) console[name] = (line) => logs.push(String(line));
+  return { logs, restore: () => Object.assign(console, saved) };
 }
 
 test("дополнительные права не выдаются ни при какой политике и песочнице", async () => {
@@ -55,27 +54,27 @@ test("команды (в том числе для человека), правк�
   }
   assert.deepEqual(await answer("item/fileChange/requestApproval", {}, mode), { decision: "decline" });
   assert.equal((await answer("mcpServer/elicitation/request", {}, mode)).action, "decline");
-  assert.doesNotMatch(source, /requiredHumanApproval/, "возможность «подтвердит человек» мост не заявляет");
+  assert.doesNotMatch(bridgeSource, /requiredHumanApproval/, "возможность «подтвердит человек» мост не заявляет");
 });
 
 async function complete(items) {
-  const code = `
-    let activeTurn = { chatId: "1", files: new Set(), finalText: "" };
-    const sent = [];
-    const logs = [];
-    const console = { log: (line) => logs.push(line), warn: (line) => logs.push(line), error: (line) => logs.push(line) };
-    const sendLongText = async (_chat, text) => { sent.push(text); };
-    const formatError = String;
+  const sent = [];
+  const activeTurn = { id: "turn", chatId: "1", files: new Set(), generatedFiles: new Set(), attachmentTasks: [], finalText: "", limits: null, spoke: false };
+  const slot = { key: "shared", activeTurn };
+  // Настоящий createTurns (codex-bridge/turns.mjs): готовый элемент хода — уведомлением item/completed.
+  const bridge = {
+    slots: { slotFor: () => slot }, streamedItemsEver: createStreamedItems(), runtime: {}, localModel: null,
+    sendLongText: async (_chat, text) => { sent.push(text); },
     // Личка: сторож петли групп не мешает (у группы он проверен в test-codex-groups.mjs).
-    const groupSendVerdict = () => ({ ok: true }), groupReserve = () => {}, groupRelease = () => {}, groupSent = () => {};
-    ${block("function handleCompletedItem", "function trackTurnFinalization")}
-    ${block("function parseCodexResponse", "function matchesCommand")}
-    export function run(items) {
-      for (const item of items) handleCompletedItem(item, activeTurn);
-      return { sent, logs, files: [...activeTurn.files], final: parseCodexResponse(activeTurn.finalText) };
-    }
-    // ${Math.random()}`;
-  return (await load(code)).run(items);
+    groupSendVerdict: () => ({ ok: true }), groupReserve: () => {}, groupRelease: () => {}, groupSent: () => {},
+  };
+  Object.assign(bridge, createTurns(bridge));
+  const quiet = silence();
+  try {
+    for (const item of items) bridge.handleCodexNotification({ method: "item/completed", params: { threadId: "th", item } });
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally { quiet.restore(); }
+  return { sent, logs: quiet.logs, files: [...activeTurn.files], final: parseCodexResponse(activeTurn.finalText) };
 }
 
 const SECRET = JSON.stringify({ message: "СКРЫТЫЙ ТЕКСТ", files: ["C:/outbox/скрытый.png"] });

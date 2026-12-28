@@ -1,20 +1,13 @@
-// Execute the bridge's real outbound path validator without importing the
-// top-level bridge process (which would start Telegram polling).
+// Настоящая проверка исходящего файла моста (validateOutboundFile из telegram-outbound.mjs):
+// фабрика модуля получает подставные папки, без запуска самого моста (тот начал бы опрос Telegram).
 import { closeSync, ftruncateSync, mkdtempSync, mkdirSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { createTelegramOutbound } from "../codex-bridge/telegram-outbound.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const source = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
-const sendFileUrl = pathToFileURL(join(here, "..", "codex-bridge", "agent-send-file.mjs")).href;
 // Папки проекта здесь не проверяются (test-codex-send-file.mjs): без них — только outbox и картинки.
 delete process.env.AGENT_PROJECT_DIR;
 delete process.env.AGENT_PROJECT_DATA_DIR;
-const start = source.indexOf("async function validateOutboundFile");
-const end = source.indexOf("async function sendFile", start);
-if (start < 0 || end < 0) throw new Error("validateOutboundFile block not found");
 
 const root = mkdtempSync(join(tmpdir(), "codex-telegram-files-"));
 // Как в жизни: outbox лежит в state, куда агент пишет, а основа — каталог над state.
@@ -27,19 +20,11 @@ mkdirSync(outboxDir, { recursive: true });
 mkdirSync(join(stateDir, "images"));
 mkdirSync(threadImages, { recursive: true });
 mkdirSync(outsideDir, { recursive: true });
+process.env.AGENT_CONSOLE_HOME = join(root, "panel");
 
-const moduleText = `
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { snapshotAgentFile } from ${JSON.stringify(sendFileUrl)};
-const consoleHome = () => ${JSON.stringify(join(root, "panel"))};
-const stateDir = ${JSON.stringify(stateDir)};
-const outboxDir = ${JSON.stringify(outboxDir)};
-const imagesDir = ${JSON.stringify(join(stateDir, "images"))};
-const generatedImagesRoot = ${JSON.stringify(generatedImagesRoot)};
-${source.slice(start, end)}
-export { validateOutboundFile };
-`;
-const validator = await import(`data:text/javascript,${encodeURIComponent(moduleText)}`);
+const validator = createTelegramOutbound({
+  stateDir, outboxDir, imagesDir: join(stateDir, "images"), generatedImagesRoot, runtime: {},
+});
 
 let failed = 0;
 let passed = 0;

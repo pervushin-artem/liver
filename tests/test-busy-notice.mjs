@@ -19,6 +19,7 @@ import { agentGuide } from "../console-core/agent-session.mjs";
 import { ENGINES, engineOf } from "../console-core/engines.mjs";
 import { localMemo } from "../codex-bridge/local-model.mjs";
 import { BUN, PLUGIN_SERVER, pluginSkip } from "./helpers/plugin.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -220,7 +221,7 @@ test("подключено у каждого отправителя: роуте�
   assert.match(router, /if \(!fromBot\) busy\.received\(message\);/);
   assert.match(router, /busy\.tick\(\)\.catch\(/, "ошибка проверки не роняет роутер");
   assert.match(router, /busy\.answered\(chatIdOfKey\(key\)\)/, "отданное ходом снимает ожидание");
-  const bridge = read("codex-bridge/bridge.mjs");
+  const bridge = bridgeSource;
   assert.match(bridge, /onResult: \(method, payload, result\) => \{ chatLog\.called\(method, payload, result\); busyNotice\.called\(method, payload\); \}/);
   assert.match(bridge, /busyNotice\.received\(message, slots\.get\(slotKeyFor\(chatId, chatType\)\)\?\.activeTurn \?\? null\);/);
   assert.match(bridge, /startBusyTicks\(busyNotice/);

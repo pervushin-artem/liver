@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SCRIPT, defaultPython, transcribeVoice } from "../codex-bridge/voice-transcriber.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-whisper.mjs", import.meta.url));
 
@@ -44,7 +45,7 @@ test("скрипт расшифровки — для всех систем и с
   assert.match(py, /--language/);
   assert.doesNotMatch(py, /^import msvcrt/m, "msvcrt не грузится на Linux и macOS");
   assert.deepEqual([defaultPython("win32"), defaultPython("linux"), defaultPython("darwin")], ["python", "python3", "python3"]);
-  const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  const bridge = bridgeSource;
   assert.match(bridge, /process\.env\.CODEX_TELEGRAM_PYTHON\?\.trim\(\) \|\| process\.env\.AGENT_CONSOLE_PYTHON\?\.trim\(\) \|\| defaultPython\(\)/, "мост — Python как у Claude");
   assert.match(bridge, /transcribeVoice\(path, \{ python, language: voiceLanguage\(\) \}\)/, "мост — через общий модуль, на языке панели");
   assert.doesNotMatch(bridge, /function transcribeVoice/);

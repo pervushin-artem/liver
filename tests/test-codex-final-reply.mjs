@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { finalFallbackKey } from "../codex-bridge/final-reply.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 test("ход без ответа — заглушка; файлы — их заглушки", () => {
   assert.equal(finalFallbackKey({}), "codex.final.empty");
@@ -18,7 +19,7 @@ test("агент уже ответил письмом, опросом или п�
 });
 
 test("мост отмечает письмо агенту панели и не шлёт пустой текст", () => {
-  const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  const bridge = bridgeSource;
   assert.match(bridge, /reply\.success && args\?\.action === "send" && context\) context\.spoke = true/);
   assert.match(bridge, /if \(text\) \{\s*await sendLongText\(context\.chatId, text/);
 });

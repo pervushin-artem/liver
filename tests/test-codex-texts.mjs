@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { translator } from "../console-core/i18n.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
-const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+const bridge = bridgeSource;
 
 test("каждый текст tr(...) моста есть по-русски и по-английски, с теми же подстановками", () => {
   const keys = [...new Set([...bridge.matchAll(/\b(?:tr|say)\("([\w.]+)"/g)].map((m) => m[1]))];

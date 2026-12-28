@@ -30,6 +30,7 @@ import { neutralizeHeaders } from "../codex-bridge/group-chat.mjs";
 import { quotedName } from "../console-core/telegram-gate.mjs";
 import { readSeenGroups } from "../console-core/seen-groups.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { bridgeSource as BRIDGE_SOURCE } from "./helpers/bridge-source.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BRIDGE = join(ROOT, "codex-bridge", "bridge.mjs");
@@ -242,7 +243,7 @@ const mention = (name, text) => ({ text: `@${name} ${text}`, entities: [{ type: 
 
 // Сбой записи состояния моста и отметок квитанций файлов — строка в журнале, а не тишина.
 test("мост: сбой записи состояния и отметок отправки файлов не глушится молча; память консоли не растёт", () => {
-  const bridgeSource = readFileSync(BRIDGE, "utf8");
+  const bridgeSource = BRIDGE_SOURCE;
   assert.doesNotMatch(bridgeSource, /saveState\(\)\.catch\(\(\) => \{\}\)/);
   // Строка о сбое — одна на серию: повторы той же серии помечены noted (codex-bridge/state-file.mjs).
   assert.match(bridgeSource, /function stateNotSaved\(error\) \{\s*if \(!error\?\.noted\) console\.warn\(/);

@@ -1,5 +1,7 @@
 // Токен бота не виден командам Codex (codex-bridge/child-env.mjs): настоящий код моста и
 // настоящий Codex с ВЫДУМАННЫМ токеном. Вход в аккаунт не нужен, к модели запросов нет.
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -10,10 +12,11 @@ import readline from "node:readline";
 
 import { childEnv, commandEnvArgs, takeApprovedAccess, takeBotToken } from "../codex-bridge/child-env.mjs";
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const FAKE = "FAKE-TOKEN-12345";
 const bridgeDir = new URL("../codex-bridge/", import.meta.url);
-const bridge = readFileSync(new URL("bridge.mjs", bridgeDir), "utf8").replaceAll("\r\n", "\n");
+const bridge = bridgeSource;
 
 test("токен забирается один раз, в любом регистре; остальное окружение цело", () => {
   const env = { A: "1", TELEGRAM_BOT_TOKEN: ` ${FAKE} `, Telegram_Bot_Token: "второй" };
@@ -46,20 +49,28 @@ test("мост забирает токен до всего остального 
 });
 
 test("app-server получает окружение без токена, даже если он снова появился", async () => {
-  const start = bridge.indexOf("class AppServerClient");
-  const code = `
-    const calls = [];
-    class Started extends Error {}
-    const spawn = (program, args, options) => { calls.push(options); throw new Started(); };
-    const childEnv = ${childEnv.toString().replace("env = process.env", "env")};
-    const isHidden = (name) => name.toUpperCase() === "TELEGRAM_BOT_TOKEN";
-    const TREE_SPAWN = {}; const killTree = () => {};
-    const process = { env: { TELEGRAM_BOT_TOKEN: ${JSON.stringify(FAKE)}, MARKER: "1" } };
-    ${bridge.slice(start, bridge.indexOf("function streamConsole", start))}
-    export { AppServerClient, calls };`.replace("env: childEnv()", "env: childEnv(process.env)");
-  const { AppServerClient, calls } = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-  await assert.rejects(new AppServerClient("codex", ".", () => {}).start());
-  assert.deepEqual(calls[0].env, { MARKER: "1" });
+  // Настоящий AppServerClient (codex-bridge/app-server-client.mjs); запуск перехватывается
+  // подменой spawn до загрузки модуля, как в tests/fixtures/codex-redirect.mjs.
+  const calls = [];
+  class Started extends Error {}
+  const realSpawn = childProcess.spawn;
+  childProcess.spawn = (program, args, options) => { calls.push(options); throw new Started(); };
+  syncBuiltinESMExports();
+  const saved = process.env.TELEGRAM_BOT_TOKEN;
+  process.env.TELEGRAM_BOT_TOKEN = FAKE;
+  process.env.LIVER_TEST_MARKER = "1";
+  try {
+    const { defineAppServerClient } = await import(`../codex-bridge/app-server-client.mjs?child-env-${Date.now()}`);
+    const AppServerClient = defineAppServerClient({ requestTimeoutMs: 1000, approvalPolicy: "never", runtime: { stopping: false } });
+    await assert.rejects(new AppServerClient("codex", ".", () => {}).start(), Started);
+  } finally {
+    childProcess.spawn = realSpawn;
+    syncBuiltinESMExports();
+    if (saved === undefined) delete process.env.TELEGRAM_BOT_TOKEN; else process.env.TELEGRAM_BOT_TOKEN = saved;
+    delete process.env.LIVER_TEST_MARKER;
+  }
+  assert.equal(calls[0].env.LIVER_TEST_MARKER, "1", "остальное окружение — как есть");
+  assert.ok(!Object.keys(calls[0].env).some((name) => name.toUpperCase() === "TELEGRAM_BOT_TOKEN"), "токена в окружении app-server нет");
 });
 
 /** Что печатает команда, исполненная настоящим Codex с таким окружением. */

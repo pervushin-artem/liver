@@ -177,7 +177,7 @@ test("каждый отправитель делит общим chunkText ядр
   const senders = {
     "claude-router/router.mjs": /chunkText\(text, limit, access\.chunkMode \?\? "length", \{ markdownV2: Boolean\(parseMode\) \}\)/,
     "claude-router/permission-relay.mjs": /chunkText\(visibleText\(/,
-    "codex-bridge/bridge.mjs": /chunkText\(String\(text\), 3900, "newline", \{ markdownV2: options\.format === "markdownv2" \}\)/,
+    "codex-bridge/telegram-outbound.mjs": /chunkText\(String\(text\), 3900, "newline", \{ markdownV2: options\.format === "markdownv2" \}\)/,
     "secretary-bridge/bridge.mjs": /chunkText\(String\(text\), TELEGRAM_TEXT_LIMIT, "newline"\)[\s\S]*chunkText\(String\(text\), TELEGRAM_TEXT_LIMIT, "newline"\)/,
     "console-core/agent-mail-copy.mjs": /chunkText\(text, TELEGRAM_TEXT_LIMIT, "newline"\)/,
   };

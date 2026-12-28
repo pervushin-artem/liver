@@ -14,6 +14,7 @@ import { PANEL_TIMERS_TOOL, executePanelTimers, timerArgs } from "../codex-bridg
 import { executeChatTool } from "../codex-bridge/telegram-chat-tools.mjs";
 import { chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { ENGINES } from "../console-core/config.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 async function withChat(run) {
   const dir = mkdtempSync(join(tmpdir(), "ac-codex-chat-"));
@@ -117,7 +118,7 @@ test("компьютер: только агенту, которому пишет
 const source = (...names) => names.map((name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8")).join("\n");
 const CODE = {
   claude: source("claude-router/chat-mcp.mjs", "claude-router/computer.mjs", "console-core/agent-guide.md", "claude-router/router.mjs", "console-core/plugin-reply-patch.mjs"),
-  codex: source("codex-bridge/bridge.mjs", "codex-bridge/telegram-file-reply.mjs", "codex-bridge/telegram-chat-tools.mjs", "codex-bridge/chat-history-tool.mjs", "codex-bridge/agent-message-tool.mjs", "codex-bridge/panel-timers-tool.mjs"),
+  codex: bridgeSource + source("codex-bridge/telegram-file-reply.mjs", "codex-bridge/telegram-chat-tools.mjs", "codex-bridge/chat-history-tool.mjs", "codex-bridge/agent-message-tool.mjs", "codex-bridge/panel-timers-tool.mjs"),
   // Агент на локальной модели: тот же мост, но урезанный набор (SLIM_PANEL_TOOLS) — для слабой модели.
   local: source("codex-bridge/local-model.mjs"),
 };
@@ -160,7 +161,7 @@ test("правка с разметкой: MarkdownV2, а при ошибке р�
   const telegram = async (method, payload) => { calls.push([method, payload]); if (first) { first = false; throw new Error("Telegram editMessageText failed: Bad Request: can't parse entities"); } };
   await call("TelegramEditMessage", { messageId: "2", text: "a.b", format: "markdownv2" }, { telegram });
   assert.deepEqual(calls.slice(-2).map(([, p]) => p.parse_mode ?? "plain"), ["MarkdownV2", "plain"]);
-  const bridge = readFileSync(fileURLToPath(new URL("../codex-bridge/bridge.mjs", import.meta.url)), "utf8");
+  const bridge = bridgeSource;
   assert.match(bridge, /required: \["message", "format", "files"\]/, "финальный ответ выбирает разметку");
   assert.match(bridge, /can't parse entities[\s\S]{0,200}telegram\("sendMessage", payload\)/, "финальный ответ при ошибке разбора — текстом");
 }));

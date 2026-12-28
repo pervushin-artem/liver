@@ -1,6 +1,4 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import {
   deliverPendingFiles,
   executeTelegramFileReply,
@@ -9,11 +7,11 @@ import {
   telegramDeliveryMayBeUncertain,
   telegramReplyMessageId,
 } from "../codex-bridge/telegram-file-reply.mjs";
+// Как мост подключает инструмент (корень и модули) — проверки по тексту; поведение — исполнением ниже.
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 let failed = 0;
 let passed = 0;
-const here = dirname(fileURLToPath(import.meta.url));
-const bridgeSource = await readFile(join(here, "..", "codex-bridge", "bridge.mjs"), "utf8");
 
 function check(name, condition, details = "") {
   if (condition) {

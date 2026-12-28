@@ -33,6 +33,7 @@ import {
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { commandEnvArgs } from "../codex-bridge/child-env.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const FAKE = join(ROOT, "tests", "fixtures", "fake-llama.mjs");
@@ -432,15 +433,15 @@ test("мост: ход в личке через шлюз демона — инс
   });
 
 test("мост: пока готовится шлюз, второе сообщение ждёт в очереди; сбой подготовки потока не оставляет app-server «готовым»", () => {
-  const src = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  const src = bridgeSource;
   const submit = src.slice(src.indexOf("async function submitToCodex"), src.indexOf("activeTurn = context;"));
   assert.match(submit, /if \(localPreparing\) return false;\s*localPreparing = true;/);
   assert.ok(submit.indexOf("localPreparing = true") < submit.indexOf("await ensureLocalBackend()"));
   assert.match(submit, /finally \{\s*localPreparing = false;/);
   const from = src.indexOf("async function ensureLocalBackendNow");
-  const ensure = src.slice(from, from + src.slice(from).search(/\r?\n\}\r?\n/)); // тело функции, где бы она ни стояла
+  const ensure = src.slice(from, from + src.slice(from).search(/\r?\n {0,2}\}\r?\n/)); // тело функции, где бы она ни стояла (в фабрике — с отступом)
   // «Сессия на чат»: под идущими ходами других чатов app-server не перезапускается — сообщение ждёт.
-  assert.match(ensure, /if \(appServer && anyActiveTurn\(\)\) \{[\s\S]*?return null;/);
+  assert.match(ensure, /if \(runtime\.appServer && anyActiveTurn\(\)\) \{[\s\S]*?return null;/);
   assert.ok(ensure.indexOf("anyActiveTurn()") < ensure.indexOf("previous.stop()"), "проверка — до остановки прежнего app-server");
   // Поток — запросами поднимающегося; виден ходам он только после потока (publishBackend), а
   // сбой подготовки потока его не публикует и снимает процесс.

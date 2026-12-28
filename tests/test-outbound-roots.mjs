@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
 import { createOutboundFileSnapshotter, fixedRoot, snapshotOutboundFile } from "../console-core/outbound-file-snapshot.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 async function withWorld(run) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "roots-")));
@@ -137,7 +138,7 @@ test("роутер и мост: папки, в которые пишут аге�
   assert.match(shared, /import \{ realpath \} from "node:fs\/promises";/);
   const addDirs = /const addDirs = [^\n]*/.exec(router)[0];
   assert.doesNotMatch(addDirs, /sandbox/i);
-  const bridge = read("codex-bridge/bridge.mjs");
+  const bridge = bridgeSource;
   const validate = bridge.slice(bridge.indexOf("async function validateOutboundFile"), bridge.indexOf("async function sendFile"));
   assert.match(validate, /generated: currentThreadId \? \{ base: dirname\(generatedImagesRoot\)/);
   const send = read("codex-bridge/agent-send-file.mjs");

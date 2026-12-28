@@ -1,64 +1,75 @@
 // Очередь сообщений Codex: ответ уходит тому, кто спросил, сообщение не теряется и не
-// выполняется дважды (находка независимой проверки, 30.11.2026). Модуль очереди и
-// настоящие acceptInput, submitToCodex и обработка turn/completed из bridge.mjs.
-import test from "node:test";
+// выполняется дважды (находка независимой проверки, 30.11.2026). Модуль очереди и настоящие
+// acceptInput (telegram-dispatch.mjs), submitToCodex и обработка turn/completed (turns.mjs),
+// rpc (app-server-lifecycle.mjs), очередь переходов (bridge-shutdown.mjs) и связка слотов с
+// очередью (chat-queue.mjs) — собранные, как в корне bridge.mjs, с подставным app-server.
+import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
+import { createAppServerLifecycle } from "../codex-bridge/app-server-lifecycle.mjs";
+import { createShutdown } from "../codex-bridge/bridge-shutdown.mjs";
+import { createChatQueue } from "../codex-bridge/chat-queue.mjs";
+import { SHARED_SLOT, slotKeyOf } from "../codex-bridge/chat-slots.mjs";
 import { MAX_QUEUED, createInputQueue, parseItem, parseQueued } from "../codex-bridge/input-queue.mjs";
-import { SHARED_SLOT, createChatSlots, slotKeyOf } from "../codex-bridge/chat-slots.mjs";
+import { createOwnerErrors } from "../codex-bridge/owner-errors.mjs";
 import { createStreamedItems } from "../codex-bridge/streamed-items.mjs";
-import { RPC_HELPERS, cutBridge } from "./helpers/bridge-source.mjs";
+import { createTelegramDispatch } from "../codex-bridge/telegram-dispatch.mjs";
+import { createTurns } from "../codex-bridge/turns.mjs";
 
-const cut = cutBridge;
+// Настоящий таймер «печатает…» потерянного хода подвесил бы тест вместо провала.
+mock.timers.enable({ apis: ["setInterval"] });
+// Отметка хода (turn-origin.mjs) пишется в папку состояния — во временную.
+const stateDir = mkdtempSync(join(tmpdir(), "codex-input-queue-"));
+after(() => { mock.timers.reset(); rmSync(stateDir, { recursive: true, force: true }); });
 
 function bridge({ denied = new Set() } = {}) {
   const t = { calls: [], sent: [], finalized: [], disk: null, steer: async () => ({}), denied };
-  const queueUrl = { createInputQueue };
-  const slotOfNotification = cut("  // Уведомление хода — своему слоту", 'if (method === "turn/started")');
-  const completed = cut('if (method === "turn/completed") {', 'if (method === "warning")');
-  const code = `
-    let state = { queuedInputs: [], startingInput: null, activeTurnId: null, finalizingTurnIds: [], authFailure: null };
-    let stopping = false, shutdownMode = null, chain = Promise.resolve(), turns = 0;
-    const stateDir = "", workspace = "w", approvalPolicy = "never", model = "m", effort = "low", permissions = null;
-    const localModel = null, turnModel = () => model; // мост агента Codex
-    const PERMISSION_PROFILE_ID = "", telegramResponseSchema = {};
-    const buildSandboxPolicy = () => ({}), refreshUsageMirror = () => {}, endConsoleStream = () => {};
-    const telegram = async () => ({}), formatError = (e) => e.message, errorForOwner = (e) => "ошибка: " + e.message, noteAuthFailure = () => false;
-    const accessGate = { allows: (id) => !t.denied.has(id) };
-    // Чей ход (turn-origin.mjs): без 2FA владелец — допущенный в личке; отметку хода тест не пишет.
-    const ownerUserId = "", writeTurnOrigin = () => {}, chatKeyOfId = (id) => "dm-" + id;
-    const tr = (key) => key; // словарь проверяет test-codex-texts.mjs
-    const say = tr; // пометку панели проверяет test-service-text.mjs
-    const console = { log() {}, warn() {}, error() {} };
-    // Настоящий таймер «печатает…» потерянного хода подвесил бы тест вместо провала.
-    const setInterval = () => 0, clearInterval = () => {};
-    async function saveState() { t.disk = JSON.stringify(state); }
-    async function sendText(chatId, text) { t.sent.push([chatId, text]); }
-    const trackTurnFinalization = (context, turn) => t.finalized.push([turn.id, context.chatId, context.replyTo]);
-    function runLifecycleTransition(task) { const run = chain.catch(() => {}).then(task); chain = run.catch(() => {}); return run; }
-    const appServer = { async request(method, params) {
+  let turns = 0;
+  const state = { queuedInputs: [], startingInput: null, activeTurnId: null, finalizingTurnIds: [], authFailure: null };
+  const runtime = {
+    stopping: false, shutdownMode: null, backendChain: Promise.resolve(),
+    appServer: { async request(method, params) {
       if (method === "turn/steer") { await t.steer(params); t.calls.push(["steer", params.expectedTurnId, params.input[0].text]); return {}; }
       const id = "turn-" + (++turns);
       t.calls.push(["start", id, params.input[0].text]);
       return { turn: { id } };
-    } };
-    ${RPC_HELPERS}
-    // Общий режим: «сессию на чат» проверяет test-codex-per-chat.mjs.
-    // Набор «уже шло в консоль» (bridge.mjs): завершение хода его чистит.
-    const streamedItemsEver = createStreamedItems();
-    const engineCaps = {}, chatRouting = { mode: "shared" }, decorateSlot = () => {}, turnLimit = 1, ownerKey = "";
-    ${cut("const perChat = engineCaps.perChat", "// Агент на локальной модели: идёт подготовка шлюза")}
-    slots.ensure(SHARED_SLOT).threadId = "th";
-    ${cut("const inputQueue = createInputQueue({", "async function main() {")}
-    ${cut("async function reportSubmitFailure", "function handleCodexNotification")}
-    function notify(method, params) { ${slotOfNotification} ${completed} }
-    t.accept = (chatId, messageId, text, options) => runLifecycleTransition(() => acceptInput(chatId, messageId, [{ type: "text", text }], options));
-    t.complete = (id) => notify("turn/completed", { turn: { id } });
-    t.settle = async () => { for (let i = 0; i < 20; i++) { await chain; await new Promise((r) => setTimeout(r, 0)); } };
-    t.state = () => state;
-  `;
-  new Function("t", "createInputQueue", "createChatSlots", "SHARED_SLOT", "slotKeyOf", "createStreamedItems", code)(t, queueUrl.createInputQueue, createChatSlots, SHARED_SLOT, slotKeyOf, createStreamedItems);
+    } },
+  };
+  // Общий режим: «сессию на чат» проверяет test-codex-per-chat.mjs. Без 2FA владелец — допущенный в личке.
+  const b = {
+    state, runtime, stateDir, workspace: "w", approvalPolicy: "never", model: "m", effort: "low", permissions: null,
+    sandbox: "workspace-write", outboxDir: "o", extraWritableRoots: [], networkAccess: false,
+    localModel: null, engineCaps: {}, chatRouting: { mode: "shared" }, ownerUserId: "", ownerKey: "", restart: {},
+    panelTools: [], OWNER_TOOL_DEFS: [], localAgentId: "", scheduleOwner: "",
+    accessGate: { allows: (id) => !t.denied.has(id) },
+    busyNotice: { answered() {} },
+    saveState: async () => { t.disk = JSON.stringify(state); },
+    stateNotSaved: () => {},
+    decorateSlot: () => {}, chatStatusSnapshot: () => ({}),
+    refreshUsageMirror: () => {}, telegram: async () => ({}),
+    sendText: async (chatId, text) => { t.sent.push([chatId, text]); },
+    reportTrouble: async (chatId, _replyTo, text) => { t.sent.push([chatId, text]); },
+    trackTurnFinalization: (context, turn) => t.finalized.push([turn.id, context.chatId, context.replyTo]),
+  };
+  // Значения и подставное — из b, модули — настоящие, функции модулей моста — при вызове (как late).
+  Object.assign(b, { perChat: false, turnLimit: 1, streamedItemsEver: createStreamedItems(), finalizationTasks: new Set(), chatStatus: null });
+  for (const create of [createChatQueue, createAppServerLifecycle, createTurns, createTelegramDispatch, createShutdown, createOwnerErrors]) Object.assign(b, create(b));
+  b.slots.ensure(SHARED_SLOT).threadId = "th";
+  const quiet = { log: console.log, warn: console.warn, error: console.error };
+  const silent = (fn) => async (...args) => {
+    for (const name of Object.keys(quiet)) console[name] = () => {};
+    try { return await fn(...args); } finally { Object.assign(console, quiet); }
+  };
+  t.accept = silent((chatId, messageId, text, options) => b.runLifecycleTransition(() => b.acceptInput(chatId, messageId, [{ type: "text", text }], options)));
+  t.complete = (id) => {
+    for (const name of Object.keys(quiet)) console[name] = () => {};
+    try { b.handleCodexNotification({ method: "turn/completed", params: { threadId: "th", turn: { id } } }); } finally { Object.assign(console, quiet); }
+  };
+  t.settle = silent(async () => { for (let i = 0; i < 20; i++) { await b.runLifecycleTransition(() => {}); await new Promise((r) => setTimeout(r, 0)); } });
+  t.state = () => state;
   return t;
 }
 

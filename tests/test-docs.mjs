@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { normalizeConfig } from "../console-core/config.mjs";
+import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^\uFEFF/, "");
@@ -343,5 +344,5 @@ test("памятку получают все лаунчеры агентов, к
   assert.match(read("agents/codex/launch.ps1"), /AGENT_CONSOLE_EXTRA_INSTRUCTIONS = \(Get-AgentGuide -Engine codex/);
   assert.match(read("agents/codex/launch-telegram-agent.ps1"), /AGENT_CONSOLE_EXTRA_INSTRUCTIONS = Get-AgentGuide -Engine codex/);
   assert.match(read("agents/claude/launch.ps1"), /\$appendSystemPrompt = Get-AgentGuide -Engine claude/);
-  assert.match(read("codex-bridge/bridge.mjs"), /process\.env\.AGENT_CONSOLE_EXTRA_INSTRUCTIONS/);
+  assert.match(bridgeSource, /process\.env\.AGENT_CONSOLE_EXTRA_INSTRUCTIONS/);
 });
