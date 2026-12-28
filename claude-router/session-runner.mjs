@@ -20,6 +20,7 @@ import { claudeAllowPath, claudeDenyPath } from "../console-core/platform/paths.
 import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
 import { guardTag } from "../console-core/telegram-content.mjs";
 import { writeJson } from "./chat-store.mjs";
+import { SECRET_DIRS, SECRET_FILE_NAMES } from "../console-core/agent-outbound-file.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const CHAT_TOOLS = ["reply", "react", "edit_message", "download_attachment", "chat_history", "make_pdf", "send_poll", "stop_poll", "run"];
@@ -41,23 +42,8 @@ export const DENIED_TOOLS_RESTRICTED = ["Task", "Workflow", "EnterWorktree", "Ex
 export const CODE_TOOLS = ["Bash", "PowerShell", "Monitor"];
 export const WEB_TOOLS = ["WebSearch", "WebFetch"];
 
-// Файлы-секреты, закрытые чатам с ограниченным профилем: ключи, пароли, токены. Один
-// список на оба пути — запреты Read сессии и файлы, которые роутер сам читает для
-// reply/make_pdf (аудит 03.12.2026: запрет Read на них не действовал, и «приложи .env»
-// уходило вложением).
-export const SECRET_FILE_NAMES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.kdbx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-  ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials.json", "service-account*.json"];
-export const SECRET_DIRS = [".ssh", ".aws", ".gnupg", ".docker", ".kube"];
-const globRe = (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "i");
-const SECRET_NAME_RES = SECRET_FILE_NAMES.map(globRe);
-
-/** Похож ли путь на файл-секрет (по имени файла или папке вроде .ssh). */
-export function isSecretPath(path) {
-  const parts = String(path).split(/[\\/]+/).filter(Boolean);
-  const name = parts.at(-1) ?? "";
-  return SECRET_NAME_RES.some((re) => re.test(name)) || parts.slice(0, -1).some((dir) => SECRET_DIRS.includes(dir.toLowerCase()));
-}
-
+// Файлы-секреты закрыты ограниченному профилю одним списком (console-core/agent-outbound-file.mjs):
+// запреты Read сессии здесь, отправку файлов проверяет роутер.
 /** Запреты Read для тех же секретов — ограниченному профилю. */
 export const secretReadRules = () => [...SECRET_FILE_NAMES.map((n) => `Read(**/${n})`), ...SECRET_DIRS.map((d) => `Read(**/${d}/**)`)];
 export const PROFILE_MODE = { full: "auto", restricted: "dontAsk" };

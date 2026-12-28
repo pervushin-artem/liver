@@ -103,7 +103,7 @@ test("PDF в outbox: браузер печатает в свою папку, п�
   assert.equal(removed.path, join(printedTo, ".."));
   assert.ok(removed.opts.maxRetries > 0 && removed.opts.recursive, "с повторами");
   rmSync(removed.path, { recursive: true, force: true });
-  assert.match(readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8"), /renderPdfInto\(snap\.bytes, store\.paths\(key\)\.outbox, base,/, "make_pdf роутера печатает через renderPdfInto");
+  assert.match(readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8"), /renderPdfInto\(snap\.bytes, store\.paths\(key\)\.outbox, pdfTitle\(args\.name, snap\.fileName\),/, "make_pdf роутера печатает через renderPdfInto");
 }));
 
 test("защита ffmpeg стоит перед входным файлом во всех местах, и у плагина тоже", () => {

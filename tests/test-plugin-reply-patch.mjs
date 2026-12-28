@@ -86,6 +86,7 @@ test("правка: подпись своего фото правится editMe
   assert.equal(applyEditPatch(r.text).state, "already");
   assert.equal(applyEditPatch("const x = 1\n").state, "no-anchor");
   const router = readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8");
-  assert.match(router, /no text in the message[\s\S]{0,120}"editMessageCaption"/, "роутер — так же");
-  assert.match(router, /reaction: args\.emoji \? \[/, "роутер снимает реакцию пустым emoji");
+  // Роутер и мост Codex — общим модулем ядра (поведение — tests/test-telegram-chat-actions.mjs).
+  assert.match(router, /editOwnMessage\(/, "роутер правит подпись так же");
+  assert.match(router, /reaction: reactionOf\(args\.emoji\)/, "роутер снимает реакцию пустым emoji");
 });

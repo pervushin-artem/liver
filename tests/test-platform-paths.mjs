@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 
 import { claudeAllowPath, claudeDenyPath, localDiskRoot } from "../console-core/platform/paths.mjs";
-import { createOutboundFileSnapshotter } from "../codex-bridge/outbound-file-snapshot.mjs";
+import { createOutboundFileSnapshotter } from "../console-core/outbound-file-snapshot.mjs";
 
 test("корень диска: буква на Windows, / на Linux и macOS", () => {
   assert.equal(localDiskRoot("C:\\Users\\me\\a.txt", "win32"), "C:\\");

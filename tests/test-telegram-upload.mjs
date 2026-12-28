@@ -10,6 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const bridgePath = join(here, "..", "codex-bridge", "bridge.mjs");
 const helpersUrl = pathToFileURL(join(here, "..", "codex-bridge", "telegram-file-reply.mjs")).href;
 const clientUrl = pathToFileURL(join(here, "..", "console-core", "telegram-api.mjs")).href;
+const actionsUrl = pathToFileURL(join(here, "..", "console-core", "telegram-chat-actions.mjs")).href;
 const source = await readFile(bridgePath, "utf8");
 
 function cut(from, to) {
@@ -23,6 +24,7 @@ const moduleText = `
 import { extname } from "node:path";
 import { shouldRetryPhotoAsDocument, telegramReplyMessageId } from ${JSON.stringify(helpersUrl)};
 import { NO_TIMEOUTS, createTelegramApi } from ${JSON.stringify(clientUrl)};
+import { VIDEO_EXTS } from ${JSON.stringify(actionsUrl)};
 const chatLog = { called() {} };
 // Клиент Bot API — общий (console-core/telegram-api.mjs), как у моста; fetch тест подменяет на ходу.
 const tg = createTelegramApi("1:test", { base: "https://telegram.invalid", timeouts: NO_TIMEOUTS, mimeTypeFor });

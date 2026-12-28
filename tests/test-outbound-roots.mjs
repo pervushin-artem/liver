@@ -10,7 +10,7 @@ import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
-import { createOutboundFileSnapshotter, fixedRoot, snapshotOutboundFile } from "../codex-bridge/outbound-file-snapshot.mjs";
+import { createOutboundFileSnapshotter, fixedRoot, snapshotOutboundFile } from "../console-core/outbound-file-snapshot.mjs";
 
 async function withWorld(run) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "roots-")));
@@ -88,7 +88,7 @@ test("основа сама может быть ссылкой хозяина; �
 });
 
 test("ссылка на сетевой путь — отказ до realpath; локальные ссылки и junction раскрываются", async () => {
-  const { assertNoNetworkLinks, createOutboundFileSnapshotter, isNetworkTarget } = await import("../codex-bridge/outbound-file-snapshot.mjs");
+  const { assertNoNetworkLinks, createOutboundFileSnapshotter, isNetworkTarget } = await import("../console-core/outbound-file-snapshot.mjs");
   for (const target of ["\\\\host\\share", "//host/share", "\\\\?\\UNC\\host\\s", "\\??\\UNC\\host\\s", "\\\\.\\pipe\\x"]) assert.equal(isNetworkTarget(target), true, target);
   for (const target of ["C:\\x", "\\\\?\\C:\\x", "\\\\.\\D:\\x", "/home/u", "..\\up", "rel"]) assert.equal(isNetworkTarget(target), false, target);
 
@@ -130,8 +130,11 @@ test("роутер и мост: папки, в которые пишут аге�
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const router = read("claude-router/router.mjs");
   assert.match(router, /const own = \[p\.inbox, p\.outbox, p\.memory\]\.map\(\(path\) => \(\{ base: stateDir, path \}\)\);/);
-  // Настоящий путь основы — в процессе роутера (fs.promises.realpath), без запуска Node.
-  assert.match(router, /const allowedOwn = await Promise\.all\(own\.map\(async \(root\) => fixedRoot\(root, await realOf\(root\.base\)\)\)\);/);
+  assert.match(router, /snapshotAgentFile\(file, \{\s*own,/, "свои папки — общему правилу как own");
+  // Общее правило (ядро): свои папки — от основы, настоящий путь основы — в процессе (fs.promises.realpath).
+  const shared = read("console-core/agent-outbound-file.mjs");
+  assert.match(shared, /own\.map\(async \(root\) => fixedRoot\(root, await realOf\(root\.base\)\)\)/);
+  assert.match(shared, /import \{ realpath \} from "node:fs\/promises";/);
   const addDirs = /const addDirs = [^\n]*/.exec(router)[0];
   assert.doesNotMatch(addDirs, /sandbox/i);
   const bridge = read("codex-bridge/bridge.mjs");
@@ -139,5 +142,5 @@ test("роутер и мост: папки, в которые пишут аге�
   assert.match(validate, /generated: currentThreadId \? \{ base: dirname\(generatedImagesRoot\)/);
   const send = read("codex-bridge/agent-send-file.mjs");
   assert.match(send, /\[outboxDir, imagesDir\]\.map\(\(path\) => \(\{ base: dirname\(stateDir\), path \}\)\)/);
-  assert.match(send, /own\.map\(\(root\) => fixedRoot\(root, realOf\(root\.base\)\)\)/);
+  assert.match(send, /snapshotOutbound\(requestedPath, \{\s*own,/);
 });

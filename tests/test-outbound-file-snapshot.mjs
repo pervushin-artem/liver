@@ -17,7 +17,7 @@ import {
   createOutboundFileSnapshotter,
   MAX_OUTBOUND_FILE_BYTES,
   snapshotOutboundFile,
-} from "../codex-bridge/outbound-file-snapshot.mjs";
+} from "../console-core/outbound-file-snapshot.mjs";
 
 let passed = 0;
 let failed = 0;

@@ -163,7 +163,11 @@ export function chatAllowed(access, chatId) {
   return access.allowFrom.includes(id) || id in access.groups;
 }
 
-/** Деление длинного текста — chunk() плагина. */
+/**
+ * Деление длинного текста — chunk() плагина; одно у роутера чатов и моста Codex. mode
+ * "newline" режет по абзацу, строке или пробелу во второй половине куска, иначе — по пределу.
+ * Разрез по пределу не делит пару суррогатов: эмодзи не превращается в два «�».
+ */
 export function chunkText(text, limit, mode) {
   if (text.length <= limit) return [text];
   const out = [];
@@ -176,12 +180,14 @@ export function chunkText(text, limit, mode) {
       const space = rest.lastIndexOf(" ", limit);
       cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit;
     }
+    if (cut === limit && cut > 1 && isHighSurrogate(rest.charCodeAt(cut - 1))) cut--;
     out.push(rest.slice(0, cut));
     rest = rest.slice(cut).replace(/^\n+/, "");
   }
   if (rest) out.push(rest);
   return out;
 }
+const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff;
 
 // --- кому адресовано сообщение группы ----------------------------------------------
 //

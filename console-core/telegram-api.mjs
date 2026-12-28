@@ -164,7 +164,7 @@ export function createTelegramApi(token, {
   const field = (v) => (typeof v === "string" ? v : JSON.stringify(v));
 
   /**
-   * Загрузка неизменяемого снимка файла (codex-bridge/outbound-file-snapshot.mjs).
+   * Загрузка неизменяемого снимка файла (console-core/outbound-file-snapshot.mjs).
    * extra — поля сообщения (строки — как есть, прочее — JSON). attachments — дополнительные
    * файлы-параметры, например { thumbnail: { bytes, fileName } }: идут частью attach://, как
    * требует Bot API, после основного файла.

@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
 import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION, pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 
 export const TELEGRAM_REACT_TOOL = Object.freeze({
@@ -85,8 +86,8 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
   const { chatId } = context;
   if (name === MAKE_PDF_TOOL.name) {
     const page = await readFile(String(args.htmlFile ?? ""));
-    if (!/\.html?$/i.test(page.fileName)) throw new Error("нужен файл .html");
-    const title = String(args.name ?? "").replace(/[^\p{L}\p{N}._ -]/gu, "_").replace(/^\.+/, "").slice(0, 80).replace(/\.pdf$/i, "").trim() || page.fileName.replace(/\.html?$/i, "");
+    assertHtmlFile(page.fileName);
+    const title = pdfTitle(args.name, page.fileName);
     // Папка моста, а не outbox: туда пишет агент и мог бы подложить ссылку на чужой файл.
     const dir = join(pdfDir, randomBytes(6).toString("hex"));
     await mkdir(dir, { recursive: true });
@@ -101,9 +102,9 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
   if (name === TELEGRAM_REACT_TOOL.name) {
     if (!known && id !== context.replyTo) throw new Error("messageId — не сообщение этого чата");
     if (id !== context.replyTo && !known?.mine && !owned(id)) throw new Error("messageId — сообщение адресовано не тебе: реагировать можно на адресованные тебе и на свои");
-    const emoji = String(args.emoji ?? "").trim();
-    await telegram("setMessageReaction", { chat_id: chatId, message_id: id, reaction: emoji ? [{ type: "emoji", emoji }] : [] });
-    return emoji ? `реакция ${emoji} стоит на #${id}` : `реакция с #${id} снята`;
+    const reaction = reactionOf(args.emoji);
+    await telegram("setMessageReaction", { chat_id: chatId, message_id: id, reaction });
+    return reaction.length ? `реакция ${reaction[0].emoji} стоит на #${id}` : `реакция с #${id} снята`;
   }
   if (!known?.mine) throw new Error("messageId — не твоё сообщение в этом чате");
   if (name === TELEGRAM_STOP_POLL_TOOL.name) {
@@ -113,16 +114,8 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
   const text = String(args.text ?? "").trim();
   if (!text) throw new Error("text пустой");
   if (known.media && text.length > 1024) throw new Error("подпись к файлу — до 1024 знаков");
-  const edit = (parse) => (known.media
-    ? telegram("editMessageCaption", { chat_id: chatId, message_id: id, caption: text, ...parse })
-    : telegram("editMessageText", { chat_id: chatId, message_id: id, text, ...parse }));
-  if (args.format !== "markdownv2") await edit({});
-  else {
-    // Разметка не разобралась — тот же текст обычным, как у финального ответа.
-    try { await edit({ parse_mode: "MarkdownV2" }); } catch (error) {
-      if (!/can't parse entities/i.test(String(error?.message ?? error))) throw error;
-      await edit({});
-    }
-  }
+  await editOwnMessage(telegram, {
+    chatId, messageId: id, text, media: Boolean(known.media), parseMode: args.format === "markdownv2" ? "MarkdownV2" : undefined,
+  });
   return `сообщение #${id} изменено`;
 }

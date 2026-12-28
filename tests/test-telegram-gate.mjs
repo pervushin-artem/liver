@@ -133,6 +133,18 @@ test("решения роутера совпадают с gate() установ�
   }
 });
 
+test("деление текста не режет эмодзи пополам", () => {
+  const text = "😀".repeat(10);
+  for (const limit of [3, 5, 7]) {
+    const parts = chunkText(text, limit, "length");
+    assert.equal(parts.join(""), text, `limit ${limit}`);
+    for (const part of parts) assert.ok(!/[\ud800-\udbff]$/.test(part) && !/^[\udc00-\udfff]/.test(part), `limit ${limit}: пара суррогатов разрезана`);
+  }
+  // Негатив-контроль: прямой срез по пределу делит пару.
+  assert.match("😀😀".slice(0, 3), /[\ud800-\udbff]$/);
+  assert.deepEqual(chunkText("abc def", 4, "newline"), ["abc", " def"], "по пробелу, как у плагина");
+});
+
 test("сверка с плагином сама краснеет, если правило разошлось (негатив-контроль)", { skip: pluginPath ? false : "Telegram-плагин не установлен" }, () => {
   const makePlugin = loadPluginGate(pluginPath);
   // Сломанное правило: ответ на сообщение бота НЕ считается упоминанием.

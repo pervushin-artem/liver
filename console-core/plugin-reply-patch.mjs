@@ -23,6 +23,7 @@ import { writeFileAtomic } from "./fsutil.mjs";
 import { availableLanguages, translator } from "./i18n.mjs";
 import { SAFE_INPUT_ARGS } from "./media-input.mjs";
 import { NOTE_EXTS } from "./video-note.mjs";
+import { VIDEO_EXTS } from "./telegram-chat-actions.mjs";
 import { describePermission } from "./permission-summary.mjs";
 import { serviceText } from "./service-text.mjs";
 
@@ -547,7 +548,6 @@ const VIDEO_V1_TO_CURRENT = [
   ["How .mp4/.m4v/.mov files are sent. 'file' (default): as a document. 'video': as a playable video right in the chat. 'both': the video and then the same file as a document (original quality). Pick what the task asks for.", VIDEO_PROP_DESC],
   ["Videos go as documents unless you pass video=video (playable in the chat) or video=both (video plus the original file).", VIDEO_TOOL_NOTE],
 ];
-export const VIDEO_EXTS = [".mp4", ".m4v", ".mov"];
 // Строка v2, которую v3 заменяет: вызов sendVideo без размеров.
 const VIDEO_V2_SEND = "              const v = await bot.api.sendVideo(chat_id, input, { ...(opts ?? {}), ...cap, supports_streaming: true })";
 const VIDEO_V3_SEND = [

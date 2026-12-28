@@ -316,7 +316,10 @@ test("файлы: из своего чата и проекта — можно; �
     // Настоящий путь — в процессе роутера, без запуска Node на каждый файл (держал цикл всех чатов).
     const router = readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8");
     assert.doesNotMatch(router, /execFileSync\(process\.execPath/);
-    assert.match(router, /const realOf = async \(d\) => \{ try \{ return resolve\(await realpath\(d\)\); \}/);
+    const shared = readFileSync(new URL("../console-core/agent-outbound-file.mjs", import.meta.url), "utf8");
+    assert.match(router, /snapshotAgentFile\(file, /, "правило — общее (ядро)");
+    assert.doesNotMatch(shared, /execFileSync|spawnSync/);
+    assert.match(shared, /const realOf = async \(path\) => \{ try \{ return resolve\(await realpath\(path\)\); \}/);
   } finally { await t.close(); }
 });
 

@@ -15,7 +15,6 @@
 
 import { createServer } from "node:net";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -23,7 +22,8 @@ import { homedir } from "node:os";
 
 import { attachLogFile, createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { acquireBridgeInstanceLease } from "../codex-bridge/bridge-instance-lease.mjs";
-import { isPathInside, snapshotOutboundFile, fixedRoot } from "../codex-bridge/outbound-file-snapshot.mjs";
+import { SECRETS, snapshotAgentFile } from "../console-core/agent-outbound-file.mjs";
+import { VIDEO_EXTS, assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
 import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { lineReader } from "../console-core/json-lines.mjs";
 import { APPROVED_ACCESS, APPROVED_CHATS, readApproved } from "../console-core/approved-access.mjs";
@@ -41,7 +41,7 @@ import { createChatStore, readJson, writeJson } from "./chat-store.mjs";
 import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { apiBaseFromEnv, assertBotToken, createTelegramApi, TelegramError } from "../console-core/telegram-api.mjs";
 import { albumRuns } from "./album.mjs";
-import { buildArgs, buildChatSettings, expectedInit, isSecretPath, newSecret, OWNER_TOOLS, sessionEnv, startSession, turnContent } from "./session-runner.mjs";
+import { buildArgs, buildChatSettings, expectedInit, newSecret, OWNER_TOOLS, sessionEnv, startSession, turnContent } from "./session-runner.mjs";
 import { createLoopGuard } from "./loop-guard.mjs";
 import { createPermissionRelay } from "./permission-relay.mjs";
 import { recordEvent } from "../console-core/agent-history.mjs";
@@ -69,7 +69,6 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PHOTO_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
-const VIDEO_EXTS = new Set([".mp4", ".m4v", ".mov"]);
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const REMINDER = "[Роутер чатов] Ход закончился, а в чат ничего не отправлено: обычный текст хода собеседник не видит. Отправь ответ инструментом reply. Если отвечать нечего, отправь короткий статус.";
 
@@ -414,7 +413,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
               sent.push(v.message_id);
               continue;
             }
-            if ((args.video === "video" || args.video === "both") && VIDEO_EXTS.has(extname(snap.fileName).toLowerCase())) {
+            if ((args.video === "video" || args.video === "both") && VIDEO_EXTS.includes(extname(snap.fileName).toLowerCase())) {
               // Ролик по выбору агента (09.11.2026): video — плеер прямо в чате, both — ещё и
               // исходник документом. Видео отклонено — уходит документ, подпись с ним.
               let videoSent = false;
@@ -452,7 +451,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       case "react": {
         if (!c.turnAnswerable) return { error: "в этом ходе нет сообщений, адресованных тебе" };
         if (!ownMessage(args.message_id)) return { error: "message_id — не сообщение этого чата" };
-        await tg.call("setMessageReaction", { chat_id: chat.chatId, message_id: Number(args.message_id), reaction: args.emoji ? [{ type: "emoji", emoji: String(args.emoji) }] : [] });
+        await tg.call("setMessageReaction", { chat_id: chat.chatId, message_id: Number(args.message_id), reaction: reactionOf(args.emoji) });
         c.turnDelivered = true;
         return { text: "reacted" };
       }
@@ -476,14 +475,11 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       }
       case "edit_message": {
         if (!ownMessage(args.message_id)) return { error: "message_id — не сообщение этого чата" };
-        const parseMode = args.format === "markdownv2" ? "MarkdownV2" : undefined;
-        const target = { chat_id: chat.chatId, message_id: Number(args.message_id), ...(parseMode ? { parse_mode: parseMode } : {}) };
-        let r;
-        try { r = await tg.call("editMessageText", { ...target, text: String(args.text ?? "") }); } catch (err) {
-          // Подпись к фото или файлу: текста у такого сообщения нет (как у моста Codex).
-          if (!/no text in the message/i.test(String(err?.message ?? err))) throw err;
-          r = await tg.call("editMessageCaption", { ...target, caption: String(args.text ?? "") });
-        }
+        // Подпись к фото или файлу и откат разметки к обычному тексту — как у моста Codex.
+        const r = await editOwnMessage((method, payload) => tg.call(method, payload), {
+          chatId: chat.chatId, messageId: Number(args.message_id), text: String(args.text ?? ""),
+          parseMode: args.format === "markdownv2" ? "MarkdownV2" : undefined,
+        });
         c.turnDelivered = true;
         return { text: `edited (id: ${typeof r === "object" ? r.message_id : args.message_id})` };
       }
@@ -509,9 +505,8 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         // HTML читается так же, как исходящий файл (те же корни и запреты), а PDF ложится
         // только в папку файлов этого чата, новым файлом (pdf-render.mjs renderPdfInto).
         const snap = await snapshotFor(key, String(args.html_file ?? ""));
-        if (!/\.html?$/i.test(snap.fileName)) return { error: "нужен файл .html" };
-        const base = String(args.name ?? "").replace(/[^\p{L}\p{N}._ -]/gu, "_").replace(/^\.+/, "").slice(0, 80).replace(/\.pdf$/i, "") || snap.fileName.replace(/\.html?$/i, "");
-        return { text: await renderPdfInto(snap.bytes, store.paths(key).outbox, base, { browser: spec.browser }) };
+        assertHtmlFile(snap.fileName);
+        return { text: await renderPdfInto(snap.bytes, store.paths(key).outbox, pdfTitle(args.name, snap.fileName), { browser: spec.browser }) };
       }
       case "run":
         return { error: sandboxMissing() };
@@ -546,24 +541,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     const profile = profileFor(key, { ownerId, profiles: profiles() });
     // Личке владельца — любой локальный диск, но не сетевой путь: обращаться к нему нельзя.
     const disk = profile === "full" ? localDiskRoot(resolve(String(file))) : null;
-    const roots = disk ? [disk] : [workDir, ...(spec.dataDir ? [spec.dataDir] : []), ...own];
-    const snap = await snapshotOutboundFile(file, { allowedRoots: roots, maxBytes: MAX_ATTACHMENT_BYTES });
-    const real = snap.canonicalPath;
-    // Настоящий путь — в этом же процессе и той же функцией, что у снимка (пути одного вида),
-    // без запуска Node на каждый вызов: тот держал цикл роутера для всех чатов.
-    const realOf = async (d) => { try { return resolve(await realpath(d)); } catch { return resolve(d); } };
-    const forbidden = await Promise.all([stateDir, consoleHome].map(realOf));
-    // Исключения — только свои папки каталога состояния, и без раскрытия ссылок в их пути.
-    const allowedOwn = await Promise.all(own.map(async (root) => fixedRoot(root, await realOf(root.base))));
-    if (forbidden.some((d) => isPathInside(real, d)) && !allowedOwn.some((d) => isPathInside(real, d))) {
-      throw new Error("отказ: файл из служебного каталога агента или другого чата");
-    }
-    // Чату не владельца — без файлов-секретов (те же, что закрыты ему для Read): по имени
-    // и настоящего пути, и названного, чтобы ссылка с безобидным именем не помогла.
-    if (profile !== "full" && (isSecretPath(real) || isSecretPath(resolve(String(file))))) {
-      throw new Error("отказ: файл похож на секрет (ключ, пароль, токен) — в этом чате его не отправить");
-    }
-    return snap;
+    // Чату не владельца — без файлов-секретов (те же, что закрыты ему для Read), и в своих папках.
+    return snapshotAgentFile(file, {
+      own, roots: disk ? [disk] : [workDir, ...(spec.dataDir ? [spec.dataDir] : [])],
+      forbidden: [stateDir, consoleHome], secrets: profile === "full" ? SECRETS.off : SECRETS.everywhere,
+      maxBytes: MAX_ATTACHMENT_BYTES,
+    });
   }
 
   async function downloadInto(key, fileId) {

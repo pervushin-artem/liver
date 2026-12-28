@@ -18,7 +18,7 @@ import { createInputQueue, parseItem, parseQueued } from "./input-queue.mjs";
 import { SHARED_SLOT, THREAD_FIELDS, chatDirOf, concurrencyLimit, createChatSlots, parseThreadRecord, retireThreads, slotKeyOf } from "./chat-slots.mjs";
 import { chatKeysOnDisk, chatState, createChatStatus, takeChatControls } from "./chat-router-status.mjs";
 import { profileFor, readProfiles } from "../claude-router/chat-profiles.mjs";
-import { chatIdOfKey, isChatKey } from "../console-core/telegram-gate.mjs";
+import { chatIdOfKey, chunkText, isChatKey } from "../console-core/telegram-gate.mjs";
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { runScheduleTick } from "./schedule-runner.mjs";
 import { ScheduleStore } from "../console-core/schedule-store.mjs";
@@ -40,6 +40,7 @@ import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
 import { CHAT_UPDATES, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { NO_TIMEOUTS, createTelegramApi } from "../console-core/telegram-api.mjs";
+import { VIDEO_EXTS } from "../console-core/telegram-chat-actions.mjs";
 import { NO_SHARED, OWNER_ONLY_TEXT, OWNER_TOOL_DEFS, OWNER_TOOL_NAMES, chatHistory, chatLogStore, listChats, noChatText, sharedText } from "../claude-router/owner-history.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { carryOverText, readPreviousDialogue, withoutCutMessage } from "./thread-carryover.mjs";
@@ -2417,8 +2418,6 @@ async function sendAlbum(chatId, preparedFiles, replyTo, caption = null) {
   return { ok: true, result: await tg.uploadAlbum(chatId, preparedFiles, extra) };
 }
 
-const VIDEO_EXTS = [".mp4", ".m4v", ".mov"];
-
 async function telegramUpload(method, chatId, fieldName, preparedFile, replyTo, caption = null, fields = {}, attachments = {}) {
   if (
     !preparedFile
@@ -2952,24 +2951,11 @@ async function sendText(chatId, text, replyTo, { format = "text" } = {}) {
 
 async function sendLongText(chatId, text, replyTo = null, options = {}) {
   let first = true;
-  for (const chunk of splitText(text, 3900)) {
+  // 3900, а не 4096: запас на экранирование MarkdownV2 (финальный ответ с разметкой).
+  for (const chunk of chunkText(String(text), 3900, "newline")) {
     await sendText(chatId, chunk, first ? replyTo : null, options);
     first = false;
   }
-}
-
-function splitText(text, limit) {
-  const chunks = [];
-  let remaining = String(text);
-  while (remaining.length > limit) {
-    let cut = remaining.lastIndexOf("\n", limit);
-    if (cut < Math.floor(limit * 0.6)) cut = remaining.lastIndexOf(" ", limit);
-    if (cut < Math.floor(limit * 0.6)) cut = limit;
-    chunks.push(remaining.slice(0, cut).trimEnd());
-    remaining = remaining.slice(cut).trimStart();
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks;
 }
 
 /** JSON-метод Bot API в допущенный чат; ответ — { ok, result }, как его отдаёт Telegram. */
