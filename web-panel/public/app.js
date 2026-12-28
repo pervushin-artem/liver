@@ -2414,10 +2414,18 @@ async function voiceCard() {
       e.currentTarget.disabled = true;
       try { paint(await api("POST", "/api/voice/remove", {})); toast(t("voice.removed")); } catch (error) { toast(error.message, true); paint(v); }
     } }, t("voice.remove")) : null;
+    // Видеокарта или процессор и почему; CUDA — по кнопке (AgentDash.voiceDeviceLines).
+    const device = AgentDash.voiceDeviceLines(v?.device);
+    const cuda = device.cuda && !job?.running ? h("button", { type: "button", onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { paint(await api("POST", "/api/voice/cuda", { on: device.cuda.on })); follow(); } catch (error) { toast(error.message, true); paint(v); }
+    } }, t(device.cuda.button, { size: device.cuda.size })) : null;
     card.replaceChildren(...[
       h("h2", {}, t("voice.title")),
       h("p", { class: "muted" }, t("voice.text")),
       view.text ? h("p", {}, t(...view.text)) : null,
+      ...device.lines.map(([key, params]) => h("p", { class: "muted" }, t(key, params))),
+      cuda ? h("div", { class: "actions" }, cuda) : null,
       view.progress ? h("p", { class: "callout", role: "status" }, t(`voice.step.${job.step}`, { percent })) : null,
       view.failed ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error }), job.auto ? ` ${t("voice.retry_auto")}` : "") : null,
       view.done ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,

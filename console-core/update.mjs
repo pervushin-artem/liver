@@ -245,7 +245,8 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
   let parts;
   try { parts = JSON.parse(String(text).replace(/^\uFEFF/, "")); } catch { return { skipped: "bad-table" }; }
   const runVoice = ensure ?? (await import("./voice-runtime.mjs")).ensureVoice;
-  try { return await runVoice({ env, parts }); }
+  // Видеокарту (необязательную) решит запуск новой версии: обновление её не ждёт.
+  try { return await runVoice({ env, parts, gpu: { skip: true } }); }
   catch (error) {
     // Держит обновление только то, что пройдёт само: не скачалось (сеть). Сборка не запустилась
     // на этой машине, мало места, нет сборки — обновлению не мешает: панель скажет об этом в

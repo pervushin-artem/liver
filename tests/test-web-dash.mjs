@@ -132,6 +132,30 @@ test("голос в «Настройках»: «скоро будет готов
   for (const lang of ["ru", "en"]) for (const key of ["voice.state.pending", "voice.state.missing", "voice.state.removed", "voice.install", "voice.install_first", "voice.reinstall"]) assert.notEqual(translator(lang)(key), key, `${lang}: ${key}`);
 });
 
+test("голос: видеокарта или процессор словами, причина, последнее голосовое и кнопка CUDA", () => {
+  // Объекты из контекста страницы (vm) — сверяем как данные.
+  const lines = (d) => JSON.parse(JSON.stringify(dash.voiceDeviceLines(d)));
+  const keys = (d) => lines(d).lines.map(([key]) => key);
+  assert.deepEqual(lines(null), { lines: [], cuda: null });
+  assert.deepEqual(lines({ uses: "gpu", backend: "vulkan", device: "RX 7800 XT" }).lines, [["voice.device.gpu", { device: "RX 7800 XT", backend: "Vulkan" }]]);
+  assert.deepEqual(keys({ uses: "gpu", backend: "metal" }), ["voice.device.gpu_apple"]);
+  assert.deepEqual(lines({ uses: "cpu", threads: 4, reason: "failed", error: "device lost" }).lines, [["voice.device.cpu", { threads: 4 }], ["voice.reason.failed", { error: "device lost" }]]);
+  // Видеокарта в работе, а последнее шло на процессоре (была занята) или видеокарта упала посреди него.
+  assert.deepEqual(keys({ uses: "gpu", backend: "cuda", device: "RTX", last: { kind: "cpu", reason: "busy" } }), ["voice.device.gpu", "voice.last.cpu"]);
+  assert.match(lines({ uses: "gpu", backend: "cuda", device: "RTX", last: { kind: "cpu", reason: "busy" } }).lines[1][1].reason, /занята/);
+  assert.deepEqual(keys({ uses: "cpu", threads: 4, reason: "failed", last: { kind: "cpu", fellBack: true } }), ["voice.device.cpu", "voice.reason.failed", "voice.last.fell_back"]);
+  // CUDA: предложение с размером и кнопка «Включить»; включена — «Убрать».
+  assert.deepEqual(lines({ uses: "gpu", backend: "vulkan", device: "RTX", cuda: { offer: true, on: false, bytes: 4.5e8 } }).cuda, { button: "voice.cuda.on", on: true, size: "450" });
+  assert.deepEqual(lines({ uses: "gpu", backend: "cuda", build: "cuda", device: "RTX", cuda: { offer: false, on: true, bytes: 0 } }).cuda.button, "voice.cuda.off");
+  assert.ok(keys({ uses: "gpu", backend: "cuda", build: "cuda", device: "RTX", cuda: { on: true } }).includes("voice.cuda.active"));
+  assert.ok(!keys({ uses: "gpu", backend: "vulkan", build: "vulkan", device: "RTX", cuda: { on: true } }).includes("voice.cuda.active"), "CUDA выбрана, но не подошла — «включено» не говорим");
+  assert.deepEqual(lines({ uses: "gpu", backend: "vulkan", build: "vulkan", device: "RTX", cuda: { on: true, failed: "driver" } }).lines[1], ["voice.cuda.failed", { error: "driver" }]);
+  // Каждая причина и строка — в словаре обоих языков.
+  const all = ["voice.device.gpu", "voice.device.gpu_apple", "voice.device.cpu", "voice.last.gpu", "voice.last.cpu", "voice.last.fell_back", "voice.cuda.offer", "voice.cuda.active", "voice.cuda.failed", "voice.cuda.on", "voice.cuda.off",
+    ...["no_build", "no_gpu", "no_device", "pending", "failed", "probe_failed", "install_failed", "download_failed", "busy", "vram"].map((r) => `voice.reason.${r}`), "voice.step.gpu", "voice.step.gpu_check"];
+  for (const lang of ["ru", "en"]) for (const key of all) assert.notEqual(translator(lang)(key), key, `${lang}: ${key}`);
+});
+
 test("предупреждения реестра — полным списком", () => {
   const agent = {
     engine: "codex", tokenSet: false, access: { ok: true, warnings: ["a", "b", "c"], risks: ["a", "b"], guard: { state: "drift" } },

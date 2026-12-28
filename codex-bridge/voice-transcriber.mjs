@@ -12,7 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync, writeSync } from "node:fs";
-import { cpus } from "node:os";
+import { constants as osConstants, setPriority } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,8 +34,9 @@ export function defaultPython(platform = process.platform) {
  * Текст голосового. Не вышло (нет Python или faster-whisper, нет модели, тишина, таймаут) —
  * исключение с понятной причиной: вызывающий решает, что сказать агенту.
  * ffmpeg — имя или путь программы, [программа, …аргументы перед своими] (проверки) или false.
+ * plan — только для проверок: на чём расшифровать (по умолчанию console-core/voice-gpu.mjs, voiceRun).
  */
-export async function transcribeVoice(path, { python = defaultPython(), script = SCRIPT, language = "ru", timeoutMs = TIMEOUT_MS, env = process.env, whisper = "auto", lockFile = null, waitMs = TIMEOUT_MS, ffmpeg = "ffmpeg" } = {}) {
+export async function transcribeVoice(path, { python = defaultPython(), script = SCRIPT, language = "ru", timeoutMs = TIMEOUT_MS, env = process.env, whisper = "auto", lockFile = null, waitMs = TIMEOUT_MS, plan = undefined, ffmpeg = "ffmpeg" } = {}) {
   const lang = LANGUAGE_RE.test(String(language)) ? String(language) : "auto";
   const engine = whisper === "auto" ? await installedWhisper(env) : whisper || null;
   const lock = lockFile ?? (engine?.dir ? join(engine.dir, "voice.lock") : await defaultLockFile(env));
@@ -45,10 +46,10 @@ export async function transcribeVoice(path, { python = defaultPython(), script =
   const release = lock ? await takeLock(lock, { waitMs, staleMs: timeoutMs + convertMs + 60_000 }) : () => {};
   try {
     sweepTempWav(dirname(path));
-    if (engine && whisperReads(path)) return await whisperText(path, engine, { language: lang, timeoutMs, env });
+    if (engine && whisperReads(path)) return await whisperText(path, engine, { language: lang, timeoutMs, env, plan });
     const wav = engine && ffmpeg ? await ffmpegWav(path, ffmpeg, { timeoutMs: convertMs, env }) : null;
     if (wav) {
-      try { return await whisperText(wav, engine, { language: lang, timeoutMs, env }); } finally { rmSync(wav, { force: true }); }
+      try { return await whisperText(wav, engine, { language: lang, timeoutMs, env, plan }); } finally { rmSync(wav, { force: true }); }
     }
     return await pythonText(path, { python, script, lang, timeoutMs, env });
   } finally { release(); }
@@ -75,16 +76,11 @@ export function sweepTempWav(dir, { now = Date.now(), maxAgeMs = 3_600_000 } = {
 /** Установленный панелью whisper.cpp: {cliPath, modelPath, libDir, dir} или null. Не бросает. */
 export async function installedWhisper(env = process.env) {
   try {
-    const { voiceStatus, sha256File } = await import("../console-core/voice-runtime.mjs");
+    const { voiceStatus } = await import("../console-core/voice-runtime.mjs");
     const status = voiceStatus({ env });
     if (status.state !== "installed") return null;
     // Программа та же, что поставила панель (sha из installed.json): подменённую не запускаем.
-    const stamp = `${status.cliPath}:${statSync(status.cliPath).mtimeMs}`;
-    if (!verified.has(stamp)) {
-      if (status.cliSha256 && (await sha256File(status.cliPath)) !== status.cliSha256) return null;
-      verified.add(stamp);
-    }
-    return status;
+    return (await sameProgram(status.cliPath, status.cliSha256)) ? status : null;
   } catch { return null; }
 }
 const verified = new Set();
@@ -139,9 +135,41 @@ function withPath(env, extend) {
   return { ...env, [key]: extend(env[key] ?? "") };
 }
 
-export const whisperThreads = (count = cpus().length) => Math.min(4, Math.max(1, Math.floor(count / 2)));
+/**
+ * На чём расшифровать (console-core/voice-gpu.mjs, voiceRun): видеокарта, если сборка для неё
+ * стоит, не падала и видеокарта свободна; иначе процессор с ограничением потоков. Подменённую
+ * программу для видеокарты не запускаем (sha из gpu.json).
+ */
+async function defaultPlan(engine) {
+  const { voiceRun } = await import("../console-core/voice-gpu.mjs");
+  return voiceRun(engine, { verify: sameProgram });
+}
+/** План не сложился (папку видеокарты как раз ставят заново, модуль не загрузился) — процессор. */
+async function safePlan(plan, engine) {
+  try { return await plan(engine); } catch {
+    const { chooseRun, voiceThreads } = await import("../console-core/voice-gpu.mjs");
+    return chooseRun({ status: engine, gpu: { state: "missing" }, threads: voiceThreads() });
+  }
+}
+async function sameProgram(path, sha) {
+  const stamp = `${path}:${statSync(path).mtimeMs}`;
+  if (verified.has(stamp)) return true;
+  const { sha256File } = await import("../console-core/download.mjs");
+  if (sha && (await sha256File(path)) !== sha) return false;
+  verified.add(stamp);
+  return true;
+}
 
-async function whisperText(path, engine, { language, timeoutMs, env }) {
+/** Сборка для видеокарты упала: запомнить (следующие — сразу на процессор) и что шло последним. */
+async function noteRun(engine, run, { failedWith = null } = {}) {
+  try {
+    const gpu = await import("../console-core/voice-gpu.mjs");
+    if (failedWith) gpu.markGpuFailed(engine.dir, { backend: run.backend, error: failedWith });
+    gpu.noteLastRun(engine.dir, failedWith ? { ...run.fallback, fellBack: true } : run);
+  } catch { /* отметку не записать — следующая расшифровка решит заново, текст важнее */ }
+}
+
+async function whisperText(path, engine, { language, timeoutMs, env, plan = defaultPlan }) {
   let input = path;
   let temp = null;
   if (!DIRECT.has(extname(path).toLowerCase())) {
@@ -151,10 +179,28 @@ async function whisperText(path, engine, { language, timeoutMs, env }) {
     input = temp;
   }
   try {
+    const run = await safePlan(plan, engine);
     // cliPrefix — только для проверок: whisper-cli-заглушка на Node ([скрипт] перед аргументами).
-    const out = await runText(engine.cliPath, [...(engine.cliPrefix ?? []), "-m", engine.modelPath, "-f", input, "-l", language, "-t", String(whisperThreads()), "-nt", "-np"], {
-      cwd: engine.libDir, env, extra: libEnv(engine.libDir, env), timeoutMs, missing: "не найдена программа распознавания: переустановите его в панели",
+    const attempt = (r, ms) => runText(r.cliPath, [...(r.cliPrefix ?? engine.cliPrefix ?? []), "-m", engine.modelPath, "-f", input, "-l", language, "-t", String(r.threads), ...(r.args ?? []), "-nt", "-np"], {
+      cwd: r.libDir, env, extra: libEnv(r.libDir, env), timeoutMs: ms, missing: "не найдена программа распознавания: переустановите его в панели", low: true,
     });
+    let out;
+    if (run.kind === "gpu" && run.fallback) {
+      // Видеокарта: треть срока; не вышло (драйвер, нехватка памяти, зависла) — то же голосовое
+      // сразу на процессоре в оставшееся время. Сбой видеокарты запоминается, только если на
+      // процессоре вышло: иначе виновата не она (испорченный файл, нет модели).
+      const started = Date.now();
+      let failedWith = null;
+      try { out = await attempt(run, Math.floor(timeoutMs / 3)); } catch (error) { failedWith = String(error?.message ?? error); }
+      if (failedWith === null) await noteRun(engine, run);
+      else {
+        out = await attempt(run.fallback, Math.max(1000, timeoutMs - (Date.now() - started)));
+        await noteRun(engine, run, { failedWith });
+      }
+    } else {
+      out = await attempt(run, timeoutMs);
+      await noteRun(engine, run);
+    }
     const text = out.replace(/\s+/g, " ").trim();
     if (!text || /^\[(BLANK_AUDIO|музыка|music)\]$/i.test(text)) throw new Error("речь не распознана");
     return text;
@@ -166,9 +212,11 @@ function libEnv(libDir, env) {
   return process.platform === "linux" ? { LD_LIBRARY_PATH: [libDir, env.LD_LIBRARY_PATH].filter(Boolean).join(":") } : {};
 }
 
-function runText(program, args, { cwd, env, extra = {}, timeoutMs, missing }) {
+function runText(program, args, { cwd, env, extra = {}, timeoutMs, missing, low = false }) {
   return new Promise((ok, fail) => {
     const child = spawn(program, args, { cwd, env: childEnv(env, extra), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    // Расшифровка уступает процессор тому, что человек делает сейчас.
+    if (low && child.pid) { try { setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL); } catch { /* приоритет не сменить — работает с обычным */ } }
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => { child.kill(); fail(new Error(`расшифровка не уложилась в ${Math.round(timeoutMs / 60000)} мин`)); }, timeoutMs);

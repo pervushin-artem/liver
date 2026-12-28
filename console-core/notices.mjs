@@ -1,10 +1,14 @@
-// Лицензии панели и программ, которые едут в установке (runtime/): Node.js, Git, Bun, ffmpeg.
+// Лицензии панели и программ, которые едут в установке (runtime/): Node.js, Git, Bun, ffmpeg, и
+// распознавания голоса, которое панель ставит в папку данных: whisper.cpp и, если стоит сборка
+// CUDA, соглашение NVIDIA (console-core/voice-runtime.mjs, voiceNotices).
 // Настройки → «Обновления» → «Лицензии» показывают их тексты, как «О программе» у приложений.
-// Установка из репозитория своих программ не имеет — там только лицензия панели.
+// Установка из репозитория своих программ не имеет — там только лицензия панели и распознавания.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { voiceNotices } from "./voice-runtime.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_TEXT = 512 * 1024;
@@ -18,13 +22,16 @@ export const NOTICE_FILES = [
   { name: "Bun", files: ["runtime/bun/LICENSE", "runtime/bun/LICENSE.md"] },
 ];
 
-/** [{name, text}] — только найденные; длинный текст обрезается. Не бросает. */
-export function readNotices({ root = REPO, exists = existsSync, read = (p) => readFileSync(p, "utf8") } = {}) {
+/** [{name, text}] — только найденные; длинный текст обрезается. Не бросает. voice — лицензии распознавания (пути полные). */
+export function readNotices({ root = REPO, exists = existsSync, read = (p) => readFileSync(p, "utf8"), voice = safeVoiceNotices } = {}) {
   const out = [];
-  for (const { name, files } of NOTICE_FILES) {
-    const file = files.map((f) => join(root, f)).find((f) => exists(f));
+  const entries = [...NOTICE_FILES.map(({ name, files }) => ({ name, files: files.map((f) => join(root, f)) })), ...voice()];
+  for (const { name, files } of entries) {
+    const file = files.find((f) => exists(f));
     if (!file) continue;
     try { out.push({ name, text: read(file).slice(0, MAX_TEXT) }); } catch { /* нечитаемый — пропускаем */ }
   }
   return out;
 }
+
+function safeVoiceNotices() { try { return voiceNotices(); } catch { return []; } }

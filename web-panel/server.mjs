@@ -47,7 +47,8 @@ import { HANDOVER_MESSAGES, agentAlive, changeEngine, changeEngineText } from ".
 import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, guardKindOf, isEngine, knownEngine, perChatAgent } from "../console-core/engines.mjs";
 import { applyUpdate, checkForUpdate, currentVersion, formatVersion } from "../console-core/update.mjs";
-import { cleanPartial, ensureVoice, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
+import { cleanPartial, ensureVoice, ensureVoiceGpu, installVoice, readParts, removeVoice, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
+import { setCudaWanted, voiceDevice } from "../console-core/voice-gpu.mjs";
 import { detectHardware, effectiveRam } from "../console-core/hardware.mjs";
 import { accelerationView, disableModelServer, installAcceleration, installLocalModel, installNeeds, localModelsStatus, readCatalog, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
 import { externalId, findExternalModels } from "../console-core/model-import.mjs";
@@ -399,7 +400,10 @@ async function restartPanelProcess({ env = process.env } = {}) {
 export function createPanel({ env = process.env, secret, port: expectedPort = null, stopMarkDir = undefined, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
   accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
   updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
-  voice = { status: voiceStatus, install: installVoice, ensure: ensureVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial },
+  voice = {
+    status: voiceStatus, install: installVoice, ensure: ensureVoice, remove: removeVoice, parts: readParts, target: voiceTarget, clean: cleanPartial,
+    gpu: ensureVoiceGpu, device: voiceDevice, cuda: setCudaWanted,
+  },
   localModels = {
     catalog: readCatalog, recommend, status: localModelsStatus, install: installLocalModel, remove: removeLocalModel,
     external: findExternalModels, detect: detectHardware, server: modelServerStatus, needs: installNeeds, disable: disableModelServer,
@@ -719,9 +723,12 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     const status = voice.status({ env });
     let available = false;
     try { available = Boolean(voice.parts().engine?.targets?.[voice.target()]); } catch { available = false; }
+    // Видеокарта или процессор и почему (console-core/voice-gpu.mjs) — только по отметкам, без опроса железа.
+    let device = null;
+    if (status.state === "installed") { try { device = voice.device?.({ env }) ?? null; } catch { device = null; } }
     return {
       state: status.state, removed: status.removed === true, version: status.version ?? null, model: status.modelName ?? null, installedAt: status.installedAt ?? null,
-      available, target: voice.target(), job: voiceJob,
+      available, target: voice.target(), job: voiceJob, device,
     };
   }
   function voiceJobRun(action, { auto = false } = {}) {
@@ -735,7 +742,21 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   function startVoiceInstall() {
     if (voiceJob?.running || updating) throw new HttpError(409, tr("voice.error.running"));
     clearTimeout(voiceRetry);
-    voiceJobRun((onProgress) => voice.install({ env, onProgress }));
+    // «Поставить заново» решает и о видеокарте заново (новая видеокарта, драйвер, сбой).
+    voiceJobRun(async (onProgress) => {
+      const status = await voice.install({ env, onProgress });
+      await voice.gpu?.({ env, onProgress, force: true });
+      return status;
+    });
+    return voiceView();
+  }
+  /** Включить или убрать CUDA (NVIDIA, сотни МБ): решение о видеокарте — заново; CUDA не прошла пробу — Vulkan, не скачалась — прежняя сборка. */
+  function startVoiceCuda(body) {
+    if (typeof body?.on !== "boolean") throw new HttpError(400, tr("voice.error.bad_request"));
+    if (voiceJob?.running || updating) throw new HttpError(409, tr("voice.error.running"));
+    if (voice.status({ env }).state !== "installed" || !voice.cuda || !voice.gpu) throw new HttpError(409, tr("voice.error.not_installed"));
+    voice.cuda(voice.status({ env }).dir, body.on);
+    voiceJobRun((onProgress) => voice.gpu({ env, onProgress, force: true }));
     return voiceView();
   }
   // Claude Code и плагин Telegram — тоже часть установки (console-core/claude-setup.mjs --prepare):
@@ -1095,6 +1116,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     }],
     ["GET", /^\/api\/voice$/, () => voiceView()],
     ["POST", /^\/api\/voice\/install$/, () => startVoiceInstall()],
+    ["POST", /^\/api\/voice\/cuda$/, (body) => startVoiceCuda(body)],
     ["POST", /^\/api\/voice\/remove$/, () => {
       if (voiceJob?.running || updating) throw new HttpError(409, tr("voice.error.running"));
       clearTimeout(voiceRetry);

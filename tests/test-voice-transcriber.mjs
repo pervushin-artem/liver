@@ -50,7 +50,7 @@ test("скрипт расшифровки — для всех систем и с
   assert.doesNotMatch(bridge, /function transcribeVoice/);
 });
 
-test("whisper.cpp: голосовое Opus декодируется и идёт в whisper-cli; язык, потоки, пустой ответ", async () => {
+test("whisper.cpp: голосовое Opus декодируется и идёт в whisper-cli; язык, потоки, без видеокарты — процессор, пустой ответ", async () => {
   const dir = mkdtempSync(join(tmpdir(), "voice-cpp-"));
   try {
     const { copyFileSync } = await import("node:fs");
@@ -63,16 +63,61 @@ const a = process.argv.slice(2); writeFileSync(${JSON.stringify(log)}, JSON.stri
 const wav = readFileSync(a[a.indexOf("-f") + 1]);
 process.stdout.write(process.env.FAKE_CLI === "blank" ? " [BLANK_AUDIO]\\n" : " Привет,\\n мир " + wav.readUInt32LE(24) + "\\n");`);
     const engine = { cliPath: process.execPath, cliPrefix: [script], modelPath: join(dir, "m.bin"), libDir: dir, dir };
-    const { whisperThreads } = await import("../codex-bridge/voice-transcriber.mjs");
+    const { voiceThreads, LAST_RUN } = await import("../console-core/voice-gpu.mjs");
     const text = await transcribeVoice(voice, { whisper: engine, lockFile: join(dir, "l"), language: "en" });
     assert.equal(text, "Привет, мир 16000", "WAV 16 кГц, текст в одну строку");
     const args = JSON.parse(readFileSync(log, "utf8"));
     assert.deepEqual(args.slice(args.indexOf("-l"), args.indexOf("-l") + 2), ["-l", "en"]);
-    assert.equal(args[args.indexOf("-t") + 1], String(whisperThreads()));
+    assert.equal(args[args.indexOf("-t") + 1], String(voiceThreads()));
+    assert.ok(args.includes("-ng"), "сборки для видеокарты нет (gpu.json) — процессор, видеокарта не трогается");
+    assert.equal(JSON.parse(readFileSync(join(dir, LAST_RUN), "utf8")).kind, "cpu", "Настройки знают, на чём шло последнее");
     assert.ok(!readFileSync(log, "utf8").includes("v.oga\""), "в whisper-cli идёт WAV, а не Opus");
     await assert.rejects(transcribeVoice(voice, { whisper: engine, lockFile: join(dir, "l"), env: { ...process.env, FAKE_CLI: "blank" } }), /речь не распознана/);
     assert.ok(!existsSync(`${voice}.16k.wav`), "временный WAV убран");
-    assert.deepEqual([whisperThreads(1), whisperThreads(4), whisperThreads(32)], [1, 2, 4]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Видеокарта упала (драйвер, нехватка памяти): то же голосовое сразу на процессоре, сбой
+// запомнен — следующее идёт на процессор без попытки. Настоящей видеокарты здесь нет: обе
+// «программы» — заглушки на Node.
+test("видеокарта упала — то же голосовое на процессоре, сбой запомнен, следующее сразу на процессоре", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-gpu-"));
+  try {
+    const voice = join(dir, "v.wav");
+    writeFileSync(voice, "RIFF");
+    const calls = join(dir, "calls.txt");
+    const stub = (name, body) => { const p = join(dir, `${name}.mjs`); writeFileSync(p, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(calls)}, "${name} " + process.argv.slice(2).join(" ") + "\\n"); ${body}`); return p; };
+    const gpuCli = stub("gpu", "process.stderr.write('CUDA error: no kernel image is available for execution on the device\\n'); process.exit(1);");
+    const cpuCli = stub("cpu", "process.stdout.write(' текст с процессора\\n');");
+    const engine = { cliPath: process.execPath, cliPrefix: [cpuCli], modelPath: join(dir, "m.bin"), libDir: dir, dir };
+    const { GPU_FAILED, chooseRun, gpuFailure, lastRun } = await import("../console-core/voice-gpu.mjs");
+    // Решение — настоящей chooseRun: сборка CUDA стоит, отметки сбоя нет, видеокарта свободна.
+    const plan = async () => {
+      const run = chooseRun({ status: engine, gpu: { state: "installed", backend: "cuda", cliPath: process.execPath, libDir: dir, device: { index: 1, name: "GPU" } }, failed: gpuFailure(dir), free: { free: true }, threads: 3 });
+      return run.kind === "gpu" ? { ...run, cliPrefix: [gpuCli] } : run;
+    };
+    const opts = { whisper: engine, lockFile: join(dir, "l"), plan };
+    assert.equal(await transcribeVoice(voice, opts), "текст с процессора");
+    const first = readFileSync(calls, "utf8").trim().split("\n");
+    assert.equal(first.length, 2);
+    assert.match(first[0], /^gpu .* -t 3 -dev 1 -nt -np$/, "видеокарта — с выбранным устройством и тем же пределом потоков");
+    assert.match(first[1], /^cpu .* -t 3 -ng -nt -np$/, "повтор — на процессоре");
+    assert.match(gpuFailure(dir).error, /no kernel image/, "сбой записан словами программы");
+    assert.equal(gpuFailure(dir).backend, "cuda");
+    assert.deepEqual([lastRun(dir).kind, lastRun(dir).fellBack], ["cpu", true]);
+    writeFileSync(calls, "");
+    assert.equal(await transcribeVoice(voice, opts), "текст с процессора");
+    assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n").map((l) => l.split(" ")[0]), ["cpu"], "второе — сразу на процессор, без попытки на видеокарте");
+    assert.equal(lastRun(dir).reason, "failed");
+    // Не вышло и на процессоре — виновата не видеокарта (испорченный файл): сбой ей не пишется.
+    rmSync(join(dir, GPU_FAILED), { force: true });
+    const badCpu = stub("bad", "process.stderr.write('failed to read audio\\n'); process.exit(2);");
+    await assert.rejects(transcribeVoice(voice, { ...opts, whisper: { ...engine, cliPrefix: [badCpu] } }), /read audio/);
+    assert.equal(gpuFailure(dir), null, "сбой видеокарты записан, только если процессор справился");
+    // План не сложился (папку видеокарты ставят заново) — процессор, а не отказ.
+    writeFileSync(calls, "");
+    assert.equal(await transcribeVoice(voice, { ...opts, plan: async () => { throw new Error("ENOENT"); } }), "текст с процессора");
+    assert.match(readFileSync(calls, "utf8"), /^cpu .* -ng -nt -np\n$/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

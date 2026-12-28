@@ -846,6 +846,79 @@ export function listedDevice(listText, device, { prefix = "Vulkan" } = {}) {
   return listed.find((d) => norm(d.name).includes(want))?.id ?? null;
 }
 
+/** Одна ли это видеокарта по имени (без «(R)», «NVIDIA» и регистра): «NVIDIA GeForce RTX 5080» = «GeForce RTX 5080». */
+export function sameGpuName(a, b) {
+  const x = norm(a).replace(/^(nvidia|amd|intel) /, "");
+  const y = norm(b).replace(/^(nvidia|amd|intel) /, "");
+  return Boolean(x && y) && (x.includes(y) || y.includes(x));
+}
+
+// --- занята ли видеокарта сейчас (перед короткой работой: расшифровка голосового) -------
+//
+// Правило то же, что у сервера моделей перед загрузкой (memoryBudget, freeBytes): свободная
+// видеопамять — из того же источника (nvidia-smi, sysfs). Сверх него — загрузка в процентах:
+// видеокарта, занятая игрой или моделью, отвечающей прямо сейчас, — не свободна.
+
+/** Сколько видеопамяти нужно свободной и с какой загрузки видеокарта считается занятой. */
+export const GPU_FREE_RULE = Object.freeze({ needBytes: GiB, busyPercent: 50 });
+
+/** nvidia-smi --query-gpu=name,memory.free,utilization.gpu --format=csv,noheader,nounits → [{name, vramFreeBytes, utilization}] */
+export function parseNvidiaLoad(text) {
+  return String(text ?? "").split(/\r?\n/).filter((l) => l.trim()).flatMap((line) => {
+    const [name, free, util] = line.split(",").map((c) => c.trim());
+    if (!name || util === undefined) return [];
+    return [{ name, vramFreeBytes: num(free) != null ? num(free) * MiB : null, utilization: num(util) }];
+  });
+}
+
+/**
+ * Загрузка видеокарты device ({vendor, name}) сейчас: {vramFreeBytes, utilization} (поля —
+ * null, если не узнать) или null — узнать нечем (Windows без NVIDIA, macOS). Не бросает;
+ * не дольше timeoutMs. NVIDIA — nvidia-smi (везде), остальные на Linux — sysfs amdgpu.
+ */
+export async function gpuLoad(device, {
+  platform = process.platform, env = process.env, run = defaultRun, exists = existsSync,
+  readFile = (p) => fsReadFile(p, "utf8"), readdir = (p) => fsReaddir(p), timeoutMs = 3000,
+} = {}) {
+  try {
+    if (device?.vendor === "nvidia") {
+      const programFiles = env.ProgramW6432 || env.ProgramFiles || "C:\\Program Files";
+      const dirs = [win32.dirname(windowsProgram("cmd.exe", { platform, env })), win32.join(programFiles, "NVIDIA Corporation", "NVSMI"), "/usr/bin", "/usr/local/bin", "/usr/lib/wsl/lib"];
+      const smi = findProgram("nvidia-smi", { platform, env, exists, extra: dirs });
+      if (!smi) return null;
+      const r = await run(smi, ["--query-gpu=name,memory.free,utilization.gpu", "--format=csv,noheader,nounits"], { timeoutMs });
+      if (r.code !== 0) return null;
+      const rows = parseNvidiaLoad(r.stdout);
+      return rows.find((row) => sameGpuName(row.name, device.name)) ?? rows[0] ?? null;
+    }
+    // sysfs есть только на Linux: на остальных readdir падает — «не узнать».
+    const vendorId = Object.entries(VENDOR_IDS).find(([, v]) => v === device?.vendor)?.[0];
+    if (!vendorId) return null;
+    const cards = (await readdir("/sys/class/drm")).filter((n) => /^card\d+$/.test(n)).sort();
+    const read = async (path) => { try { return num(await readFile(path)); } catch { return null; } };
+    for (const card of cards) {
+      const base = `/sys/class/drm/${card}/device`;
+      const id = String(await readFile(`${base}/vendor`).catch(() => "")).trim().replace(/^0x/i, "").toLowerCase();
+      if (id !== vendorId) continue;
+      const total = await read(`${base}/mem_info_vram_total`);
+      if (!total) continue; // встроенная: своей памяти нет
+      const used = await read(`${base}/mem_info_vram_used`);
+      return { vramFreeBytes: used != null ? Math.max(0, total - used) : null, utilization: await read(`${base}/gpu_busy_percent`) };
+    }
+    return null;
+  } catch { return null; }
+}
+
+/**
+ * Свободна ли видеокарта по загрузке load (gpuLoad): {free, reason: vram|busy|null}. Не узнали
+ * загрузку — свободна: так же сервер моделей грузит модель, когда свободная память неизвестна.
+ */
+export function gpuFree(load, { needBytes = GPU_FREE_RULE.needBytes, busyPercent = GPU_FREE_RULE.busyPercent } = {}) {
+  if (load?.vramFreeBytes != null && load.vramFreeBytes < needBytes) return { free: false, reason: "vram" };
+  if (load?.utilization != null && load.utilization >= busyPercent) return { free: false, reason: "busy" };
+  return { free: true, reason: null };
+}
+
 // --- CLI для поддержки -----------------------------------------------------------------
 
 export function summary(hw) {

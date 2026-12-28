@@ -40,6 +40,16 @@
       ]
     }
   },
+  "gpu": {
+    "builtin": {
+      "darwin-arm64": "metal"
+    },
+    "cuda": {
+      "version": "12.8.1",
+      "minCc": 6.1
+    },
+    "targets": {}
+  },
   "model": {
     "name": "small-q5_1",
     "file": "ggml-small-q5_1.bin",

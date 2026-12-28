@@ -26,6 +26,17 @@ test("лицензии: установка из репозитория — то�
   assert.ok(NOTICE_FILES.every((n) => n.files.length));
 });
 
+test("лицензии: распознавание голоса — whisper.cpp и соглашение NVIDIA из папки сборок, если они стоят", () => {
+  const root = mkdtempSync(join(tmpdir(), "notices-voice-"));
+  try {
+    writeFileSync(join(root, "LICENSE"), "MIT");
+    writeFileSync(join(root, "whisper.txt"), "MIT whisper");
+    writeFileSync(join(root, "cuda.txt"), "NVIDIA EULA");
+    const voice = () => [{ name: "whisper.cpp", files: [join(root, "whisper.txt")] }, { name: "NVIDIA CUDA", files: [join(root, "cuda.txt")] }, { name: "нет файла", files: [join(root, "none.txt")] }];
+    assert.deepEqual(readNotices({ root, voice }).map((n) => [n.name, n.text]), [["Liver", "MIT"], ["whisper.cpp", "MIT whisper"], ["NVIDIA CUDA", "NVIDIA EULA"]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("лицензии: кнопка в Настройках, маршрут сервера и подписи ru/en", () => {
   const app = readFileSync(new URL("../web-panel/public/app.js", import.meta.url), "utf8");
   const server = readFileSync(new URL("../web-panel/server.mjs", import.meta.url), "utf8");

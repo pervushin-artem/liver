@@ -111,6 +111,34 @@
     return { ...base, text: ["voice.state.missing"], install: "voice.install_first", remove: false };
   }
 
+  /**
+   * Чем распознаётся голос (ответ /api/voice, device — console-core/voice-gpu.mjs): строки
+   * [ключ, подстановки] — что используется, почему процессор, как шло последнее голосовое; и кнопка CUDA.
+   */
+  function voiceDeviceLines(d) {
+    if (!d) return { lines: [], cuda: null };
+    const mb = (bytes) => String(Math.max(1, Math.round(Number(bytes || 0) / 1e6)));
+    const reason = (code, error) => (code ? [`voice.reason.${code}`, { error: error || "—" }] : null);
+    const lines = [];
+    if (d.uses === "gpu") lines.push(d.backend === "metal" ? ["voice.device.gpu_apple", {}] : ["voice.device.gpu", { device: d.device || "—", backend: d.backend === "cuda" ? "CUDA" : "Vulkan" }]);
+    else {
+      lines.push(["voice.device.cpu", { threads: d.threads }]);
+      if (d.reason) lines.push(reason(d.reason, d.error));
+    }
+    // Последнее голосовое шло не так, как идёт сейчас (видеокарта была занята или упала), — сказать.
+    const last = d.last;
+    if (last?.fellBack) lines.push(["voice.last.fell_back", {}]);
+    else if (last && last.kind === "cpu" && d.uses === "gpu" && last.reason) {
+      const [key, params] = reason(last.reason, d.error);
+      lines.push(["voice.last.cpu", { reason: tr(key, params) }]);
+    } else if (last && last.kind === "gpu" && d.uses === "cpu") lines.push(["voice.last.gpu", {}]);
+    let cuda = null;
+    // Включена владельцем: «включено» — только если стоит именно CUDA (не подошла — работает Vulkan), кнопка — убрать выбор.
+    if (d.cuda?.on) { if (d.build === "cuda") lines.push(["voice.cuda.active", {}]); else if (d.cuda.failed) lines.push(["voice.cuda.failed", { error: d.cuda.failed }]); cuda = { button: "voice.cuda.off", on: false, size: mb(d.cuda.bytes) }; }
+    else if (d.cuda?.offer) { lines.push(["voice.cuda.offer", { size: mb(d.cuda.bytes) }]); cuda = { button: "voice.cuda.on", on: true, size: mb(d.cuda.bytes) }; }
+    return { lines, cuda };
+  }
+
   /** Короткая метка срока: сегодня — «15:00», завтра — «завтра 09:00», в ближайшую неделю — «пн 10:00», дальше — «12.11». */
   function shortWhen(iso, now = new Date()) {
     const d = new Date(iso);
@@ -781,7 +809,7 @@
   }
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
     relWhen, exactWhen, clockOf, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

@@ -1,14 +1,25 @@
 # Сборка распознавания голоса (whisper.cpp, whisper-cli) для всех шести целей панели по одному
 # рецепту — у ggml-org нет готовой сборки для macOS, а Linux-сборка требует свежий glibc.
-# Запуск вручную: gh workflow run voice-runtime.yml --ref main
+# Запуск вручную: gh workflow run voice-runtime.yml --ref main -f part=<cpu|gpu|all>
+#   cpu — шесть основных сборок (на процессоре; darwin-arm64 — сразу с Metal, видеокартой Apple);
+#   gpu — сборки для видеокарты Windows x64 и Linux x64: Vulkan (любая видеокарта: NVIDIA, AMD,
+#         Intel) и CUDA (NVIDIA; библиотеки CUDA — внутри архива, сотни МБ).
 # Итог — архивы и их sha256 как артефакты запуска; в таблицу закреплённых сборок их вносит
 # разработчик (docs/РАЗРАБОТКА.md). Каждая сборка проверяется на настоящей речи (samples/jfk.wav
 # из whisper.cpp, общественное достояние), Linux — ещё и в Debian 12 (старее glibc, чем у сборки
-# не бывает у поддерживаемых систем).
+# не бывает у поддерживаемых систем). Видеокарт у машин GitHub нет: сборка для видеокарты там
+# проверяется тем, что запускается и без драйвера (сама уходит на процессор), а Vulkan на Linux —
+# ещё и на программной видеокарте Mesa (lavapipe).
 name: voice-runtime
 
 on:
   workflow_dispatch:
+    inputs:
+      part:
+        description: "cpu — основные сборки, gpu — для видеокарты, all — все"
+        type: choice
+        options: [gpu, cpu, all]
+        default: gpu
 
 permissions:
   contents: read
@@ -17,52 +28,148 @@ env:
   WHISPER_REPO: https://github.com/ggml-org/whisper.cpp
   WHISPER_COMMIT: 96ec4d9823e9d0211944172da35f9f29134af990 # v1.9.6
   WHISPER_VERSION: 1.9.6
+  # Vulkan SDK LunarG (заголовки и glslc — только для сборки; у человека Vulkan даёт драйвер
+  # видеокарты). sha256 — из https://vulkan.lunarg.com/sdk/files.json.
+  VULKAN_VERSION: 1.4.370.0
+  VULKAN_SHA_LINUX: bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4
+  VULKAN_SHA_WINDOWS: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+  # CUDA — архивы NVIDIA redist (без установщика): список закреплён sha256, в нём — sha256 каждой части.
+  CUDA_VERSION: 12.8.1
+  CUDA_REDIST_SHA: 249e28a83008d711d5f72880541c8be6253f6d61608461de4fcb715554a6cf17
+  # Pascal — через PTX, Turing, Ampere, Ada, Blackwell — готовым кодом (меньше архив, чем «все»).
+  CUDA_ARCHS: 61-virtual;75-real;86-real;89-real;120-real
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        shell: bash
+        env:
+          PART: ${{ inputs.part }}
+        run: |
+          all='[
+            {"target":"win32-x64","os":"windows-latest","backend":"cpu"},
+            {"target":"win32-arm64","os":"windows-11-arm","backend":"cpu"},
+            {"target":"darwin-arm64","os":"macos-latest","backend":"cpu"},
+            {"target":"darwin-x64","os":"macos-15-intel","backend":"cpu"},
+            {"target":"linux-x64","os":"ubuntu-22.04","backend":"cpu"},
+            {"target":"linux-arm64","os":"ubuntu-22.04-arm","backend":"cpu"},
+            {"target":"win32-x64","os":"windows-latest","backend":"vulkan"},
+            {"target":"linux-x64","os":"ubuntu-22.04","backend":"vulkan"},
+            {"target":"win32-x64","os":"windows-latest","backend":"cuda"},
+            {"target":"linux-x64","os":"ubuntu-22.04","backend":"cuda"}
+          ]'
+          case "$PART" in
+            cpu) filter='map(select(.backend == "cpu"))' ;;
+            gpu) filter='map(select(.backend != "cpu"))' ;;
+            *) filter='.' ;;
+          esac
+          echo "matrix=$(jq -c "{include: ($filter)}" <<<"$all")" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: win32-x64, os: windows-latest }
-          - { target: win32-arm64, os: windows-11-arm }
-          - { target: darwin-arm64, os: macos-latest }
-          - { target: darwin-x64, os: macos-15-intel }
-          - { target: linux-x64, os: ubuntu-22.04 }
-          - { target: linux-arm64, os: ubuntu-22.04-arm }
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Source
         shell: bash
         run: |
+          # Имя архива: основная сборка — whisper-<версия>-<цель>, для видеокарты — ещё -<vulkan|cuda>.
+          out="whisper-$WHISPER_VERSION-${{ matrix.target }}"; [ "${{ matrix.backend }}" = cpu ] || out="$out-${{ matrix.backend }}"
+          echo "OUT=$out" >> "$GITHUB_ENV"
           git init -q whisper && cd whisper
           git fetch -q --depth 1 "$WHISPER_REPO" "$WHISPER_COMMIT" && git checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$WHISPER_COMMIT"
+      - name: Vulkan SDK
+        if: matrix.backend == 'vulkan'
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = Windows ]; then
+            curl -sSfL -o vk.exe "https://sdk.lunarg.com/sdk/download/$VULKAN_VERSION/windows/vulkansdk-windows-X64-$VULKAN_VERSION.exe"
+            echo "$VULKAN_SHA_WINDOWS  vk.exe" | sha256sum -c -
+            ./vk.exe --accept-licenses --default-answer --confirm-command install
+            echo "VULKAN_SDK=C:\\VulkanSDK\\$VULKAN_VERSION" >> "$GITHUB_ENV"
+            echo "C:\\VulkanSDK\\$VULKAN_VERSION\\Bin" >> "$GITHUB_PATH"
+          else
+            curl -sSfL -o vk.tar.xz "https://sdk.lunarg.com/sdk/download/$VULKAN_VERSION/linux/vulkansdk-linux-x86_64-$VULKAN_VERSION.tar.xz"
+            echo "$VULKAN_SHA_LINUX  vk.tar.xz" | sha256sum -c -
+            mkdir vk && tar -xJf vk.tar.xz -C vk && rm vk.tar.xz
+            sdk="$PWD/vk/$VULKAN_VERSION/x86_64"
+            echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+            echo "$sdk/bin" >> "$GITHUB_PATH"
+            # Программная видеокарта Mesa (lavapipe) — проверить путь через Vulkan без настоящей.
+            sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1
+          fi
+      - name: CUDA toolkit
+        if: matrix.backend == 'cuda'
+        shell: bash
+        run: |
+          # Только нужное для сборки: компилятор, cudart, cuBLAS, CCCL, NVTX и тексты лицензий.
+          plat=linux-x86_64; [ "${{ runner.os }}" = Windows ] && plat=windows-x86_64
+          base=https://developer.download.nvidia.com/compute/cuda/redist
+          curl -sSfL -o redist.json "$base/redistrib_$CUDA_VERSION.json"
+          echo "$CUDA_REDIST_SHA  redist.json" | sha256sum -c -
+          root="$RUNNER_TEMP/cuda"; mkdir -p "$root"
+          for part in cuda_nvcc cuda_cudart cuda_cccl libcublas cuda_nvtx cuda_profiler_api cuda_documentation; do
+            read -r path sum < <(node -e 'const j = require("./redist.json")[process.argv[1]][process.argv[2]]; console.log(j.relative_path, j.sha256)' "$part" "$plat")
+            curl -sSfL -o part.arc "$base/$path"
+            echo "$sum  part.arc" | sha256sum -c -
+            # zip (Windows) — 7z, tar.xz (Linux) — tar.
+            mkdir x
+            if [ "${{ runner.os }}" = Windows ]; then 7z x -y -ox part.arc >/dev/null; else tar -xf part.arc -C x; fi
+            cp -r x/*/. "$root"/ && rm -rf x part.arc
+          done
+          test -f "$root/EULA.txt"
+          echo "CUDA_ROOT=$root" >> "$GITHUB_ENV"
       - name: Configure
+        if: ${{ !(matrix.backend == 'cuda' && runner.os == 'Windows') }}
         shell: bash
         run: |
           common=(-DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_CURL=OFF -DWHISPER_SDL2=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF)
           case "${{ matrix.target }}" in
             # x64: все варианты процессора отдельными библиотеками, нужная грузится при запуске —
-            # быстро на новом процессоре и без «illegal instruction» на старом.
+            # быстро на новом процессоре и без «illegal instruction» на старом. Так же грузится и
+            # библиотека видеокарты: нет драйвера — её нет, работает процессор.
             win32-x64) extra=(-DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW) ;;
             linux-x64) extra=(-DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON "-DCMAKE_INSTALL_RPATH=\$ORIGIN" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON) ;;
             # MSVC на ARM умеет только «под этот процессор» — собираем clang-cl под общий armv8.2-a
             # (все Windows-ноутбуки на ARM).
             win32-arm64) extra=(-A ARM64 -T ClangCL -DBUILD_SHARED_LIBS=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW) ;;
             linux-arm64) extra=(-DBUILD_SHARED_LIBS=OFF) ;;
+            # Apple Silicon: Metal (видеокарта) — в самой сборке, whisper-cli берёт его сам.
             darwin-arm64) extra=(-DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
             darwin-x64) extra=(-DBUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
           esac
+          case "${{ matrix.backend }}" in
+            vulkan) extra+=(-DGGML_VULKAN=ON) ;;
+            cuda) extra+=(-DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCHS" "-DCUDAToolkit_ROOT=$CUDA_ROOT" "-DCMAKE_CUDA_COMPILER=$CUDA_ROOT/bin/nvcc") ;;
+          esac
           cmake -S whisper -B build "${common[@]}" "${extra[@]}"
       - name: Build
+        if: ${{ !(matrix.backend == 'cuda' && runner.os == 'Windows') }}
         shell: bash
         run: cmake --build build --config Release -j 4 --target whisper-cli whisper-server
+      # CUDA на Windows собирается Ninja в окружении MSVC: генератору Visual Studio нужна
+      # интеграция CUDA в саму Visual Studio, а её даёт только полный установщик NVIDIA.
+      - name: Build (Windows CUDA)
+        if: matrix.backend == 'cuda' && runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -S whisper -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_CURL=OFF -DWHISPER_SDL2=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" "-DCUDAToolkit_ROOT=%CUDA_ROOT%" "-DCMAKE_CUDA_COMPILER=%CUDA_ROOT%\bin\nvcc.exe" -DCMAKE_CUDA_FLAGS=-allow-unsupported-compiler || exit /b 1
+          cmake --build build -j 4 --target whisper-cli whisper-server || exit /b 1
       - name: Pack
         shell: bash
         run: |
-          out="whisper-$WHISPER_VERSION-${{ matrix.target }}"
+          out="$OUT"
           mkdir -p "$out"
           bin=build/bin; [ -d build/bin/Release ] && bin=build/bin/Release
           case "${{ matrix.target }}" in
@@ -73,12 +180,23 @@ jobs:
                ( cd build && find . -name '*.so*' -type l ) | while read -r l; do cp -L "build/$l" "$out/$(basename "$l")"; done ;;
           esac
           cp whisper/LICENSE "$out"/LICENSE-whisper.cpp.txt
+          if [ "${{ matrix.backend }}" = cuda ]; then
+            # Библиотеки CUDA, которые NVIDIA разрешает раздавать с программой (EULA, Attachment A),
+            # и сам текст соглашения — его показывает окно «Лицензии» панели.
+            if [ "${{ runner.os }}" = Windows ]; then
+              for f in cudart64_12.dll cublas64_12.dll cublasLt64_12.dll; do cp "$CUDA_ROOT/bin/$f" "$out"/; done
+            else
+              for f in libcudart.so.12 libcublas.so.12 libcublasLt.so.12; do cp -L "$CUDA_ROOT/lib/$f" "$out"/; done
+            fi
+            cp "$CUDA_ROOT/EULA.txt" "$out"/LICENSE-CUDA.txt
+          fi
           if [ "${{ runner.os }}" = macOS ]; then
             for f in "$out"/whisper-cli "$out"/whisper-server; do codesign --force -s - "$f"; codesign -v "$f"; done
           fi
           ls -la "$out"
           if [ "${{ runner.os }}" = Windows ]; then 7z a -tzip "$out.zip" "$out" >/dev/null; f="$out.zip"; else tar -czf "$out.tar.gz" "$out"; f="$out.tar.gz"; fi
           (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | tee "$f.sha256"
+          ls -l "$f"
           echo "PKG=$f" >> "$GITHUB_ENV"
           echo "DIR=$out" >> "$GITHUB_ENV"
       - name: Speech check
@@ -86,8 +204,14 @@ jobs:
         run: |
           curl -sSfL -o tiny.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
           exe="$DIR/whisper-cli"; [ "${{ runner.os }}" = Windows ] && exe="$DIR/whisper-cli.exe"
-          "$exe" -m tiny.bin -f whisper/samples/jfk.wav -t 2 -nt -np | tee said.txt
+          # Без -np: журнал показывает, какую видеокарту увидела сборка (её разбирает панель).
+          "$exe" -m tiny.bin -f whisper/samples/jfk.wav -t 2 -nt 2> log.txt | tee said.txt
+          grep -E "ggml_vulkan|ggml_cuda|backend|GPU" log.txt || true
           grep -qi "country" said.txt
+          # Vulkan на Linux — на программной видеокарте Mesa: путь через Vulkan прошёл целиком.
+          if [ "${{ matrix.backend }}" = vulkan ] && [ "${{ runner.os }}" = Linux ]; then
+            grep -q "using Vulkan" log.txt || echo "::warning::whisper-cli не взял Vulkan на lavapipe — проверить разбор журнала в console-core/voice-gpu.mjs"
+          fi
       - name: Debian 12 check
         if: runner.os == 'Linux'
         run: |
@@ -95,7 +219,7 @@ jobs:
           grep -qi "country" said12.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: whisper-${{ matrix.target }}
+          name: ${{ env.OUT }}
           path: |
             ${{ env.PKG }}
             ${{ env.PKG }}.sha256
