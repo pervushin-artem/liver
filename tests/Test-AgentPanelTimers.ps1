@@ -43,6 +43,11 @@ try {
     $summary = ($actions | ForEach-Object { '{0}:{1}' -f $_.Kind, $_.Agent }) -join ','
     Assert-Equal 'поднять спящего; снять просьбу у живого, выключенного и неизвестного; ввести только простаивающему' $summary 'start:sleepy,clear:mail,clear:off,clear:ghost,inject:mail'
     Assert-Equal 'в консоль уходит текст события' (@($actions | Where-Object Kind -eq 'inject')[0].Prompt) 'Проверь почту'
+    # Набранные прежде события (квитанция в событии) — только отметка, и у занятого агента тоже;
+    # без свободных событий ввода нет.
+    $typedSync = [pscustomobject]@{ startRequests = @(); stale = @([pscustomobject]@{ agent = 'busy'; prompt = ''; eventIds = @(); typed = @('e7') }, [pscustomobject]@{ agent = 'mail'; prompt = ''; eventIds = @(); typed = @('e8') }) }
+    $typedActions = @(Resolve-PanelTimerActions $typedSync @($alive, $busy) $isAlive)
+    Assert-Equal 'набранное — отметка без ввода' (($typedActions | ForEach-Object { '{0}:{1}:{2}' -f $_.Kind, $_.Agent, (@($_.Events) -join ',') }) -join ' ') 'mark:busy:e7 mark:mail:e8'
 
     Write-Host 'Подъём к сроку — только через действие «Запустить» супервизора:' -ForegroundColor Cyan
     # Настоящая функция из launch-all.ps1 (launch-all при загрузке поднимает пульт,
@@ -124,6 +129,30 @@ try {
     Assert-True 'ошибка ядра доходит текстом' $errorSeen
     $null = Invoke-TimersCli @('delete', [string]$created.id)
     Assert-Equal 'удалён' (@((Invoke-TimersCli @('list')).timers).Count) 0
+
+    Write-Host 'Одно событие — один доставщик (захват ввода в консоль, настоящий node):' -ForegroundColor Cyan
+    $first = (Invoke-TimersCli @('add') @{ agent = 'mail'; title = 'Почта'; every = '1h'; prompt = 'Проверь почту'; whenOffline = 'start' }).timer
+    $second = (Invoke-TimersCli @('add') @{ agent = 'mail'; title = 'Сводка'; every = '1h'; prompt = 'Сводка дня'; whenOffline = 'start' }).timer
+    $null = Invoke-TimersCli @('fire', [string]$first.id)
+    $firstEvent = [string]((Invoke-TimersCli @('list', '--agent', 'mail')).timers | Where-Object { $_.id -eq $first.id }).lastResult.eventId
+    # Путь квитанции с кириллицей — файлом, а не аргументом: 5.1 калечит её в аргументах.
+    $receipt = Join-Path $root 'квитанция.txt.sent'
+    $claim = Invoke-TimersCli @('console-claim', '--agent', 'mail', '--events', $firstEvent) @{ receipt = $receipt }
+    Assert-True 'захват: события взяты, срок печати выдан' ([bool]$claim.claimed -and [bool]$claim.typeBefore)
+    Assert-True 'второй захват того же события не удаётся' (-not [bool](Invoke-TimersCli @('console-claim', '--agent', 'mail', '--events', $firstEvent) @{ receipt = $receipt }).claimed)
+    [IO.File]::WriteAllText($receipt, 'ok', $utf8)   # будильник нажал Enter; панель перезапустилась до отметки
+    $null = Invoke-TimersCli @('fire', [string]$second.id)
+    $secondEvent = [string]((Invoke-TimersCli @('list', '--agent', 'mail')).timers | Where-Object { $_.id -eq $second.id }).lastResult.eventId
+    $stale = @((Invoke-TimersCli @('panel-sync') @{ sleeping = @(); staleAfterMs = 0 }).stale | Where-Object { $_.agent -eq 'mail' })[0]
+    Assert-Equal 'набранное по квитанции — только отметить' (@($stale.typed) -join ',') $firstEvent
+    Assert-Equal 'в новом наборе — только новое событие' (@($stale.eventIds) -join ',') $secondEvent
+    Assert-True 'и строка ввода — без набранного' ($stale.prompt -like '*Сводка дня*' -and $stale.prompt -notlike '*Проверь почту*')
+    Assert-True 'захват нового события' ([bool](Invoke-TimersCli @('console-claim', '--agent', 'mail', '--events', $secondEvent) @{ receipt = (Join-Path $root 'другая.sent') }).claimed)
+    $null = Invoke-TimersCli @('console-release', '--agent', 'mail', '--events', $secondEvent)
+    $stale = @((Invoke-TimersCli @('panel-sync') @{ sleeping = @(); staleAfterMs = 0 }).stale | Where-Object { $_.agent -eq 'mail' })[0]
+    Assert-Equal 'неудача ввода сняла захват — событие снова свободно' (@($stale.eventIds) -join ',') $secondEvent
+    $null = Invoke-TimersCli @('delivered', '--agent', 'mail', '--events', "$firstEvent,$secondEvent", '--via', 'console')
+    Assert-Equal 'отмечены — ящик пуст' @((Invoke-TimersCli @('panel-sync') @{ sleeping = @() }).stale | Where-Object { $_.agent -eq 'mail' }).Count 0
 }
 finally {
     # Демон, поднятый panel-sync, — во временной папке; гасим его вместе с ней.

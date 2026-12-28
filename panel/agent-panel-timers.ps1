@@ -65,7 +65,8 @@ function Test-RowSupportsTimers($Row) { return ($null -ne (Get-RowEngine $Row)) 
 # Решение по ответу panel-sync. Возвращает действия, ничего не исполняя.
 #   start  — поднять агента (Row);
 #   clear  — снять просьбу поднять (агент уже жив, выключен или неизвестен);
-#   inject — ввести событие в консоль простаивающей сессии (Row, Prompt, Events).
+#   inject — ввести событие в консоль простаивающей сессии (Row, Prompt, Events);
+#   mark   — события уже набраны, а отметка «доставлено» не записана (Events).
 function Resolve-PanelTimerActions($Sync, [object[]]$Rows, [scriptblock]$IsAlive) {
     $byId = @{}
     foreach ($row in @($Rows)) { $id = Get-RowAgentId $row; if ($id) { $byId[$id] = $row } }
@@ -81,6 +82,11 @@ function Resolve-PanelTimerActions($Sync, [object[]]$Rows, [scriptblock]$IsAlive
 
     foreach ($stale in @($Sync.stale)) {
         $row = $byId[[string]$stale.agent]
+        # Уже набранные события (квитанция в самом событии, timers.mjs claimConsole) — только
+        # отметить доставленными, в каком бы состоянии агент ни был: второй раз не набираются.
+        $typed = @(@($stale.typed) | Where-Object { $_ })
+        if ($typed.Count -gt 0) { $actions += [pscustomobject]@{ Kind = 'mark'; Agent = [string]$stale.agent; Row = $row; Events = $typed } }
+        if (@(@($stale.eventIds) | Where-Object { $_ }).Count -eq 0) { continue }
         # Ввод в консоль — только движку с очередью ящика панели (timerInbox): у Claude.
         $engine = Get-RowEngine $row
         if (-not $engine -or -not $engine.timerInbox) { continue }

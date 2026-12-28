@@ -250,10 +250,11 @@ const FOREIGN = new Set(["web-panel/public/xterm.js"]);
 /** Код продукта: всё, кроме тестов и чужого. */
 const productFiles = (pick) => repoFiles((f) => pick(f) && !f.startsWith("tests/") && !FOREIGN.has(f));
 
-/** Текст PowerShell без комментариев (# и <# #>), номера строк прежние. */
+/** Текст PowerShell без комментариев (# и <# #>): комментарий — пробелами, так что и номера
+ *  строк, и смещения прежние (silentCatches ищет причину в исходном тексте по смещению). */
 function powershellCode(text) {
   return text.replace(/<#[\s\S]*?#>/g, (m) => m.replace(/[^\n]/g, " "))
-    .split("\n").map((line) => line.replace(/(^|\s)#.*$/, "$1")).join("\n");
+    .split("\n").map((line) => line.replace(/(^|\s)(#.*)$/, (m, gap, comment) => gap + " ".repeat(comment.length))).join("\n");
 }
 
 /**
@@ -627,12 +628,11 @@ const SILENT_CATCHES = new Map(Object.entries({
   "install/start-panel.ps1": 1,
   "panel/agent-config.ps1": 1,
   "panel/agent-instance.ps1": 4,
-  "panel/agent-quit.ps1": 5,
+  "panel/agent-quit.ps1": 4,
   "panel/agent-schedule.ps1": 4,
   "panel/agent-status.ps1": 2,
-  "panel/agent-timers.ps1": 1,
   "panel/i18n.ps1": 1,
-  "panel/launch-all.ps1": 10,
+  "panel/launch-all.ps1": 9,
   "secretary-bridge/bridge.mjs": 1,
   "web-panel/open.mjs": 1,
   "web-panel/public/app.js": 16,
@@ -673,6 +673,8 @@ test("пустой catch — только с комментарием-причи
   assert.deepEqual(silentCatches("x.mjs", "try { a(); } catch {}\np.catch(() => {});\ntry { b(); } catch (e) { }\nq.catch(() => null);"), [1, 2, 3, 4], "негатив-контроль JS");
   assert.deepEqual(silentCatches("x.mjs", "try { a(); } catch { /* нет файла — норма */ }\np.catch(() => {}); // уже закрыт\nconst s = \"catch {}\";\ntry { b(); } catch (e) { log(e); }"), [], "с причиной, в строке и с обработкой — не пустые");
   assert.deepEqual(silentCatches("x.ps1", "try { a } catch {}\ntry { b } catch [System.IO.IOException] { }\ntry { c } catch { } # файла нет — норма\ntry { d } catch { Write-Warning $_ }\n# catch {}\ntry { e } catch {\n  # файла нет — норма\n}\ntry { f } catch { <# занят #> }"), [1, 2], "негатив-контроль PowerShell; причина внутри скобок — не пустой");
+  // Комментарий выше по файлу не сдвигает поиск причины на чужую строку.
+  assert.deepEqual(silentCatches("x.ps1", `$x = 1 # ${"y".repeat(30)} #z\ntry { a } catch { }\n`), [2], "комментарий строкой выше — не причина");
 });
 
 // --- 10. решения — по коду состояния, не по русской подписи ------------------------------------

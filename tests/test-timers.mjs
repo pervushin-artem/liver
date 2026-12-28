@@ -11,11 +11,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { createTimerBridge } from "../claude-router/timer-bridge.mjs";
+
 import {
   addTimer, computeNext, deleteTimer, fireNow, inboxDir, listStartRequests, listTimers, listenerFile, loadTimers,
   markDelivered, parseEvery, readHistory, readInbox, chatsOfEvents, signEvent, staleEvents, tick, timersFile, updateTimer,
   verifyEvent, writePanelState, agentKey, DELIVERY_GIVE_UP_MS, failPending, dayRuns, readDayRuns, localDay,
   beatFresh, claimDaemon, daemonFile, readDaemon, readListener, stopDaemon, timerEnded,
+  CONSOLE_CLAIM_MS, claimConsole, consoleState, markConsoleTyped, releaseConsole, takeEvents,
 } from "../console-core/timers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -412,6 +415,118 @@ test("сессия без слушателя: событие отдаётся к
     markDelivered("mail", stale[0].eventIds, { env: s.env, via: "console" });
     assert.equal(loadTimers(s.env).timers[0].lastResult.via, "console");
     assert.ok(timer.id);
+  } finally { s.done(); }
+});
+
+// --- ввод в консоль: одно событие — один доставщик ----------------------------------------
+
+/** Агент «mail» с живой сессией без слушателя и два таймера; события — настоящие, в ящике. */
+function consoleWorld() {
+  const s = sandbox();
+  writeFileSync(join(s.env.AGENT_CONSOLE_CLAUDE_CHANNELS, "mail", "bot.pid"), String(process.pid));
+  const mail = addTimer(hourly(), { env: s.env, caller: OPERATOR, now: T0 });
+  const report = addTimer(hourly("mail", { title: "Сводка", prompt: "Сводка дня" }), { env: s.env, caller: OPERATOR, now: T0 });
+  const fire = (timer, ms) => { fireNow(timer.id, { env: s.env, now: at(ms) }); return readInbox("mail", s.env).find((e) => e.timerId === timer.id).id; };
+  return { s, mail, report, fire };
+}
+
+test("ввод в консоль: набранное событие (квитанция в нём) второй раз не набирается и в новом наборе — только отмечается", () => {
+  const { s, mail, report, fire } = consoleWorld();
+  try {
+    const first = fire(mail, minutes(1));
+    const receipt = join(s.dir, "panel-prompt-x.txt.sent");
+    assert.equal(claimConsole("mail", [first], { env: s.env, receipt, now: at(minutes(3)) }).claimed, true);
+    assert.deepEqual(staleEvents({ env: s.env, now: at(minutes(3)) }), [{ agent: "mail", eventIds: [], prompt: "", typed: [], pending: [first] }], "в работе — ни ввода, ни отметки");
+    writeFileSync(receipt, "ok");   // будильник нажал Enter, а панель перезапустилась до отметки
+    const second = fire(report, minutes(4));
+    const [item] = staleEvents({ env: s.env, now: at(minutes(6)) });
+    assert.deepEqual(item.typed, [first], "набранное — только отметить");
+    assert.deepEqual(item.eventIds, [second], "новый набор — без набранного");
+    assert.match(item.prompt, /Сводка дня/);
+    assert.doesNotMatch(item.prompt, /Проверь почту/);
+    // Квитанция переживает и срок захвата: набранное не становится свободным.
+    assert.deepEqual(staleEvents({ env: s.env, now: at(minutes(60)) })[0].typed, [first]);
+    // Служба Linux и macOS: квитанция — пометкой в самом событии.
+    assert.equal(claimConsole("mail", [second], { env: s.env, now: at(minutes(6)) }).claimed, true);
+    markConsoleTyped("mail", [second], { env: s.env, now: at(minutes(6)) });
+    assert.deepEqual(staleEvents({ env: s.env, now: at(minutes(7)) })[0].typed, [first, second]);
+    markDelivered("mail", [first, second], { env: s.env, via: "console" });
+    markDelivered("mail", [first, second], { env: s.env, via: "console" });
+    assert.equal(readHistory("mail", { env: s.env }).filter((r) => r.status === "delivered").length, 2, "повтор отметки историю не дублирует");
+    assert.deepEqual(readInbox("mail", s.env), []);
+  } finally { s.done(); }
+});
+
+test("ввод в консоль: захват — все или ни одного; захваченное слушатель не берёт, неудача и срок его освобождают", () => {
+  const { s, mail, report, fire } = consoleWorld();
+  try {
+    const first = fire(mail, minutes(1));
+    const second = fire(report, minutes(1));
+    const now = at(minutes(3));
+    const claim = claimConsole("mail", [first], { env: s.env, now });
+    assert.equal(claim.claimed, true);
+    assert.ok(Date.parse(claim.typeBefore) > now.getTime() && Date.parse(claim.typeBefore) < now.getTime() + CONSOLE_CLAIM_MS, "печатать — до конца захвата");
+    assert.equal(claimConsole("mail", [first, second], { env: s.env, now }).claimed, false, "одно уже у ввода — набор не захвачен");
+    assert.equal(consoleState(readInbox("mail", s.env).find((e) => e.id === second), now.getTime()), null, "и второе осталось свободным");
+    assert.equal(verifyEvent(readInbox("mail", s.env).find((e) => e.id === first), agentKey("mail", s.env)), true, "пометка вне подписи");
+    assert.throws(() => claimConsole("mail", [second], { env: s.env, now, receipt: "\\\\server\\share\\x.sent" }), /квитанци/, "сетевой путь квитанции — отказ");
+    assert.throws(() => claimConsole("mail", [second], { env: s.env, now, receipt: "relative.sent" }), /квитанци/, "относительный — отказ");
+
+    const taken = takeEvents("mail", readInbox("mail", s.env), { env: s.env, now });
+    assert.deepEqual(taken.map((e) => e.id), [second], "слушатель взял только свободное");
+    assert.equal(claimConsole("mail", [second], { env: s.env, now }).claimed, false, "забранное слушателем не захватить");
+
+    releaseConsole("mail", [first], { env: s.env, now });
+    assert.deepEqual(takeEvents("mail", readInbox("mail", s.env), { env: s.env, now, hand: () => false }), [], "не доставлено — событие остаётся");
+    assert.equal(readInbox("mail", s.env).length, 1);
+    assert.equal(claimConsole("mail", [first], { env: s.env, now }).claimed, true);
+    const later = new Date(now.getTime() + CONSOLE_CLAIM_MS + 1000);
+    assert.deepEqual(takeEvents("mail", readInbox("mail", s.env), { env: s.env, now: later }).map((e) => e.id), [first], "брошенный захват протух — событие свободно");
+    assert.equal(loadTimers(s.env).timers.every((x) => x.lastResult.status === "delivered" && x.lastResult.via === "hook"), true);
+  } finally { s.done(); }
+});
+
+test("слушатель в сессии не доставляет событие, которое набирается в консоль, и доставляет после неудачи ввода", async () => {
+  const { s, mail, report, fire } = consoleWorld();
+  const session = fakeSession();
+  try {
+    const claimed = fire(mail, 0);
+    assert.equal(claimConsole("mail", [claimed], { env: s.env }).claimed, true);
+    fire(report, 0);
+    const first = startListener(s.env, session.pid);
+    const delivered = await first.exited;
+    assert.equal(delivered.code, 2);
+    assert.match(delivered.out, /Сводка дня/, "свободное — доставлено");
+    assert.doesNotMatch(delivered.out, /Проверь почту/, "набираемое в консоль — нет");
+    assert.deepEqual(readInbox("mail", s.env).map((e) => e.id), [claimed]);
+    releaseConsole("mail", [claimed], { env: s.env });
+    const second = await startListener(s.env, session.pid).exited;
+    assert.equal(second.code, 2);
+    assert.match(second.out, /Проверь почту/, "ввод не удался — доставляет слушатель");
+    assert.equal(loadTimers(s.env).timers[0].lastResult.via, "hook");
+  } finally { session.kill(); s.done(); }
+});
+
+test("роутер чатов не доставляет событие, которое набирается в консоль; ход не встал в очередь — событие остаётся", () => {
+  const { s, mail, report, fire } = consoleWorld();
+  try {
+    const claimed = fire(mail, 0);
+    const free = fire(report, 0);
+    assert.equal(claimConsole("mail", [claimed], { env: s.env }).claimed, true);
+    const turns = [];
+    let accept = false;
+    const bridge = createTimerBridge({ agentId: "mail", consoleHome: s.env.AGENT_CONSOLE_HOME, env: s.env, pollMs: 0,
+      route: () => ({ key: "dm-1", owner: true }), deliver: (key, text) => { if (accept) turns.push(text); return accept; } });
+    try {
+      bridge.poll();
+      assert.deepEqual(readInbox("mail", s.env).map((e) => e.id).sort(), [claimed, free].sort(), "очередь не приняла — оба на месте");
+      accept = true;
+      bridge.poll();
+      assert.equal(turns.length, 1);
+      assert.match(turns[0], /Сводка дня/);
+      assert.doesNotMatch(turns[0], /Проверь почту/, "набираемое в консоль роутер не берёт");
+      assert.deepEqual(readInbox("mail", s.env).map((e) => e.id), [claimed]);
+    } finally { bridge.release(); }
   } finally { s.done(); }
 });
 

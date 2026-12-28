@@ -120,8 +120,9 @@ try {
     $script:attempts = @()
     $script:wakeOutcome = 'busy'
     $script:wakeRunning = $false
-    function global:Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId) {
+    function global:Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId, [string]$NotAfter = '') {
         $script:attempts += [IO.File]::ReadAllText($File, [Text.Encoding]::UTF8)
+        $script:wakeNotAfter = $NotAfter
         if ($script:wakeOutcome -eq 'ok') { [IO.File]::WriteAllText($Receipt, 'ok') }
         return [pscustomobject]@{ HasExited = (-not $script:wakeRunning) }
     }
@@ -228,16 +229,30 @@ try {
     Assert-True 'будильник вышел с кодом 0 — доставлено и без файла квитанции; с кодом 1 — неудача' (($byCode -join ',') -eq 'sent,failed') ($byCode -join ',')
 
     Write-Host 'События таймера в консоль — доставлены только по квитанции:' -ForegroundColor Cyan
-    Import-PanelFunction 'panel\launch-all.ps1' @('Get-TimerInputKey', 'Start-TimerConsoleInput', 'Update-TimerConsoleInputs', 'Complete-TimerConsoleInput', 'Repair-TimerConsoleInputs')
+    Import-PanelFunction 'panel\launch-all.ps1' @('Get-TimerInputKey', 'Start-TimerConsoleInput', 'Update-TimerConsoleInputs', 'Complete-TimerConsoleInput', 'Repair-TimerConsoleInputs',
+        'Request-TimerConsoleClaim', 'Undo-TimerConsoleClaim', 'Save-TimerTypedMark')
     $script:timerInputs = @{}
     $script:marked = @()
-    function global:Invoke-TimersCli([string[]]$Arguments, $InputObject = $null) { $script:marked += ($Arguments -join ' ') }
+    # Ядро таймеров (timers.mjs claimConsole) — заглушкой: захват всегда удаётся, если не сказано иначе.
+    $script:claims = @(); $script:releases = @(); $script:claimOk = $true
+    function global:Invoke-TimersCli([string[]]$Arguments, $InputObject = $null) {
+        switch ($Arguments[0]) {
+            'console-claim' { if ($script:claimThrows) { throw 'хранилище занято' }; $script:claims += [pscustomobject]@{ Events = $Arguments[4]; Receipt = [string]$InputObject.receipt; Attempts = $script:attempts.Count }; return [pscustomobject]@{ claimed = $script:claimOk; typeBefore = '2026-12-31T00:00:00.000Z' } }
+            'console-release' { $script:releases += $Arguments[4]; return [pscustomobject]@{ ok = $true } }
+            default { $script:marked += ($Arguments -join ' ') }
+        }
+    }
     $timerRow = [pscustomobject]@{ Бот = 'tm'; Dir = (Join-Path $root 'tm'); ProcessId = 9; StateCode = 'idle' }
     $inject = [pscustomobject]@{ Kind = 'inject'; Agent = 'tm'; Row = $timerRow; Prompt = '[Таймер панели агентов] Почта'; Events = @('e1') }
     $script:attempts = @(); $script:wakeOutcome = 'busy'; $script:wakeRunning = $false
     [void](Start-TimerConsoleInput $inject (Get-Date))
     [void](Update-TimerConsoleInputs (Get-Date))
     Assert-True 'будильник не напечатал — событие не отмечено доставленным' ($script:attempts.Count -eq 1 -and $script:marked.Count -eq 0) ($script:marked -join ' | ')
+    # Одно событие — один доставщик: захват — до будильника, с квитанцией этого ввода; неудача снимает захват.
+    $expectedReceipt = (Get-ConsoleInputPaths $timerRow.Dir (Get-TimerInputKey 'tm' @('e1'))).Receipt
+    Assert-True 'события захвачены до запуска будильника, с путём его квитанции' ($script:claims.Count -eq 1 -and $script:claims[0].Attempts -eq 0 -and $script:claims[0].Events -eq 'e1' -and $script:claims[0].Receipt -eq $expectedReceipt) ($script:claims | ConvertTo-Json -Compress)
+    Assert-True 'будильнику передан срок захвата' ($script:wakeNotAfter -eq '2026-12-31T00:00:00.000Z') $script:wakeNotAfter
+    Assert-True 'неудачная попытка сняла захват — событие может взять слушатель' (($script:releases -join ',') -eq 'e1') ($script:releases -join ',')
     [void](Start-TimerConsoleInput $inject (Get-Date))
     Assert-True 'следующий обмен до конца паузы не печатает снова' ($script:attempts.Count -eq 1)
     $script:consoleInputs[(Get-TimerInputKey 'tm' @('e1'))].RetryAt = (Get-Date).AddSeconds(-1)
@@ -257,6 +272,40 @@ try {
     [void](Update-TimerConsoleInputs (Get-Date))
     Repair-TimerConsoleInputs @{} (Get-Date)
     Assert-True 'учёт пуст после доставки и обмена' ($script:timerInputs.Count -eq 0 -and $script:consoleInputs.Count -eq 0) ("{0} / {1}" -f $script:timerInputs.Count, $script:consoleInputs.Count)
+    # Слушатель ожил и забрал событие раньше захвата — будильник не запускается, ввод снят с учёта.
+    $script:attempts = @(); $script:claimOk = $false; $script:wakeRunning = $false
+    $late = [pscustomobject]@{ Kind = 'inject'; Agent = 'tm'; Row = $timerRow; Prompt = 'поздно'; Events = @('e3') }
+    [void](Start-TimerConsoleInput $late (Get-Date))
+    Assert-True 'событие уже у слушателя — в консоль не печатается' ($script:attempts.Count -eq 0 -and $script:timerInputs.Count -eq 0 -and $script:consoleInputs.Count -eq 0) "попыток: $($script:attempts.Count)"
+    $script:claimOk = $true
+    # Ядро не ответило на захват — набор не выброшен, будильник не запущен.
+    $script:claimThrows = $true
+    [void](Start-TimerConsoleInput $late (Get-Date))
+    Assert-True 'сбой захвата — без ввода, набор ждёт повтора' ($script:attempts.Count -eq 0 -and $script:timerInputs.ContainsKey((Get-TimerInputKey 'tm' @('e3')))) "попыток: $($script:attempts.Count)"
+    $script:claimThrows = $false
+    $script:timerInputs = @{}
+    # Будильник вышел с кодом 0, а файл квитанции не записал — панель пишет его сама: по нему ядро
+    # считает события набранными и после перезапуска.
+    $zero = [pscustomobject]@{ Kind = 'inject'; Agent = 'tm'; Row = $timerRow; Prompt = 'код 0'; Events = @('e4') }
+    $script:wakeOutcome = 'busy'; $script:wakeRunning = $true
+    [void](Start-TimerConsoleInput $zero (Get-Date))
+    $zeroKey = Get-TimerInputKey 'tm' @('e4')
+    $script:consoleInputs[$zeroKey].Process = [pscustomobject]@{ HasExited = $true; ExitCode = 0 }
+    $script:marked = @()
+    function global:Invoke-TimersCli([string[]]$Arguments, $InputObject = $null) {
+        if ($Arguments[0] -eq 'delivered') { $script:sawReceipt = [IO.File]::Exists((Get-ConsoleInputPaths $timerRow.Dir $zeroKey).Receipt); throw 'диск занят' }
+    }
+    $script:sawReceipt = $false
+    [void](Update-TimerConsoleInputs (Get-Date))
+    Assert-True 'код 0 без квитанции — квитанция записана до отметки' ($script:sawReceipt -and $script:timerInputs[$zeroKey].Typed)
+    $script:timerInputs = @{}; $script:consoleInputs = New-ConsoleInputQueue; $script:wakeRunning = $false; $script:attempts = @()
+    Get-ChildItem -LiteralPath $timerRow.Dir -File | Remove-Item -Force
+    function global:Invoke-TimersCli([string[]]$Arguments, $InputObject = $null) { $script:marked += ($Arguments -join ' ') }
+    # Панель перезапустилась между вводом и отметкой, а пришло новое событие: ядро отдаёт
+    # набранное отдельно (stale.typed) — только отметка, без ввода, и у занятого агента тоже.
+    $script:marked = @()
+    Save-TimerTypedMark ([pscustomobject]@{ Kind = 'mark'; Agent = 'tm'; Row = $null; Events = @('e1') })
+    Assert-True 'набранное прежде — только отметка доставки' (($script:marked -join ' | ') -eq 'delivered --agent tm --events e1 --via console' -and $script:attempts.Count -eq 0) ($script:marked -join ' | ')
     Remove-Item -Path function:global:Invoke-TimersCli
 
     Write-Host 'Обход расписания не теряет подъём Codex:' -ForegroundColor Cyan
@@ -319,6 +368,13 @@ try {
     $alreadyText = $(if (Test-Path -LiteralPath $alreadyLog) { [IO.File]::ReadAllText($alreadyLog) } else { '' })
     Assert-True 'квитанция есть — будильник не печатает, файл убран, исход «успех»' ($LASTEXITCODE -eq 0 -and $alreadyText -match 'already typed' -and $alreadyText -notmatch 'AttachConsole' -and -not (Test-Path -LiteralPath $realFile)) $alreadyText
     Remove-Item -LiteralPath $realReceipt -Force
+    # Срок захвата событий прошёл (-NotAfter) — будильник не печатает: событие уже может взять слушатель.
+    [IO.File]::WriteAllText($realFile, 'задание', (New-Object Text.UTF8Encoding $false))
+    $lateLog = Join-Path $root 'wake-late.log'
+    $past = (Get-Date).ToUniversalTime().AddMinutes(-1).ToString('o')
+    $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId 999999 -MessagePath $realFile -LogPath $lateLog -ReceiptPath $realReceipt -NotAfter $past 2>&1 | Out-Null
+    $lateText = $(if (Test-Path -LiteralPath $lateLog) { [IO.File]::ReadAllText($lateLog) } else { '' })
+    Assert-True 'срок захвата прошёл — будильник не печатает, квитанции нет, исход «неудача»' ($LASTEXITCODE -ne 0 -and $lateText -match 'too late' -and $lateText -notmatch 'AttachConsole' -and -not (Test-Path -LiteralPath $realReceipt) -and -not (Test-Path -LiteralPath $realFile)) $lateText
 
     Write-Host 'Один ввод в консоль за раз (замок будильника на консоль агента):' -ForegroundColor Cyan
     # Замок держит этот процесс — как держал бы другой будильник, который ещё печатает.

@@ -20,8 +20,8 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync } from "nod
 import { dirname, join } from "node:path";
 
 import {
-  LISTENER_BEAT_MS, agentKey, formatPrompt, listenerFile, markDelivered, pidAlive, readInbox, readListener, timersDir, touchBeat, verifyEvent,
-  withStoreLock,
+  LISTENER_BEAT_MS, agentKey, consoleState, formatPrompt, listenerFile, pidAlive, readInbox, readListener, takeEvents, timersDir, touchBeat,
+  verifyEvent, withStoreLock,
 } from "./timers.mjs";
 import { agentStateDir } from "./paths.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
@@ -125,11 +125,14 @@ async function main() {
         try { renameSync(event.path, join(rejected, `${agentId}-${Date.now()}.json`)); } catch { rmSync(event.path, { force: true }); }
         log(`отклонено событие без верной подписи`);
       }
-      if (valid.length) {
-        markDelivered(agentId, valid.map((e) => e.id), { env, via: "hook" });
+      // Событие, которое супервизор сейчас набирает в консоль (или уже набрал), — его; берём
+      // только свободные, и под замком хранилища (takeEvents): одно событие — один доставщик.
+      const free = valid.filter((e) => consoleState(e) === null);
+      const taken = free.length ? takeEvents(agentId, free, { env, via: "hook" }) : [];
+      if (taken.length) {
         releaseSlot();
-        log(`доставляю: ${valid.map((e) => e.id).join(", ")}`);
-        return finish(2, formatPrompt(valid, { operatorChat: operatorChat() }));
+        log(`доставляю: ${taken.map((e) => e.id).join(", ")}`);
+        return finish(2, formatPrompt(taken, { operatorChat: operatorChat() }));
       }
       if (Date.now() - startedAt > REFRESH_MS) {
         releaseSlot();

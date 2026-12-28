@@ -41,7 +41,10 @@ import { securePrivateRoots } from "../private-dirs.mjs";
 import { setAgentModel } from "../provision.mjs";
 import { claudeProjectsRoot } from "../session-state.mjs";
 import { apiBaseFromEnv } from "../telegram-api.mjs";
-import { clearStartRequest, failPending, listStartRequests, loadTimers, markDelivered, readInbox, staleEvents, writePanelState } from "../timers.mjs";
+import {
+  claimConsole, clearStartRequest, failPending, listStartRequests, loadTimers, markConsoleTyped, markDelivered, readInbox, releaseConsole, staleEvents,
+  writePanelState,
+} from "../timers.mjs";
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
@@ -150,6 +153,10 @@ export const realTimers = {
   // События, которые слушатель сессии не забрал (сессия поднята до таймеров, хук отказал).
   stale: (env, now) => staleEvents({ env, now: new Date(now) }),
   delivered: (id, eventIds, env) => markDelivered(id, eventIds, { env, via: "console" }),
+  // Одно событие — один доставщик (timers.mjs claimConsole): захват до ввода, квитанция после.
+  claim: (id, eventIds, env, now) => claimConsole(id, eventIds, { env, now: new Date(now) }).claimed,
+  typed: (id, eventIds, env, now) => markConsoleTyped(id, eventIds, { env, now: new Date(now) }),
+  release: (id, eventIds, env, now) => releaseConsole(id, eventIds, { env, now: new Date(now) }),
 };
 
 export function createService({
@@ -706,34 +713,55 @@ export function createService({
    * Только что поднятому (разбуженному этим же таймером) — когда экран claude встал, как у
    * расписания: набранное в поднимающийся экран пропало бы, а событие уже считалось бы
    * доставленным. Отметка — только после ввода; не вышло — событие ждёт следующего тика.
+   *
+   * Одно событие — один доставщик (timers.mjs claimConsole): события захватываются до ввода,
+   * и слушатель, оживший посреди него, их не берёт. Набранное помечается в самом событии —
+   * второй раз его не набирают и после перезапуска службы, в каком бы наборе оно ни оказалось,
+   * а не записанную отметку «доставлено» повторяет следующий тик (stale.typed).
    */
-  // Набрано, но отметка «доставлено» не записалась: событие ещё в ящике, и второй раз его не
-  // набирают — повторяют только отметку. «агент|событие»; снимается, когда событие ушло из ящика.
-  const typedEvents = new Set();
+  // Набрано, а квитанция в событии не записалась (хранилище занято): помним здесь, пока
+  // квитанция или отметка не запишется, — иначе захват протух бы и событие набралось снова.
+  // «агент|событие»; снимается, когда событие ушло из ящика.
+  const unmarked = new Set();
   function injectStale(rows) {
     let stale = [];
     try { stale = timers.stale?.(env, now()) ?? []; } catch (error) { log(`таймеры, недоставленные: ${error.message}`); }
-    const waiting = new Set(stale.flatMap((item) => item.eventIds.map((id) => `${item.agent}|${id}`)));
-    for (const key of typedEvents) if (!waiting.has(key)) typedEvents.delete(key);
+    const inbox = new Set(stale.flatMap((item) => [...item.eventIds, ...(item.typed ?? []), ...(item.pending ?? [])].map((id) => `${item.agent}|${id}`)));
+    for (const key of unmarked) if (!inbox.has(key)) unmarked.delete(key);
     for (const item of stale) {
-      const row = rows.find((r) => harnessOf(r.agent) === "claude" && r.agent.name === item.agent);
-      const typed = item.eventIds.filter((id) => typedEvents.has(`${item.agent}|${id}`));
-      if (typed.length) {
-        // Строка с этими событиями уже набрана: только отметка; новые события ждут её —
-        // строка ящика несёт все события разом и набрала бы прежние второй раз.
-        try { timers.delivered(item.agent, typed, env); } catch (error) { log(`${item.agent}: отметка доставки таймера: ${error.message}`); }
-        continue;
+      const remembered = [...item.eventIds, ...(item.pending ?? [])].filter((id) => unmarked.has(`${item.agent}|${id}`));
+      if (remembered.length) {
+        try { timers.typed(item.agent, remembered, env, now()); } catch (error) { log(`${item.agent}: таймер, квитанция ввода: ${error.message}`); }
       }
+      const typed = [...(item.typed ?? []), ...remembered];
+      if (typed.length) {
+        try { timers.delivered(item.agent, typed, env); } catch (error) { log(`${item.agent}: отметка доставки таймера: ${error.message}`); }
+      }
+      // Строка несёт все свободные события разом: пока набранное не отмечено, новые ждут.
+      if (!item.eventIds.length || remembered.length) continue;
+      const row = rows.find((r) => harnessOf(r.agent) === "claude" && r.agent.name === item.agent);
       if (!row?.agent.shared || !row.pid || row.state !== "idle") continue;
       const since = processStart(row);
       if (since === null || now() - since < CONSOLE_READY_MS) continue;
       try {
-        typeInto(sessionName(row.agent.name), item.prompt);
-        for (const id of item.eventIds) typedEvents.add(`${item.agent}|${id}`);
+        if (!timers.claim(item.agent, item.eventIds, env, now())) continue;   // забрал слушатель или ввод уже идёт
+        try { typeInto(sessionName(row.agent.name), item.prompt); }
+        catch (error) {
+          try { timers.release(item.agent, item.eventIds, env, now()); } catch (releaseError) { log(`${row.agent.key}: таймер, снятие захвата: ${releaseError.message}`); }
+          throw error;
+        }
+      } catch (error) { log(`${row.agent.key}: таймер вводом в консоль: ${error.message}`); continue; }
+      // Набрано. Квитанция в событиях — раньше отметки: не запишется отметка, второй раз не наберём.
+      try { timers.typed(item.agent, item.eventIds, env, now()); }
+      catch (error) {
+        for (const id of item.eventIds) unmarked.add(`${item.agent}|${id}`);
+        log(`${row.agent.key}: таймер, квитанция ввода: ${error.message}`);
+      }
+      try {
         timers.delivered(item.agent, item.eventIds, env);
         notify("ps.notice.timers.injected", { bot: row.agent.name });
         log(`${row.agent.key}: таймер доставлен вводом в консоль`);
-      } catch (error) { log(`${row.agent.key}: таймер вводом в консоль: ${error.message}`); }
+      } catch (error) { log(`${row.agent.key}: отметка доставки таймера: ${error.message}`); }
     }
   }
 

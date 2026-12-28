@@ -16,6 +16,7 @@
   },
   "timer.cron": "cron \"{expression}\" ({zone})",
   "timer.error.store_busy": "the timer store is busy with another process, try again",
+  "timer.error.bad_receipt": "the console input receipt path is not valid",
   "timer.error.store_unreadable": "cannot parse timers.json: {error}",
   "timer.error.bad_interval": "cannot read interval \"{text}\": examples 30m, 1h, 2h30m, 1d",
   "timer.error.bad_time": "time: \"{value}\" is not a date",

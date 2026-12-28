@@ -22,6 +22,7 @@
   },
   "timer.cron": "cron «{expression}» ({zone})",
   "timer.error.store_busy": "хранилище таймеров занято другим процессом — повторите",
+  "timer.error.bad_receipt": "путь квитанции ввода в консоль не годится",
   "timer.error.store_unreadable": "timers.json не разбирается: {error}",
   "timer.error.bad_interval": "не понял интервал «{text}»: примеры 30m, 1h, 2h30m, 1d",
   "timer.error.bad_time": "время: не дата «{value}»",

@@ -10,7 +10,8 @@
 import { rmSync } from "node:fs";
 
 import {
-  LISTENER_BEAT_MS, agentKey, chatsOfEvents, formatPrompt, listenerFile, markDelivered, readInbox, readListener, rejectEvents, touchBeat, verifyEvent, withStoreLock,
+  LISTENER_BEAT_MS, agentKey, chatsOfEvents, consoleState, formatPrompt, listenerFile, readInbox, readListener, rejectEvents, takeEvents, touchBeat, verifyEvent,
+  withStoreLock,
 } from "../console-core/timers.mjs";
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
 
@@ -44,7 +45,8 @@ export function createTimerBridge({ agentId, consoleHome, env = process.env, rou
       try {
         claim();
         const key = agentKey(agentId, tenv);
-        const valid = readInbox(agentId, tenv).filter((e) => e.agent === agentId && verifyEvent(e, key));
+        // Набираемое супервизором в консоль (или набранное) — его: одно событие — один доставщик.
+        const valid = readInbox(agentId, tenv).filter((e) => e.agent === agentId && verifyEvent(e, key) && consoleState(e) === null);
         if (!valid.length) return;
         const chats = chatsOfEvents(agentId, valid, tenv);
         for (const chat of new Set(chats.values())) {
@@ -59,9 +61,10 @@ export function createTimerBridge({ agentId, consoleHome, env = process.env, rou
               fail(`таймеры не доставлены (чат ${to.reject === "gone" ? "не допущен" : "неизвестен"}): ${ids.join(", ")}`);
               continue;
             }
-            if (!deliver(to.key, formatPrompt(events, { foreignChat: !to.owner }))) continue;
-            markDelivered(agentId, ids, { env: tenv, via: "hook" });
-            log(`таймеры доставлены в чат ${to.key}: ${ids.join(", ")}`);
+            // Выбор, доставка и отметка — под одним замком хранилища (takeEvents): захват ввода
+            // в консоль между ними невозможен. Ход не встал в очередь — события остаются.
+            const taken = takeEvents(agentId, events, { env: tenv, via: "hook", hand: (free) => deliver(to.key, formatPrompt(free, { foreignChat: !to.owner })) });
+            if (taken.length) log(`таймеры доставлены в чат ${to.key}: ${taken.map((e) => e.id).join(", ")}`);
           } catch (e) { fail(`таймеры ${ids.join(", ")}: ${e.message}`); }
         }
       } catch (e) { fail(`таймеры: ${e.message}`); }

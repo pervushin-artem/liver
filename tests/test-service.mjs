@@ -15,7 +15,7 @@ import { processIdentity, processMemoryMb, treeMemory } from "../console-core/pl
 import { accessBlocked, activityOf, isolationBlocked, listFleet } from "../console-core/service/fleet.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
 import { LOG_MAX_BYTES, NOTICE_MS, STARTUP_LIMIT, START_BURST, agentEnv, createService, isAgentProcess, realProcesses, realTimers, rotateServiceLog, runService } from "../console-core/service/service.mjs";
-import { addTimer, fireNow, listStartRequests, loadTimers, readInbox } from "../console-core/timers.mjs";
+import { addTimer, fireNow, listStartRequests, loadTimers, readInbox, takeEvents } from "../console-core/timers.mjs";
 
 const MIN = 60_000;
 
@@ -435,7 +435,7 @@ test("недоставленное событие таймера — вводо�
   const service = t.make({
     activity: () => ({ state, chats: null, lastActivity: null }),
     typeInto: (name, text) => typed.push([name, text]),
-    timers: { ...t.timers, stale: () => stale, delivered: (id, ids) => delivered.push([id, ids]) },
+    timers: { ...t.timers, stale: () => stale, delivered: (id, ids) => delivered.push([id, ids]), claim: () => true, typed: () => {}, release: () => {} },
   });
   await t.command(service, "start", "claude:sh");
   await t.command(service, "start", "claude:chat");
@@ -898,31 +898,106 @@ test("quit agents («Остановить → Всё»): служба гасит
   assert.deepEqual(t.started, []);
 }));
 
-test("событие таймера набрано, а отметка не записалась — второй раз не набирается, повторяется только отметка", () => withWorld(async (t) => {
+// Настоящие файлы таймеров: агент общего режима «sh» в реестре, события — в его ящике.
+function sharedTimerWorld(t) {
+  writeFileSync(join(t.env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({
+    version: 1, projects: [{ id: "p", name: "P", workDir: join(t.root, "w") }],
+    agents: [{ id: "sh", engine: "claude", project: "p", purpose: "Т" }],
+  }));
   t.fleet = [t.agent("claude", "sh", { shared: true })];
+  const operator = { env: t.env, caller: { kind: "operator" } };
+  const add = (prompt) => addTimer({ agent: "sh", schedule: { kind: "interval", everyMinutes: 60 }, prompt, title: prompt, whenOffline: "start" }, operator);
+  const fire = (timer) => fireNow(timer.id, { ...operator, now: new Date(t.time) });
+  return { add, fire };
+}
+
+test("событие таймера набрано, а отметка не записалась — и после перезапуска службы с новым событием набранное второй раз не набирается", () => withWorld(async (t) => {
+  const { add, fire } = sharedTimerWorld(t);
+  const mail = add("Проверь почту");
+  const report = add("Сводка дня");
   const typed = [];
-  const marks = [];
-  let stale = [{ agent: "sh", eventIds: ["e1"], prompt: "[Таймер панели агентов] Почта" }];
   let markFails = true;
+  const timers = { ...t.timers, requests: () => [], delivered: (id, ids, env) => { if (markFails) throw new Error("диск занят"); return t.timers.delivered(id, ids, env); } };
+  const make = () => t.make({ activity: () => ({ state: "idle", chats: null, lastActivity: null }), typeInto: (name, text) => typed.push(text), timers });
+  let service = make();
+  await t.command(service, "start", "claude:sh");
+  t.alive.get(service.pidOf(t.fleet[0])).created = t.time - CONSOLE_READY_MS;
+  fire(mail);
+  t.time += 61_000;
+  await Promise.all(service.tick());
+  t.time += 5_000;
+  await Promise.all(service.tick());
+  assert.equal(typed.length, 1, "набрано один раз, хотя отметка не записалась");
+  assert.match(typed[0], /Проверь почту/);
+  assert.equal(readInbox("sh", t.env).length, 1, "не отмечено — событие в ящике");
+
+  // Служба перезапустилась (память пуста), пришло новое событие: строка ящика — новый набор.
+  const pid = service.pidOf(t.fleet[0]);
+  markFails = false;
+  service = make();
+  t.alive.get(pid).created = t.time - CONSOLE_READY_MS;
+  await t.command(service, "start", "claude:sh");
+  fire(report);
+  t.time += 61_000;
+  await Promise.all(service.tick());
+  t.time += 5_000;
+  await Promise.all(service.tick());
+  assert.equal(typed.length, 2, `набрано: ${typed.length}`);
+  assert.match(typed[1], /Сводка дня/);
+  assert.doesNotMatch(typed[1], /Проверь почту/, "набранное прежде событие во втором наборе не повторяется");
+  assert.deepEqual(readInbox("sh", t.env), [], "оба отмечены доставленными");
+  assert.deepEqual(loadTimers(t.env).timers.map((x) => [x.title, x.lastResult.status, x.lastResult.via]), [["Проверь почту", "delivered", "console"], ["Сводка дня", "delivered", "console"]]);
+}));
+
+test("набрано, а квитанция в событии и отметка не записались (хранилище занято) — после срока захвата не набирается второй раз", () => withWorld(async (t) => {
+  const { add, fire } = sharedTimerWorld(t);
+  const mail = add("Проверь почту");
+  const typed = [];
+  let busy = true;
+  const timers = { ...t.timers, requests: () => [],
+    typed: (...args) => { if (busy) throw new Error("хранилище занято"); return t.timers.typed(...args); },
+    delivered: (...args) => { if (busy) throw new Error("хранилище занято"); return t.timers.delivered(...args); } };
+  const service = t.make({ activity: () => ({ state: "idle", chats: null, lastActivity: null }), typeInto: (name, text) => typed.push(text), timers });
+  await t.command(service, "start", "claude:sh");
+  t.alive.get(service.pidOf(t.fleet[0])).created = t.time - CONSOLE_READY_MS;
+  fire(mail);
+  t.time += 61_000;
+  await Promise.all(service.tick());
+  t.time += 6 * MIN;   // захват протух: в ящике событие снова «свободно»
+  await Promise.all(service.tick());
+  assert.equal(typed.length, 1, "набранное помнится до записи квитанции");
+  busy = false;
+  t.time += 5_000;
+  await Promise.all(service.tick());
+  assert.equal(typed.length, 1);
+  assert.deepEqual(readInbox("sh", t.env), [], "квитанция и отметка записались");
+}));
+
+test("слушатель ожил, пока событие набирается в консоль, — событие доставляется одним путём", () => withWorld(async (t) => {
+  const { add, fire } = sharedTimerWorld(t);
+  const mail = add("Проверь почту");
+  const typed = [];
+  const byListener = [];
   const service = t.make({
     activity: () => ({ state: "idle", chats: null, lastActivity: null }),
-    typeInto: (name, text) => typed.push([name, text]),
-    timers: { ...t.timers, stale: () => stale, delivered: (id, ids) => { marks.push([id, ids]); if (markFails) throw new Error("диск занят"); } },
+    // Посреди ввода слушатель сессии ожил и забирает ящик — как timer-listener.mjs.
+    typeInto: (name, text) => { byListener.push(...takeEvents("sh", readInbox("sh", t.env), { env: t.env, now: new Date(t.time) })); typed.push(text); },
+    timers: { ...t.timers, requests: () => [] },
   });
   await t.command(service, "start", "claude:sh");
   t.alive.get(service.pidOf(t.fleet[0])).created = t.time - CONSOLE_READY_MS;
-  t.time += 60_000;
-  await Promise.all(service.tick());
-  t.time += 60_000;
-  await Promise.all(service.tick());
-  assert.equal(typed.length, 1, "набрано один раз");
-  assert.equal(marks.length, 2, "отметка повторена");
-  markFails = false;
-  t.time += 60_000;
-  await Promise.all(service.tick());
-  stale = [];
-  t.time += 60_000;
+  fire(mail);
+  t.time += 61_000;
   await Promise.all(service.tick());
   assert.equal(typed.length, 1);
-  assert.deepEqual(marks.at(-1), ["sh", ["e1"]]);
+  assert.deepEqual(byListener, [], "набираемое в консоль слушатель не берёт");
+  assert.equal(loadTimers(t.env).timers[0].lastResult.via, "console");
+  // Ввод не удался — событие снова свободно, и его берёт слушатель.
+  const other = add("Сводка дня");
+  const failing = t.make({ activity: () => ({ state: "idle", chats: null, lastActivity: null }), typeInto: () => { throw new Error("tmux нет"); }, timers: { ...t.timers, requests: () => [] } });
+  await t.command(failing, "start", "claude:sh");
+  fire(other);
+  t.time += 61_000;
+  await Promise.all(failing.tick());
+  assert.deepEqual(takeEvents("sh", readInbox("sh", t.env), { env: t.env, now: new Date(t.time) }).map((e) => e.timerId), [other.id], "неудачный ввод снял захват");
 }));

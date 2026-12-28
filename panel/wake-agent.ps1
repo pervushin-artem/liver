@@ -28,7 +28,10 @@ param(
     [Parameter(Mandatory = $true)][string]$MessagePath,
     [string]$LogPath,
     [string]$ReceiptPath,
-    [int]$LockWaitSeconds = 30
+    [int]$LockWaitSeconds = 30,
+    # Позже этого момента (UTC, ISO 8601) не печатать: у события таймера кончился захват ввода
+    # (console-core/timers.mjs claimConsole), и его уже может доставить слушатель сессии.
+    [string]$NotAfter
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,7 +44,7 @@ function Write-WakeLog([string]$Line) {
     $stamp = (Get-Date).ToString('s')
     # Пишем через .NET: собственной консоли у процесса уже нет. Журнал общий у всех
     # будильников: занятый соседом файл не делает отправленный ввод неудачным.
-    try { [IO.File]::AppendAllText($LogPath, "[$stamp] pid=$ProcessId $Line" + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { }
+    try { [IO.File]::AppendAllText($LogPath, "[$stamp] pid=$ProcessId $Line" + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { <# журнал занят соседом — ввод от этого не хуже #> }
 }
 
 # Сборка C# — до замка консоли: замок держится только на время печати, без паузы на
@@ -204,6 +207,14 @@ function Remove-MessageFile {
     try { [IO.File]::Delete($MessagePath) } catch { Write-WakeLog ("note: input file not removed: " + $_.Exception.Message) }
 }
 
+# Срок -NotAfter прошёл? Непонятный срок — тоже «поздно»: печатать без захвата нельзя.
+function Test-WakeTooLate([string]$Deadline) {
+    $limit = [DateTime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if (-not [DateTime]::TryParse($Deadline, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$limit)) { return $true }
+    return ((Get-Date).ToUniversalTime() -gt $limit)
+}
+
 $waitClock = [Diagnostics.Stopwatch]::StartNew()
 $lockName = Get-ConsoleInputMutexName $ProcessId
 $lock = Enter-NamedMutex $lockName 0
@@ -226,6 +237,7 @@ try {
         $result = 'ok: already typed by another wake (receipt present), nothing sent'
         Remove-MessageFile
     }
+    elseif ($NotAfter -and (Test-WakeTooLate $NotAfter)) { $failure = "too late: the claim on these events ended at $NotAfter, nothing sent"; Remove-MessageFile }
     elseif (-not (Test-Path -LiteralPath $MessagePath)) { $failure = "no input file: $MessagePath" }
     else {
         # Сообщение берём из файла, а не из аргумента командной строки: аргументы

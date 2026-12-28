@@ -1439,11 +1439,14 @@ function Get-ScheduleDueMap($Requests) {
 }
 
 # Будильник (wake-agent.ps1) — отдельным процессом без окна. -ReceiptPath — у ввода с учётом
-# (console-input.ps1): квитанция значит «напечатано и Enter нажат».
-function Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId) {
+# (console-input.ps1): квитанция значит «напечатано и Enter нажат». -NotAfter — позже этого
+# момента (UTC, ISO) будильник не печатает: у события таймера кончается захват (timers.mjs
+# claimConsole), и событие снова может взять слушатель.
+function Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId, [string]$NotAfter = '') {
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}"' -f
         $wakeScript, $ProcessId, $File, $wakeLog
     if ($Receipt) { $arguments += (' -ReceiptPath "{0}"' -f $Receipt) }
+    if ($NotAfter) { $arguments += (' -NotAfter "{0}"' -f $NotAfter) }
     $process = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList $arguments
     # Ручка — сразу: без неё у процесса из Start-Process после выхода нет кода выхода.
     if ($process) { $null = $process.Handle }
@@ -1492,11 +1495,12 @@ function Test-ConsoleInputReady($Row, $Now) {
 }
 
 # Попытка ввода с учётом; отказ запуска будильника — в журнал (попытка засчитана, повтор после
-# паузы). Возвращает итог Start-ConsoleInputAttempt или 'failed'.
-function Start-TrackedConsoleInput([string]$Key, $Row, [string]$Text, $Now) {
+# паузы). Возвращает итог Start-ConsoleInputAttempt или 'failed'. NotAfter — Start-WakeProcess;
+# блок запуска видит его по динамической области видимости (в console-input.ps1 такого имени нет).
+function Start-TrackedConsoleInput([string]$Key, $Row, [string]$Text, $Now, [string]$NotAfter = '') {
     try {
         return (Start-ConsoleInputAttempt $script:consoleInputs $Key ([string]$Row.Dir) ([int]$Row.ProcessId) $Text {
-            param($File, $Receipt, $TargetPid) Start-WakeProcess $File $Receipt $TargetPid
+            param($File, $Receipt, $TargetPid) Start-WakeProcess $File $Receipt $TargetPid $NotAfter
         } $Now)
     }
     catch {
@@ -1738,6 +1742,7 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
                 }
             }
             'clear' { $null = Invoke-TimersCli @('clear-start', '--agent', $action.Agent) }
+            'mark' { Save-TimerTypedMark $action }
             'inject' {
                 $seen[(Get-TimerInputKey $action.Agent @($action.Events))] = $true
                 $injected = Start-TimerConsoleInput $action $now
@@ -1752,8 +1757,15 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
 # События таймеров, которые панель набирает в консоль сессии без слушателя. Доставленными
 # (timers.mjs delivered) они отмечаются только по квитанции будильника (console-input.ps1):
 # не дождался он замка консоли — события остаются в ящике и набираются снова. Ключ ввода —
-# агент и набор событий; у агента одновременно один ввод, иначе новый набор (старые события и
-# новое) напечатал бы старые второй раз.
+# агент и набор событий; у агента одновременно один ввод.
+#
+# Одно событие — один доставщик (timers.mjs claimConsole, так же у службы Linux и macOS): до
+# запуска будильника события захватываются под замком хранилища таймеров, с путём квитанции.
+# Слушатель, оживший посреди ввода, захваченное не берёт. Квитанция будильника на диске делает
+# событие набранным само по себе: панель, перезапущенная до отметки, получит его в stale.typed
+# и только отметит (действие mark), в каком бы новом наборе оно ни оказалось. Неудачная попытка
+# снимает захват (console-release); брошенный перезапуском захват протухает сам через 5 мин, а
+# будильник не печатает позже срока захвата (-NotAfter).
 $script:timerInputs = @{}
 
 function Get-TimerInputKey([string]$Agent, [string[]]$Events) {
@@ -1780,13 +1792,61 @@ function Start-TimerConsoleInput($Action, $Now) {
     $entry.Row = $Action.Row
     if ($entry.Typed) { return '' }
     $state = Update-ConsoleInput $script:consoleInputs $key $Now
-    if ($state -eq 'failed') { Write-ConsoleInputFailure $key $Action.Row }
+    if ($state -eq 'failed') { Write-ConsoleInputFailure $key $Action.Row; Undo-TimerConsoleClaim $key }
     if ($state -eq 'none' -or $state -eq 'ready') {
         if (-not (Test-ConsoleInputReady $Action.Row $Now)) { return '' }
-        $state = Start-TrackedConsoleInput $key $Action.Row ([string]$Action.Prompt) $Now
+        $claim = Request-TimerConsoleClaim $key
+        if ($claim.failed) {
+            # Ядро не ответило: набор остаётся, повтор — с прежней растущей паузой.
+            $attempt = $script:consoleInputs[$key]
+            if ($attempt) { Set-ConsoleInputRetry $attempt $Now }
+            return ''
+        }
+        if (-not $claim.claimed) {
+            # События забрал слушатель (или они ушли из ящика): этот набор больше не нужен.
+            Remove-ConsoleInput $script:consoleInputs $key
+            $script:timerInputs.Remove($key)
+            return ''
+        }
+        $state = Start-TrackedConsoleInput $key $Action.Row ([string]$Action.Prompt) $Now ([string]$claim.typeBefore)
+        if ($state -eq 'failed') { Undo-TimerConsoleClaim $key }
     }
     if ($state -eq 'sent') { return (Complete-TimerConsoleInput $key) }
     return ''
+}
+
+# Захват событий набора до будильника (timers.mjs claimConsole). Путь квитанции — файлом: в нём
+# бывает кириллица профиля. Возвращает ответ ядра (claimed, typeBefore); ядро не ответило —
+# claimed = $false и failed = $true.
+function Request-TimerConsoleClaim([string]$Key) {
+    $entry = $script:timerInputs[$Key]
+    $receipt = (Get-ConsoleInputPaths ([string]$entry.Row.Dir) $Key).Receipt
+    try { $result = Invoke-TimersCli @('console-claim', '--agent', $entry.Agent, '--events', (@($entry.Events) -join ',')) @{ receipt = $receipt } }
+    catch {
+        [void](Write-SupervisorProblem "timer-claim:$Key" 'ps.log.timer_claim_failed' @{ bot = $entry.Row.Бот; error = $_.Exception.Message })
+        return [pscustomobject]@{ claimed = $false; failed = $true }
+    }
+    Clear-SupervisorProblem "timer-claim:$Key"
+    if ($result -and $result.claimed) { return $result }
+    return [pscustomobject]@{ claimed = $false; failed = $false }
+}
+
+# Попытка не удалась: события снова свободны — их возьмёт слушатель или следующая попытка.
+# Не снялся захват — протухнет сам (timers.mjs CONSOLE_CLAIM_MS).
+function Undo-TimerConsoleClaim([string]$Key) {
+    $entry = $script:timerInputs[$Key]
+    try { $null = Invoke-TimersCli @('console-release', '--agent', $entry.Agent, '--events', (@($entry.Events) -join ',')) }
+    catch { [void](Write-SupervisorProblem "timer-release:$Key" 'ps.log.timer_release_failed' @{ bot = $entry.Row.Бот; error = $_.Exception.Message }); return }
+    Clear-SupervisorProblem "timer-release:$Key"
+}
+
+# Действие mark: события набраны (квитанция в событии), а отметка не записана — например,
+# панель перезапустилась между вводом и отметкой. Повтор отметки историю не дублирует.
+function Save-TimerTypedMark($Action) {
+    $bot = $(if ($Action.Row) { [string]$Action.Row.Бот } else { [string]$Action.Agent })
+    try { $null = Invoke-TimersCli @('delivered', '--agent', $Action.Agent, '--events', (@($Action.Events) -join ','), '--via', 'console') }
+    catch { [void](Write-SupervisorProblem "timer-mark:$($Action.Agent)" 'ps.log.timer_mark_failed' @{ bot = $bot; error = $_.Exception.Message }); return }
+    Clear-SupervisorProblem "timer-mark:$($Action.Agent)"
 }
 
 # Каждый тик, пока есть ввод событий: будильник закончил — итог. Возвращает строку уведомления.
@@ -1797,7 +1857,7 @@ function Update-TimerConsoleInputs($Now) {
         if ($entry.Typed) { continue }   # отметку повторяет обмен с таймерами (Repair-TimerConsoleInputs)
         $state = Update-ConsoleInput $script:consoleInputs $key $Now
         if ($state -eq 'sent') { $done = Complete-TimerConsoleInput $key; if ($done) { $notice = $done } }
-        elseif ($state -eq 'failed') { Write-ConsoleInputFailure $key $entry.Row }
+        elseif ($state -eq 'failed') { Write-ConsoleInputFailure $key $entry.Row; Undo-TimerConsoleClaim $key }
         elseif ($state -eq 'none') { $script:timerInputs.Remove($key) }
     }
     return $notice
@@ -1807,6 +1867,13 @@ function Update-TimerConsoleInputs($Now) {
 # напечатанными (второй раз не набираются), запись повторяет следующий обмен с таймерами.
 function Complete-TimerConsoleInput([string]$Key) {
     $entry = $script:timerInputs[$Key]
+    if (-not $entry.Typed) {
+        # Будильник вышел с кодом 0, а файл квитанции не записал: пишем его сами — по нему ядро
+        # считает события набранными (захват с этим путём), и после перезапуска тоже.
+        $receipt = (Get-ConsoleInputPaths ([string]$entry.Row.Dir) $Key).Receipt
+        try { if (-not [IO.File]::Exists($receipt)) { [IO.File]::WriteAllText($receipt, 'ok') } }
+        catch { [void](Write-SupervisorProblem "timer-receipt:$Key" 'ps.log.console_receipt_write' @{ path = $receipt; error = $_.Exception.Message }) }
+    }
     $entry.Typed = $true
     try { $null = Invoke-TimersCli @('delivered', '--agent', $entry.Agent, '--events', (@($entry.Events) -join ','), '--via', 'console') }
     catch {

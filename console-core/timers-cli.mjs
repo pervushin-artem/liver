@@ -15,9 +15,9 @@ import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  addTimer, callerFromEnv, claimDaemon, clearStartRequest, deleteTimer, describeSchedule, failPending, fireNow, heartbeat,
+  addTimer, callerFromEnv, claimConsole, claimDaemon, clearStartRequest, deleteTimer, describeSchedule, failPending, fireNow, heartbeat,
   listStartRequests, listTimers, markDelivered, parseEvery, parseMoment, readDaemon, readHistory, readListener,
-  resolveAgent, staleEvents, tick, timersDir, updateTimer, writePanelState,
+  releaseConsole, resolveAgent, staleEvents, tick, timersDir, updateTimer, writePanelState,
 } from "./timers.mjs";
 import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
 import { colleagueLine, listColleagues, mailResultText } from "./agent-mail.mjs";
@@ -53,7 +53,7 @@ const USAGE = `Таймеры панели агентов — долговечн
 срабатывание пропускается и это видно в панели.
 Общие ключи: --home <каталог консоли>, --json (вывод JSON), --json-out <файл>, --input <файл.json>.`;
 
-const OPERATOR_ONLY = new Set(["tick", "daemon", "ensure-daemon", "panel-sync", "delivered", "clear-start", "start-failed", "status"]);
+const OPERATOR_ONLY = new Set(["tick", "daemon", "ensure-daemon", "panel-sync", "delivered", "console-claim", "console-release", "clear-start", "start-failed", "status"]);
 
 // Поверхность команды для АГЕНТА. Лаунчер разрешает сессии ровно строку
 // `node "…/timers.mjs" --home "<дом>" *` (permissions.allow). Звёздочка в правиле
@@ -336,6 +336,22 @@ export async function runCli(argv, baseEnv = process.env) {
         if (!resolveAgent(agent, env)) throw new Error(`нет агента ${agent}`);
         markDelivered(agent, String(options.events ?? "").split(",").filter(Boolean), { env, via: String(options.via ?? "console") });
         output(options, { ok: true }, "Отмечено.");
+        return 0;
+      }
+      case "console-claim": {
+        // Захват событий для ввода в консоль (timers.mjs claimConsole). Путь квитанции — файлом
+        // (--input): в нём бывает кириллица профиля.
+        const agent = String(options.agent ?? "");
+        if (!resolveAgent(agent, env)) throw new Error(`нет агента ${agent}`);
+        const result = claimConsole(agent, String(options.events ?? "").split(",").filter(Boolean), { env, receipt: String(readInput(options).receipt ?? "") });
+        output(options, result, result.claimed ? "Захвачено." : "Не захвачено.");
+        return 0;
+      }
+      case "console-release": {
+        const agent = String(options.agent ?? "");
+        if (!resolveAgent(agent, env)) throw new Error(`нет агента ${agent}`);
+        releaseConsole(agent, String(options.events ?? "").split(",").filter(Boolean), { env });
+        output(options, { ok: true }, "Снято.");
         return 0;
       }
       case "start-failed": {
