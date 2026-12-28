@@ -6,11 +6,12 @@
 // Это только ход для страницы. «Не поднимать службу и сервер, пока идёт переезд» — одна
 // метка на все переезды: console-core/panel-stop-mark.mjs (reason "move", moveHold).
 
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
-import { writeFileAtomic } from "./fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 
 /** Все шаги: страница показывает их подписями disk.layout.step.<шаг>. */
@@ -28,18 +29,13 @@ export function writeMoveProgress(env, { step, ...details }, { pid = process.pid
 }
 
 export function readMoveProgress(env = process.env) {
-  try { return JSON.parse(readFileSync(moveProgressPath(env), "utf8").replace(/^\uFEFF/, "")); } catch { return null; }
+  return readJsonOrDefault(moveProgressPath(env), null);
 }
 
 export function clearMoveProgress(env = process.env) { rmSync(moveProgressPath(env), { force: true }); }
 
-const processAlive = (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
-};
-
 /** Идёт ли переезд вообще (любой шаг до итога, процесс жив). */
-export function moveActive(env = process.env, { isAlive = processAlive } = {}) {
+export function moveActive(env = process.env, { isAlive = pidAlive } = {}) {
   const progress = readMoveProgress(env);
   return Boolean(progress && !FINAL_STEPS.includes(progress.step) && isAlive(Number(progress.pid)));
 }

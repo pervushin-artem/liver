@@ -20,10 +20,11 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync } from "nod
 import { dirname, join } from "node:path";
 
 import {
-  LISTENER_BEAT_MS, agentKey, consoleState, formatPrompt, listenerFile, pidAlive, readInbox, readListener, takeEvents, timersDir, touchBeat,
+  LISTENER_BEAT_MS, agentKey, consoleState, formatPrompt, listenerFile, readInbox, readListener, takeEvents, timersDir, touchBeat,
   verifyEvent, withStoreLock,
 } from "./timers.mjs";
 import { agentStateDir } from "./paths.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { isValidId } from "./ids.mjs";
 

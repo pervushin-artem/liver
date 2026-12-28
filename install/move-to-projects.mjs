@@ -36,16 +36,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { engineOfDir, rewriteRecords } from "../console-core/agent-place.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
-import { writeFileAtomic } from "../console-core/fsutil.mjs";
+import { readJsonOrDefault, readJsonRequired, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { LIVER_MARKER, OUTSIDE_PROJECT, PROJECTS_LAYOUT, configPath, consoleHome, liverDataRoot, secretaryRoot } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { busyAgents, registryOrNull, writeMoveProgress } from "../console-core/move-progress.mjs";
 import { MoveError, holdPanelStopped, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel } from "./move-to-liver.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS"];
 // Codex первым: работающий агент старой схемы (вне реестра) сохраняет имя, по нему одобрен доступ.
 const ENGINES = ["codex", "claude"];
-const readMarker = (root) => JSON.parse(readFileSync(join(root, LIVER_MARKER), "utf8"));
+const readMarker = (root) => readJsonRequired(join(root, LIVER_MARKER));
 const dirsIn = (dir) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
 
 /** Что переезжает: { root, moves: [{engine, id, project, from, to}], problems }. */
@@ -97,14 +98,13 @@ function undo(done, log) {
 }
 const removeEmpty = (...dirs) => { for (const dir of dirs) { try { rmdirSync(dir); } catch { /* нет или не пуста */ } } };
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
 /** Работающие агенты этих каталогов: переехать под живым нельзя, он писал бы на старое место. */
 export function liveAgentDirs(dirs) {
   return dirs.filter((dir) => [[dir, "bot.pid"], [dir, "state", "bridge.pid"], [dir, "router", "status.json"]].some((parts) => {
     try {
       const text = readFileSync(join(...parts), "utf8").trim();
       const pid = Number(text.startsWith("{") ? JSON.parse(text).pid : text);
-      return Number.isInteger(pid) && pid > 0 && alive(pid);
+      return Number.isInteger(pid) && pid > 0 && pidAlive(pid);
     } catch { return false; }
   }));
 }
@@ -146,7 +146,7 @@ export function recoverMove({ env = process.env, log = () => {} } = {}) {
   const root = liverDataRoot(env);
   if (!root || !existsSync(pendingFile(root))) return false;
   const { pid, layout, pairs } = JSON.parse(readFileSync(pendingFile(root), "utf8"));
-  if (pid !== process.pid && alive(pid)) return false;
+  if (pid !== process.pid && pidAlive(pid)) return false;
   if (Number(readMarker(root).layout ?? 0) === Number(layout)) { finishMove(root, pairs); log("переезд доведён до конца"); return true; }
   for (const [from, to] of [...pairs].reverse()) {
     if (!existsSync(to)) continue;
@@ -200,7 +200,7 @@ export function rollbackProjects({ env = process.env, log = () => {}, finish } =
 /** Итог последнего переезда — для страницы панели: она перезапускается посреди него. */
 const resultFile = (env) => join(consoleHome(env), "projects-move.json");
 export function readMoveResult(env = process.env) {
-  try { return JSON.parse(readFileSync(resultFile(env), "utf8")); } catch { return null; }
+  return readJsonOrDefault(resultFile(env), null);
 }
 const saveResult = (result, env = process.env) => writeFileAtomic(resultFile(env), `${JSON.stringify({ at: new Date().toISOString(), ...result })}\n`);
 

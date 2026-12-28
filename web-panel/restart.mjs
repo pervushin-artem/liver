@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Журнал больше этого — прежний уходит в restart.log.1.
@@ -33,17 +34,13 @@ const LOCK_STALE_MS = 10 * 60_000;
 
 export const restartLogName = "restart.log";
 
-function alive(pid) {
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
-}
-
 const detail = (error) => String(error?.stack || error?.message || error);
 
 /**
  * Замок «помощник один за раз». true — взят; false — работает другой помощник (живой pid,
  * замок свежий). Замок упавшего помощника берётся заново.
  */
-export function takeRestartLock(file, { now = Date.now(), isAlive = alive } = {}) {
+export function takeRestartLock(file, { now = Date.now(), isAlive = pidAlive } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   const body = JSON.stringify({ pid: process.pid, at: now });
   try { writeFileSync(file, body, { flag: "wx", mode: 0o600 }); return true; } catch (error) { if (error.code !== "EEXIST") throw error; }
@@ -131,10 +128,10 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
   const pid = Number(arg("--wait-pid"));
   if (Number.isInteger(pid) && pid > 0) {
     const deadline = Date.now() + exitWaitMs;
-    while (alive(pid) && Date.now() < deadline) await sleep(200);
+    while (pidAlive(pid) && Date.now() < deadline) await sleep(200);
     // Сервер не вышел — он не дождался этого помощника и отказался от перезапуска: работающую
     // панель не трогаем.
-    if (alive(pid)) { log("old server still running: restart cancelled", String(pid)); return false; }
+    if (pidAlive(pid)) { log("old server still running: restart cancelled", String(pid)); return false; }
     log("old server gone", String(pid));
   }
 

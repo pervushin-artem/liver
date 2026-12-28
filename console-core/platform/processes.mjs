@@ -10,6 +10,22 @@ import { readFileSync } from "node:fs";
 import { windowsPowerShellEnv } from "../winps.mjs";
 import { windowsProgram } from "./exec-search.mjs";
 
+/**
+ * Жив ли процесс с этим номером — на Windows, macOS и Linux одинаково: сигнал 0 ничего не
+ * шлёт, только проверяет. EPERM — процесс есть, но чужой (другой пользователь, служба):
+ * жив. Мёртв — только ESRCH: непонятный отказ значит «может быть жив», и замок такого
+ * владельца не снимается. Номер — целое от 1 до 2^31−1 (число или строка из цифр): kill(0)
+ * и kill(-1) проверили бы свою группу или все процессы и ответили бы «жив», а больший номер
+ * Node отвергает исключением, которое здесь прочиталось бы как «жив». Жив — ещё не
+ * «наш»: номер система выдаёт заново (processIdentity сверяет командную строку и старт).
+ * Свой pidAlive в модуле не заводится (tests/test-code-standard.mjs).
+ */
+export function pidAlive(pid) {
+  const n = typeof pid === "string" && /^\s*\d+\s*$/.test(pid) ? Number(pid) : pid;
+  if (!Number.isInteger(n) || n <= 0 || n > 0x7fffffff) return false;
+  try { process.kill(n, 0); return true; } catch (error) { return error?.code !== "ESRCH"; }
+}
+
 /** Строка `ps -o lstart= -o command=`: время в UTC (24 знака), затем команда. */
 export function parsePsIdentity(output) {
   const m = /^\s*([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(\S[^\n]*)/.exec(String(output ?? ""));

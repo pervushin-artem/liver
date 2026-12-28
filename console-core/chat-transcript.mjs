@@ -17,7 +17,7 @@ import { isChatKey } from "./telegram-gate.mjs";
 import { chatsDirOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { codexSessionRoots, findCodexThreadRollout } from "./agent-status.mjs";
 import { claudeProjectKey } from "./isolation.mjs";
-import { stripBom } from "./fsutil.mjs";
+import { readJsonOrDefault } from "./fsutil.mjs";
 
 export const MAX_ENTRIES = 300;            // записей в одном ответе
 export const TAIL_BYTES = 1024 * 1024;     // первый показ — конец разговора
@@ -28,7 +28,6 @@ const THINK_CHARS = 1500;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isCodex = (engine) => knownEngine(engine)?.harness === "codex";
 
-const readJson = (file) => { try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch { return null; } };
 const clip = (text, max) => {
   const s = String(text ?? "").trim();
   return s.length > max ? `${s.slice(0, max)}…` : s;
@@ -42,7 +41,7 @@ const oneLine = (text, max) => clip(String(text ?? "").replace(/\s+/g, " "), max
  * engine — движок агента: где лежат роутер и чаты (console-core/engines.mjs).
  */
 export function routerChats(stateDir, { ownerUserId = "", engine } = {}) {
-  const status = readJson(routerStatusPath(stateDir, engine));
+  const status = readJsonOrDefault(routerStatusPath(stateDir, engine));
   const byKey = new Map();
   for (const c of Array.isArray(status?.chats) ? status.chats : []) {
     if (isChatKey(c?.key)) byKey.set(c.key, c);
@@ -69,14 +68,14 @@ export function routerChats(stateDir, { ownerUserId = "", engine } = {}) {
 export function chatSessionId(stateDir, key, { engine } = {}) {
   if (!isChatKey(key)) return null;
   if (isCodex(engine)) {
-    const id = readJson(join(chatsDirOf(stateDir, engine, key), "thread.json"))?.threadId;
+    const id = readJsonOrDefault(join(chatsDirOf(stateDir, engine, key), "thread.json"))?.threadId;
     if (SESSION_ID.test(String(id ?? ""))) return String(id).toLowerCase();
   }
   try {
     const id = readFileSync(join(chatsDirOf(stateDir, engine, key), "session.id"), "utf8").trim();
     if (SESSION_ID.test(id)) return id.toLowerCase();
   } catch { /* нет файла — смотрим статус */ }
-  const status = readJson(routerStatusPath(stateDir, engine));
+  const status = readJsonOrDefault(routerStatusPath(stateDir, engine));
   const id = (Array.isArray(status?.chats) ? status.chats : []).find((c) => c?.key === key)?.sessionId;
   return SESSION_ID.test(String(id ?? "")) ? String(id).toLowerCase() : null;
 }

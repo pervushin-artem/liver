@@ -8,17 +8,15 @@
 // правки кода, нет сети, самопроверка) — то же исправление не пробуется сутки, а полоса
 // показывает причину.
 
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { writeFileAtomic } from "../console-core/fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 
 const FIRST_MS = 60_000;          // после запуска: служба и окно уже поднялись
 const EVERY_MS = 24 * 3600_000;   // панель не перезапускали — раз в сутки
 const RETRY_AFTER_MS = 24 * 3600_000;
-
-const readJson = (file) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; } };
 
 /**
  * check() — проверка с сетью (вид updateView); install(tag) — поставить и перезапуститься
@@ -30,7 +28,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
   const failFile = join(consoleHome(env), "update-auto.json");
   const settingsFile = join(consoleHome(env), "update-settings.json");
   let timer = null;
-  const enabled = () => readJson(settingsFile)?.auto === true;
+  const enabled = () => readJsonOrDefault(settingsFile)?.auto === true;
 
   /** Проверка (она обновляет и то, что видит панель); автообновление — только если включено. */
   async function run() {
@@ -39,7 +37,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     if (!info?.patchTag) return { skipped: "none" };
     // Владелец как раз обновляет кнопкой — не мешаем и не считаем это неудачей.
     if (busy()) return { skipped: "busy" };
-    const failed = readJson(failFile);
+    const failed = readJsonOrDefault(failFile);
     if (failed?.tag === info.patchTag && now() - Date.parse(failed.at) < RETRY_AFTER_MS) return { skipped: "failed-recently" };
     // Записка — до установки: после неё сервер перезапускается и сказать будет некому.
     const notice = { from: info.current, to: info.patchVersion, notes: info.patchNotes ?? "", at: new Date(now()).toISOString() };
@@ -73,7 +71,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     stop() { if (timer) timers.clear(timer); timer = null; },
     /** Что исправлено последним автообновлением — пока владелец не закрыл. Только уже стоящая версия. */
     notice(current) {
-      const n = readJson(noticeFile);
+      const n = readJsonOrDefault(noticeFile);
       return n && n.to === current ? { from: String(n.from ?? ""), to: String(n.to), notes: String(n.notes ?? ""), at: String(n.at ?? "") } : null;
     },
     dismiss() { rmSync(noticeFile, { force: true }); },
@@ -81,7 +79,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     setEnabled(on) { writeFileAtomic(settingsFile, `${JSON.stringify({ auto: on === true }, null, 2)}\n`); return enabled(); },
     /** Исправление, которое само не встало: { tag, version, error, key?, params? } или null. */
     failure() {
-      const f = readJson(failFile);
+      const f = readJsonOrDefault(failFile);
       if (!f?.tag) return null;
       return { tag: String(f.tag), version: String(f.version ?? ""), error: String(f.error ?? ""), ...(typeof f.key === "string" ? { key: f.key, params: f.params ?? {} } : {}) };
     },

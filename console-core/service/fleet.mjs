@@ -10,7 +10,7 @@ import { hasCodexToken, readCodexToken } from "../codex-token.mjs";
 import { normalizeConfig } from "../config.mjs";
 import { chatsDirOf, engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent, routerDirOf, routerStatusPath } from "../engines.mjs";
 import { hasBotToken, readBotToken } from "../envfile.mjs";
-import { stripBom } from "../fsutil.mjs";
+import { readJsonOptional, readJsonOrDefault, stripBom } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
 import { accessStatus } from "../guard.mjs";
 import { pathOwnerProject } from "../isolation.mjs";
@@ -70,10 +70,6 @@ function remember(path, entry) {
 /** Почему реестр не читается (ошибка ядра с ключом словаря) или null. */
 export const registryProblem = (env = process.env) => readRegistry(env).error;
 
-function readJson(file) {
-  try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch { return null; }
-}
-
 /**
  * Все агенты: {key, kind, name, role, model, project, enabled, stateDir, problem, script, arg, checks,
  * scripts, shared, unsupported}. problem — {key, params}, если каталог агента не определить
@@ -108,7 +104,7 @@ export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
   for (const entry of existsSync(root) ? readdirSync(root, { withFileTypes: true }) : []) {
     const stateDir = join(root, entry.name);
     if (!entry.isDirectory() || !existsSync(join(stateDir, "secretary.json"))) continue;
-    const settings = readJson(join(stateDir, "secretary.json")) ?? {};
+    const settings = readJsonOrDefault(join(stateDir, "secretary.json")) ?? {};
     // Проект — как у панели Windows: явный из настроек или тот, в чьей папке лежат знания.
     const project = config?.projects?.some((p) => p.id === settings.project) ? settings.project : pathOwnerProject(config, String(settings.knowledgeDir ?? "")) || null;
     fleet.push({
@@ -128,7 +124,7 @@ export function hasToken(agent, { env = process.env } = {}) {
   const store = knownEngine(agent.kind)?.tokenStore;
   if (store === "codex-token") return hasCodexToken(agent.stateDir, { env });
   if (store === "env-file") return hasBotToken(agent.stateDir);
-  return Boolean(String(readJson(join(agent.stateDir, "secretary.json"))?.token ?? "").trim());
+  return Boolean(String(readJsonOrDefault(join(agent.stateDir, "secretary.json"))?.token ?? "").trim());
 }
 
 /** Доступ не одобрен или подделан: лаунчер всё равно откажет, и подъёмы только слали бы тревоги. */
@@ -163,13 +159,8 @@ const namesIn = (dir) => {
     throw error;
   }
 };
-/** Нет файла — null; не прочитался — исключение: «не знаю» не значит «пусто». */
-function readStrict(file) {
-  try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
-}
+// Нет файла — null; не прочитался — исключение: «не знаю» не значит «пусто».
+const readStrict = readJsonOptional;
 
 /**
  * Есть ли у агента работа, о которой Telegram уже не скажет: принятые сообщения, задания
@@ -203,7 +194,7 @@ export function pendingWork(agent, { env = process.env, now = Date.now() } = {})
  */
 export function claimedPid(agent) {
   let pid = null;
-  if (harnessOf(agent) === "claude") pid = readJson(agent.shared ? join(agent.stateDir, "shared", "status.json") : routerStatusPath(agent.stateDir, pathEngineOf(agent)))?.pid;
+  if (harnessOf(agent) === "claude") pid = readJsonOrDefault(agent.shared ? join(agent.stateDir, "shared", "status.json") : routerStatusPath(agent.stateDir, pathEngineOf(agent)))?.pid;
   else {
     try { pid = Number(readFileSync(join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "", "bridge.pid"), "utf8").trim()); } catch { pid = null; }
   }
@@ -213,7 +204,7 @@ export function claimedPid(agent) {
 /** Мост Codex при прошлом запуске сам проверил изоляцию, и она не прошла (state.isolation.ok). */
 export function isolationSelfCheckFailed(agent) {
   if (harnessOf(agent) !== "codex") return false;
-  return readJson(join(agent.stateDir, "state", "state.json"))?.isolation?.ok === false;
+  return readJsonOrDefault(join(agent.stateDir, "state", "state.json"))?.isolation?.ok === false;
 }
 
 /**
@@ -232,7 +223,7 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
   const starting = { state: "starting", chats: null, lastActivity: null };
   if (agent.shared) {
     // Пишет лаунчер общего режима по транскрипту сессии (launch-claude-shared.mjs).
-    const status = readJson(join(agent.stateDir, "shared", "status.json"));
+    const status = readJsonOrDefault(join(agent.stateDir, "shared", "status.json"));
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     const consolePid = Number.isSafeInteger(status.consolePid) && status.consolePid > 0 ? status.consolePid : null;
     const state = String(status.state || "idle");
@@ -240,7 +231,7 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
       limit: state === "limit" ? { until: limitUntil(status.limit, now), engine: "claude" } : null };
   }
   if (harnessOf(agent) === "claude") {
-    const status = readJson(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
+    const status = readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
     // Чужой или старый файл остался от прошлого запуска.
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     return chatsActivity(status, "claude");
@@ -250,12 +241,12 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
   try { bridgePid = Number(readFileSync(join(own, "bridge.pid"), "utf8")); } catch { /* мост ещё не поднялся */ }
   if (bridgePid !== pid) return starting;
   if (agent.kind === "secretary") return { ...starting, state: "online" };
-  const state = readJson(join(own, "state.json"));
+  const state = readJsonOrDefault(join(own, "state.json"));
   // Разлогин должен увидеть человек: со сном он выглядел бы обычным спящим.
   if (state?.authFailure) return { ...starting, state: "need-login" };
   // «Сессия на чат» у моста Codex: чаты и их состояния — в status.json моста, формат роутера Claude.
   if (agent.perChat) {
-    const status = readJson(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
+    const status = readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
     if (status?.pid === pid && now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS) {
       const activity = chatsActivity(status, "codex");
       // Лимит подписки общий для всех чатов агента (state.usageLimit): чат, ещё не упиравшийся в

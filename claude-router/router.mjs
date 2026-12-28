@@ -24,7 +24,7 @@ import { attachLogFile, createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { acquireBridgeInstanceLease } from "../codex-bridge/bridge-instance-lease.mjs";
 import { SECRETS, snapshotAgentFile } from "../console-core/agent-outbound-file.mjs";
 import { assertHtmlFile, editOwnMessage, fileKindOf, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
-import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
+import { readJsonOrDefault, stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { lineReader } from "../console-core/json-lines.mjs";
 import { APPROVED_ACCESS, APPROVED_CHATS, readApproved } from "../console-core/approved-access.mjs";
 import {
@@ -38,7 +38,7 @@ import { chatRouterEndpoint } from "../console-core/platform/endpoint.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 import { localDiskRoot } from "../console-core/platform/paths.mjs";
 import { processIdentity } from "../console-core/platform/processes.mjs";
-import { createChatStore, readJson, writeJson } from "./chat-store.mjs";
+import { createChatStore, writeJson } from "./chat-store.mjs";
 import { CHAT_UPDATES, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { apiBaseFromEnv, assertBotToken, createTelegramApi, TelegramError } from "../console-core/telegram-api.mjs";
 import { albumRuns } from "./album.mjs";
@@ -1075,7 +1075,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   // offset живёт рядом со статусом. Сдвигается ТОЛЬКО после того, как все обновления
   // пачки разобраны и сообщения лежат в очередях на диске.
   const offsetFile = join(store.routerDir, "offset.json");
-  let offset = Number(readJson(offsetFile, {})?.offset) || 0;
+  let offset = Number(readJsonOrDefault(offsetFile, {})?.offset) || 0;
   async function pollOnce(signal) {
     const updates = await tg.call("getUpdates", { offset, timeout: Number(spec.pollTimeoutSeconds ?? 25), allowed_updates: [...CHAT_UPDATES, "callback_query"] }, { signal, timeoutMs: 60_000 });
     for (const update of updates) {

@@ -15,6 +15,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { runtimeDir } from "../console-core/agent-status.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
 import { connectHolder, holderFresh, readHolderStatus } from "../console-host/client.mjs";
 import { STATUS_FILE } from "../console-host/holder.mjs";
@@ -24,12 +25,10 @@ const MAX_INPUT = 16 * 1024;
 const HEARTBEAT_MS = 15_000;
 const MAX_STREAMS = 16;
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
-
 export function consolesRoot(env) { return join(runtimeDir(env), "consoles"); }
 
 /** Держатели консолей: {id, kind, agentId, title, pid, statusFile}. Мёртвые и брошенные — пропускаются. */
-export function listHolders(env, { isAlive = alive } = {}) {
+export function listHolders(env, { isAlive = pidAlive } = {}) {
   const root = consolesRoot(env);
   if (!existsSync(root)) return [];
   const result = [];
@@ -48,7 +47,7 @@ export function listHolders(env, { isAlive = alive } = {}) {
  * Возвращает {list, stream(id, res, onEnd), input(id, data), resize(id, cols, rows), close}.
  * Поток: info, snapshot (экран, его размер и таблица ширин знаков), out, size (размер сменился — задало любое окно), exit, ping.
  */
-export function createTerminals({ env = process.env, connect = connectHolder, isAlive = alive, heartbeatMs = HEARTBEAT_MS, backlogLimit = STREAM_BACKLOG_LIMIT } = {}) {
+export function createTerminals({ env = process.env, connect = connectHolder, isAlive = pidAlive, heartbeatMs = HEARTBEAT_MS, backlogLimit = STREAM_BACKLOG_LIMIT } = {}) {
   const writers = new Map();   // id → Promise<client>: одно подключение на консоль для ввода и размера
   let streams = 0;
 

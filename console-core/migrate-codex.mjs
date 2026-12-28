@@ -20,7 +20,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { addAgent, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, loadConfig, modelProblem, promptPath, saveConfig, writePrompt } from "./config.mjs";
 import { accessPath, writeAccess } from "./access.mjs";
 import { idProblem, normalizeUserId } from "./ids.mjs";
-import { stripBom } from "./fsutil.mjs";
+import { readJsonRequired, stripBom } from "./fsutil.mjs";
 import { moveAgentDir } from "./agent-place.mjs";
 import { codexChannelsRoot, configPath, stateDirOf } from "./paths.mjs";
 import { carryCodexApproval } from "./guard.mjs";
@@ -45,10 +45,6 @@ export function ownerProject(config, path) {
     }
   }
   return best;
-}
-
-function readJson(file) {
-  return JSON.parse(stripBom(readFileSync(file, "utf8")));
 }
 
 /** План переноса: что будет добавлено и что пропущено — с причиной. Причины и заметки —
@@ -76,7 +72,7 @@ export function planCodexImport({ env = process.env, path = configPath(env), pro
     if (badId) { item.reason = t("cli.migrate.bad_id", { problem: badId }); continue; }
 
     let legacy;
-    try { legacy = readJson(join(dir, "agent.json")); } catch (error) { item.reason = t("cli.migrate.unreadable", { error: error.message }); continue; }
+    try { legacy = readJsonRequired(join(dir, "agent.json")); } catch (error) { item.reason = t("cli.migrate.unreadable", { error: error.message }); continue; }
 
     const owner = projectOverride ? working.projects.find((p) => p.id === projectOverride) : ownerProject(working, legacy.workspace);
     if (!owner) {

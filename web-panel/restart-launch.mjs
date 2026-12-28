@@ -19,10 +19,11 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readJsonOrDefault } from "../console-core/fsutil.mjs";
 import { TextError } from "../console-core/i18n.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
@@ -36,9 +37,7 @@ export const restartReadyFile = (env = process.env) => join(consoleHome(env), "r
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function readMark(file) {
-  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
-}
+const readMark = (file) => readJsonOrDefault(file, null);
 const readyToken = (file) => readMark(file)?.token ?? null;
 
 /** Ждать метку с этим токеном; true — пришла. */

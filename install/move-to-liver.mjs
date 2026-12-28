@@ -36,6 +36,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { loadConfig } from "../console-core/config.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { clearStopMark, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
@@ -201,10 +202,6 @@ export class MoveError extends Error {
   }
 }
 
-const processAlive = (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
-};
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Сколько ждать ответа службы на quit agents. Служба сама укладывается в ~45 с (agent-quit.ps1, service.mjs). */
 export const QUIT_WAIT_MS = 120_000;
@@ -229,7 +226,7 @@ export function refuseLiveUnderTest(env, what) {
  * progress({ done, total, waiting }) — пока служба останавливает агентов: сколько
  * остановилось и кого ещё ждём (по именам). Сбой — MoveError с кодом.
  */
-export async function stopEverything(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, exitWaitMs = SUPERVISOR_EXIT_WAIT_MS, isAlive = processAlive, stepMs = 500, settleMs = 3000 } = {}) {
+export async function stopEverything(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, exitWaitMs = SUPERVISOR_EXIT_WAIT_MS, isAlive = pidAlive, stepMs = 500, settleMs = 3000 } = {}) {
   refuseLiveUnderTest(env, "остановка службы");
   const { commandsDir, enqueueCommand, readCommandResult, readFleetStatus } = await import("../console-core/agent-status.mjs");
   const { stopDaemon } = await import("../console-core/timers.mjs");

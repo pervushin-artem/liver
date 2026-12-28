@@ -22,7 +22,7 @@ import {
 import { kindOfLine } from "../console-core/model-server/engine.mjs";
 import { engineEnv, runDaemon } from "../console-core/model-server/daemon.mjs";
 import { GATEWAY_DEFAULTS, createModelGateway, gatewayKeyDigest, newGatewayKey } from "../console-core/model-gateway/index.mjs";
-import { pidAlive } from "../console-core/timers.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));

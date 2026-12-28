@@ -7,6 +7,7 @@ import { uptime } from "node:os";
 import { join } from "node:path";
 
 import { stripBom } from "./fsutil.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { consoleHome } from "./paths.mjs";
 
 /** Сколько без действий аренда держится: дольше агент за экраном не думает. */
@@ -32,13 +33,6 @@ export function beatAge(env, holder, realNow = Date.now()) {
   try { return realNow - statSync(beatFile(env, holder.agentId, holder.pid)).mtimeMs; } catch { return null; }
 }
 
-/** Жив ли процесс: EPERM — жив, но чужой. */
-export function processAlive(pid) {
-  const n = Number(pid);
-  if (!Number.isInteger(n) || n <= 0) return false;
-  try { process.kill(n, 0); return true; } catch (error) { return error.code === "EPERM"; }
-}
-
 export function readLeaseFile(env = process.env) {
   try {
     const data = JSON.parse(stripBom(readFileSync(leaseFile(env), "utf8")));
@@ -51,7 +45,7 @@ export function readLeaseFile(env = process.env) {
  * резерв (computer_reserve) кончился, "idle" — долго без действий; null — держится. Пока резерв
  * идёт, простой не в счёт. beat — сколько мс назад держатель отметился (beatAge).
  */
-export function staleReason(holder, { now = Date.now(), alive = processAlive, bootedAt = Date.now() - uptime() * 1000, idleMs = LEASE_IDLE_MS, beat } = {}) {
+export function staleReason(holder, { now = Date.now(), alive = pidAlive, bootedAt = Date.now() - uptime() * 1000, idleMs = LEASE_IDLE_MS, beat } = {}) {
   if (!holder) return null;
   const since = Date.parse(holder.since);
   // Аренду владельца снимает его простой (checkOwner), а не номер процесса; перезагрузка — тоже.

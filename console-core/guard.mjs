@@ -38,7 +38,7 @@ import { join, resolve } from "node:path";
 
 import { engineOf, isEngine } from "./engines.mjs";
 import { folderNameIssue, idIssue } from "./id-rules.mjs";
-import { isLockContention, writeFileAtomic, stripBom } from "./fsutil.mjs";
+import { isLockContention, readJsonOptional, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, messageOf as messageOfText, panelTranslator, translator } from "./i18n.mjs";
 import { agentStateDir, codexAgentStateDir, codexChannelsRoot, configPath, consoleHome, secretaryRoot, securityDir } from "./paths.mjs";
@@ -78,11 +78,6 @@ const text = (key, params = {}) => ({ key, params });
 
 function file(env, name) {
   return join(securityDir(env), FILES[name]);
-}
-
-function readJson(path) {
-  if (!existsSync(path)) return null;
-  return JSON.parse(stripBom(readFileSync(path, "utf8")));
 }
 
 /** Канонический JSON: ключи по алфавиту на всех уровнях. Подпись не должна
@@ -216,7 +211,7 @@ function signatureValid(key, value, sig) {
 // --- TOTP ---------------------------------------------------------------------
 
 export function readTotpConfig(env = process.env) {
-  const config = readJson(file(env, "totp"));
+  const config = readJsonOptional(file(env, "totp"));
   if (!config?.secret) return null;
   return config;
 }
@@ -232,7 +227,7 @@ export function isEnrolled(env = process.env) {
 }
 
 function readState(env) {
-  return readJson(file(env, "state")) ?? { lastStep: -1, failures: 0, lockedUntil: 0 };
+  return readJsonOptional(file(env, "state")) ?? { lastStep: -1, failures: 0, lockedUntil: 0 };
 }
 
 /**
@@ -323,7 +318,7 @@ export function beginEnrollment(env, { ownerUserId = "", account = "owner", curr
 
 export function confirmEnrollment(env, code, now = Date.now()) {
   return withLock(env, () => {
-    const pending = readJson(file(env, "enroll"));
+    const pending = readJsonOptional(file(env, "enroll"));
     if (!pending?.secret) throw new TextError("guard.enroll.not_started");
     if (!isEnrolled(env)) refuseOverRemnants(env);
     if (now - pending.createdAt > ENROLL_TTL_MS) {
@@ -544,7 +539,7 @@ export const KINDS = {
     labelKey: "guard.kind.claude",
     source: (id, env) => join(agentStateDir(id, env), "access.json"),
     // Нет файла — дефолт плагина: pairing с пустым списком.
-    read: (path) => (existsSync(path) ? readJson(path) : {}),
+    read: (path) => (existsSync(path) ? readJsonOptional(path) : {}),
     project: projectClaude,
     problems: claudeShapeProblems,
     apply: applyClaude,
@@ -563,7 +558,7 @@ export const KINDS = {
     // id — имя прежней папки агента, а не id реестра (folderNameIssue).
     folderId: true,
     source: (id, env) => join(codexChannelsRoot(env), id, "agent.json"),
-    read: (path) => readJson(path) ?? {},
+    read: (path) => readJsonOptional(path) ?? {},
     project: (raw) => ({ allowedUserId: String(raw?.allowedUserId ?? "").trim() }),
     apply: (raw, projection) => ({ ...raw, allowedUserId: projection.allowedUserId }),
     compare: compareFields,
@@ -579,7 +574,7 @@ export const KINDS = {
   "codex-registry": {
     labelKey: "guard.kind.codex",
     source: (id, env) => join(codexAgentStateDir(id, env), "access.json"),
-    read: (path) => (existsSync(path) ? readJson(path) : { dmPolicy: "allowlist", allowFrom: [], groups: {} }),
+    read: (path) => (existsSync(path) ? readJsonOptional(path) : { dmPolicy: "allowlist", allowFrom: [], groups: {} }),
     project: projectClaude,
     problems: (raw) => {
       const problems = claudeShapeProblems(raw);
@@ -600,7 +595,7 @@ export const KINDS = {
   "claude-chats": {
     labelKey: "guard.kind.claude_chats",
     source: (id, env) => join(consoleHome(env), "agents", id, "chats.json"),
-    read: (path) => (existsSync(path) ? readJson(path) : { chats: {} }),
+    read: (path) => (existsSync(path) ? readJsonOptional(path) : { chats: {} }),
     project: projectChatProfiles,
     problems: chatProfileProblems,
     apply: applyChatProfiles,
@@ -622,7 +617,7 @@ export const KINDS = {
     labelKey: "guard.kind.secretary",
     folderId: true,
     source: (id, env) => join(secretaryRoot(env), id, "secretary.json"),
-    read: (path) => readJson(path) ?? {},
+    read: (path) => readJsonOptional(path) ?? {},
     project: (raw) => ({
       businessOwnerUsername: String(raw?.businessOwnerUsername ?? "").trim().replace(/^@/, "").toLowerCase(),
       operatorChatId: String(raw?.operatorChatId ?? "").trim(),
@@ -632,7 +627,7 @@ export const KINDS = {
     apply: ({ businessOwnerId: _dropped, ...raw }, projection) => ({ ...raw, ...projection }),
     // Удаление businessOwnerId меняет обслуживаемый аккаунт, а не сужает доступ.
     compare: (approved, current) => (approved.businessOwnerId && !current.businessOwnerId ? "wider" : compareFields(approved, current)),
-    tokenFrom: (path) => { try { return String(readJson(path)?.token ?? "").trim(); } catch { return ""; } },
+    tokenFrom: (path) => { try { return String(readJsonOptional(path)?.token ?? "").trim(); } catch { return ""; } },
     ownerReachable: (projection, owner) => projection.operatorChatId === owner,
   },
 };
@@ -674,7 +669,7 @@ export function readProjection(kind, id, { env = process.env, dir = "" } = {}) {
 function approvalKey(kind, id) { return `${kind}:${id}`; }
 
 function readApprovals(env) {
-  const data = readJson(file(env, "approved"));
+  const data = readJsonOptional(file(env, "approved"));
   return data?.entries && typeof data.entries === "object" ? data.entries : {};
 }
 
@@ -750,13 +745,13 @@ function pendingPath(env, kind, id) {
 }
 
 export function readPending(env, kind, id) {
-  try { return readJson(pendingPath(env, kind, id)); } catch { return null; }
+  try { return readJsonOptional(pendingPath(env, kind, id)); } catch { return null; }
 }
 
 export function listPending(env = process.env) {
   const dir = join(securityDir(env), FILES.pending);
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => { try { return readJson(join(dir, n)); } catch { return null; } }).filter(Boolean);
+  return readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => { try { return readJsonOptional(join(dir, n)); } catch { return null; } }).filter(Boolean);
 }
 
 export function logEvent(env, event) {
@@ -1043,7 +1038,7 @@ export function projectionHash(projection) {
 /** Вид общего списка агента реестра (guardKind его движка) или null — агента нет. */
 function registryGuardKind(id, env = process.env) {
   let agents = [];
-  try { agents = readJson(configPath(env))?.agents; } catch { agents = []; }
+  try { agents = readJsonOptional(configPath(env))?.agents; } catch { agents = []; }
   const agent = (Array.isArray(agents) ? agents : []).find((a) => String(a?.id) === String(id));
   return agent && isEngine(agent.engine) ? engineOf(agent.engine).guardKind : null;
 }
@@ -1055,7 +1050,7 @@ function registryGuardKind(id, env = process.env) {
  */
 export function listGuardedAgents(env = process.env) {
   const agents = [];
-  const registry = readJson(configPath(env));
+  const registry = readJsonOptional(configPath(env));
   // Агент Codex реестра — вид codex-registry (его список — access.json); папка
   // с прежним agent.json у перенесённого агента остаётся, но её список больше
   // никто не исполняет, и сверять его значило бы требовать одобрения мёртвого.

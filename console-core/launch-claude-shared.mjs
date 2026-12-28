@@ -25,6 +25,7 @@ import { computerAccess } from "./computer-access.mjs";
 import { readTotpConfig } from "./guard.mjs";
 import { readBotToken } from "./envfile.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { FALLBACK, readLanguage, translator } from "./i18n.mjs";
 import { refuseOnWindows, resolveLaunchAgent, runLauncher, waitForStop, withGuardedLaunch } from "./launcher.mjs";
 import { agentStateDir, consoleHome } from "./paths.mjs";
@@ -109,16 +110,13 @@ export function sharedComputer({ access, env = process.env, totp = readTotpConfi
   return { ...result, ownerId: result.enabled ? ownerId : "" };
 }
 
-/** Жив ли процесс (EPERM — жив, но чужой: тоже «жив», номер занят). */
-const processAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } };
-
 /**
  * Канал Telegram: плагин пишет свой номер в bot.pid каталога агента. Через channelGraceMs
  * после старта его нет или процесс мёртв — сессия без канала: сообщения не доходят. Тогда
  * причина, как у панели Windows: папка проекта не доверена — claude стоит на вопросе о
  * доверии («ЖДЁТ ДОВЕРИЯ»), иначе «БЕЗ КАНАЛА». null — канал есть.
  */
-export function channelProblem(stateDir, agentId, { env = process.env, alive = processAlive, trusted = isAgentWorkDirTrusted } = {}) {
+export function channelProblem(stateDir, agentId, { env = process.env, alive = pidAlive, trusted = isAgentWorkDirTrusted } = {}) {
   const botPid = readPid(join(stateDir, "bot.pid"));
   if (botPid && alive(botPid)) return null;
   return trusted({ agentId, env }) === false ? "trust-prompt" : "no-channel";

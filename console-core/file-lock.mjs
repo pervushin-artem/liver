@@ -10,17 +10,17 @@
 // жетону в файле: замок, перехваченный как протухший, чужой finally не тронет.
 
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { isLockContention, stripBom } from "./fsutil.mjs";
+import { isLockContention, readJsonOrDefault } from "./fsutil.mjs";
 
 export const LOCK_STALE_MS = 30_000;
 
 function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
 function holderOf(lock) {
-  try { return JSON.parse(stripBom(readFileSync(lock, "utf8"))); } catch { return {}; } // нечитаем или исчез — владельца не знаем
+  return readJsonOrDefault(lock, {}); // нечитаем или исчез — владельца не знаем
 }
 
 /**

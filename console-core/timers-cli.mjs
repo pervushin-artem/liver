@@ -24,7 +24,7 @@ import { colleagueLine, listColleagues, mailResultText } from "./agent-mail.mjs"
 import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
 import { translator } from "./i18n.mjs";
 import { hasForeign, whoText } from "./foreign-log.mjs";
-import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonRequired, stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { nodeChildEnv } from "./platform/programs.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -128,7 +128,7 @@ function parseArgs(argv) {
 
 function readInput(options) {
   if (!options.input) return {};
-  return JSON.parse(stripBom(readFileSync(String(options.input), "utf8")));
+  return readJsonRequired(String(options.input));
 }
 
 /** Параметры командной строки → поля таймера (только заданные). */

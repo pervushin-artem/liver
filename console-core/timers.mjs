@@ -38,13 +38,14 @@ import { recordEvent } from "./agent-history.mjs";
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
 import { foreignOrigin, hasForeign, mergeOrigin, provenanceLine, splitProvenance } from "./foreign-log.mjs";
-import { writeFileAtomic, stripBom } from "./fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { withFileLock } from "./file-lock.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
 import { codexChannelsRoot, configPath, consoleHome, stateDirOf } from "./paths.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 export const TIMERS_VERSION = 1;
 export const OFFLINE_POLICIES = ["skip", "start"];
 // Сколько ждать доставки события, прежде чем признать её несостоявшейся. Тридцать
@@ -112,12 +113,6 @@ export function daemonFile(env = process.env) { return join(timersDir(env), "dae
 
 // --- процессы -----------------------------------------------------------------
 
-export function pidAlive(pid) {
-  const n = Number(pid);
-  if (!Number.isInteger(n) || n <= 0) return false;
-  try { process.kill(n, 0); return true; } catch (error) { return error.code === "EPERM"; }
-}
-
 // Живость демона и слушателей — по пульсу, а не только по номеру процесса: после перезагрузки
 // номер из файла достаётся другому процессу, и «жив» по номеру значило бы «демона больше не
 // поднимут», а «Остановить → Всё» сняло бы чужую программу. Живым считается тот, кто отметился
@@ -135,10 +130,6 @@ export function beatFresh(file, beatMs, { now = Date.now(), bootedAt = Date.now(
 export function touchBeat(file) {
   const t = new Date();
   try { utimesSync(file, t, t); return true; } catch { return false; }
-}
-
-function readJson(path, fallback = null) {
-  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
 }
 
 // --- замок хранилища ------------------------------------------------------------
@@ -200,7 +191,7 @@ export function resolveAgent(agentId, env = process.env) {
   }
   const codexDir = join(codexChannelsRoot(env), agentId);
   if (existsSync(join(codexDir, "agent.json"))) {
-    const meta = readJson(join(codexDir, "agent.json"), {});
+    const meta = readJsonOrDefault(join(codexDir, "agent.json"), {});
     return { id: agentId, engine: "codex", project: "", enabled: meta.enabled !== false, purpose: meta.title || meta.name || agentId, stateDir: codexDir };
   }
   return null;
@@ -585,7 +576,7 @@ export function readInbox(agentId, env = process.env) {
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(".json")) continue;
     const path = join(dir, name);
-    const event = readJson(path, null);
+    const event = readJsonOrDefault(path, null);
     if (event) events.push({ ...event, path });
   }
   return events.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
@@ -898,7 +889,7 @@ export function failPending(agentId, reason, { env = process.env, now = new Date
 /** alive — слушатель жив и отмечается; sessionAlive — и его сессия (номер из того же файла). */
 export function readListener(agentId, env = process.env) {
   const file = listenerFile(agentId, env);
-  const listener = readJson(file, null);
+  const listener = readJsonOrDefault(file, null);
   if (!listener) return null;
   // Слушатель без отметки beat — прежней версии (сессия поднята до обновления): он не
   // отбивает пульс, и судить его можно только по номеру процесса — но лишь если файл
@@ -909,7 +900,7 @@ export function readListener(agentId, env = process.env) {
 }
 
 function readPanelState(env, now) {
-  const state = readJson(panelStateFile(env), null);
+  const state = readJsonOrDefault(panelStateFile(env), null);
   if (!state?.updatedAt) return { fresh: false, sleeping: [] };
   const fresh = now.getTime() - Date.parse(state.updatedAt) < 5 * 60_000;
   return { fresh, sleeping: fresh && Array.isArray(state.sleeping) ? state.sleeping.map(String) : [] };
@@ -1173,7 +1164,7 @@ export function requestStart(agentId, env, now) {
 export function listStartRequests(env = process.env) {
   const dir = join(timersDir(env), "start-requests");
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => readJson(join(dir, n), null)).filter((r) => r && isValidId(r.agent));
+  return readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => readJsonOrDefault(join(dir, n), null)).filter((r) => r && isValidId(r.agent));
 }
 
 export function clearStartRequest(agentId, env = process.env) {
@@ -1209,7 +1200,7 @@ export function staleEvents({ env = process.env, now = new Date(), olderThanMs =
 /** alive — процесс жив и отметился не дольше трёх тиков назад (пульс — сам файл). */
 export function readDaemon(env = process.env) {
   const file = daemonFile(env);
-  const info = readJson(file, null);
+  const info = readJsonOrDefault(file, null);
   if (!info) return { alive: false };
   const tickMs = Number(info.tickMs) > 0 ? Number(info.tickMs) : DAEMON_TICK_MS;
   // Тик может затянуться (сотни таймеров, медленный диск): меньше 30 с не ждём.
@@ -1240,7 +1231,7 @@ export function stopDaemon(env = process.env, { kill = (pid) => process.kill(pid
 }
 
 export function heartbeat(env = process.env, now = new Date(), extra = {}) {
-  const current = readJson(daemonFile(env), null);
+  const current = readJsonOrDefault(daemonFile(env), null);
   if (!current || current.pid !== process.pid) return false;   // место занял другой
   writeFileAtomic(daemonFile(env), JSON.stringify({ ...current, lastTickAt: now.toISOString(), ...extra }));
   return true;

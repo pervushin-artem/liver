@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 const stamp = () => new Date().toISOString().slice(0, 19);
 
 /**
@@ -30,12 +31,9 @@ export function shimEnv(specEnv, paneEnv = process.env) {
   return env;
 }
 
-/** Жив ли процесс: EPERM — жив, но чужой (номер переиспользован — для нас всё равно «не тот»). */
-const processAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
-
 export function runShim(file, {
   spawnChild = spawn, exit = (code) => process.exit(code), signals = process, paneEnv = process.env,
-  alive = processAlive, every = (fn, ms) => setInterval(fn, ms).unref(),
+  alive = pidAlive, every = (fn, ms) => setInterval(fn, ms).unref(),
 } = {}) {
   const spec = JSON.parse(stripBom(readFileSync(file, "utf8")));
   rmSync(file, { force: true });

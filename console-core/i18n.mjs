@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
-import { writeFileAtomic } from "./fsutil.mjs";
+import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { consoleHome } from "./paths.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +28,6 @@ sandbox.Intl = Intl;
 runInNewContext(readFileSync(I18N_SOURCE, "utf8").replace(/^﻿/, ""), sandbox, { filename: "i18n.js" });
 export const { create: createTranslator, placeholders, FALLBACK } = sandbox.I18n;
 
-const readJson = (path) => JSON.parse(readFileSync(path, "utf8").replace(/^﻿/, ""));
 const LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 
 /** Языки, для которых есть словарь: [{id, name}] — name на самом этом языке. */
@@ -42,8 +41,8 @@ export function availableLanguages(dir = LOCALES_DIR) {
 
 /** Подписи каталогов состояний и действий как ключи словаря (русский — их родной язык). */
 function catalogMessages() {
-  const states = readJson(join(here, "agent-states.json")).states;
-  const actions = readJson(join(here, "panel-actions.json")).actions;
+  const states = readJsonRequired(join(here, "agent-states.json")).states;
+  const actions = readJsonRequired(join(here, "panel-actions.json")).actions;
   const out = {};
   for (const s of states) {
     out[`state.${s.code}.label`] = s.label;
@@ -65,7 +64,7 @@ export function loadMessages(lang, dir = LOCALES_DIR) {
   const messages = lang === "ru" && dir === LOCALES_DIR ? catalogMessages() : {};
   if (existsSync(folder)) {
     for (const file of readdirSync(folder).filter((f) => f.endsWith(".json")).sort()) {
-      for (const [key, value] of Object.entries(readJson(join(folder, file)))) {
+      for (const [key, value] of Object.entries(readJsonRequired(join(folder, file)))) {
         if (key.startsWith("_")) continue;
         if (Object.prototype.hasOwnProperty.call(messages, key)) throw new Error(`${lang}/${file}: key ${key} is defined twice`);
         messages[key] = value;
@@ -89,7 +88,7 @@ export function settingsPath(env = process.env) {
 function readSettings(env) {
   const path = settingsPath(env);
   if (!existsSync(path)) return {};
-  try { return readJson(path) ?? {}; } catch { return {}; }
+  try { return readJsonRequired(path) ?? {}; } catch { return {}; }
 }
 
 /** Язык панели или null, если его ещё не выбирали. */

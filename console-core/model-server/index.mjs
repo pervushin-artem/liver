@@ -16,12 +16,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 
 import { ENGINES, ENGINE_TABLE } from "../engines.mjs";
-import { stripBom, writeFileAtomic } from "../fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
-import { beatFresh, pidAlive } from "../timers.mjs";
+import { beatFresh } from "../timers.mjs";
+import { pidAlive } from "../platform/processes.mjs";
 import { GATEWAY_DEFAULTS } from "../model-gateway/index.mjs";
 import { sha256File } from "../voice-runtime.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -56,10 +57,6 @@ export const modelsRoot = (env = process.env, config = null) => (config?.modelsD
 
 export class ModelServerError extends TextError {
   constructor(kind, params = {}) { super(`models.server.error.${kind}`, params); this.kind = kind; }
-}
-
-function readJson(path, fallback = null) {
-  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
 }
 
 function isInside(root, path) {
@@ -119,7 +116,7 @@ export function deepseekConfig(raw, env = process.env) {
 export function readConfig(env = process.env) {
   const file = configFile(env);
   if (!existsSync(file)) return null;
-  const raw = readJson(file, undefined);
+  const raw = readJsonOrDefault(file, undefined);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { enabled: false, error: "config", deepseek: deepseekConfig(null, env) };
   const name = (v) => (typeof v === "string" && NAME_RE.test(v) && !v.includes("..") ? v : null);
   const config = {
@@ -203,7 +200,7 @@ export function engineLibraryEnv(env, { platform = process.platform, backend = n
 export function readEngineMarker(dir) {
   const marker = join(dir, ENGINE_MARKER);
   if (!existsSync(marker)) throw new ModelServerError("engine_missing", { dir });
-  const info = readJson(marker, null);
+  const info = readJsonOrDefault(marker, null);
   const files = info?.files && typeof info.files === "object" ? Object.entries(info.files) : [];
   if (!info || typeof info.server !== "string" || !BACKENDS.includes(info.backend) || !files.length
     || !files.some(([name]) => name === info.server)
@@ -239,7 +236,7 @@ export async function verifyEngine(dir, { hash = sha256File, record = true } = {
   }
   if (record && hashed) {
     try {
-      const raw = readJson(join(dir, ENGINE_MARKER), null);
+      const raw = readJsonOrDefault(join(dir, ENGINE_MARKER), null);
       if (raw && typeof raw === "object") writeFileAtomic(join(dir, ENGINE_MARKER), `${JSON.stringify({ ...raw, stats }, null, 2)}\n`);
     } catch { /* не записали — в следующий раз сверим хешем снова */ }
   }
@@ -260,7 +257,7 @@ export async function checkModel(config, env = process.env, { hash = sha256File 
   if (!isInside(root, path) || !existsSync(path)) throw new ModelServerError("model_missing", { file: config.model });
   const { size, mtimeMs } = statSync(path);
   if (!config.modelSha256) return { path, size, verified: false };
-  const cached = readJson(modelCheckFile(env), null);
+  const cached = readJsonOrDefault(modelCheckFile(env), null);
   let sha = cached?.path === path && cached.size === size && cached.mtimeMs === mtimeMs ? cached.sha256 : null;
   if (!sha) {
     sha = await hash(path);
@@ -301,7 +298,7 @@ async function checkExternalModel(config, env, { hash }) {
   if (now.state === "changed") throw new ModelServerError("external_changed", externalLabel(config));
   const { size, mtimeMs } = now;
   if (!config.modelSha256) return { path, size, verified: false, external: true };
-  const cached = readJson(modelCheckFile(env), null);
+  const cached = readJsonOrDefault(modelCheckFile(env), null);
   let sha = cached?.path === path && cached.size === size && cached.mtimeMs === mtimeMs ? cached.sha256 : null;
   if (!sha) {
     sha = await hash(path);
@@ -367,7 +364,7 @@ export function engineArgs({ modelPath, port, template, contextSize, parallel, t
 /** Состояние демона из файла; alive — процесс жив и отметился не дольше трёх пульсов назад. */
 export function readModelServer(env = process.env) {
   const file = stateFile(env);
-  const info = readJson(file, null);
+  const info = readJsonOrDefault(file, null);
   if (!info) return { alive: false };
   const beatMs = Number(info.beatMs) > 0 ? Number(info.beatMs) : BEAT_MS;
   return { ...info, alive: beatFresh(file, beatMs) && pidAlive(info.pid) };
@@ -411,7 +408,7 @@ export function withLock(env, fn, { timeoutMs = 10_000 } = {}) {
       break;
     } catch (error) {
       if (!["EEXIST", "EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
-      const holder = readJson(lock, {});
+      const holder = readJsonOrDefault(lock, {});
       let age = 0;
       try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез */ }
       if ((holder.pid && !pidAlive(holder.pid) && age > 200) || age > 30_000) { rmSync(lock, { force: true }); continue; }

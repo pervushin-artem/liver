@@ -16,18 +16,15 @@ import { fileURLToPath } from "node:url";
 
 import { agentStateDir, codexAgentStateDir, consoleHome, codexChannelsRoot, secretaryRoot } from "./paths.mjs";
 import { ENGINES, engineOf, knownEngine } from "./engines.mjs";
-import { writeFileAtomic } from "./fsutil.mjs";
+import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { TextError, translator } from "./i18n.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-function readJson(path) {
-  return JSON.parse(readFileSync(path, "utf8").replace(/^﻿/, ""));
-}
-
 /** Каталог состояний: [{ code, label, countFormat?, tone, consoleColor, hint }]. */
-export const AGENT_STATES = Object.freeze(readJson(join(here, "agent-states.json")).states.map((s) => Object.freeze({ ...s })));
-const ACTION_CATALOG = readJson(join(here, "panel-actions.json"));
+export const AGENT_STATES = Object.freeze(readJsonRequired(join(here, "agent-states.json")).states.map((s) => Object.freeze({ ...s })));
+const ACTION_CATALOG = readJsonRequired(join(here, "panel-actions.json"));
 /** Каталог действий пульта: [{ id, scope, label, consoleKeys }]. */
 export const PANEL_ACTIONS = Object.freeze(ACTION_CATALOG.actions.map((a) => Object.freeze({ ...a })));
 export const NAVIGATION_KEYS = Object.freeze([...ACTION_CATALOG.navigationKeys]);
@@ -55,7 +52,7 @@ export function markSupervisorStarting(env = process.env, { now = Date.now() } =
 }
 function startingAfter(env, now, writtenAt) {
   let at;
-  try { at = Date.parse(readJson(startingPath(env)).at); } catch { return false; }
+  try { at = Date.parse(readJsonRequired(startingPath(env)).at); } catch { return false; }
   if (!Number.isFinite(at) || at > now + 5_000 || now - at > SUPERVISOR_STARTING_MS) return false;
   return !Number.isFinite(writtenAt) || at > writtenAt;
 }
@@ -64,11 +61,6 @@ export function parseAgentKey(key) {
   const match = KEY_RE.exec(String(key ?? ""));
   if (!match || match[2] === "." || match[2] === "..") return null;
   return { kind: match[1], name: match[2] };
-}
-
-function processAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 }
 
 const isoOrNull = (value) => {
@@ -88,12 +80,12 @@ export function summarizeStates(agents) {
  * «снимок не читается», «супервизор не пишет пульс», «процесса нет» — каждый
  * значит своё, и одинаковый ответ на все спрятал бы, что именно сломалось.
  */
-export function readFleetStatus(env = process.env, { now = Date.now(), isAlive = processAlive } = {}) {
+export function readFleetStatus(env = process.env, { now = Date.now(), isAlive = pidAlive } = {}) {
   const path = statusPath(env);
   const base = { running: false, reason: "", supervisor: null, writtenAt: null, sleepEnabled: null, notice: null, agents: [] };
   if (!existsSync(path)) return { ...base, reason: startingAfter(env, now, NaN) ? "starting" : "not-started" };
   let snapshot;
-  try { snapshot = readJson(path); } catch { return { ...base, reason: "unreadable" }; }
+  try { snapshot = readJsonRequired(path); } catch { return { ...base, reason: "unreadable" }; }
   const known = new Set(AGENT_STATES.map((s) => s.code));
   const agents = (Array.isArray(snapshot.agents) ? snapshot.agents : []).filter((a) => parseAgentKey(a?.key)).map((a) => ({
     key: a.key, kind: a.kind, name: String(a.name ?? ""), role: String(a.role ?? ""), model: String(a.model ?? ""),
@@ -165,7 +157,7 @@ export function readCommandResult(env, id) {
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(id))) return null;
   const path = join(resultsDir(env), `${id}.json`);
   if (!existsSync(path)) return null;
-  try { return readJson(path); } catch { return null; }
+  try { return readJsonRequired(path); } catch { return null; }
 }
 
 export async function waitForCommandResult(env, id, { timeoutMs = 2500, stepMs = 100 } = {}) {
@@ -309,7 +301,7 @@ export function findCodexRolloutFile(agentDir, env = process.env) {
   const stateFile = join(agentDir, "state", "state.json");
   if (!existsSync(stateFile)) return null;
   let threadId;
-  try { threadId = readJson(stateFile).threadId; } catch { return null; }
+  try { threadId = readJsonRequired(stateFile).threadId; } catch { return null; }
   return findCodexThreadRollout(threadId, codexSessionRoots(agentDir, env));
 }
 

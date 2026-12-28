@@ -34,6 +34,8 @@ import { canonical, getApproval, isEnrolled, readProjection, writeApproval } fro
 import { TextError, messageOf, translator } from "./i18n.mjs";
 import { moveAgentDir, rewriteRecords } from "./agent-place.mjs";
 import { configPath, stateDirOf } from "./paths.mjs";
+import { readJsonOrDefault } from "./fsutil.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { MAIL_TIMER_ID, adapters, requestStart } from "./timers.mjs";
 import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-status.mjs";
 import { ownerChatOf } from "./agent-mail-copy.mjs";
@@ -59,18 +61,12 @@ export function agentAlive(stateDir, engine = "claude") {
     if (!existsSync(file)) return false;
     let pid;
     try { pid = Number(String(readFileSync(file, "utf8")).trim()); } catch { return false; }
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
+    return pidAlive(pid);
   };
   const caps = engineOf(engine);
   // Режим «сессия на чат»: канал держит роутер чатов, его pid — в status.json роутера.
   const routerStatus = routerStatusPath(stateDir, caps.id);
-  if (caps.perChat && existsSync(routerStatus)) {
-    try {
-      const pid = Number(JSON.parse(readFileSync(routerStatus, "utf8")).pid);
-      if (Number.isInteger(pid) && pid > 0) { process.kill(pid, 0); return true; }
-    } catch (error) { if (error.code === "EPERM") return true; }
-  }
+  if (caps.perChat && existsSync(routerStatus) && pidAlive(Number(readJsonOrDefault(routerStatus, null)?.pid))) return true;
   return alivePid(join(stateDir, ...caps.pidFile.split("/")));
 }
 
@@ -121,7 +117,7 @@ function moveChatLog(dir, from, to) {
 
 /** Задания, которые прежний движок ставил себе сам: они в его формате, новый их не исполнит. */
 function ownSchedules(engine, dir, now) {
-  const read = (file) => { try { return JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
+  const read = (file) => readJsonOrDefault(file, null);
   const mine = (item) => item?.owner !== "panel-timers";
   if (engineOf(engine).harness === "codex") {
     const data = read(join(dir, "state", "schedule.json"));

@@ -34,6 +34,7 @@ import { join } from "node:path";
 
 import { consoleHome } from "./paths.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 
 export const STOP_MARK_LIMITS = { stop: 30 * 24 * 3600_000, move: 2 * 3600_000 };
@@ -47,10 +48,6 @@ function user() {
 }
 
 export const stopMarkFile = (port, { dir = stopMarkDir() } = {}) => join(dir, `liver-panel-${user()}-${Number(port)}.stopped.json`);
-
-function alive(pid) {
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
-}
 
 /** Насколько могут расходиться два взгляда на время запуска одного процесса. */
 export const START_TIME_SLACK_MS = 5000;
@@ -155,7 +152,7 @@ export function writeStopMark(port, reason, { dir, pid = reason === "move" ? pro
  * Действующая метка или null: срок не вышел, процесс переезда жив — тот самый: запущен не
  * позже записанного (с допуском). Позже — номер достался другой программе.
  */
-export function activeStopMark(port, { dir, now = Date.now(), isAlive = alive, startTimeOf = processStartTime } = {}) {
+export function activeStopMark(port, { dir, now = Date.now(), isAlive = pidAlive, startTimeOf = processStartTime } = {}) {
   if (!(Number(port) > 0)) return null;
   let mark;
   try { mark = JSON.parse(readFileSync(stopMarkFile(port, { dir }), "utf8")); } catch { return null; }

@@ -20,12 +20,12 @@
 // папка моделей, указанная на корень диска, не держит панель.
 
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { stripBom } from "./fsutil.mjs";
+import { readJsonOrDefault } from "./fsutil.mjs";
 
 export const SOURCES = Object.freeze(["ollama", "lmstudio"]);
 export const SOURCE_NAMES = Object.freeze({ ollama: "Ollama", lmstudio: "LM Studio" });
@@ -165,10 +165,6 @@ export const notChatModel = (name, info) => /mmproj/i.test(name) || ["mmproj", "
 
 const userHome = ({ env, platform, home }) => home ?? (platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
 
-function readJson(path, fallback = null) {
-  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
-}
-
 /** Папки моделей Ollama: OLLAMA_MODELS — только она (так ищет сам Ollama), иначе своя и службы Linux. */
 export function ollamaRoots({ env = process.env, platform = process.platform, home = null } = {}) {
   const custom = String(env.OLLAMA_MODELS ?? "").trim();
@@ -182,7 +178,7 @@ export function ollamaRoots({ env = process.env, platform = process.platform, ho
 export function lmStudioRoots({ env = process.env, platform = process.platform, home = null } = {}) {
   const user = userHome({ env, platform, home });
   const roots = [];
-  const custom = readJson(join(user, ".lmstudio", "settings.json"), null)?.downloadsFolder;
+  const custom = readJsonOrDefault(join(user, ".lmstudio", "settings.json"), null)?.downloadsFolder;
   if (typeof custom === "string" && isAbsolute(custom)) roots.push(resolve(custom));
   roots.push(join(user, ".lmstudio", "models"), join(user, ".cache", "lm-studio", "models"));
   return [...new Set(roots)];
@@ -254,7 +250,7 @@ export async function findExternalModels({ env = process.env, platform = process
     const manifests = join(root, "manifests");
     const named = new Map(); // блоб → имена (несколько меток на один файл)
     for (const file of (await walk(manifests, { depth: 5, budget, match: () => true })).sort()) {
-      const layer = readJson(file, null)?.layers?.find?.((l) => l?.mediaType === OLLAMA_MODEL_LAYER);
+      const layer = readJsonOrDefault(file, null)?.layers?.find?.((l) => l?.mediaType === OLLAMA_MODEL_LAYER);
       const sha = /^sha256:([0-9a-f]{64})$/.exec(String(layer?.digest ?? ""))?.[1];
       if (!sha) continue;
       const parts = relative(manifests, file).split(sep);

@@ -53,6 +53,36 @@ export function stripBom(text) {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
+// Чтение JSON — четыре смысла, у каждого своё имя: что делать, если файла нет и если он
+// испорчен. Метка порядка байт снимается везде (её пишет PowerShell 5.1). Свой readJson в
+// модуле не заводится (tests/test-code-standard.mjs): выбирается смысл отсюда.
+//   readJsonRequired  — нет файла или испорчен: исключение (каталоги, словари, входные данные);
+//   readJsonOptional  — нет файла: null; не читается или испорчен: исключение;
+//   readJsonOrDefault — нет, не читается или испорчен: fallback (отметки и пульсы, которые
+//                       только читаются). Прочитанное так и переписанное поверх стирает
+//                       испорченный файл молча: для такого — readJsonState;
+//   readJsonState     — файл состояния: испорченный откладывается в сторону, null.
+
+/** JSON, без которого нельзя: нет файла, не читается или испорчен — исключение. */
+export function readJsonRequired(path) {
+  return JSON.parse(stripBom(readFileSync(path, "utf8")));
+}
+
+/** Необязательный JSON: нет файла (ENOENT) — null; не читается или испорчен — исключение. */
+export function readJsonOptional(path) {
+  let text;
+  try { text = readFileSync(path, "utf8"); } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  return JSON.parse(stripBom(text));
+}
+
+/** JSON «если есть»: нет файла, не читается или испорчен — fallback (по умолчанию null). */
+export function readJsonOrDefault(path, fallback = null) {
+  try { return readJsonRequired(path); } catch { return fallback; }
+}
+
 /** Имя, под которое откладывается испорченный файл: <имя>.corrupt-<время UTC без двоеточий>.
  *  Двоеточий нет — на Windows они в имени файла запрещены. */
 export function corruptAsidePath(path, now = new Date()) {

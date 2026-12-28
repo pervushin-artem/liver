@@ -559,33 +559,38 @@ test("адрес метода Bot API (/bot${токен}) собирает то�
 
 // --- 8. помощники — в одном месте ------------------------------------------------------------
 
-// readJson и pidAlive объявляются только в console-core/fsutil.mjs и
-// console-core/platform/processes.mjs (H1, H2 аудита): у 14 копий readJson — четыре разных
-// смысла (с BOM и без, null или исключение). Список копий только сокращается.
+// Чтение JSON и проба «жив ли процесс» — только в console-core/fsutil.mjs и
+// console-core/platform/processes.mjs (H1, H2 аудита). У прежних 14 копий readJson было
+// четыре смысла под одним именем (BOM снимается или нет, null, запасное значение или
+// исключение), теперь у каждого смысла своё имя: readJsonRequired, readJsonOptional,
+// readJsonOrDefault, readJsonState. Три проверки: объявление с именем копии; помощник, чьё
+// тело — сразу JSON.parse(readFileSync(…)) под любым именем; проба сигналом 0 (kill(pid, 0)).
+// Исключения — списками с причиной, только сокращаются; лишняя запись — тоже красное.
 const HELPER_HOMES = { readJson: "console-core/fsutil.mjs", pidAlive: "console-core/platform/processes.mjs" };
 const HELPER_COPIES = [
-  { file: "claude-router/chat-store.mjs", name: "readJson" },
-  { file: "console-core/agent-status.mjs", name: "readJson" },
-  { file: "console-core/chat-transcript.mjs", name: "readJson" },
-  { file: "console-core/guard.mjs", name: "readJson" },
-  { file: "console-core/i18n.mjs", name: "readJson" },
-  { file: "console-core/migrate-codex.mjs", name: "readJson" },
-  { file: "console-core/model-import.mjs", name: "readJson" },
-  { file: "console-core/model-install.mjs", name: "readJson" },
-  { file: "console-core/model-server/daemon.mjs", name: "readJson" },
-  { file: "console-core/model-server/index.mjs", name: "readJson" },
-  { file: "console-core/service/fleet.mjs", name: "readJson" },
-  { file: "console-core/service/service.mjs", name: "readJson" },
-  { file: "console-core/timers.mjs", name: "pidAlive" },
-  { file: "console-core/timers.mjs", name: "readJson" },
-  { file: "console-host/runtime.mjs", name: "pidAlive" },
-  { file: "tests/test-workspace-trust.mjs", name: "readJson" },
-  { file: "web-panel/auto-update.mjs", name: "readJson" },
+  { file: "codex-bridge/telegram-receipt-store.mjs", name: "processIsAlive", why: "хранилище квитанций моста не импортирует ядро (мост копирует к себе старый лаунчер); смысл тот же: мёртв только ESRCH" },
+  { file: "tests/test-workspace-trust.mjs", name: "readJson", why: "тест нарочно разбирает .claude.json без снятия BOM: метка в файле для Claude — тоже провал" },
 ];
+const JSON_READER_COPIES = [
+  { file: "console-core/voice-gpu.mjs", why: "readMark: третий ответ «broken» (испорчена отметка) — не null и не исключение" },
+];
+const LIVENESS_COPIES = [
+  { file: "codex-bridge/telegram-receipt-store.mjs", why: "processIsAlive — см. HELPER_COPIES" },
+  { file: "codex-bridge/voice-transcriber.mjs", why: "замок расшифровки: модуль грузится и без console-core (мост копирует к себе старый лаунчер), ядро — только импортом по месту с запасной копией" },
+  { file: "console-core/model-server/engine.mjs", why: "reapEngine: проба и сверка командной строки в одном try — вышел, значит снимать нечего" },
+  { file: "console-core/service/service.mjs", why: "realProcesses.exists: EPERM здесь — «не наш» (номер выдан заново процессу другого пользователя), а не «жив»" },
+];
+const HELPER_NAMES = ["readJson", "pidAlive", "processAlive", "processIsAlive"];
 export function helperDeclarations(text) {
   const code = codeOnly(text);
-  return [...code.matchAll(/\bfunction\s+(readJson|pidAlive)\b|\b(?:const|let|var)\s+(readJson|pidAlive)\s*=/g)].map((m) => m[1] ?? m[2]);
+  const names = HELPER_NAMES.join("|");
+  return [...code.matchAll(new RegExp(`\\bfunction\\s+(${names})\\b|\\b(?:const|let|var)\\s+(${names})\\s*=`, "g"))].map((m) => m[1] ?? m[2]);
 }
+const JSON_READER_RE = /(?:\bfunction\s*[\w$]*\s*\([^)]*\)\s*\{|=>)\s*\{?\s*(?:if\s*\([^;{}]*?\)\s*return\b[^;]*;\s*)?(?:try\s*\{\s*)?(?:return\s+)?JSON\.parse\(\s*(?:stripBom\(\s*)?readFileSync\(/;
+/** Свой помощник чтения JSON: тело функции начинается с JSON.parse(readFileSync(…)). */
+export const declaresJsonReader = (text) => JSON_READER_RE.test(codeOnly(text, { strings: false }));
+/** Проба живости сигналом 0: kill(pid, 0). */
+export const probesLiveness = (text) => /\bkill\(\s*(?:[^,()]|\([^()]*\))+,\s*0\s*\)/.test(codeOnly(text, { strings: false }));
 
 test("readJson и pidAlive объявлены только в fsutil и platform; копии — списком", () => {
   const found = [];
@@ -595,7 +600,37 @@ test("readJson и pidAlive объявлены только в fsutil и platform
   const listed = HELPER_COPIES.map((e) => `${e.file}: ${e.name}`);
   assert.deepEqual(found.filter((x) => !listed.includes(x)), [], "свой readJson или pidAlive — брать из console-core/fsutil.mjs и console-core/platform/processes.mjs");
   assert.deepEqual(listed.filter((x) => !found.includes(x)), [], "копию убрали — убрать из HELPER_COPIES");
-  assert.deepEqual(helperDeclarations("function readJson(p) {}\nconst pidAlive = (p) => 1;\n// function readJson() {}\nreadJson(x);"), ["readJson", "pidAlive"], "негатив-контроль");
+  assert.deepEqual(helperDeclarations("function readJson(p) {}\nconst pidAlive = (p) => 1;\nconst processAlive = 2;\n// function readJson() {}\nreadJson(x);"), ["readJson", "pidAlive", "processAlive"], "негатив-контроль");
+});
+
+test("помощник чтения JSON под любым именем — только в fsutil; копии — списком", () => {
+  const found = productFiles(isJs).filter((f) => f !== HELPER_HOMES.readJson && declaresJsonReader(source(f)));
+  const listed = JSON_READER_COPIES.map((e) => e.file);
+  assert.deepEqual(found.filter((f) => !listed.includes(f)), [], "свой помощник JSON.parse(readFileSync(…)) — взять readJsonRequired, readJsonOptional, readJsonOrDefault или readJsonState из console-core/fsutil.mjs");
+  assert.deepEqual(listed.filter((f) => !found.includes(f)), [], "копию убрали — убрать из JSON_READER_COPIES");
+  assert.ok(declaresJsonReader(source(HELPER_HOMES.readJson)), "обход не сломан: в fsutil помощник есть");
+  for (const bad of [
+    'const readMark = (f) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return null; } };',
+    'function loadIt(file) {\n  return JSON.parse(stripBom(readFileSync(file, "utf8")));\n}',
+    'function readRaw(p) {\n  if (!existsSync(p)) return null;\n  try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; }\n}',
+    'const m = (root) => JSON.parse(readFileSync(join(root, "m.json"), "utf8"));',
+  ]) assert.ok(declaresJsonReader(bad), bad);
+  for (const good of [
+    'const data = JSON.parse(readFileSync(f, "utf8"));',
+    'function f(p) { const t = readFileSync(p, "utf8"); return JSON.parse(t); }',
+    '// const r = (f) => JSON.parse(readFileSync(f));',
+    'const readMark = (f) => readJsonOrDefault(f, null);',
+  ]) assert.ok(!declaresJsonReader(good), good);
+});
+
+test("проба «жив ли процесс» (kill(pid, 0)) — только pidAlive; копии — списком", () => {
+  const found = productFiles(isJs).filter((f) => f !== HELPER_HOMES.pidAlive && probesLiveness(source(f)));
+  const listed = LIVENESS_COPIES.map((e) => e.file);
+  assert.deepEqual(found.filter((f) => !listed.includes(f)), [], "жив ли процесс — pidAlive из console-core/platform/processes.mjs (EPERM — жив, мёртв только ESRCH)");
+  assert.deepEqual(listed.filter((f) => !found.includes(f)), [], "копию убрали — убрать из LIVENESS_COPIES");
+  assert.ok(probesLiveness(source(HELPER_HOMES.pidAlive)), "обход не сломан: в processes.mjs проба есть");
+  assert.ok(probesLiveness("try { process.kill(pid, 0); return true; } catch {}") && probesLiveness("process.kill(Number(x.pid), 0)"));
+  assert.ok(!probesLiveness('process.kill(pid, "SIGKILL")') && !probesLiveness("// process.kill(pid, 0)") && !probesLiveness("kill(pid, 0.5)"));
 });
 
 // --- 9. пустой catch — только с причиной ---------------------------------------------------

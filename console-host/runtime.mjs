@@ -22,8 +22,7 @@ import { promisify } from "node:util";
 
 import { runtimeDir as panelRuntimeDir } from "../console-core/agent-status.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
-
-const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+import { pidAlive } from "../console-core/platform/processes.mjs";
 
 const run = promisify(execFile);
 export const HOST_DIR = dirname(fileURLToPath(import.meta.url));

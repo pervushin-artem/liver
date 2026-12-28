@@ -8,10 +8,9 @@
 // отсутствовать. Подписка у флота одна, поэтому файл один на всех агентов:
 // %AGENT_CONSOLE_HOME%\usage.json, побеждает самый свежий снимок.
 
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { writeFileAtomic, stripBom } from "./fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
 
@@ -40,8 +39,7 @@ export function usageFromStatusInput(input, agentId = "", now = new Date()) {
 }
 
 function readRaw(path) {
-  if (!existsSync(path)) return null;
-  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return null; }
+  return readJsonOrDefault(path, null);
 }
 
 /** Записывает снимок, если он не старше лежащего. Возвращает true, если записал. */

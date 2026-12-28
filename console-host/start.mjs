@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { runtimeDir as panelRuntimeDir } from "../console-core/agent-status.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { createHolder, STATUS_FILE } from "./holder.mjs";
 import { connectHolder, readHolderStatus } from "./client.mjs";
@@ -69,8 +70,6 @@ export function scrubbedEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(CLAUDE|ANTHROPIC)/i.test(name) && name.toUpperCase() !== "MCP_TIMEOUT"));
 }
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
-
 /**
  * Прежний держатель ещё отвечает — ждём, пока уйдёт, до waitMs. При перезапуске лаунчер
  * агента доживает секунды после остановки (журнал, уборка), а держатель — вместе с ним:
@@ -78,7 +77,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error
  * выключенным (19.12.2026). Настоящий дубль сюда не доходит: живой экземпляр держит замок,
  * и супервизор отказывает раньше (Start-AgentFromRow).
  */
-export async function previousHolderStays(existing, { waitMs = 8000, stepMs = 200, isAlive = alive, connect = connectHolder } = {}) {
+export async function previousHolderStays(existing, { waitMs = 8000, stepMs = 200, isAlive = pidAlive, connect = connectHolder } = {}) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     if (!isAlive(existing.pid)) return false;

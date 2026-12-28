@@ -30,7 +30,7 @@ import { basename, join } from "node:path";
 import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
 import { createStateRecorder } from "../agent-history.mjs";
 import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statusPath, validateCommand } from "../agent-status.mjs";
-import { stripBom, writeFileAtomic } from "../fsutil.mjs";
+import { readJsonOptional, stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError, messageOf, panelTranslator, translator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
 import { createRetryGate } from "../console-retry.mjs";
@@ -94,13 +94,6 @@ export function isAgentProcess(info, agent, stamp) {
   if (!info || !stamp || info.stamp !== stamp) return false;
   if (!(agent.scripts ?? [agent.script]).some((script) => info.commandLine.includes(basename(script)))) return false;
   return /[^\x21-\x7e]/.test(agent.arg) || info.commandLine.endsWith(` ${agent.arg}`);
-}
-
-function readJson(file) {
-  try { return JSON.parse(stripBom(readFileSync(file, "utf8"))); } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
 }
 
 /** Настоящие процессы; в проверках подменяются. */
@@ -194,7 +187,7 @@ export function createService({
   const stopMarker = (agent) => join(agent.stateDir, "operator-stop.json");
   // Не прочитался — исключение: пустой список молча оставил бы всех агентов лежать.
   function readDecisions() {
-    const saved = readJson(wantedFile) ?? {};
+    const saved = readJsonOptional(wantedFile) ?? {};
     return { wanted: new Set(saved.wanted ?? []), sleeping: new Set(saved.sleeping ?? []), sleepEnabled: saved.sleepEnabled !== false };
   }
   function writeDecisions({ wanted, sleeping, sleepEnabled }) {
@@ -227,7 +220,7 @@ export function createService({
   /** Номер живого процесса агента или 0. Жив, но не опознан — исключение. */
   function pidOf(agent) {
     let saved = null;
-    try { saved = readJson(processFile(agent)); } catch { /* испорчена — процесс неизвестен, сигналов не шлём */ }
+    try { saved = readJsonOptional(processFile(agent)); } catch { /* испорчена — процесс неизвестен, сигналов не шлём */ }
     if (Number.isSafeInteger(saved?.pid) && saved.pid > 1) {
       const info = processes.identity(saved.pid);
       // Порядок важен: процесс мог завершиться между опознанием и этой проверкой.

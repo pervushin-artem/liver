@@ -9,7 +9,7 @@
 
 import { join } from "node:path";
 
-import { readJson } from "./chat-store.mjs";
+import { readJsonOrDefault } from "../console-core/fsutil.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
 export const PROFILES = ["full", "restricted"];
@@ -20,7 +20,7 @@ export function profilesFile(consoleHome, agentId) {
 
 /** { ключ: профиль } из chats.json; неизвестные ключи и значения отбрасываются. */
 export function readProfiles(consoleHome, agentId) {
-  const raw = readJson(profilesFile(consoleHome, agentId), null);
+  const raw = readJsonOrDefault(profilesFile(consoleHome, agentId), null);
   const out = {};
   const chats = raw?.chats && typeof raw.chats === "object" ? raw.chats : {};
   for (const [key, v] of Object.entries(chats)) {

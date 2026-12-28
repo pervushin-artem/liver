@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { download, sha256File } from "./download.mjs";
 import { detectHardware } from "./hardware.mjs";
+import { readJsonRequired } from "./fsutil.mjs";
 import { runtimeDir } from "./paths.mjs";
 import {
   CUDA_CHOICE, GPU_FAILED, GPU_MARKER, LAST_RUN, chooseGpuDevice, clearGpuFailed, cudaWanted, gpuFailure, gpuKey, gpuStatus,
@@ -41,7 +42,7 @@ export const SEED_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "run
 const SPARE_BYTES = 200 * 1024 * 1024; // запас на диске сверх скачиваемого
 
 export function readParts(file = PARTS_FILE) {
-  return JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  return readJsonRequired(file);
 }
 
 /**

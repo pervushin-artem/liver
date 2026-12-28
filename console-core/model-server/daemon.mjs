@@ -31,15 +31,15 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { costOf, deepseekKeyPath, isPlausibleDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog } from "../deepseek.mjs";
-import { stripBom, writeFileAtomic } from "../fsutil.mjs";
+import { readJsonOrDefault, stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { detectHardware, effectiveRam, listedDevice, pickDevice } from "../hardware.mjs";
 import { isValidId } from "../ids.mjs";
 import { RESPONSES_PATH, createModelGateway, gatewayKeyDigest, newGatewayKey } from "../model-gateway/index.mjs";
 import { cloudErrorKind } from "../model-gateway/chat-completions.mjs";
 import { translator } from "../i18n.mjs";
-import { processIdentity } from "../platform/processes.mjs";
+import { pidAlive, processIdentity } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
-import { pidAlive, touchBeat } from "../timers.mjs";
+import { touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
   BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, cudaFallbackFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
@@ -73,7 +73,6 @@ export const CUDA_FALLBACK_KEEP_MS = 7 * 24 * 3600_000; // старше — не
 const OPTIONAL_KEY_FIELDS = new Set(["modelPath", "modelSize", "modelMtimeMs"]);
 export const engineConfigKey = (c) => createHash("sha256").update(JSON.stringify(ENGINE_FIELDS.filter((f) => !OPTIONAL_KEY_FIELDS.has(f) || c?.[f] != null).map((f) => c?.[f] ?? null))).digest("hex").slice(0, 16);
 
-const readJson = (path, fallback) => { try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; } };
 const digest = (value) => createHash("sha256").update(String(value)).digest();
 
 function createLog(env) {
@@ -185,7 +184,7 @@ export async function probeGateway(gateway, agentId, { lang = "en", timeoutMs = 
 
 /** Снять движок, оставшийся от прошлого демона (того сняли жёстко, а сторожа — отдельно). */
 function reapLeftovers(env, log) {
-  const left = readJson(engineFile(env), null);
+  const left = readJsonOrDefault(engineFile(env), null);
   if (!left) return;
   for (const [role, pid] of [["guard", left.guard], ["engine", left.engine]]) {
     if (!Number.isInteger(pid) || !pidAlive(pid)) continue;
@@ -214,7 +213,7 @@ export async function runDaemon({
 } = {}) {
   securePrivateRoots(env);
   mkdirSync(modelServerDir(env), { recursive: true });
-  const previous = readJson(stateFile(env), null);
+  const previous = readJsonOrDefault(stateFile(env), null);
   if (!claimModelServer(env)) return { already: true };
   const log = createLog(env);
   let config = readConfig(env);
@@ -240,7 +239,7 @@ export async function runDaemon({
   // Отпечатки ключей агентов: id → { sha256, engine } (прежний вид — строка, это local).
   let agentDigests = {};
   const loadAgents = () => {
-    const raw = readJson(agentsFile(env), {})?.agents ?? {};
+    const raw = readJsonOrDefault(agentsFile(env), {})?.agents ?? {};
     agentDigests = Object.fromEntries(Object.entries(raw)
       .map(([id, v]) => [id, typeof v === "string" ? { sha256: v, engine: "local" } : { sha256: String(v?.sha256 ?? ""), engine: String(v?.engine ?? "local") }])
       .filter(([id, v]) => isValidId(id) && /^[0-9a-f]{64}$/.test(v.sha256) && GATEWAY_ENGINES.includes(v.engine)));
@@ -284,7 +283,7 @@ export async function runDaemon({
   let cudaCrashes = []; // когда CUDA падала после «готов» (мс)
   // Прошлый откат (cuda-fallback.json): та же настройка, недавно и CUDA зависла — срок загрузки короче.
   const fallbackNote = () => {
-    const note = readJson(cudaFallbackFile(env), null);
+    const note = readJsonOrDefault(cudaFallbackFile(env), null);
     if (!note || typeof note !== "object") return null;
     const fresh = Date.now() - Date.parse(note.at) < CUDA_FALLBACK_KEEP_MS;
     if (note.config !== engineConfigKey(config) || !fresh) { rmSync(cudaFallbackFile(env), { force: true }); return null; }
@@ -539,7 +538,7 @@ export async function runDaemon({
     onPids: (pids) => {
       // Сбой записи (антивирус, диск полон) не должен ронять демона вместе с моделью.
       try {
-        const current = readJson(engineFile(env), {});
+        const current = readJsonOrDefault(engineFile(env), {});
         writeFileAtomic(engineFile(env), JSON.stringify({ ...current, ...pids }));
       } catch (error) { log({ event: "write_failed", file: "engine", code: error?.code ?? "" }); }
     },
@@ -709,7 +708,7 @@ export async function runDaemon({
 
   // --- пульс и выход -----------------------------------------------------------------------
   const writeState = () => {
-    const current = readJson(stateFile(env), null);
+    const current = readJsonOrDefault(stateFile(env), null);
     if (!current || current.pid !== process.pid) return false;   // место занял другой
     try { writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt, beatMs: BEAT_MS, ...(pipeName ? { controlPipe: pipeName } : { controlPort }), gatewayPort, deepseekPort: cloudPort, status: status() })); }
     catch (error) { log({ event: "write_failed", file: "state", code: error?.code ?? "" }); touchBeat(stateFile(env)); }
@@ -739,7 +738,7 @@ export async function runDaemon({
       await closeCloud();
       saveSpend();
       await new Promise((r) => { control.close(() => r()); control.closeAllConnections?.(); });
-      const current = readJson(stateFile(env), null);
+      const current = readJsonOrDefault(stateFile(env), null);
       if (current?.pid === process.pid) { rmSync(stateFile(env), { force: true }); rmSync(tokenFile(env), { force: true }); }
       rmSync(engineFile(env), { force: true });
       if (onExitHook) process.off("exit", exitHook);

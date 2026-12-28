@@ -20,6 +20,8 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readJsonRequired } from "./fsutil.mjs";
+
 import { ENGINES, ENGINE_TABLE, dirEngineOf, engineIdOf } from "./engines.mjs";
 import { idIssue } from "./id-rules.mjs";
 
@@ -144,7 +146,7 @@ function readJsonOnce(path) {
   const stamp = `${mtimeMs}:${size}:${ino}`;
   const known = parsed.get(path);
   if (known?.stamp === stamp) return known.value;
-  const value = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+  const value = readJsonRequired(path);
   parsed.set(path, { stamp, value });
   return value;
 }

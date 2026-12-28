@@ -34,12 +34,12 @@
 
 import { spawn, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { abortError, download, sha256File } from "./download.mjs";
-import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonOrDefault, readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { cudaVariant, detectHardware, findProgram, GiB, memoryBudget, parseListDevices, pickBackend } from "./hardware.mjs";
 import { TextError } from "./i18n.mjs";
 import {
@@ -66,7 +66,7 @@ export const noAccelerationError = (reason) => new InstallError("no_acceleration
   ACCELERATION_REASONS.includes(reason) ? `models.install.error.no_acceleration_${reason}` : "models.install.error.no_acceleration");
 
 export function readCatalog(file = CATALOG_FILE) {
-  return JSON.parse(stripBom(readFileSync(file, "utf8")));
+  return readJsonRequired(file);
 }
 
 const gb = (bytes) => Math.round((bytes / 1e9) * 10) / 10;
@@ -125,10 +125,6 @@ function isInside(root, path) {
   return Boolean(rel) && !rel.startsWith("..") && !rel.split(sep).includes("..") && !isAbsolute(rel);
 }
 
-function readJson(path, fallback = null) {
-  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
-}
-
 /** Установленные движки (папки с целой отметкой) и состояние каждой модели каталога. Не бросает. */
 export function localModelsStatus({ env = process.env, catalog = readCatalog() } = {}) {
   const root = enginesRoot(env);
@@ -142,7 +138,7 @@ export function localModelsStatus({ env = process.env, catalog = readCatalog() }
       } catch { engines.push({ dir: entry.name, broken: true }); }
     }
   } catch { /* папки ещё нет */ }
-  const config = readJson(configFile(env), null);
+  const config = readJsonOrDefault(configFile(env), null);
   const dir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
   const models = catalog.models.map((model) => {
     const path = join(dir, model.file);
@@ -432,7 +428,7 @@ function modelRemaining(path, size) {
  */
 export function installNeeds({ env = process.env, catalog = readCatalog(), rec = null, freeBytes = defaultFreeBytes } = {}) {
   const root = enginesRoot(env);
-  const config = readJson(configFile(env), null);
+  const config = readJsonOrDefault(configFile(env), null);
   const modelsDir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
   let free = null;
   try { free = freeBytes(nearestExisting(modelsDir)); } catch { free = null; }
@@ -455,7 +451,7 @@ export function installNeeds({ env = process.env, catalog = readCatalog(), rec =
  */
 export async function disableModelServer({ env = process.env, server = defaultServer } = {}) {
   const file = configFile(env);
-  const config = readJson(file, null);
+  const config = readJsonOrDefault(file, null);
   const was = config?.enabled === true;
   if (was) writeFileAtomic(file, `${JSON.stringify({ ...config, enabled: false }, null, 2)}\n`);
   // DeepSeek живёт в том же демоне: при нём демон только выгружает движок (reload), а не уходит.
@@ -494,7 +490,7 @@ function checkSpace(needs, freeBytes) {
  */
 export function writeServerConfig(env, { engine, model, enable, acceleration = null }) {
   const file = configFile(env);
-  const raw = readJson(file, null);
+  const raw = readJsonOrDefault(file, null);
   const current = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   if (!enable && current.enabled === true) return false;
   const next = {
@@ -556,7 +552,7 @@ export async function installLocalModel({
 
   const progress = (p) => { try { onProgress(p); } catch { /* показ хода не мешает установке */ } };
   const root = enginesRoot(env);
-  const config = readJson(configFile(env), null);
+  const config = readJsonOrDefault(configFile(env), null);
   const modelsDir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);
   const modelPath = join(modelsDir, model.file);
   cleanPartialEngines({ env });
@@ -727,7 +723,7 @@ export async function useExternalModel({
   // считаем, только если размер как у модели каталога, иначе это своя модель и считать нечего
   // (подмену своей модели сверка перед запуском узнаёт по размеру и времени).
   const path = resolve(found.path);
-  const before = readJson(configFile(env), null);
+  const before = readJsonOrDefault(configFile(env), null);
   const kept = before?.modelPath === path && before.modelSize === st.size && before.modelMtimeMs === st.mtimeMs
     && /^[0-9a-f]{64}$/.test(String(before.modelSha256 ?? "")) ? before.modelSha256 : null;
   let sha = /^[0-9a-f]{64}$/.test(String(found.sha256 ?? "")) ? found.sha256 : kept;
@@ -774,7 +770,7 @@ export async function useExternalModel({
     if (sha) {
       try { await checkModel({ ...fields, modelSha256: sha }, env, { hash: async () => sha }); } catch { /* сверит при запуске */ }
     }
-    const config = readJson(configFile(env), null);
+    const config = readJsonOrDefault(configFile(env), null);
     const current = config && typeof config === "object" && !Array.isArray(config) ? config : {};
     // Без enable включённую настройку не трогаем: работающая модель молча не подменяется.
     if (!enable && current.enabled === true) return { external: true, source: found.source, name: label.name, catalogId: model?.id ?? null, configWritten: false };
@@ -808,14 +804,14 @@ export async function useExternalModel({
  * на ней (выключенной): «Включить» её поднимет.
  */
 async function forgetExternalModel({ env, catalog, server }) {
-  const config = readJson(configFile(env), null);
+  const config = readJsonOrDefault(configFile(env), null);
   if (!config?.modelPath) return;
   if (config.enabled === true) await disableModelServer({ env, server });
-  const fresh = readJson(configFile(env), null) ?? config;
+  const fresh = readJsonOrDefault(configFile(env), null) ?? config;
   const next = { ...fresh, enabled: false };
   for (const field of [...EXTERNAL_FIELDS, "model", "modelId", "modelSha256", "template", "contextSize"]) delete next[field];
   writeFileAtomic(configFile(env), `${JSON.stringify(next, null, 2)}\n`);
-  if (readJson(modelCheckFile(env), null)?.path === resolve(config.modelPath)) rmSync(modelCheckFile(env), { force: true });
+  if (readJsonOrDefault(modelCheckFile(env), null)?.path === resolve(config.modelPath)) rmSync(modelCheckFile(env), { force: true });
   const installed = localModelsStatus({ env, catalog }).models.find((m) => m.state === "installed");
   const model = installed ? catalog.models.find((m) => m.id === installed.id) : null;
   const engine = typeof next.fallbackEngine === "string" && next.fallbackEngine ? next.fallbackEngine : next.engine;
@@ -882,7 +878,7 @@ function removeStaleCuda(root, catalog, keep = null) {
  */
 export function accelerationView({ env = process.env, catalog = readCatalog(), rec = null } = {}) {
   const root = enginesRoot(env);
-  const config = readJson(configFile(env), null);
+  const config = readJsonOrDefault(configFile(env), null);
   const inUse = accelerationOf(config, root);
   const installed = inUse?.marker ?? markerOr(join(root, cudaDirName(catalog))) ?? cudaDirs(root).map((n) => markerOr(join(root, n))).find(Boolean) ?? null;
   const active = Boolean(inUse);
@@ -925,7 +921,7 @@ export async function installAcceleration({
   if (!rec.acceleration) throw noAccelerationError(rec.accelerationReason);
   const root = enginesRoot(env);
   const cudaDir = cudaDirName(catalog);
-  const config = readJson(configFile(env), null);
+  const config = readJsonOrDefault(configFile(env), null);
   const inUse = accelerationOf(config, root);
   const base = inUse ? inUse.base : config?.engine;
   if (typeof base !== "string" || markerOr(join(root, base))?.backend !== "vulkan") throw new InstallError("acceleration_needs_gpu");
@@ -942,7 +938,7 @@ export async function installAcceleration({
       platform, fetchImpl, signal, progress, probe, retries, retryDelayMs,
     });
     progress({ step: "config", done: 0, total: 1 });
-    const fresh = readJson(configFile(env), null) ?? config;
+    const fresh = readJsonOrDefault(configFile(env), null) ?? config;
     const next = { ...fresh, engine: cudaDir, fallbackEngine: base };
     if (fresh.engine !== cudaDir) delete next.device; // устройство Vulkan для CUDA не годится
     writeFileAtomic(configFile(env), `${JSON.stringify(next, null, 2)}\n`);
@@ -966,7 +962,7 @@ export async function installAcceleration({
 async function removeAcceleration({ env, catalog, server }) {
   const root = enginesRoot(env);
   const file = configFile(env);
-  const config = readJson(file, null);
+  const config = readJsonOrDefault(file, null);
   const inUse = accelerationOf(config, root);
   if (config && typeof config === "object" && (inUse || "fallbackEngine" in config)) {
     const next = { ...config };
@@ -1001,7 +997,7 @@ async function removeAcceleration({ env, catalog, server }) {
  * Ollama или LM Studio (её файл остаётся на месте).
  */
 export async function removeLocalModel({ env = process.env, catalog = readCatalog(), what, model: modelId = null, server = defaultServer } = {}) {
-  const config = readJson(configFile(env), null);
+  const config = readJsonOrDefault(configFile(env), null);
   const disable = () => disableModelServer({ env, server });
   if (what === "engine") {
     await disable();
@@ -1025,7 +1021,7 @@ export async function removeLocalModel({ env = process.env, catalog = readCatalo
     // Папка моделей, заданная руками, может оказаться папкой LM Studio: внешний файл не стирается.
     if (!(typeof config?.modelPath === "string" && resolve(config.modelPath) === resolve(path))) rmSync(path, { force: true });
     rmSync(`${path}.part`, { force: true });
-    if (readJson(modelCheckFile(env), null)?.path === path) rmSync(modelCheckFile(env), { force: true });
+    if (readJsonOrDefault(modelCheckFile(env), null)?.path === path) rmSync(modelCheckFile(env), { force: true });
     return localModelsStatus({ env, catalog });
   }
   throw new InstallError("bad_request");

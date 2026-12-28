@@ -55,11 +55,12 @@ import { join } from "node:path";
 import { computerStatusCommand, timerCommand } from "./agent-session.mjs";
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
-import { isLockContention, writeFileAtomic } from "./fsutil.mjs";
+import { isLockContention, readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { FALLBACK, readLanguage, translator } from "./i18n.mjs";
 import { projectClosed } from "./isolation.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
-import { MAIL_TIMER_ID, adapters, pidAlive, requestStart, resolveAgent } from "./timers.mjs";
+import { MAIL_TIMER_ID, adapters, requestStart, resolveAgent } from "./timers.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 import { BEAT_MS, LEASE_IDLE_MS, beatFile, leaseDir, leaseFile, leaseStale, readLeaseFile, staleReason, stopMarkFile } from "./computer-lease-file.mjs";
 
 export { LEASE_IDLE_MS, leaseDir, leaseFile, leaseStale, readLeaseFile, staleReason, stopMarked } from "./computer-lease-file.mjs";
@@ -83,7 +84,7 @@ function textsFor(env) {
   return translator(lang || FALLBACK);
 }
 
-const readLock = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+const readLock = (path) => readJsonOrDefault(path, null);
 
 /**
  * Замок аренды: файл lease.lock с { pid, token } (O_EXCL). Снимает его только взявший — по своему

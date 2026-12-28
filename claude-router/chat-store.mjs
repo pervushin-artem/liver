@@ -12,14 +12,10 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { writeFileAtomic, stripBom } from "../console-core/fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
 const OWNED_KEEP = 2000;
-
-export function readJson(path, fallback = null) {
-  try { return JSON.parse(stripBom(readFileSync(path, "utf8"))); } catch { return fallback; }
-}
 
 export function writeJson(path, value) {
   writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -94,7 +90,7 @@ export function createChatStore({ stateDir, consoleHome, agentId }) {
     const p = paths(key);
     if (!existsSync(p.queue)) return [];
     return readdirSync(p.queue).filter((n) => QUEUE_NAME.test(n)).sort()
-      .map((n) => ({ ...readJson(join(p.queue, n), {}), file: join(p.queue, n) }))
+      .map((n) => ({ ...readJsonOrDefault(join(p.queue, n), {}), file: join(p.queue, n) }))
       .filter((item) => item.updateId !== undefined);
   }
 
@@ -113,7 +109,7 @@ export function createChatStore({ stateDir, consoleHome, agentId }) {
   function listAside() {
     if (!existsSync(unsavedDir)) return [];
     return readdirSync(unsavedDir).filter((n) => QUEUE_NAME.test(n)).sort()
-      .map((n) => ({ ...readJson(join(unsavedDir, n), {}), file: join(unsavedDir, n) }))
+      .map((n) => ({ ...readJsonOrDefault(join(unsavedDir, n), {}), file: join(unsavedDir, n) }))
       .filter((x) => isChatKey(x.key) && x.item);
   }
 
@@ -136,7 +132,7 @@ export function createChatStore({ stateDir, consoleHome, agentId }) {
     rmSync(paths(key).session, { force: true });
   }
 
-  const readState = (key) => readJson(paths(key).state, {}) ?? {};
+  const readState = (key) => readJsonOrDefault(paths(key).state, {}) ?? {};
   function patchState(key, patch) {
     ensure(key);
     const next = { ...readState(key), ...patch, updatedAt: new Date().toISOString() };
@@ -144,13 +140,13 @@ export function createChatStore({ stateDir, consoleHome, agentId }) {
     return next;
   }
 
-  const readChat = (key) => readJson(paths(key).chat, null);
+  const readChat = (key) => readJsonOrDefault(paths(key).chat, null);
 
   // --- «свои» номера ---------------------------------------------------------------
   // Инструменты принимают message_id и file_id только из этого списка: номер чужого
   // чата модель могла бы прочитать в тексте или угадать, и правка/реакция ушла бы мимо.
   function owned(key) {
-    const data = readJson(paths(key).owned, null);
+    const data = readJsonOrDefault(paths(key).owned, null);
     return { messages: Array.isArray(data?.messages) ? data.messages.map(String) : [], files: Array.isArray(data?.files) ? data.files : [] };
   }
 
@@ -169,7 +165,7 @@ export function createChatStore({ stateDir, consoleHome, agentId }) {
     const out = [];
     for (const n of readdirSync(p.control).filter((x) => x.endsWith(".json")).sort()) {
       const path = join(p.control, n);
-      const cmd = readJson(path, null);
+      const cmd = readJsonOrDefault(path, null);
       rmSync(path, { force: true });
       if (cmd && typeof cmd.action === "string") out.push(cmd);
     }
