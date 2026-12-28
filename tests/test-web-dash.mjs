@@ -825,7 +825,8 @@ test("консоль в окне: размер — не ниже 40 строк, 
 
   const term = read("web-panel/public/terminals.js");
   assert.doesNotMatch(term, /fit\.fit\(\)/, "экран в окне не подгоняется под ящик сам: он размера консоли");
-  assert.match(term, /if \(message\.type === "snapshot"\) \{\s*term\.reset\(\);\s*fitToConsole\(message\);/, "снимок — в экран его размера");
+  assert.match(term, /if \(message\.type === "snapshot"\) \{\s*term\.reset\(\);\s*useWidths\(message\.unicode\);\s*fitToConsole\(message\);/, "снимок — в экран его размера и с шириной знаков его консоли, до записи");
+  assert.match(term, /allowProposedApi: true/, "term.unicode — предлагаемый API xterm.js");
   assert.match(term, /message\.type === "size"\) \{\s*fitToConsole\(message\);/, "размер, заданный другим окном");
   assert.match(term, /consoleSizeRequest\(\{ proposed, last: lastSize, visible: isOpen\(\) && !body\.hidden, pageHidden: document\.hidden, dragging \}\)/);
   assert.match(term, /dragging = true;/);

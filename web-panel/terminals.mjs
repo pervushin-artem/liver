@@ -40,7 +40,7 @@ export function listHolders(env, { isAlive = alive } = {}) {
 /**
  * connect(status) — подключение к держателю (в тестах подменяется).
  * Возвращает {list, stream(id, res, onEnd), input(id, data), resize(id, cols, rows), close}.
- * Поток: info, snapshot (экран и его размер), out, size (размер сменился — задало любое окно), exit, ping.
+ * Поток: info, snapshot (экран, его размер и таблица ширин знаков), out, size (размер сменился — задало любое окно), exit, ping.
  */
 export function createTerminals({ env = process.env, connect = connectHolder, isAlive = alive, heartbeatMs = HEARTBEAT_MS } = {}) {
   const writers = new Map();   // id → Promise<client>: одно подключение на консоль для ввода и размера
@@ -93,7 +93,8 @@ export function createTerminals({ env = process.env, connect = connectHolder, is
         client.close();
         if (!res.writableEnded) res.end();
       };
-      client.on("snapshot", (m) => line({ type: "snapshot", data: m.data, cols: m.cols, rows: m.rows, title: m.title }))
+      // unicode — таблица ширин знаков держателя (console-core/console-width.mjs): окно считает по ней.
+      client.on("snapshot", (m) => line({ type: "snapshot", data: m.data, cols: m.cols, rows: m.rows, title: m.title, unicode: m.unicode }))
         .on("out", (m) => line({ type: "out", data: m.data }))
         .on("size", (m) => line({ type: "size", cols: m.cols, rows: m.rows }))
         .on("exit", (m) => { line({ type: "exit", code: m.code }); end(); })

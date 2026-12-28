@@ -15,6 +15,8 @@ import { createHolder, STATUS_FILE } from "../console-host/holder.mjs";
 import { CONSOLE_MIN_ROWS, consoleSize, lineReader, newNonce, send, sign } from "../console-host/protocol.mjs";
 import { loadRuntime, pruneRuntimes, runtimeDir, runtimeName, runtimeReady } from "../console-host/runtime.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { conptyUnicode } from "../console-core/console-width.mjs";
+import { runInNewContext } from "node:vm";
 
 function fakeRuntime() {
   const spawned = [];
@@ -34,7 +36,10 @@ function fakeRuntime() {
   };
   // Как настоящий @xterm/headless: вывод разбирается позже, колбэк write — когда разобран.
   class Terminal {
-    constructor({ cols, rows }) { this.cols = cols; this.rows = rows; this.text = ""; }
+    constructor({ cols, rows }) {
+      this.cols = cols; this.rows = rows; this.text = "";
+      this.unicode = { versions: ["6"], activeVersion: "6", register(provider) { this.versions.push(provider.version); } };
+    }
     loadAddon(addon) { addon.term = this; }
     write(data, done) { setTimeout(() => { this.text += data; done?.(); }, Terminal.parseMs); }
     resize(c, r) { this.cols = c; this.rows = r; }
@@ -165,6 +170,119 @@ test("опыт: в консоли ниже нижней части Claude Code �
   assert.deepEqual(dock.sizes, [[80, 52], [80, 40]], "консоль и так 80x40: «Пониже» и «Половина» её не трогают");
   assert.equal(dock.copies, 1);
   assert.equal(dock.rows, 40);
+});
+
+// Ширина знаков как у ConPTY (console-core/console-width.mjs). Правило окна — то же, что у
+// держателя: страница получает таблицу со снимком и считает по AgentDash.consoleUnicode.
+function pageDash() {
+  const sandbox = {};
+  sandbox.globalThis = sandbox;
+  sandbox.Intl = Intl;
+  runInNewContext(readFileSync(new URL("../web-panel/public/dash.js", import.meta.url), "utf8"), sandbox, { filename: "dash.js" });
+  return sandbox.AgentDash;
+}
+const cells = (provider, text) => [...text].reduce((sum, ch) => sum + provider.wcwidth(ch.codePointAt(0)), 0);
+
+test("ширина знаков как у ConPTY: эмодзи — 2 клетки, знаки нулевой ширины — по клетке, склейки нет; окно считает так же", () => {
+  const { table, provider } = conptyUnicode();
+  assert.match(table.version, /^liver-conpty-[0-9a-f]{12}$/);
+  let last = 0x9f;
+  for (const [from, to] of table.wide) {
+    assert.ok(Number.isInteger(from) && Number.isInteger(to) && from > last && to >= from && to <= 0x10ffff, `диапазоны по возрастанию, без перекрытий: ${from}-${to}`);
+    last = to;
+  }
+  // Замер с настоящей ConPTY (console-host/measure-widths.mjs).
+  for (const [text, width] of [["a", 1], ["я", 1], ["中", 2], ["🔥", 2], ["✅", 2], ["👍", 2], ["❤", 1], ["❤️", 2], ["👍🏽", 4], ["🇷🇺", 4], ["👨‍👩‍👧", 8], ["1️⃣", 3], ["е\u0301", 2], ["⎿", 1], ["❯", 1], ["✻", 1], ["─", 1], ["…", 1]]) {
+    assert.equal(cells(provider, text), width, `${text}: ${width}`);
+  }
+  for (const cp of [0x41, 0x301, 0x200d, 0xfe0f, 0x1f525, 0x4e2d]) assert.equal(provider.charProperties(cp, 0b110) & 1, 0, "знак ни с чем не склеивается");
+  assert.equal(provider.charProperties(0x1f525, 0) >> 1 & 3, 2);
+  // Окно: та же таблица со снимка — тот же ответ на весь Юникод.
+  const page = pageDash().consoleUnicode(JSON.parse(JSON.stringify(table)));
+  assert.equal(page.version, table.version);
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    if (page.wcwidth(cp) !== provider.wcwidth(cp) || page.charProperties(cp, 0) !== provider.charProperties(cp, 0)) assert.fail(`U+${cp.toString(16)}: окно и держатель считают по-разному`);
+  }
+  // Без таблицы (tmux, держатель прежней версии) и с чужим именем набора — обычная ширина xterm.js.
+  const dash = pageDash();
+  for (const bad of [undefined, null, {}, { version: table.version }, { version: "6", wide: [] }, { version: "11", wide: table.wide }]) assert.equal(dash.consoleUnicode(bad), null, JSON.stringify(bad));
+});
+
+test("держатель считает ширину по таблице ConPTY и отдаёт её окну со снимком", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const fake = fakeRuntime();
+  let screen = null;
+  class Watched extends fake.runtime.headless.Terminal { constructor(o) { super(o); screen = this; } }
+  fake.runtime.headless.Terminal = Watched;
+  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime });
+  try {
+    await holder.ready;
+    const { table } = conptyUnicode();
+    assert.equal(screen.unicode.activeVersion, table.version);
+    assert.ok(screen.unicode.versions.includes(table.version));
+    const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    const snap = await new Promise((r) => { client.on("snapshot", r); client.subscribe(); });
+    assert.deepEqual(snap.unicode, table);
+    client.close();
+  } finally { holder.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Опыт на записи настоящего вывода ConPTY: Claude Code 2.1.358 в консоли 60x40, ответ с эмодзи,
+// во время хода — сообщение в очереди с эмодзи (tests/fixtures/conpty-claude-queued.json).
+// Вывод идёт через держателя (невидимый терминал) в окно (снимок и поток) — как в работе.
+// На экране слова ответа w0…w399 идут подряд, каждое один раз. Если терминал считает ширину
+// эмодзи иначе, чем ConPTY (Юникод 6 xterm.js — 1 клетка), строки съезжают, и на экране
+// остаются куски прежних кадров: слова рвутся и повторяются.
+async function replayConpty({ widths }) {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/conpty-claude-queued.json", import.meta.url), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const fake = fakeRuntime();
+  const runtime = { pty: fake.runtime.pty, headless: headless.headless, serialize: headless.serialize };
+  const holder = createHolder({ agentId: "w", statusDir: dir, spec, runtime, cols: fixture.cols, rows: fixture.rows });
+  await holder.ready;
+  const child = fake.spawned[0];
+  const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+  const page = new headless.headless.Terminal({ cols: fixture.cols, rows: fixture.rows, scrollback: 5000, allowProposedApi: true });
+  try {
+    let half = Math.floor(fixture.data.length / 2);
+    while (/[\udc00-\udfff]/.test(fixture.data[half])) half++;   // не посреди суррогатной пары
+    child.emit(fixture.data.slice(0, half));
+    // Окно открылось посреди хода: снимок, затем поток — как terminals.js.
+    const snap = await new Promise((r) => { client.on("snapshot", r); client.subscribe(); });
+    const provider = widths ? pageDash().consoleUnicode(snap.unicode) : null;
+    if (provider) { page.unicode.register(provider); page.unicode.activeVersion = provider.version; }
+    const written = [new Promise((r) => page.write(snap.data, r))];
+    client.on("out", (m) => written.push(new Promise((r) => page.write(Buffer.from(m.data, "base64").toString("utf8"), r))));
+    child.emit(fixture.data.slice(half));
+    await tick(300);
+    await Promise.all(written);
+    const b = page.buffer.active;
+    const lines = Array.from({ length: page.rows }, (_, i) => b.getLine(b.viewportY + i).translateToString(true));
+    const words = lines.join("\n").match(/\bw\d+/g).map((w) => Number(w.slice(1)));
+    return { lines, words, message: lines.join("\n").split("INCOMINGTG").length - 1 };
+  } finally { client.close(); holder.close(); page.dispose(); rmSync(dir, { recursive: true, force: true }); }
+}
+const inOrder = (words) => words.every((w, i) => i === 0 || w === words[i - 1] + 1);
+
+test("опыт: вывод ConPTY с эмодзи — окно с шириной ConPTY показывает экран как есть, с Юникодом 6 — обрывки кадров", { skip: !headless && "библиотеки консолей не установлены" }, async () => {
+  const plain = await replayConpty({ widths: false });
+  assert.ok(!inOrder(plain.words), `причина воспроизводится: слова ответа рвутся и повторяются (${plain.words.join(" ")})`);
+  const fixed = await replayConpty({ widths: true });
+  assert.ok(inOrder(fixed.words), `слова подряд, каждое один раз: ${fixed.words.join(" ")}`);
+  assert.equal(fixed.message, 1, "сообщение из очереди — одно");
+  const at = fixed.lines.findIndex((l) => l.includes("INCOMINGTG"));
+  assert.match(fixed.lines[at + 1], /^ {2}\S/, "перенос сообщения — своей строкой с отступом, а не хвостом прежнего кадра");
+});
+
+// Таблица снята с ConPTY этой версии Windows; другая версия могла бы считать иначе — тогда
+// консоль в окне снова рассыпалась бы. Сверка с настоящей ConPTY — на Windows с библиотеками.
+test("настоящая ConPTY считает ширину знаков по таблице", { skip: (process.platform !== "win32" || !headless) && "только Windows с библиотеками консолей" }, async () => {
+  const { measure } = await import("../console-host/measure-widths.mjs");
+  const { provider } = conptyUnicode();
+  const samples = ["a", "я", "中", "🔥", "✅", "👍", "❤", "❤️", "⚠️", "👍🏽", "🇷🇺", "👨‍👩‍👧", "1️⃣", "е\u0301", "⎿", "❯", "✻", "─", "…", "·", "→", "🫨"];
+  const widths = await measure(samples);
+  assert.deepEqual(Object.fromEntries(samples.map((t, i) => [t, widths[i]])), Object.fromEntries(samples.map((t) => [t, cells(provider, t)])),
+    "ConPTY считает иначе: заново снять таблицу (node console-host/measure-widths.mjs)");
 });
 
 test("без ключа держатель ничего не показывает и рвёт канал; подпись клиента не годится за подпись держателя", async () => {

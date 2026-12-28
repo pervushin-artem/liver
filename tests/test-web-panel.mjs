@@ -21,6 +21,7 @@ import { createAgent } from "../console-core/provision.mjs";
 import { markSupervisorStarting, startingPath } from "../console-core/agent-status.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { currentVersion, formatVersion } from "../console-core/update.mjs";
+import { conptyUnicode } from "../console-core/console-width.mjs";
 
 const TOKEN = "987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const SECRET = "test-secret-value-1234567890";
@@ -1424,7 +1425,7 @@ async function fakeHolder(env, id = "claude-dev") {
   const events = new EventEmitter();
   const child = { pid: 77, written: [], sizes: [], onData: (f) => events.on("data", f), onExit: (f) => events.on("exit", f),
     write(d) { child.written.push(d); }, resize(c, r) { child.sizes.push([c, r]); }, kill() { events.emit("exit", { exitCode: 0 }); } };
-  class Terminal { constructor() { this.text = ""; this.cols = 120; this.rows = 30; } loadAddon(a) { a.t = this; } write(d, done) { setTimeout(() => { this.text += d; done?.(); }, 0); } resize(c, r) { this.cols = c; this.rows = r; } dispose() {} }
+  class Terminal { constructor() { this.text = ""; this.cols = 120; this.rows = 30; this.unicode = { register() {}, activeVersion: "6" }; } loadAddon(a) { a.t = this; } write(d, done) { setTimeout(() => { this.text += d; done?.(); }, 0); } resize(c, r) { this.cols = c; this.rows = r; } dispose() {} }
   class SerializeAddon { serialize() { return `SNAP:${this.t.text}`; } }
   const runtime = { pty: { spawn: () => child }, headless: { Terminal }, serialize: { SerializeAddon } };
   const holder = createHolder({ agentId: "dev", statusDir: join(consolesRoot(env), id), spec: { file: "x", args: [], cwd: tmpdir(), env: {} }, runtime });
@@ -1516,6 +1517,7 @@ test("консоли: список, поток (снимок, затем выв�
       assert.equal(got.headers["cache-control"], "no-store");
       assert.deepEqual(got.lines.map((l) => l.type), ["info", "snapshot", "out"]);
       assert.equal(got.lines[1].data, "SNAP:экран ");
+      assert.deepEqual(got.lines[1].unicode, conptyUnicode().table, "окно получает таблицу ширин знаков держателя");
       assert.equal(Buffer.from(got.lines[2].data, "base64").toString("utf8"), "вывод");
       assert.equal((await s.send("POST", "/api/terminals/claude-dev/input", { data: "привет\r" })).status, 200);
       assert.equal((await s.send("POST", "/api/terminals/claude-dev/resize", { cols: 90, rows: 25 })).status, 200);

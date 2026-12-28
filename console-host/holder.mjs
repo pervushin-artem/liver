@@ -14,7 +14,9 @@
 //
 // Экран для нового зрителя — невидимый терминал (@xterm/headless) с тем же выводом:
 // снимок — его сериализация, а не хвост сырого вывода (хвост, начатый посреди
-// управляющей последовательности, рисует мусор).
+// управляющей последовательности, рисует мусор). Ширину знаков он считает как ConPTY, а окно —
+// по той же таблице, которую получает со снимком (console-core/console-width.mjs: иначе
+// строки с эмодзи съезжают и оставляют на экране куски прежних кадров).
 //
 // Ничего с экрана и ничего из ввода не пишется на диск: там бывают коды входа.
 
@@ -22,6 +24,7 @@ import { chmodSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } f
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 
+import { conptyUnicode } from "../console-core/console-width.mjs";
 import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
 
 export const STATUS_FILE = "holder.json";
@@ -64,6 +67,9 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
   const screen = new runtime.headless.Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
   const serializer = new runtime.serialize.SerializeAddon();
   screen.loadAddon(serializer);
+  const widths = conptyUnicode();
+  screen.unicode.register(widths.provider);
+  screen.unicode.activeVersion = widths.table.version;
   // На запросы программы (позиция курсора, атрибуты устройства, режимы) отвечает невидимый
   // терминал держателя — ровно один ответ, сколько бы окон ни смотрело и даже без окон.
   // xterm.js в окне эти запросы глотает (app.js), иначе ответов было бы по одному от зрителя.
@@ -109,7 +115,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
           const held = waiting.get(socket);
           waiting.delete(socket);
           if (!held || socket.destroyed || closed) return;
-          send(socket, { type: "snapshot", data: serializer.serialize({ scrollback: SCROLLBACK }), cols: screen.cols, rows: screen.rows, title });
+          send(socket, { type: "snapshot", data: serializer.serialize({ scrollback: SCROLLBACK }), cols: screen.cols, rows: screen.rows, title, unicode: widths.table });
           for (const out of held) send(socket, { type: "out", data: out });
           clients.add(socket);
         });

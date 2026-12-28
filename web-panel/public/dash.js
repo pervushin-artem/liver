@@ -612,6 +612,29 @@
     return String(data ?? "").replace(/\x1b\[(?:I|O|<\d+;\d+;\d+[Mm])/g, "").replace(/\x1b\[M[\s\S]{3}/g, "");
   }
 
+  // --- ширина знаков консоли агента (terminals.js) -------------------------------
+  // Держатель консоли Windows присылает со снимком таблицу ширин знаков ConPTY
+  // {version, wide} (console-core/console-width.mjs — там же почему). Окно считает по ней:
+  // ширина 2 — в диапазонах wide, иначе 1, знаки не склеиваются. Правило то же, что у
+  // держателя: равенство по всему Юникоду держит tests/test-console-host.mjs.
+  /** Набор ширин для term.unicode.register; null — таблицы нет (консоль tmux, держатель прежней версии). */
+  function consoleUnicode(table) {
+    const wide = table?.wide;
+    if (!Array.isArray(wide) || typeof table.version !== "string" || !/^liver-conpty-[0-9a-f]+$/.test(table.version)) return null;
+    const width = (cp) => {
+      if (cp < 32) return 0;
+      let lo = 0, hi = wide.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (cp < wide[mid][0]) hi = mid - 1;
+        else if (cp > wide[mid][1]) lo = mid + 1;
+        else return 2;
+      }
+      return 1;
+    };
+    return { version: table.version, wcwidth: width, charProperties: (cp) => width(cp) << 1 };
+  }
+
   // --- размер консоли агента в окне (terminals.js) --------------------------------
   // Высота консоли — не меньше CONSOLE_MIN_ROWS строк (то же число — console-host/protocol.mjs):
   // в низкой консоли перерисовки Claude Code оставляют копии в прокрутке. Низкий ящик
@@ -855,7 +878,7 @@
   }
 
   root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
-    chatDefault, chatEntryView, viewerModes, stripTerminalReports, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
+    chatDefault, chatEntryView, viewerModes, stripTerminalReports, consoleUnicode, CONSOLE_MIN_ROWS, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
     relWhen, exactWhen, clockOf, agoText, countedText, createLiveClock, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

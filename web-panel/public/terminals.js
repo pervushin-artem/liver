@@ -112,7 +112,8 @@
         // Агент может быть в тёмной теме и рисовать светлым по светлому: терминал сам
         // затемняет такие цвета до читаемых (контраст WCAG AA).
         minimumContrastRatio: 4.5,
-        allowProposedApi: false,
+        // term.unicode (ширина знаков по таблице держателя, useWidths) — «предлагаемый» API xterm.js.
+        allowProposedApi: true,
       });
       fit = new window.FitAddon.FitAddon();
       term.loadAddon(fit);
@@ -268,6 +269,7 @@
   function onMessage(message) {
     if (message.type === "snapshot") {
       term.reset();
+      useWidths(message.unicode);
       fitToConsole(message);
       term.write(message.data);
       // Пустой экран не должен выглядеть белым полем: агент ещё ничего не вывел.
@@ -281,6 +283,16 @@
       term.write(`\r\n\x1b[90m${t("terminal.exited", { code: message.code })}\x1b[0m\r\n`);
       setTimeout(poll, 500);
     }
+  }
+
+  // Ширина знаков — как у той консоли, что прислала снимок: у держателя Windows — его таблица
+  // ConPTY (иначе строки с эмодзи съезжают и оставляют куски прежних кадров,
+  // console-core/console-width.mjs), без таблицы (tmux) — обычная xterm.js (Юникод 6).
+  // До записи снимка: уже записанное xterm.js по новой ширине не переставляет.
+  function useWidths(table) {
+    const provider = window.AgentDash.consoleUnicode(table);
+    if (provider && !term.unicode.versions.includes(provider.version)) term.unicode.register(provider);
+    term.unicode.activeVersion = provider ? provider.version : "6";
   }
 
   // --- размер: экран в окне — всегда размера консоли ----------------------------------
