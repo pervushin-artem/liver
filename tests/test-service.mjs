@@ -984,8 +984,9 @@ test("ввод события таймера не удаётся — в журн
   const mail = add("Проверь почту");
   const attempts = [];
   let broken = true;
+  let state = "idle";
   const service = t.make({
-    activity: () => ({ state: "idle", chats: null, lastActivity: null }),
+    activity: () => ({ state, chats: null, lastActivity: null }),
     typeInto: (name, text) => { attempts.push(t.time); if (broken) throw new Error("tmux занят"); },
     timers: { ...t.timers, requests: () => [] },
   });
@@ -1003,8 +1004,15 @@ test("ввод события таймера не удаётся — в журн
   assert.equal(failures.length, 1, `одна неудача — одна строка журнала: ${failures.join(" | ")}`);
   assert.match(failures[0], /tmux занят/, "причина — в строке");
   assert.equal(readInbox("sh", t.env).length, 1, "событие не потеряно: ждёт в ящике");
+  // Проход, на котором агент занят, не сбрасывает ни паузу, ни строку журнала.
+  state = "working";
+  t.time += 5_000; await Promise.all(service.tick());
+  state = "idle";
+  t.time += 45_000; await Promise.all(service.tick());
+  assert.equal(attempts.length, 4, "после занятого прохода — следующая попытка по паузе");
+  assert.equal(t.logs.filter((line) => line.includes("строка не напечатана")).length, 1, "занятый проход не повторил строку журнала");
   broken = false;
-  t.time += 40_000;
+  t.time += 80_000;   // четвёртая неудача — пауза 80 с
   await Promise.all(service.tick());
   assert.deepEqual(readInbox("sh", t.env), [], "после паузы набрано и отмечено");
   assert.equal(loadTimers(t.env).timers[0].lastResult.via, "console");
@@ -1051,6 +1059,11 @@ test("испорченный реестр: агенты — по прежнем�
   await Promise.all(service.tick());
   assert.ok(keys().includes("codex:cy"), "исправленный реестр читается");
   assert.equal(readFleetStatus(t.env).notice, null, "строка о нечитаемом реестре снята");
+  // Удалённый на ходу реестр — как у Windows: список прежний, агенты не пропадают.
+  rmSync(config);
+  t.time += 5_000;
+  await Promise.all(service.tick());
+  assert.ok(keys().includes("codex:cy"), "удалённый реестр не гасит флот");
 }));
 
 test("слушатель ожил, пока событие набирается в консоль, — событие доставляется одним путём", () => withWorld(async (t) => {

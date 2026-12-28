@@ -6,7 +6,9 @@
 
 import { readFileSync } from "node:fs";
 
-const table = JSON.parse(readFileSync(new URL("./console-retry.json", import.meta.url), "utf8").replace(/^\uFEFF/, ""));
+import { stripBom } from "./fsutil.mjs";
+
+const table = JSON.parse(stripBom(readFileSync(new URL("./console-retry.json", import.meta.url), "utf8")));
 export const CONSOLE_RETRY_FIRST_MS = table.firstSeconds * 1000;
 export const CONSOLE_RETRY_MAX_MS = table.maxSeconds * 1000;
 

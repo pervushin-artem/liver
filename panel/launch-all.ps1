@@ -1770,6 +1770,12 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
     foreach ($key in @($(if ($script:timerMarkRetries) { $script:timerMarkRetries.Keys }))) {
         if (-not $marked.ContainsKey($key) -and -not $script:timerInputs.ContainsKey($key)) { $script:timerMarkRetries.Remove($key) }
     }
+    # Темы журнала отметки такого набора — тоже: иначе набор, отметка которого так и не записалась,
+    # а события ушли из ящика, оставлял бы свою тему навсегда.
+    foreach ($topic in @($script:supervisorProblems.Keys | Where-Object { $_ -like 'timer-mark:timer|*' -or $_ -like 'timer-receipt:timer|*' })) {
+        $key = $topic.Substring($topic.IndexOf(':') + 1)
+        if (-not $marked.ContainsKey($key) -and -not $script:timerInputs.ContainsKey($key)) { Clear-SupervisorProblem $topic }
+    }
     return $notice
 }
 

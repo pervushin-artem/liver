@@ -790,13 +790,11 @@ export function createService({
     }
     const inbox = new Set(stale.flatMap((item) => [...item.eventIds, ...(item.typed ?? []), ...(item.pending ?? [])].map((id) => `${item.agent}|${id}`)));
     for (const key of unmarked) if (!inbox.has(key)) unmarked.delete(key);
-    const seen = new Set();
     for (const item of stale) {
       const remembered = [...item.eventIds, ...(item.pending ?? [])].filter((id) => unmarked.has(`${item.agent}|${id}`));
       const typed = [...(item.typed ?? []), ...remembered];
       if (typed.length) {
         const key = timerInputKey(item.agent, typed);
-        seen.add(key);
         if (timerRetries.ready(markRetryKey(key), now())) {
           if (remembered.length) saveTimerTyped(item.agent, remembered, key);
           saveTimerMark(item.agent, typed, key);
@@ -809,7 +807,6 @@ export function createService({
       const since = processStart(row);
       if (since === null || now() - since < CONSOLE_READY_MS) continue;
       const key = timerInputKey(item.agent, item.eventIds);
-      seen.add(key);
       if (!timerRetries.ready(key, now())) continue;
       const bot = row.agent.name;
       let claimed;
@@ -839,10 +836,16 @@ export function createService({
         log(`${row.agent.key}: таймер доставлен вводом в консоль`);
       }
     }
-    // Набор, которого ящик больше не просит (события забрал слушатель, их стало больше,
-    // агент пропал), — паузу и темы журнала забыть: память не растёт.
-    timerRetries.retain((key) => seen.has(key.replace(/^mark\|/, "")));
-    problems.retain((topic) => !topic.includes(":timer|") || seen.has(topic.slice(topic.indexOf(":") + 1)));
+    // Набор, событий которого в ящике больше нет (доставлены, забрал слушатель, сдались), —
+    // паузу и темы журнала забыть: память не растёт. Набор, который на этом проходе просто не
+    // пробовали (агент занят, поднимается, захват ещё не протух), помнится — и пауза, и строка
+    // журнала, иначе первый же свободный проход записал бы ту же неудачу снова.
+    const waiting = (key) => {
+      const [, agent, ids = ""] = key.slice(key.indexOf("timer|")).split("|");
+      return ids.split(",").every((id) => inbox.has(`${agent}|${id}`));
+    };
+    timerRetries.retain(waiting);
+    problems.retain((topic) => !topic.includes(":timer|") || waiting(topic));
   }
 
   // --- долговечное расписание ------------------------------------------------------------

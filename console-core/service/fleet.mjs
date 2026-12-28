@@ -7,10 +7,11 @@ import { fileURLToPath } from "node:url";
 
 import { parseAgentKey } from "../agent-status.mjs";
 import { hasCodexToken, readCodexToken } from "../codex-token.mjs";
-import { loadConfig } from "../config.mjs";
+import { normalizeConfig } from "../config.mjs";
 import { chatsDirOf, engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent, routerDirOf, routerStatusPath } from "../engines.mjs";
 import { hasBotToken, readBotToken } from "../envfile.mjs";
 import { stripBom } from "../fsutil.mjs";
+import { TextError } from "../i18n.mjs";
 import { accessStatus } from "../guard.mjs";
 import { pathOwnerProject } from "../isolation.mjs";
 import { isolationLaunchPlan } from "../launch-plan.mjs";
@@ -41,7 +42,9 @@ export const pathEngineOf = (agent) => knownEngine(agent?.kind)?.id;
 // Реестр для службы. Разобранный помнится, пока текст файла тот же: флот собирается каждые
 // несколько секунд. Испорченный (правка руками, запись на полуслове) — служба работает по
 // последнему прочитанному списку, как супервизор Windows (Update-BotsFromRegistry), а
-// причину отдаёт registryProblem: служба пишет её в журнал один раз. Нет файла — агентов нет.
+// причину отдаёт registryProblem: служба пишет её в журнал один раз. Удалённый на ходу — тоже
+// прежний список (как у Windows); файла не было с запуска службы — агентов реестра нет.
+// Разбирается тот же текст, что сравнивается: второе чтение могло бы застать другой файл.
 const registries = new Map(); // путь реестра -> { raw, config, error }
 export function readRegistry(env = process.env) {
   const path = configPath(env);
@@ -53,7 +56,11 @@ export function readRegistry(env = process.env) {
     raw = null;
   }
   if (known && known.raw === raw) return known;
-  try { return remember(path, { raw, config: raw === null ? null : loadConfig(path), error: null }); }
+  if (raw === null) return remember(path, { raw, config: known?.config ?? null, error: null });
+  let parsed;
+  try { parsed = JSON.parse(stripBom(raw)); }
+  catch (error) { return remember(path, { raw, config: known?.config ?? null, error: new TextError("registry.config.bad_json", { path, error: error.message }) }); }
+  try { return remember(path, { raw, config: normalizeConfig(parsed), error: null }); }
   catch (error) { return remember(path, { raw, config: known?.config ?? null, error }); }
 }
 function remember(path, entry) {
