@@ -40,8 +40,9 @@ export function neutralizeHeaders(text) {
   return String(text ?? "").replace(/^([\s\u200b-\u200f\u2060\ufeff]*)\[[\s\u200b-\u200f\u2060\ufeff]*(пишет|группа)/gimu, "$1[цитата: $2");
 }
 
-/** Хранилище сторожа петли (readState/patchState по ключу чата) — в state.groupLoops. */
-export function createLoopStore({ getState, save }) {
+/** Хранилище сторожа петли (readState/patchState по ключу чата) — в state.groupLoops.
+ *  onSaveError(error) — запись state.json не удалась: пауза в памяти, сказать об этом. */
+export function createLoopStore({ getState, save, onSaveError = (error) => console.warn(`[группы] сторож петли не записан: ${error?.message ?? error}`) }) {
   const all = () => {
     const state = getState();
     if (!state.groupLoops || typeof state.groupLoops !== "object") state.groupLoops = {};
@@ -51,7 +52,9 @@ export function createLoopStore({ getState, save }) {
     readState: (key) => ({ ...(all()[key] ?? {}) }),
     patchState(key, patch) {
       all()[key] = { ...(all()[key] ?? {}), ...patch };
-      void Promise.resolve(save()).catch(() => {});
+      let saving;
+      try { saving = Promise.resolve(save()); } catch (error) { saving = Promise.reject(error); }
+      void saving.catch(onSaveError);
     },
   };
 }

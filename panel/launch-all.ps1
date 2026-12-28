@@ -1258,17 +1258,28 @@ $script:probeFailed = @{}
 $script:sleepHttp = [System.Net.Http.HttpClient]::new()
 $script:sleepHttp.Timeout = [TimeSpan]::FromSeconds(15)
 
+# Возвращает '' или причину, по которой выбор не записан на диск: он действует до
+# перезапуска панели, и человеку это говорится, а в журнал — строка (одна на серию сбоев).
 function Set-SleepEnabled([bool]$Enabled) {
     $script:sleepEnabled = $Enabled
-    $dir = Split-Path $sleepSettingFile -Parent
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    Set-Content -LiteralPath $sleepSettingFile -Value $(if ($Enabled) { '1' } else { '0' }) -Encoding Ascii -NoNewline
+    $notSaved = ''
+    try {
+        $dir = Split-Path $sleepSettingFile -Parent
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null }
+        Set-Content -LiteralPath $sleepSettingFile -Value $(if ($Enabled) { '1' } else { '0' }) -Encoding Ascii -NoNewline -ErrorAction Stop
+        Clear-SupervisorProblem 'sleep-setting'
+    }
+    catch {
+        $notSaved = $_.Exception.Message
+        [void](Write-SupervisorProblem 'sleep-setting' 'ps.log.sleep_setting_failed' @{ path = $sleepSettingFile; error = $notSaved })
+    }
     if (-not $Enabled) {
         # Пробы в воздухе больше не нужны, а отметки простоя устарели: при
         # обратном включении отсчёт должен начаться заново, а не «задним числом».
         $script:sleepState = New-SleepState
         $script:probeFailed = @{}
     }
+    return $notSaved
 }
 
 # Токен читается с диска один раз: файл не меняется, пока оператор не заведёт
@@ -2665,8 +2676,16 @@ function Send-ChatControl($Row, [string]$ChatKey, [string]$Action, [string]$What
     $name = '{0:D19}-{1}' -f [DateTime]::UtcNow.Ticks, [guid]::NewGuid().ToString('N')
     $body = ConvertTo-Json -Compress -InputObject ([ordered]@{ action = $Action; at = (Get-Date).ToUniversalTime().ToString('o') })
     $tmp = Join-Path $controlDir "$name.tmp"
-    [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding $false))
-    Move-Item -LiteralPath $tmp -Destination (Join-Path $controlDir "$name.json")
+    # -ErrorAction Stop: иначе неудачный перенос (ErrorActionPreference супервизора — Continue)
+    # прошёл бы молча, человек увидел бы «готово», а роутер команды не получил бы.
+    try {
+        [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding $false))
+        Move-Item -LiteralPath $tmp -Destination (Join-Path $controlDir "$name.json") -ErrorAction Stop
+    }
+    catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        return (New-PanelActionResult $false (Get-PanelText 'ps.chat.not_sent' @{ bot = $Row.Бот; chat = $ChatKey; error = $_.Exception.Message }))
+    }
     $tail = $(if (Test-RowAlive $Row) { '' } else { ' ' + (Get-PanelText 'ps.chat.router_down') })
     return (New-PanelActionResult $true ((Get-PanelText 'ps.chat.done' @{ bot = $Row.Бот; chat = $ChatKey; what = $What }) + $tail) 1500)
 }
@@ -2749,10 +2768,12 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
         }
         'sleep' {
             $enable = $(if ($Value -eq 'on') { $true } elseif ($Value -eq 'off') { $false } else { -not $script:sleepEnabled })
-            Set-SleepEnabled $enable
-            return (New-PanelActionResult $true $(if ($script:sleepEnabled) {
+            $notSaved = Set-SleepEnabled $enable
+            $message = $(if ($script:sleepEnabled) {
                 Get-PanelText 'ps.action.sleep_on' @{ minutes = $sleepIdleMinutes }
-            } else { Get-PanelText 'ps.action.sleep_off' }) 0)
+            } else { Get-PanelText 'ps.action.sleep_off' })
+            if ($notSaved) { return (New-PanelActionResult $false ($message + ' ' + (Get-PanelText 'ps.action.sleep_not_saved' @{ error = $notSaved }))) }
+            return (New-PanelActionResult $true $message 0)
         }
         'timers' {
             # Таймеры панели агента. С клавиатуры консоли (value = screen) — экран

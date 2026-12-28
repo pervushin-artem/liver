@@ -24,6 +24,8 @@ import { consoleRetryDelayMs } from "./console-retry.mjs";
 import { nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { translator } from "./i18n.mjs";
+import { createProblemLog } from "./problem-log.mjs";
 import { scheduleOriginMap } from "./schedule-origin.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
@@ -301,11 +303,13 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
 }
 
 /** Отметка о срабатывании — по сути задания; граница разбора остаётся прежней. */
-export function markJobRun(stateDir, key, now) {
+export function markJobRun(stateDir, key, now, { id = "" } = {}) {
   const jobs = readStore(stateDir);
   const offset = readScanOffset(stateDir);
   const at = isoRoundTrip(now instanceof Date ? now.getTime() : Number(now));
-  for (const job of jobs) if (jobKey(job) === key) job.LastRunAt = at;
+  // id — только это задание: у всех отложенных пробуждений ключ один, и поздняя отметка
+  // иначе легла бы и на следующее звено цепочки, поставленное уже после отправки.
+  for (const job of jobs) if (jobKey(job) === key && (!id || job.Id === id)) job.LastRunAt = at;
   return writeStore(stateDir, jobs, offset);
 }
 
@@ -363,11 +367,13 @@ export function selectFirableJobs(jobs, dueMap, processStart, now) {
  * Обход одного агента: дочитать транскрипт, слить с сохранённым, записать. Возвращает
  * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»).
  */
-export function refreshAgentSchedule(stateDir, transcriptPath, now) {
+export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {} } = {}) {
   const found = readTranscriptCronJobs(transcriptPath, readScanOffset(stateDir));
   if (!found.known) return null;
   const jobs = mergeDurableSchedule(readStore(stateDir), found.jobs, now, { deletes: found.deletes, origins: scheduleOriginMap(stateDir) });
-  writeStore(stateDir, jobs, found.offset);
+  // Не сохранилось — задания этого обхода в памяти, следующий перечитает то же приращение;
+  // о сбое говорит вызывающий (onSaved(false)): копия на диске стареет.
+  onSaved(writeStore(stateDir, jobs, found.offset));
   return jobs;
 }
 
@@ -401,7 +407,28 @@ export const CONSOLE_READY_MS = 60_000;
  */
 export function createDurableSchedule({ now = Date.now, log = () => {}, notify = () => {}, transcriptOf, processStart, timeZone } = {}) {
   const pending = new Map(); // «каталог|задание» -> { stateDir, agentKey, job, since, launchedAt, startFailed, typeFailures, typeRetryAt }
+  // Набрано в консоль, но отметка о выполнении не записалась: задание помнится отправленным
+  // (обход не поставит его снова), запись отметки повторяет обход (Repair-ScheduleRunMarks).
+  const unmarked = new Map(); // «каталог|задание» -> { stateDir, key, id, at }; id — только у отложенного пробуждения
+  // Сбой записи — в журнал один раз на тему (как Write-SupervisorProblem), тексты — те же ключи.
+  const problems = createProblemLog(log);
+  const logText = translator("ru");
   let nextSweep = 0;
+
+  /** Несохранённые отметки агента после обхода, когда копия расписания записана: повтор записи,
+   *  а в заданиях этого обхода отметка ставится в памяти в любом случае — срок считается от
+   *  неё, и задание не уходит второй раз, пока диск не пишет. Задания больше нет — помнить нечего. */
+  function applyRunMarks(stateDir, jobs) {
+    for (const [key, mark] of unmarked) {
+      if (mark.stateDir !== stateDir) continue;
+      const own = jobs.filter((job) => jobKey(job) === mark.key && (!mark.id || job.Id === mark.id));
+      const at = isoRoundTrip(mark.at);
+      for (const job of own) if (!job.LastRunAt || job.LastRunAt < at) job.LastRunAt = at;
+      if (own.length && !markJobRun(stateDir, mark.key, mark.at, { id: mark.id })) continue;
+      unmarked.delete(key);
+      problems.clear(`schedule-run:${key}`);
+    }
+  }
 
   /** Обход раз в минуту: какие задания подошли к сроку. */
   function sweep(rows, { force = false } = {}) {
@@ -416,7 +443,13 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
       // транскрипта нет (session.id отложен), и копию снимать не с чего.
       if (knownEngine(agent.kind)?.harness !== "claude" || !agent.shared || !agent.enabled || agent.unsupported || !agent.stateDir) continue;
       let jobs;
-      try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
+      const topic = `schedule-store:${agent.stateDir}`;
+      const onSaved = (saved) => {
+        if (saved) problems.clear(topic);
+        else problems.report(topic, "ps.log.schedule_store_failed", logText("ps.log.schedule_store_failed", { bot: agent.name, path: storePath(agent.stateDir) }));
+      };
+      try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at, { onSaved }); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
+      if (jobs && unmarked.size) applyRunMarks(agent.stateDir, jobs);
       if (!jobs?.length) continue;
       let start = null;
       if (row.pid) {
@@ -435,7 +468,8 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
       for (const [id, verdict] of perJob) if (verdict.error) log(`${row.agent.key}: задание ${id} не разобрано: ${verdict.error}`);
       for (const job of selectFirableJobs(jobs, perJob, start, at)) {
         const key = `${dir}|${job.Id}`;
-        if (pending.has(key)) continue;
+        // Разовое, уже отправленное (отметка в памяти, на диск не легла) — второй раз не шлём.
+        if (pending.has(key) || (!job.Recurring && job.LastRunAt)) continue;
         pending.set(key, { stateDir: dir, agentKey: row.agent.key, job, since: at, launchedAt: null, startFailed: false, typeFailures: 0, typeRetryAt: -Infinity });
         notify("ps.notice.schedule.due", { bot: row.agent.name });
       }
@@ -496,7 +530,10 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         if (item.typeFailures === 1) log(`${row.agent.key}: задание по расписанию не набрано в консоль: ${error.message}; повтор с растущей паузой`);
         continue; // повторим после паузы, пока не истекут 15 минут
       }
-      markJobRun(item.stateDir, jobKey(item.job), at);
+      if (!markJobRun(item.stateDir, jobKey(item.job), at)) {
+        unmarked.set(key, { stateDir: item.stateDir, key: jobKey(item.job), id: item.job.DueAt ? item.job.Id : "", at });
+        problems.report(`schedule-run:${key}`, "ps.log.schedule_run_failed", logText("ps.log.schedule_run_failed", { bot, path: storePath(item.stateDir) }));
+      }
       pending.delete(key);
       notify("ps.notice.schedule.sent", { bot });
       log(`${row.agent.key}: задание по расписанию доставлено вводом в консоль`);
@@ -504,5 +541,5 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
     return Promise.allSettled(launches);
   }
 
-  return { sweep, deliver, get pending() { return pending.size; } };
+  return { sweep, deliver, get pending() { return pending.size; }, get unmarked() { return unmarked.size; } };
 }

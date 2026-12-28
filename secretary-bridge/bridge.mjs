@@ -18,10 +18,11 @@
 //      потолком. Два ответа одному человеку одновременно разъедутся по смыслу.
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { APPROVED_ACCESS, readApproved } from "../console-core/approved-access.mjs";
+import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { createTelegramApi } from "../console-core/telegram-api.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
 import { ConversationStore, recentMessages } from "./store.mjs";
@@ -81,11 +82,15 @@ async function callApi(token, method, payload) {
 }
 
 export class Secretary {
-  constructor(stateDir, config, log = console.log) {
+  constructor(stateDir, config, log = console.log, env = process.env) {
     this.stateDir = stateDir;
     this.config = config;
     this.log = log;
-    this.store = new ConversationStore(stateDir);
+    this.env = env;
+    // Испорченный файл состояния отложен рядом (<имя>.corrupt-<время>) — сказать об этом
+    // один раз: в журнал и оператору. После переноса файла на месте нет, повтора не будет.
+    const onCorrupt = (found) => this.reportCorrupt(found);
+    this.store = new ConversationStore(stateDir, { onCorrupt });
     this.knowledge = readKnowledge(config.knowledgeDir);
     this.connections = new Map(); // chatId -> business_connection_id
     this.trustedConnections = new Set(); // подключения обслуживаемого аккаунта
@@ -94,17 +99,28 @@ export class Secretary {
     // Разговоры, ждущие решения оператора, — НА ДИСКЕ (см. pending.mjs). Номер
     // разговора он видит в своём чате и ссылается на него спустя время; всё, на
     // что можно сослаться спустя время, обязано пережить перезапуск службы.
-    this.pendingStore = new PendingStore(stateDir);
+    this.pendingStore = new PendingStore(stateDir, { onCorrupt });
     // Разговор с самим оператором. Он говорит обычными словами и вправе
     // сослаться на сказанное минуту назад («нет, второму»), поэтому хвост
     // переписки с ним нужен так же, как история переписки с клиентом.
-    this.dialogue = new OperatorDialogue(stateDir);
+    this.dialogue = new OperatorDialogue(stateDir, {
+      onCorrupt,
+      onSaveError: (error) => this.log(translator("ru")("secretary.state.dialogue_not_saved", { error: String(error?.message ?? error) })),
+    });
     this.firstParts = new Map(); // последняя часть длинного сообщения оператору -> первая
     this.timers = new Map();      // chatId -> отложенный ответ
     this.running = new Map();     // chatId -> идущая подготовка
     this.albums = new Map();      // chatId -> последний разобранный альбом (media_group_id)
     this.offset = 0;
     this.stopping = false;
+  }
+
+  /** Файл состояния был испорчен и отложен в сторону: строка журнала (по-русски) и оператору (на языке панели). */
+  reportCorrupt({ path, aside }) {
+    // Текст ошибки разбора не передаётся: в нём бывает кусок файла, то есть чужой переписки.
+    const params = { file: basename(path), aside: basename(aside) };
+    this.log(translator("ru")("secretary.state.corrupt", params));
+    void this.sendToOperator(translator(readLanguage(this.env) ?? FALLBACK)("secretary.state.corrupt", params));
   }
 
   /**

@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { MAX_LOGIN_CODES, startServer, timerGivesWork, widensAgent, widensProject } from "../web-panel/server.mjs";
+import { MAX_LOGIN_CODES, handlerFailure, startServer, timerGivesWork, widensAgent, widensProject } from "../web-panel/server.mjs";
 import { cleanPanelOptions, profileEnv } from "./helpers/clean-machine.mjs";
 import { launchAuthorization, sign } from "../web-panel/auth.mjs";
 import { codeStamp, watchCode } from "../web-panel/build-stamp.mjs";
@@ -1487,6 +1487,28 @@ test("сбой обработчика: ошибка кода — 500 общим�
     assert.equal(refused.json.error, "unknown consoles mode bash");
     assert.equal(logged.length, 2, "отказ на ввод в журнал не пишется");
     assert.equal((await s.get("/api/logs/claude/%E0%A4%A")).status, 404, "битый %-код в пути");
+    // Неожиданное, что раньше уходило 400 «плохой ввод» без строки в журнале: нарушенный assert,
+    // внутренняя ошибка Node (ERR_…), брошено не Error, Error без текста, URIError.
+    const unexpected = [
+      Object.assign(new Error("Expected values to be strictly equal"), { name: "AssertionError", code: "ERR_ASSERTION" }),
+      Object.assign(new Error("Cannot call write after a stream was destroyed"), { code: "ERR_STREAM_DESTROYED" }),
+      "строка вместо ошибки", null, new Error(""), new URIError("URI malformed"),
+    ];
+    for (const fault of unexpected) {
+      faults.push(fault);
+      const before = logged.length;
+      const r = await s.get("/api/terminals");
+      assert.equal(r.status, 500, `неожиданное — 500: ${String(fault?.message ?? fault)}`);
+      assert.equal(r.json.error, "internal error", "человеку — общими словами на языке панели");
+      assert.equal(logged.length, before + 1, "и одна строка в журнале");
+    }
+    assert.match(logged.at(-6), /AssertionError[\s\S]*\n\s+at /, "в журнале — со стеком");
+    // Код системы без syscall (обрыв сокета, отказ соединения у AggregateError) — сбой системы, не отказ и не ошибка кода.
+    assert.equal(handlerFailure(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })), "system");
+    assert.equal(handlerFailure(Object.assign(new AggregateError([], "connect"), { code: "ECONNREFUSED" })), "system");
+    // Наследники Error с причиной (CronError, TelegramError…) — по-прежнему отказ 400.
+    faults.push(Object.assign(new Error("неверное расписание"), { name: "CronError" }));
+    assert.equal((await s.get("/api/terminals")).status, 400);
   }, { terminals, logError });
   // Журнал по умолчанию — server.log каталога консоли.
   await withPanel(async ({ port, env }) => {

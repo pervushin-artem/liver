@@ -8,7 +8,7 @@
 // Кодировка — UTF-8 БЕЗ метки порядка байт: JSON.parse в плагине падает на BOM,
 // а разбор .env видит его частью имени первой переменной.
 
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -18,12 +18,19 @@ export function writeFileAtomic(path, text) {
   // 0600: здесь токены, списки доступа и секрет панели. На Windows права задаёт
   // профиль пользователя, режим там не действует (каталоги — private-dirs.mjs).
   writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-  // На Windows переименование поверх открытого чужим процессом файла изредка
-  // отказывает (EPERM/EBUSY): антивирус или читатель держат его долю секунды.
+  try { renameRetrying(tmp, path); } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
+// На Windows переименование открытого чужим процессом файла изредка отказывает
+// (EPERM/EBUSY): антивирус или читатель держат его долю секунды.
+function renameRetrying(from, to) {
   let lastError;
   for (let attempt = 0; attempt < 10; attempt++) {
     try {
-      renameSync(tmp, path);
+      renameSync(from, to);
       return;
     } catch (error) {
       lastError = error;
@@ -32,7 +39,6 @@ export function writeFileAtomic(path, text) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30 * (attempt + 1));
     }
   }
-  rmSync(tmp, { force: true });
   throw lastError;
 }
 
@@ -45,4 +51,36 @@ export function isLockContention(error, platform = process.platform) {
 
 export function stripBom(text) {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/** Имя, под которое откладывается испорченный файл: <имя>.corrupt-<время UTC без двоеточий>.
+ *  Двоеточий нет — на Windows они в имени файла запрещены. */
+export function corruptAsidePath(path, now = new Date()) {
+  return `${path}.corrupt-${now.toISOString().replace(/[:.]/g, "-")}`;
+}
+
+/**
+ * Файл состояния JSON. Нет файла — null. Испорчен (не JSON или не прошёл valid) — он
+ * откладывается в сторону (corruptAsidePath), onCorrupt({ path, aside, error }) сообщает об
+ * этом один раз (после переноса файла на месте нет), и возвращается null: начать с чистого.
+ * Сбой чтения (занят, нет прав) и неудачный перенос — исключение: пустое состояние поверх
+ * живого файла стёрло бы его при следующей записи. Файл не теряется ни в одном из случаев.
+ */
+export function readJsonState(path, { onCorrupt = () => {}, valid = (value) => value !== null && typeof value === "object" && !Array.isArray(value), now = () => new Date() } = {}) {
+  let text;
+  try { text = readFileSync(path, "utf8"); } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  let value;
+  let problem = null;
+  try {
+    value = JSON.parse(stripBom(text));
+    if (!valid(value)) problem = new Error("unexpected shape");
+  } catch (error) { problem = error; }
+  if (!problem) return value;
+  const aside = corruptAsidePath(path, now());
+  renameRetrying(path, aside);
+  onCorrupt({ path, aside, error: problem });
+  return null;
 }

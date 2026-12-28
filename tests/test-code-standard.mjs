@@ -610,7 +610,6 @@ const SILENT_CATCHES = new Map(Object.entries({
   "claude-router/permission-relay.mjs": 3,
   "claude-router/router.mjs": 5,
   "codex-bridge/bridge.mjs": 20,
-  "codex-bridge/group-chat.mjs": 1,
   "console-core/outbound-file-snapshot.mjs": 1,
   "codex-bridge/telegram-file-reply.mjs": 4,
   "codex-bridge/telegram-receipt-store.mjs": 6,

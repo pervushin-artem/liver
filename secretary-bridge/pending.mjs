@@ -18,8 +18,10 @@
 // СПУСТЯ ВРЕМЯ, обязано пережить перезапуск. Всё остальное можно держать в
 // памяти.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+
+import { readJsonState } from "../console-core/fsutil.mjs";
 
 // Связок «сообщение -> разговор» накапливается по одной на каждый черновик.
 // Без потолка файл рос бы вечно; глубже последних пятисот оператор не
@@ -27,28 +29,26 @@ import { join } from "node:path";
 const MAX_LINKS = 500;
 
 export class PendingStore {
-  constructor(dir) {
+  /** onCorrupt({ path, aside, error }) — испорченный файл отложен в сторону. */
+  constructor(dir, { onCorrupt = () => {} } = {}) {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     this.path = join(dir, "pending.json");
+    this.onCorrupt = onCorrupt;
     this.data = this.load();
   }
 
   load() {
     const empty = { version: 1, connectionId: "", offers: {}, links: [] };
-    if (!existsSync(this.path)) return empty;
-    try {
-      const raw = JSON.parse(readFileSync(this.path, "utf8"));
-      return {
-        version: 1,
-        connectionId: String(raw.connectionId ?? ""),
-        offers: raw.offers && typeof raw.offers === "object" ? raw.offers : {},
-        links: Array.isArray(raw.links) ? raw.links : [],
-      };
-    } catch {
-      // Битый файл не должен ронять службу: хуже потерянных черновиков только
-      // молчащий секретарь. Начинаем с пустого — оператор увидит это в сводке.
-      return empty;
-    }
+    // Битый файл не роняет службу и не затирается молча: он отложен рядом
+    // (pending.json.corrupt-<время>), оператору сказано, начинаем с пустого.
+    const raw = readJsonState(this.path, { onCorrupt: this.onCorrupt });
+    if (!raw) return empty;
+    return {
+      version: 1,
+      connectionId: String(raw.connectionId ?? ""),
+      offers: raw.offers && typeof raw.offers === "object" ? raw.offers : {},
+      links: Array.isArray(raw.links) ? raw.links : [],
+    };
   }
 
   save() {

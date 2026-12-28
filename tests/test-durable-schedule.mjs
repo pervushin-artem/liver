@@ -302,6 +302,70 @@ test("исполнитель: спящего поднимает, живому п
   assert.equal(t.schedule.pending, 1, "через час — снова");
 }));
 
+// Копия расписания или отметка о выполнении не записались — не молча: строка журнала один раз
+// на тему, задание в памяти помнится отправленным и не набирается второй раз, отметка
+// повторяется обходом и ложится на диск, когда запись снова проходит (как у Windows).
+test("исполнитель: сбой записи расписания и отметки — в журнал один раз, второй раз не шлёт, отметка дописывается потом", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  const blocked = storePath(t.agent.stateDir);
+  mkdirSync(blocked);   // на месте файла — каталог: записать его нельзя ни на одной системе
+  t.row = { ...t.row, pid: 4242, state: "idle" };
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.pending, 1);
+  const storeFailed = translator("ru")("ps.log.schedule_store_failed", { bot: "sh", path: blocked });
+  assert.deepEqual(t.logs, [storeFailed], "копия не сохранилась — сказано");
+  t.time += SWEEP_MS;
+  t.schedule.sweep([t.row]);
+  assert.equal(t.logs.length, 1, "тот же сбой — не на каждом обходе");
+
+  await t.deliver();
+  assert.equal(t.typed.length, 1);
+  assert.equal(t.schedule.unmarked, 1, "набрано, отметка не записалась");
+  const runFailed = translator("ru")("ps.log.schedule_run_failed", { bot: "sh", path: blocked });
+  assert.equal(t.logs.filter((line) => line === runFailed).length, 1, "отметка не записалась — сказано");
+  const logged = t.logs.length;
+  t.time += SWEEP_MS;
+  t.schedule.sweep([t.row]);
+  await t.deliver();
+  assert.equal(t.typed.length, 1, "второй раз не набирается");
+  assert.equal(t.logs.length, logged, "и не повторяется в журнале");
+
+  rmSync(blocked, { recursive: true });
+  t.time += SWEEP_MS;
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.unmarked, 0, "отметка дописана");
+  assert.ok(readStore(t.agent.stateDir)[0].LastRunAt, "и лежит на диске");
+  assert.equal(t.schedule.pending, 0, "задание с отметкой не ставится снова");
+  await t.deliver();
+  assert.equal(t.typed.length, 1);
+}));
+
+test("исполнитель: отметка отложенного пробуждения не записалась — второй раз не шлёт, следующее звено цепочки не трогает", () => withDir(async (dir) => {
+  const t = runner(dir, [wakeup]);
+  const blocked = storePath(t.agent.stateDir);
+  mkdirSync(blocked);
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.pending, 1, "спящему — подъём к пробуждению");
+  await t.deliver();
+  t.row = { ...t.row, pid: 4242, state: "idle" };
+  t.consoleStart = t.time - CONSOLE_READY_MS;
+  await t.deliver();
+  assert.equal(t.typed.length, 1);
+  assert.equal(t.schedule.unmarked, 1);
+  // Агент снова уснул, отметки на диске нет: разовое пробуждение помнится отправленным.
+  t.row = { ...t.row, pid: 0, state: "sleeping" };
+  t.time += SWEEP_MS;
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.pending, 0, "разовое не ставится второй раз");
+  assert.equal(t.schedule.unmarked, 1, "диск по-прежнему не пишет");
+
+  rmSync(blocked, { recursive: true });
+  t.time += SWEEP_MS;
+  t.schedule.sweep([t.row]);
+  assert.equal(t.schedule.unmarked, 0, "отметка дописана");
+  assert.equal(t.schedule.pending, 0);
+}));
+
 test("исполнитель: заведённое после старта claude не дублирует; живой с неизвестным стартом — ждёт; экран первую минуту не трогает", () => withDir(async (dir) => {
   const t = runner(dir, [useHourly, resHourly]);
   t.row = { ...t.row, pid: 4242, state: "idle" };

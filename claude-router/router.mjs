@@ -1084,7 +1084,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         if (e instanceof NotStored) {
           // Записать некуда (например, кончилось место): это и следующие обновления не
           // подтверждаем, Telegram отдаст их снова. Разобранные до него — подтверждаем.
-          try { writeJson(offsetFile, { offset }); } catch { /* диск не пишет */ }
+          try { writeJson(offsetFile, { offset }); } catch (error) { log.error(`смещение опроса не записано: ${error.message} — после перезапуска Telegram повторит уже разобранное`); }
           throw e;
         }
         log.error(`обновление ${update.update_id} не разобрано: ${e.message}`);

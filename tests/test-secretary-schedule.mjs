@@ -5,7 +5,7 @@
 // вернее любой формулировки, и заметит это не тест, а клиент.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,6 +23,10 @@ import {
   plannedReplyAt,
 } from "../secretary-bridge/schedule.mjs";
 import { ConversationStore, recentMessages } from "../secretary-bridge/store.mjs";
+import { PendingStore } from "../secretary-bridge/pending.mjs";
+import { OperatorDialogue } from "../secretary-bridge/operator.mjs";
+import { Secretary } from "../secretary-bridge/bridge.mjs";
+import { readJsonState } from "../console-core/fsutil.mjs";
 import { parseDecision, buildPrompt, readKnowledge } from "../secretary-bridge/compose.mjs";
 
 const msk = (iso) => new Date(iso);
@@ -116,14 +120,76 @@ test("ответ оператора руками тоже попадает в и
   }
 });
 
-test("битый файл истории не роняет разговор", () => {
+// Испорченный файл состояния не затирается пустым: он отложен рядом (<имя>.corrupt-<время>)
+// с прежним содержимым, сказано об этом один раз, работа идёт с чистого листа.
+test("битый файл истории, ждущих и разговора с оператором — отложен рядом, сказано один раз, начато заново", () => {
   const dir = mkdtempSync(join(tmpdir(), "secretary-"));
   try {
-    const store = new ConversationStore(dir);
+    const seen = [];
+    const onCorrupt = (found) => seen.push(found);
+    const store = new ConversationStore(dir, { onCorrupt });
     store.append("9", "them", "привет");
     writeFileSync(store.file("9"), "не json", "utf8");
-    const chat = store.read("9");
-    assert.deepEqual(chat.messages, [], "разговор начинается заново, но мост жив");
+    assert.deepEqual(store.read("9").messages, [], "разговор начинается заново, но мост жив");
+    assert.deepEqual(store.read("9").messages, [], "второе чтение — тоже пустое");
+    assert.equal(seen.length, 1, "сказано один раз");
+    assert.match(seen[0].aside, /9\.json\.corrupt-\d{4}-\d\d-\d\dT[\d-]+Z$/, "имя без двоеточий — годится на любой системе");
+    assert.equal(readFileSync(seen[0].aside, "utf8"), "не json", "прежнее содержимое цело");
+    assert.deepEqual(store.listChatIds(), [], "отложенный файл — не разговор");
+    store.append("9", "them", "снова");
+    assert.equal(store.read("9").messages.length, 1);
+    writeFileSync(store.file("8"), "null", "utf8");
+    assert.equal(store.read("8").number, 0, "JSON не того вида — тоже испорчен");
+    assert.equal(seen.length, 2);
+
+    writeFileSync(join(dir, "pending.json"), "{обрыв", "utf8");
+    const pending = new PendingStore(dir, { onCorrupt });
+    assert.deepEqual(pending.listOffers(), []);
+    assert.equal(seen.length, 3);
+    assert.equal(readFileSync(seen[2].aside, "utf8"), "{обрыв");
+
+    writeFileSync(join(dir, "operator-dialogue.json"), "[[[", "utf8");
+    const dialogue = new OperatorDialogue(dir, { onCorrupt });
+    assert.deepEqual(dialogue.recent(), []);
+    assert.equal(seen.length, 4);
+    assert.equal(readdirSync(dir).filter((name) => name.includes(".corrupt-")).length, 2, "оба отложены рядом");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("файл состояния: нет — null, не читается — исключение, а не пустое поверх", () => {
+  const dir = mkdtempSync(join(tmpdir(), "secretary-"));
+  try {
+    assert.equal(readJsonState(join(dir, "нет.json")), null);
+    const busy = join(dir, "каталог.json");
+    mkdirSync(busy);   // читать каталог как файл нельзя ни на одной системе
+    assert.throws(() => readJsonState(busy, { onCorrupt: () => assert.fail("это не порча") }));
+    assert.ok(existsSync(busy), "не тронут");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("секретарь: испорченный файл — строка журнала и сообщение оператору с именем отложенного", () => {
+  const dir = mkdtempSync(join(tmpdir(), "secretary-"));
+  try {
+    writeFileSync(join(dir, "pending.json"), "не json", "utf8");
+    const logged = [];
+    const told = [];
+    class Quiet extends Secretary { sendToOperator(text) { told.push(text); return Promise.resolve(null); } }
+    const secretary = new Quiet(dir, { token: "111:TEST", knowledgeDir: dir, operatorChatId: "555", draftMode: true, maxParallel: 1, model: "x", schedule: { ...DEFAULT_CONFIG } }, (line) => logged.push(line));
+    const aside = readdirSync(dir).find((name) => name.startsWith("pending.json.corrupt-"));
+    assert.ok(aside, "отложен рядом");
+    assert.equal(logged.filter((line) => line.includes(aside)).length, 1, "в журнале — один раз");
+    assert.equal(told.length, 1);
+    assert.ok(told[0].includes(aside), "оператору — с именем отложенного файла");
+    // Запись разговора с оператором не удалась — в журнал один раз, реплики в памяти.
+    secretary.dialogue.path = join(dir, "нет-такого-каталога", "operator-dialogue.json");
+    secretary.dialogue.append("them", "раз");
+    secretary.dialogue.append("them", "два");
+    assert.equal(logged.length, 2, "сбой записи — одна строка на серию");
+    assert.equal(secretary.dialogue.recent().length, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

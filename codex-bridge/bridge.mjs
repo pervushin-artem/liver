@@ -325,7 +325,7 @@ process.on("exit", () => computerTools.close());
 // Группы (group-chat.mjs): сторож петли ботов, «свои» номера сообщений и контекст групп — в
 // state.json; адресат — общий с роутером Claude модуль, он создаётся, когда известно имя бота.
 const ownerKey = ownerUserId ? `dm-${ownerUserId}` : "";
-const loopStore = createLoopStore({ getState: () => state, save: saveState });
+const loopStore = createLoopStore({ getState: () => state, save: saveState, onSaveError: stateNotSaved });
 const loopGuard = createLoopGuard({
   store: loopStore, config: chatRouting.botLoop, ownerKey,
   log: (message) => console.warn(`[группы] ${message}`),

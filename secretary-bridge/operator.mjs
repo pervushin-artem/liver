@@ -22,8 +22,9 @@
 // с 30.11.2026 она только предлагает, а отправляет код и лишь по явной команде владельца
 // (bridge.mjs, approveDraft).
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { readJsonState } from "../console-core/fsutil.mjs";
 import { cap, ownerNames } from "./owner.mjs";
 import { oneLine } from "./prompt-data.mjs";
 
@@ -32,20 +33,22 @@ import { oneLine } from "./prompt-data.mjs";
 const KEEP_TURNS = 30;
 
 export class OperatorDialogue {
-  constructor(dir) {
+  /** onCorrupt({ path, aside, error }) — испорченный файл отложен в сторону; onSaveError(error) —
+   *  запись не удалась (зовётся на первом сбое подряд, после удачной записи — снова). */
+  constructor(dir, { onCorrupt = () => {}, onSaveError = () => {} } = {}) {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     this.path = join(dir, "operator-dialogue.json");
+    this.onCorrupt = onCorrupt;
+    this.onSaveError = onSaveError;
+    this.saveFailing = false;
     this.turns = this.load();
   }
 
   load() {
-    if (!existsSync(this.path)) return [];
-    try {
-      const raw = JSON.parse(readFileSync(this.path, "utf8"));
-      return Array.isArray(raw.turns) ? raw.turns : [];
-    } catch {
-      return [];
-    }
+    // Испорчен — отложен рядом, сказано, начинаем пустым. Не читается вовсе (занят) —
+    // исключение: пустая история, записанная поверх, стёрла бы файл.
+    const raw = readJsonState(this.path, { onCorrupt: this.onCorrupt });
+    return Array.isArray(raw?.turns) ? raw.turns : [];
   }
 
   append(role, text) {
@@ -55,9 +58,13 @@ export class OperatorDialogue {
       const tmp = `${this.path}.tmp`;
       writeFileSync(tmp, JSON.stringify({ version: 1, turns: this.turns }, null, 2), "utf8");
       renameSync(tmp, this.path);
-    } catch {
-      // История разговора с оператором — удобство, а не условие работы. Не
-      // записалась — команду всё равно исполняем.
+      this.saveFailing = false;
+    } catch (error) {
+      // История разговора с оператором — удобство, а не условие работы: команду всё
+      // равно исполняем, реплики остаются в памяти и уйдут на диск следующей записью.
+      // Молчать нельзя — после перезапуска хвост разговора пропал бы без следа.
+      if (!this.saveFailing) this.onSaveError(error);
+      this.saveFailing = true;
     }
     return this.turns;
   }

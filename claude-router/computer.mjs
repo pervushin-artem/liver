@@ -1475,9 +1475,10 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
     stopSeen = true;
     if (first) stopAt = Date.now();
     stopKeep();
-    lease?.markStopped();
+    // Метка и память обёртки — то, что держит остановку после перезапуска: их сбой не молчит.
+    try { lease?.markStopped(); } catch (error) { warn(`метка «владелец забрал управление» не записана: ${error.message}`); }
     giveToOwner();
-    if (first) { try { await onStopped(); } catch { /* обёртка узнает при следующем действии */ } }
+    if (first) { try { await onStopped(); } catch (error) { warn(`остановка не сохранена обёрткой: ${error?.message ?? error}`); } }
   };
   driver.onEvent?.((event) => { if (event?.event === "STOPPED") ownerTookOver().catch(() => {}); });
   async function keepAlive() {

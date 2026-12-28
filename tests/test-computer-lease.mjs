@@ -587,6 +587,34 @@ test("Ctrl+Esc и computer_done: аренда — владельцу, а не с
   } finally { c.close(); done(); }
 });
 
+// Метка «владелец забрал управление» и память обёртки держат остановку после перезапуска:
+// не записались — строка в журнал, а аренда всё равно уходит владельцу.
+test("Ctrl+Esc: метка остановки и память обёртки не записались — не молча, аренда всё равно владельцу", async () => {
+  const { dir, env, done } = sandbox();
+  const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });
+  const warned = [];
+  const broken = { ...lease, markStopped() { throw new Error("EACCES метка"); } };
+  const { c, push } = fakeComputer(dir, env, broken, {}, { warn: (text) => warned.push(text), onStopped: async () => { throw new Error("ENOSPC state.json"); } });
+  try {
+    await c.call("computer_screenshot");
+    writeFileSync(push, "1");
+    assert.ok(await until(() => readLeaseFile(env).holder?.owner === true), "аренда владельцу и при сбое метки");
+    assert.ok(await until(() => warned.length >= 2));
+    assert.ok(warned.some((text) => text.includes("EACCES метка")), "сбой метки — в журнал");
+    assert.ok(warned.some((text) => text.includes("ENOSPC state.json")), "сбой обёртки — в журнал");
+  } finally { c.close(); done(); }
+  // Сама метка: каталог аренды недоступен — исключение, а не тихий пропуск.
+  const other = sandbox();
+  try {
+    const self = createLease({ env: other.env, self: selfOf("gamma", "claude", "Гамма", process.pid), notify: () => {} });
+    const lockDir = dirname(leaseFile(other.env));
+    rmSync(lockDir, { recursive: true, force: true });
+    mkdirSync(dirname(lockDir), { recursive: true });
+    writeFileSync(lockDir, "не каталог");
+    assert.throws(() => self.markStopped());
+  } finally { other.done(); }
+});
+
 test("Ctrl+Esc без дальнейших вызовов: аренда владельцу сразу, а не через 3 минуты простоя", async () => {
   const { dir, env, done } = sandbox();
   const lease = createLease({ env, self: selfOf("alpha", "claude", "Альфа", process.pid), notify: () => {} });

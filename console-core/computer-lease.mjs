@@ -427,9 +427,11 @@ export function createLease({ env = process.env, self, now = Date.now, alive = p
       if (Number.isFinite(at)) return at;
       try { return statSync(stopMarkFile(env, self.agentId)).mtimeMs; } catch { return null; }
     },
-    /** Метка «владелец забрал управление»: сразу и без замка — для скриптов агента. */
+    /** Метка «владелец забрал управление»: сразу и без замка — для скриптов агента. Не
+     *  записалась (каталог недоступен) — исключение: остановка тогда не переживёт перезапуск. */
     markStopped() {
-      try { mkdirSync(leaseDir(env), { recursive: true }); writeFileSync(stopMarkFile(env, self.agentId), new Date().toISOString()); } catch { /* каталог недоступен */ }
+      mkdirSync(leaseDir(env), { recursive: true });
+      writeFileSync(stopMarkFile(env, self.agentId), new Date().toISOString());
     },
     /**
      * Владелец забрал управление у меня: аренда — ему, очередь ждёт его. Письма ждущим — когда

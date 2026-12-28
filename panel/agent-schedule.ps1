@@ -67,17 +67,24 @@ function Read-ScheduleScanOffset([string]$AgentDir) {
 function Write-ScheduleStore([string]$AgentDir, $Jobs, [long]$ScanOffset = 0) {
     $path = Get-ScheduleStorePath $AgentDir
     if (-not $path) { return $false }
+    $tmp = ''
     try {
         $payload = [pscustomobject]@{ version = 1; scanOffset = [long]$ScanOffset; jobs = @($Jobs) }
         # Через временный файл: панель пишет этот файл в цикле, и обрыв на
         # середине записи оставил бы расписание нечитаемым, то есть тихо
         # отменил бы все задания агента.
+        # -ErrorAction Stop: без него сбой записи у супервизора (ErrorActionPreference
+        # по умолчанию — Continue) не доходит до catch, и функция сообщала бы успех.
         $tmp = "$path.tmp"
-        $payload | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $tmp -Encoding UTF8
-        Move-Item -LiteralPath $tmp -Destination $path -Force
+        $payload | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $tmp -Encoding UTF8 -ErrorAction Stop
+        Move-Item -LiteralPath $tmp -Destination $path -Force -ErrorAction Stop
         return $true
     }
-    catch { return $false }
+    catch {
+        # Вызывающий сообщает о сбое (ps.log.schedule_store_failed); недописанное — убрать.
+        if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        return $false
+    }
 }
 
 # Восстановление расписания из транскрипта.

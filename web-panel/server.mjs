@@ -289,7 +289,22 @@ function token(bytes = 24) {
 }
 
 // Ошибки самого кода: человеку — общими словами, в журнал — стек.
-const CODE_ERRORS = [TypeError, ReferenceError, RangeError, SyntaxError];
+const CODE_ERRORS = [TypeError, ReferenceError, RangeError, SyntaxError, EvalError, URIError, AggregateError];
+
+/**
+ * Чем была ошибка обработчика: "refusal" — отказ нашего кода на ввод (Error или его наследник
+ * с причиной словами: TextError, CronError, TelegramError…) — 400; "system" — сбой системы
+ * (у ошибки есть syscall, errno или код E…, обрыв по сроку) — 500 с причиной; "bug" — всё прочее:
+ * ошибка кода, внутренняя ошибка Node (code ERR_…, в том числе нарушенный assert), брошено
+ * не Error или Error без текста — 500 общими словами. Неизвестное — сбой, а не «плохой ввод».
+ */
+export function handlerFailure(error) {
+  if (!(error instanceof Error) || !String(error.message ?? "").trim()) return "bug";
+  // Код системы (ECONNRESET, ECONNREFUSED у AggregateError соединения…) — сбой системы, даже без syscall.
+  if (typeof error.syscall === "string" || typeof error.errno === "number" || /^E[A-Z0-9]+$/.test(String(error.code ?? "")) || ["AbortError", "TimeoutError"].includes(error.name)) return "system";
+  if (CODE_ERRORS.some((type) => error instanceof type) || /^ERR_/.test(String(error.code ?? ""))) return "bug";
+  return "refusal";
+}
 
 class HttpError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
@@ -1064,7 +1079,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     terminals.close();
     // Остановлен нарочно: программа Liver не поднимает сервер сама (console-core/panel-stop-mark.mjs),
     // в том числе когда «Остановить» нажали во вкладке браузера.
-    try { if (boundPort) writeStopMark(boundPort, "stop", { dir: stopMarkDir }); } catch { /* без метки сторож поднимет сервер */ }
+    // Без метки сторож поднимет сервер снова: остановку это не отменяет, но молчать нельзя.
+    try { if (boundPort) writeStopMark(boundPort, "stop", { dir: stopMarkDir }); } catch (error) { failed("stop mark", String(error?.stack ?? error)); }
     exitProcess();
     return { stopped: true, agents: Boolean(agents), agentsStopped: Boolean(agents) && quit, steps, launch: launchHint({ browser }) };
   }
@@ -1872,6 +1888,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
           let opened;
           try { opened = await terminals.stream(streamMatch[1], res); } catch (error) {
             if (error?.code === "EBUSYTERM") return send(res, 429, { error: tr("server.terminal_busy") });
+            // Держатель консолей не ответил — 502; ошибка кода — та же строка человеку, но в журнал.
+            if (handlerFailure(error) === "bug") failed(`GET ${url.pathname}`, String(error?.stack ?? error));
             return send(res, 502, { error: tr("server.terminal_unreachable") });
           }
           if (!opened) return send(res, 404, { error: tr("server.terminal_gone") });
@@ -1890,13 +1908,12 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
             if (error instanceof HttpError) throw error;
             const t = panelTranslator(env);
             // Отказ ядра (TextError с ключом словаря или Error с причиной) — ответ на ввод: 400.
-            const codeBug = CODE_ERRORS.some((type) => error instanceof type);
-            const systemFault = typeof error?.syscall === "string";
-            if (!codeBug && !systemFault) return send(res, 400, { error: messageOf(error, t) });
-            // Ошибка кода (TypeError и родня) или системы (диск, процесс) — не ввод человека: 500 и
-            // строка в журнале со стеком; человеку ошибка кода — общими словами, системы — с причиной.
+            const kind = handlerFailure(error);
+            if (kind === "refusal") return send(res, 400, { error: messageOf(error, t) });
+            // Ошибка кода или системы (диск, процесс) — не ввод человека: 500 и строка в журнале
+            // со стеком (секреты замаскированы); человеку ошибка кода — общими словами, системы — с причиной.
             failed(`${req.method} ${url.pathname}`, String(error?.stack ?? error));
-            return send(res, 500, { error: codeBug ? t("server.internal") : messageOf(error, t) });
+            return send(res, 500, { error: kind === "bug" ? t("server.internal") : messageOf(error, t) });
           }
         }
         return send(res, 404, { error: tr("server.no_method") });
@@ -1926,7 +1943,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     } catch (error) {
       const status = error instanceof HttpError ? error.status : 500;
       if (status === 500) failed(`${req.method} ${String(req.url ?? "").split("?")[0]}`, String(error?.stack ?? error));
-      return send(res, status, { error: status === 500 ? tr("server.internal") : messageOf(error, panelTranslator(env)), ...(error.extra ?? {}) }, status === 413 ? { Connection: "close" } : {});
+      return send(res, status, { error: status === 500 ? tr("server.internal") : messageOf(error, panelTranslator(env)), ...(error?.extra ?? {}) }, status === 413 ? { Connection: "close" } : {});
     }
   }
 

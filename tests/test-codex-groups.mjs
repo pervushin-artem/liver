@@ -121,6 +121,16 @@ test("строки группы: чат и адресат, контекст од
   assert.deepEqual([isGroupChatId("-100"), isGroupChatId("100"), chatKeyOfId("-100"), chatKeyOfId("5")], [true, false, "grp-100", "dm-5"]);
 });
 
+test("сторож петли: state.json не записался — не молча, пауза в памяти", async () => {
+  const state = {};
+  const failures = [];
+  const store = createLoopStore({ getState: () => state, save: async () => { throw new Error("ENOSPC"); }, onSaveError: (error) => failures.push(error.message) });
+  store.patchState("grp-1", { loopPaused: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(failures, ["ENOSPC"]);
+  assert.equal(store.readState("grp-1").loopPaused, true);
+});
+
 test("память групп в state.json: сторож петли, свои номера, контекст — с пределами", () => {
   const state = {};
   let saves = 0;

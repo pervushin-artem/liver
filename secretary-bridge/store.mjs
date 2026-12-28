@@ -11,12 +11,16 @@
 //      ровно в тех местах, где он вмешался, и агент продолжит разговор так,
 //      будто этих слов не было.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, renameSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { readJsonState } from "../console-core/fsutil.mjs";
+
 export class ConversationStore {
-  constructor(dir) {
+  /** onCorrupt({ path, aside, error }) — испорченная история отложена в сторону (один раз на файл). */
+  constructor(dir, { onCorrupt = () => {} } = {}) {
     this.dir = join(dir, "conversations");
+    this.onCorrupt = onCorrupt;
     if (!existsSync(this.dir)) mkdirSync(this.dir, { recursive: true });
   }
 
@@ -30,23 +34,20 @@ export class ConversationStore {
       chatId: String(chatId), title: "", number: 0, messages: [],
       lastIncomingSeq: 0, handedToOperator: false, operatorNote: "",
     };
-    if (!existsSync(path)) return blank;
-    try {
-      const data = JSON.parse(readFileSync(path, "utf8"));
-      return {
-        chatId: String(chatId),
-        title: String(data.title ?? ""),
-        number: Number(data.number) || 0,
-        messages: Array.isArray(data.messages) ? data.messages : [],
-        lastIncomingSeq: Number(data.lastIncomingSeq) || 0,
-        handedToOperator: Boolean(data.handedToOperator),
-        operatorNote: String(data.operatorNote ?? ""),
-      };
-    } catch {
-      // Битый файл истории не должен ронять весь мост: разговор продолжится без
-      // прошлого контекста, и это лучше, чем остановка всех пятидесяти.
-      return blank;
-    }
+    // Битый файл истории не роняет весь мост и не затирается молча: он отложен рядом
+    // (<чат>.json.corrupt-<время>), об этом сказано один раз, разговор идёт с чистого листа.
+    // Сбой чтения (файл занят) — исключение: пустая история, записанная поверх, стёрла бы его.
+    const data = readJsonState(path, { onCorrupt: this.onCorrupt });
+    if (!data) return blank;
+    return {
+      chatId: String(chatId),
+      title: String(data.title ?? ""),
+      number: Number(data.number) || 0,
+      messages: Array.isArray(data.messages) ? data.messages : [],
+      lastIncomingSeq: Number(data.lastIncomingSeq) || 0,
+      handedToOperator: Boolean(data.handedToOperator),
+      operatorNote: String(data.operatorNote ?? ""),
+    };
   }
 
   /**

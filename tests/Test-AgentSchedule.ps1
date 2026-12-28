@@ -187,6 +187,15 @@ try {
 
     Set-Content -LiteralPath (Get-ScheduleStorePath $dir) -Value 'не json' -Encoding UTF8
     Assert-Equal 'битый файл не роняет панель' (@(Read-ScheduleStore $dir)).Count 0
+
+    # Запись не удалась — функция говорит «нет» и при ErrorActionPreference = Continue, как у
+    # супервизора: иначе отметка о выполнении терялась бы молча. Файл занят другим процессом —
+    # Move-Item без -ErrorAction Stop падает, не доходя до catch.
+    $ErrorActionPreference = 'Continue'
+    $held = [IO.File]::Open((Get-ScheduleStorePath $dir), 'Open', 'ReadWrite', 'None')
+    try { Assert-True 'сбой записи — не успех' (Write-ScheduleStore $dir @($job) 2>$null) $false }
+    finally { $held.Dispose() }
+    Assert-True 'файл освобождён — записано' (Write-ScheduleStore $dir @($job))
 }
 finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
