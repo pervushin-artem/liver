@@ -733,3 +733,50 @@ test("решения по состоянию — по коду из agent-states
   assert.equal(labelComparisons("x.ps1", "if ($row.Статус -eq 'простаивает') { a }\nswitch ($s) {\n  'спит' { b }\n}").length, 2, "негатив-контроль PowerShell");
   assert.equal(labelComparisons("x.ps1", "# $row.Статус -eq 'простаивает'\nif ($row.StateCode -eq 'idle') { a }").length, 0);
 });
+
+// --- 11. размер файла — не больше MAX_LINES строк ------------------------------------------------
+
+// «Размер и форма модулей» (docs/ЭТАЛОН-КОДА.md): файл кода продукта (JS и PowerShell) — не
+// больше MAX_LINES строк. Файлы больше — списком с нынешним числом строк как потолком: потолок
+// только опускается (файл вырос — ошибка; стал меньше — поправить число; стал не больше
+// MAX_LINES — убрать запись). Тесты и чужой код (вложенные библиотеки) — вне правила.
+const MAX_LINES = 800;
+const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
+const OVERSIZE = new Map(Object.entries({
+  "claude-router/computer-win.ps1": 963,
+  "claude-router/computer.mjs": 1565,
+  "claude-router/router.mjs": 1219,
+  "codex-bridge/bridge.mjs": 3254,
+  "codex-bridge/telegram-file-reply.mjs": 848,
+  "codex-bridge/telegram-receipt-store.mjs": 862,
+  "console-core/guard.mjs": 1240,
+  "console-core/hardware.mjs": 945,
+  "console-core/model-install.mjs": 1027,
+  "console-core/plugin-reply-patch.mjs": 1514,
+  "console-core/service/service.mjs": 980,
+  "console-core/timers.mjs": 1245,
+  "panel/agent-config.ps1": 992,
+  "panel/launch-all.ps1": 3198,
+  "secretary-bridge/bridge.mjs": 1080,
+  "web-panel/public/app.js": 3435,
+  "web-panel/public/dash.js": 928,
+  "web-panel/server.mjs": 1994,
+}));
+
+/** Число строк, как у wc -l и редактора: последний перевод строки новой строки не начинает. */
+export function lineCount(text) {
+  if (!text) return 0;
+  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
+test(`файл кода продукта — не больше ${MAX_LINES} строк; большие — храповиком, потолок только опускается`, () => {
+  const files = productFiles((f) => (isJs(f) || isPs(f)) && !VENDORED(f));
+  const found = new Map(files.map((f) => [f, lineCount(source(f))]).filter(([, n]) => n > MAX_LINES));
+  const { grew, stale } = ratchet(found, OVERSIZE);
+  assert.deepEqual(grew, [], `файл больше ${MAX_LINES} строк вырос или появился: новое — отдельным модулем (docs/ЭТАЛОН-КОДА.md, «Размер и форма модулей»)`);
+  assert.deepEqual(stale, [], "файл стал меньше — опустить потолок в OVERSIZE (не больше MAX_LINES — убрать запись)");
+  assert.equal(lineCount("a\nb\n"), 2, "перевод строки в конце — не строка");
+  assert.equal(lineCount("a\nb"), 2);
+  assert.equal(lineCount(""), 0);
+  assert.ok(VENDORED("web-panel/vendor/qrcode-generator.cjs") && VENDORED("web-panel/public/xterm.js") && !VENDORED("web-panel/server.mjs"), "чужой код — вне правила");
+});
