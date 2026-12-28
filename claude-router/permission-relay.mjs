@@ -12,6 +12,7 @@ import { randomInt } from "node:crypto";
 import { translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { describePermission } from "../console-core/permission-summary.mjs";
+import { chunkText, clipText } from "../console-core/telegram-text.mjs";
 
 const ALPHABET = "abcdefghijkmnopqrstuvwxyz"; // без «l», как у плагина
 const newId = () => Array.from({ length: 5 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
@@ -29,18 +30,6 @@ export const MAX_PARTS = 5;
 export function visibleText(text) {
   return String(text).replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\p{Default_Ignorable_Code_Point}]/gu,
     (char) => `\\u{${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}}`);
-}
-
-/** Части не больше PART_CHARS; пара суррогатов (эмодзи) не разрывается. */
-function splitParts(text) {
-  const parts = [];
-  for (let at = 0; at < text.length;) {
-    let end = Math.min(at + PART_CHARS, text.length);
-    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-    parts.push(text.slice(at, end));
-    at = end;
-  }
-  return parts;
 }
 
 // Тексты для владельца — на языке панели: t (ключи permission.* в locales/). Роутер
@@ -74,15 +63,15 @@ export function createPermissionRelay({ tg, ownerId, timeoutMs = 10 * 60_000, lo
       let parts;
       try {
         frozen = JSON.stringify(args?.input ?? {});
-        parts = splitParts(visibleText(JSON.stringify({ tool_name: String(args?.tool_name ?? "?"), input: JSON.parse(frozen) }, null, 1)));
+        parts = chunkText(visibleText(JSON.stringify({ tool_name: String(args?.tool_name ?? "?"), input: JSON.parse(frozen) }, null, 1)), PART_CHARS, "length");
       } catch {
         return deny("действие не удалось показать владельцу целиком");
       }
       if (parts.length > MAX_PARTS) return deny("действие слишком длинное, чтобы показать его владельцу целиком: разбейте его на части");
-      const name = visibleText(String(label ?? "").replace(/\s+/g, " ")).slice(0, 60);
+      const name = clipText(visibleText(String(label ?? "").replace(/\s+/g, " ")), 60, "");
       const where = name ? `«${name}» (${key})` : key;
       // Что и почему — человеческими словами (как у плагина); само действие — в частях выше.
-      const { action, reason } = describePermission(String(args?.tool_name ?? "?"), frozen, dirs, (k, params) => t(`permission.${k}`, params));
+      const { action, reason } = describePermission(String(args?.tool_name ?? "?"), frozen, dirs, (k, params) => t(`permission.${k}`, params), clipText);
       // Вопрос и части пишет роутер, а не сессия: с пометкой панели (console-core/service-text.mjs).
       const text = serviceText(t("permission.chat_asks", { where, parts: parts.length, action: visibleText(action), reason: visibleText(reason) }), t);
       let sent;

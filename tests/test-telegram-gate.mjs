@@ -15,9 +15,11 @@ import { join } from "node:path";
 import * as mod from "node:module";
 
 import {
-  addressMessage, chatAllowed, chatKeyOf, chunkText, dmCommandGate, gateMessage, isChatKey, isMentioned, normalizeAccess,
+  addressMessage, chatAllowed, chatKeyOf, dmCommandGate, gateMessage, isChatKey, isMentioned, normalizeAccess,
   forwardSummary, replySummary, staticSnapshot,
 } from "../console-core/telegram-gate.mjs";
+import { chunkText } from "../console-core/telegram-text.mjs";
+import { TEXT_SPLIT_MARK } from "../console-core/plugin-reply-patch.mjs";
 import { describeMessage } from "../console-core/telegram-content.mjs";
 
 function pluginServerPath() {
@@ -35,9 +37,17 @@ function cutFunction(src, name) {
   return src.slice(start, end + 3);
 }
 
+// chunk() плагина, дополненного панелью, — вставка «text split» целиком (деление ядра).
+function cutChunk(src) {
+  const begin = src.indexOf(`// ${TEXT_SPLIT_MARK} begin`);
+  if (begin < 0) return cutFunction(src, "chunk");
+  const end = src.indexOf(`// ${TEXT_SPLIT_MARK} end`, begin);
+  return src.slice(begin, end);
+}
+
 function loadPluginGate(serverPath) {
   const src = readFileSync(serverPath, "utf8").replace(/\r\n/g, "\n");
-  const ts = ["pruneExpired", "gate", "dmCommandGate", "isMentioned", "chunk"].map((n) => cutFunction(src, n)).join("\n");
+  const ts = [...["pruneExpired", "gate", "dmCommandGate", "isMentioned"].map((n) => cutFunction(src, n)), cutChunk(src)].join("\n");
   const js = mod.stripTypeScriptTypes(ts);
   // Окружение, которое у плагина даёт модуль: access из памяти, запись — в счётчик.
   const factory = new Function("state", "randomBytes", `
@@ -131,18 +141,6 @@ test("решения роутера совпадают с gate() установ�
   for (const limit of [50, 333, 4096]) for (const mode of ["length", "newline"]) {
     assert.deepEqual(chunkText(long, limit, mode), plugin.chunk(long, limit, mode));
   }
-});
-
-test("деление текста не режет эмодзи пополам", () => {
-  const text = "😀".repeat(10);
-  for (const limit of [3, 5, 7]) {
-    const parts = chunkText(text, limit, "length");
-    assert.equal(parts.join(""), text, `limit ${limit}`);
-    for (const part of parts) assert.ok(!/[\ud800-\udbff]$/.test(part) && !/^[\udc00-\udfff]/.test(part), `limit ${limit}: пара суррогатов разрезана`);
-  }
-  // Негатив-контроль: прямой срез по пределу делит пару.
-  assert.match("😀😀".slice(0, 3), /[\ud800-\udbff]$/);
-  assert.deepEqual(chunkText("abc def", 4, "newline"), ["abc", " def"], "по пробелу, как у плагина");
 });
 
 test("сверка с плагином сама краснеет, если правило разошлось (негатив-контроль)", { skip: pluginPath ? false : "Telegram-плагин не установлен" }, () => {

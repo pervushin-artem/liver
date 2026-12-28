@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 
 import { APPROVED_ACCESS, readApproved } from "../console-core/approved-access.mjs";
 import { createTelegramApi } from "../console-core/telegram-api.mjs";
+import { TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
 import { ConversationStore, recentMessages } from "./store.mjs";
 import { PendingStore } from "./pending.mjs";
 import { OperatorDialogue, buildOperatorPrompt, parseOperatorDecision } from "./operator.mjs";
@@ -98,6 +99,7 @@ export class Secretary {
     // сослаться на сказанное минуту назад («нет, второму»), поэтому хвост
     // переписки с ним нужен так же, как история переписки с клиентом.
     this.dialogue = new OperatorDialogue(stateDir);
+    this.firstParts = new Map(); // последняя часть длинного сообщения оператору -> первая
     this.timers = new Map();      // chatId -> отложенный ответ
     this.running = new Map();     // chatId -> идущая подготовка
     this.albums = new Map();      // chatId -> последний разобранный альбом (media_group_id)
@@ -192,21 +194,38 @@ export class Secretary {
     return this.sendToOperator(text);
   }
 
+  /**
+   * Длинное — частями (общее деление ядра, console-core/telegram-text.mjs). Номер — последней
+   * части (в ней подсказка оператору), номер первой — firstPartOf. Не ушла хоть одна часть —
+   * null: показанный не целиком черновик отправить нельзя.
+   */
   async sendToOperator(text) {
     if (!this.config.operatorChatId) {
       this.log(`[оператору, но чат не задан] ${text}`);
       return null;
     }
+    const parts = chunkText(String(text), TELEGRAM_TEXT_LIMIT, "newline");
+    const ids = [];
     try {
-      const sent = await callApi(this.config.token, "sendMessage", {
-        chat_id: this.config.operatorChatId,
-        text,
-      });
-      return sent?.message_id ?? null;
+      for (const part of parts) {
+        const sent = await callApi(this.config.token, "sendMessage", { chat_id: this.config.operatorChatId, text: part });
+        ids.push(sent?.message_id ?? null);
+      }
     } catch (error) {
-      this.log(`не смог написать оператору: ${error.message}`);
+      this.log(`не смог написать оператору${ids.length ? ` (ушло частей: ${ids.length} из ${parts.length})` : ""}: ${error.message}`);
       return null;
     }
+    const last = ids.at(-1);
+    if (ids.length > 1 && last) {
+      this.firstParts.set(last, ids[0]);
+      if (this.firstParts.size > 50) this.firstParts.delete(this.firstParts.keys().next().value);
+    }
+    return last ?? null;
+  }
+
+  /** Номер первой части сообщения оператору с последней частью id (одна часть — он сам). */
+  firstPartOf(id) {
+    return this.firstParts.get(id) ?? id;
   }
 
   async handleBusinessMessage(update) {
@@ -441,17 +460,21 @@ export class Secretary {
       await this.tellOperator(`Нет связи с аккаунтом для чата ${chatId}, ответ не отправлен:\n\n${text}`);
       return false;
     }
+    const parts = chunkText(String(text), TELEGRAM_TEXT_LIMIT, "newline");
+    let delivered = 0;
     try {
-      await callApi(this.config.token, "sendMessage", {
-        business_connection_id: connectionId,
-        chat_id: chatId,
-        text,
-      });
+      for (const part of parts) {
+        await callApi(this.config.token, "sendMessage", { business_connection_id: connectionId, chat_id: chatId, text: part });
+        delivered++;
+      }
       this.store.append(chatId, "us", text);
       this.log(`[${chatId}] отправлено: ${text.slice(0, 60)}`);
       return true;
     } catch (error) {
-      await this.tellOperator(`Не удалось отправить ответ в чат ${chatId}: ${error.message}\n\n${text}`);
+      // Часть уже у собеседника: она — в истории, и оператор знает, сколько ушло, чтобы не повторить её.
+      if (delivered) this.store.append(chatId, "us", parts.slice(0, delivered).join("\n"));
+      const partial = delivered ? ` (ушло частей: ${delivered} из ${parts.length})` : "";
+      await this.tellOperator(`Не удалось отправить ответ в чат ${chatId}${partial}: ${error.message}\n\n${text}`);
       return false;
     }
   }
@@ -541,8 +564,10 @@ export class Secretary {
     const messageId = await this.tellOperator(`№${number} · ${who}\n\n${body}\n\n— — —\n${hint}`);
     // Пока показывали, собеседник написал новое или владелец ответил сам: черновик устарел.
     if (kind === "draft" && (this.store.read(chatId).lastIncomingSeq !== lastIncomingSeq || this.revisions.get(chatId) !== revision)) return number;
-    this.pendingStore.setOffer(chatId, { kind, text: draftText, who, messageId: Number(messageId ?? 0) });
+    const firstMessageId = messageId ? Number(this.firstPartOf(messageId)) : 0;
+    this.pendingStore.setOffer(chatId, { kind, text: draftText, who, messageId: Number(messageId ?? 0), firstMessageId });
     if (messageId) this.pendingStore.linkMessage(messageId, chatId);
+    if (firstMessageId && firstMessageId !== messageId) this.pendingStore.linkMessage(firstMessageId, chatId);
     return number;
   }
 
@@ -580,7 +605,7 @@ export class Secretary {
       return;
     }
     const seen = offer.messageId > 0 && Number.isSafeInteger(message.message_id) && message.message_id > offer.messageId
-      && (!quotedId || quotedId === offer.messageId);
+      && (!quotedId || (quotedId >= (offer.firstMessageId || offer.messageId) && quotedId <= offer.messageId));
     if (!seen) {
       await this.proposeText(chatId, offer.text, "Черновик обновился или не был показан, поэтому ничего не отправлено. Отправить этот текст?");
       return;

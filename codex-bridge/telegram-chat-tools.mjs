@@ -6,6 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
+import { TELEGRAM_CAPTION_LIMIT, TELEGRAM_TEXT_LIMIT } from "../console-core/telegram-text.mjs";
 import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION, pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 
 export const TELEGRAM_REACT_TOOL = Object.freeze({
@@ -31,7 +32,7 @@ export const TELEGRAM_EDIT_TOOL = Object.freeze({
     type: "object",
     properties: {
       messageId: { type: "string", description: "Номер своего сообщения: его показывает TelegramChatHistory." },
-      text: { type: "string", minLength: 1, maxLength: 4096 },
+      text: { type: "string", minLength: 1, maxLength: TELEGRAM_TEXT_LIMIT },
       format: { type: "string", enum: ["text", "markdownv2"], description: "markdownv2 — разметка Telegram MarkdownV2, как в финальном ответе; по умолчанию обычный текст." },
     },
     required: ["messageId", "text"],
@@ -113,7 +114,7 @@ export async function executeChatTool(name, args, { context, threadId, chatLog, 
   }
   const text = String(args.text ?? "").trim();
   if (!text) throw new Error("text пустой");
-  if (known.media && text.length > 1024) throw new Error("подпись к файлу — до 1024 знаков");
+  if (known.media && text.length > TELEGRAM_CAPTION_LIMIT) throw new Error(`подпись к файлу — до ${TELEGRAM_CAPTION_LIMIT} знаков`);
   await editOwnMessage(telegram, {
     chatId, messageId: id, text, media: Boolean(known.media), parseMode: args.format === "markdownv2" ? "MarkdownV2" : undefined,
   });

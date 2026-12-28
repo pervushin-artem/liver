@@ -47,17 +47,17 @@ const realOf = async (path) => { try { return resolve(await realpath(path)); } c
  * own — свои папки {base, path}: агент в них пишет, поэтому основа (base) — каталог, в который
  * он не пишет (fixedRoot); roots — прочие разрешённые корни (строки); forbidden — служебные
  * каталоги; secrets — значение SECRETS; relativeTo — папка для относительного пути (иначе
- * относительный путь — отказ снимка); maxBytes — предел размера (по умолчанию — снимка).
+ * относительный путь — отказ снимка). Предел размера — один у всех, снимка (MAX_OUTBOUND_FILE_BYTES).
  */
 export async function snapshotAgentFile(requestedPath, {
-  own = [], roots = [], forbidden = [], secrets = SECRETS.outsideOwn, relativeTo = null, maxBytes,
+  own = [], roots = [], forbidden = [], secrets = SECRETS.outsideOwn, relativeTo = null,
   snapshot = snapshotOutboundFile,
 } = {}) {
   if (!Object.values(SECRETS).includes(secrets)) throw new Error(`неизвестное правило секретов: ${secrets}`);
   const named = relativeTo && typeof requestedPath === "string" && requestedPath && !isAbsolute(requestedPath)
     ? resolve(join(relativeTo, requestedPath))
     : requestedPath;
-  const snap = await snapshot(named, { allowedRoots: [...own, ...roots], ...(maxBytes ? { maxBytes } : {}) });
+  const snap = await snapshot(named, { allowedRoots: [...own, ...roots] });
   const real = snap.canonicalPath;
   // Своя папка — без раскрытия ссылок в её пути: основа раскрыта, хвост — как назван.
   const ownReal = await Promise.all(own.map(async (root) => fixedRoot(root, await realOf(root.base))));

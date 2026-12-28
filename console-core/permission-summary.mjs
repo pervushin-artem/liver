@@ -9,8 +9,10 @@
 // текстом (console-core/plugin-reply-patch.mjs), роутер чатов вызывает напрямую — одна
 // копия логики. t(key, params) — переводчик с короткими ключами (do_read, why_outside…).
 // dirs — папки агента (проект и папка данных): путь вне их — причина вопроса.
+// clip(text, max) — обрезка для Telegram, clipText из console-core/telegram-text.mjs (в
+// плагин — его вставкой): графема и пара суррогатов не режутся.
 
-export function describePermission(toolName, inputPreview, dirs, t) {
+export function describePermission(toolName, inputPreview, dirs, t, clip) {
   const tool = String(toolName ?? "");
   const raw = String(inputPreview ?? "");
   let input = {};
@@ -22,7 +24,7 @@ export function describePermission(toolName, inputPreview, dirs, t) {
       if (m) { try { input[key] = JSON.parse(`"${m[1]}"`); } catch { input[key] = m[1]; } }
     }
   }
-  const text = (v, n) => { const s = String(v ?? "").replace(/\s+/g, " ").trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+  const text = (v, n) => clip(String(v ?? "").replace(/\s+/g, " ").trim(), n);
   const path = input.file_path ?? input.notebook_path ?? input.path;
   const where = path ? text(path, 200) : t("here");
   const norm = (p) => String(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();

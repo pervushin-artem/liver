@@ -84,6 +84,8 @@ export class PendingStore {
       // Сообщение владельцу, в котором черновик показан целиком. 0 — не показан (отправка
       // не удалась или запись старой версии): такой отправлять нельзя.
       messageId: Number.isSafeInteger(offer.messageId) ? offer.messageId : 0,
+      // Длинный черновик показан частями: первая из них (0 — одна часть или запись старой версии).
+      firstMessageId: Number.isSafeInteger(offer.firstMessageId) ? offer.firstMessageId : 0,
       at: new Date().toISOString(),
     };
     this.save();

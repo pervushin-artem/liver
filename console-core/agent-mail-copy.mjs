@@ -18,9 +18,8 @@ import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard
 import { messageOf, panelTranslator } from "./i18n.mjs";
 import { stateDirOf } from "./paths.mjs";
 import { apiBaseFromEnv, createTelegramApi } from "./telegram-api.mjs";
+import { TELEGRAM_TEXT_LIMIT, chunkText } from "./telegram-text.mjs";
 import { resolveAgent } from "./timers.mjs";
-
-const TELEGRAM_TEXT = 4096;
 
 /**
  * Личка владельца у этого агента; "" — показывать некому. С 2FA список людей — только
@@ -51,8 +50,8 @@ async function show(agent, text, { env, fetchImpl, tokenOf }) {
   try { tg = createTelegramApi(token, { base, fetchImpl }); } catch { throw new Error("no token"); } // токен не того вида — как его нет
   // Тот же архив, что пишет движок: у Codex он в state — иначе копия не видна агенту в истории чата.
   const chatLog = createChatLog({ fileFor: (id) => chatLogFile(chatLogRoot(agent.engine, stateDir), id) });
-  for (let at = 0; at < text.length; at += TELEGRAM_TEXT) {
-    const payload = { chat_id: chat, text: text.slice(at, at + TELEGRAM_TEXT), disable_notification: true, link_preview_options: { is_disabled: true } };
+  for (const part of text ? chunkText(text, TELEGRAM_TEXT_LIMIT, "newline") : []) {
+    const payload = { chat_id: chat, text: part, disable_notification: true, link_preview_options: { is_disabled: true } };
     let response;
     try {
       response = await tg.request("sendMessage", payload, { timeoutMs: 10_000 });

@@ -128,6 +128,55 @@ test("вставка v4 со словарём без пометки обновл
   }
 });
 
+test("вставка v5 с прежними функциями вопроса обновляется до нынешней: обрезка — копией ядра", () => {
+  for (const source of [SYNTHETIC, SYNTHETIC.replaceAll("\n", "\r\n")]) {
+    const eol = source.includes("\r\n") ? "\r\n" : "\n";
+    const fresh = applyPermissionPatch(source).text;
+    const start = fresh.indexOf("const agentConsoleDescribe = ");
+    const end = fresh.indexOf(`${eol}}${eol}`, fresh.indexOf("const agentConsolePermText = ")) + eol.length * 2 + 1;
+    // Функции вопроса v5: своя обрезка внутри describePermission, вызов без clip.
+    const oldSummary = [
+      "const agentConsoleDescribe = function describePermission(toolName, inputPreview, dirs, t) {",
+      "  const text = (v, n) => { const s = String(v ?? \"\"); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };",
+      "  return { action: text(toolName, 10), reason: '' };",
+      "}",
+      "const agentConsolePermDirs = [process.env.AGENT_PROJECT_DIR, process.env.AGENT_PROJECT_DATA_DIR].filter(Boolean) as string[]",
+      "const agentConsolePermText = (tool_name: string, input_preview: string): string => {",
+      "  const s = agentConsoleDescribe(tool_name, input_preview, agentConsolePermDirs, agentConsolePermT)",
+      "  return s.action",
+      "}",
+      "",
+    ].join(eol);
+    const v5 = (fresh.slice(0, start) + oldSummary + fresh.slice(end)).replace(PERMISSION_MARK, "agent-console: permission v5");
+    assert.doesNotMatch(v5, /agentConsolePermClip/);
+    const r = applyPermissionPatch(v5);
+    assert.equal(r.state, "updated");
+    assert.equal(r.text, fresh, "как будто ставили на чистый плагин");
+    assert.equal(applyPermissionPatch(r.text).state, "already");
+    // Две вставки функций вопроса — не понять, какую менять: файл не трогается.
+    const twice = v5.replace("const agentConsolePermDirs", `${oldSummary}const agentConsolePermDirs`);
+    assert.deepEqual(applyPermissionPatch(twice), { text: twice, state: "no-anchor" });
+  }
+});
+
+test("нынешняя вставка с устаревшей копией ядра обновляется; CRLF в функции из v4 в файле с LF — не помеха", () => {
+  const fresh = applyPermissionPatch(SYNTHETIC).text;
+  const stale = fresh.replace("return { chunkText, clipText }", "return { chunkText, clipText, old: 1 }");
+  assert.notEqual(stale, fresh);
+  assert.deepEqual(applyPermissionPatch(stale), { text: fresh, state: "updated" }, "одна копия ядра в плагине");
+  assert.deepEqual(applyPermissionPatch(fresh), { text: fresh, state: "already" });
+  // v5 в файле с LF, а describePermission вшит с CRLF (выписка на Windows).
+  const start = fresh.indexOf("const agentConsoleDescribe = ");
+  const dirs = fresh.indexOf("const agentConsolePermDirs", start);
+  const v5 = (fresh.slice(0, start) + fresh.slice(start, dirs).replaceAll("\n", "\r\n") + fresh.slice(dirs)).replace(PERMISSION_MARK, "agent-console: permission v5");
+  assert.ok(v5.includes("\r\n") && /[^\r]\n/.test(v5));
+  // Файл считается CRLF (в нём есть \r\n) — главное, что вопрос находится и обновляется.
+  const r = applyPermissionPatch(v5);
+  assert.equal(r.state, "updated");
+  assert.equal(r.text.split("const agentConsoleDescribe = ").length, 2);
+  assert.match(r.text, /agentConsolePermClip\.clipText/);
+});
+
 test("прежние версии вставки заменяются новой, а не ставятся поверх", () => {
   for (const source of [SYNTHETIC, SYNTHETIC.replaceAll("\n", "\r\n")]) {
     const fresh = applyPermissionPatch(source).text;

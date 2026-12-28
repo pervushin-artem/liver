@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
 
 import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
+import { TELEGRAM_CAPTION_LIMIT } from "../console-core/telegram-text.mjs";
 import {
   fingerprintTelegramEffect,
   fingerprintTelegramPayload,
@@ -35,8 +36,8 @@ export const TELEGRAM_FILE_REPLY_TOOL = Object.freeze({
       caption: {
         type: "string",
         minLength: 1,
-        maxLength: 1024,
-        description: "Подпись, однозначно объясняющая, что это за файл. Не больше 1024 символов.",
+        maxLength: TELEGRAM_CAPTION_LIMIT,
+        description: `Подпись, однозначно объясняющая, что это за файл. Не больше ${TELEGRAM_CAPTION_LIMIT} символов.`,
       },
       asDocument: {
         type: "boolean",
@@ -88,8 +89,8 @@ export const TELEGRAM_ALBUM_REPLY_TOOL = Object.freeze({
       caption: {
         type: "string",
         minLength: 1,
-        maxLength: 1024,
-        description: "Общая подпись альбома (видна под первой картинкой). Не больше 1024 символов.",
+        maxLength: TELEGRAM_CAPTION_LIMIT,
+        description: `Общая подпись альбома (видна под первой картинкой). Не больше ${TELEGRAM_CAPTION_LIMIT} символов.`,
       },
       idempotencyKey: {
         type: "string",
@@ -215,7 +216,7 @@ export async function executeTelegramFileReply({
     : {};
   const filePath = requiredString(args.filePath, "filePath", 32_000);
   if (!isAbsolute(filePath)) throw new Error("filePath должен быть абсолютным путём");
-  const caption = requiredString(args.caption, "caption", 1024);
+  const caption = requiredString(args.caption, "caption", TELEGRAM_CAPTION_LIMIT);
   const idempotencyKey = requiredString(args.idempotencyKey, "idempotencyKey", 200);
   // Картинка документом — без сжатия Telegram. Отдельное действие: то же фото уже
   // могло уйти с предпросмотром, и вторая отправка оригиналом не должна считаться повтором.
@@ -479,7 +480,7 @@ export async function executeTelegramAlbumReply({
     throw new Error(`в альбоме от 2 до ${ALBUM_MAX_ITEMS} картинок; одну отправляй TelegramFileReply`);
   }
   if (filePaths.some((path) => !isAbsolute(path))) throw new Error("filePaths должны быть абсолютными путями");
-  const caption = requiredString(args.caption, "caption", 1024);
+  const caption = requiredString(args.caption, "caption", TELEGRAM_CAPTION_LIMIT);
   const idempotencyKey = requiredString(args.idempotencyKey, "idempotencyKey", 200);
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(idempotencyKey)) {
     throw new Error("idempotencyKey содержит недопустимые символы");

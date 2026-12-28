@@ -18,7 +18,8 @@ import { createInputQueue, parseItem, parseQueued } from "./input-queue.mjs";
 import { SHARED_SLOT, THREAD_FIELDS, chatDirOf, concurrencyLimit, createChatSlots, parseThreadRecord, retireThreads, slotKeyOf } from "./chat-slots.mjs";
 import { chatKeysOnDisk, chatState, createChatStatus, takeChatControls } from "./chat-router-status.mjs";
 import { profileFor, readProfiles } from "../claude-router/chat-profiles.mjs";
-import { chatIdOfKey, chunkText, isChatKey } from "../console-core/telegram-gate.mjs";
+import { chatIdOfKey, isChatKey } from "../console-core/telegram-gate.mjs";
+import { chunkText } from "../console-core/telegram-text.mjs";
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { runScheduleTick } from "./schedule-runner.mjs";
 import { ScheduleStore } from "../console-core/schedule-store.mjs";
@@ -2945,7 +2946,7 @@ async function sendText(chatId, text, replyTo, { format = "text" } = {}) {
 async function sendLongText(chatId, text, replyTo = null, options = {}) {
   let first = true;
   // 3900, а не 4096: запас на экранирование MarkdownV2 (финальный ответ с разметкой).
-  for (const chunk of chunkText(String(text), 3900, "newline")) {
+  for (const chunk of chunkText(String(text), 3900, "newline", { markdownV2: options.format === "markdownv2" })) {
     await sendText(chatId, chunk, first ? replyTo : null, options);
     first = false;
   }

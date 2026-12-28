@@ -28,8 +28,9 @@ import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { lineReader } from "../console-core/json-lines.mjs";
 import { APPROVED_ACCESS, APPROVED_CHATS, readApproved } from "../console-core/approved-access.mjs";
 import {
-  chatAllowed, chatIdOfKey, chatKeyOf, chunkText, dmCommandGate, gateMessage, isChatKey, normalizeAccess, staticSnapshot,
+  chatAllowed, chatIdOfKey, chatKeyOf, dmCommandGate, gateMessage, isChatKey, normalizeAccess, staticSnapshot,
 } from "../console-core/telegram-gate.mjs";
+import { TELEGRAM_CAPTION_LIMIT, TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
 import { describeMessage, guardTag } from "../console-core/telegram-content.mjs";
 import { createGroupAddressing } from "../console-core/group-addressing.mjs";
 import { pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
@@ -70,7 +71,6 @@ import "../console-core/platform/exec-search.mjs"; // не искать прог
 import { isMain } from "../console-core/platform/is-main.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const REMINDER = "[Роутер чатов] Ход закончился, а в чат ничего не отправлено: обычный текст хода собеседник не видит. Отправь ответ инструментом reply. Если отвечать нечего, отправь короткий статус.";
 
 export function loadSpec(path) {
@@ -372,7 +372,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         const files = Array.isArray(args.files) ? args.files.map(String) : [];
         const snapshots = [];
         for (const f of files) snapshots.push(await snapshotFor(key, f));
-        const limit = Math.max(1, Math.min(access.textChunkLimit ?? 4096, 4096));
+        const limit = Math.max(1, Math.min(access.textChunkLimit ?? TELEGRAM_TEXT_LIMIT, TELEGRAM_TEXT_LIMIT));
         const parseMode = args.format === "markdownv2" ? "MarkdownV2" : undefined;
         const replyMode = access.replyToMode ?? "first";
         // Кружки собираются до первого сообщения: ролик длиннее минуты или без ffmpeg — ошибка
@@ -387,8 +387,8 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
         // Короткий текст при файлах — подпись первого файла, одно сообщение: иначе текст
         // уходил «пластом», а картинки следом без подписи (06.11.2026).
         // У кружка подписи в Telegram нет: текст уходит отдельным сообщением перед ним.
-        const captionFirst = snapshots.length > 0 && !notes.has(snapshots[0]) && Boolean(text?.trim()) && text.length <= 1024;
-        const chunks = text && !captionFirst ? chunkText(text, limit, access.chunkMode ?? "length") : [];
+        const captionFirst = snapshots.length > 0 && !notes.has(snapshots[0]) && Boolean(text?.trim()) && text.length <= TELEGRAM_CAPTION_LIMIT;
+        const chunks = text && !captionFirst ? chunkText(text, limit, access.chunkMode ?? "length", { markdownV2: Boolean(parseMode) }) : [];
         const sent = [];
         try {
           for (let n = 0; n < chunks.length; n++) {
@@ -557,7 +557,6 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
     return snapshotAgentFile(file, {
       own, roots: disk ? [disk] : [workDir, ...(spec.dataDir ? [spec.dataDir] : [])],
       forbidden: [stateDir, consoleHome], secrets: profile === "full" ? SECRETS.off : SECRETS.everywhere,
-      maxBytes: MAX_ATTACHMENT_BYTES,
     });
   }
 

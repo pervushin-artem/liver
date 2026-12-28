@@ -7,10 +7,11 @@ import test from "node:test";
 
 import { describePermission } from "../console-core/permission-summary.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { clipText } from "../console-core/telegram-text.mjs";
 
 const ru = translator("ru");
 const t = (key, params) => ru(`permission.${key}`, params);
-const say = (tool, input, dirs = ["C:/Users/user/Desktop/proj"]) => describePermission(tool, typeof input === "string" ? input : JSON.stringify(input), dirs, t);
+const say = (tool, input, dirs = ["C:/Users/user/Desktop/proj"]) => describePermission(tool, typeof input === "string" ? input : JSON.stringify(input), dirs, t, clipText);
 
 test("действие — словами, по инструменту", () => {
   assert.equal(say("Bash", { command: "git push", description: "Push the branch" }).action, "выполнить команду «git push»");
@@ -43,11 +44,15 @@ test("обрезанный вход и мусор не ломают описан
   assert.equal(say(undefined, undefined, undefined).action, "действие ");
   const long = say("Bash", { command: "x".repeat(1000) }).action;
   assert.ok(long.length < 330 && long.includes("…"), "длинная команда сокращена");
+  // Обрезка — по границе графемы: эмодзи на границе не рвётся (Telegram отклонил бы вопрос).
+  const emoji = say("Bash", { command: "x".repeat(298) + "😀".repeat(5) }).action;
+  assert.doesNotMatch(emoji, /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/, "нет половины пары суррогатов");
+  assert.match(emoji, /x…»$/);
 });
 
 test("английский словарь — те же ключи", () => {
   const en = translator("en");
-  const out = describePermission("Grep", JSON.stringify({ pattern: "a", path: "/tmp/x" }), ["/home/u/p"], (k, p) => en(`permission.${k}`, p));
+  const out = describePermission("Grep", JSON.stringify({ pattern: "a", path: "/tmp/x" }), ["/home/u/p"], (k, p) => en(`permission.${k}`, p), clipText);
   assert.equal(out.action, "search for “a” in /tmp/x");
   assert.match(out.reason, /outside the agent's project folder/);
 });
@@ -55,5 +60,5 @@ test("английский словарь — те же ключи", () => {
 test("функция самодостаточна: её текст вшивается в плагин и работает сам по себе", () => {
   const source = describePermission.toString();
   const fn = new Function(`return (${source})`)();
-  assert.deepEqual(fn("Read", '{"file_path":"a"}', [], t), say("Read", { file_path: "a" }));
+  assert.deepEqual(fn("Read", '{"file_path":"a"}', [], t, clipText), say("Read", { file_path: "a" }));
 });

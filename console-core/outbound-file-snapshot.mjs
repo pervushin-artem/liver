@@ -4,6 +4,9 @@ import { constants } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import process from "node:process";
 
+// Предел исходящего файла — один у всех отправителей (роутер чатов, мост Codex): Telegram
+// принимает от бота файл до 50 МБ, запас — на тело multipart и на то, что МБ у Telegram
+// может быть десятичным.
 export const MAX_OUTBOUND_FILE_BYTES = 49 * 1024 * 1024;
 
 /** Путь внутри корня (или он сам). На Windows path.relative сравнивает без учёта
@@ -89,7 +92,7 @@ function sameFileVersion(left, right) {
 function validateOpenedFile(info, maxBytes) {
   if (!info.isFile()) throw new Error("это не обычный файл");
   if (info.size <= 0n) throw new Error("файл пуст");
-  if (info.size > BigInt(maxBytes)) throw new Error("файл больше 49 МБ");
+  if (info.size > BigInt(maxBytes)) throw new Error(`файл больше ${Math.floor(maxBytes / (1024 * 1024))} МБ`);
 }
 
 async function readExactly(handle, expectedSize) {

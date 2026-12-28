@@ -93,5 +93,5 @@ test("роутер, мост Codex и вставка плагина берут �
   assert.match(bridge, /fileKindOf\(preparedFile\.fileName\)/, "мост Codex: вид файла — из ядра");
   assert.match(read("codex-bridge/telegram-file-reply.mjs"), /fileKindOf\(fileName\) === "photo"/, "альбом Codex — те же фото");
   assert.doesNotMatch(bridge, /function splitText\(/, "мост Codex делит текст общим chunkText");
-  assert.match(bridge, /chunkText\(String\(text\), 3900, "newline"\)/);
+  assert.match(bridge, /chunkText\(String\(text\), 3900, "newline", \{ markdownV2: options\.format === "markdownv2" \}\)/);
 });

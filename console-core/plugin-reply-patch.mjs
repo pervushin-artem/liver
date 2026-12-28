@@ -289,8 +289,12 @@ export function applyMotionPatch(source) {
 // такой вопрос». Имя инструмента — последней строкой, параметры — по «Подробнее».
 // v5 (26.12.2026): заголовок вопроса — с пометкой «⚙️ Панель:» (console-core/service-text.mjs):
 // вопрос пишет панель, а не агент, и человек должен это видеть. Код вставки тот же, что у v4,
-// поэтому v4 обновляется на месте: метка и строка вшитого словаря (upgradeV4).
-export const PERMISSION_MARK = "agent-console: permission v5";
+// поэтому v4 обновляется на месте: метка и строка вшитого словаря (upgradeInPlace).
+// v6 (28.12.2026): строки вопроса обрезаются clipText ядра (console-core/telegram-text.mjs,
+// вшивается рядом текстом): прежняя обрезка могла разрезать эмодзи, и Telegram отклонял
+// вопрос целиком. v4 и v5 обновляются на месте: вшитые функции вопроса заменяются нынешними.
+export const PERMISSION_MARK = "agent-console: permission v6";
+const PERMISSION_V5_MARK = "agent-console: permission v5";
 const PERMISSION_V4_MARK = "agent-console: permission v4";
 const PERMISSION_V3_MARK = "agent-console: permission v3";
 const PERMISSION_KEYS = ["title", "action", "reason", "tool_line", "no_answer_hint", "timeout_note", "more", "allow", "deny", "allowed", "denied", "closed", "params",
@@ -353,13 +357,22 @@ const PERMISSION_BUTTON_EDITS = [
 
 // Текст функции — с концами строк LF, как в репозитории: при выписке с CRLF (Windows) вставка
 // иначе несла бы \r\n внутрь файла плагина с LF, и следующие правки ошибались бы в концах строк.
-function permissionEdits(dictionary) {
-  const summary = "const agentConsoleDescribe = " + describePermission.toString().replaceAll("\r\n", "\n") + "\n"
+// Функции вопроса: описание действия, обрезка ядра и текст вопроса. Кончается строкой «}»
+// функции agentConsolePermText — по ней upgradeInPlace находит конец прежней вставки.
+const DESCRIBE_HEAD = "const agentConsoleDescribe = ";
+const PERM_TEXT_HEAD = "const agentConsolePermText = ";
+function permissionSummary() {
+  return DESCRIBE_HEAD + describePermission.toString().replaceAll("\r\n", "\n") + "\n"
+    + textModuleIife("agentConsolePermClip") + "\n"
     + "const agentConsolePermDirs = [process.env.AGENT_PROJECT_DIR, process.env.AGENT_PROJECT_DATA_DIR].filter(Boolean) as string[]\n"
-    + "const agentConsolePermText = (tool_name: string, input_preview: string): string => {\n"
-    + "  const s = agentConsoleDescribe(tool_name, input_preview, agentConsolePermDirs, agentConsolePermT)\n"
+    + PERM_TEXT_HEAD + "(tool_name: string, input_preview: string): string => {\n"
+    + "  const s = agentConsoleDescribe(tool_name, input_preview, agentConsolePermDirs, agentConsolePermT, agentConsolePermClip.clipText)\n"
     + "  return [agentConsolePermT('title'), agentConsolePermT('action', { action: s.action }), agentConsolePermT('reason', { reason: s.reason }), agentConsolePermT('tool_line', { tool: tool_name })].join('\\n')\n"
     + "}\n";
+}
+
+function permissionEdits(dictionary) {
+  const summary = permissionSummary();
   return [
     ["const pendingPermissions = new Map<string, { tool_name: string; description: string; input_preview: string }>()\n",
       permissionHead(PERMISSION_MARK, dictionary) + summary],
@@ -481,12 +494,36 @@ function applyEdits(source, edits, { reverse = false } = {}) {
   return out;
 }
 
-// v4 → v5: код вставки тот же — меняются метка и строка словаря. Снимать вставку целиком
-// нельзя надёжно: в v4 текст describePermission мог попасть с CRLF (выписка на Windows).
+// v4 и v5 → нынешняя: остальной код вставки тот же — меняются метка, строка словаря и функции
+// вопроса (от DESCRIBE_HEAD до конца agentConsolePermText). Снимать вставку целиком правками
+// назад нельзя надёжно: в v4 текст describePermission мог попасть с CRLF (выписка на Windows),
+// поэтому функции находятся по началу и концу, а не по тексту.
 const DICT_LINE = /(const agentConsolePermDict: Record<string, Record<string, string>> = ).*/g;
-function upgradeV4(source, dictionary) {
-  if (source.split(PERMISSION_V4_MARK).length !== 2 || [...source.matchAll(DICT_LINE)].length !== 1) return null;
-  return source.replace(PERMISSION_V4_MARK, PERMISSION_MARK).replace(DICT_LINE, (_, head) => head + JSON.stringify(dictionary));
+/** Где в файле функции вопроса: [начало, конец) или null, если их не одна или вид чужой. */
+function summarySpan(source) {
+  const start = source.indexOf(DESCRIBE_HEAD);
+  if (start < 0 || source.indexOf(DESCRIBE_HEAD, start + 1) >= 0) return null;
+  const textAt = source.indexOf(PERM_TEXT_HEAD, start);
+  if (textAt < 0) return null;
+  // Конец строк — любой: в v4 текст describePermission мог прийти с CRLF в файл с LF.
+  const close = /\r?\n\}\r?\n/.exec(source.slice(textAt));
+  if (!close || !source.slice(start, textAt).includes("const agentConsolePermDirs") || source.slice(textAt, textAt + close.index).split("\n").length > 4) return null;
+  return [start, textAt + close.index + close[0].length];
+}
+
+/** Функции вопроса — нынешние (с концами строк файла); null — их не найти. */
+function withCurrentSummary(source) {
+  const span = summarySpan(source);
+  if (!span) return null;
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  return source.slice(0, span[0]) + permissionSummary().replaceAll("\n", eol) + source.slice(span[1]);
+}
+
+function upgradeInPlace(source, oldMark, dictionary) {
+  if (source.split(oldMark).length !== 2 || [...source.matchAll(DICT_LINE)].length !== 1) return null;
+  const text = withCurrentSummary(source);
+  if (text === null) return null;
+  return text.replace(oldMark, PERMISSION_MARK).replace(DICT_LINE, (_, head) => head + JSON.stringify(dictionary));
 }
 
 /** Прежние версии вставки, новые первыми: [метка, правки или (плагин) => правки]. Тесты собирают из них старый плагин. */
@@ -498,9 +535,16 @@ export const PERMISSION_OLD = [[PERMISSION_V3_MARK, (source) => permissionEditsV
  * тексты по языкам (permissionDictionary), в тестах — свои.
  */
 export function applyPermissionPatch(source, { dictionary = permissionDictionary() } = {}) {
-  if (source.includes(PERMISSION_MARK)) return { text: source, state: "already" };
-  if (source.includes(PERMISSION_V4_MARK)) {
-    const text = upgradeV4(source, dictionary);
+  if (source.includes(PERMISSION_MARK)) {
+    // Метка та же, а модуль ядра (обрезка) или describePermission изменились — функции вопроса
+    // заменяются: иначе в плагине остались бы две разные копии ядра.
+    const text = withCurrentSummary(source);
+    if (text === null) return { text: source, state: "no-anchor" };
+    return { text, state: text === source ? "already" : "updated" };
+  }
+  const inPlace = [PERMISSION_V5_MARK, PERMISSION_V4_MARK].find((mark) => source.includes(mark));
+  if (inPlace) {
+    const text = upgradeInPlace(source, inPlace, dictionary);
     return text === null ? { text: source, state: "no-anchor" } : { text, state: "updated" };
   }
   let base = source;
@@ -1303,6 +1347,62 @@ export function applyInboundPatch(source) {
   return { text: out, state: "patched" };
 }
 
+// Деление и обрезка исходящего текста (28.12.2026). chunk() плагина резал длинный ответ ровно по
+// пределу: эмодзи или флаг на границе рвался пополам, и Telegram отклонял часть или показывал
+// «�». Правка вставляет в server.ts ЦЕЛИКОМ console-core/telegram-text.mjs — тот же код, что у
+// роутера, моста Codex и секретаря, — и chunk() плагина зовёт его; с разметкой MarkdownV2
+// разрез не отделяет «\» от знака. Вставка сверяется по содержимому, как inbound: модуль
+// изменился — при следующем запуске агента она заменится.
+export const TEXT_SPLIT_MARK = "agent-console: text split";
+const TEXT_SPLIT_BEGIN = `// ${TEXT_SPLIT_MARK} begin`;
+const TEXT_SPLIT_END = `// ${TEXT_SPLIT_MARK} end\n`;
+const PLUGIN_CHUNK_HEAD = "function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[] {\n";
+const CHUNK_CALL_FROM = "        const chunks = chunk(text, limit, mode)\n";
+const CHUNK_CALL_TO = "        const chunks = chunk(text, limit, mode, parseMode === 'MarkdownV2')\n";
+
+/** Модуль ядра текстом, как выражение `const <name> = (() => { … })()` с chunkText и clipText. */
+export function textModuleIife(name) {
+  const code = readFileSync(fileURLToPath(new URL("./telegram-text.mjs", import.meta.url)), "utf8")
+    .replaceAll("\r\n", "\n").replace(/^export /gm, "").trimEnd();
+  // import или export другого вида плагин не соберёт — лучше отказ правки, чем лежащий плагин.
+  if (/^\s*(import|export)\b/m.test(code)) throw new Error("telegram-text.mjs нельзя вставить в плагин: в нём import или export");
+  return [`const ${name}: any = (() => {`, code, "return { chunkText, clipText }", "})()"].join("\n");
+}
+
+function textSplitBlock() {
+  return [
+    `${TEXT_SPLIT_BEGIN} (agent-console/console-core/plugin-reply-patch.mjs)`,
+    textModuleIife("agentConsoleText"),
+    "function chunk(text: string, limit: number, mode: 'length' | 'newline', markdownV2 = false): string[] {",
+    "  return agentConsoleText.chunkText(text, limit, mode, { markdownV2 })",
+    "}",
+    TEXT_SPLIT_END,
+  ].join("\n");
+}
+
+/** chunk() плагина — делением ядра. Все якоря или ничего; прежняя вставка заменяется нынешней. */
+export function applyTextSplitPatch(source) {
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const native = (text) => text.replaceAll("\n", eol);
+  const once = (text, part) => text.split(part).length === 2;
+  const block = native(textSplitBlock());
+  const begin = source.indexOf(TEXT_SPLIT_BEGIN);
+  if (begin >= 0) {
+    const endMark = native(TEXT_SPLIT_END);
+    const end = source.indexOf(endMark, begin);
+    if (end < 0 || !once(source, native(CHUNK_CALL_TO))) return { text: source, state: "no-anchor" };
+    const text = source.slice(0, begin) + block + source.slice(end + endMark.length);
+    return { text, state: text === source ? "already" : "updated" };
+  }
+  const head = native(PLUGIN_CHUNK_HEAD);
+  const close = native("\n}\n");
+  const from = source.indexOf(head);
+  const to = from < 0 ? -1 : source.indexOf(close, from);
+  if (to < 0 || !once(source, head) || !once(source, native(CHUNK_CALL_FROM))) return { text: source, state: "no-anchor" };
+  const text = source.slice(0, from) + block + source.slice(to + close.length);
+  return { text: text.split(native(CHUNK_CALL_FROM)).join(native(CHUNK_CALL_TO)), state: "patched" };
+}
+
 // При 2FA плагин читает список доступа один раз за СВОЙ запуск, а сверен он при запуске
 // агента: отдельно перезапущенный плагин взял бы непроверенный файл. Кто допущен — из
 // окружения лаунчера (approved-access.mjs), из файла — только оформление ответов.
@@ -1389,12 +1489,14 @@ function patchOne(file, write) {
     const foreign = applyForeignLogPatch(poll.text);
     const seen = applySeenGroupsPatch(foreign.text);
     const busyPatch = applyBusyPatch(seen.text);
-    const loaded = { ...loaded0, text: busyPatch.text };
+    // После подписи: её якорь — строка вызова chunk(), которую эта правка меняет.
+    const split = applyTextSplitPatch(busyPatch.text);
+    const loaded = { ...loaded0, text: split.text };
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) write(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}, text split ${split.state}` };
   }
 }
 
