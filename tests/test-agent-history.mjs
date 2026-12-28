@@ -23,6 +23,7 @@ import { createPermissionRelay } from "../claude-router/permission-relay.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,8 +35,8 @@ const at = (s) => new Date(T0 + s * 1000);
 function sandbox() {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-history-")));
   const env = {
-    AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude"),
-    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"), USERPROFILE: dir,
+    ...cleanEnv(dir), AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"),
   };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   return { dir, env, done: () => rmSync(dir, { recursive: true, force: true }) };
@@ -272,7 +273,7 @@ for ($i = 0; $i -lt 12; $i++) { [void](Add-AgentHistoryEvent 'rot' 'token' $null
 'ok'
 `, "utf8");
     const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
-      encoding: "utf8", env: { ...windowsPowerShellEnv(process.env), ...env, AGENT_CONSOLE_LANG: "en" }, windowsHide: true,
+      encoding: "utf8", env: windowsPowerShellEnv({ ...env, AGENT_CONSOLE_LANG: "en" }), windowsHide: true,
     });
     assert.match(out, /ok/);
     const entries = readEvents("helper", { env, limit: 200 }).entries.reverse();
@@ -337,7 +338,7 @@ async function login(port) {
 
 test("сервер: история за входом, ровно по договору; правки панели пишутся; «показать ещё»; чужое — отказ", async () => {
   const { dir, env, done } = sandbox();
-  const { server, port } = await startServer({ env, port: 0, secret: SECRET });
+  const { server, port } = await startServer({ env, port: 0, secret: SECRET, ...cleanPanelOptions() });
   try {
     const s = await login(port);
     assert.equal((await s.send("POST", "/api/projects", { id: "home", name: "Дом", workDir: join(dir, "w") })).status, 200);

@@ -5,10 +5,12 @@
 // ничего этого нет (docs/РАЗРАБОТКА.md, «Чем CI отличается от машины разработчика»).
 //
 // cleanEnv(home) — окружение сервера: профиль, данные программ и каталоги панели — внутри
-// home; переменные сессии агента и указатели на живые каталоги движков сняты. PATH и
-// системные переменные остаются: без них не запустится ни node, ни PowerShell. Предел: PowerShell
-// через [Environment]::GetFolderPath видит настоящий профиль, а не USERPROFILE, — тесты с
-// сервером его так не спрашивают.
+// home; переменные сессии агента (все TELEGRAM_* и AGENT_*, в том числе пути песочницы
+// sandbox.mjs) и указатели на живые каталоги движков сняты. PATH и системные переменные
+// остаются: без них не запустится ни node, ни PowerShell. Предел: PowerShell через
+// [Environment]::GetFolderPath видит настоящий профиль, а не USERPROFILE, — тесты с сервером
+// его так не спрашивают.
+// cleanProfileEnv(home) — то же без каталогов панели: для тестов раскладки данных в профиле.
 // cleanPanelOptions() — подмены того, что сервер панели по умолчанию спрашивает у машины:
 // аккаунты (не подключены, как на чистой машине), проверка обновлений (без git и сети),
 // железо, уже скачанные модели и место на диске. Тест передаёт свои подмены поверх.
@@ -41,16 +43,21 @@ export function profileEnv(home) {
   return env;
 }
 
-/** Окружение сервера панели на временном профиле home. */
-export function cleanEnv(home, base = process.env) {
+/** Окружение на временном профиле home без каталогов панели: панель ищет свои данные в
+ *  профиле сама, как у владельца после установки (папка Liver, прежние раскладки). */
+export function cleanProfileEnv(home, base = process.env) {
   const env = {};
   for (const [name, value] of Object.entries(base)) {
     if (AGENT_ENV.test(name) || LIVE_POINTERS.test(name) || PROFILE.test(name)) continue;
     env[name] = value;
   }
+  return { ...env, ...profileEnv(home) };
+}
+
+/** Окружение сервера панели на временном профиле home. */
+export function cleanEnv(home, base = process.env) {
   return {
-    ...env,
-    ...profileEnv(home),
+    ...cleanProfileEnv(home, base),
     AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"),
     AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary"),
   };

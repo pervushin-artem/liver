@@ -32,6 +32,7 @@ import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startFakeDeepseek } from "./fixtures/fake-deepseek.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 // Ключ собирается на ходу: литерал «sk-…» в репозитории ловит проверка личных данных.
 const KEY = `sk-${"fakecanary"}${randomBytes(16).toString("hex")}`;
@@ -229,7 +230,7 @@ test("движок deepseek: ведущий Codex, через сервер мо�
 
 function tempHome(t) {
   const dir = mkdtempSync(join(tmpdir(), "ac-deepseek-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(dir, "panel"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude"), USERPROFILE: dir, HOME: dir };
+  const env = { ...cleanEnv(dir), AGENT_CONSOLE_HOME: join(dir, "panel"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   t.after(() => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows отпускает не сразу */ } });
   return { dir, env };
@@ -424,7 +425,7 @@ test("веб-панель: ключ — только запись (назад н
     stop: async () => calls.push("stop"), check: async () => calls.push("check"),
   };
   const secret = "deepseek-test-secret-123456789";
-  const { server, port } = await startServer({ env, port: 0, secret, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: false }) } });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: false }) } });
   t.after(() => new Promise((r) => server.close(() => r())));
   const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
@@ -515,7 +516,7 @@ test("веб-панель: PUT /api/deepseek/cap перечитывает нас
   };
   enableDeepseek({ env, consent: true, keySaved: true });
   const secret = "deepseek-test-secret-123456789";
-  const { server, port } = await startServer({ env, port: 0, secret, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: true }) } });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: true }) } });
   t.after(() => new Promise((r) => server.close(() => r())));
   const s = await panelSession(port, secret, launchAuthorization);
   assert.equal((await s.send("PUT", "/api/deepseek/cap", { dailyCapUsd: 0.5 })).status, 200);
@@ -724,7 +725,7 @@ test("веб-панель, 2FA включена: поднять или снят�
   enableDeepseek({ env, consent: true, keySaved: true });
   setDeepseekCap(1, { env });
   const secret = "deepseek-test-secret-123456789";
-  const { server, port } = await startServer({ env, port: 0, secret, clock: () => now, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: true }) } });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), clock: () => now, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: true }) } });
   t.after(() => new Promise((r) => server.close(() => r())));
   const s = await panelSession(port, secret, launchAuthorization);
   const needsCode = (res) => [res.status, res.json?.needs];
@@ -759,7 +760,7 @@ test("веб-панель: согласие старой версии — DeepSe
   writeFileSync(configFile(env), JSON.stringify({ deepseek: { enabled: true, consentAt: "2026-01-01T00:00:00Z", consentVersion: CONSENT_VERSION - 1 } }));
   const deepseekRoutes = { hasKey: () => true, writeKey: () => {}, removeKey: () => {}, alive: () => false, ensure: () => "started", reload: async () => {}, stop: async () => {}, check: async () => ({}) };
   const secret = "deepseek-test-secret-123456789";
-  const { server, port } = await startServer({ env, port: 0, secret, deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: false }) } });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), deepseekRoutes, localModels: { catalog: () => ({ models: [], engine: {} }), server: () => ({ enabled: false, running: false }) } });
   t.after(() => new Promise((r) => server.close(() => r())));
   const s = await panelSession(port, secret, launchAuthorization);
   const view = (await s.get("/api/deepseek")).json;

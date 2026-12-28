@@ -21,13 +21,17 @@ import { createAgent } from "../console-core/provision.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { moveToProjects, planProjects, recoverMove, rollbackProjects } from "../install/move-to-projects.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import { cleanPanelOptions, cleanProfileEnv } from "./helpers/clean-machine.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TOKEN = `1234567890:${"A".repeat(35)}`;
 
 function profile(marker = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "liver-projects-")));
-  const env = { USERPROFILE: home, HOME: home };
+  // Без каталогов панели в окружении: данные — в папке Liver профиля, как у владельца.
+  const env = cleanProfileEnv(home);
   const data = join(home, "Desktop", "Liver", "data");
   const put = (rel, text) => { const p = join(data, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, typeof text === "string" ? text : JSON.stringify(text)); };
   put("liver-data.json", { version: 1, ...marker });
@@ -228,7 +232,7 @@ test("негодный проект одного агента не роняет 
 
   // Страница панели: строка агента — с причиной, остальные — как обычно.
   const secret = "s".repeat(43);
-  const { server, port } = await startServer({ env: p.env, port: 0, secret, startProjectsMove: () => {} });
+  const { server, port } = await startServer({ env: p.env, port: 0, secret, ...cleanPanelOptions(), startProjectsMove: () => {} });
   try {
     const base = `http://127.0.0.1:${port}`;
     const { url } = await (await fetch(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } })).json();
@@ -285,7 +289,7 @@ test("кнопка в панели: предлагается только пре
   fill(p);
   let started = 0;
   const secret = "s".repeat(43);
-  const { server, port } = await startServer({ env: p.env, port: 0, secret, startProjectsMove: () => { started++; } });
+  const { server, port } = await startServer({ env: p.env, port: 0, secret, ...cleanPanelOptions(), startProjectsMove: () => { started++; } });
   try {
     const base = `http://127.0.0.1:${port}`;
     const { url } = await (await fetch(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } })).json();
@@ -309,10 +313,8 @@ test("кнопка в панели: предлагается только пре
 }));
 
 test("PowerShell называет те же места и те же запреты", { skip: process.platform === "win32" ? false : "только Windows" }, () => withProfile({ layout: 2 }, (p) => {
-  const env = { ...process.env, ...p.env };
-  for (const name of Object.keys(env)) if (/^AGENT_CONSOLE_(HOME|CLAUDE_CHANNELS|CODEX_CHANNELS|SECRETARY_HOME)$/.test(name)) delete env[name];
   const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; . '${join(ROOT, "panel", "agent-config.ps1")}'; $c = Read-AgentConsoleConfig; ConvertTo-Json -Compress -Depth 4 @{ bot = (Get-ClaudeAgentStateDir 'bot'); two = (Get-AgentStateDir $c.Agents[1]); coder = (Get-CodexAgentStateDir 'coder'); none = (Get-ClaudeAgentStateDir 'none'); deny = @((Get-ProjectIsolationRules $c 'bot').Deny) }`;
-  const ps = JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { windowsHide: true, env, encoding: "utf8" }));
+  const ps = JSON.parse(execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], { windowsHide: true, env: windowsPowerShellEnv(p.env), encoding: "utf8" }));
   assert.equal(ps.bot, agentStateDir("bot", p.env));
   assert.equal(ps.two, agentStateDir("bot-two", p.env));
   assert.equal(ps.coder, codexAgentStateDir("coder", p.env));
@@ -320,6 +322,6 @@ test("PowerShell называет те же места и те же запрет
   const node = execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { claudeDenyRules } from ${JSON.stringify(pathToFileURL(join(ROOT, "console-core", "isolation.mjs")).href)};
     import { loadConfig } from ${JSON.stringify(pathToFileURL(join(ROOT, "console-core", "config.mjs")).href)};
-    process.stdout.write(JSON.stringify(claudeDenyRules(loadConfig(), "bot").deny));`], { windowsHide: true, env, encoding: "utf8" });
+    process.stdout.write(JSON.stringify(claudeDenyRules(loadConfig(), "bot").deny));`], { windowsHide: true, env: p.env, encoding: "utf8" });
   assert.deepEqual([...ps.deny].sort(), JSON.parse(node).sort());
 }));

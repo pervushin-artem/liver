@@ -13,6 +13,7 @@ import test from "node:test";
 import { cleanPartial, download, ensureVoice, ensureVoiceGpu, installVoice, MARKER, OFF_MARKER, prepareSeed, removeVoice, seedTargets, voiceNotices, voiceStatus, voiceTarget } from "../console-core/voice-runtime.mjs";
 import { CUDA_CHOICE, GPU_FAILED, GPU_MARKER, LAST_RUN, gpuFailure, gpuStatus, markGpuFailed, setCudaWanted } from "../console-core/voice-gpu.mjs";
 import { runtimeDir } from "../console-core/paths.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const tarBin = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -160,7 +161,7 @@ test("веб-панель: состояние, установка в фоне с
     }
   }
   const root = mkdtempSync(join(tmpdir(), "ac-voice-srv-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), USERPROFILE: root, HOME: root };
+  const env = cleanEnv(root);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   let state = "none";
   let finish;
@@ -180,7 +181,7 @@ test("веб-панель: состояние, установка в фоне с
   const cudaCalls = [];
   const gpuCalls = [];
   const secret = "voice-test-secret-1234567890";
-  const { server, port, panel } = await startServer({ env, port: 0, secret, voice });
+  const { server, port, panel } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), voice });
   const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
   }).then(async (res) => ({ status: res.status, headers: res.headers, json: await res.json().catch(() => null) }));

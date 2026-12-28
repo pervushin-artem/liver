@@ -23,6 +23,7 @@ import {
   accelerationView, diskNeed, disableModelServer, installAcceleration, installLocalModel, installNeeds, keepAwakeCommand, localModelsStatus, memoryNeed, readCatalog, recommend, removeLocalModel, writeServerConfig,
 } from "../console-core/model-install.mjs";
 import { checkModel, configFile, engineLibraryEnv, enginesRoot, modelsRoot, readConfig, readEngineMarker, TEMPLATES_DIR, verifyEngine } from "../console-core/model-server/index.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const GiB = 1024 ** 3;
@@ -128,8 +129,7 @@ async function fakeNet(files) {
 /** Мир: временная папка, архивы движка (vulkan, cpu), две маленькие модели, каталог, сеть. */
 async function world() {
   const root = mkdtempSync(join(tmpdir(), "ac-model-install-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "data", "panel"), USERPROFILE: root, HOME: root };
-  delete env.OLLAMA_MODELS;
+  const env = { ...cleanEnv(root), AGENT_CONSOLE_HOME: join(root, "data", "panel") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   const archive = (backend) => {
     const src = join(root, `src-${backend}`, "llama-b13368");
@@ -698,7 +698,7 @@ test("веб-панель: каталог, совет и состояние; у�
   const { startServer } = await import("../web-panel/server.mjs");
   const { launchAuthorization } = await import("../web-panel/auth.mjs");
   const root = mkdtempSync(join(tmpdir(), "ac-local-srv-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), USERPROFILE: root, HOME: root };
+  const env = cleanEnv(root);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   const calls = [];
   let release;
@@ -716,7 +716,7 @@ test("веб-панель: каталог, совет и состояние; у�
     disable: async () => { calls.push({ disable: true }); },
   };
   const secret = "local-models-test-secret-12345";
-  const { server, port } = await startServer({ env, port: 0, secret, localModels });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), localModels });
   const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
   }).then(async (res) => ({ status: res.status, headers: res.headers, json: await res.json().catch(() => null) }));
@@ -771,7 +771,7 @@ test("веб-панель: ускорение CUDA — вид, включени�
   const { startServer } = await import("../web-panel/server.mjs");
   const { launchAuthorization } = await import("../web-panel/auth.mjs");
   const root = mkdtempSync(join(tmpdir(), "ac-local-accel-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), USERPROFILE: root, HOME: root };
+  const env = cleanEnv(root);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   const calls = [];
   let release;
@@ -792,7 +792,7 @@ test("веб-панель: ускорение CUDA — вид, включени�
     disable: async () => {},
   };
   const secret = "local-models-accel-secret-12345";
-  const { server, port } = await startServer({ env, port: 0, secret, localModels });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), localModels });
   const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
   }).then(async (res) => ({ status: res.status, headers: res.headers, json: await res.json().catch(() => null) }));
@@ -826,7 +826,7 @@ test("веб-панель: замок одного хода — ставится
   const { startServer } = await import("../web-panel/server.mjs");
   const { launchAuthorization } = await import("../web-panel/auth.mjs");
   const root = mkdtempSync(join(tmpdir(), "ac-local-lock-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), USERPROFILE: root, HOME: root };
+  const env = cleanEnv(root);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   const catalog = readCatalog();
   const hw = machine({ platform: "win32", gpu: nvidia(16) });
@@ -844,7 +844,7 @@ test("веб-панель: замок одного хода — ставится
     disable: async () => {},
   };
   const secret = "local-models-lock-secret-123456";
-  const { server, port } = await startServer({ env, port: 0, secret, localModels });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), localModels });
   const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
   }).then(async (res) => ({ status: res.status, headers: res.headers, json: await res.json().catch(() => null) }));

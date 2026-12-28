@@ -22,6 +22,7 @@ import { hashWithProgress, localModelsStatus, MIN_AGENT_CONTEXT, ownModelPlan, r
 import { checkModel, configFile, engineArgs, enginesRoot, modelCheckFile, modelsRoot, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
 import { engineConfigKey, runDaemon } from "../console-core/model-server/daemon.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const FAKE = join(ROOT, "tests", "fixtures", "fake-llama.mjs");
@@ -73,8 +74,8 @@ const HW = {
 /** Временный дом с поддельными Ollama и LM Studio, каталог из одной модели, установленный поддельный движок. */
 function world() {
   const root = mkdtempSync(join(tmpdir(), "ac-model-import-"));
-  const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "data", "panel"), USERPROFILE: root, HOME: root, AGENT_CONSOLE_MODEL_ENGINE_RUNNER: "node", FAKE_LLAMA_RECORD: join(root, "record.jsonl") };
-  delete env.OLLAMA_MODELS;
+  // Чистая машина: профиль — root (Ollama и LM Studio — только поддельные внутри него), OLLAMA_MODELS снят.
+  const env = { ...cleanEnv(root), AGENT_CONSOLE_HOME: join(root, "data", "panel"), AGENT_CONSOLE_MODEL_ENGINE_RUNNER: "node", FAKE_LLAMA_RECORD: join(root, "record.jsonl") };
   for (const name of Object.keys(env)) if (/^FAKE_LLAMA_/.test(name) && name !== "FAKE_LLAMA_RECORD") delete env[name];
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
 
@@ -492,7 +493,7 @@ test("API: список без путей, «Использовать» по id 
     useExternal: (o) => new Promise((ok) => { calls.push({ use: o.found.path, enable: o.enable }); o.onProgress({ step: "check", done: 0, total: 1 }); release = () => ok({ external: true }); }),
   };
   const secret = "model-import-test-secret-123456";
-  const { server, port } = await startServer({ env: w.env, port: 0, secret, localModels, startSupervisor: async () => {} });
+  const { server, port } = await startServer({ env: w.env, port: 0, secret, ...cleanPanelOptions(), localModels, startSupervisor: async () => {} });
   const call = (method, path, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
   }).then(async (res) => ({ status: res.status, headers: res.headers, json: await res.json().catch(() => null) }));

@@ -31,16 +31,14 @@ import { waitForIdle, withStopped } from "../install/move-to-projects.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { openPanel } from "../web-panel/open.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions, cleanProfileEnv } from "./helpers/clean-machine.mjs";
 
 const DEAD = 2 ** 30;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function sandbox() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "move-progress-")));
-  const env = {
-    AGENT_CONSOLE_HOME: join(root, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"),
-    AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root, HOME: root,
-  };
+  const env = cleanEnv(root);
   mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime"), { recursive: true });
   // Порт панели — для метки переезда; сама метка — в своей временной папке, не в общей.
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), JSON.stringify({ port: 40000 + Math.floor(Math.random() * 20000), secret: "s" }));
@@ -340,7 +338,8 @@ test("«подождать, пока закончат»: дождался — д
 /** Профиль с данными в папке Liver (прежняя раскладка) и сервер панели на нём. */
 async function withPanel(fn) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "move-progress-panel-")));
-  const env = { USERPROFILE: home, HOME: home };
+  // Без каталогов панели в окружении: она находит данные в папке Liver профиля сама.
+  const env = cleanProfileEnv(home);
   const data = join(home, "Desktop", "Liver", "data");
   mkdirSync(join(data, "panel", "runtime"), { recursive: true });
   mkdirSync(join(data, "agents", "claude", "bot"), { recursive: true });
@@ -351,7 +350,7 @@ async function withPanel(fn) {
   const secret = "s".repeat(43);
   const marks = join(home, "marks");
   mkdirSync(marks);
-  const { server, port } = await startServer({ env, port: 0, secret, stopMarkDir: marks, startProjectsMove: (options) => launches.push(options), startSupervisor: async () => "held" });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), stopMarkDir: marks, startProjectsMove: (options) => launches.push(options), startSupervisor: async () => "held" });
   try {
     const base = `http://127.0.0.1:${port}`;
     const { url } = await (await fetch(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } })).json();

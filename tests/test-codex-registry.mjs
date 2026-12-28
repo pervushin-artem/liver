@@ -23,6 +23,7 @@ import {
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const TOKEN = "123456789:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 const SECRET = "test-secret-value-codex-123456";
@@ -30,8 +31,8 @@ const SECRET = "test-secret-value-codex-123456";
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "ac-codex-"));
   const env = {
-    AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"),
-    AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), USERPROFILE: root, CODEX_HOME: join(root, "codex-home"),
+    ...cleanEnv(root), AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), CODEX_HOME: join(root, "codex-home"),
   };
   return { root, env, path: join(root, "home", "config.json"), done: () => rmSync(root, { recursive: true, force: true }) };
 }
@@ -384,7 +385,7 @@ test("веб-панель: агент Codex заводится, правится
   const key = base32Decode(secret);
   confirmEnrollment(s.env, totp(key, now / 1000), now);
   const code = () => { now += 30_000; return totp(key, now / 1000); };
-  const { server, port } = await startServer({ env: s.env, port: 0, secret: SECRET, clock: () => now });
+  const { server, port } = await startServer({ env: s.env, port: 0, secret: SECRET, ...cleanPanelOptions(), clock: () => now });
   try {
     const api = await session(port);
     assert.equal((await api.send("POST", "/api/projects", { id: "alpha", workDir: join(s.root, "work") })).status, 403, "новый проект при 2FA — по коду");

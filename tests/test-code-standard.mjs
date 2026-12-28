@@ -221,22 +221,10 @@ test("наборы PowerShell убирают временные папки че�
 
 // Сервер панели в тесте — на чистой машине (tests/helpers/clean-machine.mjs): иначе он видит
 // аккаунты, профиль, данные, железо и метки версий компьютера, где его запустили, и у
-// разработчика проверяет не то, что в CI. Список ещё не переведённых только сокращается.
-const PANEL_SERVER_NOT_CLEAN = new Map(Object.entries({
-  "tests/test-activity-feed.mjs": "профиль — временный USERPROFILE, подмены аккаунтов и обновлений ещё не переведены на помощника",
-  "tests/test-agent-history.mjs": "то же",
-  "tests/test-agent-probe.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
-  "tests/test-chat-view.mjs": "профиль — временный USERPROFILE, помощник ещё не подключён",
-  "tests/test-codex-registry.mjs": "то же",
-  "tests/test-computer-lease.mjs": "то же",
-  "tests/test-deepseek.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
-  "tests/test-engines.mjs": "профиль — временный USERPROFILE, помощник ещё не подключён",
-  "tests/test-model-import.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
-  "tests/test-model-install.mjs": "то же",
-  "tests/test-move-progress.mjs": "профиль — временный USERPROFILE, помощник ещё не подключён",
-  "tests/test-move-to-projects.mjs": "свой временный профиль с папкой Liver (раскладка по проектам), аккаунты и обновления ещё не подменены",
-  "tests/test-voice-runtime.mjs": "окружение — process.env с временными каталогами панели, помощник ещё не подключён",
-}));
+// разработчика проверяет не то, что в CI. Исключений нет; появится — сюда с причиной, и
+// список только сокращается.
+const PANEL_SERVER_NOT_CLEAN = new Map(Object.entries({}));
+
 const startsPanel = (text) => /\b(startServer|createPanel)\(/.test(text) && /["']\.\.\/web-panel\/server\.mjs["']/.test(text);
 const usesCleanMachine = (text) => /from "\.\/helpers\/clean-machine\.mjs"/.test(text);
 
@@ -482,9 +470,7 @@ const POWERSHELL_WITHOUT_ENV = [
   { file: "tests/test-computer.mjs", count: 4, why: LEGACY_TEST_LAUNCH },
   { file: "tests/test-console-host.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
   { file: "tests/test-durable-schedule.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
-  { file: "tests/test-engines.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
   { file: "tests/test-install.mjs", count: 2, why: LEGACY_TEST_LAUNCH },
-  { file: "tests/test-move-to-projects.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
   { file: "tests/test-outbound-file-snapshot.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
   { file: "tests/test-package.mjs", count: 2, why: LEGACY_TEST_LAUNCH },
   { file: "tools/check-install.mjs", count: 1, why: "проверка установки на машине GitHub: идёт без репозитория рядом, импортировать windowsPowerShellEnv неоткуда; шаг — в powershell, не pwsh" },

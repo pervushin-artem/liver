@@ -20,6 +20,7 @@ import { translator } from "../console-core/i18n.mjs";
 import { startFakeDeepseek } from "./fixtures/fake-deepseek.mjs";
 import { startFakeLlama } from "./fixtures/fake-llama.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 // Ключ собирается на ходу: литерал «sk-…» в репозитории ловит проверка личных данных.
 const KEY = `sk-${"fakecanary"}${randomBytes(16).toString("hex")}`;
@@ -28,8 +29,8 @@ const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 function tempHome(t) {
   const dir = mkdtempSync(join(tmpdir(), "ac-probe-"));
   const env = {
-    ...process.env, AGENT_CONSOLE_HOME: join(dir, "panel"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude"),
-    AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"), USERPROFILE: dir, HOME: dir, AGENT_CONSOLE_TEST: "1",
+    ...cleanEnv(dir), AGENT_CONSOLE_HOME: join(dir, "panel"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude"),
+    AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"), AGENT_CONSOLE_TEST: "1",
   };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   t.after(() => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows отпускает не сразу */ } });
@@ -131,7 +132,7 @@ async function cloudPanel(t, { consent = true, script = () => ({ text: "Рабо
   const { startServer } = await import("../web-panel/server.mjs");
   const { launchAuthorization } = await import("../web-panel/auth.mjs");
   const secret = "probe-test-secret-0123456789";
-  const { server, port } = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, deepseekRoutes: { hasKey: () => true, writeKey: () => {}, removeKey: () => {}, alive: () => true, ensure: () => "running", reload: async () => {}, stop: async () => {}, check: async () => ({}) } });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {}, deepseekRoutes: { hasKey: () => true, writeKey: () => {}, removeKey: () => {}, alive: () => true, ensure: () => "running", reload: async () => {}, stop: async () => {}, check: async () => ({}) } });
   t.after(() => new Promise((r) => server.close(() => r())));
   const raw = (method, p, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${p}`, {
     method, headers: { Host: `127.0.0.1:${port}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual",
@@ -208,7 +209,7 @@ test("сервер моделей не запущен — 409 с текстом,
   const { startServer } = await import("../web-panel/server.mjs");
   const { launchAuthorization } = await import("../web-panel/auth.mjs");
   const secret = "probe-test-secret-0123456789";
-  const { server, port } = await startServer({ env, port: 0, secret, startSupervisor: async () => {} });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {} });
   t.after(() => new Promise((r) => server.close(() => r())));
   const raw = (method, p, { body, headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${p}`, { method, headers: { Host: `127.0.0.1:${port}`, "Content-Type": "application/json", ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: "manual" });
   const issued = await (await raw("POST", "/api/launch-code", { headers: { Authorization: launchAuthorization(secret).header } })).json();

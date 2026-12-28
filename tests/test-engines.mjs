@@ -33,10 +33,12 @@ import { createAgent } from "../console-core/provision.mjs";
 import { AGENT_KINDS, parseAgentKey, validateCommand } from "../console-core/agent-status.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { listFleet } from "../console-core/service/fleet.mjs";
 import { listGuardedAgents } from "../console-core/guard.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^\uFEFF/, "");
@@ -164,8 +166,8 @@ test("claude и codex: значения таблицы — прежнее пов
 function tempRegistry() {
   const dir = mkdtempSync(join(tmpdir(), "ac-engines-"));
   const env = {
-    AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude"),
-    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"), USERPROFILE: dir,
+    ...cleanEnv(dir), AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"),
   };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   const workDir = join(dir, "work");
@@ -242,7 +244,7 @@ function call(port, method, path, { body, headers = {} } = {}) {
 test("веб-панель: агент с неизвестным движком не заводится, страница получает таблицу", async () => {
   const { dir, env } = tempRegistry();
   const secret = "engines-test-secret-1234567890";
-  const { server, port } = await startServer({ env, port: 0, secret });
+  const { server, port } = await startServer({ env, port: 0, secret, ...cleanPanelOptions() });
   try {
     const issued = await call(port, "POST", "/api/launch-code", { headers: { Authorization: launchAuthorization(secret).header } });
     const url = new URL(issued.json.url);
@@ -321,7 +323,7 @@ $out.chatsDirs = @(Get-EngineIds | ForEach-Object { Get-EngineChatsDir 'C:\\agen
 $out | ConvertTo-Json -Depth 6 -Compress
 `, "utf8");
     const raw = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
-      encoding: "utf8", env: { ...process.env, ...env, AGENT_CONSOLE_LANG: "en" }, windowsHide: true,
+      encoding: "utf8", env: windowsPowerShellEnv({ ...env, AGENT_CONSOLE_LANG: "en" }), windowsHide: true,
     });
     const out = JSON.parse(raw.trim().split(/\r?\n/).pop());
     assert.deepEqual(out.ids, ENGINES);

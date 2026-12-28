@@ -19,11 +19,12 @@ import { LEASE_IDLE_MS, OWNER_FALLBACK_MS, OWNER_IDLE_MS, cleanTask, computerLea
 import { formatPrompt, listStartRequests, readInbox, writePanelState } from "../console-core/timers.mjs";
 import { computerForPage } from "../web-panel/server.mjs";
 import { computerStatus } from "../console-core/computer-status.mjs";
+import { cleanEnv } from "./helpers/clean-machine.mjs";
 
 const SERVER = fileURLToPath(new URL("../claude-router/computer-mcp.mjs", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));
 const STATUS_CLI = fileURLToPath(new URL("../console-core/computer-status.mjs", import.meta.url));
-const statusCli = (env, agent, ...extra) => spawnSync(process.execPath, [STATUS_CLI, "--home", env.AGENT_CONSOLE_HOME, "--agent", agent, ...extra], { windowsHide: true, encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_HOME: "" } });
+const statusCli = (env, agent, ...extra) => spawnSync(process.execPath, [STATUS_CLI, "--home", env.AGENT_CONSOLE_HOME, "--agent", agent, ...extra], { windowsHide: true, encoding: "utf8", env: { ...cleanEnv(env.USERPROFILE), AGENT_CONSOLE_HOME: "" } });
 const LEASE_MODULE = pathToFileURL(fileURLToPath(new URL("../console-core/computer-lease.mjs", import.meta.url))).href;
 // Подставные часы — от настоящего «сейчас», а не от числа: машина CI загружена минуты назад,
 // и аренда «с 10:00 сегодня» для неё взята до загрузки — считалась бы брошенной (27.12.2026).
@@ -31,17 +32,16 @@ const T0 = Math.floor(Date.now() / 60_000) * 60_000;
 
 function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), "ac-lease-"));
+  // Чистая машина: профиль — внутри dir, переменные сессии агента (AGENT_CONSOLE_AGENT_ID и др.) сняты.
   const env = {
-    ...process.env,
+    ...cleanEnv(dir),
     AGENT_CONSOLE_TEST: "1",
     AGENT_CONSOLE_LANG: "ru",
     AGENT_CONSOLE_HOME: join(dir, "home"),
     AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"),
     AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"),
     LIVER_DATA_DIR: join(dir, "data"),
-    USERPROFILE: dir,
   };
-  for (const k of ["AGENT_CONSOLE_AGENT_ID", "AGENT_CONSOLE_CHAT_KEY", "AGENT_CONSOLE_CHAT_OWNER", "AGENT_CONSOLE_ENGINE"]) delete env[k];
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({
     version: 1,

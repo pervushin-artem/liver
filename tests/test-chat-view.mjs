@@ -22,6 +22,7 @@ import { panelTranslator } from "../console-core/i18n.mjs";
 import { statusPath } from "../console-core/agent-status.mjs";
 import { createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -194,10 +195,10 @@ async function login(port) {
 test("сервер: чаты и разговор — за входом, ключ только из списка чатов, after — продолжение", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-cv-web-"));
   const env = {
-    AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"),
-    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"), USERPROFILE: dir,
+    ...cleanEnv(dir), AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"),
   };
-  const { server, port } = await startServer({ env, port: 0, secret: SECRET });
+  const { server, port } = await startServer({ env, port: 0, secret: SECRET, ...cleanPanelOptions() });
   try {
     const s = await login(port);
     const workDir = join(dir, "w");

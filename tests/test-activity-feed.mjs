@@ -21,6 +21,7 @@ import { statusPath } from "../console-core/agent-status.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const ru = translator("ru");
 const en = translator("en");
@@ -271,10 +272,10 @@ async function login(port) {
 test("сервер: лента за входом, ровно по договору, курсор — продолжение, чужой чат и агент — отказ", async () => {
   const dir = tmp();
   const env = {
-    AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"),
-    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"), USERPROFILE: dir,
+    ...cleanEnv(dir), AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"),
   };
-  const { server, port } = await startServer({ env, port: 0, secret: SECRET });
+  const { server, port } = await startServer({ env, port: 0, secret: SECRET, ...cleanPanelOptions() });
   try {
     const s = await login(port);
     const workDir = join(dir, "w");
