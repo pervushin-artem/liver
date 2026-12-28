@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -70,6 +70,14 @@ test("мост Codex: зависший Bot API — каждая попытка �
     });
     assert.equal(api.seen.length, 4, "запросы дошли до сервера");
   } finally { await api.close(); }
+});
+
+test("мост Codex берёт клиент со сроками, а не свой без сроков", () => {
+  const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
+  assert.match(bridge, /const tg = createBridgeTelegramApi\(token, /);
+  assert.doesNotMatch(bridge, /NO_TIMEOUTS|createTelegramApi\(/, "второго клиента у моста нет");
+  const secretary = readFileSync(new URL("../secretary-bridge/bridge.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(secretary, /NO_TIMEOUTS|timeouts:/);
 });
 
 test("секретарь: зависший Bot API — опрос обрывается сроком дольше своих 50 с, а не висит", { timeout: 20_000 }, async () => {

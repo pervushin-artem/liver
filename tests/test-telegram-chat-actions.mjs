@@ -51,6 +51,9 @@ test("реакция, имя PDF, HTML и ролики", () => {
   assert.equal(pdfTitle("../Отчёт: итог.pdf", "page.html"), "_Отчёт_ итог");
   assert.equal(pdfTitle("...", "page.html"), "page", "из точек — имя HTML");
   assert.equal(pdfTitle(" имя .pdf", "p.htm"), "имя");
+  assert.equal(pdfTitle(" .env", "p.html"), "env", "не скрытый файл");
+  assert.equal(pdfTitle(". ..secret.key", "p.html"), "secret.key");
+  assert.equal(pdfTitle("x.pdf ", "p.html"), "x", "без двойного .pdf");
   assert.equal(pdfTitle("x".repeat(200), "p.html").length, 80);
   assert.doesNotThrow(() => assertHtmlFile("a.HTM"));
   assert.throws(() => assertHtmlFile("a.txt"), /нужен файл \.html/);

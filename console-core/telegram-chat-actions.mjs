@@ -24,7 +24,8 @@ export function assertHtmlFile(fileName) {
  * знаков, без точек в начале), иначе — из имени HTML.
  */
 export function pdfTitle(name, htmlFileName) {
-  const asked = String(name ?? "").replace(/[^\p{L}\p{N}._ -]/gu, "_").replace(/^\.+/, "").slice(0, 80).replace(/\.pdf$/i, "").trim();
+  // Сначала пробелы по краям: иначе « .env» дал бы скрытый .env.pdf, а «x.pdf » — x.pdf.pdf.
+  const asked = String(name ?? "").trim().replace(/[^\p{L}\p{N}._ -]/gu, "_").replace(/^[.\s]+/, "").slice(0, 80).replace(/\.pdf$/i, "").trim();
   return asked || String(htmlFileName ?? "").replace(/\.html?$/i, "");
 }
 

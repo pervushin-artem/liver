@@ -71,7 +71,7 @@ test("ошибка сети с адресом в тексте — токен с�
   assert.equal(hideToken(`x ${TOKEN} y ${TOKEN}`, TOKEN), "x ••• y •••");
 });
 
-test("срок: зависший запрос обрывается; NO_TIMEOUTS — без срока, свой signal — главнее", async () => {
+test("срок: зависший запрос обрывается; NO_TIMEOUTS — без срока; свой signal и срок действуют вместе", async () => {
   // Таймер AbortSignal.timeout не держит процесс — «зависший» запрос держит его сам до обрыва.
   const hang = (_, init) => new Promise((_, reject) => {
     const alive = setInterval(() => {}, 1000);
@@ -82,14 +82,22 @@ test("срок: зависший запрос обрывается; NO_TIMEOUTS 
   assert.equal(error?.name, "TimeoutError");
   assert.ok(Date.now() - started < 5000);
   const perCall = await createTelegramApi(TOKEN, { fetchImpl: hang }).call("getMe", {}, { timeoutMs: 30 }).catch((e) => e);
-  assert.equal(perCall?.name, "TimeoutError", "срок одного вызова (getUpdates роутера)");
+  assert.equal(perCall?.name, "TimeoutError", "срок одного вызова");
+  // Как опрос роутера: свой signal остановки и срок — зависший опрос обрывается сроком.
+  const stop = new AbortController();
+  const withSignal = await createTelegramApi(TOKEN, { fetchImpl: hang }).call("getUpdates", { timeout: 0 }, { signal: stop.signal, timeoutMs: 30 }).catch((e) => e);
+  assert.equal(withSignal?.name, "TimeoutError", "свой signal не отменяет срок");
+  const stopping = new AbortController();
+  const stopped = createTelegramApi(TOKEN, { fetchImpl: hang, longPollGraceMs: 60_000 }).call("getUpdates", { timeout: 0 }, { signal: stopping.signal }).catch((e) => e);
+  stopping.abort(new Error("остановка"));
+  assert.equal((await stopped)?.message, "остановка", "остановка — сразу, не дожидаясь срока");
 
   let signal = "unset";
   await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: NO_TIMEOUTS }).call("getMe");
-  assert.equal(signal, undefined, "без срока: длинный опрос моста Codex и секретаря держит соединение сам");
+  assert.equal(signal, undefined, "без срока (только тесты) — без сигнала");
   const own = new AbortController();
-  await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); } }).call("getMe", {}, { signal: own.signal });
-  assert.equal(signal, own.signal);
+  await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: NO_TIMEOUTS }).call("getMe", {}, { signal: own.signal });
+  assert.equal(signal, own.signal, "без срока — только свой signal");
   assert.deepEqual(DEFAULT_TIMEOUTS, { call: 30_000, upload: 120_000, album: 180_000, download: 120_000 });
 });
 

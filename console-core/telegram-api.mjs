@@ -112,7 +112,11 @@ export function createTelegramApi(token, {
   const apiBase = `${base}/bot${secret}`;
   const fileBase = `${base}/file/bot${secret}`;
   const limits = { ...DEFAULT_TIMEOUTS, ...timeouts };
-  const signalFor = (signal, ms) => signal ?? (ms > 0 ? AbortSignal.timeout(ms) : undefined);
+  // Свой signal вызывающего (остановка) не отменяет срок попытки: действуют оба.
+  const signalFor = (signal, ms) => {
+    const timer = ms > 0 ? AbortSignal.timeout(ms) : undefined;
+    return signal && timer ? AbortSignal.any([signal, timer]) : signal ?? timer;
+  };
 
   /**
    * Запрос без разбора ответа: ошибка сети — без токена в тексте. Срок — на каждую попытку

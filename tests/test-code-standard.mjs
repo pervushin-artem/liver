@@ -554,7 +554,7 @@ const BOT_URL_COPIES = [
   { file: "panel/agent-sleep.ps1", why: "проба очереди спящего агента в супервизоре PowerShell (см. TELEGRAM_API_COPIES)" },
 ];
 const BOT_URL_JS = /\/bot\\?\$\{|\/bot["'`]\s*\+|\/bot["'`]\s*\.concat\(/;
-const BOT_URL_PS = /\/bot(?:\{\d+\}|\$)/;
+const BOT_URL_PS = /\/bot(?:\{\d+\}|\$|["']\s*\+)/;
 export const buildsBotUrl = (file, text) => (isPs(file) ? BOT_URL_PS.test(powershellCode(text)) : BOT_URL_JS.test(codeOnly(text, { strings: false })));
 
 test("адрес метода Bot API (/bot${токен}) собирает только общий клиент", () => {
@@ -566,7 +566,7 @@ test("адрес метода Bot API (/bot${токен}) собирает то�
   for (const bad of ["fetch(`${base}/bot${token}/sendMessage`)", "const u = `${api}/file/bot${t}/${p}`;", 'const u = base + "/bot" + token;', "const INSERT = `fetch(\\`https://x/file/bot\\${TOKEN}/\\`)`;"]) {
     assert.ok(buildsBotUrl("x.mjs", bad), bad);
   }
-  assert.ok(buildsBotUrl("x.ps1", "$u = ('{1}/bot{0}/getMe' -f $Token, $base)") && buildsBotUrl("x.ps1", '$u = "$base/bot$Token/getMe"'));
+  assert.ok(buildsBotUrl("x.ps1", "$u = ('{1}/bot{0}/getMe' -f $Token, $base)") && buildsBotUrl("x.ps1", '$u = "$base/bot$Token/getMe"') && buildsBotUrl("x.ps1", "$u = $base + '/bot' + $Token"));
   assert.ok(!buildsBotUrl("x.mjs", "// `${base}/bot${token}`") && !buildsBotUrl("x.mjs", 'const robot = "bot";') && !buildsBotUrl("x.ps1", "# /bot{0}"));
 });
 

@@ -8,7 +8,7 @@ import { extname } from "node:path";
 
 import { createTelegramApi } from "../console-core/telegram-api.mjs";
 
-export const RETRY_DELAYS_MS = Object.freeze([1000, 3000, 8000]);
+const RETRY_DELAYS_MS = Object.freeze([1000, 3000, 8000]);
 
 /** Тип части multipart по расширению файла. */
 export function mimeTypeFor(filePath) {
