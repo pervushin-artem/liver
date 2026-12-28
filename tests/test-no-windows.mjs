@@ -35,7 +35,7 @@ const NODE_WINDOWS = [
 const POWERSHELL_WINDOWS = [
   { file: "codex-bridge/setup-token.ps1", text: "Start-Process powershell -ArgumentList '-NoExit'", why: "разовая настройка токена: владелец запускает её сам в своём окне, мост поднимается в своём окне так же" },
   { file: "panel/launch-all.ps1", text: "Start-ScrubbedProcess $terminal.Source", why: "вкладка Windows Terminal: агенты в окнах — режим, выбранный владельцем в «Настройках»" },
-  { file: "panel/launch-all.ps1", text: "Start-ScrubbedProcess $env:ComSpec", why: "cmd без окна (наследует скрытую консоль службы); окно открывает его `start` — агент в режиме «В Windows Terminal», когда wt не запустился" },
+  { file: "panel/launch-all.ps1", text: "Start-ScrubbedProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe')", why: "cmd без окна (наследует скрытую консоль службы); окно открывает его `start` — агент в режиме «В Windows Terminal», когда wt не запустился" },
   { file: "panel/launch-all.ps1", text: "Start-ScrubbedConsoleProcess 'powershell.exe' $commandLine", why: "то же окно агента в режиме «В Windows Terminal», когда wt не запустился" },
   { file: "tests/Test-AgentConsoleIsolation.ps1", text: "Start-ScrubbedProcess 'powershell.exe' $args", why: "негатив-контроль: потомок наследует консоль самого теста, нового окна нет" },
   { file: "tests/Test-AgentConsoleIsolation.ps1", text: "Start-ScrubbedConsoleProcess 'powershell.exe' $args", why: "проверка настоящего окна агента — только на GitHub (GITHUB_ACTIONS) или с LIVER_TEST_WINDOWS=1" },
