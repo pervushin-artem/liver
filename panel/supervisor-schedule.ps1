@@ -35,8 +35,10 @@ function Invoke-DurableScheduleCli([string]$Command, $InputObject) {
 # Отметка о срабатывании — в момент доставки, по сути задания ($JobKey — key из ответа sweep), а не
 # по номеру вызова: пока агент поднимался, он успевал пересоздать задание. Граница разбора
 # уцелеет. Ядро не ответило — «не записано»: отметку повторит обход (Repair-ScheduleRunMarks).
-function Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now) {
-    $answer = Invoke-DurableScheduleCli 'mark' ([ordered]@{ dir = $Dir; key = $JobKey; at = (ConvertTo-IsoTime $Now) })
+# $Id — только это задание: у всех отложенных пробуждений ключ один, и поздняя отметка иначе легла
+# бы и на следующее звено цепочки, поставленное уже после отправки (так же у службы Linux и macOS).
+function Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now, [string]$Id = '') {
+    $answer = Invoke-DurableScheduleCli 'mark' ([ordered]@{ dir = $Dir; key = $JobKey; at = (ConvertTo-IsoTime $Now); id = $Id })
     return [bool]($answer.ok -and $answer.saved)
 }
 
@@ -188,7 +190,7 @@ function Invoke-ScheduleSweep([object[]]$Rows, $Now = $null) {
         $dir = [string]$agent.dir
         $row = $byDir[$dir]
         if (-not $row) { continue }
-        if ([string]$agent.error) { [void](Write-SupervisorProblem "schedule-core:$dir" 'ps.log.schedule_core_failed' @{ error = [string]$agent.error }); continue }
+        if ([string]$agent.error) { [void](Write-SupervisorProblem "schedule-core:$dir" 'ps.log.schedule_agent_failed' @{ bot = $row.Бот; error = [string]$agent.error }); continue }
         Clear-SupervisorProblem "schedule-core:$dir"
         if (-not $agent.known) { continue }
         # Не сохранилось — задания и так в ответе этого обхода; следующий перечитает то же
@@ -280,7 +282,7 @@ function Complete-ScheduleDelivery([string]$Key, $Item, $Row, $Now) {
         # Отправлено, но отметка о выполнении не сохранилась: задание помнится отправленным
         # (обход не поставит его снова, даже если строка агента пропадёт и вернётся), а запись
         # отметки повторяет обход — раз в минуту, а не каждый тик.
-        $script:scheduleUnmarked[$Key] = @{ Dir = [string]$Item.Dir; JobKey = [string]$Item.Job.Key; At = $Now }
+        $script:scheduleUnmarked[$Key] = @{ Dir = [string]$Item.Dir; JobKey = [string]$Item.Job.Key; At = $Now; Id = $(if ([string]$Item.Job.DueAt) { [string]$Item.Job.Id } else { '' }) }
         [void](Write-SupervisorProblem "schedule-run:$Key" 'ps.log.schedule_run_failed' @{ bot = $Row.Бот; path = (Get-ScheduleStorePath ([string]$Item.Dir)) })
     }
     return (Get-PanelText 'ps.notice.schedule.sent' @{ bot = $Row.Бот })
@@ -290,7 +292,7 @@ function Complete-ScheduleDelivery([string]$Key, $Item, $Row, $Now) {
 function Repair-ScheduleRunMarks {
     foreach ($key in @($script:scheduleUnmarked.Keys)) {
         $mark = $script:scheduleUnmarked[$key]
-        if (Set-ScheduleJobRun $mark.Dir $mark.JobKey $mark.At) {
+        if (Set-ScheduleJobRun $mark.Dir $mark.JobKey $mark.At ([string]$mark.Id)) {
             Confirm-ConsoleInputDone $mark.Dir "schedule|$key"
             $script:scheduleUnmarked.Remove($key)
             Clear-SupervisorProblem "schedule-run:$key"

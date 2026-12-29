@@ -105,7 +105,7 @@ try {
             Assert-Equal "$name`: $($job.id) — повторяемость" $item.Job.Recurring $job.recurring
             Assert-Equal "$name`: $($job.id) — срок пробуждения" $item.Job.DueAt $job.dueAt
         }
-        Assert-True "$name`: о найденном сказано в строке уведомлений" (($want.Count -eq 0) -or ($notice -like "*$name*")) ([bool]$notice)
+        Assert-True "$name`: о найденном сказано в строке уведомлений, и только о нём" ($notice -like "*$name*") ($want.Count -gt 0)
 
         $store = Read-Utf8Json (Join-Path $dir 'panel-schedule.json')
         Assert-Equal "$name`: граница разбора" $store.scanOffset $expected.store.scanOffset
@@ -166,6 +166,13 @@ try {
     $marked = @((Read-Utf8Json $storePath).jobs | Where-Object { $_.Cron -eq '7 * * * *' })[0]
     Assert-Equal 'отметка — по сути задания' $marked.LastRunAt '2026-09-03T12:07:30.0000000Z'
     Assert-Equal 'граница разбора цела' (Read-Utf8Json $storePath).scanOffset $offsetBefore
+    # У всех отложенных пробуждений ключ один: отметка с номером ложится только на своё звено цепочки.
+    $wakeKey = @($script:schedulePending.Values | Where-Object { $_.Job.DueAt })[0].Job.Key
+    Assert-True 'отметка чужого звена записана' (Set-ScheduleJobRun $dir $wakeKey ([DateTime]::Parse('2026-09-03T12:08:00Z')) 'toolu_ДРУГОЕ')
+    $wake = @((Read-Utf8Json $storePath).jobs | Where-Object { $_.DueAt })[0]
+    Assert-Equal 'и звено с другим номером не тронула' $wake.LastRunAt ''
+    [void](Set-ScheduleJobRun $dir $wakeKey ([DateTime]::Parse('2026-09-03T12:08:00Z')) ([string]$wake.Id))
+    Assert-Equal 'своё звено — отмечено' (@((Read-Utf8Json $storePath).jobs | Where-Object { $_.DueAt })[0].LastRunAt) '2026-09-03T12:08:00.0000000Z'
     # Файл занят другим процессом — «не записано», и супервизор повторит отметку обходом.
     $held = [IO.File]::Open($storePath, 'Open', 'ReadWrite', 'None')
     try { Assert-True 'файл занят — не записано' (Set-ScheduleJobRun $dir $hourly.Job.Key (Get-Date)) $false }

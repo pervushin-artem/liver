@@ -184,8 +184,7 @@ test("совместимость с PowerShell: файл, записанный W
     ["toolu_W1", "", "2026-09-03T04:30:00.0000000Z", "/loop 30m проверь почту", false, ""],
   ]);
 
-  // Тот же транскрипт, из которого образец собран: Read-TranscriptCronJobs -> Merge-DurableSchedule
-  // -> Write-ScheduleStore -> Set-ScheduleJobRun (часовое задание отмечено в 11:07).
+  // Тот же транскрипт, из которого образец собран (PowerShell отметил часовое задание в 11:07).
   const wake = '{"type":"assistant","timestamp":"2026-09-03T04:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W1","name":"ScheduleWakeup","input":{"delaySeconds":1800,"prompt":"/loop 30m проверь почту"}}]}}';
   const found = readTranscriptCronJobs(transcript(dir, [useHourly, resHourly, wake]));
   assert.equal(found.offset, 638, "граница в байтах та же, что у PowerShell");
@@ -238,6 +237,14 @@ test("обход для супервизора Windows (sweepSchedules): под�
 
   const [bad] = sweepSchedules([{ dir: join(dir, "c"), transcript: transcript(dir, [useHourly.replace("7 * * * *", "кривой"), resHourly.replace("7 * * * *", "кривой")], "bad.jsonl"), processStart: null }], { now: NOW });
   assert.deepEqual([bad.firable, bad.errors.map((e) => e.id)], [[], ["toolu_CCC"]], "кривой cron — ошибка задания, не выдача");
+}));
+
+test("копия есть, но не читается (не файл, занята) — незнание: обход и отметка её не трогают", () => withDir((dir) => {
+  mkdirSync(storePath(dir));
+  assert.equal(refreshAgentSchedule(dir, transcript(dir, [useHourly, resHourly]), NOW), null);
+  assert.equal(markJobRun(dir, jobKey(job()), NOW), false);
+  const [answer] = sweepSchedules([{ dir, transcript: join(dir, "t.jsonl"), processStart: null }], { now: NOW });
+  assert.deepEqual([answer.known, answer.firable], [false, []]);
 }));
 
 test("команда mark: отметка по сути задания, граница уцелела; неразбираемый момент — отказ", () => withDir((dir) => {

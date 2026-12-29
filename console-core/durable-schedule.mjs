@@ -85,6 +85,17 @@ export function jobPrompt(job) {
   return origin ? `${origin} ${String(job?.Prompt ?? "")}` : String(job?.Prompt ?? "");
 }
 
+/**
+ * Файл копии есть, но не читается (занят антивирусом, не файл): копию сейчас не знаем. Битый
+ * JSON — читается (пусто, как и раньше); а занятый, принятый за пустой, отметка перезаписала бы
+ * пустым, и обход заново выполнил бы повторяющиеся задания без их отметок о запуске.
+ */
+function storeUnreadable(stateDir) {
+  const path = storePath(stateDir);
+  if (!path || !existsSync(path)) return false;
+  try { readFileSync(path); return false; } catch { return true; }
+}
+
 export function readStore(stateDir) {
   const jobs = readStoreFile(stateDir)?.jobs;
   // ConvertTo-Json мог бы записать одиночное задание объектом, а не списком.
@@ -306,6 +317,7 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
 
 /** Отметка о срабатывании — по сути задания; граница разбора остаётся прежней. */
 export function markJobRun(stateDir, key, now, { id = "" } = {}) {
+  if (storeUnreadable(stateDir)) return false;
   const jobs = readStore(stateDir);
   const offset = readScanOffset(stateDir);
   const at = isoRoundTrip(now instanceof Date ? now.getTime() : Number(now));
@@ -367,9 +379,12 @@ export function selectFirableJobs(jobs, dueMap, processStart, now) {
 
 /**
  * Обход одного агента: дочитать транскрипт, слить с сохранённым, записать. Возвращает
- * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»).
+ * задания или null, если транскрипт неизвестен или копия на диске не читается (незнание — не
+ * «заданий нет»).
  */
 export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {} } = {}) {
+  // Копию не прочитать — незнание: обход её не трогает, следующий прочитает снова.
+  if (storeUnreadable(stateDir)) return null;
   const found = readTranscriptCronJobs(transcriptPath, readScanOffset(stateDir));
   if (!found.known) return null;
   const jobs = mergeDurableSchedule(readStore(stateDir), found.jobs, now, { deletes: found.deletes, origins: scheduleOriginMap(stateDir) });
