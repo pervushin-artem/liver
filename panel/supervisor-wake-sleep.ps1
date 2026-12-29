@@ -174,7 +174,7 @@ function Test-AgentPendingWork($Row) {
     $answer = ''
     $savedPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $answer = [string](@(& node (Join-Path $PSScriptRoot '..\console-core\service\pending-work.mjs') ([string]$engine.id) ([string]$Row.Бот) ([string]$Row.Dir) 2>$null) -join '').Trim() }
+    try { $answer = [string](@(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') ([string]$engine.id) ([string]$Row.Бот) ([string]$Row.Dir) 2>$null) -join '').Trim() }
     catch { $answer = '' }
     finally { $ErrorActionPreference = $savedPreference }
     return ($answer -ne 'false')

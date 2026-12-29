@@ -222,6 +222,11 @@ foreach ($case in $cases) {
                 if ($decision -ne $wantDecision) {
                     # Разбор расхождения: из чего Update-SleepState сложил решение.
                     $row = @($rows | Where-Object { $_.Key -eq [string]$item.key })[0]
+                    $savedPreference = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
+                    $raw = (@(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') ([string](Get-RowEngine $row).id) ([string]$row.Бот) ([string]$row.Dir) 2>&1) | ForEach-Object { "$_" }) -join ' '
+                    $ErrorActionPreference = $savedPreference
+                    Write-Host ('         pending-work.mjs {0} {1} {2}: {3}' -f (Get-RowEngine $row).id, $row.Бот, $row.Dir, $raw)
                     Write-Host ('         токен: {0}; таймеры: {1}; принятая работа: {2}; простой с: {3}; запущен: {4}; роутер: {5}' -f [bool](& $actions.GetToken ([string]$row.Dir)), ((& $actions.GetTimers $row) | ConvertTo-Json -Compress), (Test-AgentPendingWork $row), $row.LastActivity, $row.ProcessStartedAt, $row.ChatRouter)
                 }
             }
