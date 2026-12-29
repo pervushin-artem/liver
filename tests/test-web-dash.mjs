@@ -192,7 +192,7 @@ test("лимит подписки: в «Требуют внимания» — с
 test("секретарь в резерве — не неполадка: в «Требуют внимания» не идёт, упавший — идёт", () => {
   const reserve = AGENT_STATES.find((s) => s.code === "reserve");
   assert.equal(reserve.fix, null, "резерв человека не зовёт");
-  assert.deepEqual(dash.attentionItems([{ key: "secretary:desk", name: "desk", entry: { state: "reserve", label: reserve.label }, registry: null }], AGENT_STATES), []);
+  assert.equal(dash.attentionItems([{ key: "secretary:desk", name: "desk", entry: { state: "reserve", label: reserve.label }, registry: null }], AGENT_STATES).length, 0);
   const [crashed] = dash.attentionItems([{ key: "secretary:desk", name: "desk", entry: { state: "crashed" }, registry: null }], AGENT_STATES);
   assert.deepEqual({ ...crashed.fix }, { action: "start" }, "упавший секретарь — по-прежнему зовёт");
   assert.equal(dash.isAwake("reserve"), false, "«Только не спящие» прячет резерв");

@@ -306,7 +306,7 @@ const canReserve = (entry) => isSecretary(entry) && !isAlive(entry) && entry.sta
  */
 function cardActions(entry, disabled) {
   if (!fleet?.supervisor.running || !entry) return [];
-  if (isAlive(entry)) return [actionButton(stopActionOf(entry), entry.key), actionButton("restart", entry.key)];
+  if (isAlive(entry)) return [isSecretary(entry) ? actionButton("reserve", entry.key) : actionButton("stop", entry.key), actionButton("restart", entry.key)];
   const reserve = canReserve(entry) ? [actionButton("reserve", entry.key)] : [];
   // «запускается» — окно уже открыто: второй «Запустить» поднял бы дубль.
   if (disabled || entry.state === "need-token" || entry.state === "starting") return reserve;
