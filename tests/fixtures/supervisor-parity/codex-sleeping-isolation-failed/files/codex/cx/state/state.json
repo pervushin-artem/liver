@@ -1,0 +1,12 @@
+{
+  "updateOffset": 1,
+  "threadId": "t",
+  "initialized": true,
+  "activeTurnId": null,
+  "lastCompletedTurnId": "x",
+  "authFailure": null,
+  "isolation": {
+    "ok": false,
+    "at": "{{now-1h}}"
+  }
+}

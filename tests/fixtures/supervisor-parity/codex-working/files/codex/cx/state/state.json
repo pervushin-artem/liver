@@ -1,0 +1,8 @@
+{
+  "updateOffset": 1,
+  "threadId": "t",
+  "initialized": true,
+  "activeTurnId": "turn-1",
+  "lastCompletedTurnId": null,
+  "authFailure": null
+}

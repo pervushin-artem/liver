@@ -1,0 +1,11 @@
+{
+  "updateOffset": 1,
+  "threadId": "t",
+  "initialized": true,
+  "activeTurnId": null,
+  "lastCompletedTurnId": "x",
+  "authFailure": {
+    "at": "{{now-10m}}",
+    "message": "refresh token was revoked"
+  }
+}

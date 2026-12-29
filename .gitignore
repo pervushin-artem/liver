@@ -64,3 +64,8 @@ console-host/runtime/
 # Программы, которые принёс установочный файл, и сборка самого файла (tools/build-package.mjs)
 /runtime/
 /dist/
+
+# Золотые наборы равенства служб (tests/test-supervisor-parity.mjs): файлы агента с именами
+# выше (state.json, bridge.pid, secretary.json, state/) — образцы без секретов, они нужны в дереве.
+!/tests/fixtures/supervisor-parity/**/
+!/tests/fixtures/supervisor-parity/**

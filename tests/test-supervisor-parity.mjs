@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { OUTDATED_IDLE_MINUTES } from "../console-core/agent-code.mjs";
 import { CONSOLE_READY_MS, GIVE_UP_MS, RELAUNCH_MS, SWEEP_MS } from "../console-core/durable-schedule.mjs";
 import { routerDirOf } from "../console-core/engines.mjs";
+import { readJsonRequired } from "../console-core/fsutil.mjs";
 import { BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES } from "../console-core/service/restart-policy.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
 import { listFleet, pathEngineOf } from "../console-core/service/fleet.mjs";
@@ -37,7 +38,6 @@ const UNITS = { s: 1000, m: 60_000, h: 3600_000 };
 // Каталоги мира: верхняя папка files/ → переменная окружения пути.
 const ROOTS = { home: "AGENT_CONSOLE_HOME", claude: "AGENT_CONSOLE_CLAUDE_CHANNELS", codex: "AGENT_CONSOLE_CODEX_CHANNELS", secretary: "AGENT_CONSOLE_SECRETARY_HOME" };
 
-const readJson = (path) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
 const cases = readdirSync(FIXTURES).filter((name) => statSync(join(FIXTURES, name)).isDirectory()).sort();
 
 /** Шаблоны файлов набора: {{now}}, {{now-45s}}, {{root}} (в JSON — с экранированием). */
@@ -91,8 +91,8 @@ test("золотые наборы прочитаны", () => {
 for (const name of cases) {
   test(`равенство служб: ${name}`, async () => {
     const dir = join(FIXTURES, name);
-    const spec = readJson(join(dir, "case.json"));
-    const expected = readJson(join(dir, "expected.json"));
+    const spec = readJsonRequired(join(dir, "case.json"));
+    const expected = readJsonRequired(join(dir, "expected.json"));
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "parity-")));
     try {
       const now = Date.now();
