@@ -10,7 +10,7 @@ const read = (name) => readFileSync(new URL(`../../codex-bridge/${name}`, import
 export const BRIDGE_FILES = (() => {
   const root = read("bridge.mjs");
   const header = root.slice(0, root.indexOf("\nimport "));
-  return ["bridge.mjs", ...[...header.matchAll(/^\/\/\s+([\w-]+\.mjs)\s+—/gm)].map((m) => m[1]), "bridge-util.mjs", "bridge-texts.mjs", "bridge-wiring.mjs"];
+  return ["bridge.mjs", ...[...header.matchAll(/^\/\/\s+([\w-]+\.mjs)\s+—/gm)].map((m) => m[1]), "bridge-util.mjs", "bridge-texts.mjs"];
 })();
 
 /** Текст одного файла моста. */

@@ -2,9 +2,9 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { voiceLanguage } from "./bridge-texts.mjs";
 import { safeErrorForTelegram, sanitizeFileName, textInput } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "./voice-transcriber.mjs";
 
 // Описание сообщения, на которое ответили, — общее с роутером Claude. Мост может жить и
@@ -24,7 +24,7 @@ try {
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createTelegramInbound(bridge) {
   const { chatLog, inboxDir, runtime, tg } = bridge;
-  const { telegram } = late(bridge);
+  const { telegram } = late(bridge, "мост Codex");
 
   /** inbox — куда скачать вложения: у ограниченного чата «сессии на чат» — его своя папка. */
   async function buildCodexInput(message, { inbox = inboxDir } = {}) {

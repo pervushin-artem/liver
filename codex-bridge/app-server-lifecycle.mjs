@@ -2,10 +2,10 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PROJECT_READONLY_DIRS } from "../console-core/isolation.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { appServerError } from "./app-server-client.mjs";
 import { say, tr } from "./bridge-texts.mjs";
 import { formatError } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { SHARED_SLOT } from "./chat-slots.mjs";
 import { commandEnvArgs } from "./child-env.mjs";
 import { PERMISSION_PROFILE_ID, appServerPermissionArgs, checkIsolation, issueText } from "./sandbox-profile.mjs";
@@ -23,7 +23,7 @@ export function createAppServerLifecycle(bridge) {
   const {
     anyActiveTurn, handleCodexNotification, initializeCodexThread, ownerChat, pumpInputs,
     reportTrouble, runLifecycleTransition, saveState, sendText, slotNotSaved, stateNotSaved,
-  } = late(bridge);
+  } = late(bridge, "мост Codex");
 
   // Изоляция проверяется исполнением на каждом старте (см. verifyIsolation): запрет,
   // которого нет на деле, не должен выглядеть включённым. Провал — мост не стартует,

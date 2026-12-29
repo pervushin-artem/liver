@@ -1,10 +1,10 @@
 // Ход Codex: начать (turn/start) или добавить в идущий (turn/steer), события хода из app-server, пределы хода агента на локальной модели, вывод хода в консоль.
 import { translator } from "../console-core/i18n.mjs";
 import { clearUsageLimit } from "../console-core/usage-limit.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { appServerError } from "./app-server-client.mjs";
 import { telegramResponseSchema } from "./bridge-instructions.mjs";
 import { delay, formatError, textInput } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { SHARED_SLOT } from "./chat-slots.mjs";
 import { UNNUMBERED_TURN } from "./codex-threads.mjs";
 import { chatKeyOfId } from "./group-chat.mjs";
@@ -42,7 +42,7 @@ export function createTurns(bridge) {
     groupReserve, groupSendVerdict, groupSent, initializeCodexThread, localNoticeError,
     materializeGeneratedImage, pumpInputs, refreshUsageMirror, retryUnreadLater, rpc,
     sendLongText, slotNotSaved, telegram, trackTurnFinalization, turnModel,
-  } = late(bridge);
+  } = late(bridge, "мост Codex");
 
   // Агент на локальной модели: идёт подготовка шлюза перед ходом (submitToCodex).
   let localPreparing = false;

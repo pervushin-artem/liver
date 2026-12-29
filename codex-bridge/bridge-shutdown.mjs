@@ -1,8 +1,8 @@
 // Остановка моста: stop.request панели (drain или interrupt), сигналы, порядок выхода; переходы жизненного цикла — по одному.
 import { watch } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
+import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 
 /** stop.request content → stop mode. Unknown or empty content drains: that never
  *  loses an accepted answer, and the bridge still exits on its own afterwards. */
@@ -15,7 +15,7 @@ export function createShutdown(bridge) {
   const {
     inputQueue, pidFile, restart, runtime, slots, state, stateDir, stateWriter, stopRequestFile,
   } = bridge;
-  const { anyActiveTurn, rpc, waitForFinalizations, waitForIdle, waitForScheduleTicks } = late(bridge);
+  const { anyActiveTurn, rpc, waitForFinalizations, waitForIdle, waitForScheduleTicks } = late(bridge, "мост Codex");
 
   let controlWatcher = null;
 

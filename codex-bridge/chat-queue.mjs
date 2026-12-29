@@ -1,14 +1,14 @@
 // Слоты чатов и очередь сообщений моста (chat-slots.mjs, input-queue.mjs): слот сообщения чата,
 // идёт ли ход, очередь ввода, которому нельзя попасть в идущий ход, и её запуск.
+import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { createChatSlots, slotKeyOf } from "./chat-slots.mjs";
 import { createInputQueue } from "./input-queue.mjs";
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createChatQueue(bridge) {
   const { accessGate, ownerKey, perChat, runtime, state, stateDir, turnLimit } = bridge;
-  const { decorateSlot, foreignInput, reportSubmitFailure, runLifecycleTransition, saveState, submitToCodex } = late(bridge);
+  const { decorateSlot, foreignInput, reportSubmitFailure, runLifecycleTransition, saveState, submitToCodex } = late(bridge, "мост Codex");
 
   // thread.json чата не читается (антивирус) — слот «не прочитан»: ходов и записей нет, пока файл
   // не прочитается (chat-slots.mjs, ready); прочитался — лимит чата из прочитанного.

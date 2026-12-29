@@ -20,7 +20,7 @@
 //   owner-errors.mjs         — ошибки человеку (разлогин, лимит подписки);
 //   bridge-util.mjs, bridge-texts.mjs — помощники без состояния, тексты на языке панели.
 // Модуль получает bridge: значения — сразу, функции других модулей — при вызове
-// (bridge-wiring.mjs, late); assertWired после сборки проверяет, что подключено всё.
+// (console-core/wiring.mjs, late); assertWired после сборки проверяет, что подключено всё.
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { createLoopGuard } from "../claude-router/loop-guard.mjs";
 import { OWNER_TOOL_DEFS } from "../claude-router/owner-history.mjs";
@@ -30,6 +30,7 @@ import { createGroupAddressing } from "../console-core/group-addressing.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { assertWired, late } from "../console-core/wiring.mjs";
 import { AGENT_MESSAGE_TOOL } from "./agent-message-tool.mjs";
 import { defineAppServerClient } from "./app-server-client.mjs";
 import { createAppServerLifecycle } from "./app-server-lifecycle.mjs";
@@ -40,7 +41,6 @@ import { createShutdown } from "./bridge-shutdown.mjs";
 import { loadBridgeState } from "./bridge-state.mjs";
 import { tr } from "./bridge-texts.mjs";
 import { delay, formatError, renameWithRetry } from "./bridge-util.mjs";
-import { assertWired, late } from "./bridge-wiring.mjs";
 import { CHAT_HISTORY_TOOL } from "./chat-history-tool.mjs";
 import { chatKeysOnDisk, createChatStatus } from "./chat-router-status.mjs";
 import { createChatQueue } from "./chat-queue.mjs";
@@ -69,6 +69,8 @@ import { createTurnFinalization } from "./turn-finalization.mjs";
 import { writeTurnOrigin } from "./turn-origin.mjs";
 import { createTurns } from "./turns.mjs";
 
+// Чья сборка — для текста ошибки «не подключена» (console-core/wiring.mjs).
+const WIRING = "мост Codex";
 const bridge = {};
 // Общее изменяемое состояние модулей моста (один объект на процесс).
 // appServer — поднятый целиком app-server (изоляция проверена, markReady): только такой виден
@@ -98,7 +100,7 @@ const {
   reportInterruptedFinalizations, reportInterruptedScheduleDispatches, requestShutdown,
   runLifecycleTransition, runPanelTool, sendText, slotKeyFor, startCodexBackend,
   startControlWatcher, startScheduleTimer, telegram, toolNamesOf,
-} = late(bridge);
+} = late(bridge, WIRING);
 const config = await readBridgeConfig();
 Object.assign(bridge, config);
 const {
@@ -213,7 +215,7 @@ bridge.AppServerClient = defineAppServerClient(bridge);
 for (const create of [createAppServerLifecycle, createCodexThreads, createTurns, createTurnFinalization, createTelegramDispatch,
   createTelegramInbound, createTelegramOutbound, createGroupSend, createPanelToolCalls, createChatSessions, createScheduleGlue,
   createShutdown, createOwnerErrors]) Object.assign(bridge, create(bridge));
-assertWired(bridge);
+assertWired(bridge, WIRING);
 
 async function main() {
   // Мост может жить и вне репозитория (старый лаунчер Windows копирует его к себе),

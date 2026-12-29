@@ -1,15 +1,15 @@
 // Связка планировщика пробуждений (schedule-runner.mjs) с мостом: тик раз в 30 с, пробуждение — ход владельца под отметкой в state.json, отчёт об оборванных.
 import { nextRun } from "../console-core/cron-schedule.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { say, tr } from "./bridge-texts.mjs";
 import { formatError } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { runScheduleTick } from "./schedule-runner.mjs";
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createScheduleGlue(bridge) {
   const { runtime, scheduleStore, scheduleTimezone, state } = bridge;
-  const { acceptInput, ownerChat, pumpInputs, runLifecycleTransition, saveState, sendText } = late(bridge);
+  const { acceptInput, ownerChat, pumpInputs, runLifecycleTransition, saveState, sendText } = late(bridge, "мост Codex");
 
   const SCHEDULE_TICK_MS = 30_000;
 

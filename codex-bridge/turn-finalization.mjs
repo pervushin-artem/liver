@@ -1,8 +1,8 @@
 // Конец хода: доставка финального ответа и файлов в Telegram под отметкой в state.json (finalizingTurnIds), ожидание доставок при остановке, отчёт об оборванных после перезапуска.
 import { noteUsageLimit } from "../console-core/usage-limit.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { say, tr } from "./bridge-texts.mjs";
 import { delay, formatError, safeErrorForTelegram } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { SHARED_SLOT } from "./chat-slots.mjs";
 import { finalFallbackKey, finalReplyText } from "./final-reply.mjs";
 import { isGroupChatId } from "./group-chat.mjs";
@@ -19,7 +19,7 @@ export function createTurnFinalization(bridge) {
     deliverFiles, errorForOwner, groupSendVerdict, groupSent, limitForOwner, noteAuthFailure,
     noteDroppedFinal, ownerChat, reportTrouble, saveState, sendLongText, sendText, slotNotSaved,
     stateNotSaved,
-  } = late(bridge);
+  } = late(bridge, "мост Codex");
 
   function trackTurnFinalization(context, turn) {
     const task = (async () => {

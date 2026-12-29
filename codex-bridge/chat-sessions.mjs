@@ -5,8 +5,8 @@ import { profileFor, readProfiles } from "../claude-router/chat-profiles.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 import { limitActive, limitUntil } from "../console-core/usage-limit.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { CHAT_HISTORY_TOOL } from "./chat-history-tool.mjs";
 import { chatKeysOnDisk, chatState, takeChatControls } from "./chat-router-status.mjs";
 import { SHARED_SLOT, chatDirOf, parseThreadRecord, retireThreads } from "./chat-slots.mjs";
@@ -20,7 +20,7 @@ export function createChatSessions(bridge) {
     outboxDir, ownerKey, ownerUserId, panelTools, perChat, restrictedFingerprint,
     restrictedInstructions, runtime, scheduleOwner, slots, state, stateDir, turnLimit,
   } = bridge;
-  const { runLifecycleTransition, saveState, slotKeyFor } = late(bridge);
+  const { runLifecycleTransition, saveState, slotKeyFor } = late(bridge, "мост Codex");
 
   // --- «сессия на чат» (docs/CODEX.md, «Сессия на чат») ----------------------------------------
   // Профиль чата — как у роутера Claude (claude-router/chat-profiles.mjs): личка владельца (id из

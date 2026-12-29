@@ -6,9 +6,9 @@ import { chatLogChatIds } from "../console-core/chat-log.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 import { videoNoteFromSnapshot } from "../console-core/video-note.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { AGENT_MESSAGE_TOOL, executeAgentMessage } from "./agent-message-tool.mjs";
 import { safeErrorForTelegram } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { CHAT_HISTORY_TOOL, executeChatHistory } from "./chat-history-tool.mjs";
 import { chatKeysOnDisk } from "./chat-router-status.mjs";
 import { chatKeyOfId, isGroupChatId } from "./group-chat.mjs";
@@ -27,7 +27,7 @@ export function createPanelToolCalls(bridge) {
   const {
     applyLimit, fetchTelegramFile, groupRelease, groupReserve, groupSendVerdict, groupSent,
     profileOf, rpc, sendAlbum, sendFile, telegram, toolNamesOf, validateOutboundFile, withReceipt,
-  } = late(bridge);
+  } = late(bridge, "мост Codex");
 
   /** Вызов инструмента панели моделью. → { success, text }; исключений нет. */
   async function runPanelTool(name, args, { threadId: callThread, profile } = {}) {

@@ -1,7 +1,7 @@
 // Поток Codex слота чата: продолжить (thread/resume), ветка после обрыва (thread/fork) или новый (thread/start) с переносом переписки; нынешние указания в продолженном потоке; самопроверка потока гостя.
 import { translator } from "../console-core/i18n.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { SHARED_SLOT, THREAD_FIELDS, retireThreads } from "./chat-slots.mjs";
 import { PERMISSION_PROFILE_ID } from "./sandbox-profile.mjs";
 import { carryOverText, readPreviousDialogue, withoutCutMessage } from "./thread-carryover.mjs";
@@ -15,7 +15,7 @@ export function createCodexThreads(bridge) {
     approvalPolicy, chatStatus, developerInstructions, instructionsFingerprint, permissions,
     runtime, sandbox, slots, state, workspace,
   } = bridge;
-  const { localNoticeError, restrictedThreadConfig, rpc, turnModel } = late(bridge);
+  const { localNoticeError, restrictedThreadConfig, rpc, turnModel } = late(bridge, "мост Codex");
 
   /**
    * Инструкции в продолженном потоке — нынешние: изменились с прошлого раза — дописать их в

@@ -4,9 +4,9 @@ import { dirname, join } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { late } from "../console-core/wiring.mjs";
 import { isSlowAnswer, timeoutVerdict } from "./app-server-restart.mjs";
 import { delay, formatError } from "./bridge-util.mjs";
-import { late } from "./bridge-wiring.mjs";
 import { childEnv } from "./child-env.mjs";
 
 /** Ошибка app-server с видом для человека (errorForOwner): stopped, timeout, down, failed. */
@@ -30,7 +30,7 @@ let authConsoleNoticeShown = false;
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function defineAppServerClient(bridge) {
   const { approvalPolicy, requestTimeoutMs, runtime } = bridge;
-  const { runPanelTool } = late(bridge);
+  const { runPanelTool } = late(bridge, "мост Codex");
 
   class AppServerClient {
     constructor(executable, cwd, notificationHandler, extraArgs = [], { extraEnv = {}, onExit = null, liveTurns = () => 0 } = {}) {
