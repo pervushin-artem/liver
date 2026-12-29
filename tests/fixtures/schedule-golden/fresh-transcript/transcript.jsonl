@@ -1,0 +1,8 @@
+{"type":"assistant","timestamp":"2026-09-03T00:05:00.000Z","message":{"content":[{"type":"text","text":"Могу поставить CronCreate раз в час."}]}}
+{"type":"assistant","timestamp":"2026-09-03T00:10:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_CCC","name":"CronCreate","input":{"cron":"7 * * * *","prompt":"Часовая проверка","recurring":true}}]}}
+{"type":"user","timestamp":"2026-09-03T00:10:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_CCC","content":"Scheduled recurring task 9f01ab22 (7 * * * *)."}]}}
+{"type":"assistant","timestamp":"2026-09-03T00:20:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_AAA","name":"CronCreate","input":{"cron":"17 4 29 2 *","prompt":"Пробник","recurring":false}}]}}
+{"type":"user","timestamp":"2026-09-03T00:20:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_AAA","content":"Scheduled one-shot task 2c6ed0f3 (17 4 29 2 *). Session-only (not written to disk, dies when Claude exits). It will fire once then auto-delete."}]}}
+{"type":"assistant","timestamp":"2026-09-03T00:21:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_BBB","name":"CronDelete","input":{"id":"2c6ed0f3"}}]}}
+{"type":"assistant","timestamp":"2026-09-03T04:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W1","name":"ScheduleWakeup","input":{"delaySeconds":1800,"noop":true,"prompt":"/loop 30m проверь почту","reason":"обычный тик"}}]}}
+{"type":"assistant","timestamp":"2026-09-03T04:30:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W2","name":"ScheduleWakeup","input":{"delaySeconds":1800,"noop":false,"prompt":"/loop 30m проверь почту — есть новое письмо","reason":"следующий тик"}}]}}

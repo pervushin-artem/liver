@@ -1,0 +1,47 @@
+{
+  "store": {
+    "version": 1,
+    "scanOffset": 1824,
+    "jobs": [
+      {
+        "Id": "toolu_CCC",
+        "Cron": "7 * * * *",
+        "DueAt": "",
+        "Prompt": "Часовая проверка",
+        "Recurring": true,
+        "CreatedAt": "2026-09-03T00:10:00.000Z",
+        "ResultText": "Scheduled recurring task 9f01ab22 (7 * * * *).",
+        "LastRunAt": "",
+        "Origin": ""
+      },
+      {
+        "Id": "toolu_W2",
+        "Cron": "",
+        "DueAt": "2026-09-03T05:00:00.0000000Z",
+        "Prompt": "/loop 30m проверь почту — есть новое письмо",
+        "Recurring": false,
+        "CreatedAt": "2026-09-03T04:30:00.000Z",
+        "ResultText": "",
+        "LastRunAt": "",
+        "Origin": ""
+      }
+    ]
+  },
+  "firable": [
+    {
+      "id": "toolu_CCC",
+      "key": "7 * * * *||Часовая проверка",
+      "text": "Часовая проверка",
+      "recurring": true,
+      "dueAt": ""
+    },
+    {
+      "id": "toolu_W2",
+      "key": "отложенное-пробуждение",
+      "text": "/loop 30m проверь почту — есть новое письмо",
+      "recurring": false,
+      "dueAt": "2026-09-03T05:00:00.0000000Z"
+    }
+  ],
+  "errors": []
+}

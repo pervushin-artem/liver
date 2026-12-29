@@ -134,6 +134,7 @@
   "ps.notice.schedule_sweep_failed": "schedule: the sweep failed: {error}",
   "ps.notice.timers_failed": "timers failed: {error}",
   "ps.notice.schedule_delivery_failed": "schedule: delivery failed: {error}",
+  "ps.log.schedule_core_failed": "schedule: the core did not answer the sweep ({error}); no tasks run in this sweep, the next one asks again",
   "ps.log.schedule_store_failed": "schedule {bot}: the copy on disk cannot be saved ({path}); this sweep keeps the tasks in memory and the next one re-reads the transcript",
   "ps.log.sleep_setting_failed": "sleep: the choice was not saved to {path} ({error}); it holds until the panel restarts",
   "ps.action.sleep_not_saved": "But it was not saved to disk ({error}): after the panel restarts the previous choice returns.",

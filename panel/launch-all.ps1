@@ -381,7 +381,7 @@ $script:codeCheckNext = [datetime]::MinValue   # Update-AgentCodeChangedAt
 #
 # Задания Claude живут только в памяти сессии и гибнут при каждом перезапуске
 # агента. Панель ведёт их копию на диске, восстанавливает из транскрипта и сама
-# поднимает агента к сроку. Решения живут в agent-schedule.ps1 и покрыты
+# поднимает агента к сроку. Решения живут в ядре (console-core\durable-schedule.mjs) и покрыты
 # тестами; здесь — исполнение.
 
 # Числа — console-core\supervisor-policy.json (schedule), их же читает служба Linux и macOS.
@@ -391,7 +391,9 @@ $scheduleGiveUpMinutes = [int]$schedulePolicy.giveUpMinutes       # скольк
 $scheduleRelaunchSeconds = [int]$schedulePolicy.relaunchSeconds   # выдержка между попытками поднять агента
 $codexWakeLeadMinutes = [int]$schedulePolicy.codexLeadMinutes     # насколько раньше срока поднимать мост Codex
 $script:codexWokeAt = @{}           # каталог -> когда его последний раз поднимали
-$scheduleDueScript = Join-Path $PSScriptRoot 'schedule-due.mjs'
+# Решения расписания — команда ядра (Invoke-DurableScheduleCli); пояс — местный (пусто).
+$durableScheduleCli = Join-Path $repoRoot 'console-core\durable-schedule.mjs'
+$script:scheduleTimeZone = ''
 $script:scheduleNextSweep = [DateTime]::MinValue
 $script:schedulePending = @{}       # «каталог|задание» -> что ждёт доставки
 $script:scheduleUnmarked = @{}      # «каталог|задание» -> введено, но отметка о выполнении не записалась

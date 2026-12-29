@@ -76,3 +76,7 @@ console-host/runtime/
 /tests/fixtures/supervisor-parity/**/access.json
 /tests/fixtures/supervisor-parity/**/*.log
 /tests/fixtures/supervisor-parity/**/*.jsonl
+# Золотые наборы расписания (tests/test-schedule-golden.mjs): выдуманный транскрипт и копия
+# расписания до обхода — образцы, они нужны в дереве.
+!/tests/fixtures/schedule-golden/*/transcript.jsonl
+!/tests/fixtures/schedule-golden/*/files/panel-schedule.json

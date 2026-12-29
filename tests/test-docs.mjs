@@ -224,6 +224,7 @@ const REMOVED = [
   { what: "удалённые README Codex", re: /README-TELEGRAM-AGENTS|codex-bridge[\\/]README/ },
   { what: "несуществующий путь CLI Codex", re: /@openai[\\/]codexin/ },
   { what: "«перезапустить панель» вместо супервизора", re: /перезапустить панель/i },
+  { what: "расчёт сроков panel/schedule-due.mjs (сроки считает команда durable-schedule.mjs)", re: /schedule-due\.mjs/ },
 ];
 
 export function removedMentions(text) {
@@ -235,7 +236,7 @@ test("документация не называет удалённое", () => 
   assert.deepEqual(problems, []);
   // Негатив-контроль: каждый шаблон ловит свой образец.
   const samples = ["start-all", "нажмите «Запустить всех»", "agents\\claude\\mail\\launch.ps1", "usage-instructions.md",
-    "agents/codex/README-TELEGRAM-AGENTS.md", "node_modules/@openai/codexin/codex.js", "Перезапустить панель"];
+    "agents/codex/README-TELEGRAM-AGENTS.md", "node_modules/@openai/codexin/codex.js", "Перезапустить панель", "panel/schedule-due.mjs"];
   assert.deepEqual(samples.map((s) => removedMentions(s).length), samples.map(() => 1));
   assert.deepEqual(removedMentions("agents\\claude\\launch.ps1 -AgentId <id>"), [], "общий лаунчер не считается удалённым");
 });

@@ -1,21 +1,21 @@
-// Долговечное расписание Claude-агентов для службы Linux и macOS — то же, что
-// panel/agent-schedule.ps1 у супервизора Windows (docs/ТАЙМЕРЫ.md, «Задания, которые
-// агент ставит себе сам»).
+// Долговечное расписание Claude-агентов — решения для обеих служб: служба Linux и macOS
+// зовёт их прямо (createDurableSchedule), супервизор Windows — командой этого файла раз в
+// минуту (docs/ТАЙМЕРЫ.md, «Задания, которые агент ставит себе сам»):
+//   node console-core/durable-schedule.mjs sweep --input <файл> --json-out <файл>
+//   node console-core/durable-schedule.mjs mark  --input <файл> --json-out <файл>
+// Доставка (подъём, ввод в консоль, учёт отправленного) у каждой службы своя.
 //
 // Задания, которые агент Claude ставит себе сам (CronCreate, ScheduleWakeup), живут только
 // в памяти сессии и гибнут при каждом перезапуске агента. Служба снимает их копию с
 // транскрипта, держит её на диске и сама поднимает агента к сроку.
 //
-// ФАЙЛ ОДИН НА ОБЕ РЕАЛИЗАЦИИ. panel-schedule.json рядом с состоянием агента, поля — как
-// пишет PowerShell (Id, Cron, DueAt, Prompt, Recurring, CreatedAt, ResultText, LastRunAt, Origin;
-// version, scanOffset), моменты — в виде .NET «o» (семь знаков долей секунды). Каталог
-// агента, перенесённый с Windows на Linux (или прочитанный обеими сторонами), не теряет ни
-// заданий, ни отметок о запуске, ни границы разбора. Каждое решение здесь повторяет
-// функцию PowerShell с тем же именем; расходиться им нельзя — проверяет
-// tests/test-durable-schedule.mjs на файле, записанном самим PowerShell.
+// ФАЙЛ ОДИН НА ВСЕ СИСТЕМЫ. panel-schedule.json рядом с состоянием агента, поля — Id, Cron,
+// DueAt, Prompt, Recurring, CreatedAt, ResultText, LastRunAt, Origin; version, scanOffset;
+// моменты — в виде .NET «o» (семь знаков долей секунды). Файл, записанный Windows
+// PowerShell 5.1 (с BOM), читается без потерь — проверяет tests/test-durable-schedule.mjs.
 //
-// Сроки cron считает console-core/cron-schedule.mjs — тот же разбор, что у моста Codex и
-// у panel/schedule-due.mjs. Второго разбора нет.
+// Сроки cron считает console-core/cron-schedule.mjs — тот же разбор, что у моста Codex.
+// Второго разбора нет.
 
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
@@ -23,8 +23,9 @@ import { join } from "node:path";
 import { consoleRetryDelayMs } from "./console-retry.mjs";
 import { nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
-import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonRequired, stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
+import { isMain } from "./platform/is-main.mjs";
 import { createProblemLog } from "./problem-log.mjs";
 import { scheduleOriginMap } from "./schedule-origin.mjs";
 import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
@@ -111,7 +112,7 @@ export function writeStore(stateDir, jobs, scanOffset = 0) {
 
 /**
  * Приращение транскрипта с байта fromOffset: { known, jobs, deletes, offset }.
- * Как Read-TranscriptCronJobs: только записи tool_use (а не упоминания слова), удаление
+ * Только записи tool_use (а не упоминания слова), удаление
  * ищется по идентификатору в тексте ответа, граница возвращается БЕЗОПАСНАЯ — до вызова,
  * чей ответ ещё не пришёл. Разбираются только целые строки: недописанную последнюю
  * дочитает следующий обход.
@@ -232,7 +233,7 @@ export function readTranscriptCronJobs(path, fromOffset = 0) {
   return { known: true, jobs: [...jobs.values()], deletes, offset: safeOffset };
 }
 
-/** `-like "*id*"` PowerShell: вхождение без учёта регистра. */
+/** Вхождение идентификатора в текст ответа, без учёта регистра. */
 function mentions(text, id) {
   return String(text ?? "").toLowerCase().includes(String(id).toLowerCase());
 }
@@ -246,7 +247,7 @@ export function jobKey(job) {
 }
 
 /**
- * Найденное в приращении + сохранённое, как Merge-DurableSchedule: снятия касаются и
+ * Найденное в приращении + сохранённое: снятия касаются и
  * сохранённого, отметка о запуске живёт по сути задания, истёкшее и выполненное разовое
  * уходят, копии одного задания схлопываются в самое свежее с самым поздним запуском.
  */
@@ -297,7 +298,7 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
     const winner = sorted.at(-1);
     for (const job of sorted) if (job.LastRunAt > winner.LastRunAt) winner.LastRunAt = job.LastRunAt;
     // Пометка — самой свежей копии, даже пустая: задание, пересозданное по просьбе владельца
-    // вне окна чужих сообщений, пометку снимает (так же в agent-schedule.ps1).
+    // вне окна чужих сообщений, пометку снимает.
     unique.push(winner);
   }
   return unique;
@@ -334,8 +335,8 @@ function localTimeZone() {
 }
 
 /**
- * Вердикты по cron-заданиям: [{ id, nextRun, due, error }] — те же, что отдаёт
- * panel/schedule-due.mjs панели Windows. Ошибка одного задания не роняет остальные.
+ * Вердикты по cron-заданиям: [{ id, nextRun, due, error }]. Ошибка одного задания не
+ * роняет остальные: кривое выражение у одного агента не останавливает расписание флоту.
  */
 export function dueVerdicts(jobs, { now = Date.now(), timeZone = localTimeZone() } = {}) {
   const nowMs = now instanceof Date ? now.getTime() : Number(now);
@@ -353,7 +354,7 @@ export function dueVerdicts(jobs, { now = Date.now(), timeZone = localTimeZone()
 }
 
 /**
- * Что служба берётся выполнить сама, как Select-FirableJobs. dueMap — id -> вердикт;
+ * Что служба берётся выполнить сама. dueMap — id -> вердикт;
  * cron-задание без вердикта или с ошибкой не выполняется: молчание про кривое выражение
  * хуже несработавшего задания.
  */
@@ -391,6 +392,55 @@ export function sharedTranscriptPath(stateDir, projectsRoot) {
   return findTranscript(projectsRoot, sessionId);
 }
 
+// --- обход для супервизора Windows --------------------------------------------------------
+
+/**
+ * Один обход расписаний (команда sweep для Invoke-ScheduleSweep супервизора Windows): по
+ * каждому агенту дочитать транскрипт, слить с копией на диске, записать её и отобрать
+ * подошедшие задания. Доставка — у вызывающего.
+ *   agents — [{ dir, transcript, processStart, startUnknown }]: processStart — момент старта
+ *            живого процесса claude (ISO) или null — агент не запущен; startUnknown — живой,
+ *            но время старта не прочитать;
+ *   ответ  — [{ dir, known, saved, firable, errors, error? }]: known — транскрипт прочитан
+ *            (иначе копия не тронута: незнание — не «заданий нет»), saved — копия записана,
+ *            firable — [{ id, key, text, recurring, dueAt }] к доставке (key — тождество для
+ *            отметки mark, text — что набрать в консоль), errors — [{ id, error }] cron,
+ *            который не разобрался; error — обход этого агента упал.
+ */
+export function sweepSchedules(agents, { now = Date.now(), timeZone } = {}) {
+  const at = now instanceof Date ? now.getTime() : Number(now);
+  const answers = [];
+  const work = [];
+  const requests = [];
+  for (const agent of agents ?? []) {
+    const dir = String(agent?.dir ?? "");
+    if (!dir) continue;
+    const answer = { dir, known: false, saved: false, firable: [], errors: [] };
+    answers.push(answer);
+    let jobs;
+    try {
+      jobs = refreshAgentSchedule(dir, String(agent.transcript ?? ""), at, { onSaved: (saved) => { answer.saved = saved; } });
+    } catch (error) {
+      answer.error = String(error?.message ?? error);
+      continue;
+    }
+    answer.known = jobs !== null;
+    // Живой, но неизвестно с какого момента: выдать задание нельзя — агент мог уже держать его
+    // в памяти, и оно сработало бы дважды. Копия обновлена; ждём следующего обхода.
+    if (!jobs?.length || agent.startUnknown) continue;
+    work.push({ answer, jobs, start: agent.processStart ? time(agent.processStart) : null });
+    for (const job of jobs) if (!job.DueAt) requests.push({ id: `${dir}|${job.Id}`, cron: job.Cron, after: jobAfterMoment(job) });
+  }
+  const verdicts = new Map(dueVerdicts(requests, { now: at, ...(timeZone ? { timeZone } : {}) }).map((v) => [v.id, v]));
+  for (const { answer, jobs, start } of work) {
+    const perJob = new Map(jobs.map((job) => [job.Id, verdicts.get(`${answer.dir}|${job.Id}`)]).filter(([, v]) => v));
+    for (const [id, verdict] of perJob) if (verdict.error) answer.errors.push({ id, error: verdict.error });
+    answer.firable = selectFirableJobs(jobs, perJob, start, at)
+      .map((job) => ({ id: job.Id, key: jobKey(job), text: jobPrompt(job), recurring: job.Recurring, dueAt: job.DueAt }));
+  }
+  return answers;
+}
+
 // --- исполнение в службе ----------------------------------------------------------------
 
 // Числа — console-core/supervisor-policy.json (schedule), их же читает супервизор Windows.
@@ -401,8 +451,8 @@ export const RELAUNCH_MS = SUPERVISOR_POLICY.schedule.relaunchSeconds * 1000; //
 export const CONSOLE_READY_MS = SUPERVISOR_POLICY.schedule.consoleReadySeconds * 1000;
 
 /**
- * Исполнитель для службы Linux и macOS — то же, что Invoke-ScheduleSweep и
- * Invoke-ScheduleDelivery супервизора Windows.
+ * Исполнитель для службы Linux и macOS. У супервизора Windows доставка своя
+ * (Invoke-ScheduleDelivery), а решения — те же, командой sweep (sweepSchedules).
  *   transcriptOf(agent) — путь транскрипта общей сессии или null;
  *   processStart(row)   — когда поднят текущий процесс claude (мс) или null.
  * Строка (row) — строка присмотра службы: { agent, pid, state }.
@@ -544,4 +594,47 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
   }
 
   return { sweep, deliver, get pending() { return pending.size; }, get unmarked() { return unmarked.size; } };
+}
+
+// --- команда для супервизора Windows -------------------------------------------------------
+//
+// Вход и ответ — файлами UTF-8: в Windows PowerShell 5.1 текст конвейера проходит через
+// кодировку консоли, и кириллица в задании превратилась бы в мусор.
+//   sweep — вход { now?, timeZone?, agents }, ответ { ok, agents } (sweepSchedules);
+//   mark  — вход { dir, key, at, id? }, ответ { ok, saved } (markJobRun).
+// Сбой — { ok: false, error } и код выхода 1: вызывающий выбирает безопасную сторону.
+
+function momentOf(text) {
+  if (!text) return Date.now();
+  const ms = time(text);
+  if (ms === null) throw new Error(`неразбираемый момент: ${text}`);
+  return ms;
+}
+
+export function runScheduleCommand(command, input) {
+  if (command === "sweep") {
+    const agents = Array.isArray(input?.agents) ? input.agents : [];
+    return { ok: true, agents: sweepSchedules(agents, { now: momentOf(input?.now), timeZone: input?.timeZone || undefined }) };
+  }
+  if (command === "mark") {
+    return { ok: true, saved: markJobRun(String(input?.dir ?? ""), String(input?.key ?? ""), momentOf(input?.at), { id: String(input?.id ?? "") }) };
+  }
+  throw new Error("usage: node console-core/durable-schedule.mjs sweep|mark --input <file> [--json-out <file>]");
+}
+
+if (isMain(import.meta.url)) {
+  const [command, ...rest] = process.argv.slice(2);
+  const arg = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : null; };
+  const out = arg("--json-out");
+  const emit = (value) => {
+    const text = `${JSON.stringify(value)}\n`;
+    if (out) writeFileAtomic(out, text); else process.stdout.write(text);
+  };
+  try {
+    if (!arg("--input")) throw new Error("usage: node console-core/durable-schedule.mjs sweep|mark --input <file> [--json-out <file>]");
+    emit(runScheduleCommand(command, readJsonRequired(arg("--input"))));
+  } catch (error) {
+    emit({ ok: false, error: String(error?.message ?? error) });
+    process.exitCode = 1;
+  }
 }

@@ -69,7 +69,7 @@ try {
     function global:Start-AgentFromRow($Row) { $script:starts++; throw 'замок держит другой экземпляр' }
     function global:Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId) { throw 'не должен вызываться' }
     $down = [pscustomobject]@{ Бот = 'sched'; Dir = 'C:\x\sched'; ProcessId = 0; Статус = 'спит' }
-    $script:schedulePending = @{ 'C:\x\sched|job' = @{ Dir = 'C:\x\sched'; Job = @{ Prompt = 'x' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ 'C:\x\sched|job' = @{ Dir = 'C:\x\sched'; Job = @{ Text = 'x'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     $first = Invoke-ScheduleDelivery @($down)
     $second = Invoke-ScheduleDelivery @($down)
     Assert-True 'отказ не повторяется каждый тик' ($script:starts -eq 1) "запусков: $($script:starts)"
@@ -94,8 +94,6 @@ try {
     }
     function global:Test-ConsoleInputReady($Row, $Now) { return $true }
     function global:Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now) { $script:runWrites++; return $script:runWriteOk }
-    function global:Get-JobKey($Job) { return 'job' }
-    function global:Get-ScheduleJobPrompt($Job) { return 'x' }
     function global:Get-ScheduleStorePath([string]$Dir) { return (Join-Path $Dir 'panel-schedule.json') }
     function global:Write-SupervisorLog([string]$Text) { $script:logged += $Text }
     Import-PanelFunction 'panel\launch-all.ps1' @('Write-SupervisorProblem', 'Clear-SupervisorProblem', 'Repair-ScheduleRunMarks')
@@ -103,7 +101,7 @@ try {
     $script:scheduleUnmarked = @{}
     $schedDir = Join-Path $root 'sched'
     $idleRow = [pscustomobject]@{ Бот = 'sched'; Dir = $schedDir; ProcessId = 7; StateCode = 'idle' }
-    $script:schedulePending = @{ "$schedDir|job" = @{ Dir = $schedDir; Job = @{ Prompt = 'x' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ "$schedDir|job" = @{ Dir = $schedDir; Job = @{ Text = 'x'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     [void](Invoke-ScheduleDelivery @($idleRow))
     [void](Invoke-ScheduleDelivery @($idleRow))
     [void](Invoke-ScheduleDelivery @())
@@ -135,8 +133,7 @@ try {
     $lostDir = Join-Path $root 'lost'
     $lostRow = [pscustomobject]@{ Бот = 'lost'; Dir = $lostDir; ProcessId = 8; StateCode = 'idle' }
     $lostKey = "$lostDir|job"
-    function global:Get-ScheduleJobPrompt($Job) { return [string]$Job.Prompt }
-    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Prompt = 'сводка очереди' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Text = 'сводка очереди'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     $script:wakeRunning = $true
     [void](Invoke-ScheduleDelivery @($lostRow))
     [void](Invoke-ScheduleDelivery @($lostRow))
@@ -158,7 +155,7 @@ try {
     # Панель перезапустилась, пока будильник печатал: квитанция прежней попытки — на диске.
     $script:attempts = @(); $script:runWrites = 0
     $script:consoleInputs = New-ConsoleInputQueue
-    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Prompt = 'сводка очереди' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Text = 'сводка очереди'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     [IO.File]::WriteAllText((Get-ConsoleInputPaths $lostDir ('schedule|' + $lostKey)).Receipt, 'ok')
     $again = Invoke-ScheduleDelivery @($lostRow)
     Assert-True 'квитанция прежней панели — второй раз не печатается, отметка ставится' ($script:attempts.Count -eq 0 -and $script:runWrites -eq 1 -and $again -like '*lost*') "попыток: $($script:attempts.Count); отметок: $($script:runWrites)"
@@ -166,7 +163,7 @@ try {
     # Квитанция от прошлого срабатывания того же задания (старше 2 ч) — не ответ этому.
     $script:attempts = @(); $script:runWrites = 0
     $script:consoleInputs = New-ConsoleInputQueue
-    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Prompt = 'сводка очереди' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Text = 'сводка очереди'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     $oldReceipt = (Get-ConsoleInputPaths $lostDir ('schedule|' + $lostKey)).Receipt
     [IO.File]::WriteAllText($oldReceipt, 'ok')
     [IO.File]::SetLastWriteTime($oldReceipt, (Get-Date).AddHours(-3))
@@ -178,13 +175,13 @@ try {
     # за напечатанное, а файлы убираются, когда он выйдет.
     $script:consoleInputs = New-ConsoleInputQueue
     $script:attempts = @(); $script:runWrites = 0; $script:wakeRunning = $true; $script:wakeOutcome = 'ok'
-    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Prompt = 'сводка очереди' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Text = 'сводка очереди'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     [void](Invoke-ScheduleDelivery @($lostRow))
     $script:schedulePending[$lostKey].Since = (Get-Date).AddMinutes(-20)
     [void](Invoke-ScheduleDelivery @($lostRow))
     $abandoned = $script:consoleInputs[('schedule|' + $lostKey)]
     Assert-True 'сдались с будильником в воздухе — ввод помечен брошенным, не забыт' ($abandoned -and $abandoned.Abandoned -and -not $script:schedulePending.ContainsKey($lostKey))
-    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Prompt = 'сводка очереди' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Text = 'сводка очереди'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     [void](Invoke-ScheduleDelivery @($lostRow))
     Assert-True 'следующее срабатывание ждёт выхода брошенного будильника' ($script:attempts.Count -eq 1 -and $script:runWrites -eq 0)
     $abandoned.Process = [pscustomobject]@{ HasExited = $true }
@@ -198,7 +195,7 @@ try {
     # Отметка не записалась — квитанция остаётся: перезапущенная панель не напечатает второй раз.
     $script:consoleInputs = New-ConsoleInputQueue
     $script:attempts = @(); $script:runWrites = 0; $script:runWriteOk = $false; $script:scheduleUnmarked = @{}
-    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Prompt = 'сводка очереди' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Text = 'сводка очереди'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     [void](Invoke-ScheduleDelivery @($lostRow))
     [void](Invoke-ScheduleDelivery @($lostRow))
     Assert-True 'отметка не записалась — квитанция на месте' ((Test-Path -LiteralPath $oldReceipt) -and $script:scheduleUnmarked.ContainsKey($lostKey))
@@ -209,7 +206,7 @@ try {
     # Только что поднятой сессии строку не набираем (экран claude ещё встаёт).
     $script:attempts = @()
     function global:Test-ConsoleInputReady($Row, $Now) { return $false }
-    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Prompt = 'x' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $script:schedulePending = @{ $lostKey = @{ Dir = $lostDir; Job = @{ Text = 'x'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
     [void](Invoke-ScheduleDelivery @($lostRow))
     Assert-True 'экран ещё не встал — не печатаем' ($script:attempts.Count -eq 0)
     function global:Test-ConsoleInputReady($Row, $Now) { return $true }
@@ -340,7 +337,7 @@ try {
     Write-Host 'Обход расписания не теряет подъём Codex:' -ForegroundColor Cyan
     Import-PanelFunction 'panel\launch-all.ps1' @('Invoke-ScheduleSweep')
     function global:Invoke-CodexScheduleWake($Row, $Now) { return 'codex-wake' }
-    function global:Get-ScheduleDueMap($Requests) { return @{} }
+    function global:Invoke-DurableScheduleCli([string]$Command, $InputObject) { throw 'без агентов Claude ядро не зовётся' }
     $sweep = Invoke-ScheduleSweep @([pscustomobject]@{ Kind = 'codex'; Бот = 'cx'; Dir = 'C:\x\cx'; ProcessId = 0 })
     Assert-True 'строка о подъёме Codex к сроку доходит до панели' ($sweep -eq 'codex-wake') $sweep
 

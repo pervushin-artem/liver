@@ -1,0 +1,5 @@
+{"type":"assistant","timestamp":"2026-09-03T00:10:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_CCC","name":"CronCreate","input":{"cron":"7 * * * *","prompt":"Часовая проверка","recurring":true}}]}}
+{"type":"user","timestamp":"2026-09-03T00:10:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_CCC","content":"Scheduled recurring task 9f01ab22 (7 * * * *)."}]}}
+{"type":"assistant","timestamp":"2026-09-03T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_DDD","name":"CronCreate","input":{"cron":"7 * * * *","prompt":"Часовая проверка","recurring":true}}]}}
+{"type":"user","timestamp":"2026-09-03T10:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_DDD","content":"Scheduled recurring task 77aa11bb (7 * * * *)."}]}}
+{"type":"assistant","timestamp":"2026-09-03T10:05:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_BBB","name":"CronDelete","input":{"id":"2c6ed0f3"}}]}}

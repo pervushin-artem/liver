@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "scanOffset": 417,
+  "jobs": [
+    {
+      "Id": "toolu_CCC",
+      "Cron": "7 * * * *",
+      "DueAt": "",
+      "Prompt": "Часовая проверка",
+      "Recurring": true,
+      "CreatedAt": "2026-09-03T00:10:00.000Z",
+      "ResultText": "Scheduled recurring task 9f01ab22 (7 * * * *).",
+      "LastRunAt": "2026-09-03T11:07:00.0000000Z",
+      "Origin": ""
+    },
+    {
+      "Id": "toolu_AAA",
+      "Cron": "17 4 29 2 *",
+      "DueAt": "",
+      "Prompt": "Пробник",
+      "Recurring": false,
+      "CreatedAt": "2026-09-03T00:20:00.000Z",
+      "ResultText": "Scheduled one-shot task 2c6ed0f3 (17 4 29 2 *).",
+      "LastRunAt": "",
+      "Origin": ""
+    },
+    {
+      "Id": "toolu_EEE",
+      "Cron": "0 9 * * *",
+      "DueAt": "",
+      "Prompt": "Утренняя сводка",
+      "Recurring": true,
+      "CreatedAt": "2026-09-02T08:00:00.000Z",
+      "ResultText": "Scheduled recurring task 5e5e5e5e (0 9 * * *).",
+      "LastRunAt": "2026-09-02T09:00:00.0000000Z",
+      "Origin": ""
+    }
+  ]
+}

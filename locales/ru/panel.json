@@ -138,6 +138,7 @@
   "ps.notice.schedule_sweep_failed": "расписание: сбой обхода — {error}",
   "ps.notice.timers_failed": "таймеры: сбой — {error}",
   "ps.notice.schedule_delivery_failed": "расписание: сбой доставки — {error}",
+  "ps.log.schedule_core_failed": "расписание: ядро не ответило об обходе ({error}) — в этом обходе задания не выполняются, следующий спросит снова",
   "ps.log.schedule_store_failed": "расписание {bot}: не сохраняется копия на диске ({path}) — задания этого обхода в памяти, следующий перечитает транскрипт",
   "ps.log.sleep_setting_failed": "сон: выбор не записан в {path} ({error}) — действует до перезапуска панели",
   "ps.action.sleep_not_saved": "Но на диск не записалось ({error}): после перезапуска панели будет прежний выбор.",

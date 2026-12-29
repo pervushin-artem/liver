@@ -1,37 +1,56 @@
 ﻿# Долговечное расписание и ввод в консоль сессии с учётом (до квитанции будильника).
-# Решения — в agent-schedule.ps1 и console-input.ps1; здесь исполнение.
+# Решения — в ядре (console-core\durable-schedule.mjs), сроки Codex — в agent-schedule.ps1, учёт
+# ввода — в console-input.ps1; здесь исполнение.
 # Модуль супервизора Windows: подключается точкой из panel\launch-all.ps1 и держит только
 # функции — состояние ($script:… и настройки) заводит launch-all.ps1 до первого вызова.
 
-# Расчёт сроков отдан node: рабочий разбор cron-выражений уже есть в
-# console-core/cron-schedule.mjs и покрыт тестами. Второй разбор на PowerShell
-# разошёлся бы с первым молча — расхождение всплыло бы через сутки не
-# сработавшим заданием.
-function Get-ScheduleDueMap($Requests) {
-    $result = @{}
-    if (@($Requests).Count -eq 0) { return $result }
-    if (-not (Test-Path -LiteralPath $scheduleDueScript)) { return $result }
-
-    $payload = [pscustomobject]@{
-        now  = ([DateTime]::UtcNow.ToString('o'))
-        jobs = @($Requests)
-    }
-    # Через файл, а не через конвейер: в Windows PowerShell 5.1 текст в конвейере
-    # проходит через кодировку консоли, и кириллица в задании превращается в мусор.
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("panel-schedule-{0}.json" -f [guid]::NewGuid())
+# Решения расписания — ядро (console-core\durable-schedule.mjs, команды sweep и mark): разбор
+# транскрипта, слияние с копией на диске, сроки cron, отбор подошедших и отметка о выполнении —
+# те же функции, что у службы Linux и macOS, второй реализации на PowerShell нет. Вход и ответ —
+# файлами UTF-8: в Windows PowerShell 5.1 текст конвейера проходит через кодировку консоли, и
+# кириллица в задании превратилась бы в мусор. Возвращает ответ ядра; не ответило — { ok = $false;
+# error }: вызывающий выбирает безопасную сторону.
+function Invoke-DurableScheduleCli([string]$Command, $InputObject) {
+    $stamp = [guid]::NewGuid().ToString('N')
+    $in = Join-Path ([IO.Path]::GetTempPath()) "panel-schedule-in-$stamp.json"
+    $out = Join-Path ([IO.Path]::GetTempPath()) "panel-schedule-out-$stamp.json"
+    $savedPreference = $ErrorActionPreference
     try {
-        [IO.File]::WriteAllText($tmp, ($payload | ConvertTo-Json -Depth 6 -Compress), (New-Object Text.UTF8Encoding $false))
-        $raw = & node $scheduleDueScript $tmp 2>$null
-        if (-not $raw) { return $result }
-        $parsed = ($raw -join '') | ConvertFrom-Json
-        if (-not $parsed.ok) { return $result }
-        foreach ($item in @($parsed.results)) {
-            $result[[string]$item.id] = @{ Due = [bool]$item.due; Error = [string]$item.error }
-        }
+        [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $InputObject -Depth 8 -Compress), (New-Object Text.UTF8Encoding $false))
+        $ErrorActionPreference = 'Continue'
+        $null = & node $durableScheduleCli $Command --input $in --json-out $out 2>$null
+        $ErrorActionPreference = $savedPreference
+        if (-not [IO.File]::Exists($out)) { return [pscustomobject]@{ ok = $false; error = (Get-PanelText 'ps.timers.no_node' -Lang 'ru') } }
+        $answer = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if (-not $answer) { return [pscustomobject]@{ ok = $false; error = 'empty answer' } }
+        return $answer
     }
-    catch { return @{} }
-    finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-    return $result
+    catch { return [pscustomobject]@{ ok = $false; error = $_.Exception.Message } }
+    finally {
+        $ErrorActionPreference = $savedPreference
+        foreach ($file in @($in, $out)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# Отметка о срабатывании — в момент доставки, по сути задания ($JobKey — key из ответа sweep), а не
+# по номеру вызова: пока агент поднимался, он успевал пересоздать задание. Граница разбора
+# уцелеет. Ядро не ответило — «не записано»: отметку повторит обход (Repair-ScheduleRunMarks).
+function Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now) {
+    $answer = Invoke-DurableScheduleCli 'mark' ([ordered]@{ dir = $Dir; key = $JobKey; at = (ConvertTo-IsoTime $Now) })
+    return [bool]($answer.ok -and $answer.saved)
+}
+
+# С какого момента поднят живой процесс claude строки: @{ Known; At } (At — ISO или $null, агент
+# не запущен). Задание, заведённое после этого момента, агент выполнит сам. Время старта не
+# прочитать (процесс с повышенными правами) — Known = $false: копия обновляется, но задание
+# этому агенту не выдаётся — оно могло уже жить у него в памяти и сработало бы дважды.
+function Get-ScheduleProcessStart($Row) {
+    if (-not (Test-RowAlive $Row)) { return @{ Known = $true; At = $null } }
+    $running = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue
+    if (-not $running) { return @{ Known = $true; At = $null } }
+    try { $startedAt = $running.StartTime } catch { $startedAt = $null }
+    if (-not $startedAt) { return @{ Known = $false; At = $null } }
+    return @{ Known = $true; At = (ConvertTo-IsoTime $startedAt) }
 }
 
 # Будильник (wake-agent.ps1) — отдельным процессом без окна. -ReceiptPath — у ввода с учётом
@@ -122,10 +141,14 @@ function Invoke-CodexScheduleWake($Row, $Now) {
     return (Get-PanelText 'ps.notice.schedule.codex_wake' @{ bot = $Row.Бот })
 }
 
-function Invoke-ScheduleSweep([object[]]$Rows) {
-    $now = (Get-Date).ToUniversalTime()
-    $requests = @()
-    $agents = @{}
+# Обход раз в минуту. Решения — одним вызовом ядра на весь флот (Invoke-DurableScheduleCli
+# sweep): запуск процесса стоит десятки миллисекунд, и делать его на каждого агента незачем.
+# $Now и $script:scheduleTimeZone задаёт только проверка (золотые наборы расписания); у супервизора
+# — «сейчас» и местный пояс: задания Claude заводятся в местном времени пользователя.
+function Invoke-ScheduleSweep([object[]]$Rows, $Now = $null) {
+    if (-not $Now) { $Now = (Get-Date).ToUniversalTime() }
+    $agents = @()
+    $byDir = @{}
     # Одна строка уведомлений на весь обход: подъём Codex к сроку (ниже) не стирается
     # заданиями Claude, найденными позже.
     $notice = ''
@@ -136,57 +159,52 @@ function Invoke-ScheduleSweep([object[]]$Rows) {
         # собственный мост. Панели остаётся поднять агента к сроку — задание
         # мост подхватит сам, он догоняет пропущенное.
         if ((Get-RowEngine $row).harness -eq 'codex') {
-            $codexNotice = Invoke-CodexScheduleWake $row $now
+            $codexNotice = Invoke-CodexScheduleWake $row $Now
             if ($codexNotice) { $notice = $codexNotice }
             continue
         }
         if ((Get-RowEngine $row).harness -ne 'claude') { continue }
         $dir = [string]$row.Dir
         if (-not $dir) { continue }
-
-        # Читаем только дописанное с прошлого раза: полный разбор стоит 1,2 с на
-        # транскрипте в 244 МБ, а обход идёт по всем агентам раз в минуту.
-        $found = Read-TranscriptCronJobs (Get-AgentTranscriptPath $dir) (Read-ScheduleScanOffset $dir)
-        if (-not $found.Known) { continue }
-
-        $jobs = @(Merge-DurableSchedule (Read-ScheduleStore $dir) $found.Jobs $now 0 $found.Deletes (Read-ScheduleOrigins $dir))
-        # Не сохранилось — задания и так в памяти этого обхода; следующий обход перечитает то
-        # же приращение транскрипта. Молчать нельзя: копия расписания на диске стареет.
-        if (Write-ScheduleStore $dir $jobs $found.Offset) { Clear-SupervisorProblem "schedule-store:$dir" }
-        else { [void](Write-SupervisorProblem "schedule-store:$dir" 'ps.log.schedule_store_failed' @{ bot = $row.Бот; path = (Get-ScheduleStorePath $dir) }) }
-        if ($jobs.Count -eq 0) { continue }
-
-        $start = $null
-        if (Test-RowAlive $row) {
-            $running = Get-Process -Id ([int]$row.ProcessId) -ErrorAction SilentlyContinue
-            if ($running) { $start = $running.StartTime.ToUniversalTime() }
-        }
-        $agents[$dir] = @{ Row = $row; Jobs = $jobs; Start = $start }
-
-        foreach ($job in $jobs) {
-            # У отложенного пробуждения срок абсолютный и лежит в самом задании —
-            # разбор cron-выражения ему не нужен, и гонять ради него node незачем.
-            if ([string]$job.DueAt) { continue }
-            $requests += @{ id = ('{0}|{1}' -f $dir, $job.Id); cron = [string]$job.Cron; after = (Get-JobAfterMoment $job) }
-        }
+        $start = Get-ScheduleProcessStart $row
+        # Транскрипт читается с границы прошлого разбора: полный разбор стоит 1,2 с на файле в 244 МБ.
+        $agents += [ordered]@{ dir = $dir; transcript = [string](Get-AgentTranscriptPath $dir); processStart = $start.At; startUnknown = (-not $start.Known) }
+        $byDir[$dir] = $row
     }
+    if ($agents.Count -eq 0) { return $notice }
 
-    # Отложенные пробуждения считаются на месте, поэтому обход продолжается даже
-    # когда крон-заданий нет вовсе.
-    $dueMap = $(if ($requests.Count -gt 0) { Get-ScheduleDueMap $requests } else { @{} })
+    $request = [ordered]@{ now = (ConvertTo-IsoTime $Now); agents = @($agents) }
+    if ($script:scheduleTimeZone) { $request.timeZone = $script:scheduleTimeZone }
+    $answer = Invoke-DurableScheduleCli 'sweep' $request
+    # Ядро не ответило — безопасная сторона: в этом обходе ничего не выполняется, копии на диске
+    # не тронуты, следующий обход спросит снова. В журнал — один раз, пока не ответит.
+    if (-not $answer.ok) {
+        [void](Write-SupervisorProblem 'schedule-core' 'ps.log.schedule_core_failed' @{ error = [string]$answer.error })
+        return $notice
+    }
+    Clear-SupervisorProblem 'schedule-core'
 
-    foreach ($dir in @($agents.Keys)) {
-        $agent = $agents[$dir]
-        $perJob = @{}
-        foreach ($job in $agent.Jobs) {
-            $verdict = $dueMap[('{0}|{1}' -f $dir, $job.Id)]
-            if ($verdict) { $perJob[[string]$job.Id] = $verdict }
-        }
-        foreach ($job in @(Select-FirableJobs $agent.Jobs $perJob $agent.Start $now)) {
-            $key = '{0}|{1}' -f $dir, $job.Id
+    foreach ($agent in @($answer.agents)) {
+        $dir = [string]$agent.dir
+        $row = $byDir[$dir]
+        if (-not $row) { continue }
+        if ([string]$agent.error) { [void](Write-SupervisorProblem "schedule-core:$dir" 'ps.log.schedule_core_failed' @{ error = [string]$agent.error }); continue }
+        Clear-SupervisorProblem "schedule-core:$dir"
+        if (-not $agent.known) { continue }
+        # Не сохранилось — задания и так в ответе этого обхода; следующий перечитает то же
+        # приращение транскрипта. Молчать нельзя: копия расписания на диске стареет.
+        if ($agent.saved) { Clear-SupervisorProblem "schedule-store:$dir" }
+        else { [void](Write-SupervisorProblem "schedule-store:$dir" 'ps.log.schedule_store_failed' @{ bot = $row.Бот; path = (Get-ScheduleStorePath $dir) }) }
+
+        foreach ($job in @($agent.firable)) {
+            if (-not $job) { continue }
+            $key = '{0}|{1}' -f $dir, [string]$job.id
             if ($script:schedulePending.ContainsKey($key) -or $script:scheduleUnmarked.ContainsKey($key)) { continue }
-            $script:schedulePending[$key] = @{ Dir = $dir; Job = $job; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false }
-            $notice = Get-PanelText 'ps.notice.schedule.due' @{ bot = $agent.Row.Бот }
+            $script:schedulePending[$key] = @{
+                Dir = $dir; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false
+                Job = @{ Id = [string]$job.id; Key = [string]$job.key; Text = [string]$job.text; Recurring = [bool]$job.recurring; DueAt = [string]$job.dueAt }
+            }
+            $notice = Get-PanelText 'ps.notice.schedule.due' @{ bot = $row.Бот }
         }
     }
     return $notice
@@ -245,7 +263,7 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         if ($inputState -eq 'failed' -or $inputState -eq 'waiting') { continue }
         if (-not (Test-ConsoleInputReady $row $now)) { continue }
 
-        $inputState = Start-TrackedConsoleInput $inputKey $row (Get-ScheduleJobPrompt $item.Job) $now
+        $inputState = Start-TrackedConsoleInput $inputKey $row ([string]$item.Job.Text) $now
         if ($inputState -eq 'sent') { $notice = Complete-ScheduleDelivery $key $item $row $now }
     }
     return $notice
@@ -257,12 +275,12 @@ function Complete-ScheduleDelivery([string]$Key, $Item, $Row, $Now) {
     Clear-SupervisorProblem "console-input:schedule|$Key"
     # Квитанция будильника снимается только после отметки: иначе панель, перезапущенная
     # с несохранённой отметкой, напечатала бы задание второй раз.
-    if (Set-ScheduleJobRun ([string]$Item.Dir) (Get-JobKey $Item.Job) $Now) { Confirm-ConsoleInputDone ([string]$Item.Dir) "schedule|$Key" }
+    if (Set-ScheduleJobRun ([string]$Item.Dir) ([string]$Item.Job.Key) $Now) { Confirm-ConsoleInputDone ([string]$Item.Dir) "schedule|$Key" }
     else {
         # Отправлено, но отметка о выполнении не сохранилась: задание помнится отправленным
         # (обход не поставит его снова, даже если строка агента пропадёт и вернётся), а запись
         # отметки повторяет обход — раз в минуту, а не каждый тик.
-        $script:scheduleUnmarked[$Key] = @{ Dir = [string]$Item.Dir; JobKey = (Get-JobKey $Item.Job); At = $Now }
+        $script:scheduleUnmarked[$Key] = @{ Dir = [string]$Item.Dir; JobKey = [string]$Item.Job.Key; At = $Now }
         [void](Write-SupervisorProblem "schedule-run:$Key" 'ps.log.schedule_run_failed' @{ bot = $Row.Бот; path = (Get-ScheduleStorePath ([string]$Item.Dir)) })
     }
     return (Get-PanelText 'ps.notice.schedule.sent' @{ bot = $Row.Бот })
