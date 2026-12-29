@@ -1,4 +1,4 @@
-// Поддельный драйвер управления компьютером (claude-router/computer.mjs, processDriver):
+// Поддельный драйвер управления компьютером (claude-router/computer-process.mjs, processDriver):
 // два монитора, снимок — несколько байт PNG, каждая команда — строкой в FAKE_COMPUTER_LOG.
 // FAKE_COMPUTER_HUMAN=1 — человек за компьютером: действия отклоняются, как у computer-win.ps1.
 // FAKE_COMPUTER_STOP_FILE — пока файл есть, следующее действие: «владелец нажал кнопку» (один раз).

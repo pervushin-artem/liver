@@ -77,6 +77,7 @@ test("видео: якоря в установленном плагине нах
 
 // Правка подписи и снятие реакции — как у моста Codex (16.12.2026).
 import { applyEditPatch, EDIT_MARK } from "../console-core/plugin-reply-patch.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 test("правка: подпись своего фото правится editMessageCaption, пустой emoji снимает реакцию", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
   const r = src.includes(EDIT_MARK) ? { state: "already", text: src } : applyEditPatch(src);
@@ -86,7 +87,7 @@ test("правка: подпись своего фото правится editMe
   assert.match(r.text, /args\.emoji \? \[[\s\S]{0,120}\] : \[\]\)/);
   assert.equal(applyEditPatch(r.text).state, "already");
   assert.equal(applyEditPatch("const x = 1\n").state, "no-anchor");
-  const router = readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8");
+  const router = routerSource;
   // Роутер и мост Codex — общим модулем ядра (поведение — tests/test-telegram-chat-actions.mjs).
   assert.match(router, /editOwnMessage\(/, "роутер правит подпись так же");
   assert.match(router, /reaction: reactionOf\(args\.emoji\)/, "роутер снимает реакцию пустым emoji");

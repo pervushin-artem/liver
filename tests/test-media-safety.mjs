@@ -15,6 +15,7 @@ import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, renderPdf, rende
 import { thumbArgs, videoMeta } from "../claude-router/video-meta.mjs";
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { VIDEO_MARK, applyCaptionPatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 async function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "media-safety-"));
@@ -103,7 +104,7 @@ test("PDF в outbox: браузер печатает в свою папку, п�
   assert.equal(removed.path, join(printedTo, ".."));
   assert.ok(removed.opts.maxRetries > 0 && removed.opts.recursive, "с повторами");
   rmSync(removed.path, { recursive: true, force: true });
-  assert.match(readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8"), /renderPdfInto\(snap\.bytes, store\.paths\(key\)\.outbox, pdfTitle\(args\.name, snap\.fileName\),/, "make_pdf роутера печатает через renderPdfInto");
+  assert.match(routerSource, /renderPdfInto\(snap\.bytes, store\.paths\(key\)\.outbox, pdfTitle\(args\.name, snap\.fileName\),/, "make_pdf роутера печатает через renderPdfInto");
 }));
 
 test("защита ffmpeg стоит перед входным файлом во всех местах, и у плагина тоже", () => {

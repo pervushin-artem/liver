@@ -1,7 +1,7 @@
 // Плашка, свечение по краям и курсор агента на macOS и Linux — как у Windows
 // (computer-win.ps1): владелец видит, что компьютером управляет агент, и может забрать
 // управление Ctrl+Esc. Отдельный процесс Electron программы Liver; его запускает и ведёт
-// ownerGuard (computer.mjs) сообщениями канала Node (process.send / "message"; stdin у
+// ownerGuard (computer-guard.mjs; процесс поднимает computer-ui.mjs) сообщениями канала Node (process.send / "message"; stdin у
 // Electron на Windows закрыт сразу, канал работает везде):
 //   вход:  {"cmd":"show"} | {"cmd":"hide","id":N} | {"cmd":"point","x":X,"y":Y} | {"cmd":"taken"}
 //          | {"cmd":"mode","mouse":true|false} — подсказка плашки: при резерве "mouse" мышью

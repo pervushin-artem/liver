@@ -12,6 +12,7 @@ import { dirname, join, relative, resolve } from "node:path";
 
 import { createOutboundFileSnapshotter, fixedRoot, snapshotOutboundFile } from "../console-core/outbound-file-snapshot.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 async function withWorld(run) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "roots-")));
@@ -129,7 +130,7 @@ test("именованный канал вместо файла — отказ, 
 
 test("роутер и мост: папки, в которые пишут агенты, — только от основы; папки песочницы нет в исключениях и --add-dir", () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
-  const router = read("claude-router/router.mjs");
+  const router = routerSource;
   assert.match(router, /const own = \[p\.inbox, p\.outbox, p\.memory\]\.map\(\(path\) => \(\{ base: stateDir, path \}\)\);/);
   assert.match(router, /snapshotAgentFile\(file, \{\s*own,/, "свои папки — общему правилу как own");
   // Общее правило (ядро): свои папки — от основы, настоящий путь основы — в процессе (fs.promises.realpath).

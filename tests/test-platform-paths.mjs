@@ -7,6 +7,7 @@ import { join, win32 } from "node:path";
 
 import { claudeAllowPath, claudeDenyPath, localDiskRoot } from "../console-core/platform/paths.mjs";
 import { createOutboundFileSnapshotter } from "../console-core/outbound-file-snapshot.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 test("корень диска: буква на Windows, / на Linux и macOS", () => {
   assert.equal(localDiskRoot("C:\\Users\\me\\a.txt", "win32"), "C:\\");
@@ -69,7 +70,7 @@ test("роутер чатов: запреты действуют и для па�
 });
 
 test("роутер берёт корень диска из общего модуля", () => {
-  const router = readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8");
+  const router = routerSource;
   assert.match(router, /localDiskRoot\(/);
   assert.doesNotMatch(router, /slice\(0, 3\)|parse\([^)]*\)\.root/);
 });

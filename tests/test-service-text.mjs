@@ -11,6 +11,7 @@ import { SERVICE_PREFIX_KEY, isServiceText, serviceText } from "../console-core/
 import { finalFallbackKey, finalReplyText } from "../codex-bridge/final-reply.mjs";
 import { createPermissionRelay } from "../claude-router/permission-relay.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const langs = availableLanguages().map((l) => l.id);
@@ -80,7 +81,7 @@ test("роутер чатов: вопрос о разрешении и его ч
 });
 
 test("роутер чатов: свои ответы (/start, /help, /status, сопряжение) — через sendService, ответ сессии — без пометки", () => {
-  const router = read("claude-router/router.mjs");
+  const router = routerSource;
   assert.match(router, /const sendService = \(chatId, text\) => tg\.call\("sendMessage", \{ chat_id: chatId, text: serviceText\(text, panelT\) \}\);/);
   // Прямой sendMessage остался один — инструмент reply сессии.
   assert.equal(router.split('tg.call("sendMessage"').length - 1, 2, "sendService и reply");

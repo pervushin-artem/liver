@@ -15,6 +15,7 @@ import { addTimer, fireNow, loadTimers } from "../console-core/timers.mjs";
 import { readSeenGroups } from "../console-core/seen-groups.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 import { isServiceText } from "../console-core/service-text.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const FAKE_CLAUDE = join(here, "fixtures", "fake-claude.mjs");
@@ -333,7 +334,7 @@ test("файлы: из своего чата и проекта — можно; �
     const own = await waitFor(() => t.turns().find((e) => e.ev === "turn" && e.results?.length === 3 && e.text.includes("their.txt")), 15_000, "ход владельца");
     assert.deepEqual(own.results.map((r) => r.isError), [true, true, false], JSON.stringify(own.results));
     // Настоящий путь — в процессе роутера, без запуска Node на каждый файл (держал цикл всех чатов).
-    const router = readFileSync(new URL("../claude-router/router.mjs", import.meta.url), "utf8");
+    const router = routerSource;
     assert.doesNotMatch(router, /execFileSync\(process\.execPath/);
     const shared = readFileSync(new URL("../console-core/agent-outbound-file.mjs", import.meta.url), "utf8");
     assert.match(router, /snapshotAgentFile\(file, /, "правило — общее (ядро)");

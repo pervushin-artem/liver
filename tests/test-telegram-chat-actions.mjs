@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 
 import { ANIMATION_EXTS, PHOTO_EXTS, VIDEO_EXTS, assertHtmlFile, editOwnMessage, fileKindOf, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 /** Bot API понарошку: fail(method, payload) → текст ошибки или null. */
 function fakeCall(fail = () => null) {
@@ -72,7 +73,7 @@ test("вид файла: .gif — анимация (sendPhoto оставил б�
 
 test("роутер, мост Codex и вставка плагина берут действия из ядра, своих копий нет", () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-  const router = read("claude-router/router.mjs");
+  const router = routerSource;
   const tools = read("codex-bridge/telegram-chat-tools.mjs");
   const bridge = bridgeSource;
   for (const [name, src] of [["роутер", router], ["инструменты Codex", tools]]) {

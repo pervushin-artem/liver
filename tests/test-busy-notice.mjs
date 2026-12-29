@@ -20,6 +20,7 @@ import { ENGINES, engineOf } from "../console-core/engines.mjs";
 import { localMemo } from "../codex-bridge/local-model.mjs";
 import { BUN, PLUGIN_SERVER, pluginSkip } from "./helpers/plugin.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -216,7 +217,7 @@ test("правки без текста (кнопки) — не ответ аге
 });
 
 test("подключено у каждого отправителя: роутер, мост Codex, плагин и лаунчеры Claude", () => {
-  const router = read("claude-router/router.mjs");
+  const router = routerSource;
   assert.match(router, /onResult: \(method, payload, result\) => \{ chatLog\.called\(method, payload, result\); busy\.called\(method, payload\); \}/);
   assert.match(router, /if \(!fromBot\) busy\.received\(message\);/);
   assert.match(router, /busy\.tick\(\)\.catch\(/, "ошибка проверки не роняет роутер");

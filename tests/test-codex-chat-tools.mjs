@@ -15,6 +15,7 @@ import { executeChatTool } from "../codex-bridge/telegram-chat-tools.mjs";
 import { chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { ENGINES } from "../console-core/config.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { computerSource, routerSource } from "./helpers/router-source.mjs";
 
 async function withChat(run) {
   const dir = mkdtempSync(join(tmpdir(), "ac-codex-chat-"));
@@ -117,7 +118,7 @@ test("компьютер: только агенту, которому пишет
 // ENGINES или возможность без него — тест краснеет.
 const source = (...names) => names.map((name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8")).join("\n");
 const CODE = {
-  claude: source("claude-router/chat-mcp.mjs", "claude-router/computer.mjs", "console-core/agent-guide.md", "claude-router/router.mjs", "console-core/plugin-reply-patch.mjs"),
+  claude: [source("claude-router/chat-mcp.mjs"), computerSource, source("console-core/agent-guide.md"), routerSource, source("console-core/plugin-reply-patch.mjs")].join("\n"),
   codex: bridgeSource + source("codex-bridge/telegram-file-reply.mjs", "codex-bridge/telegram-chat-tools.mjs", "codex-bridge/chat-history-tool.mjs", "codex-bridge/agent-message-tool.mjs", "codex-bridge/panel-timers-tool.mjs"),
   // Агент на локальной модели: тот же мост, но урезанный набор (SLIM_PANEL_TOOLS) — для слабой модели.
   local: source("codex-bridge/local-model.mjs"),

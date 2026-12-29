@@ -175,7 +175,7 @@ test("clipText: не длиннее предела, графема и пара �
 
 test("каждый отправитель делит общим chunkText ядра, своего деления нет ни у кого", () => {
   const senders = {
-    "claude-router/router.mjs": /chunkText\(text, limit, access\.chunkMode \?\? "length", \{ markdownV2: Boolean\(parseMode\) \}\)/,
+    "claude-router/router-reply.mjs": /chunkText\(text, limit, access\.chunkMode \?\? "length", \{ markdownV2: Boolean\(parseMode\) \}\)/,
     "claude-router/permission-relay.mjs": /chunkText\(visibleText\(/,
     "codex-bridge/telegram-outbound.mjs": /chunkText\(String\(text\), 3900, "newline", \{ markdownV2: options\.format === "markdownv2" \}\)/,
     "secretary-bridge/bridge.mjs": /chunkText\(String\(text\), TELEGRAM_TEXT_LIMIT, "newline"\)[\s\S]*chunkText\(String\(text\), TELEGRAM_TEXT_LIMIT, "newline"\)/,
@@ -191,7 +191,7 @@ test("каждый отправитель делит общим chunkText ядр
   assert.doesNotMatch(read("console-core/telegram-gate.mjs"), /chunkText/, "у правила доступа деления больше нет");
   assert.match(read("console-core/permission-summary.mjs"), /const text = \(v, n\) => clip\(/, "описание вопроса режет clipText");
   // Подписи: порог — из ядра.
-  assert.match(read("claude-router/router.mjs"), /text\.length <= TELEGRAM_CAPTION_LIMIT/);
+  assert.match(read("claude-router/router-reply.mjs"), /text\.length <= TELEGRAM_CAPTION_LIMIT/);
   assert.match(read("codex-bridge/telegram-file-reply.mjs"), /requiredString\(args\.caption, "caption", TELEGRAM_CAPTION_LIMIT\)/);
   assert.match(read("codex-bridge/telegram-chat-tools.mjs"), /text\.length > TELEGRAM_CAPTION_LIMIT/);
 });

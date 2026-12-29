@@ -11,6 +11,7 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { browserCandidates, claudeProgram, openUrlCommand } from "../console-core/platform/programs.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
 import { openInBrowser } from "../web-panel/open.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -67,7 +68,7 @@ test("панель поднимает службу своей системы и 
 });
 
 test("пути программ не зашиты мимо общего модуля; голосовые вне Windows — python3", () => {
-  assert.doesNotMatch(read("claude-router/router.mjs"), /claude\.exe/);
+  assert.doesNotMatch(routerSource, /claude\.exe/);
   assert.doesNotMatch(read("claude-router/pdf-render.mjs"), /Program Files|\.exe/);
   assert.doesNotMatch(read("web-panel/open.mjs"), /cmd\.exe/);
   assert.match(read("codex-bridge/voice-transcriber.mjs"), /platform === "win32" \? "python" : "python3"/);

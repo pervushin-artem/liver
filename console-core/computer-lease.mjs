@@ -35,7 +35,7 @@
 // переходит «владельцу» (holder.owner), иначе следующий агент тут же снова перехватил бы его
 // ввод. Её снимает только простой ввода самого владельца OWNER_IDLE_MS (Windows —
 // GetLastInputInfo через помощник computer-win.ps1, macOS — HIDIdleTime из ioreg, Linux —
-// xprintidle или xssstate; ownerIdleReader в claude-router/computer.mjs), а если простой не
+// xprintidle или xssstate; ownerIdleReader в claude-router/computer-platform.mjs), а если простой не
 // узнать — OWNER_FALLBACK_MS от начала. Новое сообщение владельца агенту пропускает только
 // этого агента (владелец говорит с ним): ownerAt — когда владелец последний раз писал ему.
 // Остановку помощник присылает сам, как только владелец её сделал (событие STOPPED), и метка

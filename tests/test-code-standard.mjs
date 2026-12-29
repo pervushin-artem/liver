@@ -102,8 +102,8 @@ const LAYER_EXCEPTIONS = [
   { from: "console-core/update.mjs", to: "install/install-desktop.mjs", why: "поиск и закрытие программы Liver лежат в установщике; их место — ядро" },
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-log.mjs", why: "журнал моста — общий код в мосте Codex; его место — ядро" },
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-instance-lease.mjs", why: "замок экземпляра моста — общий код в мосте Codex; его место — ядро" },
-  { from: "claude-router/router.mjs", to: "codex-bridge/voice-transcriber.mjs", why: "распознавание голоса — общий код в мосте Codex; его место — ядро" },
-  { from: "claude-router/computer.mjs", to: "install/install-desktop.mjs", why: "поиск Electron лежит в установщике; его место — ядро" },
+  { from: "claude-router/router-queue.mjs", to: "codex-bridge/voice-transcriber.mjs", why: "распознавание голоса — общий код в мосте Codex; его место — ядро" },
+  { from: "claude-router/computer-ui.mjs", to: "install/install-desktop.mjs", why: "поиск Electron лежит в установщике; его место — ядро" },
   { from: "claude-router/pdf-render.mjs", to: "install/install-desktop.mjs", why: "поиск Electron лежит в установщике; его место — ядро" },
   { from: "codex-bridge/chat-sessions.mjs", to: "claude-router/chat-profiles.mjs", why: "профили чатов — общий код Telegram в роутере Claude; его место — ядро" },
   { from: "codex-bridge/bridge.mjs", to: "claude-router/loop-guard.mjs", why: "защита от петель ботов — общий код Telegram в роутере Claude; его место — ядро" },
@@ -294,7 +294,8 @@ test("храповик: рост и новый файл — нарушение, 
 // решением не считается — это подача системы для проверок. Число на файл только уменьшается:
 // решение перенесли в platform/ — уменьшить число. Источник списка — аудит кода (P1, H).
 const PLATFORM_DECISIONS = new Map(Object.entries({
-  "claude-router/computer.mjs": 7,
+  "claude-router/computer-defs.mjs": 3,
+  "claude-router/computer-platform.mjs": 4,
   "claude-router/pdf-electron.mjs": 1,
   "codex-bridge/bridge-instance-lease.mjs": 2,
   "codex-bridge/app-server-lifecycle.mjs": 1,
@@ -646,11 +647,13 @@ test("проба «жив ли процесс» (kill(pid, 0)) — только 
 // catch {} или .catch(() => {}) допустим только с комментарием-причиной внутри или в конце
 // строки. Код продукта, JS и PowerShell. Старые — числом на файл, только уменьшаются.
 const SILENT_CATCHES = new Map(Object.entries({
+  "claude-router/computer-guard.mjs": 4,
   "claude-router/computer-overlay.mjs": 2,
   "claude-router/computer-win.ps1": 11,
-  "claude-router/computer.mjs": 6,
+  "claude-router/computer.mjs": 2,
   "claude-router/permission-relay.mjs": 3,
-  "claude-router/router.mjs": 5,
+  "claude-router/router-inbound.mjs": 4,
+  "claude-router/router.mjs": 1,
   "codex-bridge/app-server-lifecycle.mjs": 2,
   "codex-bridge/bridge-shutdown.mjs": 5,
   "codex-bridge/bridge.mjs": 4,
@@ -763,8 +766,6 @@ const MAX_LINES = 800;
 const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
   "claude-router/computer-win.ps1": 963,
-  "claude-router/computer.mjs": 1565,
-  "claude-router/router.mjs": 1219,
   "codex-bridge/telegram-file-reply.mjs": 848,
   "codex-bridge/telegram-receipt-store.mjs": 862,
   "console-core/guard.mjs": 1240,

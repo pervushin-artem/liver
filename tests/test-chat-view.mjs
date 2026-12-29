@@ -24,6 +24,7 @@ import { createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
+import { routerSource } from "./helpers/router-source.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SECRET = "test-secret-value-1234567890";
@@ -276,7 +277,7 @@ test("журнал роутера: ход работы — info, сбой — er
   } finally { rmSync(dir, { recursive: true, force: true }); }
   // Роутер пишет своим журналом с уровнем, а не console.error: обычные события — log(…),
   // сбои — log.error(…).
-  const router = readFileSync(join(root, "claude-router", "router.mjs"), "utf8");
+  const router = routerSource;
   assert.match(router, /const log = createLevelLog\(logFile, /);
   assert.doesNotMatch(router, /const log = \(m\) => console\.error/);
   for (const info of ["сессия поднята", "засыпает после", "голосовое расшифровано", "команда панели"]) {
