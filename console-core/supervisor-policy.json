@@ -1,0 +1,31 @@
+{
+  "_comment": "Числа присмотра за агентами — одна правда для обеих служб: её читают служба Linux и macOS (console-core/supervisor-policy.mjs → service/sleep.mjs, service/restart-policy.mjs, service/fleet.mjs, durable-schedule.mjs, usage-limit.mjs, agent-code.mjs) и супервизор Windows (Get-SupervisorPolicy в panel/agent-status.ps1). sleep — сон: простой до сна, простой устаревшего агента, как часто и сколько разом спрашивать Telegram, пауза после 429, выдержка до «спит·сбой», предел запроса; restart — подъёмы упавших: выдержки, сколько за окно; schedule — долговечное расписание: пересмотр, сколько доставлять, выдержка между подъёмами, готовность консоли, насколько раньше срока поднимать мост Codex; router — сколько статус роутера чатов или моста считается свежим (пишут раз в 10 с); usageLimit — сколько действует лимит подписки без срока в отказе. Равенство чисел и строк обеих служб держат tests/test-supervisor-parity.mjs и tests/Test-SupervisorParity.ps1.",
+  "version": 1,
+  "sleep": {
+    "idleMinutes": 30,
+    "outdatedIdleMinutes": 5,
+    "probeSeconds": 10,
+    "maxProbes": 8,
+    "floodBackoffSeconds": 60,
+    "failGraceSeconds": 30,
+    "probeTimeoutSeconds": 15
+  },
+  "restart": {
+    "backoffMinutes": [1, 5, 15],
+    "maxRestarts": 3,
+    "windowMinutes": 60
+  },
+  "schedule": {
+    "sweepSeconds": 60,
+    "giveUpMinutes": 15,
+    "relaunchSeconds": 90,
+    "consoleReadySeconds": 60,
+    "codexLeadMinutes": 2
+  },
+  "router": {
+    "freshSeconds": 30
+  },
+  "usageLimit": {
+    "unknownHours": 6
+  }
+}

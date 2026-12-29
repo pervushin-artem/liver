@@ -200,18 +200,7 @@ try { Update-AccessGuardLine -Force } catch { }
 # уровня с agent.json автоматически становится участником общего запуска.
 # Агенты-секретари: каталог состояния с настройками (в них токен, поэтому вне
 # репозитория). Их может быть несколько — по одному на аккаунт.
-$secretaryBots = @()
-if (Test-Path -LiteralPath $secretaryRoot) {
-    Get-ChildItem -LiteralPath $secretaryRoot -Directory | ForEach-Object {
-        if (-not (Test-Path -LiteralPath (Join-Path $_.FullName 'secretary.json'))) { return }
-        $secretaryBots += [pscustomobject]@{
-            Dir   = $_.FullName
-            Name  = $_.Name
-            Role  = ''   # подпись — на языке панели, в строке таблицы
-            Title = "Секретарь — $($_.Name)"
-        }
-    }
-}
+$secretaryBots = @(Get-SecretaryBots)
 
 $codexBots = @(Get-CodexBotsFromConfig $script:agentConfig)
 
@@ -348,10 +337,9 @@ else {
 # опрос через getUpdates отобрал бы канал у работающего агента и съел бы то
 # самое сообщение, ради которого агента будят.
 
-$sleepIdleMinutes = 30      # столько простоя до засыпания
-$sleepProbeSeconds = 10     # как часто спрашивать Telegram про спящего
-$sleepWakeCooldown = 90     # выдержка после подъёма, чтобы не поднять второй экземпляр
-$sleepMaxProbes = 8         # сколько запросов держим в воздухе одновременно
+# Числа сна — console-core\supervisor-policy.json (Get-SupervisorSleepConfig).
+$script:sleepConfig = Get-SupervisorSleepConfig
+$sleepIdleMinutes = $script:sleepConfig.IdleMinutes   # столько простоя до засыпания (строка ответа «сон включён»)
 $script:agentTokens = @{}
 $script:probeFailed = @{}
 
@@ -359,7 +347,7 @@ $script:probeFailed = @{}
 # однопоточный цикл с тиком в доли секунды, и синхронный запрос к Telegram (60-270 мс, а при
 # обрыве связи до 15 с) заморозил бы клавиши ровно настолько же.
 $script:sleepHttp = [System.Net.Http.HttpClient]::new()
-$script:sleepHttp.Timeout = [TimeSpan]::FromSeconds(15)
+$script:sleepHttp.Timeout = [TimeSpan]::FromSeconds((Get-SupervisorPolicy).sleep.probeTimeoutSeconds)
 
 # Токен читается с диска один раз: файл не меняется, пока оператор не заведёт
 # бота заново. Пустой перечитывается каждый раз — иначе только что заведённый
@@ -377,43 +365,11 @@ $script:agentTokenMissAt = @{}   # Get-AgentToken
 # цикл панели тикает несколько раз в секунду. Не узнали (нет node, файла) — «без канала», как прежде.
 $script:trustProbe = @{}   # Test-ClaudeTrustPromptLikely
 
-# Переходник к автомату из agent-sleep.ps1. Здесь остаются только настоящие
-# побочные действия — запрос к Telegram, запуск и остановка агента; сам порядок
-# решений живёт в модуле, потому что его надо проверять исполнением.
+# Переходник к автомату из agent-sleep.ps1 (New-SupervisorSleepActions): настоящие побочные
+# действия — запрос к Telegram, запуск и остановка агента; сам порядок решений живёт в модуле,
+# потому что его надо проверять исполнением.
 $script:sleepState = New-SleepState
-$script:sleepConfig = @{
-    IdleMinutes  = $sleepIdleMinutes
-    OutdatedIdleMinutes = 5   # console-core\agent-code.mjs, OUTDATED_IDLE_MINUTES
-    ProbeSeconds = $sleepProbeSeconds
-    Cooldown     = $sleepWakeCooldown
-    MaxProbes    = $sleepMaxProbes
-    TimersTtlMinutes = 5
-}
-$script:sleepActions = @{
-    IsAlive   = { param($row) Test-RowAlive $row }
-    GetToken  = { param($dir) Get-AgentToken $dir }
-    StopAgent = { param($row) Stop-AgentFromRow $row -Drain }
-    StartAgent = { param($row) Start-AgentFromRow $row }
-    HasBackgroundWork = {
-        param($row)
-        $pidValue = [int]$row.ProcessId
-        if ($pidValue -le 0) { return $false }
-        return (@(Get-BackgroundWorkProcesses $pidValue (Get-AgentProcessSnapshotTable)).Count -gt 0)
-    }
-    GetTimers = {
-        param($row)
-        if ((Get-RowEngine $row).harness -eq 'codex') { return Get-CodexTimerCount ([string]$row.Dir) }
-        if ($row.ChatRouter) { return Get-ChatRouterTimerCount }
-        # Задания Claude живут в процессе, поэтому считаем только заведённые
-        # ПОСЛЕ его старта: более ранние умерли вместе с прошлым процессом.
-        $since = $null
-        $running = Get-Process -Id ([int]$row.ProcessId) -ErrorAction SilentlyContinue
-        if ($running) { $since = $running.StartTime.ToUniversalTime() }
-        return Get-ClaudeTimerCount (Get-AgentTranscriptPath ([string]$row.Dir)) $since
-    }
-    StartProbe = { param($token) Start-TelegramProbe $script:sleepHttp $token }
-    PollProbe  = { param($handle) Read-TelegramProbe $handle }
-}
+$script:sleepActions = New-SupervisorSleepActions
 
 # Когда сменился код агентов (console-core\agent-code.mjs) — раз в минуту: агент, поднятый
 # раньше, устарел и засыпает после короткого простоя, чтобы проснуться с новым кодом.
@@ -427,10 +383,12 @@ $script:codeCheckNext = [datetime]::MinValue   # Update-AgentCodeChangedAt
 # поднимает агента к сроку. Решения живут в agent-schedule.ps1 и покрыты
 # тестами; здесь — исполнение.
 
-$scheduleSweepSeconds = 60          # как часто пересматривать расписания
-$scheduleGiveUpMinutes = 15         # сколько пытаться доставить одно задание
-$scheduleRelaunchSeconds = 90       # выдержка между попытками поднять агента
-$codexWakeLeadMinutes = 2           # насколько раньше срока поднимать мост Codex
+# Числа — console-core\supervisor-policy.json (schedule), их же читает служба Linux и macOS.
+$schedulePolicy = (Get-SupervisorPolicy).schedule
+$scheduleSweepSeconds = [int]$schedulePolicy.sweepSeconds         # как часто пересматривать расписания
+$scheduleGiveUpMinutes = [int]$schedulePolicy.giveUpMinutes       # сколько пытаться доставить одно задание
+$scheduleRelaunchSeconds = [int]$schedulePolicy.relaunchSeconds   # выдержка между попытками поднять агента
+$codexWakeLeadMinutes = [int]$schedulePolicy.codexLeadMinutes     # насколько раньше срока поднимать мост Codex
 $script:codexWokeAt = @{}           # каталог -> когда его последний раз поднимали
 $scheduleDueScript = Join-Path $PSScriptRoot 'schedule-due.mjs'
 $script:scheduleNextSweep = [DateTime]::MinValue
@@ -442,8 +400,8 @@ $script:scheduleUnmarked = @{}      # «каталог|задание» -> вв�
 $script:consoleInputs = New-ConsoleInputQueue
 # Только что поднятой сессии строку не набираем: экран claude ещё встаёт (и диалог доверия к
 # папке принял бы Enter за ответ). Столько же ждёт служба Linux и macOS —
-# console-core\durable-schedule.mjs, CONSOLE_READY_MS.
-$consoleReadySeconds = 60
+# console-core\durable-schedule.mjs, CONSOLE_READY_MS (supervisor-policy.json).
+$consoleReadySeconds = [int]$schedulePolicy.consoleReadySeconds
 
 # --- Таймеры панели -------------------------------------------------------------
 #

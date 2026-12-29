@@ -727,10 +727,11 @@ Write-Host 'Роутер чатов («сессия на чат»):' -Foreground
 # режиме лежит в session.shared.id — «транскрипт не прочитан», значит спать нельзя (29.12.2026).
 Assert-True 'прежний путь роутера: транскрипта нет — спать нельзя' (Test-TimersAllowSleep (Get-ClaudeTimerCount $null)) $false
 Assert-True 'роутеру своего расписания не завести — спать можно' (Test-TimersAllowSleep (Get-ChatRouterTimerCount)) $true
-# Супервизор спрашивает роутер именно так (launch-all.ps1, GetTimers): разбор AST, а не копия.
+# Супервизор спрашивает роутер именно так (New-SupervisorSleepActions, GetTimers): разбор AST, а не копия.
 $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
-$sleepActions = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:sleepActions' }, $true)
-$getTimers = @($sleepActions.Right.Expression.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq 'GetTimers' })[0].Item2.Extent.Text
+$sleepActions = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-SupervisorSleepActions' }, $true)
+$sleepTable = $sleepActions.Find({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $true)
+$getTimers = @($sleepTable.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq 'GetTimers' })[0].Item2.Extent.Text
 Assert-True 'GetTimers супервизора отдаёт роутеру Get-ChatRouterTimerCount' ($getTimers -match '\$row\.ChatRouter\)\s*\{\s*return Get-ChatRouterTimerCount')
 $log = New-Log $tokens
 $state = New-SleepState

@@ -1,0 +1,13 @@
+{
+  "_comment": "Секретаря завели, когда служба уже работала: виден на следующем проходе, без перезапуска службы.",
+  "sleepEnabled": true,
+  "agents": {
+    "secretary:late": {
+      "token": true,
+      "pid": 4302
+    }
+  },
+  "late": [
+    "secretary/late"
+  ]
+}

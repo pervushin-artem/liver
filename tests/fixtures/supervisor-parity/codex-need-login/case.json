@@ -1,0 +1,11 @@
+{
+  "_comment": "Мост Codex отметил отказ входа (authFailure): «нужен вход».",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "pid": 4101
+    }
+  }
+}

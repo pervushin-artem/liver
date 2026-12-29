@@ -1,0 +1,19 @@
+{
+  "rows": [
+    {
+      "key": "claude:rp",
+      "state": "idle",
+      "pid": 4201
+    }
+  ],
+  "sleep": [
+    {
+      "key": "claude:rp",
+      "decision": "refuse",
+      "drift": {
+        "windows": "sleep",
+        "why": "расходится, шаг A2: супервизор Windows усыплял агента и при принятой, но не начатой работе"
+      }
+    }
+  ]
+}

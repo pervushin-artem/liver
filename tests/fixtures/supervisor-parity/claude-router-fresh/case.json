@@ -1,0 +1,11 @@
+{
+  "_comment": "Роутер чатов Claude пишет статус (10 с назад): состояние — худшее из чатов.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true,
+      "wanted": true,
+      "pid": 4201
+    }
+  }
+}

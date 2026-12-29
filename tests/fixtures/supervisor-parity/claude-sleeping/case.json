@@ -1,0 +1,11 @@
+{
+  "_comment": "Лежащий агент Claude «сессия на чат» с токеном при включённом сне: «спит».",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}

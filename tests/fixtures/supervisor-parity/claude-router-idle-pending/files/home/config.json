@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "p",
+      "workDir": "{{root}}"
+    }
+  ],
+  "agents": [
+    {
+      "id": "rp",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity",
+      "chatRouting": {
+        "mode": "per-chat"
+      }
+    }
+  ]
+}

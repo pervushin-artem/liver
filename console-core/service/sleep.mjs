@@ -16,14 +16,17 @@
 // агента. Поэтому работа на диске (fleet.mjs, pendingWork) тоже не даёт спать и будит.
 
 import { idleStartOf } from "../state-since.mjs";
+import { SUPERVISOR_POLICY } from "../supervisor-policy.mjs";
 import { createTelegramApi } from "../telegram-api.mjs";
 
-export const IDLE_MS = 30 * 60_000; // столько простоя до сна
-export const PROBE_MS = 10_000; // как часто спрашивать Telegram об одном спящем
-export const FLOOD_MS = 60_000; // пауза после 429: ранний запрос продлевает запрет
-export const FAIL_GRACE_MS = 30_000; // секундный обрыв связи — ещё не сбой
-export const PROBE_TIMEOUT_MS = 15_000;
-export const MAX_PROBES = 8;
+// Числа — console-core/supervisor-policy.json (sleep), их же читает супервизор Windows.
+const { sleep: policy } = SUPERVISOR_POLICY;
+export const IDLE_MS = policy.idleMinutes * 60_000; // столько простоя до сна
+export const PROBE_MS = policy.probeSeconds * 1000; // как часто спрашивать Telegram об одном спящем
+export const FLOOD_MS = policy.floodBackoffSeconds * 1000; // пауза после 429: ранний запрос продлевает запрет
+export const FAIL_GRACE_MS = policy.failGraceSeconds * 1000; // секундный обрыв связи — ещё не сбой
+export const PROBE_TIMEOUT_MS = policy.probeTimeoutSeconds * 1000;
+export const MAX_PROBES = policy.maxProbes;
 
 /** Токен не попадает ни в журнал, ни в панель: ошибка запроса может содержать его адрес. */
 export function hideToken(text) {

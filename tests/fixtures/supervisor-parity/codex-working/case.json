@@ -1,0 +1,11 @@
+{
+  "_comment": "Живой мост Codex с идущим ходом (activeTurnId): «работает».",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "pid": 4101
+    }
+  }
+}

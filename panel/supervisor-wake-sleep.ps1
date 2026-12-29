@@ -184,6 +184,54 @@ function Set-RowOutdated([object[]]$Rows) {
     }
 }
 
+# Настройка автомата сна (Update-SleepState): числа — console-core\supervisor-policy.json, общие
+# со службой Linux и macOS. Выдержка после подъёма и срок памяти о таймерах — только Windows:
+# здесь агента будит проба Telegram, а не процесс службы.
+function Get-SupervisorSleepConfig {
+    $policy = (Get-SupervisorPolicy).sleep
+    return @{
+        IdleMinutes         = [int]$policy.idleMinutes
+        OutdatedIdleMinutes = [int]$policy.outdatedIdleMinutes
+        ProbeSeconds        = [int]$policy.probeSeconds
+        MaxProbes           = [int]$policy.maxProbes
+        FloodBackoffSeconds = [int]$policy.floodBackoffSeconds
+        FailGraceSeconds    = [int]$policy.failGraceSeconds
+        Cooldown            = 90   # выдержка после подъёма: не поднять второй экземпляр
+        TimersTtlMinutes    = 5
+    }
+}
+
+# Побочные действия автомата сна: запрос к Telegram, запуск и остановка агента, вопросы о
+# процессах и таймерах. Функцией, а не таблицей в launch-all.ps1: набор равенства служб
+# (tests/Test-SupervisorParity.ps1) берёт те же действия и подменяет только внешние.
+function New-SupervisorSleepActions {
+    return @{
+        IsAlive   = { param($row) Test-RowAlive $row }
+        GetToken  = { param($dir) Get-AgentToken $dir }
+        StopAgent = { param($row) Stop-AgentFromRow $row -Drain }
+        StartAgent = { param($row) Start-AgentFromRow $row }
+        HasBackgroundWork = {
+            param($row)
+            $pidValue = [int]$row.ProcessId
+            if ($pidValue -le 0) { return $false }
+            return (@(Get-BackgroundWorkProcesses $pidValue (Get-AgentProcessSnapshotTable)).Count -gt 0)
+        }
+        GetTimers = {
+            param($row)
+            if ((Get-RowEngine $row).harness -eq 'codex') { return Get-CodexTimerCount ([string]$row.Dir) }
+            if ($row.ChatRouter) { return Get-ChatRouterTimerCount }
+            # Задания Claude живут в процессе, поэтому считаем только заведённые
+            # ПОСЛЕ его старта: более ранние умерли вместе с прошлым процессом.
+            $since = $null
+            $running = Get-Process -Id ([int]$row.ProcessId) -ErrorAction SilentlyContinue
+            if ($running) { $since = $running.StartTime.ToUniversalTime() }
+            return Get-ClaudeTimerCount (Get-AgentTranscriptPath ([string]$row.Dir)) $since
+        }
+        StartProbe = { param($token) Start-TelegramProbe $script:sleepHttp $token }
+        PollProbe  = { param($handle) Read-TelegramProbe $handle }
+    }
+}
+
 function Update-AgentSleep([object[]]$Rows) {
     if (-not $script:sleepEnabled) { return '' }
     Update-AgentCodeChangedAt

@@ -1,0 +1,16 @@
+{
+  "pid": 4201,
+  "updatedAt": "{{now-10s}}",
+  "chats": [
+    {
+      "key": "dm-1",
+      "state": "working",
+      "lastActivity": "{{now-1m}}"
+    },
+    {
+      "key": "dm-2",
+      "state": "idle",
+      "lastActivity": "{{now-1h}}"
+    }
+  ]
+}

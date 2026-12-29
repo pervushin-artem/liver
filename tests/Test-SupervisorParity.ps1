@@ -1,0 +1,233 @@
+﻿# Равенство двух служб агентов, сторона Windows: супервизор (panel\launch-all.ps1 и его модули)
+# считает строки по золотым наборам tests\fixtures\supervisor-parity\<случай>\ — тем же, что
+# сверяет tests\test-supervisor-parity.mjs службой Linux и macOS (там же — устройство набора).
+# Функции — настоящие, из кода супервизора разбором AST (tests\helpers\SupervisorSource.ps1);
+# подменён только снимок процессов (Get-ProcessSnapshot): процессы набора строятся так, как их
+# видит Win32_Process, — окно лаунчера и под ним мост или роутер. Факты, которые Windows хранит
+# по-своему (токен, неодобренный доступ, включён ли сон), набор кладёт в их форме Windows.
+# Сверяется код состояния и номер процесса; подпись — из каталога состояний, не литералом.
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
+$repoRoot = Split-Path $PSScriptRoot -Parent
+$fixtures = Join-Path $PSScriptRoot 'fixtures\supervisor-parity'
+$side = 'windows'
+
+$failed = 0
+$passed = 0
+function Assert-Equal([string]$Name, $Actual, $Expected) {
+    if ("$Actual" -ceq "$Expected") { $script:passed++; Write-Host ("  OK   {0}" -f $Name) -ForegroundColor Green }
+    else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: ждали '{1}', получили '{2}'" -f $Name, $Expected, $Actual) -ForegroundColor Red }
+}
+
+# Модули, которые подключает супервизор, кроме своих supervisor-*.ps1: их функции — ниже, разбором.
+$launchAllText = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'), [Text.Encoding]::UTF8)
+$moduleNames = @([regex]::Matches($launchAllText, '(?m)^\. \(Join-Path \$PSScriptRoot ''([\w-]+\.ps1)''\)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notlike 'supervisor-*' })
+foreach ($moduleName in $moduleNames) { . (Join-Path $repoRoot ('panel\' + $moduleName)) }
+$ast = Get-SupervisorAst $repoRoot
+foreach ($fn in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false))) { . ([scriptblock]::Create($fn.Extent.Text)) }
+
+# Снимок процессов набора вместо Win32_Process.
+$script:fakeProcesses = @{}
+function Get-ProcessSnapshot { return [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:fakeProcesses } }
+function Add-FakeProcess([int]$Id, [int]$Parent, [string]$Name, [string]$CommandLine) {
+    $script:fakeProcesses[$Id] = [pscustomobject]@{
+        ProcessId = $Id; ParentProcessId = $Parent; Name = $Name; CommandLine = $CommandLine
+        CreationDate = (Get-Date).AddHours(-3); WorkingSetSize = [long]0; PrivatePageCount = [long]0
+    }
+}
+
+# Состояние, которое launch-all.ps1 заводит до первого прохода.
+$claudeLauncher = Join-Path $repoRoot 'agents\claude\launch.ps1'
+$codexLauncher = Join-Path $repoRoot 'agents\codex\launch.ps1'
+$codexLegacyLauncher = Join-Path $repoRoot 'agents\codex\launch-telegram-agent.ps1'
+$secretaryLauncher = Join-Path $repoRoot 'agents\secretary\launch.ps1'
+$consoleHostStart = Join-Path $repoRoot 'console-host\start.mjs'
+$launchGraceSeconds = 120
+$wakeMaxAttempts = 3
+$Once = $false
+$script:codeChangedAt = $null
+
+function Read-FixtureJson([string]$Path) { return ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json) }
+
+# Шаблоны файлов набора: {{now}}, {{now-45s}} (s, m, h) — время UTC; {{root}} — корень мира (для JSON).
+function Expand-FixtureText([string]$Text, [datetime]$NowUtc, [string]$Root) {
+    $out = New-Object Text.StringBuilder
+    $last = 0
+    foreach ($match in [regex]::Matches($Text, '\{\{now(?:-(\d+)([smh]))?\}\}')) {
+        [void]$out.Append($Text.Substring($last, $match.Index - $last))
+        $at = $NowUtc
+        if ($match.Groups[1].Success) {
+            $count = [int]$match.Groups[1].Value
+            if ($match.Groups[2].Value -ceq 's') { $at = $at.AddSeconds(-$count) }
+            elseif ($match.Groups[2].Value -ceq 'm') { $at = $at.AddMinutes(-$count) }
+            else { $at = $at.AddHours(-$count) }
+        }
+        [void]$out.Append($at.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture))
+        $last = $match.Index + $match.Length
+    }
+    [void]$out.Append($Text.Substring($last))
+    return $out.ToString().Replace('{{root}}', $Root.Replace('\', '\\'))
+}
+
+# Файлы набора в мир. $Late — части мира, которые появляются, когда супервизор уже работает:
+# без -Only они пропускаются, с -Only копируются только они.
+function Copy-FixtureTree([string]$From, [string]$To, [datetime]$NowUtc, [string[]]$Late, [switch]$Only) {
+    $base = [IO.Path]::GetFullPath($From).TrimEnd('\')
+    foreach ($file in @(Get-ChildItem -LiteralPath $base -Recurse -File)) {
+        $rel = [IO.Path]::GetFullPath($file.FullName).Substring($base.Length).TrimStart('\')
+        $slashed = $rel.Replace('\', '/')
+        $isLate = @($Late | Where-Object { $_ -and ($slashed -eq $_ -or $slashed.StartsWith($_ + '/')) }).Count -gt 0
+        if ($isLate -ne [bool]$Only) { continue }
+        $target = Join-Path $To $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+        $text = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
+        [IO.File]::WriteAllText($target, (Expand-FixtureText $text $NowUtc $To), (New-Object Text.UTF8Encoding $false))
+    }
+}
+
+# Что должна дать эта сторона: норма или пометка нынешнего расхождения (drift.windows).
+function Get-ExpectedValue($Item, [string]$Field) {
+    if ($Item.drift -and $Item.drift.PSObject.Properties[$side]) { return [string]$Item.drift.$side }
+    return [string]$Item.$Field
+}
+
+$saved = @{}
+foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+$utf8 = New-Object Text.UTF8Encoding $false
+
+Write-Host 'Числа супервизора — из console-core\supervisor-policy.json:' -ForegroundColor Cyan
+$policy = Read-FixtureJson (Join-Path $repoRoot 'console-core\supervisor-policy.json')
+$sleepConfig = Get-SupervisorSleepConfig
+Assert-Equal 'настройка сна — из таблицы' ('{0}|{1}|{2}|{3}|{4}|{5}' -f $sleepConfig.IdleMinutes, $sleepConfig.OutdatedIdleMinutes, $sleepConfig.ProbeSeconds, $sleepConfig.MaxProbes, $sleepConfig.FloodBackoffSeconds, $sleepConfig.FailGraceSeconds) ('{0}|{1}|{2}|{3}|{4}|{5}' -f $policy.sleep.idleMinutes, $policy.sleep.outdatedIdleMinutes, $policy.sleep.probeSeconds, $policy.sleep.maxProbes, $policy.sleep.floodBackoffSeconds, $policy.sleep.failGraceSeconds)
+$literal = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -match '^\$(sleepIdleMinutes|scheduleSweepSeconds|scheduleGiveUpMinutes|scheduleRelaunchSeconds|codexWakeLeadMinutes|consoleReadySeconds)$' -and $n.Right.Extent.Text -match '^\d+$' }, $true))
+Assert-Equal 'числа расписания и сна в launch-all.ps1 — не литералами' $literal.Count 0
+
+$cases = @(Get-ChildItem -LiteralPath $fixtures -Directory | Sort-Object Name)
+Assert-Equal 'золотые наборы прочитаны' ($cases.Count -ge 15) $true
+foreach ($case in $cases) {
+    Write-Host ('Набор {0}:' -f $case.Name) -ForegroundColor Cyan
+    $root = New-TestTempDir 'ac-parity'
+    try {
+        $spec = Read-FixtureJson (Join-Path $case.FullName 'case.json')
+        $expected = Read-FixtureJson (Join-Path $case.FullName 'expected.json')
+        $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
+        $env:AGENT_CONSOLE_CLAUDE_CHANNELS = Join-Path $root 'claude'
+        $env:AGENT_CONSOLE_CODEX_CHANNELS = Join-Path $root 'codex'
+        $env:AGENT_CONSOLE_SECRETARY_HOME = Join-Path $root 'secretary'
+        foreach ($dir in @($env:AGENT_CONSOLE_HOME, $env:AGENT_CONSOLE_CLAUDE_CHANNELS, $env:AGENT_CONSOLE_CODEX_CHANNELS, $env:AGENT_CONSOLE_SECRETARY_HOME)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $nowUtc = (Get-Date).ToUniversalTime()
+        $late = @($spec.late | Where-Object { $_ })
+        Copy-FixtureTree (Join-Path $case.FullName 'files') $root $nowUtc $late
+
+        $facts = @{}
+        if ($spec.agents) { foreach ($prop in @($spec.agents.PSObject.Properties)) { $facts[$prop.Name] = $prop.Value } }
+        # Токен бота — в форме Windows: .env (его читает проба сна) и token.dpapi у Codex.
+        foreach ($key in @($facts.Keys)) {
+            $kind, $name = $key -split ':', 2
+            if ($facts[$key].token -ne $true -or $kind -eq 'secretary') { continue }
+            $agentDir = $(if ($kind -eq 'codex') { Get-CodexAgentStateDir $name } else { Get-ClaudeAgentStateDir $name })
+            New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $agentDir '.env'), "TELEGRAM_BOT_TOKEN=123456:parity`n", $utf8)
+            if ($kind -eq 'codex') { [IO.File]::WriteAllText((Join-Path $agentDir 'token.dpapi'), ('ab' * 16), $utf8) }
+        }
+
+        $claudeRoot = Get-ClaudeChannelsRoot
+        $codexRoot = Get-CodexChannelsRoot
+        $secretaryRoot = Get-SecretaryRoot
+        $claudeProjectsRoot = Join-Path $root '.claude\projects'
+        $script:sleepEnabled = ($spec.sleepEnabled -ne $false)
+        $script:probeFailed = @{}
+        $script:agentTokens = @{}
+        $script:agentTokenMissAt = @{}
+        $script:launchRequestedAt = @{}
+        $script:channelLostAt = @{}
+        $script:trustProbe = @{}
+        $script:transcriptCache = @{}
+        $script:activityCache = @{}
+        $script:wakeState = @{}
+        $script:secretaryWatch = @{}
+        $script:supervisorProblems = @{}
+        $script:registryNotice = ''
+        $script:publishedNotice = ''
+        $script:processSnapshotHoldUntil = [DateTime]::MinValue
+        # Неодобренный доступ — карта супервизора «вид:id» (Update-AccessGuardLine).
+        $script:accessBlocked = @{}
+        foreach ($key in @($facts.Keys)) {
+            if ($facts[$key].accessBlocked -ne $true) { continue }
+            $kind, $name = $key -split ':', 2
+            $script:accessBlocked[$(if ($kind -eq 'codex') { 'codex-registry:' + $name } else { $key })] = 'unapproved'
+        }
+
+        # Супервизор запущен: реестр и секретари прочитаны.
+        $script:agentConfig = Read-AgentConsoleConfig
+        $script:registryStamp = Get-RegistryStamp
+        $script:claudeBots = @(Get-ClaudeBotsFromConfig $script:agentConfig)
+        $script:codexBots = @(Get-CodexBotsFromConfig $script:agentConfig)
+        $script:secretaryBots = @(Get-SecretaryBots)
+        if ($late.Count) { Copy-FixtureTree (Join-Path $case.FullName 'files') $root $nowUtc $late -Only }
+
+        # Процессы — как их видит Win32_Process: окно лаунчера во вкладке и под ним мост или роутер.
+        $script:fakeProcesses = @{}
+        Add-FakeProcess 900 4 'WindowsTerminal.exe' 'WindowsTerminal.exe'
+        foreach ($key in @($facts.Keys)) {
+            $pidValue = [int]$facts[$key].pid
+            if ($pidValue -le 0) { continue }
+            $kind, $name = $key -split ':', 2
+            $window = $pidValue + 50000
+            $shell = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "{0}" {1}'
+            if ($kind -eq 'claude') {
+                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $claudeLauncher, ('-AgentId ' + $name))
+                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'claude-router\router.mjs'))
+            }
+            elseif ($kind -eq 'secretary') {
+                $agentDir = Join-Path $secretaryRoot $name
+                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $secretaryLauncher, ('-AgentDir "{0}"' -f $agentDir))
+                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}" "{1}"' -f (Join-Path $repoRoot 'secretary-bridge\bridge.mjs'), $agentDir)
+            }
+            else {
+                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $codexLauncher, ('-AgentId ' + $name))
+                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'codex-bridge\bridge.mjs'))
+            }
+        }
+
+        $rows = @(Get-AgentStatusRows)
+        foreach ($item in @($expected.rows)) {
+            $want = Get-ExpectedValue $item 'state'
+            $row = @($rows | Where-Object { $_.Key -eq [string]$item.key })[0]
+            if ($want -eq 'missing') { Assert-Equal ('{0}: строки нет' -f $item.key) ([bool]$row) $false; continue }
+            if (-not $row) { Assert-Equal ('{0}: строка есть' -f $item.key) $false $true; continue }
+            Assert-Equal ('{0}: состояние' -f $item.key) $row.StateCode $want
+            Assert-Equal ('{0}: номер процесса' -f $item.key) ([int]$row.ProcessId) ([int]$item.pid)
+            Assert-Equal ('{0}: подпись — из каталога состояний' -f $item.key) $row.Статус (Get-AgentStateLabel $want)
+        }
+
+        # Решение сна — настоящими действиями супервизора; подменены только внешние: остановка
+        # (записывается), подъём, фоновая работа по живому дереву процессов и Telegram.
+        if (@($expected.sleep).Count) {
+            $script:stopped = @()
+            $actions = New-SupervisorSleepActions
+            $actions.StopAgent = { param($row) $script:stopped += [string]$row.Key }
+            $actions.StartAgent = { param($row) throw ('набор равенства не поднимает агентов: ' + $row.Key) }
+            $actions.HasBackgroundWork = { param($row) $false }
+            $actions.StartProbe = { param($token) $null }
+            $actions.PollProbe = { param($handle) @{ Done = $true; Ok = $true; Count = 0; Error = '' } }
+            [void](Update-SleepState (New-SleepState) $rows (Get-Date) (Get-SupervisorSleepConfig) $actions)
+            foreach ($item in @($expected.sleep)) {
+                $decision = $(if ($script:stopped -contains [string]$item.key) { 'sleep' } else { 'refuse' })
+                Assert-Equal ('{0}: решение сна' -f $item.key) $decision (Get-ExpectedValue $item 'decision')
+            }
+        }
+    }
+    catch {
+        $script:failed++
+        Write-Host ('  ПРОВАЛ набор {0}: {1} ({2})' -f $case.Name, $_.Exception.Message, $_.InvocationInfo.PositionMessage) -ForegroundColor Red
+    }
+    finally {
+        if (-not (Remove-TestTempDir $root)) { $script:failed++ }
+    }
+}
+foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+
+Write-Host ''
+Write-Host ("Пройдено: {0}, провалено: {1}" -f $passed, $failed) -ForegroundColor $(if ($failed) { 'Red' } else { 'Green' })
+if ($failed) { exit 1 }

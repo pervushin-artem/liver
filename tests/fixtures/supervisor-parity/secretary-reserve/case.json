@@ -1,0 +1,9 @@
+{
+  "_comment": "Секретарь, остановленный кнопкой (operator-stop.json): «в резерве».",
+  "sleepEnabled": true,
+  "agents": {
+    "secretary:sec": {
+      "token": true
+    }
+  }
+}

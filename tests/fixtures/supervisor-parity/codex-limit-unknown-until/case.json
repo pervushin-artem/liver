@@ -1,0 +1,11 @@
+{
+  "_comment": "Лимит подписки без срока в отказе: действует столько, сколько usageLimit.unknownHours в supervisor-policy.json (отказ 5 ч назад — ещё «лимит»).",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "pid": 4101
+    }
+  }
+}

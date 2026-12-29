@@ -4,11 +4,14 @@
 // - третий подъём за час — последний. Следующее падение в том же часе останавливает
 //   подъёмы до команды человека: бесконечный цикл прятал бы поломку.
 // Подъём засчитывается по попытке, а не по успеху: неудачные подъёмы тоже не бесконечны.
+// Числа — console-core/supervisor-policy.json (restart).
+
+import { SUPERVISOR_POLICY } from "../supervisor-policy.mjs";
 
 const MINUTE = 60_000;
-export const BACKOFF_MINUTES = [1, 5, 15];
-export const MAX_RESTARTS = 3;
-export const WINDOW_MINUTES = 60;
+export const BACKOFF_MINUTES = SUPERVISOR_POLICY.restart.backoffMinutes;
+export const MAX_RESTARTS = SUPERVISOR_POLICY.restart.maxRestarts;
+export const WINDOW_MINUTES = SUPERVISOR_POLICY.restart.windowMinutes;
 
 /** Память об агенте между тиками. */
 export function newRestartState() {

@@ -1,0 +1,11 @@
+{
+  "_comment": "Лежащий Codex с токеном при включённом сне: «спит».",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}

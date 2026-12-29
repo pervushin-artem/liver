@@ -1,0 +1,13 @@
+{
+  "rows": [
+    {
+      "key": "secretary:late",
+      "state": "online",
+      "pid": 4302,
+      "drift": {
+        "windows": "missing",
+        "why": "расходится, шаг A2: супервизор Windows читал секретарей один раз при старте"
+      }
+    }
+  ]
+}

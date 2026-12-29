@@ -1,0 +1,12 @@
+{
+  "_comment": "Спящий Codex, чей список доступа не одобрен: человек видит причину сразу, а не «спит» до пробуждения.",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true,
+      "accessBlocked": true
+    }
+  }
+}

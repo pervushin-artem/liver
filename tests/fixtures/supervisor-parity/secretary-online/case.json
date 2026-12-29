@@ -1,0 +1,10 @@
+{
+  "_comment": "Живая служба секретаря, записавшая bridge.pid: «на связи».",
+  "sleepEnabled": true,
+  "agents": {
+    "secretary:sec": {
+      "token": true,
+      "pid": 4301
+    }
+  }
+}

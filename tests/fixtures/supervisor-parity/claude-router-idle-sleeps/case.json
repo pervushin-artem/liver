@@ -1,0 +1,11 @@
+{
+  "_comment": "Роутер чатов простаивает два часа, принятой работы нет: засыпает.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true,
+      "wanted": true,
+      "pid": 4201
+    }
+  }
+}

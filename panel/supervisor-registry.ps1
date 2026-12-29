@@ -79,6 +79,23 @@ function Update-BotsFromRegistry {
     $script:codexBots = @(Get-CodexBotsFromConfig $config)
 }
 
+# Агенты-секретари: каталог состояния с настройками (в них токен, поэтому вне репозитория),
+# по одному на аккаунт. Каталог без secretary.json — не секретарь.
+function Get-SecretaryBots {
+    $bots = @()
+    if (-not (Test-Path -LiteralPath $secretaryRoot)) { return $bots }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $secretaryRoot -Directory)) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName 'secretary.json'))) { continue }
+        $bots += [pscustomobject]@{
+            Dir   = $dir.FullName
+            Name  = $dir.Name
+            Role  = ''   # подпись — на языке панели, в строке таблицы
+            Title = "Секретарь — $($dir.Name)"
+        }
+    }
+    return $bots
+}
+
 function Get-ClaudeConfiguredModel([string]$Dir, [string]$DefaultModel) {
     # Как лаунчер (panel\agent-runtime.ps1): модель реестра главнее model.txt.
     # Прошлая модель — тоже своя (Test-ClaudeModelKnown): модель агента панель сама не меняет.

@@ -21,11 +21,12 @@ import { runtimeDir } from "./agent-status.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
+import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** Что исполняет или читает агент: лаунчеры, плагин и его правки, роутер, мост, памятка, тексты. */
 export const AGENT_CODE_DIRS = ["agents", "claude-router", "codex-bridge", "console-core", "console-host", "panel", "locales"];
 const CODE_FILE = /\.(mjs|js|cjs|json|ps1|psm1|md|ts)$/;
-export const OUTDATED_IDLE_MINUTES = 5;
+export const OUTDATED_IDLE_MINUTES = SUPERVISOR_POLICY.sleep.outdatedIdleMinutes; // supervisor-policy.json
 
 function filesIn(dir) {
   if (!existsSync(dir)) return [];

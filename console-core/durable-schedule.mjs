@@ -27,6 +27,7 @@ import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
 import { createProblemLog } from "./problem-log.mjs";
 import { scheduleOriginMap } from "./schedule-origin.mjs";
+import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
 // Как сам Claude Code: «Recurring tasks auto-expire after 7 days».
@@ -392,11 +393,12 @@ export function sharedTranscriptPath(stateDir, projectsRoot) {
 
 // --- исполнение в службе ----------------------------------------------------------------
 
-export const SWEEP_MS = 60_000; // как часто пересматривать расписания
-export const GIVE_UP_MS = 15 * 60_000; // сколько пытаться доставить одно задание
-export const RELAUNCH_MS = 90_000; // выдержка между попытками поднять агента
+// Числа — console-core/supervisor-policy.json (schedule), их же читает супервизор Windows.
+export const SWEEP_MS = SUPERVISOR_POLICY.schedule.sweepSeconds * 1000; // как часто пересматривать расписания
+export const GIVE_UP_MS = SUPERVISOR_POLICY.schedule.giveUpMinutes * 60_000; // сколько пытаться доставить одно задание
+export const RELAUNCH_MS = SUPERVISOR_POLICY.schedule.relaunchSeconds * 1000; // выдержка между попытками поднять агента
 // Экран claude в первую минуту ещё не готов принять текст (как у будильника лаунчера).
-export const CONSOLE_READY_MS = 60_000;
+export const CONSOLE_READY_MS = SUPERVISOR_POLICY.schedule.consoleReadySeconds * 1000;
 
 /**
  * Исполнитель для службы Linux и macOS — то же, что Invoke-ScheduleSweep и

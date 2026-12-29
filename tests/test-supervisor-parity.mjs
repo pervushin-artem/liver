@@ -1,0 +1,127 @@
+// Равенство двух служб агентов: служба Linux и macOS (console-core/service/) и супервизор
+// Windows (panel/launch-all.ps1) считают по одним и тем же файлам агента одни и те же строки.
+// Золотые наборы — tests/fixtures/supervisor-parity/<случай>/:
+//   case.json     — факты, которые каждая система хранит по-своему: токен есть, доступ не одобрен,
+//                   решение «держать запущенным» и «спит», включён ли сон, номер живого процесса;
+//   files/        — файлы агента как есть (реестр в home/config.json, state.json моста, status.json
+//                   роутера, bridge.pid, очередь чата…); {{now-45s}} — время относительно «сейчас»,
+//                   {{root}} — корень временного мира;
+//   expected.json — строки (key, state, pid) и решения сна. drift — нынешнее расхождение: «windows» или
+//                   «node» пока даёт это значение вместо нормы; сведённое расхождение пометку теряет.
+// Тот же expected.json сверяет tests/Test-SupervisorParity.ps1 функциями супервизора Windows: две
+// среды в одной задаче CI не нужны. Процесс каждая сторона строит своей системы: здесь — номер с
+// командной строкой лаунчера (как его видит ps), там — снимок Win32_Process.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { OUTDATED_IDLE_MINUTES } from "../console-core/agent-code.mjs";
+import { CONSOLE_READY_MS, GIVE_UP_MS, RELAUNCH_MS, SWEEP_MS } from "../console-core/durable-schedule.mjs";
+import { routerDirOf } from "../console-core/engines.mjs";
+import { BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES } from "../console-core/service/restart-policy.mjs";
+import { createService, realTimers } from "../console-core/service/service.mjs";
+import { listFleet, pathEngineOf } from "../console-core/service/fleet.mjs";
+import { FAIL_GRACE_MS, FLOOD_MS, IDLE_MS, MAX_PROBES, PROBE_MS, PROBE_TIMEOUT_MS } from "../console-core/service/sleep.mjs";
+import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
+import { UNKNOWN_LIMIT_MS } from "../console-core/usage-limit.mjs";
+
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "supervisor-parity");
+const SIDE = "node";
+const UNITS = { s: 1000, m: 60_000, h: 3600_000 };
+// Каталоги мира: верхняя папка files/ → переменная окружения пути.
+const ROOTS = { home: "AGENT_CONSOLE_HOME", claude: "AGENT_CONSOLE_CLAUDE_CHANNELS", codex: "AGENT_CONSOLE_CODEX_CHANNELS", secretary: "AGENT_CONSOLE_SECRETARY_HOME" };
+
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+const cases = readdirSync(FIXTURES).filter((name) => statSync(join(FIXTURES, name)).isDirectory()).sort();
+
+/** Шаблоны файлов набора: {{now}}, {{now-45s}}, {{root}} (в JSON — с экранированием). */
+export function expand(text, { now, root }) {
+  return text
+    .replace(/\{\{now(?:-(\d+)([smh]))?\}\}/g, (_, count, unit) => new Date(now - (count ? Number(count) * UNITS[unit] : 0)).toISOString())
+    .replace(/\{\{root\}\}/g, JSON.stringify(root).slice(1, -1));
+}
+
+function copyTree(from, to, context) {
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const source = join(from, entry.name);
+    const target = join(to, entry.name);
+    if (entry.isDirectory()) { mkdirSync(target, { recursive: true }); copyTree(source, target, context); }
+    else writeFileSync(target, expand(readFileSync(source, "utf8"), context));
+  }
+}
+
+/** Что должна дать эта сторона: норма или пометка нынешнего расхождения. */
+const expectedFor = (item, field) => (item.drift && Object.hasOwn(item.drift, SIDE) ? item.drift[SIDE] : item[field]);
+
+test("числа служб — из console-core/supervisor-policy.json", () => {
+  const { sleep, restart, schedule, usageLimit } = SUPERVISOR_POLICY;
+  assert.deepEqual([IDLE_MS, PROBE_MS, MAX_PROBES, FLOOD_MS, FAIL_GRACE_MS, PROBE_TIMEOUT_MS, OUTDATED_IDLE_MINUTES],
+    [sleep.idleMinutes * 60_000, sleep.probeSeconds * 1000, sleep.maxProbes, sleep.floodBackoffSeconds * 1000, sleep.failGraceSeconds * 1000, sleep.probeTimeoutSeconds * 1000, sleep.outdatedIdleMinutes]);
+  assert.deepEqual([BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES], [restart.backoffMinutes, restart.maxRestarts, restart.windowMinutes]);
+  assert.deepEqual([SWEEP_MS, GIVE_UP_MS, RELAUNCH_MS, CONSOLE_READY_MS], [schedule.sweepSeconds * 1000, schedule.giveUpMinutes * 60_000, schedule.relaunchSeconds * 1000, schedule.consoleReadySeconds * 1000]);
+  assert.equal(UNKNOWN_LIMIT_MS, usageLimit.unknownHours * 3600_000);
+  assert.ok(Object.isFrozen(SUPERVISOR_POLICY.restart.backoffMinutes), "таблица только для чтения");
+});
+
+test("золотые наборы прочитаны", () => {
+  assert.ok(cases.length >= 15, `наборов: ${cases.length}`);
+  for (const name of cases) for (const file of ["case.json", "expected.json", "files/home/config.json"]) assert.ok(existsSync(join(FIXTURES, name, file)), `${name}/${file}`);
+  assert.equal(expand("{{now-45s}}|{{now-2h}}|{{root}}", { now: Date.parse("2026-12-29T12:00:00Z"), root: "C:\\t" }), "2026-12-29T11:59:15.000Z|2026-12-29T10:00:00.000Z|C:\\\\t");
+});
+
+for (const name of cases) {
+  test(`равенство служб: ${name}`, async () => {
+    const dir = join(FIXTURES, name);
+    const spec = readJson(join(dir, "case.json"));
+    const expected = readJson(join(dir, "expected.json"));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "parity-")));
+    try {
+      const now = Date.now();
+      const env = { USERPROFILE: root, HOME: root };
+      for (const [top, variable] of Object.entries(ROOTS)) { env[variable] = join(root, top); mkdirSync(env[variable], { recursive: true }); }
+      copyTree(join(dir, "files"), root, { now, root });
+      const facts = (agent) => spec.agents?.[agent.key] ?? {};
+      const keysWith = (flag) => Object.entries(spec.agents ?? {}).filter(([, f]) => f[flag]).map(([key]) => key);
+      writeFileSync(join(env.AGENT_CONSOLE_HOME, "service.json"), JSON.stringify({ version: 1, wanted: keysWith("wanted"), sleeping: keysWith("sleeping"), sleepEnabled: spec.sleepEnabled !== false }));
+
+      const fleet = () => listFleet({ env, consoles: () => true });
+      // Живые процессы — как их видит ps: номер, отметка старта, командная строка лаунчера агента.
+      const alive = new Map();
+      for (const agent of fleet()) {
+        const pid = facts(agent).pid;
+        if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: now - 3 * 3600_000 });
+      }
+      const service = createService({
+        env, fleet, now: () => now, log: () => {},
+        processes: {
+          identity: (pid) => alive.get(pid) ?? null, exists: (pid) => alive.has(pid), signal: () => {},
+          start: async (agent) => { throw new Error(`набор равенства не поднимает агентов: ${agent.key}`); },
+        },
+        tokenReady: (agent) => facts(agent).token === true, blocked: (agent) => facts(agent).accessBlocked === true,
+        probe: async () => 0, token: () => "123456:parity", memory: () => 0, background: () => false,
+        timers: { ...realTimers, ensureDaemon: () => {} }, codeChanged: () => null, registry: () => null,
+      });
+      const rows = service.supervise();
+      // Сон решается в очереди агента (putToSleep): дать ей пройти.
+      await new Promise((done) => setTimeout(done, 50));
+
+      for (const item of expected.rows) {
+        const row = rows.find((r) => r.agent.key === item.key);
+        const want = expectedFor(item, "state");
+        if (want === "missing") { assert.equal(row, undefined, `${item.key}: строки нет`); continue; }
+        assert.ok(row, `${item.key}: строка есть`);
+        assert.deepEqual({ key: item.key, state: row.state, pid: row.pid }, { key: item.key, state: want, pid: item.pid });
+      }
+      for (const item of expected.sleep ?? []) {
+        const agent = fleet().find((a) => a.key === item.key);
+        const asked = existsSync(join(routerDirOf(agent.stateDir, pathEngineOf(agent)), "stop.request"));
+        assert.equal(asked ? "sleep" : "refuse", expectedFor(item, "decision"), `${item.key}: решение сна`);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

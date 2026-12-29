@@ -1,0 +1,9 @@
+{
+  "_comment": "Агент Claude выключен в реестре: «выключен».",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "_comment": "Codex выключен в реестре: «выключен», а не «спит».",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": true
+    }
+  }
+}

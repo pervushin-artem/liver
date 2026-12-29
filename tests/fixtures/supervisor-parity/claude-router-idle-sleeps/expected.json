@@ -1,0 +1,15 @@
+{
+  "rows": [
+    {
+      "key": "claude:rp",
+      "state": "idle",
+      "pid": 4201
+    }
+  ],
+  "sleep": [
+    {
+      "key": "claude:rp",
+      "decision": "sleep"
+    }
+  ]
+}

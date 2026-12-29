@@ -20,9 +20,11 @@
 
 import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
+import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
 
-/** Срок неизвестен: лимит считается действующим столько после отказа, потом — снят. */
-export const UNKNOWN_LIMIT_MS = 6 * 3600_000;
+/** Срок неизвестен: лимит считается действующим столько после отказа, потом — снят
+ *  (console-core/supervisor-policy.json, usageLimit; его же читает супервизор Windows). */
+export const UNKNOWN_LIMIT_MS = SUPERVISOR_POLICY.usageLimit.unknownHours * 3600_000;
 
 const LIMIT_PATTERNS = [
   /usage limit/i,

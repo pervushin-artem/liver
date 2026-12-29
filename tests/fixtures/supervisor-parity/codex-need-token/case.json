@@ -1,0 +1,9 @@
+{
+  "_comment": "Codex без токена бота: «нет токена».",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": false
+    }
+  }
+}

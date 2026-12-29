@@ -24,6 +24,14 @@ function Read-ConsoleCoreJson([string]$Name) {
     return ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json)
 }
 
+# Числа присмотра (сон, подъёмы, расписание, свежесть роутера, лимит) —
+# console-core\supervisor-policy.json; тот же файл читает служба Linux и macOS
+# (console-core\supervisor-policy.mjs). Читается один раз: спрашивают о нём на каждом проходе.
+function Get-SupervisorPolicy {
+    if (-not $script:supervisorPolicy) { $script:supervisorPolicy = Read-ConsoleCoreJson 'supervisor-policy.json' }
+    return $script:supervisorPolicy
+}
+
 function Read-AgentStateCatalog {
     $byCode = [ordered]@{}
     foreach ($state in @((Read-ConsoleCoreJson 'agent-states.json').states)) { $byCode[[string]$state.code] = $state }

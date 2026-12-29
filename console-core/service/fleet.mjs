@@ -16,14 +16,15 @@ import { accessStatus } from "../guard.mjs";
 import { pathOwnerProject } from "../isolation.mjs";
 import { isolationLaunchPlan } from "../launch-plan.mjs";
 import { configPath, secretaryRoot, stateDirOrProblem } from "../paths.mjs";
+import { SUPERVISOR_POLICY } from "../supervisor-policy.mjs";
 import { createConsoles } from "../platform/consoles.mjs";
 import { readInbox } from "../timers.mjs";
 import { limitActive, limitUntil } from "../usage-limit.mjs";
 
 const launcher = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
 const SCRIPTS = { codex: launcher("launch-codex.mjs"), claude: launcher("launch-claude-chats.mjs"), shared: launcher("launch-claude-shared.mjs"), secretary: launcher("launch-secretary.mjs") };
-// Файл состояния моложе этого — его владелец жив и работает.
-const ROUTER_FRESH_MS = 30_000;
+// Файл состояния моложе этого — его владелец жив и работает (supervisor-policy.json, router).
+const ROUTER_FRESH_MS = SUPERVISOR_POLICY.router.freshSeconds * 1000;
 
 // Есть ли tmux: снимок флота собирается каждые несколько секунд, поэтому «есть» запоминается,
 // а «нет» перепроверяется раз в минуту — поставили tmux, и служба увидит без перезапуска.
@@ -152,7 +153,7 @@ export function botToken(agent, { env = process.env } = {}) {
 }
 
 // Мост Codex сам выполнит задание, но должен успеть подняться к сроку.
-const CODEX_LEAD_MS = 2 * 60_000;
+const CODEX_LEAD_MS = SUPERVISOR_POLICY.schedule.codexLeadMinutes * 60_000;
 const namesIn = (dir) => {
   try { return readdirSync(dir); } catch (error) {
     if (error.code === "ENOENT") return [];

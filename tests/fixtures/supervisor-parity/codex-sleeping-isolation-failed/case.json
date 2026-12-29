@@ -1,0 +1,11 @@
+{
+  "_comment": "Спящий Codex, чей мост при прошлом запуске не подтвердил изоляцию (state.isolation.ok = false).",
+  "sleepEnabled": true,
+  "agents": {
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}

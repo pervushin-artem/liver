@@ -1,0 +1,11 @@
+{
+  "_comment": "Сон выключен: спящий лежит «закрыт», Telegram о нём не спрашивают.",
+  "sleepEnabled": false,
+  "agents": {
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}
