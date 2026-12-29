@@ -87,8 +87,8 @@ export function jobPrompt(job) {
 
 /**
  * Файл копии есть, но не читается (занят антивирусом, не файл): копию сейчас не знаем. Битый
- * JSON — читается (пусто, как и раньше); а занятый, принятый за пустой, отметка перезаписала бы
- * пустым, и обход заново выполнил бы повторяющиеся задания без их отметок о запуске.
+ * JSON — читается (пусто, как и раньше); а занятый, принятый за пустой, запись перезаписала бы
+ * пустым, и отметки о запуске пропали бы насовсем. Такую копию не пишут, пока не прочтётся.
  */
 function storeUnreadable(stateDir) {
   const path = storePath(stateDir);
@@ -379,18 +379,18 @@ export function selectFirableJobs(jobs, dueMap, processStart, now) {
 
 /**
  * Обход одного агента: дочитать транскрипт, слить с сохранённым, записать. Возвращает
- * задания или null, если транскрипт неизвестен или копия на диске не читается (незнание — не
- * «заданий нет»).
+ * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»).
  */
 export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {} } = {}) {
-  // Копию не прочитать — незнание: обход её не трогает, следующий прочитает снова.
-  if (storeUnreadable(stateDir)) return null;
+  const unreadable = storeUnreadable(stateDir);
   const found = readTranscriptCronJobs(transcriptPath, readScanOffset(stateDir));
   if (!found.known) return null;
   const jobs = mergeDurableSchedule(readStore(stateDir), found.jobs, now, { deletes: found.deletes, origins: scheduleOriginMap(stateDir) });
   // Не сохранилось — задания этого обхода в памяти, следующий перечитает то же приращение;
   // о сбое говорит вызывающий (onSaved(false)): копия на диске стареет.
-  onSaved(writeStore(stateDir, jobs, found.offset));
+  // Копию не прочитать — задания этого обхода в памяти, а файл не трогаем: запись поверх
+  // занятого стёрла бы его отметки о запуске.
+  onSaved(!unreadable && writeStore(stateDir, jobs, found.offset));
   return jobs;
 }
 

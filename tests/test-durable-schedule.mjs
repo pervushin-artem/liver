@@ -5,7 +5,7 @@
 // (команды sweep и mark) сверяют ещё и золотые наборы tests/test-schedule-golden.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -239,12 +239,16 @@ test("обход для супервизора Windows (sweepSchedules): под�
   assert.deepEqual([bad.firable, bad.errors.map((e) => e.id)], [[], ["toolu_CCC"]], "кривой cron — ошибка задания, не выдача");
 }));
 
-test("копия есть, но не читается (не файл, занята) — незнание: обход и отметка её не трогают", () => withDir((dir) => {
+test("копия есть, но не читается (не файл, занята) — обход и отметка её не перезаписывают, сбой виден", () => withDir((dir) => {
   mkdirSync(storePath(dir));
-  assert.equal(refreshAgentSchedule(dir, transcript(dir, [useHourly, resHourly]), NOW), null);
+  writeFileSync(join(storePath(dir), "внутри"), "x");
+  const saved = [];
+  const jobs = refreshAgentSchedule(dir, transcript(dir, [useHourly, resHourly]), NOW, { onSaved: (ok) => saved.push(ok) });
+  assert.deepEqual([jobs.map((j) => j.Id), saved], [["toolu_CCC"], [false]], "задания из транскрипта в памяти, запись — сбой");
   assert.equal(markJobRun(dir, jobKey(job()), NOW), false);
   const [answer] = sweepSchedules([{ dir, transcript: join(dir, "t.jsonl"), processStart: null }], { now: NOW });
-  assert.deepEqual([answer.known, answer.firable], [false, []]);
+  assert.deepEqual([answer.known, answer.saved], [true, false]);
+  assert.ok(statSync(storePath(dir)).isDirectory() && existsSync(join(storePath(dir), "внутри")), "занятое не тронуто");
 }));
 
 test("команда mark: отметка по сути задания, граница уцелела; неразбираемый момент — отказ", () => withDir((dir) => {
