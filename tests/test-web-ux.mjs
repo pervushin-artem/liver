@@ -9,7 +9,8 @@
 // Telegram» с кнопкой «Подключить бота», она ведёт к карточке бота; кнопка плашки 2FA открывает
 // включение (поле id и «Показать QR»), команда консоли — под «Для разработчика»; «Разбудить» у
 // работающего агента нет; мастер не обещает невозможного; без входа — страница HTML на языке
-// панели. Вбок страница не прокручивается. «Проекты», «Место», «Доступ» и «Настройки» — см. pagesScenario.
+// панели. Вбок страница не прокручивается. Шапка, ящик и карточка доходят до правого края окна
+// (2560–700 px, короткая и длинная страница) — см. edgeScenario. «Проекты», «Место», «Доступ» и «Настройки» — см. pagesScenario.
 //
 // Нужен Electron из desktop/node_modules (npm ci в desktop); его нет — тест пропускается.
 // LIVER_E2E_UX_SHOTS=<папка> — снимки окна туда (ux-<язык>-<ширина>-<номер>.png и окна).
@@ -378,6 +379,71 @@ for (const lang of ["ru", "en"]) for (const width of [1440, 760, 700]) {
     const pages = await inApp(DOCK_ROUTES, { lang, width, height: width > 720 ? 900 : 844, afterRoute: dockScenario(lang, width), shot: `dock-${lang}-${width}`, waitMs: 1500 });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
     for (const page of pages.slice(3)) assert.equal(page.dock, "", `${page.route}: ящика нет`);
+  });
+}
+
+// Шапка, ящик «Работа агента» и карточка агента доходят до правого края окна — и на короткой
+// странице, и на длинной. Справа у страницы всегда занято место под полосу прокрутки
+// (scrollbar-gutter в style.css); туда не рисует ни один элемент, видно фон html и дорожку
+// полосы. Проверка — по снимку окна: в строке шапки, ящика и карточки цвет в 3 px левее края
+// страницы (внутри шапки, ящика, карточки) и в крайнем столбце окна (место под полосу) один и тот
+// же. Там, где место под полосу есть (Windows и Linux, окно шире 720 px), оно не нулевое: иначе
+// проверка ничего бы не проверила. Длинную страницу делает вставка высотой 4000 px
+// (прокручена до середины, бегунок — посередине), короткую — скрытое содержимое страницы.
+const EDGE_ROUTES = ["/", "/?agent=planner", "/agent/planner"];
+function edgeScenario(width) {
+  return `(async () => {
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const fail = (what) => window.__e2e.push(location.hash + ": " + what);
+    const until = async (check, ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end) { if (check()) return true; await pause(120); } return false; };
+    const shown = (el) => Boolean(el) && !el.hidden && el.getClientRects().length > 0;
+    // Номер запроса — на весь документ: переход между страницами — только смена адреса после «#».
+    const pixels = async (points) => {
+      const id = "p" + (window.__e2eAsked = (window.__e2eAsked || 0) + 1);
+      console.log("__e2e_pixels:" + id + ":" + JSON.stringify(points));
+      if (!await until(() => window.__e2ePixels?.[id])) { fail("нет снимка окна"); return null; }
+      return window.__e2ePixels[id];
+    };
+    const path = location.hash.slice(1).split("?")[0] || "/";
+    const card = document.getElementById("agent-card"), dock = document.getElementById("term-dock");
+    const ready = path === "/" && /[?&]agent=/.test(location.hash) ? () => shown(card)
+      : path === "/" ? () => document.querySelector('.agent-row[data-id="planner"]') : () => document.querySelector("main h1");
+    if (!await until(ready)) { fail("страница не загрузилась"); return; }
+    await pause(600);
+    const check = async (state, shotName) => {
+      const top = document.querySelector(".top").getBoundingClientRect();
+      const edge = top.right, last = window.innerWidth - 1;
+      if (${width > 720 && process.platform !== "darwin"} && window.innerWidth - edge < 1) fail(state + ": нет места под полосу прокрутки — проверять нечего");
+      const rows = [["шапка", top.top + top.height / 2]];
+      // Строка ящика — у его верхнего края: внизу места под полосу — кнопка-стрелка полосы.
+      if (shown(dock) && !dock.classList.contains("embedded")) rows.push(["ящик", dock.getBoundingClientRect().top + 8]);
+      if (shown(card)) rows.push(["карточка", card.getBoundingClientRect().top + 6]);
+      ${SHOTS ? `console.log("__e2e_shot:edge-${width}-" + ${JSON.stringify(EDGE_ROUTES)}.indexOf(location.hash.slice(1)) + "-" + shotName); await pause(1500);` : ""}
+      const colors = await pixels(rows.flatMap(([, y]) => [{ x: edge - 3, y }, { x: last, y }]));
+      if (!colors) return;
+      rows.forEach(([name], i) => {
+        if (colors[2 * i] !== colors[2 * i + 1]) fail(state + ": " + name + " не доходит до края окна: " + colors[2 * i] + " у края страницы, " + colors[2 * i + 1] + " у края окна (место под полосу " + (window.innerWidth - edge) + " px)");
+      });
+    };
+    const main = document.querySelector("main");
+    main.style.display = "none";
+    await pause(400);
+    await check("короткая", "short");
+    main.style.display = "";
+    const tall = document.createElement("div");
+    tall.style.height = "4000px";
+    main.append(tall);
+    window.scrollTo(0, (document.documentElement.scrollHeight - window.innerHeight) / 2);
+    await pause(600);
+    await check("длинная", "tall");
+    tall.remove();
+    window.scrollTo(0, 0);
+  })()`;
+}
+for (const width of [2560, 1600, 1280, 760, 700]) {
+  test(`${width} px: шапка, ящик и карточка — до правого края окна, на короткой и длинной странице`, { skip, timeout: 180_000 }, async () => {
+    const pages = await inApp(EDGE_ROUTES, { lang: "en", width, height: width > 720 ? 900 : 844, afterRoute: edgeScenario(width), shot: `edge-${width}`, waitMs: 1500 });
+    assert.deepEqual(problems(pages), [], "ошибки на странице");
   });
 }
 

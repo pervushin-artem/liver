@@ -33,6 +33,21 @@ app.whenReady().then(async () => {
     const name = text.slice("__e2e_shot:".length).replace(/[^\w.-]/g, "_");
     win.webContents.capturePage().then((image) => fs.writeFileSync(path.join(path.dirname(String(job.capture)), `${name}.png`), image.toPNG())).catch(() => {});
   });
+  // Цвет точек окна: страница пишет «__e2e_pixels:<id>:[{x, y}, …]» (координаты CSS) и ждёт
+  // window.__e2ePixels[id] — список цветов «#rrggbb» тех же точек с настоящего снимка окна.
+  win.webContents.on("console-message", (event, level, message) => {
+    const text = String(event?.message ?? message);
+    const found = /^__e2e_pixels:(\w+):(.*)$/s.exec(text);
+    if (!found) return;
+    win.webContents.capturePage().then(async (image) => {
+      const scale = image.getSize().width / await win.webContents.executeJavaScript("window.innerWidth");
+      const colors = JSON.parse(found[2]).map(({ x, y }) => {
+        const [b, g, r] = image.crop({ x: Math.round(x * scale), y: Math.round(y * scale), width: 1, height: 1 }).toBitmap();
+        return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+      });
+      await win.webContents.executeJavaScript(`(window.__e2ePixels = window.__e2ePixels || {})[${JSON.stringify(found[1])}] = ${JSON.stringify(colors)}; true;`);
+    }).catch((error) => errors.push(`pixels: ${error && error.message || error}`));
+  });
   win.webContents.on("render-process-gone", (_e, details) => errors.push(`renderer gone: ${details.reason}`));
   const pages = [];
   // Страница ошибки программы (desktop/tray-menu.mjs errorPage): кнопка «Попробовать снова»
