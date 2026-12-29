@@ -91,9 +91,10 @@ document.getElementById("pause-btn")?.addEventListener("click", () => {
 });
 window.addEventListener("liver:pause-menu", () => openPauseDialog());
 // Длительность на плашке — раз в полминуты, без запроса: минуты считает страница от начала паузы.
-setInterval(() => {
+// Опрос страницы (polls.js): в скрытом окне не тикает.
+LiverPolls.every(30_000, () => {
   const pause = fleet?.pause;
   if (!pause?.active || !pause.since) return;
   pause.minutes = Math.max(0, Math.floor((Date.now() - Date.parse(pause.since)) / 60_000));
   renderPause();
-}, 30_000);
+});

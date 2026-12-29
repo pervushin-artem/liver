@@ -229,8 +229,6 @@ window.addEventListener("hashchange", async (e) => {
   clearTimeout(slow);
   render(); });
 
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollFleet(); });
-
 (async () => {
   try {
     // Без токена страницы (окно перезагрузили, вкладку открыли руками) программа входит
@@ -244,13 +242,15 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
     refreshAccounts().catch(() => {});
     refreshUpdate();
     document.getElementById("stop-btn").addEventListener("click", openStopDialog);
-    // Новую версию сервер ищет сам не чаще раза в 6 часов; страница спрашивает его раз в час.
-    setInterval(() => { if (document.visibilityState === "visible") refreshUpdate(); }, 3600_000);
-    setInterval(pollFleet, STATUS_POLL_MS);
+    // Опросы — только в видимом окне (polls.js): скрытое окно не спрашивает ничего, вернулось —
+    // сразу то, чей срок прошёл. Новую версию сервер ищет сам не чаще раза в 6 часов; страница
+    // спрашивает его раз в час.
+    LiverPolls.every(3600_000, refreshUpdate);
+    LiverPolls.every(STATUS_POLL_MS, pollFleet);
     memoryPoll.wake();
     // Реестр и расход подписки меняются реже — их раз в 30 секунд.
-    setInterval(async () => {
-      if (stopped || document.visibilityState !== "visible") return;
+    LiverPolls.every(30000, async () => {
+      if (stopped) return;
       try {
         await refresh();
         refreshAccounts().catch(() => {});
@@ -259,7 +259,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
         // Расписание перерисовывается целиком: линия «сейчас» и прошедшие запуски сдвигаются со временем.
         else if (path === "/schedule" && !document.querySelector("dialog[open]")) render();
       } catch { /* сессия истекла — подскажет следующее действие */ }
-    }, 30000);
+    });
   } catch (error) {
     $view.replaceChildren(h("div", { class: "callout danger" }, error.message));
   }

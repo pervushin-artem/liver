@@ -352,7 +352,7 @@
       if (!term || !fit || !streamFor) return;
       let proposed = null;
       try { proposed = fit.proposeDimensions(); } catch { return; }
-      const want = window.AgentDash.consoleSizeRequest({ proposed, last: lastSize, visible: isOpen() && !body.hidden, pageHidden: document.hidden, dragging });
+      const want = window.AgentDash.consoleSizeRequest({ proposed, last: lastSize, visible: isOpen() && !body.hidden, pageHidden: !window.LiverPolls.visible(), dragging });
       if (!want) return;
       const key = `${streamFor}:${want.cols}x${want.rows}`;
       if (key === asked) return;
@@ -362,7 +362,12 @@
     }, SIZE_MS);
   }
   new ResizeObserver(() => sendSize()).observe(body);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) sendSize(); });
+  // Скрытое окно не держит поток экрана: он закрывается (напечатанное остаётся), а вернулось
+  // окно — paint() открывает его заново со свежим снимком и просит размер (polls.js, watch).
+  window.LiverPolls.watch((shown) => {
+    if (shown) paint();
+    else if (streamFor) closeStream({ keepInput: true });
+  });
 
   // Экран выше ящика: строка курсора (у Claude Code — низ поля ввода) держится у нижнего
   // края, пока человек сам не прокрутил выше; прокрутил обратно — снова держится.
@@ -517,12 +522,13 @@
     return { agent, chat, now: feed.now, state: feed.state, entries: feed.entries };
   }
   function announce() { document.dispatchEvent(new CustomEvent("liver:activity", { detail: activity() })); }
-  setInterval(() => {
-    if (!feed || document.visibilityState !== "visible") return;
+  // Опрос страницы (polls.js): в скрытом окне лента не спрашивает.
+  window.LiverPolls.every(FEED_FAST_MS, () => {
+    if (!feed) return;
     // Карточка агента открыта — её «Сейчас» тоже из этой ленты.
     const fast = (isOpen() && shownView(current()) === "activity") || document.body.classList.contains("sp-open");
     if (Date.now() - feed.lastPoll >= (fast ? FEED_FAST_MS : FEED_SLOW_MS) - 50) feed.poll();
-  }, FEED_FAST_MS);
+  });
 
   // --- рисование ----------------------------------------------------------------------
   const pressed = (on) => (on ? "true" : "false");
@@ -653,7 +659,8 @@
     body.hidden = !showConsole;
     if (showConsole) {
       const id = currentConsoleId();
-      if (streamFor !== id) openStream(id);
+      // Скрытое окно поток не открывает: последний кадр остаётся, свежий — когда окно вернётся.
+      if (streamFor !== id && window.LiverPolls.visible()) openStream(id);
       if (term?.element) term.element.hidden = false;
       sendSize();
     } else if (streamFor) closeStream();
@@ -738,6 +745,7 @@
   i18nReady.then(() => {
     ready = true;
     poll();
-    setInterval(poll, POLL_MS);
+    // Опрос страницы (polls.js): в скрытом окне список консолей не спрашивается.
+    window.LiverPolls.every(POLL_MS, poll);
   });
 })();

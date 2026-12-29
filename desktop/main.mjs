@@ -35,7 +35,7 @@ import { panelTranslator } from "../console-core/i18n.mjs";
 import { currentVersion } from "../console-core/code-version.mjs";
 import { formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
-import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
+import { createServerWatch, probeDelay } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { VIA_TASK_ARG, noteStartedByTask, processElevated, relaunchThroughTask } from "../console-core/elevation.mjs";
 import { appIconFile } from "../console-core/platform/desktop.mjs";
@@ -133,7 +133,13 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: windowTitle("", shownVersion()),
     icon: join(here, appIconFile()), autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    // Окно убрано в трей или свёрнуто — страница «скрыта» (document.visibilityState) и не делает
+    // ничего: опросы страницы стоят (web-panel/public/polls.js), таймеры Chromium притормаживает
+    // (backgroundThrottling — так и по умолчанию, здесь — явно). Окно, которое ни разу не
+    // показывали (запуск значком в трее, --hidden), без paintWhenInitiallyHidden: false считалось
+    // бы видимым и опрашивало бы сервер весь день. Проверочная копия (LIVER_TEST_REPORT) на экран
+    // не выходит, но должна вести себя как открытое окно: ей — как раньше.
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: true, paintWhenInitiallyHidden: !hidden || Boolean(testReport) },
   });
   const contents = win.webContents;
   // Новые окна не открываются: ссылки наружу — в браузере владельца, остальное молча нет.
@@ -191,16 +197,25 @@ function createWindow() {
 }
 
 // Сторож сервера панели: пропал — поднять и войти заново (desktop/server-watch.mjs). Метку
-// он смотрит каждые 5 с в главном процессе окна: время запуска переезда — startTimeInBackground,
-// без синхронного PowerShell (иначе окно замирало бы на секунды на каждой проверке).
+// он смотрит в главном процессе окна: время запуска переезда — startTimeInBackground, без
+// синхронного PowerShell (иначе окно замирало бы на секунды на каждой проверке). Окно на
+// экране — каждые 5 с, в трее или свёрнуто — раз в минуту (probeDelay); показали — сразу.
 function watchServer() {
   const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => Boolean(activeStopMark(new URL(origin).port, { startTimeOf: startTimeInBackground })), revive: () => load(), note });
+  const shown = () => Boolean(testReport) || Boolean(win && win.isVisible() && !win.isMinimized());
   let busy = false;
-  setInterval(() => {
-    if (busy) return;
+  let timer = null;
+  async function probe() {
+    clearTimeout(timer);
+    timer = null;
+    if (busy) return;   // идущая проверка сама назначит следующую
     busy = true;
-    watch.tick().catch(() => {}).finally(() => { busy = false; });
-  }, SERVER_PROBE_MS);
+    await watch.tick().catch(() => { /* сбой проверки — следующая в свой срок */ });
+    busy = false;
+    timer = setTimeout(probe, probeDelay(shown()));
+  }
+  timer = setTimeout(probe, probeDelay(shown()));
+  for (const event of ["show", "restore"]) win.on(event, () => { probe(); });
 }
 
 // Ссылка наружу — в браузере владельца. Окно с правами администратора (Windows) открывает её

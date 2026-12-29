@@ -39,28 +39,24 @@
   }
 
   /**
-   * Опрос памяти: load() → отчёт, onData(отчёт) — когда он изменился. Следующий запрос — через
-   * everyMs после ответа предыдущего (не наслаиваются); скрытая вкладка не спрашивает ничего,
-   * wake() при возврате — сразу запрос.
+   * Опрос памяти: load() → отчёт, onData(отчёт) — когда он изменился. every(ms, fn) — опрос
+   * страницы (LiverPolls.every, polls.js): следующий запрос — через everyMs после ответа
+   * предыдущего, в скрытом окне — ни одного. when() — нужен ли отчёт сейчас (память видна на
+   * странице); wake() — сразу запрос (переход на такую страницу).
    */
-  function createMemoryPoll({ load, onData, everyMs = 5000, visible = () => true, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (id) => clearTimeout(id) }) {
-    let timer = null;
-    let busy = false;
+  function createMemoryPoll({ load, onData, every, everyMs = 5000, when = () => true }) {
     let last = "";
     async function tick() {
-      timer = null;
-      if (busy || !visible()) return;
-      busy = true;
+      if (!when()) return;
       try {
         const report = await load();
         // Без времени и цены снимка; память меняется почти на каждом ответе — тогда подписи обновляются.
         const sig = JSON.stringify({ ...report, at: null, costMs: null });
         if (sig !== last) { last = sig; onData(report); }
       } catch { /* сеть или сессия — следующая попытка */ }
-      busy = false;
-      if (visible() && timer === null) timer = setTimer(tick, everyMs);
     }
-    return { wake() { if (timer !== null) { clearTimer(timer); timer = null; } return tick(); } };
+    const poll = every(everyMs, tick);
+    return { wake: () => poll.wake() };
   }
 
   root.AgentMemory = { setTranslator, memoryText, agentMemory, totalLine, metricHint, createMemoryPoll };

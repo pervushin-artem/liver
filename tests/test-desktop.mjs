@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { translator } from "../console-core/i18n.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { nodeCommand, panelLoginUrl, parseLoginUrl } from "../desktop/panel-link.mjs";
-import { SERVER_MISSES, createServerWatch, serverAnswers } from "../desktop/server-watch.mjs";
+import { SERVER_MISSES, SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, createServerWatch, probeDelay, serverAnswers } from "../desktop/server-watch.mjs";
 import {
   QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, permissionAllowed, trayTemplate,
 } from "../desktop/tray-menu.mjs";
@@ -320,4 +320,18 @@ test("сторож: отвечает ли сервер — по настояще
   const main = source("desktop/main.mjs");
   assert.match(main, /else if \(action === "restarted"\) \{ note\(\{ event: "restarted" \}\); load\(\); \}/, "без защиты RELOGIN_MIN_MS: та — для 401");
   assert.match(main, /createServerWatch\(\{ origin: \(\) => origin, idle: \(\) => !loading, stopped: \(\) => Boolean\(activeStopMark\(new URL\(origin\)\.port, \{ startTimeOf: startTimeInBackground \}\)\), revive: \(\) => load\(\)/, "метку ставит сервер и переезд — и «Остановить» во вкладке браузера тоже; поднимает тем же входом, что при запуске (open.mjs)");
+});
+
+test("окно в трее или свёрнуто — страница скрыта и не работает; сторож сервера спрашивает реже, показали — сразу", () => {
+  assert.equal(probeDelay(true), SERVER_PROBE_MS);
+  assert.equal(probeDelay(false), SERVER_PROBE_HIDDEN_MS);
+  assert.ok(SERVER_PROBE_HIDDEN_MS >= 10 * SERVER_PROBE_MS, "в трее — заметно реже");
+  const main = source("desktop/main.mjs");
+  assert.match(main, /backgroundThrottling: true, paintWhenInitiallyHidden: !hidden \|\| Boolean\(testReport\)/,
+    "окно, ни разу не показанное (--hidden), — скрытое для страницы; проверочная копия — как открытое");
+  assert.match(main, /win\.on\("close", \(event\) => \{ if \(!quitting\) \{ event\.preventDefault\(\); win\.hide\(\); \} \}\);/, "закрыть окно — убрать в трей (hide): страница становится скрытой");
+  assert.match(main, /const shown = \(\) => Boolean\(testReport\) \|\| Boolean\(win && win\.isVisible\(\) && !win\.isMinimized\(\)\);/);
+  assert.match(main, /timer = setTimeout\(probe, probeDelay\(shown\(\)\)\);/, "срок — по тому, видно ли окно");
+  assert.match(main, /for \(const event of \["show", "restore"\]\) win\.on\(event, \(\) => \{ probe\(\); \}\);/, "показали — проверка сразу");
+  assert.doesNotMatch(main, /setInterval\(/, "в программе нет опросов, которые тикают сами по себе");
 });

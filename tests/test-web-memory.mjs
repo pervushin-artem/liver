@@ -53,38 +53,55 @@ test("итог над таблицей: агенты, свободная пам�
   assert.equal(ru.metricHint({ metric: "что-то" }), "");
 });
 
-test("опрос: следующий запрос — после ответа, скрытая вкладка не спрашивает, возврат — сразу запрос", async () => {
+test("опрос: следующий запрос — после ответа, скрытое окно не спрашивает, возврат — сразу запрос", async () => {
   const mem = loadMemory("ru");
-  const timers = [];
+  // Настоящий опрос страницы (polls.js) с подставными часами и таймерами.
+  const sandbox = {};
+  sandbox.globalThis = sandbox;
+  runInNewContext(readFileSync(join(root, "web-panel/public/polls.js"), "utf8"), sandbox, { filename: "polls.js" });
+  let clock = 0;
   let visible = true;
+  const timers = new Map();
+  let nextId = 1;
+  const polls = sandbox.LiverPolls.createPolls({ visible: () => visible, now: () => clock,
+    setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; }, clearTimer: (id) => timers.delete(id) });
   let calls = 0;
   let release;
   const seen = [];
   const poll = mem.createMemoryPoll({
     load: () => { calls += 1; return new Promise((ok) => { release = () => ok({ ...REPORT, at: String(calls) }); }); },
-    onData: (r) => seen.push(r), visible: () => visible, everyMs: 5000,
-    setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: () => {},
+    onData: (r) => seen.push(r), every: polls.every, everyMs: 5000,
   });
+  assert.deepEqual([...timers.values()].map((t) => t.ms), [5000], "заведён раз в 5 с");
   const first = poll.wake();
   poll.wake(); // запрос уже идёт — второй не начинается
   assert.equal(calls, 1, "запросы не наслаиваются");
   release();
   await first;
   assert.equal(seen.length, 1);
-  assert.deepEqual(timers.map((t) => t.ms), [5000], "следующий — через 5 с после ответа");
-  const second = timers.shift().fn();
+  assert.deepEqual([...timers.values()].map((t) => t.ms), [5000], "следующий — через 5 с после ответа");
+  clock += 5000;
+  const [[id, next]] = [...timers];
+  timers.delete(id);
+  const second = next.fn();
   release();
   await second;
   assert.equal(seen.length, 1, "тот же отчёт с новым временем — без перерисовки");
   visible = false;
-  await timers.shift().fn();
-  assert.equal(calls, 2, "скрытая вкладка не спрашивает");
-  assert.equal(timers.length, 0, "и не заводит таймер");
+  polls.changed();
+  assert.equal(timers.size, 0, "скрытое окно — таймер снят");
+  poll.wake();
+  assert.equal(calls, 2, "скрытое окно не спрашивает и по просьбе");
+  clock += 60_000;
   visible = true;
-  const back = poll.wake();
+  polls.changed();
+  assert.deepEqual([...timers.values()].map((t) => t.ms), [0], "окно вернулось, срок прошёл — сразу");
+  const [[backId, back]] = [...timers];
+  timers.delete(backId);
+  const done = back.fn();
   assert.equal(calls, 3, "вкладку открыли — сразу запрос");
   release();
-  await back;
+  await done;
 });
 
 test("сервер: один снимок на все вкладки, пока он свежий; снимок, который уже снимается, ждут", async () => {

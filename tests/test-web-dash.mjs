@@ -49,8 +49,8 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "i18n.js", "dash.js", "dash-agent.js", "memory.js", "welcome.js", "app-api.js", "app-i18n.js", "app-dom.js", "app-guard.js", "app-state.js", "app-overview.js", "app-lifecycle.js", "app-agent.js", "app-wizard.js", "app-settings.js", "app-local-models.js", "app-elevation.js", "app-disk.js", "app.js", "pause.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
-    "терминал и словарь, вычисления — до кода страницы; пауза агентов, таймеры, разговоры, лента, карточка агента и ящик «Работа агента» — после кода страницы (app-*.js, корень app.js — последним), на чьих api/h/t они стоят; части кода страницы — по порядку: имя, нужное при загрузке, объявлено раньше");
+  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "polls.js", "i18n.js", "dash.js", "dash-agent.js", "memory.js", "welcome.js", "app-api.js", "app-i18n.js", "app-dom.js", "app-guard.js", "app-state.js", "app-overview.js", "app-lifecycle.js", "app-agent.js", "app-wizard.js", "app-settings.js", "app-local-models.js", "app-elevation.js", "app-disk.js", "app.js", "pause.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
+    "терминал, опросы страницы и словарь, вычисления — до кода страницы; пауза агентов, таймеры, разговоры, лента, карточка агента и ящик «Работа агента» — после кода страницы (app-*.js, корень app.js — последним), на чьих api/h/t они стоят; части кода страницы — по порядку: имя, нужное при загрузке, объявлено раньше");
   const page = appCode() + read("web-panel/public/timers.js");
   for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES", "relWhen", "timerActions", "lastRunLine", "timerFormOf", "timerBodyOf"]) {
     assert.ok(name in dash, `dash.js не отдаёт ${name}`);
@@ -354,7 +354,7 @@ test("ящик рисует подписи после загрузки слов�
   for (const line of created) assert.doesNotMatch(line, /\bt\(/, line.trim());
   assert.match(terminals, /function paintBar\(\) \{\s*if \(!ready\) return;/, "строка ящика — только со словарём");
   assert.match(terminals, /function paint\(\) \{\s*if \(!ready\) return;/);
-  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);\s*setInterval\(poll, POLL_MS\);/, "опрос — когда словарь загружен");
+  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);[^\n]*\n[^\n]*window\.LiverPolls\.every\(POLL_MS, poll\);/, "опрос — когда словарь загружен");
   assert.match(read("web-panel/public/app-i18n.js"), /translateStatic\(\);\s*i18nLoaded\(\);/);
 });
 
@@ -475,7 +475,7 @@ test("лента «Что происходит»: опрос с after=<курс�
   assert.match(read("web-panel/public/app-api.js"), /error\.status = response\.status;/, "api() отдаёт код ответа");
   const terminals = read("web-panel/public/terminals.js");
   assert.match(terminals, /const FEED_FAST_MS = 2000;/, "пока ленту видно — раз в 2 с");
-  assert.match(terminals, /if \(!feed \|\| document\.visibilityState !== "visible"\) return;/, "скрытое окно не спрашивает");
+  assert.match(terminals, /window\.LiverPolls\.every\(FEED_FAST_MS, \(\) => \{\s*if \(!feed\) return;/, "скрытое окно не спрашивает: опрос страницы (polls.js)");
   // Консоль от ленты не зависит: её кнопка недоступна только без консоли.
   assert.match(terminals, /"data-view": "console", "aria-pressed": pressed\(v === "console"\), disabled: !c\.con\.id,/);
 });
@@ -851,7 +851,7 @@ test("консоль в окне: размер — не ниже 40 строк, 
   assert.match(term, /if \(message\.type === "snapshot"\) \{[^}]*?\{ resync\(controller, id\); return; \}\s*feed\.shown = true;\s*term\.reset\(\);\s*useWidths\(message\.unicode\);\s*fitToConsole\(message\);\s*term\.write\(data,/, "снимок — в экран его размера и с шириной знаков его консоли, до записи");
   assert.match(term, /allowProposedApi: true/, "term.unicode — предлагаемый API xterm.js");
   assert.match(term, /message\.type === "size"\) \{\s*fitToConsole\(message\);/, "размер, заданный другим окном");
-  assert.match(term, /consoleSizeRequest\(\{ proposed, last: lastSize, visible: isOpen\(\) && !body\.hidden, pageHidden: document\.hidden, dragging \}\)/);
+  assert.match(term, /consoleSizeRequest\(\{ proposed, last: lastSize, visible: isOpen\(\) && !body\.hidden, pageHidden: !window\.LiverPolls\.visible\(\), dragging \}\)/);
   assert.match(term, /dragging = true;/);
   assert.match(term, /addEventListener\("lostpointercapture", up, \{ once: true \}\)/, "отпустили или отмена — размер один раз");
   assert.match(term, /term\.open\(scroller\)/);
@@ -1143,38 +1143,30 @@ test("«Посчитано N мин назад»: подпись тикает с
   assert.equal(dash.agoText(computedAt, start + 3 * 3600_000), ru("time.hours_ago", { count: 3 }));
 
   let clock = start;
-  let visible = true;
   const timers = new Map();
   let nextId = 1;
-  const live = dash.createLiveClock({
-    everyMs: 30_000, now: () => clock, visible: () => visible,
-    setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; },
-    clearTimer: (id) => timers.delete(id),
-  });
+  // Опрос страницы (polls.js) — подставной: срок и снятие видно тесту.
+  const every = (ms, fn) => { const id = nextId++; timers.set(id, { fn, ms }); return { stop: () => timers.delete(id) }; };
+  const live = dash.createLiveClock({ every, everyMs: 30_000, now: () => clock });
   // Узел страницы — тем же путём, что liveText в app.js: есть на странице или нет.
   const node = { isConnected: true, textContent: "" };
   live.add((at) => { if (!node.isConnected) return false; node.textContent = dash.countedText(computedAt, at); return true; });
   assert.equal(node.textContent, ru("disk.counted_now"), "текст — сразу");
-  assert.deepEqual([...timers.values()].map((x) => x.ms), [30_000], "один таймер, раз в 30 с — не реже раза в минуту");
+  assert.deepEqual([...timers.values()].map((x) => x.ms), [30_000], "один опрос, раз в 30 с — не реже раза в минуту");
   const fire = () => [...timers.values()].forEach((x) => x.fn());
   clock += 61_000; fire();
   assert.equal(node.textContent, counted(1), "минута прошла — подпись сменилась без перерисовки");
-  visible = false;
-  clock += 120_000; fire();
-  assert.equal(node.textContent, counted(1), "скрытая вкладка не тикает");
-  visible = true;
-  live.tick();
-  assert.equal(node.textContent, counted(3), "вкладку открыли — сразу верно");
+  live.add((at) => { node.textContent = dash.countedText(computedAt, at); return node.isConnected; });
+  assert.equal(timers.size, 1, "вторая подпись — тот же опрос");
   node.isConnected = false;
   clock += 60_000; fire();
   assert.equal(live.size, 0, "узел ушёл со страницы — забыт");
-  assert.equal(timers.size, 0, "подписей нет — таймер снят");
+  assert.equal(timers.size, 0, "подписей нет — опрос снят");
   assert.equal(live.running, false);
 
   const app = appCode();
   assert.match(app, /liveText\(h\("span", \{ class: "muted", "data-live": "disk-counted"[^\n]{0,200}?\(at\) => AgentDash\.countedText\(data\.computedAt, at\)\)/, "страница «Место» рисует подпись часами, а не строкой на момент отрисовки");
-  assert.match(app, /const liveClock = AgentDash\.createLiveClock\(\{ visible: \(\) => document\.visibilityState === "visible" \}\);/);
-  assert.match(app, /document\.addEventListener\("visibilitychange", \(\) => liveClock\.tick\(\)\);/);
+  assert.match(app, /const liveClock = AgentDash\.createLiveClock\(\{ every: LiverPolls\.every \}\);/, "часы подписей — опрос страницы: в скрытом окне не тикают (tests/test-web-polls.mjs)");
 });
 
 // xterm.js копит вывод в своей очереди; скрытая вкладка разбирает его редко, и очередь росла

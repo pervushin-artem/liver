@@ -268,16 +268,17 @@ async function localModelsCard() {
     card.replaceChildren(...parts.filter(Boolean));
   };
 
+  // Следующий вопрос — разовым опросом страницы (polls.js): в скрытом окне он ждёт возврата.
   const follow = (v) => {
-    clearTimeout(localTimer);
+    localTimer?.stop();
     const busy = v?.job?.running || ["starting", "loading"].includes(localServerCode(v?.server));
     if (!busy) return;
-    localTimer = setTimeout(async () => {
+    localTimer = LiverPolls.later(v?.job?.running ? 1000 : 4000, async () => {
       if (!card.isConnected) return;
       const next = await api("GET", "/api/local-models").catch(() => null);
       if (next) paint(next);
       follow(next ?? v);
-    }, v?.job?.running ? 1000 : 4000);
+    });
   };
   const load = async () => {
     try { const v = await api("GET", "/api/local-models"); paint(v); follow(v); } catch (error) { paint({ failed: error.message }); }

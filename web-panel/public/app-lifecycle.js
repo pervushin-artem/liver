@@ -33,6 +33,8 @@ async function restartPanel() {
   toast(t("dash.outdated_restarting"));
   watchRestart(before?.boot ?? null);
 }
+// Ожидание нового сервера — не опрос страницы (polls.js), а разовое, до 45 с после нажатия:
+// и в скрытом окне оно доводит вход до конца, иначе окно вернулось бы без сервера.
 let restartWatch = null;
 function watchRestart(oldBoot) {
   restartWatch ??= globalThis.AgentDash.waitForRestart({

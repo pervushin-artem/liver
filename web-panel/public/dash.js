@@ -199,15 +199,15 @@
   /**
    * Часы для подписей «N мин назад»: страница отдаёт сюда update(now) каждой подписи, и
    * она тикает на месте, без запроса к серверу и без перерисовки страницы. update возвращает
-   * false — подписи больше нет (узел ушёл со страницы), её забывают. Один таймер на всех и
-   * только пока есть подписи; в скрытой вкладке не тикает (tick при возврате — сразу).
+   * false — подписи больше нет (узел ушёл со страницы), её забывают. Один опрос на всех и
+   * только пока есть подписи; every(ms, fn) — опрос страницы (LiverPolls.every, polls.js): в
+   * скрытом окне он не тикает, а вернулось окно — тик сразу, если срок прошёл.
    */
-  function createLiveClock({ everyMs = 30_000, now = () => Date.now(), setTimer = (fn, ms) => setInterval(fn, ms), clearTimer = (id) => clearInterval(id), visible = () => true } = {}) {
+  function createLiveClock({ every, everyMs = 30_000, now = () => Date.now() }) {
     const items = new Set();
     let timer = null;
-    const stopIfIdle = () => { if (!items.size && timer !== null) { clearTimer(timer); timer = null; } };
+    const stopIfIdle = () => { if (!items.size && timer !== null) { timer.stop(); timer = null; } };
     function tick() {
-      if (!visible()) return;
       const at = now();
       for (const update of [...items]) if (update(at) === false) items.delete(update);
       stopIfIdle();
@@ -216,7 +216,7 @@
       add(update) {
         if (update(now()) === false) return;
         items.add(update);
-        if (timer === null) timer = setTimer(tick, everyMs);
+        if (timer === null) timer = every(everyMs, tick);
       },
       tick,
       get size() { return items.size; },

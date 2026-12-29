@@ -310,7 +310,8 @@ function loadChatView(answers) {
     h, t: (key) => key, clock: () => "", ago: () => "", statusBadge: () => "", chatTitle: (c) => c.key,
     api: async (method, path) => answers(path),
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
-    document: { hidden: false }, setInterval: () => 0, clearInterval: () => {}, Intl,
+    // Опрос страницы (polls.js) не тикает: тест зовёт выбор сам.
+    LiverPolls: { every: () => ({ stop() {} }) }, Intl,
   };
   sandbox.globalThis = sandbox;
   sandbox.window = sandbox;

@@ -90,7 +90,7 @@
     }
 
     async function tick() {
-      if (busy || !running || document.hidden) return;
+      if (busy || !running) return;
       busy = true;
       try {
         chats = (await api("GET", `/api/agents/${encodeURIComponent(agentId)}/chats`)).chats ?? [];
@@ -128,9 +128,10 @@
         if (running) return;
         running = true;
         tick();
-        timer = setInterval(tick, POLL_MS);
+        // Опрос страницы (polls.js): в скрытом окне не спрашивает, вернулось — сразу.
+        timer = window.LiverPolls.every(POLL_MS, tick);
       },
-      stop() { running = false; clearInterval(timer); timer = null; },
+      stop() { running = false; timer?.stop(); timer = null; },
       get current() { return current; },
     };
   }

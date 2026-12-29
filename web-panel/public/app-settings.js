@@ -94,14 +94,15 @@ async function voiceCard() {
       view.done ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,
       install || remove ? h("div", { class: "actions" }, install, remove) : null].filter(Boolean));
   };
+  // Ход установки — разовыми опросами страницы (polls.js): в скрытом окне они ждут возврата.
   const follow = () => {
-    clearTimeout(voiceTimer);
-    voiceTimer = setTimeout(async () => {
+    voiceTimer?.stop();
+    voiceTimer = LiverPolls.later(1000, async () => {
       if (!card.isConnected) return;
       const v = await api("GET", "/api/voice").catch(() => null);
       paint(v);
       if (v?.job?.running) follow();
-    }, 1000);
+    });
   };
   const v = await api("GET", "/api/voice").catch(() => null);
   paint(v);

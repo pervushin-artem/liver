@@ -46,40 +46,44 @@ function layoutCard(layout) {
   let shown = layout;
   const render = (view) => { shown = view; card.replaceChildren(...layoutCardBody(view, start)); };
   // Следить за переездом: шаги — по мере записи; сервер вернулся с итогом — перечитать.
+  // Оба опроса — опросы страницы (polls.js): в скрытом окне не спрашивают, false — конец.
   const follow = (view) => {
-    clearInterval(layoutWatch);
-    clearInterval(layoutFollow);
+    layoutWatch?.stop();
+    layoutFollow?.stop();
     let last = view;
-    layoutFollow = setInterval(async () => {
-      if (!card.isConnected) { clearInterval(layoutFollow); return; }
+    layoutFollow = LiverPolls.every(2000, async () => {
+      if (!card.isConnected) return false;
       try {
         const now = await api("GET", "/api/layout");
         offline = false;
-        if (now.available && now.moving) { last = now; render(now); return; }
-        clearInterval(layoutFollow);
+        if (now.available && now.moving) { last = now; render(now); return true; }
         location.reload();
+        return false;
       } catch (e) {
-        if (e.status === 401) { clearInterval(layoutFollow); return; }
+        if (e.status === 401) return false;
         // Сервер панели остановлен на перекладку папок: последний шаг остаётся с пометкой.
         offline = true;
         render({ ...last, offline });
+        return true;
       }
-    }, 2000);
+    });
   };
   // До начала: кто занят — заново каждые несколько секунд, пока страница открыта; выбор
   // «подождать / остановить сейчас» появляется и исчезает вслед за ними.
   const watch = () => {
-    clearInterval(layoutWatch);
-    layoutWatch = setInterval(async () => {
-      if (!card.isConnected) { clearInterval(layoutWatch); return; }
-      if (starting) return;
+    layoutWatch?.stop();
+    layoutWatch = LiverPolls.every(4000, async () => {
+      if (!card.isConnected) return false;
+      if (starting) return true;
       let now;
-      try { now = await api("GET", "/api/layout"); } catch (e) { if (e.status === 401) clearInterval(layoutWatch); return; }
-      if (starting || !card.isConnected) return;
-      if (!now.available) { clearInterval(layoutWatch); card.remove(); return; }
-      if (now.moving) { render(now); follow(now); return; }
+      try { now = await api("GET", "/api/layout"); } catch (e) { return e.status !== 401; }
+      if (starting || !card.isConnected) return true;
+      if (!now.available) { card.remove(); return false; }
+      // follow() снимает и этот опрос.
+      if (now.moving) { render(now); follow(now); return false; }
       if (layoutBusyKey(now) !== layoutBusyKey(shown)) render(now);
-    }, 4000);
+      return true;
+    });
   };
   // interrupt — только «Остановить сейчас»: без него сервер сам проверяет, не занят ли кто
   // прямо сейчас, и при занятых отвечает 409 — страница снова показывает выбор.

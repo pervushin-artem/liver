@@ -192,9 +192,8 @@ function clock(iso) {
 function ago(iso) { return AgentDash.agoText(iso, Date.now()); }
 
 // Подписи «N мин назад», которым не нужна перерисовка страницы, тикают на месте: раз в 30 с,
-// только в открытой вкладке, без запроса к серверу (AgentDash.createLiveClock).
-const liveClock = AgentDash.createLiveClock({ visible: () => document.visibilityState === "visible" });
-document.addEventListener("visibilitychange", () => liveClock.tick());
+// только в видимом окне (опрос страницы, polls.js), без запроса к серверу (AgentDash.createLiveClock).
+const liveClock = AgentDash.createLiveClock({ every: LiverPolls.every });
 /** Узел el с текстом render(now), который обновляется сам. Ушёл со страницы — забыт. */
 function liveText(el, render) {
   let away = 0;
@@ -243,7 +242,8 @@ async function runAction(action, target, value, button) {
     let result = await api("POST", "/api/actions", { action, target, value });
     if (!result.done) {
       toast(t("action.accepted", { action: actionLabel(action) }));
-      // Остановка Codex ждёт сохранения истории до 25 секунд — ждём ответ дольше.
+      // Остановка Codex ждёт сохранения истории до 25 секунд — ждём ответ дольше. Ожидание
+      // разовое, после нажатия, и идёт и в скрытом окне: иначе итог команды потерялся бы.
       for (let i = 0; i < 40 && !result.done; i++) {
         await new Promise((r) => setTimeout(r, 1000));
         result = await api("GET", `/api/actions/${result.id}`);
@@ -331,7 +331,7 @@ function rerenderLive() {
 
 // --- Аккаунты провайдеров: подключение и лимиты (console-core/accounts.mjs) ---------
 let accounts = null;
-let accountsWatch = 0;
+let accountsWatch = null;
 
 async function refreshAccounts(force = false) {
   accounts = await api(force ? "POST" : "GET", force ? "/api/accounts/refresh" : "/api/accounts", force ? {} : undefined);
@@ -357,33 +357,34 @@ async function connectAccount(kind, redraw) {
       toast(t(result?.inLiver ? "account.login_claude_here" : "account.login_claude"));
     }
   } catch (error) { toast(error.message, true); return; }
-  clearInterval(accountsWatch);
+  accountsWatch?.stop();
   const startedAt = Date.now();
-  accountsWatch = setInterval(async () => {
+  // Пока окно скрыто (вход идёт в браузере), не спрашивает; вернулись в окно — сразу.
+  accountsWatch = LiverPolls.every(5000, async () => {
     try {
       const now = await refreshAccounts(true);
       if (now?.[kind]?.connected || Date.now() - startedAt > 10 * 60_000) {
-        clearInterval(accountsWatch);
         if (now?.[kind]?.connected) toast(kind === "codex" ? t("account.connected_chatgpt") : t("account.connected_claude"));
         redraw?.();
+        return false;
       }
     } catch { /* сеть или сессия — следующая попытка */ }
-  }, 5000);
+    return true;
+  });
 }
 
 // --- Память агентов вживую (GET /api/memory; подписи и опрос — memory.js) --------------
 // Снимок процессов на сервере — один на все вкладки; страница спрашивает раз в 5 с, только
-// открытая и видимая, и следующий запрос — после ответа предыдущего.
+// в видимом окне (опрос страницы, polls.js), и следующий запрос — после ответа предыдущего.
 let memory = null;
 const MEMORY_POLL_MS = 5000;
 // Спрашивает только страница, где память видна (обзор, страница агента, карточка); переход на
 // такую страницу — сразу запрос (render, app.js).
 const showsMemory = () => Boolean(document.querySelector("[data-mem-key], #dash-mem, #agent-mem"));
 const memoryPoll = AgentMemory.createMemoryPoll({
-  load: () => api("GET", "/api/memory"), everyMs: MEMORY_POLL_MS, visible: () => !stopped && document.visibilityState === "visible" && showsMemory(),
+  load: () => api("GET", "/api/memory"), every: LiverPolls.every, everyMs: MEMORY_POLL_MS, when: () => !stopped && showsMemory(),
   onData: (report) => { memory = report; applyMemory(); },
 });
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") memoryPoll.wake(); });
 function memText(mb) { return AgentMemory.memoryText(mb, uiLocale()); }
 /** Память агента со всеми его процессами словами; не знаем — "". */
 function agentMemoryText(key) { return memText(AgentMemory.agentMemory(memory, key)?.mb) ?? ""; }
@@ -403,12 +404,12 @@ function applyMemory() {
   if (block?.dataset.key) refreshMemoryBlock(block);
 }
 
-// Опрос статуса: снимок супервизора — маленький файл, чтение дешёвое. Пока
-// вкладка скрыта, страница не спрашивает ничего: панель живёт на машине, где
-// работают агенты, и лишний процессор ей ни к чему.
+// Опрос статуса: снимок супервизора — маленький файл, чтение дешёвое. Пока окно
+// скрыто, страница не спрашивает ничего (опрос страницы, polls.js): панель живёт на
+// машине, где работают агенты, и лишний процессор ей ни к чему.
 const STATUS_POLL_MS = 4000;
 async function pollFleet() {
-  if (stopped || document.visibilityState !== "visible") return;
+  if (stopped) return;
   // Без поля now: оно меняется на каждом ответе, и страница перерисовывалась бы впустую.
   const signature = () => JSON.stringify(fleet && { ...fleet, now: null });
   const before = signature();

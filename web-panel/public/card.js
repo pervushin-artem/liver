@@ -347,7 +347,7 @@
   }
   function pauseChat() {
     chat?.stop?.();
-    clearInterval(messagesTimer);
+    messagesTimer?.stop();
     messagesTimer = null;
   }
   function paintChat(row, view) {
@@ -369,7 +369,8 @@
       paintChatActs();
     } else if (!messagesTimer) {
       chat.poll();
-      messagesTimer = setInterval(() => { if (document.visibilityState === "visible") chat?.poll?.(); }, MESSAGES_POLL_MS);
+      // Опрос страницы (polls.js): в скрытом окне не спрашивает.
+      messagesTimer = LiverPolls.every(MESSAGES_POLL_MS, () => chat?.poll?.());
     }
   }
 
