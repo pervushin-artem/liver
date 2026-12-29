@@ -8,8 +8,9 @@
 // оставляет поле null и строку в notes[] — detectHardware не бросает и заканчивается за
 // ограниченное время.
 //
-// Чистые решения по найденному — memoryBudget, pickBackend, pickDevice, listedDevice. Подбор
-// модели (ярусы) — не здесь: ему нужно только то, что отдают эти функции.
+// Чистые решения по найденному — memoryBudget, pickBackend, pickDevice, listedDevice
+// (hardware-pick.mjs); разбор выводов проб — hardware-parse.mjs. Подбор модели (ярусы) — не
+// здесь: ему нужно только то, что отдают эти функции.
 //
 // Для поддержки: `node console-core/hardware.mjs --json` печатает найденное и решения. В выводе
 // нет серийных номеров, UUID видеокарт, имён пользователя и путей.
@@ -25,8 +26,22 @@ import { windowsProgram } from "./platform/exec-search.mjs"; // и не иска
 import { windowsPowerShellEnv } from "./winps.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
-export const GiB = 1024 ** 3;
-const MiB = 1024 ** 2;
+import {
+  GiB, gpu, gpuFromRegistry, MiB, num, parseCpuinfo, parseLibc, parseMeminfo, parseNvidiaSmi, parsePmset, parseRegValues, parseRocmSmi,
+  parseSystemProfiler, parseVmStat, registrySubkeys, VENDOR_IDS,
+} from "./hardware-parse.mjs";
+import { memoryBudget, pickBackend, sameGpuName } from "./hardware-pick.mjs";
+
+// Разбор выводов и решения — по темам (hardware-parse.mjs, hardware-pick.mjs); снаружи
+// по-прежнему зовут hardware.mjs.
+export {
+  GiB, gpuFromRegistry, isIntegrated, nvidiaDriverFromWindows, parseCpuinfo, parseLibc, parseMeminfo, parseNvidiaSmi, parsePmset,
+  parseRegValues, parseRocmSmi, parseSystemProfiler, parseVmStat, registrySubkeys, vendorOf,
+} from "./hardware-parse.mjs";
+export {
+  CUDA_RUNTIMES, cudaFor, cudaVariant, effectiveRam, listedDevice, memoryBudget, MIN_GLIBC, parseListDevices, pickBackend, pickDevice,
+  sameGpuName, TARGET_BACKENDS,
+} from "./hardware-pick.mjs";
 export const PROBE_TIMEOUT_MS = 5000;
 export const TOTAL_TIMEOUT_MS = 20000;
 const MAX_OUTPUT = 4 * MiB;
@@ -86,223 +101,6 @@ export function findProgram(name, { platform = process.platform, env = process.e
     try { if (exists(candidate)) return candidate; } catch { /* недоступно */ }
   }
   return null;
-}
-
-// --- разбор выводов (чистые функции, их проверяют записанные выводы) -------------------
-
-const num = (v) => {
-  const t = String(v ?? "").trim();
-  if (!t) return null;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : null;
-};
-const VENDOR_IDS = { "10de": "nvidia", "1002": "amd", "1022": "amd", "8086": "intel", "106b": "apple", "5143": "qualcomm", "qcom": "qualcomm", "1414": "microsoft" };
-
-export function vendorOf(text) {
-  const s = String(text ?? "").toLowerCase();
-  const id = /(?:ven_|0x)([0-9a-z]{4})/.exec(s)?.[1];
-  if (id && VENDOR_IDS[id]) return VENDOR_IDS[id];
-  if (/nvidia|geforce|quadro|tesla/.test(s)) return "nvidia";
-  if (/\bamd\b|radeon|\bati\b|advanced micro/.test(s)) return "amd";
-  if (/intel/.test(s)) return "intel";
-  if (/apple/.test(s)) return "apple";
-  if (/qualcomm|adreno|snapdragon/.test(s)) return "qualcomm";
-  if (/microsoft/.test(s)) return "microsoft";
-  return "other";
-}
-
-/**
- * Встроенная ли видеокарта. Встроенная делит обычную память: для подбора она = процессор
- * (её «видеопамять» в Vulkan — это доля общей памяти, на машине спайка 16 ГБ у Intel UHD 770).
- */
-export function isIntegrated({ vendor, name = "", vramBytes = null }) {
-  if (vendor === "nvidia") return false;
-  if (vendor === "apple" || vendor === "qualcomm" || vendor === "microsoft") return true;
-  if (vendor === "intel") return !/\bArc\b.*\b[AB]\d{3}\b/i.test(name); // Arc A770, B580 — отдельные; Arc 140V — встроенная
-  if (vendor === "amd") {
-    if (/\bRX\b|Radeon Pro|FirePro|Instinct|Radeon VII|\bW\d{4}\b/i.test(name)) return false;
-    if (/Radeon(\(TM\))? Graphics|Vega \d+|\b\d{3}M\b|\b8\d0S\b/i.test(name)) return true;
-  }
-  return !(vramBytes >= 2 * GiB);
-}
-
-function gpu(fields) {
-  const g = {
-    vendor: fields.vendor ?? "other",
-    name: fields.name ?? null,
-    vramBytes: fields.vramBytes ?? null,
-    vramFreeBytes: fields.vramFreeBytes ?? null,
-    driver: fields.driver ?? null,
-    computeCap: fields.computeCap ?? null,
-    integrated: false,
-    unifiedMemory: Boolean(fields.unifiedMemory),
-    source: fields.source,
-  };
-  g.integrated = fields.integrated ?? isIntegrated(g);
-  return g;
-}
-
-/** nvidia-smi --query-gpu=name,memory.total,memory.free,driver_version[,compute_cap] --format=csv,noheader,nounits */
-export function parseNvidiaSmi(text, { withCc = true } = {}) {
-  const na = (v) => (v == null || /^\[?(N\/A|Not Supported|Unknown Error)\]?$/i.test(v.trim()) ? null : v.trim());
-  return String(text ?? "").split(/\r?\n/).filter((l) => l.trim()).flatMap((line) => {
-    const cols = line.split(",").map((c) => c.trim());
-    if (cols.length < 4) return [];
-    const [name, total, free, driver, cc] = cols.map(na);
-    return [gpu({
-      vendor: "nvidia", name, source: "nvidia-smi",
-      vramBytes: num(total) != null ? num(total) * MiB : null,
-      vramFreeBytes: num(free) != null ? num(free) * MiB : null,
-      driver, computeCap: withCc ? cc : null,
-    })];
-  });
-}
-
-/** reg.exe query <ключ видеоадаптера>: значения одного подключа. */
-export function parseRegValues(text) {
-  const values = {};
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    const m = /^\s{2,}(\S.*?)\s{2,}(REG_\w+)\s{2,}(.*)$/.exec(line) ?? /^\s{2,}(\S.*?)\s{2,}(REG_\w+)\s*$/.exec(line);
-    if (!m) continue;
-    const [, name, type, raw = ""] = m;
-    let value = raw.trim();
-    if (type === "REG_DWORD" || type === "REG_QWORD") { try { value = Number(BigInt(value)); } catch { value = null; } }
-    else if (type === "REG_BINARY") {
-      // Little-endian число (HardwareInformation.MemorySize) или строка UTF-16 (AdapterString).
-      const bytes = Buffer.from(value.replace(/[^0-9a-f]/gi, ""), "hex");
-      value = { bytes };
-    }
-    values[name] = value;
-  }
-  return values;
-}
-
-/** Номер драйвера NVIDIA из версии Windows: 32.0.16.1714 → 617.14. */
-export function nvidiaDriverFromWindows(version) {
-  const m = /^\d+\.\d+\.(\d+)\.(\d+)$/.exec(String(version ?? "").trim());
-  if (!m) return null;
-  const digits = (m[1] + m[2].padStart(4, "0")).slice(-5);
-  return `${Number(digits.slice(0, 3))}.${digits.slice(3)}`;
-}
-
-/** Видеоадаптер из значений реестра (класс Display). Виртуальные (ROOT\…) пропускаются. */
-export function gpuFromRegistry(values) {
-  const id = String(values.MatchingDeviceId ?? "");
-  if (!/^(pci|acpi)\\/i.test(id)) return null;
-  const name = typeof values.DriverDesc === "string" ? values.DriverDesc : null;
-  const vendor = vendorOf(id) !== "other" ? vendorOf(id) : vendorOf(`${values.ProviderName ?? ""} ${name ?? ""}`);
-  if (vendor === "microsoft") return null; // «Базовый видеоадаптер» — не устройство
-  let vram = typeof values["HardwareInformation.qwMemorySize"] === "number" ? values["HardwareInformation.qwMemorySize"] : null;
-  if (vram == null) {
-    const small = values["HardwareInformation.MemorySize"];
-    if (typeof small === "number") vram = small;
-    else if (small?.bytes?.length >= 4) vram = small.bytes.readUInt32LE(0);
-  }
-  const winDriver = typeof values.DriverVersion === "string" ? values.DriverVersion : null;
-  return gpu({
-    vendor, name, source: "registry",
-    vramBytes: vram || null,
-    driver: vendor === "nvidia" ? (nvidiaDriverFromWindows(winDriver) ?? winDriver) : winDriver,
-  });
-}
-
-/** Подключи 0000, 0001… из `reg.exe query <класс Display>`. */
-export function registrySubkeys(text, classKey) {
-  const short = (k) => k.replace(/^HKEY_LOCAL_MACHINE\\/i, "HKLM\\").toLowerCase();
-  return String(text ?? "").split(/\r?\n/).map((l) => l.trim())
-    .filter((l) => short(l).startsWith(`${short(classKey)}\\`) && /\\\d{4}$/.test(l));
-}
-
-/** system_profiler SPDisplaysDataType -json */
-export function parseSystemProfiler(text) {
-  const items = JSON.parse(text)?.SPDisplaysDataType ?? [];
-  return items.map((item) => {
-    const name = item.sppci_model ?? item._name ?? null;
-    const vendor = vendorOf(`${item.spdisplays_vendor ?? ""} ${item.sppci_vendor ?? ""} ${name ?? ""}`);
-    const size = (s) => {
-      const m = /([\d.]+)\s*(GB|MB)/i.exec(String(s ?? ""));
-      return m ? Number(m[1]) * (m[2].toUpperCase() === "GB" ? GiB : MiB) : null;
-    };
-    const dedicated = size(item.spdisplays_vram ?? item.sppci_vram);
-    const shared = size(item.spdisplays_vram_shared);
-    const apple = vendor === "apple";
-    return gpu({
-      vendor, name, source: "system_profiler",
-      vramBytes: apple ? null : (dedicated ?? shared),
-      unifiedMemory: apple,
-      integrated: apple || (dedicated == null && shared != null) ? true : undefined,
-      driver: item.spdisplays_mtlgpufamilysupport ? String(item.spdisplays_mtlgpufamilysupport).replace(/^spdisplays_/, "") : null,
-    });
-  });
-}
-
-/** /proc/meminfo → {totalBytes, availableBytes} */
-export function parseMeminfo(text) {
-  const kb = (key) => {
-    const m = new RegExp(`^${key}:\\s+(\\d+)\\s*kB`, "m").exec(String(text ?? ""));
-    return m ? Number(m[1]) * 1024 : null;
-  };
-  return { totalBytes: kb("MemTotal"), availableBytes: kb("MemAvailable") ?? kb("MemFree") };
-}
-
-/** /proc/cpuinfo → модель, физические ядра, флаги. */
-export function parseCpuinfo(text) {
-  const blocks = String(text ?? "").split(/\r?\n\s*\r?\n/).filter((b) => b.trim());
-  const field = (block, key) => new RegExp(`^${key}\\s*:\\s*(.*)$`, "mi").exec(block)?.[1]?.trim();
-  const cores = new Set();
-  let model = null;
-  let flags = "";
-  for (const b of blocks) {
-    model ??= field(b, "model name") ?? field(b, "Hardware") ?? null;
-    flags ||= field(b, "flags") ?? field(b, "Features") ?? "";
-    const phys = field(b, "physical id");
-    const core = field(b, "core id");
-    if (phys != null && core != null) cores.add(`${phys}:${core}`);
-  }
-  const set = new Set(flags.split(/\s+/));
-  return {
-    model,
-    physicalCores: cores.size || null,
-    avx2: flags ? set.has("avx2") : null,
-    avx512: flags ? set.has("avx512f") : null,
-    neon: flags ? set.has("asimd") || set.has("neon") : null,
-    hasFlags: Boolean(flags),
-  };
-}
-
-/** Версия libc из вывода ldd --version / getconf GNU_LIBC_VERSION. */
-export function parseLibc(text) {
-  const s = String(text ?? "");
-  if (/musl/i.test(s)) return { family: "musl", version: /Version\s+([\d.]+)/i.exec(s)?.[1] ?? null };
-  const m = /(?:GLIBC|GNU libc|glibc)[^\n]*?(\d+\.\d+)/i.exec(s) ?? /^ldd .*?(\d+\.\d+)\s*$/m.exec(s);
-  return m ? { family: "glibc", version: m[1] } : null;
-}
-
-/** pmset -g batt */
-export function parsePmset(text) {
-  const s = String(text ?? "");
-  if (!/Now drawing from/i.test(s)) return null;
-  const percent = num(/(\d+)%/.exec(s)?.[1]);
-  return { onBattery: /Battery Power/i.test(s), batteryPercent: /InternalBattery/i.test(s) ? percent : null };
-}
-
-/** vm_stat → доступная память (свободные + неактивные + спекулятивные страницы). */
-export function parseVmStat(text) {
-  const s = String(text ?? "");
-  const page = num(/page size of (\d+) bytes/.exec(s)?.[1]);
-  const pages = (key) => num(new RegExp(`^Pages ${key}:\\s+(\\d+)`, "m").exec(s)?.[1]) ?? 0;
-  if (!page) return null;
-  return (pages("free") + pages("inactive") + pages("speculative")) * page;
-}
-
-/** rocm-smi --showproductname --showmeminfo vram --json → [{card, name, vramBytes}] */
-export function parseRocmSmi(text) {
-  const data = JSON.parse(text);
-  return Object.entries(data).filter(([k]) => /^card\d+$/i.test(k)).map(([card, v]) => {
-    const name = Object.entries(v).find(([k]) => /card series|card model|marketing name/i.test(k))?.[1] ?? null;
-    const vram = num(Object.entries(v).find(([k]) => /VRAM Total Memory \(B\)/i.test(k))?.[1]);
-    return { card: card.toLowerCase(), name, vramBytes: vram };
-  });
 }
 
 // --- пробы по системам ---------------------------------------------------------------
@@ -686,171 +484,6 @@ export async function detectHardware({
   hw.elapsedMs = Math.max(0, now() - started);
   // Снимок: пробы, не успевшие к общему пределу, не меняют уже отданный ответ.
   return structuredClone(hw);
-}
-
-// --- решения по найденному (чистые) ---------------------------------------------------
-
-/** Память, которой хватает на модель: общий объём с учётом предела контейнера. */
-export function effectiveRam(hw) {
-  const total = hw?.memory?.totalBytes ?? null;
-  const limit = hw?.memory?.limitBytes ?? null;
-  if (total == null) return limit;
-  return limit == null ? total : Math.min(total, limit);
-}
-
-/**
- * Отдельная видеокарта с наибольшей видеопамятью; на Apple Silicon — сама Apple GPU (общая
- * память). Встроенные не выбираются: их «видеопамять» — та же оперативная.
- */
-export function pickDevice(hw) {
-  const gpus = hw?.gpus ?? [];
-  const discrete = gpus.map((g, index) => ({ ...g, index })).filter((g) => !g.integrated && g.vramBytes > 0)
-    .sort((a, b) => b.vramBytes - a.vramBytes || (a.vendor === "nvidia" ? -1 : 0) - (b.vendor === "nvidia" ? -1 : 0));
-  if (discrete.length) return discrete[0];
-  const apple = gpus.findIndex((g) => g.vendor === "apple" && g.unifiedMemory);
-  return apple >= 0 ? { ...gpus[apple], index: apple } : null;
-}
-
-/**
- * Какие сборки llama.cpp есть под цель «система-процессор», в порядке предпочтения. Сверяется с
- * закреплённой сборкой на этапе установки (tools/package-parts.json): здесь — только что
- * выбирать, а не откуда качать.
- */
-export const TARGET_BACKENDS = {
-  "win32-x64": ["vulkan", "cuda", "cpu"],
-  "win32-arm64": ["cpu"],
-  "linux-x64": ["vulkan", "cuda", "cpu"],
-  "linux-arm64": ["cpu"],
-  "darwin-arm64": ["metal"],
-  "darwin-x64": [],
-};
-
-/**
- * CUDA — только «ускорение» поверх Vulkan, отдельным шагом (сборка 0,65–0,85 ГБ против 30 МБ).
- * Первая подходящая строка: драйвер не ниже minDriver (по системе) и compute capability не ниже
- * minCc. cuda — линия сборки, она же ключ каталога `cuda-<линия>` (local-models.json): у b13368
- * это 13.5 на обеих системах, 12.4 на Windows и 12.8 на Linux. Внутри линии CUDA работает и на
- * драйвере младшей версии той же линии (совместимость младших версий NVIDIA) — поэтому порог —
- * по линии: 580 для 13, 550 для 12. Не пошло на этом драйвере — проба и откат на Vulkan.
- */
-export const CUDA_RUNTIMES = [
-  { cuda: "13", minDriver: { win32: 580, linux: 580 }, minCc: 7.5 },
-  { cuda: "12", minDriver: { win32: 550, linux: 550 }, minCc: 5.0 },
-];
-/** Ключ сборки CUDA в каталоге: cuda-13, cuda-12. */
-export const cudaVariant = (cuda) => `cuda-${cuda}`;
-export const MIN_GLIBC = { base: "2.35", cuda: "2.39" };
-
-function versionAtLeast(have, need) {
-  const a = String(have ?? "").split(".").map(Number);
-  const b = String(need).split(".").map(Number);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const x = a[i] || 0;
-    const y = b[i] || 0;
-    if (x !== y) return x > y;
-  }
-  return true;
-}
-
-/** Подходящая CUDA для видеокарты NVIDIA или null с причиной. */
-export function cudaFor(device, platform, libc) {
-  if (device?.vendor !== "nvidia") return { cuda: null, reason: "not_nvidia" };
-  const driver = num(String(device.driver ?? "").match(/^\d+(\.\d+)?/)?.[0]);
-  const cc = num(device.computeCap);
-  if (driver == null) return { cuda: null, reason: "driver_unknown" };
-  if (platform === "linux" && libc?.family === "glibc" && libc.version && !versionAtLeast(libc.version, MIN_GLIBC.cuda)) return { cuda: null, reason: "glibc_too_old" };
-  // Видеокарта старше всех сборок CUDA (compute capability ниже порога любой линии) — драйвер не поможет.
-  if (cc != null && cc < Math.min(...CUDA_RUNTIMES.map((row) => row.minCc))) return { cuda: null, reason: "gpu_too_old" };
-  for (const row of CUDA_RUNTIMES) {
-    const min = row.minDriver[platform];
-    if (min == null || driver < min) continue;
-    if (cc != null && cc < row.minCc) continue;
-    if (cc == null && row.minCc > 5.0) continue; // без compute_cap — только то, что подходит всем
-    return { cuda: row.cuda, reason: null };
-  }
-  return { cuda: null, reason: "driver_too_old" };
-}
-
-/**
- * Чем считать модель:
- *  backend — vulkan (по умолчанию на Windows и Linux с отдельной видеокартой), metal (Apple
- *  Silicon), cpu (нет отдельной видеокарты или нет GPU-сборки), null — недоступно (reason);
- *  acceleration — {backend: "cuda", cuda} как необязательный второй шаг, или null;
- *  accelerationReason — почему CUDA не подходит, когда видеокарта NVIDIA (cudaFor: driver_unknown,
- *  driver_too_old, gpu_too_old, glibc_too_old), иначе null — страница называет причину словами;
- *  advice — коды советов: update_driver.
- */
-export function pickBackend(hw) {
-  const platform = hw?.platform;
-  const arch = hw?.cpu?.arch ?? hw?.cpu?.nodeArch;
-  const device = pickDevice(hw);
-  const result = { backend: null, available: false, reason: null, acceleration: null, accelerationReason: null, advice: [], device };
-  const target = `${platform}-${arch}`;
-  const builds = TARGET_BACKENDS[target];
-  if (platform === "darwin" && arch === "x64") return { ...result, reason: "intel_mac" };
-  if (!builds?.length) return { ...result, reason: "unsupported_platform" };
-  if (platform === "linux") {
-    if (hw.libc?.family === "musl") return { ...result, reason: "musl" };
-    if (hw.libc?.family === "glibc" && hw.libc.version && !versionAtLeast(hw.libc.version, MIN_GLIBC.base)) return { ...result, reason: "glibc_too_old" };
-  }
-  result.available = true;
-  if (builds.includes("metal")) return { ...result, backend: "metal" };
-  const gpuUsable = device && !device.integrated && device.vramBytes > 0;
-  result.backend = gpuUsable && builds.includes("vulkan") ? "vulkan" : "cpu";
-  if (gpuUsable && device.vendor === "nvidia" && builds.includes("cuda")) {
-    const c = cudaFor(device, platform, hw.libc);
-    if (c.cuda) result.acceleration = { backend: "cuda", cuda: c.cuda };
-    else {
-      result.accelerationReason = c.reason;
-      if (c.reason === "driver_too_old") result.advice.push("update_driver");
-    }
-  }
-  return result;
-}
-
-/**
- * Бюджет памяти под модель с запасом (PLAN 1.3):
- *  GPU — VRAM×0.8 − 0.5 ГБ (вся модель в видеопамяти); Apple — RAM×0.5; CPU — min(RAM×0.5, RAM − 8 ГБ).
- * Встроенная видеокарта — бюджет процессора. freeBytes — с чем сверить перед загрузкой.
- */
-export function memoryBudget(hw, choice = pickBackend(hw)) {
-  const ram = effectiveRam(hw) ?? 0;
-  const cpuBytes = Math.max(0, Math.min(ram * 0.5, ram - 8 * GiB));
-  const device = choice?.device;
-  if (choice?.backend === "metal") return { kind: "apple", bytes: Math.floor(ram * 0.5), cpuBytes, freeBytes: hw?.memory?.availableBytes ?? null };
-  if ((choice?.backend === "vulkan" || choice?.backend === "cuda") && device?.vramBytes > 0 && !device.integrated) {
-    return { kind: "gpu", bytes: Math.max(0, Math.floor(device.vramBytes * 0.8 - 0.5 * GiB)), cpuBytes, freeBytes: device.vramFreeBytes ?? null };
-  }
-  return { kind: "cpu", bytes: Math.floor(cpuBytes), cpuBytes, freeBytes: hw?.memory?.availableBytes ?? null };
-}
-
-/** Разбор `llama-server --list-devices`: [{id: "Vulkan0", name, memoryMiB}]. */
-export function parseListDevices(text) {
-  return String(text ?? "").split(/\r?\n/).flatMap((line) => {
-    const m = /^\s*([A-Za-z]+\d+):\s*(.+?)\s*\((\d+)\s*MiB/.exec(line);
-    return m ? [{ id: m[1], name: m[2].trim(), memoryMiB: Number(m[3]) }] : [];
-  });
-}
-
-const norm = (s) => String(s ?? "").toLowerCase().replace(/\((r|tm)\)|®|™/g, "").replace(/[^a-z0-9]+/g, " ").trim();
-
-/**
- * Какой --device передать движку: устройство из --list-devices с именем выбранной видеокарты.
- * По объёму памяти не выбираем никогда: встроенная видеокарта показывает общую память (на машине
- * спайка Intel UHD 770 — 16270 MiB, больше дискретной) и стоит не первой. Не нашли — null.
- */
-export function listedDevice(listText, device, { prefix = "Vulkan" } = {}) {
-  if (!device?.name) return null;
-  const want = norm(device.name).replace(/^(nvidia|amd|intel) /, "");
-  const listed = parseListDevices(listText).filter((d) => d.id.startsWith(prefix));
-  return listed.find((d) => norm(d.name).includes(want))?.id ?? null;
-}
-
-/** Одна ли это видеокарта по имени (без «(R)», «NVIDIA» и регистра): «NVIDIA GeForce RTX 5080» = «GeForce RTX 5080». */
-export function sameGpuName(a, b) {
-  const x = norm(a).replace(/^(nvidia|amd|intel) /, "");
-  const y = norm(b).replace(/^(nvidia|amd|intel) /, "");
-  return Boolean(x && y) && (x.includes(y) || y.includes(x));
 }
 
 // --- занята ли видеокарта сейчас (перед короткой работой: расшифровка голосового) -------
