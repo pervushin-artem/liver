@@ -19,7 +19,8 @@
 //   («Остановить», переезд данных — метка console-core/panel-stop-mark.mjs) — не поднимает;
 // - перезапуск панели прошёл (страница переходит на RESTARTED_PATH) — вход заново всегда.
 // Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
-// Запуска вместе с системой нет (решение владельца); --hidden — открыть только значок.
+// --hidden — открыть только значок (автозапуск при входе в Windows — задача входа,
+// console-core/platform/elevation.mjs).
 //
 //   npm install --prefix desktop   (один раз)
 //   npx --prefix desktop electron desktop
@@ -36,6 +37,8 @@ import { formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
+import { VIA_TASK_ARG, noteStartedByTask, processElevated, relaunchThroughTask } from "../console-core/elevation.mjs";
+import { unelevatedOpenCommand } from "../console-core/platform/elevation.mjs";
 import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, permissionAllowed, trayTemplate, windowTitle } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -65,9 +68,18 @@ let quitting = false;
 let loading = null;
 let lastLogin = 0;
 
-const primary = app.requestSingleInstanceLock();
+// Windows: права администратора (console-core/elevation.mjs). Запущена без них, а нужны —
+// запускается задача Планировщика заданий с наивысшими правами (окна UAC нет), эта копия
+// выходит до замка «одна копия»: замок взяла бы она, и копия с правами стала бы второй.
+// Любой сбой — работаем как есть. Проверочная копия (LIVER_TEST_REPORT) задачи не трогает.
+// Запуск задачей — сразу метка «поднялась»: запускавшая копия ждёт её и без неё остаётся сама.
+const viaTask = process.argv.includes(VIA_TASK_ARG);
+if (viaTask && !testReport) noteStartedByTask({ appDir: here, hidden });
+const relaunched = !testReport && relaunchThroughTask({ appDir: here, viaTask, hidden, log: (line) => console.error(line) });
+const primary = !relaunched && app.requestSingleInstanceLock();
 if (!primary) app.quit();
-app.on("second-instance", () => { show(); load(); });
+// Вторая копия значком — показать окно; копия автозапуска (--hidden) окно не показывает.
+app.on("second-instance", (_event, argv) => { if (!argv.includes("--hidden")) show(); load(); });
 // Dock → «Завершить», выход из системы, app.quit() — окно больше не прячется, а закрывается.
 app.on("before-quit", () => { quitting = true; });
 
@@ -126,7 +138,7 @@ function createWindow() {
   // Новые окна не открываются: ссылки наружу — в браузере владельца, остальное молча нет.
   contents.setWindowOpenHandler(({ url }) => {
     const target = externalUrl(url);
-    if (target) shell.openExternal(target);
+    if (target) openOutside(target);
     return { action: "deny" };
   });
   contents.on("will-navigate", (event, url) => {
@@ -137,7 +149,7 @@ function createWindow() {
     else if (action === "relogin") relogin();
     else if (action === "restarted") { note({ event: "restarted" }); load(); }
     else if (action === "retry") load();
-    else if (action === "external") shell.openExternal(externalUrl(url));
+    else if (action === "external") openOutside(externalUrl(url));
   });
   // Переадресация сервера — тоже переход: чужой адрес окно не открывает.
   contents.on("will-redirect", (event, url) => {
@@ -188,6 +200,18 @@ function watchServer() {
     busy = true;
     watch.tick().catch(() => {}).finally(() => { busy = false; });
   }, SERVER_PROBE_MS);
+}
+
+// Ссылка наружу — в браузере владельца. Окно с правами администратора (Windows) открывает её
+// через Проводник: иначе браузер запустился бы тоже с правами, а ссылки бывают и от агентов.
+const elevatedWindow = processElevated();
+function openOutside(target) {
+  if (!target) return;
+  if (!elevatedWindow) { shell.openExternal(target); return; }
+  const [program, args] = unelevatedOpenCommand(target);
+  const child = spawn(program, args, { windowsHide: true, detached: true, stdio: "ignore" });
+  child.once("error", () => shell.openExternal(target)); // Проводник не запустился — хотя бы так
+  child.unref();
 }
 
 // Проверочная копия (LIVER_TEST_REPORT) на экран не выходит никогда: второй запуск в тесте

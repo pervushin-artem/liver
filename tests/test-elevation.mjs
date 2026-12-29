@@ -1,0 +1,403 @@
+// Права администратора для Liver на Windows (console-core/platform/elevation.mjs,
+// console-core/elevation.mjs, web-panel/server-elevation.mjs, install/elevation.mjs).
+// Всё — на подставных функциях: ни окна UAC, ни настоящей задачи Планировщика заданий.
+// Настоящая задача — только с LIVER_REAL_ELEVATION_TESTS=1 (последний тест): своё
+// уникальное имя, выключенная (не сработает), удаляется в конце.
+
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
+import test from "node:test";
+
+import { DECLINED, TASK_FOLDER, VIA_TASK_ARG, applyTasks, legacyAutostartLink, elevatedScript, elevationSupported, markStarted, parseTask, parseToken, queryTask, readToken, runTask, startedMarkFile, tasksScript, taskNames, taskXml, unelevatedOpenCommand, waitStarted } from "../console-core/platform/elevation.mjs";
+import { elevationFacts, elevationOff, elevationState, launchDecision, relaunchTarget, relaunchThroughTask, removeTasks, setAutostartTask, setElevation, tasksPlan } from "../console-core/elevation.mjs";
+import { readRunAsAdmin, translator } from "../console-core/i18n.mjs";
+import { runElevationCommand } from "../install/elevation.mjs";
+import { createElevation } from "../web-panel/server-elevation.mjs";
+
+const SID = "S-1-5-21-111-222-333-1001";
+const APP = "C:\\Program Files\\Liver\\app\\desktop";
+const ELECTRON = `${APP}\\node_modules\\electron\\dist\\electron.exe`;
+const whoami = (level, admin = true) => [`"pc\\user","${SID}"`, '"Everyone","Well-known group","S-1-1-0","Mandatory group, Enabled by default, Enabled group"',
+  ...(admin ? ['"BUILTIN\\Administrators","Alias","S-1-5-32-544","Group used for deny only"'] : []),
+  `"Mandatory Label\\Level","Label","S-1-16-${level}",""`].join("\r\n");
+
+/** Песочница тестов выключает права (LIVER_ELEVATION=off); проверкам решений с подставными функциями — включить на время. */
+function withElevationOn(fn) {
+  const saved = process.env.LIVER_ELEVATION;
+  delete process.env.LIVER_ELEVATION;
+  return Promise.resolve().then(fn).finally(() => { if (saved === undefined) delete process.env.LIVER_ELEVATION; else process.env.LIVER_ELEVATION = saved; });
+}
+
+function withHome(fn) {
+  const root = mkdtempSync(join(tmpdir(), "liver-elevation-"));
+  const env = { AGENT_CONSOLE_HOME: join(root, "panel") };
+  return Promise.resolve(fn({ root, env })).finally(() => rmSync(root, { recursive: true, force: true }));
+}
+
+/** Подставной Windows: маркер и задачи в памяти, вызовы — списком. */
+function fakeWindows({ token = { sid: SID, elevated: false, adminCapable: true }, tasks = {}, runOk = true, started = true, apply = { ok: true, code: 0 }, legacy = null } = {}) {
+  const calls = [];
+  return {
+    calls, tasks,
+    deps: {
+      readToken: () => token,
+      waitStarted: (name) => { calls.push(["wait", name]); return started; },
+      queryTask: (name) => tasks[name] ?? null,
+      runTask: (name) => { calls.push(["run", name]); return runOk; },
+      applyTasks: async (plan, options) => { calls.push(["apply", plan, options]); return apply; },
+      legacyLink: () => legacy,
+      removeFile: (path) => calls.push(["remove-file", path]),
+    },
+  };
+}
+const highest = { highest: true, enabled: true, viaTask: true, userId: SID };
+const least = { highest: false, enabled: true, viaTask: true, userId: SID };
+const user = { sid: SID, elevated: false, adminCapable: true };
+const admin = { sid: SID, elevated: true, adminCapable: true };
+
+test("только Windows: на macOS и Linux прав администратора для панели нет", () => {
+  assert.equal(elevationSupported("win32"), true);
+  assert.equal(elevationSupported("darwin"), false);
+  assert.equal(elevationSupported("linux"), false);
+});
+
+test("маркер процесса — по SID из whoami: уровень целостности и группа «Администраторы» на любом языке", () => {
+  assert.deepEqual(parseToken(whoami(8192)), { sid: SID, elevated: false, adminCapable: true });
+  assert.deepEqual(parseToken(whoami(12288)), { sid: SID, elevated: true, adminCapable: true });
+  assert.deepEqual(parseToken(whoami(16384)), { sid: SID, elevated: true, adminCapable: true });
+  assert.deepEqual(parseToken(whoami(8192, false)), { sid: SID, elevated: false, adminCapable: false }, "обычный пользователь");
+  assert.equal(parseToken(""), null);
+  assert.equal(parseToken('"x","S-1-1-0"\r\n"l","S-1-16-12288"'), null, "первый SID — не пользователь");
+  assert.equal(parseToken(`"x","${SID}"`), null, "нет метки целостности — не знаем");
+  const entra = "S-1-12-1-111-222-333-444";
+  assert.equal(parseToken(whoami(12288).replace(SID, entra))?.sid, entra, "учётная запись Microsoft Entra ID");
+  assert.equal(readToken({ run: () => { throw new Error("no whoami"); } }), null, "whoami не запустился — null, а не исключение");
+  let seen = null;
+  readToken({ run: (program, args) => { seen = [program, args]; return whoami(8192); } });
+  assert.match(seen[0], /System32\\whoami\.exe$/i, "полным путём");
+  assert.deepEqual(seen[1], ["/user", "/groups", "/fo", "csv", "/nh"]);
+});
+
+test("имена задач — от человека и пути папки программы, в папке задач Liver; у другой папки или человека — свои", () => {
+  const a = taskNames(APP, SID);
+  assert.ok(a.main.startsWith(TASK_FOLDER) && a.logon === `${a.main}-logon`);
+  assert.match(a.main, /^\\Liver\\Liver-[0-9a-f]{10}$/);
+  assert.deepEqual(taskNames(APP.toUpperCase(), SID), a, "регистр пути не важен");
+  assert.notEqual(taskNames(`${APP}2`, SID).main, a.main);
+  assert.notEqual(taskNames(APP, "S-1-5-21-111-222-333-1002").main, a.main, "другой пользователь компьютера");
+});
+
+test("определение задачи: наивысшие права, свой сеанс, без предела времени, обычный приоритет, копии параллельно", () => {
+  const xml = taskXml({ sid: SID, program: ELECTRON, appDir: APP, highest: true, description: "Liver & <co>" });
+  assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-16"?>'));
+  for (const part of [`<UserId>${SID}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel>`, "<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>",
+    "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<Priority>4</Priority>", "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+    "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", "<Enabled>true</Enabled>", "<Triggers />", "Liver &amp; &lt;co&gt;",
+    `<Command>${ELECTRON}</Command><Arguments>&quot;${APP}&quot; ${VIA_TASK_ARG}</Arguments><WorkingDirectory>${APP}</WorkingDirectory>`]) {
+    assert.ok(xml.includes(part), part);
+  }
+  const logon = taskXml({ sid: SID, program: ELECTRON, appDir: APP, highest: false, logon: true, enabled: false });
+  assert.ok(logon.includes(`<LogonTrigger><Enabled>true</Enabled><UserId>${SID}</UserId>`), "вход именно этого человека");
+  assert.ok(logon.includes("<RunLevel>LeastPrivilege</RunLevel>") && logon.includes(`--hidden ${VIA_TASK_ARG}`) && logon.includes("<Enabled>false</Enabled>"));
+  assert.throws(() => taskXml({ sid: "S-1-5-18", program: ELECTRON, appDir: APP, highest: true }), /SID/, "только пользователь");
+  assert.throws(() => taskXml({ sid: SID, program: ELECTRON, appDir: 'C:\\a"b', highest: true }), /кавычка/);
+  assert.throws(() => taskXml({ sid: SID, program: "C:\\a\nb.exe", appDir: APP, highest: true }), /управляющий/);
+  // Разбор — того же, что создано (и вывода schtasks, где кириллица искажена: путь не сверяется).
+  assert.deepEqual(parseTask(xml), highest);
+  assert.deepEqual(parseTask(logon), { highest: false, enabled: false, viaTask: true, userId: SID });
+  assert.deepEqual(parseTask(xml.replace(VIA_TASK_ARG, "")), { ...highest, viaTask: false }, "чужая задача — без нашего аргумента");
+  assert.equal(parseTask("ОШИБКА: задача не найдена"), null);
+});
+
+test("schtasks — полным путём; нет задачи — null; запуск — успех по коду выхода", () => {
+  const seen = [];
+  const run = (status, stdout = "") => (program, args, options) => { seen.push([program, args, options.windowsHide]); return { status, stdout }; };
+  const xml = taskXml({ sid: SID, program: ELECTRON, appDir: APP, highest: true });
+  assert.deepEqual(queryTask("\\Liver\\x", { run: run(0, xml) }), highest);
+  assert.equal(queryTask("\\Liver\\x", { run: run(1) }), null);
+  assert.equal(runTask("\\Liver\\x", { run: run(0) }), true);
+  assert.equal(runTask("\\Liver\\x", { run: run(1) }), false);
+  assert.ok(seen.every(([program, , hide]) => /System32\\schtasks\.exe$/i.test(program) && hide === true));
+  assert.deepEqual(seen[0][1], ["/query", "/tn", "\\Liver\\x", "/xml"]);
+  assert.deepEqual(seen[2][1], ["/run", "/tn", "\\Liver\\x"]);
+});
+
+test("команда задач: XML внутри самой команды (файла для подмены нет), COM Планировщика; с правами — одно окно UAC, «Нет» — свой код", () => {
+  const xml = taskXml({ sid: SID, program: ELECTRON, appDir: APP, highest: true, description: "Пётр’s ‘task’" });
+  const script = tasksScript({ create: [{ name: "\\Liver\\Liver-a", xml }], remove: ["\\Liver\\Liver-a-logon"] });
+  assert.match(script, /New-Object -ComObject Schedule\.Service/);
+  assert.match(script, /\$f\.RegisterTask\('Liver-a', \(Unpack '[A-Za-z0-9+/=]+'\), 6, \$null, \$null, 3\)/);
+  const packed = /Unpack '([A-Za-z0-9+/=]+)'/.exec(script.split("\n").find((l) => l.includes("RegisterTask")))[1];
+  assert.equal(gunzipSync(Buffer.from(packed, "base64")).toString("utf8"), xml, "внутри — то же определение");
+  assert.match(script, /\$f\.DeleteTask\('Liver-a-logon', 0\) \} catch \{ if \(\$_\.Exception\.HResult -ne -2147024894\) \{ throw \} \}/, "задачи уже нет — не ошибка");
+  assert.ok(!/temp|\.xml'/i.test(script), "никаких временных файлов");
+  assert.throws(() => tasksScript({ remove: ["\\Other\\x"] }), /task name/, "только папка Liver");
+  assert.throws(() => tasksScript({ remove: ["\\Liver\\a' ; calc ; '"] }), /task name/);
+  const elevated = elevatedScript(script);
+  assert.match(elevated, /Start-Process -FilePath '[^']+WindowsPowerShell\\v1\.0\\powershell\.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru/);
+  assert.ok(elevated.includes(`NativeErrorCode -eq ${DECLINED}`) && elevated.includes("$code = 1;"), "«Нет» — 1223, другой сбой запуска — 1");
+  const encoded = /'-EncodedCommand','([A-Za-z0-9+/=]+)'/.exec(elevated)[1];
+  assert.equal(Buffer.from(encoded, "base64").toString("utf16le"), script, "внутри — та же команда");
+});
+
+test("applyTasks: без прав — сначала сам, отказ — окно UAC; окружение Windows PowerShell 5.1; окна нет", async () => {
+  const xml = taskXml({ sid: SID, program: ELECTRON, appDir: APP, highest: false });
+  const runs = [];
+  const run = (codes) => async (program, args, options) => {
+    const script = Buffer.from(args.at(-1), "base64").toString("utf16le");
+    runs.push({ elevated: script.includes("-Verb RunAs"), program, env: options.env, hide: options.windowsHide });
+    return { status: codes.shift() };
+  };
+  const plan = { create: [{ name: "\\Liver\\Liver-a", xml }] };
+  assert.deepEqual(await applyTasks(plan, { run: run([0]) }), { ok: true, elevated: false, declined: false, code: 0 });
+  assert.ok(!runs[0].elevated && runs[0].hide && /powershell\.exe$/i.test(runs[0].program));
+  assert.ok(!Object.keys(runs[0].env).some((k) => k.toUpperCase() === "PSMODULEPATH"), "окружение Windows PowerShell 5.1");
+  runs.length = 0;
+  assert.deepEqual(await applyTasks(plan, { run: run([1, 0]), elevate: true }), { ok: true, elevated: true, declined: false, code: 0 });
+  assert.deepEqual(runs.map((r) => r.elevated), [false, true]);
+  assert.deepEqual(await applyTasks(plan, { run: run([1]) }), { ok: false, elevated: false, declined: false, code: 1 }, "без elevate окна UAC нет");
+  assert.deepEqual(await applyTasks(plan, { run: run([DECLINED]), needsAdmin: true }), { ok: false, elevated: true, declined: true, code: DECLINED });
+});
+
+test("метка «программа задачи поднялась»: ждать только свежую; нет — false к сроку", () => {
+  const dir = mkdtempSync(join(tmpdir(), "liver-started-"));
+  try {
+    const name = "\\Liver\\Liver-a";
+    let clock = 1000;
+    const timing = { dir, now: () => clock, sleep: (ms) => { clock += ms; } };
+    assert.equal(waitStarted(name, 1000, { ...timing, timeoutMs: 1000 }), false, "метки нет");
+    markStarted(name, { dir, now: 500 });
+    assert.equal(waitStarted(name, 1000, { ...timing, timeoutMs: 1000 }), false, "старая метка не считается");
+    markStarted(name, { dir, now: 5000 });
+    assert.equal(waitStarted(name, 4000, { ...timing, timeoutMs: 1000 }), true);
+    assert.notEqual(startedMarkFile(name, dir), startedMarkFile(`${name}-logon`, dir));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("ссылка из окна с правами — через Проводник Windows (браузер без прав)", () => {
+  assert.deepEqual(unelevatedOpenCommand("https://example.org/a", { SystemRoot: "C:\\Windows" }), ["C:\\Windows\\explorer.exe", ["https://example.org/a"]]);
+});
+
+test("решение запуска: через задачу — только когда права нужны другие, задача наша и даёт их; запуск задачей — никогда", () => {
+  assert.equal(launchDecision({ wanted: true, token: user, task: highest }), "task");
+  assert.equal(launchDecision({ wanted: true, token: user, task: highest, viaTask: true }), "stay", "задача у обычного пользователя не повышает — без круга");
+  assert.equal(launchDecision({ wanted: true, token: admin, task: highest }), "stay", "уже с правами");
+  assert.equal(launchDecision({ wanted: true, token: user, task: null }), "stay", "задачи нет — без прав, «Настройки» скажут");
+  assert.equal(launchDecision({ wanted: true, token: user, task: least }), "stay", "задача без наивысших прав — не поможет");
+  assert.equal(launchDecision({ wanted: true, token: user, task: { ...highest, enabled: false } }), "stay");
+  assert.equal(launchDecision({ wanted: true, token: user, task: { ...highest, viaTask: false } }), "stay", "чужая задача с тем же именем");
+  assert.equal(launchDecision({ wanted: true, token: { ...user, adminCapable: false }, task: highest }), "stay", "не администратор");
+  assert.equal(launchDecision({ wanted: true, token: user, task: { ...highest, userId: "S-1-5-21-9-9-9-1002" } }), "stay", "задача другого человека");
+  assert.equal(launchDecision({ wanted: true, token: null, task: highest }), "stay", "маркер не прочесть — как есть");
+  assert.equal(launchDecision({ wanted: false, token: user, task: highest }), "stay", "выключено и без прав");
+  assert.equal(launchDecision({ wanted: false, token: admin, task: least }), "task", "выключено, а процесс с правами — через задачу без них");
+  assert.equal(launchDecision({ wanted: false, token: admin, task: highest }), "stay", "задача ещё с правами — не помогла бы");
+});
+
+test("что сказать в «Настройках»: каждое состояние", () => {
+  const st = (wanted, token, task, supported = true) => elevationState({ supported, wanted, token, task });
+  assert.equal(st(true, admin, highest, false), "unsupported");
+  assert.equal(st(true, null, highest), "unknown");
+  assert.equal(st(true, admin, highest), "on");
+  assert.equal(st(true, user, highest), "restart");
+  assert.equal(st(true, user, null), "missing");
+  assert.equal(st(true, user, least), "missing");
+  assert.equal(st(true, { ...user, adminCapable: false }, null), "no_admin");
+  assert.equal(st(true, user, { ...highest, userId: "S-1-5-21-9-9-9-1002" }), "missing", "чужая задача");
+  assert.equal(st(false, user, highest), "off");
+  assert.equal(st(false, admin, least), "off_pending");
+  const keys = translator("ru");
+  for (const state of ["on", "off", "missing", "restart", "no_admin", "off_pending", "unknown"]) assert.ok(keys.has(`settings.elevation.state_${state}`), state);
+});
+
+test("выключатель: по умолчанию включён; LIVER_ELEVATION=off (песочница тестов) выключает всё", async () => {
+  await withHome(async ({ env }) => {
+    assert.equal(readRunAsAdmin(env), true);
+    assert.equal(elevationOff({}), true, "песочница тестов выключила права у самого процесса");
+    const win = fakeWindows({ tasks: { [taskNames(APP, SID).main]: highest } });
+    assert.equal(relaunchTarget({ appDir: APP, env, platform: "win32", deps: win.deps }), null, "под песочницей — никогда через задачу");
+    assert.equal(elevationFacts({ appDir: APP, env, platform: "win32", deps: win.deps }).supported, false);
+    assert.equal((await setElevation(true, { appDir: APP, program: ELECTRON, env, platform: "win32", deps: win.deps })).reason, "unsupported");
+    assert.deepEqual(win.calls, [], "задачи не тронуты");
+    await withElevationOn(() => {
+      assert.equal(elevationOff({ LIVER_ELEVATION: "OFF" }), true);
+      assert.equal(elevationOff({}), false);
+    });
+  });
+});
+
+test("запуск через задачу: обычная — задача запуска, автозапуск — задача входа; сбой — работать как есть", async () => {
+  await withElevationOn(() => withHome(async ({ env }) => {
+    const names = taskNames(APP, SID);
+    const go = (deps, extra = {}) => relaunchThroughTask({ appDir: APP, env, callerEnv: {}, platform: "win32", deps, ...extra });
+    const win = fakeWindows({ tasks: { [names.main]: highest } });
+    assert.equal(go(win.deps), true);
+    assert.deepEqual(win.calls, [["run", names.main], ["wait", names.main]], "выйти — только когда программа задачи поднялась");
+    assert.equal(go(win.deps, { hidden: true }), false, "нет задачи входа — автозапуск без окна, как есть");
+    win.tasks[names.logon] = highest;
+    assert.equal(go(win.deps, { hidden: true }), true);
+    assert.deepEqual(win.calls.at(-1), ["wait", names.logon]);
+    assert.equal(go(win.deps, { viaTask: true }), false);
+    assert.equal(go(win.deps, { platform: "linux" }), false);
+    assert.equal(go(win.deps, { callerEnv: { AGENT_CONSOLE_HOME: "D:\\other" } }), false, "подменённые пути данных задача не унесёт — как есть");
+    const lines = [];
+    const broken = fakeWindows({ tasks: { [names.main]: highest }, runOk: false });
+    assert.equal(go(broken.deps, { log: (l) => lines.push(l) }), false, "задача не запустилась — как есть");
+    const silent = fakeWindows({ tasks: { [names.main]: highest }, started: false });
+    assert.equal(go(silent.deps, { log: (l) => lines.push(l) }), false, "запущена, а программа не поднялась — как есть: окно будет");
+    const throwing = { ...broken.deps, readToken: () => { throw new Error("boom"); } };
+    assert.equal(go(throwing, { log: (l) => lines.push(l) }), false, "исключение — как есть, программа запускается");
+    assert.equal(lines.length, 3);
+  }));
+});
+
+test("включить и выключить: задачи одной командой, окно UAC — только когда без него нельзя, выключатель — после успеха", async () => {
+  await withElevationOn(() => withHome(async ({ env }) => {
+    const names = taskNames(APP, SID);
+    const opts = (deps, extra = {}) => ({ appDir: APP, program: ELECTRON, env, platform: "win32", deps, ...extra });
+    const user = fakeWindows();
+    assert.deepEqual(await setElevation(true, opts(user.deps)), { ok: true, code: 0 });
+    const [, plan, options] = user.calls[0];
+    assert.deepEqual(plan.create.map((c) => c.name), [names.main]);
+    assert.deepEqual(plan.remove, [names.logon], "автозапуска не было — задачи входа нет");
+    assert.ok(plan.create[0].xml.includes("<RunLevel>HighestAvailable</RunLevel>"));
+    assert.deepEqual(options, { elevate: true, needsAdmin: true }, "наивысшие права без повышенного процесса — сразу окно UAC");
+    assert.equal(readRunAsAdmin(env), true);
+
+    const done = fakeWindows({ tasks: { [names.main]: highest } });
+    assert.deepEqual(await setElevation(true, opts(done.deps)), { ok: true, code: 0 });
+    assert.deepEqual(done.calls, [], "задачи уже такие — окна UAC нет");
+
+    const adminWin = fakeWindows({ token: admin, tasks: { [names.logon]: highest } });
+    assert.deepEqual(await setElevation(false, opts(adminWin.deps)), { ok: true, code: 0 });
+    assert.deepEqual(adminWin.calls[0][1].create.map((c) => c.name), [names.main, names.logon], "автозапуск сохранён");
+    assert.ok(adminWin.calls[0][1].create.every((c) => c.xml.includes("<RunLevel>LeastPrivilege</RunLevel>")));
+    assert.deepEqual(adminWin.calls[0][2], { elevate: true, needsAdmin: false });
+    assert.equal(readRunAsAdmin(env), false);
+    const bare = fakeWindows();
+    assert.deepEqual(await setElevation(false, opts(bare.deps)), { ok: true, code: 0 });
+    assert.deepEqual(bare.calls, [], "выключить, когда задач нет, — только выключатель, задачи не создаются");
+
+    const declined = fakeWindows({ apply: { ok: false, declined: true, code: 1223 } });
+    assert.deepEqual(await setElevation(true, opts(declined.deps)), { ok: false, declined: true, code: 1223, reason: "declined" });
+    assert.equal(readRunAsAdmin(env), false, "«Нет» в окне Windows — выключатель не тронут");
+    const plain = fakeWindows({ token: { ...user, adminCapable: false } });
+    assert.equal((await setElevation(true, opts(plain.deps))).reason, "no_admin");
+    assert.deepEqual(plain.calls, [], "не администратор — задачи не трогаются");
+    assert.equal((await setElevation(true, opts({ ...plain.deps, readToken: () => null }))).reason, "unknown");
+
+    const auto = fakeWindows();
+    assert.deepEqual(await setAutostartTask(true, opts(auto.deps)), { ok: true, code: 0 });
+    const autoDone = fakeWindows({ tasks: { [names.main]: least, [names.logon]: least } });
+    await setAutostartTask(true, opts(autoDone.deps));
+    assert.deepEqual(autoDone.calls, [], "автозапуск уже такой — ничего");
+    assert.deepEqual(auto.calls[0][1].create.map((c) => c.name), [names.main, names.logon]);
+    assert.ok(auto.calls[0][1].create[1].xml.includes("<LogonTrigger>"));
+    assert.ok(auto.calls[0][1].create[1].xml.includes("<RunLevel>LeastPrivilege</RunLevel>"), "выключатель выключен — автозапуск без прав и без окна UAC");
+    assert.deepEqual(auto.calls[0][2], { elevate: true, needsAdmin: false });
+
+    const legacy = fakeWindows({ legacy: "C:\\Startup\\Агенты (фон).lnk" });
+    await setElevation(true, opts(legacy.deps));
+    assert.deepEqual(legacy.calls[0][1].create.map((c) => c.name), [names.main, names.logon], "прежний ярлык автозагрузки — автозапуск задачей входа");
+    assert.deepEqual(legacy.calls[1], ["remove-file", "C:\\Startup\\Агенты (фон).lnk"], "ярлык убран: он поднял бы панель без прав");
+    const legacyNo = fakeWindows({ legacy: "C:\\x.lnk", apply: { ok: false, declined: true, code: 1223 } });
+    await setElevation(true, opts(legacyNo.deps));
+    assert.ok(!legacyNo.calls.some((c) => c[0] === "remove-file"), "задачи не встали — ярлык остаётся");
+
+    const none = fakeWindows();
+    assert.deepEqual(await removeTasks({ appDir: APP, env, platform: "win32", deps: none.deps }), { ok: true });
+    assert.deepEqual(none.calls, [], "задач нет — окна UAC нет");
+    const some = fakeWindows({ tasks: { [names.main]: highest } });
+    await removeTasks({ appDir: APP, env, platform: "win32", deps: some.deps });
+    assert.deepEqual(some.calls[0][1], { create: [], remove: [names.main, names.logon] });
+  }));
+});
+
+test("прежний ярлык автозапуска — в «Автозагрузке» профиля", () => {
+  assert.equal(legacyAutostartLink({ APPDATA: "C:\\Users\\x\\AppData\\Roaming" }), join("C:\\Users\\x\\AppData\\Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk"));
+});
+
+test("план задач: описания на языке панели", () => {
+  const names = taskNames(APP, SID);
+  const plan = tasksPlan({ names, sid: SID, program: ELECTRON, appDir: APP, highest: true, autostart: true, describe: (kind) => `Описание ${kind}` });
+  assert.ok(plan.create[0].xml.includes("Описание main") && plan.create[1].xml.includes("Описание logon"));
+});
+
+test("«Настройки»: включить — под кодом 2FA и с перезапуском; уже так — ничего; задача в порядке — только перезапуск", async () => {
+  const tr = translator("en");
+  let facts = { supported: true, wanted: true, token: user, task: null, logon: null };
+  const sets = [];
+  let restarts = 0;
+  let codeAsked = 0;
+  const routes = createElevation({ env: {}, tr, platform: "win32" }, {
+    elevateIfEnrolled: () => { codeAsked++; },
+    restartOnce: async () => { restarts++; },
+    elevation: { facts: () => facts, set: async (on) => { sets.push(on); return { ok: true }; } },
+  }).routes;
+  const call = (method, body) => routes.find(([m]) => m === method)[2](body, [], {});
+  assert.deepEqual(await call("GET"), { supported: true, state: "missing", wanted: true, autostart: false });
+  assert.equal((await call("PUT", { on: true })).restarting, true);
+  assert.deepEqual([sets, restarts, codeAsked], [[true], 1, 1]);
+  facts = { ...facts, task: highest };
+  await call("PUT", { on: true });
+  assert.deepEqual([sets, restarts], [[true], 2], "задача даёт права — окна UAC не нужно, только перезапуск");
+  facts = { ...facts, token: admin };
+  assert.equal((await call("PUT", { on: true })).restarting, false, "уже включено");
+  await call("PUT", { on: false });
+  assert.deepEqual([sets, restarts, codeAsked], [[true, false], 3, 2], "выключить — без кода");
+  const failing = createElevation({ env: {}, tr, platform: "win32" }, { elevateIfEnrolled: () => {}, restartOnce: async () => {},
+    elevation: { facts: () => ({ ...facts, wanted: false, token: user }), set: async () => ({ ok: false, declined: true, reason: "declined" }) } }).routes;
+  await assert.rejects(failing.find(([m]) => m === "PUT")[2]({ on: true }, [], {}), (error) => error.status === 409 && error.message === tr("server.elevation.declined"));
+  const off = createElevation({ env: {}, tr, platform: "linux" }, { elevateIfEnrolled: () => {}, restartOnce: async () => {}, elevation: { facts: () => ({ supported: false }), set: async () => ({ ok: true }) } }).routes;
+  assert.equal((await off.find(([m]) => m === "GET")[2]()).supported, false);
+});
+
+test("командная строка: on, off, status, autostart, remove; не Windows — код 3; неверная команда — 2", async () => {
+  const done = [];
+  const facts = { supported: true, wanted: true, token: user, task: null, logon: null };
+  const ops = {
+    elevationFacts: () => facts,
+    setElevation: async (on, options) => { done.push(["set", on, options.program]); return { ok: true }; },
+    setAutostartTask: async (on) => { done.push(["autostart", on]); return on ? { ok: true } : { ok: false, reason: "declined" }; },
+    removeTasks: async () => { done.push(["remove"]); return { ok: true }; },
+  };
+  const out = [];
+  const run = (argv, extra = {}) => runElevationCommand(argv, { appDir: APP, platform: "win32", t: translator("en"), log: (l) => out.push(l), fail: (l) => out.push(`! ${l}`), ops, ...extra });
+  assert.equal(await run(["on"]), 0);
+  assert.ok(out.some((l) => l === translator("en")("install.elevation.asking")), "перед окном UAC — объяснение");
+  assert.equal(await run(["off"]), 0);
+  assert.equal(await run(["status"]), 0);
+  assert.equal(await run(["autostart", "on"]), 0);
+  assert.equal(await run(["autostart", "off"]), 1, "отказ — код 1 и причина");
+  assert.equal(await run(["remove"]), 0);
+  assert.equal(await run(["nonsense"]), 2);
+  assert.equal(await run(["on"], { ops: { ...ops, elevationFacts: () => ({ supported: false }) } }), 3);
+  assert.deepEqual(done.map((d) => d.slice(0, 2)), [["set", true], ["set", false], ["autostart", true], ["autostart", false], ["remove"]]);
+  assert.match(done[0][2], /electron\.exe$/);
+});
+
+// Настоящая задача — только на Windows и только по просьбе: LIVER_REAL_ELEVATION_TESTS=1. Своё
+// уникальное имя, выключенная (не сработает), без наивысших прав, если процесс не повышен
+// (окна UAC нет никогда: elevate выключен), удаляется в конце.
+const REAL = process.env.LIVER_REAL_ELEVATION_TESTS === "1" && elevationSupported();
+test("настоящий Планировщик заданий: создать, прочитать, удалить задачу с уникальным именем", { skip: !REAL && "только с LIVER_REAL_ELEVATION_TESTS=1 на Windows" }, async () => {
+  const token = readToken();
+  assert.ok(token, "маркер процесса прочитан");
+  const name = `${TASK_FOLDER}LiverTest-${process.pid}-${Date.now()}`;
+  const highestRun = token.elevated;
+  try {
+    for (const logon of [false, true]) {
+      const xml = taskXml({ sid: token.sid, program: ELECTRON, appDir: APP, highest: highestRun, logon, enabled: false, description: "Liver test (deleted by the test)" });
+      const made = await applyTasks({ create: [{ name, xml }] }, { elevate: false });
+      assert.equal(made.ok, true, `задача создана (код ${made.code})`);
+      assert.deepEqual(queryTask(name), { highest: highestRun, enabled: false, viaTask: true, userId: token.sid });
+    }
+  } finally {
+    const removed = await applyTasks({ remove: [name] }, { elevate: false });
+    assert.equal(removed.ok, true, "задача удалена");
+  }
+  assert.equal(queryTask(name), null);
+});

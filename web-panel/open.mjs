@@ -23,11 +23,12 @@ import { fileURLToPath } from "node:url";
 
 import { ensureSupervisor } from "../console-core/index.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
-import { electronBinary } from "../install/install-desktop.mjs";
+import { closeDesktopApp, electronBinary } from "../install/install-desktop.mjs";
 import { desktopAppEnv, nodeChildEnv, openUrlCommand } from "../console-core/platform/programs.mjs";
 import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
 import { readPanelSettings } from "./settings.mjs";
 import { activeStopMark, clearStopMark } from "../console-core/panel-stop-mark.mjs";
+import { relaunchThroughTask } from "../console-core/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
 
@@ -58,6 +59,12 @@ export function openInBrowser(url, { platform = process.platform, spawnImpl = sp
   const child = spawnImpl(program, args, { detached: true, stdio: "ignore", windowsHide: true, env: desktopAppEnv(process.env) });
   child.once("error", () => onFail(url));
   child.unref();
+}
+
+/** Отвечает ли на порту панели наша панель (подписью), не поднимая её. */
+export async function panelRunning({ env = process.env, fetchImpl = fetch } = {}) {
+  const settings = readPanelSettings(env);
+  return (await probe(`http://127.0.0.1:${settings.port}`, settings.secret, fetchImpl)) === "ours";
 }
 
 export async function openPanel({
@@ -115,6 +122,10 @@ export function launchTarget({ argv = process.argv, appInstalled = desktopAppIns
 
 export const DESKTOP_DIR = join(here, "..", "desktop");
 export const desktopAppInstalled = (platform = process.platform) => existsSync(electronBinary(DESKTOP_DIR, platform));
+/** electron.exe программы Liver этой папки (задачи Планировщика заданий, console-core/elevation.mjs). */
+export const desktopProgram = (platform = process.platform) => electronBinary(DESKTOP_DIR, platform);
+/** Закрыть программу Liver этой папки (перезапуск через задачу, web-panel/restart.mjs). */
+export const closeDesktopWindow = () => closeDesktopApp({ appDir: DESKTOP_DIR });
 
 /**
  * Окно программы Liver: она сама возьмёт ссылку входа (open.mjs --print-url). Уже открыта —
@@ -141,6 +152,13 @@ if (isMain(import.meta.url)) {
       await openPanel({ supervise, openUrl: (url) => process.stdout.write(`${url}\n`) });
     } else {
       const target = launchTarget();
+      // Windows, права администратора (console-core/elevation.mjs): сервер и службу поднимет
+      // программа, запущенная задачей с наивысшими правами, — иначе они встали бы без прав.
+      // Автозапуск (--no-browser) — задачей входа: программа только значком.
+      if ((target === "app" || target === "none") && supervise && relaunchThroughTask({ appDir: DESKTOP_DIR, hidden: target === "none", log: (line) => console.error(line) })) {
+        console.log(tr("open.started_app"));
+        process.exit(0);
+      }
       await openPanel({ supervise, openBrowser: target === "browser" });
       if (target === "app") openDesktopApp();
       if (target === "missing") throw new Error(tr("open.app_missing"));

@@ -87,7 +87,10 @@ The files are not signed yet, so the system warns that the developer is unknown:
 
 By default Liver goes to the programs folder (`Program Files`, `/Applications` or `/opt`): the
 system asks for administrator permission once, after that Liver works and updates itself without
-it. On Windows you can choose another folder. The layout is always the same:
+it. On Windows you can choose another folder. On Windows Liver and its agents run with
+administrator rights so that agents can control Task Manager (Windows asks for permission for
+this once too; turn it off in Settings, risk — [docs/БЕЗОПАСНОСТЬ.md](docs/БЕЗОПАСНОСТЬ.md)).
+The layout is always the same:
 
 ```
 Liver/

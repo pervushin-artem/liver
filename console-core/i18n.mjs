@@ -119,6 +119,17 @@ export function writeConsolesMode(env, mode) {
   return mode;
 }
 
+// Права администратора для панели на Windows (тот же settings.json, поле runAsAdmin;
+// console-core/elevation.mjs). Нет поля — включено: решение владельца, выключает он сам.
+export function readRunAsAdmin(env = process.env) {
+  return readSettings(env).runAsAdmin !== false;
+}
+
+export function writeRunAsAdmin(env, on) {
+  writeFileAtomic(settingsPath(env), `${JSON.stringify({ ...readSettings(env), runAsAdmin: on === true }, null, 2)}\n`);
+  return on === true;
+}
+
 /** Переводчик языка панели; пока язык не выбран — английский. */
 export function panelTranslator(env = process.env) {
   return translator(readLanguage(env) ?? FALLBACK);

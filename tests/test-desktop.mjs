@@ -123,7 +123,9 @@ test("наружу — только https, http не на этот компью�
   assert.equal(navigationAction(`${origin}${RELOGIN_PATH}`, origin), "relogin");
   assert.equal(navigationAction(`${origin}${QUIT_PATH}`, origin), "quit");
   const main = source("desktop/main.mjs");
-  assert.match(main, /setWindowOpenHandler\(\(\{ url \}\) => \{\s*const target = externalUrl\(url\);\s*if \(target\) shell\.openExternal\(target\);\s*return \{ action: "deny" \};/);
+  assert.match(main, /setWindowOpenHandler\(\(\{ url \}\) => \{\s*const target = externalUrl\(url\);\s*if \(target\) openOutside\(target\);\s*return \{ action: "deny" \};/);
+  // Окно с правами администратора (Windows) открывает ссылку через Проводник: браузер — без прав.
+  assert.match(main, /function openOutside\(target\) \{\s*if \(!target\) return;\s*if \(!elevatedWindow\) \{ shell\.openExternal\(target\); return; \}\s*const \[program, args\] = unelevatedOpenCommand\(target\);/);
   assert.doesNotMatch(main, /openExternal\(url\)/, "в браузер уходит только проверенный адрес");
   // Подключение ChatGPT в программе — без пустого окна about:blank в браузере.
   assert.match(source("web-panel/public/app-state.js"), /const tab = IN_LIVER_APP \? null : window\.open\("about:blank", "_blank"\);/);
@@ -152,7 +154,11 @@ test("сессия умерла — программа входит заново
   assert.equal(isReloginRequest(`https://evil.example${RELOGIN_PATH}`, origin), false);
   assert.equal(isReloginRequest(`http://127.0.0.1:9999${RELOGIN_PATH}`, origin), false, "другой порт — не панель");
   const main = source("desktop/main.mjs");
-  assert.match(main, /app\.on\("second-instance", \(\) => \{ show\(\); load\(\); \}\)/, "ярлык «Liver» при открытой программе — свежий вход");
+  assert.match(main, /app\.on\("second-instance", \(_event, argv\) => \{ if \(!argv\.includes\("--hidden"\)\) show\(\); load\(\); \}\)/, "ярлык «Liver» при открытой программе — свежий вход; копия автозапуска окно не показывает");
+  // Права администратора на Windows (console-core/elevation.mjs): через задачу — до замка «одна
+  // копия» (иначе копия с правами стала бы второй), проверочная копия задачи не трогает.
+  assert.match(main, /const viaTask = process\.argv\.includes\(VIA_TASK_ARG\);\r?\nif \(viaTask && !testReport\) noteStartedByTask\(\{ appDir: here, hidden \}\);\r?\nconst relaunched = !testReport && relaunchThroughTask\(\{ appDir: here, viaTask, hidden, log: [^\n]+\);\r?\nconst primary = !relaunched && app\.requestSingleInstanceLock\(\);\r?\nif \(!primary\) app\.quit\(\);/);
+  assert.ok(main.indexOf("const testReport") < main.indexOf("const relaunched"));
   assert.match(main, /else if \(action === "relogin"\) relogin\(\);/);
   const app = appCode();
   assert.ok(app.includes(`location.assign("${RELOGIN_PATH}")`), "страница просит войти заново тем же адресом");

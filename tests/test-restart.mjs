@@ -271,3 +271,60 @@ test("прежний сервер не вышел (отказался от пе�
     } finally { server.stop(); await server.gone; }
   });
 });
+
+// Права администратора на Windows (console-core/elevation.mjs): нужны другие права — шаги делает задача.
+function viaTaskDeps({ readyFile, taskStarts = true, serverUp = true, target = "\\Liver\\Liver-x", left = [] }) {
+  const { calls, deps } = fakeDeps({ readyFile });
+  Object.assign(deps, {
+    relaunchTarget: () => { calls.push(["relaunchTarget"]); return target; },
+    closeDesktopApp: async () => { calls.push(["closeDesktopApp"]); return { closed: [1], left }; },
+    runTask: (name) => { calls.push(["runTask", name]); return taskStarts; },
+    panelRunning: async () => serverUp,
+    viaTaskArg: "--liver-via-task",
+    openDesktopApp: (options) => calls.push(["openDesktopApp", options.args]),
+  });
+  return { calls, deps };
+}
+
+test("права меняются: окно закрыто, служба остановлена, задача запущена, сервер поднимает её программа", async () => {
+  await withHome(async ({ env, root }) => {
+    const { calls, deps } = viaTaskDeps({ readyFile: join(root, "r.json") });
+    const lines = [];
+    assert.equal(await runRestart({ env, argv: ["node", "restart.mjs"], deps, log: (step, text) => lines.push(`${step} ${text}`), serverWaitMs: 2000 }), true);
+    assert.deepEqual(calls.map((c) => c[0] === "command" ? `command:${c[1]}` : c[0]), ["relaunchTarget", "closeDesktopApp", "command:quit", "runTask"]);
+    assert.equal(calls.find((c) => c[0] === "runTask")[1], "\\Liver\\Liver-x");
+    assert.ok(lines.some((l) => l.startsWith("server up (task)")), lines.join(" | "));
+  });
+});
+
+test("задача не запустилась или сервер не встал — как обычно, без задачи, окно с меткой «не уходить в задачу»", async () => {
+  for (const variant of [{ taskStarts: false }, { serverUp: false }]) {
+    await withHome(async ({ env, root }) => {
+      const { calls, deps } = viaTaskDeps({ readyFile: join(root, "r.json"), ...variant });
+      assert.equal(await runRestart({ env, argv: ["node", "restart.mjs"], deps, log: () => {}, serverWaitMs: 600 }), true);
+      assert.deepEqual(calls.map((c) => c[0] === "command" ? `command:${c[1]}` : c[0]), ["relaunchTarget", "closeDesktopApp", "command:quit", "runTask", "openPanel", "ensureSupervisor", "openDesktopApp"]);
+      assert.deepEqual(calls.at(-1)[1], ["--liver-via-task"]);
+    });
+  }
+});
+
+test("окно не закрылось — без задачи: перезапуск как обычно, окно без метки (права — со следующего запуска)", async () => {
+  await withHome(async ({ env, root }) => {
+    const { calls, deps } = viaTaskDeps({ readyFile: join(root, "r.json"), left: [42] });
+    assert.equal(await runRestart({ env, argv: ["node", "restart.mjs"], deps, log: () => {} }), true);
+    assert.ok(!calls.some((c) => c[0] === "runTask"), "задача не запущена");
+    assert.deepEqual(calls.at(-1), ["openDesktopApp", []]);
+  });
+});
+
+test("права не меняются или --no-browser — задача не трогается, окно открывается как обычно", async () => {
+  await withHome(async ({ env, root }) => {
+    const same = viaTaskDeps({ readyFile: join(root, "a.json"), target: null });
+    assert.equal(await runRestart({ env, argv: ["node", "restart.mjs"], deps: same.deps, log: () => {} }), true);
+    assert.deepEqual(same.calls.map((c) => c[0] === "command" ? `command:${c[1]}` : c[0]), ["relaunchTarget", "openPanel", "command:quit", "ensureSupervisor", "openDesktopApp"]);
+    assert.deepEqual(same.calls.at(-1)[1], []);
+    const quiet = viaTaskDeps({ readyFile: join(root, "b.json") });
+    assert.equal(await runRestart({ env, argv: ["node", "restart.mjs", "--no-browser"], deps: quiet.deps, log: () => {} }), true);
+    assert.ok(!quiet.calls.some((c) => ["relaunchTarget", "runTask", "closeDesktopApp"].includes(c[0])));
+  });
+});

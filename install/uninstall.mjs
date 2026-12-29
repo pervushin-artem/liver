@@ -1,5 +1,5 @@
 // Перед удалением Liver (его зовут удаление в Windows и пакет Linux): закрыть программу,
-// остановить агентов, службу и панель, убрать значки и автозапуск. Папку программы удаляет
+// остановить агентов, службу и панель, убрать значки, автозапуск и задачи Планировщика заданий. Папку программы удаляет
 // сам установщик, данные (Liver/data) остаются: поставил снова — всё на месте.
 //
 //   node install/uninstall.mjs
@@ -12,6 +12,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { consoleHome, secretaryRoot } from "../console-core/paths.mjs";
+import { removeTasks } from "../console-core/elevation.mjs";
+import { legacyAutostartLink } from "../console-core/platform/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { closeDesktopApp, desktopFolder, electronBinary, launcherPlan } from "./install-desktop.mjs";
 import { restoreDecisions, stopEverything } from "./move-to-liver.mjs";
@@ -44,8 +46,11 @@ async function main() {
   await stopEverything(process.env, log, saved);
   restoreDecisions({ panel: consoleHome(), secretary: secretaryRoot() }, saved.decisions, saved.stoppedSecretaries);
   if (process.platform === "win32") {
-    const startup = join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk");
-    rmSync(startup, { force: true });
+    rmSync(legacyAutostartLink(), { force: true });
+    // Задачи Планировщика заданий (права администратора, автозапуск). Созданные с правами
+    // администратора Windows может дать убрать только через окно UAC; не убрались —
+    // удаление идёт дальше: задача без программы ничего не запускает.
+    try { if (!(await removeTasks({ appDir: join(REPO, "desktop") })).ok) log("! Task Scheduler: Liver tasks are left"); } catch (error) { log(`! Task Scheduler: ${error.message}`); }
   } else {
     try { execFileSync(process.execPath, [join(REPO, "install", "autostart.mjs"), "off"], { windowsHide: true, stdio: "ignore" }); } catch { /* не было */ }
   }

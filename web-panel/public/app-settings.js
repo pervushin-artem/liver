@@ -235,6 +235,10 @@ async function viewSettings() {
       h("p", { class: "muted" }, t(inLiver ? "terminal.mode_liver_title" : "terminal.mode_terminal_title"))));
   }
 
+  // Права администратора — только на Windows (app-elevation.js; на других системах карточки нет).
+  const elevation = await elevationCard();
+  if (elevation) cards.push(elevation);
+
   // Обновления: версия, «Проверить сейчас», автообновление исправлений (по умолчанию выключено).
   {
     const autoOn = update?.auto === true;

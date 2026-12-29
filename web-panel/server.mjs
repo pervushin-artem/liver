@@ -65,6 +65,7 @@ import { createLifecycle } from "./server-lifecycle.mjs";
 import { createDisk, defaultProjectsMove } from "./server-disk.mjs";
 import { createTerminalRoutes, defaultTerminals } from "./server-terminals.mjs";
 import { createMemory } from "./server-memory.mjs";
+import { createElevation } from "./server-elevation.mjs";
 
 // Тестам и другим модулям — прежние имена отсюда.
 export { handlerFailure } from "./server-errors.mjs";
@@ -99,7 +100,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   startProjectsMove = defaultProjectsMove(env),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid),
-  openToken = openCodexTokenAsync, logError = null, memory = {} } = {}) {
+  openToken = openCodexTokenAsync, logError = null, elevation = undefined, memory = {} } = {}) {
   if (!secret) throw new Error("panel secret is required");
   // Страница и все словари — той же версии, что и этот сервер (build-stamp.mjs).
   const assets = readAssets(publicDir);
@@ -129,6 +130,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ...deepseek.routes,
     ...update.routes,
     ...createTerminalRoutes(ctx, { terminals, requireInstructing }).routes,
+    ...createElevation(ctx, { elevateIfEnrolled, restartOnce: update.restartOnce, elevation }).routes,
     ...views.routes,
     ...createAgentViews(ctx, { fleet: views.fleet, ownerUserIdOf: guard.ownerUserIdOf }).routes,
     ...createMemory(ctx, memory).routes,

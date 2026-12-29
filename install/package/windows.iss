@@ -1,8 +1,11 @@
 ﻿; Установочный файл Windows (Inno Setup 6). Собирает tools/build-package.mjs:
 ;   iscc /DVersion=1.3001.0 /DDisplayVersion=1.3001 /DPayload=<папка с app> /DOutput=<куда> install\package\windows.iss
 ; Version — номер для системы (три части), DisplayVersion — как его видит человек («Liver 1.3001»).
-; Работает без прав администратора: их один раз просит только создание папки в Program Files
-; (prepare-folder.ps1), чтобы Liver потом обновлял себя сам.
+; Работает без прав администратора: их один раз просит создание папки в Program Files
+; (prepare-folder.ps1), чтобы Liver потом обновлял себя сам. Второй раз — задача Планировщика
+; заданий, которой Liver на Windows запускается с правами администратора (install\elevation.mjs
+; on; решение владельца 29.12.2026: агенты управляют «Диспетчером задач» и окнами
+; администратора). Галочка снята — Liver работает без этих прав, включаются они в «Настройках».
 
 #ifndef DisplayVersion
   #define DisplayVersion Version
@@ -61,8 +64,15 @@ en.FinishLater=Liver is installed, but the latest fixes did not install. Liver w
 ru.FinishLater=Liver установлен, но последние исправления не встали. Liver поставит их сам при запуске.%n%n%1
 en.Stopping=Liver could not be stopped, so nothing was removed. Open Liver, stop all agents and try again.%n%n%1
 ru.Stopping=Liver не удалось остановить, поэтому ничего не удалено. Откройте Liver, остановите всех агентов и повторите.%n%n%1
+en.Admin=Run Liver with administrator rights: agents can control Task Manager and programs started as administrator, and they can also change anything on this computer. Windows asks for permission once.
+ru.Admin=Запускать Liver с правами администратора: агенты смогут управлять «Диспетчером задач» и программами, запущенными от имени администратора, но и менять на этом компьютере что угодно. Windows спросит разрешение один раз.
+en.AdminFailed=Liver is installed, but administrator rights were not turned on. You can turn them on later in Liver: Settings → Administrator rights.
+ru.AdminFailed=Liver установлен, но права администратора не включены. Включить их можно потом в Liver: «Настройки» → «Права администратора».
 en.DataKept=Your agents, chats and settings are kept in %1. Delete this folder yourself if you no longer need them.
 ru.DataKept=Ваши агенты, переписка и настройки остались в папке %1. Если они больше не нужны, удалите её сами.
+
+[Tasks]
+Name: "admin"; Description: "{cm:Admin}"
 
 [Files]
 Source: "{#SourcePath}\prepare-folder.ps1"; Flags: dontcopy
@@ -106,12 +116,17 @@ begin
   if Length(Result) > 600 then Result := Copy(Result, Length(Result) - 599, 600);
 end;
 
-{ Node пишет в журнал через cmd: у Exec вывода нет. }
-function RunNode(const App, Script, Log: String): Boolean;
+{ Node пишет в журнал через cmd: у Exec вывода нет. Args — постоянные слова, без кавычек. }
+function RunNodeArgs(const App, Script, Args, Log: String): Boolean;
 var
   Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{cmd}'), '/d /s /c ""' + App + '\runtime\node\node.exe" "' + App + '\install\' + Script + '" > "' + Log + '" 2>&1"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Result := Exec(ExpandConstant('{cmd}'), '/d /s /c ""' + App + '\runtime\node\node.exe" "' + App + '\install\' + Script + '" ' + Args + ' > "' + Log + '" 2>&1"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function RunNode(const App, Script, Log: String): Boolean;
+begin
+  Result := RunNodeArgs(App, Script, '', Log);
 end;
 
 function NextButtonClick(Page: Integer): Boolean;
@@ -170,6 +185,14 @@ begin
   Log := ExpandConstant('{tmp}\liver-update.log');
   if not RunNode(ExpandConstant('{app}\app'), 'finish-install.mjs', Log) then
     SuppressibleMsgBox(FmtMessage(CustomMessage('FinishLater'), [LastLines(Log)]), mbInformation, MB_OK, IDOK);
+  { Права администратора: окно UAC — только при галочке и не в тихой установке (там включат
+    в «Настройках»). Отказ в окне Windows — не сбой установки. }
+  if WizardIsTaskSelected('admin') and not WizardSilent then begin
+    if not RunNodeArgs(ExpandConstant('{app}\app'), 'elevation.mjs', 'on', ExpandConstant('{tmp}\liver-admin.log')) then
+      SuppressibleMsgBox(CustomMessage('AdminFailed'), mbInformation, MB_OK, IDOK);
+  end
+  else if not WizardIsTaskSelected('admin') then
+    RunNodeArgs(ExpandConstant('{app}\app'), 'elevation.mjs', 'off', ExpandConstant('{tmp}\liver-admin.log'));
 end;
 
 function GetCustomSetupExitCode: Integer;

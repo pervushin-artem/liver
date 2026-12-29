@@ -3,8 +3,11 @@
 # сама. Прежний ярлык «Запустить агентов» (открывал браузер) установщик убирает.
 # Консольная таблица осталась запасным входом для отладки: install\Консольная панель (отладка).cmd.
 #
-# -Autostart — вдобавок ярлык в автозагрузке: при входе в Windows поднимаются
-# сервер панели и супервизор, окно не открывается. -NoAutostart убирает его.
+# -Autostart — вдобавок автозапуск при входе в Windows: задача Планировщика заданий «вход в
+# систему» (install\elevation.mjs autostart on; с правами администратора, если они включены, —
+# тогда Windows один раз спросит разрешение). Программа Liver открывается только значком в
+# трее и поднимает сервер панели и супервизор. Задача не встала — прежний ярлык в
+# автозагрузке (без прав администратора). -NoAutostart убирает и то, и другое.
 param([switch]$Autostart, [switch]$NoAutostart)
 #
 # Ярлык (.lnk), а не .cmd: путь к репозиторию содержит кириллицу, а cmd.exe
@@ -54,13 +57,23 @@ if (Test-Path -LiteralPath $shortcut) {
 }
 
 $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Агенты (фон).lnk'
+$elevationCli = Join-Path $PSScriptRoot 'elevation.mjs'
 if ($Autostart) {
-    New-PanelShortcut $startupLink ' -NoBrowser'
-    Write-Host (Get-PanelText 'ps.install.autostart_on' @{ path = $startupLink }) -ForegroundColor Green
+    & node $elevationCli autostart on
+    if ($LASTEXITCODE -eq 0) {
+        if (Test-Path -LiteralPath $startupLink) { Remove-Item -LiteralPath $startupLink -Force }
+    }
+    else {
+        New-PanelShortcut $startupLink ' -NoBrowser'
+        Write-Host (Get-PanelText 'ps.install.autostart_on' @{ path = $startupLink }) -ForegroundColor Green
+    }
 }
-elseif ($NoAutostart -and (Test-Path -LiteralPath $startupLink)) {
-    Remove-Item -LiteralPath $startupLink -Force
-    Write-Host (Get-PanelText 'ps.install.autostart_off' @{ path = $startupLink }) -ForegroundColor Yellow
+elseif ($NoAutostart) {
+    & node $elevationCli autostart off
+    if (Test-Path -LiteralPath $startupLink) {
+        Remove-Item -LiteralPath $startupLink -Force
+        Write-Host (Get-PanelText 'ps.install.autostart_off' @{ path = $startupLink }) -ForegroundColor Yellow
+    }
 }
 
 # Старая запускалка указывала внутрь %USERPROFILE%\.claude\channels, откуда код

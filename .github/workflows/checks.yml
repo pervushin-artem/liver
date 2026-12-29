@@ -198,9 +198,12 @@ jobs:
         run: node console-host/runtime.mjs install
       # Предел на тест (10 мин): зависший не съедает всё задание. Песочница
       # (tests/helpers/sandbox.mjs) — до загрузки каждого теста: каталоги панели — временные,
-      # созданный тестом настоящий каталог данных — красный тест.
+      # созданный тестом настоящий каталог данных — красный тест. LIVER_REAL_ELEVATION_TESTS —
+      # настоящая задача Планировщика заданий (tests/test-elevation.mjs): машина GitHub одноразовая.
       - name: Node tests
         shell: pwsh
+        env:
+          LIVER_REAL_ELEVATION_TESTS: "1"
         run: node --import ./tests/helpers/sandbox.mjs --test --test-timeout=600000 tests/*.mjs
       # Каждый набор — отдельным заданием с пределом 10 минут и закрытым stdin ($null |):
       # зависший (ждёт Enter, висит на процессе) не съедает всё задание. stderr набора
