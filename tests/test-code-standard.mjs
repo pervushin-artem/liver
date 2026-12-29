@@ -588,7 +588,7 @@ const LIVENESS_COPIES = [
   { file: "codex-bridge/telegram-receipt-store.mjs", why: "processIsAlive — см. HELPER_COPIES" },
   { file: "codex-bridge/voice-transcriber.mjs", why: "замок расшифровки: модуль грузится и без console-core (мост копирует к себе старый лаунчер), ядро — только импортом по месту с запасной копией" },
   { file: "console-core/model-server/engine.mjs", why: "reapEngine: проба и сверка командной строки в одном try — вышел, значит снимать нечего" },
-  { file: "console-core/service/service.mjs", why: "realProcesses.exists: EPERM здесь — «не наш» (номер выдан заново процессу другого пользователя), а не «жив»" },
+  { file: "console-core/service/real.mjs", why: "realProcesses.exists: EPERM здесь — «не наш» (номер выдан заново процессу другого пользователя), а не «жив»" },
 ];
 const HELPER_NAMES = ["readJson", "pidAlive", "processAlive", "processIsAlive"];
 export function helperDeclarations(text) {
@@ -679,11 +679,11 @@ const SILENT_CATCHES = new Map(Object.entries({
   "install/start-panel.ps1": 1,
   "panel/agent-config.ps1": 1,
   "panel/agent-instance.ps1": 4,
-  "panel/agent-quit.ps1": 4,
+  "panel/agent-quit.ps1": 5,
   "panel/agent-schedule.ps1": 4,
   "panel/agent-status.ps1": 2,
   "panel/i18n.ps1": 1,
-  "panel/launch-all.ps1": 9,
+  "panel/launch-all.ps1": 8,
   "secretary-bridge/bridge.mjs": 1,
   "web-panel/open.mjs": 1,
   "web-panel/public/app-agent.js": 2,
@@ -773,9 +773,9 @@ const OVERSIZE = new Map(Object.entries({
   "console-core/guard.mjs": 1240,
   "console-core/hardware.mjs": 945,
   "console-core/model-install.mjs": 1027,
-  "console-core/service/service.mjs": 980,
+  "console-core/service/service.mjs": 931,
   "panel/agent-config.ps1": 992,
-  "panel/launch-all.ps1": 3183,
+  "panel/launch-all.ps1": 3121,
   "secretary-bridge/bridge.mjs": 1080,
   "web-panel/public/dash.js": 927,
 }));

@@ -1,0 +1,160 @@
+// Процессы агента и их уборка (console-core/agent-reap.mjs, platform/agent-processes.mjs,
+// panel/agent-job.ps1): выбор — на данных, остановка — с подменёнными действиями, в конце —
+// настоящие короткие процессы: ребёнок и внук, ушедший от родителя (двойной fork на Linux и
+// macOS, отцепленный процесс в задании на Windows). Чужие процессы не трогаются: метка у
+// каждого прогона своя.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { AGENT_MARKER, agentMarker, displayCommand, isPanelProcess, readReaped, reapMarked, selectReapTargets, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
+import { listMarkedProcesses, markerIn, parsePsTable } from "../console-core/platform/agent-processes.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+
+const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const runMarker = () => `test-reap-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+
+test("метка: id агента, у секретаря — с приставкой; негодное имя — отказ, а не чужая метка", () => {
+  assert.equal(AGENT_MARKER, "LIVER_AGENT_ID");
+  assert.equal(agentMarker({ kind: "claude", id: "mail-1" }), "mail-1");
+  assert.equal(agentMarker({ kind: "secretary", id: "sec" }), "secretary:sec");
+  for (const id of ["", "a b", "../x", "x".repeat(65), "почта"]) assert.throws(() => agentMarker({ kind: "codex", id }), /bad id/, id);
+  assert.ok(validMarker("secretary:x") && !validMarker("secretary:") && !validMarker("x;rm"));
+  assert.equal(markerIn("A=1\0LIVER_AGENT_ID=mail\0B=2", AGENT_MARKER, "\0"), "mail");
+  assert.equal(markerIn("node x.js PATH=/bin LIVER_AGENT_ID=mail HOME=/h", AGENT_MARKER, " "), "mail");
+  assert.equal(markerIn("grep LIVER_AGENT_ID=other PATH=/bin LIVER_AGENT_ID=mail", AGENT_MARKER, " "), "mail", "macOS: окружение — после аргументов, берётся последнее");
+  assert.equal(markerIn("XLIVER_AGENT_ID=mail", AGENT_MARKER, " "), null, "только целое имя переменной");
+  assert.deepEqual(parsePsTable("  10     1 /bin/sh -c x\n  11 10 sleep 5\nмусор"), [{ pid: 10, ppid: 1, command: "/bin/sh -c x" }, { pid: 11, ppid: 10, command: "sleep 5" }]);
+});
+
+test("кого убрать: метка агента — да; службы панели и всё под ними — нет, если цепочка не дошла до лаунчера", () => {
+  const processes = [
+    { pid: 100, ppid: 1, command: "node launch-claude.mjs mail", marker: "mail" },
+    { pid: 101, ppid: 100, command: "claude --resume", marker: "mail" },
+    { pid: 102, ppid: 1, command: "python render.py", marker: "mail" }, // ушёл от родителя
+    { pid: 103, ppid: 101, command: "node /app/web-panel/server.mjs", marker: "mail" }, // панель, поднятая агентом
+    { pid: 104, ppid: 103, command: "node child-of-panel.js", marker: "mail" },
+    { pid: 105, ppid: 1, command: "node /app/console-core/timers.mjs daemon", marker: "mail" },
+    { pid: 106, ppid: 1, command: "sleep 9", marker: "other" },
+    { pid: 107, ppid: 50, command: "bash", marker: "mail" },
+  ];
+  const { targets, spared } = selectReapTargets(processes, { owned: (p) => p.marker === "mail", keep: [107], roots: [100] });
+  assert.deepEqual(targets.map((p) => p.pid), [101, 102]);
+  assert.deepEqual(spared.map((p) => p.pid), [103, 104, 105]);
+  assert.ok(isPanelProcess("powershell -File C:\\app\\panel\\launch-all.ps1 -Headless") && isPanelProcess("node console-core/service/service.mjs"));
+  assert.ok(!isPanelProcess("node my-server.mjs"));
+  assert.doesNotMatch(displayCommand(`curl -H "Authorization: Bearer sk-ant-oat01-${"A".repeat(40)}" x`), /AAAAAAAAAA/, "секрет в командной строке скрыт");
+  assert.equal(displayCommand("x".repeat(500)).length, 160);
+});
+
+test("остановка: сначала просьба, ждём срок, потом принудительно — и в ответе, кого пришлось", async () => {
+  const alive = new Set([1, 2, 3]);
+  const calls = [];
+  const ops = {
+    alive: (pid) => alive.has(pid),
+    polite: (pid) => { calls.push(["polite", pid]); if (pid === 1) alive.delete(1); return pid !== 3; },
+    force: (pid) => { calls.push(["force", pid]); alive.delete(pid); },
+  };
+  let waited = 0;
+  const result = await stopProcesses([{ pid: 1, command: "a" }, { pid: 2, command: "b" }, { pid: 3, command: "c" }, { pid: 4, command: "gone" }],
+    { ops, graceMs: 1000, stepMs: 100, wait: async (ms) => { waited += ms; } });
+  assert.deepEqual(result, [{ pid: 1, command: "a", forced: false }, { pid: 2, command: "b", forced: true }, { pid: 3, command: "c", forced: true }]);
+  assert.equal(waited, 1000, "упрямого ждут весь срок");
+  assert.deepEqual(calls.filter(([kind]) => kind === "force").map(([, pid]) => pid), [2, 3]);
+});
+
+test("уборка по метке: убранные — в журнал и в запись для сообщения после паузы", async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-reap-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home };
+    const alive = new Set([201, 202]);
+    const list = () => [
+      { pid: 200, ppid: 1, command: "uborshik", marker: null },
+      { pid: 201, ppid: 1, command: "ffmpeg -i a b", marker: "mail" },
+      { pid: 202, ppid: 1, command: "sleep 99", marker: "secretary:s" },
+    ];
+    const ops = { alive: (pid) => alive.has(pid), polite: (pid) => { alive.delete(pid); return true; }, force: () => assert.fail("вежливой просьбы хватило") };
+    const lines = [];
+    const { killed } = await reapMarked("mail", { env, list, ops, keep: [200], graceMs: 0, log: (l) => lines.push(l), now: () => new Date("2026-12-29T10:00:00Z") });
+    assert.deepEqual(killed.map((k) => k.pid), [201]);
+    assert.ok(alive.has(202), "чужая метка не тронута");
+    assert.match(lines.join("\n"), /ffmpeg -i a b/);
+    assert.deepEqual(readReaped("mail", env).killed.map((k) => k.command), ["ffmpeg -i a b"]);
+    assert.equal(readReaped("secretary:s", env), null);
+    assert.deepEqual((await reapMarked("bad marker!", { env, list, ops })).killed, [], "негодная метка — ничего");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// --- настоящие процессы -------------------------------------------------------------------
+
+test("Linux и macOS: внук, ушедший от родителя (двойной fork), находится по метке и убирается", { skip: process.platform === "win32" && "задание Windows — в следующей проверке" }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-reap-real-"));
+  const marker = runMarker();
+  try {
+    const pidFile = join(home, "grandchild.pid");
+    // Внук — в подоболочке с &: подоболочка выходит сразу, внук остаётся сиротой (ppid 1).
+    const child = spawn("/bin/sh", ["-c", `( sleep 60 & echo $! > "${pidFile}" ) ; exec sleep 60`], { env: { ...process.env, [AGENT_MARKER]: marker }, stdio: "ignore", detached: true });
+    let grandchild = 0;
+    for (let i = 0; i < 50 && !grandchild; i++) { await sleep(100); try { grandchild = Number(readFileSync(pidFile, "utf8").trim()); } catch { /* ещё нет */ } }
+    assert.ok(grandchild > 0, "внук запущен");
+    const marked = () => listMarkedProcesses(AGENT_MARKER).filter((p) => p.marker === marker).map((p) => p.pid);
+    assert.deepEqual(marked().sort(), [child.pid, grandchild].sort());
+    // Как после «Остановить»: группу сняли, внук — нет (он в группе, но покажем худший случай: группа уже мертва).
+    process.kill(child.pid, "SIGKILL");
+    await sleep(200);
+    assert.ok(pidAlive(grandchild), "негатив-контроль: без уборки внук живёт");
+    const { killed } = await reapMarked(marker, { env: { AGENT_CONSOLE_HOME: home }, graceMs: 2000 });
+    assert.deepEqual(killed.map((k) => k.pid), [grandchild]);
+    for (let i = 0; i < 20 && pidAlive(grandchild); i++) await sleep(100);
+    assert.equal(pidAlive(grandchild), false, "внук убран");
+    assert.deepEqual(marked(), [], "с меткой не осталось никого");
+  } finally {
+    for (const p of (() => { try { return listMarkedProcesses(AGENT_MARKER); } catch { return []; } })()) if (p.marker === marker) { try { process.kill(p.pid, "SIGKILL"); } catch { /* уже нет */ } }
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Windows: отцепленный внук в задании лаунчера убирается при выходе (panel/agent-job.ps1)", { skip: process.platform !== "win32" && "только Windows" }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-job-"));
+  try {
+    const pidFile = join(home, "pids.txt");
+    const log = join(home, "launch.log");
+    const script = join(home, "job.ps1");
+    // Лаунчер: замок экземпляра (здесь — подставной), задание, ребёнок node, который
+    // поднимает отцепленного внука и выходит. Затем — выход лаунчера (Exit-AgentJob).
+    const childJs = join(home, "child.cjs");
+    writeFileSync(childJs, "const { spawn } = require('node:child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true }); g.unref(); console.log(g.pid);\n");
+    writeFileSync(script, `\uFEFF$ErrorActionPreference = 'Stop'
+. '${join(repo, "panel", "agent-job.ps1").replace(/'/g, "''")}'
+$lock = [pscustomobject]@{ Acquired = $true }
+Join-AgentJob $lock '${runMarker()}' '${log.replace(/'/g, "''")}'
+if (-not $lock.Job) { throw 'no job' }
+$psi = New-Object Diagnostics.ProcessStartInfo
+$psi.FileName = '${process.execPath.replace(/'/g, "''")}'
+$psi.Arguments = '"${childJs.replace(/'/g, "''")}"'
+$psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+$child = [Diagnostics.Process]::Start($psi)
+$gpid = [int]($child.StandardOutput.ReadLine())
+$child.WaitForExit()
+[IO.File]::WriteAllText('${pidFile.replace(/'/g, "''")}', [string]$gpid)
+Start-Sleep -Milliseconds 300
+Exit-AgentJob $lock
+`, "utf8");
+    const ran = spawnSync(windowsProgram("powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { env: windowsPowerShellEnv(process.env), encoding: "utf8", windowsHide: true, timeout: 60_000 });
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    const gpid = Number(readFileSync(pidFile, "utf8"));
+    assert.ok(gpid > 0);
+    for (let i = 0; i < 30 && pidAlive(gpid); i++) await sleep(100);
+    const alive = pidAlive(gpid);
+    if (alive) { try { process.kill(gpid); } catch { /* уже нет */ } }
+    assert.equal(alive, false, `внук задания убран; журнал: ${(() => { try { return readFileSync(log, "utf8"); } catch { return "—"; } })()}`);
+    assert.match(readFileSync(log, "utf8"), new RegExp(String(gpid)), "в журнале лаунчера — кого убрали");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

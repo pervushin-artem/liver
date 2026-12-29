@@ -67,6 +67,8 @@ if ($existing) {
     Exit-AgentInstanceLock $instanceLock
     Exit-AlreadyRunning 'ps.launcher.secretary.unlocked_copy' @{ pid = $existing.ProcessId }
 }
+# Метка и задание секретаря: всё, что он поднимет, уберётся вместе с ним (panel\agent-job.ps1).
+if (-not $DryRun) { Join-AgentJob $instanceLock ('secretary:' + (Split-Path $AgentDir -Leaf)) (Join-Path $AgentDir 'launch.log') }
 
 # Кто управляет секретарём (operatorChatId) и чей аккаунт он обслуживает
 # (businessOwnerUsername) — сверяется с одобренным владельцем (console-core\guard.mjs).

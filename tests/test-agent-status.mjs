@@ -139,7 +139,8 @@ test("действия супервизора, клавиши консоли и 
     // в таблице и «Переписка» карточки одной функцией chatButtons → actionButton.
     if (chatActionIds.has(id)) { assert.match(app, /AgentDash\.chatActions\(chat\)\.map\(\(a\) => actionButton\(a\.id,/, `${id}: chatButtons`); continue; }
     // Кнопки таймеров — в общем списке таймеров (timers.js), он и на странице агента, и в карточке.
-    assert.match(app + read("web-panel/public/timers.js"), new RegExp(`(actionButton|runAction)\\("${id}"`), `кнопка ${id} не нарисована`);
+    // Выключатель паузы агентов — в шапке, его рисует pause.js.
+    assert.match(app + read("web-panel/public/timers.js") + read("web-panel/public/pause.js"), new RegExp(`(actionButton|runAction)\\("${id}"`), `кнопка ${id} не нарисована`);
   }
 });
 

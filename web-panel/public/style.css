@@ -691,6 +691,14 @@ button.big, a.btn.big { height: 40px; padding: 0 20px; font-size: 14px; font-wei
 .update-dialog .callout { margin-top: 16px; }
 .update-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 
+/* Пауза агентов (pause.js): выключатель в шапке, плашка под шапкой, окно выбора. */
+.pause-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.pause-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.pause-banner { position: sticky; top: var(--top-h); z-index: 29; display: flex; align-items: center; gap: 14px; padding: 8px 24px; background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); font-size: 13px; }
+.pause-banner .pause-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.pause-banner .pause-list { color: var(--muted, var(--ink)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pause-input { margin-top: 6px; width: 200px; }
+
 /* Остановить Liver: кнопка в шапке и окно выбора. */
 .stop-dialog { width: min(520px, 94vw); }
 .stop-dialog h2 { margin: 0 0 6px; font-size: 20px; }

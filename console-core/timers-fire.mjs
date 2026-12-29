@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+import { isPaused, pausedWithin, readPause } from "./agent-pause.mjs";
 import { ScheduleStore } from "./schedule-store.mjs";
 import { knownEngine } from "./engines.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
@@ -85,8 +86,13 @@ export function agentWhere(agent, { env = process.env, now = new Date(), adapter
 //
 // Дубль исключён дважды: срок сдвигается под замком ДО доставки, а событие с тем же
 // id (таймер + срок) второй раз не создаётся.
-export function tick({ env = process.env, now = new Date(), adapterSet = adapters } = {}) {
+//
+// Пауза агентов (agent-pause.mjs): пока она стоит, обход ничего не делает — пришедшие сроки
+// ждут и после снятия срабатывают по разу тем же догоном; время паузы не идёт в срок доставки.
+export function tick({ env = process.env, now = new Date(), adapterSet = adapters, pause = readPause(env) } = {}) {
   const summary = { fired: [], skipped: [], failed: [], finished: [], startRequests: [] };
+  if (isPaused(pause)) return summary;
+  const age = (iso) => now.getTime() - Date.parse(iso) - pausedWithin(pause, Date.parse(iso), now.getTime());
   mutate(env, (data) => {
     for (const timer of data.timers) {
       if (!timer.enabled) continue;
@@ -121,7 +127,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
     for (const timer of data.timers) {
       const result = timer.lastResult;
       if (result?.status !== "queued" || !result.eventId) continue;
-      if (now.getTime() - Date.parse(result.at) < DELIVERY_GIVE_UP_MS) continue;
+      if (age(result.at) < DELIVERY_GIVE_UP_MS) continue;
       record(timer, { status: "failed", at: now.toISOString(), eventId: result.eventId, scheduledFor: result.scheduledFor,
         ...detailOf("timer.detail.gave_up", {
           minutes: DELIVERY_GIVE_UP_MS / 60_000,
@@ -135,7 +141,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
     if (existsSync(root)) {
       for (const agentId of readdirSync(root)) {
         for (const event of readInbox(agentId, env)) {
-          if (now.getTime() - Date.parse(event.createdAt) >= DELIVERY_GIVE_UP_MS || !Number.isFinite(Date.parse(event.createdAt))) rmSync(event.path, { force: true });
+          if (!Number.isFinite(Date.parse(event.createdAt)) || age(event.createdAt) >= DELIVERY_GIVE_UP_MS) rmSync(event.path, { force: true });
         }
       }
     }

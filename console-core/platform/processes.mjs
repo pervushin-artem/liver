@@ -131,6 +131,12 @@ const SERVICE = /(timer-listener|computer-mcp)\.mjs/;
 
 /** Есть ли у процесса рабочие потомки; text — вывод `ps -A -o pid= -o ppid= -o args=`. */
 export function hasWorkingDescendants(text, pid) {
+  return workingDescendants(text, pid, 1).length > 0;
+}
+
+/** Рабочие потомки процесса pid: [{pid, args}] — не больше limit (их команды называет пауза агентов). */
+export function workingDescendants(text, pid, limit = Infinity) {
+  const found = [];
   const children = new Map();
   for (const line of String(text).split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
@@ -144,11 +150,14 @@ export function hasWorkingDescendants(text, pid) {
   for (const current of seen) {
     for (const child of children.get(current) ?? []) {
       if (SERVICE.test(child.args)) continue;
-      if (WORK.test(child.name)) return true;
+      if (WORK.test(child.name)) {
+        found.push({ pid: child.pid, args: child.args });
+        if (found.length >= limit) return found;
+      }
       seen.add(child.pid);
     }
   }
-  return false;
+  return found;
 }
 
 /** Идёт ли у агента фоновая работа (Linux и macOS). Не удалось узнать — «да»: усыпить значило бы её оборвать. */
@@ -158,6 +167,15 @@ export function hasBackgroundWork(pid) {
       encoding: "utf8", timeout: 15_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
     }), pid);
   } catch { return true; }
+}
+
+/** Команды фоновой работы агента (Linux и macOS); не удалось узнать — пусто. */
+export function backgroundCommands(pid) {
+  try {
+    return workingDescendants(execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], { windowsHide: true,
+      encoding: "utf8", timeout: 15_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
+    }), pid, 20).map((item) => item.args);
+  } catch { return []; }
 }
 
 /** Память процессов вместе с потомками, КБ: Map(pid -> КБ); text — `ps -A -o pid= -o ppid= -o rss=`. */

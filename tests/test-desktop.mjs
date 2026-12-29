@@ -79,14 +79,14 @@ test("ELECTRON_RUN_AS_NODE не доходит до программы Liver: т
   assert.match(source("console-core/supervisor.mjs"), /windowsPowerShellEnv\(desktopAppEnv\(scrubbedEnv\(env\)\)\)/);
 });
 
-test("меню трея: открыть, обновить, закрыть — на языке панели; автозапуска нет", () => {
+test("меню трея: открыть, обновить, пауза агентов, закрыть — на языке панели; автозапуска нет", () => {
   const calls = [];
-  const actions = { open: () => calls.push("open"), reload: () => calls.push("reload"), quit: () => calls.push("quit") };
+  const actions = { open: () => calls.push("open"), reload: () => calls.push("reload"), pause: () => calls.push("pause"), quit: () => calls.push("quit") };
   const items = trayTemplate(actions, ru).filter((i) => i.label);
-  assert.deepEqual(items.map((i) => i.label), ["Открыть панель", "Обновить окно", "Закрыть программу (агенты продолжат работать)"]);
-  assert.deepEqual(trayTemplate(actions, en).filter((i) => i.label).map((i) => i.label), ["Open panel", "Reload window", "Close the app (agents keep running)"]);
+  assert.deepEqual(items.map((i) => i.label), ["Открыть панель", "Обновить окно", "Пауза агентов…", "Закрыть программу (агенты продолжат работать)"]);
+  assert.deepEqual(trayTemplate(actions, en).filter((i) => i.label).map((i) => i.label), ["Open panel", "Reload window", "Pause agents…", "Close the app (agents keep running)"]);
   for (const item of items) item.click();
-  assert.deepEqual(calls, ["open", "reload", "quit"]);
+  assert.deepEqual(calls, ["open", "reload", "pause", "quit"]);
 });
 
 test("правка: меню программы на macOS (Cmd+C/V, «Завершить»), меню правой кнопки — везде", () => {

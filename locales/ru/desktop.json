@@ -3,6 +3,7 @@
   "desktop.tray.tooltip": "Liver — панель агентов",
   "desktop.tray.open": "Открыть панель",
   "desktop.tray.reload": "Обновить окно",
+  "desktop.tray.pause": "Пауза агентов…",
   "desktop.tray.quit": "Закрыть программу (агенты продолжат работать)",
   "desktop.menu.cut": "Вырезать",
   "desktop.menu.copy": "Копировать",

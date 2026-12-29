@@ -6,6 +6,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { AgentAlreadyRunningError, acquireAgentLease } from "./agent-lease.mjs";
+import { AGENT_MARKER, reapMarked } from "./agent-reap.mjs";
 import { loadConfig } from "./config.mjs";
 import { engineOf, isEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
@@ -44,7 +45,7 @@ export function resolveLaunchAgent(agentId, engine, { env = process.env } = {}) 
  * [{kind, id, dir?}]; body получает решения в том же порядке. Отказ любой сверки —
  * отказ запуска. Замок освобождается на любом исходе.
  */
-export async function withGuardedLaunch({ stateDir, token, checks, env = process.env, acquire = acquireAgentLease, enforce = enforceAtLaunch, log = console.error }, body) {
+export async function withGuardedLaunch({ stateDir, token, checks, env = process.env, acquire = acquireAgentLease, enforce = enforceAtLaunch, log = console.error, reap = reapOwn }, body) {
   if (!token) throw new Error("нет токена бота — задайте его в веб-панели");
   const lease = await acquire(stateDir, token);
   try {
@@ -57,8 +58,17 @@ export async function withGuardedLaunch({ stateDir, token, checks, env = process
     }
     return await body(decisions);
   } finally {
+    // Процессы агента, пережившие его (двойной fork, `nohup … &`), — под замком: следующий
+    // экземпляр того же агента ещё не поднят, и его процессы с той же меткой не тронуты.
+    try { await reap(env, log); } catch (error) { log(`уборка процессов агента: ${error.message}`); }
     await lease.release();
   }
+}
+
+/** Убрать процессы со своей меткой (agent-reap.mjs); метку ставит служба (service.mjs). */
+async function reapOwn(env, log) {
+  const marker = env[AGENT_MARKER];
+  if (marker) await reapMarked(marker, { env, roots: [process.pid], log });
 }
 
 /** Дождаться сигнала остановки и мягко остановиться; повторный сигнал ничего не ломает. */

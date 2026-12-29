@@ -1,0 +1,238 @@
+// «Пауза агентов» (игровой режим, docs/ЭКСПЛУАТАЦИЯ.md, «Пауза агентов»): один выключатель
+// освобождает процессор, память и видеокарту — все агенты и все их процессы остановлены, —
+// и после снятия каждый занятый агент спокойно продолжает с того же места.
+//
+// Здесь — правда о паузе и решения, без процессов: что запомнить, кого и сколько поднимать,
+// что сказать агенту, когда пауза кончается сама. Останавливают и поднимают супервизоры
+// (panel/agent-pause.ps1 на Windows, console-core/service/pause.mjs на Linux и macOS); таймеры
+// при паузе молчат (timers-fire.mjs), сообщение агенту доставляет pause-resume.mjs.
+//
+// Файл — runtime/pause.json каталога консоли; переживает перезапуск службы и машины:
+//   { version, state: "paused" | "resuming" | "off", since, until, program, programSeen,
+//     endedAt, endedBy, agents: [запись], modelServer, spans: [{from, to}] }
+// запись: { key, kind, id, name, was: working|background|idle|secretary, background: [команды],
+//   chats: [ключи], resume, status: waiting|starting|done|failed, startedAt, messaged }.
+// spans — прошлые паузы (последние MAX_SPANS): срок доставки события таймера их не считает.
+
+import { join } from "node:path";
+
+import { displayCommand } from "./agent-reap.mjs";
+import { readJsonState, writeFileAtomic } from "./fsutil.mjs";
+import { TextError } from "./i18n.mjs";
+import { consoleHome } from "./paths.mjs";
+import { serviceText } from "./service-text.mjs";
+
+export const PAUSE_VERSION = 1;
+/** Сколько агентов поднимается одновременно при снятии паузы — тот же предел, что после запуска службы. */
+export const RESUME_LIMIT = 12;
+/** Агент, не поднявшийся за это время, больше не держит место в порции (поднимут его потом сообщение или таймер). */
+export const RESUME_START_TIMEOUT_MS = 120_000;
+/** Сколько раз пробовать поднять агента после паузы. */
+export const RESUME_TRIES = 3;
+const MAX_SPANS = 20;
+const MAX_COMMANDS = 8;
+const MAX_CHATS = 20;
+// Имя программы для «пока открыта программа»: только имя файла, без пути — его сравнивают с
+// именами процессов и никогда не запускают.
+const PROGRAM_RE = /^[\p{L}\p{N} ._()+-]{1,64}$/u;
+
+export const pauseFile = (env = process.env) => join(consoleHome(env), "runtime", "pause.json");
+
+/** Состояние паузы; нет файла — выключена. Испорченный откладывается рядом (readJsonState) — пауза снята. */
+export function readPause(env = process.env, { onCorrupt } = {}) {
+  const saved = readJsonState(pauseFile(env), { onCorrupt });
+  return saved && ["paused", "resuming", "off"].includes(saved.state) ? saved : { version: PAUSE_VERSION, state: "off", spans: Array.isArray(saved?.spans) ? saved.spans : [] };
+}
+
+export function writePause(state, env = process.env) {
+  writeFileAtomic(pauseFile(env), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+export const isPaused = (state) => state?.state === "paused";
+
+// --- выбор владельца -----------------------------------------------------------------------
+
+/**
+ * Значение команды pause: "on", "off", "until:<ISO>", "program:<имя>". Возвращает
+ * { on, until, program } или исключение с ключом словаря.
+ */
+export function parsePauseValue(value, now = new Date()) {
+  const text = String(value ?? "").trim();
+  if (text === "on" || text === "") return { on: true, until: null, program: null };
+  if (text === "off") return { on: false };
+  if (text.startsWith("until:")) {
+    const at = Date.parse(text.slice(6));
+    if (!Number.isFinite(at) || at <= now.getTime() || at - now.getTime() > 7 * 24 * 3600_000) throw new TextError("pause.error.bad_until");
+    return { on: true, until: new Date(at).toISOString(), program: null };
+  }
+  if (text.startsWith("program:")) {
+    const program = text.slice(8).trim();
+    if (!PROGRAM_RE.test(program)) throw new TextError("pause.error.bad_program");
+    return { on: true, until: null, program };
+  }
+  throw new TextError("pause.error.bad_value");
+}
+
+// --- что запомнить -------------------------------------------------------------------------
+
+/**
+ * Запись об агенте до паузы. row — {key, kind, id, name, state, alive, background: [команды],
+ * chats: [{key, state}]}: state — код состояния супервизора. Поднимать после паузы — кто был
+ * занят (ход, фоновая работа) и секретарей: их сообщением не разбудить.
+ */
+export function rememberAgent(row) {
+  const background = (row.background ?? []).map((c) => displayCommand(String(c))).filter(Boolean).slice(0, MAX_COMMANDS);
+  const chats = (row.chats ?? []).filter((c) => c?.state === "working" || c?.state === "queued").map((c) => String(c.key)).slice(0, MAX_CHATS);
+  const was = row.kind === "secretary" ? "secretary" : background.length ? "background" : row.state === "working" || chats.length ? "working" : "idle";
+  return {
+    key: String(row.key), kind: String(row.kind), id: String(row.id ?? ""), name: String(row.name ?? row.key),
+    was, background, chats, resume: was !== "idle", status: was === "idle" ? "done" : "waiting", startedAt: null, messaged: false,
+  };
+}
+
+/** Начать паузу: rows — живые агенты флота. Уже на паузе — отказ (второй снимок затёр бы первый). */
+export function beginPause(previous, rows, { now = new Date(), until = null, program = null, modelServer = false } = {}) {
+  if (previous?.state === "paused") throw new TextError("pause.error.already");
+  // Порция прошлой паузы ещё поднимается: ждущие и поднимающиеся переходят в новую паузу.
+  const resuming = previous?.state === "resuming" ? (previous.agents ?? []).filter((a) => a.resume && a.status !== "failed") : [];
+  const carried = resuming.filter((a) => a.status === "waiting" || a.status === "starting");
+  // Уже поднятый прошлой порцией сейчас обычно простаивает: «занят до первой паузы» не теряется.
+  const carriedBy = new Map(resuming.map((a) => [a.key, a]));
+  const fresh = rows.filter((r) => r.alive).map(rememberAgent).map((a) => {
+    const before = carriedBy.get(a.key);
+    return before && !a.resume ? { ...a, was: before.was, background: before.background, chats: before.chats, resume: true, status: "waiting" } : a;
+  });
+  const keys = new Set(fresh.map((a) => a.key));
+  return {
+    version: PAUSE_VERSION, state: "paused", since: now.toISOString(), until, program, programSeen: false, endedAt: null, endedBy: null,
+    agents: [...fresh, ...carried.filter((a) => !keys.has(a.key)).map((a) => ({ ...a, status: "waiting", startedAt: null, messaged: false, tries: 0 }))],
+    modelServer: Boolean(modelServer), spans: (previous?.spans ?? []).slice(-MAX_SPANS),
+  };
+}
+
+/** Снять паузу: by — owner | time | program. Не на паузе — null (снимать нечего). */
+export function endPause(state, { now = new Date(), by = "owner" } = {}) {
+  if (!isPaused(state)) return null;
+  const spans = [...(state.spans ?? []), { from: state.since, to: now.toISOString() }].slice(-MAX_SPANS);
+  return { ...state, state: "resuming", endedAt: now.toISOString(), endedBy: by, spans };
+}
+
+/**
+ * Кончается ли пауза сама: срок прошёл — "time"; программа была открыта и закрылась —
+ * "program". programRunning — открыта ли сейчас (null — не узнали: ничего не решаем).
+ * Возвращает { end: причина | null, state } — state с отметкой «программу видели».
+ */
+export function autoEnd(state, { now = new Date(), programRunning = null } = {}) {
+  if (!isPaused(state)) return { end: null, state };
+  if (state.until && Date.parse(state.until) <= now.getTime()) return { end: "time", state };
+  if (state.program && programRunning !== null) {
+    if (programRunning && !state.programSeen) return { end: null, state: { ...state, programSeen: true } };
+    if (!programRunning && state.programSeen) return { end: "program", state };
+  }
+  return { end: null, state };
+}
+
+/** Совпадает ли имя процесса с программой паузы (без регистра и без «.exe»). */
+export function programMatches(processName, program) {
+  const norm = (s) => String(s ?? "").trim().toLowerCase().replace(/\.(exe|app)$/, "");
+  return Boolean(program) && norm(processName.split(/[\\/]/).at(-1)) === norm(program);
+}
+
+// --- снятие: понемногу ------------------------------------------------------------------------
+
+/**
+ * Шаг снятия паузы. up(key) — поднят ли агент (жив). Поднятые отмечаются done, зависшие дольше
+ * RESUME_START_TIMEOUT_MS — тоже (место в порции освобождается), в свободные места (не больше
+ * limit одновременно поднимающихся) — следующие ждущие. Возвращает { start: [записи],
+ * state } — state "off", когда ждать больше некого.
+ */
+export function resumeStep(state, { now = new Date(), up = () => false, limit = RESUME_LIMIT, startTimeoutMs = RESUME_START_TIMEOUT_MS } = {}) {
+  if (state?.state !== "resuming") return { start: [], state };
+  const at = now.getTime();
+  const agents = (state.agents ?? []).map((a) => {
+    if (a.status !== "starting") return a;
+    if (up(a.key)) return { ...a, status: "done" };
+    if (at - Date.parse(a.startedAt) < startTimeoutMs) return a;
+    // Не поднялся вовремя (вкладка не открылась, супервизор упал между шагом и запуском) —
+    // в очередь снова; после RESUME_TRIES попыток — failed: место не держит вечно.
+    const tries = (a.tries ?? 0) + 1;
+    return { ...a, tries, status: tries >= RESUME_TRIES ? "failed" : "waiting", startedAt: null };
+  });
+  let free = limit - agents.filter((a) => a.status === "starting").length;
+  const start = [];
+  const next = agents.map((a) => {
+    if (free <= 0 || !a.resume || a.status !== "waiting") return a;
+    free--;
+    const started = { ...a, status: "starting", startedAt: now.toISOString() };
+    start.push(started);
+    return started;
+  });
+  const finished = next.every((a) => a.status === "done" || a.status === "failed");
+  return { start, state: { ...state, agents: next, state: finished ? "off" : "resuming" } };
+}
+
+/** Отметить запись: failed — запуск отказал (причина в журнале); messaged — сообщение доставлено. */
+export function markAgent(state, key, patch) {
+  return { ...state, agents: (state.agents ?? []).map((a) => (a.key === key ? { ...a, ...patch } : a)) };
+}
+
+// --- время паузы -----------------------------------------------------------------------------
+
+/**
+ * Сколько из промежутка [fromMs, toMs] пришлось на паузы: прошлые (spans) и идущую. Срок
+ * доставки события таймера (30 мин) этого времени не считает — событие, поставленное за
+ * минуту до паузы, не сгорает, пока владелец играет.
+ */
+export function pausedWithin(state, fromMs, toMs, nowMs = toMs) {
+  const spans = [...(state?.spans ?? [])];
+  if (isPaused(state)) spans.push({ from: state.since, to: new Date(nowMs).toISOString() });
+  let total = 0;
+  for (const span of spans) {
+    const a = Math.max(fromMs, Date.parse(span.from));
+    const b = Math.min(toMs, Date.parse(span.to));
+    if (Number.isFinite(a) && Number.isFinite(b) && b > a) total += b - a;
+  }
+  return total;
+}
+
+// --- текст агенту ----------------------------------------------------------------------------
+
+const pad = (n) => String(n).padStart(2, "0");
+/** Время для текста: ЧЧ:ММ, если день тот же, иначе ДД.ММ ЧЧ:ММ (местное время машины). */
+export function clockText(iso, sameDayAs = iso) {
+  const d = new Date(iso);
+  const other = new Date(sameDayAs);
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === other.toDateString() ? time : `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${time}`;
+}
+
+/**
+ * Сообщение агенту после паузы, с пометкой «⚙️ Панель:» на языке t: с какого по какое время
+ * стояла работа, какие фоновые команды оборваны (запомненные до остановки и убранные после),
+ * какие чаты были заняты, и просьба проверить недоделанное и продолжить.
+ */
+export function resumeMessage(entry, { since, endedAt, reaped = [] }, t) {
+  const commands = [...new Set([...(entry.background ?? []), ...reaped])].slice(0, MAX_COMMANDS);
+  const parts = [t("pause.resume.message", { from: clockText(since), to: clockText(endedAt, since) })];
+  if (commands.length) parts.push(t("pause.resume.commands", { list: commands.map((c) => `«${c}»`).join("; ") }));
+  if (entry.chats?.length) parts.push(t("pause.resume.chats", { list: entry.chats.join(", ") }));
+  parts.push(t("pause.resume.continue"));
+  return serviceText(parts.join(" "), t);
+}
+
+// --- для страницы ------------------------------------------------------------------------------
+
+/** Что показать в веб-панели: без путей каталогов; команды — уже очищенные супервизором. */
+export function pauseView(state, now = new Date()) {
+  if (!state || state.state === "off") {
+    const last = state?.spans?.at(-1) ?? null;
+    return { active: false, resuming: false, last, limit: RESUME_LIMIT };
+  }
+  const agents = (state.agents ?? []).map((a) => ({ key: a.key, name: a.name, kind: a.kind, was: a.was, background: a.background ?? [], status: a.status, resume: a.resume }));
+  return {
+    active: isPaused(state), resuming: state.state === "resuming", since: state.since, until: state.until ?? null, program: state.program ?? null,
+    programSeen: Boolean(state.programSeen), endedAt: state.endedAt ?? null, minutes: Math.max(0, Math.floor((now.getTime() - Date.parse(state.since)) / 60_000)),
+    modelServer: Boolean(state.modelServer), agents, limit: RESUME_LIMIT,
+    toResume: agents.filter((a) => a.resume).length, resumed: agents.filter((a) => a.resume && (a.status === "done" || a.status === "failed")).length,
+  };
+}

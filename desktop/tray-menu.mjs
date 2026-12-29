@@ -18,11 +18,15 @@ export function windowTitle(pageTitle, version) {
   return `${title} · ${name}`;
 }
 
-/** actions — обработчики: open, reload, quit. Выход закрывает только окно и значок. */
+/**
+ * actions — обработчики: open, reload, pause, quit. Выход закрывает только окно и значок.
+ * «Пауза агентов…» открывает окно панели с выбором паузы (web-panel/public/pause.js).
+ */
 export function trayTemplate(actions, t) {
   return [
     { label: t("desktop.tray.open"), click: actions.open },
     { label: t("desktop.tray.reload"), click: actions.reload },
+    { label: t("desktop.tray.pause"), click: actions.pause },
     { type: "separator" },
     { label: t("desktop.tray.quit"), click: actions.quit },
   ];

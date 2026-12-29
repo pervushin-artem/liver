@@ -694,6 +694,7 @@ function Get-AgentTranscriptPath([string]$Dir) {
 . (Join-Path $PSScriptRoot 'agent-model-server.ps1')
 . (Join-Path $PSScriptRoot 'secretary-watch.ps1')
 . (Join-Path $PSScriptRoot 'agent-quit.ps1')
+. (Join-Path $PSScriptRoot 'agent-pause.ps1')
 $script:activityCache = @{}
 $script:wakeState = @{}
 $wakeMaxAttempts = 3
@@ -1140,7 +1141,7 @@ foreach ($bot in $startupSecretaries) {
     if ((Get-SecretaryProcess $bot.Dir) -or (Test-AgentInstanceLockHeld $bot.Dir)) { continue }
     $startupCandidates += [pscustomobject]@{ Kind = 'Секретарь'; Bot = $bot; AlwaysOn = $true }
 }
-$startupChosen = @(Select-StartupLaunchSet $startupCandidates $script:sleepEnabled $startupLaunchLimit)
+$startupChosen = @($(if (-not (Test-FleetPaused)) { Select-StartupLaunchSet $startupCandidates $script:sleepEnabled $startupLaunchLimit }))
 $startupChosenKeys = @{}
 foreach ($item in $startupChosen) {
     $key = '{0}|{1}' -f $item.Kind, $(if ($item.Kind -eq 'Claude') { $item.Bot.Dir } else { $item.Bot.Name })
@@ -1733,7 +1734,7 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
         $script:processSnapshot = $null
         $fresh = @(Get-ActiveRows @(Get-AgentStatusRows))
     }
-    foreach ($action in $actions) {
+    foreach ($action in @($actions | Where-Object { $_.Kind -ne 'start' -or -not (Test-FleetPaused) })) {
         switch ($action.Kind) {
             'start' {
                 $row = $(if ($action.Row.Key) { Find-RowByKey $fresh ([string]$action.Row.Key) } else { $null })
@@ -2298,71 +2299,6 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
     finally { if ($extraFailure) { throw $extraFailure } }
 }
 
-# Дерево процессов без WMI: taskkill /T находит детей сам, без Win32_Process. Windows не
-# снимает детей вместе с родителем — снять один корневой лаунчер значило бы оставить
-# claude.exe, node, app-server Codex и детей MCP писать в папки агента, а переезд считал бы
-# агента остановленным. Код taskkill не 0 (кого-то не снял) или он не уложился в предел —
-# снятие не подтверждено: исключение с меткой LiverAgentTreeUnconfirmed, и
-# Stop-AgentRowsBounded не засчитывает агента остановленным, даже когда корень вышел.
-function Stop-ProcessTreeWithoutWmi([int]$RootProcessId, [int]$TimeoutMs = 15000) {
-    $reason = ''
-    try {
-        $info = New-Object System.Diagnostics.ProcessStartInfo
-        $info.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'taskkill.exe'
-        $info.Arguments = ('/PID {0} /T /F' -f $RootProcessId)
-        $info.UseShellExecute = $false
-        $info.CreateNoWindow = $true
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
-        $kill = [System.Diagnostics.Process]::Start($info)
-        try {
-            $null = $kill.StandardOutput.ReadToEndAsync()
-            $null = $kill.StandardError.ReadToEndAsync()
-            if (-not $kill.WaitForExit($TimeoutMs)) {
-                try { $kill.Kill() } catch { }
-                $reason = 'taskkill: timeout'
-            }
-            elseif ($kill.ExitCode -ne 0) { $reason = ('taskkill: {0}' -f $kill.ExitCode) }
-        }
-        finally { $kill.Dispose() }
-    }
-    catch { $reason = $_.Exception.Message }
-    if ($reason) { throw (New-AgentTreeUnconfirmedError $RootProcessId $reason) }
-}
-
-function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
-    $failure = New-Object System.InvalidOperationException (Get-PanelText 'ps.quit.tree_unconfirmed' @{ pid = $RootProcessId; reason = $Reason })
-    $failure.Data['LiverAgentTreeUnconfirmed'] = $true
-    return $failure
-}
-
-function Stop-AgentTree([int]$RootProcessId) {
-    $snapshot = Get-ProcessSnapshot
-    if (-not $snapshot.ById[$RootProcessId]) {
-        # Снимок пуст (WMI завис или отказал): детей по снимку не узнать — дерево снимает
-        # taskkill /T (Stop-ProcessTreeWithoutWmi), не подтвердил — исключение.
-        if ($snapshot.ById.Count -eq 0 -and (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) {
-            Stop-ProcessTreeWithoutWmi $RootProcessId
-        }
-        return
-    }
-
-    $descendants = @()
-    $frontier = @($RootProcessId)
-    while ($frontier.Count -gt 0) {
-        $parentIds = @($frontier)
-        $frontier = @($snapshot.ById.Values | Where-Object {
-            $parentIds -contains [int]$_.ParentProcessId
-        } | ForEach-Object { [int]$_.ProcessId })
-        $descendants += $frontier
-    }
-
-    foreach ($processId in @($descendants | Sort-Object -Descending -Unique)) {
-        Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
-    }
-    Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
-}
-
 # Свободная ОЗУ машины. Кэш на 2 секунды: дашборд перерисовывается на КАЖДОЕ
 # нажатие стрелки, и без кэша удержание стрелки давало бы шквал запросов к WMI.
 function Get-MachineMemoryGb {
@@ -2783,6 +2719,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             $summary = Get-AgentTimersSummaryText $own
             return (New-PanelActionResult $true ('{0}: {1}{2}' -f $Row.Бот, $summary, $(if ($syncNotice) { ' ' + $syncNotice } else { '' })) 700)
         }
+        'pause' { return (Invoke-AgentPause $Value $Rows) }
         'chat-stop' { return (Send-ChatControl $Row $Value 'stop' (Get-PanelText 'ps.chat.what.stop')) }
         'chat-restart' { return (Send-ChatControl $Row $Value 'restart' (Get-PanelText 'ps.chat.what.restart')) }
         'chat-reset-context' { return (Send-ChatControl $Row $Value 'reset-context' (Get-PanelText 'ps.chat.what.reset_context')) }
@@ -3034,6 +2971,7 @@ try {
                 $refreshAfter = (Get-Date).AddMilliseconds($result.RefreshMs)
             }
             if ($quitRequested) { return }
+            try { $pauseNotice = Invoke-AgentPauseTick $rows; if ($pauseNotice) { $notice = $pauseNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) } } catch { Write-SupervisorLog "pause: $($_.Exception.Message)" }
             # Реестр поменяли в вебе — пересчитать сразу, даже когда флот стоит
             # без живых агентов и периодического пересчёта нет.
             if (-not $refreshAfter -and (Test-RegistryChanged)) { $refreshAfter = Get-Date }
@@ -3049,14 +2987,14 @@ try {
 
             # Оборванного агента панель поднимает сама: оператор может отойти от
             # компьютера, а сессия будет стоять ровно до его возвращения.
-            $wakeNotice = Invoke-AgentAutoWake (Get-ActiveRows $newRows)
+            $wakeNotice = $(if (Test-FleetPaused) { '' } else { Invoke-AgentAutoWake (Get-ActiveRows $newRows) })
             if ($wakeNotice) {
                 $newRows = @(Get-AgentStatusRows)  # в статусе появился счётчик попыток
                 $notice = $wakeNotice
             }
             # Упавшего секретаря тоже поднимает панель: сообщением его не разбудить.
             $reviveNotice = ''
-            try { $reviveNotice = Invoke-SecretaryWatch $newRows }
+            try { $reviveNotice = $(if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch $newRows }) }
             catch { $reviveNotice = Get-PanelText 'ps.notice.secretary_watch_failed' @{ error = $_.Exception.Message } }
             if ($reviveNotice) {
                 $script:processSnapshot = $null
@@ -3097,7 +3035,7 @@ try {
         # Включённые строки — один раз на тик: ими пользуются все подсистемы ниже.
         $activeRows = Get-ActiveRows $rows
         $sleepNotice = ''
-        try { $sleepNotice = Update-AgentSleep $activeRows }
+        try { if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep $activeRows } }
         catch { $sleepNotice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
         if ($sleepNotice) {
             $notice = $sleepNotice
@@ -3107,7 +3045,7 @@ try {
         # Расписание. Пересмотр раз в минуту — он читает транскрипты и зовёт node,
         # это дорого для тика цикла. Доставка проверяется на каждом тике: она
         # состоит из сравнений по памяти, пока доставлять нечего.
-        if ((Get-Date) -ge $script:scheduleNextSweep) {
+        if ((Get-Date) -ge $script:scheduleNextSweep -and -not (Test-FleetPaused)) {
             $script:scheduleNextSweep = (Get-Date).AddSeconds($scheduleSweepSeconds)
             $sweepNotice = ''
             try { $sweepNotice = Invoke-ScheduleSweep $activeRows }
@@ -3123,7 +3061,7 @@ try {
             catch { $timersNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
             if ($timersNotice) { $notice = $timersNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) }
         }
-        if ((Get-Date) -ge $script:modelServerNextEnsure) {
+        if ((Get-Date) -ge $script:modelServerNextEnsure -and -not (Test-FleetPaused)) {
             $script:modelServerNextEnsure = (Get-Date).AddSeconds($modelServerEnsureSeconds)
             try { $null = Invoke-ModelServerEnsure; $script:modelServerLastError = '' }
             catch {
@@ -3134,7 +3072,7 @@ try {
             }
         }
         $deliveryNotice = ''
-        try { $deliveryNotice = Invoke-ScheduleDelivery $activeRows }
+        try { if (-not (Test-FleetPaused)) { $deliveryNotice = Invoke-ScheduleDelivery $activeRows } }
         catch { $deliveryNotice = Get-PanelText 'ps.notice.schedule_delivery_failed' @{ error = $_.Exception.Message } }
         if ($script:consoleInputs.Count -gt 0) { Clear-AbandonedConsoleInputs $script:consoleInputs (Get-Date) }
         if ($script:timerInputs.Count -gt 0) {

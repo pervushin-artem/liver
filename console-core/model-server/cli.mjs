@@ -55,7 +55,7 @@ export async function runCli(argv, baseEnv = process.env, { out = (s) => process
         return 0;
       case "ensure": {
         const result = ensureModelServer(env);
-        emit({ result }, { disabled: "Локальные модели выключены.", running: "Сервер моделей уже работает.", started: "Сервер моделей запущен." }[result]);
+        emit({ result }, { disabled: "Локальные модели выключены.", running: "Сервер моделей уже работает.", started: "Сервер моделей запущен.", paused: "Агенты на паузе: сервер моделей поднимется после снятия." }[result]);
         return 0;
       }
       case "status": {

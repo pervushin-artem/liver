@@ -1,0 +1,106 @@
+// Все процессы машины с меткой агента (console-core/agent-owner.json, переменная marker) — по
+// системам (docs/ПЕРЕНОС.md, «Интерфейс платформы»). Кому из агентов процесс принадлежит и что
+// с ним делать, решает console-core/agent-reap.mjs; здесь только чтение.
+//
+// Метку ребёнок получает от родителя при запуске и уносит с собой, даже когда родитель умер и
+// система переписала его родителем init (двойной fork демона, `nohup … &`): по дереву такого
+// уже не найти, по метке — да.
+// - Linux — /proc/<pid>/environ (только свои процессы: чужие отказывают, их пропускаем);
+// - macOS — `ps -E` (окружение на момент запуска, только свои процессы);
+// - Windows — не здесь: процессы агента держит задание Windows (panel/agent-job.ps1), а
+//   окружение чужого процесса без чтения его памяти не узнать.
+
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
+
+import { windowsProgram } from "./exec-search.mjs";
+import { pidAlive } from "./processes.mjs";
+
+/** Значение метки в строке окружения «ИМЯ=значение» (Linux: разделитель \0, macOS: пробел). */
+export function markerIn(text, name, separator) {
+  const prefix = `${name}=`;
+  if (separator === "\0") {
+    for (const entry of String(text ?? "").split("\0")) if (entry.startsWith(prefix)) return entry.slice(prefix.length);
+    return null;
+  }
+  // macOS: окружение — словами после аргументов; метка — отдельным словом (значение без пробелов).
+  // Последнее совпадение: окружение идёт после аргументов, а в аргументах тот же текст мог быть.
+  const all = [...String(text ?? "").matchAll(new RegExp(`(?:^|\\s)${name}=(\\S+)`, "g"))];
+  return all.length ? all.at(-1)[1] : null;
+}
+
+function linuxProcesses(name) {
+  const rows = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      const command = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
+      let marker = null;
+      try { marker = markerIn(readFileSync(`/proc/${pid}/environ`, "utf8"), name, "\0"); } catch { /* чужой процесс: окружение закрыто — не наш */ }
+      rows.push({ pid, ppid: Number.isSafeInteger(ppid) ? ppid : 0, command, marker });
+    } catch { /* процесс вышел между чтениями */ }
+  }
+  return rows;
+}
+
+/** Строки `ps -o pid= -o ppid= -o args=` → [{pid, ppid, command}]. */
+export function parsePsTable(text) {
+  const rows = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/.exec(line);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] });
+  }
+  return rows;
+}
+
+function macProcesses(name) {
+  const ps = (args) => execFileSync("/bin/ps", args, { encoding: "utf8", windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
+  // Две выдачи: команда — без окружения (её показывают человеку), метка — из выдачи с -E.
+  const table = parsePsTable(ps(["-axww", "-o", "pid=", "-o", "ppid=", "-o", "args="]));
+  const markers = new Map(parsePsTable(ps(["-axwwE", "-o", "pid=", "-o", "ppid=", "-o", "args="])).map((row) => [row.pid, markerIn(row.command, name, " ")]));
+  return table.map((row) => ({ ...row, marker: markers.get(row.pid) ?? null }));
+}
+
+/**
+ * Все процессы машины: [{pid, ppid, command, marker}], marker — значение метки name или null.
+ * Windows — исключение: там процессы агента перечисляет его задание.
+ */
+export function listMarkedProcesses(name, { platform = process.platform } = {}) {
+  if (platform === "linux") return linuxProcesses(name);
+  if (platform === "darwin") return macProcesses(name);
+  throw new Error(`process markers: not on ${platform}`);
+}
+
+/**
+ * Открыта ли программа (Linux и macOS; конец паузы «пока открыта программа»): matches(имя
+ * процесса) — agent-pause.mjs programMatches. Не узнать — null.
+ */
+export function isProgramRunning(matches, { list = () => execFileSync("/bin/ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", "args="],
+  { encoding: "utf8", windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }) } = {}) {
+  try { return parsePsTable(list()).some((row) => matches(row.command.trim().split(/\s+/)[0] ?? "")); } catch { return null; }
+}
+
+/** Есть ли у этой системы метки процессов (окружение читается): Linux и macOS. На Windows — задание лаунчера. */
+export const hasProcessMarkers = (platform = process.platform) => platform === "linux" || platform === "darwin";
+
+/** Действия над процессами этой системы; в проверках подменяются. */
+export function systemOps(platform = process.platform) {
+  if (platform === "win32") {
+    return {
+      // Без /F taskkill только просит окна процесса закрыться; у процесса без окна (консольный)
+      // просьба не проходит (код не 0) — его ждать незачем.
+      polite: (pid) => spawnSync(windowsProgram("taskkill.exe"), ["/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 10_000 }).status === 0,
+      force: (pid) => { try { process.kill(pid, "SIGKILL"); } catch { /* уже вышел */ } },
+      alive: pidAlive,
+    };
+  }
+  return {
+    polite: (pid) => { try { process.kill(pid, "SIGTERM"); return true; } catch { return false; } },
+    force: (pid) => { try { process.kill(pid, "SIGKILL"); } catch { /* уже вышел */ } },
+    alive: pidAlive,
+  };
+}

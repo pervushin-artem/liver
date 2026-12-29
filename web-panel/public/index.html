@@ -26,10 +26,13 @@
     <div class="grow"></div>
     <!-- Шапка — одна строка: логотип, «Новый агент», расход подписок. Служба показывается
          только когда она не работает; остальное — в боковом меню и «Настройках». -->
+    <!-- Пауза агентов (pause.js): выключатель; пока стоит — плашка под шапкой. -->
+    <button id="pause-btn" class="pause-btn" type="button" aria-pressed="false" hidden><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg><span></span></button>
     <div id="sup" class="sup" hidden></div>
     <div id="update" class="update" hidden></div>
     <div id="usage" class="usage" hidden></div>
   </header>
+  <div id="pause-banner" class="pause-banner" role="status" hidden></div>
   <!-- Разделы — боковым меню со значками. Свернуть до одних значков — кнопкой внизу меню
        (выбор запоминается); в окне до 720 px меню — за кнопкой в шапке. -->
   <aside id="side" class="side">
@@ -72,6 +75,7 @@
   <script src="app-elevation.js"></script>
   <script src="app-disk.js"></script>
   <script src="app.js"></script>
+  <script src="pause.js"></script>
   <script src="timers.js"></script>
   <script src="chatview.js"></script>
   <script src="activity.js"></script>

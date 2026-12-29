@@ -25,9 +25,74 @@
 # повышенными правами) — тот ли это процесс, решает время его запуска.
 # Снимок процессов (WMI, Get-ProcessSnapshot) — один на всех агентов, а не по снимку на
 # каждого: зависший WMI ждётся один раз, а не по 20 секунд на агента. WMI не ответил —
-# дерево снимает taskkill /T (Stop-ProcessTreeWithoutWmi в launch-all.ps1); не подтвердил,
+# дерево снимает taskkill /T (Stop-ProcessTreeWithoutWmi ниже); не подтвердил,
 # что снял всех, — агент не засчитывается остановленным, даже если корневой процесс вышел:
 # его дети могли остаться писать в папку, которую переезд собирается переносить.
+
+# Дерево процессов без WMI: taskkill /T находит детей сам, без Win32_Process. Windows не
+# снимает детей вместе с родителем — снять один корневой лаунчер значило бы оставить
+# claude.exe, node, app-server Codex и детей MCP писать в папки агента, а переезд считал бы
+# агента остановленным. Код taskkill не 0 (кого-то не снял) или он не уложился в предел —
+# снятие не подтверждено: исключение с меткой LiverAgentTreeUnconfirmed, и
+# Stop-AgentRowsBounded не засчитывает агента остановленным, даже когда корень вышел.
+function Stop-ProcessTreeWithoutWmi([int]$RootProcessId, [int]$TimeoutMs = 15000) {
+    $reason = ''
+    try {
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'taskkill.exe'
+        $info.Arguments = ('/PID {0} /T /F' -f $RootProcessId)
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $kill = [System.Diagnostics.Process]::Start($info)
+        try {
+            $null = $kill.StandardOutput.ReadToEndAsync()
+            $null = $kill.StandardError.ReadToEndAsync()
+            if (-not $kill.WaitForExit($TimeoutMs)) {
+                try { $kill.Kill() } catch { }
+                $reason = 'taskkill: timeout'
+            }
+            elseif ($kill.ExitCode -ne 0) { $reason = ('taskkill: {0}' -f $kill.ExitCode) }
+        }
+        finally { $kill.Dispose() }
+    }
+    catch { $reason = $_.Exception.Message }
+    if ($reason) { throw (New-AgentTreeUnconfirmedError $RootProcessId $reason) }
+}
+
+function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
+    $failure = New-Object System.InvalidOperationException (Get-PanelText 'ps.quit.tree_unconfirmed' @{ pid = $RootProcessId; reason = $Reason })
+    $failure.Data['LiverAgentTreeUnconfirmed'] = $true
+    return $failure
+}
+
+function Stop-AgentTree([int]$RootProcessId) {
+    $snapshot = Get-ProcessSnapshot
+    if (-not $snapshot.ById[$RootProcessId]) {
+        # Снимок пуст (WMI завис или отказал): детей по снимку не узнать — дерево снимает
+        # taskkill /T (Stop-ProcessTreeWithoutWmi), не подтвердил — исключение.
+        if ($snapshot.ById.Count -eq 0 -and (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) {
+            Stop-ProcessTreeWithoutWmi $RootProcessId
+        }
+        return
+    }
+
+    $descendants = @()
+    $frontier = @($RootProcessId)
+    while ($frontier.Count -gt 0) {
+        $parentIds = @($frontier)
+        $frontier = @($snapshot.ById.Values | Where-Object {
+            $parentIds -contains [int]$_.ParentProcessId
+        } | ForEach-Object { [int]$_.ProcessId })
+        $descendants += $frontier
+    }
+
+    foreach ($processId in @($descendants | Sort-Object -Descending -Unique)) {
+        Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+    }
+    Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
+}
 
 # Ошибка остановки, после которой агента нельзя считать остановленным по одному корню.
 function Test-AgentTreeUnconfirmed($ErrorRecord) {

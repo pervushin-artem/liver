@@ -15,6 +15,7 @@
     { "id": "chat-resume-loop",   "scope": "chat", "label": "Продолжить",         "consoleKeys": [] },
     { "id": "stop-all",  "scope": "fleet", "label": "Остановить всех", "consoleKeys": ["X"] },
     { "id": "sleep",     "scope": "fleet", "label": "Сон",             "consoleKeys": ["S"] },
+    { "id": "pause",     "scope": "fleet", "label": "Пауза агентов",   "consoleKeys": ["G"] },
     { "id": "refresh",   "scope": "fleet", "label": "Проверить",       "consoleKeys": ["R"] },
     { "id": "quit",      "scope": "panel", "label": "Остановить службу", "consoleKeys": ["Q", "Escape"] }
   ]

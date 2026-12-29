@@ -1,0 +1,377 @@
+// Пауза агентов (console-core/agent-pause.mjs, pause-resume.mjs, service/pause.mjs): решения —
+// на данных, файл паузы и таймеры — на настоящих временных каталогах, служба — с подменёнными
+// процессами и часами. Живое состояние не трогается.
+import test from "node:test";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  RESUME_LIMIT, autoEnd, beginPause, endPause, isPaused, parsePauseValue, pauseFile, pauseView, pausedWithin, programMatches, readPause,
+  rememberAgent, resumeMessage, resumeStep,
+} from "../console-core/agent-pause.mjs";
+import { enqueueCommand, readCommandResult, validateCommand } from "../console-core/agent-status.mjs";
+import { translator } from "../console-core/i18n.mjs";
+import { pauseAutoEnd, pauseOff, pauseOn, pauseStep } from "../console-core/pause-resume.mjs";
+import { runPauseCommand } from "../console-core/pause-cli.mjs";
+import { createService, realTimers } from "../console-core/service/service.mjs";
+import { pauseRowOf } from "../console-core/service/pause.mjs";
+import { addTimer, loadTimers, readInbox, tick } from "../console-core/timers.mjs";
+
+const T0 = new Date("2026-12-29T10:00:00.000Z");
+const at = (minutes) => new Date(T0.getTime() + minutes * 60_000);
+const ru = translator("ru");
+const en = translator("en");
+
+function home() {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "liver-pause-")));
+  const env = { AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"),
+    AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root };
+  mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
+  return { root, env, done: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+const row = (key, state, extra = {}) => ({ key, kind: key.split(":")[0], id: key.split(":")[1], name: key.split(":")[1], state, alive: true, background: [], chats: [], ...extra });
+
+test("значение команды: on, off, до времени (не в прошлом, не дальше недели), программа без пути", () => {
+  assert.deepEqual(parsePauseValue("on", T0), { on: true, until: null, program: null });
+  assert.deepEqual(parsePauseValue("", T0), { on: true, until: null, program: null });
+  assert.deepEqual(parsePauseValue("off", T0), { on: false });
+  assert.equal(parsePauseValue(`until:${at(90).toISOString()}`, T0).until, at(90).toISOString());
+  for (const bad of [`until:${at(-1).toISOString()}`, `until:${at(8 * 24 * 60).toISOString()}`, "until:завтра"]) {
+    assert.throws(() => parsePauseValue(bad, T0), (e) => e.key === "pause.error.bad_until", bad);
+  }
+  assert.equal(parsePauseValue("program:Game Launcher.exe", T0).program, "Game Launcher.exe");
+  for (const bad of ["program:C:\\Games\\x.exe", "program:../x", "program:"]) assert.throws(() => parsePauseValue(bad, T0), (e) => e.key === "pause.error.bad_program", bad);
+  assert.throws(() => parsePauseValue("pause please", T0), (e) => e.key === "pause.error.bad_value");
+  // Команда пульта пропускает только эти формы — разбор целиком в ядре.
+  assert.equal(validateCommand({ action: "pause", value: "program:game.exe" }).value, "program:game.exe");
+  assert.throws(() => validateCommand({ action: "pause", value: "rm -rf" }), (e) => e.key === "registry.command.pause_value");
+  assert.throws(() => validateCommand({ action: "pause", target: "claude:a" }), (e) => e.key === "registry.command.no_target");
+});
+
+test("что запомнить: ход, фоновая работа с командами, простой, секретарь; спящих нет в списке", () => {
+  const state = beginPause(null, [
+    row("claude:busy", "working"),
+    row("codex:bg", "idle", { background: ["python render.py --token=sk-ant-oat01-SECRETSECRETSECRET1234567890"] }),
+    row("claude:quiet", "idle"),
+    row("claude:chats", "idle", { chats: [{ key: "dm-1", state: "working" }, { key: "dm-2", state: "idle" }] }),
+    row("secretary:sec", "online"),
+    row("claude:asleep", "sleeping", { alive: false }),
+  ], { now: T0 });
+  const by = Object.fromEntries(state.agents.map((a) => [a.key, a]));
+  assert.deepEqual(Object.keys(by), ["claude:busy", "codex:bg", "claude:quiet", "claude:chats", "secretary:sec"], "лежащего не останавливали — его и не поднимать");
+  assert.deepEqual(Object.values(by).map((a) => [a.was, a.resume]), [["working", true], ["background", true], ["idle", false], ["working", true], ["secretary", true]]);
+  assert.deepEqual(by["claude:chats"].chats, ["dm-1"]);
+  assert.doesNotMatch(by["codex:bg"].background[0], /SECRETSECRET/, "секрет из командной строки не попадает в файл паузы и сообщение");
+  assert.equal(state.state, "paused");
+  assert.throws(() => beginPause(state, [], { now: T0 }), (e) => e.key === "pause.error.already", "второй снимок не затирает первый");
+});
+
+test("снятие: порциями не больше 12 одновременно, поднявшийся и зависший освобождают место", () => {
+  const rows = Array.from({ length: 30 }, (_, i) => row(`claude:a${i}`, "working"));
+  let state = endPause(beginPause(null, rows, { now: T0 }), { now: at(60) });
+  assert.equal(state.state, "resuming");
+  const up = new Set();
+  let step = resumeStep(state, { now: at(60), up: (k) => up.has(k) });
+  assert.equal(step.start.length, RESUME_LIMIT);
+  assert.equal(RESUME_LIMIT, 12);
+  state = step.state;
+  step = resumeStep(state, { now: at(60.1), up: (k) => up.has(k) });
+  assert.equal(step.start.length, 0, "пока первые двенадцать поднимаются — новых нет");
+  for (const a of state.agents.slice(0, 5)) up.add(a.key);
+  step = resumeStep(step.state, { now: at(60.2), up: (k) => up.has(k) });
+  assert.equal(step.start.length, 5, "поднялись пятеро — пятеро следующих");
+  step = resumeStep(step.state, { now: at(63), up: (k) => up.has(k) });
+  assert.equal(step.start.length, 12, "не поднявшийся за 2 минуты места не держит");
+  assert.ok(step.start.some((e) => e.key === "claude:a5" && e.tries === 1), "и не потерян: его пробуют поднять снова");
+  let rounds = 0;
+  for (state = step.state; state.state === "resuming" && rounds < 10; rounds++) state = resumeStep(state, { now: at(70 + rounds * 3), up: () => true }).state;
+  assert.equal(state.state, "off", "все подняты — пауза закончена");
+  assert.ok(state.agents.every((a) => a.status === "done"));
+});
+
+test("не поднялся за три попытки — failed, а не «поднят»; новая пауза посреди подъёма не теряет занятых", () => {
+  let state = endPause(beginPause(null, [row("claude:x", "working")], { now: T0 }), { now: at(10) });
+  for (let i = 0; i < 3; i++) state = resumeStep(state, { now: at(10 + i * 3), up: () => false }).state;
+  state = resumeStep(state, { now: at(20), up: () => false }).state;
+  assert.equal(state.agents[0].status, "failed");
+  assert.equal(state.state, "off");
+
+  const rows = [row("claude:up", "working"), row("claude:wait", "working"), row("claude:idle", "idle")];
+  let first = endPause(beginPause(null, rows, { now: T0 }), { now: at(10) });
+  first = resumeStep(first, { now: at(10), up: () => false, limit: 1 }).state; // up — поднимается, wait — ждёт
+  first = { ...first, agents: first.agents.map((a) => (a.key === "claude:wait" ? { ...a, messaged: true } : a)) };
+  // Вторая пауза: «up» уже жив и простаивает, «wait» лежит.
+  const second = beginPause(first, [row("claude:up", "idle")], { now: at(11) });
+  const by = Object.fromEntries(second.agents.map((a) => [a.key, a]));
+  assert.deepEqual([by["claude:up"].resume, by["claude:up"].was], [true, "working"], "поднятый порцией сейчас простаивает, но был занят до первой паузы");
+  assert.deepEqual([by["claude:wait"].status, by["claude:wait"].messaged], ["waiting", false], "ждавший переходит в новую паузу, и сообщение о ней будет");
+  assert.equal(by["claude:idle"], undefined, "простаивавший не появляется");
+});
+
+test("сама кончается: по сроку; программа — только после того, как её видели открытой", () => {
+  const timed = beginPause(null, [], { now: T0, until: at(30).toISOString() });
+  assert.equal(autoEnd(timed, { now: at(29) }).end, null);
+  assert.equal(autoEnd(timed, { now: at(30) }).end, "time");
+  let game = beginPause(null, [], { now: T0, program: "game.exe" });
+  assert.equal(autoEnd(game, { now: at(1), programRunning: false }).end, null, "ещё не открыта — ждём, а не снимаем сразу");
+  game = autoEnd(game, { now: at(2), programRunning: true }).state;
+  assert.equal(game.programSeen, true);
+  assert.equal(autoEnd(game, { now: at(3), programRunning: null }).end, null, "не узнали — ничего не решаем");
+  assert.equal(autoEnd(game, { now: at(4), programRunning: false }).end, "program");
+  assert.ok(programMatches("C:\\Games\\GAME.EXE", "game.exe") && programMatches("/usr/bin/game", "Game") && !programMatches("gamer", "game"));
+});
+
+test("время паузы: прошлые и идущая — не идут в срок доставки", () => {
+  const state = { state: "paused", since: at(100).toISOString(), spans: [{ from: at(10).toISOString(), to: at(40).toISOString() }] };
+  assert.equal(pausedWithin(state, at(0).getTime(), at(50).getTime()), 30 * 60_000);
+  assert.equal(pausedWithin(state, at(20).getTime(), at(110).getTime()), 30 * 60_000, "20..40 и 100..110");
+  assert.equal(pausedWithin({ state: "off", spans: [] }, 0, at(500).getTime()), 0);
+});
+
+test("сообщение агенту после паузы: время, оборванные команды, чаты, просьба продолжить — ru и en, с пометкой панели", () => {
+  const entry = { background: ["npm run build"], chats: ["dm-5"] };
+  const since = new Date(2026, 11, 29, 14, 5).toISOString();
+  const ended = new Date(2026, 11, 29, 16, 40).toISOString();
+  const text = resumeMessage(entry, { since, endedAt: ended, reaped: ["ffmpeg -i a.mp4 b.mp4", "npm run build"] }, ru);
+  assert.ok(text.startsWith("⚙️ Панель:"), text);
+  assert.match(text, /с 14:05 до 16:40/);
+  assert.match(text, /«npm run build»; «ffmpeg -i a\.mp4 b\.mp4»/, "команда не повторяется");
+  assert.match(text, /dm-5/);
+  assert.match(text, /продолжай/);
+  const english = resumeMessage({ background: [], chats: [] }, { since, endedAt: ended }, en);
+  assert.match(english, /from 14:05 to 16:40/);
+  assert.match(english, /continue/);
+  assert.doesNotMatch(english, /[а-я]/i, "английский текст без русских слов");
+});
+
+test("файл паузы переживает перезапуск; испорченный откладывается, а не роняет супервизор", () => {
+  const h = home();
+  try {
+    assert.equal(readPause(h.env).state, "off");
+    pauseOn(h.env, [row("claude:a", "working")], parsePauseValue("on", T0), { now: T0 });
+    assert.equal(isPaused(readPause(h.env)), true, "новый процесс читает тот же файл");
+    assert.equal(pauseView(readPause(h.env), at(75)).minutes, 75);
+    assert.equal(pauseAutoEnd(h.env, { now: at(80) }), null, "ручная пауза сама не кончается");
+    assert.ok(pauseOff(h.env, { now: at(90) }));
+    assert.equal(pauseOff(h.env, { now: at(91) }), null, "снимать нечего");
+    writeFileSync(pauseFile(h.env), "{ испорчен");
+    const aside = [];
+    assert.equal(readPause(h.env, { onCorrupt: (info) => aside.push(info) }).state, "off");
+    assert.equal(aside.length, 1);
+  } finally { h.done(); }
+});
+
+test("порция подъёма: сообщение — один раз и до подъёма; секретарю — нет", () => {
+  const h = home();
+  try {
+    pauseOn(h.env, [row("claude:a", "working"), row("codex:b", "idle", { background: ["sleep 600"] }), row("secretary:s", "online"), row("claude:c", "idle")], { on: true }, { now: T0 });
+    pauseOff(h.env, { now: at(30) });
+    const sent = [];
+    const deliver = (entry, state) => { sent.push([entry.key, resumeMessage(entry, { since: state.since, endedAt: state.endedAt }, ru)]); return true; };
+    const first = pauseStep(h.env, { now: at(30), up: () => false, deliver });
+    assert.deepEqual(first.start.map((e) => e.key), ["claude:a", "codex:b", "secretary:s"], "простаивавший остаётся спать");
+    assert.deepEqual(sent.map(([key]) => key), ["claude:a", "codex:b"]);
+    assert.match(sent[1][1], /«sleep 600»/);
+    const again = pauseStep(h.env, { now: at(30.5), up: () => false, deliver });
+    assert.equal(again.start.length, 0);
+    assert.equal(sent.length, 2, "повтор шага второго письма не шлёт");
+    assert.equal(pauseStep(h.env, { now: at(31), up: () => true, deliver }).done, true);
+    assert.equal(readPause(h.env).state, "off");
+  } finally { h.done(); }
+});
+
+test("команда супервизора Windows (pause-cli): включить, состояние, шаг", () => {
+  const h = home();
+  try {
+    const on = runPauseCommand("on", { value: "on", rows: [row("claude:a", "working")] }, { env: h.env, now: T0, log: () => {} });
+    assert.equal(on.view.active, true);
+    assert.equal(runPauseCommand("auto", { programRunning: null }, { env: h.env, now: at(5) }).end, null);
+    assert.equal(runPauseCommand("off", {}, { env: h.env, now: at(10) }).ended, true);
+    const step = runPauseCommand("step", { up: [] }, { env: h.env, now: at(10), log: () => {} });
+    assert.deepEqual(step.start.map((s) => s.key), ["claude:a"]);
+    runPauseCommand("failed", { key: "claude:a" }, { env: h.env });
+    assert.equal(readPause(h.env).state, "off", "единственный не поднялся — ждать некого");
+  } finally { h.done(); }
+});
+
+// --- таймеры на паузе ---------------------------------------------------------------------------
+
+function timersHome() {
+  const h = home();
+  writeFileSync(join(h.env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({
+    version: 1, projects: [{ id: "p", name: "P", workDir: join(h.root, "w") }], agents: [{ id: "mail", engine: "claude", project: "p", purpose: "Почта" }],
+  }));
+  mkdirSync(join(h.env.AGENT_CONSOLE_CLAUDE_CHANNELS, "mail"), { recursive: true });
+  return h;
+}
+// whenOffline=start: агента нет — событие ждёт в очереди, его просят поднять.
+const hourly = { agent: "mail", schedule: { kind: "interval", everyMinutes: 60 }, prompt: "Проверь почту", title: "Почта", whenOffline: "start" };
+
+test("таймеры на паузе ждут: срок прошёл — ничего не сработало; после снятия — один раз", () => {
+  const h = timersHome();
+  try {
+    const timer = addTimer(hourly, { env: h.env, caller: { kind: "operator" }, now: T0 });
+    const paused = beginPause(null, [], { now: at(30) });
+    const held = tick({ env: h.env, now: at(200), pause: paused });
+    assert.deepEqual(held.fired, []);
+    assert.deepEqual(held.startRequests, [], "и спящего не поднимает");
+    assert.equal(readInbox("mail", h.env).length, 0);
+    const lifted = { ...endPause(paused, { now: at(250) }), state: "off" };
+    const fired = tick({ env: h.env, now: at(251), pause: lifted });
+    assert.deepEqual(fired.fired, [timer.id], "пропущенные сроки — одно срабатывание");
+    assert.deepEqual(fired.startRequests, ["mail"]);
+    assert.equal(readInbox("mail", h.env).length, 1);
+  } finally { h.done(); }
+});
+
+test("срок доставки не считает паузу: событие, поставленное перед паузой, не сгорает", () => {
+  for (const withPause of [true, false]) {
+    const h = timersHome();
+    try {
+      addTimer(hourly, { env: h.env, caller: { kind: "operator" }, now: T0 });
+      tick({ env: h.env, now: at(60), pause: { state: "off", spans: [] } }); // сессии нет — событие ждёт в очереди
+      assert.equal(readInbox("mail", h.env).length, 1);
+      const pause = withPause ? { state: "off", spans: [{ from: at(61).toISOString(), to: at(101).toISOString() }] } : { state: "off", spans: [] };
+      tick({ env: h.env, now: at(105), pause });
+      const status = loadTimers(h.env).timers[0].lastResult.status;
+      if (withPause) {
+        assert.equal(readInbox("mail", h.env).length, 1, "45 минут, из них 40 — пауза: событие живо");
+        assert.equal(status, "queued");
+      } else {
+        assert.equal(readInbox("mail", h.env).length, 0, "негатив-контроль: без паузы событие за 45 минут сгорает");
+        assert.equal(status, "failed");
+      }
+    } finally { h.done(); }
+  }
+});
+
+// --- служба Linux и macOS ---------------------------------------------------------------------
+
+function world() {
+  const h = home();
+  const agent = (kind, name) => {
+    const stateDir = join(h.root, kind, name);
+    mkdirSync(stateDir, { recursive: true });
+    return { key: `${kind}:${name}`, kind, name, role: "", model: "m", project: null, enabled: true, stateDir, script: `/x/launch-${kind}.mjs`, arg: name, checks: [], unsupported: false };
+  };
+  const t = { ...h, time: T0.getTime(), alive: new Map(), started: [], logs: [], nextPid: 7000, states: {}, pending: new Set(), program: null,
+    fleet: [agent("codex", "cx"), agent("claude", "chat"), agent("secretary", "sec")] };
+  t.processes = {
+    identity: (pid) => t.alive.get(pid) ?? null,
+    exists: (pid) => t.alive.has(pid),
+    signal: (pid) => { t.alive.delete(Math.abs(pid)); },
+    start: async (a) => {
+      t.started.push(a.key);
+      const pid = t.nextPid++;
+      t.alive.set(pid, { stamp: `s${pid}`, commandLine: `node ${a.script} ${a.arg}` });
+      return pid;
+    },
+  };
+  t.make = () => createService({
+    env: t.env, processes: t.processes, fleet: () => t.fleet, now: () => t.time, log: (line) => t.logs.push(line), tokenReady: () => true, blocked: () => false,
+    unisolated: () => false, selfCheckFailed: () => false, claimed: () => 0, stopMs: 2000, pause: async (ms) => { t.time += ms; },
+    timers: { ...realTimers, ensureDaemon: () => {}, requests: () => [], stale: () => [] },
+    models: { ensure: () => { t.logs.push("models.ensure"); } },
+    activity: (a) => ({ state: t.states[a.key] ?? "idle", chats: null, lastActivity: null }), pending: (a) => t.pending.has(a.key),
+    memory: () => new Map(), background: () => false, probe: async () => ({ ok: true, count: 1 }), token: () => "t",
+    transcriptOf: () => join(t.root, "none.jsonl"), codeChanged: () => null, registry: () => null, reap: async () => null,
+    pauseDeps: { stopModels: async () => false, commandsOf: () => [], programRunning: () => t.program },
+  });
+  t.command = async (service, action, target, value) => {
+    const id = enqueueCommand(t.env, { action, target, value }, { now: new Date(t.time) });
+    t.time += 5000;
+    await Promise.all(service.tick());
+    return readCommandResult(t.env, id);
+  };
+  t.round = async (service, ms = 5000) => {
+    t.time += ms;
+    await Promise.all(service.tick());
+    await new Promise((done) => setTimeout(done, 20));
+  };
+  return t;
+}
+
+test("служба: пауза останавливает всех, на паузе никто не просыпается и после перезапуска службы; снятие поднимает занятых", async () => {
+  const t = world();
+  try {
+    let service = t.make();
+    assert.equal((await t.command(service, "start", "codex:cx")).ok, true);
+    assert.equal((await t.command(service, "start", "claude:chat")).ok, true);
+    await t.round(service);
+    assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx", "secretary:sec"]);
+    t.states["codex:cx"] = "working";
+    await t.round(service);
+
+    const paused = await t.command(service, "pause", "", "on");
+    assert.equal(paused.ok, true, paused.message);
+    assert.equal(t.alive.size, 0, "все процессы агентов остановлены");
+    const state = readPause(t.env);
+    assert.equal(state.state, "paused");
+    assert.deepEqual(state.agents.map((a) => [a.key, a.was, a.resume]), [["codex:cx", "working", true], ["claude:chat", "idle", false], ["secretary:sec", "secretary", true]]);
+
+    // Пришло сообщение, наступил срок, прошли часы — никто не поднят, сервер моделей не трогается.
+    const startedBefore = t.started.length;
+    t.pending.add("claude:chat");
+    t.logs.length = 0;
+    for (let i = 0; i < 12; i++) await t.round(service, 10 * 60_000);
+    assert.equal(t.started.length, startedBefore, `на паузе подъёмов нет: ${t.started.slice(startedBefore)}`);
+    assert.ok(!t.logs.includes("models.ensure"), "сервер моделей на паузе не поднимается");
+
+    // Служба перезапустилась (или машина) посреди паузы — пауза на месте, подъёмов нет.
+    await service.finish();
+    service = t.make();
+    for (let i = 0; i < 3; i++) await t.round(service, 60_000);
+    assert.equal(t.started.length, startedBefore, "после перезапуска службы пауза держится");
+    assert.equal((await t.command(service, "pause", "", "on")).ok, false, "уже на паузе");
+
+    // Служба упала посреди остановки: агент из списка паузы ещё жив — новая служба его
+    // останавливает, а не оставляет работать всю паузу.
+    const pid = t.nextPid++;
+    t.alive.set(pid, { stamp: `s${pid}`, commandLine: "node /x/launch-codex.mjs cx" });
+    const processFile = join(t.env.AGENT_CONSOLE_HOME, "runtime", "processes", `${createHash("sha256").update("codex:cx").digest("hex").slice(0, 24)}.json`);
+    writeFileSync(processFile, JSON.stringify({ key: "codex:cx", pid, stamp: `s${pid}` }));
+    await service.finish();
+    service = t.make();
+    for (let i = 0; i < 3; i++) await t.round(service, 60_000);
+    assert.equal(t.alive.has(pid), false, "недоостановленный паузой — остановлен после перезапуска службы");
+    assert.equal(t.started.length, startedBefore);
+
+    t.pending.delete("claude:chat");
+    const lifted = await t.command(service, "pause", "", "off");
+    assert.equal(lifted.ok, true, lifted.message);
+    for (let i = 0; i < 3; i++) await t.round(service, 4000);
+    assert.deepEqual(t.started.slice(startedBefore).sort(), ["codex:cx", "secretary:sec"], "поднимаются занятый и секретарь; простаивавший спит");
+    for (let i = 0; i < 3; i++) await t.round(service, 4000);
+    assert.equal(readPause(t.env).state, "off");
+    assert.equal((await t.command(service, "pause", "", "off")).ok, false, "снимать нечего");
+  } finally { t.done(); }
+});
+
+test("служба: пауза «пока открыта программа» снимается, когда программу закрыли", async () => {
+  const t = world();
+  try {
+    const service = t.make();
+    await t.round(service);
+    assert.equal((await t.command(service, "pause", "", "program:game.exe")).ok, true);
+    t.program = false;
+    await t.round(service, 15_000);
+    assert.equal(readPause(t.env).state, "paused", "ещё не открыта — пауза стоит");
+    t.program = true;
+    await t.round(service, 15_000);
+    t.program = false;
+    await t.round(service, 15_000);
+    assert.notEqual(readPause(t.env).state, "paused", "закрыли — пауза снята");
+    assert.equal(JSON.parse(readFileSync(pauseFile(t.env), "utf8")).endedBy, "program");
+  } finally { t.done(); }
+});
+
+test("строка службы для паузы: фоновые команды — от лаунчера и консоли, чаты — ключами", () => {
+  const commands = (pid) => (pid === 11 ? ["python a.py"] : pid === 12 ? ["ffmpeg"] : []);
+  const r = pauseRowOf({ agent: { key: "claude:a", kind: "claude", name: "a" }, pid: 11, consolePid: 12, state: "idle", chats: [{ key: "dm-1", state: "working" }] }, commands);
+  assert.deepEqual([r.alive, r.background, r.chats], [true, ["python a.py", "ffmpeg"], [{ key: "dm-1", state: "working" }]]);
+  assert.deepEqual(pauseRowOf({ agent: { key: "claude:b", kind: "claude", name: "b" }, pid: 0, state: "sleeping" }, commands).background, []);
+});

@@ -161,6 +161,8 @@ const ACTION_PLACEMENT = {
   // Сон — в «Настройках»: выключенный сон держит всех агентов в памяти, кнопке не место на виду.
   // «Проверить» кнопки нет: страница опрашивает состояние сама каждые 4 секунды.
   "stop-all": "stop-dialog", sleep: "settings", refresh: "none", quit: "stop-dialog",
+  // Пауза агентов — выключатель в шапке (pause.js) и пункт меню значка в трее.
+  pause: "header",
   // Действия одного чата агента в режиме «сессия на чат»: строка чата в обзоре и раздел «Чаты».
   "chat-stop": "chat", "chat-restart": "chat", "chat-reset-context": "chat", "chat-resume-loop": "chat",
 };
@@ -171,6 +173,7 @@ function stateOf(code) { return fleet?.states.find((s) => s.code === code) ?? nu
 async function refreshFleet() {
   fleet = await api("GET", "/api/status");
   renderSupervisorInfo();
+  if (typeof renderPause === "function") renderPause(); // pause.js
   return fleet;
 }
 

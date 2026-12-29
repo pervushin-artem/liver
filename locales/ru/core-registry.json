@@ -133,6 +133,7 @@
   "registry.command.bad_model": "неверная модель",
   "registry.command.sleep_value": "сон: on или off",
   "registry.command.timers_value": "таймеры: только sync",
+  "registry.command.pause_value": "пауза: on, off, until:<время> или program:<имя>",
   "registry.log.bad_agent": "неверный агент",
   "registry.log.api_error": "ошибка API",
   "registry.log.no_secretary_log": "Журнала запусков ещё нет: служба не поднималась нынешним лаунчером. Переписка — в Telegram, ход службы — в её окне.",

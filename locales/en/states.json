@@ -65,6 +65,7 @@
   "action.chat-resume-loop.label": "Resume",
   "action.stop-all.label": "Stop all",
   "action.sleep.label": "Sleep",
+  "action.pause.label": "Pause agents",
   "action.refresh.label": "Check",
   "action.quit.label": "Stop the service"
 }

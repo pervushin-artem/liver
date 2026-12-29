@@ -129,6 +129,7 @@
   "registry.command.bad_model": "invalid model",
   "registry.command.sleep_value": "sleep: on or off",
   "registry.command.timers_value": "timers: only sync",
+  "registry.command.pause_value": "pause: on, off, until:<time> or program:<name>",
   "registry.log.bad_agent": "invalid agent",
   "registry.log.api_error": "API error",
   "registry.log.no_secretary_log": "No launch log yet: the service has not been started by the current launcher. The conversation is in Telegram, the service's progress is in its window.",

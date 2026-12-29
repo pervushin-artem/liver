@@ -131,6 +131,8 @@ if (-not $DryRun) {
         "[$(Get-Date -Format s)] снимаю осиротевший плагин pid $($existing.Orphan.ProcessId)" | Out-File -Encoding utf8 -Append $log
         Stop-Process -Id ([int]$existing.Orphan.ProcessId) -Force -ErrorAction SilentlyContinue
     }
+    # Метка и задание агента: всё, что он поднимет, уберётся вместе с ним (panel\agent-job.ps1).
+    Join-AgentJob $instanceLock $AgentId $log
 }
 
 # Кто может командовать агентом: список сверяется с одобренным владельцем

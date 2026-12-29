@@ -20,6 +20,7 @@ import { deepseekSettings, readDeepseekCatalog } from "../console-core/deepseek.
 import { FALLBACK, availableLanguages, loadMessages, panelTranslator, readLanguage, writeLanguage } from "../console-core/i18n.mjs";
 import { limitText } from "../console-core/usage-limit.mjs";
 import { recordEvent } from "../console-core/agent-history.mjs";
+import { pauseView, readPause } from "../console-core/agent-pause.mjs";
 import { readDaemon, timerEnded } from "../console-core/timers.mjs";
 import { moveHold, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
@@ -227,6 +228,8 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
         message: status.running || !SUPERVISOR_REASONS.includes(status.reason) ? "" : t(`server.supervisor.${status.reason}`),
         mode: status.supervisor?.mode ?? null, startedAt: status.supervisor?.startedAt ?? null, writtenAt: status.writtenAt },
       sleepEnabled: status.sleepEnabled,
+      // Пауза агентов — из её файла (runtime/pause.json), а не из снимка: видна и без службы.
+      pause: pauseView(readPause(env)),
       notice: status.notice,
       states: AGENT_STATES.map((s) => ({
         ...s, label: label(s.code, s.label), hint: t.has(`state.${s.code}.hint`) ? t(`state.${s.code}.hint`) : s.hint,

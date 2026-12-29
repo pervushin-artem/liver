@@ -23,8 +23,7 @@
 //   простаивающего — как супервизор Windows, тем же файлом.
 
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
@@ -39,25 +38,26 @@ import { CONSOLE_READY_MS, createDurableSchedule, sharedTranscriptPath } from ".
 import { consoleHome } from "../paths.mjs";
 import { moveHold } from "../panel-stop-mark.mjs";
 import { createProblemLog } from "../problem-log.mjs";
-import { hasBackgroundWork, processIdentity, processMemoryMb } from "../platform/processes.mjs";
+import { hasBackgroundWork, processMemoryMb } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
 import { setAgentModel } from "../provision.mjs";
 import { claudeProjectsRoot } from "../session-state.mjs";
 import { apiBaseFromEnv } from "../telegram-api.mjs";
-import {
-  claimConsole, clearStartRequest, failPending, listStartRequests, loadTimers, markConsoleTyped, markDelivered, readInbox, releaseConsole, staleEvents,
-  writePanelState,
-} from "../timers.mjs";
+import { loadTimers } from "../timers.mjs";
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
-import { nodeChildEnv } from "../platform/programs.mjs";
-import { ensureDaemon } from "../timers-cli.mjs";
-import { ensureModelServer } from "../model-server/index.mjs";
 import { ENGINES, chatsDirOf, knownEngine, routerDirOf } from "../engines.mjs";
 import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem } from "./fleet.mjs";
+import { MODELS_ENSURE_MS, realModels, realProcesses, realTimers } from "./real.mjs";
+import { createServicePause } from "./pause.mjs";
+import { agentMarker, reapMarked } from "../agent-reap.mjs";
+import { hasProcessMarkers } from "../platform/agent-processes.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
 import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt } from "./restart-policy.mjs";
 import { OUTDATED_IDLE_MINUTES, codeChangedAt, isOutdated } from "../agent-code.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
+
+// Настоящие процессы и таймеры живут в real.mjs; проверки берут их отсюда, как прежде.
+export { agentEnv, realProcesses, realTimers } from "./real.mjs";
 
 const TICK_MS = 1000;
 const PUBLISH_MS = 5000;
@@ -75,15 +75,7 @@ export const NOTICE_MS = 30 * 60_000;
 export const START_BURST = 3;
 const COMMAND_MAX_AGE_MS = 120_000;
 const RESULT_KEEP_MS = 600_000;
-const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const CHAT_ACTIONS = { "chat-stop": "stop", "chat-restart": "restart", "chat-reset-context": "reset-context", "chat-resume-loop": "resume-loop" };
-
-/** Окружение агента: без токенов, сессий Claude и переменных ДРУГОГО агента. Пути консоли остаются. */
-export function agentEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => (
-    !/^(TELEGRAM_|CODEX_TELEGRAM_|CODEX_AGENT_|CHAT_|AGENT_PROJECT_|AGENT_CONSOLE_(AGENT_ID|PROJECT_ID|EXTRA_INSTRUCTIONS)$|CLAUDECODE$|CLAUDE_PID$|CLAUDE_AGENT_SDK_|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|ENTRYPOINT)$)/i.test(name)
-  )));
-}
 
 /**
  * Тот ли это процесс. Решает отметка старта; команда — вторая проверка. Полный путь не
@@ -97,64 +89,6 @@ export function isAgentProcess(info, agent, stamp) {
   return /[^\x21-\x7e]/.test(agent.arg) || info.commandLine.endsWith(` ${agent.arg}`);
 }
 
-/** Настоящие процессы; в проверках подменяются. */
-export const realProcesses = {
-  identity: processIdentity,
-  signal: (pid, signal) => process.kill(pid, signal),
-  // EPERM — процесс другого пользователя: номер выдан заново, это не наш.
-  exists(pid) { try { process.kill(pid, 0); return true; } catch { return false; } },
-  start(agent, env) {
-    mkdirSync(agent.stateDir, { recursive: true, mode: 0o700 });
-    const open = (name) => {
-      const file = join(agent.stateDir, name);
-      if (existsSync(file) && statSync(file).size > MAX_LOG_BYTES) renameSync(file, `${file}.old`);
-      return openSync(file, "a", 0o600);
-    };
-    const out = open("bridge.log");
-    // Мост Codex сам пишет ошибки в launch.log — второй копии там не нужно.
-    const err = harnessOf(agent) === "codex" ? out : open("launch.log");
-    try {
-      // Своя группа: агент переживает службу, а принудительная остановка снимает и его программы.
-      const child = spawn(process.execPath, [agent.script, agent.arg], { windowsHide: true, detached: true, stdio: ["ignore", out, err], env: nodeChildEnv(agentEnv(env)) });
-      child.unref();
-      return new Promise((done, fail) => {
-        child.once("spawn", () => done(child.pid));
-        child.once("error", fail);
-      });
-    } finally {
-      for (const fd of new Set([out, err])) closeSync(fd);
-    }
-  },
-};
-
-/**
- * Сервер моделей (console-core/model-server): тот же присмотр «жив ли», что у планировщика
- * таймеров. Без включённых локальных моделей ensureModelServer ничего не запускает.
- */
-export const realModels = {
-  ensure: (env) => ensureModelServer(agentEnv(env)),
-};
-const MODELS_ENSURE_MS = 30_000;
-
-/** Таймеры панели; в проверках планировщик подменяется. */
-export const realTimers = {
-  ensureDaemon: (env) => ensureDaemon(agentEnv(env)),
-  requests: (env) => listStartRequests(env),
-  // У Claude задание ждёт в очереди таймеров, у Codex — в расписании его моста.
-  waiting: (id, env, agent) => (harnessOf(agent) === "codex" ? pendingWork(agent, { env }) : readInbox(id, env).length > 0),
-  clear: (agent, env) => clearStartRequest(agent, env),
-  fail: (agent, reason, env) => failPending(agent, reason, { env }),
-  // Без этого таймер с offline=skip счёл бы спящего закрытым и пропустил срабатывание.
-  reportSleeping: (ids, env, now) => writePanelState({ sleeping: ids }, { env, now: new Date(now) }),
-  // События, которые слушатель сессии не забрал (сессия поднята до таймеров, хук отказал).
-  stale: (env, now) => staleEvents({ env, now: new Date(now) }),
-  delivered: (id, eventIds, env) => markDelivered(id, eventIds, { env, via: "console" }),
-  // Одно событие — один доставщик (timers.mjs claimConsole): захват до ввода, квитанция после.
-  claim: (id, eventIds, env, now) => claimConsole(id, eventIds, { env, now: new Date(now) }).claimed,
-  typed: (id, eventIds, env, now) => markConsoleTyped(id, eventIds, { env, now: new Date(now) }),
-  release: (id, eventIds, env, now) => releaseConsole(id, eventIds, { env, now: new Date(now) }),
-};
-
 export function createService({
   env = process.env, processes = realProcesses, fleet = () => listFleet({ env }), now = Date.now, log = console.error,
   tokenReady = (agent) => hasToken(agent, { env }), blocked = (agent) => accessBlocked(agent, { env }), unisolated = (agent) => isolationBlocked(agent, { env }), selfCheckFailed = (agent) => isolationSelfCheckFailed(agent), claimed = (agent) => claimedPid(agent),
@@ -164,6 +98,8 @@ export function createService({
   pause = (ms) => new Promise((done) => setTimeout(done, ms)),
   transcriptOf = (agent) => sharedTranscriptPath(agent.stateDir, claudeProjectsRoot(env)), scheduleTimeZone,
   codeChanged = () => codeChangedAt({ env }), registry = () => registryProblem(env),
+  // Уборка по метке — Linux и macOS (на Windows служба не работает, там задание лаунчера).
+  reap = (agent) => (!hasProcessMarkers() ? null : reapMarked(agentMarker({ kind: agent.kind, id: agent.name }), { env, log })), pauseDeps = {},
 } = {}) {
   const startedAt = now();
   // Когда сменился код агентов (console-core/agent-code.mjs): отпечаток — раз в минуту.
@@ -276,6 +212,8 @@ export function createService({
     }
     rmSync(processFile(agent), { force: true });
     log(`${agent.key}: остановлен`);
+    // Ушедшие из группы потомки (setsid, двойной fork) — по метке LIVER_AGENT_ID.
+    try { await reap(agent); } catch (error) { log(`${agent.key}: уборка процессов: ${error.message}`); }
   }
 
   /** Команды и подъёмы одного агента идут строго по очереди, разных — не ждут друг друга. */
@@ -404,6 +342,33 @@ export function createService({
     return answer(true, "registry.service.chat_done", { chat });
   }
 
+  // Только живые и те, чей подъём уже в очереди (он доведётся, затем остановка). Спящие
+  // остаются спящими: при включённом сне проснутся на новое сообщение.
+  //
+  // Все разом и с пределом на каждого (stopLimitMs): ответ на команду приходит всегда — кто
+  // остановлен, кто нет и почему. Без предела агент, чья очередь занята (подъём посреди
+  // команды), держал бы ответ сколько угодно, и переезд ждал бы его впустую (27.12.2026).
+  async function stopAll(agents) {
+    const alive = agents.filter((agent) => {
+      if (busy.has(agent.key)) return true;
+      try { return pidOf(agent) > 0; } catch { return true; } // не опознан — пусть stop скажет почему
+    });
+    const tr = panelTranslator(env);
+    const results = await Promise.allSettled(alive.map((agent) => {
+      let timer;
+      const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new TextError("registry.service.stop_timeout", { seconds: Math.max(1, Math.round(stopLimitMs / 1000)) })), stopLimitMs); });
+      return Promise.race([exclusive(agent, () => stop(agent)), limit]).finally(() => clearTimeout(timer));
+    }));
+    const stopped = alive.filter((_, i) => results[i].status === "fulfilled").map((agent) => agent.key);
+    const failed = alive.map((agent, i) => (results[i].status === "rejected" ? `${agent.key} (${messageOf(results[i].reason, tr)})` : null)).filter(Boolean);
+    return { stopped, failed };
+  }
+
+  // Пауза агентов (service/pause.mjs): останавливает как «Остановить всех», поднимает как «Запустить».
+  let latestRows = [];
+  const servicePause = createServicePause({ env, now, log, notify, rows: () => latestRows, stopAll: (keys) => stopAll(fleet().filter((a) => !a.problem && (!keys || keys.has(a.key)))),
+    start: (agent) => exclusive(agent, () => start(agent)), release: (agent) => { if (agent.kind === "secretary") setWanted(agent, true); }, agentOf: (key) => fleet().find((a) => a.key === key && !a.problem), ...pauseDeps });
+
   async function execute(command) {
     const { action, target, value } = validateCommand(command);
     const listed = fleet();
@@ -417,38 +382,18 @@ export function createService({
       writeDecisions(decisions);
       return decisions.sleepEnabled ? answer(true, "registry.service.sleep_on", { minutes: IDLE_MS / 60_000 }) : answer(true, "registry.service.sleep_off");
     }
-    // Только живые и те, чей подъём уже в очереди (он доведётся, затем остановка). Спящие
-    // остаются спящими: при включённом сне проснутся на новое сообщение.
-    //
-    // Все разом и с пределом на каждого (stopLimitMs): ответ на команду приходит всегда — кто
-    // остановлен, кто нет и почему. Без предела агент, чья очередь занята (подъём посреди
-    // команды), держал бы ответ сколько угодно, и переезд ждал бы его впустую (27.12.2026).
-    const stopAll = async () => {
-      const alive = agents.filter((agent) => {
-        if (busy.has(agent.key)) return true;
-        try { return pidOf(agent) > 0; } catch { return true; } // не опознан — пусть stop скажет почему
-      });
-      const tr = panelTranslator(env);
-      const results = await Promise.allSettled(alive.map((agent) => {
-        let timer;
-        const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new TextError("registry.service.stop_timeout", { seconds: Math.max(1, Math.round(stopLimitMs / 1000)) })), stopLimitMs); });
-        return Promise.race([exclusive(agent, () => stop(agent)), limit]).finally(() => clearTimeout(timer));
-      }));
-      const stopped = alive.filter((_, i) => results[i].status === "fulfilled").map((agent) => agent.key);
-      const failed = alive.map((agent, i) => (results[i].status === "rejected" ? `${agent.key} (${messageOf(results[i].reason, tr)})` : null)).filter(Boolean);
-      return { stopped, failed };
-    };
     const partial = ({ stopped, failed }) => answer(false, "registry.service.stop_failed", { stopped: stopped.join(", ") || panelTranslator(env)("ps.quit.nobody"), names: failed.join("; ") });
     const sleepTail = () => (readDecisions().sleepEnabled ? ` ${panelTranslator(env)("ps.action.stop_all_sleep_tail")}` : "");
+    if (action === "pause") return servicePause.command(value);
     if (action === "quit") {
       // Сначала отметка выхода: присмотр, сон и таймеры больше никого не поднимают.
       quitting = true;
       if (value !== "agents") return answer(true, "registry.service.quit");
-      const outcome = await stopAll();
+      const outcome = await stopAll(agents);
       return outcome.failed.length ? partial(outcome) : answer(true, "registry.service.quit_all");
     }
     if (action === "stop-all") {
-      const outcome = await stopAll();
+      const outcome = await stopAll(agents);
       if (outcome.failed.length) return partial(outcome);
       const done = answer(true, "registry.service.stopped_all");
       return { ...done, message: done.message + sleepTail() };
@@ -568,6 +513,7 @@ export function createService({
     // спрятал, после исправления поднялись бы мимо правил первого прохода (сон, порция).
     if (!booted && !registryBroken) bootstrap(agents.filter((a) => !a.problem));
     const { wanted: keys, sleeping, sleepEnabled } = readDecisions();
+    const paused = servicePause.paused();
     let launches = 0;
     return agents.map((agent) => {
       const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: null };
@@ -615,6 +561,8 @@ export function createService({
         if (!tokenReady(agent)) return Object.assign(row, { state: "need-token" });
         if (!isWanted(agent, keys) || agent.unsupported) return Object.assign(row, { state: agent.kind === "secretary" ? "stopped" : "closed" });
         if (busy.has(agent.key)) return Object.assign(row, { state: "starting" });
+        // Пауза агентов: лежащих не будит ни сообщение, ни правила перезапуска.
+        if (paused) return Object.assign(row, { state: sleeping.has(agent.key) && sleepEnabled ? "sleeping" : "closed" });
         if (sleeping.has(agent.key)) {
           const work = pending(agent) ? "есть принятая работа" : "";
           // Сон выключен — спящий лежит «закрытым», как на Windows: Telegram о нём не спрашивают.
@@ -708,6 +656,8 @@ export function createService({
     if (quitting) return;
     // Сбой планировщика и одной просьбы присмотра за агентами не касается.
     try { timers.ensureDaemon(env); } catch (error) { log(`планировщик таймеров: ${error.message}`); }
+    // Пауза агентов: сервер моделей погашен, просьбы таймеров ждут — подниматься нечему.
+    if (servicePause.paused()) return;
     if (now() - modelsEnsuredAt >= MODELS_ENSURE_MS) {
       modelsEnsuredAt = now();
       try { models.ensure(env); } catch (error) { log(`сервер моделей: ${error.message}`); }
@@ -906,14 +856,15 @@ export function createService({
     if (now() - publishedAt >= PUBLISH_MS || commands.length) {
       publishedAt = now();
       const all = supervise();
+      latestRows = all;
       publish(all);
+      servicePause.tick(all).catch((error) => log(`пауза агентов: ${error.message}`));
       // Дальше — по агентам с каталогом: таймерам и расписанию у «сломанного» читать нечего.
       const rows = all.filter((row) => !row.agent.problem);
       const asleep = rows.filter((row) => ENGINES.includes(row.agent.kind) && ["sleeping", "sleep-probe-failed"].includes(row.state));
       try { timers.reportSleeping(asleep.map((row) => row.agent.name), env, now()); } catch (error) { log(`список спящих для таймеров: ${error.message}`); }
       syncTimers();
-      injectStale(rows);
-      runSchedule(rows);
+      if (!servicePause.paused()) { injectStale(rows); runSchedule(rows); }
       cleanResults();
     }
     return commands;

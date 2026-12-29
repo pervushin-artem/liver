@@ -142,7 +142,8 @@ try {
     Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $panelDir 'launch-all.ps1'), [ref]$tokens, [ref]$errors)
-    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Stop-AgentTree', 'Stop-ProcessTreeWithoutWmi', 'New-AgentTreeUnconfirmedError', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
+    # Stop-AgentTree, Stop-ProcessTreeWithoutWmi и New-AgentTreeUnconfirmedError — из agent-quit.ps1 (подключён выше).
+    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }

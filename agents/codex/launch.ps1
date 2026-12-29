@@ -129,6 +129,8 @@ if (-not $DryRun) {
         Exit-AgentInstanceLock $instanceLock
         Exit-AlreadyRunning 'ps.launcher.unlocked_copy' @{ id = $AgentId; process = 'node'; pid = $existing.ProcessId }
     }
+    # Метка и задание агента: всё, что он поднимет, уберётся вместе с ним (panel\agent-job.ps1).
+    Join-AgentJob $instanceLock $AgentId $script:launchLog
 }
 
 # Кто может командовать агентом: access.json сверяется с одобренным владельцем

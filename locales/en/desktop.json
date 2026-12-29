@@ -3,6 +3,7 @@
   "desktop.tray.tooltip": "Liver — agent panel",
   "desktop.tray.open": "Open panel",
   "desktop.tray.reload": "Reload window",
+  "desktop.tray.pause": "Pause agents…",
   "desktop.tray.quit": "Close the app (agents keep running)",
   "desktop.menu.cut": "Cut",
   "desktop.menu.copy": "Copy",

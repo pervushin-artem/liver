@@ -229,6 +229,8 @@ function refreshTray() {
   tray.setContextMenu(Menu.buildFromTemplate(trayTemplate({
     open: show,
     reload: () => { show(); load(); },
+    // Окно выбора паузы — на странице панели (pause.js): событие, а не своё окно программы.
+    pause: () => { show(); win?.webContents.executeJavaScript('window.dispatchEvent(new Event("liver:pause-menu"))').catch(() => { /* окно ещё грузится — пункт нажмут снова */ }); },
     quit: () => { quitting = true; app.quit(); },
   }, t)));
 }

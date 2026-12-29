@@ -9,6 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 
+import { AGENT_MARKER } from "../agent-reap.mjs";
 import "./exec-search.mjs";
 
 export const TMUX_SOCKET = "liver";
@@ -33,7 +34,10 @@ export function consoleLine(text) {
 /** Одинарные кавычки для sh: tmux запускает команду сессии через оболочку. */
 export const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 
-const runTmux = (args) => execFileSync("tmux", args, { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+// Без метки агента (agent-reap.mjs): сервер tmux, поднятый лаунчером одного агента, держит
+// консоли всех, и с его меткой уборка этого агента сняла бы чужие консоли.
+const tmuxEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== AGENT_MARKER));
+const runTmux = (args) => execFileSync("tmux", args, { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000, env: tmuxEnv() });
 
 /** run(args) — вызов tmux (в тестах подменяется). Все команды — на сокете liver, с UTF-8. */
 export function createConsoles({ run = runTmux } = {}) {

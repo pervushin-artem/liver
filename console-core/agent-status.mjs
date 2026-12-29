@@ -142,6 +142,8 @@ export function validateCommand({ action, target, value } = {}) {
   if (action === "quit" && !["agents", ""].includes(String(value ?? ""))) throw new TextError("registry.command.quit_value");
   // Экран таймеров открывается только клавишей консоли: команда извне его не откроет.
   if (action === "timers" && !["sync", ""].includes(String(value ?? ""))) throw new TextError("registry.command.timers_value");
+  // Пауза агентов: пусто — переключить, on, off, until:<ISO>, program:<имя> (разбор — agent-pause.mjs).
+  if (action === "pause" && !/^(on|off|until:[0-9T:.+Z-]{10,40}|program:[\p{L}\p{N} ._()+-]{1,64}|)$/u.test(String(value ?? ""))) throw new TextError("registry.command.pause_value");
   return { action, target: spec.scope === "agent" ? String(target) : "", value: value == null ? "" : String(value) };
 }
 

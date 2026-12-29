@@ -15,6 +15,7 @@ import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isPaused, readPause } from "../agent-pause.mjs";
 import { ENGINES, ENGINE_TABLE } from "../engines.mjs";
 import { readJsonOrDefault, readJsonState, writeFileAtomic } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
@@ -398,6 +399,8 @@ export function readModelServer(env = process.env) {
  */
 export function ensureModelServer(env = process.env, { spawnImpl = spawn } = {}) {
   if (!modelServerWanted(env)) return "disabled";
+  // Пауза агентов (agent-pause.mjs): видеокарта — владельцу; поднимется после снятия.
+  if (isPaused(readPause(env))) return "paused";
   if (readModelServer(env).alive) return "running";
   const child = spawnImpl(process.execPath, [DAEMON_SCRIPT], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
   child.once?.("error", (error) => console.error(`сервер моделей не запущен: ${error.message}`));

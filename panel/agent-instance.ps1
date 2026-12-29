@@ -24,6 +24,8 @@
 #   Windows переиспользует номера, и новый посторонний процесс с тем же номером
 #   создан позже.
 
+. (Join-Path $PSScriptRoot 'agent-job.ps1')
+
 function Get-AgentInstanceHash([string]$Text) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $sha.Dispose() }
@@ -109,6 +111,8 @@ function Enter-AgentInstanceLock([string]$StateDir, [string]$Token = '', [int]$W
 
 function Exit-AgentInstanceLock($Lock) {
     if (-not $Lock) { return }
+    # Процессы агента — до снятия замка: новый экземпляр не встанет, пока уборка не кончилась.
+    try { Exit-AgentJob $Lock } catch { }   # уборка вспомогательна: замок снимается в любом случае
     foreach ($m in @($Lock.Mutexes)) { try { $m.ReleaseMutex() } catch { }; $m.Dispose() }
 }
 

@@ -155,6 +155,8 @@ if ($existingBridge) {
     Start-Sleep -Seconds 8
     return
 }
+# Agent marker and Windows job: whatever the agent starts is cleaned up with it (panel\agent-job.ps1).
+Join-AgentJob $instanceLock (Split-Path $AgentDir -Leaf) (Join-Path $AgentDir 'launch.log')
 $accessGate = Invoke-AgentAccessGate -Kind codex -Dir $AgentDir -Token $env:TELEGRAM_BOT_TOKEN
 if (-not $accessGate.Start) {
     Exit-AgentInstanceLock $instanceLock
