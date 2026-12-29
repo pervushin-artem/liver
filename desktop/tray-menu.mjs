@@ -5,6 +5,8 @@
 // Запуска вместе с системой в меню нет (решение владельца 03.12.2026: по умолчанию не
 // нужен, а кому нужен — настроит средствами системы).
 
+import { hasAppMenu } from "../console-core/platform/desktop.mjs";
+
 /**
  * Заголовок окна — всегда с версией, как у других программ: «Liver 1.3001» (просьба
  * владельца 27.12.2026). Страница панели уже называет версию своего сервера — так и
@@ -38,7 +40,7 @@ export function trayTemplate(actions, t) {
  * клавиш там обрабатывает сама страница.
  */
 export function appMenuTemplate(platform = process.platform, { t, uninstall } = {}) {
-  if (platform !== "darwin") return null;
+  if (!hasAppMenu(platform)) return null;
   if (!uninstall) return [{ role: "appMenu" }, { role: "editMenu" }];
   // На Windows удаляют через «Приложения», на Linux — пакетом; у Mac такого места нет, а
   // перетащенная в корзину программа оставляла агентов и автозапуск (16.12.2026, аудит систем).

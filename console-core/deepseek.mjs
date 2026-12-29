@@ -23,6 +23,7 @@ import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 import { MIN_KEY_LENGTH } from "./model-gateway/index.mjs";
 import { CONSENT_VERSION, configFile, deepseekConfig, readConfig, readConfigForWrite } from "./model-server/index.mjs";
+import { secretsViaDpapi } from "./platform/files.mjs";
 
 export const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "deepseek.json");
 /** Версия текста согласия (живёт в model-server/index.mjs: по ней разбирается настройка). */
@@ -66,14 +67,14 @@ const KEY_RE = new RegExp(`^sk-[A-Za-z0-9_-]{${MIN_KEY_LENGTH - 3},200}$`);
 export const isPlausibleDeepseekKey = (value) => KEY_RE.test(String(value ?? "").trim());
 
 export function deepseekKeyPath({ env = process.env, platform = process.platform } = {}) {
-  return join(consoleHome(env), "secrets", platform === "win32" ? "deepseek.dpapi" : "deepseek.key");
+  return join(consoleHome(env), "secrets", secretsViaDpapi(platform) ? "deepseek.dpapi" : "deepseek.key");
 }
 
 /** Сохранён ли ключ. Значения не читает и не расшифровывает. */
 export function hasDeepseekKey({ env = process.env, platform = process.platform } = {}) {
   const path = deepseekKeyPath({ env, platform });
   if (!existsSync(path)) return false;
-  if (platform === "win32") { try { return /^[0-9a-f]{16,}$/i.test(readFileSync(path, "ascii").trim()); } catch { return false; } }
+  if (secretsViaDpapi(platform)) { try { return /^[0-9a-f]{16,}$/i.test(readFileSync(path, "ascii").trim()); } catch { return false; } }
   try { return isPlausibleDeepseekKey(readPosixKey(path)); } catch { return false; }
 }
 
@@ -97,7 +98,7 @@ export function writeDeepseekKey(key, { env = process.env, platform = process.pl
   const value = String(key ?? "").trim();
   if (!isPlausibleDeepseekKey(value)) throw new TextError("deepseek.key.bad_format");
   const path = deepseekKeyPath({ env, platform });
-  if (platform !== "win32") {
+  if (!secretsViaDpapi(platform)) {
     for (const dir of [consoleHome(env), dirname(path)]) securePrivateDir(dir);
     writeFileAtomic(path, `${value}\n`);
     return true;
@@ -112,7 +113,7 @@ export function writeDeepseekKey(key, { env = process.env, platform = process.pl
 /** Ключ открытым текстом — ТОЛЬКО для демона сервера моделей. Нет или не вышло — "". */
 export function openDeepseekKey({ env = process.env, platform = process.platform, powershell } = {}) {
   const path = deepseekKeyPath({ env, platform });
-  if (platform !== "win32") { try { return readPosixKey(path); } catch { return ""; } }
+  if (!secretsViaDpapi(platform)) { try { return readPosixKey(path); } catch { return ""; } }
   if (!hasDeepseekKey({ env, platform })) return "";
   const key = dpapiUnprotect(readFileSync(path, "ascii"), { env, ...(powershell ? { powershell } : {}) });
   return isPlausibleDeepseekKey(key) ? key : "";
@@ -124,7 +125,7 @@ export function openDeepseekKey({ env = process.env, platform = process.platform
  */
 export async function openDeepseekKeyAsync({ env = process.env, platform = process.platform, powershell } = {}) {
   const path = deepseekKeyPath({ env, platform });
-  if (platform !== "win32") { try { return readPosixKey(path); } catch { return ""; } }
+  if (!secretsViaDpapi(platform)) { try { return readPosixKey(path); } catch { return ""; } }
   if (!hasDeepseekKey({ env, platform })) return "";
   const key = await dpapiUnprotectAsync(readFileSync(path, "ascii"), { env, ...(powershell ? { powershell } : {}) });
   return isPlausibleDeepseekKey(key) ? key : "";

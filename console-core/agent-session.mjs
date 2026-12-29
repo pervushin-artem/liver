@@ -11,21 +11,14 @@ import { stripBom } from "./fsutil.mjs";
 import { claudeDenyRules } from "./isolation.mjs";
 import { agentStateDir, consoleHome } from "./paths.mjs";
 import { claudeAllowPath } from "./platform/paths.mjs";
+import { claudeShellTools, shellArg } from "./platform/shell.mjs";
 
 const CORE = fileURLToPath(new URL(".", import.meta.url));
 // Claude Code держит срок хука таймером JavaScript: больше 2^31 мс он сработал бы сразу.
 const TIMER_HOOK_SECONDS = 1_900_000;
 
-/**
- * Аргумент команды, которую исполнит оболочка. Windows: двойные кавычки и прямые слэши —
- * их одинаково понимают bash и PowerShell. Linux и macOS: одинарные кавычки, потому что в
- * двойных оболочка раскрыла бы $ и ` из имени папки.
- */
-export function shellArg(value, platform = process.platform) {
-  const text = String(value);
-  if (/[\0\r\n]/.test(text)) throw new Error("перевод строки в аргументе команды");
-  return platform === "win32" ? `"${text.replaceAll("\\", "/")}"` : `'${text.replaceAll("'", "'\\''")}'`;
-}
+// Аргумент команды для оболочки — console-core/platform/shell.mjs; здесь — для прежних импортов.
+export { shellArg };
 
 /** Инструменты хука PreToolUse — SCHEDULE_TOOL_MATCHER из schedule-origin.mjs (сверяет тест). */
 export const SCHEDULE_HOOK_MATCHER = "CronCreate|ScheduleWakeup";
@@ -70,7 +63,7 @@ export function agentGuide({ engine, agentId, projectId, projectDir, dataDir, us
 // Claude Code спросит. PowerShell бывает инструментом Claude только на Windows.
 function commandRules(command, { exact = false, platform }) {
   if (command.includes("*")) return [];
-  return ["Bash", ...(platform === "win32" ? ["PowerShell"] : [])]
+  return claudeShellTools(platform)
     .flatMap((tool) => [...(exact ? [`${tool}(${command})`] : []), `${tool}(${command} *)`]);
 }
 

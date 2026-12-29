@@ -33,6 +33,7 @@ import { dirname, join } from "node:path";
 
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
+import { ipcPath } from "../console-core/platform/paths.mjs";
 import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
 
 export const STATUS_FILE = "holder.json";
@@ -52,8 +53,7 @@ function writeStatus(file, status) {
   renameSync(temp, file);
 }
 
-export const pipePath = (name, platform = process.platform) =>
-  (platform === "win32" ? `\\\\.\\pipe\\${name}` : join(process.env.XDG_RUNTIME_DIR || "/tmp", `${name}.sock`));
+export const pipePath = (name, platform = process.platform) => ipcPath(name, platform);
 
 /**
  * Держатель. spec — {file, args, cwd, env, title}: что запустить (строит вызывающий из своего

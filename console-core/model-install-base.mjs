@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, statfsSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readJsonOrDefault, readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
@@ -15,6 +15,8 @@ import {
   modelsRoot, readConfigForWrite, readEngineMarker, readModelServer, stopModelServer,
 } from "./model-server/index.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { diskKey } from "./platform/paths.mjs";
+import { systemKind } from "./platform/system.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 
 export const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "local-models.json");
@@ -158,7 +160,8 @@ export function cleanPartialEngines({ env = process.env } = {}) {
 // Linux: systemd-inhibit, если есть, держит tail --pid <pid> (тоже уходит вместе с панелью).
 
 export function keepAwakeCommand({ platform = process.platform, pid = process.pid, env = process.env, find = findProgram } = {}) {
-  if (platform === "win32") {
+  const kind = systemKind(platform);
+  if (kind === "windows") {
     const script = [
       "$k = Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint f);' -Name Awake -Namespace Liver -PassThru",
       "[void]$k::SetThreadExecutionState([uint32]2147483649)",
@@ -166,8 +169,8 @@ export function keepAwakeCommand({ platform = process.platform, pid = process.pi
     ].join("; ");
     return { file: windowsProgram("powershell.exe", { platform, env }), args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], env: windowsPowerShellEnv(env) };
   }
-  if (platform === "darwin") return { file: "/usr/bin/caffeinate", args: ["-i", "-w", String(pid)] };
-  if (platform === "linux") {
+  if (kind === "macos") return { file: "/usr/bin/caffeinate", args: ["-i", "-w", String(pid)] };
+  if (kind) { // третье семейство — Linux
     const inhibit = find("systemd-inhibit", { platform, env, extra: ["/usr/bin", "/bin"] });
     const tail = find("tail", { platform, env, extra: ["/usr/bin", "/bin"] });
     if (!inhibit || !tail) return null;
@@ -260,7 +263,7 @@ export function checkSpace(needs, freeBytes) {
     if (!bytes) continue;
     const at = nearestExisting(dir);
     // Один диск — один счёт: на Windows по букве, иначе по общей родительской папке.
-    const key = process.platform === "win32" ? parse(at).root.toLowerCase() : at;
+    const key = diskKey(at);
     const prev = volumes.get(key) ?? { at, bytes: 0 };
     volumes.set(key, { at: prev.at, bytes: prev.bytes + bytes });
   }

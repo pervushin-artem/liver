@@ -14,6 +14,20 @@ import "./exec-search.mjs";
 
 export const TMUX_SOCKET = "liver";
 
+/**
+ * Консоли агентов — держатели console-host (псевдоконсоль ConPTY): Windows. Тот же ответ даёт
+ * hostSupported в console-host/runtime.mjs: его грузит обновление прежних версий, и новых имён
+ * ядра он не берёт.
+ */
+export function consoleHostSupported(platform = process.platform) {
+  return platform === "win32";
+}
+
+/** Консоли агентов и окна входа — сессии своего tmux, без окон: Linux и macOS. */
+export function tmuxConsoles(platform = process.platform) {
+  return !consoleHostSupported(platform);
+}
+
 export const sessionName = (agentId) => `agent-${agentId}`;
 /** Консоль агента Codex: журнал его моста (как окно консоли на Windows). */
 export const codexSessionName = (agentId) => `codex-${agentId}`;

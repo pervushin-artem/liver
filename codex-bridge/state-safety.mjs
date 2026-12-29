@@ -13,7 +13,7 @@ import { existsSync, lstatSync, readdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { PERMISSION_PROFILE_ID, issue, issueText } from "./sandbox-profile.mjs";
-import { windowsCmd } from "./child-env.mjs";
+import { makeDirCommand } from "../console-core/platform/shell.mjs";
 
 // Папки, куда мост пишет сам. В outbox пишет агент, и мост туда не пишет ничего.
 const HOST_DIRS = ["inbox", "usage", "images", "chat-log"];
@@ -57,10 +57,8 @@ function isLink(path) {
   try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
 }
 
-/** Команда «создать папку» — полным путём там, где PATH может быть подменён. */
-export function makeDirCommand(path, platform = process.platform) {
-  return platform === "win32" ? [windowsCmd(), "/d", "/c", "mkdir", path] : ["/bin/mkdir", "--", path];
-}
+// Команда «создать папку» полным путём — console-core/platform/shell.mjs; здесь — для прежних импортов.
+export { makeDirCommand };
 
 /**
  * Под песочницей запись в protectedDir не проходит, а в writableDir проходит. Второе —

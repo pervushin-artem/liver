@@ -15,8 +15,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "./i18n.mjs";
-import { windowsProgram } from "./platform/exec-search.mjs";
-import { claudeProgram } from "./platform/programs.mjs";
+import "./platform/exec-search.mjs"; // не искать программы в текущей папке
+import { claudeInstaller, claudeProgram } from "./platform/programs.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
@@ -39,12 +39,8 @@ export function pluginInstallPath({ env = process.env, home = homedir() } = {}) 
   } catch { return null; }
 }
 
-/** Официальная команда установки Claude Code (code.claude.com/docs). */
-export function claudeInstaller(platform = process.platform) {
-  return platform === "win32"
-    ? [windowsProgram("powershell.exe", { platform }), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference='Stop'; irm https://claude.ai/install.ps1 | iex"]]
-    : ["/bin/bash", ["-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]];
-}
+// Официальная команда установки Claude Code — console-core/platform/programs.mjs; здесь — для прежних импортов.
+export { claudeInstaller };
 
 const defaultRun = (program, args, options = {}) => spawnSync(program, args, { windowsHide: true, stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
 

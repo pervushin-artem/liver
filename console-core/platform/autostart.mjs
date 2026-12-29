@@ -21,6 +21,14 @@ const OPEN_SCRIPT = fileURLToPath(new URL("../../web-panel/open.mjs", import.met
 // По этой строке узнаётся свой файл: чужой с тем же именем не трогаем.
 const MARK = "Создано панелью агентов: install/autostart.mjs";
 export const UNIT = "liver-panel.service";
+
+/**
+ * Нужно ли включить «linger» (loginctl enable-linger), чтобы служба пользователя жила и без
+ * входа в систему: systemd, Linux. LaunchAgent macOS идёт только после входа — это и нужно.
+ */
+export function autostartNeedsLinger(platform = process.platform) {
+  return platform === "linux";
+}
 export const LABEL = "local.liver.panel";
 
 // У служб при входе свой короткий PATH, и агенты не нашли бы claude и git. Только пути:

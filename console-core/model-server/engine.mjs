@@ -17,7 +17,7 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { processIdentity, processMemoryMb, killTree, TREE_SPAWN } from "../platform/processes.mjs";
+import { processIdentity, processInfoFromPs, processMemoryMb, killTree, TREE_SPAWN } from "../platform/processes.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { windowsProgram } from "../platform/exec-search.mjs";
 
@@ -67,7 +67,7 @@ function probeHealth(port, timeoutMs = 3_000) {
 /** Память процесса, МБ: Linux/macOS — ps; Windows — tasklist (CSV, число в КБ). */
 export async function processRssMb(pid, { platform = process.platform } = {}) {
   if (!pid) return null;
-  if (platform !== "win32") return processMemoryMb([pid]).get(pid) ?? null;
+  if (processInfoFromPs(platform)) return processMemoryMb([pid]).get(pid) ?? null;
   try {
     const { stdout } = await run(windowsProgram("tasklist.exe"), ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { windowsHide: true, timeout: 10_000 });
     const fields = stdout.trim().split(/","/);

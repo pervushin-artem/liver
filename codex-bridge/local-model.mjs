@@ -23,6 +23,8 @@ import { fileURLToPath } from "node:url";
 import { CODEX_PROVIDER_LIMITS, modelServerStatus, readConfig } from "../console-core/model-server/index.mjs";
 import { readDeepseekCatalog } from "../console-core/deepseek.mjs";
 import { TURN_CLASS_PATH } from "../console-core/model-gateway/index.mjs";
+import { codexUsesWindowsSandbox } from "../console-core/platform/codex-binary.mjs";
+import { pathFlavor } from "../console-core/platform/paths.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -123,7 +125,7 @@ export function localAppServerArgs({ port, contextWindow = 32_768, instructionsF
     // ОБЯЗАТЕЛЬНО на Windows (спайк 2): без бэкенда песочницы команды модели отклоняются, а
     // command/exec моста идёт вовсе без песочницы. Elevated (UAC) агенту не даётся: эта
     // песочница закрывает запись, чтение — нет (docs/БЕЗОПАСНОСТЬ.md).
-    ...(platform === "win32" ? ['windows.sandbox="unelevated"'] : []),
+    ...(codexUsesWindowsSandbox(platform) ? ['windows.sandbox="unelevated"'] : []),
   ];
   return values.flatMap((value) => ["-c", value]);
 }
@@ -136,7 +138,7 @@ export function localAppServerEnv({ codexHome, key }) {
 
 // Шаблоны: {{ИМЯ}} — подстановка, {{#win32}}…{{/win32}} и {{#posix}}…{{/posix}} — по системе.
 function render(file, values, platform) {
-  const os = platform === "win32" ? "win32" : "posix";
+  const os = pathFlavor(platform);
   return readFileSync(join(here, file), "utf8").replace(/^\uFEFF/, "")
     .replace(/\{\{#(win32|posix)\}\}\r?\n([^]*?)\{\{\/\1\}\}\r?\n?/g, (_, name, body) => (name === os ? body : ""))
     .replace(/\{\{(\w+)\}\}/g, (_, name) => {

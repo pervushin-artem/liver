@@ -32,6 +32,7 @@ import { loadConfig, saveConfig, updateProject } from "../console-core/config.mj
 import { configPath, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { powershellScripts } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { closeDesktopApp } from "./install-desktop.mjs";
 
@@ -143,7 +144,7 @@ export async function runApp({ env = process.env, log = console.log, repo = REPO
   });
   step(log, failures, "разговоры Claude Code", () => { for (const dest of copyClaudeTranscripts({ env, from: repo, to: target, log })) log(`разговоры: ${dest}`); });
   step(log, failures, "git worktree repair", () => execFileSync("git", ["worktree", "repair"], { windowsHide: true, cwd: target, stdio: "ignore" }));
-  if (process.platform === "win32") {
+  if (powershellScripts()) {
     step(log, failures, "ярлыки", () => {
       // Ярлык автозапуска install.ps1 пишет только с -Autostart: был — обновить и его.
       const startup = join(env.APPDATA || join(homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk");

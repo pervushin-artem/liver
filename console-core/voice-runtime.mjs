@@ -32,6 +32,9 @@ import {
   parseGpuLog, pickVoiceGpu, writeGpuStatus,
 } from "./voice-gpu.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
+import { oneInstallerForAllArches } from "./platform/bundled.mjs";
+import { hasPosixModes, quarantineClearCommand } from "./platform/files.mjs";
+import { libraryPathEnv, systemTar } from "./platform/programs.mjs";
 
 export const PARTS_FILE = join(dirname(fileURLToPath(import.meta.url)), "voice-parts.json");
 export const MARKER = "installed.json";
@@ -135,16 +138,13 @@ const run = (program, args, options = {}) => new Promise((ok, fail) => {
 async function extract(archive, into, platform) {
   mkdirSync(into, { recursive: true });
   // bsdtar Windows (System32) распаковывает и zip; на Linux zip не бывает — там tar.gz.
-  const tar = platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+  const tar = systemTar({ platform: platform ?? null });
   await run(tar, ["-xf", archive, "-C", into]);
 }
 
 /** Окружение запуска whisper-cli: библиотеки рядом с программой. */
 export function engineEnv(libDir, env = process.env, platform = process.platform) {
-  const out = { ...env };
-  if (platform === "linux") out.LD_LIBRARY_PATH = [libDir, env.LD_LIBRARY_PATH].filter(Boolean).join(":");
-  if (platform === "darwin") out.DYLD_LIBRARY_PATH = [libDir, env.DYLD_LIBRARY_PATH].filter(Boolean).join(":");
-  return out;
+  return { ...env, ...libraryPathEnv(libDir, env, platform) };
 }
 
 /**
@@ -207,8 +207,9 @@ async function placeEngine({ dir, base, file, sha, root, target, platform, seed,
   rmSync(archive, { force: true });
   const cli = findFile(root, `whisper-cli${exe(target)}`);
   if (!cli) { rmSync(root, { recursive: true, force: true }); throw voiceError("broken_archive"); }
-  if (platform === "darwin") { try { await run("xattr", ["-dr", "com.apple.quarantine", root]); } catch { /* метки нет — и не надо */ } }
-  if (platform !== "win32") { try { await run("chmod", ["+x", cli]); } catch { /* права уже есть */ } }
+  const unquarantine = quarantineClearCommand(root, { recursive: true, platform: platform ?? null });
+  if (unquarantine) { try { await run(...unquarantine); } catch { /* метки нет — и не надо */ } }
+  if (hasPosixModes(platform ?? null)) { try { await run("chmod", ["+x", cli]); } catch { /* права уже есть */ } }
   return cli;
 }
 
@@ -408,7 +409,7 @@ export async function prepareSeed({ into = SEED_DIR, parts = readParts(), target
  * а на Windows ARM панель возьмёт родную сборку (voiceTarget по процессору системы).
  */
 export function seedTargets(platform = process.platform, target = voiceTarget()) {
-  return platform === "win32" ? ["win32-x64", "win32-arm64"] : [target];
+  return oneInstallerForAllArches(platform) ? ["win32-x64", "win32-arm64"] : [target];
 }
 
 async function firstOk(attempts) {

@@ -43,6 +43,8 @@ import { currentVersion as versionOf, describeArgs, versionFromDescribeText } fr
 import { gitProxyEnv, gitReason, gitRunner, isNetworkError } from "./git-exec.mjs";
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
+import { consoleHostSupported } from "./platform/consoles.mjs";
+import { npmCommand } from "./platform/programs.mjs";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export { compareVersions, formatVersion, isSmallStep, SEMVER_TAG };
@@ -299,8 +301,8 @@ async function defaultSelfCheck(root) {
   });
 }
 
-const npmCi = (cwd) => run(process.platform === "win32" ? "npm.cmd" : "npm", ["ci", "--no-audit", "--no-fund"], {
-  cwd, windowsHide: true, timeout: 600_000, shell: process.platform === "win32",
+const npmCi = (cwd) => run(npmCommand().program, ["ci", "--no-audit", "--no-fund"], {
+  cwd, windowsHide: true, timeout: 600_000, shell: npmCommand().shell,
 });
 
 async function defaultInstallDeps(root) {
@@ -469,7 +471,7 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
  */
 export async function defaultInstallHost(root, { platform = process.platform } = {}) {
   const hostDir = join(root, "console-host");
-  if (platform !== "win32" || !existsSync(join(hostDir, "package-lock.json"))) return { skipped: true };
+  if (!consoleHostSupported(platform) || !existsSync(join(hostDir, "package-lock.json"))) return { skipped: true };
   const url = pathToFileURL(join(hostDir, "runtime.mjs")).href;
   const code = `const m = await import(${JSON.stringify(url)}); process.stdout.write(JSON.stringify(await m.installRuntime({ hostDir: ${JSON.stringify(hostDir)} })));`;
   const { stdout } = await run(process.execPath, ["--input-type=module", "-e", code], { cwd: root, windowsHide: true, timeout: 900_000 });

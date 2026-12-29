@@ -47,6 +47,7 @@ import {
   newControlPipe, tokenFile, verifyEngine, PROBE_TIMEOUT_MS, engineLibraryEnv,
 } from "./index.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
+import { usesNamedPipes } from "../platform/paths.mjs";
 import { isMain } from "../platform/is-main.mjs";
 
 const run = promisify(execFile);
@@ -209,7 +210,7 @@ export async function runDaemon({
   engineOptions = {}, onExitHook = true, deepseekKey = () => openDeepseekKeyAsync({ env }),
   cudaRetryLoadTimeoutMs = CUDA_RETRY_LOAD_TIMEOUT_MS, cudaCrashLimit = CUDA_CRASH_LIMIT, cudaCrashWindowMs = CUDA_CRASH_WINDOW_MS,
   // Канал управления: на Windows — именованная труба (index.mjs, «канал управления»).
-  controlPipe = process.platform === "win32",
+  controlPipe = usesNamedPipes(),
 } = {}) {
   securePrivateRoots(env);
   mkdirSync(modelServerDir(env), { recursive: true });

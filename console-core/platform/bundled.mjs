@@ -35,6 +35,45 @@ export function bundledGit({ app = null, root = null, platform = process.platfor
   return exists(file) ? file : null;
 }
 
+/**
+ * Свои программы в runtime/bin (Linux и macOS: запускалки и сами программы рядом). На Windows —
+ * каждая в своей папке: runtime/git/cmd, runtime/bun, runtime/ffmpeg (с библиотеками).
+ */
+export function runtimeInBin(platform = process.platform) {
+  return platform !== "win32";
+}
+
+/** Папка ffmpeg и ffprobe внутри runtime: "ffmpeg" на Windows, "bin" на Linux и macOS. */
+export function ffmpegSubdir(platform = process.platform) {
+  return runtimeInBin(platform) ? "bin" : "ffmpeg";
+}
+
+/** Сборка ffmpeg этой системы — с библиотеками .dll рядом (Windows); иначе программы цельные. */
+export function ffmpegShipsDlls(platform = process.platform) {
+  return platform === "win32";
+}
+
+/** Сборка ffmpeg этой системы выпущена под GPL 3 (martin-riedl.de, macOS); у Windows и Linux — LGPL (FFmpeg-Builds). */
+export function ffmpegGplBuild(platform = process.platform) {
+  return platform === "darwin";
+}
+
+/**
+ * Один установщик на все процессоры системы: Windows (x64 и ARM; на ARM панель может идти на
+ * x64-Node в эмуляции). У Linux и macOS — установщик на каждый процессор.
+ */
+export function oneInstallerForAllArches(platform = process.platform) {
+  return platform === "win32";
+}
+
+/**
+ * Переносимому git из установщика нужны PREFIX и свой список сертификатов (ssl/cacert.pem):
+ * сборка Linux. Сборка macOS находит их сама.
+ */
+export function portableGitNeedsPrefix(platform = process.platform) {
+  return platform === "linux";
+}
+
 const homebrew = (platform, path, sep) => (platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"].filter((dir) => !path.split(sep).includes(dir)) : []);
 
 /** PATH со своими программами. Повторный вызов ничего не добавляет. */

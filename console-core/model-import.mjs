@@ -26,6 +26,8 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { readJsonOrDefault } from "./fsutil.mjs";
+import { homeFromEnv } from "./platform/paths.mjs";
+import { ollamaServiceRoots } from "./platform/programs.mjs";
 
 export const SOURCES = Object.freeze(["ollama", "lmstudio"]);
 export const SOURCE_NAMES = Object.freeze({ ollama: "Ollama", lmstudio: "LM Studio" });
@@ -163,14 +165,14 @@ export const notChatModel = (name, info) => /mmproj/i.test(name) || ["mmproj", "
 
 // --- где лежат ------------------------------------------------------------------------------
 
-const userHome = ({ env, platform, home }) => home ?? (platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
+const userHome = ({ env, platform, home }) => home ?? homeFromEnv(env, platform) ?? homedir();
 
 /** Папки моделей Ollama: OLLAMA_MODELS — только она (так ищет сам Ollama), иначе своя и службы Linux. */
 export function ollamaRoots({ env = process.env, platform = process.platform, home = null } = {}) {
   const custom = String(env.OLLAMA_MODELS ?? "").trim();
   if (custom) return [resolve(custom)];
   const roots = [join(userHome({ env, platform, home }), ".ollama", "models")];
-  if (platform === "linux") roots.push("/usr/share/ollama/.ollama/models");
+  roots.push(...ollamaServiceRoots(platform));
   return roots;
 }
 

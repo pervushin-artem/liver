@@ -38,6 +38,7 @@ import { panelLoginUrl } from "./panel-link.mjs";
 import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { VIA_TASK_ARG, noteStartedByTask, processElevated, relaunchThroughTask } from "../console-core/elevation.mjs";
+import { appIconFile } from "../console-core/platform/desktop.mjs";
 import { unelevatedOpenCommand } from "../console-core/platform/elevation.mjs";
 import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, permissionAllowed, trayTemplate, windowTitle } from "./tray-menu.mjs";
 
@@ -131,7 +132,7 @@ async function captureForCheck() {
 function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: windowTitle("", shownVersion()),
-    icon: join(here, process.platform === "win32" ? "icon.ico" : "icon.png"), autoHideMenuBar: true,
+    icon: join(here, appIconFile()), autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   const contents = win.webContents;

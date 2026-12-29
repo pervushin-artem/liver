@@ -18,6 +18,7 @@ import { chmodSync, mkdirSync, statSync } from "node:fs";
 
 import { TextError } from "./i18n.mjs";
 import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
+import { hasPosixModes } from "./platform/files.mjs";
 
 const OTHERS = 0o077;
 const REAL_FS = { chmodSync, mkdirSync, statSync };
@@ -28,7 +29,7 @@ export function privateRoots(env = process.env) {
 
 /** Создать каталог (если нет), закрыть от остальных и убедиться, что закрылся. */
 export function securePrivateDir(dir, { platform = process.platform, uid = process.getuid?.(), fs = REAL_FS } = {}) {
-  if (platform === "win32") return;
+  if (!hasPosixModes(platform)) return;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const before = fs.statSync(dir);
   // Чужой каталог закрыть нельзя, а его владелец может вернуть себе доступ.

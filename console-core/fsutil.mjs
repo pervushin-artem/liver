@@ -12,6 +12,8 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 
+import { isTransientFsRefusal } from "./platform/files.mjs";
+
 export function writeFileAtomic(path, text) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
@@ -52,7 +54,7 @@ const readTextRetrying = (path) => retryTransient(() => readFileSync(path, "utf8
  *  другой процесс только что удалил, миг даёт EPERM/EBUSY/EACCES вместо EEXIST; на
  *  Linux и macOS те же коды — настоящая нехватка прав. Ждать — только со сроком. */
 export function isLockContention(error, platform = process.platform) {
-  return error?.code === "EEXIST" || (platform === "win32" && ["EPERM", "EBUSY", "EACCES"].includes(error?.code));
+  return error?.code === "EEXIST" || isTransientFsRefusal(error, platform);
 }
 
 export function stripBom(text) {

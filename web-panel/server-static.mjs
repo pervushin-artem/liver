@@ -4,6 +4,7 @@ import { extname } from "node:path";
 
 import { FALLBACK, availableLanguages, readLanguage } from "../console-core/i18n.mjs";
 import { formatVersion } from "../console-core/update.mjs";
+import { systemKind } from "../console-core/platform/system.mjs";
 import { ASSET_RE, RUNNING_VERSION } from "./build-stamp.mjs";
 import { TYPES, securityHeaders, send, token } from "./server-http.mjs";
 
@@ -26,7 +27,7 @@ export function createStatic({ env, tr, assets }) {
     const saved = readLanguage(env);
     const lang = availableLanguages().some((l) => l.id === saved) ? saved : FALLBACK;
     const nonce = token(16);
-    const where = process.platform === "win32" ? "server.signin.text_win" : process.platform === "darwin" ? "server.signin.text_mac" : "server.signin.text_linux";
+    const where = { windows: "server.signin.text_win", macos: "server.signin.text_mac" }[systemKind()] ?? "server.signin.text_linux";
     const command = "node web-panel/open.mjs --browser";
     const html = `<!DOCTYPE html><html lang="${escapeHtml(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`
       + `<title>${escapeHtml(tr("server.signin.title"))} · Liver</title><style nonce="${nonce}">${SIGNIN_STYLE}</style></head><body><main>`

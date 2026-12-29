@@ -28,6 +28,7 @@ import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
+import { secretsViaDpapi } from "./platform/files.mjs";
 
 const ENCRYPT = [
   "$ErrorActionPreference = 'Stop'",
@@ -85,7 +86,7 @@ export function dpapiUnprotectAsync(encrypted, { powershell = windowsProgram("po
 }
 
 export function codexTokenPath(stateDir, { env = process.env, platform = process.platform } = {}) {
-  if (platform === "win32") return join(stateDir, "token.dpapi");
+  if (secretsViaDpapi(platform)) return join(stateDir, "token.dpapi");
   const id = basename(resolve(stateDir));
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw new TextError("registry.token.bad_dir", { id });
   return join(consoleHome(env), "secrets", "codex", `${id}.token`);
@@ -96,7 +97,7 @@ export function codexTokenPath(stateDir, { env = process.env, platform = process
  * ошибка: токен могли прочитать или подменить. Проверяется уже открытый файл.
  */
 export function readCodexToken(stateDir, { env = process.env, platform = process.platform } = {}) {
-  if (platform === "win32") throw new TextError("registry.token.windows_launcher");
+  if (secretsViaDpapi(platform)) throw new TextError("registry.token.windows_launcher");
   const path = codexTokenPath(stateDir, { env, platform });
   let fd;
   // NONBLOCK: подложенный именованный канал иначе подвесил бы открытие.
@@ -114,7 +115,7 @@ export function readCodexToken(stateDir, { env = process.env, platform = process
 }
 
 export function hasCodexToken(stateDir, { env = process.env, platform = process.platform } = {}) {
-  if (platform !== "win32") {
+  if (!secretsViaDpapi(platform)) {
     // Панели нужен ответ «есть или нет»; причину отказа покажет запуск агента.
     try { return isPlausibleBotToken(readCodexToken(stateDir, { env, platform })); } catch { return false; }
   }
@@ -124,7 +125,7 @@ export function hasCodexToken(stateDir, { env = process.env, platform = process.
 
 /** Токен для отправки от имени бота самой панелью; на Windows расшифровывается под тем же пользователем. */
 export function openCodexToken(stateDir, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
-  if (platform !== "win32") return readCodexToken(stateDir, { env, platform });
+  if (!secretsViaDpapi(platform)) return readCodexToken(stateDir, { env, platform });
   if (!hasCodexToken(stateDir, { env, platform })) return "";
   const token = dpapiUnprotect(readFileSync(codexTokenPath(stateDir, { env, platform }), "ascii"), { powershell, env });
   return isPlausibleBotToken(token) ? token : "";
@@ -135,7 +136,7 @@ export function openCodexToken(stateDir, { powershell = windowsProgram("powershe
  * панель в это время отвечает другим страницам.
  */
 export async function openCodexTokenAsync(stateDir, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
-  if (platform !== "win32") return readCodexToken(stateDir, { env, platform });
+  if (!secretsViaDpapi(platform)) return readCodexToken(stateDir, { env, platform });
   if (!hasCodexToken(stateDir, { env, platform })) return "";
   const token = await dpapiUnprotectAsync(readFileSync(codexTokenPath(stateDir, { env, platform }), "ascii"), { powershell, env });
   return isPlausibleBotToken(token) ? token : "";
@@ -145,7 +146,7 @@ export async function openCodexTokenAsync(stateDir, { powershell = windowsProgra
 export function writeCodexToken(stateDir, token, { powershell = windowsProgram("powershell.exe"), env = process.env, platform = process.platform } = {}) {
   const value = String(token ?? "").trim();
   if (!isPlausibleBotToken(value)) throw new TextError("registry.token.bad_format");
-  if (platform !== "win32") {
+  if (!secretsViaDpapi(platform)) {
     const path = codexTokenPath(stateDir, { env, platform });
     for (const dir of [consoleHome(env), join(consoleHome(env), "secrets"), join(consoleHome(env), "secrets", "codex")]) securePrivateDir(dir);
     writeFileAtomic(path, `${value}\n`);

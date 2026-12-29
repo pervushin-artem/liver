@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { consoleHome, secretaryRoot } from "../console-core/paths.mjs";
 import { removeTasks } from "../console-core/elevation.mjs";
-import { legacyAutostartLink } from "../console-core/platform/elevation.mjs";
+import { elevationSupported, legacyAutostartLink } from "../console-core/platform/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { closeDesktopApp, desktopFolder, electronBinary, launcherPlan } from "./install-desktop.mjs";
 import { restoreDecisions, stopEverything } from "./move-to-liver.mjs";
@@ -45,7 +45,8 @@ async function main() {
   const saved = { decisions: null, stoppedSecretaries: [] };
   await stopEverything(process.env, log, saved);
   restoreDecisions({ panel: consoleHome(), secretary: secretaryRoot() }, saved.decisions, saved.stoppedSecretaries);
-  if (process.platform === "win32") {
+  // Автозапуск Windows — ярлык и задачи Планировщика (повышение прав); Linux и macOS — служба пользователя.
+  if (elevationSupported()) {
     rmSync(legacyAutostartLink(), { force: true });
     // Задачи Планировщика заданий (права администратора, автозапуск). Созданные с правами
     // администратора Windows может дать убрать только через окно UAC; не убрались —

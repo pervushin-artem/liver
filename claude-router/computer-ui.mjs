@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 import { configPath } from "../console-core/paths.mjs";
-import { electronBinary } from "../install/install-desktop.mjs";
+import { electronBinary } from "../console-core/platform/desktop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 

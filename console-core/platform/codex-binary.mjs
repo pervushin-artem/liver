@@ -29,3 +29,12 @@ export function bundledCodexPath({
   return join(bridgeDir, "node_modules", "@openai", `codex-${platform}-${arch}`, "vendor", target, "bin",
     platform === "win32" ? "codex.exe" : "codex");
 }
+
+/**
+ * Codex на этой системе запускает команды в песочнице Windows (windows.sandbox: unelevated или
+ * elevated, группа CodexSandboxUsers): Windows. На Linux и macOS — песочница системы
+ * (Landlock, Seatbelt) без этих настроек.
+ */
+export function codexUsesWindowsSandbox(platform = process.platform) {
+  return platform === "win32";
+}

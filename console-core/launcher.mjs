@@ -13,10 +13,11 @@ import { stripBom } from "./fsutil.mjs";
 import { enforceAtLaunch } from "./guard.mjs";
 import { idProblem } from "./ids.mjs";
 import { configPath, resolveFromHome } from "./paths.mjs";
+import { powershellScripts } from "./platform/programs.mjs";
 
 /** На Windows замки другие (мьютексы), и два лаунчера не увидели бы друг друга. */
 export function refuseOnWindows(script, platform = process.platform) {
-  if (platform === "win32") throw new Error(`на Windows этого агента поднимает ${script}`);
+  if (powershellScripts(platform)) throw new Error(`на Windows этого агента поднимает ${script}`);
 }
 
 /** Агент реестра, годный к запуску: {config, agent, project, promptFile, prompt}. Ничего не пишет. */

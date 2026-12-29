@@ -20,6 +20,9 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 import { versionAt } from "../console-core/code-version.mjs";
 import { formatVersion, versionFile } from "../console-core/version.mjs";
 import { ffmpegNotice, FFMPEG_FILE, partFiles as partFilesOf, placeFfmpeg as placeFfmpegInto } from "../console-core/runtime-parts.mjs";
+import { ffmpegSubdir, portableGitNeedsPrefix, runtimeInBin } from "../console-core/platform/bundled.mjs";
+import { consoleHostSupported } from "../console-core/platform/consoles.mjs";
+import { systemTar, tarReadsZip } from "../console-core/platform/programs.mjs";
 
 // Общие с обновлением (console-core/runtime-parts.mjs): установщик и обновление кладут ffmpeg одинаково.
 export { ffmpegNotice, FFMPEG_FILE };
@@ -31,14 +34,14 @@ const DIST = join(REPO, "dist");
 const PAYLOAD = join(DIST, "payload");
 const APP = join(PAYLOAD, "app");
 const RUNTIME = join(APP, "runtime");
-const win = process.platform === "win32";
+const win = !runtimeInBin(); // Windows: свои программы — каждая в своей папке runtime
 const TARGET = `${process.platform}-${process.arch}`;
 const parts = JSON.parse(readFileSync(join(REPO, "tools", "package-parts.json"), "utf8"));
 // Номер установщика — номер правки, из которой он собран (метка + правки после неё,
 // code-version.mjs), как его покажет сама установленная программа. Без истории git — VERSION.
 const version = versionAt(REPO) ?? versionFile(REPO);
 const run = (program, args, options = {}) => execFileSync(program, args, { windowsHide: true, stdio: "inherit", ...options });
-const tar = win ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"; // bsdtar Windows понимает и zip
+const tar = systemTar(); // bsdtar Windows понимает и zip
 
 async function part(name) {
   const files = partFiles(parts[name]);
@@ -55,7 +58,7 @@ async function part(name) {
     const archive = join(DIST, "parts", `${name}-${file}`);
     writeFileSync(archive, data);
     // .tar.gz и .tar.xz tar распознаёт сам (GNU tar на Linux зовёт xz, bsdtar Windows и macOS — свой).
-    if (file.endsWith(".zip") && !win) run("unzip", ["-q", archive, "-d", dir]);
+    if (file.endsWith(".zip") && !tarReadsZip()) run("unzip", ["-q", archive, "-d", dir]);
     else run(tar, ["-xf", archive, "-C", dir]);
   }
   // Архив с одной папкой внутри — берём её содержимое.
@@ -69,7 +72,7 @@ async function buildRuntime() {
   mkdirSync(RUNTIME, { recursive: true });
   for (const name of ["node", "git", "bun"]) cpSync(await part(name), join(RUNTIME, name), { recursive: true, verbatimSymlinks: true }); // не переименование: на Windows свежие файлы держит антивирус
   const ffmpeg = await part("ffmpeg");
-  if (win) return placeFfmpeg(ffmpeg, join(RUNTIME, "ffmpeg"));
+  if (win) return placeFfmpeg(ffmpeg, join(RUNTIME, ffmpegSubdir()));
   const bin = join(RUNTIME, "bin");
   mkdirSync(bin);
   placeFfmpeg(ffmpeg, bin);
@@ -79,7 +82,7 @@ async function buildRuntime() {
   script(join(bin, "git"), [
     'd="$(cd "$(dirname "$0")/../git" && pwd)"',
     'export GIT_EXEC_PATH="$d/libexec/git-core" GIT_TEMPLATE_DIR="$d/share/git-core/templates"',
-    ...(process.platform === "linux" ? ['export PREFIX="$d"', '[ -n "$GIT_SSL_CAINFO" ] || [ ! -f "$d/ssl/cacert.pem" ] || export GIT_SSL_CAINFO="$d/ssl/cacert.pem"'] : []),
+    ...(portableGitNeedsPrefix() ? ['export PREFIX="$d"', '[ -n "$GIT_SSL_CAINFO" ] || [ ! -f "$d/ssl/cacert.pem" ] || export GIT_SSL_CAINFO="$d/ssl/cacert.pem"'] : []),
     'exec "$d/bin/git" "$@"',
   ]);
   for (const name of ["tmux", "cliclick"]) {
@@ -117,7 +120,7 @@ async function buildPayload() {
   const npm = win ? [join(dirname(node), "node_modules", "npm", "bin", "npm-cli.js")] : [join(RUNTIME, "node", "lib", "node_modules", "npm", "bin", "npm-cli.js")];
   for (const dir of ["codex-bridge", "desktop"]) run(node, [...npm, "ci", "--no-audit", "--no-fund"], { cwd: join(APP, dir), env });
   if (!existsSync(join(APP, "desktop", "node_modules", "electron", "dist"))) run(node, [join(APP, "desktop", "node_modules", "electron", "install.js")], { env });
-  if (win) run(node, [join(APP, "console-host", "runtime.mjs"), "install"], { cwd: APP, env });
+  if (consoleHostSupported()) run(node, [join(APP, "console-host", "runtime.mjs"), "install"], { cwd: APP, env });
   // Скрытое Inno Setup по маске «*» не берёт, а без .git программа не обновится.
   if (win) run("attrib.exe", ["-h", join(APP, ".git")]);
   const dirty = execFileSync("git", ["status", "--porcelain"], { windowsHide: true, cwd: APP, encoding: "utf8" });

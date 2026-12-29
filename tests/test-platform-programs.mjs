@@ -8,7 +8,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
-import { browserCandidates, claudeProgram, openUrlCommand } from "../console-core/platform/programs.mjs";
+import {
+  browserCandidates, claudeInstaller, claudeProgram, cudaNeedsLibraryPath, detachTool, executableName, libraryPathEnv, needsShellForCmd, npmCommand,
+  ollamaServiceRoots, openUrlCommand, powershellScripts, systemTar, tarReadsZip,
+} from "../console-core/platform/programs.mjs";
+import {
+  ffmpegGplBuild, ffmpegShipsDlls, ffmpegSubdir, oneInstallerForAllArches, portableGitNeedsPrefix, runtimeInBin,
+} from "../console-core/platform/bundled.mjs";
+import { claudeInstaller as setupInstaller } from "../console-core/claude-setup.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
 import { openInBrowser } from "../web-panel/open.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
@@ -73,4 +80,47 @@ test("пути программ не зашиты мимо общего моду
   assert.doesNotMatch(read("web-panel/open.mjs"), /cmd\.exe/);
   assert.match(read("codex-bridge/voice-transcriber.mjs"), /platform === "win32" \? "python" : "python3"/);
   assert.match(read(".gitattributes"), /^\*\.sh text eol=lf$/m);
+});
+
+const ALL = ["win32", "darwin", "linux"];
+
+test("имя программы, npm и оболочка для .cmd по системам", () => {
+  assert.deepEqual(ALL.map((p) => executableName("ffmpeg", p)), ["ffmpeg.exe", "ffmpeg", "ffmpeg"]);
+  assert.equal(executableName("nvidia-smi.EXE", "win32"), "nvidia-smi.EXE", ".exe не удваивается");
+  assert.deepEqual(npmCommand("win32"), { program: "npm.cmd", shell: true });
+  for (const platform of ["darwin", "linux"]) assert.deepEqual(npmCommand(platform), { program: "npm", shell: false });
+  assert.equal(needsShellForCmd("claude", "win32"), true);
+  assert.equal(needsShellForCmd("C:\\x\\claude.exe", "win32"), false);
+  for (const platform of ["darwin", "linux"]) assert.equal(needsShellForCmd("claude", platform), false);
+});
+
+test("tar, zip, скрипты PowerShell и отвязанный перезапуск по системам", () => {
+  assert.equal(systemTar({ platform: "win32", env: { SystemRoot: "C:\\Windows" } }), windowsProgram("tar.exe", { platform: "win32", env: { SystemRoot: "C:\\Windows" } }));
+  for (const platform of ["darwin", "linux"]) assert.equal(systemTar({ platform }), "tar");
+  assert.deepEqual(ALL.map(tarReadsZip), [true, false, false]);
+  assert.deepEqual(ALL.map(powershellScripts), [true, false, false]);
+  assert.deepEqual(ALL.map(detachTool), ["start-process", "nohup", "nohup"]);
+});
+
+test("установка Claude Code, папки Ollama и пути к библиотекам по системам", () => {
+  const [ps, psArgs] = claudeInstaller("win32");
+  assert.equal(ps, windowsProgram("powershell.exe", { platform: "win32" }));
+  assert.match(psArgs.at(-1), /install\.ps1/);
+  for (const platform of ["darwin", "linux"]) assert.deepEqual(claudeInstaller(platform)[0], "/bin/bash");
+  assert.equal(setupInstaller, claudeInstaller, "claude-setup.mjs отдаёт ту же функцию");
+  assert.deepEqual(ollamaServiceRoots("linux"), ["/usr/share/ollama/.ollama/models"]);
+  for (const platform of ["win32", "darwin"]) assert.deepEqual(ollamaServiceRoots(platform), []);
+  assert.deepEqual(libraryPathEnv("/e", { LD_LIBRARY_PATH: "/old" }, "linux"), { LD_LIBRARY_PATH: "/e:/old" });
+  assert.deepEqual(libraryPathEnv("/e", {}, "darwin"), { DYLD_LIBRARY_PATH: "/e" });
+  assert.deepEqual(libraryPathEnv("C:\\e", {}, "win32"), {});
+  assert.deepEqual(ALL.map(cudaNeedsLibraryPath), [false, false, true]);
+});
+
+test("свои программы установщика по системам: папки, ffmpeg, процессоры, git", () => {
+  assert.deepEqual(ALL.map(runtimeInBin), [false, true, true]);
+  assert.deepEqual(ALL.map(ffmpegSubdir), ["ffmpeg", "bin", "bin"]);
+  assert.deepEqual(ALL.map(ffmpegShipsDlls), [true, false, false]);
+  assert.deepEqual(ALL.map(ffmpegGplBuild), [false, true, false]);
+  assert.deepEqual(ALL.map(oneInstallerForAllArches), [true, false, false]);
+  assert.deepEqual(ALL.map(portableGitNeedsPrefix), [false, false, true]);
 });

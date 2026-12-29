@@ -28,8 +28,8 @@ import { bundledCodexPath } from "./platform/codex-binary.mjs";
 import { pluginInstalled } from "./claude-setup.mjs";
 import { TextError, panelTranslator } from "./i18n.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
-import { createConsoles } from "./platform/consoles.mjs";
-import { claudeProgram, nodeChildEnv } from "./platform/programs.mjs";
+import { createConsoles, tmuxConsoles } from "./platform/consoles.mjs";
+import { claudeProgram, needsShellForCmd, nodeChildEnv } from "./platform/programs.mjs";
 
 /** Сессия tmux со входом Claude на Linux и macOS: её видно вкладкой в полосе консолей Liver. */
 export const CLAUDE_LOGIN_SESSION = "login-claude";
@@ -42,7 +42,7 @@ export const CLAUDE_LOGIN_SESSION = "login-claude";
 export function defaultOpenLogin({ env = process.env, platform = process.platform, consoles = createConsoles(), spawnImpl = spawn } = {}) {
   // Вход — последний шаг подготовки: сначала она ставит, чего не хватает (claude-setup.mjs).
   const command = [process.execPath, fileURLToPath(new URL("./claude-setup.mjs", import.meta.url))];
-  if (platform === "win32") {
+  if (!tmuxConsoles(platform)) {
     return (title) => {
       const child = spawnImpl(windowsProgram("cmd.exe"), ["/c", "start", `"${title}"`, "cmd", "/k", `""${command[0]}" "${command[1]}""`], { env: nodeChildEnv(childEnv(env)), windowsHide: false, detached: true, stdio: "ignore", shell: false, windowsVerbatimArguments: true });
       child.once("error", () => {});   // окно не открылось — ответ панели уже ушёл, сервер не падает
@@ -127,7 +127,7 @@ function runText(command, args, { env, spawnImpl = spawn, timeoutMs = 20_000 } =
     let out = "";
     let child;
     try {
-      child = spawnImpl(command, args, { env: childEnv(env), windowsHide: true, shell: process.platform === "win32" && !/\.exe$/i.test(command) });
+      child = spawnImpl(command, args, { env: childEnv(env), windowsHide: true, shell: needsShellForCmd(command) });
     } catch { resolve(""); return; }
     const timer = setTimeout(() => { try { child.kill(); } catch { /* уже вышел */ } resolve(out); }, timeoutMs);
     child.stdout?.setEncoding("utf8");
@@ -253,7 +253,7 @@ export function createAccounts({
       claudeCache = null;
       // Заголовок окна консоли видит владелец — на языке панели.
       openLogin(panelTranslator(env)("registry.accounts.claude_window"));
-      return { opened: true, inLiver: process.platform !== "win32" };
+      return { opened: true, inLiver: tmuxConsoles() };
     },
 
     /** Ссылка входа ChatGPT. Процесс app-server ждёт завершения входа до 10 минут. */

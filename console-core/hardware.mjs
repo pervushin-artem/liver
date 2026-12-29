@@ -26,6 +26,9 @@ import { windowsProgram } from "./platform/exec-search.mjs"; // и не иска
 import { windowsPowerShellEnv } from "./winps.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
+import { pathEnvValue, pathListSeparator, pathsFor } from "./platform/paths.mjs";
+import { executableName } from "./platform/programs.mjs";
+import { mayRunInWsl, systemKind } from "./platform/system.mjs";
 import {
   GiB, gpu, gpuFromRegistry, MiB, num, parseCpuinfo, parseLibc, parseMeminfo, parseNvidiaSmi, parsePmset, parseRegValues, parseRocmSmi,
   parseSystemProfiler, parseVmStat, registrySubkeys, VENDOR_IDS,
@@ -90,10 +93,10 @@ function withTimeout(promise, ms, what) {
  * абсолютные каталоги PATH: «.» и относительные — та же подмена, что закрывает exec-search.
  */
 export function findProgram(name, { platform = process.platform, env = process.env, exists = existsSync, extra = [] } = {}) {
-  const path = platform === "win32" ? win32 : posix;
-  const file = platform === "win32" && !/\.exe$/i.test(name) ? `${name}.exe` : name;
-  const pathVar = platform === "win32" ? Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] : env.PATH;
-  const dirs = [...extra, ...String(pathVar ?? "").split(platform === "win32" ? ";" : ":")]
+  const path = pathsFor(platform);
+  const file = executableName(name, platform);
+  const pathVar = pathEnvValue(env, platform);
+  const dirs = [...extra, ...String(pathVar ?? "").split(pathListSeparator(platform))]
     .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
     .filter((d) => d && path.isAbsolute(d));
   for (const dir of dirs) {
@@ -121,11 +124,12 @@ export const WINDOWS_PS_SCRIPT = WINDOWS_PS;
 
 function realArch({ platform, nodeArch, machine, env, cpuModel, darwin }) {
   const isArm = (s) => /^(arm64|aarch64|armv8)/i.test(String(s ?? ""));
-  if (platform === "darwin") {
+  const kind = systemKind(platform);
+  if (kind === "macos") {
     if (darwin?.translated === true || darwin?.arm64 === true || nodeArch === "arm64") return "arm64";
     return nodeArch === "x64" ? "x64" : nodeArch;
   }
-  if (platform === "win32") {
+  if (kind === "windows") {
     const arm = isArm(machine) || isArm(env.PROCESSOR_ARCHITEW6432) || isArm(env.PROCESSOR_ARCHITECTURE)
       || /^ARMv8|ARM64/i.test(String(env.PROCESSOR_IDENTIFIER ?? "")) || /snapdragon|qualcomm/i.test(String(cpuModel ?? ""));
     if (arm) return "arm64";
@@ -184,7 +188,7 @@ export async function detectHardware({
     platform,
     osRelease: safe(() => os.release?.() ?? null),
     osVersion: null,
-    wsl: platform === "linux" ? /microsoft/i.test(safe(() => os.release?.() ?? "", "")) : false,
+    wsl: mayRunInWsl(platform) ? /microsoft/i.test(safe(() => os.release?.() ?? "", "")) : false,
     cpu: {
       arch: null, nodeArch, translated: false,
       model: cpus[0]?.model?.trim() || null,
@@ -209,9 +213,10 @@ export async function detectHardware({
       hw.disk = { freeBytes: Number(s.bavail) * Number(s.bsize), totalBytes: Number(s.blocks) * Number(s.bsize) };
     }));
 
-    if (platform === "win32") await windowsProbes();
-    else if (platform === "darwin") await darwinProbes();
-    else if (platform === "linux") await linuxProbes();
+    const kind = systemKind(platform);
+    if (kind === "windows") await windowsProbes();
+    else if (kind === "macos") await darwinProbes();
+    else if (kind) await linuxProbes(); // третье семейство — Linux
     else note("platform", `unsupported platform ${platform}`);
     await Promise.all(tasks);
 

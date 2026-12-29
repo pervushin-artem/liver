@@ -15,6 +15,9 @@ import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { computerDriverKind } from "../console-core/platform/computer.mjs";
+import { tmuxConsoles } from "../console-core/platform/consoles.mjs";
+import { systemKind } from "../console-core/platform/system.mjs";
 
 export const MIN_NODE = 22;
 const BRIDGE_DIR = fileURLToPath(new URL("../codex-bridge/", import.meta.url));
@@ -29,7 +32,8 @@ export async function checkMachine({
   platform = process.platform, nodeVersion = process.versions.node, uid = process.getuid?.(), home = homedir(),
   install = false, run = runProgram, exists = existsSync, codexPath = bundledCodexPath, t = panelTranslator(),
 } = {}) {
-  if (platform !== "linux" && platform !== "darwin") {
+  // Проверка для Linux и macOS (консоли в tmux); Windows ставит install/install.ps1.
+  if (!tmuxConsoles(platform) || !systemKind(platform)) {
     return [{ level: "error", text: t("install.setup.windows_only") }];
   }
   const results = [];
@@ -53,7 +57,7 @@ export async function checkMachine({
   if (tmux) add("ok", tmux);
   else add("warn", t("install.setup.no_tmux"));
   // Управление компьютером: без этих программ агент не увидит экран и не двинет мышь.
-  const computer = platform === "darwin" ? [["cliclick", ["-V"], "brew install cliclick"]]
+  const computer = computerDriverKind(platform) === "cliclick" ? [["cliclick", ["-V"], "brew install cliclick"]]
     : [["xdotool", ["version"], "apt install xdotool"], ["import", ["-version"], "apt install imagemagick"], ["notify-send", ["--version"], "apt install libnotify-bin"]];
   const missing = [];
   for (const [program, args, hint] of computer) if (!(await version(program, args))) missing.push(`${program} (${hint})`);

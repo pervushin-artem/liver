@@ -11,6 +11,7 @@ import { stopDaemon } from "../console-core/timers.mjs";
 import { stopModelServer } from "../console-core/model-server/index.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
 import { writeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { launcherKind } from "../console-core/platform/desktop.mjs";
 import { launcherPlan } from "../install/install-desktop.mjs";
 import { HttpError } from "./server-errors.mjs";
 
@@ -36,11 +37,11 @@ export function createLifecycle({ env, tr, failed }, { runtime, terminals, killP
     const command = `node "${join(here, "open.mjs")}"`;
     if (browser) return { browser: true, shortcut: null, command: `${command} --browser` };
     const shortcut = installedLauncher();
-    if (process.platform !== "win32") return { browser: false, shortcut, command };
+    if (launcherKind() !== "shortcut") return { browser: false, shortcut, command };
     return { browser: false, shortcut, file: join(here, "..", "install", LAUNCH_FILE) };
   }
   function installedLauncher() {
-    if (process.platform !== "win32") {
+    if (launcherKind() !== "shortcut") {
       const { path } = launcherPlan({ home: env.HOME || env.USERPROFILE || homedir() });
       return existsSync(path) ? path : null;
     }

@@ -13,7 +13,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { download } from "./download.mjs";
-import { RUNTIME_DIR } from "./platform/bundled.mjs";
+import { RUNTIME_DIR, ffmpegGplBuild, ffmpegShipsDlls, ffmpegSubdir } from "./platform/bundled.mjs";
+import { hasPosixModes } from "./platform/files.mjs";
+import { executableName, systemTar, tarReadsZip } from "./platform/programs.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,7 +41,7 @@ export const FFMPEG_FILE = /^(ffmpeg|ffprobe)(\.exe)?$|\.dll$/i;
 
 /** Кто собрал ffmpeg цели и под какой лицензией — первая часть NOTICE-ffmpeg.txt. */
 export function ffmpegNotice(platform = process.platform) {
-  const mac = platform === "darwin";
+  const mac = ffmpegGplBuild(platform);
   return [
     "FFmpeg 9.1 (https://ffmpeg.org): ffmpeg and ffprobe are shipped with Liver to process video and audio.",
     "FFmpeg 9.1 (https://ffmpeg.org): ffmpeg и ffprobe входят в Liver для обработки видео и звука.",
@@ -60,27 +62,25 @@ export function ffmpegNotice(platform = process.platform) {
  * лицензии из архива (LGPL у Windows и Linux) и GPL 3 (её включает LGPL, ею выпущена сборка macOS).
  */
 export function placeFfmpeg(dir, into, { runtime = RUNTIME_DIR, platform = process.platform, gpl = GPL_FILE } = {}) {
-  const windows = platform === "win32";
   const from = existsSync(join(dir, "bin")) ? join(dir, "bin") : dir;
   mkdirSync(into, { recursive: true });
-  const names = readdirSync(from).filter((name) => FFMPEG_FILE.test(name) && (windows || !name.endsWith(".dll")));
-  for (const program of windows ? ["ffmpeg.exe", "ffprobe.exe"] : ["ffmpeg", "ffprobe"]) if (!names.includes(program)) throw new Error(`ffmpeg: в архиве нет ${program}`);
+  const names = readdirSync(from).filter((name) => FFMPEG_FILE.test(name) && (ffmpegShipsDlls(platform) || !name.endsWith(".dll")));
+  for (const program of ["ffmpeg", "ffprobe"].map((name) => executableName(name, platform))) if (!names.includes(program)) throw new Error(`ffmpeg: в архиве нет ${program}`);
   for (const name of names) {
     cpSync(join(from, name), join(into, name));
-    if (!windows) chmodSync(join(into, name), 0o755);
+    if (hasPosixModes(platform)) chmodSync(join(into, name), 0o755);
   }
   const license = [join(dir, "LICENSE.txt"), gpl].filter((path) => existsSync(path));
   writeFileSync(join(runtime, "NOTICE-ffmpeg.txt"), [ffmpegNotice(platform), ...license.map((path) => readFileSync(path, "utf8"))].join("\n\n"));
 }
 
 /** Куда ffmpeg кладёт установщик: Windows — runtime/ffmpeg, Linux и macOS — runtime/bin. */
-export const ffmpegHome = (runtime = RUNTIME_DIR, platform = process.platform) => join(runtime, platform === "win32" ? "ffmpeg" : "bin");
+export const ffmpegHome = (runtime = RUNTIME_DIR, platform = process.platform) => join(runtime, ffmpegSubdir(platform));
 
 /** Программа из установщика (есть свой Node) — и в ней нет своего ffmpeg. */
 export function bundledFfmpegMissing({ runtime = RUNTIME_DIR, platform = process.platform } = {}) {
   if (!existsSync(join(runtime, "node"))) return false;
-  const exe = platform === "win32" ? ".exe" : "";
-  return !["ffmpeg", "ffprobe"].every((name) => existsSync(join(ffmpegHome(runtime, platform), `${name}${exe}`)));
+  return !["ffmpeg", "ffprobe"].every((name) => existsSync(join(ffmpegHome(runtime, platform), executableName(name, platform))));
 }
 
 const run = (program, args) => new Promise((ok, fail) => {
@@ -90,8 +90,8 @@ const run = (program, args) => new Promise((ok, fail) => {
 /** Распаковать: .zip на Linux и macOS — unzip, остальное (и всё на Windows) — tar: он сам узнаёт gz и xz. */
 async function unpack(archive, into, platform) {
   mkdirSync(into, { recursive: true });
-  const tar = platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
-  if (archive.endsWith(".zip") && platform !== "win32") await run("unzip", ["-q", "-o", archive, "-d", into]);
+  const tar = systemTar({ platform });
+  if (archive.endsWith(".zip") && !tarReadsZip(platform)) await run("unzip", ["-q", "-o", archive, "-d", into]);
   else await run(tar, ["-xf", archive, "-C", into]);
 }
 

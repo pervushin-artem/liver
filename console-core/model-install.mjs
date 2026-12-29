@@ -37,6 +37,7 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import { download } from "./download.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
+import { quarantineClearCommand } from "./platform/files.mjs";
 import { detectHardware } from "./hardware.mjs";
 import { checkModel, configFile, ENGINE_MARKER, enginesRoot, modelCheckFile, modelsRoot } from "./model-server/index.mjs";
 import {
@@ -131,7 +132,8 @@ export async function installLocalModel({
       // Свежий sha уже посчитан при скачивании — запомнить его для сервера моделей.
       try { await checkModel({ model: model.file, modelSha256: model.sha256, modelsDir }, env, { hash: async () => model.sha256 }); } catch { /* сверит при запуске */ }
     }
-    if (platform === "darwin") { try { await run("xattr", ["-d", "com.apple.quarantine", modelPath]); } catch { /* метки нет */ } }
+    const unquarantine = quarantineClearCommand(modelPath, { platform });
+    if (unquarantine) { try { await run(...unquarantine); } catch { /* метки нет */ } }
 
     const engineName = engineDirName(catalog.engine.build, engine.backend);
     // Ускорение было: тот же движок — остаётся; движок обновился (новая сборка llama.cpp) — CUDA

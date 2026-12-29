@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PROJECT_READONLY_DIRS } from "../console-core/isolation.mjs";
+import { codexUsesWindowsSandbox } from "../console-core/platform/codex-binary.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { appServerError } from "./app-server-client.mjs";
 import { say, tr } from "./bridge-texts.mjs";
@@ -148,7 +149,7 @@ export function createAppServerLifecycle(bridge) {
     }
     const codexHome = localModel.localCodexHome(stateDir);
     // Windows без elevated: несуществующую .codex песочница создала бы открытой (local-model.mjs).
-    if (process.platform === "win32" && engineCaps.windowsSandbox === "unelevated") {
+    if (codexUsesWindowsSandbox() && engineCaps.windowsSandbox === "unelevated") {
       for (const path of localModel.ensureCodexDirs(writableDirs())) console.log(`[изоляция] создана пустая ${path}: иначе песочница открыла бы её на запись`);
     }
     // Короткий базовый промпт — только урезанной сборке; DeepSeek получает промпт Codex целиком.

@@ -10,7 +10,9 @@ import { download, sha256File } from "./download.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { parseListDevices } from "./hardware.mjs";
 import { ENGINE_MARKER, engineLibraryEnv, enginesRoot, fileStamp, readEngineMarker, verifyEngine } from "./model-server/index.mjs";
-import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
+import "./platform/exec-search.mjs"; // не искать программы в текущей папке
+import { hasPosixModes, quarantineClearCommand } from "./platform/files.mjs";
+import { systemTar } from "./platform/programs.mjs";
 import { engineDirName, InstallError, isInside } from "./model-install-base.mjs";
 
 // --- движок ---------------------------------------------------------------------------------
@@ -33,7 +35,7 @@ async function extract(archive, into, platform, { into: sub = null, strip = 0 } 
   const dest = sub ? join(into, sub) : into;
   mkdirSync(dest, { recursive: true });
   // bsdtar Windows (System32) распаковывает и zip; на Linux и macOS сборки — tar.gz.
-  const tar = platform === "win32" ? windowsProgram("tar.exe", { platform }) : "tar";
+  const tar = systemTar({ platform: platform ?? null });
   const n = Number.isInteger(strip) && strip > 0 && strip < 4 ? strip : 0;
   await run(tar, ["-xf", archive, "-C", dest, ...(n ? [`--strip-components=${n}`] : [])]);
 }
@@ -165,8 +167,9 @@ async function placeEngine({ dir, downloads, archives, catalog, build, target, b
   }
   const server = findFile(dir, exeName(target));
   if (!server) throw new InstallError("broken_archive");
-  if (platform === "darwin") { try { await run("xattr", ["-dr", "com.apple.quarantine", dir]); } catch { /* метки нет — и не надо */ } }
-  if (platform !== "win32") { try { await run("chmod", ["+x", server]); } catch { /* права уже есть */ } }
+  const unquarantine = quarantineClearCommand(dir, { recursive: true, platform: platform ?? null });
+  if (unquarantine) { try { await run(...unquarantine); } catch { /* метки нет — и не надо */ } }
+  if (hasPosixModes(platform ?? null)) { try { await run("chmod", ["+x", server]); } catch { /* права уже есть */ } }
   progress({ step: "check", backend, done: 0, total: 1 });
   let probed;
   try { probed = await probe({ server, dir, backend, platform, env }); } catch (error) {

@@ -3,9 +3,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 
-import { claudeAllowPath, claudeDenyPath, localDiskRoot } from "../console-core/platform/paths.mjs";
+import {
+  claudeAllowPath, claudeDenyPath, diskKey, foldDriveCase, foldPathCase, hasDriveLetters, homeFromEnv, ipcPath, localDiskRoot, pathEnvValue,
+  pathFlavor, pathListSeparator, pathsFor, pathsIgnoreCase, programsDir, usesNamedPipes, xdgUserDirs,
+} from "../console-core/platform/paths.mjs";
+import { programsDir as installerProgramsDir } from "../install/install.mjs";
 import { createOutboundFileSnapshotter } from "../console-core/outbound-file-snapshot.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
@@ -73,4 +77,41 @@ test("роутер берёт корень диска из общего моду
   const router = routerSource;
   assert.match(router, /localDiskRoot\(/);
   assert.doesNotMatch(router, /slice\(0, 3\)|parse\([^)]*\)\.root/);
+});
+
+test("вид путей, разделитель PATH и домашняя папка по системам", () => {
+  assert.deepEqual(["win32", "darwin", "linux"].map(hasDriveLetters), [true, false, false]);
+  assert.deepEqual(["win32", "darwin", "linux"].map(pathFlavor), ["win32", "posix", "posix"]);
+  assert.equal(pathsFor("win32"), win32);
+  for (const platform of ["darwin", "linux"]) assert.equal(pathsFor(platform), posix);
+  assert.deepEqual(["win32", "darwin", "linux"].map(pathListSeparator), [";", ":", ":"]);
+  assert.equal(pathEnvValue({ Path: "C:\\a" }, "win32"), "C:\\a", "Windows: имя без учёта регистра");
+  assert.equal(pathEnvValue({ Path: "/a" }, "linux"), undefined);
+  assert.equal(pathEnvValue({ PATH: "/a" }, "darwin"), "/a");
+  const env = { USERPROFILE: "C:\\Users\\me", HOME: "/home/me" };
+  assert.equal(homeFromEnv(env, "win32"), env.USERPROFILE);
+  for (const platform of ["darwin", "linux"]) assert.equal(homeFromEnv(env, platform), env.HOME);
+});
+
+test("регистр в путях: Windows и macOS не различают, Linux различает; буква диска — только Windows", () => {
+  assert.deepEqual(["win32", "darwin", "linux"].map(pathsIgnoreCase), [true, true, false]);
+  assert.deepEqual(["win32", "darwin", "linux"].map((p) => foldPathCase("/A/b", p)), ["/a/b", "/a/b", "/A/b"]);
+  assert.deepEqual(["win32", "darwin", "linux"].map((p) => foldDriveCase("C:\\A", p)), ["c:\\a", "C:\\A", "C:\\A"]);
+  assert.equal(diskKey("D:\\Models\\x", "win32"), "d:\\");
+  for (const platform of ["darwin", "linux"]) assert.equal(diskKey("/Volumes/x", platform), "/Volumes/x");
+});
+
+test("папка программ, папки XDG и каналы между процессами по системам", () => {
+  assert.equal(programsDir({ platform: "win32", env: { ProgramW6432: "D:\\PF", ProgramFiles: "C:\\PF86" } }), "D:\\PF");
+  assert.equal(programsDir({ platform: "win32", env: {} }), "C:\\Program Files");
+  assert.equal(programsDir({ platform: "darwin", env: {} }), "/Applications");
+  assert.equal(programsDir({ platform: "linux", env: {} }), "/opt");
+  assert.equal(installerProgramsDir, programsDir, "установщик отдаёт ту же функцию");
+  assert.deepEqual(["win32", "darwin", "linux"].map(xdgUserDirs), [false, false, true]);
+  assert.deepEqual(["win32", "darwin", "linux"].map(usesNamedPipes), [true, false, false]);
+  assert.equal(ipcPath("liver-x", "win32", {}), "\\\\.\\pipe\\liver-x");
+  for (const platform of ["darwin", "linux"]) {
+    assert.equal(ipcPath("liver-x", platform, { XDG_RUNTIME_DIR: "/run/user/1" }), join("/run/user/1", "liver-x.sock"));
+    assert.equal(ipcPath("liver-x", platform, {}), join("/tmp", "liver-x.sock"));
+  }
 });

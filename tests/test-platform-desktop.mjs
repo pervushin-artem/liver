@@ -1,0 +1,40 @@
+// Программа Liver по системам (console-core/platform/desktop.mjs): Electron, значок запуска,
+// меню, запущенная программа.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join, resolve } from "node:path";
+
+import { appIconFile, electronBinary, electronNeedsAppArmor, hasAppMenu, headlessOzone, launcherKind, runsExecutable } from "../console-core/platform/desktop.mjs";
+import { electronBinary as installerElectron } from "../install/install-desktop.mjs";
+
+test("Electron и значок запуска — свои на каждой системе", () => {
+  const dist = join("app", "node_modules", "electron", "dist");
+  assert.equal(electronBinary("app", "win32"), join(dist, "electron.exe"));
+  assert.equal(electronBinary("app", "darwin"), join(dist, "Electron.app", "Contents", "MacOS", "Electron"));
+  assert.equal(electronBinary("app", "linux"), join(dist, "electron"));
+  assert.equal(installerElectron, electronBinary, "установщик отдаёт ту же функцию");
+  assert.equal(launcherKind("win32"), "shortcut");
+  assert.equal(launcherKind("darwin"), "bundle");
+  assert.equal(launcherKind("linux"), "desktop-entry");
+  assert.equal(appIconFile("win32"), "icon.ico");
+  for (const platform of ["linux", "darwin"]) assert.equal(appIconFile(platform), "icon.png");
+});
+
+test("меню программы — macOS; AppArmor и печать без экрана — Linux", () => {
+  assert.deepEqual(["win32", "darwin", "linux"].map(hasAppMenu), [false, true, false]);
+  assert.deepEqual(["win32", "darwin", "linux"].map(electronNeedsAppArmor), [false, false, true]);
+  assert.deepEqual(["win32", "darwin", "linux"].map(headlessOzone), [false, false, true]);
+});
+
+test("запущенная программа: на Windows — путь без учёта регистра, иначе — начало командной строки", () => {
+  const exe = resolve("app", "electron.exe");
+  assert.equal(runsExecutable(exe.toUpperCase(), exe, "win32"), true);
+  assert.equal(runsExecutable("", exe, "win32"), false);
+  assert.equal(runsExecutable(resolve("other.exe"), exe, "win32"), false);
+  for (const platform of ["linux", "darwin"]) {
+    assert.equal(runsExecutable("/a/electron /a/desktop", "/a/electron", platform), true);
+    assert.equal(runsExecutable("/a/electron", "/a/electron", platform), true);
+    assert.equal(runsExecutable("/a/electron2 /a", "/a/electron", platform), false);
+    assert.equal(runsExecutable("/A/electron", "/a/electron", platform), false, "регистр различается");
+  }
+});

@@ -26,6 +26,14 @@ export function pidAlive(pid) {
   try { process.kill(n, 0); return true; } catch (error) { return error?.code !== "ESRCH"; }
 }
 
+/**
+ * Сведения о процессах (память, время старта, кто слушает порт) — из ps и lsof: Linux и macOS.
+ * На Windows их дают PowerShell (Get-CimInstance, Get-NetTCPConnection) и tasklist.
+ */
+export function processInfoFromPs(platform = process.platform) {
+  return platform !== "win32";
+}
+
 /** Строка `ps -o lstart= -o command=`: время в UTC (24 знака), затем команда. */
 export function parsePsIdentity(output) {
   const m = /^\s*([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(\S[^\n]*)/.exec(String(output ?? ""));

@@ -21,7 +21,7 @@ import { readJsonOrDefault, readJsonState, writeFileAtomic } from "../fsutil.mjs
 import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
-import { nodeChildEnv } from "../platform/programs.mjs";
+import { cudaNeedsLibraryPath, nodeChildEnv } from "../platform/programs.mjs";
 import { beatFresh } from "../timers.mjs";
 import { pidAlive } from "../platform/processes.mjs";
 import { GATEWAY_DEFAULTS } from "../model-gateway/index.mjs";
@@ -215,7 +215,7 @@ export const BACKENDS = Object.freeze(["vulkan", "cuda", "cpu", "metal"]);
  * библиотека CUDA ищет cudart иначе). Остальным — как есть.
  */
 export function engineLibraryEnv(env, { platform = process.platform, backend = null, serverPath = null } = {}) {
-  if (platform !== "linux" || backend !== "cuda" || !serverPath) return env;
+  if (!cudaNeedsLibraryPath(platform) || backend !== "cuda" || !serverPath) return env;
   return { ...env, LD_LIBRARY_PATH: [dirname(serverPath), env.LD_LIBRARY_PATH].filter(Boolean).join(":") };
 }
 

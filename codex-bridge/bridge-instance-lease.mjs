@@ -26,10 +26,11 @@ export async function bridgeLeasePipeName(stateDir) {
 async function acquireOnPosix(stateDir) {
   const { acquirePosixLease, defaultRunDir } = await import("../console-core/platform/posix-lease.mjs");
   const { securePrivateDir } = await import("../console-core/private-dirs.mjs");
+  const { foldPathCase } = await import("../console-core/platform/paths.mjs");
   await mkdir(resolve(stateDir), { recursive: true });
   const real = await realpath(resolve(stateDir));
   // Диск macOS обычно не различает регистр: одна папка — одно владение.
-  const canonical = process.platform === "darwin" ? real.toLowerCase() : real;
+  const canonical = foldPathCase(real);
   const digest = createHash("sha256").update(canonical).digest("hex").slice(0, 16);
   const runDir = defaultRunDir();
   securePrivateDir(runDir);

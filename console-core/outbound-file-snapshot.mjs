@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstat as fsLstat, open as fsOpen, readlink as fsReadlink, realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
-import { constants } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import process from "node:process";
+
+import { readOpenFlags } from "./platform/files.mjs";
+import { foldDriveCase } from "./platform/paths.mjs";
 
 // Предел исходящего файла — один у всех отправителей (роутер чатов, мост Codex): Telegram
 // принимает от бота файл до 50 МБ, запас — на тело multipart и на то, что МБ у Telegram
@@ -73,7 +75,7 @@ export async function assertNoNetworkLinks(path, { lstatPath = fsLstat, readlink
 function sameResolvedPath(left, right) {
   const normalize = (value) => {
     const resolved = resolve(value);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    return foldDriveCase(resolved, process.platform);
   };
   return normalize(left) === normalize(right);
 }
@@ -188,7 +190,7 @@ export function createOutboundFileSnapshotter({
     }
 
     // NONBLOCK: именованный канал вместо файла (Linux, macOS) иначе повесил бы открытие.
-    const handle = await openFile(candidate, process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NONBLOCK);
+    const handle = await openFile(candidate, readOpenFlags(process.platform));
     try {
       const openedBeforeRead = await handle.stat({ bigint: true });
       validateOpenedFile(openedBeforeRead, maxBytes);

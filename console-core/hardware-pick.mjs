@@ -3,6 +3,7 @@
 // Чистые функции: железо — данными detectHardware.
 
 import { GiB, num } from "./hardware-parse.mjs";
+import { isIntelMac, libcMatters } from "./platform/system.mjs";
 
 // --- решения по найденному (чистые) ---------------------------------------------------
 
@@ -74,7 +75,8 @@ export function cudaFor(device, platform, libc) {
   const driver = num(String(device.driver ?? "").match(/^\d+(\.\d+)?/)?.[0]);
   const cc = num(device.computeCap);
   if (driver == null) return { cuda: null, reason: "driver_unknown" };
-  if (platform === "linux" && libc?.family === "glibc" && libc.version && !versionAtLeast(libc.version, MIN_GLIBC.cuda)) return { cuda: null, reason: "glibc_too_old" };
+  // ?? null: система из отчёта о железе; пустая — не «эта машина» (значение по умолчанию).
+  if (libcMatters(platform ?? null) && libc?.family === "glibc" && libc.version && !versionAtLeast(libc.version, MIN_GLIBC.cuda)) return { cuda: null, reason: "glibc_too_old" };
   // Видеокарта старше всех сборок CUDA (compute capability ниже порога любой линии) — драйвер не поможет.
   if (cc != null && cc < Math.min(...CUDA_RUNTIMES.map((row) => row.minCc))) return { cuda: null, reason: "gpu_too_old" };
   for (const row of CUDA_RUNTIMES) {
@@ -103,9 +105,9 @@ export function pickBackend(hw) {
   const result = { backend: null, available: false, reason: null, acceleration: null, accelerationReason: null, advice: [], device };
   const target = `${platform}-${arch}`;
   const builds = TARGET_BACKENDS[target];
-  if (platform === "darwin" && arch === "x64") return { ...result, reason: "intel_mac" };
+  if (isIntelMac(platform ?? null, arch)) return { ...result, reason: "intel_mac" };
   if (!builds?.length) return { ...result, reason: "unsupported_platform" };
-  if (platform === "linux") {
+  if (libcMatters(platform ?? null)) {
     if (hw.libc?.family === "musl") return { ...result, reason: "musl" };
     if (hw.libc?.family === "glibc" && hw.libc.version && !versionAtLeast(hw.libc.version, MIN_GLIBC.base)) return { ...result, reason: "glibc_too_old" };
   }

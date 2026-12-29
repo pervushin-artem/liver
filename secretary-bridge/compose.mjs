@@ -12,7 +12,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { claudeProgram } from "../console-core/platform/programs.mjs";
+import { claudeProgram, needsShellForCmd } from "../console-core/platform/programs.mjs";
 import { cap, ownerNames } from "./owner.mjs";
 import { oneLine } from "./prompt-data.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -106,7 +106,7 @@ export function generationCommand(model, { platform = process.platform, program 
   if (!/^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/.test(String(model))) throw new Error(`недопустимое имя модели: ${model}`);
   // claude из PATH на Windows бывает claude.cmd, а его запускает только оболочка. Она
   // склеивает аргументы пробелами, поэтому пустой аргумент пишется кавычками.
-  const shell = platform === "win32" && program === "claude";
+  const shell = program === "claude" && needsShellForCmd(program, platform);
   return {
     program, shell,
     args: ["-p", "--model", model, "--tools", shell ? '""' : "", "--strict-mcp-config", "--setting-sources", "project,local", "--no-chrome"],

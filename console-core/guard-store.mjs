@@ -12,6 +12,7 @@ import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { securityDir } from "./paths.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
+import { hasPosixModes } from "./platform/files.mjs";
 
 export const FILES = {
   totp: "totp.json",
@@ -92,7 +93,7 @@ const RESTRICT_DIR = [
  *  Не граница от вредоносной программы под той же учётной записью, но закрывает
  *  каталог от других пользователей машины и гостевых учётных записей. */
 export function restrictToCurrentUser(path) {
-  if (process.platform !== "win32") { chmodSync(path, 0o700); return; }
+  if (hasPosixModes()) { chmodSync(path, 0o700); return; }
   let out = "";
   try {
     out = execFileSync(join(systemTool("WindowsPowerShell"), "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", RESTRICT_DIR], {

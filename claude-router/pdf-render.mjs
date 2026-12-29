@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { browserCandidates, desktopAppEnv } from "../console-core/platform/programs.mjs";
-import { electronBinary } from "../install/install-desktop.mjs";
+import { electronBinary } from "../console-core/platform/desktop.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const PDF_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";

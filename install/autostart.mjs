@@ -3,7 +3,7 @@
 // Сообщения — на языке панели (settings.json), пока язык не выбран — по-английски.
 
 import { panelTranslator } from "../console-core/i18n.mjs";
-import { autostartFile, autostartStatus, disableAutostart, enableAutostart } from "../console-core/platform/autostart.mjs";
+import { autostartFile, autostartNeedsLinger, autostartStatus, disableAutostart, enableAutostart } from "../console-core/platform/autostart.mjs";
 
 const t = panelTranslator();
 
@@ -12,7 +12,7 @@ try {
   if (command === "on") {
     console.log(t("install.autostart.enabled", { file: await enableAutostart() }));
     console.log(t("install.autostart.moved_hint"));
-    if (process.platform === "linux") console.log(t("install.autostart.linger_hint"));
+    if (autostartNeedsLinger()) console.log(t("install.autostart.linger_hint"));
   } else if (command === "off") {
     await disableAutostart();
     console.log(t("install.autostart.disabled"));

@@ -21,6 +21,7 @@ import { translator } from "./i18n.mjs";
 import { idIssue } from "./id-rules.mjs";
 import { agentRoots, codexChannelsRoot, codexHome, consoleHome, resolveFromHome, secretaryRoot, stateDirOf, stateDirOrProblem } from "./paths.mjs";
 import { claudeDenyPath, isPathWithin, pathKey } from "./platform/paths.mjs";
+import { codexUsesWindowsSandbox } from "./platform/codex-binary.mjs";
 
 /**
  * Папки в корне проекта и данных, из которых Claude, Codex или git берут команды и
@@ -319,10 +320,11 @@ export function codexIsolationPlan(config, agentId, { env = process.env, platfor
   // закрывает по профилю, а запрет чтения ("none") в ней не исполняется вовсе — Codex с таким
   // профилем команды не запускает («cannot enforce deny-read restrictions», исполнением
   // 0.179). Поэтому профиль — тот же, но без запретов чтения. Elevated владельца ему не дают.
-  const unelevated = platform === "win32" && engineOf(agent.engine).windowsSandbox === "unelevated";
+  const windowsSandbox = codexUsesWindowsSandbox(platform);
+  const unelevated = windowsSandbox && engineOf(agent.engine).windowsSandbox === "unelevated";
   if (agent.sandbox === "danger-full-access") {
     reasonKey = "isolation.problem.danger_full_access";
-  } else if (denied.length && platform === "win32" && !unelevated && !codexElevatedSandbox(env)) {
+  } else if (denied.length && windowsSandbox && !unelevated && !codexElevatedSandbox(env)) {
     reasonKey = "isolation.problem.needs_elevated";
   } else if (denied.length) {
     if (unelevated) reasonKey = "isolation.problem.unelevated_reads";

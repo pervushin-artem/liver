@@ -10,6 +10,7 @@ import { engineIdOf } from "./engines.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { OUTSIDE_PROJECT, configPath, projectsRoot, stateDirOf } from "./paths.mjs";
+import { pathsIgnoreCase } from "./platform/paths.mjs";
 
 /** Полный путь в JSON записан с удвоенными обратными чертами, с одной (редко) или с прямыми. */
 export function rewritePaths(text, pairs) {
@@ -18,7 +19,7 @@ export function rewritePaths(text, pairs) {
     for (const form of [(p) => JSON.stringify(p).slice(1, -1), (p) => p.replaceAll("\\", "/")]) {
       const escaped = form(from).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       // Граница: agents/claude/bot не должен задеть agents/claude/bot-two.
-      out = out.replace(new RegExp(`${escaped}(?![\\w-])`, process.platform === "linux" ? "g" : "gi"), () => form(to));
+      out = out.replace(new RegExp(`${escaped}(?![\\w-])`, pathsIgnoreCase() ? "gi" : "g"), () => form(to));
     }
   }
   return out;

@@ -70,3 +70,73 @@ export function desktopAppEnv(env = process.env) {
   const { ELECTRON_RUN_AS_NODE: _drop, ...rest } = env;
   return rest;
 }
+
+/** Имя программы на диске: на Windows — с .exe (если его ещё нет), на Linux и macOS — как есть. */
+export function executableName(base, platform = process.platform) {
+  return platform === "win32" && !/\.exe$/i.test(base) ? `${base}.exe` : base;
+}
+
+/**
+ * Как запустить npm: на Windows это npm.cmd, а .cmd запускает только оболочка (shell: true —
+ * и тогда аргументы только постоянные). На Linux и macOS — npm без оболочки.
+ */
+export function npmCommand(platform = process.platform) {
+  return platform === "win32" ? { program: "npm.cmd", shell: true } : { program: "npm", shell: false };
+}
+
+/**
+ * Нужна ли оболочка, чтобы запустить программу по имени: на Windows не-.exe (claude.cmd из
+ * npm) запускает только оболочка. Оболочка склеивает аргументы пробелами.
+ */
+export function needsShellForCmd(program, platform = process.platform) {
+  return platform === "win32" && !/\.exe$/i.test(program);
+}
+
+/** tar: на Windows — bsdtar из System32 полным путём (он распаковывает и zip), иначе tar из системы. */
+export function systemTar({ platform = process.platform, env = process.env } = {}) {
+  return platform === "win32" ? windowsProgram("tar.exe", { platform, env }) : "tar";
+}
+
+/** Распаковывает ли tar этой системы и .zip: bsdtar Windows — да; на Linux и macOS zip — через unzip. */
+export function tarReadsZip(platform = process.platform) {
+  return platform === "win32";
+}
+
+/**
+ * Служба агентов, установка и лаунчеры — скрипты Windows PowerShell 5.1 (panel/*.ps1,
+ * install/install.ps1): Windows. На Linux и macOS всё это делает Node.
+ */
+export function powershellScripts(platform = process.platform) {
+  return platform === "win32";
+}
+
+/** Чем отвязать перезапуск от своего процесса, если обычного detached мало: Start-Process на Windows, nohup иначе. */
+export function detachTool(platform = process.platform) {
+  return platform === "win32" ? "start-process" : "nohup";
+}
+
+/** Официальная команда установки Claude Code (code.claude.com/docs): [программа, аргументы]. */
+export function claudeInstaller(platform = process.platform) {
+  return platform === "win32"
+    ? [windowsProgram("powershell.exe", { platform }), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference='Stop'; irm https://claude.ai/install.ps1 | iex"]]
+    : ["/bin/bash", ["-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]];
+}
+
+/** Папки моделей службы Ollama этой системы (кроме своей ~/.ollama): Linux — пользователь ollama. */
+export function ollamaServiceRoots(platform = process.platform) {
+  return platform === "linux" ? ["/usr/share/ollama/.ollama/models"] : [];
+}
+
+/**
+ * Переменные, по которым загрузчик найдёт библиотеки рядом с программой (whisper.cpp,
+ * llama.cpp): LD_LIBRARY_PATH на Linux, DYLD_LIBRARY_PATH на macOS; Windows ищет их рядом сам.
+ */
+export function libraryPathEnv(libDir, env = process.env, platform = process.platform) {
+  const name = { linux: "LD_LIBRARY_PATH", darwin: "DYLD_LIBRARY_PATH" }[platform];
+  return name ? { [name]: [libDir, env[name]].filter(Boolean).join(":") } : {};
+}
+
+/** Сборке CUDA llama.cpp нужен путь к своим библиотекам (cudart) в LD_LIBRARY_PATH: Linux. */
+export function cudaNeedsLibraryPath(platform = process.platform) {
+  return platform === "linux";
+}

@@ -1,0 +1,27 @@
+// Программа Liver по системам: запросы к системе — запущенные Electron и настоящий рабочий
+// стол Windows (решения без запуска программ — desktop.mjs).
+
+import { execFileSync } from "node:child_process";
+
+import { windowsPowerShellEnv } from "../winps.mjs";
+import { windowsProgram } from "./exec-search.mjs";
+
+/**
+ * Процессы Electron системы: [{pid, command}]. На Windows command — путь к исполняемому файлу
+ * (Win32_Process), на Linux и macOS — командная строка (ps).
+ */
+export function listElectronProcesses(platform = process.platform) {
+  if (platform === "win32") {
+    const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
+      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='electron.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }"], { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() });
+    return out.split(/\r?\n/).filter(Boolean).map((line) => { const [pid, command = ""] = line.split("\t"); return { pid: Number(pid), command }; });
+  }
+  const out = execFileSync("ps", ["-eo", "pid=,args="], { windowsHide: true, encoding: "utf8" });
+  return out.split("\n").map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(Boolean).map((m) => ({ pid: Number(m[1]), command: m[2] }));
+}
+
+/** Настоящий рабочий стол Windows (его могли перенести, например в OneDrive); иначе undefined — обычное место. */
+export function desktopFolder(platform = process.platform) {
+  if (platform !== "win32") return undefined;
+  return execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"], { windowsHide: true, encoding: "utf8", env: windowsPowerShellEnv() }).trim();
+}

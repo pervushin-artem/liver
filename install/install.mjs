@@ -20,25 +20,25 @@ import { fileURLToPath } from "node:url";
 
 import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { hasPosixModes } from "../console-core/platform/files.mjs";
+import { foldPathCase, pathsFor, programsDir } from "../console-core/platform/paths.mjs";
+import { powershellScripts } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { LIVER_MARKER, PROJECTS_LAYOUT, hasLegacyData, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const real = (path) => { try { return realpathSync.native(path); } catch { return resolve(path); } };
-const fold = (path, platform) => (platform === "linux" ? real(path) : real(path).toLowerCase());
+const fold = (path, platform) => foldPathCase(real(path), platform);
 const samePath = (a, b, platform) => fold(a, platform) === fold(b, platform);
 const isInside = (path, dir, platform) => {
   const [p, d] = [fold(path, platform), fold(dir, platform)];
-  return p === d || p.startsWith(d.endsWith("/") || d.endsWith("\\") ? d : `${d}${platform === "win32" ? "\\" : "/"}`);
+  return p === d || p.startsWith(d.endsWith("/") || d.endsWith("\\") ? d : `${d}${pathsFor(platform).sep}`);
 };
 const isLiver = (dir) => basename(dir).toLowerCase() === "liver";
 
-/** Обычная папка программ этой системы. */
-export function programsDir({ platform = process.platform, env = process.env } = {}) {
-  if (platform === "win32") return env.ProgramW6432 || env.ProgramFiles || "C:\\Program Files";
-  return platform === "darwin" ? "/Applications" : "/opt";
-}
+// Обычная папка программ этой системы — console-core/platform/paths.mjs; здесь — для прежних импортов.
+export { programsDir };
 
 // Системные программы Windows — полным путём из System32, а не по имени через PATH: окно
 // с правами администратора (createWithAdmin) иначе запустило бы первую найденную по PATH.
@@ -60,7 +60,7 @@ const grants = (sid) => [sid, "S-1-5-18", "S-1-5-32-544"].map((id) => `*${id}:(O
  * и переписка, а папку программ или корень диска читают все. В профиле Windows уже закрыто.
  */
 export function closeFromOthers(dir, { platform = process.platform, run = execFileSync, home = homedir() } = {}) {
-  if (platform !== "win32") { chmodSync(dir, 0o700); return; }
+  if (hasPosixModes(platform)) { chmodSync(dir, 0o700); return; }
   if (inAnyCase(dir, home)) return;
   run(ICACLS(), [dir, "/inheritance:r", "/grant:r", ...grants(currentSid(run))], { windowsHide: true, stdio: "ignore" });
 }
@@ -71,7 +71,7 @@ export function closeFromOthers(dir, { platform = process.platform, run = execFi
  * существующей не меняются. Отказ человека — исключение.
  */
 export function createWithAdmin(dir, { platform = process.platform, run = execFileSync, uid = process.getuid?.(), gid = process.getgid?.() } = {}) {
-  if (platform !== "win32") {
+  if (hasPosixModes(platform)) {
     const owned = ["-o", String(uid), "-g", String(gid), "-m", "700"];
     run("sudo", ["install", "-d", ...owned, dir], { windowsHide: true, stdio: "inherit" });
     return;
@@ -167,7 +167,7 @@ export function placeLiver({ base, repo = REPO, platform = process.platform, t =
  */
 export function installSteps({ app, platform = process.platform, autostart = false, packaged = false }) {
   const node = process.execPath;
-  if (platform === "win32") {
+  if (powershellScripts(platform)) {
     return [
       ...(packaged ? [] : [{ program: "npm.cmd", args: ["ci", "--no-audit", "--no-fund"], cwd: join(app, "codex-bridge"), shell: true, optional: "install.place.codex_failed" }]),
       { program: POWERSHELL(), args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "install", "install.ps1"), ...(autostart ? ["-Autostart"] : [])], cwd: app, env: windowsPowerShellEnv() },
@@ -194,7 +194,7 @@ async function main() {
   if (process.getuid?.() === 0) throw new Error(t("install.setup.root"));
   // Запустили из PowerShell 7: его папки модулей ломают Windows PowerShell 5.1, которым идёт
   // установка. Без переменной 5.1 берёт свои.
-  if (process.platform === "win32") delete process.env.PSModulePath;
+  if (powershellScripts()) delete process.env.PSModulePath;
   const cwd = process.cwd();
   // Своя рабочая папка внутри скачанного не дала бы Windows её перенести.
   process.chdir(tmpdir());

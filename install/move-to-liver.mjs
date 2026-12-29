@@ -36,7 +36,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { loadConfig } from "../console-core/config.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
-import { pidAlive } from "../console-core/platform/processes.mjs";
+import { pidAlive, processInfoFromPs } from "../console-core/platform/processes.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { clearStopMark, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
@@ -385,12 +385,13 @@ async function ensureService(env) {
 export function listenerPids(port, { platform = process.platform, exec = execFileSync, self = process.pid } = {}) {
   const p = Number(port);
   if (!(p > 0 && p < 65536)) return [];
-  const tries = platform === "win32"
+  const fromPs = processInfoFromPs(platform);
+  const tries = !fromPs
     ? [[windowsProgram("powershell.exe", { platform }), ["-NoProfile", "-NonInteractive", "-Command", `(Get-NetTCPConnection -LocalPort ${p} -State Listen -ErrorAction SilentlyContinue).OwningProcess`]]]
     : [["lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN", "-t"]], ["/usr/sbin/lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN", "-t"]], ["ss", ["-Hltnp", `sport = :${p}`]]];
   for (const [bin, args] of tries) {
     let out;
-    try { out = String(exec(bin, args, { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], ...(platform === "win32" ? { env: windowsPowerShellEnv() } : {}) })); }
+    try { out = String(exec(bin, args, { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], ...(fromPs ? {} : { env: windowsPowerShellEnv() }) })); }
     catch (error) { if (error?.code === "ENOENT") continue; out = String(error?.stdout ?? ""); }
     // ss: users:(("node",pid=123,fd=21)); lsof и PowerShell — номер в строке.
     const pids = bin === "ss" ? [...out.matchAll(/pid=(\d+)/g)].map((m) => Number(m[1])) : out.split(/\s+/).map(Number);

@@ -34,13 +34,14 @@ import { join } from "node:path";
 
 import { consoleHome } from "./paths.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
-import { pidAlive } from "./platform/processes.mjs";
+import { xdgUserDirs } from "./platform/paths.mjs";
+import { pidAlive, processInfoFromPs } from "./platform/processes.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 
 export const STOP_MARK_LIMITS = { stop: 30 * 24 * 3600_000, move: 2 * 3600_000 };
 
 export function stopMarkDir(env = process.env, platform = process.platform) {
-  return (platform === "linux" && String(env.XDG_RUNTIME_DIR ?? "").trim()) || tmpdir();
+  return (xdgUserDirs(platform) && String(env.XDG_RUNTIME_DIR ?? "").trim()) || tmpdir();
 }
 
 function user() {
@@ -70,7 +71,7 @@ export function parseElapsed(text) {
  * времени и перехода на летнее, как было бы у lstart.
  */
 function startTimeQuery(pid, platform) {
-  if (platform === "win32") {
+  if (!processInfoFromPs(platform)) {
     return {
       file: windowsProgram("powershell.exe", { platform }),
       args: ["-NoProfile", "-NonInteractive", "-Command",

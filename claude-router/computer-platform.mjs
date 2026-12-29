@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { computerDriverKind } from "../console-core/platform/computer.mjs";
 import { processDriver, run } from "./computer-process.mjs";
 import { graphicalEnv, linuxDriver } from "./computer-linux.mjs";
 import { macDriver } from "./computer-mac.mjs";
@@ -17,12 +18,13 @@ const NOTICE_TITLE = "Liver";
 
 export function platformDriver({ platform = process.platform, env = process.env, command, exec = run, overlay } = {}) {
   if (command) return processDriver(command, { env });
-  if (platform === "win32") {
+  const kind = computerDriverKind(platform);
+  if (kind === "powershell") {
     const ps = windowsProgram("powershell.exe", { platform, env });
     return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: windowsPowerShellEnv({ ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) }), foreground: true });
   }
   const notice = uiTexts(env).notice;
-  if (platform === "darwin") {
+  if (kind === "cliclick") {
     return ownerGuard(macDriver({ exec }), { overlay: overlay === undefined ? overlayProcess({ env }) : overlay, notify: () => exec("osascript", ["-e", `display notification ${JSON.stringify(notice)} with title ${JSON.stringify(NOTICE_TITLE)}`]) });
   }
   const session = graphicalEnv(env);
@@ -40,13 +42,14 @@ export function platformDriver({ platform = process.platform, env = process.env,
 export function ownerIdleReader({ platform = process.platform, env = process.env, exec = run, driver = null, session = () => graphicalEnv(env) } = {}) {
   // Только число: пустой ответ — «не узнать», а не «владелец только что трогал мышь».
   const number = (text) => { const t = String(text ?? "").trim(); return /^\d+$/.test(t) ? Number(t) : null; };
-  if (platform === "win32") {
+  const kind = computerDriverKind(platform);
+  if (kind === "powershell") {
     return async () => {
       if (!driver) return null;
       try { const r = await driver.call({ op: "idle" }); return Number.isFinite(r?.idleMs) && r.idleMs >= 0 ? r.idleMs : null; } catch { return null; }
     };
   }
-  if (platform === "darwin") {
+  if (kind === "cliclick") {
     return async () => {
       try {
         const m = /"HIDIdleTime"\s*=\s*(\d+)/.exec(await exec("ioreg", ["-c", "IOHIDSystem"]));

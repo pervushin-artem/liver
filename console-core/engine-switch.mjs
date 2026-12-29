@@ -44,6 +44,7 @@ import { forgetDeepseekAgent, recordDeepseekConsent } from "./deepseek.mjs";
 import { readConfigForWrite } from "./model-server/index.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
+import { codexUsesWindowsSandbox } from "./platform/codex-binary.mjs";
 /** Вид агента в 2FA и в командах панели (таблица движков, engines.mjs). */
 export { guardKindOf };
 export const panelKeyOf = (agent) => `${engineOfAgent(agent).id}:${agent.id}`;
@@ -247,7 +248,7 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
  * Группы нет (Codex на машине не запускался) — закрывать не от кого.
  */
 export function closeFromCodexSandboxes(dir, { platform = process.platform, run = spawnSync } = {}) {
-  if (platform !== "win32") return false;
+  if (!codexUsesWindowsSandbox(platform)) return false;
   const result = run(windowsProgram("icacls.exe"), [dir, "/deny", "CodexSandboxUsers:(OI)(CI)(R)", "/Q"], { windowsHide: true, encoding: "utf8", timeout: 30_000 });
   return result.status === 0;
 }

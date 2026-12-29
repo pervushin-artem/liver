@@ -8,6 +8,8 @@
 import { app, BrowserWindow } from "electron";
 import { writeFileSync } from "node:fs";
 
+import { headlessOzone } from "../console-core/platform/desktop.mjs";
+
 const { LIVER_PDF_URL: url, LIVER_PDF_PROXY: proxy, LIVER_PDF_OUT: out, LIVER_PDF_PROFILE: profile } = process.env;
 const fail = (message) => { process.stderr.write(`${message}\n`); app.exit(1); };
 
@@ -17,7 +19,7 @@ app.commandLine.appendSwitch("proxy-server", proxy);
 app.commandLine.appendSwitch("proxy-bypass-list", "<-loopback>");
 app.commandLine.appendSwitch("disable-gpu");
 // Linux: печатать и без графического сеанса (служба, ssh).
-if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform", "headless");
+if (headlessOzone()) app.commandLine.appendSwitch("ozone-platform", "headless");
 app.dock?.hide();
 setTimeout(() => fail("pdf-electron: не уложился в 50 секунд"), 50_000).unref();
 

@@ -4,12 +4,13 @@
 import { readConsolesMode, writeConsolesMode } from "../console-core/i18n.mjs";
 import { isEngine, perChatAgent } from "../console-core/engines.mjs";
 import { isEnrolled } from "../console-core/guard.mjs";
+import { consoleHostSupported } from "../console-core/platform/consoles.mjs";
 import { createTerminals } from "./terminals.mjs";
 import { createTmuxTerminals } from "./terminals-tmux.mjs";
 import { HttpError } from "./server-errors.mjs";
 
 // Консоли агентов: на Windows — держатели (console-host), на Linux и macOS — tmux.
-export const defaultTerminals = (env) => (process.platform === "win32" ? createTerminals({ env }) : createTmuxTerminals({ env }));
+export const defaultTerminals = (env) => (consoleHostSupported() ? createTerminals({ env }) : createTmuxTerminals({ env }));
 
 /** terminals — подмена createPanel; requireInstructing — указание агенту под кодом (server-guard.mjs). */
 export function createTerminalRoutes({ env, clock, tr, loadOrEmpty }, { terminals, requireInstructing }) {
@@ -38,7 +39,7 @@ export function createTerminalRoutes({ env, clock, tr, loadOrEmpty }, { terminal
   const routes = [
     ["GET", /^\/api\/terminals$/, async (_, __, session) => ({
       // На Linux и macOS консоли и так в tmux, без окон, — режим там всегда «в Liver».
-      mode: process.platform === "win32" ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
+      mode: consoleHostSupported() ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
       typing: !isEnrolled(env) || (session.typingUntil ?? 0) > clock() || (session.elevatedUntil ?? 0) > clock(),
     })],
     ["PUT", /^\/api\/consoles-mode$/, (body) => ({ mode: writeConsolesMode(env, String(body?.mode ?? "")) })],

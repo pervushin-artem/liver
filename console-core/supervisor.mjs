@@ -29,7 +29,7 @@ import { moveHold } from "./panel-stop-mark.mjs";
 import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
-import { desktopAppEnv, nodeChildEnv } from "./platform/programs.mjs";
+import { desktopAppEnv, nodeChildEnv, powershellScripts } from "./platform/programs.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -85,7 +85,7 @@ export async function ensureSupervisor({ env = process.env, spawnImpl = spawn, s
 
 async function launchSupervisor({ env, spawnImpl, timeoutMs, platform }) {
   // powershell.exe из PATH есть и в WSL, но это была бы служба другой системы.
-  if (platform !== "win32") return startNodeService({ env, spawnImpl });
+  if (!powershellScripts(platform)) return startNodeService({ env, spawnImpl });
   const encoded = Buffer.from(supervisorLaunchCommand(), "utf16le").toString("base64");
   const child = spawnImpl(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], {
     stdio: "ignore", windowsHide: true, env: windowsPowerShellEnv(desktopAppEnv(scrubbedEnv(env))),

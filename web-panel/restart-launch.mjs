@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { readJsonOrDefault } from "../console-core/fsutil.mjs";
 import { TextError } from "../console-core/i18n.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
-import { nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { detachTool, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 
@@ -94,7 +94,7 @@ function startVia({ program, args, env, spawnImpl, timeoutMs = 20_000 }) {
 
 /** Способы запуска по порядку: сначала обычный, потом более отвязанный. */
 export function restartMethods(platform = process.platform) {
-  return platform === "win32" ? ["detached", "start-process"] : ["detached", "nohup"];
+  return ["detached", detachTool(platform)];
 }
 
 /**

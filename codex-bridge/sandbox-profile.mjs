@@ -25,7 +25,7 @@
 
 import { statSync } from "node:fs";
 
-import { windowsCmd } from "./child-env.mjs";
+import { listDirCommand, readFileCommand } from "../console-core/platform/shell.mjs";
 import { translator } from "../console-core/i18n.mjs";
 
 /**
@@ -82,9 +82,7 @@ export function deniedPaths(permissions) {
 }
 
 /** Команда «перечислить папку» — полным путём там, где PATH может быть подменён. */
-export function listCommand(path, platform = process.platform) {
-  return platform === "win32" ? [windowsCmd(), "/d", "/c", "dir", "/a", "/b", path] : ["/bin/ls", "-a", "--", path];
-}
+export const listCommand = listDirCommand;
 
 /**
  * Команда «прочитать файл», не выводя его: `dir` и `ls` перечисляют файл по записи в папке
@@ -92,9 +90,7 @@ export function listCommand(path, platform = process.platform) {
  * Windows: copy в nul (содержимое никуда не уходит, отказ доступа — код 1); Linux, macOS —
  * открыть файл на чтение перенаправлением.
  */
-export function readCommand(path, platform = process.platform) {
-  return platform === "win32" ? [windowsCmd(), "/d", "/c", "copy", "/b", path, "nul"] : ["/bin/sh", "-c", ': < "$1"', "sh", path];
-}
+export const readCommand = readFileCommand;
 
 const isFileOnDisk = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
 

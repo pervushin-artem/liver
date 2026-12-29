@@ -25,6 +25,7 @@ import { APPROVED_ACCESS, readApproved } from "../console-core/approved-access.m
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { createTelegramApi } from "../console-core/telegram-api.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
+import { hasPosixModes } from "../console-core/platform/files.mjs";
 import { ConversationStore, recentMessages } from "./store.mjs";
 import { PendingStore } from "./pending.mjs";
 import { OperatorDialogue } from "./operator.mjs";
@@ -673,7 +674,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   // Мост может жить и вне репозитория (старый лаунчер Windows копирует его к себе),
   // а на Windows закрывать нечего — поэтому импорт по месту. Нет модуля — не стартуем.
-  if (process.platform !== "win32") {
+  if (hasPosixModes()) {
     const { securePrivateRoots } = await import("../console-core/private-dirs.mjs");
     securePrivateRoots(process.env, [stateDir]);
   }

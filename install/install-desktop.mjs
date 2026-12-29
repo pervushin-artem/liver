@@ -17,35 +17,35 @@ import { fileURLToPath } from "node:url";
 
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
 import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
+import { electronBinary, electronNeedsAppArmor, launcherKind, runsExecutable } from "../console-core/platform/desktop.mjs";
+import { desktopFolder, listElectronProcesses } from "../console-core/platform/desktop-processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { xdgUserDirs } from "../console-core/platform/paths.mjs";
+import { npmCommand } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Путь к исполняемому Electron внутри desktop/node_modules. */
-export function electronBinary(appDir, platform = process.platform) {
-  const dist = join(appDir, "node_modules", "electron", "dist");
-  if (platform === "win32") return join(dist, "electron.exe");
-  if (platform === "darwin") return join(dist, "Electron.app", "Contents", "MacOS", "Electron");
-  return join(dist, "electron");
-}
+// Путь к Electron и рабочий стол Windows — в console-core/platform/desktop.mjs; здесь — для прежних импортов.
+export { desktopFolder, electronBinary };
 
 const shQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
 /** Что и куда положить для запуска программы. desktopDir — рабочий стол. */
-export function launcherPlan({ repo = REPO, platform = process.platform, home = homedir(), desktopDir = platform === "linux" ? userDesktop({ ...process.env, USERPROFILE: home, HOME: home }, platform) : join(home, "Desktop") } = {}) {
+export function launcherPlan({ repo = REPO, platform = process.platform, home = homedir(), desktopDir = xdgUserDirs(platform) ? userDesktop({ ...process.env, USERPROFILE: home, HOME: home }, platform) : join(home, "Desktop") } = {}) {
   const appDir = join(repo, "desktop");
   const electron = electronBinary(appDir, platform);
-  if (platform === "win32") {
-    return { kind: "shortcut", path: join(desktopDir, "Liver.lnk"), target: electron, args: `"${appDir}"`, workDir: appDir, icon: join(appDir, "icon.ico") };
+  const kind = launcherKind(platform);
+  if (kind === "shortcut") {
+    return { kind, path: join(desktopDir, "Liver.lnk"), target: electron, args: `"${appDir}"`, workDir: appDir, icon: join(appDir, "icon.ico") };
   }
-  if (platform === "darwin") {
+  if (kind === "bundle") {
     // Настоящая программа, а не Liver.command: тот открывал ещё и окно терминала.
     const path = join(home, "Applications", "Liver.app");
     const contents = join(path, "Contents");
     return {
-      kind: "bundle", path, link: join(desktopDir, "Liver.app"), old: join(desktopDir, "Liver.command"),
+      kind, path, link: join(desktopDir, "Liver.app"), old: join(desktopDir, "Liver.command"),
       script: join(contents, "MacOS", "Liver"), plist: join(contents, "Info.plist"), icon: join(contents, "Resources", "icon.icns"), iconSource: join(appDir, "icon.png"),
       content: `#!/bin/sh\n# Liver: agent panel (agent-console)\nexec ${shQuote(electron)} ${shQuote(appDir)}\n`,
       info: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n${Object.entries({ CFBundleName: "Liver", CFBundleIdentifier: "local.liver.app", CFBundleExecutable: "Liver", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", CFBundleShortVersionString: "1.0" }).map(([k, v]) => `  <key>${k}</key><string>${v}</string>`).join("\n")}\n</dict></plist>\n`,
@@ -56,29 +56,15 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
   const q = (s) => `"${String(s).replace(/(["`$\\])/g, "\\$1")}"`;
   const comments = availableLanguages().filter((l) => l.id !== FALLBACK).map((l) => `Comment[${l.id}]=${translator(l.id)("install.desktop.comment")}`);
   return {
-    kind: "desktop-entry", path: join(home, ".local", "share", "applications", "liver.desktop"), desktopPath: join(desktopDir, "liver.desktop"),
+    kind, path: join(home, ".local", "share", "applications", "liver.desktop"), desktopPath: join(desktopDir, "liver.desktop"),
     content: ["[Desktop Entry]", "Type=Application", "Name=Liver", `Comment=${translator(FALLBACK)("install.desktop.comment")}`, ...comments, `Exec=${q(electron)} ${q(appDir)}`, `Icon=${join(appDir, "icon.png")}`, "Terminal=false", "Categories=Utility;", ""].join("\n"),
   };
 }
 
-/** Процессы системы: [{pid, command}] — на Windows command — путь к исполняемому файлу, иначе — командная строка. */
-function listProcesses(platform) {
-  if (platform === "win32") {
-    const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
-      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='electron.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }"], { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() });
-    return out.split(/\r?\n/).filter(Boolean).map((line) => { const [pid, command = ""] = line.split("\t"); return { pid: Number(pid), command }; });
-  }
-  const out = execFileSync("ps", ["-eo", "pid=,args="], { windowsHide: true, encoding: "utf8" });
-  return out.split("\n").map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(Boolean).map((m) => ({ pid: Number(m[1]), command: m[2] }));
-}
-
 /** pid запущенной программы Liver этой папки (её Electron), без вспомогательных процессов macOS. */
-export function desktopAppPids({ appDir = join(REPO, "desktop"), platform = process.platform, list = listProcesses } = {}) {
+export function desktopAppPids({ appDir = join(REPO, "desktop"), platform = process.platform, list = listElectronProcesses } = {}) {
   const exe = resolve(electronBinary(appDir, platform));
-  const same = platform === "win32"
-    ? (p) => p.command && resolve(p.command).toLowerCase() === exe.toLowerCase()
-    : (p) => p.command === exe || p.command.startsWith(`${exe} `);
-  return list(platform).filter((p) => p.pid > 0 && p.pid !== process.pid && same(p)).map((p) => p.pid);
+  return list(platform).filter((p) => p.pid > 0 && p.pid !== process.pid && runsExecutable(p.command, exe, platform)).map((p) => p.pid);
 }
 
 /**
@@ -86,7 +72,7 @@ export function desktopAppPids({ appDir = join(REPO, "desktop"), platform = proc
  * и работают дальше. {closed} — какие процессы были открыты, {left} — какие не закрылись
  * (пусто — программа закрыта).
  */
-export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform = process.platform, list = listProcesses, kill = (pid) => process.kill(pid), log = () => {}, waitMs = 10_000 } = {}) {
+export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform = process.platform, list = listElectronProcesses, kill = (pid) => process.kill(pid), log = () => {}, waitMs = 10_000 } = {}) {
   const closed = desktopAppPids({ appDir, platform, list });
   if (!closed.length) return { closed, left: [] };
   log(panelTranslator()("install.desktop.closing", { pids: closed.join(", ") }));
@@ -95,12 +81,6 @@ export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform
   let left = closed;
   while ((left = desktopAppPids({ appDir, platform, list })).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
   return { closed, left };
-}
-
-/** Настоящий рабочий стол Windows (его могли перенести, например в OneDrive); иначе undefined — обычное место. */
-export function desktopFolder(platform = process.platform) {
-  if (platform !== "win32") return undefined;
-  return execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"], { windowsHide: true, encoding: "utf8", env: windowsPowerShellEnv() }).trim();
 }
 
 /** macOS: собрать Liver.app и положить значок на рабочий стол. */
@@ -147,9 +127,9 @@ export function install({ repo = REPO, platform = process.platform, log = consol
   const appDir = join(repo, "desktop");
   // Из установочного файла Electron уже на месте.
   if (!existsSync(RUNTIME_DIR) || !existsSync(electronBinary(appDir, platform))) {
-    const npm = platform === "win32" ? "npm.cmd" : "npm";
+    const npm = npmCommand(platform);
     log(t("install.desktop.electron"));
-    execFileSync(npm, ["install", "--no-audit", "--no-fund"], { windowsHide: true, cwd: appDir, stdio: "inherit", shell: platform === "win32" });
+    execFileSync(npm.program, ["install", "--no-audit", "--no-fund"], { windowsHide: true, cwd: appDir, stdio: "inherit", shell: npm.shell });
   }
   // Бывает, что npm не скачивает сам Electron (скрипты установки отключены) — докачать.
   if (!existsSync(electronBinary(appDir, platform))) execFileSync(process.execPath, [join(appDir, "node_modules", "electron", "install.js")], { windowsHide: true, stdio: "inherit" });
@@ -175,7 +155,7 @@ export function install({ repo = REPO, platform = process.platform, log = consol
     }
   }
   log(t("install.desktop.done", { path: plan.path }));
-  if (platform === "linux") {
+  if (electronNeedsAppArmor(platform)) {
     const fix = linuxSandboxFix({ electron: electronBinary(appDir, platform) });
     if (fix) log(`${t("install.desktop.apparmor")}\n  ${fix.join("\n  ")}`);
   }

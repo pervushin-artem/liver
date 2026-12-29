@@ -103,8 +103,6 @@ const LAYER_EXCEPTIONS = [
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-log.mjs", why: "журнал моста — общий код в мосте Codex; его место — ядро" },
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-instance-lease.mjs", why: "замок экземпляра моста — общий код в мосте Codex; его место — ядро" },
   { from: "claude-router/router-queue.mjs", to: "codex-bridge/voice-transcriber.mjs", why: "распознавание голоса — общий код в мосте Codex; его место — ядро" },
-  { from: "claude-router/computer-ui.mjs", to: "install/install-desktop.mjs", why: "поиск Electron лежит в установщике; его место — ядро" },
-  { from: "claude-router/pdf-render.mjs", to: "install/install-desktop.mjs", why: "поиск Electron лежит в установщике; его место — ядро" },
   { from: "codex-bridge/chat-sessions.mjs", to: "claude-router/chat-profiles.mjs", why: "профили чатов — общий код Telegram в роутере Claude; его место — ядро" },
   { from: "codex-bridge/bridge.mjs", to: "claude-router/loop-guard.mjs", why: "защита от петель ботов — общий код Telegram в роутере Claude; его место — ядро" },
   { from: "codex-bridge/bridge.mjs", to: "claude-router/owner-history.mjs", why: "история владельца — общий код Telegram в роутере Claude; его место — ядро" },
@@ -294,75 +292,31 @@ test("храповик: рост и новый файл — нарушение, 
 // решением не считается — это подача системы для проверок. Число на файл только уменьшается:
 // решение перенесли в platform/ — уменьшить число. Источник списка — аудит кода (P1, H).
 const PLATFORM_DECISIONS = new Map(Object.entries({
-  "claude-router/computer-defs.mjs": 3,
-  "claude-router/computer-platform.mjs": 4,
-  "claude-router/pdf-electron.mjs": 1,
-  "codex-bridge/bridge-instance-lease.mjs": 2,
-  "codex-bridge/app-server-lifecycle.mjs": 1,
-  "codex-bridge/bridge.mjs": 1,
+  // Мост Codex на Windows бывает скопирован старым лаунчером без console-core: эти модули
+  // ничего из ядра не берут (child-env.mjs, ветка Windows замка экземпляра), а распознавание
+  // голоса берёт ядро только по месту, с запасным значением.
+  "codex-bridge/bridge-instance-lease.mjs": 1,
   "codex-bridge/child-env.mjs": 1,
-  "codex-bridge/local-model.mjs": 2,
-  "console-core/outbound-file-snapshot.mjs": 2,
-  "codex-bridge/sandbox-profile.mjs": 2,
-  "codex-bridge/state-safety.mjs": 1,
   "codex-bridge/telegram-receipt-lock.mjs": 1,
   "codex-bridge/transcribe-voice.mjs": 1,
   "codex-bridge/voice-transcriber.mjs": 2,
-  "console-core/accounts.mjs": 3,
-  "console-core/agent-place.mjs": 1,
-  "console-core/agent-session.mjs": 2,
-  "console-core/claude-setup.mjs": 1,
-  "console-core/codex-token.mjs": 6,
-  "console-core/deepseek.mjs": 5,
-  "console-core/engine-switch.mjs": 1,
-  "console-core/fsutil.mjs": 1,
-  "console-core/guard-store.mjs": 1,
-  "console-core/hardware-pick.mjs": 3,
-  "console-core/hardware.mjs": 10,
-  "console-core/isolation.mjs": 2,
-  "console-core/launcher.mjs": 1,
-  "console-core/model-import.mjs": 2,
-  "console-core/model-install-base.mjs": 4,
-  "console-core/model-install-engine.mjs": 3,
-  "console-core/model-install.mjs": 1,
-  "console-core/model-server/daemon.mjs": 1,
-  "console-core/model-server/engine.mjs": 1,
-  "console-core/model-server/index.mjs": 1,
-  "console-core/panel-stop-mark.mjs": 2,
+  // paths.mjs грузит обновление прежних версий (console-host/runtime.mjs → consoleHome): новое
+  // имя из прежнего platform/paths.mjs в его процессе было бы ошибкой загрузки.
   "console-core/paths.mjs": 2,
+  // Текст правки чужого плагина Telegram (строки его исходника), не код Liver.
   "console-core/plugin-patch-voice.mjs": 3,
-  "console-core/private-dirs.mjs": 1,
-  "console-core/runtime-parts.mjs": 6,
-  "console-core/supervisor.mjs": 1,
-  "console-core/update.mjs": 3,
-  "console-core/voice-runtime.mjs": 6,
-  "console-core/workspace-trust.mjs": 1,
-  "console-host/holder.mjs": 1,
+  // Грузится обновлением прежних версий и берёт из ядра только давние имена (tests/test-console-host.mjs).
   "console-host/runtime.mjs": 3,
-  "desktop/main.mjs": 1,
-  "desktop/tray-menu.mjs": 1,
-  "install/autostart.mjs": 1,
-  "install/install-desktop.mjs": 11,
-  "install/install.mjs": 8,
-  "install/move-app-to-liver.mjs": 1,
-  "install/move-to-liver.mjs": 2,
-  "install/setup.mjs": 3,
-  "install/uninstall.mjs": 1,
-  "secretary-bridge/bridge.mjs": 1,
-  "secretary-bridge/compose.mjs": 1,
-  "tools/build-package.mjs": 2,
-  "tools/check-install.mjs": 1,
+  // Проверки CI установочного файла: до загрузки установленной программы (и после её удаления)
+  // кода ядра у них нет; прогон тестов не берёт exec-search.mjs (он меняет PATH детям).
   "tools/check-package.mjs": 3,
   "tools/portable-tests.mjs": 2,
+  // Страница в браузере: модулей ядра у неё нет, систему ей сообщает сервер (поле platform).
   "web-panel/public/app-agent.js": 1,
   "web-panel/public/app-local-models.js": 1,
   "web-panel/public/app-settings.js": 1,
   "web-panel/public/app-wizard.js": 1,
   "web-panel/public/dash-agent.js": 2,
-  "web-panel/restart-launch.mjs": 1,
-  "web-panel/server-lifecycle.mjs": 2,
-  "web-panel/server-static.mjs": 2,
-  "web-panel/server-terminals.mjs": 2,
 }));
 const OS_NAME = String.raw`["'](?:win32|darwin|linux)["']`;
 const PLATFORM_DECISION_RE = new RegExp(String.raw`(?:===?|!==?)\s*${OS_NAME}|${OS_NAME}\s*(?:===?|!==?)|\bcase\s+${OS_NAME}\s*:|\[\s*${OS_NAME}(?:\s*,\s*${OS_NAME})*\s*\]\s*\.includes\(|\bplatform\s*\.\s*startsWith\(`, "g");
@@ -374,7 +328,7 @@ test("решения по системе — функциями console-core/pla
   const files = productFiles(isJs).filter((f) => !f.startsWith("console-core/platform/"));
   assert.ok(files.includes("web-panel/server.mjs"), "обход не сломан");
   const found = new Map(files.map((f) => [f, platformDecisions(source(f))]).filter(([, n]) => n));
-  assert.ok([...found.values()].reduce((a, b) => a + b, 0) > 50, "находки видны");
+  assert.ok(found.get("console-host/runtime.mjs") > 0, "находки видны");
   const { grew, stale } = ratchet(found, PLATFORM_DECISIONS);
   assert.deepEqual(grew, [], "новое решение по системе — функцией из console-core/platform/ (docs/ЭТАЛОН-КОДА.md, «Все системы»)");
   assert.deepEqual(stale, [], "решение перенесли — поправить PLATFORM_DECISIONS");

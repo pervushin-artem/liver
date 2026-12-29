@@ -15,7 +15,9 @@ const [app, data] = [join(base, "app"), join(base, "data")];
 assert.deepEqual(readdirSync(base).sort(), ["app", "data"]);
 assert.ok(existsSync(join(app, ".git")), "без .git панель не обновится");
 accessSync(app, constants.W_OK);
-if (process.platform !== "win32") assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
+const load = (name) => import(pathToFileURL(join(app, "console-core", name)).href);
+const { hasPosixModes } = await load("platform/files.mjs");
+if (hasPosixModes()) assert.equal(statSync(base).mode & 0o777, 0o700, "данные видны другим пользователям");
 else {
   const rights = execFileSync("powershell.exe", ["-NoProfile", "-Command", `[IO.Directory]::GetAccessControl('${base}').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }`], { windowsHide: true, encoding: "utf8" });
   assert.match(rights, /S-1-5-18/);
@@ -36,7 +38,6 @@ assert.equal(JSON.parse(readFileSync(marker, "utf8")).layout, 2, "новая у�
 writeFileSync(marker, "{}");
 const work = join(homedir(), "check-project");
 mkdirSync(work, { recursive: true });
-const load = (name) => import(pathToFileURL(join(app, "console-core", name)).href);
 const { addAgent, addProject, emptyConfig, saveConfig } = await load("config.mjs");
 const { agentStateDir } = await load("paths.mjs");
 saveConfig(addAgent(addProject(emptyConfig(), { id: "demo", name: "Demo", workDir: work }), { id: "demo-bot", engine: "claude", project: "demo", enabled: false }));

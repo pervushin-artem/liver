@@ -29,6 +29,7 @@ import { CHAT_UPDATES } from "../console-core/chat-log.mjs";
 import { createGroupAddressing } from "../console-core/group-addressing.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
+import { hasPosixModes } from "../console-core/platform/files.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { assertWired, late } from "../console-core/wiring.mjs";
 import { AGENT_MESSAGE_TOOL } from "./agent-message-tool.mjs";
@@ -218,9 +219,9 @@ for (const create of [createAppServerLifecycle, createCodexThreads, createTurns,
 assertWired(bridge, WIRING);
 
 async function main() {
-  // Мост может жить и вне репозитория (старый лаунчер Windows копирует его к себе),
-  // а на Windows закрывать нечего — поэтому импорт по месту. Нет модуля — не стартуем.
-  if (process.platform !== "win32") {
+  // На Windows каталоги закрывает профиль — закрывать нечего, поэтому импорт по месту. Нет
+  // модуля — не стартуем.
+  if (hasPosixModes()) {
     const { securePrivateRoots } = await import("../console-core/private-dirs.mjs");
     securePrivateRoots(process.env, [stateDir]);
   }

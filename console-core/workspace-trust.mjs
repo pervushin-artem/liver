@@ -40,7 +40,7 @@ import { randomBytes } from "node:crypto";
 import { loadConfig } from "./config.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { configPath } from "./paths.mjs";
-import { isPathWithin } from "./platform/paths.mjs";
+import { hasDriveLetters, isPathWithin } from "./platform/paths.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 const MAX_ATTEMPTS = 6;
@@ -60,7 +60,7 @@ export function claudeJsonPath(env = process.env) {
  */
 export function trustKey(dir, platform = process.platform) {
   // resolve сам убирает хвостовой слэш у всего, кроме корня.
-  if (platform !== "win32") return posix.resolve(dir);
+  if (!hasDriveLetters(platform)) return posix.resolve(dir);
   return win32.resolve(dir).replace(/\\/g, "/").replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`);
 }
 
