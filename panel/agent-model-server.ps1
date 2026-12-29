@@ -10,20 +10,18 @@ $script:modelServerCli = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-c
 
 function Get-ModelServerConfigPath { return (Join-Path (Get-AgentConsoleHome) 'model-server\config.json') }
 
-# Включена ли модель агента на этом движке (для строки уведомлений консольной панели):
-# модель этой машины — сервер моделей включён; DeepSeek — включён и есть согласие на этого
-# агента. Остальные движки — $true. Ключ согласия и версию текста проверяет сам демон; здесь —
-# только чтобы не запускать молча агента, который ответит «работать не могу».
+# Включена ли модель агента на этом движке (для строки уведомлений при «Запустить»): решает ядро,
+# agentModelOn в console-core\model-server\index.mjs (команда model-on) — то же, что спрашивает
+# служба Linux и macOS. Движок без сервера моделей — $true без вызова node. Ядро не ответило —
+# $false: лишнее предупреждение лучше молча запущенного агента, который ответит «работать не могу».
 function Test-AgentModelOn($Engine, [string]$AgentId) {
     if (-not $Engine -or $Engine.modelServer -ne $true) { return $true }
-    $configPath = Get-ModelServerConfigPath
-    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return $false }
-    try { $config = [IO.File]::ReadAllText($configPath, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $false }
-    if ([string]$Engine.modelSource -eq 'api') {
-        if (-not $config.deepseek -or $config.deepseek.enabled -ne $true -or -not $config.deepseek.consents) { return $false }
-        return (@($config.deepseek.consents.PSObject.Properties.Name) -ccontains $AgentId)
-    }
-    return ($config.enabled -eq $true)
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $answer = [string](@(& node $script:modelServerCli model-on ([string]$Engine.id) $AgentId 2>$null) -join '').Trim() }
+    catch { $answer = '' }
+    finally { $ErrorActionPreference = $savedPreference }
+    return ($answer -eq 'true')
 }
 
 # disabled | running | started; сбой запуска node — исключение с текстом ядра.

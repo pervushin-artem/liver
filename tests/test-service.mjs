@@ -125,6 +125,26 @@ test("сам поднимается только тот, кого решено �
   assert.deepEqual(t.started, ["secretary:sec", "codex:cx"]);
 }));
 
+// Та же строка, что у супервизора Windows (Test-AgentModelOn спрашивает то же ядро — agentModelOn).
+test("«Запустить» агента с выключенной моделью — запускает и сразу говорит, что модель выключена", () => withWorld(async (t) => {
+  const tr = panelTranslator(t.env);
+  t.fleet.push(t.agent("local", "loc"), t.agent("deepseek", "ds"));
+  const service = t.make();
+  await t.settle(service);
+  const local = await t.command(service, "start", "local:loc");
+  assert.deepEqual([local.ok, local.message], [true, tr("ps.action.starting_local_off", { name: "local:loc" })]);
+  const cloud = await t.command(service, "start", "deepseek:ds");
+  assert.deepEqual([cloud.ok, cloud.message], [true, tr("ps.action.starting_deepseek_off", { name: "deepseek:ds" })]);
+  const codex = await t.command(service, "start", "codex:cx");
+  assert.deepEqual([codex.ok, codex.message], [true, tr("registry.service.starting", { name: "codex:cx" })], "движок без сервера моделей — без предупреждения");
+  mkdirSync(join(t.env.AGENT_CONSOLE_HOME, "model-server"), { recursive: true });
+  writeFileSync(join(t.env.AGENT_CONSOLE_HOME, "model-server", "config.json"), JSON.stringify({ enabled: true, deepseek: { enabled: true, consents: { ds: "2026-12-27T00:00:00Z" } } }));
+  await t.command(service, "stop", "local:loc");
+  await t.command(service, "stop", "deepseek:ds");
+  assert.equal((await t.command(service, "start", "local:loc")).message, tr("registry.service.starting", { name: "local:loc" }));
+  assert.equal((await t.command(service, "start", "deepseek:ds")).message, tr("registry.service.starting", { name: "deepseek:ds" }));
+}));
+
 // Агент без каталога (негодный проект в реестре, listFleet → problem): служба его не трогает
 // и не падает, остальные работают, команды и таймер отвечают причиной.
 test("агент без каталога: «закрыт», команды — с причиной, остальных не задевает", () => withWorld(async (t) => {

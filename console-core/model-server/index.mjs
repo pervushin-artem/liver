@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 
 import { isPaused, readPause } from "../agent-pause.mjs";
-import { ENGINES, ENGINE_TABLE } from "../engines.mjs";
+import { ENGINES, ENGINE_TABLE, knownEngine } from "../engines.mjs";
 import { readJsonOrDefault, readJsonState, writeFileAtomic } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
@@ -145,6 +145,22 @@ export function readConfig(env = process.env) {
   if (config.enabled && (!config.engine || !config.model || !config.template)) return { ...config, enabled: false, error: "config" };
   if (!config.modelId && config.model) config.modelId = config.model.replace(/\.gguf$/i, "").toLowerCase();
   return config;
+}
+
+/**
+ * Включена ли модель агента на его движке — чтобы не запускать молча агента, который ответит
+ * «работать не могу» (предупреждение «Запустить» у обеих служб; супервизор Windows спрашивает
+ * командой model-on). Модель этой машины — сервер моделей включён; DeepSeek — включён и есть
+ * согласие на этого агента. Другие движки — да. Настройки нет или она испорчена — нет. Ключ
+ * шлюза и версию текста согласия проверяет сам демон.
+ */
+export function agentModelOn(engine, agentId, env = process.env) {
+  const caps = knownEngine(engine);
+  if (caps?.modelServer !== true) return true;
+  const raw = readJsonOrDefault(configFile(env), undefined);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  if (caps.modelSource === "api") return raw.deepseek?.enabled === true && Object.hasOwn(raw.deepseek.consents ?? {}, String(agentId));
+  return raw.enabled === true;
 }
 
 /** Строка журнала демона (daemon.log): время и событие JSON. Сбой записи журнала работе не мешает. */

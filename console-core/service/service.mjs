@@ -40,6 +40,7 @@ import { createProblemLog } from "../problem-log.mjs";
 import { hasBackgroundWork, processMemoryMb } from "../platform/processes.mjs";
 import { securePrivateRoots } from "../private-dirs.mjs";
 import { setAgentModel } from "../provision.mjs";
+import { agentModelOn } from "../model-server/index.mjs";
 import { claudeProjectsRoot } from "../session-state.mjs";
 import { apiBaseFromEnv } from "../telegram-api.mjs";
 import { loadTimers } from "../timers.mjs";
@@ -270,6 +271,8 @@ export function createService({
     setWanted(agent, true);
     if (pidOf(agent)) return answer(false, "registry.service.already_running", { name });
     await startProcess(agent);
+    // Модель этой машины или DeepSeek не включена в веб-панели — агент ответит «работать не могу»: сказать сразу.
+    if (!agentModelOn(agent.kind, agent.name, env)) return answer(true, knownEngine(agent.kind)?.modelSource === "api" ? "ps.action.starting_deepseek_off" : "ps.action.starting_local_off", { name });
     return answer(true, "registry.service.starting", { name });
   }
   /**

@@ -10,12 +10,13 @@
 //   stop                  остановить демона и движок
 //   issue-key --agent <id>   новый ключ агента для шлюза — ТОЛЬКО в stdout, никогда в файл
 //   revoke-key --agent <id>  отозвать ключ агента
+//   model-on <движок> <id>   включена ли модель агента (agentModelOn): true | false
 // Общие ключи: --home <каталог консоли>, --json, --json-out <файл> (кроме issue-key).
 
 import { writeFileAtomic } from "../fsutil.mjs";
 import { ENGINE_ENV } from "../caller.mjs";
 import { TextError, messageOf, translator } from "../i18n.mjs";
-import { controlRequest, ensureModelServer, issueAgentKey, modelServerStatus, stopModelServer } from "./index.mjs";
+import { agentModelOn, controlRequest, ensureModelServer, issueAgentKey, modelServerStatus, stopModelServer } from "./index.mjs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
@@ -46,12 +47,13 @@ export async function runCli(argv, baseEnv = process.env, { out = (s) => process
   try {
     // Любой агент (переменные его сессии ставит лаунчер) — отказ: ключи и остановка общего
     // сервера не его дело. Канал управления песочнице на Windows и так недоступен (труба).
-    if ((String(env.AGENT_CONSOLE_AGENT_ID ?? "").trim() || String(env[ENGINE_ENV] ?? "").trim()) && command !== "help" && command !== "--help") {
+    // model-on только читает настройку — ей отказывать незачем.
+    if ((String(env.AGENT_CONSOLE_AGENT_ID ?? "").trim() || String(env[ENGINE_ENV] ?? "").trim()) && !["help", "--help", "model-on"].includes(command)) {
       throw new TextError("cli.caller.agent_refused", { command: `model-server ${command}` });
     }
     switch (command) {
       case "help": case "--help":
-        out("node console-core/model-server/cli.mjs ensure | status | reload | stop | issue-key --agent <id> | revoke-key --agent <id> [--home <dir>] [--json] [--json-out <file>]\n");
+        out("node console-core/model-server/cli.mjs ensure | status | reload | stop | issue-key --agent <id> | revoke-key --agent <id> | model-on <engine> <id> [--home <dir>] [--json] [--json-out <file>]\n");
         return 0;
       case "ensure": {
         const result = ensureModelServer(env);
@@ -73,6 +75,7 @@ export async function runCli(argv, baseEnv = process.env, { out = (s) => process
         out(options.json ? `${JSON.stringify({ key })}\n` : `${key}\n`);
         return 0;
       }
+      case "model-on": out(`${agentModelOn(String(positional[1] ?? ""), String(positional[2] ?? ""), env)}\n`); return 0;
       case "revoke-key": emit(await controlRequest(env, "revoke-key", { agent: String(options.agent ?? "") }), "Ключ отозван."); return 0;
       default: throw new Error(`неизвестная команда «${command}»`);
     }
