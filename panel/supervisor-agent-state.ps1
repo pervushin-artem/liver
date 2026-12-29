@@ -221,14 +221,15 @@ function Get-ClaudeTranscriptLimit([string]$Transcript) {
     try { return ($answer | ConvertFrom-Json) } catch { return $null }
 }
 
-# Действует ли лимит подписки {at, until}: до срока; срок неизвестен — 6 часов после отказа
-# (UNKNOWN_LIMIT_MS в console-core/usage-limit.mjs). Срок прошёл — это уже обычный обрыв.
+# Действует ли лимит подписки {at, until}: до срока; срок неизвестен — usageLimit.unknownHours
+# после отказа (console-core\supervisor-policy.json; его же берёт UNKNOWN_LIMIT_MS в
+# console-core/usage-limit.mjs). Срок прошёл — это уже обычный обрыв.
 function Test-UsageLimitActive($Limit, [datetime]$Now = (Get-Date)) {
     if (-not $Limit) { return $false }
     $until = ConvertTo-UtcStamp $Limit.until
     if ($until) { return ($until -gt $Now.ToUniversalTime()) }
     $at = ConvertTo-UtcStamp $Limit.at
-    if ($at) { return (($Now.ToUniversalTime() - $at).TotalHours -lt 6) }
+    if ($at) { return (($Now.ToUniversalTime() - $at).TotalHours -lt [double](Get-SupervisorPolicy).usageLimit.unknownHours) }
     return $false
 }
 

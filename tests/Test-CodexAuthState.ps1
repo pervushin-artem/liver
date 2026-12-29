@@ -10,6 +10,7 @@
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
+. (Join-Path $panelDir 'agent-status.ps1')   # Get-SupervisorPolicy: срок лимита без срока в отказе
 
 $failed = 0
 $passed = 0
