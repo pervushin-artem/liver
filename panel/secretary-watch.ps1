@@ -12,7 +12,8 @@
 # экземпляра, сверка доступа, вкладка с лаунчером. Решение вынесено ради проверки
 # исполнением: launch-all.ps1 при загрузке поднимает агентов.
 #
-# Политика (по образцу будильника agent-wake.ps1):
+# Политика (по образцу будильника agent-wake.ps1; числа — restart в console-core\supervisor-policy.json,
+# те же, что у подъёмов службы Linux и macOS, console-core/service/restart-policy.mjs):
 #   - выдержка перед подъёмом растёт: 1, 5, 15 минут от момента, когда смерть замечена;
 #   - третий подъём за час — последний: следующая смерть в том же часе останавливает
 #     сторожа, строка становится «ПАДАЕТ» и зовёт человека. Бесконечный цикл подъёмов
@@ -63,16 +64,21 @@ function Resolve-SecretaryRevivePlan {
     .OUTPUTS
     Revive — строки к подъёму; GaveUp — кто сдался ИМЕННО на этом тике (для журнала,
     один раз); Recovered — кто снова жив после подъёма сторожем; Skipped — остальные
-    неживые с причиной.
+    неживые с причиной. Не заданные выдержки, предел и окно — из restart в
+    console-core\supervisor-policy.json (Get-SupervisorPolicy).
     #>
     param(
         [object[]]$Rows,
         [hashtable]$State,
         [datetime]$Now,
-        [int[]]$BackoffMinutes = @(1, 5, 15),
-        [int]$MaxRestarts = 3,
-        [int]$WindowMinutes = 60
+        [int[]]$BackoffMinutes = @(),
+        [int]$MaxRestarts = 0,
+        [int]$WindowMinutes = 0
     )
+    $policy = (Get-SupervisorPolicy).restart
+    if (@($BackoffMinutes).Count -eq 0) { $BackoffMinutes = @($policy.backoffMinutes | ForEach-Object { [int]$_ }) }
+    if ($MaxRestarts -le 0) { $MaxRestarts = [int]$policy.maxRestarts }
+    if ($WindowMinutes -le 0) { $WindowMinutes = [int]$policy.windowMinutes }
 
     $revive = @(); $gaveUp = @(); $recovered = @(); $skipped = @()
     foreach ($row in @($Rows)) {

@@ -12,8 +12,8 @@
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
+. (Join-Path $panelDir 'agent-status.ps1')   # Get-SupervisorPolicy; тексты уведомлений (i18n.ps1)
 . (Join-Path $panelDir 'secretary-watch.ps1')
-. (Join-Path $panelDir 'i18n.ps1')   # тексты уведомлений супервизора
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -142,6 +142,24 @@ $plan = Plan (New-Row 'sec') $state 3.5   # вкладка закрылась, �
 Assert-True 'вторая попытка не сразу, а через 5 мин' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'backoff' -and $plan.Skipped[0].Attempt -eq 2)
 $plan = Plan (New-Row 'sec') $state 8.5
 Assert-True 'через 5 мин — вторая' ($plan.Revive.Count -eq 1)
+
+Write-Host 'Числа сторожа — из console-core\supervisor-policy.json (restart), как у службы Linux и macOS:' -ForegroundColor Cyan
+$savedPolicy = Get-SupervisorPolicy
+$script:supervisorPolicy = ($savedPolicy | ConvertTo-Json -Depth 5 | ConvertFrom-Json)
+$script:supervisorPolicy.restart.backoffMinutes = @(2)
+$script:supervisorPolicy.restart.maxRestarts = 1
+try {
+    $state = @{}
+    Plan (New-Row 'sec') $state 0 | Out-Null
+    Assert-True 'выдержка из таблицы: через 1 мин ещё рано' ((Plan (New-Row 'sec') $state 1).Revive.Count -eq 0)
+    Assert-True 'через 2 мин — подъём' ((Plan (New-Row 'sec') $state 2).Revive.Count -eq 1)
+    Set-SecretaryRevived -State $state -Dir 'sec' -Now (At 2) | Out-Null
+    Plan (New-Row 'sec' 4242 'online') $state 3 | Out-Null
+    Assert-True 'предел из таблицы: после одного подъёма за окно — сдаётся' ((Plan (New-Row 'sec') $state 4).GaveUp.Count -eq 1)
+}
+finally { $script:supervisorPolicy = $savedPolicy }
+$real = (Get-SupervisorPolicy).restart
+Assert-True 'настоящая таблица: 1-5-15, три подъёма за 60 минут' (((@($real.backoffMinutes) -join '-') -eq '1-5-15') -and [int]$real.maxRestarts -eq 3 -and [int]$real.windowMinutes -eq 60)
 
 Write-Host 'Редкие падения не копятся:' -ForegroundColor Cyan
 $state = @{}

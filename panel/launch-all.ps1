@@ -183,7 +183,7 @@ $script:supervisorProblems = @{}
 # Сторож секретарей (решение — secretary-watch.ps1, покрыто Test-SecretaryWatch.ps1).
 # Подъём — тем же путём, что «Запустить»: Start-AgentFromRow (замок, доступ, вкладка).
 $script:secretaryWatch = @{}
-$secretaryReviveMax = 3   # Invoke-SecretaryWatch
+$secretaryReviveMax = [int](Get-SupervisorPolicy).restart.maxRestarts   # Invoke-SecretaryWatch; supervisor-policy.json (restart)
 
 # Неодобренные изменения доступа и выключенная 2FA — строкой в панели. Сверка —
 # console-core\guard-cli.mjs status (node, ~0.1 с), поэтому раз в две минуты.
