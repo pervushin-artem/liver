@@ -119,9 +119,10 @@ function refreshMemoryBlock(block) {
 
 function modelSelect(value, name = "defaultModel", engine = "claude") {
   const list = modelsFor(engine);
-  // Модель вне списка (кэш Codex обновился, модель из реестра) — тоже вариант:
-  // иначе форма молча подменила бы её первой из списка при сохранении.
-  const options = list.some((m) => m.id === value) || !value ? list : [{ id: value, label: value }, ...list];
+  // Модель вне списка (кэш Codex обновился, прошлая модель Claude, модель из реестра) — тоже
+  // вариант со своей подписью: иначе поле было бы пустым, а форма молча подменила бы её первой
+  // из списка при сохранении.
+  const options = list.some((m) => m.id === value) || !value ? list : [{ id: value, label: modelLabel(value, engine) }, ...list];
   return h("select", { name }, options.map((m) => h("option", { value: m.id, selected: m.id === value }, m.label)));
 }
 

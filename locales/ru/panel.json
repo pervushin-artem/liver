@@ -128,7 +128,7 @@
   "ps.action.refreshed": "Состояние проверено вручную.",
   "ps.action.quit": "Супервизор остановлен. Агенты продолжают работать.",
   "ps.action.unknown": "неизвестное действие: {action}",
-  "ps.console.model_prompt": "Модель: [1] Fable 5.1 | [2] Opus 5.5 | [3] Sonnet 5.5 | Esc — отмена",
+  "ps.console.model_prompt": "Модель: {choices} | Esc — отмена",
   "ps.console.model_cancelled": "Смена модели отменена.",
   "ps.notice.secretary_watch_failed": "сторож секретарей: сбой — {error}",
   "ps.notice.sleep_failed": "сон: сбой — {error}",

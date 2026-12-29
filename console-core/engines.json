@@ -14,7 +14,7 @@
       "ownFiles": ["session.id", "model.txt", "router", "chats", "bot.pid", "panel-schedule.json"],
       "channelsEnv": "AGENT_CONSOLE_CLAUDE_CHANNELS",
       "registryFields": ["chatRouting", "browser"],
-      "defaultModel": "claude-opus-5-5",
+      "defaultModel": "claude-opus-5-6",
       "modelSource": "catalog",
       "efforts": [],
       "needsLogin": true,

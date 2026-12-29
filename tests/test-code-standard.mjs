@@ -775,7 +775,7 @@ const OVERSIZE = new Map(Object.entries({
   "console-core/model-install.mjs": 1027,
   "console-core/service/service.mjs": 980,
   "panel/agent-config.ps1": 992,
-  "panel/launch-all.ps1": 3198,
+  "panel/launch-all.ps1": 3183,
   "secretary-bridge/bridge.mjs": 1080,
   "web-panel/public/dash.js": 928,
 }));

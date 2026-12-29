@@ -124,7 +124,7 @@
   "ps.action.refreshed": "State checked manually.",
   "ps.action.quit": "The supervisor has stopped. Agents keep running.",
   "ps.action.unknown": "unknown action: {action}",
-  "ps.console.model_prompt": "Model: [1] Fable 5.1 | [2] Opus 5.5 | [3] Sonnet 5.5 | Esc: cancel",
+  "ps.console.model_prompt": "Model: {choices} | Esc: cancel",
   "ps.console.model_cancelled": "Model change cancelled.",
   "ps.notice.secretary_watch_failed": "secretary watchdog failed: {error}",
   "ps.notice.sleep_failed": "sleep failed: {error}",

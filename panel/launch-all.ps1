@@ -19,6 +19,7 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'agent-config.ps1')
+. (Join-Path $PSScriptRoot 'claude-models.ps1')
 . (Join-Path $PSScriptRoot 'agent-status.ps1')
 $script:headless = [bool]$Headless
 . (Join-Path $PSScriptRoot 'agent-instance.ps1')
@@ -111,16 +112,7 @@ $launchGraceSeconds = 120
 $script:launchRequestedAt = @{}
 # каталог агента -> с какого момента у живой сессии нет канала (Test-ChannelLossConfirmed)
 $script:channelLostAt = @{}
-$claudeModelChoices = @(
-    [pscustomobject]@{ Id = 'claude-fable-5-1';  Label = 'Fable 5.1' }
-    [pscustomobject]@{ Id = 'claude-opus-5-5';   Label = 'Opus 5.5' }
-    [pscustomobject]@{ Id = 'claude-sonnet-5-5'; Label = 'Sonnet 5.5' }
-)
-# Подпись модели нужна на каждом проходе статуса по два раза на агента. Конвейер
-# Where-Object | Select-Object в долгоживущем супервизоре дорожал со временем и к
-# суткам работы съедал больше половины прохода (замер 10.12.2026) — поэтому словарь.
-$claudeModelLabels = @{}
-foreach ($choice in $claudeModelChoices) { $claudeModelLabels[$choice.Id] = [string]$choice.Label }
+# Модели Claude и их подписи — таблица console-core\claude-models.json (panel\claude-models.ps1).
 
 # Агенты Claude берутся из реестра, а не из списка в коде: репозиторий панели
 # общий, а набор агентов у каждого свой. Codex по-прежнему находится по agent.json
@@ -252,20 +244,15 @@ function Get-ProcessSnapshot {
 
 function Get-ClaudeConfiguredModel([string]$Dir, [string]$DefaultModel) {
     # Как лаунчер (panel\agent-runtime.ps1): модель реестра главнее model.txt.
-    if ($claudeModelChoices.Id -contains ([string]$DefaultModel).ToLowerInvariant()) { return ([string]$DefaultModel).ToLowerInvariant() }
+    # Прошлая модель — тоже своя (Test-ClaudeModelKnown): модель агента панель сама не меняет.
+    if (Test-ClaudeModelKnown ([string]$DefaultModel).ToLowerInvariant()) { return ([string]$DefaultModel).ToLowerInvariant() }
     $modelFile = Join-Path $Dir 'model.txt'
     $model = $DefaultModel
     if (Test-Path -LiteralPath $modelFile) {
         $candidate = (Get-Content -LiteralPath $modelFile -Raw).Trim().ToLowerInvariant()
-        if ($claudeModelChoices.Id -contains $candidate) { $model = $candidate }
+        if (Test-ClaudeModelKnown $candidate) { $model = $candidate }
     }
     return $model
-}
-
-function Get-ClaudeModelLabel([string]$Model) {
-    $label = $claudeModelLabels[[string]$Model]
-    if ($label) { return $label }
-    return $Model
 }
 
 function Get-ClaudeTabTitle($Bot, [string]$Dir) {
@@ -2735,8 +2722,9 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
         }
         'model' {
             if (-not (Get-RowEngine $Row).liveModelSwitch) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.model_codex')) }
-            $choice = $claudeModelChoices | Where-Object { $_.Id -eq $Value } | Select-Object -First 1
-            if (-not $choice) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.model_unknown' @{ model = $Value })) }
+            # Прошлая модель (claude-models.json, legacy) принимается: её выбирает только владелец.
+            if (-not (Test-ClaudeModelKnown $Value)) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.model_unknown' @{ model = $Value })) }
+            $choice = [pscustomobject]@{ Id = $Value; Label = (Get-ClaudeModelLabel $Value) }
             if ($choice.Id -eq $Row.ModelId) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.model_same' @{ model = $choice.Label })) }
             $wasRunning = Test-RowAlive $Row
             # Модель живёт в реестре (её читает лаунчер); model.txt — копия. Агент вне реестра
@@ -2878,15 +2866,12 @@ function Invoke-PanelActionSafely([string]$Action, $Row, [string]$Value, [object
 }
 
 function Read-ClaudeModelChoice([object[]]$Rows, [int]$SelectedIndex) {
-    Show-InteractiveDashboard $Rows $SelectedIndex (Get-PanelText 'ps.console.model_prompt')
+    Show-InteractiveDashboard $Rows $SelectedIndex (Get-PanelText 'ps.console.model_prompt' @{ choices = (Get-ClaudeModelChoicesText) })
     while ($true) {
-        $choiceKey = [Console]::ReadKey($true).Key
-        switch ($choiceKey) {
-            { $_ -in @('D1', 'NumPad1') } { return 'claude-fable-5-1' }
-            { $_ -in @('D2', 'NumPad2') } { return 'claude-opus-5-5' }
-            { $_ -in @('D3', 'NumPad3') } { return 'claude-sonnet-5-5' }
-            'Escape' { return $null }
-        }
+        $choiceKey = [string][Console]::ReadKey($true).Key
+        if ($choiceKey -eq 'Escape') { return $null }
+        $model = Get-ClaudeModelByKey $choiceKey
+        if ($model) { return $model }
     }
 }
 

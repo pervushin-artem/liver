@@ -325,15 +325,14 @@ test("супервизор поднимается только если не р�
 
 test("проход статуса не дорожает со временем: подпись модели — словарь, снимок процессов один на проход", { skip: process.platform !== "win32" }, async () => {
   const { execFileSync } = await import("node:child_process");
-  const choices = launchAll.slice(launchAll.indexOf("$claudeModelChoices = @("), launchAll.indexOf("function Get-ClaudeBotsFromConfig"));
+  const models = read("panel/claude-models.ps1");
   const hold = launchAll.match(/^\$script:processSnapshotHoldUntil = .*$/m)[0];
   const script = [
-    choices.replace(/^function [\s\S]*$/m, ""),
+    `. '${join(root, "panel", "claude-models.ps1").replace(/'/g, "''")}'`,
     hold,
     "$script:cimCalls = 0",
     "function Get-CimInstance { $script:cimCalls++; [pscustomobject]@{ ProcessId = 4 } }",
     psFunction(launchAll, "Get-ProcessSnapshot"),
-    psFunction(launchAll, "Get-ClaudeModelLabel"),
     "$out = @((Get-ClaudeModelLabel 'claude-opus-5-5'), (Get-ClaudeModelLabel 'claude-x-unknown'))",
     "$null = Get-ProcessSnapshot; $script:processSnapshotHoldUntil = (Get-Date).AddSeconds(30)",
     "Start-Sleep -Milliseconds 700; $null = Get-ProcessSnapshot; $out += $script:cimCalls",
@@ -342,7 +341,8 @@ test("проход статуса не дорожает со временем: �
   ].join("\n");
   const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "-"], { windowsHide: true, input: script, encoding: "utf8" }).trim();
   assert.equal(out.split(/\r?\n/).pop(), "Opus 5.5|claude-x-unknown|1|2");
-  assert.doesNotMatch(psFunction(launchAll, "Get-ClaudeModelLabel"), /Where-Object|Select-Object/);
+  assert.ok(launchAll.includes(". (Join-Path $PSScriptRoot 'claude-models.ps1')"), "супервизор берёт подписи из общей таблицы");
+  assert.doesNotMatch(psFunction(models, "Get-ClaudeModelLabel") + psFunction(models, "Test-ClaudeModelKnown"), /Where-Object|Select-Object/);
   const rows = psFunction(launchAll, "Get-AgentStatusRows");
   assert.match(rows, /processSnapshotHoldUntil = \(Get-Date\)\.AddSeconds/);
   assert.match(rows, /processSnapshotHoldUntil = \[DateTime\]::MinValue\s+return \$statusRows/);

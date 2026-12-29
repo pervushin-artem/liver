@@ -10,7 +10,8 @@ import { existsSync, readFileSync, readdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "./config.mjs";
+import { isClaudeModel } from "./claude-models.mjs";
+import { DEFAULT_CLAUDE_MODEL } from "./config.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -27,8 +28,8 @@ function readText(file) {
 export function chooseClaudeModel(stateDir, defaultModel, { dryRun = false } = {}) {
   const file = join(stateDir, "model.txt");
   const saved = readText(file);
-  const known = (name) => CLAUDE_MODELS.some((m) => m.id === name);
-  const model = [defaultModel, saved].map((m) => String(m ?? "").trim().toLowerCase()).find(known) ?? DEFAULT_CLAUDE_MODEL;
+  // Прошлая модель (claude-models.json, legacy) — тоже своя: модель агента панель сама не меняет.
+  const model = [defaultModel, saved].map((m) => String(m ?? "").trim().toLowerCase()).find(isClaudeModel) ?? DEFAULT_CLAUDE_MODEL;
   if (saved !== model && !dryRun) writeFileAtomic(file, model);
   return model;
 }

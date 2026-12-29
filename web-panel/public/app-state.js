@@ -34,8 +34,15 @@ function modelsFor(engine) {
   return source === "cache" ? state.codex.models : state.models;
 }
 
+/** Модель по id: из списка движка, а у каталога панели — и из прошлых моделей (legacyModels):
+ *  агент на прошлой модели работает дальше и показан её подписью. Неизвестная — null. */
+function modelEntry(id, engine = "claude") {
+  const legacy = engineCaps(engine)?.modelSource === "catalog" ? state.legacyModels ?? [] : [];
+  return modelsFor(engine).find((m) => m.id === id) ?? legacy.find((m) => m.id === id) ?? null;
+}
+
 function modelLabel(id, engine = "claude") {
-  return modelsFor(engine).find((m) => m.id === id)?.label ?? id;
+  return modelEntry(id, engine)?.label ?? id;
 }
 
 /**

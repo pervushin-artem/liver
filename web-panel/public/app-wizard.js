@@ -13,11 +13,6 @@ const WIZARD_TITLES = {
   access: "wizard.step.access", model: "wizard.step.model", review: "wizard.step.review",
 };
 const wizardTitle = (step) => (WIZARD_TITLES[step] ? t(WIZARD_TITLES[step]) : step);
-const MODEL_NOTES = {
-  "claude-opus-5-5": "wizard.model_note.opus",
-  "claude-sonnet-5-5": "wizard.model_note.sonnet",
-  "claude-fable-5-1": "wizard.model_note.fable",
-};
 let wizard = null;
 
 function newWizard(params) {
@@ -277,10 +272,11 @@ function stepModel(draw) {
   const d = wizard.draft;
   const caps = engineCaps(d.engine);
   const list = modelsFor(d.engine);
-  // Кэш Codex — первая модель списка; каталог панели — модель движка по умолчанию.
+  // Кэш Codex — первая модель списка; каталог панели — модель движка по умолчанию. Пояснение
+  // модели (note) — ключ словаря из каталога Claude (console-core/claude-models.json).
   if (!d.model) d.model = caps?.modelSource === "cache" ? list[0]?.id ?? "" : (list.find((m) => m.id === caps?.defaultModel) ?? list[0])?.id ?? "";
   return [...wzQuestion(t("wizard.model.title"), t("wizard.model.text")),
-    h("div", { class: "choices", role: "radiogroup" }, list.map((m) => choice({ selected: d.model === m.id, title: m.label, note: MODEL_NOTES[m.id] ? t(MODEL_NOTES[m.id]) : "", onpick: () => { d.model = m.id; wizard.error = ""; draw(); } })))];
+    h("div", { class: "choices", role: "radiogroup" }, list.map((m) => choice({ selected: d.model === m.id, title: m.label, note: m.note ? t(m.note) : "", onpick: () => { d.model = m.id; wizard.error = ""; draw(); } })))];
 }
 
 async function fillWizardPrompt() {

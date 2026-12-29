@@ -579,13 +579,13 @@ test("смена модели агента Claude доезжает до model.tx
   const s = sandbox();
   try {
     saveConfig(addAgent(withProject(s), { id: "alpha-dev", project: "alpha" }), s.path);
-    assert.equal(DEFAULT_CLAUDE_MODEL, "claude-opus-5-5");
-    assert.equal(loadConfig(s.path).agents[0].defaultModel, "claude-opus-5-5");
+    assert.equal(DEFAULT_CLAUDE_MODEL, "claude-opus-5-6");
+    assert.equal(loadConfig(s.path).agents[0].defaultModel, "claude-opus-5-6");
     const dir = agentStateDir("alpha-dev", s.env);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "model.txt"), "claude-sonnet-5-5");
-    setAgentModel("alpha-dev", "claude-fable-5-1", { env: s.env, path: s.path });
-    assert.equal(readFileSync(join(dir, "model.txt"), "utf8"), "claude-fable-5-1");
-    assert.equal(loadConfig(s.path).agents[0].defaultModel, "claude-fable-5-1");
+    setAgentModel("alpha-dev", "claude-fable-5-2", { env: s.env, path: s.path });
+    assert.equal(readFileSync(join(dir, "model.txt"), "utf8"), "claude-fable-5-2");
+    assert.equal(loadConfig(s.path).agents[0].defaultModel, "claude-fable-5-2");
   } finally { s.done(); }
 });

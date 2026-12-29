@@ -10,6 +10,7 @@ import {
   hasCodexToken, readUsage, stateDirOrProblem,
 } from "../console-core/index.mjs";
 import { HANDOVER_MESSAGES, agentAlive } from "../console-core/engine-switch.mjs";
+import { CLAUDE_LEGACY_MODELS, isClaudeModel } from "../console-core/claude-models.mjs";
 import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, isEngine, knownEngine } from "../console-core/engines.mjs";
 import { formatVersion } from "../console-core/update.mjs";
@@ -72,7 +73,7 @@ function currentModel(stateDir, fallback) {
   const file = join(stateDir, "model.txt");
   if (!existsSync(file)) return fallback;
   const value = readFileSync(file, "utf8").trim().toLowerCase();
-  return CLAUDE_MODELS.some((m) => m.id === value) ? value : fallback;
+  return isClaudeModel(value) ? value : fallback;
 }
 
 /** Что мост Codex сообщил о себе в state.json: разлогин и итог проверки изоляции
@@ -165,7 +166,10 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
       version: formatVersion(RUNNING_VERSION),
       configPath: path,
       configExists: existsSync(path),
+      // Модели Claude (console-core/claude-models.json): models — для выбора, legacyModels — прошлые,
+      // только для подписи и для поля агента, который на такой уже работает.
       models: CLAUDE_MODELS,
+      legacyModels: CLAUDE_LEGACY_MODELS,
       engines: ENGINES,
       // Возможности движков (console-core/engines.json): страница решает по ним, а не по имени.
       engineCaps: engineTableForPage(),

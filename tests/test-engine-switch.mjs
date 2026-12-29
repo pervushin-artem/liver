@@ -9,7 +9,7 @@ import test from "node:test";
 import { changeEngine, changeEngineText, closeFromCodexSandboxes, switchAgentEngine, switchedRecord } from "../console-core/engine-switch.mjs";
 import { beginEnrollment, confirmEnrollment, getApproval, readProjection, writeApproval } from "../console-core/guard.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
-import { loadConfig } from "../console-core/config.mjs";
+import { DEFAULT_CLAUDE_MODEL, loadConfig } from "../console-core/config.mjs";
 import { readInbox, startRequestFile } from "../console-core/timers.mjs";
 
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -104,11 +104,11 @@ test("Codex → Claude: история из обоих мест одним ар�
     const result = switchAgentEngine("smm", "claude", { env: s.env, now: new Date(T0), ...s.tokens });
     const agent = loadConfig(join(s.env.AGENT_CONSOLE_HOME, "config.json")).agents[0];
     assert.equal(agent.engine, "claude");
-    assert.equal(agent.defaultModel, "claude-opus-5-5");
+    assert.equal(agent.defaultModel, DEFAULT_CLAUDE_MODEL);
     assert.equal(agent.effort, undefined);
     assert.equal(agent.sandbox, undefined);
     assert.match(readFileSync(join(s.claudeDir, ".env"), "utf8"), new RegExp(`TELEGRAM_BOT_TOKEN=${TOKEN}`));
-    assert.equal(readFileSync(join(s.claudeDir, "model.txt"), "utf8"), "claude-opus-5-5");
+    assert.equal(readFileSync(join(s.claudeDir, "model.txt"), "utf8"), DEFAULT_CLAUDE_MODEL);
     assert.equal(existsSync(join(s.claudeDir, "state")), false, "состояние моста отложено");
     const log = readFileSync(join(s.claudeDir, "chat-log", `${OWNER}.jsonl`), "utf8");
     assert.match(log, /Монтажёр/);

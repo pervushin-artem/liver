@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "../console-core/config.mjs";
+import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "../console-core/config.mjs";
 import { chooseClaudeModel, resolveClaudeSession, switchSessionMode } from "../console-core/session-state.mjs";
 
 const ID = "11111111-2222-3333-4444-555555555555";
@@ -92,9 +92,10 @@ test("модель — из реестра, model.txt — запас; незна
   assert.equal(chooseClaudeModel(dir, "тоже чужая"), DEFAULT_CLAUDE_MODEL);
 }));
 
-test("список моделей совпадает с лаунчером PowerShell", () => {
-  const ps = readFileSync(new URL("../panel/agent-runtime.ps1", import.meta.url), "utf8");
-  const models = [.../\$allowedModels = @\(([^)]*)\)/.exec(ps)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(models.sort(), CLAUDE_MODELS.map((m) => m.id).sort());
-  assert.ok(ps.includes(`$model = '${DEFAULT_CLAUDE_MODEL}'`));
-});
+test("прошлая модель остаётся у агента: ни реестр, ни model.txt не переводятся на новую", () => withState(({ dir, put, get }) => {
+  const legacy = CLAUDE_LEGACY_MODELS[0].id;
+  put("model.txt", legacy);
+  assert.equal(chooseClaudeModel(dir, legacy), legacy, "модель из реестра");
+  assert.equal(get("model.txt"), legacy, "model.txt не переписан");
+  assert.equal(chooseClaudeModel(dir, ""), legacy, "запас из model.txt");
+}));

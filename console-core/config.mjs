@@ -12,17 +12,15 @@ import { resolve } from "node:path";
 import { writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { checkId, idProblem } from "./ids.mjs";
+import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, isClaudeModel } from "./claude-models.mjs";
 import { DEFAULT_ENGINE, ENGINES, ENGINE_TABLE, engineOf, isEngine } from "./engines.mjs";
 import { configPath, consoleHome, defaultPromptFile, resolveFromHome } from "./paths.mjs";
 
 export const CONFIG_VERSION = 1;
 // Движки и их возможности — таблица console-core/engines.json (engines.mjs).
 export { ENGINES };
-export const CLAUDE_MODELS = [
-  { id: "claude-fable-5-1", label: "Fable 5.1" },
-  { id: "claude-opus-5-5", label: "Opus 5.5" },
-  { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
-];
+// Модели Claude — таблица console-core/claude-models.json (claude-models.mjs).
+export { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS };
 // Новый агент — на Opus: агенты на средней модели владелец назвал «очень глупыми» и велел
 // держать все на Opus (06.11.2026). Другая модель — осознанно, выбором в панели.
 export const DEFAULT_CLAUDE_MODEL = ENGINE_TABLE.claude.defaultModel;
@@ -114,7 +112,8 @@ export function modelIssue(engine, model) {
   // Модель на этой машине: id из настройки сервера моделей (model-server/index.mjs, modelId).
   if (engineOf(engine).modelSource === "installed") return LOCAL_MODEL_RE.test(String(model ?? "")) ? null : { key: "registry.model.bad_local", params: { model } };
   if (engineOf(engine).modelSource === "api") return API_MODELS.includes(String(model ?? "")) ? null : { key: "registry.model.unknown", params: { model } };
-  return CLAUDE_MODELS.some((m) => m.id === model) ? null : { key: "registry.model.unknown", params: { model } };
+  // Прошлая модель Claude — тоже своя: агент на ней работает дальше (claude-models.mjs).
+  return isClaudeModel(model) ? null : { key: "registry.model.unknown", params: { model } };
 }
 
 /** Текст ошибки модели (на языке t, по умолчанию по-русски) или пустая строка. */

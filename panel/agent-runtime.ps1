@@ -36,7 +36,9 @@ if ($clearedMarkers.Count -gt 0) {
     Write-Host (Get-PanelText 'ps.launcher.cleared_markers' @{ markers = ($clearedMarkers -join ', ') }) -ForegroundColor DarkGray
 }
 
-$allowedModels = @('claude-fable-5-1', 'claude-opus-5-5', 'claude-sonnet-5-5')
+# Знакомые модели — нынешние и прошлые (console-core\claude-models.json): агента на прошлой
+# модели лаунчер не переводит на новую сам, это решение владельца.
+. (Join-Path $PSScriptRoot 'claude-models.ps1')
 $AgentDir = [IO.Path]::GetFullPath($AgentDir)
 $modelFile = Join-Path $AgentDir 'model.txt'
 $sessionFile = Join-Path $AgentDir 'session.id'
@@ -46,10 +48,10 @@ $sessionFile = Join-Path $AgentDir 'session.id'
 # месяцами сидели на модели, с которой их завели (06.11.2026). model.txt теперь — копия
 # для показа и запасной вариант, если в реестре модели нет.
 $model = ([string]$DefaultModel).Trim().ToLowerInvariant()
-if ($allowedModels -notcontains $model -and (Test-Path -LiteralPath $modelFile)) {
+if (-not (Test-ClaudeModelKnown $model) -and (Test-Path -LiteralPath $modelFile)) {
     $model = (Get-Content -LiteralPath $modelFile -Raw).Trim().ToLowerInvariant()
 }
-if ($allowedModels -notcontains $model) { $model = 'claude-opus-5-5' }
+if (-not (Test-ClaudeModelKnown $model)) { $model = Get-ClaudeDefaultModel }
 $current = if (Test-Path -LiteralPath $modelFile) { (Get-Content -LiteralPath $modelFile -Raw).Trim() } else { '' }
 if ($current -ne $model) { Set-Content -LiteralPath $modelFile -Value $model -Encoding Ascii -NoNewline }
 

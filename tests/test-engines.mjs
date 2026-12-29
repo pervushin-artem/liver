@@ -81,7 +81,7 @@ test("таблица: движки claude, codex, local и deepseek, у кажд
 test("claude и codex: значения таблицы — прежнее поведение каждого места", () => {
   const { claude, codex } = ENGINE_TABLE;
   // Модели и поля реестра (config.mjs).
-  assert.equal(defaultModelFor("claude"), "claude-opus-5-5");
+  assert.equal(defaultModelFor("claude"), "claude-opus-5-6");
   assert.equal(defaultModelFor("codex"), "gpt-6.2-sol");
   assert.equal(DEFAULT_CLAUDE_MODEL, claude.defaultModel);
   assert.equal(DEFAULT_CODEX_MODEL, codex.defaultModel);
@@ -144,7 +144,7 @@ test("claude и codex: значения таблицы — прежнее пов
   // Нормализация реестра: поля своего движка.
   const config = normalizeConfig({ projects: [], agents: [{ id: "a" }, { id: "b", engine: "codex" }] });
   assert.equal(config.agents[0].engine, "claude");
-  assert.equal(config.agents[0].defaultModel, "claude-opus-5-5");
+  assert.equal(config.agents[0].defaultModel, "claude-opus-5-6");
   assert.ok("chatRouting" in config.agents[0] && !("effort" in config.agents[0]));
   assert.equal(config.agents[1].effort, "high");
   // Прежний агент под мостом Codex остаётся в общем режиме и в своей беседе; «сессия на чат» —

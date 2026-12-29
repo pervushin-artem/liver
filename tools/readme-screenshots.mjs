@@ -47,10 +47,10 @@ const projects = [
   { id: "trips", workDir: join(home, "work", "trips") },
 ];
 const agents = [
-  { id: "shop-support", engine: "claude", project: "shop", name: "support", defaultModel: "claude-sonnet-5-5" },
-  { id: "shop-content", engine: "claude", project: "shop", name: "content", defaultModel: "claude-opus-5-5" },
+  { id: "shop-support", engine: "claude", project: "shop", name: "support", defaultModel: "claude-sonnet-5-6" },
+  { id: "shop-content", engine: "claude", project: "shop", name: "content", defaultModel: "claude-opus-5-6" },
   { id: "shop-images", engine: "codex", project: "shop", name: "images" },
-  { id: "trips-planner", engine: "claude", project: "trips", name: "planner", defaultModel: "claude-sonnet-5-5", chatRouting: { mode: "per-chat" } },
+  { id: "trips-planner", engine: "claude", project: "trips", name: "planner", defaultModel: "claude-sonnet-5-6", chatRouting: { mode: "per-chat" } },
 ];
 function writeConfig() {
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({

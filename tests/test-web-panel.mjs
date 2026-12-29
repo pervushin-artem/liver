@@ -18,6 +18,7 @@ import { codeStamp, watchCode } from "../web-panel/build-stamp.mjs";
 import { openPanel } from "../web-panel/open.mjs";
 import { accessStatus, beginEnrollment, changeAccessApproved, confirmEnrollment, readReach, setReach, writeApproval } from "../console-core/guard.mjs";
 import { createAgent } from "../console-core/provision.mjs";
+import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "../console-core/config.mjs";
 import { markSupervisorStarting, startingPath } from "../console-core/agent-status.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { currentVersion, formatVersion } from "../console-core/update.mjs";
@@ -439,6 +440,11 @@ test("агент заводится целиком, а токен не уход�
     assert.deepEqual(replaced.json, { tokenSet: true });
     const everything = [(await s.get("/api/state")).text, (await s.get("/api/agents/home-bot/prompt")).text].join("");
     assert.ok(!everything.includes(TOKEN) && !everything.includes(TOKEN.replace("B", "C")), "значение токена не отдаётся");
+    // Каталог моделей Claude — из console-core/claude-models.json; агент на прошлой модели
+    // (claude-opus-5-5) остаётся на ней, панель его не переводит.
+    const state = (await s.get("/api/state")).json;
+    assert.deepEqual([state.models, state.legacyModels, state.defaultModels.claude], [CLAUDE_MODELS, CLAUDE_LEGACY_MODELS, DEFAULT_CLAUDE_MODEL]);
+    assert.deepEqual([state.agents[0].defaultModel, state.agents[0].model], ["claude-opus-5-5", "claude-opus-5-5"]);
     const env2 = readFileSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "home-bot", ".env"), "utf8");
     assert.equal(env2, `TELEGRAM_BOT_TOKEN=${TOKEN.replace("B", "C")}\n`);
 
