@@ -10,14 +10,14 @@
 //
 // Нет git, меток или папка не клон — номер из VERSION (номер последнего выпуска, его вписывает
 // tools/next-version.mjs). Считается git describe: один быстрый процесс; ответ запоминается,
-// пока не сдвинулись вершина и метки (файлы .git/HEAD, её ветки, меток) — окно спрашивает часто.
+// пока не сдвинулись вершина и метки (файлы .git/HEAD, её ветки, меток) — окно спрашивает часто;
+// запасной ответ из VERSION — на минуту. git — свой из установки, без настроек человека (git-exec.mjs).
 
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { encodeVersion, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
-import "./platform/exec-search.mjs"; // не искать программы в текущей папке; git из установки — в PATH
+import { gitRunnerSync } from "./git-exec.mjs";
 
 /** Метки выпусков для git describe (служебные runtime-* — не выпуски). */
 const RELEASE_GLOB = "v[0-9]*";
@@ -46,10 +46,8 @@ export function versionFromDescribeText(text) {
   return found ? versionFromDescribe(found.tag, found.distance) : null;
 }
 
-const defaultGit = (root) => (args) => execFileSync("git", args, {
-  cwd: root, encoding: "utf8", windowsHide: true, timeout: 15_000, stdio: ["ignore", "pipe", "ignore"],
-  env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-}).trim();
+// Свой git установки и без настроек человека, которые меняют вывод (git-exec.mjs).
+const defaultGit = (root) => gitRunnerSync(root);
 
 /** Номер правки ref по меткам ("1.3052.0") или null, если меток нет или git не ответил. */
 export function versionAt(root, ref = "HEAD", { git = defaultGit(root) } = {}) {
@@ -85,18 +83,23 @@ function headKey(root) {
   return [head, ref ? read(join(dirs.common, ref)) : "", stamp(join(dirs.common, "packed-refs")), stamp(tags)].join("\n");
 }
 
-const cache = new Map();   // папка → {key, version}
+const cache = new Map();   // папка → {key, version, until?}
+/** Запасной ответ (git не ответил) — на минуту: окно спрашивает номер при каждой смене заголовка. */
+const FALLBACK_TTL_MS = 60_000;
 
 /**
  * Версия кода в папке root: из git (метка + правки после неё), иначе из VERSION. Трёхчастная,
  * как метки: "1.3052.0" (formatVersion покажет «1.3052»).
  */
-export function currentVersion(root, { git } = {}) {
-  const key = git ? null : headKey(root);
+export function currentVersion(root, { git, now = Date.now } = {}) {
+  // Не клон — отпечатка нет; запасной ответ запоминается и тогда (ключ "").
+  const key = git ? null : (headKey(root) ?? "");
   const hit = key !== null ? cache.get(root) : null;
-  if (hit && hit.key === key) return hit.version;
+  if (hit && hit.key === key && (hit.until === undefined || now() < hit.until)) return hit.version;
   const counted = existsSync(join(root, ".git")) ? versionAt(root, "HEAD", git ? { git } : {}) : null;
-  // Запасной ответ не запоминается: git мог не ответить случайно (занят, предел времени).
-  if (counted && key !== null) cache.set(root, { key, version: counted });
-  return counted ?? versionFile(root);
+  // Номер из git — пока не сдвинулась вершина; запасной — на минуту: git мог не ответить
+  // случайно (занят, предел времени), а без запоминания окно ждало бы его на каждом заголовке.
+  const version = counted ?? versionFile(root);
+  if (key !== null) cache.set(root, counted ? { key, version } : { key, version, until: now() + FALLBACK_TTL_MS });
+  return version;
 }

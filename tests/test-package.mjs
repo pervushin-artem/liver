@@ -3,7 +3,7 @@
 // и ставит на чистые машины .github/workflows/release.yml.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -131,7 +131,7 @@ test("сборка: у каждой чужой программы адрес htt
       }
     }
   }
-  for (const file of ["place.sh", "macos-postinstall.sh", "linux/postinst", "linux/prerm", "linux/liver"]) {
+  for (const file of ["place.sh", "macos-postinstall.sh", "linux/postinst", "linux/prerm", "linux/liver", "linux/tell-offline.sh"]) {
     const path = join(ROOT, "install", "package", file);
     assert.doesNotMatch(readFileSync(path, "utf8"), /\r/, `${file}: CRLF оболочка не поймёт`);
     if (process.platform !== "win32") execFileSync("sh", ["-n", path], { windowsHide: true });
@@ -171,12 +171,28 @@ test("установка: без сети не начинается, в конц
   for (const lang of ["en", "ru"]) assert.match(iss, new RegExp(`^${lang}\\.(NeedInternet|Updating|FinishLater)=`, "m"));
   const post = iss.slice(iss.indexOf("procedure CurStepChanged"));
   assert.ok(post.indexOf("'install.mjs'") < post.indexOf("'finish-install.mjs'"), "до последней правки — после install.mjs");
-  assert.match(read("install/package/check-online.ps1"), /Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri \$Url/);
+  // Сеть проверяет тот же git, что потом обновляет, с прокси системы (git его сам не берёт).
+  const online = read("install/package/check-online.ps1");
+  assert.match(online, /Invoke-LiverGit @\('ls-remote', '--exit-code', \$Url, 'refs\/heads\/main'\)/);
+  assert.match(online, /GetSystemWebProxy\(\)\.GetProxy/);
+  assert.match(online, /EnvironmentVariables\['HTTPS_PROXY'\] = \$script:Proxy/);
+  assert.match(online, /'--get-urlmatch', 'http\.proxy'/, "свой http.proxy у git — главнее");
+  assert.match(iss, /Source: "\{#Payload\}\\app\\runtime\\git\\\*"; DestDir: "\{tmp\}\\git"; Flags: dontcopy recursesubdirs/);
+  assert.match(prepare, /ExtractTemporaryFiles\('\{tmp\}\\git\\\*'\)/);
+  assert.match(prepare, /Git := ' -Git "' \+ ExpandConstant\('\{tmp\}\\git\\cmd\\git\.exe'\) \+ '"';/);
+  assert.match(online, /@\(128, 2, -1\) -contains \$answer\.Code/, "git сломан (не запустился) — запасная проверка, а не «нет сети»");
+  assert.match(prepare, /-Url "\{#Origin\}"' \+ Git,/, "не извлёкся — без пустого -Git (PowerShell счёл бы его пропущенным)");
+  assert.match(iss, /#define Origin "https:\/\/github\.com\/pervushin-artem\/liver\.git"/);
   assert.ok(readFileSync(join(ROOT, "install", "package", "check-online.ps1")).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), "PowerShell с не-ASCII — с BOM");
   const place = read("install/package/place.sh");
-  const online = place.indexOf("ls-remote --exit-code origin refs/heads/main");
-  assert.ok(online > place.indexOf("tar -xzf") && online < place.indexOf('mv "$base/app.new" "$base/app"'), "без сети на месте ничего не остаётся");
-  assert.match(place, /rm -rf "\$base\/app\.new"\n\s*echo "Liver: для установки нужен интернет[^"]*\/ installing Liver needs the internet[^"]*" >&2\n\s*exit 2/);
+  const lsRemote = place.indexOf("ls-remote --exit-code origin refs/heads/main");
+  assert.ok(lsRemote > place.indexOf("tar -xzf") && lsRemote < place.indexOf('mv "$base/app.new" "$base/app"'), "без сети на месте ничего не остаётся");
+  assert.match(place, /rm -rf "\$base\/app\.new"\n(\s*#.*\n)*\s*\[ -z "\$made" \] \|\| rmdir "\$base"[^\n]*\n\s*echo "Liver: для установки нужен интернет[^"]*\/ installing Liver needs the internet[^"]*" >&2\n\s*exit 75/,
+    "и папку, созданную этим запуском, — пустая /opt/Liver или /Applications/Liver не остаётся");
+  assert.match(place, /made=\n\[ -d "\$base" \] \|\| \{ install -d [^}]*; made=1; \}/);
+  // env -i чистит окружение, но прокси сохраняются: без них git за прокси сказал бы «нет сети».
+  for (const name of ["http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]) assert.match(place, new RegExp(`for v in [^\\n]*\\b${name}\\b`), name);
+  assert.match(place, /switch_user env -i "\$@"/);
   assert.ok(place.indexOf('"$base/app/install/finish-install.mjs"') > place.indexOf('"$base/app/install/install.mjs"'), "до последней правки — после install.mjs");
   assert.match(place, /finish-install\.mjs" \|\| true/, "пропавшая сеть установку не роняет");
   // Установщик собран с веткой обновлений на своей правке.
@@ -297,4 +313,30 @@ test("плагин Telegram: библиотеки ставятся при под
     assert.equal(pluginInstallPath({ env: {}, home }), "/x/0.0.9");
     assert.equal(pluginInstallPath({ env: {}, home: join(home, "нет") }), null);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// Linux без сети: из меню и из магазина приложений вывода не видно — окно или уведомление на языке человека.
+test("Linux: нет сети при раскладке — человек видит окно; пакет поставлен, доделает первый запуск", () => {
+  const liver = read("install/package/linux/liver");
+  assert.match(liver, /place \|\| code=\$\?/);
+  assert.match(liver, /\[ "\$code" != 75 \] \|\| \{ \/usr\/lib\/liver\/tell-offline\.sh; exit 1; \}/);
+  // Код 75 только у «нет сети»: 2 бывает и у tar, и у install.mjs — им окно про интернет не к месту.
+  assert.doesNotMatch(read("install/package/place.sh"), /exit 2\b/);
+  assert.match(read("install/package/macos-postinstall.sh"), /if \[ "\$code" = 75 \]/);
+  // pkexec очищает окружение — прокси уходят параметрами, place.sh берёт только их.
+  assert.match(liver, /pkexec \/usr\/lib\/liver\/place\.sh [^\n]* "\$@"/);
+  assert.match(read("install/package/place.sh"), /http_proxy=\*\|https_proxy=\*\|no_proxy=\*[^)]*\) export "\$arg" ;;/);
+  const postinst = read("install/package/linux/postinst");
+  assert.match(postinst, /place\.sh \/opt\/Liver "\$uid" [^\n]*\|\| code=\$\?/);
+  assert.match(postinst, /if \[ "\$code" = 75 \]; then[\s\S]*runuser -u [\s\S]*\/usr\/lib\/liver\/tell-offline\.sh <\/dev\/null >\/dev\/null 2>&1 &/, "от имени человека, в его сеансе, не задерживая dpkg");
+  const tell = read("install/package/linux/tell-offline.sh");
+  for (const tool of ["zenity", "kdialog", "notify-send"]) assert.match(tell, new RegExp(`command -v ${tool}`));
+  assert.match(read("tools/build-package.mjs"), /put\(packageFile\("linux\/tell-offline\.sh"\), "usr\/lib\/liver\/tell-offline\.sh", 0o755\)/);
+  if (process.platform === "win32") return;
+  const path = join(ROOT, "install", "package", "linux", "tell-offline.sh");
+  for (const [lang, text] of [["ru_RU.UTF-8", /нужен интернет/], ["en_US.UTF-8", /needs the internet/], ["", /needs the internet/]]) {
+    const out = spawnSync("/bin/sh", [path], { windowsHide: true, encoding: "utf8", env: { PATH: "/nonexistent", LANG: lang } });
+    assert.equal(out.status, 0);
+    assert.match(out.stderr, text, lang || "без языка");
+  }
 });

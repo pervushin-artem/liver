@@ -7,8 +7,8 @@
 #ifndef DisplayVersion
   #define DisplayVersion Version
 #endif
-; Откуда установка берёт последние правки (проверка сети до раскладки).
-#define Origin "https://github.com/pervushin-artem/liver.git/info/refs?service=git-upload-pack"
+; Откуда установка берёт последние правки (проверка сети до раскладки — git ls-remote).
+#define Origin "https://github.com/pervushin-artem/liver.git"
 
 [Setup]
 AppId={{6F1B7D2E-6C0B-4C43-9E0E-6B3B5D0C9A41}
@@ -67,6 +67,9 @@ ru.DataKept=Ваши агенты, переписка и настройки ос
 [Files]
 Source: "{#SourcePath}\prepare-folder.ps1"; Flags: dontcopy
 Source: "{#SourcePath}\check-online.ps1"; Flags: dontcopy
+; Свой git — ещё и во временную папку до раскладки: сеть проверяет тот же git, что потом
+; обновляет (с прокси системы). Тот же исходный файл Inno Setup хранит один раз.
+Source: "{#Payload}\app\runtime\git\*"; DestDir: "{tmp}\git"; Flags: dontcopy recursesubdirs createallsubdirs
 Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Excludes: "\runtime\voice-seed\*"; Flags: recursesubdirs createallsubdirs ignoreversion
 ; Распознавание голоса (архивы и модель) уже сжато — не тратим минуты сборки на повторное сжатие.
 Source: "{#Payload}\app\runtime\voice-seed\*"; DestDir: "{app}\app\runtime\voice-seed"; Flags: ignoreversion nocompression
@@ -123,7 +126,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
-  Dir: String;
+  Dir, Git: String;
 begin
   Result := '';
   Dir := ExpandConstant('{app}');
@@ -133,7 +136,14 @@ begin
   end;
   { Установка доводит Liver до последней правки с GitHub: без сети она не начинается. }
   ExtractTemporaryFile('check-online.ps1');
-  if not Exec(PowerShell, '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\check-online.ps1') + '" -Url "{#Origin}"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then begin
+  { Свой git не извлёкся — без -Git: check-online.ps1 проверит сеть запасным путём (Invoke-WebRequest). }
+  Git := '';
+  try
+    if ExtractTemporaryFiles('{tmp}\git\*') > 0 then Git := ' -Git "' + ExpandConstant('{tmp}\git\cmd\git.exe') + '"';
+  except
+    Git := '';
+  end;
+  if not Exec(PowerShell, '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\check-online.ps1') + '" -Url "{#Origin}"' + Git, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then begin
     Result := CustomMessage('NeedInternet');
     exit;
   end;

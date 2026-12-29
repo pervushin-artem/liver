@@ -8,7 +8,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
-import { applyUpdate, checkForUpdate, compareVersions, currentVersion, defaultInstallHost, defaultPrepareParts } from "../console-core/update.mjs";
+import { applyUpdate, backupSettings, checkForUpdate, compareVersions, currentVersion, defaultInstallHost, defaultPrepareParts } from "../console-core/update.mjs";
+import { GIT_SAFE_CONFIG, gitProgram, gitProxyEnv, gitRunner, isNetworkError } from "../console-core/git-exec.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", args, { windowsHide: true, cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -477,4 +478,214 @@ test("части версии: ffmpeg из таблицы установщика
   assert.deepEqual(got, [pkg], "таблица — из самой версии");
   const offline = async () => { throw Object.assign(new Error("x"), { key: "runtime.error.download_failed", params: { error: "offline" } }); };
   await assert.rejects(defaultPrepareParts("v2.0.0", { git, ensure: async () => ({}), ensureFfmpeg: offline }), (e) => e.key === "runtime.error.download_failed");
+});
+
+// --- Находки независимой проверки (29.12.2026) -------------------------------------------------
+
+const stubs = (f) => ({ env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async () => {}, installHost: async () => {} });
+
+test("fetch: пересозданная метка и ветка с конфликтом имён не ломают проверку навсегда; удалённая метка уходит", async () => {
+  const f = fixture();
+  try {
+    const work = join(f.root, "work");
+    const remote = join(f.root, "remote.git");
+    // Ветка feature у копии; на GitHub её заменили на feature/x — прежний fetch всех веток падал.
+    git(work, "branch", "feature");
+    git(work, "push", "-q", remote, "feature");
+    git(f.install, "fetch", "-q", "origin");
+    git(work, "push", "-q", remote, ":feature");
+    git(work, "branch", "-D", "feature");
+    git(work, "branch", "feature/x");
+    git(work, "push", "-q", remote, "feature/x");
+    f.release("1.1.0", "1.1");
+    await checkForUpdate({ root: f.install });
+    // Метку v1.1.0 пересоздали на другой правке.
+    const again = f.commit("снова");
+    git(work, "tag", "-f", "-a", "v1.1.0", "-m", "1.1 заново", again);
+    git(work, "push", "-q", "-f", remote, "refs/tags/v1.1.0");
+    assert.throws(() => git(f.install, "fetch", "--tags", "--quiet", "origin"), "прежняя команда — отказ (так копии и застревали)");
+    const info = await checkForUpdate({ root: f.install });
+    assert.equal(info.supported, true);
+    assert.equal(git(f.install, "rev-parse", "v1.1.0^{commit}"), again, "метка — как на GitHub");
+    assert.equal(info.target, again);
+    // Метку удалили на GitHub — у копии её тоже нет (иначе номер считался бы от неё).
+    git(work, "push", "-q", remote, ":refs/tags/v1.1.0");
+    await checkForUpdate({ root: f.install });
+    assert.equal(git(f.install, "tag", "--list", "v1.1.0"), "");
+    assert.equal(git(f.install, "tag", "--list", "v1.0.0"), "v1.0.0");
+  } finally { f.cleanup(); }
+});
+
+test("fetch: нет сети — offline (повтор скоро); иная ошибка git — её причина, offline: false", async () => {
+  const f = fixture();
+  try {
+    git(f.install, "remote", "set-url", "origin", "https://127.0.0.1:9/liver.git");
+    await assert.rejects(checkForUpdate({ root: f.install, proxyEnv: async () => ({}) }), (e) => e.offline === true && e.key === "update.offline");
+    git(f.install, "remote", "set-url", "origin", join(f.root, "нет-такого.git"));
+    await assert.rejects(checkForUpdate({ root: f.install }), (e) => e.offline === false && e.key === "update.fetch_failed" && e.params.error.length > 0);
+  } finally { f.cleanup(); }
+  assert.equal(isNetworkError({ stderr: "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com" }), true);
+  assert.equal(isNetworkError({ stderr: "fatal: unable to access 'https://github.com/x/': schannel: failed to receive handshake, SSL/TLS connection failed" }), true);
+  assert.equal(isNetworkError({ killed: true, stderr: "" }), true, "предел времени");
+  assert.equal(isNetworkError({ stderr: " ! [rejected]        v1.1.0     -> v1.1.0  (would clobber existing tag)" }), false);
+  assert.equal(isNetworkError({ stderr: "fatal: detected dubious ownership in repository at '/opt/Liver/app'" }), false);
+  assert.equal(isNetworkError({ code: "ENOENT", message: "spawn git ENOENT" }), false);
+});
+
+/** Копия на второй правке main; потом main на «GitHub» переписывают (push --force). */
+async function rewrittenFixture() {
+  const f = fixture();
+  const work = join(f.root, "work");
+  const first = f.commit("первая");
+  const second = f.commit("вторая");
+  await checkForUpdate({ root: f.install });
+  await applyUpdate(second, stubs(f));
+  assert.equal(git(f.install, "rev-parse", "HEAD"), second);
+  const force = () => git(work, "push", "-q", "-f", join(f.root, "remote.git"), "main");
+  /** Правка новой истории — только у «разработчика», на «GitHub» её отправит force. */
+  const local = (subject) => {
+    writeFileSync(join(work, "code.txt"), `${subject}\n`);
+    git(work, "commit", "-q", "-am", subject);
+    return git(work, "rev-parse", "HEAD");
+  };
+  return { ...f, work, first, second, force, local };
+}
+
+test("main сдвинули назад: копия без своих правок предлагает и ставит вершину (с копией настроек)", async () => {
+  const f = await rewrittenFixture();
+  try {
+    git(f.work, "reset", "-q", "--hard", f.first);
+    f.force();
+    const info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.available, info.rewritten, info.target, info.kind, info.patchTarget], [true, true, f.first, "release", null], "только кнопкой");
+    const result = await applyUpdate(info.target, stubs(f));
+    assert.equal(git(f.install, "rev-parse", "HEAD"), f.first);
+    assert.equal(git(f.install, "symbolic-ref", "--short", "HEAD"), "main");
+    assert.ok(existsSync(join(result.backup, "config.json")), "копия настроек — как всегда");
+    assert.equal((await checkForUpdate({ root: f.install })).available, false);
+  } finally { f.cleanup(); }
+});
+
+test("main переписали заново: копия без своих правок ставит новую вершину; со своими — отказ с понятным текстом", async () => {
+  const f = await rewrittenFixture();
+  try {
+    git(f.work, "reset", "-q", "--hard", f.first);
+    const fresh = f.local("новая история");
+    f.force();
+    const info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.available, info.rewritten, info.target], [true, true, fresh]);
+    await applyUpdate(fresh, stubs(f));
+    assert.equal(git(f.install, "rev-parse", "HEAD"), fresh);
+  } finally { f.cleanup(); }
+  const g = await rewrittenFixture();
+  try {
+    // Своя правка поверх — сдвинутый назад main её не трогает, «обновлений нет».
+    git(g.install, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "своё");
+    const own = git(g.install, "rev-parse", "HEAD");
+    git(g.work, "reset", "-q", "--hard", g.first);
+    g.force();
+    assert.equal((await checkForUpdate({ root: g.install })).available, false);
+    await assert.rejects(applyUpdate(g.first, stubs(g)), (e) => e.key === "update.not_newer");
+    // Переписанный main поверх своей правки — отказ: слить или сбросить решает человек.
+    const fresh = g.local("новая история");
+    g.force();
+    const info = await checkForUpdate({ root: g.install });
+    assert.deepEqual([info.available, info.rewritten], [true, false]);
+    await assert.rejects(applyUpdate(fresh, stubs(g)), (e) => e.key === "update.diverged" && /git reset --hard/.test(e.message));
+    assert.equal(git(g.install, "rev-parse", "HEAD"), own, "своя правка на месте");
+  } finally { g.cleanup(); }
+});
+
+test("номер цели не узнать — обновление всё равно есть (кнопкой), а не «последняя версия»", async () => {
+  const f = fixture();
+  try {
+    const sha = f.commit("правка");
+    // describe цели не отвечает (её история без меток): номера нет.
+    const blind = brokenGit(f, (args) => { if (args[0] === "describe" && args.at(-1) !== "HEAD") throw new Error("No names found"); });
+    const info = await checkForUpdate({ root: f.install, git: blind });
+    assert.deepEqual([info.available, info.latest, info.target, info.kind, info.patchTarget], [true, null, sha, "release", null]);
+    assert.match(info.notes, /^правка$/m, "строки правок без номеров");
+    const result = await applyUpdate(sha, { ...stubs(f), git: blind });
+    assert.equal(git(f.install, "rev-parse", "HEAD"), sha);
+    assert.ok(result.to);
+  } finally { f.cleanup(); }
+});
+
+test("копии настроек: хранятся последние 10, чужие папки в backups не трогаются", () => {
+  const f = fixture();
+  try {
+    const backups = join(f.env.AGENT_CONSOLE_HOME, "backups");
+    mkdirSync(join(backups, "моя копия"), { recursive: true });
+    mkdirSync(join(backups, "2026-01-01T00-00-00-000Z-vpre"), { recursive: true });
+    writeFileSync(join(backups, "2026-01-01T00-00-00-000Z-v1.0.0"), "файл, не папка");
+    const made = [];
+    for (let i = 0; i < 12; i++) made.push(backupSettings(f.env, "1.3052.0", new Date(Date.UTC(2026, 11, 29, 10, i))));
+    const left = readdirSync(backups).sort();
+    assert.equal(left.filter((n) => /Z-v1\.3052\.0$/.test(n)).length, 10);
+    assert.ok(!left.includes("2026-12-29T10-00-00-000Z-v1.3052.0"), "самые старые удалены");
+    assert.ok(left.includes("моя копия") && left.includes("2026-01-01T00-00-00-000Z-v1.0.0"));
+    assert.ok(existsSync(made.at(-1)));
+    // Часы ушли назад — только что сделанная копия всё равно остаётся.
+    const past = backupSettings(f.env, "1.3052.0", new Date(Date.UTC(2020, 0, 1)));
+    assert.ok(existsSync(past));
+  } finally { f.cleanup(); }
+});
+
+test("git: свой из установки, если есть; настройки человека, меняющие вывод, выключены", async () => {
+  assert.equal(gitProgram("C:\\L\\app", { platform: "win32", exists: () => true }), "C:\\L\\app\\runtime\\git\\cmd\\git.exe");
+  assert.equal(gitProgram("/opt/Liver/app", { platform: "linux", exists: () => true }), "/opt/Liver/app/runtime/bin/git");
+  assert.equal(gitProgram("/x", { platform: "linux", exists: () => false }), "git");
+  for (const setting of ["log.showSignature=false", "color.ui=never", "core.quotepath=off"]) assert.ok(GIT_SAFE_CONFIG.includes(setting), setting);
+  const f = fixture();
+  try {
+    writeFileSync(join(f.install, "файл.txt"), "x\n");
+    git(f.install, "add", "файл.txt");
+    git(f.install, "config", "core.quotepath", "true");
+    git(f.install, "config", "color.ui", "always");
+    assert.match(git(f.install, "diff", "--cached", "--name-only"), /\\/, "своя настройка человека кавычит имя");
+    assert.equal(await gitRunner(f.install)(["diff", "--cached", "--name-only"]), "файл.txt");
+    assert.doesNotMatch(await gitRunner(f.install)(["log", "-1", "--format=%H %s"]), /\x1b/);
+  } finally { f.cleanup(); }
+});
+
+test("прокси: на Windows git получает прокси системы, если своего у него нет", async () => {
+  const fakeGit = (proxySet) => async (args) => {
+    if (args[0] === "remote") return "https://github.com/pervushin-artem/liver.git";
+    if (args[0] === "config") { if (proxySet) return "http://own:3128"; throw new Error("exit 1"); }
+    throw new Error(`неожиданно: ${args.join(" ")}`);
+  };
+  const system = async () => "http://proxy.local:8080";
+  assert.deepEqual(await gitProxyEnv({ git: fakeGit(false), env: {}, platform: "win32", systemProxy: system }), { HTTPS_PROXY: "http://proxy.local:8080" });
+  assert.deepEqual(await gitProxyEnv({ git: fakeGit(true), env: {}, platform: "win32", systemProxy: system }), {}, "http.proxy у git — его и берёт");
+  assert.deepEqual(await gitProxyEnv({ git: fakeGit(false), env: { HTTPS_PROXY: "http://x:1" }, platform: "win32", systemProxy: system }), {});
+  assert.deepEqual(await gitProxyEnv({ git: fakeGit(false), env: {}, platform: "win32", systemProxy: async () => "" }), {}, "прокси нет");
+  assert.deepEqual(await gitProxyEnv({ git: fakeGit(false), env: {}, platform: "linux", systemProxy: system }), {}, "Linux и macOS — переменные окружения");
+});
+
+test("переписанный main: файл вне git, который вершина заменила бы, — отказ без потерь; свои отправки в main — свои", async () => {
+  const f = await rewrittenFixture();
+  try {
+    git(f.work, "reset", "-q", "--hard", f.first);
+    writeFileSync(join(f.work, "new.txt"), "из новой истории\n");
+    git(f.work, "add", "new.txt");
+    const fresh = f.local("новая история");
+    f.force();
+    writeFileSync(join(f.install, "new.txt"), "мой файл\n");   // не в git у копии
+    const info = await checkForUpdate({ root: f.install });
+    assert.equal(info.rewritten, true);
+    await assert.rejects(applyUpdate(fresh, stubs(f)), (e) => e.key === "update.checkout_failed");
+    assert.equal(readFileSync(join(f.install, "new.txt"), "utf8"), "мой файл\n", "reset --keep, а не --hard");
+    assert.equal(git(f.install, "rev-parse", "HEAD"), f.second);
+  } finally { f.cleanup(); }
+  const g = await rewrittenFixture();
+  try {
+    // Копия сама отправила правку в main (так работает разработчик), потом main сдвинули назад.
+    git(g.install, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "моя, отправлена");
+    git(g.install, "push", "-q", "origin", "main");
+    git(g.work, "fetch", "-q", join(g.root, "remote.git"), "main");
+    git(g.work, "reset", "-q", "--hard", g.first);
+    g.force();
+    const info = await checkForUpdate({ root: g.install });
+    assert.equal(info.available, false, "отправленное этой копией — её правки, сбрасывать их нельзя");
+  } finally { g.cleanup(); }
 });

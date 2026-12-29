@@ -231,3 +231,20 @@ test("заголовок окна программы Liver всегда с ве�
   assert.match(main, /on\("page-title-updated"[\s\S]{0,120}preventDefault\(\)[\s\S]{0,80}setTitle\(windowTitle\(/, "заголовок страницы не заменяет версию");
   assert.match(main, /title: windowTitle\("", shownVersion\(\)\)/);
 });
+
+test("запасной номер из VERSION (git не ответил) — запоминается на минуту: заголовок окна не ждёт git каждый раз", () => {
+  const dir = mkdtempSync(join(tmpdir(), "liver-version-fallback-"));
+  try {
+    // .git есть, но это не клон: describe не отвечает.
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(join(dir, "VERSION"), "1.3002.0\n");
+    let time = 1_000_000;
+    const now = () => time;
+    assert.equal(currentVersion(dir, { now }), "1.3002.0");
+    writeFileSync(join(dir, "VERSION"), "1.3003.0\n");
+    time += 30_000;
+    assert.equal(currentVersion(dir, { now }), "1.3002.0", "в пределах минуты — запомненный, без нового запуска git");
+    time += 31_000;
+    assert.equal(currentVersion(dir, { now }), "1.3003.0", "минута прошла — спрашивается снова");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

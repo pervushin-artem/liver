@@ -152,6 +152,7 @@ function buildLinux() {
   archive(join(root, "usr", "lib", "liver", "payload.tar.gz"));
   put(packageFile("place.sh"), "usr/lib/liver/place.sh", 0o755);
   put(packageFile("linux/liver"), "usr/bin/liver", 0o755);
+  put(packageFile("linux/tell-offline.sh"), "usr/lib/liver/tell-offline.sh", 0o755);
   put(packageFile("linux/liver.desktop"), "usr/share/applications/liver.desktop");
   put(join(REPO, "desktop", "icon.png"), "usr/share/pixmaps/liver.png");
   put(packageFile("linux/apparmor"), "etc/apparmor.d/liver");

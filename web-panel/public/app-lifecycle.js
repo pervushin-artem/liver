@@ -73,6 +73,8 @@ async function refreshUpdate(force = false) {
 
 /** Версия словами человека: "1.3001.0" → "1.3001" (dash.js, docs/ЭКСПЛУАТАЦИЯ.md). */
 const ver = (v) => globalThis.AgentDash.formatVersion(v);
+/** Что предлагается: номер, а если его не узнать (история цели без меток) — начало sha правки. */
+const latestName = () => (update?.latest ? ver(update.latest) : String(update?.target ?? "").slice(0, 7));
 
 function renderUpdate() {
   const el = document.getElementById("update");
@@ -84,7 +86,7 @@ function renderUpdate() {
   }
   if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
-    const label = update.kind === "patch" ? t("update.available_patch", { version: ver(update.latest) }) : t("update.available_release", { version: ver(update.latest) });
+    const label = update.kind === "patch" ? t("update.available_patch", { version: latestName() }) : t("update.available_release", { version: latestName() });
     el.append(h("button", { type: "button", class: "update-cta", onclick: openUpdateDialog }, label));
   }
   el.hidden = !el.childElementCount;
@@ -112,7 +114,7 @@ function openNoticeDialog() {
 function openUpdateDialog() {
   const dialog = h("dialog", { class: "log-dialog update-dialog" });
   const error = h("p", { class: "callout danger", hidden: true });
-  const go = h("button", { type: "button", class: "primary" }, t("update.confirm", { version: ver(update.latest) }));
+  const go = h("button", { type: "button", class: "primary" }, t("update.confirm", { version: latestName() }));
   const cancel = h("button", { type: "button", onclick: () => dialog.close() }, t("update.cancel"));
   go.addEventListener("click", async () => {
     go.disabled = true; cancel.disabled = true; go.textContent = t("update.running"); error.hidden = true;
@@ -127,16 +129,17 @@ function openUpdateDialog() {
       watchRestart(oldBoot?.boot ?? null);
     } catch (e) {
       error.textContent = e.message; error.hidden = false;
-      go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: ver(update.latest) });
+      go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: latestName() });
     }
   });
   // DOM append(null) вписал бы текст «null» (так было под «Что нового», 28.12.2026): пустое — мимо.
   dialog.append(...[
-    h("h2", {}, t("update.title", { version: ver(update.latest) })),
+    h("h2", {}, t("update.title", { version: latestName() })),
     h("p", { class: "muted" }, t("update.current", { version: ver(update.current) })),
     h("h3", {}, t("update.whats_new")),
     update.count ? h("p", { class: "muted" }, t("update.count", { count: update.count })) : null,
     h("pre", { class: "update-notes" }, update.notes || t("update.no_notes")),
+    update.rewritten ? h("p", { class: "callout" }, t("update.rewritten_note")) : null,
     update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: ver(update.autoFailed.version), error: update.autoFailed.error })) : null,
     h("p", { class: "callout" }, t("update.safe")),
     h("p", { class: "hint" }, t("update.restart_note")),

@@ -15,7 +15,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { currentVersion, formatVersion } from "../console-core/version.mjs";
+import { currentVersion } from "../console-core/code-version.mjs";
+import { formatVersion } from "../console-core/version.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";

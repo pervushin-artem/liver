@@ -1,10 +1,26 @@
 #!/bin/sh
 # Открыть Liver. Программа ещё не разложена (пакет поставил магазин приложений, и чей это
-# компьютер, он не сказал) — разложить, один раз спросив пароль.
+# компьютер, он не сказал, или при установке не было сети) — разложить, один раз спросив пароль.
 app=/opt/Liver/app
 if [ -d /opt/Liver ] && [ ! -x /opt/Liver ]; then
   echo "Liver: установлен другим пользователем этого компьютера / installed by another user of this computer" >&2
   exit 1
 fi
-[ -d "$app" ] || pkexec /usr/lib/liver/place.sh /opt/Liver "$(id -u)" /usr/lib/liver/payload.tar.gz || exit 1
+# pkexec очищает окружение — прокси человека place.sh получает параметрами. Своё "$@" у
+# функции: параметры самой программы (для Electron) не трогаются.
+place() {
+  set --
+  for v in http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY; do
+    eval "pv=\${$v-}"
+    [ -z "$pv" ] || set -- "$@" "$v=$pv"
+  done
+  pkexec /usr/lib/liver/place.sh /opt/Liver "$(id -u)" /usr/lib/liver/payload.tar.gz "$@"
+}
+if [ ! -d "$app" ]; then
+  code=0
+  place || code=$?
+  # Нет сети (код 75): из меню вывода не видно — говорим окном.
+  [ "$code" != 75 ] || { /usr/lib/liver/tell-offline.sh; exit 1; }
+  [ "$code" = 0 ] || exit 1
+fi
 exec "$app/desktop/node_modules/electron/dist/electron" "$app/desktop" "$@"

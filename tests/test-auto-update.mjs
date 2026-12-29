@@ -150,3 +150,70 @@ test("конец установки: пометка снимается толь�
   assert.equal((await finishInstall({ env, update: broken })).reason, "failed");
   assert.equal(installPending(env), true, "не встало — первый запуск повторит");
 }));
+
+test("конец установки: git отказал не из-за сети, папка не читается, обновление не встало — неудача с причиной и паузой", () => withHome(async (home) => {
+  const { finishInstall, installPendingState } = await import("../console-core/install-finish.mjs");
+  const { TextError } = await import("../console-core/i18n.mjs");
+  const env = { AGENT_CONSOLE_HOME: home };
+  // fetch отказал не из-за сети (пересозданная метка и т. п.): не «offline», причина записана.
+  const refused = new TextError("update.fetch_failed", { error: "would clobber existing tag" });
+  refused.offline = false;
+  let result = await finishInstall({ env, update: { checkForUpdate: async () => { throw refused; }, applyUpdate: async () => assert.fail("не ставить") } });
+  assert.equal(result.reason, "failed");
+  assert.match(result.error, /would clobber existing tag/);
+  assert.equal(installPendingState(env).key, "update.fetch_failed");
+  assert.ok(installPendingState(env).failedAt, "пауза сутки, а не повтор каждый час");
+  // git не читает папку (dubious ownership) — не «готово».
+  result = await finishInstall({ env, update: { checkForUpdate: async () => ({ supported: false, problem: "detected dubious ownership in repository" }), applyUpdate: async () => assert.fail("не ставить") } });
+  assert.deepEqual([result.ok, result.reason], [false, "failed"]);
+  assert.match(result.error, /dubious ownership/);
+  assert.equal(installPendingState(env).key, "update.git_broken");
+  // Обновление не встало — тоже записано (иначе панель повторила бы его сразу после запуска).
+  result = await finishInstall({ env, update: { checkForUpdate: async () => ({ supported: true, available: true, target: SHA }), applyUpdate: async () => { throw new TextError("update.rolled_back", { tag: "1.3054", current: "1.3052" }); } } });
+  assert.equal(result.reason, "failed");
+  assert.equal(installPendingState(env).key, "update.rolled_back");
+  assert.ok(installPendingState(env).failedAt);
+}));
+
+test("незаконченная установка: проверка отказала не из-за сети — причина в полосе, следующая попытка через сутки, а не через час", () => withHome(async (home) => {
+  const { markInstallPending } = await import("../console-core/install-finish.mjs");
+  const env = { AGENT_CONSOLE_HOME: home };
+  markInstallPending(env);
+  let time = Date.parse("2026-12-29T10:00:00Z");
+  const delays = [];
+  const pending = [];
+  const timers = { set: (fn, ms) => { delays.push(ms); pending.push(fn); return 1; }, clear: () => {} };
+  const refused = { failed: true, offline: false, error: "would clobber existing tag", errorKey: "update.fetch_failed", errorParams: { error: "would clobber existing tag" } };
+  const auto = createAutoUpdater({ env, now: () => time, timers, check: async () => refused, install: async () => assert.fail("не ставить") });
+  auto.start();
+  assert.deepEqual(delays, [5_000]);
+  await pending.shift()();
+  assert.equal(auto.installPending().key, "update.fetch_failed", "причина — в полосе");
+  assert.equal(delays.at(-1), 24 * 3600_000, "не каждый час");
+  time += 3600_000;
+  assert.deepEqual(await auto.run(), { skipped: "failed-recently" });
+  // Нет сети — по-прежнему «offline» и повтор через час.
+  const offline = createAutoUpdater({ env: { AGENT_CONSOLE_HOME: join(home, "other") }, check: async () => ({ failed: true, offline: true }), install: async () => assert.fail("не ставить") });
+  markInstallPending({ AGENT_CONSOLE_HOME: join(home, "other") });
+  assert.deepEqual(await offline.run(), { skipped: "offline" });
+}));
+
+test("незаконченная установка: git не читает папку — неудача с причиной; main переписан или номер не узнать — ставится вершина", () => withHome(async (home) => {
+  const { markInstallPending, installPending } = await import("../console-core/install-finish.mjs");
+  const env = { AGENT_CONSOLE_HOME: home };
+  markInstallPending(env);
+  const broken = createAutoUpdater({ env, check: async () => ({ supported: false, problem: "detected dubious ownership" }), install: async () => assert.fail("не ставить") });
+  assert.equal((await broken.run()).failed, null);
+  assert.equal(broken.installPending().key, "update.git_broken", "пометка не снята молча");
+  for (const extra of [{ rewritten: true, latest: "1.3040.0" }, { latest: null }]) {
+    const home2 = mkdtempSync(join(tmpdir(), "liver-auto-"));
+    try {
+      const env2 = { AGENT_CONSOLE_HOME: home2 };
+      markInstallPending(env2);
+      const installed = [];
+      const auto = createAutoUpdater({ env: env2, check: async () => info({ kind: "release", patchTarget: null, ...extra }), install: async (t) => { installed.push(t); } });
+      assert.deepEqual(await auto.run(), { installed: SHA });
+      assert.deepEqual([installed, installPending(env2)], [[SHA], false]);
+    } finally { rmSync(home2, { recursive: true, force: true }); }
+  }
+}));

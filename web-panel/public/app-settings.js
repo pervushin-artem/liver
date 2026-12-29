@@ -241,9 +241,10 @@ async function viewSettings() {
     const check = h("button", { type: "button", onclick: async (e) => {
       e.currentTarget.disabled = true;
       await refreshUpdate(true);
-      if (!update || update.failed) toast(t("settings.update.failed"), true);
-      else if (!update.supported) toast(t("update.not_git"), true);
-      else toast(update.available ? (update.kind === "patch" ? t("update.available_patch", { version: ver(update.latest) }) : t("update.available_release", { version: ver(update.latest) })) : t("settings.update.none"));
+      // GitHub ответил, но git отказал (offline: false) — его причина, а не «нет связи».
+      if (!update || update.failed) toast(update?.failed && update.offline === false && update.error ? update.error : t("settings.update.failed"), true);
+      else if (!update.supported) toast(update.problem ? t("update.git_broken", { error: update.problem }) : t("update.not_git"), true);
+      else toast(update.available ? (update.kind === "patch" ? t("update.available_patch", { version: latestName() }) : t("update.available_release", { version: latestName() })) : t("settings.update.none"));
       render();
     } }, t("settings.update.check"));
     const setAuto = (on) => async (e) => {

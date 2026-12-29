@@ -9,10 +9,28 @@ fi
 # Чья установка: кто позвал sudo или pkexec, иначе — кто сейчас за экраном. Не узнали —
 # программу разложит первый запуск (/usr/bin/liver).
 uid=${SUDO_UID:-${PKEXEC_UID:-}}
+seat=
 if [ -z "$uid" ] || [ "$uid" = 0 ]; then
   seat=$(loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null || true)
   uid=$([ -z "$seat" ] || loginctl show-session "$seat" -p User --value 2>/dev/null || true)
 fi
 case $uid in ''|*[!0-9]*) exit 0;; esac
 [ "$uid" -ge 1000 ] || exit 0
-/usr/lib/liver/place.sh /opt/Liver "$uid" /usr/lib/liver/payload.tar.gz || echo "Liver: откройте Liver в меню программ, чтобы закончить установку / open Liver from the menu to finish" >&2
+code=0
+/usr/lib/liver/place.sh /opt/Liver "$uid" /usr/lib/liver/payload.tar.gz || code=$?
+[ "$code" != 0 ] || exit 0
+# Нет сети (код 75): установку ставят и из магазина приложений, где вывода не видно, — человеку
+# говорит окно или уведомление в его сеансе. Пакет при этом поставлен: доделает первый запуск.
+if [ "$code" = 75 ]; then
+  run=/run/user/$uid
+  display=$( [ -z "${seat:-}" ] || loginctl show-session "$seat" -p Display --value 2>/dev/null || true)
+  wayland=
+  for socket in "$run"/wayland-[0-9]; do
+    if [ -S "$socket" ]; then wayland=${socket##*/}; break; fi
+  done
+  # В фоне и без общих с dpkg потоков: окно ждёт «OK», а установка ждать его не должна.
+  runuser -u "$(id -nu "$uid")" -- env PATH=/usr/bin:/bin LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="$run" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" DISPLAY="${display:-:0}" WAYLAND_DISPLAY="$wayland" \
+    /usr/lib/liver/tell-offline.sh </dev/null >/dev/null 2>&1 &
+fi
+echo "Liver: откройте Liver в меню программ, чтобы закончить установку / open Liver from the menu to finish" >&2

@@ -24,6 +24,17 @@ export function bundledNode({ root = RUNTIME_DIR, platform = process.platform, e
   return exists(file) ? file : null;
 }
 
+/**
+ * Свой git этой установки или null. Обновление и номер версии (console-core/git-exec.mjs) берут
+ * его прямо, а не первый git в PATH: у человека бывает свой, со своими настройками.
+ */
+export function bundledGit({ app = null, root = null, platform = process.platform, exists = existsSync } = {}) {
+  // app — папка копии Liver (её runtime рядом), root — сама папка runtime.
+  root ??= app ? (platform === "win32" ? win32 : posix).join(app, "runtime") : RUNTIME_DIR;
+  const file = platform === "win32" ? win32.join(root, "git", "cmd", "git.exe") : posix.join(root, "bin", "git");
+  return exists(file) ? file : null;
+}
+
 const homebrew = (platform, path, sep) => (platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"].filter((dir) => !path.split(sep).includes(dir)) : []);
 
 /** PATH со своими программами. Повторный вызов ничего не добавляет. */

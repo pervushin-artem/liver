@@ -20,7 +20,8 @@ import { clearInstallPending, installPending, installPendingState, recordInstall
 const FIRST_MS = 60_000;          // после запуска: служба и окно уже поднялись
 const EVERY_MS = 24 * 3600_000;   // панель не перезапускали — раз в сутки
 const RETRY_AFTER_MS = 24 * 3600_000;
-// Установка не закончена (console-core/install-finish.mjs): сразу после запуска и потом раз в час.
+// Установка не закончена (console-core/install-finish.mjs): сразу после запуска и потом раз в час,
+// пока мешает сеть; не встало по иной причине — раз в сутки.
 const PENDING_FIRST_MS = 5_000;
 const PENDING_EVERY_MS = 3600_000;
 
@@ -35,27 +36,49 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
   const settingsFile = join(consoleHome(env), "update-settings.json");
   let timer = null;
   const enabled = () => readJsonOrDefault(settingsFile)?.auto === true;
+  /** Установку не доделало не из-за сети меньше суток назад. */
+  const failedRecently = () => {
+    const at = Date.parse(installPendingState(env)?.failedAt ?? "");
+    return Number.isFinite(at) && now() - at < RETRY_AFTER_MS;
+  };
+  /** Повтор через час — только пока мешает сеть; после иной неудачи — как обычно, раз в сутки. */
+  const nextMs = (first) => (installPending(env) && !failedRecently() ? (first ? PENDING_FIRST_MS : PENDING_EVERY_MS) : (first ? FIRST_MS : EVERY_MS));
 
   /**
    * Установка не дошла до последней правки (сеть пропала после раскладки): доделать — это часть
    * установки, а не автообновление, поэтому без настройки. Только в своём старшем номере (новая
-   * версия — по-прежнему кнопкой). Нет сети — пометка остаётся; не встало по другой причине —
-   * причина в пометке и пауза сутки, как у автообновления.
+   * версия — по-прежнему кнопкой). Нет сети — пометка остаётся, повтор через час; не встало по
+   * другой причине (и проверка, которая отказала не из-за сети: метка, права на папку) — причина
+   * в пометке и пауза сутки, как у автообновления.
    */
   async function finishInstall(info) {
+    // Не из-за сети: fetch отказал (метка, права) или git не читает папку — как у install-finish.mjs.
+    const refused = info?.failed && info.offline === false
+      ? { message: info.error ?? "", key: info.errorKey, params: info.errorParams }
+      : info && !info.failed && info.supported === false
+        ? (info.problem ? { message: info.problem, key: "update.git_broken", params: { error: info.problem } } : { message: "not a git install", key: "update.not_git", params: {} })
+        : null;
+    if (refused) {
+      if (failedRecently()) return { skipped: "failed-recently" };
+      recordInstallFailure(env, refused, new Date(now()));
+      log(`установка не доделана: ${refused.message}`);
+      return { failed: null, error: String(refused.message) };
+    }
     if (!info || info.failed) return { skipped: "offline" };
-    const state = installPendingState(env);
-    if (state?.failedAt && now() - Date.parse(state.failedAt) < RETRY_AFTER_MS) return { skipped: "failed-recently" };
-    if (!info.available || !info.patchTarget) { clearInstallPending(env); return { finished: info.current }; }
+    if (failedRecently()) return { skipped: "failed-recently" };
+    // Цель — последняя правка своего старшего номера; номер вершины не узнать или main
+    // переписан — сама вершина, как ставит и установщик (install-finish.mjs).
+    const target = info.patchTarget ?? (info.available && (info.rewritten || !info.latest) ? info.target : null);
+    if (!info.available || !target) { clearInstallPending(env); return { finished: info.current }; }
     if (busy()) return { skipped: "busy" };
     try {
-      await install(info.patchTarget);
+      await install(target);
       clearInstallPending(env);
-      return { installed: info.patchTarget };
+      return { installed: target };
     } catch (error) {
       recordInstallFailure(env, error, new Date(now()));
       log(`установка до ${info.patchVersion} не доделана: ${error?.message ?? error}`);
-      return { failed: info.patchTarget, error: String(error?.message ?? error) };
+      return { failed: target, error: String(error?.message ?? error) };
     }
   }
 
@@ -90,14 +113,14 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
   const schedule = (ms) => {
     timer = timers.set(async () => {
       try { await run(); } catch (error) { log(`автообновление: ${error?.message ?? error}`); }
-      schedule(installPending(env) ? PENDING_EVERY_MS : EVERY_MS);
+      schedule(nextMs(false));
     }, ms);
     timer?.unref?.();
   };
 
   return {
     run,
-    start() { if (!timer) schedule(installPending(env) ? PENDING_FIRST_MS : FIRST_MS); },
+    start() { if (!timer) schedule(nextMs(true)); },
     /** Установка не закончена — полоса в панели: {error?, key?, params?} или null. */
     installPending: () => installPendingState(env),
     stop() { if (timer) timers.clear(timer); timer = null; },

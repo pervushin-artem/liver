@@ -16,7 +16,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
-import { panelTranslator } from "./i18n.mjs";
+import { panelTranslator, TextError } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
 
 const pendingFile = (env) => join(consoleHome(env), "install-update.json");
@@ -47,23 +47,32 @@ export function clearInstallPending(env = process.env) {
 
 /**
  * Пометить установку незаконченной, обновить до последней правки, снять пометку. Возвращает
- * {ok, to?, reason?, error?}: reason "offline" — GitHub не ответил, "failed" — обновление не встало.
+ * {ok, to?, reason?, error?}: reason "offline" — GitHub не ответил (панель повторит через час),
+ * "failed" — не встало по другой причине (fetch отказал не из-за сети, git не читает папку,
+ * обновление не прошло): причина записана в пометку, панель повторит через сутки, а не сразу.
  * Пометка снимается только при успехе.
  */
 export async function finishInstall({ env = process.env, update } = {}) {
   markInstallPending(env);
   const { checkForUpdate, applyUpdate } = update ?? await import("./update.mjs");
+  const tr = panelTranslator(env);
+  const text = (error) => (error?.key ? tr(error.key, error.params ?? {}) : String(error?.message ?? error));
+  const failed = (error) => { recordInstallFailure(env, error); return { ok: false, reason: "failed", error: text(error) }; };
   let info;
   try { info = await checkForUpdate({ fetch: true }); }
-  catch (error) { return { ok: false, reason: "offline", error: String(error?.message ?? error) }; }
-  if (!info.supported) { clearInstallPending(env); return { ok: true, skipped: "not-git" }; }
+  catch (error) {
+    if (error?.offline === false) return failed(error);
+    return { ok: false, reason: "offline", error: text(error) };
+  }
+  // Не клон или git папку не читает (чужой владелец — «dubious ownership»): «готово» было бы
+  // неправдой — копия осталась бы на версии установщика молча.
+  if (!info.supported) return failed(info.problem ? new TextError("update.git_broken", { error: info.problem }) : new TextError("update.not_git"));
   if (!info.available) { clearInstallPending(env); return { ok: true, to: info.current }; }
   try {
     const result = await applyUpdate(info.target, { env });
     clearInstallPending(env);
     return { ok: true, to: result.to };
   } catch (error) {
-    const tr = panelTranslator(env);
-    return { ok: false, reason: "failed", error: error?.key ? tr(error.key, error.params ?? {}) : String(error?.message ?? error) };
+    return failed(error);
   }
 }

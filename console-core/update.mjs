@@ -6,10 +6,13 @@
 // Обновления — правки ветки main на GitHub (UPDATE_REF), а не только метки: установщики
 // собираются изредка, а человек с любого из них получает кнопкой всё до последней правки.
 // Панель установлена клоном репозитория (README, установщик кладёт .git), поэтому обновление — git:
-//   1. fetch ветки и меток; вершина main не в истории копии — «доступно обновление»;
+//   1. fetch main и меток v* (FETCH_ARGS); вершина main не в истории копии — «доступно
+//      обновление». main на GitHub переписали, а своих правок у копии нет (noOwnCommits) —
+//      тоже доступно: вершина ставится поверх;
 //   2. перед обновлением: рабочая папка кода чистая (иначе правки владельца пропали
-//      бы), копия настроек панели — в <AGENT_CONSOLE_HOME>\backups\<время>-v<версия>;
-//   3. переход на правку (fast-forward ветки, иначе отсоединённая правка);
+//      бы), копия настроек панели — в <AGENT_CONSOLE_HOME>\backups\<время>-v<версия>
+//      (хранятся последние 10);
+//   3. переход на правку (fast-forward ветки, иначе отсоединённая правка; переписанный main — reset);
 //   4. зависимости моста Codex, если поменялся его package-lock и они стояли; программы
 //      Liver (desktop/: Electron), если поменялся её package-lock или Electron ещё нет —
 //      панель открывается только в ней. Открытую программу перед этим закрывают (её файлы
@@ -29,7 +32,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -37,6 +40,7 @@ import { closeDesktopApp, electronBinary } from "../install/install-desktop.mjs"
 import { readLanguage, TextError, translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
 import { currentVersion as versionOf, describeArgs, versionFromDescribeText } from "./code-version.mjs";
+import { gitProxyEnv, gitReason, gitRunner, isNetworkError } from "./git-exec.mjs";
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
@@ -49,6 +53,19 @@ const UPDATE_REF = "refs/remotes/origin/main";
 const COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** «Что нового»: не больше строк правок (дальше — «…и ещё N»). */
 const NOTES_MAX = 40;
+/** Копий настроек перед обновлением хранится столько, самые старые удаляются. */
+const BACKUPS_KEPT = 10;
+/** Папка копии настроек: <время ISO, «:» и «.» заменены на «-»>-v<версия> (backupSettings). */
+const BACKUP_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-v[0-9A-Za-z.+-]+$/;
+/**
+ * Что приносит проверка: ветка main и метки выпусков, обе — с заменой (+) и чисткой (--prune):
+ * пересозданная метка или удалённая на GitHub не ломают fetch навсегда («would clobber
+ * existing tag»), ветки — только main (чужая ветка с конфликтом имён не мешает). Без
+ * --prune-tags: он добавил бы refs/tags/*:refs/tags/* без «+» — все метки, и снова отказ на
+ * пересозданной; --prune с явной строкой меток чистит как раз v* (git 2.25+). --no-tags — не
+ * подтягивать прочие метки к пришедшим правкам.
+ */
+export const FETCH_ARGS = ["fetch", "--quiet", "--no-tags", "--prune", "origin", `+refs/heads/main:${UPDATE_REF}`, "+refs/tags/v*:refs/tags/v*"];
 
 /** Версия кода: метка выпуска + правки после неё (code-version.mjs), иначе VERSION. "1.3052.0". */
 export function currentVersion(root = REPO_ROOT) {
@@ -57,18 +74,70 @@ export function currentVersion(root = REPO_ROOT) {
 
 const run = promisify(execFile);
 
-// Асинхронно: проверка ходит в сеть (fetch), а сервер панели не должен замирать на ней.
-function defaultGit(root) {
-  return async (args, { timeoutMs = 60_000 } = {}) => (await run("git", args, {
-    cwd: root, encoding: "utf8", windowsHide: true, timeout: timeoutMs,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  })).stdout.trim();
+// Асинхронно: проверка ходит в сеть (fetch), а сервер панели не должен замирать на ней. Свой
+// git установки, без настроек человека, меняющих вывод (git-exec.mjs).
+const defaultGit = (root) => gitRunner(root);
+
+/**
+ * Клон ли папка: {ok} или {ok: false, problem?}. problem — почему git её не читает, хотя .git
+ * есть (чужой владелец папки — «dubious ownership», испорченный .git): это не «установлено без git».
+ */
+async function gitInstallState(root, git) {
+  if (!existsSync(join(root, ".git"))) return { ok: false };
+  try { return (await git(["rev-parse", "--is-inside-work-tree"])) === "true" ? { ok: true } : { ok: false, problem: "not a work tree" }; }
+  catch (error) {
+    if (error?.code === "ENOENT") return { ok: false };   // git нет вовсе — «установлено не через git»
+    return { ok: false, problem: gitReason(error) || String(error?.message ?? error) };
+  }
 }
 
 /** Установлена ли панель клоном git (иначе обновление по кнопке недоступно). */
 export async function isGitInstall(root = REPO_ROOT, git = defaultGit(root)) {
-  if (!existsSync(join(root, ".git"))) return false;
-  try { return (await git(["rev-parse", "--is-inside-work-tree"])) === "true"; } catch { return false; }
+  return (await gitInstallState(root, git)).ok;
+}
+
+/**
+ * fetch ветки обновлений и меток (FETCH_ARGS). Сбой — TextError с offline: true (нет сети:
+ * панель повторит скоро) или offline: false (иное — причина словами git; само не пройдёт,
+ * повтор через сутки). LC_ALL=C — слова git по-английски, их разбирает isNetworkError.
+ */
+export async function fetchUpdates(git, env = {}) {
+  try { await git(FETCH_ARGS, { timeoutMs: 120_000, env: { LC_ALL: "C", ...env } }); }
+  catch (error) {
+    const offline = isNetworkError(error);
+    const failure = new TextError(offline ? "update.offline" : "update.fetch_failed", { error: gitReason(error) });
+    failure.offline = offline;
+    throw failure;
+  }
+}
+
+/**
+ * У копии нет своих правок относительно target: каждая правка истории HEAD — в target, под
+ * меткой выпуска v* или когда-то была вершиной или в истории origin/main (журнал ссылки
+ * refs/remotes/origin/main, без своих отправок). Только тогда переписанный main можно взять поверх (reset): чужого
+ * это не сотрёт. Журнал недоступен или правка пропала — «не доказано», то есть false.
+ */
+export async function noOwnCommits(git, target) {
+  let old = [];
+  // Кроме записей «update by push»: свои правки, отправленные этой копией в main, остаются своими.
+  try {
+    old = (await git(["reflog", "show", "--format=%H %gs", UPDATE_REF, "--"])).split(/\r?\n/)
+      .filter((line) => !/^\S+ update by push/.test(line)).map((line) => line.split(" ")[0]).filter((sha) => COMMIT_RE.test(sha));
+  } catch { old = []; }
+  const base = ["rev-list", "--ignore-missing", "HEAD", "--not", target, "--tags=v[0-9]*"];
+  // Частями: у копии, которая годами проверяет обновления, журнал длинный, а строка команды
+  // Windows — не больше 32 тысяч знаков. Своё — то, что не исключила ни одна часть.
+  const chunks = [];
+  for (let i = 0; i < old.length; i += 300) chunks.push(old.slice(i, i + 300));
+  if (!chunks.length) chunks.push([]);
+  let left = null;
+  for (const chunk of chunks) {
+    let lines;
+    try { lines = (await git([...base, ...chunk])).split(/\r?\n/).filter(Boolean); } catch { return false; }
+    left = left === null ? new Set(lines) : new Set(lines.filter((sha) => left.has(sha)));
+    if (!left.size) return true;
+  }
+  return false;
 }
 
 /** Номер правки ref тем же счётом, что currentVersion, но асинхронным git (его подменяют тесты). */
@@ -112,13 +181,16 @@ async function notesBetween(git, target, latest) {
   try { lines = (await git(["log", "--first-parent", "--format=%H %s", `HEAD..${target}`])).split(/\r?\n/).filter(Boolean); } catch { return ""; }
   // Номер считается по первым родителям (code-version.mjs): каждая строка ниже — на 0.0001
   // меньше; под меткой (новый старший номер) — номер её предшественницы, спрошенный у git.
+  // Номера цели нет (её история без меток) — строки без номеров.
   let number = latest;
   const shown = [];
   for (const line of lines.slice(0, NOTES_MAX)) {
     const cut = line.indexOf(" ");
     const sha = line.slice(0, cut);
-    const head = `${formatVersion(number)} — ${line.slice(cut + 1).trim()}`;
+    const subject = line.slice(cut + 1).trim();
+    const head = number ? `${formatVersion(number)} — ${subject}` : subject;
     shown.push(tagNotes.has(sha) ? `${head}\n${tagNotes.get(sha)}` : head);
+    if (!number) continue;
     const { major, value } = parseVersion(number);
     number = tagged.has(sha) ? ((await versionOfRef(git, `${sha}^`)) ?? encodeVersion(major, Math.max(0, value - 1))) : encodeVersion(major, Math.max(0, value - 1));
   }
@@ -137,15 +209,20 @@ async function countBetween(git, target) {
  * main на GitHub (UPDATE_REF); её у копии нет — самая новая метка выпуска, как раньше. Новое ли —
  * решает история git (цель не в прошлом этой копии), а не номера: номера — для показа и для
  * выбора «мелкое или новая версия». Возвращает {supported, current, latest, available, notes,
- * count, target, kind, patchTarget, patchVersion, patchNotes, patchCount}: target — правка (sha),
- * на которую обновляться; kind — patch (мелкое, в своём старшем номере: кнопкой или само) или
- * release (новый старший номер, только кнопкой); при release patchTarget — последняя правка
- * своего старшего номера, если она новее стоящей.
+ * count, target, kind, rewritten, patchTarget, patchVersion, patchNotes, patchCount}: target —
+ * правка (sha), на которую обновляться; kind — patch (мелкое, в своём старшем номере: кнопкой или
+ * само) или release (новый старший номер, только кнопкой); при release patchTarget — последняя
+ * правка своего старшего номера, если она новее стоящей. latest — null, если номер цели не
+ * узнать (её история без меток): обновление всё равно есть, только кнопкой. rewritten — main на
+ * GitHub переписали (сдвинули назад или заменили историю), а своих правок у копии нет
+ * (noOwnCommits): обновление ставит его вершину поверх, только кнопкой. Не клон — supported:
+ * false и problem, если .git есть, но git его не читает. fetch не прошёл — бросает (fetchUpdates).
  */
-export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root), fetch = true } = {}) {
-  const none = { latest: null, available: false, notes: "", count: 0, target: null, kind: null, patchTarget: null, patchVersion: null, patchNotes: "", patchCount: 0 };
-  if (!(await isGitInstall(root, git))) return { supported: false, current: currentVersion(root), ...none };
-  if (fetch) await git(["fetch", "--tags", "--quiet", "origin"], { timeoutMs: 120_000 });
+export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root), fetch = true, proxyEnv = () => gitProxyEnv({ git }) } = {}) {
+  const none = { latest: null, available: false, notes: "", count: 0, target: null, kind: null, rewritten: false, patchTarget: null, patchVersion: null, patchNotes: "", patchCount: 0 };
+  const install = await gitInstallState(root, git);
+  if (!install.ok) return { supported: false, current: currentVersion(root), ...none, ...(install.problem ? { problem: install.problem } : {}) };
+  if (fetch) await fetchUpdates(git, await proxyEnv());
   const current = (await versionOfRef(git, "HEAD")) ?? versionFile(root);
   const commitOf = async (ref) => { try { return await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); } catch { return null; } };
   let target = await commitOf(UPDATE_REF);
@@ -153,12 +230,21 @@ export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root),
     const tags = (await git(["tag", "--list", "v*"])).split(/\r?\n/).filter((t) => SEMVER_TAG.test(t)).sort((a, b) => compareVersions(b, a));
     target = tags[0] ? await commitOf(tags[0]) : null;
   }
-  const latest = target ? await versionOfRef(git, target) : null;
+  if (!target) return { supported: true, current, ...none };
+  const latest = await versionOfRef(git, target);
+  if (target === (await commitOf("HEAD"))) return { supported: true, current, ...none, latest };
+  const behind = await isAncestor(git, target, "HEAD");   // цель уже в истории копии
+  const onTop = await isAncestor(git, "HEAD", target);     // цель продолжает историю копии
+  if (!onTop && await rewrittenUpdate(git, target)) {
+    const notes = behind ? "" : await notesBetween(git, target, latest);
+    return { supported: true, current, latest, available: true, notes, count: behind ? 0 : await countBetween(git, target), target, kind: "release", rewritten: true, patchTarget: null, patchVersion: null, patchNotes: "", patchCount: 0 };
+  }
   // Цель уже в истории копии (стоит она или новее) — обновлять нечем, какие бы ни были номера.
-  if (!latest || await isAncestor(git, target, "HEAD")) return { supported: true, current, ...none, latest };
-  const kind = isSmallStep(latest, current) ? "patch" : "release";
+  if (behind) return { supported: true, current, ...none, latest };
+  // Номер цели не узнать — обновление есть, но только кнопкой (мелкое оно или нет, неизвестно).
+  const kind = latest && isSmallStep(latest, current) ? "patch" : "release";
   let patchTarget = kind === "patch" ? target : null;
-  if (kind === "release") {
+  if (kind === "release" && latest) {
     // Последняя правка своего старшего номера — та, что перед первой меткой нового.
     const tags = (await tagsBetween(git, target)).filter((t) => !isSmallStep(t, current)).sort(compareVersions);
     const before = tags[0] ? await commitOf(`${tags[0]}^`) : null;
@@ -170,19 +256,38 @@ export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root),
   const patchCount = patchTarget ? await countBetween(git, patchTarget) : 0;
   const notes = patchTarget === target ? patchNotes : await notesBetween(git, target, latest);
   const count = patchTarget === target ? patchCount : await countBetween(git, target);
-  return { supported: true, current, latest, available: true, notes, count, target, kind, patchTarget, patchVersion, patchNotes, patchCount };
+  return { supported: true, current, latest, available: true, notes, count, target, kind, rewritten: false, patchTarget, patchVersion, patchNotes, patchCount };
 }
 
-/** Копия настроек панели (файлы верхнего уровня AGENT_CONSOLE_HOME) перед обновлением. */
+/** Цель — вершина ветки обновлений, а копия на ней не продолжается, но своих правок у неё нет. */
+async function rewrittenUpdate(git, target) {
+  let tip = null;
+  try { tip = await git(["rev-parse", "--verify", "--quiet", `${UPDATE_REF}^{commit}`]); } catch { tip = null; }
+  return tip === target && noOwnCommits(git, target);
+}
+
+/**
+ * Копия настроек панели (файлы верхнего уровня AGENT_CONSOLE_HOME) перед обновлением. Хранятся
+ * последние BACKUPS_KEPT: каждая правка main — обновление, и копии иначе копились бы без конца.
+ * Удаляются только папки ровно такого вида (BACKUP_DIR_RE) — что владелец положил в backups сам, остаётся.
+ */
 export function backupSettings(env, version, now = new Date()) {
   const home = consoleHome(env);
   const stamp = now.toISOString().replace(/[:.]/g, "-");
-  const dir = join(home, "backups", `${stamp}-v${version}`);
+  const backups = join(home, "backups");
+  const dir = join(backups, `${stamp}-v${version}`);
   mkdirSync(dir, { recursive: true });
   if (existsSync(home)) {
     for (const entry of readdirSync(home, { withFileTypes: true })) {
       if (entry.isFile() && /\.(json|txt)$/i.test(entry.name)) cpSync(join(home, entry.name), join(dir, entry.name));
     }
+  }
+  // Имя начинается с времени ISO — по имени и порядок. Только что сделанная остаётся в любом
+  // случае (часы могли уйти назад), из прежних — самые новые.
+  const made = `${stamp}-v${version}`;
+  const old = readdirSync(backups, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== made && BACKUP_DIR_RE.test(e.name)).map((e) => e.name).sort();
+  for (const name of old.slice(0, Math.max(0, old.length - (BACKUPS_KEPT - 1)))) {
+    try { rmSync(join(backups, name), { recursive: true, force: true }); } catch { /* занята — уберётся в следующий раз */ }
   }
   return dir;
 }
@@ -241,10 +346,15 @@ export async function applyUpdate(target, {
     const tagged = (await git(["tag", "--points-at", tag]).catch(() => "")).split(/\r?\n/).some((t) => SEMVER_TAG.test(t));
     if (!tagged) throw new TextError("update.no_tag", { tag: named });
   }
+  // Номер правки; её история без меток — номера нет, но правка из ветки обновлений ставится.
   const to = (await versionOfRef(git, tag)) ?? (isTag ? asked.slice(1) : null);
-  if (!to) throw new TextError("update.no_tag", { tag: named });
+  const shownTo = to ? formatVersion(to) : named;
   // Новее ли — по истории: правка уже в прошлом копии — не новее, какой бы ни был номер.
-  if (await isAncestor(git, tag, "HEAD")) throw new TextError("update.not_newer", { tag: formatVersion(to), current: formatVersion(from) });
+  // Кроме переписанного main (rewrittenUpdate): вершина ветки обновлений, копия своих правок не имеет.
+  const head = await git(["rev-parse", "HEAD"]);
+  const onTop = await isAncestor(git, "HEAD", tag);
+  const rewind = !onTop && tag !== head && await rewrittenUpdate(git, tag);
+  if (!rewind && await isAncestor(git, tag, "HEAD")) throw new TextError("update.not_newer", { tag: shownTo, current: formatVersion(from) });
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
   if (dirty) throw new TextError("update.dirty");
   let branch = "";
@@ -252,15 +362,15 @@ export async function applyUpdate(target, {
   // Свои правки кода, сохранённые коммитами (форк, доработка под себя): новая версия
   // не продолжает их историю. Кнопка их не перетирает — слить версию с ними может
   // только человек (git merge), и панель говорит об этом прямо.
-  if (!(await isAncestor(git, "HEAD", tag))) throw new TextError("update.diverged", { tag: formatVersion(to), gitTag: isTag ? asked : tag });
+  if (!onTop && !rewind) throw new TextError("update.diverged", { tag: shownTo, gitTag: isTag ? asked : tag });
 
   // Части, которые панель ставит сама (распознавание голоса), — новой версии и до перехода:
   // «обновлено» значит обновлено всё. Не встали (нет сети) — версия не меняется вовсе.
   try { await prepareParts(tag); }
-  catch (error) { throw new TextError("update.parts_failed", { tag: formatVersion(to), error: partsErrorText(error, env) }); }
+  catch (error) { throw new TextError("update.parts_failed", { tag: shownTo, error: partsErrorText(error, env) }); }
 
   const backup = backupSettings(env, from, now);
-  const previous = await git(["rev-parse", "HEAD"]);
+  const previous = head;
   // Библиотеки частей кода со своим package-lock: мост Codex — если стояли, программа Liver —
   // и если её ещё нет (панель открывается только в ней).
   const lockOf = (dir) => existsSync(join(root, dir, "package-lock.json")) ? readFileSync(join(root, dir, "package-lock.json"), "utf8") : "";
@@ -280,16 +390,18 @@ export async function applyUpdate(target, {
       restored = head === previous && !changed && sameBranch;
     } catch { restored = false; }
     if (!restored) {
-      throw new TextError("update.rollback_failed", { tag: formatVersion(to), current: formatVersion(from), command: `git ${rollbackCommand.filter((a) => a !== "--quiet").join(" ")}` });
+      throw new TextError("update.rollback_failed", { tag: shownTo, current: formatVersion(from), command: `git ${rollbackCommand.filter((a) => a !== "--quiet").join(" ")}` });
     }
     for (const part of parts.filter((p) => p.touched)) {
-      try { await part.install(); } catch { throw new TextError("update.rollback_deps_failed", { tag: formatVersion(to), current: formatVersion(from) }); }
+      try { await part.install(); } catch { throw new TextError("update.rollback_deps_failed", { tag: shownTo, current: formatVersion(from) }); }
     }
-    throw new TextError(doneKey, { tag: formatVersion(to), current: formatVersion(from) });
+    throw new TextError(doneKey, { tag: shownTo, current: formatVersion(from) });
   }
 
   try {
-    if (branch) await git(["merge", "--ff-only", "--quiet", tag]);
+    // Переписанный main — поверх (своих правок нет, рабочая папка чистая: проверено выше).
+    // --keep, а не --hard: файл вне git (или скрытый skip-worktree), который вершина заменила бы, — отказ, как у merge.
+    if (branch) await git(rewind ? ["reset", "--quiet", "--keep", tag] : ["merge", "--ff-only", "--quiet", tag]);
     else await git(["checkout", "--quiet", "--detach", tag]);
   } catch {
     // Переход мог оборваться на середине (на Windows — занятый файл).

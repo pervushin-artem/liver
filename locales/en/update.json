@@ -21,7 +21,7 @@
   "update.running": "Updating…",
   "update.done": "Updated to {version}. The panel is restarting; the Liver window will sign in again by itself.",
   "update.restart_failed": "Updated to {version}, but the panel did not restart: {error}",
-  "update.diverged": "This copy of the panel has its own code changes saved in git, and version {tag} does not build on them. The button will not overwrite them: merge the version with your changes by hand (git merge {gitTag}).",
+  "update.diverged": "This copy of the panel has its own code changes saved in git (they are not in Liver's history on GitHub), and version {tag} does not build on them. The button will not overwrite them. To keep them, merge the version with them by hand: git merge {gitTag}. If you do not need them, run git reset --hard {gitTag} in the panel folder (your changes will be lost), then click “Check now” again.",
   "update.available_patch": "Update {version}",
   "update.available_release": "Version {version} is out",
   "update.auto_done": "Updated to {version}",
@@ -50,5 +50,9 @@
   "runtime.error.download_failed": "could not download ({error}). Check the internet connection — the panel will retry by itself.",
   "install.finish_later": "Liver is installed, but the latest fixes did not install. Liver will install them itself when it starts.",
   "update.install_pending": "Installation is not finished: Liver needs the internet to install the latest fixes. It will try again by itself.",
-  "update.install_failed": "Installation is not finished: the latest fixes did not install — {error}. Liver will try again in a day."
+  "update.install_failed": "Installation is not finished: the latest fixes did not install — {error}. Liver will try again in a day.",
+  "update.offline": "GitHub is unreachable: {error}",
+  "update.fetch_failed": "Could not check for updates: git said “{error}”.",
+  "update.git_broken": "git cannot read the panel folder: {error}. If the folder belongs to another user, reinstall Liver as yourself.",
+  "update.rewritten_note": "Liver's update history on GitHub was rewritten. This copy has no changes of its own, so the update simply puts the current version from GitHub over the installed one; settings are backed up first."
 }

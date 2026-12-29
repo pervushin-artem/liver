@@ -29,7 +29,12 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     if (!force && updateCache && clock() - updateCache.at < UPDATE_TTL_MS) return withAuto(updateCache.value);
     let value;
     try { value = await updater.check({ fetch: true }); }
-    catch { value = { supported: true, current: currentVersion(), latest: null, available: false, notes: "", target: null, failed: true }; }
+    catch (error) {
+      // offline: false — GitHub ответил, но git отказал (метка, права на папку): причина словами
+      // панели, повтор через сутки; иначе — «нет связи с GitHub» (update.mjs fetchUpdates).
+      const key = typeof error?.key === "string" ? { errorKey: error.key, errorParams: error.params ?? {} } : {};
+      value = { supported: true, current: currentVersion(), latest: null, available: false, notes: "", target: null, failed: true, offline: error?.offline !== false, error: messageOf(error, panelTranslator(env)), ...key };
+    }
     updateCache = { at: clock(), value };
     return withAuto(value);
   }
