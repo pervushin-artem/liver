@@ -32,12 +32,13 @@ fi
 as_user PATH=/usr/bin:/bin mv "$base/app.new" "$base/app"
 as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
   "$base/app/runtime/node/bin/node" "$base/app/install/install.mjs"
+# До последней правки main — до Claude Code: его готовит уже новый код, как на Windows. Не вышло
+# (сеть пропала) — копия рабочая и помечена незаконченной: панель доделает обновление при
+# запуске; установку это не роняет.
+as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
+  "$base/app/runtime/node/bin/node" "$base/app/install/finish-install.mjs" || true
 # Claude Code, плагин Telegram и его библиотеки — часть установки, как у установщика Windows.
 # Без сети не выйдет — поставит панель при запуске; установку это не роняет.
 as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
   "$base/app/runtime/node/bin/node" "$base/app/console-core/claude-setup.mjs" --prepare \
   || echo "Liver: Claude Code поставит панель при запуске / Claude Code will be installed when the panel starts" >&2
-# До последней правки main. Не вышло (сеть пропала) — копия рабочая и помечена незаконченной:
-# панель доделает обновление при запуске; установку это не роняет.
-as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
-  "$base/app/runtime/node/bin/node" "$base/app/install/finish-install.mjs" || true

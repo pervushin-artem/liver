@@ -95,7 +95,8 @@ export function currentVersion(root, { git } = {}) {
   const key = git ? null : headKey(root);
   const hit = key !== null ? cache.get(root) : null;
   if (hit && hit.key === key) return hit.version;
-  const version = (existsSync(join(root, ".git")) && versionAt(root, "HEAD", git ? { git } : {})) || versionFile(root);
-  if (key !== null) cache.set(root, { key, version });
-  return version;
+  const counted = existsSync(join(root, ".git")) ? versionAt(root, "HEAD", git ? { git } : {}) : null;
+  // Запасной ответ не запоминается: git мог не ответить случайно (занят, предел времени).
+  if (counted && key !== null) cache.set(root, { key, version: counted });
+  return counted ?? versionFile(root);
 }

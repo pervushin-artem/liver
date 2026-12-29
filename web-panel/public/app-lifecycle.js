@@ -78,7 +78,10 @@ function renderUpdate() {
   const el = document.getElementById("update");
   if (!el) return;
   el.replaceChildren();
-  if (update?.installPending) el.append(h("span", { class: "update-pending", role: "status" }, t("update.install_pending")));
+  if (update?.installPending) {
+    const why = update.installPending.error;
+    el.append(h("span", { class: "update-pending", role: "status" }, why ? t("update.install_failed", { error: why }) : t("update.install_pending")));
+  }
   if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
     const label = update.kind === "patch" ? t("update.available_patch", { version: ver(update.latest) }) : t("update.available_release", { version: ver(update.latest) });

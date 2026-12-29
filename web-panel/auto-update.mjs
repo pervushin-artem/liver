@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { readJsonOrDefault, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { compareVersions } from "../console-core/version.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
-import { clearInstallPending, installPending } from "../console-core/install-finish.mjs";
+import { clearInstallPending, installPending, installPendingState, recordInstallFailure } from "../console-core/install-finish.mjs";
 
 const FIRST_MS = 60_000;          // после запуска: служба и окно уже поднялись
 const EVERY_MS = 24 * 3600_000;   // панель не перезапускали — раз в сутки
@@ -38,19 +38,24 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
 
   /**
    * Установка не дошла до последней правки (сеть пропала после раскладки): доделать — это часть
-   * установки, а не автообновление, поэтому без настройки. Нет сети — пометка остаётся.
+   * установки, а не автообновление, поэтому без настройки. Только в своём старшем номере (новая
+   * версия — по-прежнему кнопкой). Нет сети — пометка остаётся; не встало по другой причине —
+   * причина в пометке и пауза сутки, как у автообновления.
    */
   async function finishInstall(info) {
     if (!info || info.failed) return { skipped: "offline" };
-    if (!info.available) { clearInstallPending(env); return { finished: info.current }; }
+    const state = installPendingState(env);
+    if (state?.failedAt && now() - Date.parse(state.failedAt) < RETRY_AFTER_MS) return { skipped: "failed-recently" };
+    if (!info.available || !info.patchTarget) { clearInstallPending(env); return { finished: info.current }; }
     if (busy()) return { skipped: "busy" };
     try {
-      await install(info.target);
+      await install(info.patchTarget);
       clearInstallPending(env);
-      return { installed: info.target };
+      return { installed: info.patchTarget };
     } catch (error) {
-      log(`установка до ${info.latest} не доделана: ${error?.message ?? error}`);
-      return { failed: info.target, error: String(error?.message ?? error) };
+      recordInstallFailure(env, error, new Date(now()));
+      log(`установка до ${info.patchVersion} не доделана: ${error?.message ?? error}`);
+      return { failed: info.patchTarget, error: String(error?.message ?? error) };
     }
   }
 
@@ -93,8 +98,8 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
   return {
     run,
     start() { if (!timer) schedule(installPending(env) ? PENDING_FIRST_MS : FIRST_MS); },
-    /** Установка не закончена — полоса в панели (update.install_pending). */
-    installPending: () => installPending(env),
+    /** Установка не закончена — полоса в панели: {error?, key?, params?} или null. */
+    installPending: () => installPendingState(env),
     stop() { if (timer) timers.clear(timer); timer = null; },
     /** Что исправлено последним автообновлением — пока владелец не закрыл. Только уже стоящая версия. */
     notice(current) {

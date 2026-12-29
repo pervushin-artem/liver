@@ -76,13 +76,30 @@ async function versionOfRef(git, ref) {
   try { return versionFromDescribeText(await git(describeArgs(ref))); } catch { return null; }
 }
 
+/** Есть ли a в истории b (a — предок b или она сама). */
+const isAncestor = (git, a, b) => git(["merge-base", "--is-ancestor", a, b]).then(() => true, () => false);
+
+/**
+ * Метки выпусков, которые есть в истории target и которых нет у HEAD. Фильтры --merged и
+ * --no-merged вместе git до 2.29 не понимает (берёт последний), поэтому второй — проверкой предка.
+ */
+async function tagsBetween(git, target, format = "%(refname:short)") {
+  let lines;
+  try { lines = (await git(["tag", "--list", "v*", "--merged", target, `--format=%(refname:short) ${format}`])).split(/\r?\n/).filter(Boolean); } catch { return []; }
+  const out = [];
+  for (const line of lines) {
+    const name = line.slice(0, line.indexOf(" "));
+    if (SEMVER_TAG.test(name) && !(await isAncestor(git, name, "HEAD"))) out.push(line.slice(name.length + 1));
+  }
+  return out;
+}
+
 /** «Что нового» с HEAD до target: правки от новой к старой («1.3052 — …») со словами меток выпусков. */
 async function notesBetween(git, target, latest) {
   const tagNotes = new Map();
   const tagged = new Set();   // правки под метками выпусков: за меткой счёт идёт от прежней
   try {
-    const listed = await git(["tag", "--list", "v*", "--merged", target, "--no-merged", "HEAD", "--format=%(objectname) %(*objectname) %(refname:short)"]);
-    for (const line of listed.split(/\r?\n/).filter(Boolean)) {
+    for (const line of await tagsBetween(git, target, "%(objectname) %(*objectname) %(refname:short)")) {
       // У простой метки %(*objectname) пустое: "<правка>  <имя>".
       const [object, peeled, name] = line.split(" ");
       if (!SEMVER_TAG.test(name)) continue;
@@ -114,8 +131,6 @@ async function countBetween(git, target) {
   try { return Number(await git(["rev-list", "--first-parent", "--count", `HEAD..${target}`])) || 0; } catch { return 0; }
 }
 
-/** Есть ли a в истории b (a — предок b или она сама). */
-const isAncestor = (git, a, b) => git(["merge-base", "--is-ancestor", a, b]).then(() => true, () => false);
 
 /**
  * Есть ли новая версия. fetch — false в тестах и при частом опросе. Обновления — правки ветки
@@ -145,8 +160,7 @@ export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root),
   let patchTarget = kind === "patch" ? target : null;
   if (kind === "release") {
     // Последняя правка своего старшего номера — та, что перед первой меткой нового.
-    const tags = (await git(["tag", "--list", "v*", "--merged", target, "--no-merged", "HEAD"]).catch(() => "")).split(/\r?\n/)
-      .filter((t) => SEMVER_TAG.test(t) && !isSmallStep(t, current)).sort(compareVersions);
+    const tags = (await tagsBetween(git, target)).filter((t) => !isSmallStep(t, current)).sort(compareVersions);
     const before = tags[0] ? await commitOf(`${tags[0]}^`) : null;
     const version = before ? await versionOfRef(git, before) : null;
     if (version && isSmallStep(version, current) && !(await isAncestor(git, before, "HEAD")) && await isAncestor(git, "HEAD", before)) patchTarget = before;

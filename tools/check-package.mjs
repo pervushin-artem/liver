@@ -160,7 +160,17 @@ const { compareVersions, currentVersion } = await load("console-core/update.mjs"
 tags.sort((a, b) => compareVersions(b, a));
 const builtVersion = currentVersion(app);
 const previous = tags.find((t) => git("rev-parse", `${t}^{commit}`) !== orig && compareVersions(t, builtVersion) < 0);
+// Прошлая метка со старым кодом видит только метки: сборка без своей метки (package-check, main
+// между выпусками) — метка на собранной правке, только в этой копии и на время проверки.
+let localTag = null;
 if (previous) {
+  let oldCode = false;
+  try { git("cat-file", "-e", `${previous}:console-core/code-version.mjs`); } catch { oldCode = true; }
+  if (oldCode && !tags.some((t) => compareVersions(t, previous) > 0)) {
+    localTag = `v${builtVersion}`;
+    git("tag", localTag, orig);
+    tags.unshift(localTag);
+  }
   git("checkout", "-q", "-B", "main", previous);
   try {
     // Обновляет код прошлой версии — как у человека: кнопка поставленной панели зовёт её
@@ -189,7 +199,10 @@ if (previous) {
     assert.equal(currentVersion(app), applied.latest, `обновилось не до ${applied.latest}`);
     assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "обновление оставило изменённые файлы");
     console.log(`update: ${previous} → ${applied.latest}`);
-  } finally { git("checkout", "-q", "-B", "main", orig); }
+  } finally {
+    git("checkout", "-q", "-B", "main", orig);
+    if (localTag) git("tag", "-d", localTag);
+  }
 }
 console.log(`ok: ${base}`);
 process.exit(0);

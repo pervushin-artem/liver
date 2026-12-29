@@ -66,7 +66,10 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     const stuck = failure && value?.patchTarget && compareVersions(value.current, failure.version) < 0
       ? { version: failure.version, error: messageOf(failure.key ? failure : { message: failure.error }, panelTranslator(env)) }
       : null;
-    return { ...value, installPending: autoUpdater.installPending(), auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
+    // Установка не закончена: причина, если не встало не из-за сети (иначе полоса про интернет).
+    const pending = autoUpdater.installPending();
+    const installPending = pending ? { error: pending.error ? messageOf(pending.key ? pending : { message: pending.error }, panelTranslator(env)) : "" } : null;
+    return { ...value, installPending, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 
   const routes = [

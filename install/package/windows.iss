@@ -57,8 +57,8 @@ en.NeedInternet=Installing Liver needs the internet — connect and run the inst
 ru.NeedInternet=Для установки нужен интернет — подключитесь и запустите установку снова.
 en.Updating=Downloading the latest fixes…
 ru.Updating=Скачиваю последние исправления…
-en.FinishLater=Liver is installed, but the latest fixes could not be downloaded. Connect to the internet and Liver will install them itself when it starts.
-ru.FinishLater=Liver установлен, но последние исправления скачать не удалось. Подключитесь к интернету — Liver поставит их сам при запуске.
+en.FinishLater=Liver is installed, but the latest fixes did not install. Liver will install them itself when it starts.%n%n%1
+ru.FinishLater=Liver установлен, но последние исправления не встали. Liver поставит их сам при запуске.%n%n%1
 en.Stopping=Liver could not be stopped, so nothing was removed. Open Liver, stop all agents and try again.%n%n%1
 ru.Stopping=Liver не удалось остановить, поэтому ничего не удалено. Откройте Liver, остановите всех агентов и повторите.%n%n%1
 en.DataKept=Your agents, chats and settings are kept in %1. Delete this folder yourself if you no longer need them.
@@ -157,8 +157,9 @@ begin
   { До последней правки main (install\finish-install.mjs). Не вышло — копия рабочая и помечена
     незаконченной: панель доделает при запуске. }
   WizardForm.StatusLabel.Caption := CustomMessage('Updating');
-  if not RunNode(ExpandConstant('{app}\app'), 'finish-install.mjs', ExpandConstant('{tmp}\liver-update.log')) then
-    SuppressibleMsgBox(CustomMessage('FinishLater'), mbInformation, MB_OK, IDOK);
+  Log := ExpandConstant('{tmp}\liver-update.log');
+  if not RunNode(ExpandConstant('{app}\app'), 'finish-install.mjs', Log) then
+    SuppressibleMsgBox(FmtMessage(CustomMessage('FinishLater'), [LastLines(Log)]), mbInformation, MB_OK, IDOK);
 end;
 
 function GetCustomSetupExitCode: Integer;

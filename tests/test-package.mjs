@@ -161,6 +161,8 @@ test("Linux из git: ограничение AppArmor — команды про�
 });
 
 // Владелец, 29.12.2026: установка требует интернета и доводит программу до последней правки main.
+// Здесь — порядок шагов чтением; что сценарии собираются и работают, проверяет сборка выпуска
+// (ISCC, настоящая установка на чистых машинах, tools/check-package.mjs).
 test("установка: без сети не начинается, в конце — до последней правки; не вышло — панель доделает", () => {
   const iss = read("install/package/windows.iss");
   const prepare = iss.slice(iss.indexOf("function PrepareToInstall"), iss.indexOf("procedure CurStepChanged"));

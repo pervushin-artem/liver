@@ -97,20 +97,43 @@ test("установка не закончена: панель доделыва�
   const timers = { set: (fn, ms) => { delays.push(ms); return 1; }, clear: () => {} };
   let online = false;
   const installed = [];
-  const auto = createAutoUpdater({ env, timers, check: async () => (online ? info({ kind: "release", patchTarget: null }) : { failed: true }), install: async (t) => { installed.push(t); } });
+  const auto = createAutoUpdater({ env, timers, check: async () => (online ? info() : { failed: true }), install: async (t) => { installed.push(t); } });
   assert.equal(auto.enabled(), false);
   auto.start();
   assert.deepEqual(delays, [5_000], "сразу после запуска, а не через минуту");
   assert.deepEqual(await auto.run(), { skipped: "offline" });
-  assert.equal(auto.installPending(), true, "нет сети — пометка остаётся, панель показывает полосу");
+  assert.equal(auto.installPending().pending, true, "нет сети — пометка остаётся, панель показывает полосу");
+  assert.equal(auto.installPending().error, undefined, "причина — сеть: полоса про интернет");
   online = true;
-  assert.deepEqual(await auto.run(), { installed: SHA }, "до вершины main, даже если это новая версия");
+  assert.deepEqual(await auto.run(), { installed: SHA });
   assert.deepEqual([installed, installPending(env)], [[SHA], false]);
   // Уже последняя — пометка просто снимается.
   markInstallPending(env);
   const latest = createAutoUpdater({ env, check: async () => ({ current: "1.3054.0", available: false }), install: async () => assert.fail("нечего ставить") });
   assert.deepEqual(await latest.run(), { finished: "1.3054.0" });
   assert.equal(installPending(env), false);
+  // Есть только новая версия (2.0000) — сама не ставится и при незаконченной установке.
+  markInstallPending(env);
+  const major = createAutoUpdater({ env, check: async () => info({ kind: "release", patchTarget: null }), install: async () => assert.fail("новая версия — только кнопкой") });
+  assert.deepEqual(await major.run(), { finished: "1.3052.0" });
+  assert.equal(installPending(env), false);
+}));
+
+test("установка не доделалась не из-за сети — причина в полосе, пауза сутки, а не попытка каждый час", () => withHome(async (home) => {
+  const { TextError } = await import("../console-core/i18n.mjs");
+  const { markInstallPending, installPending } = await import("../console-core/install-finish.mjs");
+  const env = { AGENT_CONSOLE_HOME: home };
+  markInstallPending(env);
+  let time = Date.parse("2026-12-29T10:00:00Z");
+  let tries = 0;
+  const auto = createAutoUpdater({ env, now: () => time, check: async () => info(), install: async () => { tries++; throw new TextError("update.rolled_back", { tag: "1.3054", current: "1.3052" }); } });
+  assert.equal((await auto.run()).failed, SHA);
+  assert.equal(auto.installPending().key, "update.rolled_back");
+  time += 3600_000;
+  assert.deepEqual(await auto.run(), { skipped: "failed-recently" });
+  time += 24 * 3600_000;
+  await auto.run();
+  assert.deepEqual([tries, installPending(env)], [2, true]);
 }));
 
 test("конец установки: пометка снимается только при успехе; нет сети — «offline»", () => withHome(async (home) => {

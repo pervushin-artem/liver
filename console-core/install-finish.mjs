@@ -24,6 +24,19 @@ const pendingFile = (env) => join(consoleHome(env), "install-update.json");
 /** Установка ещё не дошла до последней правки. */
 export const installPending = (env = process.env) => readJsonOrDefault(pendingFile(env))?.pending === true;
 
+/** Пометка с последней неудачей: {pending, at, failedAt?, error?, key?, params?} или null. */
+export function installPendingState(env = process.env) {
+  const state = readJsonOrDefault(pendingFile(env));
+  return state?.pending === true ? state : null;
+}
+
+/** Доделать не вышло не из-за сети (самопроверка, npm): причина и время — для паузы и полосы. */
+export function recordInstallFailure(env, error, now = new Date()) {
+  const state = installPendingState(env) ?? { pending: true, at: now.toISOString() };
+  const key = typeof error?.key === "string" ? { key: error.key, params: error.params ?? {} } : { key: undefined, params: undefined };
+  writeFileAtomic(pendingFile(env), `${JSON.stringify({ ...state, failedAt: now.toISOString(), error: String(error?.message ?? error), ...key }, null, 2)}\n`);
+}
+
 export function markInstallPending(env = process.env, now = new Date()) {
   writeFileAtomic(pendingFile(env), `${JSON.stringify({ pending: true, at: now.toISOString() }, null, 2)}\n`);
 }
