@@ -358,7 +358,7 @@ const PLATFORM_DECISIONS = new Map(Object.entries({
   "web-panel/public/app-local-models.js": 1,
   "web-panel/public/app-settings.js": 1,
   "web-panel/public/app-wizard.js": 1,
-  "web-panel/public/dash.js": 2,
+  "web-panel/public/dash-agent.js": 2,
   "web-panel/restart-launch.mjs": 1,
   "web-panel/server-lifecycle.mjs": 2,
   "web-panel/server-static.mjs": 2,
@@ -777,7 +777,6 @@ const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
   "claude-router/computer-win.ps1": 882,
   "console-core/service/service.mjs": 931,
-  "web-panel/public/dash.js": 927,
 }));
 
 /** Число строк, как у wc -l и редактора: последний перевод строки новой строки не начинает. */

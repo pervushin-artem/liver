@@ -2,7 +2,7 @@
 // сообщениями, сбои и лимиты — словами, а не сырым экраном консоли. Данные —
 // GET /api/agents/<id>/activity?after=<курсор>&chat=<ключ чата>:
 //   { cursor, reset, entries: [{ id, time, kind, text, chat, turn }], now: { kind, text, since } }
-// Разбор записей — AgentDash.activityRows (dash.js), подписи — activity.kind.<вид>.
+// Разбор записей — AgentDash.activityRows (dash-agent.js), подписи — activity.kind.<вид>.
 // Опирается на код страницы (app-*.js: api, h, t, clock). Опрашивает не сама: когда — решает ящик (и карточка
 // агента, card.js, для «Переписки» — та же лента, только сообщения: kinds ["in", "out"]).
 "use strict";

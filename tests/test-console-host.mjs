@@ -179,6 +179,7 @@ function pageDash() {
   sandbox.globalThis = sandbox;
   sandbox.Intl = Intl;
   runInNewContext(readFileSync(new URL("../web-panel/public/dash.js", import.meta.url), "utf8"), sandbox, { filename: "dash.js" });
+  runInNewContext(readFileSync(new URL("../web-panel/public/dash-agent.js", import.meta.url), "utf8"), sandbox, { filename: "dash-agent.js" });
   return sandbox.AgentDash;
 }
 const cells = (provider, text) => [...text].reduce((sum, ch) => sum + provider.wcwidth(ch.codePointAt(0)), 0);

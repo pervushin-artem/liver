@@ -15,7 +15,7 @@
 // (console-host/measure-widths.mjs → conpty-widths.json): ширина 2 у знаков из таблицы,
 // у остальных 1, склейки нет. Таблицу окну отдаёт держатель вместе со снимком экрана —
 // та, по которой считает он сам (console-host/holder.mjs); то же правило на странице —
-// AgentDash.consoleUnicode (web-panel/public/dash.js), равенство держит тест.
+// AgentDash.consoleUnicode (web-panel/public/dash-agent.js), равенство держит тест.
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

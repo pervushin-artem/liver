@@ -315,6 +315,7 @@ function loadChatView(answers) {
   sandbox.globalThis = sandbox;
   sandbox.window = sandbox;
   runInNewContext(readFileSync(join(root, "web-panel/public/dash.js"), "utf8"), sandbox, { filename: "dash.js" });
+  runInNewContext(readFileSync(join(root, "web-panel/public/dash-agent.js"), "utf8"), sandbox, { filename: "dash-agent.js" });
   runInNewContext(readFileSync(join(root, "web-panel/public/chatview.js"), "utf8"), sandbox, { filename: "chatview.js" });
   return { ChatView: sandbox.ChatView, store };
 }

@@ -8,7 +8,7 @@
 // xterm). Внизу — «Сказать агенту» и замок печати под кодом. Консоли держит не окно:
 // закрытое окно агентов не останавливает.
 // Опирается на код страницы (app-*.js: api, withCode, askCode, h, t, icon, toast, state, fleet, fleetAgent,
-// isAlive, chatTitle, statusBadge, sinceText, clock, i18nReady, LiverSelection), dash.js
+// isAlive, chatTitle, statusBadge, sinceText, clock, i18nReady, LiverSelection), dash-agent.js
 // (AgentDash.drawerConsole, drawerSummary, activityAlert), activity.js и xterm.js.
 // Подписи — только из словаря: ящик рисуется и опрос начинается, когда он загружен.
 // Где ящик есть: на обзоре и странице агента (адрес — routePathOf, app.js); на остальных
