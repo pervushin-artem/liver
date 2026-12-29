@@ -377,7 +377,7 @@ test("сервер: история за входом, ровно по догов
 
 test("история таймеров: сохранение формы без изменений — не «изменён»; разбор строк PowerShell — без культуры", async () => {
   const { readFileSync } = await import("node:fs");
-  const timers = readFileSync(new URL("../console-core/timers.mjs", import.meta.url), "utf8");
+  const timers = readFileSync(new URL("../console-core/timers-ops.mjs", import.meta.url), "utf8");
   assert.match(timers, /const other = editable\(updated\) !== before;/);
   const ps = readFileSync(new URL("../panel/agent-status.ps1", import.meta.url), "utf8");
   assert.match(ps, /\[Globalization\.CultureInfo\]::InvariantCulture\)/, "время в истории и снимке — не в формате культуры");

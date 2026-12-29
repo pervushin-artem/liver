@@ -773,7 +773,6 @@ const OVERSIZE = new Map(Object.entries({
   "console-core/model-install.mjs": 1027,
   "console-core/plugin-reply-patch.mjs": 1514,
   "console-core/service/service.mjs": 980,
-  "console-core/timers.mjs": 1245,
   "panel/agent-config.ps1": 992,
   "panel/launch-all.ps1": 3198,
   "secretary-bridge/bridge.mjs": 1080,
