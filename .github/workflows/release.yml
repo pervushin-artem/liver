@@ -73,6 +73,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: '& "$env:ProgramFiles\Liver\app\runtime\node\node.exe" tools\check-package.mjs installed'
+      # Замер окна (tools/measure-window.mjs): память всех процессов окна, процессор за минуту
+      # покоя и вес установочного файла — строкой в журнал и в итог задания. Числа сборку не
+      # валят; окно, которое не открылось, — валит.
+      - name: Measure window (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '& "$env:ProgramFiles\Liver\app\runtime\node\node.exe" tools\measure-window.mjs --root "$env:ProgramFiles\Liver\app" --label "${{ matrix.os }}" --package package\Liver-Setup-Windows.exe'
       - name: Uninstall (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -86,6 +93,9 @@ jobs:
       - name: Check (macOS)
         if: runner.os == 'macOS'
         run: /Applications/Liver/app/runtime/node/bin/node tools/check-package.mjs installed
+      - name: Measure window (macOS)
+        if: runner.os == 'macOS'
+        run: /Applications/Liver/app/runtime/node/bin/node tools/measure-window.mjs --root /Applications/Liver/app --label "${{ matrix.os }}" --package package/Liver-Mac-*.pkg
       - name: Install (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -95,6 +105,9 @@ jobs:
       - name: Check (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a /opt/Liver/app/runtime/node/bin/node tools/check-package.mjs installed
+      - name: Measure window (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a /opt/Liver/app/runtime/node/bin/node tools/measure-window.mjs --root /opt/Liver/app --label "${{ matrix.os }}" --package package/Liver-Linux*.deb
       - name: Uninstall (Linux)
         if: runner.os == 'Linux'
         run: |

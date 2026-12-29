@@ -1,0 +1,102 @@
+// Замер окна (tools/measure-window.mjs) и снимок процессов с памятью и процессором
+// (console-core/platform/process-usage.mjs): разбор вывода каждой системы, дерево окна, итог по
+// двум снимкам, окружение без живых данных, строка итога. Сам замер — шаг release.yml.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { parseLinuxUsage, parsePsTime, parsePsUsage, parseWindowsUsage, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
+import { SUMMARY_HEADER, idleUsage, measureEnv, parseArgs, sizeOf, summaryLine, summaryRow } from "../tools/measure-window.mjs";
+
+test("снимок Windows: номер, родитель, рабочий набор, процессор (сотни нс → мс); мусор — мимо", () => {
+  assert.deepEqual(parseWindowsUsage("4\t0\t1048576\t25000000\r\n812\t4\t\t\r\nчушь\n\t\t\t\n"), [
+    { pid: 4, ppid: 0, bytes: 1048576, cpuMs: 2500 },
+    { pid: 812, ppid: 4, bytes: null, cpuMs: null },
+  ]);
+});
+
+test("снимок Linux: родитель, utime + stime в тактах, VmRSS; имя со скобками и пробелами", () => {
+  const stat = "1234 (Web Content (x)) S 1200 1234 1234 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 30 0 5000 1000000 2000";
+  assert.deepEqual(parseLinuxUsage(stat, "Name:\tx\nVmRSS:\t  20480 kB\n"), { ppid: 1200, bytes: 20480 * 1024, cpuMs: 3000 });
+  assert.deepEqual(parseLinuxUsage(stat, ""), { ppid: 1200, bytes: null, cpuMs: 3000 }, "без status — память неизвестна");
+  assert.equal(parseLinuxUsage("испорчено", ""), null);
+});
+
+test("снимок macOS: rss в КБ, время ps в любом виде", () => {
+  assert.equal(parsePsTime("0:00.01"), 10);
+  assert.equal(parsePsTime("12:34.56"), 754_560);
+  assert.equal(parsePsTime("1:02:03.50"), 3_723_500);
+  assert.equal(parsePsTime("2-01:00:00"), (2 * 24 + 1) * 3600 * 1000);
+  assert.equal(parsePsTime("-"), null);
+  assert.deepEqual(parsePsUsage("  501   1  10240   0:01.50\n  777 501   2048 0:00.00\nзаголовок\n"), [
+    { pid: 501, ppid: 1, bytes: 10240 * 1024, cpuMs: 1500 },
+    { pid: 777, ppid: 501, bytes: 2048 * 1024, cpuMs: 0 },
+  ]);
+});
+
+test("дерево окна: корень и все потомки, чужие и петли — мимо; корня нет — пусто", () => {
+  const rows = [{ pid: 10, ppid: 1 }, { pid: 11, ppid: 10 }, { pid: 12, ppid: 11 }, { pid: 20, ppid: 1 }, { pid: 30, ppid: 30 }];
+  assert.deepEqual([...treeOf(rows, 10)].sort(), [10, 11, 12]);
+  assert.deepEqual([...treeOf(rows, 99)], []);
+});
+
+test("итог замера: память дерева в конце, процессор — прирост; новый процесс — всё его время", () => {
+  const before = [{ pid: 10, ppid: 1, bytes: 100, cpuMs: 1000 }, { pid: 11, ppid: 10, bytes: 50, cpuMs: 500 }, { pid: 20, ppid: 1, bytes: 9999, cpuMs: 0 }];
+  const after = [{ pid: 10, ppid: 1, bytes: 120, cpuMs: 1300 }, { pid: 11, ppid: 10, bytes: 60, cpuMs: 500 }, { pid: 12, ppid: 10, bytes: 30, cpuMs: 200 },
+    { pid: 13, ppid: 10, bytes: null, cpuMs: null }, { pid: 20, ppid: 1, bytes: 9999, cpuMs: 99_999 }];
+  assert.deepEqual(idleUsage(before, after, 10), { processes: 4, bytes: 210, cpuMs: 500, unknown: 1 });
+});
+
+test("строка итога и строка таблицы", () => {
+  const result = { label: "windows-latest", idleS: 60, usage: { processes: 5, bytes: 300 * 1024 * 1024, cpuMs: 1234, unknown: 0 }, packages: [{ path: join("package", "Liver-Setup-Windows.exe"), bytes: 150 * 1024 * 1024 }] };
+  assert.equal(summaryLine(result), "window windows-latest: memory 300.0 MB in 5 processes, idle CPU 1.23 s over 60 s, Liver-Setup-Windows.exe 150.0 MB");
+  assert.equal(summaryRow(result), "| windows-latest | 300.0 MB (5) | 1.23 s / 60 s | Liver-Setup-Windows.exe 150.0 MB |");
+  assert.equal(SUMMARY_HEADER.split("\n")[0].split("|").length, summaryRow(result).split("|").length, "столбцов столько же, сколько в заголовке");
+  assert.match(summaryLine({ ...result, packages: [], usage: { ...result.usage, unknown: 2 } }), /, 2 processes not readable$/);
+});
+
+test("параметры: папка, срок, пакеты, своя команда окна после «--»; ошибки — словами", () => {
+  const args = parseArgs(["--root", "app", "--idle", "30", "--label", "x", "--package", "a.exe", "--package", "b", "--", "shell.exe", "--flag"]);
+  assert.equal(args.idleS, 30);
+  assert.equal(args.label, "x");
+  assert.equal(args.packages.length, 2);
+  assert.deepEqual(args.command, ["shell.exe", "--flag"], "аргументы окна — как есть");
+  assert.equal(parseArgs([]).command, null, "без команды — Electron из <root>/desktop");
+  assert.equal(parseArgs([]).idleS, 60);
+  assert.throws(() => parseArgs(["--idle", "0"]), /--idle/);
+  assert.throws(() => parseArgs(["--what", "1"]), /unknown option/);
+  assert.throws(() => parseArgs(["--root"]), /no value/);
+  assert.throws(() => parseArgs(["--"]), /without a program/);
+});
+
+test("окружение замера: живое снято, профиль и данные панели — во временной папке", () => {
+  const home = join(tmpdir(), "m");
+  const env = measureEnv(home, { PATH: "/bin", HOME: "/home/real", USERPROFILE: "C:\\real", AGENT_ID: "a", TELEGRAM_BOT_TOKEN: "t", CODEX_HOME: "c", CLAUDE_CONFIG_DIR: "d", AGENT_CONSOLE_HOME: "/live", ELECTRON_RUN_AS_NODE: "1" });
+  assert.equal(env.PATH, "/bin");
+  for (const name of ["AGENT_ID", "TELEGRAM_BOT_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ELECTRON_RUN_AS_NODE"]) assert.equal(env[name], undefined, name);
+  for (const name of ["HOME", "USERPROFILE", "AGENT_CONSOLE_HOME", "LIVER_TEST_REPORT", "APPDATA", "XDG_CONFIG_HOME"]) assert.ok(env[name].startsWith(home), name);
+  assert.equal(env.LIVER_NODE, process.execPath);
+});
+
+test("вес пакета: файл или папка целиком", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-measure-"));
+  try {
+    writeFileSync(join(dir, "a"), Buffer.alloc(100));
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", "b"), Buffer.alloc(50));
+    assert.equal(sizeOf(join(dir, "a")), 100);
+    assert.equal(sizeOf(dir), 150);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("настоящий снимок этой машины: свой процесс — с родителем, памятью и процессором", async () => {
+  const rows = await processUsage();
+  const self = rows.find((r) => r.pid === process.pid);
+  assert.ok(self, "свой процесс в снимке");
+  assert.equal(self.ppid, process.ppid);
+  assert.ok(self.bytes > 1024 * 1024, `память: ${self.bytes}`);
+  assert.ok(self.cpuMs >= 0, `процессор: ${self.cpuMs}`);
+  assert.ok(treeOf(rows, process.pid).has(process.pid));
+});

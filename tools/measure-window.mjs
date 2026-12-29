@@ -1,0 +1,195 @@
+// Замер окна программы Liver (.github/workflows/release.yml, шаг «Measure window»): сколько
+// памяти занимают все процессы окна, сколько процессора они тратят, пока окно открыто и ничего
+// не происходит, и сколько весит установочный файл. Только отчёт: числа сборку не валят, а
+// окно, которое не открылось, — валит (код 1).
+//
+//   node tools/measure-window.mjs [--root <папка app Liver>] [--idle <секунд>] [--label <имя>]
+//        [--package <файл или папка>]… [-- <программа окна> <аргументы>…]
+//
+// Данные — временная папка (профиль, AGENT_CONSOLE_*), не настоящие. Сервер панели — в этом же
+// процессе (web-panel/server.mjs из --root, как в тестах): его процессор и память не в счёт,
+// окно получает ссылку входа от open.mjs, как обычно. Служба «работает» (свежий снимок с номером
+// этого процесса): open.mjs не поднимает настоящую. Окно — по умолчанию Electron из
+// <root>/desktop; новую оболочку передают командой после «--». Ей задаётся то же окружение:
+// LIVER_TEST_REPORT=<файл> — свой профиль, на экран не выходить, строки JSON о загрузках
+// ({"event":"load","url":"http://127.0.0.1:…"} — окно открыло панель; {"event":"error"} — нет).
+// Проверочная копия ведёт себя как открытое окно (desktop/main.mjs): замер — открытого окна.
+// Итог — одна строка в журнал задания и строка таблицы в $GITHUB_STEP_SUMMARY.
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { isMain } from "../console-core/platform/is-main.mjs";
+import { electronBinary } from "../console-core/platform/desktop.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const MB = 1024 * 1024;
+/** Сколько ждать, пока окно откроет панель. */
+const START_TIMEOUT_MS = 120_000;
+/** После загрузки панели — дать окну успокоиться до начала замера. */
+const SETTLE_MS = 10_000;
+
+/** Параметры командной строки → {root, idleS, label, packages, command}. */
+export function parseArgs(argv) {
+  const out = { root: REPO, idleS: 60, label: `${process.platform}-${process.arch}`, packages: [], command: null };
+  const cut = argv.indexOf("--");
+  const own = cut < 0 ? argv : argv.slice(0, cut);
+  if (cut >= 0) out.command = argv.slice(cut + 1);
+  for (let i = 0; i < own.length; i++) {
+    const [name, value] = [own[i], own[i + 1]];
+    if (value === undefined) throw new Error(`${name}: no value`);
+    if (name === "--root") out.root = resolve(value);
+    else if (name === "--idle") out.idleS = Number(value);
+    else if (name === "--label") out.label = value;
+    else if (name === "--package") out.packages.push(resolve(value));
+    else throw new Error(`unknown option ${name}`);
+    i++;
+  }
+  if (!(out.idleS > 0)) throw new Error("--idle: seconds > 0");
+  if (out.command && !out.command.length) throw new Error("-- without a program");
+  return out;
+}
+
+// Переменные, которые ведут в живое этой машины: сессия агента, Telegram, движки, профиль.
+const LIVE = /^(AGENT_|TELEGRAM_|CODEX_|CLAUDE_|OLLAMA_|LMSTUDIO_|ELECTRON_RUN_AS_NODE$|XDG_(CONFIG|DATA|CACHE|STATE)_HOME$|USERPROFILE$|HOME$|HOMEDRIVE$|HOMEPATH$|APPDATA$|LOCALAPPDATA$)/i;
+
+/** Окружение замера: всё живое снято, профиль и данные панели — внутри home. */
+export function measureEnv(home, base = process.env) {
+  const env = Object.fromEntries(Object.entries(base).filter(([name]) => !LIVE.test(name)));
+  return {
+    ...env,
+    USERPROFILE: home, HOME: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
+    XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local", "share"), XDG_CACHE_HOME: join(home, ".cache"),
+    AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"),
+    AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary"),
+    LIVER_TEST_REPORT: join(home, "report.jsonl"), LIVER_NODE: process.execPath,
+  };
+}
+
+/**
+ * Итог по двум снимкам процессов (processUsage): дерево окна root в конце, его память и
+ * процессор за время между снимками (процесс, которого в начале не было, — всё его время).
+ */
+export function idleUsage(before, after, root) {
+  const tree = treeOf(after, root);
+  const start = new Map(before.map((r) => [r.pid, r.cpuMs]));
+  let bytes = 0, cpuMs = 0, unknown = 0;
+  for (const r of after) {
+    if (!tree.has(r.pid)) continue;
+    if (r.bytes === null || r.cpuMs === null) unknown += 1;
+    bytes += r.bytes ?? 0;
+    cpuMs += Math.max(0, (r.cpuMs ?? 0) - (start.get(r.pid) ?? 0));
+  }
+  return { processes: tree.size, bytes, cpuMs, unknown };
+}
+
+/** Размер файла или папки целиком, байты. */
+export function sizeOf(path) {
+  const st = statSync(path);
+  if (!st.isDirectory()) return st.size;
+  return readdirSync(path).reduce((sum, name) => sum + sizeOf(join(path, name)), 0);
+}
+
+const mb = (bytes) => (bytes / MB).toFixed(1);
+
+/** Одна строка итога для журнала задания. */
+export function summaryLine({ label, usage, idleS, packages }) {
+  const parts = [`window ${label}: memory ${mb(usage.bytes)} MB in ${usage.processes} processes`, `idle CPU ${(usage.cpuMs / 1000).toFixed(2)} s over ${idleS} s`];
+  for (const p of packages) parts.push(`${basename(p.path)} ${mb(p.bytes)} MB`);
+  if (usage.unknown) parts.push(`${usage.unknown} processes not readable`);
+  return parts.join(", ");
+}
+
+/** Строка таблицы $GITHUB_STEP_SUMMARY; header — заголовок таблицы (если файл ещё пуст). */
+export function summaryRow({ label, usage, idleS, packages }) {
+  return `| ${label} | ${mb(usage.bytes)} MB (${usage.processes}) | ${(usage.cpuMs / 1000).toFixed(2)} s / ${idleS} s | ${packages.map((p) => `${basename(p.path)} ${mb(p.bytes)} MB`).join(", ") || "—"} |`;
+}
+export const SUMMARY_HEADER = "| Window | Memory (processes) | Idle CPU | Package |\n|---|---|---|---|";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const events = (file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return {}; } }) : []);
+
+async function measure(options) {
+  const home = mkdtempSync(join(tmpdir(), "liver-measure-"));
+  const env = measureEnv(home);
+  // Код сервера панели кое-где берёт process.env сам: и он — на временных данных.
+  for (const name of Object.keys(process.env)) if (LIVE.test(name)) delete process.env[name];
+  Object.assign(process.env, env);
+  const panelHome = env.AGENT_CONSOLE_HOME;
+  mkdirSync(join(panelHome, "runtime"), { recursive: true });
+  for (const dir of [env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(panelHome, "settings.json"), JSON.stringify({ language: "en" }));
+  const service = () => writeFileSync(join(panelHome, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents: [] }));
+  service();
+  const serviceTimer = setInterval(service, 5000);
+  const from = (rel) => import(pathToFileURL(join(options.root, rel)).href);
+  const { panelSettingsPath } = await from("web-panel/settings.mjs");
+  const { startServer } = await from("web-panel/server.mjs");
+  // Аккаунты не подключены, обновлений нет: сервер не спрашивает ни сеть, ни git.
+  const accounts = { status: async () => ({ claude: { installed: false, connected: false, plan: "" }, codex: { installed: false, connected: false, plan: "" } }), loginClaude: async () => ({ opened: false }), loginCodex: async () => ({ authUrl: "" }) };
+  const updater = { check: async () => ({ supported: false, current: null, latest: null, available: false, notes: "", target: null }), apply: async () => { throw new Error("no updates while measuring"); } };
+  // Свободный порт, а не обычный панели: на машине может работать установленная панель.
+  const secret = randomBytes(32).toString("base64url");
+  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts, updater });
+  writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
+  const desktop = join(options.root, "desktop");
+  const [program, ...args] = options.command ?? [electronBinary(desktop), desktop];
+  let stderr = "";
+  let exited = null;
+  const app = spawn(program, args, { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, ...TREE_SPAWN });
+  app.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+  app.on("exit", (code, signal) => { exited = code ?? signal; });
+  app.on("error", (error) => { exited = error.message; });
+  try {
+    const deadline = Date.now() + START_TIMEOUT_MS;
+    for (;;) {
+      const seen = events(env.LIVER_TEST_REPORT);
+      const failed = seen.find((e) => e.event === "error");
+      if (failed) throw new Error(`the window shows an error: ${failed.message}`);
+      if (seen.some((e) => e.event === "load" && String(e.url).startsWith("http://127.0.0.1:"))) break;
+      if (exited !== null) throw new Error(`the window exited (${exited}) before opening the panel`);
+      if (Date.now() > deadline) throw new Error(`the window did not open the panel in ${START_TIMEOUT_MS / 1000} s`);
+      await sleep(500);
+    }
+    await sleep(SETTLE_MS);
+    const before = await processUsage();
+    await sleep(options.idleS * 1000);
+    if (exited !== null) throw new Error(`the window exited (${exited}) while measuring`);
+    const after = await processUsage();
+    const usage = idleUsage(before, after, app.pid);
+    const packages = options.packages.map((path) => ({ path, bytes: sizeOf(path) }));
+    return { label: options.label, usage, idleS: options.idleS, packages };
+  } catch (error) {
+    if (stderr.trim()) error.message += `\n--- window stderr (tail) ---\n${stderr.trim()}`;
+    throw error;
+  } finally {
+    killTree(app);
+    clearInterval(serviceTimer);
+    server.server.closeAllConnections?.();
+    await new Promise((r) => server.server.close(r));
+    await sleep(1000);
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  }
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const result = await measure(parseArgs(process.argv.slice(2)));
+    console.log(summaryLine(result));
+    const summary = process.env.GITHUB_STEP_SUMMARY;
+    if (summary) {
+      const empty = !existsSync(summary) || !readFileSync(summary, "utf8").includes(SUMMARY_HEADER.split("\n")[0]);
+      appendFileSync(summary, `${empty ? `${SUMMARY_HEADER}\n` : ""}${summaryRow(result)}\n`);
+    }
+    process.exit(0);
+  } catch (error) {
+    console.error(`window did not start: ${error.message}`);
+    process.exit(1);
+  }
+}
