@@ -120,7 +120,7 @@ test("компьютер: только агенту, которому пишет
 const source = (...names) => names.map((name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8")).join("\n");
 const CODE = {
   claude: [source("claude-router/chat-mcp.mjs"), computerSource, source("console-core/agent-guide.md"), routerSource, pluginPatchSource].join("\n"),
-  codex: bridgeSource + source("codex-bridge/telegram-file-reply.mjs", "codex-bridge/telegram-chat-tools.mjs", "codex-bridge/chat-history-tool.mjs", "codex-bridge/agent-message-tool.mjs", "codex-bridge/panel-timers-tool.mjs"),
+  codex: bridgeSource + source("codex-bridge/telegram-file-reply.mjs", "codex-bridge/telegram-album-reply.mjs", "codex-bridge/telegram-pending-files.mjs", "codex-bridge/telegram-file-reply-common.mjs", "codex-bridge/telegram-chat-tools.mjs", "codex-bridge/chat-history-tool.mjs", "codex-bridge/agent-message-tool.mjs", "codex-bridge/panel-timers-tool.mjs"),
   // Агент на локальной модели: тот же мост, но урезанный набор (SLIM_PANEL_TOOLS) — для слабой модели.
   local: source("codex-bridge/local-model.mjs"),
 };

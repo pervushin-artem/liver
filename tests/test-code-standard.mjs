@@ -666,7 +666,8 @@ const SILENT_CATCHES = new Map(Object.entries({
   "codex-bridge/turn-finalization.mjs": 1,
   "codex-bridge/turns.mjs": 2,
   "console-core/outbound-file-snapshot.mjs": 1,
-  "codex-bridge/telegram-file-reply.mjs": 4,
+  "codex-bridge/telegram-album-reply.mjs": 2,
+  "codex-bridge/telegram-file-reply.mjs": 2,
   "codex-bridge/telegram-receipt-lock.mjs": 4,
   "codex-bridge/telegram-receipt-store.mjs": 2,
   "codex-bridge/thread-carryover.mjs": 1,
@@ -775,7 +776,6 @@ const MAX_LINES = 800;
 const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
   "claude-router/computer-win.ps1": 882,
-  "codex-bridge/telegram-file-reply.mjs": 848,
   "console-core/service/service.mjs": 931,
   "web-panel/public/dash.js": 927,
 }));

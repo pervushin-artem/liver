@@ -87,14 +87,16 @@ test("роутер, мост Codex и вставка плагина берут �
   for (const [name, src] of [["роутер", router], ["мост Codex", bridge], ["вставка плагина", pluginPatchSource]]) {
     assert.doesNotMatch(src, /const VIDEO_EXTS =/, `${name}: свой список роликов`);
   }
+  // Отправка файлов моста Codex — корень telegram-file-reply.mjs и его модули.
+  const codexFiles = ["telegram-file-reply.mjs", "telegram-file-reply-common.mjs", "telegram-album-reply.mjs", "telegram-pending-files.mjs"].map((name) => read(`codex-bridge/${name}`)).join("\n");
   // Свой список картинок — только у плагина: якорь на его исходный список, вставка пишет список
   // ядра (равенство — tests/test-plugin-album.mjs).
-  for (const [name, src] of [["роутер", router], ["мост Codex", bridge], ["файлы Codex", read("codex-bridge/telegram-file-reply.mjs")]]) {
+  for (const [name, src] of [["роутер", router], ["мост Codex", bridge], ["файлы Codex", codexFiles]]) {
     assert.doesNotMatch(src, /\[\s*["']\.jpe?g["'],/, `${name}: свой список картинок`);
   }
   assert.match(router, /fileKindOf\(snap\.fileName\)/, "роутер: вид файла — из ядра");
   assert.match(bridge, /fileKindOf\(preparedFile\.fileName\)/, "мост Codex: вид файла — из ядра");
-  assert.match(read("codex-bridge/telegram-file-reply.mjs"), /fileKindOf\(fileName\) === "photo"/, "альбом Codex — те же фото");
+  assert.match(codexFiles, /fileKindOf\(fileName\) === "photo"/, "альбом Codex — те же фото");
   assert.doesNotMatch(bridge, /function splitText\(/, "мост Codex делит текст общим chunkText");
   assert.match(bridge, /chunkText\(String\(text\), 3900, "newline", \{ markdownV2: options\.format === "markdownv2" \}\)/);
 });
