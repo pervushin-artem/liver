@@ -1,4 +1,5 @@
 // Управление компьютером на Linux (X11): xdotool и ImageMagick (computer.mjs — сессия управления).
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 

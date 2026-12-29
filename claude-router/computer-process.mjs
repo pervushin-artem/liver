@@ -1,5 +1,6 @@
 // Управление компьютером: драйвер-процесс (строки JSON на stdin и stdout) и запуск программы
 // (computer.mjs — сессия управления; драйвер Windows — computer-win.ps1).
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 

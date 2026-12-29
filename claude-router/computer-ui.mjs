@@ -1,5 +1,6 @@
 // Управление компьютером: что видит владелец — надписи на языке панели с именем агента и
 // плашка Electron на macOS и Linux (computer-overlay.mjs) (computer.mjs — сессия управления).
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
