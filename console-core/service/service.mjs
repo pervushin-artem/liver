@@ -530,6 +530,11 @@ export function createService({
           return row;
         }
         if (!agent.enabled) return Object.assign(row, { state: "disabled" });
+        // Доступ не одобрен или изоляции нет — видно сразу, и у спящего (как у Windows): лаунчер
+        // такого не поднимет, а «спит» прятало бы причину до первого сообщения. Самопроверка моста
+        // не прошла — подъёмы по кругу ничего не дадут; «запустить» человеком её повторит.
+        if (blocked(agent)) return Object.assign(row, { state: "access-blocked" });
+        if (unisolated(agent) || selfCheckFailed(agent)) return Object.assign(row, { state: "isolation-blocked" });
         if (!tokenReady(agent)) return Object.assign(row, { state: "need-token" });
         if (!isWanted(agent, keys) || agent.unsupported) return Object.assign(row, { state: agent.kind === "secretary" ? "reserve" : "closed" });
         if (busy.has(agent.key)) return Object.assign(row, { state: "starting" });
@@ -544,10 +549,6 @@ export function createService({
           wake(agent, work || "новое сообщение");
           if (!work) notify("ps.notice.sleep.waking", { bot: agent.name });
         }
-        if (blocked(agent)) return Object.assign(row, { state: "access-blocked" });
-        // Самопроверка моста не прошла — подъёмы по кругу ничего не дадут; «запустить» человеком
-        // проверку повторит (start проверяет только план).
-        if (unisolated(agent) || selfCheckFailed(agent)) return Object.assign(row, { state: "isolation-blocked" });
         let state = restarts.get(agent.key);
         if (!state) {
           // Первая встреча с тех пор, как поднялась служба (загрузка машины): поднять сразу.
