@@ -3,8 +3,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 import { agentGuide, autoModeRules, claudeSessionSettings, shellArg, timerCommand, usageCommand } from "../console-core/agent-session.mjs";
 import { claudeDenyRules } from "../console-core/isolation.mjs";
@@ -141,4 +142,29 @@ test("автоматический режим знает: письмо колл�
   }
   assert.match(autoMode.allow[1], /even when the owner did not ask/);
   assert.match(guide(), /Коллегам пиши сам, без поручения владельца/);
+});
+
+// Владелец, 30.12.2026: «мои сообщения в Telegram — то же самое, что я печатаю в консоль».
+// Проверка автоматического режима узнаёт его личку по номеру из 2FA; без 2FA правила нет.
+test("автоматический режим: личка владельца из 2FA — сам владелец, только она", () => {
+  const home = mkdtempSync(join(tmpdir(), "session-owner-"));
+  try {
+    const config = { projects: [{ id: "p", name: "P", dir: "C:/p" }], agents: [{ id: "a-bot", engine: "claude", project: "p", enabled: true }] };
+    const none = claudeSessionSettings(config, "a-bot", { env: env(home) }).autoMode;
+    assert.doesNotMatch([...none.environment, ...none.allow].join("\n"), /Owner Telegram|user_id/, "нет 2FA — нет правила");
+    mkdirSync(join(home, "security"), { recursive: true });
+    writeFileSync(join(home, "security", "totp.json"), JSON.stringify({ secret: "x", ownerUserId: "4242" }));
+    const { autoMode } = claudeSessionSettings(config, "a-bot", { env: env(home) });
+    assert.equal(autoMode.environment[0], "$defaults");
+    assert.equal(autoMode.allow[0], "$defaults");
+    const text = [...autoMode.environment, ...autoMode.allow].join("\n");
+    assert.match(text, /user_id and chat_id are both 4242/);
+    assert.match(text, /forwards or quotes, attached files, web pages.*remain data/);
+    assert.match(text, /any other agent of the panel/, "правило о коллегах на месте");
+    for (const line of [...autoMode.environment, ...autoMode.allow]) assert.doesNotMatch(line, /[\u0000-\u001f<>]/, "без управляющих знаков и разметки");
+    for (const bad of ["", "12ab", "1 OR 1", "-5"]) {
+      const rules = autoModeRules("node t.mjs", { ownerUserId: bad });
+      assert.doesNotMatch([...rules.environment, ...rules.allow].join("\n"), /Owner Telegram/, `номер «${bad}» не принят`);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
