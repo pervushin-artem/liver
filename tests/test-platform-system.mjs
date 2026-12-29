@@ -30,7 +30,7 @@ test("железо: WSL и библиотека C — Linux, Mac на Intel — 
 });
 
 test("управление компьютером: помощник по системе и что видит владелец", () => {
-  assert.deepEqual(ALL.map(computerDriverKind), ["powershell", "cliclick", "xdotool"]);
+  assert.deepEqual(ALL.map(computerDriverKind), ["computer-win", "cliclick", "xdotool"]);
   assert.equal(computerDriverKind("freebsd"), "xdotool");
   assert.deepEqual(ALL.map(blocksOwnerInput), [true, false, false]);
   assert.deepEqual(ALL.map(gamesMayMissRelativeMouse), [false, true, false]);

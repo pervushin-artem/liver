@@ -19,7 +19,7 @@ const NOTICE_TITLE = "Liver";
 export function platformDriver({ platform = process.platform, env = process.env, command, exec = run, overlay } = {}) {
   if (command) return processDriver(command, { env });
   const kind = computerDriverKind(platform);
-  if (kind === "powershell") {
+  if (kind === "computer-win") {
     const ps = windowsProgram("powershell.exe", { platform, env });
     return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: windowsPowerShellEnv({ ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) }), foreground: true });
   }
@@ -43,7 +43,7 @@ export function ownerIdleReader({ platform = process.platform, env = process.env
   // Только число: пустой ответ — «не узнать», а не «владелец только что трогал мышь».
   const number = (text) => { const t = String(text ?? "").trim(); return /^\d+$/.test(t) ? Number(t) : null; };
   const kind = computerDriverKind(platform);
-  if (kind === "powershell") {
+  if (kind === "computer-win") {
     return async () => {
       if (!driver) return null;
       try { const r = await driver.call({ op: "idle" }); return Number.isFinite(r?.idleMs) && r.idleMs >= 0 ? r.idleMs : null; } catch { return null; }

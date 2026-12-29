@@ -20,7 +20,7 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 import { versionAt } from "../console-core/code-version.mjs";
 import { formatVersion, versionFile } from "../console-core/version.mjs";
 import { ffmpegNotice, FFMPEG_FILE, partFiles as partFilesOf, placeFfmpeg as placeFfmpegInto } from "../console-core/runtime-parts.mjs";
-import { ffmpegSubdir, portableGitNeedsPrefix, runtimeInBin } from "../console-core/platform/bundled.mjs";
+import { portableGitNeedsPrefix, runtimeInBin } from "../console-core/platform/bundled.mjs";
 import { consoleHostSupported } from "../console-core/platform/consoles.mjs";
 import { systemTar, tarReadsZip } from "../console-core/platform/programs.mjs";
 
@@ -72,7 +72,7 @@ async function buildRuntime() {
   mkdirSync(RUNTIME, { recursive: true });
   for (const name of ["node", "git", "bun"]) cpSync(await part(name), join(RUNTIME, name), { recursive: true, verbatimSymlinks: true }); // не переименование: на Windows свежие файлы держит антивирус
   const ffmpeg = await part("ffmpeg");
-  if (win) return placeFfmpeg(ffmpeg, join(RUNTIME, ffmpegSubdir()));
+  if (win) return placeFfmpeg(ffmpeg, join(RUNTIME, "ffmpeg"));
   const bin = join(RUNTIME, "bin");
   mkdirSync(bin);
   placeFfmpeg(ffmpeg, bin);

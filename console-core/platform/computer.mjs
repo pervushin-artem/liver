@@ -3,11 +3,11 @@
 // (tests/test-platform-system.mjs).
 
 /**
- * Чем управляется компьютер: "powershell" — помощник computer-win.ps1 (Windows), "cliclick" —
+ * Чем управляется компьютер: "computer-win" — помощник PowerShell computer-win.ps1 (Windows), "cliclick" —
  * macOS, "xdotool" — Linux (X11) и всё остальное.
  */
 export function computerDriverKind(platform = process.platform) {
-  if (platform === "win32") return "powershell";
+  if (platform === "win32") return "computer-win";
   return platform === "darwin" ? "cliclick" : "xdotool";
 }
 
@@ -16,7 +16,7 @@ export function computerDriverKind(platform = process.platform) {
  * Windows (низкоуровневые хуки). На macOS и Linux ввод владельца не закрыт — его ловит сверка.
  */
 export function blocksOwnerInput(platform = process.platform) {
-  return computerDriverKind(platform) === "powershell";
+  return computerDriverKind(platform) === "computer-win";
 }
 
 /** Сдвиг мыши без курсора (computer_move_by) игры могут не видеть: macOS. */
