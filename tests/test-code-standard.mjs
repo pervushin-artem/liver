@@ -776,7 +776,6 @@ test("решения по состоянию — по коду из agent-states
 const MAX_LINES = 800;
 const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
-  "console-core/service/service.mjs": 931,
 }));
 
 /** Число строк, как у wc -l и редактора: последний перевод строки новой строки не начинает. */
