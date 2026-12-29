@@ -134,7 +134,9 @@ function scenario(lang, width) {
       raw("обзор", document.body.innerText);
       // Строка агента: без обрубка id, id — в подсказке; «Модель» — словами.
       if (document.querySelector(".agent-row .nm .id")) fail("в строке агента — обрубок id");
-      if ([...document.querySelectorAll(".agent-row .nm")].some((c) => c.children.length > 1)) fail("рядом с именем агента — лишняя надпись (что не так — кнопкой в «Действиях»)");
+      // Рядом с именем — только память агента (просьба владельца: видна на главной таблице);
+      // всё остальное, что не так, — кнопкой в «Действиях».
+      if ([...document.querySelectorAll(".agent-row .nm")].some((c) => [...c.children].filter((x) => !x.classList.contains("mem")).length > 1)) fail("рядом с именем агента — лишняя надпись (что не так — кнопкой в «Действиях»)");
       const nm = document.querySelector('.agent-row[data-id="planner"] .nm');
       if (!nm.title.includes("planner")) fail("id не в подсказке строки: " + nm.title);
       ${sheet ? "" : `const head = [...document.querySelectorAll(".row.hd > *")].map((x) => x.textContent);

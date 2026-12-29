@@ -77,7 +77,8 @@ test("маркер процесса — по SID из whoami: уровень ц�
   assert.equal(readToken({ run: () => { throw new Error("no whoami"); } }), null, "whoami не запустился — null, а не исключение");
   let seen = null;
   readToken({ run: (program, args) => { seen = [program, args]; return whoami(8192); } });
-  assert.match(seen[0], /System32\\whoami\.exe$/i, "полным путём");
+  // Полный путь System32 известен только на Windows; на macOS и Linux — само имя.
+  if (process.platform === "win32") assert.match(seen[0], /System32\\whoami\.exe$/i, "полным путём");
   assert.deepEqual(seen[1], ["/user", "/groups", "/fo", "csv", "/nh"]);
 });
 
@@ -120,7 +121,7 @@ test("schtasks — полным путём; нет задачи — null; зап
   assert.equal(queryTask("\\Liver\\x", { run: run(1) }), null);
   assert.equal(runTask("\\Liver\\x", { run: run(0) }), true);
   assert.equal(runTask("\\Liver\\x", { run: run(1) }), false);
-  assert.ok(seen.every(([program, , hide]) => /System32\\schtasks\.exe$/i.test(program) && hide === true));
+  assert.ok(seen.every(([program, , hide]) => (process.platform !== "win32" || /System32\\schtasks\.exe$/i.test(program)) && hide === true));
   assert.deepEqual(seen[0][1], ["/query", "/tn", "\\Liver\\x", "/xml"]);
   assert.deepEqual(seen[2][1], ["/run", "/tn", "\\Liver\\x"]);
 });
@@ -137,7 +138,7 @@ test("команда задач: XML внутри самой команды (ф�
   assert.throws(() => tasksScript({ remove: ["\\Other\\x"] }), /task name/, "только папка Liver");
   assert.throws(() => tasksScript({ remove: ["\\Liver\\a' ; calc ; '"] }), /task name/);
   const elevated = elevatedScript(script);
-  assert.match(elevated, /Start-Process -FilePath '[^']+WindowsPowerShell\\v1\.0\\powershell\.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru/);
+  assert.match(elevated, process.platform === "win32" ? /Start-Process -FilePath '[^']+WindowsPowerShell\\v1\.0\\powershell\.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru/ : /Start-Process -FilePath '[^']*powershell\.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru/);
   assert.ok(elevated.includes(`NativeErrorCode -eq ${DECLINED}`) && elevated.includes("$code = 1;"), "«Нет» — 1223, другой сбой запуска — 1");
   const encoded = /'-EncodedCommand','([A-Za-z0-9+/=]+)'/.exec(elevated)[1];
   assert.equal(Buffer.from(encoded, "base64").toString("utf16le"), script, "внутри — та же команда");
