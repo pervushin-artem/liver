@@ -461,10 +461,17 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
   }
 }
 
-/** Библиотеки консолей агентов версии, на которую перешли (console-host/runtime.mjs; только Windows). */
-export async function defaultInstallHost(root, { platform = process.platform, load = (url) => import(url) } = {}) {
+/**
+ * Библиотеки консолей агентов версии, на которую перешли (console-host/runtime.mjs; только
+ * Windows) — отдельным процессом Node: в этом процессе модули ядра остались прежней версии, и
+ * новый runtime.mjs, загруженный сюда, получил бы их вместо своих (новое имя из прежнего модуля —
+ * ошибка загрузки и откат обновления).
+ */
+export async function defaultInstallHost(root, { platform = process.platform } = {}) {
   const hostDir = join(root, "console-host");
   if (platform !== "win32" || !existsSync(join(hostDir, "package-lock.json"))) return { skipped: true };
-  const { installRuntime } = await load(pathToFileURL(join(hostDir, "runtime.mjs")).href);
-  return installRuntime({ hostDir });
+  const url = pathToFileURL(join(hostDir, "runtime.mjs")).href;
+  const code = `const m = await import(${JSON.stringify(url)}); process.stdout.write(JSON.stringify(await m.installRuntime({ hostDir: ${JSON.stringify(hostDir)} })));`;
+  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", code], { cwd: root, windowsHide: true, timeout: 900_000 });
+  return JSON.parse(String(stdout).trim().split(/\r?\n/).pop());
 }

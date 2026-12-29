@@ -653,3 +653,26 @@ test("перезапуск: прежний держатель доживает �
   assert.equal(await previousHolderStays({ pid: 1 }, { waitMs: 100, stepMs: 20, isAlive: () => true, connect }), true, "не ушёл и отвечает — уже работает");
   assert.equal(await previousHolderStays({ pid: 1 }, { waitMs: 100, stepMs: 20, isAlive: () => true, connect: async () => { throw new Error("нет"); } }), false, "pid жив, а канал молчит — не держатель");
 });
+
+// Прежние версии панели грузят console-host/runtime.mjs В СВОЁМ процессе обновления (их
+// defaultInstallHost), где модули ядра уже загружены прежними. Новое имя из такого модуля —
+// ошибка загрузки и откат обновления (выпуск 1.3071 на Windows: agent-status.mjs просил
+// readJsonRequired у прежнего fsutil.mjs). Поэтому то, что runtime.mjs берёт из ядра, — списком
+// имён, которые есть в ядре с 1.3002; расширять — только именами, которые там уже были.
+test("runtime.mjs берёт из ядра только давние имена: его грузит обновление прежних версий", () => {
+  const ROOT = new URL("../", import.meta.url);
+  const ALLOWED = {
+    "console-host/runtime.mjs": { "../console-core/paths.mjs": ["consoleHome"], "../console-core/platform/exec-search.mjs": [], "../console-core/platform/processes.mjs": ["pidAlive"] },
+    "console-core/platform/processes.mjs": { "../winps.mjs": ["windowsPowerShellEnv"], "./exec-search.mjs": ["windowsProgram"] },
+  };
+  const importsOf = (file) => [...readFileSync(new URL(file, ROOT), "utf8").matchAll(/^import\s+(?:\{([^}]*)\}\s+from\s+)?"([^"]+)"/gm)]
+    .filter((m) => !m[2].startsWith("node:"))
+    .map((m) => [m[2], (m[1] ?? "").split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean)]);
+  for (const [file, allowed] of Object.entries(ALLOWED)) {
+    for (const [spec, names] of importsOf(file)) {
+      assert.ok(spec in allowed, `${file}: импорт ${spec} — его прежнее обновление может держать прежним; см. начало console-host/runtime.mjs`);
+      for (const name of names) assert.ok(allowed[spec].includes(name), `${file}: ${name} из ${spec} — нового имени у прежнего модуля нет`);
+    }
+  }
+  assert.deepEqual(importsOf("console-host/runtime.mjs").map(([s]) => s).sort(), Object.keys(ALLOWED["console-host/runtime.mjs"]).sort(), "разбор импортов не сломан");
+});

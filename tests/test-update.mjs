@@ -442,10 +442,12 @@ test("обновление: библиотеки консолей (Windows) но
     assert.deepEqual(await defaultInstallHost(root, { platform: "linux" }), { skipped: true }, "не Windows — нечего");
     assert.deepEqual(await defaultInstallHost(root, { platform: "win32" }), { skipped: true }, "нет package-lock — нечего");
     writeFileSync(join(root, "console-host", "package-lock.json"), "{}");
-    const seen = [];
-    const load = async (url) => { seen.push(url); return { installRuntime: async ({ hostDir }) => ({ hostDir }) }; };
-    assert.deepEqual(await defaultInstallHost(root, { platform: "win32", load }), { hostDir: join(root, "console-host") });
-    assert.match(seen[0], /console-host\/runtime\.mjs$/, "модуль — из новой версии");
+    // runtime.mjs новой версии — своим процессом: модули ядра этого процесса (прежней версии)
+    // ему не достаются (выпуск 1.3071 откатывался на Windows из-за такой смеси).
+    writeFileSync(join(root, "console-host", "runtime.mjs"), "export async function installRuntime({ hostDir }) { return { hostDir, pid: process.pid }; }\n");
+    const result = await defaultInstallHost(root, { platform: "win32" });
+    assert.equal(result.hostDir, join(root, "console-host"), "модуль — из новой версии, каталог передан");
+    assert.notEqual(result.pid, process.pid, "отдельным процессом Node");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

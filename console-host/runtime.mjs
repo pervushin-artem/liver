@@ -11,6 +11,13 @@
 // (node-gyp, нужен компилятор). Готовые сборки есть для Windows и macOS; на Linux консоли
 // держит tmux, и держатель там не нужен. После установки — проверка загрузкой в отдельном
 // процессе: «поставилось» не значит «грузится».
+//
+// Этот файл грузят В ПРОЦЕССЕ ОБНОВЛЕНИЯ прежние версии панели (их update.mjs, defaultInstallHost):
+// модули ядра, которые прежний код уже загрузил (paths, i18n, fsutil, version…), остаются в этом
+// процессе прежними. Поэтому здесь — только имена, которые есть в ядре давно (consoleHome), и
+// модули, которых прежнее обновление не грузит (platform/processes.mjs). Новое имя из уже
+// загруженного модуля уронило бы обновление с 1.3002 на Windows (выпуск 1.3071: agent-status.mjs
+// просил readJsonRequired у прежнего fsutil.mjs). Держит tests/test-console-host.mjs.
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,7 +27,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { runtimeDir as panelRuntimeDir } from "../console-core/agent-status.mjs";
+import { consoleHome } from "../console-core/paths.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { pidAlive } from "../console-core/platform/processes.mjs";
 
@@ -109,7 +116,8 @@ export function pruneRuntimes({ hostDir = HOST_DIR, inUse = new Set(), isAlive =
 
 /** Каталоги библиотек, которыми пользуются живые держатели (поле runtime их файлов). */
 export function runtimesInUse(env = process.env) {
-  const root = join(panelRuntimeDir(env), "consoles");
+  // Каталог runtime панели (agent-status.mjs, runtimeDir) — без agent-status.mjs: см. начало файла.
+  const root = join(consoleHome(env), "runtime", "consoles");
   const names = new Set();
   if (!existsSync(root)) return names;
   for (const dir of readdirSync(root)) {
