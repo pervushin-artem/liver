@@ -139,8 +139,9 @@ function Get-ClaudeAgentInfo([string]$Dir) {
 }
 
 # Статус роутера чатов (claude-router/router.mjs пишет router\status.json при изменении и не
-# реже раза в 10 с). Принимается, только если его записал ЭТОТ процесс и недавно: статус
-# мёртвого или зависшего роутера выдавал бы чаты за живые.
+# реже раза в 10 с). Принимается, только если его записал ЭТОТ процесс и недавно — не старше
+# router.freshSeconds из console-core\supervisor-policy.json, как у службы Linux и macOS: статус
+# мёртвого или зависшего роутера выдавал бы чаты за живые, а роутер без свежего статуса — «запускается».
 function Read-ChatRouterStatus([string]$Dir, [int]$ProcessId, $Engine = $null) {
     $path = Get-EngineRouterStatusPath $Dir $Engine
     if (-not [IO.File]::Exists($path)) { return $null }
@@ -148,7 +149,7 @@ function Read-ChatRouterStatus([string]$Dir, [int]$ProcessId, $Engine = $null) {
     if ([int]$status.pid -ne $ProcessId) { return $null }
     $updated = [datetime]::MinValue
     if (-not [datetime]::TryParse([string]$status.updatedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$updated)) { return $null }
-    if (((Get-Date).ToUniversalTime() - $updated.ToUniversalTime()).TotalSeconds -gt 60) { return $null }
+    if (((Get-Date).ToUniversalTime() - $updated.ToUniversalTime()).TotalSeconds -ge [int](Get-SupervisorPolicy).router.freshSeconds) { return $null }
     return $status
 }
 

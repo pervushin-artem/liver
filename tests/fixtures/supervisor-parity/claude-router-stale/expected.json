@@ -3,11 +3,7 @@
     {
       "key": "claude:rp",
       "state": "starting",
-      "pid": 4201,
-      "drift": {
-        "windows": "working",
-        "why": "расходится, шаг A2: свежесть статуса роутера — одна, router.freshSeconds в supervisor-policy.json (у Windows было 60 с)"
-      }
+      "pid": 4201
     }
   ]
 }
