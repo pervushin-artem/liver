@@ -349,6 +349,12 @@ details summary:hover { color: var(--ink); }
 .eng span { color: var(--muted); }
 .none { color: var(--fainter); }
 .tms { display: flex; gap: 16px; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
+/* Память агента — рядом с именем, коротко («1,2 ГБ»): имя уступает ей место, а не прячет её. */
+.nm .mem { flex: none; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nm .mem:empty { display: none; }
+.nm:has(.mem:not(:empty)) b { max-width: calc(100% - 64px); }
+/* Итог памяти над таблицей — справа в полосе фильтров; в узком окне — своей строкой. */
+.mem-total { margin-left: auto; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .tm { display: inline-flex; gap: 6px; align-items: baseline; color: var(--ink-2); min-width: 0; flex: 0 1 auto; overflow: hidden; }
 .tm .t { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink); flex: none; }
 .tm .n { overflow: hidden; text-overflow: ellipsis; }
@@ -394,6 +400,12 @@ details summary:hover { color: var(--ink); }
 /* --- Страница агента ------------------------------------------------------- */
 .live .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; height: auto; padding: 0; border: 0; }
 .live .actions { margin-top: 12px; }
+/* «Память» агента: процессы по убыванию, имя слева, объём справа. */
+.mem-lead { margin: 0 0 8px; }
+.mem-list { list-style: none; margin: 0 0 10px; padding: 0; max-width: 520px; }
+.mem-list li { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+.mem-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mem-mb { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 /* Под заголовком — проект и подписка; id и папка — под «Подробнее» (details.tech). */
 .lead.agent-lead { margin-bottom: 4px; }
 details.agent-tech { margin: 0 0 14px; }
@@ -1044,6 +1056,7 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
   }
   .row > .nm { grid-column: 1; grid-row: 1; }
   .row > .nm .id { display: none; }
+  .mem-total { margin-left: 0; width: 100%; }
   .row > .st-cell { grid-column: 2; grid-row: 1; }
   .row > .when { display: none; }
   .row > .tm-cell { grid-column: 1 / 3; grid-row: 2; font-size: 12.5px; }

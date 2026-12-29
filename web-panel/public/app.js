@@ -154,6 +154,7 @@ async function render() {
     $view.replaceChildren(...content.flat().filter(Boolean));
     setPageClasses(path);
     if (path === "/") updateDashboard();
+    memoryPoll.wake();
   } catch (error) {
     if (seq !== renderSeq) return;
     // Человеку — что случилось и что делать. Сервер ответил ошибкой (status) — его фраза уже
@@ -246,6 +247,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
     // Новую версию сервер ищет сам не чаще раза в 6 часов; страница спрашивает его раз в час.
     setInterval(() => { if (document.visibilityState === "visible") refreshUpdate(); }, 3600_000);
     setInterval(pollFleet, STATUS_POLL_MS);
+    memoryPoll.wake();
     // Реестр и расход подписки меняются реже — их раз в 30 секунд.
     setInterval(async () => {
       if (stopped || document.visibilityState !== "visible") return;

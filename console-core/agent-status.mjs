@@ -94,6 +94,8 @@ export function readFleetStatus(env = process.env, { now = Date.now(), isAlive =
     label: String(a.label ?? a.state ?? ""),
     since: a.since ?? null, sinceApprox: a.sinceApprox !== false, lastActivity: a.lastActivity ?? null,
     pid: Number.isInteger(a.pid) ? a.pid : null, memoryMb: Number(a.memoryMb) || 0,
+    // Корни дерева процессов агента — память всего дерева (console-core/agent-memory.mjs).
+    rootPids: Array.isArray(a.rootPids) ? a.rootPids.filter((p) => Number.isSafeInteger(p) && p > 0).slice(0, 16) : [],
     chats: Array.isArray(a.chats) ? a.chats.filter((c) => /^(dm|grp)-\d{1,20}$/.test(String(c?.key))).map((c) => ({
       key: c.key, label: String(c.label ?? ""), profile: c.profile === "full" ? "full" : "restricted",
       state: known.has(c.state) ? c.state : "unknown", stateLabel: AGENT_STATES.find((s) => s.code === c.state)?.label ?? String(c.state ?? ""),

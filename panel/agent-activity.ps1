@@ -220,7 +220,10 @@ function Get-FleetMemoryText([int]$TotalMb, [double]$FreeGb, [double]$TotalGb, [
 # launcher-скрипта ИМЕННО этого агента. Дедовский способ «поднимись на уровень
 # вверх» приписал бы агенту общий Windows Terminal — один процесс на весь флот,
 # и его вес размножился бы по всем строкам разом.
-function Get-AgentRootProcessIds($ById, [int[]]$ProcessIds, [string]$LauncherPath) {
+#
+# Над launcher бывает держатель консоли внутри Liver (node console-host\start.mjs): он
+# держит ровно одного агента и тоже входит в его цену — его узнают по пути HolderPath.
+function Get-AgentRootProcessIds($ById, [int[]]$ProcessIds, [string]$LauncherPath, [string]$HolderPath = '') {
     $roots = @()
     foreach ($processId in @($ProcessIds | Where-Object { [int]$_ -gt 0 })) {
         $roots += [int]$processId
@@ -231,6 +234,10 @@ function Get-AgentRootProcessIds($ById, [int[]]$ProcessIds, [string]$LauncherPat
         if (-not $parent -or -not $parent.CommandLine) { continue }
         if ($parent.CommandLine.ToLowerInvariant().Contains($LauncherPath.ToLowerInvariant())) {
             $roots += [int]$parent.ProcessId
+            $holder = $ById[[int]$parent.ParentProcessId]
+            if ($HolderPath -and $holder -and $holder.CommandLine -and $holder.CommandLine.ToLowerInvariant().Contains($HolderPath.ToLowerInvariant())) {
+                $roots += [int]$holder.ProcessId
+            }
         }
     }
     return @($roots)

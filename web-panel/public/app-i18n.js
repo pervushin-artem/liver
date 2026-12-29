@@ -15,6 +15,7 @@ async function loadI18n(lang) {
   const d = await api("GET", lang ? `/api/i18n/${lang}` : "/api/i18n");
   t = globalThis.I18n.create(d.messages, d.lang, d.fallback);
   globalThis.AgentDash.setTranslator(t);
+  globalThis.AgentMemory.setTranslator(t);
   i18n ={ language: d.language, lang: d.lang, languages: d.languages };
   document.documentElement.lang = d.lang;
   translateStatic();

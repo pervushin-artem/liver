@@ -267,7 +267,8 @@
         ? t("card.next_timer_more", { when: relWhen(nextTimer.chip.at), title: nextTimer.chip.title, count: nextTimer.more })
         : t("card.next_timer", { when: relWhen(nextTimer.chip.at), title: nextTimer.chip.title }))
         : nextTimer.kind === "paused" ? t("card.next_timer_paused") : t("card.no_timer")],
-      entry?.memoryMb ? [t("card.fact.memory"), t("card.fact.memory_mb", { mb: entry.memoryMb })] : null,
+      // Память агента со всеми процессами — вживую (applyMemory, app-state.js), без перерисовки карточки.
+      AgentDash.isAwake(entry) || agentMemoryText(row.key) ? [t("card.fact.memory"), h("span", { "data-mem-key": row.key }, agentMemoryText(row.key))] : null,
       pc ? [t("card.fact.computer"), `${t("card.fact.computer_on", { since: clock(pc.since) })}${pc.task ? ` · ${pc.task}` : ""}`] : null,
     ].filter(Boolean);
     // id агента, папка проекта и сырой id модели — под «Подробнее», с копированием (правило владельца:

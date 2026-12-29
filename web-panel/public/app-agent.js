@@ -71,12 +71,48 @@ function agentLiveBlock(key) {
   return h("div", { class: "card live", id: "agent-live", "data-key": key },
     h("h2", {}, t("agent.live.title")),
     h("div", { class: "row" }, statusBadge(entry, { stale: !running }),
-      h("span", { class: "muted" }, [sinceText(entry), entry?.lastActivity ? t("agent.live.last_message", { ago: ago(entry.lastActivity) }) : ""].filter(Boolean).join(" · ")),
-      entry?.memoryMb ? h("span", { class: "muted" }, t("agent.live.memory", { mb: entry.memoryMb })) : null),
+      h("span", { class: "muted" }, [sinceText(entry), entry?.lastActivity ? t("agent.live.last_message", { ago: ago(entry.lastActivity) }) : ""].filter(Boolean).join(" · "))),
     entry && stateOf(entry.state)?.hint ? h("p", { class: "hint" }, stateOf(entry.state).hint) : null,
     running ? h("div", { class: "actions" }, ...cardActions(entry, agent && !agent.enabled),
       AgentDash.wakeOffered(entry, engineCaps(agent?.engine)) ? actionButton("wake", key) : null, log) :
       [h("p", { class: "hint" }, fleet?.supervisor.message ?? ""), h("div", { class: "actions" }, log)]);
+}
+
+/** «Память»: агент со всеми своими процессами, крупные — первыми; номера и команды — под «Подробнее». */
+// Набор процессов тот же — цифры меняются на месте (applyMemory): выделение в командах и
+// прокрутка не сбрасываются; новый или ушедший процесс — блок собирается заново.
+function memoryLead(mine) { return t("mem.lead", { total: memText(mine.mb) ?? "—", count: mine.processes.length, seconds: MEMORY_POLL_MS / 1000 }); }
+function memorySignature(key) {
+  const mine = AgentMemory.agentMemory(memory, key);
+  return !memory ? "loading" : memory.unavailable ? "unavailable" : (mine?.processes ?? []).map((p) => p.pid).sort((a, b) => a - b).join(",");
+}
+function agentMemoryBlock(key) {
+  const mine = AgentMemory.agentMemory(memory, key);
+  const list = mine?.processes ?? [];
+  let body;
+  if (!memory) body = h("p", { class: "hint" }, t("mem.loading"));
+  else if (memory.unavailable) body = h("p", { class: "hint" }, t("mem.unavailable"));
+  else if (!list.length) body = h("p", { class: "hint" }, t("mem.none"));
+  else {
+    // Как считается память и номера с командами — под «Подробнее».
+    const details = techDetails(list.map((p) => [t("mem.process_label", { name: p.name || "—", pid: p.pid }), p.command || String(p.pid)]), undefined, `mem:${key}`);
+    details.insertBefore(h("p", { class: "hint" }, AgentMemory.metricHint(memory)), details.querySelector("dl"));
+    body = [h("p", { class: "mem-lead" }, memoryLead(mine)),
+      h("ul", { class: "mem-list" }, list.map((p) => h("li", {}, h("span", { class: "mem-name" }, p.name || "—"), h("span", { class: "mem-mb", "data-mem-pid": String(p.pid) }, memText(p.mb) ?? "—")))),
+      details];
+  }
+  return h("div", { class: "card", id: "agent-mem", "data-key": key, "data-sig": memorySignature(key) }, h("h2", {}, t("mem.title")), body);
+}
+/** Новый отчёт на странице агента: тот же набор процессов — цифры на месте, иначе блок заново. */
+function refreshMemoryBlock(block) {
+  if (block.dataset.sig !== memorySignature(block.dataset.key)) { replaceLiveBlock(block, agentMemoryBlock(block.dataset.key)); return; }
+  const mine = AgentMemory.agentMemory(memory, block.dataset.key);
+  if (!mine?.processes.length) return;
+  block.querySelector(".mem-lead").textContent = memoryLead(mine);
+  for (const p of mine.processes) {
+    const cell = block.querySelector(`[data-mem-pid="${p.pid}"]`);
+    if (cell) cell.textContent = memText(p.mb) ?? "—";
+  }
 }
 
 // --- Агент ------------------------------------------------------------------
@@ -318,7 +354,7 @@ function agentHead(agent) {
  */
 function agentSectionNav(cards) {
   const labels = {
-    "agent-live": t("agent.nav.live"), "agent-settings": t("agent.nav.main"), "agent-isolation": t("agent.nav.isolation"),
+    "agent-live": t("agent.nav.live"), "agent-mem": t("agent.nav.memory"), "agent-settings": t("agent.nav.main"), "agent-isolation": t("agent.nav.isolation"),
     "agent-chats": t("agent.nav.chats"), "agent-browser": t("agent.nav.browser"), "agent-timers": t("agent.nav.timers"),
     "agent-prompt": t("agent.nav.role"), "agent-token": t("agent.nav.bot"), access: t("agent.nav.access"),
     "agent-engine": t("agent.nav.engine"), "agent-danger": t("agent.nav.danger"),
@@ -458,8 +494,8 @@ async function viewAgent(id) {
   const extras = [...(codex ? [codexIsolationCard(agent)] : []), ...(engineCaps(agent.engine)?.groups ? [chatsCard(agent)] : []), ...(codex ? [] : [browserCard(agent)])];
   // Изоляция, из-за которой агент не стартует, — первое, что нужно человеку: сразу под «Сейчас».
   const top = codex && codexIsolationBlocked(agent)
-    ? [agentLiveBlock(agent.key), extras[0], settings, ...extras.slice(1)]
-    : [agentLiveBlock(agent.key), settings, ...extras];
+    ? [agentLiveBlock(agent.key), agentMemoryBlock(agent.key), extras[0], settings, ...extras.slice(1)]
+    : [agentLiveBlock(agent.key), agentMemoryBlock(agent.key), settings, ...extras];
   // «Кто отвечает»: тот же бот, люди, роль и история чата; разговор начинается заново.
   const cards = [...top, timersCard(agent), agentPromptCard(agent, prompt), agentTokenCard(agent), accessCard(agent), engineSwitchCard(agent), agentDangerCard(agent)];
   return [overviewBackLink(), ...agentHead(agent), agentSectionNav(cards), ...cards];

@@ -2065,7 +2065,7 @@ function Get-AgentStatusRows {
             Project    = $bot.Project
             ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
             ProcessIds = @($info.Sessions | ForEach-Object { [int]$_.Process.ProcessId })
-            ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex (Get-AgentRootProcessIds $memorySnapshot.ById @($info.Sessions | ForEach-Object { [int]$_.Process.ProcessId }) (Get-ClaudeLauncher $bot.Dir)))
+            ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex ($rootIds = Get-AgentRootProcessIds $memorySnapshot.ById @($info.Sessions | ForEach-Object { [int]$_.Process.ProcessId }) (Get-ClaudeLauncher $bot.Dir) $consoleHostStart)); RootIds = @($rootIds)
             ModelId    = $modelId
             ВнеВкладки = ($process -and -not $info.InTab)
             ApiStall   = $apiStall
@@ -2130,7 +2130,7 @@ function Get-AgentStatusRows {
             IsolationProblem = [string]$bot.IsolationProblem
             ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
             ProcessIds = @($(if ($process) { [int]$process.ProcessId } else { }))
-            ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex (Get-AgentRootProcessIds $memorySnapshot.ById @($(if ($process) { [int]$process.ProcessId } else { })) $bot.Launcher))
+            ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex ($rootIds = Get-AgentRootProcessIds $memorySnapshot.ById @($(if ($process) { [int]$process.ProcessId } else { })) $bot.Launcher $consoleHostStart)); RootIds = @($rootIds)
             ModelId    = ''
             ВнеВкладки = $false
             ApiStall   = $null

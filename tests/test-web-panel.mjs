@@ -865,6 +865,23 @@ function fakeSnapshot(env, agents) {
   }));
 }
 
+test("память агентов (GET /api/memory): за входом, по корням из статуса флота, без секретов командной строки", async () => {
+  const MB = 1024 * 1024;
+  const snapshots = { close() {}, take: async () => ({ metric: "private", costMs: 1,
+    rows: [{ pid: 9, ppid: 1, created: null, name: "claude.exe" }, { pid: 10, ppid: 9, created: null, name: "bun.exe" }, { pid: 11, ppid: 1, created: null, name: "other.exe" }],
+    measure: (pids) => new Map(pids.map((p) => [p, { bytes: p * 100 * MB, command: `x --token ${TOKEN}` }])) }) };
+  await withPanelOptions({ memory: { snapshots } }, async ({ port, env }) => {
+    assert.equal((await call(port, "GET", "/api/memory")).status, 401);
+    const s = await login(port);
+    fakeSnapshot(env, [{ key: "claude:a", kind: "claude", name: "a", state: "working", label: "работает", pid: 9, rootPids: [9, "x", -1] }]);
+    const report = (await s.get("/api/memory")).json;
+    assert.deepEqual(report.agents.map((a) => [a.key, a.mb, a.processes.map((p) => p.name)]), [["claude:a", 1900, ["bun.exe", "claude.exe"]]]);
+    assert.equal(report.totalMb, 1900);
+    assert.ok(report.machine.totalMb > 0);
+    assert.ok(!JSON.stringify(report).includes(TOKEN), "токен в командной строке скрыт");
+  });
+});
+
 test("статус флота: за входом и CSRF, без путей и содержимого журналов", async () => {
   await withPanelOptions({}, async ({ port, env }) => {
     assert.equal((await call(port, "GET", "/api/status")).status, 401);
@@ -886,7 +903,7 @@ test("статус флота: за входом и CSRF, без путей и �
     assert.equal(live.summary.working, 1);
     assert.ok(!JSON.stringify(live).includes("C:/secret"), "посторонние поля снимка наружу не идут");
     assert.deepEqual(Object.keys(live.agents[0]).sort(),
-      ["chats", "disabled", "key", "kind", "label", "lastActivity", "limit", "memoryMb", "model", "name", "outsideTab", "pid", "project", "role", "since", "sinceApprox", "state"]);
+      ["chats", "disabled", "key", "kind", "label", "lastActivity", "limit", "memoryMb", "model", "name", "outsideTab", "pid", "project", "role", "rootPids", "since", "sinceApprox", "state"]);
     // Чаты агента в режиме «сессия на чат» (docs/ЧАТЫ.md): поля строки чата — равенством,
     // ключ чата — только своего вида, посторонние поля снимка (пути, pid сессии) наружу не идут.
     fakeSnapshot(env, [{ key: "claude:a", kind: "claude", name: "a", state: "working", label: "работает", chats: [

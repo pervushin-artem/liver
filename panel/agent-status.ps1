@@ -125,6 +125,9 @@ function ConvertTo-AgentStatusSnapshot([object[]]$Rows, $Tracker, $Context) {
             lastActivity = ConvertTo-IsoTime $row.LastActivity
             pid          = $(if ([int]$row.ProcessId -gt 0) { [int]$row.ProcessId } else { $null })
             memoryMb     = $(if ($row.ПамятьМб) { [int]$row.ПамятьМб } else { 0 })
+            # Корни дерева процессов агента (лаунчер, держатель консоли, сессии): по ним веб
+            # считает память всего дерева вживую (console-core/agent-memory.mjs).
+            rootPids     = @($row.RootIds | Where-Object { [int]$_ -gt 0 } | ForEach-Object { [int]$_ })
             disabled     = [bool]$row.Disabled
             outsideTab   = [bool]$row.ВнеВкладки
             # Режим «сессия на чат»: строки чатов, как их видит роутер (docs/ЧАТЫ.md).

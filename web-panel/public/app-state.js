@@ -334,6 +334,38 @@ async function connectAccount(kind, redraw) {
   }, 5000);
 }
 
+// --- Память агентов вживую (GET /api/memory; подписи и опрос — memory.js) --------------
+// Снимок процессов на сервере — один на все вкладки; страница спрашивает раз в 5 с, только
+// открытая и видимая, и следующий запрос — после ответа предыдущего.
+let memory = null;
+const MEMORY_POLL_MS = 5000;
+// Спрашивает только страница, где память видна (обзор, страница агента, карточка); переход на
+// такую страницу — сразу запрос (render, app.js).
+const showsMemory = () => Boolean(document.querySelector("[data-mem-key], #dash-mem, #agent-mem"));
+const memoryPoll = AgentMemory.createMemoryPoll({
+  load: () => api("GET", "/api/memory"), everyMs: MEMORY_POLL_MS, visible: () => !stopped && document.visibilityState === "visible" && showsMemory(),
+  onData: (report) => { memory = report; applyMemory(); },
+});
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") memoryPoll.wake(); });
+function memText(mb) { return AgentMemory.memoryText(mb, uiLocale()); }
+/** Память агента со всеми его процессами словами; не знаем — "". */
+function agentMemoryText(key) { return memText(AgentMemory.agentMemory(memory, key)?.mb) ?? ""; }
+/** Итог над таблицей обзора: все агенты, свободная память машины, общие службы. */
+function fillMemoryTotal(el) {
+  if (!el) return;
+  const text = AgentMemory.totalLine(memory, uiLocale()) ?? "";
+  el.textContent = text;
+  el.title = [t("mem.total_title", { seconds: MEMORY_POLL_MS / 1000 }), AgentMemory.metricHint(memory)].filter(Boolean).join("\n");
+  el.hidden = !text;
+}
+/** Новый отчёт — подписи на месте: таблица, карточка и фокус не перерисовываются. */
+function applyMemory() {
+  for (const el of document.querySelectorAll("[data-mem-key]")) el.textContent = agentMemoryText(el.dataset.memKey);
+  fillMemoryTotal(document.getElementById("dash-mem"));
+  const block = document.getElementById("agent-mem");
+  if (block?.dataset.key) refreshMemoryBlock(block);
+}
+
 // Опрос статуса: снимок супервизора — маленький файл, чтение дешёвое. Пока
 // вкладка скрыта, страница не спрашивает ничего: панель живёт на машине, где
 // работают агенты, и лишний процессор ей ни к чему.

@@ -877,7 +877,7 @@ export function createService({
         state, label: (AGENT_STATES.some((s) => s.code === state) ? t(`state.${state}.label`) : state)
           // Сколько раз будили за эту полосу сбоя — как «СБОЙ API 2/3» у панели Windows.
           + (state === "api-stall" && wake?.attempt ? ` ${wake.attempt}/${wake.max}` : ""),
-        since: new Date(entry.at).toISOString(), sinceApprox: entry.approx, lastActivity, pid: pid || null, memoryMb: (used.get(pid) ?? 0) + (consolePid ? used.get(consolePid) ?? 0 : 0),
+        since: new Date(entry.at).toISOString(), sinceApprox: entry.approx, lastActivity, pid: pid || null, memoryMb: (used.get(pid) ?? 0) + (consolePid ? used.get(consolePid) ?? 0 : 0), rootPids: [pid, consolePid].filter(Boolean),
         disabled: !agent.enabled, outsideTab: false, chats,
         // Лимит подписки: срок и чей (console-core/usage-limit.mjs) — для «Требуют внимания».
         limit: state === "limit" && limit ? { until: limit.until ?? null, engine: limit.engine } : null,

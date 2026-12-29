@@ -348,7 +348,11 @@ test("память агента общего режима — вместе с д
   await t.command(service, "start", "claude:sh");
   t.time += 10_000;
   await Promise.all(service.tick());
-  assert.equal(readFleetStatus(t.env, { now: t.time, isAlive: () => true }).agents[0].memoryMb, 650);
+  const [row] = readFleetStatus(t.env, { now: t.time, isAlive: () => true }).agents;
+  assert.equal(row.memoryMb, 650);
+  // Корни дерева для живой памяти веба (console-core/agent-memory.mjs): лаунчер и консоль tmux.
+  assert.equal(row.rootPids.length, 2);
+  assert.ok(row.rootPids.includes(900) && row.rootPids.includes(row.pid), JSON.stringify(row.rootPids));
 }));
 
 test("копия, запущенная вручную мимо службы, берётся под присмотр: не «упал», не второй подъём, останавливается", () => withWorld(async (t) => {

@@ -144,7 +144,9 @@ function agentRow(row, item) {
   h("div", { class: "nm", role: "cell", title: `${row.name} — ${row.id}${row.role ? ` · ${row.role}` : ""}${warns.length ? `\n${warns.join("; ")}` : ""}` },
     // Что не так — в подсказке и кнопкой в «Действиях» (fixButton): обрезанное «не подк…» рядом
     // с именем дублировало кнопку и съедало ширину имени (владелец, 28.12).
-    h("b", {}, row.name)),
+    h("b", {}, row.name),
+    // Память агента со всеми его процессами — обновляется на месте (applyMemory, app-state.js).
+    h("span", { class: "mem", "data-mem-key": row.key, title: t("mem.row_title") }, agentMemoryText(row.key))),
   // Состояние и с какого времени оно держится — в одной ячейке («спит с 17:48»);
   // отдельно — когда агенту последний раз писали или он отвечал. Раньше это была
   // одна колонка «С · активность», и владелец не понял ни «с», ни цифры (23.11.2026).
@@ -379,7 +381,7 @@ function viewDashboard() {
   } }, t("dash.collapse_all"));
   return [h("div", { id: "dash", class: "dash" },
     h("div", { id: "dash-notes" }),
-    h("div", { class: "tool", id: "dash-tool" }, h("div", { id: "dash-counts" })),
+    h("div", { class: "tool", id: "dash-tool" }, h("div", { id: "dash-counts" }), h("div", { id: "dash-mem", class: "mem-total", hidden: true })),
     h("div", { id: "dash-attn" }),
     h("div", { class: "tbl", id: "dash-table" },
       h("div", { class: "filt" }, h("label", { class: "search" }, icon("search"), search), projectSel, h("div", { class: "grow" }), collapseAll),
@@ -422,6 +424,7 @@ function updateDashboard() {
   const noteList = notes.filter(Boolean);
   if (noteList.length !== notesEl.children.length || noteList.some((n, i) => notesEl.children[i] !== n)) notesEl.replaceChildren(...noteList);
   document.getElementById("dash-counts").replaceChildren(countsBar(rows, attentionKeys), awakeToggle(rows));
+  fillMemoryTotal(document.getElementById("dash-mem"));
   document.getElementById("dash-attn").replaceChildren(...[attentionStrip(items, rows)].filter(Boolean));
 
   const groups = dashGroups(rows);

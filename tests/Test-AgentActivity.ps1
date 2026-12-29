@@ -271,7 +271,10 @@ foreach ($p in @(
     @{ Id = 11; Parent = 10; Mb = 76;  Cmd = ('powershell.exe -NoProfile -File "{0}"' -f $launcherPath) },
     @{ Id = 12; Parent = 11; Mb = 400; Cmd = 'claude.exe' },
     @{ Id = 20; Parent = 10; Mb = 300; Cmd = 'C:\WindowsTerminal.exe' },
-    @{ Id = 21; Parent = 20; Mb = 400; Cmd = 'claude.exe' }
+    @{ Id = 21; Parent = 20; Mb = 400; Cmd = 'claude.exe' },
+    @{ Id = 30; Parent = 10; Mb = 40;  Cmd = 'node.exe C:\panel\console-host\start.mjs --kind claude --agent bot-two' },
+    @{ Id = 31; Parent = 30; Mb = 76;  Cmd = 'powershell.exe -NoProfile -File "C:\panel\agents\claude\bot-two\launch.ps1"' },
+    @{ Id = 32; Parent = 31; Mb = 400; Cmd = 'claude.exe' }
 )) {
     $withParents[[int]$p.Id] = [pscustomobject]@{
         ProcessId = [int]$p.Id; ParentProcessId = [int]$p.Parent
@@ -286,6 +289,16 @@ Assert-Text 'launcher агента попадает в корни' (($rootsWithL
 # и приписывать его одному агенту нельзя.
 $rootsShared = Get-AgentRootProcessIds $withParents @(21) $launcherPath
 Assert-Text 'общий терминал в корни НЕ попадает' (($rootsShared | Sort-Object) -join ',') '21'
+
+# Держатель консоли внутри Liver держит ровно одного агента — он тоже в корнях, но только
+# над launcher этого агента и только по пути держателя.
+$holderPath = 'C:\panel\console-host\start.mjs'
+Assert-Text 'держатель консоли агента попадает в корни' `
+    ((Get-AgentRootProcessIds $withParents @(32) 'C:\panel\agents\claude\bot-two\launch.ps1' $holderPath | Sort-Object) -join ',') '30,31,32'
+Assert-Text 'без пути держателя — только launcher' `
+    ((Get-AgentRootProcessIds $withParents @(32) 'C:\panel\agents\claude\bot-two\launch.ps1' | Sort-Object) -join ',') '31,32'
+Assert-Text 'общий explorer над launcher держателем не считается' `
+    ((Get-AgentRootProcessIds $withParents @(12) $launcherPath $holderPath | Sort-Object) -join ',') '11,12'
 
 Assert-Text 'без пути launcher берётся только сам процесс' `
     ((Get-AgentRootProcessIds $withParents @(12) '' | Sort-Object) -join ',') '12'
