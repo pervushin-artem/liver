@@ -767,7 +767,7 @@ test("решения по состоянию — по коду из agent-states
 const MAX_LINES = 800;
 const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
-  "claude-router/computer-win.ps1": 963,
+  "claude-router/computer-win.ps1": 882,
   "codex-bridge/telegram-file-reply.mjs": 848,
   "codex-bridge/telegram-receipt-store.mjs": 862,
   "console-core/guard.mjs": 1240,

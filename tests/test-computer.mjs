@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
-import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, PLACE_TOLERANCE_PX, inputBlocked, inputBlockedText, windowLabel, MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
+import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, PLACE_TOLERANCE_PX, focusMoved, focusPlan, inputBlocked, inputBlockedText, raiseFailedText, windowLabel, MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
 import { addAgent, addProject, emptyConfig, saveConfig } from "../console-core/config.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -770,7 +770,7 @@ test("Windows: зажатое отпускается при любом конц�
   assert.match(ps, /const uint MOVE = 0x0001;/);
   assert.match(body("static INPUT Rel("), /dwFlags = MOVE;/);
   assert.doesNotMatch(body("static INPUT Rel("), /0x8000|ABSOLUTE/);
-  assert.match(ps, /'down', 'moveBy', 'keep'\) -contains \$cmd\.op\) \{ Assert-Free \}/, "после Ctrl+Esc не нажать");
+  assert.match(ps, /'down', 'moveBy', 'keep', 'raise'\) -contains \$cmd\.op\) \{ Assert-Free \}/, "после Ctrl+Esc не нажать и не выводить окно вперёд");
   assert.match(ps, /@\('release', 'up', 'unstick', 'idle'\) -notcontains \$cmd\.op/, "отпустить и узнать простой человека можно всегда");
   assert.match(ps, /\$result\.heldKeys = /, "каждый ответ сообщает зажатое");
   for (const op of ["'down'", "'up'", "'unstick'", "'moveBy'"]) assert.ok(ps.includes(`    ${op} {`), op);
@@ -1118,27 +1118,45 @@ test("Windows UIPI: проверка не ответила — ввод идёт
 
 test("Windows: помощник даёт факты UIPI — уровни целостности компилируются и читаются, проверка ничего не нажимает", { skip: process.platform !== "win32" }, () => {
   const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const focus = fileURLToPath(new URL("../claude-router/computer-win-focus.ps1", import.meta.url));
   const probe = [
     "$ErrorActionPreference = 'Stop'",
-    `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
-    "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
-    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
-    "Add-Type -Language CSharp -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition $text.Substring($start, $end - $start)",
-    // Только уровни и флаг: заголовок окна этой машины в вывод теста не идёт.
-    "$f = [LiverDesk]::Foreground(); $lvl = 'none'; if ($f) { $lvl = \"$($f.Level) $($f.Denied)\" }",
-    "Write-Output \"$([LiverDesk]::SelfLevel()) $lvl\"",
+    `. '${focus.replaceAll("'", "''")}'`,
+    // Только уровни и флаги: заголовок окна этой машины в вывод теста не идёт. Ничего не переключает.
+    "$f = [LiverFocus]::Foreground(); $lvl = 'none'; if ($f) { $lvl = \"$($f.Level) $($f.Denied) $($f.Id -match '^\\d+$')\" }",
+    "$none = $null -eq [LiverFocus]::WindowById('0') -and $null -eq [LiverFocus]::WindowById('x')",
+    "Write-Output \"$([LiverFocus]::SelfLevel()) $none $lvl\"",
   ].join("; ");
   const r = spawnSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", probe], { env: windowsPowerShellEnv(process.env), windowsHide: true, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
-  const [self] = r.stdout.trim().split(" ");
+  const [self, none] = r.stdout.trim().split(" ");
   assert.ok(Number(self) >= 0x1000, `свой уровень прочитан: ${r.stdout}`);
+  assert.equal(none, "True", "неверный номер окна — null, а не чужое окно");
   const ps = readFileSync(script, "utf8");
-  // Команда foreground не включает перехват ввода (не в списке Assert-Free) и не нажимает.
-  assert.doesNotMatch(ps.match(/@\('screenshot'[^)]*\)/)[0], /foreground/);
-  const body = ps.slice(ps.indexOf("    'foreground' {"), ps.indexOf("    'resume'"));
-  assert.doesNotMatch(body, /Send|Put|Place|Keys|Click/);
-  // Ответ foreground — те поля, что читает computer.mjs (inputBlocked, windowLabel).
-  for (const key of ["self =", "fg =", "title =", "app =", "level =", "denied ="]) assert.ok(body.includes(key), key);
+  const fs = readFileSync(focus, "utf8");
+  assert.match(ps, /\. \(Join-Path \$PSScriptRoot 'computer-win-focus\.ps1'\)/, "помощник подключает свой модуль фокуса");
+  // Команды foreground и target не включают перехват ввода (не в списке Assert-Free) и не нажимают; raise — после Ctrl+Esc нельзя.
+  const free = ps.match(/@\('screenshot'[^)]*\)/)[0];
+  assert.doesNotMatch(free, /foreground|target/);
+  assert.match(free, /'raise'/);
+  assert.match(ps, /\{ @\('foreground', 'target', 'raise'\) -contains \$_ \} \{ return Invoke-FocusOp \$cmd \}/);
+  const ops = fs.slice(fs.indexOf("function Invoke-FocusOp"));
+  const line = (op) => ops.slice(ops.indexOf(`    '${op}' {`), ops.indexOf("\n    '", ops.indexOf(`    '${op}' {`) + 5));
+  for (const op of ["foreground", "target"]) assert.doesNotMatch(line(op), /Send|Put|Place|Keys|Click|Raise/, op);
+  assert.match(line("raise"), /\[LiverFocus\]::Raise\(/);
+  // Модуль фокуса ввода не шлёт вовсе: ни SendInput, ни сообщений окнам, ни AttachThreadInput.
+  const code = fs.split("\n").filter((l) => !/^\s*(#|\/\/)/.test(l)).join("\n");
+  assert.doesNotMatch(code, /SendInput|SendMessage|PostMessage|AttachThreadInput|keybd_event|SystemParametersInfo|AllowSetForegroundWindow/);
+  const raise = fs.slice(fs.indexOf("public static bool Raise("), fs.indexOf("\n  }", fs.indexOf("public static bool Raise(")));
+  assert.match(raise, /SetForegroundWindow\(h\)[\s\S]*SwitchToThisWindow\(h, true\)/, "сначала SetForegroundWindow, потом SwitchToThisWindow");
+  // Страховка помощника: окно сменилось между target и raise — выше нашего, закрытое, своё или зависшее не трогать.
+  assert.match(raise, /IsHungAppWindow\(h\)[\s\S]*if \(w\.Own \|\| w\.Denied \|\| w\.Level < 0 \|\| w\.Level > own\) return false;[\s\S]*SetForegroundWindow/);
+  assert.match(raise, /ShowWindowAsync\(h, SW_RESTORE\)/, "свёрнутое — без ожидания зависшей программы");
+  assert.doesNotMatch(code, /[^c]\bShowWindow\(/);
+  // Ответ — те поля, что читает computer.mjs (inputBlocked, focusPlan, windowLabel).
+  const facts = fs.slice(fs.indexOf("function ConvertTo-FocusFacts"), fs.indexOf("function Invoke-FocusOp"));
+  for (const key of ["id =", "title =", "app =", "level =", "denied =", "own ="]) assert.ok(facts.includes(key), key);
+  for (const key of ["self =", "fg =", "target =", "moved ="]) assert.ok(ops.includes(key), key);
   // Курсор ставится только через Put/Place: отказ Windows не остаётся молчаливым, а курсор
   // дальше допуска из команды (tolerance) — NOPLACE до нажатия кнопки.
   assert.equal(ps.match(/SetCursorPos\(/g).length, 2, "объявление и Put");
@@ -1151,3 +1169,292 @@ test("Windows: помощник даёт факты UIPI — уровни цел
   }
   assert.match(ps, /@\('STOPPED', 'NOPLACE'\) -contains \$inner\.Message/);
 });
+
+// Windows (UIPI, 29.12.2026): владелец кликнул в «Диспетчер задач» и ушёл — агент отказывал во
+// всём. Теперь окно администратора лишь в фокусе — агент выводит вперёд окно, куда идёт ввод.
+test("Windows UIPI: focusPlan — вывести вперёд только окно не выше нашего уровня, не помощника и не то, что в фокусе", () => {
+  const MEDIUM = 0x2000, HIGH = 0x3000, LOW = 0x1000;
+  const admin = { id: "100", level: HIGH, denied: false };
+  const word = { id: "200", level: MEDIUM, denied: false, own: false };
+  assert.equal(focusPlan(MEDIUM, null, null), "go", "фокуса нет");
+  assert.equal(focusPlan(MEDIUM, word, null), "go", "обычное окно в фокусе — ввод дойдёт и так");
+  assert.equal(focusPlan(MEDIUM, { level: -1, denied: true }, null), "go", "закрытый процесс (игры) — как раньше");
+  assert.equal(focusPlan(MEDIUM, admin, word), "raise");
+  assert.equal(focusPlan(MEDIUM, admin, { ...word, level: LOW }), "raise", "песочница браузера ниже нас");
+  assert.equal(focusPlan(-1, admin, word), "raise", "свой уровень не узнали — считаем обычным");
+  assert.equal(focusPlan(MEDIUM, admin, null), "refuse", "окно для ввода не известно");
+  assert.equal(focusPlan(MEDIUM, admin, { ...admin }), "refuse", "под точкой то же окно администратора");
+  assert.equal(focusPlan(MEDIUM, admin, { id: "300", level: HIGH, denied: false }), "refuse", "другое окно администратора");
+  assert.equal(focusPlan(MEDIUM, admin, { id: "300", level: -1, denied: true }), "refuse", "уровень не узнать — может быть администратор, не трогать");
+  assert.equal(focusPlan(MEDIUM, admin, { id: "300", level: -1, denied: false }), "refuse");
+  assert.equal(focusPlan(MEDIUM, admin, { ...word, own: true }), "refuse", "окно самого помощника (плашка)");
+  assert.equal(focusPlan(MEDIUM, admin, { ...word, id: "" }), "refuse", "без номера окна");
+  assert.equal(focusPlan(HIGH, { id: "1", level: 0x4000 }, { id: "2", level: HIGH }), "raise", "агент администратором, в фокусе системное окно");
+  // Фокус правда перешёл — только на то самое окно и только если ввод к нему дойдёт.
+  assert.equal(focusMoved(MEDIUM, word, word), true);
+  assert.equal(focusMoved(MEDIUM, { ...word }, { id: 200 }), true, "номер — строкой или числом");
+  assert.equal(focusMoved(MEDIUM, admin, word), false, "фокус остался у окна администратора");
+  assert.equal(focusMoved(MEDIUM, { id: "999", level: MEDIUM }, word), false, "фокус ушёл в другое окно");
+  assert.equal(focusMoved(MEDIUM, { id: "200", level: HIGH }, word), false, "номер совпал, а уровень выше (окно заменили)");
+  assert.equal(focusMoved(MEDIUM, null, word), false);
+  assert.equal(focusMoved(MEDIUM, { id: "555", owner: "200", level: MEDIUM }, word), true, "фокус у диалога этого окна");
+  assert.equal(focusMoved(MEDIUM, { id: "555", owner: "999", level: MEDIUM }, word), false, "диалог чужого окна");
+  assert.equal(focusMoved(MEDIUM, word, null), false);
+  for (const lang of ["ru", "en"]) {
+    const t = translator(lang);
+    const text = raiseFailedText(t, { title: "Диспетчер задач", app: "Taskmgr" }, { title: "Документ", app: "WINWORD" });
+    assert.equal(text, t("computer.input.raise_failed", { window: "«Диспетчер задач» (Taskmgr)", target: "«Документ» (WINWORD)" }), lang);
+    assert.doesNotMatch(raiseFailedText(t, {}, {}), /\{window\}|\{target\}|\?/, `${lang}: без имён — словами`);
+    assert.match(inputBlockedText(t, { title: "x", app: "y", level: 0x3000 }), /computer_screenshot/, `${lang}: подсказка — назвать окно`);
+  }
+});
+
+/** Драйвер Windows в памяти: в фокусе окно администратора, пока raise не переключит. */
+function focusDriver({ target = { id: "200", title: "Документ", app: "WINWORD", level: 0x2000, denied: false, own: false }, moves = true, after = null } = {}) {
+  const admin = { id: "100", title: "Диспетчер задач", app: "Taskmgr", pid: 4242, level: 0x3000, denied: false };
+  const ops = [];
+  let fg = admin;
+  const driver = { reportsForeground: true, async call(op) {
+    ops.push(op);
+    if (op.op === "screens") return { screens: [{ x: 0, y: 0, w: 1000, h: 500, primary: true }], cx: 0, cy: 0 };
+    if (op.op === "screenshot") { writeFileSync(op.path, "png"); return { ow: op.ow, oh: op.oh }; }
+    if (op.op === "windows") return { windows: [{ id: "200", title: "Документ", app: "WINWORD", x: 0, y: 0, w: 800, h: 400 }] };
+    if (op.op === "foreground") return { self: 0x2000, fg };
+    if (op.op === "target") return { self: 0x2000, target: typeof target === "function" ? target(op) : target };
+    if (op.op === "raise") { if (moves) fg = after ?? { ...(typeof target === "function" ? target({ window: op.window }) : target), pid: 7 }; return { moved: moves }; }
+    return {};
+  }, close() {} };
+  return { driver, ops, admin, setFg: (w) => { fg = w; } };
+}
+const focusComputer = (driver, warn = () => {}) => createComputer({ driver, env: { ...process.env, AGENT_CONSOLE_LANG: "en" }, wait: async () => {}, warn });
+
+test("Windows UIPI: окно администратора в фокусе — клик выводит вперёд окно под точкой, проверяет фокус и только потом кликает", async () => {
+  const { driver, ops } = focusDriver();
+  const computer = focusComputer(driver);
+  try {
+    await computer.call("computer_screenshot", {});
+    const r = await computer.call("computer_click", { x: 500, y: 250, screenshot: false });
+    assert.match(r.text, /\(500, 250\)/);
+    const seen = ops.map((o) => o.op).filter((o) => ["foreground", "target", "raise", "click"].includes(o));
+    assert.deepEqual(seen, ["foreground", "target", "raise", "foreground", "click"], "фокус проверен заново до клика");
+    const target = ops.find((o) => o.op === "target");
+    const click = ops.find((o) => o.op === "click");
+    assert.deepEqual([target.x, target.y], [click.x, click.y], "окно — под той же точкой, куда клик");
+    assert.equal(ops.find((o) => o.op === "raise").window, "200");
+    // Окно запомнилось: следующая клавиша, если фокус снова у администратора, выведет его же.
+  } finally { computer.close(); }
+});
+
+test("Windows UIPI: клавиши без окна — честный отказ с подсказкой; названное окно (снимок window) — выводится вперёд", async () => {
+  const t = translator("en");
+  {
+    const { driver, ops, admin } = focusDriver();
+    const computer = focusComputer(driver);
+    try {
+      await computer.call("computer_screenshot", {});
+      await assert.rejects(computer.call("computer_key", { keys: "ctrl+s" }), (e) => e.message === inputBlockedText(t, admin));
+      await assert.rejects(computer.call("computer_type", { text: "hi" }), (e) => e.message === inputBlockedText(t, admin));
+      const sent = ops.map((o) => o.op);
+      for (const op of ["target", "raise", "keys", "type"]) assert.ok(!sent.includes(op), `${op} не отправлен: окна агент не называл`);
+    } finally { computer.close(); }
+  }
+  {
+    const { driver, ops } = focusDriver();
+    const computer = focusComputer(driver);
+    try {
+      await computer.call("computer_windows", {});
+      await computer.call("computer_screenshot", { window: 1 });
+      await computer.call("computer_type", { text: "привет", screenshot: false });
+      const seen = ops.map((o) => o.op).filter((o) => ["foreground", "target", "raise", "type"].includes(o));
+      assert.deepEqual(seen, ["foreground", "target", "raise", "foreground", "type"]);
+      assert.equal(ops.find((o) => o.op === "target").window, "200", "окно — по номеру, свежими фактами");
+    } finally { computer.close(); }
+  }
+});
+
+test("Windows UIPI: последнее окно, куда шёл ввод, выводится вперёд для клавиш, удержания клавиш и серии клавиш", async () => {
+  const { driver, ops, admin, setFg } = focusDriver();
+  const word = { id: "200", title: "Документ", app: "WINWORD", pid: 7, level: 0x2000, denied: false, own: false };
+  const computer = focusComputer(driver);
+  try {
+    await computer.call("computer_screenshot", {});
+    setFg(word);
+    await computer.call("computer_key", { keys: "enter", screenshot: false }); // ввод прошёл в «Документ» — запомнен
+    for (const [tool, args] of [["computer_key", { keys: "ctrl+s" }], ["computer_hold", { keys: "w", duration_ms: 1 }], ["computer_sequence", { actions: [{ action: "key", keys: "w" }] }]]) {
+      setFg(admin);
+      ops.length = 0;
+      await computer.call(tool, { ...args, screenshot: false });
+      assert.deepEqual(ops.filter((o) => o.op === "target").map((o) => o.window), ["200"], tool);
+      assert.equal(ops.filter((o) => o.op === "raise").length, 1, tool);
+    }
+  } finally { computer.close(); }
+});
+
+test("Windows UIPI: окно не вышло вперёд или под точкой само окно администратора — ничего не отправлено, честный отказ", async () => {
+  const t = translator("en");
+  const sentInput = (ops) => ops.map((o) => o.op).filter((o) => ["click", "keys", "type", "move", "down"].includes(o));
+  // Windows не дала переключить (владелец трогал мышь недавно).
+  {
+    const { driver, ops, admin } = focusDriver({ moves: false });
+    const computer = focusComputer(driver);
+    try {
+      await computer.call("computer_screenshot", {});
+      await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), (e) => e.message === raiseFailedText(t, admin, { title: "Документ", app: "WINWORD" }));
+      assert.deepEqual(sentInput(ops), []);
+      assert.equal(ops.filter((o) => o.op === "foreground").length, 1, "raise ответил «нет» — заново не спрашивать");
+    } finally { computer.close(); }
+  }
+  // Помощник ответил «вышло», а в фокусе другое окно — проверка foreground не пропускает.
+  {
+    const { driver, ops, admin } = focusDriver({ after: { id: "999", title: "Другое", app: "x", level: 0x3000 } });
+    const computer = focusComputer(driver);
+    try {
+      await computer.call("computer_screenshot", {});
+      await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), (e) => e.message === raiseFailedText(t, admin, { title: "Документ", app: "WINWORD" }));
+      assert.deepEqual(sentInput(ops), []);
+    } finally { computer.close(); }
+  }
+  // Под точкой — само окно администратора, другое окно администратора, закрытое или окно помощника: не переключать.
+  for (const target of [{ id: "100", level: 0x3000 }, { id: "300", level: 0x3000 }, { id: "300", level: -1, denied: true }, { id: "300", level: 0x2000, own: true }, null]) {
+    const { driver, ops, admin } = focusDriver({ target });
+    const computer = focusComputer(driver);
+    try {
+      await computer.call("computer_screenshot", {});
+      await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), (e) => e.message === inputBlockedText(t, admin), JSON.stringify(target));
+      assert.ok(!ops.some((o) => o.op === "raise"), `${JSON.stringify(target)}: raise не отправлен`);
+      assert.deepEqual(sentInput(ops), []);
+    } finally { computer.close(); }
+  }
+  // Помощник не смог узнать окно или вывести его — в журнал, агенту честный отказ.
+  {
+    const warnings = [];
+    const { driver, admin } = focusDriver();
+    const call = driver.call.bind(driver);
+    driver.call = async (op) => { if (op.op === "target") throw new Error("сбой"); return call(op); };
+    const computer = focusComputer(driver, (w) => warnings.push(w));
+    try {
+      await computer.call("computer_screenshot", {});
+      await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), (e) => e.message === inputBlockedText(t, admin));
+      assert.match(warnings.join("\n"), /окно для ввода не узнать: сбой/);
+    } finally { computer.close(); }
+  }
+  // Владелец забрал управление во время переключения — остановка, а не отказ UIPI.
+  {
+    const { driver } = focusDriver();
+    const call = driver.call.bind(driver);
+    driver.call = async (op) => { if (op.op === "raise") throw Object.assign(new Error("STOPPED"), { stopped: true }); return call(op); };
+    const computer = focusComputer(driver);
+    try {
+      await computer.call("computer_screenshot", {});
+      await assert.rejects(computer.call("computer_click", { x: 10, y: 10 }), (e) => e.stopped === true);
+    } finally { computer.close(); }
+  }
+});
+
+// Настоящее переключение фокуса (computer-win-focus.ps1, LiverFocus.Raise). Показывает окно и
+// забирает фокус — поэтому только с LIVER_REAL_DESKTOP_TESTS=1, при владельце за компьютером, не в CI.
+// С LIVER_REAL_DESKTOP_ELEVATED=1 тест ждёт 15 с, пока владелец кликнет в «Диспетчер задач»
+// (или другое окно «от имени администратора»), и проверяет, что фокус от него уходит.
+const FOCUS_MODULE = fileURLToPath(new URL("../claude-router/computer-win-focus.ps1", import.meta.url));
+// Окно-мишень своего уровня: первый Show съедает скрытие из запуска без окна консоли.
+const FOCUS_FORM_PS = [
+  "$ErrorActionPreference = 'Stop'",
+  "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+  "$form = New-Object System.Windows.Forms.Form",
+  "$form.Text = 'Liver focus test'; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(200, 200); $form.Size = New-Object System.Drawing.Size(420, 300)",
+  "$form.Show(); $form.Hide(); $form.Show()",
+  "[Console]::Out.WriteLine(\"$($form.Handle.ToInt64()) $($form.Left + 210) $($form.Top + 150)\"); [Console]::Out.Flush()",
+  "$deadline = [DateTime]::UtcNow.AddSeconds(90)",
+  "while ([DateTime]::UtcNow -lt $deadline -and $form.Visible) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }",
+  "$form.Close()",
+].join("\n");
+// Другой процесс (как помощник) находит окно под точкой и выводит его вперёд; печатает только номера и уровни.
+const focusRaisePs = (x, y) => [
+  "$ErrorActionPreference = 'Stop'",
+  `. '${FOCUS_MODULE.replaceAll("'", "''")}'`,
+  "$before = [LiverFocus]::Foreground(); $self = [LiverFocus]::SelfLevel()",
+  `$t = [LiverFocus]::WindowAt(${Number(x)}, ${Number(y)})`,
+  "$moved = [LiverFocus]::Raise($t.Id)",
+  "$after = [LiverFocus]::Foreground()",
+  "Write-Output \"$self $($before.Level) $($t.Id) $($t.Level) $moved $($after.Id) $($after.Level)\"",
+].join("\n");
+
+test("Windows: скрипты настоящей проверки фокуса разбираются PowerShell 5.1 (не запуская)", { skip: process.platform !== "win32" }, () => {
+  for (const [name, text] of [["form", FOCUS_FORM_PS], ["raise", focusRaisePs(1, 2)]]) {
+    const probe = `$e = $null; $t = $null; [void][System.Management.Automation.Language.Parser]::ParseInput([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(text, "utf8").toString("base64")}')), [ref]$t, [ref]$e); Write-Output $e.Count`;
+    const r = spawnSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", probe], { env: windowsPowerShellEnv(process.env), windowsHide: true, encoding: "utf8", timeout: 60_000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "0", name);
+  }
+});
+
+test("Windows, настоящий рабочий стол: окно своего уровня выводится вперёд из другого процесса (и из-под окна администратора)", { skip: (process.platform !== "win32" || process.env.LIVER_REAL_DESKTOP_TESTS !== "1") && "только с LIVER_REAL_DESKTOP_TESTS=1 на Windows, при владельце: показывает окно и забирает фокус" }, async () => {
+  const ps = windowsProgram("powershell.exe");
+  const form = spawn(ps, ["-NoProfile", "-NonInteractive", "-Command", FOCUS_FORM_PS], { env: windowsPowerShellEnv(process.env), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    const first = await new Promise((resolve, reject) => {
+      let out = "";
+      form.stdout.on("data", (d) => { out += d; if (out.includes("\n")) resolve(out.trim()); });
+      form.on("exit", (code) => reject(new Error(`окно-мишень вышло: ${code}`)));
+      setTimeout(() => reject(new Error("окно-мишень не ответило")), 60_000).unref();
+    });
+    const [hwnd, cx, cy] = first.split(" ");
+    const elevated = process.env.LIVER_REAL_DESKTOP_ELEVATED === "1";
+    if (elevated) {
+      process.stderr.write("Кликни в «Диспетчер задач» (окно администратора) и не трогай мышь и клавиатуру 15 с.\n");
+      await new Promise((r) => setTimeout(r, 15_000));
+    }
+    const r = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-Command", focusRaisePs(cx, cy)], { env: windowsPowerShellEnv(process.env), windowsHide: true, encoding: "utf8", timeout: 60_000 });
+    assert.equal(r.status, 0, r.stderr);
+    const [self, beforeLevel, targetId, targetLevel, moved, afterId, afterLevel] = r.stdout.trim().split(" ");
+    if (elevated) assert.ok(Number(beforeLevel) > Number(self), `в фокусе было окно выше нашего уровня: ${r.stdout}`);
+    assert.equal(targetId, hwnd, "окно под точкой — мишень");
+    assert.ok(Number(targetLevel) <= Number(self), "мишень не выше нашего уровня");
+    assert.equal(moved, "True", r.stdout);
+    assert.equal(afterId, hwnd, "фокус правда перешёл");
+    assert.ok(Number(afterLevel) <= Number(self));
+  } finally { form.kill(); }
+});
+
+test("Windows UIPI: окно под точкой прошедшего клика запоминается для клавиш; computer_done забывает; кнопка без точки — окно под курсором", async () => {
+  const chrome = { id: "300", title: "Почта", app: "chrome", level: 0x2000, denied: false, own: false };
+  const word = { id: "200", title: "Документ", app: "WINWORD", pid: 7, level: 0x2000, denied: false, own: false };
+  const { driver, ops, admin, setFg } = focusDriver({ target: (op) => (op.window ? { "200": word, "300": chrome }[op.window] ?? null : op.x !== undefined ? chrome : null) });
+  const computer = focusComputer(driver);
+  try {
+    await computer.call("computer_screenshot", {});
+    setFg(word);
+    await computer.call("computer_click", { x: 10, y: 10, screenshot: false }); // клик в «Почту», фокус ещё у «Документа»
+    setFg(admin);
+    ops.length = 0;
+    await computer.call("computer_key", { keys: "ctrl+v", screenshot: false });
+    assert.deepEqual(ops.filter((o) => o.op === "raise").map((o) => o.window), ["300"], "вперёд — окно, куда кликнули, а не бывшее в фокусе");
+    // Кнопка и сдвиг без точки — окно под курсором (место курсора читается только при окне администратора).
+    for (const [tool, args] of [["computer_hold", { button: "left", duration_ms: 1 }], ["computer_move_by", { dx: 3, dy: 0 }], ["computer_sequence", { actions: [{ action: "click" }] }]]) {
+      setFg(admin);
+      ops.length = 0;
+      await computer.call(tool, { ...args, screenshot: false });
+      const target = ops.find((o) => o.op === "target");
+      assert.ok(Number.isFinite(target?.x) && target.window === undefined, `${tool}: окно под курсором`);
+    }
+    setFg(word);
+    ops.length = 0;
+    await computer.call("computer_move_by", { dx: 3, dy: 0, screenshot: false });
+    assert.ok(!ops.some((o) => o.op === "screens" || o.op === "target"), "фокус обычный — сдвиг без лишних вопросов");
+    await computer.call("computer_done", {});
+    setFg(admin);
+    ops.length = 0;
+    await assert.rejects(computer.call("computer_key", { keys: "enter" }), (e) => e.message === inputBlockedText(translator("en"), admin));
+    assert.ok(!ops.some((o) => o.op === "target" || o.op === "raise"), "после computer_done окно забыто");
+  } finally { computer.close(); }
+});
+
+test("macOS и Linux: UIPI нет — названное окно и клавиши не спрашивают ни фокус, ни окно, ни вывод вперёд", () => withFake({}, async ({ computer, ops }) => {
+  await computer.call("computer_windows", {});
+  await computer.call("computer_screenshot", { window: 1 });
+  await computer.call("computer_key", { keys: "enter", screenshot: false });
+  await computer.call("computer_click", { x: 10, y: 10, screenshot: false });
+  await computer.call("computer_move_by", { dx: 3, dy: 0, screenshot: false });
+  const sent = ops().map((o) => o.op);
+  for (const op of ["foreground", "target", "raise"]) assert.ok(!sent.includes(op), op);
+}));

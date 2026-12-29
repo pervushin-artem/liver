@@ -49,7 +49,7 @@ import {
 } from "./computer-input.mjs";
 import { warnDefault } from "./computer-process.mjs";
 import { ownerIdleReader, platformDriver } from "./computer-platform.mjs";
-import { PLACE_TOLERANCE_PX, inputBlocked, inputBlockedText } from "./computer-uipi.mjs";
+import { PLACE_TOLERANCE_PX, focusMoved, focusPlan, inputBlocked, inputBlockedText, raiseFailedText, rememberable } from "./computer-uipi.mjs";
 
 // Тестам и другим модулям — прежние имена отсюда.
 export {
@@ -63,7 +63,7 @@ export { MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, macDriv
 export { ownerGuard } from "./computer-guard.mjs";
 export { agentDisplayName, overlayProcess, uiTexts } from "./computer-ui.mjs";
 export { ownerIdleReader, platformDriver } from "./computer-platform.mjs";
-export { PLACE_TOLERANCE_PX, inputBlocked, inputBlockedText, windowLabel } from "./computer-uipi.mjs";
+export { PLACE_TOLERANCE_PX, focusMoved, focusPlan, inputBlocked, inputBlockedText, raiseFailedText, windowLabel } from "./computer-uipi.mjs";
 
 const SETTLE_MS = 700;
 // Короткое нажатие в серии: игра опрашивает клавиши раз в кадр, нажатие без паузы она пропустит.
@@ -132,6 +132,11 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
   }
 
   let windows = []; // последний список окон: номер → { id, title, app }
+  // Последнее окно агента (номер окна системы): названное снимком window, окно под точкой
+  // прошедшего действия мыши или окно в фокусе, когда прошли клавиши. Его выводят вперёд перед
+  // клавишами, если в фокусе окно администратора (UIPI, Windows). computer_done и остановка
+  // владельцем его забывают.
+  let lastWindow = null;
 
   const monitorOf = (screens, r) => {
     const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
@@ -171,6 +176,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
       if (bounds.w < 4 || bounds.h < 4) throw new Error(`окно «${want.title}» за пределами экрана`);
       const shot = await shoot(bounds, FULL_MAX, mouse);
       last = { index: last?.index ?? Math.max(0, screens.findIndex((s) => s.primary)), bounds, k: shot.ow / bounds.w, window: want.title };
+      lastWindow = want.id;
       return { image: shot.image, text: `Окно ${n}: ${want.app ? `${want.app} — ` : ""}«${want.title}», снимок ${shot.ow}×${shot.oh}; координаты computer_* — по этому снимку. Перекрыто другими окнами — на снимке то, что сверху.` };
     }
     if (region) {
@@ -267,9 +273,40 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
       return null;
     }
   }
-  async function assertInputReaches() {
+  // Окно, куда идёт ввод: под точкой мыши (point — настоящие пиксели) или последнее окно агента.
+  async function inputTarget(point) {
+    const op = point ? { op: "target", x: point.x, y: point.y } : lastWindow ? { op: "target", window: lastWindow } : null;
+    if (!op) return null;
+    try { return (await call(op))?.target ?? null; } catch (error) {
+      if (error.stopped) throw error;
+      warn(`окно для ввода не узнать: ${error.message}`);
+      return null;
+    }
+  }
+  // В фокусе окно администратора, а ввод — в другое окно не выше нашего: сначала вывести его
+  // вперёд (focusPlan) и проверить, что фокус правда перешёл (focusMoved); иначе честный отказ.
+  // С окном администратора ничего не делается: ни ввода, ни переключения на него.
+  // point — точка мыши (настоящие пиксели); atCursor — мышь там, где курсор: его место читается,
+  // только если ввод упёрся в окно администратора (сдвиг мыши в игре не ждёт лишних вопросов).
+  async function assertInputReaches(point = null, { atCursor = false } = {}) {
     const f = await foreground();
-    if (f && inputBlocked(f.self, f.fg)) throw new Error(inputBlockedText(leaseTr(), f.fg));
+    if (!f) return;
+    if (!inputBlocked(f.self, f.fg)) {
+      // Мышь — окно под точкой (клик мог перевести фокус туда), клавиши — окно в фокусе.
+      const used = point ? await inputTarget(point) : f.fg;
+      if (rememberable(f.self, used)) lastWindow = String(used.id);
+      return;
+    }
+    const target = await inputTarget(point ?? (atCursor && driver.reportsForeground ? await cursorNow() : null));
+    if (focusPlan(f.self, f.fg, target) !== "raise") throw new Error(inputBlockedText(leaseTr(), f.fg));
+    let moved = false;
+    try { moved = (await call({ op: "raise", window: String(target.id) }))?.moved === true; } catch (error) {
+      if (error.stopped) throw error;
+      warn(`окно не вывести вперёд: ${error.message}`);
+    }
+    const after = moved ? await foreground() : null;
+    if (!after || !focusMoved(after.self, after.fg, target)) throw new Error(raiseFailedText(leaseTr(), f.fg, target));
+    lastWindow = String(target.id);
   }
   // Курсор не дошёл до точки (Windows отказала или молча не сдвинула): почему — по окну в фокусе.
   async function notReached(args) {
@@ -279,9 +316,10 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
     return new Error(leaseText("computer.input.missed", { x: args.x, y: args.y }));
   }
 
-  // checked — проверка уже была (печать кусками).
-  async function act(op, args, done, { checked = false } = {}) {
-    if (!checked) await assertInputReaches();
+  // checked — проверка уже была (печать кусками); point — куда идёт мышь (настоящие пиксели);
+  // atCursor — мышь там, где курсор (кнопка, сдвиг).
+  async function act(op, args, done, { checked = false, point = null, atCursor = false } = {}) {
+    if (!checked) await assertInputReaches(point, { atCursor });
     try { await call(op); } catch (error) {
       if (error.noPlace) throw await notReached(args);
       throw error;
@@ -356,11 +394,11 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
           const p = toScreen(args.x, args.y);
           const button = ["left", "right", "middle"].includes(args.button) ? args.button : "left";
           const with_ = modsNote(args);
-          return act(await human({ op: "click", ...p, button, count: args.double ? 2 : 1 }, args, p), args, `${args.double ? "Двойной клик" : "Клик"} (${args.x}, ${args.y})${with_}.`);
+          return act(await human({ op: "click", ...p, button, count: args.double ? 2 : 1 }, args, p), args, `${args.double ? "Двойной клик" : "Клик"} (${args.x}, ${args.y})${with_}.`, { point: p });
         }
         case "computer_move": {
           const p = toScreen(args.x, args.y);
-          return act(await human({ op: "move", ...p }, args, p), args, `Мышь в (${args.x}, ${args.y})${modsNote(args)}.`);
+          return act(await human({ op: "move", ...p }, args, p), args, `Мышь в (${args.x}, ${args.y})${modsNote(args)}.`, { point: p });
         }
         case "computer_drag": {
           const from = toScreen(args.x, args.y);
@@ -368,13 +406,13 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
           const op = await human({ op: "drag", x: from.x, y: from.y, toX: to.x, toY: to.y }, args, from);
           // С зажатой кнопкой рука идёт медленнее и аккуратнее.
           op.dragPath = humanPath(from, to, { rand, slow: 1.4 }).points.flat();
-          return act(op, args, `Перетащил (${args.x}, ${args.y}) → (${args.to_x}, ${args.to_y})${modsNote(args)}.`);
+          return act(op, args, `Перетащил (${args.x}, ${args.y}) → (${args.to_x}, ${args.to_y})${modsNote(args)}.`, { point: from });
         }
         case "computer_scroll": {
           const clicks = Math.max(-50, Math.min(50, Math.trunc(num(args.amount, "amount"))));
           if (!clicks) throw new Error("amount: не ноль");
           const p = toScreen(args.x, args.y);
-          return act(await human({ op: "scroll", ...p, clicks }, args, p), args, `Прокрутка ${clicks > 0 ? "вниз" : "вверх"} на ${Math.abs(clicks)}${modsNote(args)}.`);
+          return act(await human({ op: "scroll", ...p, clicks }, args, p), args, `Прокрутка ${clicks > 0 ? "вниз" : "вверх"} на ${Math.abs(clicks)}${modsNote(args)}.`, { point: p });
         }
         case "computer_type": {
           const text = String(args.text ?? "");
@@ -397,7 +435,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
         }
         case "computer_move_by": {
           const { op, ms } = moveByOp(args);
-          return act(op, args, `Мышь сдвинута на (${op.dx}, ${op.dy})${ms ? ` за ${ms} мс` : ""}.${heldNote()}`);
+          return act(op, args, `Мышь сдвинута на (${op.dx}, ${op.dy})${ms ? ` за ${ms} мс` : ""}.${heldNote()}`, { atCursor: true });
         }
         case "computer_hold": {
           const keys = args.keys === undefined || args.keys === null || args.keys === "" ? [] : parseKeys(args.keys);
@@ -407,14 +445,14 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
           const what = heldText(keys, button ? [button] : []);
           const down = { op: "down", ...(keys.length ? { keys } : {}), ...(button ? { button } : {}) };
           if (args.duration_ms === undefined || args.duration_ms === null) {
-            return act(down, args, `Зажал ${what}: держится, пока не отпустишь (computer_release) или не вызовешь computer_done; само отпустится через 30 с без действий или когда владелец заберёт управление.${heldNote().replace(" — отпустить: computer_release.", ".")}`);
+            return act(down, args, `Зажал ${what}: держится, пока не отпустишь (computer_release) или не вызовешь computer_done; само отпустится через 30 с без действий или когда владелец заберёт управление.${heldNote().replace(" — отпустить: computer_release.", ".")}`, { atCursor: Boolean(button) });
           }
           const ms = Math.round(num(args.duration_ms, "duration_ms"));
           if (ms < 1 || ms > MAX_HOLD_MS) throw new Error(`duration_ms: от 1 до ${MAX_HOLD_MS}`);
           // Отпустить только то, что зажал этот вызов: зажатое раньше остаётся.
           const before = currentHeld();
           const up = { op: "up", keys: keys.filter((k) => !before.keys.includes(normKey(k))), ...(button && !before.buttons.includes(button) ? { button } : {}) };
-          await assertInputReaches();
+          await assertInputReaches(null, { atCursor: Boolean(button) });
           await call(down);
           await wait(ms);
           await call(up).catch(releaseAfterFailure);
@@ -432,7 +470,9 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
         case "computer_sequence": {
           const plan = sequencePlan(args.actions);
           // Серия только из отпусканий — как computer_release: пробуется всегда.
-          if (plan.some((step) => step.op && step.op.op !== "up")) await assertInputReaches();
+          // Мышь в серии (кнопка, сдвиг) — окно под курсором, только клавиши — последнее окно агента.
+          const mouse = plan.some((step) => step.op && (step.op.button || step.op.op === "moveBy") && step.op.op !== "up");
+          if (plan.some((step) => step.op && step.op.op !== "up")) await assertInputReaches(null, { atCursor: mouse });
           try {
             for (const step of plan) {
               if (step.wait !== undefined) await wait(step.wait);
@@ -442,6 +482,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
           return finish(args, `Серия из ${args.actions.length} шагов выполнена.${heldNote()}`);
         }
         case "computer_done": {
+          lastWindow = null;
           const had = anyHeld();
           const r = await call({ op: "release" });
           return { text: `Готово: ${had ? "зажатое отпущено, " : ""}мышь и клавиатура снова у владельца.`, stopped: r?.stopped === true };
@@ -481,6 +522,7 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
     }
   };
   const ownerTookOver = async () => {
+    lastWindow = null;
     const first = !stopSeen;
     stopSeen = true;
     if (first) stopAt = Date.now();

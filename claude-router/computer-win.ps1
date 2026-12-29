@@ -406,9 +406,6 @@ public static class LiverOverlay {
 }
 
 public class LiverWindow { public string Id; public string Title; public string App; public int X; public int Y; public int W; public int H; }
-// Окно в фокусе: Level — уровень целостности его процесса (-1 — не узнать), Denied — Windows не
-// дала открыть процесс или его токен (так бывает у процессов с правами выше наших).
-public class LiverForeground { public string Title; public string App; public int Pid; public int Level; public bool Denied; }
 
 public static class LiverDesk {
   delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -476,81 +473,6 @@ public static class LiverDesk {
   }
 
   public static POINT Cursor() { POINT p; GetCursorPos(out p); return p; }
-
-  // Ввод агента (SendInput, SetCursorPos) Windows не пропускает к окну с уровнем целостности
-  // выше нашего (UIPI: «Диспетчер задач», окно «от имени администратора») — и не всегда говорит
-  // об этом ошибкой. Здесь только факты: уровень свой и окна в фокусе; дойдёт ли ввод, решает
-  // computer.mjs. Уровень — последний RID метки токена: 0x2000 обычный, 0x3000 администратор,
-  // 0x4000 система.
-  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
-  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int cls, IntPtr info, int len, out int needed);
-  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
-  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint n);
-  const int ERROR_ACCESS_DENIED = 5;
-  const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, TOKEN_QUERY = 0x0008;
-  const int TOKEN_INTEGRITY_LEVEL = 25;
-
-  static int TokenLevel(IntPtr process, out bool denied) {
-    denied = false;
-    IntPtr token;
-    if (!OpenProcessToken(process, TOKEN_QUERY, out token)) { denied = Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED; return -1; }
-    try {
-      int needed;
-      GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, IntPtr.Zero, 0, out needed);
-      if (needed <= 0) return -1;
-      IntPtr buf = Marshal.AllocHGlobal(needed);
-      try {
-        if (!GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, buf, needed, out needed)) return -1;
-        IntPtr sid = Marshal.ReadIntPtr(buf); // TOKEN_MANDATORY_LABEL.Label.Sid
-        int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
-        if (count < 1) return -1;
-        return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
-      } finally { Marshal.FreeHGlobal(buf); }
-    } finally { CloseHandle(token); }
-  }
-
-  // Свой уровень за жизнь процесса не меняется — читается один раз.
-  static int selfLevel = int.MinValue;
-  public static int SelfLevel() {
-    if (selfLevel == int.MinValue) { bool denied; selfLevel = TokenLevel(GetCurrentProcess(), out denied); }
-    return selfLevel;
-  }
-
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder name, ref int size);
-  static string ImageName(IntPtr process) {
-    var sb = new System.Text.StringBuilder(1024);
-    int size = sb.Capacity;
-    if (!QueryFullProcessImageName(process, 0, sb, ref size)) return "";
-    return System.IO.Path.GetFileNameWithoutExtension(sb.ToString(0, size));
-  }
-
-  // Окно в фокусе или null (фокуса нет: переключение окон, рабочий стол).
-  public static LiverForeground Foreground() {
-    IntPtr h = GetForegroundWindow();
-    if (h == IntPtr.Zero) return null;
-    uint pid; GetWindowThreadProcessId(h, out pid);
-    var sb = new System.Text.StringBuilder(512);
-    GetWindowText(h, sb, sb.Capacity);
-    var f = new LiverForeground { Title = sb.ToString(), App = "", Pid = (int)pid, Level = -1 };
-    if (pid == 0) return f;
-    IntPtr p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-    if (p == IntPtr.Zero) {
-      f.Denied = Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED;
-      // Процесс не открыть — имя по списку процессов (редкий случай, дороже).
-      try { using (var proc = Process.GetProcessById((int)pid)) f.App = proc.ProcessName; } catch { /* процесс уже вышел — без имени */ }
-      return f;
-    }
-    try {
-      // Имя — по уже открытому процессу: без снимка всех процессов на каждый ввод.
-      f.App = ImageName(p);
-      bool denied; f.Level = TokenLevel(p, out denied); f.Denied = denied;
-    } finally { CloseHandle(p); }
-    return f;
-  }
 
   // Сколько миллисекунд без ввода человека (GetLastInputInfo): аренда «владелец» снимается,
   // когда он 5 минут не трогал мышь и клавиатуру (console-core/computer-lease.mjs).
@@ -790,6 +712,8 @@ public static class LiverDesk {
   }
 }
 '@
+# Окно в фокусе, уровни целостности (UIPI) и вывод окна вперёд — команды foreground, target, raise.
+. (Join-Path $PSScriptRoot 'computer-win-focus.ps1')
 
 [LiverDesk]::Init()
 # Надписи владельцу на языке панели (computer.mjs → LIVER_COMPUTER_UI).
@@ -855,7 +779,7 @@ function Invoke-Op($cmd) {
   [LiverDesk]::Tolerance = $(if ($null -ne $cmd.tolerance) { [int]$cmd.tolerance } else { -1 })
   # Отпустить можно всегда, даже на заблокированном экране и после Ctrl+Esc.
   if (@('release', 'up', 'unstick', 'idle') -notcontains $cmd.op -and -not [LiverDesk]::DesktopAvailable()) { throw 'экран заблокирован: разблокируйте компьютер' }
-  if (@('screenshot', 'windows', 'move', 'click', 'drag', 'scroll', 'type', 'keys', 'down', 'moveBy', 'keep') -contains $cmd.op) { Assert-Free }
+  if (@('screenshot', 'windows', 'move', 'click', 'drag', 'scroll', 'type', 'keys', 'down', 'moveBy', 'keep', 'raise') -contains $cmd.op) { Assert-Free }
   switch ($cmd.op) {
     'screens' {
       $c = [LiverDesk]::Cursor()
@@ -871,13 +795,8 @@ function Invoke-Op($cmd) {
       $list = @([LiverDesk]::ListWindows(40) | ForEach-Object { @{ id = $_.Id; title = $_.Title; app = $_.App; x = $_.X; y = $_.Y; w = $_.W; h = $_.H } })
       return @{ windows = $list }
     }
-    # Окно в фокусе и уровни целостности (UIPI) перед вводом: дойдёт ли он, решает computer.mjs. Ничего не нажимает.
-    'foreground' {
-      $f = [LiverDesk]::Foreground()
-      $fg = $null
-      if ($f) { $fg = @{ title = $f.Title; app = $f.App; pid = $f.Pid; level = $f.Level; denied = $f.Denied } }
-      return @{ self = [LiverDesk]::SelfLevel(); fg = $fg }
-    }
+    # Окно в фокусе, окно под точкой или по номеру, вывод вперёд (UIPI, computer-win-focus.ps1).
+    { @('foreground', 'target', 'raise') -contains $_ } { return Invoke-FocusOp $cmd }
     'resume' { [LiverOverlay]::StopRequested = $false; return @{} }
     # Резерв (computer_reserve): плашка и перехват держатся без действий; после Ctrl+Esc — STOPPED (Assert-Free).
     'keep' { return @{} }
