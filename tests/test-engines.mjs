@@ -374,7 +374,7 @@ const JS_ALLOWED = [
   { file: "console-core/activity-feed.mjs", text: 't(engine === "codex" ? "activity.error.codex"', why: "формат разобранной записи (rollout Codex), не агент" },
   { file: "console-core/agent-session.mjs", text: 'agent?.engine !== "claude") throw', why: "настройки сессии claude — только для агента Claude" },
   { file: "console-core/agent-status.mjs", text: 'a.limit?.engine === "codex" || a.kind === "codex"', why: "разбор снимка супервизора: чей лимит в его данных" },
-  { file: "console-core/guard.mjs", text: 'kind === "claude" || kind === "codex-registry"', why: "виды списков 2FA, не движки" },
+  { file: "console-core/guard-kinds.mjs", text: 'kind === "claude" || kind === "codex-registry"', why: "виды списков 2FA, не движки" },
   { file: "console-core/guard.mjs", text: 'if (kind === "claude") {', why: "виды списков 2FA, не движки" },
   { file: "console-core/guard.mjs", text: 'kind === "codex" && registeredCodex', why: "вид «Codex старой схемы» 2FA" },
   { file: "console-core/guard.mjs", text: 'kind !== "claude" && kind !== "codex-registry"', why: "виды списков 2FA, не движки" },

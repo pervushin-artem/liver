@@ -704,7 +704,7 @@ test("следы прежней 2FA: включить заново поверх 
   const ps = readFileSync(join(ROOT, "panel", "agent-config.ps1"), "utf8");
   const listed = /function Test-AgentAccessGuardEnrolled \{[\s\S]*?@\(([^)]*)\)/.exec(ps)?.[1].match(/'[^']+'/g).map((s) => s.slice(1, -1)).sort();
   assert.deepEqual(listed, ["approved.json", "guard.key", "totp.json"]);
-  const core = readFileSync(join(ROOT, "console-core", "guard.mjs"), "utf8");
+  const core = readFileSync(join(ROOT, "console-core", "guard-totp.mjs"), "utf8");
   assert.match(core, /return \["approved", "totp", "key"\]\.some\(/, "guardRemnants — те же три файла");
 });
 

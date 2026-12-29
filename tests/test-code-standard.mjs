@@ -316,7 +316,7 @@ const PLATFORM_DECISIONS = new Map(Object.entries({
   "console-core/deepseek.mjs": 5,
   "console-core/engine-switch.mjs": 1,
   "console-core/fsutil.mjs": 1,
-  "console-core/guard.mjs": 1,
+  "console-core/guard-store.mjs": 1,
   "console-core/hardware.mjs": 13,
   "console-core/isolation.mjs": 2,
   "console-core/launcher.mjs": 1,
@@ -385,7 +385,7 @@ test("решения по системе — функциями console-core/pla
 // («Программы — полным путём»). Полный путь — windowsProgram("powershell.exe"). Здесь — код
 // продукта и инструменты; сам поиск — console-core/platform/exec-search.mjs.
 const POWERSHELL_BY_NAME = [
-  { file: "console-core/guard.mjs", count: 1, why: "путь собран от systemTool (System32 по Windows API, не по SystemRoot из окружения) — защита каталога не доверяет переменным; перевести, когда windowsProgram сможет так же" },
+  { file: "console-core/guard-store.mjs", count: 1, why: "путь собран от systemTool (System32 по Windows API, не по SystemRoot из окружения) — защита каталога не доверяет переменным; перевести, когда windowsProgram сможет так же" },
   { file: "console-core/hardware.mjs", count: 1, why: "имя пробы в заметках о железе («powershell»), а не запуск: запускается windowsProgram" },
   { file: "tools/check-install.mjs", count: 1, why: "проверка установки на машине GitHub: файл копируется в RUNNER_TEMP и идёт без репозитория рядом, импортировать windowsProgram неоткуда" },
   { file: "tools/check-package.mjs", count: 1, why: "проверка пакета на машине GitHub: идёт без репозитория рядом, импортировать windowsProgram неоткуда" },
@@ -773,7 +773,6 @@ const OVERSIZE = new Map(Object.entries({
   "claude-router/computer-win.ps1": 882,
   "codex-bridge/telegram-file-reply.mjs": 848,
   "codex-bridge/telegram-receipt-store.mjs": 862,
-  "console-core/guard.mjs": 1240,
   "console-core/hardware.mjs": 945,
   "console-core/model-install.mjs": 1027,
   "console-core/service/service.mjs": 931,
