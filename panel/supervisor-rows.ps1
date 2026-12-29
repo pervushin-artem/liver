@@ -24,7 +24,9 @@ function Get-AgentStatusRows {
     $memorySnapshot = Get-ProcessSnapshot
     $script:processSnapshotHoldUntil = (Get-Date).AddSeconds(30)
     $childIndex = Get-ProcessChildIndex $memorySnapshot.ById
-    if (-not $Once) { Update-BotsFromRegistry }
+    # Секретарей заводят на ходу (веб-панель, установщик): список — на каждый проход, как у
+    # службы Linux и macOS, а не раз при старте; упавшего нового поднимет сторож секретарей.
+    if (-not $Once) { Update-BotsFromRegistry; $script:secretaryBots = @(Get-SecretaryBots) }
     foreach ($bot in $script:claudeBots) {
         if ($bot.Problem) { $statusRows += New-BrokenAgentRow $agentIndex 'claude' $bot.Dir $bot.Role $bot.Enabled $bot.Project $bot.Problem; $agentIndex++; continue }
         $dir = $bot.StateDir
@@ -191,7 +193,7 @@ function Get-AgentStatusRows {
         }
         $agentIndex++
     }
-    foreach ($bot in $secretaryBots) {
+    foreach ($bot in $script:secretaryBots) {
         $process = Get-SecretaryProcess $bot.Dir
         # Все копии службы на этот каталог: две — дубль, а «Остановить» снимает обе.
         $copies = @(Find-SecretaryBridgeProcesses (Get-ProcessSnapshot).ById $bot.Dir)

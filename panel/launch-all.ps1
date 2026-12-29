@@ -199,8 +199,9 @@ try { Update-AccessGuardLine -Force } catch { }
 # Codex-агенты не перечисляются здесь вручную. Любая включённая папка первого
 # уровня с agent.json автоматически становится участником общего запуска.
 # Агенты-секретари: каталог состояния с настройками (в них токен, поэтому вне
-# репозитория). Их может быть несколько — по одному на аккаунт.
-$secretaryBots = @(Get-SecretaryBots)
+# репозитория). Их может быть несколько — по одному на аккаунт; список перечитывает
+# каждый проход строк (Get-AgentStatusRows).
+$script:secretaryBots = @(Get-SecretaryBots)
 
 $codexBots = @(Get-CodexBotsFromConfig $script:agentConfig)
 
@@ -227,7 +228,7 @@ $startupLaunchLimit = 12
 $startupClaude = @($(if (-not $Once) { $claudeBots | Where-Object { $_.Enabled -and -not $_.Problem } }))
 $startupCodex = @($(if (-not $Once) { $codexBots | Where-Object { $_.Enabled -and -not $_.Problem } }))
 # Секретаря, остановленного оператором («Остановить»), не поднимает и старт супервизора.
-$startupSecretaries = @($(if (-not $Once) { $secretaryBots | Where-Object { -not (Test-SecretaryOperatorStop $_.Dir) } }))
+$startupSecretaries = @($(if (-not $Once) { $script:secretaryBots | Where-Object { -not (Test-SecretaryOperatorStop $_.Dir) } }))
 $startupCandidates = @()
 foreach ($bot in $startupClaude) {
     $dir = $bot.StateDir
@@ -708,7 +709,7 @@ try {
         # Секретари — тоже: упавшего замечает только пересчёт, и он нужен даже когда
         # живых нет вовсе, а сон выключен.
         if (-not $refreshAfter -and ((Test-AnyRowAlive $rows) -or
-                $script:sleepEnabled -or $script:schedulePending.Count -gt 0 -or $secretaryBots.Count -gt 0)) {
+                $script:sleepEnabled -or $script:schedulePending.Count -gt 0 -or $script:secretaryBots.Count -gt 0)) {
             $refreshAfter = (Get-Date).AddSeconds(4)
         }
 
