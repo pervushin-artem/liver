@@ -1,5 +1,5 @@
 {
-  "_comment": "Общие случаи для console-core/state-since.mjs и panel/state-since.ps1: одна таблица — два исполнения (tests/test-state-since.mjs и tests/Test-AgentStatus.ps1). at — ожидаемое начало (ISO UTC) или null.",
+  "_comment": "Общие случаи для console-core/state-since.mjs и panel/state-since.ps1: одна таблица — два исполнения (tests/test-state-since.mjs и tests/Test-AgentStatus.ps1). cases — первый взгляд супервизора, transitions — следующий взгляд при известной прежней записи known (смена кода или тот же код). at — ожидаемое начало (ISO UTC) или null.",
   "now": "2026-12-29T09:10:00.000Z",
   "cases": [
     { "name": "простой после перезапуска панели — с последнего хода", "state": "idle", "lastActivity": "2026-12-29T07:10:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "history": null, "at": "2026-12-29T07:10:00.000Z", "approx": false },
@@ -14,5 +14,14 @@
     { "name": "в истории другой класс — неизвестно", "state": "sleeping", "lastActivity": null, "processStart": null, "history": { "state": "running", "time": "2026-12-29T06:00:00.000Z" }, "at": null, "approx": true },
     { "name": "работает: класс running начала хода не знает", "state": "working", "lastActivity": "2026-12-29T09:00:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "history": { "state": "running", "time": "2026-12-27T10:00:00.000Z" }, "at": null, "approx": true },
     { "name": "переходное состояние — неизвестно", "state": "starting", "lastActivity": null, "processStart": null, "history": null, "at": null, "approx": true }
+  ],
+  "transitions": [
+    { "name": "смена на «простаивает» после переходного — с последнего хода", "known": { "state": "starting", "at": null, "approx": true }, "state": "idle", "lastActivity": "2026-12-29T07:10:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "at": "2026-12-29T07:10:00.000Z", "approx": false },
+    { "name": "давний ход раньше начала работы — с момента смены", "known": { "state": "working", "at": "2026-12-29T09:09:00.000Z", "approx": false }, "state": "idle", "lastActivity": "2026-12-29T07:10:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "at": "2026-12-29T09:10:00.000Z", "approx": false },
+    { "name": "ход после начала работы — с хода", "known": { "state": "working", "at": "2026-12-29T08:00:00.000Z", "approx": false }, "state": "idle", "lastActivity": "2026-12-29T09:05:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "at": "2026-12-29T09:05:00.000Z", "approx": false },
+    { "name": "разбуженный — с подъёма процесса", "known": { "state": "sleeping", "at": "2026-12-29T06:00:00.000Z", "approx": true }, "state": "idle", "lastActivity": "2026-12-29T07:10:00.000Z", "processStart": "2026-12-29T09:05:00.000Z", "at": "2026-12-29T09:05:00.000Z", "approx": false },
+    { "name": "простаивает, последний ход неизвестен — с момента смены", "known": { "state": "working", "at": "2026-12-29T09:00:00.000Z", "approx": false }, "state": "idle", "lastActivity": null, "processStart": "2026-12-27T10:00:00.000Z", "at": "2026-12-29T09:10:00.000Z", "approx": false },
+    { "name": "смена на прочее — с момента смены, точно", "known": { "state": "working", "at": "2026-12-29T09:09:00.000Z", "approx": false }, "state": "no-channel", "lastActivity": "2026-12-29T09:05:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "at": "2026-12-29T09:10:00.000Z", "approx": false },
+    { "name": "тот же код — прежняя запись, с её приблизительностью", "known": { "state": "sleeping", "at": "2026-12-29T06:00:00.000Z", "approx": true }, "state": "sleeping", "lastActivity": null, "processStart": null, "at": "2026-12-29T06:00:00.000Z", "approx": true }
   ]
 }

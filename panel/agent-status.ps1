@@ -256,7 +256,10 @@ function Update-AgentHistoryStates($Memory, [object[]]$Rows, [datetime]$Now) {
         $from = $Memory[$id]
         if ($from -ceq $class) { continue }
         $Memory[$id] = $class
-        $params = [ordered]@{ state = $class; from = $(if ($from) { [string]$from } else { $null }) }
+        # Поля без значения не пишутся — как у службы Linux и macOS (agent-history.mjs); формат
+        # держит общий золотой набор tests/fixtures/agent-history-states.json.
+        $params = [ordered]@{ state = $class }
+        if ($from) { $params.from = [string]$from }
         if ($class -eq 'limit') {
             $params.engine = [string]$engine.id
             if ($row.LimitUntil) { $params.until = [string]$row.LimitUntil }

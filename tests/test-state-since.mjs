@@ -22,6 +22,16 @@ test("общие случаи: начало при первом взгляде",
   }
 });
 
+test("общие случаи: следующий взгляд при известной прежней записи (смена кода и тот же код)", () => {
+  const now = Date.parse(table.now);
+  assert.ok(table.transitions.length >= 5);
+  for (const c of table.transitions) {
+    const known = { ...c.known, at: c.known.at === null ? null : Date.parse(c.known.at) };
+    const got = nextSince(known, { state: c.state, now, lastActivity: c.lastActivity, processStart: c.processStart });
+    assert.deepEqual({ state: got.state, at: got.at === null ? null : new Date(got.at).toISOString(), approx: got.approx }, { state: c.state, at: c.at, approx: c.approx }, c.name);
+  }
+});
+
 test("начало простоя: числа, строки и Date; негодное время — неизвестно", () => {
   const now = Date.parse(table.now);
   assert.equal(idleStartOf({ now, lastActivity: now - 60_000, processStart: new Date(now - 3600_000) }), now - 60_000);

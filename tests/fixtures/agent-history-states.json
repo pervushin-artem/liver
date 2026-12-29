@@ -1,0 +1,149 @@
+{
+  "_comment": "Смена состояния в истории агента (agent-history/<id>.jsonl, kind state) — один формат у обеих служб: служба Linux и macOS (createStateRecorder в console-core/agent-history.mjs) и супервизор Windows (Update-AgentHistoryStates в panel/agent-status.ps1). Шаг — снимок строк флота в момент start + шаг × stepSeconds; expected — записи каждого агента: на каком шаге и с какими params (равенством: поля без значения не пишутся). Сверяют tests/test-agent-history.mjs и tests/Test-AgentStatus.ps1.",
+  "start": "2026-12-01T09:00:00.000Z",
+  "stepSeconds": 5,
+  "steps": [
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "closed"
+      },
+      {
+        "kind": "secretary",
+        "id": "sec",
+        "state": "online"
+      },
+      {
+        "kind": "codex",
+        "id": "cx",
+        "state": "idle"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "starting"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "idle"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "working"
+      },
+      {
+        "kind": "codex",
+        "id": "cx",
+        "state": "working"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "sleeping"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "idle"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "limit",
+        "until": "2026-12-01T12:00:00.000Z"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "idle"
+      }
+    ],
+    [
+      {
+        "kind": "claude",
+        "id": "helper",
+        "state": "crashed"
+      }
+    ]
+  ],
+  "expected": {
+    "helper": [
+      {
+        "step": 0,
+        "params": {
+          "state": "stopped"
+        }
+      },
+      {
+        "step": 2,
+        "params": {
+          "state": "running",
+          "from": "stopped"
+        }
+      },
+      {
+        "step": 4,
+        "params": {
+          "state": "sleeping",
+          "from": "running"
+        }
+      },
+      {
+        "step": 5,
+        "params": {
+          "state": "running",
+          "from": "sleeping"
+        }
+      },
+      {
+        "step": 6,
+        "params": {
+          "state": "limit",
+          "from": "running",
+          "engine": "claude",
+          "until": "2026-12-01T12:00:00.000Z"
+        }
+      },
+      {
+        "step": 7,
+        "params": {
+          "state": "running",
+          "from": "limit"
+        }
+      },
+      {
+        "step": 8,
+        "params": {
+          "state": "crashed",
+          "from": "running"
+        }
+      }
+    ],
+    "cx": [
+      {
+        "step": 0,
+        "params": {
+          "state": "running"
+        }
+      }
+    ],
+    "sec": []
+  }
+}

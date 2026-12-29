@@ -117,6 +117,15 @@ try {
         $got = Get-AgentFirstSightSince ([string]$case.state) $class $caseNow $case.lastActivity $case.processStart $caseHistory
         Assert-Equal $case.name ('{0}|{1}' -f (ConvertTo-IsoTime $got.At), $got.Approx) ('{0}|{1}' -f $(if ($case.at) { ConvertTo-IsoTime (ConvertTo-UtcMoment $case.at) } else { '' }), [bool]$case.approx)
     }
+    # Следующий взгляд при известной прежней записи — Update-AgentStateTracker, как nextSince у Node.
+    foreach ($case in @($cases.transitions)) {
+        $knownAt = $(if ($case.known.at) { (ConvertTo-UtcMoment $case.known.at).ToLocalTime() } else { $null })
+        $caseTracker = @{ 'claude:t' = [pscustomobject]@{ Code = [string]$case.known.state; Since = $knownAt; Approx = [bool]$case.known.approx } }
+        $caseRow = [pscustomobject]@{ Key = 'claude:t'; Kind = 'claude'; StateCode = [string]$case.state; LastActivity = $case.lastActivity; ProcessStartedAt = $case.processStart }
+        Update-AgentStateTracker $caseTracker @($caseRow) $caseNow { param($id) throw 'история при известной записи не читается' }
+        $got = $caseTracker['claude:t']
+        Assert-Equal $case.name ('{0}|{1}|{2}' -f $got.Code, (ConvertTo-IsoTime $got.Since), $got.Approx) ('{0}|{1}|{2}' -f $case.state, (ConvertTo-IsoTime (ConvertTo-UtcMoment $case.at)), [bool]$case.approx)
+    }
 
     Write-Host 'Снимок:' -ForegroundColor Cyan
     $rows = @([pscustomobject]@{ Key = 'claude:a'; Kind = 'claude'; Бот = 'a'; Роль = 'r'; Модель = 'Sonnet 5.5'; Project = 'p'; StateCode = 'idle'
@@ -180,6 +189,31 @@ try {
     $other = Get-PanelMutexName
     Assert-Equal 'временный реестр — своё имя' ($other -like 'Local\AgentConsolePanel-*' -and $other.Length -gt 26) $true
     Assert-Equal 'имя устойчиво' (Get-PanelMutexName) $other
+
+    Write-Host 'История: смена состояния — общий золотой набор с Node (tests/fixtures/agent-history-states.json):' -ForegroundColor Cyan
+    $golden = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures\agent-history-states.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $goldenStart = (ConvertTo-UtcMoment $golden.start).ToLocalTime()
+    $memory = @{}
+    $step = 0
+    foreach ($snapshotRows in @($golden.steps)) {
+        $rows = @($snapshotRows | ForEach-Object { [pscustomobject]@{ Kind = [string]$_.kind; Key = ('{0}:{1}' -f $_.kind, $_.id); StateCode = [string]$_.state; LimitUntil = $(if ($_.until) { [string]$_.until } else { $null }) } })
+        Update-AgentHistoryStates $memory $rows $goldenStart.AddSeconds($step * [int]$golden.stepSeconds)
+        $step++
+    }
+    # params — равенством: имена и значения полей, лишнее поле (в том числе пустое) — расхождение.
+    $describe = { param($params) (@($params.PSObject.Properties | Sort-Object Name | ForEach-Object { '{0}={1}' -f $_.Name, $_.Value }) -join ';') }
+    foreach ($agent in @($golden.expected.PSObject.Properties)) {
+        $file = Join-Path (Get-AgentHistoryDir) ($agent.Name + '.jsonl')
+        $lines = @()
+        if ([IO.File]::Exists($file)) { $lines = @([IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8) | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }) }
+        $want = @($agent.Value)
+        Assert-Equal "история $($agent.Name): записей столько же" $lines.Count $want.Count
+        for ($i = 0; $i -lt [math]::Min($lines.Count, $want.Count); $i++) {
+            $wantTime = ConvertTo-IsoTime ($goldenStart.AddSeconds([int]$want[$i].step * [int]$golden.stepSeconds))
+            Assert-Equal "история $($agent.Name), запись $i" ('{0}|{1}|{2}' -f $lines[$i].kind, $lines[$i].time, (& $describe $lines[$i].params)) ('state|{0}|{1}' -f $wantTime, (& $describe $want[$i].params))
+            Assert-Equal "история $($agent.Name), запись $i — вид id" ([string]$lines[$i].id -cmatch '^[0-9a-z]{6,12}-[0-9a-f]{6}$') $true
+        }
+    }
 
     Write-Host 'Режим «сессия на чат» (docs/ЧАТЫ.md):' -ForegroundColor Cyan
     # Функции супервизора — из его кода (launch-all.ps1 и модули) разбором AST, а не копией.

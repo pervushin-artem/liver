@@ -16,6 +16,7 @@ import {
   HISTORY_CLASSES, HISTORY_KINDS, STATE_CLASSES, createStateRecorder, describeEvent, historyFile, historyKeys, lastStateClass, readEvents, recordEvent,
 } from "../console-core/agent-history.mjs";
 import { AGENT_STATES, enqueueCommand, readCommandResult } from "../console-core/agent-status.mjs";
+import { knownEngine } from "../console-core/engines.mjs";
 import { loadMessages, panelTranslator, translator } from "../console-core/i18n.mjs";
 import { addTimer, deleteTimer, updateTimer } from "../console-core/timers.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
@@ -130,6 +131,30 @@ test("смена состояния: пишется смена класса, п�
     assert.equal(states().length, 9, "новый супервизор помнит последнее с диска");
     again.note([{ agentId: "helper", engine: "claude", state: "unknown" }, { agentId: "", state: "idle" }]);
     assert.equal(states().length, 9, "неизвестное состояние и пустой id не пишутся");
+  } finally { done(); }
+});
+
+// Общий золотой набор с супервизором Windows (Test-AgentStatus.ps1): те же снимки флота дают те
+// же строки журнала — равенством params, без лишних полей.
+test("смена состояния: золотой набор tests/fixtures/agent-history-states.json — те же записи, что у супервизора Windows", () => {
+  const { env, done } = sandbox();
+  try {
+    const golden = JSON.parse(readFileSync(join(root, "tests", "fixtures", "agent-history-states.json"), "utf8"));
+    const start = Date.parse(golden.start);
+    let clock = start;
+    const rec = createStateRecorder({ env, now: () => clock });
+    golden.steps.forEach((rows, step) => {
+      clock = start + step * golden.stepSeconds * 1000;
+      // Как служба: агенты без движка (секретарь) в запись не передаются.
+      rec.note(rows.filter((row) => knownEngine(row.kind)).map((row) => ({ agentId: row.id, engine: row.kind, state: row.state, limitUntil: row.until })));
+    });
+    for (const [id, expected] of Object.entries(golden.expected)) {
+      const file = historyFile(id, env);
+      const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      assert.deepEqual(lines.map((e) => ({ kind: e.kind, time: e.time, params: e.params })),
+        expected.map((e) => ({ kind: "state", time: new Date(start + e.step * golden.stepSeconds * 1000).toISOString(), params: e.params })), id);
+      for (const entry of lines) assert.match(entry.id, /^[0-9a-z]{6,12}-[0-9a-f]{6}$/);
+    }
   } finally { done(); }
 });
 
