@@ -317,6 +317,13 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
                     $State.IdleSince[$dir] = $Now
                     continue
                 }
+                # Принятая, но не начатая работа (очередь чата, письмо таймера, срок расписания
+                # Codex) — о ней Telegram усыплённому уже не скажет: не усыплять, как служба
+                # Linux и macOS (putToSleep). Отсчёт простоя — заново.
+                if ($Actions.ContainsKey('HasPendingWork') -and (& $Actions.HasPendingWork $row)) {
+                    $State.IdleSince[$dir] = $Now
+                    continue
+                }
                 & $Actions.StopAgent $row
                 $State.IdleSince.Remove($dir)
                 $State.NextProbeAt[$dir] = $Now.AddSeconds($Config.ProbeSeconds)

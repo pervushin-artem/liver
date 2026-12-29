@@ -164,6 +164,22 @@ function Test-ClaudeTrustPromptLikely([string]$AgentId) {
     return $untrusted
 }
 
+# Есть ли у агента принятая, но не начатая работа: сообщение в очереди чата, письмо таймера во
+# входящих, срок расписания Codex. Решает ядро — pendingWork службы Linux и macOS
+# (console-core\service\pending-work.mjs). Не ответило — «есть»: усыплённого с такой работой
+# Telegram уже не разбудит. Зовётся только у кандидата на сон, перед самой остановкой.
+function Test-AgentPendingWork($Row) {
+    $engine = Get-RowEngine $Row
+    if (-not $engine) { return $true }
+    $answer = ''
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $answer = [string](@(& node (Join-Path $PSScriptRoot '..\console-core\service\pending-work.mjs') ([string]$engine.id) ([string]$Row.Бот) ([string]$Row.Dir) 2>$null) -join '').Trim() }
+    catch { $answer = '' }
+    finally { $ErrorActionPreference = $savedPreference }
+    return ($answer -ne 'false')
+}
+
 function Update-AgentCodeChangedAt {
     if ((Get-Date) -lt $script:codeCheckNext) { return }
     $script:codeCheckNext = (Get-Date).AddMinutes(1)
@@ -216,6 +232,7 @@ function New-SupervisorSleepActions {
             if ($pidValue -le 0) { return $false }
             return (@(Get-BackgroundWorkProcesses $pidValue (Get-AgentProcessSnapshotTable)).Count -gt 0)
         }
+        HasPendingWork = { param($row) Test-AgentPendingWork $row }
         GetTimers = {
             param($row)
             if ((Get-RowEngine $row).harness -eq 'codex') { return Get-CodexTimerCount ([string]$row.Dir) }

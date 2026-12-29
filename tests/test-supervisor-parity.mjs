@@ -24,6 +24,7 @@ import { routerDirOf } from "../console-core/engines.mjs";
 import { BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES } from "../console-core/service/restart-policy.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
 import { listFleet, pathEngineOf } from "../console-core/service/fleet.mjs";
+import { pendingWorkAnswer } from "../console-core/service/pending-work.mjs";
 import { FAIL_GRACE_MS, FLOOD_MS, IDLE_MS, MAX_PROBES, PROBE_MS, PROBE_TIMEOUT_MS } from "../console-core/service/sleep.mjs";
 import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
 import { UNKNOWN_LIMIT_MS } from "../console-core/usage-limit.mjs";
@@ -64,6 +65,19 @@ test("числа служб — из console-core/supervisor-policy.json", () =>
   assert.deepEqual([SWEEP_MS, GIVE_UP_MS, RELAUNCH_MS, CONSOLE_READY_MS], [schedule.sweepSeconds * 1000, schedule.giveUpMinutes * 60_000, schedule.relaunchSeconds * 1000, schedule.consoleReadySeconds * 1000]);
   assert.equal(UNKNOWN_LIMIT_MS, usageLimit.unknownHours * 3600_000);
   assert.ok(Object.isFrozen(SUPERVISOR_POLICY.restart.backoffMinutes), "таблица только для чтения");
+});
+
+// Супервизор Windows спрашивает принятую работу этой командой (Test-AgentPendingWork).
+test("pending-work.mjs: без аргументов — «работа есть», пустой каталог — нет", () => {
+  assert.equal(pendingWorkAnswer([]), true, "лучше не усыпить");
+  const dir = mkdtempSync(join(tmpdir(), "pending-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: join(dir, "home") };
+    assert.equal(pendingWorkAnswer(["claude", "a", join(dir, "a")], env), false);
+    mkdirSync(join(dir, "a", "chats", "dm-1", "queue"), { recursive: true });
+    writeFileSync(join(dir, "a", "chats", "dm-1", "queue", "20261229120000.json"), "{}");
+    assert.equal(pendingWorkAnswer(["claude", "a", join(dir, "a")], env), true, "сообщение в очереди чата");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("золотые наборы прочитаны", () => {
