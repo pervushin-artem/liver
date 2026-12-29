@@ -361,27 +361,27 @@ public static class LiverOverlay {
   static void PaintGlow(Form form, Rectangle b) {
     int band = Math.Max(40, Math.Min(b.Width, b.Height) / 12);
     using (Bitmap bmp = new Bitmap(b.Width, b.Height, PixelFormat.Format32bppArgb)) {
-      Glow(bmp, b, band);
+      Glow(bmp, band);
       PaintLayered(form, bmp, b.X, b.Y);
     }
   }
 
-  static void Glow(Bitmap bmp, Rectangle b, int band) {
-    {
-      using (Graphics g = Graphics.FromImage(bmp)) {
-        Color edge = Color.FromArgb(150, Blue), clear = Color.FromArgb(0, Blue);
-        Rectangle[] rects = { new Rectangle(0, 0, b.Width, band), new Rectangle(0, b.Height - band, b.Width, band), new Rectangle(0, 0, band, b.Height), new Rectangle(b.Width - band, 0, band, b.Height) };
-        LinearGradientMode[] modes = { LinearGradientMode.Vertical, LinearGradientMode.Vertical, LinearGradientMode.Horizontal, LinearGradientMode.Horizontal };
-        bool[] reverse = { false, true, false, true };
-        for (int i = 0; i < 4; i++) {
-          // Без TileFlipXY GDI+ на части размеров экрана (5120×1440) повторяет градиент с начала:
-          // первая строка нижней полосы и первый столбец правой — синие линии в 1 пиксель.
-          using (LinearGradientBrush brush = new LinearGradientBrush(rects[i], reverse[i] ? clear : edge, reverse[i] ? edge : clear, modes[i])) {
-            brush.WrapMode = WrapMode.TileFlipXY;
-            g.FillRectangle(brush, rects[i]);
-          }
-        }
+  // Геометрия — как computer-frame.mjs: полосы без перекрытия, глубина от скруглённого внутреннего края, и
+  // углы не плотнее края; плотность линейная: 150 у края → 0 к band.
+  static void Glow(Bitmap bmp, int band) {
+    int w = bmp.Width, h = bmp.Height, top = Math.Min(band, h / 2), bottom = Math.Min(band, h - top);
+    int left = Math.Min(band, w / 2), right = Math.Min(band, w - left), rgb = Blue.ToArgb() & 0xFFFFFF;
+    Rectangle[] strips = { new Rectangle(0, 0, w, top), new Rectangle(0, h - bottom, w, bottom), new Rectangle(0, top, left, h - top - bottom), new Rectangle(w - right, top, right, h - top - bottom) };
+    foreach (Rectangle s in strips) {
+      if (s.Width <= 0 || s.Height <= 0) continue;
+      int[] px = new int[s.Width * s.Height];
+      for (int j = 0; j < s.Height; j++) for (int i = 0; i < s.Width; i++) {
+        int x = s.X + i, y = s.Y + j, dx = Math.Max(0, Math.Max(band - x, x - (w - 1 - band))), dy = Math.Max(0, Math.Max(band - y, y - (h - 1 - band)));
+        int a = Math.Max(0, (int)Math.Round(150.0 * (band - Math.Max(0, band - Math.Sqrt(dx * dx + dy * dy)) - 0.5) / band));
+        px[j * s.Width + i] = (a << 24) | rgb;
       }
+      BitmapData data = bmp.LockBits(s, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+      try { for (int j = 0; j < s.Height; j++) Marshal.Copy(px, j * s.Width, data.Scan0 + j * data.Stride, s.Width); } finally { bmp.UnlockBits(data); }
     }
   }
 

@@ -14,19 +14,41 @@
 
 import { app, BrowserWindow, globalShortcut, screen } from "electron";
 
+import { FRAME_COLOR, frameLook, frameStrips, stripPixels } from "./computer-frame.mjs";
+
 const ui = (() => { try { return JSON.parse(process.env.LIVER_COMPUTER_UI ?? "{}"); } catch { return {}; } })();
 const send = (message) => { try { process.send?.(message); } catch { /* родитель ушёл */ } };
 const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+// Рамка — четыре холста, по одному на полосу: полосы не перекрываются, у каждого пикселя одна
+// плотность (computer-frame.mjs; функции — текстом, те же, что проверяют тесты). Размер — по
+// настоящему окну в пикселях экрана; окно изменилось — рамка рисуется заново.
 const PAGE = `<!doctype html><meta charset="utf-8"><style>
 html,body{margin:0;height:100%;overflow:hidden;background:transparent;font:600 15px -apple-system,"Segoe UI",Ubuntu,sans-serif;user-select:none;cursor:default}
-#glow{position:fixed;inset:0;box-shadow:inset 0 0 0 3px #2f7cf6,inset 0 0 28px 6px rgba(47,124,246,.55);pointer-events:none}
+#glow{position:fixed;inset:0;pointer-events:none}#glow canvas{position:absolute}
 #bar{position:fixed;top:10px;left:50%;transform:translateX(-50%);background:#2f7cf6;color:#fff;padding:8px 16px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.25);white-space:nowrap;display:none}
 #bar small{display:block;font-weight:400;opacity:.9;font-size:12px;margin-top:2px}
 #cur{position:fixed;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(47,124,246,.85);border:2px solid #fff;box-shadow:0 0 8px rgba(47,124,246,.9);display:none}
 #cur span{position:absolute;left:22px;top:-2px;background:#2f7cf6;color:#fff;font-size:11px;padding:1px 6px;border-radius:6px;white-space:nowrap}
 body.taken #glow,body.taken #cur{display:none}
-</style><div id="glow"></div><div id="bar">${esc(ui.banner)}<small id="hint">${esc(ui.hint)}</small></div><div id="cur"><span>${esc(ui.agent)}</span></div>`;
+</style><div id="glow"></div><div id="bar">${esc(ui.banner)}<small id="hint">${esc(ui.hint)}</small></div><div id="cur"><span>${esc(ui.agent)}</span></div>
+<script>const frameStrips = ${frameStrips};
+const stripPixels = ${stripPixels};
+let frame = null;
+function paint(look, color) {
+  frame = [look, color];
+  const box = document.getElementById("glow"), k = devicePixelRatio || 1;
+  const width = Math.round(innerWidth * k), height = Math.round(innerHeight * k);
+  box.replaceChildren();
+  for (const s of frameStrips(width, height, look.alphas.length)) {
+    const c = document.createElement("canvas");
+    c.width = s.w; c.height = s.h;
+    Object.assign(c.style, { left: s.x / k + "px", top: s.y / k + "px", width: s.w / k + "px", height: s.h / k + "px" });
+    c.getContext("2d").putImageData(new ImageData(stripPixels(s, width, height, look, color), s.w, s.h), 0, 0);
+    box.append(c);
+  }
+}
+addEventListener("resize", () => { if (frame) paint(frame[0], frame[1]); });</script>`;
 
 app.commandLine.appendSwitch("disable-gpu-compositing");
 app.dock?.hide();
@@ -50,6 +72,9 @@ function build() {
     // и окно: перед снимком его прячут (команда hide с подтверждением).
     win.setContentProtection(true);
     win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`);
+    // Вид — в пикселях экрана (Retina — вдвое): толщина в CSS-пикселях одна на любом мониторе.
+    const look = JSON.stringify([frameLook(display.scaleFactor || 1), FRAME_COLOR]).slice(1, -1);
+    win.webContents.once("did-finish-load", () => run(win, `paint(${look})`));
     if (display.id === primary) win.webContents.once("did-finish-load", () => win.webContents.executeJavaScript('document.getElementById("bar").style.display="block"').catch(() => {}));
     windows.set(display.id, { win, bounds: display.bounds });
   }
