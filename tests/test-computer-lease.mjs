@@ -336,7 +336,7 @@ test("простой ввода владельца на трёх система�
 });
 
 test("Windows: GetLastInputInfo в помощнике компилируется и отвечает числом", { skip: process.platform !== "win32" }, () => {
-  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const script = fileURLToPath(new URL("../claude-router/computer-win-native.ps1", import.meta.url)); // код на C# помощника
   const probe = [
     "$ErrorActionPreference = 'Stop'",
     `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
@@ -348,8 +348,8 @@ test("Windows: GetLastInputInfo в помощнике компилируется
   const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(Number(r.stdout.trim()) >= 0, r.stdout);
-  // Команда idle не требует свободного рабочего стола и не включает перехват.
-  const ps = readFileSync(script, "utf8");
+  // Команда idle не требует свободного рабочего стола и не включает перехват (разбор команд — computer-win.ps1).
+  const ps = readFileSync(fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url)), "utf8");
   assert.match(ps, /@\('release', 'up', 'unstick', 'idle'\) -notcontains/);
   assert.doesNotMatch(ps.match(/@\('screenshot'[^)]*\)/)[0], /idle/);
 });
@@ -826,7 +826,8 @@ test("команда для скриптов: чужого держателя н
 });
 
 test("помощник Windows: Ctrl+Esc сразу пишет событие STOPPED; release говорит, была ли остановка", () => {
-  const ps = readFileSync(fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url)), "utf8");
+  // Помощник — C# (computer-win-native.ps1) и разбор команд (computer-win.ps1), в порядке подключения.
+  const ps = ["computer-win-native.ps1", "computer-win.ps1"].map((name) => readFileSync(fileURLToPath(new URL(`../claude-router/${name}`, import.meta.url)), "utf8")).join("\n");
   const took = ps.slice(ps.indexOf("static void OwnerTookOver()"), ps.indexOf("static float Scale()"));
   assert.match(took, /StopRequested = true;[^]*Console\.Out\.WriteLine\("\{\\"event\\":\\"STOPPED\\"\}"\); Console\.Out\.Flush\(\);/);
   assert.match(ps, /'release' \{ \[LiverOverlay\]::Release\(\); return @\{ stopped = \[LiverOverlay\]::StopRequested \} \}/);
@@ -1058,13 +1059,13 @@ test("замок аренды: брошенный ломают по одному
 });
 
 test("помощник Windows: печать, путь мыши, сдвиг и перетаскивание бросают дело сразу после Ctrl+Esc", { skip: process.platform !== "win32" }, () => {
-  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const script = fileURLToPath(new URL("../claude-router/computer-win-native.ps1", import.meta.url)); // код на C# помощника
   const ps = readFileSync(script, "utf8");
   for (const fn of ["Type(string text)", "MoveBy(int[] steps, int stepMs)", "Glide(int[] xy, int stepMs)", "DragPath(int x", "Drag(int x, int y, int toX, int toY)"]) {
     const body = ps.slice(ps.indexOf(`public static void ${fn}`), ps.indexOf(`public static void ${fn}`) + 700);
     assert.match(body, /CheckStop\(\)/, fn);
   }
-  assert.match(ps, /@\('STOPPED', 'NOPLACE'\) -contains \$inner\.Message/);
+  assert.match(readFileSync(fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url)), "utf8"), /@\('STOPPED', 'NOPLACE'\) -contains \$inner\.Message/);
   // Исполнением: StopRequested — и ни одного нажатия: бросает до первого шага.
   const probe = [
     "$ErrorActionPreference = 'Stop'",

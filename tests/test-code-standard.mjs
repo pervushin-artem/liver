@@ -654,7 +654,8 @@ test("проба «жив ли процесс» (kill(pid, 0)) — только 
 const SILENT_CATCHES = new Map(Object.entries({
   "claude-router/computer-guard.mjs": 4,
   "claude-router/computer-overlay.mjs": 2,
-  "claude-router/computer-win.ps1": 11,
+  "claude-router/computer-win-native.ps1": 8,
+  "claude-router/computer-win.ps1": 3,
   "claude-router/computer.mjs": 2,
   "claude-router/permission-relay.mjs": 3,
   "claude-router/router-inbound.mjs": 4,
@@ -775,7 +776,6 @@ test("решения по состоянию — по коду из agent-states
 const MAX_LINES = 800;
 const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
-  "claude-router/computer-win.ps1": 882,
   "console-core/service/service.mjs": 931,
 }));
 

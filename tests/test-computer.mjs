@@ -316,7 +316,7 @@ test("надписи называют агента: имя из реестра, 
 });
 
 test("Windows: код плашки и курсора компилируется и рисует (без запуска перехвата)", { skip: process.platform !== "win32" }, () => {
-  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const script = fileURLToPath(new URL("../claude-router/computer-win-native.ps1", import.meta.url)); // код на C# помощника
   const probe = [
     `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
     "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
@@ -335,7 +335,7 @@ test("Windows: код плашки и курсора компилируется 
 });
 
 test("Windows: свечение по краям без линий в 1 пиксель на внутренней границе полос, углы не темнее краёв (5120×1440 и др.)", { skip: process.platform !== "win32" }, () => {
-  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const script = fileURLToPath(new URL("../claude-router/computer-win-native.ps1", import.meta.url)); // код на C# помощника
   const probe = [
     `$text = [IO.File]::ReadAllText('${script.replaceAll("'", "''")}')`,
     "$start = $text.IndexOf(\"-TypeDefinition @'\") + 18; $end = $text.IndexOf(\"'@\", $start)",
@@ -762,7 +762,8 @@ test("Linux и macOS: пока зажато — мышь сверяется и �
 });
 
 test("Windows: зажатое отпускается при любом конце работы, относительный сдвиг — без ABSOLUTE (по тексту помощника)", () => {
-  const ps = readFileSync(fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url)), "utf8");
+  // Помощник — C# (computer-win-native.ps1) и разбор команд (computer-win.ps1), в порядке подключения.
+  const ps = ["computer-win-native.ps1", "computer-win.ps1"].map((name) => readFileSync(fileURLToPath(new URL(`../claude-router/${name}`, import.meta.url)), "utf8")).join("\n");
   const body = (name) => { const i = ps.indexOf(name); assert.ok(i >= 0, name); return ps.slice(i, ps.indexOf("\n  }", i)); };
   assert.match(body("static void Deactivate()"), /LiverDesk\.ReleaseHeld\(\)/, "done, 30 с без действий и Ctrl+Esc идут через Deactivate");
   assert.match(body("static void OwnerTookOver()"), /Deactivate\(\)/);
@@ -936,7 +937,7 @@ test("снимок: курсор мыши по умолчанию виден н�
 });
 
 test("Windows: снимок с курсором и без — код компилируется и снимает", { skip: process.platform !== "win32" }, () => {
-  const script = fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url));
+  const script = fileURLToPath(new URL("../claude-router/computer-win-native.ps1", import.meta.url)); // код на C# помощника
   const out = mkdtempSync(join(tmpdir(), "liver-cursor-"));
   try {
     const probe = [
@@ -1132,7 +1133,8 @@ test("Windows: помощник даёт факты UIPI — уровни цел
   const [self, none] = r.stdout.trim().split(" ");
   assert.ok(Number(self) >= 0x1000, `свой уровень прочитан: ${r.stdout}`);
   assert.equal(none, "True", "неверный номер окна — null, а не чужое окно");
-  const ps = readFileSync(script, "utf8");
+  // Помощник — C# (computer-win-native.ps1) и разбор команд (computer-win.ps1), в порядке подключения.
+  const ps = [fileURLToPath(new URL("../claude-router/computer-win-native.ps1", import.meta.url)), script].map((file) => readFileSync(file, "utf8")).join("\n");
   const fs = readFileSync(focus, "utf8");
   assert.match(ps, /\. \(Join-Path \$PSScriptRoot 'computer-win-focus\.ps1'\)/, "помощник подключает свой модуль фокуса");
   // Команды foreground и target не включают перехват ввода (не в списке Assert-Free) и не нажимают; raise — после Ctrl+Esc нельзя.
