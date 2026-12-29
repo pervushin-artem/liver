@@ -17,8 +17,8 @@
     const polls = new Set();
     const watchers = new Set();
 
-    function every(everyMs, run, { immediate = false } = {}) {
-      const poll = { timer: null, busy: false, stopped: false, last: immediate ? -Infinity : now() };
+    function every(everyMs, run) {
+      const poll = { timer: null, busy: false, stopped: false, last: now() };
       const arm = (delay) => {
         if (poll.stopped || poll.busy || poll.timer !== null || !visible()) return;
         poll.timer = setTimer(fire, Math.max(0, delay));
@@ -40,14 +40,17 @@
         /** Сейчас, не дожидаясь срока (переход на страницу); идёт или окно скрыто — ничего. */
         wake() { poll.pause(); return fire(); },
         stop() { poll.stopped = true; poll.pause(); polls.delete(poll); },
-        get running() { return !poll.stopped; },
       };
       polls.add(poll);
-      arm(immediate ? 0 : everyMs);
+      arm(everyMs);
       return handle;
     }
 
-    const later = (ms, run) => every(ms, async () => { await run(); return false; });
+    // Разовый: и сбой в run его кончает — иначе он повторялся бы каждые ms без конца.
+    const later = (ms, run) => every(ms, async () => {
+      try { await run(); } catch (error) { onError(error); }
+      return false;
+    });
 
     function watch(fn) {
       watchers.add(fn);

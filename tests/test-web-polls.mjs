@@ -143,6 +143,12 @@ test("later — один раз и только в видимом окне; watc
   unwatch();
   state.visible = true; polls.changed();
   assert.deepEqual(seen, [true, false], "watch — до отписки");
+  let broken = 0;
+  polls.later(1000, () => { broken += 1; throw new Error("сбой"); });
+  await run(10_000);
+  assert.equal(broken, 1, "сбой в разовом — не повтор каждую секунду");
+  assert.equal(polls.size, 0);
+  assert.deepEqual(state.errors, ["сбой"], "и не молча");
 });
 
 test("на странице — один набор, подписанный на visibilitychange; в Node — только createPolls", () => {

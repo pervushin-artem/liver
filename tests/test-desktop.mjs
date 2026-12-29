@@ -330,7 +330,7 @@ test("окно в трее или свёрнуто — страница скры
   assert.match(main, /backgroundThrottling: true, paintWhenInitiallyHidden: !hidden \|\| Boolean\(testReport\)/,
     "окно, ни разу не показанное (--hidden), — скрытое для страницы; проверочная копия — как открытое");
   assert.match(main, /win\.on\("close", \(event\) => \{ if \(!quitting\) \{ event\.preventDefault\(\); win\.hide\(\); \} \}\);/, "закрыть окно — убрать в трей (hide): страница становится скрытой");
-  assert.match(main, /const shown = \(\) => Boolean\(testReport\) \|\| Boolean\(win && win\.isVisible\(\) && !win\.isMinimized\(\)\);/);
+  assert.match(main, /const shown = \(\) => Boolean\(testReport\) \|\| Boolean\(win && !win\.isDestroyed\(\) && win\.isVisible\(\) && !win\.isMinimized\(\)\);/);
   assert.match(main, /timer = setTimeout\(probe, probeDelay\(shown\(\)\)\);/, "срок — по тому, видно ли окно");
   assert.match(main, /for \(const event of \["show", "restore"\]\) win\.on\(event, \(\) => \{ probe\(\); \}\);/, "показали — проверка сразу");
   assert.doesNotMatch(main, /setInterval\(/, "в программе нет опросов, которые тикают сами по себе");

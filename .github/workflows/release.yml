@@ -80,8 +80,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: '& "$env:ProgramFiles\Liver\app\runtime\node\node.exe" tools\measure-window.mjs --root "$env:ProgramFiles\Liver\app" --label "${{ matrix.os }}" --package package\Liver-Setup-Windows.exe'
+      # Удаление проверяется, даже если замер окна не прошёл.
       - name: Uninstall (Windows)
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $p = Start-Process "$env:ProgramFiles\Liver\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES'
@@ -109,7 +110,7 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a /opt/Liver/app/runtime/node/bin/node tools/measure-window.mjs --root /opt/Liver/app --label "${{ matrix.os }}" --package package/Liver-Linux*.deb
       - name: Uninstall (Linux)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           sudo apt-get remove -y -q liver
           node tools/check-package.mjs uninstalled

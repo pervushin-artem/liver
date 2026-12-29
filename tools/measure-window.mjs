@@ -13,7 +13,10 @@
 // <root>/desktop; новую оболочку передают командой после «--». Ей задаётся то же окружение:
 // LIVER_TEST_REPORT=<файл> — свой профиль, на экран не выходить, строки JSON о загрузках
 // ({"event":"load","url":"http://127.0.0.1:…"} — окно открыло панель; {"event":"error"} — нет).
-// Проверочная копия ведёт себя как открытое окно (desktop/main.mjs): замер — открытого окна.
+// Проверочная копия ведёт себя как открытое окно (desktop/main.mjs): страница видима и опрашивает
+// сервер, но на экран окно не выходит и кадров не рисует — процессор открытого на экране окна
+// чуть выше. Память — полный рабочий набор (Windows) или RSS (Linux, macOS) каждого процесса окна:
+// общие страницы посчитаны у каждого процесса, с памятью агентов (приватный набор, Pss) не сравнивать.
 // Итог — одна строка в журнал задания и строка таблицы в $GITHUB_STEP_SUMMARY.
 
 import { spawn } from "node:child_process";
@@ -113,40 +116,55 @@ export function summaryRow({ label, usage, idleS, packages }) {
 export const SUMMARY_HEADER = "| Window | Memory (processes) | Idle CPU | Package |\n|---|---|---|---|";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Строка, которую окно ещё дописывает, — не событие: прочтётся следующим разом.
 const events = (file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return {}; } }) : []);
+
+/** Уборка: сбой уборки — предупреждение, а не провал замера (замер валит только окно). */
+async function tidy(step, what) {
+  try { await step(); } catch (error) { console.warn(`warning: ${what}: ${error.message}`); }
+}
+
+/** Вес пакета — только отчёт: файла нет — предупреждение и прочерк, а не провал. */
+function packageSizes(paths) {
+  const out = [];
+  for (const path of paths) {
+    try { out.push({ path, bytes: sizeOf(path) }); } catch (error) { console.warn(`warning: package ${path}: ${error.message}`); }
+  }
+  return out;
+}
 
 async function measure(options) {
   const home = mkdtempSync(join(tmpdir(), "liver-measure-"));
   const env = measureEnv(home);
-  // Код сервера панели кое-где берёт process.env сам: и он — на временных данных.
-  for (const name of Object.keys(process.env)) if (LIVE.test(name)) delete process.env[name];
-  Object.assign(process.env, env);
-  const panelHome = env.AGENT_CONSOLE_HOME;
-  mkdirSync(join(panelHome, "runtime"), { recursive: true });
-  for (const dir of [env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(panelHome, "settings.json"), JSON.stringify({ language: "en" }));
-  const service = () => writeFileSync(join(panelHome, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents: [] }));
-  service();
-  const serviceTimer = setInterval(service, 5000);
-  const from = (rel) => import(pathToFileURL(join(options.root, rel)).href);
-  const { panelSettingsPath } = await from("web-panel/settings.mjs");
-  const { startServer } = await from("web-panel/server.mjs");
-  // Аккаунты не подключены, обновлений нет: сервер не спрашивает ни сеть, ни git.
-  const accounts = { status: async () => ({ claude: { installed: false, connected: false, plan: "" }, codex: { installed: false, connected: false, plan: "" } }), loginClaude: async () => ({ opened: false }), loginCodex: async () => ({ authUrl: "" }) };
-  const updater = { check: async () => ({ supported: false, current: null, latest: null, available: false, notes: "", target: null }), apply: async () => { throw new Error("no updates while measuring"); } };
-  // Свободный порт, а не обычный панели: на машине может работать установленная панель.
-  const secret = randomBytes(32).toString("base64url");
-  const server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts, updater });
-  writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
-  const desktop = join(options.root, "desktop");
-  const [program, ...args] = options.command ?? [electronBinary(desktop), desktop];
-  let stderr = "";
-  let exited = null;
-  const app = spawn(program, args, { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, ...TREE_SPAWN });
-  app.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
-  app.on("exit", (code, signal) => { exited = code ?? signal; });
-  app.on("error", (error) => { exited = error.message; });
+  let serviceTimer = null, server = null, app = null, stderr = "", exited = null;
   try {
+    // Код сервера панели кое-где берёт process.env сам: и он — на временных данных.
+    for (const name of Object.keys(process.env)) if (LIVE.test(name)) delete process.env[name];
+    Object.assign(process.env, env);
+    const panelHome = env.AGENT_CONSOLE_HOME;
+    mkdirSync(join(panelHome, "runtime"), { recursive: true });
+    for (const dir of [env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(panelHome, "settings.json"), JSON.stringify({ language: "en" }));
+    const service = () => writeFileSync(join(panelHome, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents: [] }));
+    service();
+    serviceTimer = setInterval(service, 5000);
+    const from = (rel) => import(pathToFileURL(join(options.root, rel)).href);
+    const { panelSettingsPath } = await from("web-panel/settings.mjs");
+    const { startServer } = await from("web-panel/server.mjs");
+    // Аккаунты не подключены, обновлений нет: сервер не спрашивает ни сеть, ни git. Модели на этом
+    // компьютере сервер спрашивает только со страницы «Модели», а окно стоит на обзоре.
+    const accounts = { status: async () => ({ claude: { installed: false, connected: false, plan: "" }, codex: { installed: false, connected: false, plan: "" } }), loginClaude: async () => ({ opened: false }), loginCodex: async () => ({ authUrl: "" }) };
+    const updater = { check: async () => ({ supported: false, current: null, latest: null, available: false, notes: "", target: null }), apply: async () => { throw new Error("no updates while measuring"); } };
+    // Свободный порт, а не обычный панели: на машине может работать установленная панель.
+    const secret = randomBytes(32).toString("base64url");
+    server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts, updater });
+    writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
+    const desktop = join(options.root, "desktop");
+    const [program, ...args] = options.command ?? [electronBinary(desktop), desktop];
+    app = spawn(program, args, { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, ...TREE_SPAWN });
+    app.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+    app.on("exit", (code, signal) => { exited = code ?? signal; });
+    app.on("error", (error) => { exited = error.message; });
     const deadline = Date.now() + START_TIMEOUT_MS;
     for (;;) {
       const seen = events(env.LIVER_TEST_REPORT);
@@ -163,18 +181,16 @@ async function measure(options) {
     if (exited !== null) throw new Error(`the window exited (${exited}) while measuring`);
     const after = await processUsage();
     const usage = idleUsage(before, after, app.pid);
-    const packages = options.packages.map((path) => ({ path, bytes: sizeOf(path) }));
-    return { label: options.label, usage, idleS: options.idleS, packages };
+    return { label: options.label, usage, idleS: options.idleS, packages: packageSizes(options.packages) };
   } catch (error) {
     if (stderr.trim()) error.message += `\n--- window stderr (tail) ---\n${stderr.trim()}`;
     throw error;
   } finally {
-    killTree(app);
+    if (app) await tidy(() => killTree(app), "stop the window");
     clearInterval(serviceTimer);
-    server.server.closeAllConnections?.();
-    await new Promise((r) => server.server.close(r));
+    if (server) await tidy(() => { server.server.closeAllConnections?.(); return new Promise((r) => server.server.close(r)); }, "stop the panel server");
     await sleep(1000);
-    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await tidy(() => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }), "remove the temporary folder");
   }
 }
 

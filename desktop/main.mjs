@@ -202,7 +202,7 @@ function createWindow() {
 // экране — каждые 5 с, в трее или свёрнуто — раз в минуту (probeDelay); показали — сразу.
 function watchServer() {
   const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => Boolean(activeStopMark(new URL(origin).port, { startTimeOf: startTimeInBackground })), revive: () => load(), note });
-  const shown = () => Boolean(testReport) || Boolean(win && win.isVisible() && !win.isMinimized());
+  const shown = () => Boolean(testReport) || Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
   let busy = false;
   let timer = null;
   async function probe() {

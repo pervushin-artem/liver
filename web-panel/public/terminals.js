@@ -175,9 +175,11 @@
   }
   async function flush() {
     sending = true;
+    // Консоль — та, в которую печатали: поток мог закрыться посреди отправки (окно скрыли).
+    const id = streamFor;
     try {
       while (pending) {
-        const id = streamFor, chunk = pending.slice(0, 8000);
+        const chunk = pending.slice(0, 8000);
         pending = pending.slice(chunk.length);
         const human = pendingHuman;
         pendingHuman = false;
@@ -364,9 +366,10 @@
   new ResizeObserver(() => sendSize()).observe(body);
   // Скрытое окно не держит поток экрана: он закрывается (напечатанное остаётся), а вернулось
   // окно — paint() открывает его заново со свежим снимком и просит размер (polls.js, watch).
+  let resumeFor = "";   // консоль, чей поток закрыт из-за скрытого окна: ей напечатанное сохраняется
   window.LiverPolls.watch((shown) => {
     if (shown) paint();
-    else if (streamFor) closeStream({ keepInput: true });
+    else if (streamFor) { resumeFor = streamFor; closeStream({ keepInput: true }); }
   });
 
   // Экран выше ящика: строка курсора (у Claude Code — низ поля ввода) держится у нижнего
@@ -660,7 +663,7 @@
     if (showConsole) {
       const id = currentConsoleId();
       // Скрытое окно поток не открывает: последний кадр остаётся, свежий — когда окно вернётся.
-      if (streamFor !== id && window.LiverPolls.visible()) openStream(id);
+      if (streamFor !== id && window.LiverPolls.visible()) { openStream(id, { keepInput: id === resumeFor }); resumeFor = ""; }
       if (term?.element) term.element.hidden = false;
       sendSize();
     } else if (streamFor) closeStream();
