@@ -203,8 +203,9 @@ test("установка = установлено всё: установщик W
   const iss = read("install/package/windows.iss");
   assert.match(iss, /claude-setup\.mjs"" --prepare"; WorkingDir: "\{app\}\\app"; StatusMsg: "\{cm:PreparingClaude\}"; Flags: runhidden waituntilterminated/);
   assert.match(iss, /ru\.PreparingClaude=/);
-  // Имя с версией — как её видит человек («Liver 1.3001»), номер для системы — трёхчастный.
-  assert.match(iss, /AppVersion=\{#Version\}\r?\nAppVerName=Liver \{#DisplayVersion\}/);
+  // Окно установки — просто «Liver», без номера: установщик ставит последнюю версию, а не свою
+  // (владелец 29.12). Номер для системы — трёхчастный, в списке программ.
+  assert.match(iss, /AppVersion=\{#Version\}\r?\nAppVerName=Liver\r?\n/);
   assert.match(read("tools/build-package.mjs"), /`\/DVersion=\$\{version\}`, `\/DDisplayVersion=\$\{formatVersion\(version\)\}`/);
   assert.match(iss, /en\.PreparingClaude=/);
   assert.match(iss, /runtime\\voice-seed\\\*"; DestDir: "\{app\}\\app\\runtime\\voice-seed"; Flags: ignoreversion nocompression/, "распознавание голоса — в установщике, без повторного сжатия");

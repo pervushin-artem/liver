@@ -1,6 +1,8 @@
 ﻿; Установочный файл Windows (Inno Setup 6). Собирает tools/build-package.mjs:
 ;   iscc /DVersion=1.3001.0 /DDisplayVersion=1.3001 /DPayload=<папка с app> /DOutput=<куда> install\package\windows.iss
-; Version — номер для системы (три части), DisplayVersion — как его видит человек («Liver 1.3001»).
+; Version — номер для системы (три части, список программ Windows). Человек номера не видит:
+; окно установки — просто «Liver», установка доводит программу до последней правки main
+; (finish-install.mjs), номер этого файла ничего не значит. DisplayVersion — для журнала сборки.
 ; Работает без прав администратора: их один раз просит создание папки в Program Files
 ; (prepare-folder.ps1), чтобы Liver потом обновлял себя сам. Второй раз — задача Планировщика
 ; заданий, которой Liver на Windows запускается с правами администратора (install\elevation.mjs
@@ -17,7 +19,7 @@
 AppId={{6F1B7D2E-6C0B-4C43-9E0E-6B3B5D0C9A41}
 AppName=Liver
 AppVersion={#Version}
-AppVerName=Liver {#DisplayVersion}
+AppVerName=Liver
 AppPublisher=Liver
 AppPublisherURL=https://github.com/pervushin-artem/liver
 DefaultDirName={commonpf}\Liver
