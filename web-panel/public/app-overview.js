@@ -135,7 +135,7 @@ function agentRow(row, item) {
   ];
   const warns = row.registry ? item?.warnings ?? [] : [];
   const activity = entry?.lastActivity ? ago(entry.lastActivity) : "";
-  const since = entry?.since ? clock(entry.since) : "";
+  const since = sinceText(entry);
   return h("div", {
     class: `row agent-row${item ? " al" : ""}${row.registry && row.id === selection.agent ? " selected" : ""}`, role: "row", tabindex: "0", "data-key": row.key,
     "data-id": row.registry ? row.id : null, "aria-selected": row.registry ? (row.id === selection.agent ? "true" : "false") : null,
@@ -150,8 +150,8 @@ function agentRow(row, item) {
   // Состояние и с какого времени оно держится — в одной ячейке («спит с 17:48»);
   // отдельно — когда агенту последний раз писали или он отвечал. Раньше это была
   // одна колонка «С · активность», и владелец не понял ни «с», ни цифры (23.11.2026).
-  h("div", { class: "st-cell", role: "cell", title: since ? t(entry.sinceApprox ? "dash.state_since_approx_title" : "dash.state_since_title", { time: new Date(entry.since).toLocaleString(uiLocale()) }) : "" },
-    statusBadge(entry, { stale: !running }), since ? h("span", { class: "since" }, entry.sinceApprox ? t("common.since_approx", { time: since }) : t("common.since", { time: since })) : null),
+  h("div", { class: "st-cell", role: "cell", title: sinceTitle(entry) },
+    statusBadge(entry, { stale: !running }), since ? h("span", { class: "since" }, since) : null),
   h("div", { class: "when", role: "cell", title: entry?.lastActivity ? t("dash.last_message_title", { time: new Date(entry.lastActivity).toLocaleString(uiLocale()) }) : t("dash.no_conversation") },
     activity || h("span", { class: "none" }, "—")),
   h("div", { class: "eng", role: "cell", title: engineModelTitle(row.kind, row.modelId ?? row.model) },

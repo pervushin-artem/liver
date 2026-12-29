@@ -515,6 +515,18 @@ test("разговоры чатов: какой чат показать и ка�
   assert.match(read("web-panel/public/chatview.js"), /const POLL_MS = 2000;/);
 });
 
+test("«с какого времени»: точное, примерное и честное «с ?» вместо времени запуска панели", () => {
+  const view = (entry) => ({ ...dash.sinceView(entry) }); // объект из песочницы страницы — в свой
+  assert.deepEqual(view({ state: "idle", since: "2026-12-29T07:10:00.000Z", sinceApprox: false }), { kind: "exact", time: "2026-12-29T07:10:00.000Z" });
+  assert.deepEqual(view({ state: "sleeping", since: "2026-12-29T06:00:00.000Z", sinceApprox: true }), { kind: "approx", time: "2026-12-29T06:00:00.000Z" });
+  assert.deepEqual(view({ state: "working", since: null, sinceApprox: true }), { kind: "unknown", time: null });
+  assert.deepEqual(view({ state: "working", since: "вчера" }), { kind: "unknown", time: null });
+  assert.deepEqual(view(null), { kind: "", time: null });
+  // Строка обзора и карточка берут подпись из одного места (sinceText), не собирают её сами.
+  assert.match(read("web-panel/public/app-overview.js"), /const since = sinceText\(entry\);/);
+  assert.doesNotMatch(read("web-panel/public/app-overview.js"), /common\.since/);
+});
+
 test("«Только не спящие»: в списке — агенты с живой сессией; переключатель помнится и сам подписан", () => {
   const states = JSON.parse(read("console-core/agent-states.json")).states.map((s) => s.code);
   for (const code of dash.ASLEEP_STATES) assert.ok(states.includes(code), `в каталоге нет состояния ${code}`);

@@ -191,6 +191,7 @@
   "common.saved": "Saved.",
   "common.since": "since {time}",
   "common.since_approx": "since ~{time}",
+  "common.since_unknown": "since ?",
   "common.yes": "yes",
   "dash.actions": "Actions",
   "dash.agent_settings": "Agent settings",
@@ -242,6 +243,7 @@
   "dash.start_window_open": "the window is already open",
   "dash.state_since_approx_title": "in this state since about {time}",
   "dash.state_since_title": "in this state since {time}",
+  "dash.state_since_unknown_title": "start time unknown: the state began before the panel started, and the agent gives no time for it",
   "dash.table": "Agents",
   "dash.timers_count": {
     "one": "{count} timer",

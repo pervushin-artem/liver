@@ -214,7 +214,8 @@
     const a = activity && activity.agent === row.id && (activity.chat || "") === (sel.chat || "") ? activity : null;
     const now = a?.now?.text ? a.now : null;
     const working = now?.kind === "working";
-    const since = now?.since && Number.isFinite(Date.parse(now.since)) ? t("common.since", { time: clock(now.since) }) : sinceText(row.entry);
+    // now.since — то же entry.since снимка: подпись одна (sinceText), с «~» и «с ?».
+    const since = sinceText(row.entry);
     const main = now
       ? h("div", { class: `ac-now-text${now.kind === "limit" || now.kind === "error" ? " bad" : ""}` }, working ? h("span", { class: "act-dots", "aria-hidden": "true" }, "••• ") : null, now.text)
       : h("div", { class: "ac-now-text" }, statusBadge(row.entry));

@@ -218,9 +218,18 @@ function statusBadge(entry, { stale = false } = {}) {
   return h("span", { class: `status st-${tone}${needsHuman ? " tag" : ""}`, title: stale ? t("status.stale_title") : state?.hint ?? "" }, entry.label);
 }
 
+// «с 17:48», «с ~17:48» или «с ?» (AgentDash.sinceView) и подсказка к нему.
 function sinceText(entry) {
-  if (!entry?.since) return "";
-  return entry.sinceApprox ? t("common.since_approx", { time: clock(entry.since) }) : t("common.since", { time: clock(entry.since) });
+  const view = AgentDash.sinceView(entry);
+  if (view.kind === "unknown") return t("common.since_unknown");
+  if (!view.kind) return "";
+  return t(view.kind === "approx" ? "common.since_approx" : "common.since", { time: clock(view.time) });
+}
+function sinceTitle(entry) {
+  const view = AgentDash.sinceView(entry);
+  if (view.kind === "unknown") return t("dash.state_since_unknown_title");
+  if (!view.kind) return "";
+  return t(view.kind === "approx" ? "dash.state_since_approx_title" : "dash.state_since_title", { time: new Date(view.time).toLocaleString(uiLocale()) });
 }
 
 // Команды не блокируют друг друга: супервизор исполняет их по очереди сам.

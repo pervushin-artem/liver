@@ -1348,6 +1348,7 @@ $script:sleepActions = @{
     GetTimers = {
         param($row)
         if ((Get-RowEngine $row).harness -eq 'codex') { return Get-CodexTimerCount ([string]$row.Dir) }
+        if ($row.ChatRouter) { return Get-ChatRouterTimerCount }
         # Задания Claude живут в процессе, поэтому считаем только заведённые
         # ПОСЛЕ его старта: более ранние умерли вместе с прошлым процессом.
         $since = $null
@@ -1377,13 +1378,8 @@ function Update-AgentCodeChangedAt {
 }
 
 function Set-RowOutdated([object[]]$Rows) {
-    $snapshot = Get-ProcessSnapshot
     foreach ($row in $Rows) {
-        $outdated = $false
-        if ($script:codeChangedAt -and [int]$row.ProcessId -gt 0) {
-            $process = $snapshot.ById[[int]$row.ProcessId]
-            if ($process -and $process.CreationDate) { $outdated = ($process.CreationDate.ToUniversalTime() -lt $script:codeChangedAt) }
-        }
+        $outdated = [bool]($script:codeChangedAt -and $row.ProcessStartedAt -and ([datetime]$row.ProcessStartedAt).ToUniversalTime() -lt $script:codeChangedAt)
         $row | Add-Member -NotePropertyName Outdated -NotePropertyValue $outdated -Force
     }
 }
@@ -2003,6 +1999,8 @@ function Get-AgentStatusRows {
             elseif ($chatStates -contains 'queued') { $state = 'queued' }
             else { $state = 'idle' }
         }
+        # Роутер без свежего status.json (поднялся или завис) — не «простаивает»: как activityOf службы Linux и macOS.
+        elseif ($info.Primary.Router) { $state = 'starting' }
         else {
             $activity = Get-ClaudeAgentActivity $dir
             $apiStall = $activity.Stall
@@ -2187,6 +2185,8 @@ function Get-AgentStatusRows {
         }
         $agentIndex++
     }
+    # Когда запущен процесс: простой после перезапуска панели — не раньше него (panel/state-since.ps1).
+    foreach ($row in $statusRows) { $row | Add-Member -NotePropertyName ProcessStartedAt -NotePropertyValue (Get-SnapshotProcessStart $memorySnapshot.ById ([int]$row.ProcessId)) -Force }
     $script:processSnapshotHoldUntil = [DateTime]::MinValue
     return $statusRows
 }

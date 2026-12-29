@@ -357,3 +357,64 @@ test("работа на диске: Codex и Claude; не прочиталось
   writeFileSync(join(chat.stateDir, "chats", "dm-1", "queue"), "не папка");
   assert.equal(check(chat), true);
 }));
+
+test("после перезапуска службы простой — с последнего хода: давно молчащий засыпает сразу, только разбуженный — нет", () => withWorld(async (t) => {
+  t.fleet = [t.chat, t.cx];
+  const first = t.make();
+  for (const a of [t.chat, t.cx]) assert.equal((await t.command(first, "start", a.key)).ok, true);
+  t.time += 3 * 3600_000; // агенты живут три часа, служба перезапускается
+  let lastActivity = new Date(t.time - 2 * 3600_000).toISOString(); // последний ход — два часа назад
+  const service = t.make({ activity: () => ({ state: "idle", chats: null, lastActivity }) });
+  await t.step(service);
+  assert.match(readFileSync(t.request(t.chat), "utf8"), /^drain /, "роутер, молчащий два часа, уснул на первом же проходе");
+  assert.match(readFileSync(t.request(t.cx), "utf8"), /^drain /, "и мост Codex");
+  const seen = readFleetStatus(t.env, { now: new Date(t.time) }).agents.find((a) => a.key === t.chat.key);
+  assert.deepEqual([seen.since, seen.sinceApprox], [lastActivity, false], "«простаивает с» — время последнего хода, а не перезапуска");
+
+  // Разбуженный: процесс новый, а последний ход — давний. Простой — с подъёма, не с хода.
+  for (const a of [t.chat, t.cx]) t.exit(service, a);
+  const woken = t.make({ activity: () => ({ state: "idle", chats: null, lastActivity }) });
+  for (const a of [t.chat, t.cx]) await t.command(woken, "start", a.key);
+  await t.step(woken);
+  await t.step(woken, IDLE_MS - 20_000);
+  assert.deepEqual([existsSync(t.request(t.chat)), existsSync(t.request(t.cx))], [false, false], "до получаса после подъёма не спит");
+  await t.step(woken, 30_000);
+  assert.match(readFileSync(t.request(t.chat), "utf8"), /^drain /, "после получаса с подъёма — спит");
+
+  // Последний ход неизвестен — прежний отсчёт от первого взгляда, а на странице «с ?».
+  lastActivity = null;
+  for (const a of [t.chat, t.cx]) t.exit(woken, a);
+  const blind = t.make({ activity: () => ({ state: "idle", chats: null, lastActivity }) });
+  for (const a of [t.chat, t.cx]) await t.command(blind, "start", a.key);
+  t.time += 3600_000;
+  const later = t.make({ activity: () => ({ state: "idle", chats: null, lastActivity }) });
+  await t.step(later);
+  assert.equal(existsSync(t.request(t.chat)), false, "без последнего хода — не спит сразу");
+  assert.equal(readFleetStatus(t.env, { now: new Date(t.time) }).agents.find((a) => a.key === t.chat.key).since, null, "начало неизвестно — так и сказано, без времени перезапуска");
+  await t.step(later, IDLE_MS);
+  assert.match(readFileSync(t.request(t.chat), "utf8"), /^drain /, "через полчаса после первого взгляда — спит");
+}));
+
+test("общий режим: отложенный сон и давний последний ход — новая просьба только через полчаса, а не на каждом тике", () => withWorld(async (t) => {
+  const shared = t.agent("claude", "sh", { shared: true });
+  t.fleet = [shared];
+  const lastActivity = new Date(t.time - 3600_000).toISOString();
+  const service = t.make({ activity: () => ({ state: "idle", chats: null, lastActivity }) });
+  assert.equal((await t.command(service, "start", shared.key)).ok, true);
+  t.time += 2 * 3600_000; // процесс давний, ход тоже
+  await t.step(service);
+  assert.ok(existsSync(t.request(shared)), "давно молчащий — просьба уснуть сразу");
+  const notices = () => t.logs.filter((x) => x.includes("засыпает")).length;
+  rmSync(t.request(shared), { force: true });
+  writeFileSync(join(shared.stateDir, "shared", "stop.deferred"), "x");
+  for (let i = 0; i < 4; i++) await t.step(service);
+  assert.deepEqual([existsSync(t.request(shared)), notices()], [false, 1], "лаунчер отложил — не просим снова на каждом тике");
+  await t.step(service, IDLE_MS);
+  assert.ok(existsSync(t.request(shared)), "через полчаса — снова");
+}));
+
+test("сессии роутера не заводят своего расписания: на этом держится сон роутера на Windows (Get-ChatRouterTimerCount)", async () => {
+  const { DENIED_TOOLS_ALL } = await import("../claude-router/session-runner.mjs");
+  const { SCHEDULE_TOOLS } = await import("../console-core/schedule-origin.mjs");
+  for (const tool of [...SCHEDULE_TOOLS, "CronDelete", "CronList"]) assert.ok(DENIED_TOOLS_ALL.includes(tool), tool);
+});

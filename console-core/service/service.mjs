@@ -28,7 +28,8 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync,
 import { basename, join } from "node:path";
 
 import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
-import { createStateRecorder } from "../agent-history.mjs";
+import { createStateRecorder, lastStateEntry } from "../agent-history.mjs";
+import { nextSince } from "../state-since.mjs";
 import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statusPath, validateCommand } from "../agent-status.mjs";
 import { readJsonOptional, stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError, messageOf, panelTranslator, translator } from "../i18n.mjs";
@@ -177,7 +178,7 @@ export function createService({
   const processDir = join(runtimeDir(env), "processes");
   const restarts = new Map(); // key -> состояние перезапусков
   const busy = new Map(); // key -> очередь команд этого агента
-  const since = new Map(); // key -> {state, at}
+  const since = new Map(); // key -> {state, at, approx}; at — мс или null; первый взгляд — console-core/state-since.mjs
   // Смены состояния — во вкладку «История» карточки, как у супервизора Windows (agent-history.mjs).
   const history = createStateRecorder({ env, now });
   let quitting = false;
@@ -602,9 +603,10 @@ export function createService({
           }
           // Уже засыпающий доводит начатое: второй просьбы не нужно.
           const maySleep = sleepEnabled && agent.kind !== "secretary" && keys.has(agent.key) && !sleeping.has(agent.key) && !busy.has(agent.key);
-          // Поднят до смены кода — спит после короткого простоя и проснётся уже с новым.
-          const outdated = isOutdated(processStart(row), changedAt());
-          if (watch.idleLongEnough(agent.key, maySleep && row.state === "idle", outdated ? OUTDATED_IDLE_MINUTES * 60_000 : IDLE_MS) && !quitting) {
+          // Поднят до смены кода — спит после короткого простоя и проснётся уже с новым. Простой —
+          // с последнего хода (row.lastActivity), не раньше запуска процесса (row.startedAt).
+          const outdated = isOutdated((row.startedAt = processStart(row)), changedAt());
+          if (watch.idleLongEnough(agent.key, maySleep && row.state === "idle", outdated ? OUTDATED_IDLE_MINUTES * 60_000 : IDLE_MS, row) && !quitting) {
             exclusive(agent, () => putToSleep(agent)).catch((error) => log(`${agent.key}: не заснул: ${error.message}`));
           }
           return row;
@@ -867,17 +869,15 @@ export function createService({
     const t = panelTranslator(env);
     const at = now();
     const used = memory(rows.flatMap((row) => [row.pid, row.consolePid]).filter(Boolean));
-    const agents = rows.map(({ agent, pid, consolePid, wake, state, chats, lastActivity, limit }) => {
-      const known = since.get(agent.key);
-      if (known?.state !== state) since.set(agent.key, { state, at, approx: !known });
-      const entry = since.get(agent.key);
+    const agents = rows.map(({ agent, pid, consolePid, wake, state, chats, lastActivity, limit, startedAt }) => {
+      const entry = since.set(agent.key, nextSince(since.get(agent.key), { state, now: at, lastActivity, processStart: startedAt ?? null, history: () => (ENGINES.includes(agent.kind) ? lastStateEntry(agent.name, env) : null) })).get(agent.key);
       return {
         key: agent.key, kind: agent.kind, name: agent.name, role: agent.role, project: agent.project,
         model: agent.kind === "secretary" ? t(agent.autoReply ? "ps.secretary.mode.auto" : "ps.secretary.mode.drafts") : agent.model,
         state, label: (AGENT_STATES.some((s) => s.code === state) ? t(`state.${state}.label`) : state)
           // Сколько раз будили за эту полосу сбоя — как «СБОЙ API 2/3» у панели Windows.
           + (state === "api-stall" && wake?.attempt ? ` ${wake.attempt}/${wake.max}` : ""),
-        since: new Date(entry.at).toISOString(), sinceApprox: entry.approx, lastActivity, pid: pid || null, memoryMb: (used.get(pid) ?? 0) + (consolePid ? used.get(consolePid) ?? 0 : 0), rootPids: [pid, consolePid].filter(Boolean),
+        since: entry.at === null ? null : new Date(entry.at).toISOString(), sinceApprox: entry.approx, lastActivity, pid: pid || null, memoryMb: (used.get(pid) ?? 0) + (consolePid ? used.get(consolePid) ?? 0 : 0), rootPids: [pid, consolePid].filter(Boolean),
         disabled: !agent.enabled, outsideTab: false, chats,
         // Лимит подписки: срок и чей (console-core/usage-limit.mjs) — для «Требуют внимания».
         limit: state === "limit" && limit ? { until: limit.until ?? null, engine: limit.engine } : null,

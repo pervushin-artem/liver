@@ -777,7 +777,7 @@ const OVERSIZE = new Map(Object.entries({
   "panel/agent-config.ps1": 992,
   "panel/launch-all.ps1": 3183,
   "secretary-bridge/bridge.mjs": 1080,
-  "web-panel/public/dash.js": 928,
+  "web-panel/public/dash.js": 927,
 }));
 
 /** Число строк, как у wc -l и редактора: последний перевод строки новой строки не начинает. */

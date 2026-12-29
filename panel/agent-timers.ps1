@@ -82,6 +82,18 @@ function Get-ClaudeTimerCount([string]$TranscriptPath, $Since) {
     return [pscustomobject]@{ Known = $true; Count = ($durable + $volatile); Durable = $durable; Volatile = $volatile }
 }
 
+# Агент Claude в режиме «сессия на чат» (роутер claude-router/router.mjs). Своего
+# расписания у его сессий нет: CronCreate, ScheduleWakeup и прочее расписание сессии
+# запрещены во всех профилях (DENIED_TOOLS_ALL в claude-router/session-runner.mjs,
+# проверяет tests/test-service-sleep.mjs). Таймеры панели ведёт демон таймеров, и спящего
+# агента панель к сроку поднимает сама. Значит, известно точно: непереносимых заданий нет.
+#
+# Раньше роутер шёл через транскрипт общей сессии, а её id лаунчер в этом режиме уносит в
+# session.shared.id: транскрипт «не прочитан», и роутер не засыпал никогда (29.12.2026).
+function Get-ChatRouterTimerCount {
+    return [pscustomobject]@{ Known = $true; Count = 0; Durable = 0; Volatile = 0 }
+}
+
 function Get-CodexTimerCount([string]$AgentDir) {
     if (-not $AgentDir) { return [pscustomobject]@{ Known = $false; Count = 0; Durable = 0; Volatile = 0 } }
     $file = Join-Path $AgentDir 'state\schedule.json'

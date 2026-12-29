@@ -121,8 +121,17 @@ export function readEvents(agentId, { env = process.env, before = null, limit = 
 
 /** Последний отмеченный класс состояния агента (с диска): после перезапуска супервизора не повторять его. */
 export function lastStateClass(agentId, env = process.env) {
+  return lastStateEntry(agentId, env)?.state ?? null;
+}
+
+/** Последняя запись класса состояния: { state, time } или null — с какого момента агент в этом классе. */
+export function lastStateEntry(agentId, env = process.env) {
   const all = readAll(agentId, env);
-  for (let i = all.length - 1; i >= 0; i--) if (all[i].kind === "state") return String(all[i].params.state ?? "") || null;
+  for (let i = all.length - 1; i >= 0; i--) {
+    if (all[i].kind !== "state") continue;
+    const state = String(all[i].params.state ?? "");
+    return state ? { state, time: all[i].time } : null;
+  }
   return null;
 }
 

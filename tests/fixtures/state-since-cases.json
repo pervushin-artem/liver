@@ -1,0 +1,18 @@
+{
+  "_comment": "Общие случаи для console-core/state-since.mjs и panel/state-since.ps1: одна таблица — два исполнения (tests/test-state-since.mjs и tests/Test-AgentStatus.ps1). at — ожидаемое начало (ISO UTC) или null.",
+  "now": "2026-12-29T09:10:00.000Z",
+  "cases": [
+    { "name": "простой после перезапуска панели — с последнего хода", "state": "idle", "lastActivity": "2026-12-29T07:10:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "history": null, "at": "2026-12-29T07:10:00.000Z", "approx": false },
+    { "name": "только что разбуженный — с подъёма, а не с давнего хода", "state": "idle", "lastActivity": "2026-12-29T07:10:00.000Z", "processStart": "2026-12-29T09:05:00.000Z", "history": null, "at": "2026-12-29T09:05:00.000Z", "approx": false },
+    { "name": "последний ход неизвестен — неизвестно", "state": "idle", "lastActivity": null, "processStart": "2026-12-27T10:00:00.000Z", "history": null, "at": null, "approx": false },
+    { "name": "запуск процесса неизвестен — неизвестно", "state": "idle", "lastActivity": "2026-12-29T07:10:00.000Z", "processStart": null, "history": null, "at": null, "approx": false },
+    { "name": "ход в будущем (часы) — не позже сейчас", "state": "idle", "lastActivity": "2026-12-29T09:20:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "history": null, "at": "2026-12-29T09:10:00.000Z", "approx": false },
+    { "name": "«на связи» — с запуска процесса", "state": "online", "lastActivity": null, "processStart": "2026-12-29T08:00:00.000Z", "history": null, "at": "2026-12-29T08:00:00.000Z", "approx": false },
+    { "name": "«на связи» без запуска процесса — неизвестно", "state": "online", "lastActivity": null, "processStart": null, "history": null, "at": null, "approx": false },
+    { "name": "спит — с записи истории о сне", "state": "sleeping", "lastActivity": null, "processStart": null, "history": { "state": "sleeping", "time": "2026-12-29T06:00:00.000Z" }, "at": "2026-12-29T06:00:00.000Z", "approx": true },
+    { "name": "спит·сбой — тот же класс истории", "state": "sleep-probe-failed", "lastActivity": null, "processStart": null, "history": { "state": "sleeping", "time": "2026-12-29T06:00:00.000Z" }, "at": "2026-12-29T06:00:00.000Z", "approx": true },
+    { "name": "в истории другой класс — неизвестно", "state": "sleeping", "lastActivity": null, "processStart": null, "history": { "state": "running", "time": "2026-12-29T06:00:00.000Z" }, "at": null, "approx": true },
+    { "name": "работает: класс running начала хода не знает", "state": "working", "lastActivity": "2026-12-29T09:00:00.000Z", "processStart": "2026-12-27T10:00:00.000Z", "history": { "state": "running", "time": "2026-12-27T10:00:00.000Z" }, "at": null, "approx": true },
+    { "name": "переходное состояние — неизвестно", "state": "starting", "lastActivity": null, "processStart": null, "history": null, "at": null, "approx": true }
+  ]
+}

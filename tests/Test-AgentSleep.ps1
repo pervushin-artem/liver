@@ -655,6 +655,92 @@ Assert-Equal 'транскрипт разбирается один раз, а н
 [void](Update-SleepState $state @((New-Row 'A' 'простаивает' $true)) $t.AddMinutes(40) $config $counting)
 Assert-Equal 'по истечении срока кэша спрашиваем заново' ($counted.Calls) 2
 
+Write-Host 'Простой после перезапуска панели:' -ForegroundColor Cyan
+
+# 29.12.2026: панель перезапустилась в 08:05, и агенты, которым не писали два часа и сутки,
+# в 09:10 всё ещё «простаивали с ~08:05» — отсчёт простоя начинался заново с перезапуска.
+# Теперь начало простоя — последний ход или сообщение, но не раньше запуска процесса агента.
+function New-IdleRow([string]$Dir, $LastActivity, $ProcessStartedAt) {
+    $row = New-Row $Dir 'простаивает' $true
+    $row | Add-Member -NotePropertyName LastActivity -NotePropertyValue $LastActivity
+    $row | Add-Member -NotePropertyName ProcessStartedAt -NotePropertyValue $ProcessStartedAt
+    return $row
+}
+$t = Get-Date
+$log = New-Log $tokens
+$state = New-SleepState
+$actions = New-FakeActions $log $empty
+[void](Update-SleepState $state @((New-IdleRow 'A' $t.AddHours(-2) $t.AddDays(-2)), (New-IdleRow 'B' $t.AddHours(-2) $t.AddMinutes(-1))) $t $config $actions)
+Assert-Equal 'молчащий два часа засыпает на первом же тике, а не через полчаса' (($log.Stopped) -join ',') 'A'
+# Разбуженный сообщением: процесс новый, последний ход — давний. Без нижней границы по
+# запуску процесса он уснул бы, не успев прочитать сообщение, ради которого его подняли.
+[void](Update-SleepState $state @((New-IdleRow 'B' $t.AddHours(-2) $t.AddMinutes(-1))) $t.AddMinutes(28) $config $actions)
+Assert-Equal 'только что поднятый простаивает с подъёма: до получаса не спит' (($log.Stopped) -join ',') 'A'
+[void](Update-SleepState $state @((New-IdleRow 'B' $t.AddHours(-2) $t.AddMinutes(-1))) $t.AddMinutes(30) $config $actions)
+Assert-Equal 'через полчаса после подъёма — спит' (($log.Stopped) -join ',') 'A,B'
+
+# Мягкая остановка (роутер, Codex) идёт секунды, процесс ещё жив и «простаивает»: прошлое
+# процесса уже взято в отсчёт, второй просьбы уснуть на следующем тике быть не должно.
+$log = New-Log $tokens
+$state = New-SleepState
+$actions = New-FakeActions $log $empty
+$draining = New-IdleRow 'A' $t.AddHours(-2) $t.AddDays(-2)
+for ($i = 0; $i -lt 5; $i++) { [void](Update-SleepState $state @($draining) $t.AddSeconds($i * 2) $config $actions) }
+Assert-Equal 'пока идёт мягкая остановка — одна просьба, а не на каждом тике' (($log.Stopped) -join ',') 'A'
+
+# Не известно, когда был последний ход или когда запущен процесс, — прежний отсчёт от тика.
+$log = New-Log $tokens
+$state = New-SleepState
+$actions = New-FakeActions $log $empty
+[void](Update-SleepState $state @((New-IdleRow 'A' $null $t.AddDays(-2)), (New-IdleRow 'B' $t.AddHours(-2) $null)) $t $config $actions)
+[void](Update-SleepState $state @((New-IdleRow 'A' $null $t.AddDays(-2)), (New-IdleRow 'B' $t.AddHours(-2) $null)) $t.AddMinutes(29) $config $actions)
+Assert-Equal 'без фактов — не спим раньше получаса от первого взгляда' ($log.Stopped.Count) 0
+[void](Update-SleepState $state @((New-IdleRow 'A' $null $t.AddDays(-2)), (New-IdleRow 'B' $t.AddHours(-2) $null)) $t.AddMinutes(31) $config $actions)
+Assert-Equal 'и засыпаем через полчаса, как прежде' (($log.Stopped) -join ',') 'A,B'
+
+# Фоновая работа перезапускает отсчёт с этого момента, а не с давнего хода.
+$log = New-Log $tokens
+$state = New-SleepState
+$actions = New-FakeActions $log $empty
+$work = @{ On = $true }
+$actions.HasBackgroundWork = { param($row) [bool]$work.On }.GetNewClosure()
+[void](Update-SleepState $state @((New-IdleRow 'A' $t.AddHours(-2) $t.AddDays(-2))) $t $config $actions)
+Assert-Equal 'идёт фоновая работа — не спит, хоть ход и давний' ($log.Stopped.Count) 0
+$work.On = $false
+[void](Update-SleepState $state @((New-IdleRow 'A' $t.AddHours(-2) $t.AddDays(-2))) $t.AddMinutes(29) $config $actions)
+Assert-Equal 'работа кончилась — полчаса с её конца' ($log.Stopped.Count) 0
+[void](Update-SleepState $state @((New-IdleRow 'A' $t.AddHours(-2) $t.AddDays(-2))) $t.AddMinutes(31) $config $actions)
+Assert-Equal 'а потом спит' (($log.Stopped) -join ',') 'A'
+
+# Без токена — никогда, сколько бы ни молчал.
+$log = New-Log @{ 'B' = '222:BBB' }
+$state = New-SleepState
+$actions = New-FakeActions $log $empty
+[void](Update-SleepState $state @((New-IdleRow 'A' $t.AddDays(-5) $t.AddDays(-6))) $t $config $actions)
+[void](Update-SleepState $state @((New-IdleRow 'A' $t.AddDays(-5) $t.AddDays(-6))) $t.AddHours(1) $config $actions)
+Assert-Equal 'без токена давний ход сна не даёт' ($log.Stopped.Count) 0
+
+Write-Host 'Роутер чатов («сессия на чат»):' -ForegroundColor Cyan
+
+# Роутер не засыпал никогда: таймеры спрашивались у транскрипта общей сессии, а её id в этом
+# режиме лежит в session.shared.id — «транскрипт не прочитан», значит спать нельзя (29.12.2026).
+Assert-True 'прежний путь роутера: транскрипта нет — спать нельзя' (Test-TimersAllowSleep (Get-ClaudeTimerCount $null)) $false
+Assert-True 'роутеру своего расписания не завести — спать можно' (Test-TimersAllowSleep (Get-ChatRouterTimerCount)) $true
+# Супервизор спрашивает роутер именно так (launch-all.ps1, GetTimers): разбор AST, а не копия.
+$launchAll = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\launch-all.ps1'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
+$sleepActions = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:sleepActions' }, $true)
+$getTimers = @($sleepActions.Right.Expression.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq 'GetTimers' })[0].Item2.Extent.Text
+Assert-True 'GetTimers супервизора отдаёт роутеру Get-ChatRouterTimerCount' ($getTimers -match '\$row\.ChatRouter\)\s*\{\s*return Get-ChatRouterTimerCount')
+$log = New-Log $tokens
+$state = New-SleepState
+$actions = New-FakeActions $log $empty
+$actions.GetTimers = { param($row) if ($row.ChatRouter) { Get-ChatRouterTimerCount } else { Get-ClaudeTimerCount $null } }
+$router = New-IdleRow 'A' $t.AddHours(-23) $t.AddDays(-2)
+$router | Add-Member -NotePropertyName ChatRouter -NotePropertyValue $true
+[void](Update-SleepState $state @($router) $t $config $actions)
+Assert-Equal 'роутер, чьи чаты спят сутки, уснул' (($log.Stopped) -join ',') 'A'
+
 Write-Host 'Кого поднимать при запуске панели:' -ForegroundColor Cyan
 
 # Вопрос оператора 03.09.2026: «если у меня будет 100-150 агентов, а панель

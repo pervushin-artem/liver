@@ -191,6 +191,7 @@
   "common.saved": "Сохранено.",
   "common.since": "с {time}",
   "common.since_approx": "с ~{time}",
+  "common.since_unknown": "с ?",
   "common.yes": "да",
   "dash.actions": "Действия",
   "dash.agent_settings": "Настройки агента",
@@ -246,6 +247,7 @@
   "dash.start_window_open": "окно уже открыто",
   "dash.state_since_approx_title": "в этом состоянии примерно с {time}",
   "dash.state_since_title": "в этом состоянии с {time}",
+  "dash.state_since_unknown_title": "с какого времени — неизвестно: состояние началось до запуска панели, а по агенту время не узнать",
   "dash.table": "Агенты",
   "dash.timers_count": {
     "one": "{count} таймер",

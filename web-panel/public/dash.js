@@ -22,9 +22,7 @@
   const sameDay = (a, b) => a.toDateString() === b.toDateString();
 
   /** Состояния, при которых нужен человек: у них в каталоге задано fix. */
-  function attentionStates(states) {
-    return new Map((states ?? []).filter((s) => s.fix).map((s) => [s.code, s]));
-  }
+  function attentionStates(states) { return new Map((states ?? []).filter((s) => s.fix).map((s) => [s.code, s])); }
 
   /** Что не так у агента реестра помимо состояния: токен, доступ, вход и изоляция Codex. */
   function registryWarnings(agent) {
@@ -584,9 +582,7 @@
   const TELEGRAM_ID_RE = /^\d{3,15}$/;
   function isTelegramId(value) { return TELEGRAM_ID_RE.test(String(value ?? "").trim()); }
 
-  function wizardUsers(text) {
-    return String(text ?? "").split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
-  }
+  function wizardUsers(text) { return String(text ?? "").split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean); }
 
   /** Первый шаг, на котором что-то не так (для кнопки «Создать» на последнем экране). */
   function wizardFirstProblem(draft, ctx) {
@@ -880,8 +876,8 @@
   const ASLEEP_STATES = new Set(["sleeping", "sleep-probe-failed", "stopped", "closed", "disabled", "need-token", "crashed", "crash-loop", "access-blocked", "isolation-blocked"]);
   /**
    * entry — запись супервизора ({ state, chats }) или просто код состояния. У агента
-   * «сессия на чат» всегда жив лёгкий роутер, и его состояние «простаивает», даже когда
-   * все чаты спят: такой агент не спит, только если проснулся хоть один его чат.
+   * «сессия на чат», пока он сам не уснул, жив лёгкий роутер, и его состояние «простаивает»,
+   * даже когда все чаты спят: такой агент не спит, только если проснулся хоть один его чат.
    */
   function isAwake(entry) {
     const state = typeof entry === "string" ? entry : entry?.state;
@@ -891,6 +887,9 @@
     return true;
   }
   function isChatAwake(chat) { return Boolean(chat?.state) && !ASLEEP_STATES.has(chat.state); }
+  /** С какого времени в состоянии: exact «с 17:48», approx «с ~17:48», unknown «с ?» (не узнать — не время запуска панели), "" — записи нет. */
+  const sinceView = (e) => (!e?.state ? { kind: "", time: null } : !e.since || !Number.isFinite(Date.parse(e.since)) ? { kind: "unknown", time: null }
+    : { kind: e.sinceApprox ? "approx" : "exact", time: String(e.since) });
 
   /**
    * Версия, как её видит человек: "1.3001.0" → "1.3001", прежняя "1.3.0" → "1.3000" (Y·1000 + Z).
@@ -921,7 +920,7 @@
     return "timeout";
   }
 
-  root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
+  root.AgentDash = { setTranslator, formatVersion, setEngines, isAwake, isChatAwake, sinceView, cardTabs, chatActions, escapeStep, cardLayout, CARD_LAYOUTS, ASLEEP_STATES, selectionFromHash, selectionHash, drawerConsole, activityRows, activityAlert, drawerSummary, ACTIVITY_KINDS,
     chatDefault, chatEntryView, viewerModes, stripTerminalReports, consoleUnicode, CONSOLE_MIN_ROWS, CONSOLE_BACKLOG_LIMIT, consoleBacklog, consoleSizeRequest, consoleScrollTop, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId, engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen, timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES,
     relWhen, exactWhen, clockOf, agoText, countedText, createLiveClock, timerBadge, timerGroup, timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf,
     waitForRestart, RESTART_WAIT_MS };

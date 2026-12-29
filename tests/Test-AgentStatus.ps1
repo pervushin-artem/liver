@@ -71,17 +71,51 @@ try {
     Assert-Equal 'незнакомая клавиша — ничего' ([string](Resolve-ConsoleKeyAction 'F5' $true)) ''
 
     Write-Host 'С какого времени:' -ForegroundColor Cyan
+    # История агента — подменой: тест не читает журналы машины.
+    $noHistory = { param($id) $null }
     $tracker = New-AgentStateTracker
     $t0 = [datetime]'2026-10-31T10:00:00'
     $row = [pscustomobject]@{ Key = 'claude:a'; StateCode = 'api-stall' }
-    Update-AgentStateTracker $tracker @($row) $t0
+    Update-AgentStateTracker $tracker @($row) $t0 $noHistory
+    Assert-Equal 'первое наблюдение без фактов — начало неизвестно, а не время запуска панели' ($null -eq $tracker['claude:a'].Since) $true
     Assert-Equal 'первое наблюдение — приблизительно' $tracker['claude:a'].Approx $true
-    Update-AgentStateTracker $tracker @($row) $t0.AddMinutes(1)
-    Assert-Equal 'тот же код — время не сдвигается' $tracker['claude:a'].Since $t0
+    Update-AgentStateTracker $tracker @($row) $t0.AddMinutes(1) $noHistory
+    Assert-Equal 'тот же код — время не появляется задним числом' ($null -eq $tracker['claude:a'].Since) $true
     $row.StateCode = 'idle'
-    Update-AgentStateTracker $tracker @($row) $t0.AddMinutes(2)
+    Update-AgentStateTracker $tracker @($row) $t0.AddMinutes(2) $noHistory
     Assert-Equal 'смена кода — новое время' $tracker['claude:a'].Since $t0.AddMinutes(2)
     Assert-Equal 'смена кода — точное' $tracker['claude:a'].Approx $false
+
+    # Перезапуск панели (29.12.2026): «простаивает с ~<время перезапуска>» у агента, которому
+    # не писали два часа. Теперь — с последнего хода, не раньше запуска процесса агента.
+    $fresh = New-AgentStateTracker
+    $boot = [datetime]'2026-12-29T09:10:00'
+    $idleRow = [pscustomobject]@{ Key = 'claude:r'; StateCode = 'idle'; LastActivity = $boot.AddHours(-2); ProcessStartedAt = $boot.AddDays(-2) }
+    $wokenRow = [pscustomobject]@{ Key = 'claude:w'; StateCode = 'idle'; LastActivity = $boot.AddHours(-2); ProcessStartedAt = $boot.AddMinutes(-5) }
+    $sleepRow = [pscustomobject]@{ Key = 'codex:s'; StateCode = 'sleeping' }
+    $startRow = [pscustomobject]@{ Key = 'claude:st'; StateCode = 'starting'; LastActivity = $boot.AddHours(-3); ProcessStartedAt = $boot.AddDays(-1) }
+    $askedFor = @()
+    $history = { param($id) $script:askedFor += $id; if ($id -eq 's') { @{ State = 'sleeping'; Time = '2026-12-29T03:00:00.000Z' } } else { $null } }
+    Update-AgentStateTracker $fresh @($idleRow, $wokenRow, $sleepRow, $startRow) $boot $history
+    Assert-Equal 'простой — с последнего хода' $fresh['claude:r'].Since $boot.AddHours(-2)
+    Assert-Equal 'и это точное время, без «~»' $fresh['claude:r'].Approx $false
+    Assert-Equal 'разбуженный — с подъёма процесса, не с давнего хода' $fresh['claude:w'].Since $boot.AddMinutes(-5)
+    Assert-Equal 'спит — с записи истории о сне' (ConvertTo-IsoTime $fresh['codex:s'].Since) '2026-12-29T03:00:00.000Z'
+    Assert-Equal 'историю спрашиваем только там, где она что-то скажет' ($askedFor -join ',') 's'
+    $startRow.StateCode = 'idle'
+    Update-AgentStateTracker $fresh @($startRow) $boot.AddSeconds(10) $history
+    Assert-Equal '«запускается» на первом тике не сдвигает простой на сейчас' $fresh['claude:st'].Since $boot.AddHours(-3)
+
+    Write-Host 'Общие случаи с Node (tests/fixtures/state-since-cases.json):' -ForegroundColor Cyan
+    $cases = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures\state-since-cases.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $caseNow = (ConvertTo-UtcMoment $cases.now).ToLocalTime()
+    foreach ($case in @($cases.cases)) {
+        $catalogEntry = $script:agentStates[[string]$case.state]
+        $class = $(if ($catalogEntry -and $catalogEntry.history) { [string]$catalogEntry.history } else { '' })
+        $caseHistory = $(if ($case.history) { @{ State = [string]$case.history.state; Time = [string]$case.history.time } } else { $null })
+        $got = Get-AgentFirstSightSince ([string]$case.state) $class $caseNow $case.lastActivity $case.processStart $caseHistory
+        Assert-Equal $case.name ('{0}|{1}' -f (ConvertTo-IsoTime $got.At), $got.Approx) ('{0}|{1}' -f $(if ($case.at) { ConvertTo-IsoTime (ConvertTo-UtcMoment $case.at) } else { '' }), [bool]$case.approx)
+    }
 
     Write-Host 'Снимок:' -ForegroundColor Cyan
     $rows = @([pscustomobject]@{ Key = 'claude:a'; Kind = 'claude'; Бот = 'a'; Роль = 'r'; Модель = 'Sonnet 5.5'; Project = 'p'; StateCode = 'idle'
@@ -101,6 +135,8 @@ try {
     Assert-Equal 'корни дерева процессов — числами' (@($back.agents[0].rootPids) -join ',') '41,42'
     Assert-Equal 'без корней — пустой массив, а не null' ($raw -match '"rootPids":\[') $true
     Assert-Equal 'не лимит — limit null' ($null -eq $back.agents[0].limit) $true
+    $unknownBack = (ConvertTo-AgentStatusSnapshot @([pscustomobject]@{ Key = 'claude:u'; Kind = 'claude'; Бот = 'u'; StateCode = 'working'; Статус = 'работает' }) @{ 'claude:u' = [pscustomobject]@{ Code = 'working'; Since = $null; Approx = $true } } ([pscustomobject]@{ Pid = 7; Mode = 'headless'; StartedAt = $t0; Now = $t0 }) | ConvertTo-Json -Depth 6) | ConvertFrom-Json
+    Assert-Equal 'начало неизвестно — since null, а не время запуска супервизора' ($null -eq $unknownBack.agents[0].since) $true
     # Лимит подписки: срок и движок — для «Требуют внимания» веба (console-core/usage-limit.mjs).
     $limitRows = @([pscustomobject]@{ Key = 'codex:b'; Kind = 'codex'; Бот = 'b'; StateCode = 'limit'; Статус = 'ЛИМИТ'; ProcessId = 43; LimitUntil = '2026-12-28T01:09:00.000Z' })
     Assert-Equal 'строка без корней — пустой список' (@((ConvertTo-AgentStatusSnapshot $limitRows $tracker ([pscustomobject]@{ Pid = 7; Mode = 'headless'; StartedAt = $t0; Now = $t0 })).agents[0].rootPids).Count) 0

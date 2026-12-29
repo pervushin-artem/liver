@@ -22,6 +22,7 @@
 # Здесь только функции и никаких действий: модуль подключается тестом.
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
+. (Join-Path $PSScriptRoot 'state-since.ps1')
 # Каталоги модулей PowerShell 7 из PSModulePath — прочь до первого ConvertTo-SecureString (panel\desktop-modules.ps1).
 . (Join-Path $PSScriptRoot 'desktop-modules.ps1')
 #
@@ -218,6 +219,7 @@ function New-SleepState {
         NextProbeAt = @{}   # каталог -> когда можно спрашивать снова
         Failed      = @{}   # каталог -> пробы не удаются дольше выдержки (виден «спит·сбой»)
         FailingSince = @{}  # каталог -> с какого момента пробы подряд не удаются
+        Backdated   = @{}   # каталог -> запуск процесса, чьё прошлое уже взято в отсчёт простоя
     }
 }
 
@@ -249,6 +251,7 @@ function Clear-SleepProbeFailure($State, [string]$Dir) {
 function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
     $notice = ''
     if (-not $State.ContainsKey('FailingSince')) { $State.FailingSince = @{} }
+    if (-not $State.ContainsKey('Backdated')) { $State.Backdated = @{} }
 
     foreach ($row in $Rows) {
         $dir = [string]$row.Dir
@@ -263,7 +266,20 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
             Clear-SleepProbeFailure $State $dir
 
             if ([string]$row.StateCode -eq 'idle') {
-                if (-not $State.IdleSince.ContainsKey($dir)) { $State.IdleSince[$dir] = $Now }
+                # Начало простоя — по самому агенту (последний ход или сообщение, не раньше
+                # запуска его процесса), а не по первому взгляду панели: иначе каждый
+                # перезапуск панели заново давал простаивающим сутками ещё полчаса
+                # (29.12.2026). Не известно — с этого тика, как прежде.
+                # Прошлое — один раз на процесс: отсчёт, начатый заново (мягкая остановка ещё
+                # идёт, фоновая работа), — с этого тика, иначе просьба уснуть повторялась бы.
+                if (-not $State.IdleSince.ContainsKey($dir)) {
+                    $known = $null
+                    if (-not $State.Backdated.ContainsKey($dir) -or $State.Backdated[$dir] -ne $row.ProcessStartedAt) {
+                        $known = Get-AgentIdleStart $row.LastActivity $row.ProcessStartedAt $Now
+                        if ($known) { $State.Backdated[$dir] = $row.ProcessStartedAt }
+                    }
+                    $State.IdleSince[$dir] = $(if ($known) { $known } else { $Now })
+                }
             }
             else { $State.IdleSince.Remove($dir) }
 

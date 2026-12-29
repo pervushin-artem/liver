@@ -15,6 +15,7 @@
 // Сообщение, принятое перед самым сном, Telegram уже не покажет: оно лежит на диске у
 // агента. Поэтому работа на диске (fleet.mjs, pendingWork) тоже не даёт спать и будит.
 
+import { idleStartOf } from "../state-since.mjs";
 import { createTelegramApi } from "../telegram-api.mjs";
 
 export const IDLE_MS = 30 * 60_000; // столько простоя до сна
@@ -59,19 +60,30 @@ async function onlyQuiet(tg) {
  */
 export function createSleepWatch({ now = Date.now, probe, log = () => {} }) {
   const idleSince = new Map();
+  const backdated = new Map(); // key -> запуск процесса, чьё прошлое уже взято в отсчёт
   const probes = new Map(); // key -> { running, nextAt, count, failingSince }
   let running = 0;
 
   return {
-    /** Простаивает ли агент достаточно долго. Зовётся на каждом тике живого агента. */
-    idleLongEnough(key, idle, limitMs = IDLE_MS) {
+    /**
+     * Простаивает ли агент достаточно долго. Зовётся на каждом тике живого агента. facts —
+     * последний ход (lastActivity) и запуск процесса (startedAt): простой начинается с хода, но
+     * не раньше запуска (idleStartOf, console-core/state-since.mjs), и перезапуск службы его не
+     * обнуляет (29.12.2026). Не известно одно из двух — с этого тика. Прошлое берётся один раз на
+     * процесс: отсчёт, начатый заново (сон отложен, мягкая остановка ещё идёт), — с этого тика.
+     */
+    idleLongEnough(key, idle, limitMs = IDLE_MS, facts = {}) {
       probes.delete(key); // о живом агенте Telegram не спрашиваем
       if (!idle) { idleSince.delete(key); return false; }
-      if (!idleSince.has(key)) idleSince.set(key, now());
+      if (!idleSince.has(key)) {
+        const past = backdated.get(key) !== facts?.startedAt ? idleStartOf({ now: now(), lastActivity: facts?.lastActivity, processStart: facts?.startedAt }) : null;
+        if (past !== null) backdated.set(key, facts.startedAt);
+        idleSince.set(key, past ?? now());
+      }
       return now() - idleSince.get(key) >= limitMs;
     },
-    /** Начать отсчёт простоя заново. */
-    resetIdle(key) { idleSince.delete(key); },
+    /** Начать отсчёт простоя заново — с этого момента (идёт фоновая работа, принятое сообщение). */
+    resetIdle(key) { idleSince.set(key, now()); },
     /** Агент больше не спит: поднят, остановлен или убран. */
     forget(key) { idleSince.delete(key); probes.delete(key); },
 

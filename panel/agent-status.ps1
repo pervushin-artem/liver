@@ -15,6 +15,7 @@
 # берутся оттуда, а не из литералов здесь.
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
+. (Join-Path $PSScriptRoot 'state-since.ps1')
 
 $script:consoleCoreDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core'
 
@@ -78,19 +79,40 @@ function Resolve-ConsoleKeyAction([string]$Key, [bool]$Alive) {
 # --- С какого момента агент в нынешнем состоянии -----------------------------
 #
 # Отсчёт — смена КОДА, а не подписи: «СБОЙ API 1/3» → «2/3» тот же эпизод.
-# Первое наблюдение помечается приблизительным: состояние могло начаться раньше,
-# чем супервизор его увидел.
+# Первое наблюдение — не «с сейчас»: состояние могло начаться задолго до запуска
+# супервизора, и «простаивает с ~<время перезапуска>» врало (29.12.2026). Начало при
+# первом взгляде — по фактам об агенте (panel/state-since.ps1): простой — с последнего
+# хода, «на связи» — с запуска процесса, прочее — по истории агента. Не известно —
+# Since = $null, и страница так и пишет. $ReadHistory — id агента → последняя запись
+# класса (Get-AgentHistoryLastStateEntry); тест подменяет его.
 function New-AgentStateTracker { return @{} }
 
-function Update-AgentStateTracker($Tracker, [object[]]$Rows, [datetime]$Now) {
+function Update-AgentStateTracker($Tracker, [object[]]$Rows, [datetime]$Now, [scriptblock]$ReadHistory = { param($id) Get-AgentHistoryLastStateEntry $id }) {
     foreach ($row in $Rows) {
         $key = [string]$row.Key
         $previous = $Tracker[$key]
         if (-not $previous) {
-            $Tracker[$key] = [pscustomobject]@{ Code = [string]$row.StateCode; Since = $Now; Approx = $true }
+            $code = [string]$row.StateCode
+            $catalogEntry = $script:agentStates[$code]
+            $class = $(if ($catalogEntry -and $catalogEntry.history) { [string]$catalogEntry.history } else { '' })
+            # История — только когда она что-то скажет: для класса running она молчит.
+            $history = $null
+            # Историю пишут только агенты с движком (Update-AgentHistoryStates): у секретаря её нет.
+            if ($class -and $class -ne 'running' -and [string]$row.Kind -ne 'secretary') {
+                $agentId = @($key.Split(':', 2))[-1]
+                if ($agentId -cmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$') { $history = & $ReadHistory $agentId }
+            }
+            $first = Get-AgentFirstSightSince $code $class $Now $row.LastActivity $row.ProcessStartedAt $history
+            $Tracker[$key] = [pscustomobject]@{ Code = $code; Since = $first.At; Approx = [bool]$first.Approx }
         }
         elseif ($previous.Code -ne [string]$row.StateCode) {
-            $Tracker[$key] = [pscustomobject]@{ Code = [string]$row.StateCode; Since = $Now; Approx = $false }
+            # Простой и тут — с последнего хода: «запускается» на первом тике не сдвигает его на сейчас.
+            $since = $Now
+            if ([string]$row.StateCode -eq 'idle') {
+                $idleAt = Get-AgentIdleStart $row.LastActivity $row.ProcessStartedAt $Now
+                if ($idleAt -and (-not $previous.Since -or $idleAt -ge $previous.Since)) { $since = $idleAt }
+            }
+            $Tracker[$key] = [pscustomobject]@{ Code = [string]$row.StateCode; Since = $since; Approx = $false }
         }
     }
 }
@@ -190,6 +212,13 @@ function Add-AgentHistoryEvent([string]$AgentId, [string]$Kind, $Params, [dateti
 
 # Последний записанный класс состояния: после перезапуска супервизора не повторять его.
 function Get-AgentHistoryLastState([string]$AgentId) {
+    $entry = Get-AgentHistoryLastStateEntry $AgentId
+    if ($entry) { return [string]$entry.State }
+    return $null
+}
+
+# Последняя запись класса: @{ State; Time } — с какого момента агент в этом классе (Time — строка ISO).
+function Get-AgentHistoryLastStateEntry([string]$AgentId) {
     $path = Join-Path (Get-AgentHistoryDir) ($AgentId + '.jsonl')
     foreach ($file in @($path, "$path.1")) {
         if (-not [IO.File]::Exists($file)) { continue }
@@ -199,7 +228,7 @@ function Get-AgentHistoryLastState([string]$AgentId) {
             # ConvertFrom-Json в PowerShell 5.1 медленный: разбираем только строки состояния.
             if ($lines[$i] -notlike '*"kind":"state"*') { continue }
             try { $entry = $lines[$i] | ConvertFrom-Json } catch { continue }
-            if ($entry -and [string]$entry.kind -eq 'state' -and $entry.params -and $entry.params.state) { return [string]$entry.params.state }
+            if ($entry -and [string]$entry.kind -eq 'state' -and $entry.params -and $entry.params.state) { return @{ State = [string]$entry.params.state; Time = $entry.time } }
         }
     }
     return $null
