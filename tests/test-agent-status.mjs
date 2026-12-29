@@ -22,17 +22,20 @@ import {
   statusPath, summarizeStates, supervisorLaunchCommand, validateCommand,
 } from "../console-core/index.mjs";
 import { appScripts } from "./helpers/page-scripts.mjs";
+import { supervisorSource } from "./helpers/supervisor-source.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
 const launchAll = read("panel/launch-all.ps1");
+// Функции супервизора — в launch-all.ps1 и его модулях panel/supervisor-*.ps1.
+const supervisor = supervisorSource(root);
 const codes = new Set(AGENT_STATES.map((s) => s.code));
 const ids = new Set(PANEL_ACTIONS.map((a) => a.id));
 
 /** Тело функции PowerShell по имени: от объявления до следующей функции верхнего уровня. */
 function psFunction(source, name) {
   const start = source.indexOf(`function ${name}`);
-  assert.ok(start >= 0, `в launch-all.ps1 нет функции ${name}`);
+  assert.ok(start >= 0, `в коде супервизора нет функции ${name}`);
   const next = source.slice(start + 1).search(/\n(function |# ---|\$script:)/);
   return source.slice(start, next < 0 ? undefined : start + 1 + next);
 }
@@ -68,8 +71,8 @@ test("у каждого состояния решено, нужен ли чел�
 });
 
 test("супервизор выдаёт РОВНО те состояния, что в каталоге", () => {
-  const rows = psFunction(launchAll, "Get-AgentStatusRows");
-  const sleep = psFunction(launchAll, "Get-SleepStatusCode");
+  const rows = psFunction(supervisor, "Get-AgentStatusRows");
+  const sleep = psFunction(supervisor, "Get-SleepStatusCode");
   const emitted = new Set([
     ...[...rows.matchAll(/\$state\s*=\s*'([a-z-]+)'/g)].map((m) => m[1]),
     ...[...rows.matchAll(/\{\s*'([a-z]+(?:-[a-z]+)*)'\s*\}/g)].map((m) => m[1]),
@@ -98,7 +101,7 @@ test("решения PowerShell — по коду состояния, а не п
 
 test("действия супервизора, клавиши консоли и кнопки веба — один набор", () => {
   // Ветки исполнения.
-  const invoke = psFunction(launchAll, "Invoke-PanelAction");
+  const invoke = psFunction(supervisor, "Invoke-PanelAction");
   const branches = new Set([...invoke.matchAll(/^\s{8}'([a-z-]+)'\s*\{/gm)].map((m) => m[1]));
   assert.deepEqual([...branches].sort(), [...ids].sort());
 
@@ -333,7 +336,7 @@ test("проход статуса не дорожает со временем: �
     hold,
     "$script:cimCalls = 0",
     "function Get-CimInstance { $script:cimCalls++; [pscustomobject]@{ ProcessId = 4 } }",
-    psFunction(launchAll, "Get-ProcessSnapshot"),
+    psFunction(supervisor, "Get-ProcessSnapshot"),
     "$out = @((Get-ClaudeModelLabel 'claude-opus-5-5'), (Get-ClaudeModelLabel 'claude-x-unknown'))",
     "$null = Get-ProcessSnapshot; $script:processSnapshotHoldUntil = (Get-Date).AddSeconds(30)",
     "Start-Sleep -Milliseconds 700; $null = Get-ProcessSnapshot; $out += $script:cimCalls",
@@ -344,7 +347,7 @@ test("проход статуса не дорожает со временем: �
   assert.equal(out.split(/\r?\n/).pop(), "Opus 5.5|claude-x-unknown|1|2");
   assert.ok(launchAll.includes(". (Join-Path $PSScriptRoot 'claude-models.ps1')"), "супервизор берёт подписи из общей таблицы");
   assert.doesNotMatch(psFunction(models, "Get-ClaudeModelLabel") + psFunction(models, "Test-ClaudeModelKnown"), /Where-Object|Select-Object/);
-  const rows = psFunction(launchAll, "Get-AgentStatusRows");
+  const rows = psFunction(supervisor, "Get-AgentStatusRows");
   assert.match(rows, /processSnapshotHoldUntil = \(Get-Date\)\.AddSeconds/);
   assert.match(rows, /processSnapshotHoldUntil = \[DateTime\]::MinValue\s+return \$statusRows/);
 });

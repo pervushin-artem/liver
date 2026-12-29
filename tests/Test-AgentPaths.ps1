@@ -6,6 +6,7 @@
 # Всё — во временной папке с раскладкой по проектам (liver-data.json, layout 2): живые
 # данные не трогаются.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 
@@ -90,11 +91,11 @@ try {
     Assert-True 'собственный расчёт сломанного по-прежнему отказывает' ($thrown -eq $badProblem) $thrown
 
     Write-Host 'Супервизор: сломан только этот агент:' -ForegroundColor Cyan
-    $tokens = $null; $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    $errors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
     foreach ($name in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'New-BrokenAgentRow', 'Get-ActiveRows', 'Invoke-PanelAction', 'New-PanelActionResult', 'Start-AgentFromRow')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
-        if (-not $fn) { throw "в launch-all.ps1 нет функции $name — тест устарел вместе с панелью" }
+        if (-not $fn) { throw "в коде супервизора нет функции $name — тест устарел вместе с панелью" }
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     $codexRoot = Join-Path $root 'no-legacy-codex'

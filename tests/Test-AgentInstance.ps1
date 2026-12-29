@@ -16,6 +16,7 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-instance.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
@@ -250,10 +251,10 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     Assert-True 'супервизор: неодобренный агент — «ДОСТУП НЕ ОДОБРЕН»' ($once -match '(?m)^Claude\s+bot\s.*ДОСТУП НЕ ОДОБРЕН')
 
     Write-Host 'Супервизор: start уважает замок и сверку доступа; «Запустить всех» нет:' -ForegroundColor Cyan
-    # Настоящие функции из launch-all.ps1 (разбором, без запуска пульта); вкладки
+    # Настоящие функции супервизора (разбором, без запуска пульта); вкладки
     # терминала не открываются — Start-AgentTabs записывает, что открыл бы.
-    $tokens = $null; $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    $errors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
     foreach ($fnName in @('Start-AgentFromRow', 'Invoke-PanelAction', 'Invoke-PanelActionSafely', 'New-PanelActionResult', 'Test-RowAlive')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))

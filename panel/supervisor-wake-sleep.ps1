@@ -1,0 +1,196 @@
+﻿# Будильник после обрыва, сторож секретарей, сон агентов и журнал супервизора
+# (Write-SupervisorLog, Write-SupervisorProblem). Решения — в agent-wake.ps1, agent-sleep.ps1,
+# secretary-watch.ps1; здесь исполнение.
+# Модуль супервизора Windows: подключается точкой из panel\launch-all.ps1 и держит только
+# функции — состояние ($script:… и настройки) заводит launch-all.ps1 до первого вызова.
+
+# Эпизод сбоя — это непрерывная полоса, а не конкретная запись: время последней
+# ошибки меняется на каждой новой попытке, поэтому сверять по нему нельзя (см.
+# Invoke-AgentAutoWake). Состояние живёт, пока агент не ожил, и удаляется там же.
+function Get-WakeAttempts([string]$Dir) {
+    $state = $script:wakeState[$Dir]
+    if ($state) { return [int]$state.Attempts }
+    return 0
+}
+
+# Единственный настоящий вход у живой сессии — буфер ввода её консоли: Telegram-
+# плагин сам опрашивает getUpdates, подделать входящее сообщение через Bot API
+# нельзя. Инъекцию делает отдельный процесс: чтобы присоединиться к чужой
+# консоли, нужно сперва отсоединиться от своей, а панель потеряла бы экран.
+function Send-AgentWake($Row) {
+    if (-not (Test-Path -LiteralPath $wakeScript)) { throw (Get-PanelText 'ps.wake.no_script' @{ path = $wakeScript }) }
+    # Текст — на языке панели (ps.wake.message); файл — свой на каждое пробуждение
+    # (Start-ConsoleInput): упавших будят всех разом.
+    Start-ConsoleInput (Get-PanelRuntimeDir) ([int]$Row.ProcessId) (Get-PanelText 'ps.wake.message')
+}
+
+# Возвращает текст для строки уведомления или пустую строку.
+# Решение «кого будить» живёт в agent-wake.ps1 и покрыто тестами; здесь — исполнение.
+function Invoke-AgentAutoWake([object[]]$Rows) {
+    $messages = @()
+    $now = Get-Date
+    $candidates = @($Rows | Where-Object { (Get-RowEngine $_).wake -and ((-not $_.ApiStall) -or (Test-RowAlive $_)) })
+    $plan = Resolve-AgentWakePlan -Rows $candidates -State $script:wakeState -Now $now `
+        -MaxAttempts $wakeMaxAttempts -CooldownSeconds $wakeCooldownSeconds -LoginAt (Get-ClaudeLoginAt)
+
+    foreach ($row in @($plan.Wake)) {
+        try {
+            Send-AgentWake $row
+            $attempts = Set-WakeAttempted -State $script:wakeState -Dir ([string]$row.Dir) -Now $now
+            $sentArgs = @{ bot = $row.Бот; attempt = $attempts; max = $wakeMaxAttempts }
+            if ([string]$row.StallKind -eq 'auth') { $messages += (Get-PanelText 'ps.notice.wake.login' $sentArgs) }
+            else { $messages += (Get-PanelText 'ps.notice.wake.sent' $sentArgs) }
+        }
+        catch {
+            Set-WakeAttempted -State $script:wakeState -Dir ([string]$row.Dir) -Now $now | Out-Null
+            $messages += (Get-PanelText 'ps.notice.wake.failed' @{ bot = $row.Бот; error = $_.Exception.Message })
+        }
+    }
+    return ($messages -join ' ')
+}
+
+# Журнал супервизора: события, которые оператор должен увидеть задним числом
+# («секретарь упал и поднят в 03:24»). Строка уведомления живёт секунды, а утром
+# важно именно то, что было ночью.
+function Write-SupervisorLog([string]$Text) {
+    try {
+        $dir = Get-PanelRuntimeDir
+        if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+        $path = Join-Path $dir 'supervisor.log'
+        if ([IO.File]::Exists($path) -and (New-Object IO.FileInfo $path).Length -gt 1MB) { Move-Item -LiteralPath $path -Destination "$path.1" -Force }
+        [IO.File]::AppendAllText($path, ('{0} {1}{2}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Text, [Environment]::NewLine), (New-Object Text.UTF8Encoding $false))
+    }
+    catch { }   # журнал вспомогательный: его сбой не должен ронять пульт
+}
+
+function Write-SupervisorProblem([string]$Topic, [string]$Key, [hashtable]$Params = @{}) {
+    if ($script:supervisorProblems[$Topic] -eq $Key) { return $false }
+    $script:supervisorProblems[$Topic] = $Key
+    Write-SupervisorLog (Get-PanelText $Key $Params -Lang 'ru')
+    return $true
+}
+
+function Clear-SupervisorProblem([string]$Topic) { $script:supervisorProblems.Remove($Topic) }
+
+function Invoke-SecretaryWatch([object[]]$Rows) {
+    $secretaries = @($Rows | Where-Object { $_.Kind -eq 'secretary' })
+    if ($secretaries.Count -eq 0) { return '' }
+    $now = Get-Date
+    $plan = Resolve-SecretaryRevivePlan -Rows $secretaries -State $script:secretaryWatch -Now $now -MaxRestarts $secretaryReviveMax
+    # Событие — ключ и подстановки: строка уведомлений — на языке панели, журнал —
+    # по-русски, как все журналы.
+    $events = @()
+    foreach ($item in $plan.Recovered) {
+        $events += @{ Key = 'ps.notice.secretary.recovered'; Params = @{ bot = $item.Row.Бот; down = $item.DownSince.ToString('HH:mm'); up = $now.ToString('HH:mm') } }
+    }
+    foreach ($row in $plan.GaveUp) {
+        $events += @{ Key = 'ps.notice.secretary.gave_up'; Params = @{ bot = $row.Бот; count = $secretaryReviveMax } }
+    }
+    foreach ($row in $plan.Revive) {
+        # Строка могла устареть: живая копия или держатель замка — не поднимать второй.
+        $script:processSnapshot = $null
+        if ((Get-SecretaryProcess ([string]$row.Dir)) -or (Test-AgentInstanceLockHeld ([string]$row.Dir))) { continue }
+        $attempt = Set-SecretaryRevived -State $script:secretaryWatch -Dir ([string]$row.Dir) -Now $now
+        try {
+            Start-AgentFromRow $row
+            $events += @{ Key = 'ps.notice.secretary.reviving'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $secretaryReviveMax } }
+        }
+        catch { $events += @{ Key = 'ps.notice.secretary.revive_failed'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $secretaryReviveMax; error = $_.Exception.Message } } }
+    }
+    foreach ($event in $events) { Write-SupervisorLog (Get-PanelText $event.Key $event.Params -Lang 'ru') }
+    return (@($events | ForEach-Object { Get-PanelText $_.Key $_.Params }) -join ' ')
+}
+
+# Возвращает '' или причину, по которой выбор не записан на диск: он действует до
+# перезапуска панели, и человеку это говорится, а в журнал — строка (одна на серию сбоев).
+function Set-SleepEnabled([bool]$Enabled) {
+    $script:sleepEnabled = $Enabled
+    $notSaved = ''
+    try {
+        $dir = Split-Path $sleepSettingFile -Parent
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null }
+        Set-Content -LiteralPath $sleepSettingFile -Value $(if ($Enabled) { '1' } else { '0' }) -Encoding Ascii -NoNewline -ErrorAction Stop
+        Clear-SupervisorProblem 'sleep-setting'
+    }
+    catch {
+        $notSaved = $_.Exception.Message
+        [void](Write-SupervisorProblem 'sleep-setting' 'ps.log.sleep_setting_failed' @{ path = $sleepSettingFile; error = $notSaved })
+    }
+    if (-not $Enabled) {
+        # Пробы в воздухе больше не нужны, а отметки простоя устарели: при
+        # обратном включении отсчёт должен начаться заново, а не «задним числом».
+        $script:sleepState = New-SleepState
+        $script:probeFailed = @{}
+    }
+    return $notSaved
+}
+
+function Get-AgentToken([string]$Dir) {
+    if ($script:agentTokens.ContainsKey($Dir) -and $script:agentTokens[$Dir]) { return $script:agentTokens[$Dir] }
+    $missAt = $script:agentTokenMissAt[$Dir]
+    if ($missAt -and ((Get-Date) - $missAt).TotalSeconds -lt 60) { return '' }
+    $token = Read-AgentBotToken $Dir
+    $script:agentTokens[$Dir] = $token
+    if ($token) { $script:agentTokenMissAt.Remove($Dir) } else { $script:agentTokenMissAt[$Dir] = Get-Date }
+    return $token
+}
+
+# Что показывать вместо «закрыт» у неподнятого агента (код состояния).
+function Get-SleepStatusCode([string]$Dir) {
+    # Только что запущен — ещё не «спит» и не «закрыт»: окно открыто, сессия
+    # поднимается. Без этого после «Запустить» карточка минуту врала бы «закрыт».
+    $launched = $script:launchRequestedAt[$Dir]
+    if ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { return 'starting' }
+    if (-not $script:sleepEnabled) { return 'closed' }
+    if (-not (Get-AgentToken $Dir)) { return 'closed' }
+    # Сбой пробы прячется от оператора только вместе с самим сном: спящий агент,
+    # которого не удаётся спросить, выглядел бы обычным спящим и не проснулся бы
+    # никогда. Это ровно тот случай, когда одинаковый вид на разных исходах вреден.
+    if ($script:probeFailed[$Dir]) { return 'sleep-probe-failed' }
+    return 'sleeping'
+}
+
+function Test-ClaudeTrustPromptLikely([string]$AgentId) {
+    $cached = $script:trustProbe[$AgentId]
+    if ($cached -and ((Get-Date) - $cached.At).TotalSeconds -lt 30) { return $cached.Untrusted }
+    $answer = ''
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $answer = [string](@(& node (Join-Path $PSScriptRoot '..\console-core\workspace-trust.mjs') check --agent $AgentId 2>$null) -join '').Trim() }
+    catch { $answer = '' }
+    finally { $ErrorActionPreference = $savedPreference }
+    $untrusted = ($answer -eq 'false')
+    $script:trustProbe[$AgentId] = @{ At = (Get-Date); Untrusted = $untrusted }
+    return $untrusted
+}
+
+function Update-AgentCodeChangedAt {
+    if ((Get-Date) -lt $script:codeCheckNext) { return }
+    $script:codeCheckNext = (Get-Date).AddMinutes(1)
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $answer = [string](@(& node (Join-Path $repoRoot 'console-core\agent-code.mjs') changed-at 2>$null) -join '').Trim()
+        if ($LASTEXITCODE -eq 0 -and $answer) { $script:codeChangedAt = [DateTimeOffset]::Parse($answer).UtcDateTime }
+    }
+    catch { }
+    finally { $ErrorActionPreference = $savedPreference }
+}
+
+function Set-RowOutdated([object[]]$Rows) {
+    foreach ($row in $Rows) {
+        $outdated = [bool]($script:codeChangedAt -and $row.ProcessStartedAt -and ([datetime]$row.ProcessStartedAt).ToUniversalTime() -lt $script:codeChangedAt)
+        $row | Add-Member -NotePropertyName Outdated -NotePropertyValue $outdated -Force
+    }
+}
+
+function Update-AgentSleep([object[]]$Rows) {
+    if (-not $script:sleepEnabled) { return '' }
+    Update-AgentCodeChangedAt
+    Set-RowOutdated $Rows
+    $notice = Update-SleepState $script:sleepState $Rows (Get-Date) $script:sleepConfig $script:sleepActions
+    # Статус «спит·сбой» читает эту же отметку, поэтому она живёт в состоянии
+    # автомата, а не отдельной копией рядом.
+    $script:probeFailed = $script:sleepState.Failed
+    return $notice
+}

@@ -6,11 +6,12 @@
 #   цикла и говорит об отказе один раз;
 # - цикл супервизора не держит процессор: тик без экрана — 250 мс, проверки тика без
 #   конвейеров, отсутствие токена не читается с диска на каждом тике.
-# Функции берутся из launch-all.ps1 разбором AST: целиком файл подключить нельзя — он при
+# Функции берутся из кода супервизора разбором AST: launch-all.ps1 целиком подключить нельзя — он при
 # загрузке поднимает пульт.
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 . (Join-Path $repoRoot 'panel\i18n.ps1')
 Set-PanelLanguageOverride 'ru'
 
@@ -23,7 +24,9 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
 
 function Import-PanelFunction([string]$File, [string[]]$Names) {
     $tokens = $null; $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot $File), [ref]$tokens, [ref]$errors)
+    # 'panel\launch-all.ps1' — весь супервизор: сам файл и модули panel\supervisor-*.ps1.
+    if ($File -eq 'panel\launch-all.ps1') { $ast = Get-SupervisorAst $repoRoot }
+    else { $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot $File), [ref]$tokens, [ref]$errors) }
     foreach ($name in $Names) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
         if (-not $fn) { throw "в $File не найдена функция $name — тест устарел вместе с панелью" }
@@ -580,7 +583,7 @@ try {
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
     Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)
-    $source = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'))
+    $source = Get-SupervisorText $repoRoot
     Assert-True 'цикл спит столько, сколько велит Get-SupervisorTickMilliseconds' ($source -match 'Start-Sleep -Milliseconds \$tickMilliseconds' -and $source -notmatch 'Start-Sleep -Milliseconds 50\s')
     Assert-True 'включённые строки считаются один раз на тик' (([regex]::Matches($source, 'Get-ActiveRows \$rows')).Count -eq 1)
     Assert-True 'живой агент есть' (Test-AnyRowAlive @([pscustomobject]@{ ProcessId = 0 }, [pscustomobject]@{ ProcessId = 7 }))

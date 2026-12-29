@@ -12,6 +12,7 @@
 # не подтверждённое снятие дерева — отказ, даже когда корень вышел; номер вышедшего агента,
 # доставшийся другому процессу, не считается агентом.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
 . (Join-Path $panelDir 'agent-quit.ps1')
@@ -140,8 +141,8 @@ try {
     Assert-True 'негатив-контроль: тот же процесс без дескриптора — жив' (-not (Test-AgentProcessGone $sameNoHandle))
 
     Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
-    $tokens = $null; $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $panelDir 'launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    $errors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
     # Stop-AgentTree, Stop-ProcessTreeWithoutWmi и New-AgentTreeUnconfirmedError — из agent-quit.ps1 (подключён выше).
     foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)

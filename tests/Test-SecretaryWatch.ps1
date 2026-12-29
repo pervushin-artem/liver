@@ -7,9 +7,10 @@
 # растёт 1-5-15 минут, после трёх подъёмов за час сторож сдаётся вслух.
 #
 # Вторая половина — связка с настоящим кодом панели: Invoke-SecretaryWatch и действия
-# «Остановить»/«Запустить» достаются из launch-all.ps1 разбором AST (файл целиком
+# «Остановить»/«Запустить» достаются из кода супервизора разбором AST (launch-all.ps1 целиком
 # подключать нельзя — он поднимает агентов) и выполняются с подменённым запуском.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'secretary-watch.ps1')
 . (Join-Path $panelDir 'i18n.ps1')   # тексты уведомлений супервизора
@@ -156,13 +157,12 @@ Assert-True 'шесть падений раз в полтора часа — ш�
 
 # --- Связка с настоящим кодом панели --------------------------------------------
 Write-Host 'Панель: Invoke-SecretaryWatch и действия пульта:' -ForegroundColor Cyan
-$launchAll = Join-Path $panelDir 'launch-all.ps1'
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
+$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
 foreach ($name in @('Invoke-SecretaryWatch', 'Write-SupervisorLog', 'Set-SecretaryOperatorIntent', 'Invoke-PanelAction', 'New-PanelActionResult', 'Test-RowAlive')) {
     $fn = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)
-    if (-not $fn) { throw "в launch-all.ps1 не найдена функция $name — тест устарел вместе с панелью" }
+    if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
     . ([scriptblock]::Create($fn.Extent.Text))
 }
 

@@ -5,11 +5,11 @@
 # узнал об этом, только написав боту и получив в ответ ошибку. Проверки ниже — про то,
 # что панель различает это состояние.
 #
-# Функции достаются из launch-all.ps1 разбором AST: целиком его подключить нельзя —
+# Функции достаются из кода супервизора разбором AST: launch-all.ps1 целиком подключить нельзя —
 # при загрузке он ПОДНИМАЕТ агентов. Проверяется код панели, а не его копия.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
-$launchAll = Join-Path $panelDir 'launch-all.ps1'
 
 $failed = 0
 $passed = 0
@@ -25,13 +25,13 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
     }
 }
 
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
+$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
 $repoRoot = Split-Path $PSScriptRoot -Parent
 foreach ($name in @('Get-CodexAgentState', 'Test-CodexAgentBusy', 'Test-CodexAuthFailure', 'Test-UsageLimitActive', 'ConvertTo-UtcStamp', 'Get-UsageLimitUntil', 'Get-CodexUsageLimit', 'Get-ClaudeTranscriptLimit', 'Get-CodexChatsState', 'Get-AccessGuardRowKey')) {
     $fn = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)
-    if (-not $fn) { throw "в launch-all.ps1 не найдена функция $name — тест устарел вместе с панелью" }
+    if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
     . ([scriptblock]::Create($fn.Extent.Text))
 }
 

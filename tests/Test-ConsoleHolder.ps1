@@ -4,6 +4,7 @@
 # Держатель подменён скриптами node: агенты не запускаются.
 
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
@@ -22,8 +23,8 @@ $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
 New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
 
 try {
-    $tokens = $null; $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    $errors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
     foreach ($fnName in @('Get-ConsolesMode', 'Get-ConsoleHolderTarget', 'Get-ConsoleHolderDir', 'Test-ConsoleHolderCommandLine', 'Start-ConsoleHolder', 'Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         if (-not $fn) { throw "нет функции $fnName" }

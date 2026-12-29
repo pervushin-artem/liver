@@ -1,0 +1,371 @@
+﻿# Состояние агентов: снимок процессов, поиск сессий Claude, моста Codex и службы секретаря,
+# занятость и лимит по транскрипту и статусу роутера, разлогин и изоляция Codex, строка
+# неодобренного доступа (Update-AccessGuardLine).
+# Модуль супервизора Windows: подключается точкой из panel\launch-all.ps1 и держит только
+# функции — состояние ($script:… и настройки) заводит launch-all.ps1 до первого вызова.
+
+function Get-ProcessSnapshot {
+    $now = Get-Date
+    if ($script:processSnapshot -and ((($now - $script:processSnapshot.CapturedAt).TotalMilliseconds -lt 500) -or
+            $now -lt $script:processSnapshotHoldUntil)) {
+        return $script:processSnapshot
+    }
+
+    $byId = @{}
+    # С пределом: зависший WMI (бывает при нехватке памяти) иначе держал бы весь цикл
+    # супервизора — и ответы на команды, и пульс.
+    $cimErrors = $null
+    Get-CimInstance Win32_Process -OperationTimeoutSec 20 -ErrorAction SilentlyContinue -ErrorVariable cimErrors | ForEach-Object {
+        $byId[[int]$_.ProcessId] = $_
+    }
+    # Сбой WMI — не «процессов нет»: пустой снимок показал бы всех агентов закрытыми или
+    # упавшими, записал бы ложную историю и поднял бы сторожа секретарей. Остаётся прежний
+    # снимок (как «неизвестно» у службы Linux и macOS), причина — в журнал один раз. Прежний
+    # хранится отдельно: $script:processSnapshot сбрасывают, чтобы заставить переснять.
+    if (@($cimErrors).Count -gt 0 -or $byId.Count -eq 0) {
+        $reason = $(if (@($cimErrors).Count -gt 0) { [string]@($cimErrors)[0] } else { Get-PanelText 'ps.log.process_list_empty' })
+        [void](Write-SupervisorProblem 'process-list' 'ps.log.process_list_failed' @{ error = $reason })
+        if ($script:lastGoodProcesses) { $byId = $script:lastGoodProcesses }
+    }
+    else {
+        Clear-SupervisorProblem 'process-list'
+        $script:lastGoodProcesses = $byId
+    }
+    $script:processSnapshot = [pscustomobject]@{
+        CapturedAt = $now
+        ById       = $byId
+    }
+    return $script:processSnapshot
+}
+
+# Сессии агента ищем по launcher'у в командной строке окна, а НЕ по bot.pid.
+# bot.pid принадлежит Telegram-плагину и переписывается новым запуском: когда для
+# одного каталога открыты две сессии, вторая отбирает у первой плагин, и по
+# bot.pid видна только одна — вторая остаётся жить невидимой, дерётся за токен и
+# пишет в тот же транскрипт. Так и случалось на деле.
+function Get-ClaudeLauncher([string]$Name) { return $claudeLauncher }
+
+# Лаунчер у всех агентов Claude один, поэтому сессия узнаётся по паре «лаунчер +
+# -AgentId <id>». id сравнивается целым словом: иначе telegram-x совпал бы с
+# telegram-x-seo, и панель приписала бы одному агенту сессию другого.
+function Test-ClaudeLauncherCommandLine([string]$CommandLine, [string]$Name, [string[]]$LegacyLaunchers) {
+    $line = $CommandLine.ToLowerInvariant()
+    if ($line.Contains($claudeLauncher.ToLowerInvariant()) -and
+        $line -match ('-agentid\s+"?{0}"?(\s|$)' -f [regex]::Escape($Name.ToLowerInvariant()))) { return $true }
+    foreach ($legacy in $LegacyLaunchers) { if ($line.Contains($legacy)) { return $true } }
+    return $false
+}
+
+function Get-ClaudeAgentInfo([string]$Dir) {
+    $snapshot = Get-ProcessSnapshot
+    $name = Split-Path $Dir -Leaf
+    # Сессии, поднятые старыми launcher'ами (по файлу на бота — в репозитории
+    # или, ещё раньше, в каталоге состояния), продолжают жить после переезда на
+    # реестр. Без этих вариантов панель сочла бы их закрытыми и подняла бы вторую
+    # копию поверх живой — два потребителя одного токена.
+    $legacyLaunchers = @(
+        (Join-Path $repoRoot "agents\claude\$name\launch.ps1").ToLowerInvariant(),
+        (Join-Path $Dir 'launch.ps1').ToLowerInvariant()
+    )
+
+    $sessions = @()
+    foreach ($process in $snapshot.ById.Values) {
+        # Режим «сессия на чат»: под лаунчером живёт не claude, а роутер чатов, и уже он
+        # держит сессии чатов дочерними процессами (docs/ЧАТЫ.md).
+        $isRouter = ($process.Name -eq 'node.exe' -and [string]$process.CommandLine -match 'claude-router[\\/]router\.mjs')
+        if ($process.Name -ne 'claude.exe' -and -not $isRouter) { continue }
+        $window = $snapshot.ById[[int]$process.ParentProcessId]
+        if (-not $window -or $window.Name -ne 'powershell.exe' -or -not $window.CommandLine) { continue }
+        if (-not (Test-ClaudeLauncherCommandLine $window.CommandLine $name $legacyLaunchers)) { continue }
+
+        # Заголовок вкладки задаёт Windows Terminal (--title --suppressApplicationTitle).
+        # Сессия вне терминала показывает своё имя сама — так и появляется «Claude Code».
+        # Консоль внутри Liver — тоже «во вкладке»: её держатель (node console-host\start.mjs)
+        # узнаётся по командной строке, а не по pid из файла (pid переиспользуются).
+        $inTab = $false
+        $inLiver = $false
+        $cursor = $window
+        for ($depth = 0; $depth -lt 4 -and $cursor; $depth++) {
+            $up = $snapshot.ById[[int]$cursor.ParentProcessId]
+            if (-not $up) { break }
+            if ($up.Name -eq 'WindowsTerminal.exe') { $inTab = $true; break }
+            if ($up.Name -eq 'node.exe' -and (Test-ConsoleHolderCommandLine ([string]$up.CommandLine))) { $inTab = $true; $inLiver = $true; break }
+            $cursor = $up
+        }
+        $sessions += [pscustomobject]@{ Process = $process; InTab = $inTab; InLiver = $inLiver; Router = $isRouter }
+    }
+
+    $primary = $null
+    $channelAlive = $false
+    $routerStatus = $null
+    $routerSession = @($sessions | Where-Object { $_.Router }) | Select-Object -First 1
+    if ($routerSession) {
+        # Канал держит роутер; живым он считается, только если сам пишет свой статус.
+        $primary = $routerSession
+        $routerStatus = Read-ChatRouterStatus $Dir ([int]$routerSession.Process.ProcessId) (Get-EngineInfo 'claude')
+        $channelAlive = [bool]$routerStatus
+    }
+    elseif ($sessions.Count -gt 0) {
+        # Канал держит та сессия, чей потомок записан в bot.pid.
+        $pidFile = Join-Path $Dir 'bot.pid'
+        $ownerPid = 0
+        if (Test-Path -LiteralPath $pidFile) {
+            $rawPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
+            if ($rawPid -match '^\d+$') {
+                $plugin = $snapshot.ById[[int]$rawPid]
+                if ($plugin -and $plugin.Name -eq 'bun.exe') {
+                    $cursor = $plugin
+                    for ($depth = 0; $depth -lt 6 -and $cursor; $depth++) {
+                        $up = $snapshot.ById[[int]$cursor.ParentProcessId]
+                        if (-not $up) { break }
+                        if ($up.Name -eq 'claude.exe') { $ownerPid = [int]$up.ProcessId; break }
+                        $cursor = $up
+                    }
+                }
+            }
+        }
+        $primary = $sessions | Where-Object { [int]$_.Process.ProcessId -eq $ownerPid } | Select-Object -First 1
+        if ($primary) { $channelAlive = $true } else { $primary = $sessions[0] }
+    }
+
+    return [pscustomobject]@{
+        Sessions     = $sessions
+        Primary      = $primary
+        Duplicates   = [Math]::Max(0, $sessions.Count - 1)
+        ChannelAlive = $channelAlive
+        InTab        = $(if ($primary) { [bool]$primary.InTab } else { $true })
+        RouterStatus = $routerStatus
+    }
+}
+
+# Статус роутера чатов (claude-router/router.mjs пишет router\status.json при изменении и не
+# реже раза в 10 с). Принимается, только если его записал ЭТОТ процесс и недавно: статус
+# мёртвого или зависшего роутера выдавал бы чаты за живые.
+function Read-ChatRouterStatus([string]$Dir, [int]$ProcessId, $Engine = $null) {
+    $path = Get-EngineRouterStatusPath $Dir $Engine
+    if (-not [IO.File]::Exists($path)) { return $null }
+    try { $status = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
+    if ([int]$status.pid -ne $ProcessId) { return $null }
+    $updated = [datetime]::MinValue
+    if (-not [datetime]::TryParse([string]$status.updatedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$updated)) { return $null }
+    if (((Get-Date).ToUniversalTime() - $updated.ToUniversalTime()).TotalSeconds -gt 60) { return $null }
+    return $status
+}
+
+function Get-ChatRouterLastActivity($RouterStatus) {
+    $newest = $null
+    foreach ($chat in @($RouterStatus.chats)) {
+        $t = [datetime]::MinValue
+        if ([datetime]::TryParse([string]$chat.lastActivity, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$t)) {
+            # Сравнивать в одной зоне: DateTime сравнивает тики, не глядя на Kind.
+            $local = $t.ToLocalTime()
+            if (-not $newest -or $local -gt $newest) { $newest = $local }
+        }
+    }
+    return $newest
+}
+
+# Совместимость с циклом ожидания запуска: нужен только факт «сессия поднялась».
+function Get-ClaudeBotProcess([string]$Dir) {
+    $info = Get-ClaudeAgentInfo $Dir
+    if (-not $info.Primary) { return $null }
+    return [pscustomobject]@{ Id = [int]$info.Primary.Process.ProcessId }
+}
+
+function Get-AgentTranscriptPath([string]$Dir) {
+    $sessionFile = Join-Path $Dir 'session.id'
+    if (-not (Test-Path -LiteralPath $sessionFile)) { return $null }
+    $sessionId = (Get-Content -LiteralPath $sessionFile -Raw).Trim()
+    if ($sessionId -notmatch '^[0-9a-fA-F-]{36}$') { return $null }
+
+    $cached = $script:transcriptCache[$Dir]
+    if ($cached -and $cached.SessionId -eq $sessionId -and (Test-Path -LiteralPath $cached.Path)) {
+        return $cached.Path
+    }
+    $found = Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.claude\projects') -Recurse -File -Filter "$sessionId.jsonl" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $found) { return $null }
+    $script:transcriptCache[$Dir] = [pscustomobject]@{ SessionId = $sessionId; Path = $found.FullName }
+    return $found.FullName
+}
+
+function Get-ClaudeAgentActivity([string]$Dir) {
+    $transcript = Get-AgentTranscriptPath $Dir
+    if (-not $transcript) { return [pscustomobject]@{ Busy = $false; Stall = $null } }
+    $item = Get-Item -LiteralPath $transcript -ErrorAction SilentlyContinue
+    if (-not $item) { return [pscustomobject]@{ Busy = $false; Stall = $null } }
+
+    # Разбор JSON стоит дорого, а между тиками файл обычно не меняется.
+    $key = '{0}|{1}' -f $item.Length, $item.LastWriteTimeUtc.Ticks
+    $cached = $script:activityCache[$Dir]
+    if ($cached -and $cached.Key -eq $key) { return $cached.Activity }
+
+    $activity = Get-TranscriptActivity $transcript
+    # Обрыв ошибкой API может быть исчерпанным лимитом подписки. Это и его срок разбирает
+    # node (console-core/transcript-activity.mjs limit) — один разбор на обе панели. Вызов
+    # редкий: только при новой записи транскрипта, которая к тому же обрыв.
+    if ($activity.Stall -and [string]$activity.StallKind -eq 'transient') {
+        $limit = Get-ClaudeTranscriptLimit $transcript
+        if ($limit) { $activity = [pscustomobject]@{ Busy = $false; Stall = $activity.Stall; StallKind = 'limit'; Limit = $limit } }
+    }
+    $script:activityCache[$Dir] = [pscustomobject]@{ Key = $key; Activity = $activity }
+    return $activity
+}
+
+# Лимит подписки Claude по хвосту транскрипта: {at, until} или $null.
+function Get-ClaudeTranscriptLimit([string]$Transcript) {
+    $script = Join-Path $repoRoot 'console-core\transcript-activity.mjs'
+    try { $answer = [string](@(& node $script limit $Transcript 2>$null) -join '').Trim() }
+    catch { return $null }
+    if (-not $answer -or $answer -eq 'null') { return $null }
+    try { return ($answer | ConvertFrom-Json) } catch { return $null }
+}
+
+# Действует ли лимит подписки {at, until}: до срока; срок неизвестен — 6 часов после отказа
+# (UNKNOWN_LIMIT_MS в console-core/usage-limit.mjs). Срок прошёл — это уже обычный обрыв.
+function Test-UsageLimitActive($Limit, [datetime]$Now = (Get-Date)) {
+    if (-not $Limit) { return $false }
+    $until = ConvertTo-UtcStamp $Limit.until
+    if ($until) { return ($until -gt $Now.ToUniversalTime()) }
+    $at = ConvertTo-UtcStamp $Limit.at
+    if ($at) { return (($Now.ToUniversalTime() - $at).TotalHours -lt 6) }
+    return $false
+}
+
+# Метка ISO из JSON как UTC или $null. PowerShell 7 сам превращает такие строки в даты —
+# тогда берётся дата, а не её строка в местном виде.
+function ConvertTo-UtcStamp($Value) {
+    if (-not $Value) { return $null }
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    $parsed = [datetime]::MinValue
+    if ([datetime]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) { return $parsed }
+    return $null
+}
+
+# Срок лимита для снимка: ISO или $null (неизвестен).
+function Get-UsageLimitUntil($Limit) {
+    if (-not $Limit) { return $null }
+    $until = ConvertTo-UtcStamp $Limit.until
+    if (-not $until) { return $null }
+    return $until.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+}
+
+function Get-CodexAgentState([string]$AgentDir) {
+    $stateFile = Join-Path $AgentDir 'state\state.json'
+    if (-not (Test-Path -LiteralPath $stateFile)) { return $null }
+    try { return (Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { return $null }
+}
+
+function Test-CodexAgentBusy([string]$AgentDir) {
+    $state = Get-CodexAgentState $AgentDir
+    if (-not $state) { return $false }
+    # Как activityOf в console-core\service\fleet.mjs: занят и тот, чей ход ещё начинается
+    # (startingInput) или ждёт в очереди (queuedInputs) — иначе это время считалось бы простоем
+    # и шло в счёт засыпания.
+    if ($null -ne $state.activeTurnId -and [string]$state.activeTurnId -ne '') { return $true }
+    if ($state.startingInput) { return $true }
+    return (@($state.queuedInputs | Where-Object { $null -ne $_ }).Count -gt 0)
+}
+
+# Разлогин Codex: мост живой и «простаивает», но выполнить не может ничего — до входа
+# оператора каждая задача упрётся в отозванный токен. Признак ставит сам мост
+# (state.authFailure, см. codex-bridge/bridge.mjs); панель обязана показать это так же
+# громко, как у Claude, иначе оператор узнаёт о разлогине, только написав боту —
+# ровно как 12.08.2026.
+# Мост сам проверяет изоляцию исполнением при старте и, не подтвердив, не
+# стартует (codex-bridge/bridge.mjs, checkIsolationOrStop); итог — state.isolation.
+function Test-CodexIsolationFailed([string]$AgentDir) {
+    $state = Get-CodexAgentState $AgentDir
+    if (-not $state -or -not $state.isolation) { return $false }
+    return ($state.isolation.ok -eq $false)
+}
+
+function Test-CodexAuthFailure([string]$AgentDir) {
+    $state = Get-CodexAgentState $AgentDir
+    if (-not $state) { return $false }
+    return [bool]$state.authFailure
+}
+
+# Состояние агента Codex в «сессии на чат» по статусу чатов моста (state\router\status.json):
+# худшее из состояний чатов, как у роутера Claude. Лимит подписки общий для всех чатов
+# (state.usageLimit): чат, ещё не упиравшийся в него, его не показывает, а агент всё равно
+# «ЛИМИТ» — как у службы (console-core/service/fleet.mjs, activityOf). → { State, Limit }.
+function Get-CodexChatsState($Router, [string]$AgentDir) {
+    $chatStates = @($Router.chats | ForEach-Object { [string]$_.state })
+    $state = 'idle'
+    $limit = $null
+    # Порядок — как chatsActivity в console-core\service\fleet.mjs.
+    foreach ($worst in @('isolation-blocked', 'loop-paused', 'permission-wait', 'limit', 'working', 'queued')) { if ($chatStates -contains $worst) { $state = $worst; break } }
+    if ($state -eq 'limit') {
+        $untils = @($Router.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
+        $limit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }
+    }
+    elseif ($state -in @('working', 'queued', 'idle')) {
+        $limit = Get-CodexUsageLimit $AgentDir
+        if ($limit) { $state = 'limit' }
+    }
+    return [pscustomobject]@{ State = $state; Limit = $limit }
+}
+
+# Строка панели, которую задевает неодобренный список доступа (guard-cli status --json): «вид:id».
+# Профили чатов (claude-chats) — того же агента, что его общий список: вид строки — rowKind
+# (claude у агента Claude, codex-registry у агента под мостом Codex); прежний guard-cli без
+# rowKind — claude, как было.
+function Get-AccessGuardRowKey($Agent) {
+    $kind = $(if ($Agent.rowKind) { [string]$Agent.rowKind } elseif ([string]$Agent.kind -eq 'claude-chats') { 'claude' } else { [string]$Agent.kind })
+    return ('{0}:{1}' -f $kind, $Agent.id)
+}
+
+# Лимит подписки ChatGPT: мост отметил отказ хода «usage limit» (state.usageLimit, см.
+# codex-bridge/bridge.mjs) и срок ещё не прошёл. Возвращает {at, until} или $null.
+function Get-CodexUsageLimit([string]$AgentDir) {
+    $state = Get-CodexAgentState $AgentDir
+    if (-not $state -or -not $state.usageLimit) { return $null }
+    if (-not (Test-UsageLimitActive $state.usageLimit)) { return $null }
+    return $state.usageLimit
+}
+
+# У службы нет вкладки с узнаваемым заголовком, поэтому живость определяется по
+# номеру процесса, который она сама записывает при старте.
+#
+# Совпадения номера НЕДОСТАТОЧНО. Служба может умереть, не убрав за собой файл
+# (снятие, обрыв, сон машины), а Windows переиспользует номера процессов. Тогда
+# панель показала бы «на связи» на постороннем процессе. Найдено 03.09.2026.
+# Но и одного «номер = node.exe» мало: лаунчеры до 31.10.2026 писали в bridge.pid
+# СВОЙ номер (powershell), и живую службу панель считала закрытой — так поднялся
+# второй секретарь. Поэтому ищем саму службу: node.exe bridge.mjs <этот каталог>
+# (panel\agent-instance.ps1, Find-SecretaryBridgeProcess).
+function Get-SecretaryProcess([string]$AgentDir) {
+    return (Find-SecretaryBridgeProcess (Get-ProcessSnapshot).ById $AgentDir)
+}
+
+function Get-CodexBotProcess([string]$AgentDir) {
+    return (Find-CodexBridgeProcess (Get-ProcessSnapshot).ById $AgentDir)
+}
+
+function Update-AccessGuardLine([switch]$Force) {
+    if (-not $Force -and (Get-Date) -lt $script:accessGuardNext) { return }
+    $script:accessGuardNext = (Get-Date).AddMinutes(2)
+    $cli = Join-Path $repoRoot 'console-core\guard-cli.mjs'
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $status = (@(& node $cli status --json 2>$null) -join "`n") | ConvertFrom-Json }
+    catch { $status = $null }
+    finally { $ErrorActionPreference = $savedPreference }
+    if (-not $status) { $script:accessGuardLine = Get-PanelText 'ps.access.check_failed'; $script:accessGuardAlarm = $true; return }
+    $blocked = @{}
+    # Профили чатов (claude-chats) — строка своего агента (Get-AccessGuardRowKey): неодобренные не дают поднять её.
+    foreach ($agent in @($status.agents | Where-Object { $_.state -in @('unapproved', 'tampered', 'error') })) { $blocked[(Get-AccessGuardRowKey $agent)] = [string]$agent.state }
+    $script:accessBlocked = $blocked
+    if (-not $status.enrolled -and @($status.agents | Where-Object { $_.state -eq 'tampered' }).Count -eq 0) {
+        $script:accessGuardLine = (Get-PanelText 'ps.access.no_2fa')
+        $script:accessGuardAlarm = $false
+        return
+    }
+    # Отложенное (лаунчер уже откатил файл) — тоже: решение за владельцем.
+    $bad = @($status.agents | Where-Object { $_.state -in @('drift', 'unapproved', 'tampered', 'error') -or $_.pending })
+    if ($bad.Count -eq 0) { $script:accessGuardLine = ''; $script:accessGuardAlarm = $false; return }
+    $script:accessGuardLine = Get-PanelText 'ps.access.changed' @{ agents = (($bad | ForEach-Object { '{0}:{1}' -f $_.kind, $_.id }) -join ', ') }
+    $script:accessGuardAlarm = $true
+}

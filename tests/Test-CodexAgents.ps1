@@ -3,6 +3,7 @@
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
@@ -272,10 +273,10 @@ try {
     Remove-Item -LiteralPath (Join-Path (Get-AgentConsoleHome) 'security') -Recurse -Force
 
     Write-Host 'Супервизор: агента без изоляции не поднимает:' -ForegroundColor Cyan
-    # Настоящая функция из launch-all.ps1 разбором; вкладки не открываются —
+    # Настоящая функция супервизора разбором; вкладки не открываются —
     # Start-AgentTabs только записывает, что открыл бы.
-    $tokens = $null; $errors = $null
-    $panelAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    $errors = $null
+    $panelAst = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
     $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-AgentFromRow' }, $true)
     . ([scriptblock]::Create($fn.Extent.Text))
     $script:opened = @()
@@ -290,7 +291,7 @@ try {
     Assert-Equal 'негатив-контроль: без проблемы изоляции — вкладка открывается' $script:opened.Count 1
 
     Write-Host 'Супервизор видит новых, включённых и выключенных агентов Codex сразу:' -ForegroundColor Cyan
-    # Настоящие функции из launch-all.ps1 разбором; реестр меняется так же, как его
+    # Настоящие функции супервизора разбором; реестр меняется так же, как его
     # меняет веб-панель, — перезаписью config.json.
     foreach ($fnName in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'Update-BotsFromRegistry', 'Get-RegistryStamp', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)

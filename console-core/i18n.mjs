@@ -106,7 +106,7 @@ export function writeLanguage(env, lang) {
 
 // Режим консолей агентов (тот же settings.json): 'liver' — консоли внутри окна Liver
 // (Windows: держатель console-host), 'terminal' — прежние вкладки Windows Terminal.
-// Читает и супервизор (Get-ConsolesMode в panel/launch-all.ps1).
+// Читает и супервизор (Get-ConsolesMode в panel/supervisor-launch.ps1).
 export const CONSOLE_MODES = ["liver", "terminal"];
 
 export function readConsolesMode(env = process.env) {

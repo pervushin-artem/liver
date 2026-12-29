@@ -6,6 +6,7 @@
 # бы его в объект, и веб показал бы пустой флот), просроченная или чужая
 # команда не исполняется, «с какого времени» считается по коду, а не по подписи.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-status.ps1')
@@ -181,9 +182,9 @@ try {
     Assert-Equal 'имя устойчиво' (Get-PanelMutexName) $other
 
     Write-Host 'Режим «сессия на чат» (docs/ЧАТЫ.md):' -ForegroundColor Cyan
-    # Функции супервизора — из самого launch-all.ps1 разбором AST, а не копией.
-    $tokens = $null; $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    # Функции супервизора — из его кода (launch-all.ps1 и модули) разбором AST, а не копией.
+    $errors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
     foreach ($name in @('Read-ChatRouterStatus', 'Get-ChatRouterLastActivity', 'Send-ChatControl', 'New-PanelActionResult', 'Test-RowAlive')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))

@@ -7,6 +7,7 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 . (Join-Path $repoRoot 'panel\agent-panel-timers.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
@@ -50,10 +51,10 @@ try {
     Assert-Equal 'набранное — отметка без ввода' (($typedActions | ForEach-Object { '{0}:{1}:{2}' -f $_.Kind, $_.Agent, (@($_.Events) -join ',') }) -join ' ') 'mark:busy:e7 mark:mail:e8'
 
     Write-Host 'Подъём к сроку — только через действие «Запустить» супервизора:' -ForegroundColor Cyan
-    # Настоящая функция из launch-all.ps1 (launch-all при загрузке поднимает пульт,
+    # Настоящая функция супервизора (launch-all.ps1 при загрузке поднимает пульт,
     # поэтому берём её разбором), вокруг — подставные Invoke-PanelActionSafely и CLI.
-    $tokens = $null; $parseErrors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$parseErrors)
+    $parseErrors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$parseErrors)
     $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-PanelTimersSync' }, $true)
     $script:calls = New-Object Collections.Generic.List[string]
     $script:cliInputs = @{}

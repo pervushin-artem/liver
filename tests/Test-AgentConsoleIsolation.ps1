@@ -12,11 +12,11 @@
 # встроенный негатив-контроль: если он вдруг совпадать перестанет, тест потерял
 # различающую силу и об этом скажет, а не промолчит зелёным.
 #
-# Функции берутся РАЗБОРОМ launch-all.ps1, а не копией рядом: копия разъехалась бы
+# Функции берутся РАЗБОРОМ кода супервизора, а не копией рядом: копия разъехалась бы
 # с оригиналом при первой же правке, и тест продолжил бы проверять мёртвый код.
 
 $ErrorActionPreference = 'Stop'
-$panelScript = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\launch-all.ps1'
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $failures = New-Object Collections.Generic.List[string]
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -25,9 +25,9 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 # --- берём определения функций из самого скрипта панели ----------------------
-$tokens = $null; $parseErrors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($panelScript, [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors -and $parseErrors.Count) { throw "launch-all.ps1 не разбирается: $($parseErrors.Count) ошибок" }
+$parseErrors = $null
+$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$parseErrors)
+if ($parseErrors -and $parseErrors.Count) { throw "код супервизора не разбирается: $($parseErrors.Count) ошибок" }
 
 $functions = @{}
 foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
@@ -35,7 +35,7 @@ foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.La
 }
 
 foreach ($name in @('Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument', 'ConvertTo-CmdEscapedLine', 'Get-ConsoleStartArguments', 'Start-ScrubbedConsoleProcess')) {
-    Assert-True $functions.ContainsKey($name) "launch-all.ps1 объявляет $name"
+    Assert-True $functions.ContainsKey($name) "супервизор объявляет $name"
     if ($functions.ContainsKey($name)) { . ([scriptblock]::Create($functions[$name].Extent.Text)) }
 }
 
@@ -49,7 +49,7 @@ if ($functions.ContainsKey('Start-AgentTabs')) {
         'в запасном пути не осталось запуска powershell в консоль панели'
     Assert-True ($tabsText -match '\$exited\s*=\s*\$process\.WaitForExit') 'результат WaitForExit читается, а не отбрасывается'
 }
-else { Assert-True $false 'launch-all.ps1 объявляет Start-AgentTabs' }
+else { Assert-True $false 'супервизор объявляет Start-AgentTabs' }
 
 # --- измерение: чья консоль досталась потомку --------------------------------
 Add-Type -Namespace FsTest -Name Con -MemberDefinition @'

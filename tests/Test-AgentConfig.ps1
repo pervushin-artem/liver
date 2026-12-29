@@ -5,6 +5,7 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-timer-hooks.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
@@ -541,8 +542,8 @@ $claudeBots = @(
     finally { [IO.File]::WriteAllText($registryPath, $registryBefore, $utf8) }
 
     Write-Host 'Сессия в командной строке окна:' -ForegroundColor Cyan
-    $tokens = $null; $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$errors)
+    $errors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
     $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-ClaudeLauncherCommandLine' }, $true)
     . ([scriptblock]::Create($fn.Extent.Text))
     $claudeLauncher = 'C:\repo\agents\claude\launch.ps1'

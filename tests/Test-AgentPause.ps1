@@ -1,9 +1,10 @@
 ﻿# Пауза агентов в супервизоре Windows (panel/agent-pause.ps1) — исполнением, с настоящим ядром
 # (console-core/pause-cli.mjs) на временном каталоге консоли и подменённым пультом: кто
 # остановлен, что на паузе никто не поднимается, что после снятия поднимаются занятые и
-# секретарь — порциями, а простаивавший спит. Плюс launch-all.ps1: каждая подсистема, которая
+# секретарь — порциями, а простаивавший спит. Плюс код супервизора (launch-all.ps1 и его модули): каждая подсистема, которая
 # поднимает агентов, спрошена о паузе.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 $root = New-TestTempDir 'ac-pause'
 $savedHome = $env:AGENT_CONSOLE_HOME
@@ -92,8 +93,8 @@ try {
     Assert-True 'клавиша консоли без значения — включить' ((Invoke-AgentPause '' @()).Ok -and (Test-FleetPaused))
     Assert-True 'та же клавиша снова — снять' ((Invoke-AgentPause '' @()).Ok -and -not (Test-FleetPaused))
 
-    Write-Host 'launch-all.ps1: на паузе не будит ни одна подсистема:' -ForegroundColor Cyan
-    $text = [IO.File]::ReadAllText((Join-Path $panelDir 'launch-all.ps1'), [Text.Encoding]::UTF8)
+    Write-Host 'Супервизор: на паузе не будит ни одна подсистема:' -ForegroundColor Cyan
+    $text = Get-SupervisorText (Split-Path $panelDir -Parent)
     foreach ($guard in @(
             @('сон', 'if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep'),
             @('будильник сбоя API', "if (Test-FleetPaused) { '' } else { Invoke-AgentAutoWake"),

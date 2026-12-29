@@ -9,6 +9,7 @@
 #   4. насквозь: уведомление супервизора попадает в runtime\status.json по-английски,
 #      когда в settings.json — "en", а журнал supervisor.log остаётся русским.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $panelDir = Join-Path $repoRoot 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
@@ -146,11 +147,11 @@ try {
     Assert-True 'в panel.json нет ключей, которых не спрашивает код' ($unused.Count -eq 0) ($unused -join ', ')
 
     Write-Host 'Насквозь: уведомление супервизора в status.json:' -ForegroundColor Cyan
-    # Настоящие функции launch-all.ps1 разбором AST (файл целиком поднимает агентов).
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $panelDir 'launch-all.ps1'), [ref]$null, [ref]$null)
+    # Настоящие функции супервизора разбором AST (launch-all.ps1 целиком поднимает агентов).
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
     foreach ($name in @('Invoke-SecretaryWatch', 'Write-SupervisorLog', 'Publish-PanelStatus', 'Test-RowAlive')) {
         $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
-        if (-not $fn) { throw "в launch-all.ps1 не найдена функция $name — тест устарел вместе с панелью" }
+        if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     . (Join-Path $panelDir 'secretary-watch.ps1')

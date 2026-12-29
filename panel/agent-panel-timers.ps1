@@ -14,7 +14,7 @@
 #      же вводом в консоль, что и будильник (wake-agent.ps1), и только простаивающей.
 #
 # Решение «что делать» — Resolve-PanelTimerActions, без побочных действий (его
-# проверяет тест); исполнение — в launch-all.ps1.
+# проверяет тест); исполнение — в supervisor-timers.ps1.
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 

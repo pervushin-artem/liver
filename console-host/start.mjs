@@ -64,7 +64,7 @@ export function launchSpec({ kind, agent, title }, env = process.env) {
   };
 }
 
-/** Окружение без переменных сессии Claude — как Start-ScrubbedProcess в launch-all.ps1:
+/** Окружение без переменных сессии Claude — как Start-ScrubbedProcess в panel/supervisor-launch.ps1:
  * унаследованные CLAUDE_* и ANTHROPIC_* делают агента «дочерней сессией» без канала. */
 export function scrubbedEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(CLAUDE|ANTHROPIC)/i.test(name) && name.toUpperCase() !== "MCP_TIMEOUT"));

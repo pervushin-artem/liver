@@ -1,5 +1,6 @@
 ﻿# Проверка сна и пробуждения агентов исполнением, а не чтением.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-sleep.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-timers.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
@@ -727,8 +728,7 @@ Write-Host 'Роутер чатов («сессия на чат»):' -Foreground
 Assert-True 'прежний путь роутера: транскрипта нет — спать нельзя' (Test-TimersAllowSleep (Get-ClaudeTimerCount $null)) $false
 Assert-True 'роутеру своего расписания не завести — спать можно' (Test-TimersAllowSleep (Get-ChatRouterTimerCount)) $true
 # Супервизор спрашивает роутер именно так (launch-all.ps1, GetTimers): разбор AST, а не копия.
-$launchAll = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\launch-all.ps1'
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
+$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
 $sleepActions = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:sleepActions' }, $true)
 $getTimers = @($sleepActions.Right.Expression.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq 'GetTimers' })[0].Item2.Extent.Text
 Assert-True 'GetTimers супервизора отдаёт роутеру Get-ChatRouterTimerCount' ($getTimers -match '\$row\.ChatRouter\)\s*\{\s*return Get-ChatRouterTimerCount')

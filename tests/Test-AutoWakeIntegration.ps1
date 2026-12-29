@@ -1,12 +1,13 @@
 ﻿# Проверка СВЯЗКИ панели с модулем решения — исполнением настоящего кода панели.
 #
 # Тесты Test-AgentWake.ps1 проверяют решение изолированно; здесь проверяется, что
-# Invoke-AgentAutoWake из launch-all.ps1 действительно им пользуется и не будит
+# Invoke-AgentAutoWake супервизора (panel\supervisor-wake-sleep.ps1) действительно им пользуется и не будит
 # разлогиненных. Целиком launch-all.ps1 подключить нельзя — он при загрузке ПОДНИМАЕТ
-# агентов, поэтому нужную функцию достаём из файла разбором AST и выполняем в песочнице
+# агентов, поэтому нужную функцию достаём из кода супервизора разбором AST и выполняем в песочнице
 # с подменённым Send-AgentWake. Это код панели, а не его копия: любая правка тела
 # функции немедленно отражается здесь.
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 . (Join-Path $panelDir 'agent-wake.ps1')
 . (Join-Path $panelDir 'i18n.ps1')   # тексты уведомлений супервизора
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
@@ -30,13 +31,12 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
 . (Join-Path $panelDir 'engines.ps1')
 
 # Достаём ровно две функции панели, не исполняя остальной файл.
-$launchAll = Join-Path $panelDir 'launch-all.ps1'
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($launchAll, [ref]$null, [ref]$null)
+$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
 foreach ($name in @('Invoke-AgentAutoWake', 'Test-RowAlive')) {
     $fn = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)
-    if (-not $fn) { throw "в launch-all.ps1 не найдена функция $name — тест устарел вместе с панелью" }
+    if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
     . ([scriptblock]::Create($fn.Extent.Text))
 }
 

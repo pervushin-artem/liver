@@ -5,6 +5,7 @@
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
@@ -65,9 +66,9 @@ try {
     Assert-Equal 'битая настройка — нет' (Test-AgentModelOn $local 'helper') $false
 
     Write-Host 'Связка в launch-all.ps1:' -ForegroundColor Cyan
-    $tokens = $null; $parseErrors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'panel\launch-all.ps1'), [ref]$tokens, [ref]$parseErrors)
-    Assert-Equal 'launch-all.ps1 разбирается без ошибок' @($parseErrors).Count 0
+    $parseErrors = $null
+    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$parseErrors)
+    Assert-Equal 'код супервизора разбирается без ошибок' @($parseErrors).Count 0
     $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-ModelServerEnsure' }, $true))
     Assert-Equal 'супервизор зовёт Invoke-ModelServerEnsure ровно в одном месте' $calls.Count 1
     $guarded = $calls[0].Parent
