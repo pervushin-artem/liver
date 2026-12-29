@@ -16,6 +16,7 @@ import {
   mergeDurableSchedule, readScanOffset, readStore, readTranscriptCronJobs, refreshAgentSchedule, selectFirableJobs, sharedTranscriptPath, storePath, writeStore,
 } from "../console-core/durable-schedule.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(REPO, "tests", "fixtures", "durable-schedule-powershell.json");
@@ -454,7 +455,8 @@ test("исполнитель: отказ подъёма сказан один р
 
 test("супервизор Windows ждёт подъёма экрана столько же, сколько служба (CONSOLE_READY_MS)", () => {
   const ps = readFileSync(join(REPO, "panel", "launch-all.ps1"), "utf8");
-  const found = /^\$consoleReadySeconds = (\d+)\b/m.exec(ps);
-  assert.ok(found, "в panel/launch-all.ps1 нет $consoleReadySeconds");
-  assert.equal(Number(found[1]) * 1000, CONSOLE_READY_MS);
+  // Число у обеих — из console-core/supervisor-policy.json (schedule.consoleReadySeconds).
+  assert.match(ps, /^\$consoleReadySeconds = \[int\]\$schedulePolicy\.consoleReadySeconds\b/m, "в panel/launch-all.ps1 $consoleReadySeconds — не из общей таблицы");
+  assert.match(ps, /^\$schedulePolicy = \(Get-SupervisorPolicy\)\.schedule\b/m);
+  assert.equal(SUPERVISOR_POLICY.schedule.consoleReadySeconds * 1000, CONSOLE_READY_MS);
 });

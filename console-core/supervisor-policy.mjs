@@ -2,9 +2,9 @@
 // supervisor-policy.json рядом. Тот же файл читает супервизор Windows (Get-SupervisorPolicy в
 // panel/agent-status.ps1): копия числа в коде одной из служб разъехалась бы с другой молча.
 
-import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-import { stripBom } from "./fsutil.mjs";
+import { readJsonRequired } from "./fsutil.mjs";
 
 const deepFreeze = (value) => {
   if (value && typeof value === "object") for (const inner of Object.values(Object.freeze(value))) deepFreeze(inner);
@@ -12,4 +12,4 @@ const deepFreeze = (value) => {
 };
 
 /** Таблица целиком (только чтение). */
-export const SUPERVISOR_POLICY = deepFreeze(JSON.parse(stripBom(readFileSync(new URL("./supervisor-policy.json", import.meta.url), "utf8"))));
+export const SUPERVISOR_POLICY = deepFreeze(readJsonRequired(fileURLToPath(new URL("./supervisor-policy.json", import.meta.url))));

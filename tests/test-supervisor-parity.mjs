@@ -2,7 +2,9 @@
 // Windows (panel/launch-all.ps1) считают по одним и тем же файлам агента одни и те же строки.
 // Золотые наборы — tests/fixtures/supervisor-parity/<случай>/:
 //   case.json     — факты, которые каждая система хранит по-своему: токен есть, доступ не одобрен,
-//                   решение «держать запущенным» и «спит», включён ли сон, номер живого процесса;
+//                   решение «держать запущенным» и «спит», включён ли сон, номер живого процесса и
+//                   сколько минут назад он запущен (startedMinutesAgo, без него — 5: простой не
+//                   раньше запуска, и живой простаивающий не засыпает в том же проходе);
 //   files/        — файлы агента как есть (реестр в home/config.json, state.json моста, status.json
 //                   роутера, bridge.pid, очередь чата…); {{now-45s}} — время относительно «сейчас»,
 //                   {{root}} — корень временного мира;
@@ -106,7 +108,7 @@ for (const name of cases) {
       const alive = new Map();
       for (const agent of fleet()) {
         const pid = facts(agent).pid;
-        if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: now - 3 * 3600_000 });
+        if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: now - (facts(agent).startedMinutesAgo ?? 5) * 60_000 });
       }
       const service = createService({
         env, fleet, now: () => now, log: () => {},

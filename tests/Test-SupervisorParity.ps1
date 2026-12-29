@@ -29,10 +29,11 @@ foreach ($fn in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.
 # Снимок процессов набора вместо Win32_Process.
 $script:fakeProcesses = @{}
 function Get-ProcessSnapshot { return [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:fakeProcesses } }
-function Add-FakeProcess([int]$Id, [int]$Parent, [string]$Name, [string]$CommandLine) {
+# Запущен startedMinutesAgo минут назад (case.json; без него — 5, как в наборе Node).
+function Add-FakeProcess([int]$Id, [int]$Parent, [string]$Name, [string]$CommandLine, [double]$StartedMinutesAgo = 5) {
     $script:fakeProcesses[$Id] = [pscustomobject]@{
         ProcessId = $Id; ParentProcessId = $Parent; Name = $Name; CommandLine = $CommandLine
-        CreationDate = (Get-Date).AddHours(-3); WorkingSetSize = [long]0; PrivatePageCount = [long]0
+        CreationDate = (Get-Date).AddMinutes(-$StartedMinutesAgo); WorkingSetSize = [long]0; PrivatePageCount = [long]0
     }
 }
 
@@ -174,19 +175,20 @@ foreach ($case in $cases) {
             if ($pidValue -le 0) { continue }
             $kind, $name = $key -split ':', 2
             $window = $pidValue + 50000
+            $started = $(if ($null -ne $facts[$key].startedMinutesAgo) { [double]$facts[$key].startedMinutesAgo } else { 5 })
             $shell = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "{0}" {1}'
             if ($kind -eq 'claude') {
-                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $claudeLauncher, ('-AgentId ' + $name))
-                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'claude-router\router.mjs'))
+                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $claudeLauncher, ('-AgentId ' + $name)) $started
+                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'claude-router\router.mjs')) $started
             }
             elseif ($kind -eq 'secretary') {
                 $agentDir = Join-Path $secretaryRoot $name
-                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $secretaryLauncher, ('-AgentDir "{0}"' -f $agentDir))
-                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}" "{1}"' -f (Join-Path $repoRoot 'secretary-bridge\bridge.mjs'), $agentDir)
+                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $secretaryLauncher, ('-AgentDir "{0}"' -f $agentDir)) $started
+                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}" "{1}"' -f (Join-Path $repoRoot 'secretary-bridge\bridge.mjs'), $agentDir) $started
             }
             else {
-                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $codexLauncher, ('-AgentId ' + $name))
-                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'codex-bridge\bridge.mjs'))
+                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $codexLauncher, ('-AgentId ' + $name)) $started
+                Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'codex-bridge\bridge.mjs')) $started
             }
         }
 

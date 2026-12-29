@@ -5,7 +5,8 @@
     "claude:rp": {
       "token": true,
       "wanted": true,
-      "pid": 4201
+      "pid": 4201,
+      "startedMinutesAgo": 180
     }
   }
 }
