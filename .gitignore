@@ -69,3 +69,10 @@ console-host/runtime/
 # выше (state.json, bridge.pid, secretary.json, state/) — образцы без секретов, они нужны в дереве.
 !/tests/fixtures/supervisor-parity/**/
 !/tests/fixtures/supervisor-parity/**
+# Секреты и журналы и здесь не попадают в дерево, даже если набор скопируют из настоящей папки агента.
+/tests/fixtures/supervisor-parity/**/.env
+/tests/fixtures/supervisor-parity/**/.env.*
+/tests/fixtures/supervisor-parity/**/token.dpapi
+/tests/fixtures/supervisor-parity/**/access.json
+/tests/fixtures/supervisor-parity/**/*.log
+/tests/fixtures/supervisor-parity/**/*.jsonl

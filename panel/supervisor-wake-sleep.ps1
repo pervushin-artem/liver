@@ -177,6 +177,7 @@ function Test-AgentPendingWork($Row) {
     try { $answer = [string](@(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') ([string]$engine.id) ([string]$Row.Бот) ([string]$Row.Dir) 2>$null) -join '').Trim() }
     catch { $answer = '' }
     finally { $ErrorActionPreference = $savedPreference }
+    if ($answer -ne 'true' -and $answer -ne 'false') { Write-SupervisorLog "сон: ядро не ответило о принятой работе агента $($Row.Бот), агент не усыплён" }
     return ($answer -ne 'false')
 }
 
