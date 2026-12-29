@@ -159,17 +159,20 @@ const tags = git("tag", "--list", "v*").split(/\r?\n/).filter(Boolean);
 const { compareVersions, currentVersion } = await load("console-core/update.mjs");
 tags.sort((a, b) => compareVersions(b, a));
 const builtVersion = currentVersion(app);
-const previous = tags.find((t) => git("rev-parse", `${t}^{commit}`) !== orig && compareVersions(t, builtVersion) < 0);
-// Прошлая метка со старым кодом видит только метки: сборка без своей метки (package-check, main
-// между выпусками) — метка на собранной правке, только в этой копии и на время проверки.
-let localTag = null;
-if (previous) {
-  let oldCode = false;
-  try { git("cat-file", "-e", `${previous}:console-core/code-version.mjs`); } catch { oldCode = true; }
-  if (oldCode && !tags.some((t) => compareVersions(t, previous) > 0)) {
+const older = tags.filter((t) => git("rev-parse", `${t}^{commit}`) !== orig && compareVersions(t, builtVersion) < 0);
+const hasCodeVersion = (t) => { try { git("cat-file", "-e", `${t}:console-core/code-version.mjs`); return true; } catch { return false; } };
+// Откуда обновляются люди: с прошлой метки и с последней метки старого кода (до счёта правок,
+// установщики 1.3002 и раньше): их update.mjs грузит часть новой версии в своём процессе —
+// так выпуск 1.3071 на Windows откатывался, хотя с прошлой метки обновлялся.
+const sources = [...new Set([older[0], older.find((t) => !hasCodeVersion(t))].filter(Boolean))];
+for (const previous of sources) {
+  // Прошлая метка со старым кодом видит только метки: сборка без своей метки (package-check, main
+  // между выпусками) — метка на собранной правке, только в этой копии и на время проверки.
+  let localTag = null;
+  const oldCode = !hasCodeVersion(previous);
+  if (oldCode && !tags.some((t) => compareVersions(t, previous) > 0 && git("rev-parse", `${t}^{commit}`) === orig)) {
     localTag = `v${builtVersion}`;
-    git("tag", localTag, orig);
-    tags.unshift(localTag);
+    if (!tags.includes(localTag)) { git("tag", localTag, orig); tags.unshift(localTag); tags.sort((x, y) => compareVersions(y, x)); } else localTag = null;
   }
   git("checkout", "-q", "-B", "main", previous);
   try {
@@ -194,14 +197,15 @@ if (previous) {
     process.stderr.write(updated.stderr ?? "");
     assert.equal(updated.status, 0, `обновление кодом ${previous} не прошло`);
     const applied = JSON.parse(/^applied: (.+)$/m.exec(updated.stdout)[1]);
-    const expected = [builtVersion, tags[0].slice(1)];
-    assert.ok(expected.includes(applied.latest), `обновление предложило ${applied.latest}, ждали одно из ${expected.join(", ")}`);
+    // Старый код идёт на самую новую метку, новый — на ветку обновлений (собранную правку).
+    const expected = oldCode ? [tags[0].slice(1)] : [builtVersion];
+    assert.ok(expected.includes(applied.latest), `обновление с ${previous} предложило ${applied.latest}, ждали ${expected.join(", ")}`);
     assert.equal(currentVersion(app), applied.latest, `обновилось не до ${applied.latest}`);
     assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "обновление оставило изменённые файлы");
     console.log(`update: ${previous} → ${applied.latest}`);
   } finally {
     git("checkout", "-q", "-B", "main", orig);
-    if (localTag) git("tag", "-d", localTag);
+    if (localTag) { git("tag", "-d", localTag); tags.splice(tags.indexOf(localTag), 1); }
   }
 }
 console.log(`ok: ${base}`);
