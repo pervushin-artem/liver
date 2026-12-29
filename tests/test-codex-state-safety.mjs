@@ -63,7 +63,7 @@ test("ссылка на месте любого служебного файла 
 test("замок квитанций после падения моста запуску не мешает, а имя в outbox или снаружи — отказ", async () => {
   for (const [outside, refused] of [[null, false], [["state", "outbox", "x"], true], [["state", "other", "x"], true], [["x"], true]]) {
     await withState(({ root, state }) => {
-      // Так замок создаёт telegram-receipt-store.mjs; падение — до удаления candidate.
+      // Так замок создаёт telegram-receipt-lock.mjs; падение — до удаления candidate.
       const candidate = join(state, "receipts.json.lock.candidate.1.x");
       writeFileSync(candidate, "{}");
       linkSync(candidate, join(state, "receipts.json.lock"));

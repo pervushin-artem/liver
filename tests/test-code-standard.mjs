@@ -305,7 +305,7 @@ const PLATFORM_DECISIONS = new Map(Object.entries({
   "console-core/outbound-file-snapshot.mjs": 2,
   "codex-bridge/sandbox-profile.mjs": 2,
   "codex-bridge/state-safety.mjs": 1,
-  "codex-bridge/telegram-receipt-store.mjs": 1,
+  "codex-bridge/telegram-receipt-lock.mjs": 1,
   "codex-bridge/transcribe-voice.mjs": 1,
   "codex-bridge/voice-transcriber.mjs": 2,
   "console-core/accounts.mjs": 3,
@@ -581,14 +581,14 @@ test("адрес метода Bot API (/bot${токен}) собирает то�
 // Исключения — списками с причиной, только сокращаются; лишняя запись — тоже красное.
 const HELPER_HOMES = { readJson: "console-core/fsutil.mjs", pidAlive: "console-core/platform/processes.mjs" };
 const HELPER_COPIES = [
-  { file: "codex-bridge/telegram-receipt-store.mjs", name: "processIsAlive", why: "хранилище квитанций моста не импортирует ядро (мост копирует к себе старый лаунчер); смысл тот же: мёртв только ESRCH" },
+  { file: "codex-bridge/telegram-receipt-lock.mjs", name: "processIsAlive", why: "хранилище квитанций моста не импортирует ядро (мост копирует к себе старый лаунчер); смысл тот же: мёртв только ESRCH" },
   { file: "tests/test-workspace-trust.mjs", name: "readJson", why: "тест нарочно разбирает .claude.json без снятия BOM: метка в файле для Claude — тоже провал" },
 ];
 const JSON_READER_COPIES = [
   { file: "console-core/voice-gpu.mjs", why: "readMark: третий ответ «broken» (испорчена отметка) — не null и не исключение" },
 ];
 const LIVENESS_COPIES = [
-  { file: "codex-bridge/telegram-receipt-store.mjs", why: "processIsAlive — см. HELPER_COPIES" },
+  { file: "codex-bridge/telegram-receipt-lock.mjs", why: "processIsAlive — см. HELPER_COPIES" },
   { file: "codex-bridge/voice-transcriber.mjs", why: "замок расшифровки: модуль грузится и без console-core (мост копирует к себе старый лаунчер), ядро — только импортом по месту с запасной копией" },
   { file: "console-core/model-server/engine.mjs", why: "reapEngine: проба и сверка командной строки в одном try — вышел, значит снимать нечего" },
   { file: "console-core/service/real.mjs", why: "realProcesses.exists: EPERM здесь — «не наш» (номер выдан заново процессу другого пользователя), а не «жив»" },
@@ -667,7 +667,8 @@ const SILENT_CATCHES = new Map(Object.entries({
   "codex-bridge/turns.mjs": 2,
   "console-core/outbound-file-snapshot.mjs": 1,
   "codex-bridge/telegram-file-reply.mjs": 4,
-  "codex-bridge/telegram-receipt-store.mjs": 6,
+  "codex-bridge/telegram-receipt-lock.mjs": 4,
+  "codex-bridge/telegram-receipt-store.mjs": 2,
   "codex-bridge/thread-carryover.mjs": 1,
   "console-core/agent-mail-copy.mjs": 1,
   "console-core/computer-lease.mjs": 2,
@@ -775,7 +776,6 @@ const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
   "claude-router/computer-win.ps1": 882,
   "codex-bridge/telegram-file-reply.mjs": 848,
-  "codex-bridge/telegram-receipt-store.mjs": 862,
   "console-core/service/service.mjs": 931,
   "web-panel/public/dash.js": 927,
 }));

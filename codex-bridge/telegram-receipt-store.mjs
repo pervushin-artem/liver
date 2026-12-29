@@ -5,9 +5,20 @@
 // whether Telegram accepted the message, so startup permanently turns that
 // record into `indeterminate` instead of risking a duplicate upload.
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, open, readFile, rename, rmdir, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+
+import {
+  TelegramReceiptCollisionError, TelegramReceiptStateError, TelegramReceiptStoreCorruptError, clone, isPlainObject, stableJson,
+} from "./telegram-receipt-common.mjs";
+import { DEFAULT_LOCK_POLL_MS, DEFAULT_LOCK_TIMEOUT_MS, enqueueFile, processIsAlive, receiptOwnerIsAlive } from "./telegram-receipt-lock.mjs";
+
+// Ошибки и общее — telegram-receipt-common.mjs, межпроцессный замок — telegram-receipt-lock.mjs;
+// снаружи их по-прежнему берут отсюда.
+export {
+  TelegramReceiptCollisionError, TelegramReceiptLockCorruptError, TelegramReceiptLockTimeoutError, TelegramReceiptStateError,
+  TelegramReceiptStoreCorruptError,
+} from "./telegram-receipt-common.mjs";
 
 export const TELEGRAM_RECEIPT_STATES = Object.freeze({
   RESERVED: "reserved",
@@ -19,51 +30,7 @@ export const TELEGRAM_RECEIPT_STATES = Object.freeze({
 
 const STORE_VERSION = 1;
 const STORE_BASENAME = "telegram-file-receipts.json";
-const LOCK_VERSION = 1;
-const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
-const DEFAULT_LOCK_POLL_MS = 10;
 const STATES = new Set(Object.values(TELEGRAM_RECEIPT_STATES));
-const fileQueues = new Map();
-
-export class TelegramReceiptCollisionError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "TelegramReceiptCollisionError";
-    this.code = "TELEGRAM_RECEIPT_COLLISION";
-  }
-}
-
-export class TelegramReceiptStateError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "TelegramReceiptStateError";
-    this.code = "TELEGRAM_RECEIPT_STATE";
-  }
-}
-
-export class TelegramReceiptStoreCorruptError extends Error {
-  constructor(message, options = {}) {
-    super(message, options);
-    this.name = "TelegramReceiptStoreCorruptError";
-    this.code = "TELEGRAM_RECEIPT_STORE_CORRUPT";
-  }
-}
-
-export class TelegramReceiptLockTimeoutError extends Error {
-  constructor(message, options) {
-    super(message, options);
-    this.name = "TelegramReceiptLockTimeoutError";
-    this.code = "TELEGRAM_RECEIPT_LOCK_TIMEOUT";
-  }
-}
-
-export class TelegramReceiptLockCorruptError extends Error {
-  constructor(message, options = {}) {
-    super(message, options);
-    this.name = "TelegramReceiptLockCorruptError";
-    this.code = "TELEGRAM_RECEIPT_LOCK_CORRUPT";
-  }
-}
 
 /**
  * Stable SHA-256 for a caller-owned payload description. The integration should
@@ -612,251 +579,4 @@ async function writeStore(file, data) {
     await unlink(temporary).catch(() => {});
     throw error;
   }
-}
-
-function enqueueFile(file, task, lockOptions) {
-  const previous = fileQueues.get(file) ?? Promise.resolve();
-  const current = previous.catch(() => {}).then(() => withInterprocessMutex(file, task, lockOptions));
-  fileQueues.set(file, current);
-  return current.finally(() => {
-    if (fileQueues.get(file) === current) fileQueues.delete(file);
-  });
-}
-
-async function withInterprocessMutex(storeFile, task, options) {
-  const release = await acquireInterprocessMutex(storeFile, options);
-  try {
-    return await task();
-  } finally {
-    await release();
-  }
-}
-
-// A name another process has just deleted stays "delete pending" for a moment on
-// Windows: touching it fails with one of these codes instead of EEXIST/ENOENT.
-// That is contention, so wait within the normal deadline. Elsewhere the same codes
-// are real permission errors. (The same rule for console-core: isLockContention in
-// fsutil.mjs; the bridge may be copied out of the repository, so no import.)
-function isWindowsTransient(error) {
-  return process.platform === "win32" && ["EPERM", "EBUSY", "EACCES"].includes(error?.code);
-}
-
-async function acquireInterprocessMutex(storeFile, {
-  lockTimeoutMs,
-  lockPollMs,
-  isProcessAlive,
-}) {
-  const lockFile = `${storeFile}.lock`;
-  const startedAt = Date.now();
-  const token = randomUUID();
-  const owner = {
-    version: LOCK_VERSION,
-    pid: process.pid,
-    token,
-    createdAt: new Date().toISOString(),
-  };
-  await mkdir(dirname(storeFile), { recursive: true });
-  let lastTransient;
-
-  for (;;) {
-    const candidate = `${lockFile}.candidate.${process.pid}.${randomUUID()}`;
-    let handle = null;
-    try {
-      handle = await open(candidate, "wx");
-      await handle.writeFile(`${JSON.stringify(owner)}\n`, "utf8");
-      await handle.sync();
-      await handle.close();
-      handle = null;
-      await link(candidate, lockFile);
-      // The hard link at the fixed name is the lock. Failure to remove this
-      // unique candidate is harmless and must not strand the acquired lock.
-      await unlinkWithWindowsRetries(candidate, lockPollMs).catch(() => {});
-      return () => releaseInterprocessMutex(lockFile, token, lockPollMs);
-    } catch (error) {
-      await handle?.close().catch(() => {});
-      await unlink(candidate).catch(() => {});
-      if (isWindowsTransient(error)) lastTransient = error;
-      else if (error?.code !== "EEXIST") throw error;
-      else lastTransient = undefined;
-    }
-
-    // After a transient failure nothing is known about the lock: just wait.
-    if (!lastTransient && await reapDeadMutex(lockFile, { isProcessAlive })) continue;
-    if (Date.now() - startedAt >= lockTimeoutMs) {
-      throw new TelegramReceiptLockTimeoutError(
-        `timed out waiting for Telegram receipt store lock: ${lockFile}`,
-        lastTransient ? { cause: lastTransient } : undefined,
-      );
-    }
-    await delay(Math.min(lockPollMs, Math.max(1, lockTimeoutMs - (Date.now() - startedAt))));
-  }
-}
-
-async function releaseInterprocessMutex(lockFile, token, retryDelayMs) {
-  // Giving up here would leave the lock held by a live process forever.
-  const owner = await readMutexOwnerWithWindowsRetries(lockFile, retryDelayMs);
-  if (owner.token !== token) {
-    throw new TelegramReceiptStateError("Telegram receipt store lock ownership changed unexpectedly");
-  }
-  await unlinkWithWindowsRetries(lockFile, retryDelayMs);
-}
-
-async function reapDeadMutex(lockFile, { isProcessAlive }) {
-  const reaperDirectory = `${lockFile}.reaper`;
-  try {
-    await mkdir(reaperDirectory);
-  } catch (error) {
-    if (error?.code === "EEXIST" || isWindowsTransient(error)) return false;
-    throw error;
-  }
-
-  try {
-    let owner;
-    try {
-      owner = await readMutexOwner(lockFile);
-    } catch (error) {
-      if (error?.code === "ENOENT") return true;
-      if (isWindowsTransient(error)) return false;
-      throw error;
-    }
-    if (await receiptOwnerIsAlive(owner.pid, isProcessAlive)) return false;
-
-    // Only one reaper can enter this section. Moving the dead inode out of the
-    // fixed name prevents deleting a newly-acquired lock (the classic ABA
-    // race); contenders may safely create a new fixed lock after this rename.
-    const quarantine = `${lockFile}.stale.${owner.pid}.${owner.token}.${randomUUID()}`;
-    try {
-      await rename(lockFile, quarantine);
-    } catch (error) {
-      if (error?.code === "ENOENT") return true;
-      if (isWindowsTransient(error)) return false;
-      throw error;
-    }
-    await unlinkWithWindowsRetries(quarantine, DEFAULT_LOCK_POLL_MS);
-    return true;
-  } finally {
-    await rmdirWithWindowsRetries(reaperDirectory, DEFAULT_LOCK_POLL_MS);
-  }
-}
-
-async function readMutexOwner(lockFile) {
-  let text;
-  try {
-    text = await readFile(lockFile, "utf8");
-  } catch (error) {
-    throw error;
-  }
-  let owner;
-  try {
-    owner = JSON.parse(text);
-  } catch (error) {
-    throw new TelegramReceiptLockCorruptError("Telegram receipt store lock contains invalid JSON", {
-      cause: error,
-    });
-  }
-  if (
-    !isPlainObject(owner)
-    || owner.version !== LOCK_VERSION
-    || !Number.isInteger(owner.pid)
-    || owner.pid <= 0
-    || typeof owner.token !== "string"
-    || !owner.token
-    || typeof owner.createdAt !== "string"
-    || !Number.isFinite(Date.parse(owner.createdAt))
-  ) {
-    throw new TelegramReceiptLockCorruptError("Telegram receipt store lock has an unsupported shape");
-  }
-  return owner;
-}
-
-async function readMutexOwnerWithWindowsRetries(lockFile, retryDelayMs) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await readMutexOwner(lockFile);
-    } catch (error) {
-      if (!isWindowsTransient(error) || attempt === 6) throw error;
-      await delay(Math.max(1, retryDelayMs));
-    }
-  }
-}
-
-async function unlinkWithWindowsRetries(file, retryDelayMs) {
-  let lastError;
-  for (let attempt = 0; attempt < 6; attempt++) {
-    try {
-      await unlink(file);
-      return;
-    } catch (error) {
-      if (error?.code === "ENOENT") return;
-      if (!new Set(["EPERM", "EBUSY", "EACCES"]).has(error?.code)) throw error;
-      lastError = error;
-      await delay(Math.max(1, retryDelayMs));
-    }
-  }
-  throw lastError;
-}
-
-async function rmdirWithWindowsRetries(directory, retryDelayMs) {
-  let lastError;
-  for (let attempt = 0; attempt < 6; attempt++) {
-    try {
-      await rmdir(directory);
-      return;
-    } catch (error) {
-      if (error?.code === "ENOENT") return;
-      if (!new Set(["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"]).has(error?.code)) throw error;
-      lastError = error;
-      await delay(Math.max(1, retryDelayMs));
-    }
-  }
-  throw lastError;
-}
-
-async function processIsAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (error?.code === "ESRCH") return false;
-    // EPERM means the process exists but cannot be signalled. Unknown probe
-    // failures are also fail-closed: a possibly-live owner is never reaped.
-    return true;
-  }
-}
-
-async function receiptOwnerIsAlive(pid, isProcessAlive) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    return (await isProcessAlive(pid)) !== false;
-  } catch {
-    return true;
-  }
-}
-
-function stableJson(value) {
-  return JSON.stringify(sortJsonValue(value));
-}
-
-function sortJsonValue(value) {
-  if (Array.isArray(value)) return value.map(sortJsonValue);
-  if (isPlainObject(value)) {
-    return Object.fromEntries(
-      Object.keys(value).sort().map((key) => [key, sortJsonValue(value[key])]),
-    );
-  }
-  if (value === undefined || typeof value === "function" || typeof value === "symbol") {
-    throw new TypeError("payload contains a value that cannot be fingerprinted");
-  }
-  if (typeof value === "number" && !Number.isFinite(value)) {
-    throw new TypeError("payload contains a non-finite number");
-  }
-  return value;
-}
-
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function clone(value) {
-  return structuredClone(value);
 }
