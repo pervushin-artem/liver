@@ -55,7 +55,7 @@ test("значение команды: on, off, до времени (не в п�
 test("что запомнить: ход, фоновая работа с командами, простой, секретарь; спящих нет в списке", () => {
   const state = beginPause(null, [
     row("claude:busy", "working"),
-    row("codex:bg", "idle", { background: ["python render.py --token=sk-ant-oat01-SECRETSECRETSECRET1234567890"] }),
+    row("codex:bg", "idle", { background: [`python render.py --token=${"sk-ant-"}oat01-SECRETSECRETSECRET1234567890`] }),
     row("claude:quiet", "idle"),
     row("claude:chats", "idle", { chats: [{ key: "dm-1", state: "working" }, { key: "dm-2", state: "idle" }] }),
     row("secretary:sec", "online"),

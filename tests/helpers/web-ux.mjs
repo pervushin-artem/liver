@@ -32,9 +32,9 @@ export const AGENTS = [
 ];
 
 export async function prepare(env) {
-  const { addProject, emptyConfig, saveConfig } = await import("../console-core/config.mjs");
-  const { createAgent } = await import("../console-core/provision.mjs");
-  const { configPath, stateDirOf } = await import("../console-core/paths.mjs");
+  const { addProject, emptyConfig, saveConfig } = await import("../../console-core/config.mjs");
+  const { createAgent } = await import("../../console-core/provision.mjs");
+  const { configPath, stateDirOf } = await import("../../console-core/paths.mjs");
   const path = configPath(env);
   let config = emptyConfig();
   config = addProject(config, { id: "home", name: "Дом", workDir: join(env.AGENT_CONSOLE_HOME, "..", "home") });

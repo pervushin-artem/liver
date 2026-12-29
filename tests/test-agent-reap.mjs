@@ -100,7 +100,7 @@ test("Linux и macOS: внук, ушедший от родителя (двойн
   try {
     const pidFile = join(home, "grandchild.pid");
     // Внук — в подоболочке с &: подоболочка выходит сразу, внук остаётся сиротой (ppid 1).
-    const child = spawn("/bin/sh", ["-c", `( sleep 60 & echo $! > "${pidFile}" ) ; exec sleep 60`], { env: { ...process.env, [AGENT_MARKER]: marker }, stdio: "ignore", detached: true });
+    const child = spawn("/bin/sh", ["-c", `( sleep 60 & echo $! > "${pidFile}" ) ; exec sleep 60`], { env: { ...process.env, [AGENT_MARKER]: marker }, stdio: "ignore", detached: true, windowsHide: true });
     let grandchild = 0;
     for (let i = 0; i < 50 && !grandchild; i++) { await sleep(100); try { grandchild = Number(readFileSync(pidFile, "utf8").trim()); } catch { /* ещё нет */ } }
     assert.ok(grandchild > 0, "внук запущен");
