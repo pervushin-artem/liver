@@ -54,7 +54,7 @@ function rulePathText(path, platform) {
 /**
  * Путь для правил-ЗАПРЕТОВ (deny): знаки шаблона заменены на «?». Запрет может задеть
  * соседа, чьё имя отличается только этими знаками, но свою папку закроет всегда.
- * Тот же результат на Windows обязан давать ConvertTo-ClaudeRulePath (panel/agent-config.ps1).
+ * Тот же результат на Windows обязан давать ConvertTo-ClaudeRulePath (panel/agent-isolation.ps1).
  */
 export function claudeDenyPath(path, platform = process.platform) {
   return rulePathText(path, platform).replace(platform === "win32" ? WINDOWS_WILDCARDS : POSIX_WILDCARDS, "?");

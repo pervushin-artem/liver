@@ -1,5 +1,5 @@
 // Изоляция проектов: что чужое для агента и чем это закрыть у Claude и Codex.
-// Отсюда расчёт берут лаунчеры (launch-plan.mjs). В panel/agent-config.ps1 остался свой —
+// Отсюда расчёт берут лаунчеры (launch-plan.mjs). В panel/agent-isolation.ps1 остался свой —
 // для строки состояния в панели, до службы на Node (docs/ПЕРЕНОС.md); одинаковыми их
 // держат Test-AgentConfig.ps1 и Test-CodexAgents.ps1. Пределы защиты — docs/БЕЗОПАСНОСТЬ.md.
 //
@@ -26,7 +26,7 @@ import { claudeDenyPath, isPathWithin, pathKey } from "./platform/paths.mjs";
  * Папки в корне проекта и данных, из которых Claude, Codex или git берут команды и
  * настройки. Агенту Codex они только для чтения. Сам Codex закрывает .git, .codex и
  * .agents, лишь если папка уже есть: новую вместе с хуком создавала одна команда
- * (исполнением, 0.166). Тот же список — в panel/agent-config.ps1.
+ * (исполнением, 0.166). Тот же список — в panel/agent-isolation.ps1.
  */
 export const PROJECT_READONLY_DIRS = [".git", ".claude", ".codex", ".agents"];
 

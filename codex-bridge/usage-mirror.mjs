@@ -2,7 +2,7 @@
 //
 // Снимок расхода (usage.json) лежит в каталоге консоли, а его песочница Codex
 // закрывает запретом "none" целиком: там реестр, секрет веб-панели и 2FA
-// (panel/agent-config.ps1, Get-CodexIsolationPlan). Команда расхода
+// (panel/agent-isolation.ps1, Get-CodexIsolationPlan). Команда расхода
 // (console-core/usage-report.mjs) внутри песочницы поэтому получала «Отказано в
 // доступе». Открывать ради неё каталог консоли нельзя.
 //
