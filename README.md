@@ -65,7 +65,8 @@ detailed documentation in `docs/` is in Russian for now; English translations wi
 
 ## Install
 
-Download the file for your system and open it. Everything Liver needs is inside.
+Download the file for your system and open it. Everything Liver needs is inside; you only need
+the internet: at the end of installation Liver downloads the latest fixes itself.
 
 | System | File |
 |---|---|

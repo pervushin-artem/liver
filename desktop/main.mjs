@@ -31,7 +31,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "../console-core/i18n.mjs";
-import { currentVersion, formatVersion } from "../console-core/version.mjs";
+import { currentVersion } from "../console-core/code-version.mjs";
+import { formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { SERVER_PROBE_MS, createServerWatch } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
@@ -43,7 +44,8 @@ const hidden = process.argv.includes("--hidden");
 const t = (key, params) => panelTranslator()(key, params);
 // Новый вход раньше этого срока после прошлого — панель вход не принимает, а не «сессия истекла».
 const RELOGIN_MIN_MS = 10_000;
-// Версия для заголовка окна — из VERSION каждый раз: после обновления файл уже новый.
+// Версия для заголовка окна — с диска каждый раз (метка + правки, code-version.mjs; запомнена,
+// пока не сдвинулась вершина git): программа переживает перезапуски сервера и обновления.
 const shownVersion = () => formatVersion(currentVersion(join(here, "..")));
 
 // Проверка в настоящем окне (tests/test-desktop-e2e.mjs): LIVER_TEST_REPORT=<файл> — свой

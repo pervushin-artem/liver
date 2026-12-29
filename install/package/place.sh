@@ -22,6 +22,13 @@ fi
 cd /
 as_user PATH=/usr/bin:/bin sh -c 'rm -rf "$1/app.new" && mkdir "$1/app.new"' sh "$base"
 as_user PATH=/usr/bin:/bin tar -xzf - -C "$base/app.new" < "$payload"
+# Установка доводит программу до последней правки с GitHub (install/finish-install.mjs): без
+# сети не раскладываем ничего — человек запустит установку снова (Linux — и первый запуск Liver).
+if ! as_user PATH=/usr/bin:/bin HOME="$home" "$base/app.new/runtime/bin/git" -C "$base/app.new" ls-remote --exit-code origin refs/heads/main >/dev/null 2>&1; then
+  as_user PATH=/usr/bin:/bin rm -rf "$base/app.new"
+  echo "Liver: для установки нужен интернет — подключитесь и запустите установку снова / installing Liver needs the internet — connect and run the installer again" >&2
+  exit 2
+fi
 as_user PATH=/usr/bin:/bin mv "$base/app.new" "$base/app"
 as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
   "$base/app/runtime/node/bin/node" "$base/app/install/install.mjs"
@@ -30,3 +37,7 @@ as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/
 as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
   "$base/app/runtime/node/bin/node" "$base/app/console-core/claude-setup.mjs" --prepare \
   || echo "Liver: Claude Code поставит панель при запуске / Claude Code will be installed when the panel starts" >&2
+# До последней правки main. Не вышло (сеть пропала) — копия рабочая и помечена незаконченной:
+# панель доделает обновление при запуске; установку это не роняет.
+as_user HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" \
+  "$base/app/runtime/node/bin/node" "$base/app/install/finish-install.mjs" || true

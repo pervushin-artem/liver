@@ -65,6 +65,8 @@ const { readNotices } = await import(pathToFileURL(join(app, "console-core", "no
 const notices = readNotices().map((n) => n.name);
 console.log(`лицензии в установке: ${notices.join(", ")}`);
 for (const name of ["Liver", "ffmpeg"]) assert.ok(notices.includes(name), `нет лицензии ${name} в окне «Лицензии»`);
+// Установка дошла до последней правки main (install/finish-install.mjs): пометки «не закончена» нет.
+assert.ok(!existsSync(join(data, "panel", "install-update.json")), "установка не доведена до последней правки");
 // Обновление: git из установки видит GitHub по https, файлы не считаются изменёнными.
 const git = (...args) => execFileSync(join(app, own.git), args, { windowsHide: true, cwd: app, encoding: "utf8" }).trim();
 assert.equal(git("status", "--porcelain"), "");
@@ -148,12 +150,17 @@ assert.ok(ready && pluginInstalled(), "Claude не подготовлен");
 // Кнопка «Обновить» в поставленной копии — по-настоящему: откатываем программу на прошлую
 // метку и обновляем тем же applyUpdate, что кнопка и автообновление (git, npm и самопроверка
 // установки). Потом возвращаем код, с которым она поставлена: дальше — проверка удаления.
+// Ветка обновлений (origin/main) — собранная правка, а не нынешний main GitHub: проверяется то,
+// что собрано. Прошлая метка со старым кодом (до 1.3053) обновляется на самую новую метку, с
+// новым — на ветку обновлений; правильный номер после обновления — тот, что она сама назвала.
 const orig = git("rev-parse", "HEAD");
+git("update-ref", "refs/remotes/origin/main", orig);
 const tags = git("tag", "--list", "v*").split(/\r?\n/).filter(Boolean);
 const { compareVersions, currentVersion } = await load("console-core/update.mjs");
 tags.sort((a, b) => compareVersions(b, a));
-if (tags.length >= 2) {
-  const [latest, previous] = tags;
+const builtVersion = currentVersion(app);
+const previous = tags.find((t) => git("rev-parse", `${t}^{commit}`) !== orig && compareVersions(t, builtVersion) < 0);
+if (previous) {
   git("checkout", "-q", "-B", "main", previous);
   try {
     // Обновляет код прошлой версии — как у человека: кнопка поставленной панели зовёт её
@@ -164,17 +171,24 @@ if (tags.length >= 2) {
     const script = [
       `const m = await import(${JSON.stringify(updateUrl)});`,
       `const info = await m.checkForUpdate({ root: ${JSON.stringify(app)}, fetch: false });`,
-      `if (!info.available || info.tag !== ${JSON.stringify(latest)}) { console.error("нет обновления: " + JSON.stringify(info)); process.exit(2); }`,
-      `const result = await m.applyUpdate(${JSON.stringify(latest)}, { root: ${JSON.stringify(app)} });`,
-      `console.log("applied: " + JSON.stringify(result));`,
+      // Старый код отдаёт метку (tag), новый — правку (target).
+      "const target = info.target ?? info.tag;",
+      `if (!info.available || !target) { console.error("нет обновления: " + JSON.stringify(info)); process.exit(2); }`,
+      `const result = await m.applyUpdate(target, { root: ${JSON.stringify(app)} });`,
+      `console.log("applied: " + JSON.stringify({ ...result, latest: info.latest }));`,
     ].join("\n");
     const updated = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
-      stdio: "inherit", windowsHide: true, env: { ...process.env, AGENT_CONSOLE_HOME: join(data, "panel") },
+      encoding: "utf8", windowsHide: true, env: { ...process.env, AGENT_CONSOLE_HOME: join(data, "panel") },
     });
-    assert.equal(updated.status, 0, `обновление кодом ${previous} до ${latest} не прошло`);
-    assert.equal(currentVersion(app), latest.slice(1), `обновилось не до ${latest}`);
+    process.stdout.write(updated.stdout ?? "");
+    process.stderr.write(updated.stderr ?? "");
+    assert.equal(updated.status, 0, `обновление кодом ${previous} не прошло`);
+    const applied = JSON.parse(/^applied: (.+)$/m.exec(updated.stdout)[1]);
+    const expected = [builtVersion, tags[0].slice(1)];
+    assert.ok(expected.includes(applied.latest), `обновление предложило ${applied.latest}, ждали одно из ${expected.join(", ")}`);
+    assert.equal(currentVersion(app), applied.latest, `обновилось не до ${applied.latest}`);
     assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "обновление оставило изменённые файлы");
-    console.log(`update: ${previous} → ${latest}`);
+    console.log(`update: ${previous} → ${applied.latest}`);
   } finally { git("checkout", "-q", "-B", "main", orig); }
 }
 console.log(`ok: ${base}`);

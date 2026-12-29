@@ -1,7 +1,7 @@
 // Обновление веб-панели (console-core/update.mjs): что известно о новой версии, установка
 // кнопкой и автообновлением под одним замком, перезапуск сервера отдельным процессом.
 
-import { currentVersion } from "../console-core/update.mjs";
+import { compareVersions, currentVersion } from "../console-core/update.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { launchRestartHelper } from "./restart-launch.mjs";
@@ -29,7 +29,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     if (!force && updateCache && clock() - updateCache.at < UPDATE_TTL_MS) return withAuto(updateCache.value);
     let value;
     try { value = await updater.check({ fetch: true }); }
-    catch { value = { supported: true, current: currentVersion(), latest: null, available: false, notes: "", tag: null, failed: true }; }
+    catch { value = { supported: true, current: currentVersion(), latest: null, available: false, notes: "", target: null, failed: true }; }
     updateCache = { at: clock(), value };
     return withAuto(value);
   }
@@ -40,7 +40,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     return restartJob;
   }
   /** Поставить версию и перезапуститься — кнопкой и автообновлением, под одним замком. */
-  async function installUpdate(tag) {
+  async function installUpdate(target) {
     if (updating) throw new HttpError(409, tr("update.running"));
     updating = true;
     try {
@@ -48,7 +48,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
       const voiceDone = voiceJobs.hold();
       if (voiceDone) await voiceDone;
       let result;
-      try { result = await updater.apply(String(tag ?? ""), { env }); }
+      try { result = await updater.apply(String(target ?? ""), { env }); }
       // Не встало — распознавание повторяется, как прежде (если повтор был запущен при старте).
       catch (error) { updating = false; voiceJobs.resume(); throw error; }
       updateCache = null;
@@ -61,18 +61,18 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
   const autoUpdater = createAutoUpdater({ env, now: clock, check: () => updateView(true), install: installUpdate, busy: () => updating, log: (line) => console.error(line) });
   /** Что показать владельцу: записка о поставленном исправлении и не вставшее исправление. */
   function withAuto(value) {
-    // Не встало — показываем, пока автообновление включено и то исправление ещё не стоит.
+    // Не встало — показываем, пока автообновление включено и стоит версия старее той, что не встала.
     const failure = autoUpdater.enabled() ? autoUpdater.failure() : null;
-    const stuck = failure && value?.patchTag === failure.tag
-      ? { tag: failure.tag, version: failure.version, error: messageOf(failure.key ? failure : { message: failure.error }, panelTranslator(env)) }
+    const stuck = failure && value?.patchTarget && compareVersions(value.current, failure.version) < 0
+      ? { version: failure.version, error: messageOf(failure.key ? failure : { message: failure.error }, panelTranslator(env)) }
       : null;
-    return { ...value, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
+    return { ...value, installPending: autoUpdater.installPending(), auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 
   const routes = [
     ["GET", /^\/api\/update$/, () => updateView(false)],
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],
-    ["POST", /^\/api\/update$/, (body) => installUpdate(body?.tag)],
+    ["POST", /^\/api\/update$/, (body) => installUpdate(body?.target)],
     ["POST", /^\/api\/update\/notice\/dismiss$/, () => { autoUpdater.dismiss(); return { ok: true }; }],
     ["PUT", /^\/api\/update\/auto$/, (body) => ({ auto: autoUpdater.setEnabled(body?.auto === true) })],
   ];

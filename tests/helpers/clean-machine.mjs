@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { AGENT_ENV } from "./agent-env.mjs";
 import { accelerationView, installNeeds, localModelsStatus, readCatalog, recommend } from "../../console-core/model-install.mjs";
 import { modelServerStatus } from "../../console-core/model-server/index.mjs";
-import { currentVersion } from "../../console-core/version.mjs";
+import { currentVersion } from "../../console-core/update.mjs";
 
 const GiB = 1024 ** 3;
 
@@ -72,7 +72,7 @@ export const offlineAccounts = () => ({
 
 /** Обновлений нет: ни git, ни сети. */
 export const noUpdates = () => ({
-  check: async () => ({ supported: true, current: currentVersion(), latest: currentVersion(), available: false, notes: "", tag: null }),
+  check: async () => ({ supported: true, current: currentVersion(), latest: currentVersion(), available: false, notes: "", target: null }),
   apply: async () => { throw new Error("updates are not installed in tests"); },
 });
 

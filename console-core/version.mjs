@@ -62,10 +62,11 @@ export function isSmallStep(tag, current) {
 }
 
 /**
- * Следующий номер выпуска после самой новой метки из tags: +0.0001, а major — следующий
- * старший номер (X+1.0000). Меток нет — после 1.3000. Возвращает метку "v1.3001.0".
+ * Следующий номер выпуска: +0.0001 после номера правки after (код сейчас; сам выпуск — ещё одна
+ * правка, code-version.mjs) или после самой новой метки из tags, что больше; major — следующий
+ * старший номер (X+1.0000). Ни того ни другого — после 1.3000. Возвращает метку "v1.3053.0".
  */
-export function nextVersion(tags, { major = false } = {}) {
+export function nextVersion(tags, { major = false, after = null } = {}) {
   const sorted = [...tags].filter((t) => SEMVER_TAG.test(t)).sort((a, b) => compareVersions(b, a));
   // Метка по-старому (v1.3.1) после перехода совпала бы с новой (v1.3001.0): какая новее —
   // старый и новый код решили бы по-разному. Выпускать дальше, не разобравшись, нельзя.
@@ -73,12 +74,15 @@ export function nextVersion(tags, { major = false } = {}) {
     if (compareVersions(sorted[i - 1], sorted[i]) === 0) throw new Error(`метки ${sorted[i - 1]} и ${sorted[i]} означают одну версию: метки по-старому (vX.Y.Z с Z>0) после перехода на X.YYYY не ставят`);
   }
   const latest = sorted[0] ?? "v1.3.0";
-  const p = parseVersion(latest);
+  const p = parseVersion(after && compareVersions(after, latest) > 0 ? after : latest);
   return `v${major ? encodeVersion(p.major + 1, 0) : encodeVersion(p.major, p.value + 1)}`;
 }
 
-/** Версия кода из VERSION ("1.3001.0"); нет файла — "0.0.0". */
-export function currentVersion(root) {
+/**
+ * Номер из файла VERSION ("1.3001.0") — номер последнего выпуска; нет файла — "0.0.0". Версия
+ * кода — console-core/code-version.mjs (метка + правки после неё), этот файл — её запасной ответ.
+ */
+export function versionFile(root) {
   const file = join(root, "VERSION");
   if (!existsSync(file)) return "0.0.0";
   return readFileSync(file, "utf8").trim().replace(/^v/, "") || "0.0.0";

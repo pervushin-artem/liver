@@ -11,11 +11,20 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { currentVersion } from "../console-core/code-version.mjs";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const ASSET_RE = /^[a-z0-9-]+\.(html|js|css|svg|woff2)$/;
 // Что исполняет или отдаёт сервер панели.
 const CODE_DIRS = ["web-panel", "console-core", "locales"].map((name) => join(ROOT, name));
 const CHECK_MS = 60_000;
+
+/**
+ * Номер версии, с которой запущен этот сервер (заголовок окна и страницы): его код в памяти с
+ * запуска. Правки пришли на диск без перезапуска (git pull) — номер прежний, а панель говорит
+ * «Установлена новая версия Liver» (outdated); после перезапуска — новый.
+ */
+export const RUNNING_VERSION = currentVersion(ROOT);
 
 /** Файлы страницы в памяти: Map(имя → содержимое). */
 export function readAssets(dir) {

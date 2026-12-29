@@ -17,7 +17,8 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { formatVersion } from "../console-core/version.mjs";
+import { versionAt } from "../console-core/code-version.mjs";
+import { formatVersion, versionFile } from "../console-core/version.mjs";
 import { ffmpegNotice, FFMPEG_FILE, partFiles as partFilesOf, placeFfmpeg as placeFfmpegInto } from "../console-core/runtime-parts.mjs";
 
 // Общие с обновлением (console-core/runtime-parts.mjs): установщик и обновление кладут ffmpeg одинаково.
@@ -33,7 +34,9 @@ const RUNTIME = join(APP, "runtime");
 const win = process.platform === "win32";
 const TARGET = `${process.platform}-${process.arch}`;
 const parts = JSON.parse(readFileSync(join(REPO, "tools", "package-parts.json"), "utf8"));
-const version = readFileSync(join(REPO, "VERSION"), "utf8").trim();
+// Номер установщика — номер правки, из которой он собран (метка + правки после неё,
+// code-version.mjs), как его покажет сама установленная программа. Без истории git — VERSION.
+const version = versionAt(REPO) ?? versionFile(REPO);
 const run = (program, args, options = {}) => execFileSync(program, args, { windowsHide: true, stdio: "inherit", ...options });
 const tar = win ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"; // bsdtar Windows понимает и zip
 
@@ -99,6 +102,9 @@ async function buildPayload() {
   git("remote", "add", "origin", ORIGIN);
   git("config", "branch.main.remote", "origin");
   git("config", "branch.main.merge", "refs/heads/main");
+  // Ветка обновлений (console-core/update.mjs UPDATE_REF) — с той же правки: до первой проверки
+  // с сетью установленная копия считает себя последней, а не «без источника обновлений».
+  git("update-ref", "refs/remotes/origin/main", sha);
   await buildRuntime();
   // Установка — это установлено всё (владелец, 27.12.2026): распознавание голоса едет внутри.
   const { prepareSeed } = await import(pathToFileURL(join(APP, "console-core", "voice-runtime.mjs")).href);
@@ -167,6 +173,11 @@ export const linuxPackageName = (arch = process.arch) => (debArch(arch) === "arm
 
 // Как модуль (тесты) — только имена и процессоры, без сборки.
 if (isMain(import.meta.url)) {
+  // Выпуск собирается с метки: VERSION в ней — тот же номер, иначе прежний код обновления
+  // сказал бы «обновлено до» другого номера (docs/РАЗРАБОТКА.md, «Выпуск версии»).
+  const exact = execFileSync("git", ["tag", "--points-at", "HEAD", "--list", "v*"], { windowsHide: true, cwd: REPO, encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
+  if (exact.length && versionFile(REPO) !== version) throw new Error(`метка ${exact.join(", ")}: VERSION ${versionFile(REPO)}, а номер правки ${version}`);
+  console.log(`Liver ${formatVersion(version)}`);
   await buildPayload();
   if (!process.argv.includes("--payload-only")) ({ win32: buildWindows, darwin: buildMac, linux: buildLinux })[process.platform]();
 }

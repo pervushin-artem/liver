@@ -10,7 +10,8 @@ import test from "node:test";
 import { createAutoUpdater } from "../web-panel/auto-update.mjs";
 
 const withHome = async (fn) => { const home = mkdtempSync(join(tmpdir(), "liver-auto-")); try { await fn(home); } finally { rmSync(home, { recursive: true, force: true }); } };
-const info = (extra = {}) => ({ current: "1.1.0", patchTag: "v1.1.2", patchVersion: "1.1.2", patchNotes: "1.1.2\nголос", kind: "patch", ...extra });
+const SHA = "a".repeat(40);
+const info = (extra = {}) => ({ current: "1.3052.0", latest: "1.3054.0", available: true, target: SHA, patchTarget: SHA, patchVersion: "1.3054.0", patchNotes: "1.3054 — голос", kind: "patch", ...extra });
 
 test("по умолчанию выключено: проверка идёт, но ничего не ставится", () => withHome(async (home) => {
   let checks = 0;
@@ -25,27 +26,30 @@ test("включено: исправление своей версии став�
   const env = { AGENT_CONSOLE_HOME: home };
   const auto = createAutoUpdater({ env, now: () => Date.parse("2026-12-16T10:00:00Z"), check: async () => info(), install: async (tag) => { installed.push(tag); } });
   assert.equal(auto.setEnabled(true), true);
-  assert.deepEqual(await auto.run(), { installed: "v1.1.2" });
-  assert.deepEqual(installed, ["v1.1.2"]);
-  assert.equal(auto.notice("1.1.0"), null, "записка — только когда версия уже стоит");
-  assert.deepEqual(auto.notice("1.1.2"), { from: "1.1.0", to: "1.1.2", notes: "1.1.2\nголос", at: "2026-12-16T10:00:00.000Z" });
+  assert.deepEqual(await auto.run(), { installed: SHA });
+  assert.deepEqual(installed, [SHA]);
+  assert.equal(auto.notice("1.3052.0"), null, "записка — только когда версия уже стоит");
+  assert.deepEqual(auto.notice("1.3054.0"), { from: "1.3052.0", to: "1.3054.0", notes: "1.3054 — голос", at: "2026-12-16T10:00:00.000Z" });
+  assert.ok(auto.notice("v1.3054.0"), "сравнение номеров, а не строк");
   auto.dismiss();
-  assert.equal(auto.notice("1.1.2"), null);
+  assert.equal(auto.notice("1.3054.0"), null);
   // Только новая версия, без исправлений своей — сама не ставится.
-  const none = createAutoUpdater({ env, check: async () => info({ patchTag: null, kind: "release" }), install: async () => assert.fail("новая версия — только кнопкой") });
+  const none = createAutoUpdater({ env, check: async () => info({ patchTarget: null, kind: "release" }), install: async () => assert.fail("новая версия — только кнопкой") });
   assert.deepEqual(await none.run(), { skipped: "none" });
 }));
 
-test("не встало — причина видна, записки нет, то же исправление не пробуется сутки", () => withHome(async (home) => {
+test("не встало — причина видна, записки нет, сутки не пробуется никакое (у каждой правки main своя цель)", () => withHome(async (home) => {
   let time = Date.parse("2026-12-16T10:00:00Z");
   let tries = 0;
   const env = { AGENT_CONSOLE_HOME: home };
-  const auto = createAutoUpdater({ env, now: () => time, check: async () => info(), install: async () => { tries++; throw new Error("нет сети"); } });
+  let target = SHA;
+  const auto = createAutoUpdater({ env, now: () => time, check: async () => info({ patchTarget: target }), install: async () => { tries++; throw new Error("нет сети"); } });
   auto.setEnabled(true);
   assert.equal((await auto.run()).error, "нет сети");
-  assert.equal(auto.notice("1.1.2"), null);
-  assert.deepEqual(auto.failure(), { tag: "v1.1.2", version: "1.1.2", error: "нет сети" });
-  assert.deepEqual(await auto.run(), { skipped: "failed-recently" });
+  assert.equal(auto.notice("1.3054.0"), null);
+  assert.deepEqual(auto.failure(), { version: "1.3054.0", at: "2026-12-16T10:00:00.000Z", error: "нет сети" });
+  target = "b".repeat(40);
+  assert.deepEqual(await auto.run(), { skipped: "failed-recently" }, "новая правка main — не повод пробовать раньше");
   time += 25 * 3600_000;
   await auto.run();
   assert.equal(tries, 2, "через сутки — снова");
@@ -81,4 +85,45 @@ test("причина неудачи хранит ключ словаря — п�
   const failure = auto.failure();
   assert.equal(failure.key, "update.dirty");
   assert.equal(messageOf(failure, translator("en")), translator("en")("update.dirty"));
+}));
+
+// Владелец, 29.12.2026: установка требует интернета и доводит программу до последней правки.
+// Сеть пропала после раскладки — пометка «не закончена»; панель доделывает сама, без настройки.
+test("установка не закончена: панель доделывает обновление сразу после запуска, автообновление не нужно", () => withHome(async (home) => {
+  const { markInstallPending, installPending } = await import("../console-core/install-finish.mjs");
+  const env = { AGENT_CONSOLE_HOME: home };
+  markInstallPending(env);
+  const delays = [];
+  const timers = { set: (fn, ms) => { delays.push(ms); return 1; }, clear: () => {} };
+  let online = false;
+  const installed = [];
+  const auto = createAutoUpdater({ env, timers, check: async () => (online ? info({ kind: "release", patchTarget: null }) : { failed: true }), install: async (t) => { installed.push(t); } });
+  assert.equal(auto.enabled(), false);
+  auto.start();
+  assert.deepEqual(delays, [5_000], "сразу после запуска, а не через минуту");
+  assert.deepEqual(await auto.run(), { skipped: "offline" });
+  assert.equal(auto.installPending(), true, "нет сети — пометка остаётся, панель показывает полосу");
+  online = true;
+  assert.deepEqual(await auto.run(), { installed: SHA }, "до вершины main, даже если это новая версия");
+  assert.deepEqual([installed, installPending(env)], [[SHA], false]);
+  // Уже последняя — пометка просто снимается.
+  markInstallPending(env);
+  const latest = createAutoUpdater({ env, check: async () => ({ current: "1.3054.0", available: false }), install: async () => assert.fail("нечего ставить") });
+  assert.deepEqual(await latest.run(), { finished: "1.3054.0" });
+  assert.equal(installPending(env), false);
+}));
+
+test("конец установки: пометка снимается только при успехе; нет сети — «offline»", () => withHome(async (home) => {
+  const { finishInstall, installPending } = await import("../console-core/install-finish.mjs");
+  const env = { AGENT_CONSOLE_HOME: home };
+  const offline = { checkForUpdate: async () => { throw new Error("could not resolve host"); }, applyUpdate: async () => assert.fail("не ставить") };
+  assert.equal((await finishInstall({ env, update: offline })).reason, "offline");
+  assert.equal(installPending(env), true);
+  const applied = [];
+  const online = { checkForUpdate: async () => ({ supported: true, available: true, target: SHA }), applyUpdate: async (t) => { applied.push(t); return { to: "1.3054.0" }; } };
+  assert.deepEqual(await finishInstall({ env, update: online }), { ok: true, to: "1.3054.0" });
+  assert.deepEqual([applied, installPending(env)], [[SHA], false]);
+  const broken = { checkForUpdate: async () => ({ supported: true, available: true, target: SHA }), applyUpdate: async () => { throw new Error("самопроверка"); } };
+  assert.equal((await finishInstall({ env, update: broken })).reason, "failed");
+  assert.equal(installPending(env), true, "не встало — первый запуск повторит");
 }));

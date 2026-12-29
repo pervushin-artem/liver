@@ -11,6 +11,7 @@
   "update.rollback_deps_failed": "Version {tag} could not be installed. The panel's code is back on {current}, but the Codex libraries could not be restored. Do not start Codex agents until you run this in the codex-bridge folder: npm ci",
   "update.title": "Update to version {version}",
   "update.current": "Installed version: {version}.",
+  "update.count": "Changes since the installed version: {count}. The list below is as the developers wrote it.",
   "update.whats_new": "What's new",
   "update.no_notes": "No release notes were attached.",
   "update.safe": "Projects, agents, tokens, access, roles and chats are not touched: only the panel code is updated. Settings are backed up first.",
@@ -46,5 +47,7 @@
   "settings.update.auto_off_done": "Automatic updates are off: updates come with the button",
   "settings.update.failed": "Could not check for updates: GitHub is unreachable. Try again later.",
   "update.parts_failed": "Version {tag} was not installed: its parts (voice recognition) could not be installed first — {error}. The panel stays on the current version; check the internet connection and try again.",
-  "runtime.error.download_failed": "could not download ({error}). Check the internet connection — the panel will retry by itself."
+  "runtime.error.download_failed": "could not download ({error}). Check the internet connection — the panel will retry by itself.",
+  "install.finish_later": "Liver is installed, but the latest fixes could not be downloaded. Connect to the internet and Liver will install them itself when it starts.",
+  "update.install_pending": "Installation is not finished: Liver needs the internet to install the latest fixes. It will try again by itself."
 }

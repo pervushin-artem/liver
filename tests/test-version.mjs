@@ -12,10 +12,11 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 import { translator } from "../console-core/i18n.mjs";
-import { compareVersions, encodeVersion, formatVersion, isSmallStep, nextVersion, parseVersion, SEMVER_TAG } from "../console-core/version.mjs";
+import { compareVersions, encodeVersion, formatVersion, isSmallStep, nextVersion, parseVersion, SEMVER_TAG, versionFile } from "../console-core/version.mjs";
 import { windowTitle } from "../desktop/tray-menu.mjs";
 import { appScripts } from "./helpers/page-scripts.mjs";
-import { nextRelease, writeVersion } from "../tools/next-version.mjs";
+import { checkRelease, nextRelease, patchesSinceRelease, releaseDue, writeVersion } from "../tools/next-version.mjs";
+import { currentVersion, versionAt, versionFromDescribeText } from "../console-core/code-version.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -66,30 +67,108 @@ test("следующий номер: последняя метка + 0.0001; м�
   for (const tag of ["v1.3001.0", "v2.0.1"]) assert.match(tag, SEMVER_TAG);
 });
 
-test("tools/next-version.mjs: метка из git, --write — VERSION и desktop/package.json", () => {
+/** Временный репозиторий с VERSION и desktop/package.json; commit(msg) — правка, tag(t) — метка. */
+function repo() {
   const dir = mkdtempSync(join(tmpdir(), "ac-next-version-"));
+  const git = (...args) => execFileSync("git", args, { windowsHide: true, cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "t");
+  mkdirSync(join(dir, "desktop"));
+  writeFileSync(join(dir, "VERSION"), "1.3002.0\n");
+  const pkg = `{\n  "name": "liver-desktop",\n  "version": "1.3002.0",\n  "devDependencies": {\n    "electron": "45.8.2"\n  }\n}\n`;
+  writeFileSync(join(dir, "desktop", "package.json"), pkg);
+  git("add", ".");
+  git("commit", "-q", "-m", "1.3002");
+  git("tag", "-a", "v1.3002.0", "-m", "Liver 1.3002");
+  git("tag", "runtime-whisper-1.9.6");
+  let n = 0;
+  const commit = (msg = `fix ${++n}`) => { writeFileSync(join(dir, "code.txt"), `${msg}\n`); git("add", "code.txt"); git("commit", "-q", "-m", msg); };
+  return { dir, git, pkg, commit, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("номер правки — метка + правки после неё; без git и меток — VERSION", () => {
+  assert.equal(versionFromDescribeText("v1.3002.0-50-gc1561f3"), "1.3052.0");
+  assert.equal(versionFromDescribeText("v1.1.0-0-gabc1234"), "1.1.0", "на самой метке — её запись как есть");
+  assert.equal(versionFromDescribeText("v1.3.0-1-gabc1234"), "1.3001.0", "после прежней метки — счёт x.yyyy");
+  assert.equal(versionFromDescribeText("v2.0.0-3-gabc1234"), "2.0.3");
+  for (const bad of ["", "runtime-whisper-1.9.6-2-gabc", "v1.3002.0", "v1.3002.0-x-gabc"]) assert.equal(versionFromDescribeText(bad), null, bad);
+  const r = repo();
   try {
-    const git = (...args) => execFileSync("git", args, { windowsHide: true, cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-    git("init", "-q", "-b", "main");
-    git("config", "user.email", "test@example.com");
-    git("config", "user.name", "t");
-    mkdirSync(join(dir, "desktop"));
-    writeFileSync(join(dir, "VERSION"), "1.3.0\n");
-    const pkg = `{\n  "name": "liver-desktop",\n  "version": "1.0.0",\n  "devDependencies": {\n    "electron": "45.8.2"\n  }\n}\n`;
-    writeFileSync(join(dir, "desktop", "package.json"), pkg);
-    git("add", ".");
-    git("commit", "-q", "-m", "1.3");
-    git("tag", "-a", "v1.3.0", "-m", "Liver 1.3");
-    git("tag", "runtime-whisper-1.9.6");
-    assert.deepEqual(nextRelease(dir), { tag: "v1.3001.0", version: "1.3001.0", shown: "1.3001" });
-    const out = execFileSync(process.execPath, [join(ROOT, "tools", "next-version.mjs"), "--root", dir, "--write"], { windowsHide: true, encoding: "utf8" }).trim();
-    assert.equal(out, "v1.3001.0");
-    assert.equal(readFileSync(join(dir, "VERSION"), "utf8"), "1.3001.0\n");
-    assert.equal(readFileSync(join(dir, "desktop", "package.json"), "utf8"), pkg.replace('"1.0.0"', '"1.3001.0"'), "меняется только version");
-    git("tag", "-a", "v1.3001.0", "-m", "x");
-    writeVersion(dir, nextRelease(dir).version);
-    assert.equal(readFileSync(join(dir, "VERSION"), "utf8"), "1.3002.0\n");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(currentVersion(r.dir), "1.3002.0");
+    r.commit(); r.commit();
+    assert.equal(currentVersion(r.dir), "1.3004.0", "вершина сдвинулась — номер новый (запомненный не держится)");
+    // Слитая ветка — одна правка main (по первым родителям), сколько бы в ней ни было своих.
+    r.git("checkout", "-q", "-b", "side");
+    r.commit(); r.commit(); r.commit();
+    r.git("checkout", "-q", "main");
+    r.git("merge", "-q", "--no-ff", "-m", "merge", "side");
+    assert.equal(currentVersion(r.dir), "1.3005.0");
+    // Метка выпуска на правке с её номером не меняет номера дальше.
+    r.git("tag", "-a", "v1.3005.0", "-m", "x");
+    r.commit();
+    assert.equal(currentVersion(r.dir), "1.3006.0");
+    assert.equal(versionAt(r.dir, "HEAD~1"), "1.3005.0");
+    // Не клон (архив с GitHub) — номер из VERSION.
+    const plain = join(r.dir, "plain");
+    mkdirSync(plain);
+    writeFileSync(join(plain, "VERSION"), "1.3002.0\n");
+    assert.equal(currentVersion(plain), "1.3002.0");
+  } finally { r.cleanup(); }
+});
+
+test("tools/next-version.mjs: выпуск — номер правки + 1, --write — VERSION и desktop/package.json, --check сверяет", () => {
+  const r = repo();
+  try {
+    for (let i = 0; i < 50; i++) r.commit();
+    assert.equal(patchesSinceRelease(r.dir), 50);
+    assert.deepEqual(nextRelease(r.dir), { tag: "v1.3053.0", version: "1.3053.0", shown: "1.3053" }, "main 1.3052 — выпуск 1.3053: сама правка выпуска +1");
+    const out = execFileSync(process.execPath, [join(ROOT, "tools", "next-version.mjs"), "--root", r.dir, "--write"], { windowsHide: true, encoding: "utf8" }).trim();
+    assert.equal(out, "v1.3053.0");
+    assert.equal(readFileSync(join(r.dir, "VERSION"), "utf8"), "1.3053.0\n");
+    assert.equal(readFileSync(join(r.dir, "desktop", "package.json"), "utf8"), r.pkg.replace('"1.3002.0"', '"1.3053.0"'), "меняется только version");
+    assert.throws(() => checkRelease(r.dir), /1\.3053.*1\.3052/, "до коммита выпуска номер правки ещё прежний");
+    r.git("commit", "-q", "-am", "Выпуск 1.3053");
+    assert.equal(checkRelease(r.dir), "v1.3053.0");
+    r.git("tag", "-a", "v1.3053.0", "-m", "x");
+    assert.equal(currentVersion(r.dir), "1.3053.0", "метка не сдвигает номер");
+    assert.throws(() => checkRelease(r.dir), /уже есть/);
+    // Между --write и коммитом пролезла правка — выпуск с неверным номером не пройдёт.
+    writeVersion(r.dir, nextRelease(r.dir).version);
+    r.commit("чужая правка");
+    r.git("commit", "-q", "-am", "Выпуск");
+    assert.throws(() => checkRelease(r.dir), /VERSION 1\.3054, а номер этой правки 1\.3055/);
+    r.git("reset", "-q", "--hard", "v1.3053.0");
+    // Новая версия: VERSION — 2.0.0, метка на правке выпуска даёт 2.0000.
+    writeVersion(r.dir, nextRelease(r.dir, { major: true }).version);
+    r.git("commit", "-q", "-am", "Выпуск 2.0000");
+    assert.equal(checkRelease(r.dir), "v2.0.0");
+  } finally { r.cleanup(); }
+});
+
+test("напоминание о выпуске: раз в месяц или когда менялся код установщика; само ничего не выпускает", () => {
+  const day = 86_400_000;
+  const at = Date.parse("2026-12-01T00:00:00Z");
+  assert.equal(releaseDue({ releasedAt: at, now: at + 5 * day, installerChanged: [] }).due, false);
+  assert.equal(releaseDue({ releasedAt: at, now: at + 31 * day, installerChanged: [] }).due, true);
+  assert.deepEqual(releaseDue({ releasedAt: at, now: at + day, installerChanged: ["install/package/windows.iss"] }), { due: true, days: 1, installerChanged: ["install/package/windows.iss"] });
+});
+
+test("выпуск: VERSION — номер последней метки, метки нового счёта — номер своей правки", (t) => {
+  const git = (...args) => execFileSync("git", args, { windowsHide: true, cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let last;
+  try { last = git("describe", "--tags", "--abbrev=0", "--first-parent", "--match", "v[0-9]*", "HEAD"); }
+  catch { return t.skip("нет истории или меток (мелкий клон автопроверки)"); }
+  assert.equal(versionFile(ROOT), last.slice(1), `VERSION ${versionFile(ROOT)}, а последняя метка ${last}: выпуск — tools/next-version.mjs --write и --check`);
+  // С перехода на счёт правок (после v1.3002.0) каждая метка — номер своей правки: прежний номер + 1.
+  const tags = git("tag", "--list", "v*", "--merged", "HEAD").split(/\r?\n/).filter((tag) => SEMVER_TAG.test(tag) && compareVersions(tag, "v1.3002.0") > 0);
+  for (const tag of tags) {
+    assert.equal(git("show", `${tag}:VERSION`), tag.slice(1), `${tag}: VERSION в ней другой`);
+    const before = versionAt(ROOT, `${tag}^`);
+    const p = parseVersion(tag), b = parseVersion(before);
+    const ok = (p.major === b.major && p.value === b.value + 1) || (p.major === b.major + 1 && p.value === 0);
+    assert.ok(ok, `${tag} после ${before}: номера сбились бы`);
+  }
 });
 
 // Код v1.3.0 (console-core/update.mjs того выпуска) дословно: его исполняют панели, которые

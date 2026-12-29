@@ -3,8 +3,8 @@
 import { extname } from "node:path";
 
 import { FALLBACK, availableLanguages, readLanguage } from "../console-core/i18n.mjs";
-import { currentVersion, formatVersion } from "../console-core/update.mjs";
-import { ASSET_RE } from "./build-stamp.mjs";
+import { formatVersion } from "../console-core/update.mjs";
+import { ASSET_RE, RUNNING_VERSION } from "./build-stamp.mjs";
 import { TYPES, securityHeaders, send, token } from "./server-http.mjs";
 
 // Страница «нужен вход» (HTML на языке панели): без сессии, после использованной ссылки, в
@@ -53,9 +53,9 @@ export function createStatic({ env, tr, assets }) {
       // только код страницы (terminals.js), внедрённая разметка его не знает. Скрипты — как были.
       const nonce = token(16);
       // Заголовок окна — с версией этого сервера, как у других программ: «Liver 1.3001».
-      // VERSION читается на каждую страницу: после обновления новый сервер отдаёт новую.
+      // Номер — с которым запущен этот сервер (build-stamp.mjs): после обновления новый сервер отдаёт новый.
       const page = body.toString("utf8").replace('<meta name="style-nonce" content="">', `<meta name="style-nonce" content="${nonce}">`)
-        .replace("<title>Liver</title>", `<title>Liver ${formatVersion(currentVersion())}</title>`);
+        .replace("<title>Liver</title>", `<title>Liver ${formatVersion(RUNNING_VERSION)}</title>`);
       const csp = securityHeaders["Content-Security-Policy"].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
       res.writeHead(200, { "Content-Type": TYPES[".html"], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...securityHeaders, "Content-Security-Policy": csp });
       return res.end(page);

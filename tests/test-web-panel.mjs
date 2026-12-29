@@ -1123,7 +1123,7 @@ test("обновление: панель показывает новую вер�
   const { TextError } = await import("../console-core/i18n.mjs");
   const calls = { check: 0, apply: [], restart: 0 };
   const updater = {
-    check: async () => { calls.check++; return { supported: true, current: "1.0.0", latest: "1.1.0", available: true, notes: "new", tag: "v1.1.0" }; },
+    check: async () => { calls.check++; return { supported: true, current: "1.0.0", latest: "1.1.0", available: true, notes: "new", target: "v1.1.0" }; },
     apply: async (tag) => { calls.apply.push(tag); if (tag === "v9.9.9") throw new TextError("update.no_tag", { tag }); return { from: "1.0.0", to: "1.1.0", backup: "x" }; },
   };
   await withPanelOptions({ updater, restartAfterUpdate: () => { calls.restart++; } }, async ({ port }) => {
@@ -1135,11 +1135,11 @@ test("обновление: панель показывает новую вер�
     assert.equal(calls.check, 1, "проверка с сетью кэшируется");
     await s.send("POST", "/api/update/check", {});
     assert.equal(calls.check, 2, "кнопка «Проверить» — без кэша");
-    assert.equal((await call(port, "POST", "/api/update", { body: { tag: "v1.1.0" }, headers: { Cookie: s.cookie } })).status, 403, "без CSRF не обновляет");
-    const bad = await s.send("POST", "/api/update", { tag: "v9.9.9" });
+    assert.equal((await call(port, "POST", "/api/update", { body: { target: "v1.1.0" }, headers: { Cookie: s.cookie } })).status, 403, "без CSRF не обновляет");
+    const bad = await s.send("POST", "/api/update", { target: "v9.9.9" });
     assert.equal(bad.status, 400);
     assert.match(bad.json.error, /not in the repository/, "причина — на языке панели");
-    const ok = await s.send("POST", "/api/update", { tag: "v1.1.0" });
+    const ok = await s.send("POST", "/api/update", { target: "v1.1.0" });
     assert.equal(ok.json.to, "1.1.0");
     assert.equal(ok.json.restarting, true);
     assert.equal(calls.restart, 1, "после обновления — перезапуск, и ответ — когда он начался");
@@ -1149,7 +1149,7 @@ test("обновление: панель показывает новую вер�
 test("перезапуск не начался — сервер остаётся, кнопка отвечает 503 с причиной, обновление говорит restarting: false", async () => {
   const { TextError } = await import("../console-core/i18n.mjs");
   const seen = [];
-  const updater = { check: async () => ({ supported: true, current: "1.0.0", latest: "1.1.0", available: true, notes: "", tag: "v1.1.0" }), apply: async () => ({ from: "1.0.0", to: "1.1.0", backup: "x" }) };
+  const updater = { check: async () => ({ supported: true, current: "1.0.0", latest: "1.1.0", available: true, notes: "", target: "v1.1.0" }), apply: async () => ({ from: "1.0.0", to: "1.1.0", backup: "x" }) };
   const restartAfterUpdate = async (options) => { seen.push(options); throw new TextError("server.restart_not_started", { details: "detached: no ready mark in 10 s" }); };
   await withPanelOptions({ updater, restartAfterUpdate }, async ({ port, env }) => {
     const s = await login(port);
@@ -1158,7 +1158,7 @@ test("перезапуск не начался — сервер остаётся
     assert.match(res.json.error, /restart did not start \(detached: no ready mark in 10 s\)/);
     assert.equal(seen[0].env, env, "помощник запускается с окружением панели");
     assert.equal((await s.get("/api/state")).status, 200, "сервер работает дальше");
-    const update = await s.send("POST", "/api/update", { tag: "v1.1.0" });
+    const update = await s.send("POST", "/api/update", { target: "v1.1.0" });
     assert.equal(update.status, 200);
     assert.equal(update.json.restarting, false);
     assert.match(update.json.restartError, /restart did not start/);

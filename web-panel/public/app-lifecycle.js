@@ -78,6 +78,7 @@ function renderUpdate() {
   const el = document.getElementById("update");
   if (!el) return;
   el.replaceChildren();
+  if (update?.installPending) el.append(h("span", { class: "update-pending", role: "status" }, t("update.install_pending")));
   if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
     const label = update.kind === "patch" ? t("update.available_patch", { version: ver(update.latest) }) : t("update.available_release", { version: ver(update.latest) });
@@ -114,7 +115,7 @@ function openUpdateDialog() {
     go.disabled = true; cancel.disabled = true; go.textContent = t("update.running"); error.hidden = true;
     try {
       const oldBoot = await healthAnswer().catch(() => null);
-      const result = await api("POST", "/api/update", { tag: update.tag });
+      const result = await api("POST", "/api/update", { target: update.target });
       if (result.restarting === false) {
         dialog.replaceChildren(h("h2", {}, t("update.title", { version: ver(result.to) })), h("p", { class: "callout danger" }, t("update.restart_failed", { version: ver(result.to), error: result.restartError ?? "" })));
         return;
@@ -131,6 +132,7 @@ function openUpdateDialog() {
     h("h2", {}, t("update.title", { version: ver(update.latest) })),
     h("p", { class: "muted" }, t("update.current", { version: ver(update.current) })),
     h("h3", {}, t("update.whats_new")),
+    update.count ? h("p", { class: "muted" }, t("update.count", { count: update.count })) : null,
     h("pre", { class: "update-notes" }, update.notes || t("update.no_notes")),
     update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: ver(update.autoFailed.version), error: update.autoFailed.error })) : null,
     h("p", { class: "callout" }, t("update.safe")),

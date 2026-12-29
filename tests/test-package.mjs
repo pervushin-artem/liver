@@ -160,6 +160,27 @@ test("Linux из git: ограничение AppArmor — команды про�
   assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1", "/etc/apparmor.d/liver": apparmorProfile(electron) }) }), null);
 });
 
+// Владелец, 29.12.2026: установка требует интернета и доводит программу до последней правки main.
+test("установка: без сети не начинается, в конце — до последней правки; не вышло — панель доделает", () => {
+  const iss = read("install/package/windows.iss");
+  const prepare = iss.slice(iss.indexOf("function PrepareToInstall"), iss.indexOf("procedure CurStepChanged"));
+  assert.ok(prepare.indexOf("check-online.ps1") >= 0 && prepare.indexOf("check-online.ps1") < prepare.indexOf("prepare-folder.ps1"), "сеть — до создания папки и раскладки");
+  assert.match(prepare, /Result := CustomMessage\('NeedInternet'\);\s*exit;/);
+  for (const lang of ["en", "ru"]) assert.match(iss, new RegExp(`^${lang}\\.(NeedInternet|Updating|FinishLater)=`, "m"));
+  const post = iss.slice(iss.indexOf("procedure CurStepChanged"));
+  assert.ok(post.indexOf("'install.mjs'") < post.indexOf("'finish-install.mjs'"), "до последней правки — после install.mjs");
+  assert.match(read("install/package/check-online.ps1"), /Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri \$Url/);
+  assert.ok(readFileSync(join(ROOT, "install", "package", "check-online.ps1")).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), "PowerShell с не-ASCII — с BOM");
+  const place = read("install/package/place.sh");
+  const online = place.indexOf("ls-remote --exit-code origin refs/heads/main");
+  assert.ok(online > place.indexOf("tar -xzf") && online < place.indexOf('mv "$base/app.new" "$base/app"'), "без сети на месте ничего не остаётся");
+  assert.match(place, /rm -rf "\$base\/app\.new"\n\s*echo "Liver: для установки нужен интернет[^"]*\/ installing Liver needs the internet[^"]*" >&2\n\s*exit 2/);
+  assert.ok(place.indexOf('"$base/app/install/finish-install.mjs"') > place.indexOf('"$base/app/install/install.mjs"'), "до последней правки — после install.mjs");
+  assert.match(place, /finish-install\.mjs" \|\| true/, "пропавшая сеть установку не роняет");
+  // Установщик собран с веткой обновлений на своей правке.
+  assert.match(read("tools/build-package.mjs"), /git\("update-ref", "refs\/remotes\/origin\/main", sha\)/);
+});
+
 test("установка = установлено всё: установщик Windows ставит Claude Code и плагин, панель — при запуске", () => {
   const iss = read("install/package/windows.iss");
   assert.match(iss, /claude-setup\.mjs"" --prepare"; WorkingDir: "\{app\}\\app"; StatusMsg: "\{cm:PreparingClaude\}"; Flags: runhidden waituntilterminated/);

@@ -12,7 +12,7 @@ import {
 import { HANDOVER_MESSAGES, agentAlive } from "../console-core/engine-switch.mjs";
 import { defaultModelFor } from "../console-core/config.mjs";
 import { engineOf, engineTableForPage, isEngine, knownEngine } from "../console-core/engines.mjs";
-import { currentVersion, formatVersion } from "../console-core/update.mjs";
+import { formatVersion } from "../console-core/update.mjs";
 import { modelServerStatus, readConfig as readModelServerConfig } from "../console-core/model-server/index.mjs";
 import { readCatalog } from "../console-core/model-install.mjs";
 import { deepseekSettings, readDeepseekCatalog } from "../console-core/deepseek.mjs";
@@ -22,6 +22,7 @@ import { recordEvent } from "../console-core/agent-history.mjs";
 import { readDaemon, timerEnded } from "../console-core/timers.mjs";
 import { moveHold, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
+import { RUNNING_VERSION } from "./build-stamp.mjs";
 import { HttpError } from "./server-errors.mjs";
 import { accessSummary } from "./server-guard.mjs";
 import { timerViews } from "./server-timers.mjs";
@@ -160,8 +161,8 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
     const usage = readUsage(env);
     return {
       panelTitle: config.panelTitle,
-      // Версия словами человека («1.3001») — для заголовка окна (app-state.js).
-      version: formatVersion(currentVersion()),
+      // Версия словами человека («1.3052»), с которой запущен сервер, — для заголовка окна (app-state.js).
+      version: formatVersion(RUNNING_VERSION),
       configPath: path,
       configExists: existsSync(path),
       models: CLAUDE_MODELS,

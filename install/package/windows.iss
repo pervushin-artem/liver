@@ -7,6 +7,8 @@
 #ifndef DisplayVersion
   #define DisplayVersion Version
 #endif
+; Откуда установка берёт последние правки (проверка сети до раскладки).
+#define Origin "https://github.com/pervushin-artem/liver.git/info/refs?service=git-upload-pack"
 
 [Setup]
 AppId={{6F1B7D2E-6C0B-4C43-9E0E-6B3B5D0C9A41}
@@ -51,6 +53,12 @@ en.Open=Open Liver
 ru.Open=Открыть Liver
 en.PreparingClaude=Installing Claude Code and the Telegram plugin…
 ru.PreparingClaude=Устанавливаю Claude Code и плагин Telegram…
+en.NeedInternet=Installing Liver needs the internet — connect and run the installer again.
+ru.NeedInternet=Для установки нужен интернет — подключитесь и запустите установку снова.
+en.Updating=Downloading the latest fixes…
+ru.Updating=Скачиваю последние исправления…
+en.FinishLater=Liver is installed, but the latest fixes could not be downloaded. Connect to the internet and Liver will install them itself when it starts.
+ru.FinishLater=Liver установлен, но последние исправления скачать не удалось. Подключитесь к интернету — Liver поставит их сам при запуске.
 en.Stopping=Liver could not be stopped, so nothing was removed. Open Liver, stop all agents and try again.%n%n%1
 ru.Stopping=Liver не удалось остановить, поэтому ничего не удалено. Откройте Liver, остановите всех агентов и повторите.%n%n%1
 en.DataKept=Your agents, chats and settings are kept in %1. Delete this folder yourself if you no longer need them.
@@ -58,6 +66,7 @@ ru.DataKept=Ваши агенты, переписка и настройки ос
 
 [Files]
 Source: "{#SourcePath}\prepare-folder.ps1"; Flags: dontcopy
+Source: "{#SourcePath}\check-online.ps1"; Flags: dontcopy
 Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Excludes: "\runtime\voice-seed\*"; Flags: recursesubdirs createallsubdirs ignoreversion
 ; Распознавание голоса (архивы и модель) уже сжато — не тратим минуты сборки на повторное сжатие.
 Source: "{#Payload}\app\runtime\voice-seed\*"; DestDir: "{app}\app\runtime\voice-seed"; Flags: ignoreversion nocompression
@@ -122,6 +131,12 @@ begin
     Result := FmtMessage(CustomMessage('Exists'), [Dir]);
     exit;
   end;
+  { Установка доводит Liver до последней правки с GitHub: без сети она не начинается. }
+  ExtractTemporaryFile('check-online.ps1');
+  if not Exec(PowerShell, '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\check-online.ps1') + '" -Url "{#Origin}"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then begin
+    Result := CustomMessage('NeedInternet');
+    exit;
+  end;
   ExtractTemporaryFile('prepare-folder.ps1');
   if not Exec(PowerShell, '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\prepare-folder.ps1') + '" -Path "' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) or not DirExists(Dir) then
     Result := FmtMessage(CustomMessage('NoFolder'), [Dir]);
@@ -135,7 +150,15 @@ begin
   WizardForm.StatusLabel.Caption := CustomMessage('Finishing');
   Log := ExpandConstant('{tmp}\liver.log');
   Ready := RunNode(ExpandConstant('{app}\app'), 'install.mjs', Log);
-  if not Ready then SuppressibleMsgBox(FmtMessage(CustomMessage('Failed'), [LastLines(Log)]), mbError, MB_OK, IDOK);
+  if not Ready then begin
+    SuppressibleMsgBox(FmtMessage(CustomMessage('Failed'), [LastLines(Log)]), mbError, MB_OK, IDOK);
+    exit;
+  end;
+  { До последней правки main (install\finish-install.mjs). Не вышло — копия рабочая и помечена
+    незаконченной: панель доделает при запуске. }
+  WizardForm.StatusLabel.Caption := CustomMessage('Updating');
+  if not RunNode(ExpandConstant('{app}\app'), 'finish-install.mjs', ExpandConstant('{tmp}\liver-update.log')) then
+    SuppressibleMsgBox(CustomMessage('FinishLater'), mbInformation, MB_OK, IDOK);
 end;
 
 function GetCustomSetupExitCode: Integer;

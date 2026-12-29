@@ -35,10 +35,17 @@ function fixture() {
     git(work, "tag", "-a", `v${version}`, "-m", notes);
     git(work, "push", "-q", remote, "main", "--tags");
   };
+  /** Правка main без метки — мелкое обновление (+0.0001). Возвращает её sha. */
+  const commit = (subject) => {
+    writeFileSync(join(work, "code.txt"), `${subject}\n`);
+    git(work, "commit", "-q", "-am", subject);
+    git(work, "push", "-q", remote, "HEAD", "--tags");
+    return git(work, "rev-parse", "HEAD");
+  };
   const home = join(root, "home");
   mkdirSync(home);
   writeFileSync(join(home, "config.json"), "{\"agents\":[]}\n");
-  return { root, install, release, env: { AGENT_CONSOLE_HOME: home }, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, install, release, commit, env: { AGENT_CONSOLE_HOME: home }, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("версии сравниваются по числам, а не строкой", () => {
@@ -58,7 +65,7 @@ test("нет новой версии — кнопки нет; вышла 1.1 —
     info = await checkForUpdate({ root: f.install });
     assert.equal(info.available, true);
     assert.equal(info.latest, "1.1.0");
-    assert.equal(info.tag, "v1.1.0");
+    assert.equal(info.target, git(f.install, "rev-parse", "v1.1.0^{commit}"), "цель — правка (sha), а не имя метки");
     assert.match(info.notes, /Кнопка обновления/);
   } finally { f.cleanup(); }
 });
@@ -132,7 +139,7 @@ test("откат возвращает и библиотеки Codex — и по�
       };
       const selfCheck = async () => { assert.equal(deps.libraries(), "новые"); throw new Error("boom"); };
       await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck, installDeps }), (e) => e.key === "update.rolled_back");
-      assert.deepEqual([currentVersion(f.install), deps.libraries(), calls], ["1.0.0", "старые", 2], stage);
+      assert.deepEqual([currentVersion(f.install), deps.libraries(), calls], ["1.0.1", "старые", 2], stage);
     } finally { f.cleanup(); }
   }
 });
@@ -144,7 +151,7 @@ test("библиотеки после отката не восстановили
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
     await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: boom, installDeps: boom }), (e) => e.key === "update.rollback_deps_failed");
-    assert.equal(currentVersion(f.install), "1.0.0");
+    assert.equal(currentVersion(f.install), "1.0.1", "правка deps после метки 1.0.0 — 1.0.1");
   } finally { f.cleanup(); }
 });
 
@@ -179,7 +186,8 @@ test("переход оборвался на середине — файлы н�
       f.release("1.1.0", "1.1");
       await checkForUpdate({ root: f.install });
       const broken = brokenGit(f, (args) => {
-        if (!args.includes("v1.1.0") || !["merge", "checkout"].includes(args[0])) return;
+        // Переход — merge или checkout без --force (откат — reset --hard или checkout --force).
+        if (!(args[0] === "merge" || (args[0] === "checkout" && !args.includes("--force")))) return;
         writeFileSync(join(f.install, "code.txt"), "1.1.0\n"); // успело записаться
         throw new Error("файл занят");
       });
@@ -219,12 +227,6 @@ test("старая или несуществующая версия и уста�
 
 test("в репозитории есть VERSION с версией", () => {
   assert.match(currentVersion(), /^\d+\.\d+\.\d+$/);
-});
-
-test("выпуск: последняя метка репозитория не новее VERSION (иначе вечное «доступно обновление»)", async () => {
-  const info = await checkForUpdate({ fetch: false });
-  if (!info.supported) return;
-  assert.equal(info.available, false, `метка ${info.tag} новее VERSION ${info.current} — поднимите VERSION`);
 });
 
 test("свои правки кода в коммитах (форк) — кнопка их не перетирает, а говорит слить вручную", async () => {
@@ -288,55 +290,107 @@ test("откат возвращает и Electron прежней версии; �
   }
 });
 
-// Владелец, 16.12.2026: исправления (1.0.1, 1.0.2…) ставятся сами, новая версия (1.1.0) —
-// полосой и кнопкой. Проверка отдаёт обе.
-test("исправления своей версии — patchTag со всеми «что исправлено»; новая X.Y — release", async () => {
+const noop = { selfCheck: async () => {}, installDeps: async () => {} };
+
+// Владелец, 29.12.2026: каждая правка main — +0.0001 и приходит кнопкой «Обновление»;
+// установщики — только с меток выпусков, а номер выпуска продолжает тот же счёт.
+test("мелкие обновления — каждая правка main: номер +0.0001, «что нового» — строки с номерами", async () => {
   const f = fixture();
   try {
-    f.release("1.0.1", "Исправлено: видео");
-    f.release("1.0.2", "Исправлено: голос");
+    f.release("1.3002.0", "Выпуск 1.3002");
+    await checkForUpdate({ root: f.install });
+    await applyUpdate("v1.3002.0", { env: f.env, root: f.install, ...noop });
+    f.commit("fix: видео");
+    const head = f.commit("fix: голос");
     let info = await checkForUpdate({ root: f.install });
-    assert.equal(info.kind, "patch");
-    assert.equal(info.patchTag, "v1.0.2");
-    assert.match(info.patchNotes, /1\.0002\nИсправлено: голос\n\n1\.0001\nИсправлено: видео/, "номера — как их видит человек");
-    assert.equal(info.notes, info.patchNotes);
-    f.release("1.1.0", "Новая версия");
+    assert.deepEqual([info.current, info.latest, info.kind, info.target, info.patchTarget, info.patchVersion, info.count],
+      ["1.3002.0", "1.3004.0", "patch", head, head, "1.3004.0", 2]);
+    assert.equal(info.notes, "1.3004 — fix: голос\n1.3003 — fix: видео");
+    assert.equal(info.patchNotes, info.notes);
+    const result = await applyUpdate(info.target, { env: f.env, root: f.install, ...noop });
+    assert.deepEqual([result.from, result.to, currentVersion(f.install)], ["1.3002.0", "1.3004.0", "1.3004.0"], "номер после обновления — новый");
+    assert.equal(git(f.install, "symbolic-ref", "--short", "HEAD"), "main");
+    assert.equal((await checkForUpdate({ root: f.install, fetch: false })).available, false);
+    // Выпуск — правка, которая вписывает свой номер (1.3005), и метка на ней: счёт не сбивается.
+    f.release("1.3005.0", "Что нового: быстрее");
     info = await checkForUpdate({ root: f.install });
-    assert.equal(info.kind, "release");
-    assert.equal(info.tag, "v1.1.0");
-    assert.equal(info.patchTag, "v1.0.2", "исправление своей версии ставится и при вышедшей новой");
-    assert.equal(info.notes, "Новая версия");
-    await applyUpdate("v1.0.2", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {} });
-    info = await checkForUpdate({ root: f.install, fetch: false });
-    assert.equal(info.patchTag, null, "на 1.0.2 исправлений 1.0 больше нет");
-    assert.equal(info.kind, "release");
+    assert.deepEqual([info.latest, info.kind, info.count], ["1.3005.0", "patch", 1]);
+    assert.equal(info.notes, "1.3005 — 1.3005.0\nЧто нового: быстрее", "слова метки выпуска — под её строкой");
+    f.commit("fix: окна");
+    info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.latest, info.count], ["1.3006.0", 2], "после метки номера идут дальше, а не заново");
   } finally { f.cleanup(); }
 });
 
-// Номера x.yyyy (владелец, 27.12.2026): с прежней 1.3.0 первый выпуск 1.3001 и следующие —
-// мелкие обновления (по настройке автообновления сами); смена старшего номера — новая версия.
-test("номера x.yyyy: с 1.3.0 выпуски 1.3001, 1.3002 — мелкие обновления; 2.0000 — новая версия", async () => {
+test("новая версия (2.0000) — кнопкой; мелкое своего номера — последняя правка перед ней", async () => {
   const f = fixture();
   try {
-    f.release("1.2.1", "Исправлено: старое");
-    f.release("1.3.0", "Версия 1.3");
+    f.release("1.3002.0", "Выпуск 1.3002");
     await checkForUpdate({ root: f.install });
-    await applyUpdate("v1.3.0", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {} });
-    f.release("1.3001.0", "Голос быстрее");
-    let info = await checkForUpdate({ root: f.install });
-    assert.deepEqual([info.current, info.latest, info.tag, info.kind, info.patchTag], ["1.3.0", "1.3001.0", "v1.3001.0", "patch", "v1.3001.0"]);
-    assert.equal(info.patchNotes, "1.3001\nГолос быстрее");
-    f.release("1.3002.0", "Меньше окон");
-    info = await checkForUpdate({ root: f.install });
-    assert.deepEqual([info.tag, info.kind, info.patchTag], ["v1.3002.0", "patch", "v1.3002.0"]);
-    assert.equal(info.patchNotes, "1.3002\nМеньше окон\n\n1.3001\nГолос быстрее", "что нового — со всех с установленной");
-    await applyUpdate("v1.3001.0", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {} });
-    assert.equal(currentVersion(f.install), "1.3001.0");
+    await applyUpdate("v1.3002.0", { env: f.env, root: f.install, ...noop });
+    const last = f.commit("fix: последняя первой версии");
     f.release("2.0.0", "Вторая версия");
+    const top = f.commit("fix: вторая");
+    let info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.latest, info.kind, info.target, info.patchTarget, info.patchVersion, info.patchCount],
+      ["2.0.1", "release", top, last, "1.3003.0", 1]);
+    assert.equal(info.patchNotes, "1.3003 — fix: последняя первой версии");
+    assert.match(info.notes, /^2\.0001 — fix: вторая\n2\.0000 — 2\.0\.0\nВторая версия\n1\.3003 — fix: последняя/);
+    await applyUpdate(info.patchTarget, { env: f.env, root: f.install, ...noop });
+    assert.equal(currentVersion(f.install), "1.3003.0");
+    info = await checkForUpdate({ root: f.install, fetch: false });
+    assert.deepEqual([info.kind, info.patchTarget], ["release", null], "мелких первой версии больше нет");
+    await assert.rejects(applyUpdate("v1.3002.0", { env: f.env, root: f.install, ...noop }),
+      (e) => e.key === "update.not_newer" && e.params.tag === "1.3002" && e.params.current === "1.3003");
+    await applyUpdate(info.target, { env: f.env, root: f.install, ...noop });
+    assert.equal(currentVersion(f.install), "2.0.1");
+  } finally { f.cleanup(); }
+});
+
+test("новее ли — решает история git, а не номера; правка не из main и без метки не ставится", async () => {
+  const f = fixture();
+  try {
+    f.release("1.3002.0", "Выпуск 1.3002");
+    await checkForUpdate({ root: f.install });
+    await applyUpdate("v1.3002.0", { env: f.env, root: f.install, ...noop });
+    git(f.install, "config", "user.email", "test@example.com");
+    git(f.install, "config", "user.name", "t");
+    // Своя правка поверх последней: номер у копии больше, обновлять нечем.
+    writeFileSync(join(f.install, "mine.txt"), "x\n");
+    git(f.install, "add", "mine.txt");
+    git(f.install, "commit", "-q", "-m", "mine");
+    const mine = git(f.install, "rev-parse", "HEAD");
+    let info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.current, info.available], ["1.3003.0", false]);
+    await assert.rejects(applyUpdate(mine, { env: f.env, root: f.install, ...noop }), (e) => e.key === "update.no_tag", "своя правка — не из ветки обновлений");
+    // Правка другой ветки GitHub — тоже не обновление.
+    const work = join(f.root, "work");
+    git(work, "checkout", "-q", "-b", "other");
+    const other = f.commit("other branch");
+    git(work, "checkout", "-q", "main");
+    await checkForUpdate({ root: f.install });
+    await assert.rejects(applyUpdate(other, { env: f.env, root: f.install, ...noop }), (e) => e.key === "update.no_tag");
+    // main ушёл вперёд, а у копии своя правка: обновление есть, кнопка говорит слить вручную.
+    f.commit("fix: main");
     info = await checkForUpdate({ root: f.install });
-    assert.deepEqual([info.tag, info.kind, info.patchTag], ["v2.0.0", "release", "v1.3002.0"], "смена старшего номера — кнопкой, мелкое — своё");
-    assert.equal(info.notes, "Вторая версия");
-    await assert.rejects(applyUpdate("v1.3.0", { env: f.env, root: f.install, selfCheck: async () => {} }), (e) => e.key === "update.not_newer" && e.params.tag === "1.3000" && e.params.current === "1.3001");
+    assert.equal(info.available, true);
+    await assert.rejects(applyUpdate(info.target, { env: f.env, root: f.install, ...noop }), (e) => e.key === "update.diverged");
+    assert.equal(git(f.install, "rev-parse", "HEAD"), mine);
+    await assert.rejects(applyUpdate("abc", { env: f.env, root: f.install }), (e) => e.key === "update.bad_tag");
+  } finally { f.cleanup(); }
+});
+
+test("копия на отсоединённой метке (так ставил прежний код) обновляется до правки main", async () => {
+  const f = fixture();
+  try {
+    f.release("1.3002.0", "Выпуск 1.3002");
+    git(f.install, "fetch", "-q", "--tags", "origin");
+    git(f.install, "checkout", "-q", "--detach", "v1.3002.0");
+    const head = f.commit("fix: видео");
+    const info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.current, info.latest, info.target], ["1.3002.0", "1.3003.0", head]);
+    await applyUpdate(info.target, { env: f.env, root: f.install, ...noop });
+    assert.deepEqual([currentVersion(f.install), git(f.install, "rev-parse", "HEAD")], ["1.3003.0", head]);
   } finally { f.cleanup(); }
 });
 
@@ -350,13 +404,14 @@ test("обновление: части новой версии — до пере
     const order = [];
     const realGit = (args) => new Promise((ok, fail) => execFile("git", args, { windowsHide: true, cwd: f.install }, (e, out) => (e ? fail(e) : ok(String(out).trim()))));
     const tracking = async (args) => { if (args[0] === "merge" || args[0] === "checkout") order.push("checkout"); return realGit(args); };
+    const sha = git(f.install, "rev-parse", "v1.1.0^{commit}");
     await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); throw new Error("нет сети"); } }),
       (e) => e.key === "update.parts_failed" && /нет сети/.test(e.params.error));
-    assert.deepEqual(order, ["parts v1.1.0"], "до перехода не дошло");
+    assert.deepEqual(order, [`parts ${sha}`], "до перехода не дошло; части — той самой правки");
     assert.equal(currentVersion(f.install), "1.0.0");
     order.length = 0;
     await applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); } });
-    assert.deepEqual(order, ["parts v1.1.0", "checkout"]);
+    assert.deepEqual(order, [`parts ${sha}`, "checkout"]);
     assert.equal(currentVersion(f.install), "1.1.0");
   } finally { f.cleanup(); }
 });
