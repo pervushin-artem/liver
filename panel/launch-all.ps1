@@ -2136,14 +2136,14 @@ function Get-AgentStatusRows {
         $launched = $script:launchRequestedAt[$bot.Dir]
         $operatorStopped = Test-SecretaryOperatorStop $bot.Dir
         $stateArgs = @()
-        # Неживой секретарь без отметки «остановлен оператором» — упал: он не спит
+        # Неживой секретарь без отметки «в резерве» (operator-stop.json) — упал: он не спит
         # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся сторож
         # даёт «ПАДАЕТ». «Закрыт» у секретаря не бывает: так выглядел инцидент 01.11.2026.
         $state = $(if ($copies.Count -gt 1) { 'duplicate' }
             elseif ($process) { 'online' }
             elseif ($script:accessBlocked[('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))]) { 'access-blocked' }
             elseif ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { 'starting' }
-            elseif ($operatorStopped) { 'stopped' }
+            elseif ($operatorStopped) { 'reserve' }
             elseif (Test-SecretaryWatchGaveUp $script:secretaryWatch $bot.Dir) { 'crash-loop' }
             else { 'crashed' })
         if ($state -eq 'duplicate') { $stateArgs = @($copies.Count) }
@@ -2163,7 +2163,7 @@ function Get-AgentStatusRows {
             Key        = ('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))
             Project    = $secretaryProject
             StateCode  = $state
-            LastActivity = (Get-NewestFileTime @((Join-Path $bot.Dir 'bridge.pid')))
+            LastActivity = (Get-SecretaryLastActivity $bot.Dir)
             Провайдер  = 'Секретарь'
             Бот        = $bot.Name
             Роль       = $(if ($bot.Role) { $bot.Role } else { Get-PanelText 'ps.secretary.role' })
@@ -2576,9 +2576,8 @@ function Restart-AgentFromRow($Row) {
     Start-AgentFromRow $(if ($fresh) { $fresh } else { $Row })
 }
 
-# Остановка секретаря кнопкой — решение оператора, а не падение: отметка на диске
-# не даёт сторожу и старту супервизора поднять его снова. Запуск отметку снимает и
-# обнуляет счёт подъёмов сторожа. У Claude и Codex отметки нет: их держит сон.
+# «Остановить» и «В резерв» у секретаря — решение оператора («в резерве»): отметку не обходят ни сторож,
+# ни старт супервизора; запуск её снимает и обнуляет счёт сторожа. Claude и Codex держит сон.
 function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) {
     if (-not $Row -or $Row.Kind -ne 'secretary' -or -not $Row.Dir) { return }
     if ($Stopped) { Set-SecretaryOperatorStop ([string]$Row.Dir) }
@@ -2641,6 +2640,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             Stop-AgentFromRow $Row
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.stopping' @{ name = $name }))
         }
+        'reserve' { return (Invoke-SecretaryReserve $Row $name) }
         'restart' {
             Restart-AgentFromRow $Row
             Set-SecretaryOperatorIntent $Row $false

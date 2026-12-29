@@ -920,6 +920,7 @@
   "access.you_name": "you",
   "agent.danger.title": "Danger zone",
   "agent.live.wake_up": "Wake up",
+  "agent.live.from_reserve": "Bring back from reserve",
   "agent.model_live_hint": "changes right away, the conversation is kept",
   "agent.model_next_start": "applies from the agent's next start",
   "agent.nav.access": "Access",

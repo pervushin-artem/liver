@@ -873,7 +873,7 @@
    * чтобы смотреть работу и консоль. Не спят все, кроме спящих, остановленных, выключенных
    * и тех, кто не поднялся (упал, нет токена, доступ или изоляция не пустили).
    */
-  const ASLEEP_STATES = new Set(["sleeping", "sleep-probe-failed", "stopped", "closed", "disabled", "need-token", "crashed", "crash-loop", "access-blocked", "isolation-blocked"]);
+  const ASLEEP_STATES = new Set(["sleeping", "sleep-probe-failed", "reserve", "closed", "disabled", "need-token", "crashed", "crash-loop", "access-blocked", "isolation-blocked"]);
   /**
    * entry — запись супервизора ({ state, chats }) или просто код состояния. У агента
    * «сессия на чат», пока он сам не уснул, жив лёгкий роутер, и его состояние «простаивает»,

@@ -189,9 +189,18 @@ test("лимит подписки: в «Требуют внимания» — с
   assert.equal(plain.hint, AGENT_STATES.find((s) => s.code === "limit").hint, "срока нет — подсказка состояния");
 });
 
+test("секретарь в резерве — не неполадка: в «Требуют внимания» не идёт, упавший — идёт", () => {
+  const reserve = AGENT_STATES.find((s) => s.code === "reserve");
+  assert.equal(reserve.fix, null, "резерв человека не зовёт");
+  assert.deepEqual(dash.attentionItems([{ key: "secretary:desk", name: "desk", entry: { state: "reserve", label: reserve.label }, registry: null }], AGENT_STATES), []);
+  const [crashed] = dash.attentionItems([{ key: "secretary:desk", name: "desk", entry: { state: "crashed" }, registry: null }], AGENT_STATES);
+  assert.deepEqual({ ...crashed.fix }, { action: "start" }, "упавший секретарь — по-прежнему зовёт");
+  assert.equal(dash.isAwake("reserve"), false, "«Только не спящие» прячет резерв");
+});
+
 test("защита Codex не подтвердилась — кнопка чинит запуском, а не ведёт в настройки", () => {
   const registry = { ...healthyRegistry("codex"), bridge: { isolation: { ok: false } } };
-  const [down] = dash.attentionItems([{ key: "codex:x", name: "x", entry: { state: "stopped" }, registry }], AGENT_STATES);
+  const [down] = dash.attentionItems([{ key: "codex:x", name: "x", entry: { state: "closed" }, registry }], AGENT_STATES);
   assert.deepEqual({ ...down.fix }, { action: "start" }, "не запущен — «Запустить»");
   const [alive] = dash.attentionItems([{ key: "codex:x", name: "x", entry: { state: "idle", pid: 7 }, registry }], AGENT_STATES);
   assert.deepEqual({ ...alive.fix }, { action: "restart" }, "жив — «Перезапустить»");
@@ -531,7 +540,7 @@ test("«Только не спящие»: в списке — агенты с ж
   const states = JSON.parse(read("console-core/agent-states.json")).states.map((s) => s.code);
   for (const code of dash.ASLEEP_STATES) assert.ok(states.includes(code), `в каталоге нет состояния ${code}`);
   for (const code of ["working", "idle", "online", "starting", "limit", "api-stall", "need-login", "queued", "permission-wait"]) assert.equal(dash.isAwake(code), true, code);
-  for (const code of ["sleeping", "stopped", "disabled", "crashed"]) assert.equal(dash.isAwake(code), false, code);
+  for (const code of ["sleeping", "reserve", "disabled", "crashed"]) assert.equal(dash.isAwake(code), false, code);
   assert.equal(dash.isAwake(undefined), false);
   // «Сессия на чат»: роутер жив всегда и «простаивает» — не спит агент, только если проснулся чат.
   const chat = (state) => ({ key: `dm-${state}`, state });

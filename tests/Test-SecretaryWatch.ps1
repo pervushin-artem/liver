@@ -53,10 +53,10 @@ Assert-True '«поднят» сообщается один раз' ($plan.Recov
 $plan = Plan (New-Row 'sec' 0 'starting') $state 3
 Assert-True 'вкладка уже открыта («запускается») — второй не поднимаем' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'starting')
 
-Write-Host 'Остановленный оператором не поднимается:' -ForegroundColor Cyan
+Write-Host 'Секретарь в резерве (отметка оператора) не поднимается:' -ForegroundColor Cyan
 $state = @{}
 foreach ($minute in 0, 1, 5, 30, 120) {
-    $plan = Plan (New-Row 'sec' 0 'stopped' $true) $state $minute
+    $plan = Plan (New-Row 'sec' 0 'reserve' $true) $state $minute
     if ($plan.Revive.Count) { break }
 }
 Assert-True 'за два часа ни одного подъёма' ($plan.Revive.Count -eq 0)
@@ -76,6 +76,21 @@ try {
     Assert-True '«Запустить» — отметки нет' (-not (Test-SecretaryOperatorStop $dir))
     Clear-SecretaryOperatorStop $dir
     Assert-True 'снять отсутствующую — не ошибка' (-not (Test-SecretaryOperatorStop $dir))
+
+    # Последнее сообщение — по переписке, а не по запуску службы (bridge.pid).
+    Assert-True 'переписки нет — времени нет' ($null -eq (Get-SecretaryLastActivity $dir))
+    [IO.File]::WriteAllText((Join-Path $dir 'bridge.pid'), '1')
+    Assert-True 'bridge.pid — не сообщение' ($null -eq (Get-SecretaryLastActivity $dir))
+    New-Item -ItemType Directory -Path (Join-Path $dir 'conversations') | Out-Null
+    $chat = Join-Path $dir 'conversations\42.json'
+    [IO.File]::WriteAllText($chat, '{}')
+    [IO.File]::SetLastWriteTime($chat, $t0)
+    $dialogue = Join-Path $dir 'operator-dialogue.json'
+    [IO.File]::WriteAllText($dialogue, '{}')
+    [IO.File]::SetLastWriteTime($dialogue, $t0.AddHours(-5))
+    Assert-True 'самая свежая запись переписки' ((Get-SecretaryLastActivity $dir) -eq $t0) ("{0}" -f (Get-SecretaryLastActivity $dir))
+    [IO.File]::SetLastWriteTime($dialogue, $t0.AddHours(2))
+    Assert-True 'разговор с оператором — тоже сообщение' ((Get-SecretaryLastActivity $dir) -eq $t0.AddHours(2))
 }
 finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
 
@@ -167,7 +182,7 @@ function Test-AgentProcessGone($Handle) { return $true }
 function Get-SecretaryProcess([string]$AgentDir) { if ($script:liveCopy) { return [pscustomobject]@{ ProcessId = 999 } } }
 function Test-AgentInstanceLockHeld([string]$StateDir) { return $script:lockHeld }
 $script:panelActions = [pscustomobject]@{ Actions = @(
-    [pscustomobject]@{ id = 'start'; scope = 'agent' }, [pscustomobject]@{ id = 'stop'; scope = 'agent' },
+    [pscustomobject]@{ id = 'start'; scope = 'agent' }, [pscustomobject]@{ id = 'stop'; scope = 'agent' }, [pscustomobject]@{ id = 'reserve'; scope = 'agent' },
     [pscustomobject]@{ id = 'stop-all'; scope = 'fleet' }) }
 $script:sleepEnabled = $false
 $script:secretaryWatch = @{}
@@ -218,12 +233,29 @@ try {
     $script:secretaryWatch = @{}; $script:started = @()
     $result = Invoke-PanelAction 'stop' (New-PanelRow 4242 'online') '' @()
     Assert-True '«Остановить» пишет отметку и гасит службу' ($result.Ok -and (Test-SecretaryOperatorStop $secDir) -and ($script:stopped -contains $secDir))
-    foreach ($minute in 20, 21, 30, 60) { Invoke-WatchAt (New-PanelRow 0 'stopped') $minute | Out-Null }
-    Assert-True 'остановленного сторож не поднимает' ($script:started.Count -eq 0)
-    $result = Invoke-PanelAction 'start' (New-PanelRow 0 'stopped') '' @()
+    foreach ($minute in 20, 21, 30, 60) { Invoke-WatchAt (New-PanelRow 0 'reserve') $minute | Out-Null }
+    Assert-True 'остановленного (в резерве) сторож не поднимает' ($script:started.Count -eq 0)
+    $result = Invoke-PanelAction 'start' (New-PanelRow 0 'reserve') '' @()
     Assert-True '«Запустить» снимает отметку' ($result.Ok -and -not (Test-SecretaryOperatorStop $secDir) -and $script:started.Count -eq 1)
     $result = Invoke-PanelAction 'stop-all' $null '' @((New-PanelRow 4242 'online'))
     Assert-True '«Остановить всех» — тоже решение оператора' ($result.Ok -and (Test-SecretaryOperatorStop $secDir))
+    Clear-SecretaryOperatorStop $secDir
+
+    # «В резерв»: живого гасит, упавшего только отмечает; сторож и старт его не поднимают.
+    $script:secretaryWatch = @{}; $script:started = @(); $script:stopped = @()
+    $result = Invoke-PanelAction 'reserve' (New-PanelRow 4242 'online') '' @()
+    Assert-True '«В резерв» живого: отметка и остановка' ($result.Ok -and (Test-SecretaryOperatorStop $secDir) -and ($script:stopped -contains $secDir))
+    Assert-True '«В резерв» отвечает словами резерва' ($result.Message -eq (Get-PanelText 'ps.action.reserve_done' @{ name = ((Get-PanelText 'ps.provider.secretary') + '/sec-main') })) $result.Message
+    foreach ($minute in 70, 71, 80, 120) { Invoke-WatchAt (New-PanelRow 0 'reserve') $minute | Out-Null }
+    Assert-True 'секретаря в резерве сторож не поднимает' ($script:started.Count -eq 0)
+    $result = Invoke-PanelAction 'reserve' (New-PanelRow 0 'reserve') '' @()
+    Assert-True 'второй «В резерв» — «уже в резерве», без остановки' (-not $result.Ok -and $result.Message -eq (Get-PanelText 'ps.action.reserve_already' @{ name = ((Get-PanelText 'ps.provider.secretary') + '/sec-main') }) -and $script:stopped.Count -eq 1) $result.Message
+    $result = Invoke-PanelAction 'start' (New-PanelRow 0 'reserve') '' @()
+    Assert-True '«Вернуть из резерва» — запуск снимает отметку' ($result.Ok -and -not (Test-SecretaryOperatorStop $secDir) -and $script:started.Count -eq 1)
+    $script:stopped = @()
+    $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1)); AwaitingUp = $false; GaveUp = $false } }
+    $result = Invoke-PanelAction 'reserve' (New-PanelRow 0 'crashed') '' @()
+    Assert-True '«В резерв» упавшего: отметка без остановки, счёт сторожа сброшен' ($result.Ok -and (Test-SecretaryOperatorStop $secDir) -and $script:stopped.Count -eq 0 -and -not $script:secretaryWatch.ContainsKey($secDir))
     Clear-SecretaryOperatorStop $secDir
 
     # Сдавшийся сторож и «Запустить» после починки: счёт обнуляется.
@@ -235,6 +267,8 @@ try {
     $claude = [pscustomobject]@{ Kind = 'claude'; Провайдер = 'Claude'; Бот = 'x'; Dir = $secDir; ProcessId = 7 }
     Invoke-PanelAction 'stop' $claude '' @() | Out-Null
     Assert-True 'остановка Claude не пишет отметку секретаря' (-not (Test-SecretaryOperatorStop $secDir))
+    $result = Invoke-PanelAction 'reserve' $claude '' @()
+    Assert-True '«В резерв» — только секретарю' (-not $result.Ok -and $result.Message -eq (Get-PanelText 'ps.action.reserve_secretary_only') -and -not (Test-SecretaryOperatorStop $secDir)) $result.Message
 }
 finally {
     Remove-Item Function:\Get-Date -ErrorAction SilentlyContinue

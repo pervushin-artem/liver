@@ -243,6 +243,8 @@ details summary:hover { color: var(--ink); }
 .st-sleep, .tone-sleep { color: var(--muted); font-style: italic; }
 .st-down, .tone-down { color: var(--faint); }
 .st-off, .tone-off { color: var(--fainter); }
+/* «в резерве» — секретарь выключен намеренно: пунктирная рамка, не неполадка и не сон. */
+.st-reserve, .tone-reserve { color: var(--muted); border: 1px dashed var(--line-hover); border-radius: 4px; padding: 0 6px; }
 .st-warn, .tone-warn { color: var(--accent); font-weight: 600; }
 .st-stall, .tone-stall { color: var(--accent); font-weight: 600; }
 .st-danger, .tone-danger { color: var(--accent); font-weight: 600; }
@@ -327,6 +329,7 @@ details summary:hover { color: var(--ink); }
 .row.al:hover { background: var(--accent-soft-2); }
 /* Выбранный агент — чёрная черта слева; та же черта — в начале строки ящика «Работа агента». */
 .agent-row.selected { background: var(--press); box-shadow: inset 3px 0 0 var(--ink); }
+.agent-row.reserve .nm b { color: var(--muted); font-weight: 500; }
 .agent-row.selected:hover { background: #e6e6e1; }
 .row.al.selected { background: var(--accent-soft-2); }
 .chat-row.pickable { cursor: pointer; }

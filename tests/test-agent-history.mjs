@@ -114,7 +114,7 @@ test("смена состояния: пишется смена класса, п�
     let clock = T0;
     const rec = createStateRecorder({ env, now: () => clock });
     const step = (state, extra = {}) => { clock += 1000; rec.note([{ agentId: "helper", engine: "claude", state, ...extra }]); };
-    for (const s of ["stopped", "starting", "idle", "working", "idle", "permission-wait", "sleeping", "sleep-probe-failed", "starting", "working", "limit", "idle", "crashed", "crash-loop", "starting", "idle"]) {
+    for (const s of ["closed", "starting", "idle", "working", "idle", "permission-wait", "sleeping", "sleep-probe-failed", "starting", "working", "limit", "idle", "crashed", "crash-loop", "starting", "idle"]) {
       step(s, s === "limit" ? { limitUntil: "2026-12-01T12:00:00.000Z" } : {});
     }
     const states = () => readEvents("helper", { env, limit: 200 }).entries.reverse().map((e) => [e.params.state, e.params.from ?? null]);
@@ -260,7 +260,7 @@ test("PowerShell: супервизор пишет смену состояния 
 $row = { param($kind, $id, $state, $until) [pscustomobject]@{ Kind = $kind; Key = ('{0}:{1}' -f $kind, $id); StateCode = $state; LimitUntil = $until } }
 $now = [datetime]'2026-12-01T09:00:00'
 $mem = @{}
-foreach ($s in @('stopped', 'starting', 'idle', 'working', 'sleeping', 'idle', 'limit', 'idle', 'crashed')) {
+foreach ($s in @('closed', 'starting', 'idle', 'working', 'sleeping', 'idle', 'limit', 'idle', 'crashed')) {
     $now = $now.AddSeconds(5)
     $until = $(if ($s -eq 'limit') { '2026-12-01T12:00:00.000Z' } else { $null })
     Update-AgentHistoryStates $mem @((& $row 'claude' 'helper' $s $until), (& $row 'secretary' 'sec' 'online' $null), (& $row 'codex' 'cx' 'idle' $null)) $now

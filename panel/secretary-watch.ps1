@@ -17,8 +17,9 @@
 #   - третий подъём за час — последний: следующая смерть в том же часе останавливает
 #     сторожа, строка становится «ПАДАЕТ» и зовёт человека. Бесконечный цикл подъёмов
 #     падающей службы прятал бы поломку за видимостью работы;
-#   - «Остановить» оператора пишет отметку на диск: такую службу не поднимает ни сторож,
-#     ни старт супервизора. Снимает отметку «Запустить» (или «Перезапустить»).
+#   - «В резерв» и «Остановить» оператора пишут отметку на диск: секретарь «в резерве»,
+#     его не поднимает ни сторож, ни старт супервизора, и это не неполадка. Снимает отметку
+#     «Запустить» (у строки «в резерве» — «Вернуть из резерва») или «Перезапустить».
 
 # Отметка живёт в каталоге состояния секретаря, а не в памяти супервизора: решение
 # оператора обязано пережить перезапуск супервизора, иначе первый же старт поднял бы
@@ -131,4 +132,35 @@ function Set-SecretaryRevived([hashtable]$State, [string]$Dir, [datetime]$Now) {
     $entry.Restarts = @($entry.Restarts) + $Now
     $entry.AwaitingUp = $true
     return @($entry.Restarts).Count
+}
+
+# «В резерв»: секретарь выключен намеренно и держится про запас. Живого гасит (как
+# «Остановить»), упавшего — только отмечает, чтобы сторож перестал его поднимать. Отметка
+# та же, что у «Остановить» (operator-stop.json): строка становится «в резерве». Только
+# секретарь: Claude и Codex и так спят, пока им не пишут.
+function Invoke-SecretaryReserve($Row, [string]$Name) {
+    if (-not $Row -or $Row.Kind -ne 'secretary' -or -not $Row.Dir) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_secretary_only')) }
+    $alive = Test-RowAlive $Row
+    if (-not $alive -and (Test-SecretaryOperatorStop ([string]$Row.Dir))) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_already' @{ name = $Name })) }
+    Set-SecretaryOperatorIntent $Row $true
+    if ($alive) { Stop-AgentFromRow $Row }
+    return (New-PanelActionResult $true (Get-PanelText 'ps.action.reserve_done' @{ name = $Name }))
+}
+
+# Последнее сообщение секретаря: самая свежая запись переписки (conversations\<чат>.json)
+# или разговора с оператором (operator-dialogue.json). Не время запуска службы (bridge.pid):
+# по нему «последнее сообщение» у давно запущенного секретаря врало («34 ч назад», 29.12.2026).
+# Та же формула на Node — secretaryLastActivity в console-core/service/fleet.mjs.
+function Get-SecretaryLastActivity([string]$Dir) {
+    if (-not $Dir) { return $null }
+    $newest = $null
+    $paths = @((Join-Path $Dir 'operator-dialogue.json'))
+    $conversations = Join-Path $Dir 'conversations'
+    try { if ([IO.Directory]::Exists($conversations)) { $paths += @([IO.Directory]::GetFiles($conversations, '*.json')) } } catch { <# папка занята — время по остальным записям #> }
+    foreach ($path in $paths) {
+        if (-not [IO.File]::Exists($path)) { continue }
+        $time = [IO.File]::GetLastWriteTime($path)
+        if (-not $newest -or $time -gt $newest) { $newest = $time }
+    }
+    return $newest
 }

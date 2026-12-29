@@ -157,7 +157,7 @@ const kindLabel = (kind) => ({ claude: "Claude", codex: "ChatGPT", secretary: t(
 // tests/test-agent-status.mjs РАВЕНСТВОМ с console-core/panel-actions.json:
 // новое действие без места здесь краснит тест, а не теряется молча.
 const ACTION_PLACEMENT = {
-  start: "row", stop: "row", restart: "row", wake: "agent-page", model: "agent-page", timers: "agent-page",
+  start: "row", stop: "row", reserve: "row", restart: "row", wake: "agent-page", model: "agent-page", timers: "agent-page",
   // Сон — в «Настройках»: выключенный сон держит всех агентов в памяти, кнопке не место на виду.
   // «Проверить» кнопки нет: страница опрашивает состояние сама каждые 4 секунды.
   "stop-all": "stop-dialog", sleep: "settings", refresh: "none", quit: "stop-dialog",
@@ -272,9 +272,9 @@ function actionButton(id, target, { value, primary = false, danger = false, ghos
 }
 
 /** Кнопка-значок действия агента в строке обзора: подпись — в подсказке и для чтеца экрана. */
-function actionIcon(id, target, name = id) {
+function actionIcon(id, target, name = id, label = actionLabel(id)) {
   return h("button", {
-    class: "ib", type: "button", "data-action": id, title: actionLabel(id), "aria-label": actionLabel(id),
+    class: "ib", type: "button", "data-action": id, title: label, "aria-label": label,
     onclick: (e) => { e.stopPropagation(); runAction(id, target, undefined, e.currentTarget); },
   }, icon(name));
 }
@@ -283,16 +283,34 @@ function actionIcon(id, target, name = id) {
 const SLEEP_STATES = new Set(["sleeping", "sleep-probe-failed"]);
 
 /**
- * Кнопки агента (страница агента и карточка обзора) по состоянию: живой — «Остановить» и
- * «Перезапустить»; спящий — «Разбудить» (тот же запуск); остановленный — «Запустить». Остановить
- * спящего служба не умеет (процесса нет), поэтому у него этой кнопки нет.
+ * Секретарь держится в резерве (состояние «в резерве», console-core/agent-states.json): его
+ * «Остановить» — это «В резерв», а запуск из резерва зовётся «Вернуть из резерва». У агентов
+ * Claude и Codex резерва нет — они спят, пока им не пишут.
+ */
+const isSecretary = (entry) => entry?.kind === "secretary";
+/** Чем гасить живого: у секретаря — «В резерв» (та же остановка с отметкой), у прочих — «Остановить». */
+const stopActionOf = (entry) => (isSecretary(entry) ? "reserve" : "stop");
+/** Подпись запуска: спящего — «Разбудить», секретаря в резерве — «Вернуть из резерва», иначе своя. */
+function startLabelOf(entry) {
+  if (SLEEP_STATES.has(entry?.state)) return t("agent.live.wake_up");
+  return entry?.state === "reserve" ? t("agent.live.from_reserve") : actionLabel("start");
+}
+/** Упавшего секретаря (не живого и не в резерве) можно отправить в резерв, не поднимая. */
+const canReserve = (entry) => isSecretary(entry) && !isAlive(entry) && entry.state !== "reserve";
+
+/**
+ * Кнопки агента (страница агента и карточка обзора) по состоянию: живой — «Остановить» (у
+ * секретаря «В резерв») и «Перезапустить»; спящий — «Разбудить» (тот же запуск); остановленный —
+ * «Запустить» (секретарь в резерве — «Вернуть из резерва»), упавший секретарь — ещё и «В резерв».
+ * Остановить спящего служба не умеет (процесса нет), поэтому у него этой кнопки нет.
  */
 function cardActions(entry, disabled) {
   if (!fleet?.supervisor.running || !entry) return [];
-  if (isAlive(entry)) return [actionButton("stop", entry.key), actionButton("restart", entry.key)];
+  if (isAlive(entry)) return [actionButton(stopActionOf(entry), entry.key), actionButton("restart", entry.key)];
+  const reserve = canReserve(entry) ? [actionButton("reserve", entry.key)] : [];
   // «запускается» — окно уже открыто: второй «Запустить» поднял бы дубль.
-  if (disabled || entry.state === "need-token" || entry.state === "starting") return [];
-  return [actionButton("start", entry.key, { primary: true, label: SLEEP_STATES.has(entry.state) ? t("agent.live.wake_up") : undefined })];
+  if (disabled || entry.state === "need-token" || entry.state === "starting") return reserve;
+  return [actionButton("start", entry.key, { primary: true, label: startLabelOf(entry) }), ...reserve];
 }
 
 /** Можно ли предложить «Запустить»: «запускается» уже открыло окно, у выключенного и без токена запускать нечего. */

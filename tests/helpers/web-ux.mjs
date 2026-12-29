@@ -31,6 +31,9 @@ export const AGENTS = [
   { id: "cutter", engine: "codex", project: "video", purpose: "Монтажёр", state: "idle", label: "простаивает" },
 ];
 
+// Секретарь вне реестра — только в снимке службы.
+export const RESERVE_SECRETARY = "desk";
+
 export async function prepare(env) {
   const { addProject, emptyConfig, saveConfig } = await import("../../console-core/config.mjs");
   const { createAgent } = await import("../../console-core/provision.mjs");
@@ -52,7 +55,9 @@ export function writeService(env) {
   mkdirSync(join(env.AGENT_CONSOLE_HOME, "runtime"), { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "runtime", "status.json"), JSON.stringify({
     version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: now }, writtenAt: now,
-    agents: AGENTS.map((a) => ({ key: `${a.engine}:${a.id}`, kind: a.engine, name: a.purpose, state: a.state, label: a.label, since: now, lastActivity: now })),
+    agents: [...AGENTS.map((a) => ({ key: `${a.engine}:${a.id}`, kind: a.engine, name: a.purpose, state: a.state, label: a.label, since: now, lastActivity: now })),
+      // Секретарь в резерве: выключен намеренно — своя строка, не «Требуют внимания».
+      { key: `secretary:${RESERVE_SECRETARY}`, kind: "secretary", name: RESERVE_SECRETARY, state: "reserve", label: "в резерве", since: now, lastActivity: null }],
   }));
 }
 

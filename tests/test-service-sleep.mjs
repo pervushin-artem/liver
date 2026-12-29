@@ -304,11 +304,11 @@ test("«Остановить всех»: гасит только живых; с�
   assert.equal(existsSync(join(t.sec.stateDir, "operator-stop.json")), true, "живой секретарь остановлен оператором");
   assert.equal(existsSync(join(off.stateDir, "operator-stop.json")), false, "не запущенный — не тронут");
   let states = await t.step(service);
-  assert.deepEqual([states["codex:cx"], states["claude:chat"], states["secretary:sec"]], ["sleeping", "sleeping", "stopped"]);
+  assert.deepEqual([states["codex:cx"], states["claude:chat"], states["secretary:sec"]], ["sleeping", "sleeping", "reserve"]);
   t.count = 1;
   for (let i = 0; i < 4; i++) states = await t.step(service, 10_000);
   assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"], "на новое сообщение просыпаются");
-  assert.equal(states["secretary:sec"], "stopped");
+  assert.equal(states["secretary:sec"], "reserve");
 }));
 
 test("общий режим: лаунчер отложил сон (агент занят) — отметка «спит» снимается, позже засыпает снова", () => withWorld(async (t) => {

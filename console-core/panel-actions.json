@@ -5,6 +5,7 @@
   "actions": [
     { "id": "start",     "scope": "agent", "label": "Запустить",       "consoleKeys": ["Enter", "Spacebar"] },
     { "id": "stop",      "scope": "agent", "label": "Остановить",      "consoleKeys": ["Enter", "Spacebar"] },
+    { "id": "reserve",   "scope": "agent", "label": "В резерв",        "consoleKeys": ["B"] },
     { "id": "restart",   "scope": "agent", "label": "Перезапустить",   "consoleKeys": ["P"] },
     { "id": "wake",      "scope": "agent", "label": "Разбудить",       "consoleKeys": ["W"] },
     { "id": "model",     "scope": "agent", "label": "Сменить модель",  "consoleKeys": ["M"] },

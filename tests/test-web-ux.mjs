@@ -1,6 +1,6 @@
 // Обзор, шапка, плашки и окна панели в настоящем окне программы Liver (Electron без показа на
 // экране), в широком окне (1440 и 1200 px) и узком (1000, 940, 760 и 700 px), по-русски и по-английски. Панель — настоящий сервер на временных
-// данных: два проекта, четыре агента (работает, простаивает без токена, спит, ChatGPT), 2FA не
+// данных: два проекта, четыре агента (работает, простаивает без токена, спит, ChatGPT) и секретарь в резерве, 2FA не
 // включена, на диске «новая версия». Служба подменена свежим runtime/status.json.
 // Что держит: в окнах обновления, «Что исправлено» и «Остановить» нет текста «null»; шапка
 // таблицы при открытой карточке не обрезана и не шире таблицы; в строке агента нет обрубка id
@@ -8,7 +8,8 @@
 // «ChatGPT · …»; нулевых счётчиков в шапке проекта нет; «нет токена» — «не подключён бот
 // Telegram» с кнопкой «Подключить бота», она ведёт к карточке бота; кнопка плашки 2FA открывает
 // включение (поле id и «Показать QR»), команда консоли — под «Для разработчика»; «Разбудить» у
-// работающего агента нет; мастер не обещает невозможного; без входа — страница HTML на языке
+// работающего агента нет; секретарь в резерве — своя строка «в резерве», не в «Требуют внимания»,
+// запуск подписан «Вернуть из резерва»; мастер не обещает невозможного; без входа — страница HTML на языке
 // панели. Вбок страница не прокручивается. Шапка, ящик и карточка доходят до правого края окна
 // (2560–700 px, короткая и длинная страница) — и «Проекты», «Место», «Доступ», «Настройки» — в test-web-ux-pages.mjs.
 //
@@ -28,7 +29,7 @@ import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { translator } from "../console-core/i18n.mjs";
-import { AGENTS, ELECTRON, HARNESS, ROOT, SHOTS, fakeAccounts, inApp, prepare, problems, skip, token, writeService } from "./helpers/web-ux.mjs";
+import { AGENTS, ELECTRON, HARNESS, RESERVE_SECRETARY, ROOT, SHOTS, fakeAccounts, inApp, prepare, problems, skip, token, writeService } from "./helpers/web-ux.mjs";
 
 
 /** Сценарий страницы: ожидаемые подписи — из словаря того же языка (язык машины не влияет). */
@@ -39,7 +40,7 @@ function scenario(lang, width) {
     noBot: tr("dash.warn.no_token"), connectBot: tr("dash.connect_bot"), protect: tr("dash.no_2fa_button"),
     showQr: tr("onboard.guard.show_qr"), forDevs: tr("common.for_developers"), outdated: tr("dash.outdated_restart"),
     nowBelow: tr("card.now_below"), details: tr("common.details"), wizardText: tr("wizard.engine.text"),
-    plan: tr("account.header_plan", { plan: "Max" }), wake: "wake",
+    plan: tr("account.header_plan", { plan: "Max" }), wake: "wake", fromReserve: tr("agent.live.from_reserve"),
   };
   const sheet = width <= 720, noUsage = width <= 900;
   return `(async () => {
@@ -95,6 +96,15 @@ function scenario(lang, width) {
         const btn = outdated.querySelector("button");
         if (!btn || btn.textContent !== T.outdated) fail("кнопка плашки: " + (btn && btn.textContent));
         else if (!${sheet} && btn.getBoundingClientRect().left < outdated.getBoundingClientRect().left + outdated.getBoundingClientRect().width / 2) fail("кнопка плашки не справа");
+      }
+      // Секретарь в резерве: своя строка и свой тон, не неполадка, запуск — «Вернуть из резерва».
+      const reserve = document.querySelector('.agent-row[data-key="secretary:${RESERVE_SECRETARY}"]');
+      if (!reserve) fail("нет строки секретаря в резерве");
+      else {
+        if (!reserve.classList.contains("reserve") || !reserve.querySelector(".status.st-reserve")) fail("строка резерва без своего вида: " + reserve.className);
+        if (reserve.querySelector(".status.tag")) fail("резерв нарисован как неполадка");
+        if (!reserve.querySelector('[data-action="start"][title="' + T.fromReserve + '"]')) fail("у резерва нет «" + T.fromReserve + "»");
+        if (document.querySelector('.att[data-key="secretary:${RESERVE_SECRETARY}"]')) fail("секретарь в резерве — в «Требуют внимания»");
       }
       // «Требуют внимания»: без токена — «не подключён бот Telegram» и «Подключить бота».
       const att = document.querySelector('.att[data-key="claude:mail"]');

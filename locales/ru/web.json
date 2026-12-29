@@ -952,6 +952,7 @@
   "access.you_name": "вы",
   "agent.danger.title": "Опасные действия",
   "agent.live.wake_up": "Разбудить",
+  "agent.live.from_reserve": "Вернуть из резерва",
   "agent.model_live_hint": "меняется сразу, разговор сохранится",
   "agent.model_next_start": "заработает со следующего запуска агента",
   "agent.nav.access": "Доступ",

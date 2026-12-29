@@ -91,7 +91,7 @@
     "other": "Будильник исчерпан ({count} попытки), нужен человек: {agents}. W — разбудить ещё раз."
   },
   "ps.console.outside_tab": "* вне вкладки терминала (заголовок окна будет «Claude Code»): {agents}. Enter дважды — перезапустить вкладкой.",
-  "ps.console.keys": "↑/↓ — выбрать | Enter — запуск/стоп | P — перезапуск | W — разбудить | M — модель | T — таймеры | X — все: стоп | S — сон: {sleep} | R — проверить | Q/Esc — закрыть",
+  "ps.console.keys": "↑/↓ — выбрать | Enter — запуск/стоп | P — перезапуск | W — разбудить | B — в резерв (секретарь) | M — модель | T — таймеры | X — все: стоп | S — сон: {sleep} | R — проверить | Q/Esc — закрыть",
   "ps.common.on": "вкл",
   "ps.common.off": "выкл",
   "ps.chat.claude_only": "Чаты есть только у агентов в режиме «сессия на чат».",
@@ -109,6 +109,9 @@
   "ps.action.starting": "Запускаю {name}…",
   "ps.action.not_running": "{name} не запущен.",
   "ps.action.stopping": "Останавливаю {name}…",
+  "ps.action.reserve_done": "{name} в резерве: панель не поднимет его сама. Вернуть — «Вернуть из резерва» (или «Запустить»).",
+  "ps.action.reserve_already": "{name} уже в резерве.",
+  "ps.action.reserve_secretary_only": "В резерв уходит только секретарь: агенты Claude и Codex и так спят, пока им не пишут.",
   "ps.action.restarting": "{name}: перезапускаю, сессия сохраняется.",
   "ps.action.wake_claude_only": "Будильник работает только для сессий Claude Code.",
   "ps.action.wake_no_window": "{name}: окна нет, будить нечего — сперва запустите.",

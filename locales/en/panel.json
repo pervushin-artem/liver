@@ -87,7 +87,7 @@
     "other": "Wake-up attempts used up ({count} attempts), a person is needed: {agents}. W: wake again."
   },
   "ps.console.outside_tab": "* outside a terminal tab (the window title will be \"Claude Code\"): {agents}. Press Enter twice to restart it in a tab.",
-  "ps.console.keys": "↑/↓: select | Enter: start/stop | P: restart | W: wake | M: model | T: timers | X: stop all | S: sleep {sleep} | R: check | Q/Esc: close",
+  "ps.console.keys": "↑/↓: select | Enter: start/stop | P: restart | W: wake | B: to reserve (secretary) | M: model | T: timers | X: stop all | S: sleep {sleep} | R: check | Q/Esc: close",
   "ps.common.on": "on",
   "ps.common.off": "off",
   "ps.chat.claude_only": "Chats exist only for agents in \"session per chat\" mode.",
@@ -105,6 +105,9 @@
   "ps.action.starting": "Starting {name}…",
   "ps.action.not_running": "{name} is not running.",
   "ps.action.stopping": "Stopping {name}…",
+  "ps.action.reserve_done": "{name} is in reserve: the panel will not start it by itself. Bring it back with Bring back from reserve (or Start).",
+  "ps.action.reserve_already": "{name} is already in reserve.",
+  "ps.action.reserve_secretary_only": "Only a secretary goes to reserve: Claude and Codex agents already sleep while nobody writes to them.",
   "ps.action.restarting": "{name}: restarting, the session is kept.",
   "ps.action.wake_claude_only": "Wake-up works only for Claude Code sessions.",
   "ps.action.wake_no_window": "{name}: there is no window to wake; start it first.",

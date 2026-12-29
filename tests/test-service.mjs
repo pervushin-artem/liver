@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -12,7 +12,7 @@ import { panelTranslator } from "../console-core/i18n.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 import { CONSOLE_READY_MS } from "../console-core/durable-schedule.mjs";
 import { processIdentity, processMemoryMb, treeMemory } from "../console-core/platform/processes.mjs";
-import { accessBlocked, activityOf, isolationBlocked, listFleet } from "../console-core/service/fleet.mjs";
+import { accessBlocked, activityOf, isolationBlocked, listFleet, secretaryLastActivity } from "../console-core/service/fleet.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
 import { LOG_MAX_BYTES, NOTICE_MS, STARTUP_LIMIT, START_BURST, agentEnv, createService, isAgentProcess, realProcesses, realTimers, rotateServiceLog, runService } from "../console-core/service/service.mjs";
 import { addTimer, fireNow, listStartRequests, loadTimers, readInbox, takeEvents } from "../console-core/timers.mjs";
@@ -144,6 +144,55 @@ test("агент без каталога: «закрыт», команды — �
   assert.equal(row.state, "closed");
 }));
 
+test("«В резерв» — только секретарю: живой гасится, упавший только отмечается; служба его не поднимает, «Запустить» возвращает", () => withWorld(async (t) => {
+  const tr = panelTranslator(t.env);
+  const sec = t.fleet[2];
+  const marker = join(sec.stateDir, "operator-stop.json");
+  const service = t.make();
+  assert.equal((await t.settle(service))["secretary:sec"], "starting", "секретарь поднимается сам");
+  const done = await t.command(service, "reserve", "secretary:sec");
+  assert.deepEqual([done.ok, done.message], [true, tr("ps.action.reserve_done", { name: "secretary:sec" })]);
+  assert.equal(service.pidOf(sec), 0, "живой погашен");
+  assert.ok(existsSync(marker), "решение — та же отметка, что у «Остановить»");
+  t.started.length = 0;
+  for (let i = 0; i < 3; i++) { t.time += 20 * 60_000; assert.equal((await t.settle(service))["secretary:sec"], "reserve"); }
+  assert.deepEqual(t.started, [], "резерв — не падение: правила перезапуска его не поднимают");
+  const again = await t.command(service, "reserve", "secretary:sec");
+  assert.deepEqual([again.ok, again.message], [false, tr("ps.action.reserve_already", { name: "secretary:sec" })]);
+  const claude = await t.command(service, "reserve", "claude:chat");
+  assert.deepEqual([claude.ok, claude.message], [false, tr("ps.action.reserve_secretary_only")]);
+  assert.equal((await t.command(service, "start", "secretary:sec")).ok, true, "«Вернуть из резерва» — это «Запустить»");
+  assert.ok(!existsSync(marker), "запуск снимает отметку");
+  // Упавший секретарь: в резерв без подъёма — отметка есть, процесса не было и нет.
+  t.alive.clear();
+  assert.equal((await t.settle(service))["secretary:sec"], "crashed");
+  t.started.length = 0;
+  assert.equal((await t.command(service, "reserve", "secretary:sec")).ok, true);
+  assert.ok(existsSync(marker));
+  t.time += 20 * 60_000;
+  assert.equal((await t.settle(service))["secretary:sec"], "reserve");
+  assert.deepEqual(t.started, [], "упавшего в резерве не поднимают");
+}));
+
+test("последнее сообщение секретаря — по его переписке, а не по запуску службы", () => withWorld(async (t) => {
+  const sec = t.fleet[2];
+  assert.equal(secretaryLastActivity(sec.stateDir), null, "переписки нет — нет и времени");
+  writeFileSync(join(sec.stateDir, "bridge.pid"), "1");
+  mkdirSync(join(sec.stateDir, "conversations"));
+  const chat = join(sec.stateDir, "conversations", "42.json");
+  writeFileSync(chat, "{}");
+  const at = new Date("2026-11-29T08:00:00Z");
+  utimesSync(chat, at, at);
+  writeFileSync(join(sec.stateDir, "operator-dialogue.json"), "{}");
+  const older = new Date("2026-11-28T08:00:00Z");
+  utimesSync(join(sec.stateDir, "operator-dialogue.json"), older, older);
+  assert.equal(secretaryLastActivity(sec.stateDir), at.toISOString(), "самая свежая запись; bridge.pid не в счёт");
+  writeFileSync(join(sec.stateDir, "operator-stop.json"), "{}");
+  const rows = t.make().supervise();
+  const row = rows.find((r) => r.agent.key === "secretary:sec");
+  assert.deepEqual([row.state, row.lastActivity], ["reserve", at.toISOString()], "и у секретаря в резерве");
+}));
+
 test("служба перезапущена — агенты те же, второй копии нет; машина перезагружена — со сном спят, без сна поднимаются те же", () => withWorld(async (t) => {
   const first = t.make();
   await t.settle(first);
@@ -163,7 +212,7 @@ test("служба перезапущена — агенты те же, втор
   const quiet = { probe: async () => 0, token: () => "x" };
   const third = t.make(quiet);
   const afterBoot = await t.settle(third);
-  assert.equal(afterBoot["secretary:sec"], "stopped", "остановленный владельцем не поднимается");
+  assert.equal(afterBoot["secretary:sec"], "reserve", "остановленный владельцем — в резерве и не поднимается");
   assert.equal(afterBoot["codex:cx"], "sleeping", "со сном после загрузки агент спит, а не поднимается");
   assert.deepEqual(t.started, []);
   assert.deepEqual(t.signals, []);
@@ -538,7 +587,7 @@ test("подъём, ждавший очереди, отменяется оста
   await stopping;
   assert.equal(readCommandResult(t.env, id).ok, true);
   assert.equal(service.pidOf(t.fleet[0]), 0);
-  assert.equal((await t.settle(service))["secretary:sec"], "stopped");
+  assert.equal((await t.settle(service))["secretary:sec"], "reserve");
 }));
 
 test("команды: старые, испорченные и чужие не исполняются, каждая — один раз", () => withWorld(async (t) => {
@@ -898,7 +947,7 @@ test("quit agents («Остановить → Всё»): служба гасит
   // секретарь остановлен оператором.
   t.started.length = 0;
   const next = t.make({ probe: async () => 0, token: () => "x" });
-  assert.deepEqual(await t.settle(next), { "codex:cx": "sleeping", "secretary:sec": "stopped", "claude:chat": "closed" });
+  assert.deepEqual(await t.settle(next), { "codex:cx": "sleeping", "secretary:sec": "reserve", "claude:chat": "closed" });
   assert.deepEqual(t.started, []);
 }));
 

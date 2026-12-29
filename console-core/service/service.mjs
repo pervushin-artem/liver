@@ -4,8 +4,8 @@
 //   node console-core/service/service.mjs
 //
 // - Кого держать запущенным — решение владельца, оно на диске: агенты реестра — в
-//   <каталог консоли>/service.json, секретарь — пока нет operator-stop.json в его
-//   каталоге (как на Windows). Перезапуск службы и машины его не меняет.
+//   <каталог консоли>/service.json, секретарь — пока нет operator-stop.json в его каталоге
+//   («в резерве», как на Windows). Перезапуск службы и машины его не меняет.
 // - Агенты — отдельные процессы и переживают перезапуск службы. Процесс узнаётся по
 //   номеру, команде И отметке старта: номер система выдаёт заново, и сигнал ушёл бы чужому.
 //   Жив, но не опознан (ps не ответил) — неизвестно: ни второй копии, ни сигнала.
@@ -46,7 +46,8 @@ import { apiBaseFromEnv } from "../telegram-api.mjs";
 import { loadTimers } from "../timers.mjs";
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
 import { ENGINES, chatsDirOf, knownEngine, routerDirOf } from "../engines.mjs";
-import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem } from "./fleet.mjs";
+import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem, secretaryLastActivity } from "./fleet.mjs";
+import { reserveSecretary } from "./reserve.mjs";
 import { MODELS_ENSURE_MS, realModels, realProcesses, realTimers } from "./real.mjs";
 import { createServicePause } from "./pause.mjs";
 import { agentMarker, reapMarked } from "../agent-reap.mjs";
@@ -300,11 +301,9 @@ export function createService({
     return answer(true, "registry.service.starting", { name });
   }
   /**
-   * «Остановить» — одного или всех, как на Windows: гасится живой агент (или упавший, которого
-   * поднимают правила перезапуска). Claude и Codex после остановки спят: при включённом сне
-   * проснутся на новое сообщение и к сроку таймера, при выключенном — «закрыт», пока их не
-   * запустят. Секретаря сообщением не разбудить — ему отметка «остановлен оператором».
-   * Спящего, закрытого и уже остановленного команда не трогает.
+   * «Остановить» — одного или всех, как на Windows: гасится живой агент (или упавший, которого поднимают
+   * правила перезапуска). Claude и Codex после остановки спят (сон выключен — «закрыт», пока не запустят);
+   * секретарю — отметка «в резерве» (reserve.mjs). Спящего, закрытого и уже остановленного не трогает.
    */
   async function stop(agent) {
     const name = agent.key;
@@ -405,6 +404,7 @@ export function createService({
     if (CHAT_ACTIONS[action]) return chatControl(agent, value, CHAT_ACTIONS[action]);
     if (action === "start") return exclusive(agent, () => start(agent));
     if (action === "stop") return exclusive(agent, () => stop(agent));
+    if (action === "reserve") return exclusive(agent, () => reserveSecretary(agent, { alive: pidOf(agent) > 0, reserved: !isWanted(agent, new Set()), stop: () => stop(agent), answer }));
     if (action === "restart") return exclusive(agent, async () => { await stopProcess(agent); return start(agent); });
     // Список читается заново: пока команда ждала очереди, модель могли сменить.
     if (action === "model") return exclusive(agent, () => changeModel(fleet().find((a) => a.key === target) ?? agent, value));
@@ -516,7 +516,7 @@ export function createService({
     const paused = servicePause.paused();
     let launches = 0;
     return agents.map((agent) => {
-      const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: null };
+      const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: agent.kind === "secretary" ? secretaryLastActivity(agent.stateDir) : null };
       // Без каталога: не запущен и не запустится; причина — в ответе на команду.
       if (agent.problem) return Object.assign(row, { state: "closed" });
       try {
@@ -559,7 +559,7 @@ export function createService({
         }
         if (!agent.enabled) return Object.assign(row, { state: "disabled" });
         if (!tokenReady(agent)) return Object.assign(row, { state: "need-token" });
-        if (!isWanted(agent, keys) || agent.unsupported) return Object.assign(row, { state: agent.kind === "secretary" ? "stopped" : "closed" });
+        if (!isWanted(agent, keys) || agent.unsupported) return Object.assign(row, { state: agent.kind === "secretary" ? "reserve" : "closed" });
         if (busy.has(agent.key)) return Object.assign(row, { state: "starting" });
         // Пауза агентов: лежащих не будит ни сообщение, ни правила перезапуска.
         if (paused) return Object.assign(row, { state: sleeping.has(agent.key) && sleepEnabled ? "sleeping" : "closed" });

@@ -100,7 +100,7 @@ export function registryView({ env = process.env, caller = registryCaller(env), 
 }
 
 // Состояния, в которых агент не держит рабочую папку: процесса нет.
-const AT_REST = new Set(["stopped", "closed", "disabled", "sleeping", "crashed", "crash-loop", "need-token", "isolation-blocked", "access-blocked"]);
+const AT_REST = new Set(["reserve", "closed", "disabled", "sleeping", "crashed", "crash-loop", "need-token", "isolation-blocked", "access-blocked"]);
 
 /**
  * Агенты проекта, которые сейчас работают (их процесс держит папку). Служба не работает —

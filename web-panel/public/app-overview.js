@@ -118,17 +118,19 @@ function agentRow(row, item) {
     main = h("button", { class: "ib", type: "button", disabled: true, title: running ? t("dash.start_unseen") : t("dash.start_no_service"), "aria-label": running ? t("dash.start_unseen") : t("dash.start_no_service") }, icon("start"));
     restart = h("button", { class: "ib", type: "button", disabled: true, "aria-hidden": "true", tabindex: "-1" }, icon("restart"));
   } else if (alive) {
-    main = actionIcon("stop", row.key);
+    // Секретарь гасится в резерв (app-state.js, stopActionOf): значок тот же, подпись «В резерв».
+    main = actionIcon(stopActionOf(entry), row.key, "stop");
     restart = actionIcon("restart", row.key);
   } else {
-    main = canStart(entry, row.disabled) ? actionIcon("start", row.key)
+    main = canStart(entry, row.disabled) ? actionIcon("start", row.key, "start", startLabelOf(entry))
       : h("button", { class: "ib", type: "button", disabled: true, title: entry.state === "starting" ? t("dash.start_window_open") : t("dash.start_nothing"), "aria-label": entry.state === "starting" ? t("dash.start_window_open") : t("dash.start_nothing") }, icon("start"));
     restart = h("button", { class: "ib", type: "button", disabled: true, "aria-hidden": "true", tabindex: "-1" }, icon("restart"));
   }
   const menuItems = () => [
-    running && entry && alive ? [actionLabel("stop"), () => runAction("stop", row.key)] : null,
+    running && entry && alive ? [actionLabel(stopActionOf(entry)), () => runAction(stopActionOf(entry), row.key)] : null,
     running && entry && alive ? [actionLabel("restart"), () => runAction("restart", row.key)] : null,
-    running && entry && !alive && canStart(entry, row.disabled) ? [actionLabel("start"), () => runAction("start", row.key)] : null,
+    running && entry && !alive && canStart(entry, row.disabled) ? [startLabelOf(entry), () => runAction("start", row.key)] : null,
+    running && canReserve(entry) ? [actionLabel("reserve"), () => runAction("reserve", row.key)] : null,
     item ? [item.fix.action ? actionLabel(item.fix.action) : item.fix.label, () => (item.fix.action ? runAction(item.fix.action, row.key) : open()), "accent"] : null,
     [t("log.title_short"), showLog],
     row.registry ? [t("dash.settings"), () => navigate(`/agent/${row.id}`)] : null,
@@ -137,7 +139,7 @@ function agentRow(row, item) {
   const activity = entry?.lastActivity ? ago(entry.lastActivity) : "";
   const since = sinceText(entry);
   return h("div", {
-    class: `row agent-row${item ? " al" : ""}${row.registry && row.id === selection.agent ? " selected" : ""}`, role: "row", tabindex: "0", "data-key": row.key,
+    class: `row agent-row${item ? " al" : ""}${entry?.state === "reserve" ? " reserve" : ""}${row.registry && row.id === selection.agent ? " selected" : ""}`, role: "row", tabindex: "0", "data-key": row.key,
     "data-id": row.registry ? row.id : null, "aria-selected": row.registry ? (row.id === selection.agent ? "true" : "false") : null,
     onclick: open, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); },
   },

@@ -1,7 +1,7 @@
 // Кого служба Linux и macOS может запускать и что каждый делает (docs/ПЕРЕНОС.md).
 // Только чтение. Запуск, остановка и память о процессах — service.mjs.
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -218,6 +218,23 @@ function chatsActivity(status, engine) {
     limit: worst === "limit" ? { until: chats.map((c) => (c.state === "limit" ? c.limitUntil : null)).filter(Boolean).sort().at(-1) ?? null, engine } : null };
 }
 
+/**
+ * Последнее сообщение секретаря (ISO или null): самая свежая запись переписки
+ * (conversations/<чат>.json) или разговора с оператором (operator-dialogue.json). Не время
+ * запуска службы: по нему «последнее сообщение» давно запущенного секретаря врало. Та же
+ * формула на Windows — Get-SecretaryLastActivity в panel/secretary-watch.ps1.
+ */
+export function secretaryLastActivity(stateDir) {
+  const dir = join(stateDir, "conversations");
+  let names = [];
+  try { names = readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => join(dir, name)); } catch { /* переписки ещё нет */ }
+  let newest = 0;
+  for (const path of [join(stateDir, "operator-dialogue.json"), ...names]) {
+    try { newest = Math.max(newest, statSync(path).mtimeMs); } catch { /* файла нет */ }
+  }
+  return newest ? new Date(newest).toISOString() : null;
+}
+
 /** Чем занят живой агент: {state, chats, lastActivity}. pid — процесс лаунчера, он же и мост. */
 export function activityOf(agent, pid, { now = Date.now() } = {}) {
   const starting = { state: "starting", chats: null, lastActivity: null };
@@ -240,7 +257,7 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
   let bridgePid = 0;
   try { bridgePid = Number(readFileSync(join(own, "bridge.pid"), "utf8")); } catch { /* мост ещё не поднялся */ }
   if (bridgePid !== pid) return starting;
-  if (agent.kind === "secretary") return { ...starting, state: "online" };
+  if (agent.kind === "secretary") return { ...starting, state: "online", lastActivity: secretaryLastActivity(agent.stateDir) };
   const state = readJsonOrDefault(join(own, "state.json"));
   // Разлогин должен увидеть человек: со сном он выглядел бы обычным спящим.
   if (state?.authFailure) return { ...starting, state: "need-login" };
