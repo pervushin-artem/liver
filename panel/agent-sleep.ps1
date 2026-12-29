@@ -161,6 +161,9 @@ $script:BackgroundWorkProcessNames = @(
     'bash.exe', 'sh.exe', 'powershell.exe', 'pwsh.exe', 'cmd.exe',
     'python.exe', 'pythonw.exe', 'py.exe', 'ffmpeg.exe', 'ffprobe.exe'
 )
+# Службы панели внутри агента: живут всю сессию и работой не считаются (их ветка — тоже).
+# Тот же список — SERVICE в console-core/platform/processes.mjs.
+$script:BackgroundServicePattern = '(timer-listener|computer-mcp)\.mjs'
 
 function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
     if ($ProcessId -le 0 -or -not $Table) { return @() }
@@ -184,7 +187,10 @@ function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
             # Слушатель таймеров панели (хук asyncRewake: bash -c "node timer-listener.mjs")
             # живёт всю сессию — это служба, а не работа. Считать его работой значило, что
             # агент Claude не засыпал никогда (19.12.2026: простаивали сутками).
-            if ([string]$child.CommandLine -match 'timer-listener\.mjs') { continue }
+            # Так же служба — сервер управления компьютером (computer-mcp.mjs) со своим
+            # помощником PowerShell: он живёт всю сессию после первого действия с экраном.
+            # Его ветка пропускается целиком.
+            if ([string]$child.CommandLine -match $script:BackgroundServicePattern) { continue }
             if ($script:BackgroundWorkProcessNames -contains ([string]$child.Name).ToLowerInvariant()) { $found += $child }
             $queue.Enqueue($id)
         }

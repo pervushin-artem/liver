@@ -298,6 +298,19 @@ $listenerTable = @{
 }
 Assert-Equal 'слушатель таймеров — не фоновая работа' (@(Get-BackgroundWorkProcesses 10 $listenerTable).Count) 0
 
+# Сервер управления компьютером держит помощника PowerShell всю сессию после первого
+# действия с экраном — служба, не работа: иначе агент, раз тронувший экран, не засыпал.
+# Настоящая работа рядом с ним (оболочка агента) по-прежнему видна.
+$computerTable = @{
+    10 = [pscustomobject]@{ ProcessId = 10; ParentProcessId = 1;  Name = 'powershell.exe'; CommandLine = 'powershell.exe -File launch.ps1' }
+    11 = [pscustomobject]@{ ProcessId = 11; ParentProcessId = 10; Name = 'claude.exe'; CommandLine = 'claude.exe' }
+    20 = [pscustomobject]@{ ProcessId = 20; ParentProcessId = 11; Name = 'node.exe'; CommandLine = '"C:\Program Files\nodejs\node.exe" C:\repo\claude-router\computer-mcp.mjs' }
+    21 = [pscustomobject]@{ ProcessId = 21; ParentProcessId = 20; Name = 'powershell.exe'; CommandLine = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\repo\claude-router\computer-win.ps1' }
+}
+Assert-Equal 'помощник управления компьютером — не фоновая работа' (@(Get-BackgroundWorkProcesses 10 $computerTable).Count) 0
+$computerTable[22] = [pscustomobject]@{ ProcessId = 22; ParentProcessId = 11; Name = 'bash.exe'; CommandLine = 'bash.exe -c "sleep 600"' }
+Assert-Equal 'рядом с ним команда агента — работа' ((@(Get-BackgroundWorkProcesses 10 $computerTable) | ForEach-Object { $_.ProcessId }) -join ',') '22'
+
 # Агент вернулся к работе — отсчёт простоя обязан начаться заново, иначе он
 # уснёт посреди работы, едва снова затихнув на секунду.
 $log = New-Log $tokens

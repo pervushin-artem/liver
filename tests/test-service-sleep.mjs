@@ -83,6 +83,9 @@ test("фоновая работа: оболочки, python и ffmpeg на лю�
   // Слушатель таймеров (хук asyncRewake через sh) — служба всей сессии, а не работа.
   assert.equal(hasWorkingDescendants(ps([10, 1, "node"], [11, 10, "claude"], [12, 11, '/bin/sh -c node "/repo/console-core/timer-listener.mjs" --agent a'], [13, 12, "node /repo/console-core/timer-listener.mjs --agent a"]), 10), false, "слушатель таймеров");
   assert.equal(hasWorkingDescendants(ps([10, 1, "node"], [11, 10, "claude"], [12, 11, "/bin/bash -c sleep 600"]), 10), true, "команда с аргументами — работа");
+  // Сервер управления компьютером держит своего помощника всю сессию — служба, не работа.
+  assert.equal(hasWorkingDescendants(ps([10, 1, "node"], [11, 10, "claude"], [12, 11, "node /repo/claude-router/computer-mcp.mjs"], [13, 12, "/bin/sh /repo/claude-router/computer-linux.sh"]), 10), false, "сервер управления компьютером");
+  assert.equal(hasWorkingDescendants(ps([10, 1, "node"], [11, 10, "claude"], [12, 11, "node /repo/claude-router/computer-mcp.mjs"], [14, 11, "/bin/bash -c sleep 600"]), 10), true, "рядом с ним команда агента — работа");
 });
 
 test("фоновая работа: настоящий ps; не ответил — «работает»", () => {

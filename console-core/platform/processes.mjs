@@ -124,7 +124,10 @@ const WORK = /^-?(bash|sh|zsh|dash|fish|python[\d.]*|ffmpeg|ffprobe)$/;
 
 // Слушатель таймеров панели (хук asyncRewake, `sh -c "node timer-listener.mjs"`) живёт всю
 // сессию: это служба, а не работа, — иначе агент Claude не засыпал бы никогда (19.12.2026).
-const SERVICE = /timer-listener\.mjs/;
+// Так же служба — сервер управления компьютером (computer-mcp.mjs): после первого действия с
+// экраном он держит своего помощника всю сессию. Ветка службы пропускается целиком.
+// Тот же список — $BackgroundServicePattern в panel/agent-sleep.ps1.
+const SERVICE = /(timer-listener|computer-mcp)\.mjs/;
 
 /** Есть ли у процесса рабочие потомки; text — вывод `ps -A -o pid= -o ppid= -o args=`. */
 export function hasWorkingDescendants(text, pid) {
