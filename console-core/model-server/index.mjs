@@ -123,14 +123,14 @@ export function readConfig(env = process.env) {
   const config = {
     enabled: raw.enabled === true,
     engine: name(raw.engine),
-    // Ускорение CUDA (model-install.mjs installAcceleration): engine — сборка CUDA, а это — Vulkan,
+    // Ускорение CUDA (model-install-cuda.mjs installAcceleration): engine — сборка CUDA, а это — Vulkan,
     // на который демон откатывается сам, если CUDA не запустилась.
     fallbackEngine: name(raw.fallbackEngine),
     model: name(raw.model),
     modelId: typeof raw.modelId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.modelId) ? raw.modelId : null,
     modelSha256: typeof raw.modelSha256 === "string" && /^[0-9a-f]{64}$/i.test(raw.modelSha256) ? raw.modelSha256.toLowerCase() : null,
     modelsDir: typeof raw.modelsDir === "string" && isAbsolute(raw.modelsDir) ? raw.modelsDir : null,
-    // Модель, уже скачанная Ollama или LM Studio (model-install.mjs useExternalModel): файл на
+    // Модель, уже скачанная Ollama или LM Studio (model-install-external.mjs useExternalModel): файл на
     // своём месте, без копии. model — только имя для показа и сверки.
     ...externalFields(raw),
     template: typeof raw.template === "string" && /^[a-z0-9-]{1,64}$/.test(raw.template) ? raw.template : null,

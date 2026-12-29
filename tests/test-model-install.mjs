@@ -760,7 +760,8 @@ test("веб-панель: каталог, совет и состояние; у�
   const ru = JSON.parse(readFileSync(new URL("../locales/ru/models.json", import.meta.url), "utf8"));
   const en = JSON.parse(readFileSync(new URL("../locales/en/models.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
-  const src = readFileSync(new URL("../console-core/model-install.mjs", import.meta.url), "utf8");
+  // Коды ошибок — по всем частям установки (model-install.mjs и model-install-*.mjs).
+  const src = ["", "-base", "-engine", "-cuda", "-external"].map((part) => readFileSync(new URL(`../console-core/model-install${part}.mjs`, import.meta.url), "utf8")).join("\n");
   const codes = new Set([...src.matchAll(/new InstallError\("([a-z_]+)"/g)].map((m) => m[1]));
   for (const reason of ["intel_mac", "unsupported_platform", "musl", "glibc_too_old"]) codes.add(reason); // причины pickBackend
   for (const code of codes) assert.ok(`models.install.error.${code}` in ru, code);
