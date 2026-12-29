@@ -86,7 +86,8 @@ function Read-Utf8Text([string]$Path) {
 # panel-stop-mark.mjs (moveHold) — файл liver-panel-<пользователь>-<порт>.stopped.json во
 # временной папке пользователя, reason "move", срок не вышел, процесс переезда жив и тот самый
 # (запущен не позже записанного в started: номер умершего переезда мог достаться другой,
-# позже запущенной программе). Иначе $null.
+# позже запущенной программе). Иначе $null. Имя файла, вид метки и допуск сверки — общая с Node
+# таблица console-core\panel-stop-mark.json ($script:stopMarkTable задаёт только проверка).
 #
 # Временная папка — как у Node (os.tmpdir()): TEMP, потом TMP, потом SystemRoot\temp, без
 # косой черты в конце. [IO.Path]::GetTempPath() берёт TMP первым: при разных TEMP и TMP
@@ -100,6 +101,13 @@ function Get-NodeTempDir {
     return (Join-Path $root 'temp')
 }
 
+function Get-StopMarkTable {
+    if (-not $script:stopMarkTable) {
+        $script:stopMarkTable = [IO.File]::ReadAllText((Join-Path (Get-AgentConsoleRepoRoot) 'console-core\panel-stop-mark.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    }
+    return $script:stopMarkTable
+}
+
 function Get-MoveHold([string]$Dir = (Get-NodeTempDir), [datetime]$Now = (Get-Date)) {
     $port = 0
     try {
@@ -107,12 +115,13 @@ function Get-MoveHold([string]$Dir = (Get-NodeTempDir), [datetime]$Now = (Get-Da
         $port = [int]$settings.port
     } catch { return $null }
     if ($port -le 0) { return $null }
-    $user = ([string]$env:USERNAME) -replace '[^A-Za-z0-9_.-]', '_'
-    if (-not $user) { $user = 'user' }
-    $path = Join-Path $Dir ('liver-panel-{0}-{1}.stopped.json' -f $user, $port)
+    $table = Get-StopMarkTable
+    $user = ([string]$env:USERNAME) -replace ('[^' + [string]$table.userChars + ']'), '_'
+    if (-not $user) { $user = [string]$table.userFallback }
+    $path = Join-Path $Dir (([string]$table.fileName).Replace('{user}', $user).Replace('{port}', [string]$port))
     if (-not [IO.File]::Exists($path)) { return $null }
     try { $mark = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
-    if ([string]$mark.reason -ne 'move') { return $null }
+    if ([string]$mark.reason -cne [string]$table.moveReason) { return $null }
     $nowMs = [DateTimeOffset]::new($Now.ToUniversalTime()).ToUnixTimeMilliseconds()
     if (-not ([double]$mark.until -gt $nowMs)) { return $null }
     $movePid = 0
@@ -124,9 +133,9 @@ function Get-MoveHold([string]$Dir = (Get-NodeTempDir), [datetime]$Now = (Get-Da
             $actual = $null
             try { $actual = [DateTimeOffset]::new($mover.StartTime).ToUnixTimeMilliseconds() } catch { }
             # Сверка односторонняя и с тем же допуском, что в panel-stop-mark.mjs
-            # (START_TIME_SLACK_MS): записанное «сейчас минус uptime» Node позже времени
+            # (startSlackSeconds): записанное «сейчас минус uptime» Node позже времени
             # создания процесса, а получивший номер умершего переезда запущен позже его.
-            if ($null -ne $actual -and $actual -gt ($startedMs + 5000)) { return $null }
+            if ($null -ne $actual -and $actual -gt ($startedMs + 1000 * [double]$table.startSlackSeconds)) { return $null }
         }
     }
     return $mark

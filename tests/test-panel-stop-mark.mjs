@@ -5,13 +5,13 @@
 
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 import { spawn } from "node:child_process";
 
-import { STOP_MARK_LIMITS, activeStopMark, clearStopMark, parseElapsed, processStartTime, startTimeInBackground, stopMarkDir, stopMarkFile, writeStopMark } from "../console-core/panel-stop-mark.mjs";
+import { STOP_MARK_LIMITS, STOP_MARK_TABLE, START_TIME_SLACK_MS, activeStopMark, clearStopMark, parseElapsed, processStartTime, startTimeInBackground, stopMarkDir, stopMarkFile, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { sign } from "../web-panel/auth.mjs";
 import { openPanel } from "../web-panel/open.mjs";
 import { holdPanelStopped } from "../install/move-to-liver.mjs";
@@ -21,6 +21,18 @@ function withDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "ac-stopmark-"));
   return Promise.resolve(fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
 }
+
+// Таблица общая с супервизором Windows (Get-MoveHold, tests/Test-AgentQuit.ps1): имя файла, вид
+// метки переезда, сроки и допуск — из неё, а не числами в коде.
+test("таблица метки console-core/panel-stop-mark.json: имя файла, сроки и допуск — из неё", () => {
+  const table = JSON.parse(readFileSync(new URL("../console-core/panel-stop-mark.json", import.meta.url), "utf8"));
+  assert.deepEqual(STOP_MARK_TABLE, table);
+  assert.deepEqual(STOP_MARK_LIMITS, { stop: table.limitsHours.stop * 3600_000, move: table.limitsHours.move * 3600_000 });
+  assert.equal(START_TIME_SLACK_MS, table.startSlackSeconds * 1000);
+  const user = String(userInfo().username).replace(new RegExp(`[^${table.userChars}]`, "g"), "_") || table.userFallback;
+  assert.equal(basename(stopMarkFile(4100, { dir: tmpdir() })), table.fileName.replace("{user}", user).replace("{port}", "4100"));
+  assert.equal(table.moveReason, "move", "вид метки переезда, который пишут install/move-to-*.mjs");
+});
 
 test("метка: действует до срока; у переезда — пока жив его процесс; снимается своего вида", async () => {
   await withDir((dir) => {

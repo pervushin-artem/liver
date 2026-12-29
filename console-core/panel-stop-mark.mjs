@@ -6,7 +6,8 @@
 // владельца поднять панель снова. Метку «move» уважают и все, кто поднимает службу (moveHold):
 // ensureSupervisor (console-core/supervisor.mjs), супервизор Windows при старте (Get-MoveHold
 // в panel/agent-config.ps1 — тот же файл) и служба Linux и macOS (runService); шапка панели
-// пишет «остановлена на переезд», а не «не работает».
+// пишет «остановлена на переезд», а не «не работает». Имя файла, сроки и допуск сверки — таблица
+// panel-stop-mark.json рядом: её же читает Get-MoveHold, копия числа разъехалась бы молча.
 //
 // Метка лежит не в каталоге консоли: переезд данных переносит сам этот каталог. Ключ — порт
 // панели (он переезд переживает) и имя пользователя; папка — временная папка пользователя
@@ -31,27 +32,34 @@ import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { readJsonRequired } from "./fsutil.mjs";
 import { consoleHome } from "./paths.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 import { xdgUserDirs } from "./platform/paths.mjs";
 import { pidAlive, processInfoFromPs } from "./platform/processes.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 
-export const STOP_MARK_LIMITS = { stop: 30 * 24 * 3600_000, move: 2 * 3600_000 };
+/** Таблица метки (panel-stop-mark.json), общая с супервизором Windows. */
+export const STOP_MARK_TABLE = Object.freeze(readJsonRequired(fileURLToPath(new URL("./panel-stop-mark.json", import.meta.url))));
+export const STOP_MARK_LIMITS = Object.freeze(Object.fromEntries(Object.entries(STOP_MARK_TABLE.limitsHours).map(([reason, hours]) => [reason, hours * 3600_000])));
+const MOVE = STOP_MARK_TABLE.moveReason;
 
 export function stopMarkDir(env = process.env, platform = process.platform) {
   return (xdgUserDirs(platform) && String(env.XDG_RUNTIME_DIR ?? "").trim()) || tmpdir();
 }
 
+const OTHER_CHARS = new RegExp(`[^${STOP_MARK_TABLE.userChars}]`, "g");
+
 function user() {
-  try { return String(userInfo().username).replace(/[^A-Za-z0-9_.-]/g, "_") || "user"; } catch { return "user"; }
+  try { return String(userInfo().username).replace(OTHER_CHARS, "_") || STOP_MARK_TABLE.userFallback; } catch { return STOP_MARK_TABLE.userFallback; }
 }
 
-export const stopMarkFile = (port, { dir = stopMarkDir() } = {}) => join(dir, `liver-panel-${user()}-${Number(port)}.stopped.json`);
+export const stopMarkFile = (port, { dir = stopMarkDir() } = {}) => join(dir, STOP_MARK_TABLE.fileName.replace("{user}", user()).replace("{port}", String(Number(port))));
 
 /** Насколько могут расходиться два взгляда на время запуска одного процесса. */
-export const START_TIME_SLACK_MS = 5000;
+export const START_TIME_SLACK_MS = STOP_MARK_TABLE.startSlackSeconds * 1000;
 const startCache = new Map();
 
 const START_CACHE_MS = 15_000;
@@ -138,13 +146,13 @@ export function startTimeInBackground(pid, { platform = process.platform, exec =
  * Поставить метку. reason: "stop" | "move"; у "move" — pid процесса переезда и время его
  * запуска (started).
  */
-export function writeStopMark(port, reason, { dir, pid = reason === "move" ? process.pid : null, now = Date.now(), started, startTimeOf = processStartTime } = {}) {
+export function writeStopMark(port, reason, { dir, pid = reason === MOVE ? process.pid : null, now = Date.now(), started, startTimeOf = processStartTime } = {}) {
   const file = stopMarkFile(port, { dir });
   mkdirSync(join(file, ".."), { recursive: true });
   const startedAt = started !== undefined ? started : (Number.isInteger(pid) ? startTimeOf(pid) : null);
   writeFileSync(file, JSON.stringify({
     reason, pid, ...(Number.isFinite(startedAt) ? { started: startedAt } : {}),
-    at: new Date(now).toISOString(), until: now + (STOP_MARK_LIMITS[reason] ?? STOP_MARK_LIMITS.move),
+    at: new Date(now).toISOString(), until: now + (STOP_MARK_LIMITS[reason] ?? STOP_MARK_LIMITS[MOVE]),
   }), { mode: 0o600 });
   return file;
 }
@@ -190,5 +198,5 @@ export function panelPort(env = process.env) {
 /** Идёт переезд данных (метка «move»): службу и сервер панели не поднимать. Метка или null. */
 export function moveHold(env = process.env, { dir, now, isAlive, startTimeOf } = {}) {
   const mark = activeStopMark(panelPort(env), { dir, now, isAlive, startTimeOf });
-  return mark?.reason === "move" ? mark : null;
+  return mark?.reason === MOVE ? mark : null;
 }

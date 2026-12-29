@@ -105,6 +105,14 @@ try {
         # холодном запуске на секунды: это тот же переезд, супервизор не встаёт посреди него.
         & node -e $nodeStarted $port 'move' $marks $PID ($startedMs + 30000) | Out-Null
         Assert-True 'записано на 30 с позже, чем видит система (холодный запуск) — держит' ($null -ne (Get-MoveHold $marks))
+        # Допуск сверки — из общей с Node таблицы console-core\panel-stop-mark.json, а не числом в коде.
+        & node -e $nodeStarted $port 'move' $marks $PID ($startedMs - 30000) | Out-Null
+        Assert-True 'запущен на 30 с позже записанного — не держит (допуск таблицы — 5 с)' ($null -eq (Get-MoveHold $marks))
+        $savedTable = Get-StopMarkTable
+        $script:stopMarkTable = ($savedTable | ConvertTo-Json | ConvertFrom-Json)
+        $script:stopMarkTable.startSlackSeconds = 60
+        try { Assert-True 'тот же случай с допуском 60 с в таблице — держит' ($null -ne (Get-MoveHold $marks)) }
+        finally { $script:stopMarkTable = $savedTable }
 
         # Временная папка — как у Node: TEMP раньше TMP (GetTempPath берёт TMP первым).
         $tempA = Join-Path $home2 'temp-a'; $tempB = Join-Path $home2 'temp-b'

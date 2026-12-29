@@ -1,0 +1,12 @@
+{
+  "_comment": "Метка «сервер панели остановлен нарочно» (reason stop) и переезда данных (reason move) — одна таблица для обеих сторон: её читают console-core/panel-stop-mark.mjs (пишет и читает метку) и супервизор Windows (Get-MoveHold в panel/agent-config.ps1 — не встаёт посреди переезда). fileName — имя файла метки во временной папке пользователя: {user} — имя пользователя, где каждый знак вне userChars заменён на _, пусто — userFallback; {port} — порт панели. Поля метки: reason, pid (процесс переезда), started (время его запуска, мс), at, until (мс). limitsHours — сколько действует метка каждого вида; startSlackSeconds — допуск сверки времени запуска процесса переезда (записанное позже видимого системой не больше чем на допуск — тот же процесс).",
+  "fileName": "liver-panel-{user}-{port}.stopped.json",
+  "userChars": "A-Za-z0-9_.-",
+  "userFallback": "user",
+  "moveReason": "move",
+  "limitsHours": {
+    "stop": 720,
+    "move": 2
+  },
+  "startSlackSeconds": 5
+}
