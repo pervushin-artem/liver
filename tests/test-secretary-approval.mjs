@@ -156,7 +156,8 @@ test("пересланное, ответ на чужой чат и сообще�
 });
 
 test("ответ по поручению — черновик, даже когда черновики выключены", () => {
-  const bridge = readFileSync(new URL("../secretary-bridge/bridge.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  // Класс Secretary — в двух файлах: собеседники (bridge.mjs) и оператор (bridge-operator.mjs).
+  const bridge = ["bridge.mjs", "bridge-operator.mjs"].map((name) => readFileSync(new URL(`../secretary-bridge/${name}`, import.meta.url), "utf8").replaceAll("\r\n", "\n")).join("\n");
   assert.match(bridge, /if \(this\.config\.draftMode \|\| chat\.operatorNote\) \{/);
   // Отправок ровно две: одобренный черновик и обычный ответ при выключенных черновиках.
   assert.deepEqual(bridge.match(/await this\.send\([^)]*\)/g).sort(), ["await this.send(chatId, offer.text)", "await this.send(chatId, result.text)"]);

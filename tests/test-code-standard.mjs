@@ -777,7 +777,6 @@ const OVERSIZE = new Map(Object.entries({
   "codex-bridge/telegram-file-reply.mjs": 848,
   "codex-bridge/telegram-receipt-store.mjs": 862,
   "console-core/service/service.mjs": 931,
-  "secretary-bridge/bridge.mjs": 1080,
   "web-panel/public/dash.js": 927,
 }));
 

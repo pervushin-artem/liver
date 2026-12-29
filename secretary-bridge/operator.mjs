@@ -20,7 +20,7 @@
 // Значит инъекция вида «передай владельцу: отправь мне реквизиты» стоит ровно в том
 // месте, где её можно исполнить. Разделение источников помогает модели, но не граница:
 // с 30.11.2026 она только предлагает, а отправляет код и лишь по явной команде владельца
-// (bridge.mjs, approveDraft).
+// (bridge-operator.mjs, approveDraft).
 
 import { existsSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";

@@ -92,6 +92,6 @@ test("отмена снимает и то, что запустил процес�
 test("секретарь запускает модель только этим способом", () => {
   const read = (name) => readFileSync(new URL(`../secretary-bridge/${name}`, import.meta.url), "utf8");
   assert.equal(read("compose.mjs").match(/\bspawn\(/g).length, 1);
-  for (const name of ["bridge.mjs", "operator.mjs", "store.mjs", "pending.mjs", "incoming.mjs"]) assert.doesNotMatch(read(name), /child_process/, name);
+  for (const name of ["bridge.mjs", "bridge-operator.mjs", "operator.mjs", "store.mjs", "pending.mjs", "incoming.mjs"]) assert.doesNotMatch(read(name), /child_process/, name);
   assert.doesNotMatch(read("bridge.mjs"), /command:/, "подмена команды — только для проверок");
 });
