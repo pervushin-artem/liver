@@ -205,7 +205,8 @@ foreach ($case in $cases) {
 
         # Решение сна — настоящими действиями супервизора; подменены только внешние: остановка
         # (записывается), подъём, фоновая работа по живому дереву процессов и Telegram.
-        if (@($expected.sleep).Count) {
+        $sleepItems = @($expected.sleep | Where-Object { $_ })
+        if ($sleepItems.Count) {
             $script:stopped = @()
             $actions = New-SupervisorSleepActions
             $actions.StopAgent = { param($row) $script:stopped += [string]$row.Key }
@@ -214,9 +215,15 @@ foreach ($case in $cases) {
             $actions.StartProbe = { param($token) $null }
             $actions.PollProbe = { param($handle) @{ Done = $true; Ok = $true; Count = 0; Error = '' } }
             [void](Update-SleepState (New-SleepState) $rows (Get-Date) (Get-SupervisorSleepConfig) $actions)
-            foreach ($item in @($expected.sleep)) {
+            foreach ($item in $sleepItems) {
                 $decision = $(if ($script:stopped -contains [string]$item.key) { 'sleep' } else { 'refuse' })
-                Assert-Equal ('{0}: решение сна' -f $item.key) $decision (Get-ExpectedValue $item 'decision')
+                $wantDecision = Get-ExpectedValue $item 'decision'
+                Assert-Equal ('{0}: решение сна' -f $item.key) $decision $wantDecision
+                if ($decision -ne $wantDecision) {
+                    # Разбор расхождения: из чего Update-SleepState сложил решение.
+                    $row = @($rows | Where-Object { $_.Key -eq [string]$item.key })[0]
+                    Write-Host ('         токен: {0}; таймеры: {1}; принятая работа: {2}; простой с: {3}; запущен: {4}; роутер: {5}' -f [bool](& $actions.GetToken ([string]$row.Dir)), ((& $actions.GetTimers $row) | ConvertTo-Json -Compress), (Test-AgentPendingWork $row), $row.LastActivity, $row.ProcessStartedAt, $row.ChatRouter)
+                }
             }
         }
     }
