@@ -1,5 +1,5 @@
 {
-  "_comment": "Permission question in Telegram (the permission insert in console-core/plugin-reply-patch.mjs and claude-router/permission-relay.mjs). The owner sees it; the reply the agent gets on a timeout is Russian in code, the agent guide relies on it.",
+  "_comment": "Permission question in Telegram (the permission insert in console-core/plugin-patch-permission.mjs and claude-router/permission-relay.mjs). The owner sees it; the reply the agent gets on a timeout is Russian in code, the agent guide relies on it.",
   "permission.title": "🔐 The agent asks for permission",
   "permission.no_answer_hint": "No answer in {minutes} min — the agent will carry on with other tasks.",
   "permission.timeout_note": "⏱ No answer in {minutes} min: the agent was told “no answer from the operator”; it carries on with other tasks and will ask again in the chat.",

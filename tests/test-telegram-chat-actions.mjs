@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 
 import { ANIMATION_EXTS, PHOTO_EXTS, VIDEO_EXTS, assertHtmlFile, editOwnMessage, fileKindOf, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { pluginPatchSource } from "./helpers/plugin-patch-source.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
 /** Bot API понарошку: fail(method, payload) → текст ошибки или null. */
@@ -83,7 +84,7 @@ test("роутер, мост Codex и вставка плагина берут �
     assert.doesNotMatch(src, /\\p\{L\}\\p\{N\}/, `${name}: своя очистка имени PDF`);
     assert.doesNotMatch(src, /"editMessageCaption"/, `${name}: своя правка подписи`);
   }
-  for (const [name, src] of [["роутер", router], ["мост Codex", bridge], ["вставка плагина", read("console-core/plugin-reply-patch.mjs")]]) {
+  for (const [name, src] of [["роутер", router], ["мост Codex", bridge], ["вставка плагина", pluginPatchSource]]) {
     assert.doesNotMatch(src, /const VIDEO_EXTS =/, `${name}: свой список роликов`);
   }
   // Свой список картинок — только у плагина: якорь на его исходный список, вставка пишет список

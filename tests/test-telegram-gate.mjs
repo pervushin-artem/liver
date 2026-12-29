@@ -329,5 +329,5 @@ test("ответ на фото: роутер и плагин подсказыв�
   const header = address({ message_id: 43, chat: { id: 1, type: "private" }, from: { id: 1 }, text: "переделай эту", reply_to_message: reply }, "me_bot").header;
   assert.match(JSON.stringify(header), /фото — посмотреть: chat_history с message_id 42/);
   const { readFileSync: read } = await import("node:fs");
-  assert.match(read(new URL("../console-core/plugin-reply-patch.mjs", import.meta.url), "utf8"), /r\.photo \? 'фото — посмотреть: chat_history с message_id ' \+ r\.message_id/);
+  assert.match(read(new URL("../console-core/plugin-patch-reply.mjs", import.meta.url), "utf8"), /r\.photo \? 'фото — посмотреть: chat_history с message_id ' \+ r\.message_id/);
 });

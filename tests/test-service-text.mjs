@@ -90,6 +90,6 @@ test("роутер чатов: свои ответы (/start, /help, /status, с
 });
 
 test("плагин Claude и сторож доступа: пометка в заголовке вопроса и в предупреждении владельцу", () => {
-  assert.match(read("console-core/plugin-reply-patch.mjs"), /k === "title" \? serviceText\(t\("permission\.title"\), t\)/);
+  assert.match(read("console-core/plugin-patch-permission.mjs"), /k === "title" \? serviceText\(t\("permission\.title"\), t\)/);
   assert.match(read("console-core/guard.mjs"), /text: serviceText\(message, panelTranslator\(env\)\)/);
 });

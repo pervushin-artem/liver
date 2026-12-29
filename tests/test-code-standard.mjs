@@ -327,7 +327,7 @@ const PLATFORM_DECISIONS = new Map(Object.entries({
   "console-core/model-server/index.mjs": 1,
   "console-core/panel-stop-mark.mjs": 2,
   "console-core/paths.mjs": 2,
-  "console-core/plugin-reply-patch.mjs": 3,
+  "console-core/plugin-patch-voice.mjs": 3,
   "console-core/private-dirs.mjs": 1,
   "console-core/runtime-parts.mjs": 6,
   "console-core/supervisor.mjs": 1,
@@ -527,7 +527,8 @@ test("каждый запуск powershell.exe из Node — с windowsPowerShel
 // тест. Тесты не в счёте: они подменяют адрес.
 const TELEGRAM_API_HOME = "console-core/telegram-api.mjs";
 const TELEGRAM_API_COPIES = [
-  { file: "console-core/plugin-reply-patch.mjs", why: "текст вставки в чужой Telegram-плагин (Bun, grammy): скачивание вложения — с того же адреса, куда ходит grammy плагина; наши модули он для сети не грузит" },
+  { file: "console-core/plugin-patch-tools.mjs", why: "текст вставки в чужой Telegram-плагин (Bun, grammy): скачивание вложения для chat_history — с того же адреса, куда ходит grammy плагина; наши модули он для сети не грузит" },
+  { file: "console-core/plugin-patch-voice.mjs", why: "текст вставки в чужой Telegram-плагин (Bun, grammy): скачивание голосового и ролика — с того же адреса, куда ходит grammy плагина; наши модули он для сети не грузит" },
   { file: "panel/agent-sleep.ps1", why: "проба очереди спящего агента в супервизоре PowerShell: модуль Node ему не импортировать (P1: супервизор — на Node)" },
 ];
 export const mentionsTelegramApi = (file, text) => /api\.telegram\.org/.test(isPs(file) ? powershellCode(text) : codeOnly(text, { strings: false }));
@@ -545,7 +546,8 @@ test("адрес Bot API — только в известных местах; н
 // запрос мимо общего клиента (сроки, повтор, токен вне текста ошибки, подмена только в тестах)
 // с адресом из переменной, который скан api.telegram.org не видит. Список — равенством.
 const BOT_URL_COPIES = [
-  { file: "console-core/plugin-reply-patch.mjs", why: "текст вставки в чужой Telegram-плагин: скачивание вложения своим fetch (см. TELEGRAM_API_COPIES)" },
+  { file: "console-core/plugin-patch-tools.mjs", why: "текст вставки в чужой Telegram-плагин: скачивание вложения своим fetch (см. TELEGRAM_API_COPIES)" },
+  { file: "console-core/plugin-patch-voice.mjs", why: "текст вставки в чужой Telegram-плагин: скачивание вложения своим fetch (см. TELEGRAM_API_COPIES)" },
   { file: "panel/agent-sleep.ps1", why: "проба очереди спящего агента в супервизоре PowerShell (см. TELEGRAM_API_COPIES)" },
 ];
 const BOT_URL_JS = /\/bot\\?\$\{|\/bot["'`]\s*\+|\/bot["'`]\s*\.concat\(/;
@@ -771,7 +773,6 @@ const OVERSIZE = new Map(Object.entries({
   "console-core/guard.mjs": 1240,
   "console-core/hardware.mjs": 945,
   "console-core/model-install.mjs": 1027,
-  "console-core/plugin-reply-patch.mjs": 1514,
   "console-core/service/service.mjs": 980,
   "panel/agent-config.ps1": 992,
   "panel/launch-all.ps1": 3198,
