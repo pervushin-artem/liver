@@ -13,6 +13,7 @@ import test from "node:test";
 
 import { availableLanguages, createTranslator, loadMessages, placeholders } from "../console-core/i18n.mjs";
 import { pageScripts } from "./helpers/page-scripts.mjs";
+import { SERVER_FILES } from "./helpers/server-source.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
@@ -21,7 +22,8 @@ const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/^﻿/, "");
 export const UI_FILES = [
   // Скрипты страницы — из web-panel/public/index.html: новый файл страницы проверяется сам.
   ...pageScripts().map((name) => `web-panel/public/${name}`),
-  "web-panel/server.mjs",
+  // Сервер панели — корень и его модули server-*.mjs.
+  ...SERVER_FILES.map((name) => `web-panel/${name}`),
   "web-panel/restart.mjs",
   "web-panel/open.mjs",
   "desktop/main.mjs",

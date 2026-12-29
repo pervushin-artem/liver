@@ -23,6 +23,7 @@ import { base32Decode, totp } from "../console-core/totp.mjs";
 import { currentVersion, formatVersion } from "../console-core/update.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { appScripts, pageScriptTags } from "./helpers/page-scripts.mjs";
+import { serverFile, serverSource } from "./helpers/server-source.mjs";
 
 const TOKEN = "987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const SECRET = "test-secret-value-1234567890";
@@ -132,7 +133,7 @@ test("без входа — страница HTML на языке панели: 
       }
     }
     // В словаре нет разметки, но страница экранирует всё равно: «<» в тексте не становится тегом.
-    const server = readFileSync(join(import.meta.dirname, "..", "web-panel", "server.mjs"), "utf8");
+    const server = serverFile("server-static.mjs");
     assert.match(server, /escapeHtml\(tr\(reasonKey\)\)/);
     // JSON без сессии — без команд консоли (они на странице входа, под «Для разработчика»).
     const api = await call(port, "GET", "/api/state");
@@ -374,11 +375,11 @@ test("изменения: без CSRF-токена и с чужим Origin — �
   });
 });
 
-// Маршруты API — из таблицы routes сервера (web-panel/server.mjs) и поток консоли: каждый,
+// Маршруты API — из таблиц routes модулей сервера (web-panel/server-*.mjs) и поток консоли: каждый,
 // а не один для примера. Пример пути строится из регулярного выражения маршрута.
 const ROUTE_SAMPLES = ["home-bot", "42", "-42", "t-0123abcd", "en", "claude"];
 function apiRoutes() {
-  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "web-panel", "server.mjs"), "utf8");
+  const src = serverSource;
   const routes = [...src.matchAll(/^\s*\["(GET|POST|PUT|PATCH|DELETE)", \/(\^\\\/api\\\/[^\n]*?\$)\/,/gm)].map((m) => {
     const re = new RegExp(m[2]);
     // Необязательные части (?:…)? опускаются, каждая группа (…) — подходящим примером.
@@ -708,7 +709,7 @@ test("2FA: при создании агента подписан посчита�
     assert.deepEqual(status.approved.allowFrom, ["42"]);
   }, { enrolled: true });
   // Гонку внутри запроса снаружи не поймать, поэтому путь сервера проверяется по коду.
-  const server = readFileSync(new URL("../web-panel/server.mjs", import.meta.url), "utf8");
+  const server = serverSource;
   assert.doesNotMatch(server, /writeApproval\(|readProjection\(/, "сервер сам ничего не подписывает и не перечитывает");
 });
 

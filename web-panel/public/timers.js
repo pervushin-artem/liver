@@ -9,7 +9,7 @@
 // пояс, кто и когда завёл, задание целиком, последний итог дословно — не выброшено, а лежит
 // в строке «Подробнее» с кнопкой «Копировать» (правило владельца).
 //
-// Состояние таймера (state) считает сервер (web-panel/server.mjs, timerViews); метка, действия,
+// Состояние таймера (state) считает сервер (web-panel/server-timers.mjs, timerViews); метка, действия,
 // порядок, время словами и поля окна — чистые вычисления dash.js (AgentDash), их проверяет
 // tests/test-web-dash.mjs. Опирается на код страницы (app-*.js): h, t, api, icon, toast, state, refresh, withCode,
 // navigate, restartPanel, openRowMenu, field, uiLocale, actionLabel, runAction, fleet, pad2, copyButton.

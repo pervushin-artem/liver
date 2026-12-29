@@ -249,7 +249,7 @@
       ? [t("codex.sandbox"), sandboxLabels()[agent.sandbox || "workspace-write"] ?? agent.sandbox]
       : [t("card.fact.mode"), agent.chatRouting?.mode === "per-chat" ? t("chat.mode_per_chat") : t("chat.mode_shared")];
     // Честная карточка агента на модели этой машины: что с сервером моделей и когда ход
-    // последний раз остановил предел (мост пишет в state.json, server.mjs codexBridgeState).
+    // последний раз остановил предел (мост пишет в state.json, server-state.mjs codexBridgeState).
     const server = local(agent) ? state.localModels?.server ?? null : null;
     const code = local(agent) ? localServerCode(server, state.localModels?.enabled) : "";
     const lastLimit = local(agent) ? agent.bridge?.local?.lastLimit ?? null : null;
@@ -277,7 +277,7 @@
       techDetails([[t("card.fact.id"), agent.id], [t("card.fact.workdir"), project?.workDir ?? ""], [t("card.fact.model_id"), agent.model ?? ""]], undefined, `card:${agent.id}`));
   }
   // «Проверка модели» у агента на модели этой машины или DeepSeek: один неизменный вопрос его
-  // модели, ответ и время — здесь; в Telegram ничего не уходит (server.mjs, …/probe).
+  // модели, ответ и время — здесь; в Telegram ничего не уходит (server-agents.mjs, …/probe).
   function probeBlock(row) {
     if (!local(row.registry)) return null;
     const p = probe?.agent === row.id ? probe : null;

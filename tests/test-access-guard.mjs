@@ -1054,7 +1054,7 @@ test("grant, approve и snapshot не меняют файлы до кода; о�
   const cli = readFileSync(join(ROOT, "console-core", "guard-cli.mjs"), "utf8");
   assert.doesNotMatch(cli, /updateAccess|writeAccess|writeApproval|approveAccessVerified/);
   for (const call of ["changeManyWithCode(", "expect: target?.hash", "expect: preview"]) assert.ok(cli.includes(call), call);
-  const panel = readFileSync(join(ROOT, "web-panel", "server.mjs"), "utf8");
+  const panel = readFileSync(join(ROOT, "web-panel", "server-agents.mjs"), "utf8");
   assert.match(panel, /changeAccessApproved\(guardKind\(engine\), id, \(access\) =>/);
   // Правило упоминается один раз — чтобы его удалили.
   const docs = readdirSync(join(ROOT, "docs")).filter((name) => name.endsWith(".md")).map((name) => readFileSync(join(ROOT, "docs", name), "utf8")).join("\n");

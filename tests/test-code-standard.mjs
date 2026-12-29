@@ -116,8 +116,8 @@ const LAYER_EXCEPTIONS = [
   { from: "install/move-to-liver.mjs", to: "web-panel/settings.mjs", why: "настройки панели лежат у веб-сервера; их место — ядро" },
   { from: "web-panel/open.mjs", to: "install/install-desktop.mjs", why: "поиск программы Liver лежит в установщике; его место — ядро" },
   { from: "web-panel/open.mjs", to: "install/move-to-projects.mjs", why: "раскладка по проектам лежит в установщике; её место — ядро" },
-  { from: "web-panel/server.mjs", to: "install/install-desktop.mjs", why: "поиск программы Liver лежит в установщике; его место — ядро" },
-  { from: "web-panel/server.mjs", to: "install/move-to-projects.mjs", why: "раскладка по проектам лежит в установщике; её место — ядро" },
+  { from: "web-panel/server-disk.mjs", to: "install/move-to-projects.mjs", why: "раскладка по проектам лежит в установщике; её место — ядро" },
+  { from: "web-panel/server-lifecycle.mjs", to: "install/install-desktop.mjs", why: "поиск программы Liver лежит в установщике; его место — ядро" },
 ];
 
 test("слои: каждый файл кода — в одном слое, ядро и службы различаются по пути", () => {
@@ -356,7 +356,9 @@ const PLATFORM_DECISIONS = new Map(Object.entries({
   "web-panel/public/app-wizard.js": 1,
   "web-panel/public/dash.js": 2,
   "web-panel/restart-launch.mjs": 1,
-  "web-panel/server.mjs": 6,
+  "web-panel/server-lifecycle.mjs": 2,
+  "web-panel/server-static.mjs": 2,
+  "web-panel/server-terminals.mjs": 2,
 }));
 const OS_NAME = String.raw`["'](?:win32|darwin|linux)["']`;
 const PLATFORM_DECISION_RE = new RegExp(String.raw`(?:===?|!==?)\s*${OS_NAME}|${OS_NAME}\s*(?:===?|!==?)|\bcase\s+${OS_NAME}\s*:|\[\s*${OS_NAME}(?:\s*,\s*${OS_NAME})*\s*\]\s*\.includes\(|\bplatform\s*\.\s*startsWith\(`, "g");
@@ -688,7 +690,7 @@ const SILENT_CATCHES = new Map(Object.entries({
   "web-panel/public/app-wizard.js": 1,
   "web-panel/public/app.js": 3,
   "web-panel/public/terminals.js": 1,
-  "web-panel/server.mjs": 1,
+  "web-panel/server-accounts.mjs": 1,
 }));
 const JS_EMPTY_CATCH = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}|\.catch\(\s*(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(?:\{\s*\}|undefined|null|void 0)\s*\)/g;
 const PS_EMPTY_CATCH = /\bcatch\s*(?:\[[^\]\n]*\]\s*,?\s*)*\{\s*\}/gi;
@@ -775,7 +777,6 @@ const OVERSIZE = new Map(Object.entries({
   "panel/launch-all.ps1": 3198,
   "secretary-bridge/bridge.mjs": 1080,
   "web-panel/public/dash.js": 928,
-  "web-panel/server.mjs": 1994,
 }));
 
 /** Число строк, как у wc -l и редактора: последний перевод строки новой строки не начинает. */

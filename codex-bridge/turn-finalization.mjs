@@ -84,7 +84,7 @@ export function createTurnFinalization(bridge) {
     if (context.suppressDelivery) return;
     // Ход остановлен пределом (local): вместо обрывка ответа — что случилось.
     if (context.limitStopped) {
-      // Последняя остановка пределом — для карточки агента в панели (web-panel/server.mjs codexBridgeState).
+      // Последняя остановка пределом — для карточки агента в панели (web-panel/server-state.mjs codexBridgeState).
       state.localModels = { ...state.localModels, lastLimit: { kind: context.limitStopped, at: new Date().toISOString() } };
       await saveState().catch(stateNotSaved);
       await sendText(context.chatId, say(`codex.local.limit.${context.limitStopped}`, engineCaps.turnLimits), context.replyTo);

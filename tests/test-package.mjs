@@ -172,7 +172,7 @@ test("установка = установлено всё: установщик W
   const server = read("web-panel/server.mjs");
   assert.match(server, /panel\.startVoiceAuto\(\);\n\s*panel\.startClaudePrepare\(\);\n\s*panel\.startFfmpegEnsure\(\);/, "запуск панели доставляет недостающее");
   assert.match(server, /if \(!process\.env\.NODE_TEST_CONTEXT && process\.env\.AGENT_CONSOLE_TEST !== "1"\) \{\n\s*panel\.startVoiceAuto/, "под проверками — не качает и не ставит");
-  assert.match(server, /if \(claudePrep\) throw new HttpError\(409, tr\("claude\.setup\.preparing"\)\)/, "«Подключить» ждёт фоновую установку");
+  assert.match(read("web-panel/server-accounts.mjs"), /if \(claudePrep\) throw new HttpError\(409, tr\("claude\.setup\.preparing"\)\)/, "«Подключить» ждёт фоновую установку");
   assert.match(read("tools/build-package.mjs"), /prepareSeed\(\{ into: join\(RUNTIME, "voice-seed"\) \}\)/);
 });
 

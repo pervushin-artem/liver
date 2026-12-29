@@ -39,7 +39,7 @@ test("лицензии: распознавание голоса — whisper.cpp 
 
 test("лицензии: кнопка в Настройках, маршрут сервера и подписи ru/en", () => {
   const app = ["app-settings.js", "app-lifecycle.js"].map((name) => readFileSync(new URL(`../web-panel/public/${name}`, import.meta.url), "utf8")).join("\n");
-  const server = readFileSync(new URL("../web-panel/server.mjs", import.meta.url), "utf8");
+  const server = readFileSync(new URL("../web-panel/server-agent-views.mjs", import.meta.url), "utf8");
   assert.match(app, /"data-act": "notices", onclick: \(\) => openNotices\(\)/);
   assert.match(app, /api\("GET", "\/api\/notices"\)/);
   assert.ok(server.includes("[\"GET\", /^\\/api\\/notices$/, () => ({ notices: readNotices() })]"), "маршрут — шаблоном, как остальные");

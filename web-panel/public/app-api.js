@@ -13,7 +13,7 @@ if (handoff) {
 }
 let csrf = sessionStorage.getItem(CSRF_KEY) || "";
 let state = null;
-// Название с версией для заголовка окна: сервер вписал его в <title> страницы (server.mjs).
+// Название с версией для заголовка окна: сервер вписал его в <title> страницы (server-static.mjs).
 let appName = document.title || "Liver";
 
 // Страница открыта в программе Liver (desktop/main.mjs), а не в браузере. Переходы на

@@ -82,7 +82,7 @@
   dock.append(handle, bar, feedBox, body, foot);
 
   // --- xterm ----------------------------------------------------------------------
-  // Стили xterm ставит своими элементами <style>: им нужен nonce страницы (CSP, server.mjs).
+  // Стили xterm ставит своими элементами <style>: им нужен nonce страницы (CSP, server-static.mjs).
   const nonce = document.querySelector('meta[name="style-nonce"]')?.content || "";
   const createElement = Document.prototype.createElement;
   function withNonce(fn) {
