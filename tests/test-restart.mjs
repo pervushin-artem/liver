@@ -54,6 +54,27 @@ test("обычный запуск не удался (spawn 'error') — втор
   });
 });
 
+test("второй способ: pid помощника берётся из вывода, даже если выход программы пришёл раньше вывода", async () => {
+  await withHome(async ({ env }) => {
+    const victims = [];
+    const spawnImpl = (program, args, options) => {
+      const fake = new EventEmitter();
+      fake.unref = () => {};
+      fake.kill = () => {};
+      if (options.detached) {
+        setImmediate(() => fake.emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" })));
+        return fake;
+      }
+      // Как у настоящего процесса: exit — до того, как поток вывода отдал данные и закрылся.
+      fake.stdout = new EventEmitter();
+      setImmediate(() => { fake.emit("exit", 0); fake.stdout.emit("data", "424242\n"); fake.stdout.emit("end"); fake.emit("close", 0); });
+      return fake;
+    };
+    await assert.rejects(launchRestartHelper({ env, serverPid: 1, script: FIXTURE, spawnImpl, readyTimeoutMs: 200, kill: (pid) => victims.push(pid) }));
+    assert.deepEqual(victims, [424242], "незапустившийся помощник второго способа завершён по своему pid");
+  });
+});
+
 test("помощник не подтвердил ни одним способом — ошибка с причинами, сервер не выходит", async () => {
   await withHome(async ({ env }) => {
     const silent = { ...env, RESTART_FIXTURE_SILENT: "1" };
