@@ -32,9 +32,10 @@ export function pauseRowOf(row, commandsOf) {
  * stopAll(keys?) — остановить живых, как «Остановить всех» ({stopped, failed}); keys — только
  * этих; start(agent) — запустить, как кнопка; release(agent) — снять остановку, поставленную
  * паузой (секретарю — отметку «остановлен оператором»), когда подъём не удался; agentOf(key) —
- * агент флота; programRunning(name) — открыта ли программа.
+ * агент флота; programRunning(name) — открыта ли программа. Строки агентов служба отдаёт в tick
+ * каждым проходом: что делал каждый до паузы, запоминается по строкам последнего прохода.
  */
-export function createServicePause({ env, now = Date.now, log, notify, stopAll, start, release = () => {}, agentOf, rows: latestRows,
+export function createServicePause({ env, now = Date.now, log, notify, stopAll, start, release = () => {}, agentOf,
   stopModels = () => stopModelServer(env), commandsOf = backgroundCommands, programRunning = (name) => isProgramRunning((processName) => programMatches(processName, name)) }) {
   const t = () => panelTranslator(env);
   const onCorrupt = ({ aside }) => log(`файл паузы испорчен, отложен: ${aside}`);
@@ -43,6 +44,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
   let nextAuto = 0;
   let ticking = false; // подъём порции ждёт запусков — следующий тик не наслаивается
   let enforced = false; // первая проверка после запуска службы: пауза уже стояла
+  let lastRows = []; // строки последнего прохода присмотра (tick)
 
   /** Состояние паузы: файл перечитывается, только когда изменился. */
   function current() {
@@ -58,7 +60,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
 
   async function on(choice) {
     if (paused()) throw new TextError("pause.error.already");
-    const rows = latestRows().filter((row) => !row.agent.problem);
+    const rows = lastRows.filter((row) => !row.agent.problem);
     const state = pauseOn(env, rows.map((row) => pauseRowOf(row, commandsOf)), choice, { now: new Date(now()), onCorrupt });
     wrote();
     log(`пауза агентов: останавливаю ${rows.filter((r) => r.pid).length}`);
@@ -89,6 +91,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
 
   /** Тик: свой конец паузы (срок, закрытая программа) и порции подъёма после снятия. */
   async function tick(rows) {
+    lastRows = rows;
     if (ticking || now() < nextTick) return;
     ticking = true;
     try { await step(rows); } finally { ticking = false; }

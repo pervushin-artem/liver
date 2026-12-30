@@ -29,8 +29,8 @@ import { basename, join } from "node:path";
 import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
 import { createStateRecorder, lastStateEntry } from "../agent-history.mjs";
 import { nextSince } from "../state-since.mjs";
-import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, runtimeDir, statusPath, validateCommand } from "../agent-status.mjs";
-import { readJsonOptional, stripBom, writeFileAtomic } from "../fsutil.mjs";
+import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, statusPath, validateCommand } from "../agent-status.mjs";
+import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError, messageOf, panelTranslator, translator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
 import { createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
@@ -55,42 +55,27 @@ import { createTimerInput } from "./timer-input.mjs";
 import { agentMarker, reapMarked } from "../agent-reap.mjs";
 import { hasProcessMarkers } from "../platform/agent-processes.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
-import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt } from "./restart-policy.mjs";
-import { OUTDATED_IDLE_MINUTES, codeChangedAt, isOutdated } from "../agent-code.mjs";
+import { newRestartState } from "./restart-policy.mjs";
+import { planRestarts, planSleep, planStartup, rowState } from "./supervise-plan.mjs";
+import { NOTICE_MS, createNoticeLine } from "./notice.mjs";
+import { createAgentProcesses } from "./agent-process.mjs";
+import { codeChangedAt } from "../agent-code.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
 // Настоящие процессы и таймеры живут в real.mjs; проверки берут их отсюда, как прежде.
 export { agentEnv, realProcesses, realTimers } from "./real.mjs";
+export { START_BURST, STARTUP_LIMIT } from "./supervise-plan.mjs";
+export { NOTICE_MS } from "./notice.mjs";
+export { isAgentProcess } from "./agent-process.mjs";
 
 const TICK_MS = 1000;
 const PUBLISH_MS = 5000;
 const STOP_MS = 30_000;
 // Ответ лаунчера общего режима «сон отложен: агент занят» (launch-claude-shared.mjs).
 const DEFERRED_FILE = "stop.deferred";
-// Подъёмов за один проход присмотра (проход — раз в секунду). После загрузки машины
-// хотят подняться все агенты сразу: двадцать claude и мостов в одну секунду забивают
-// память и сеть (супервизор Windows тоже поднимает их порциями).
-// Сколько агентов поднимать после запуска службы, если сон выключен (как у Windows).
-export const STARTUP_LIMIT = 12;
-const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
-// Сколько держится строка уведомлений.
-export const NOTICE_MS = 30 * 60_000;
-export const START_BURST = 3;
 const COMMAND_MAX_AGE_MS = 120_000;
 const RESULT_KEEP_MS = 600_000;
 const CHAT_ACTIONS = { "chat-stop": "stop", "chat-restart": "restart", "chat-reset-context": "reset-context", "chat-resume-loop": "resume-loop" };
-
-/**
- * Тот ли это процесс. Решает отметка старта; команда — вторая проверка. Полный путь не
- * сверяется: не-ASCII знаки ps при LC_ALL=C может исказить, а имена лаунчеров латинские.
- * У Claude лаунчера два (по чатам и общий): режим переключили на ходу — работающий
- * лаунчер прежнего режима всё равно свой, иначе служба его не видела бы и не остановила.
- */
-export function isAgentProcess(info, agent, stamp) {
-  if (!info || !stamp || info.stamp !== stamp) return false;
-  if (!(agent.scripts ?? [agent.script]).some((script) => info.commandLine.includes(basename(script)))) return false;
-  return /[^\x21-\x7e]/.test(agent.arg) || info.commandLine.endsWith(` ${agent.arg}`);
-}
 
 export function createService({
   env = process.env, processes = realProcesses, fleet = () => listFleet({ env }), now = Date.now, log = console.error,
@@ -114,7 +99,6 @@ export function createService({
     return codeCheck.value;
   };
   const wantedFile = join(consoleHome(env), "service.json");
-  const processDir = join(runtimeDir(env), "processes");
   const restarts = new Map(); // key -> состояние перезапусков
   const busy = new Map(); // key -> очередь команд этого агента
   const since = new Map(); // key -> {state, at, approx}; at — мс или null; первый взгляд — console-core/state-since.mjs
@@ -126,69 +110,8 @@ export function createService({
   // --- что решил владелец -------------------------------------------------------------
   const { readDecisions, writeDecisions, wantedKeys, isWanted, setWanted, setSleeping } = createDecisions({ wantedFile, now, watch });
 
-  // --- процессы -----------------------------------------------------------------------
-  const processFile = (agent) => join(processDir, `${createHash("sha256").update(agent.key).digest("hex").slice(0, 24)}.json`);
-  /** Номер живого процесса агента или 0. Жив, но не опознан — исключение. */
-  function pidOf(agent) {
-    let saved = null;
-    try { saved = readJsonOptional(processFile(agent)); } catch { /* испорчена — процесс неизвестен, сигналов не шлём */ }
-    if (Number.isSafeInteger(saved?.pid) && saved.pid > 1) {
-      const info = processes.identity(saved.pid);
-      // Порядок важен: процесс мог завершиться между опознанием и этой проверкой.
-      if (!info && processes.exists(saved.pid)) throw new TextError("registry.service.process_unknown", { pid: saved.pid });
-      if (isAgentProcess(info, agent, saved.stamp)) return saved.pid;
-    }
-    return adopt(agent);
-  }
-  /**
-   * Копия, запущенная мимо службы (вручную из терминала): номер — из файлов самого агента,
-   * а свой ли это лаунчер — по командной строке. Свой — служба берёт его под присмотр, как
-   * поднятый ею: виден, останавливается, не считается упавшим. Чужой или мёртвый — 0.
-   */
-  function adopt(agent) {
-    const pid = claimed(agent);
-    if (!pid || !processes.exists(pid)) return 0;
-    const info = processes.identity(pid);
-    // Отметку старта сверить не с чем (процесс не наш) — значит, нужна точная командная
-    // строка: агент, его скрипт и его аргумент. Без неё номер из устаревшего файла мог бы
-    // указать на лаунчер ДРУГОГО агента, и «остановить» снимало бы чужого.
-    if (!isAgentProcess(info, agent, info?.stamp) || !info.commandLine.endsWith(` ${agent.arg}`)) return 0;
-    writeFileAtomic(processFile(agent), JSON.stringify({ key: agent.key, pid, stamp: info.stamp }));
-    log(`${agent.key}: найден запущенный мимо службы, pid ${pid} — беру под присмотр`);
-    return pid;
-  }
-  async function startProcess(agent) {
-    const pid = await processes.start(agent, env);
-    const info = processes.identity(pid);
-    if (!info) {
-      if (!processes.exists(pid)) { log(`${agent.key}: завершился сразу после запуска`); return; }
-      // Без отметки старта им нельзя управлять — неуправляемых не оставляем.
-      processes.signal(-pid, "SIGKILL");
-      throw new TextError("registry.service.process_unknown_killed", { pid });
-    }
-    writeFileAtomic(processFile(agent), JSON.stringify({ key: agent.key, pid, stamp: info.stamp }));
-    log(`${agent.key}: запущен, pid ${pid}`);
-  }
-  async function stopProcess(agent) {
-    let pid = pidOf(agent);
-    if (!pid) return;
-    processes.signal(pid, "SIGTERM");
-    for (const deadline = now() + stopMs; now() < deadline;) {
-      await pause(200);
-      if (!(pid = pidOf(agent))) break;
-    }
-    if (pid) {
-      log(`${agent.key}: не остановился за ${stopMs / 1000} с — снимаю принудительно`);
-      // Группой — вместе с детьми; запущенный вручную может не быть главой группы — тогда сам.
-      try { processes.signal(-pid, "SIGKILL"); } catch { processes.signal(pid, "SIGKILL"); }
-      for (let i = 0; i < 25 && pidOf(agent); i++) await pause(200);
-      if (pidOf(agent)) throw new TextError("registry.service.process_not_stopped", { pid });
-    }
-    rmSync(processFile(agent), { force: true });
-    log(`${agent.key}: остановлен`);
-    // Ушедшие из группы потомки (setsid, двойной fork) — по метке LIVER_AGENT_ID.
-    try { await reap(agent); } catch (error) { log(`${agent.key}: уборка процессов: ${error.message}`); }
-  }
+  // --- процессы (agent-process.mjs) -------------------------------------------------------
+  const { pidOf, startProcess, stopProcess } = createAgentProcesses({ env, processes, claimed, log, now, stopMs, pause, reap });
 
   /** Команды и подъёмы одного агента идут строго по очереди, разных — не ждут друг друга. */
   function exclusive(agent, work) {
@@ -199,11 +122,9 @@ export function createService({
     return next;
   }
 
-  // --- строка уведомлений -------------------------------------------------------------------
-  // Последнее заметное событие (сон, пробуждение, таймер, будильник) — строкой над таблицей,
-  // как у супервизора Windows. Тексты — те же ключи ps.notice.*; через NOTICE_MS строка гаснет.
-  let notice = null;
-  const notify = (key, params) => { notice = { key, params, at: now() }; };
+  // --- строка уведомлений (notice.mjs) ----------------------------------------------------
+  const noticeLine = createNoticeLine({ now });
+  const { notify } = noticeLine;
   // Повторяющаяся неполадка — в журнал один раз (как Write-SupervisorProblem у Windows).
   // Журнал — по-русски, как все журналы; ключ словаря — тот же, что у супервизора Windows.
   const logText = translator("ru");
@@ -339,8 +260,7 @@ export function createService({
   }
 
   // Пауза агентов (service/pause.mjs): останавливает как «Остановить всех», поднимает как «Запустить».
-  let latestRows = [];
-  const servicePause = createServicePause({ env, now, log, notify, rows: () => latestRows, stopAll: (keys) => stopAll(fleet().filter((a) => !a.problem && (!keys || keys.has(a.key)))),
+  const servicePause = createServicePause({ env, now, log, notify, stopAll: (keys) => stopAll(fleet().filter((a) => !a.problem && (!keys || keys.has(a.key)))),
     start: (agent) => exclusive(agent, () => start(agent)), release: (agent) => { if (agent.kind === "secretary") setWanted(agent, true); }, agentOf: (key) => fleet().find((a) => a.key === key && !a.problem), ...pauseDeps });
 
   async function execute(command) {
@@ -436,31 +356,16 @@ export function createService({
   }
 
   // --- присмотр и снимок -------------------------------------------------------------------
-  /** Один проход: поднять упавших и собрать строки снимка. Сбой одного агента других не касается. */
-  /**
-   * Первый проход службы (обычно — загрузка машины), как у супервизора Windows: со сном не
-   * поднимается никто, кроме секретарей, — лежащие агенты отмечаются спящими и встанут по
-   * сообщению или к сроку таймера. Сотня агентов, поднятых разом, съела бы всю память раньше,
-   * чем сработает засыпание. Без сна — не больше STARTUP_LIMIT, остальных поднимет человек.
-   * Работающих (служба перезапустилась, агенты живы) это не касается.
-   */
+  // Решения — supervise-plan.mjs; здесь факты для них и исполнение.
   let booted = false;
+  /** Первый проход службы: лежащих — спать или не больше предела (planStartup). */
   function bootstrap(agents) {
     booted = true;
-    const decisions = readDecisions();
-    const down = agents.filter((a) => a.kind !== "secretary" && a.enabled && !a.unsupported && decisions.wanted.has(a.key) && !decisions.sleeping.has(a.key) && !pidOf(a));
-    if (!down.length) return;
-    if (decisions.sleepEnabled) {
-      for (const agent of down) decisions.sleeping.add(agent.key);
-      notify("ps.startup.sleep_on", { count: down.length });
-      log(`после запуска службы оставлены спящими: ${down.map((a) => a.key).join(", ")}`);
-    } else if (down.length > STARTUP_LIMIT) {
-      const rest = down.slice(STARTUP_LIMIT);
-      for (const agent of rest) decisions.wanted.delete(agent.key);
-      notify("registry.service.boot_limit", { raised: STARTUP_LIMIT, total: down.length });
-      log(`сон выключен: после запуска службы не подняты (предел ${STARTUP_LIMIT}): ${rest.map((a) => a.key).join(", ")}`);
-    } else return;
-    writeDecisions(decisions);
+    const plan = planStartup(agents, readDecisions(), { running: (agent) => pidOf(agent) > 0 });
+    if (!plan) return;
+    notify(plan.notice.key, plan.notice.params);
+    log(plan.log);
+    writeDecisions(plan.decisions);
   }
 
   /**
@@ -476,114 +381,104 @@ export function createService({
     }
     if (problems.has("registry")) {
       problems.clear("registry");
-      if (notice?.key === "ps.notice.registry_unreadable") notice = null;
+      noticeLine.clear("ps.notice.registry_unreadable");
     }
     return false;
   }
 
+  /**
+   * Живой агент: чем занят. Лаунчер общего режима отложил сон (агент был занят) — отметка
+   * «спит» снимается, иначе работающий числился бы спящим и больше не засыпал (decisions —
+   * снимок этого прохода, правится вместе с диском).
+   */
+  function observeAlive(agent, row, decisions, said) {
+    if (decisions.sleeping.has(agent.key) && sleepDeferred(agent)) {
+      setSleeping(agent, false);
+      decisions.sleeping.delete(agent.key);
+      watch.forget(agent.key);
+      log(`${agent.key}: сон отложен лаунчером — агент занят`);
+    }
+    const { wake: woken, consolePid, ...seen } = activity(agent, row.pid);
+    row.consolePid = consolePid ?? null;
+    row.wake = woken ?? null;
+    Object.assign(row, seen, rowState({ alive: true, activity: seen }));
+    // Будильник общего режима работает в лаунчере; служба только сообщает о попытке.
+    if (woken?.at && wakesSeen.get(agent.key) !== woken.at) {
+      if (wakesSeen.has(agent.key) || now() - Date.parse(woken.at) < NOTICE_MS) said.push({ key: "ps.notice.wake.sent", params: { bot: agent.name, attempt: woken.attempt, max: woken.max } });
+      wakesSeen.set(agent.key, woken.at);
+    }
+    row.startedAt = processStart(row);
+  }
+
+  /**
+   * Лежащий агент: ступень лестницы (rowState). Факты — геттерами: диск, доступ и проба Telegram
+   * спрашиваются, только когда ступень до них дошла. Спящего пора будить — сон снимается здесь,
+   * а поднимут его правила перезапуска (planRestarts), с теми же проверками.
+   */
+  function observeDown(agent, row, decisions, paused, said) {
+    const facts = {
+      alive: false, kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
+      get accessBlocked() { return blocked(agent); },
+      get isolationBlocked() { return unisolated(agent) || selfCheckFailed(agent); },
+      get tokenReady() { return tokenReady(agent); },
+      get wanted() { return isWanted(agent, decisions.wanted); },
+      busy: busy.has(agent.key), paused, sleeping: decisions.sleeping.has(agent.key), sleepEnabled: decisions.sleepEnabled,
+      get pendingWork() { return pending(agent); },
+      get probe() { return watch.check(agent.key, () => token(agent)); },
+      quitting,
+    };
+    const { state, wake: reason } = rowState(facts);
+    if (reason) {
+      wake(agent, reason === "work" ? "есть принятая работа" : "новое сообщение");
+      if (reason === "message") said.push({ key: "ps.notice.sleep.waking", params: { bot: agent.name } });
+    }
+    row.state = state;
+  }
+
+  /** Строка агента по фактам. Сбой одного агента других не касается: строка — «неизвестно». */
+  function observe(agent, decisions, paused, said) {
+    const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: agent.kind === "secretary" ? secretaryLastActivity(agent.stateDir) : null };
+    // Без каталога: не запущен и не запустится; причина — в ответе на команду.
+    if (agent.problem) return Object.assign(row, rowState({ problem: agent.problem }));
+    try {
+      row.pid = pidOf(agent);
+      if (row.pid) observeAlive(agent, row, decisions, said);
+      else observeDown(agent, row, decisions, paused, said);
+    } catch (error) {
+      log(`${agent.key}: ${error.message}`);
+    }
+    return row;
+  }
+
+  /**
+   * Один проход: строки снимка, затем решения (перезапуск, сон) и их исполнение — по строкам
+   * в порядке флота, уведомления каждой — в порядке событий.
+   */
   function supervise() {
     const registryBroken = checkRegistry();
     const agents = fleet();
     // Первый проход — по прочитанному реестру: иначе агенты, которых испорченный реестр
     // спрятал, после исправления поднялись бы мимо правил первого прохода (сон, порция).
     if (!booted && !registryBroken) bootstrap(agents.filter((a) => !a.problem));
-    const { wanted: keys, sleeping, sleepEnabled } = readDecisions();
+    const decisions = readDecisions();
     const paused = servicePause.paused();
-    let launches = 0;
-    return agents.map((agent) => {
-      const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: agent.kind === "secretary" ? secretaryLastActivity(agent.stateDir) : null };
-      // Без каталога: не запущен и не запустится; причина — в ответе на команду.
-      if (agent.problem) return Object.assign(row, { state: "closed" });
-      try {
-        row.pid = pidOf(agent);
-        if (row.pid) {
-          const restart = restarts.get(agent.key) ?? newRestartState();
-          // Поднят после падения: когда упал и когда ожил — чтобы утром было видно, что было ночью.
-          if (restart.awaitingUp && restart.downSince !== null && !restart.quietUp && restart.attempts.length) {
-            notify("registry.service.notice.recovered", { name: agent.name, down: clock(restart.downSince), up: clock(now()) });
-          }
-          // Лаунчер общего режима отложил сон (агент был занят): отметка «спит» снимается,
-          // иначе работающий числился бы спящим и больше не засыпал.
-          if (sleeping.has(agent.key) && sleepDeferred(agent)) {
-            setSleeping(agent, false);
-            sleeping.delete(agent.key);
-            watch.forget(agent.key);
-            log(`${agent.key}: сон отложен лаунчером — агент занят`);
-          }
-          restart.gaveUpNoticed = false;
-          restart.quietUp = false;
-          decideRestart(restart, { alive: true, now: now() });
-          const { wake: woken, consolePid, ...seen } = activity(agent, row.pid);
-          row.consolePid = consolePid ?? null;
-          row.wake = woken ?? null;
-          Object.assign(row, seen);
-          // Будильник общего режима работает в лаунчере; служба только сообщает о попытке.
-          if (woken?.at && wakesSeen.get(agent.key) !== woken.at) {
-            if (wakesSeen.has(agent.key) || now() - Date.parse(woken.at) < NOTICE_MS) notify("ps.notice.wake.sent", { bot: agent.name, attempt: woken.attempt, max: woken.max });
-            wakesSeen.set(agent.key, woken.at);
-          }
-          // Уже засыпающий доводит начатое: второй просьбы не нужно.
-          const maySleep = sleepEnabled && agent.kind !== "secretary" && keys.has(agent.key) && !sleeping.has(agent.key) && !busy.has(agent.key);
-          // Поднят до смены кода — спит после короткого простоя и проснётся уже с новым. Простой —
-          // с последнего хода (row.lastActivity), не раньше запуска процесса (row.startedAt).
-          const outdated = isOutdated((row.startedAt = processStart(row)), changedAt());
-          if (watch.idleLongEnough(agent.key, maySleep && row.state === "idle", outdated ? OUTDATED_IDLE_MINUTES * 60_000 : IDLE_MS, row) && !quitting) {
-            exclusive(agent, () => putToSleep(agent)).catch((error) => log(`${agent.key}: не заснул: ${error.message}`));
-          }
-          return row;
-        }
-        if (!agent.enabled) return Object.assign(row, { state: "disabled" });
-        // Доступ не одобрен или изоляции нет — видно сразу, и у спящего (как у Windows): лаунчер
-        // такого не поднимет, а «спит» прятало бы причину до первого сообщения. Самопроверка моста
-        // не прошла — подъёмы по кругу ничего не дадут; «запустить» человеком её повторит.
-        if (blocked(agent)) return Object.assign(row, { state: "access-blocked" });
-        if (unisolated(agent) || selfCheckFailed(agent)) return Object.assign(row, { state: "isolation-blocked" });
-        if (!tokenReady(agent)) return Object.assign(row, { state: "need-token" });
-        if (!isWanted(agent, keys) || agent.unsupported) return Object.assign(row, { state: agent.kind === "secretary" ? "reserve" : "closed" });
-        if (busy.has(agent.key)) return Object.assign(row, { state: "starting" });
-        // Пауза агентов: лежащих не будит ни сообщение, ни правила перезапуска.
-        if (paused) return Object.assign(row, { state: sleeping.has(agent.key) && sleepEnabled ? "sleeping" : "closed" });
-        if (sleeping.has(agent.key)) {
-          const work = pending(agent) ? "есть принятая работа" : "";
-          // Сон выключен — спящий лежит «закрытым», как на Windows: Telegram о нём не спрашивают.
-          if (!sleepEnabled && !work) return Object.assign(row, { state: "closed" });
-          const checked = work ? "wake" : watch.check(agent.key, () => token(agent));
-          if (checked !== "wake" || quitting) return Object.assign(row, { state: checked === "failed" ? "sleep-probe-failed" : "sleeping" });
-          wake(agent, work || "новое сообщение");
-          if (!work) notify("ps.notice.sleep.waking", { bot: agent.name });
-        }
-        let state = restarts.get(agent.key);
-        if (!state) {
-          // Первая встреча с тех пор, как поднялась служба (загрузка машины): поднять сразу.
-          state = newRestartState();
-          restarts.set(agent.key, state);
-          state.downSince = now() - 24 * 3600_000;
-          state.boot = true; // первый подъём после запуска службы — не падение, в уведомления не идёт
-        }
-        const decision = decideRestart(state, { alive: false, now: now() });
-        if (decision === "restart" && !quitting) {
-          // Сверх порции — на следующем проходе: попытка не тратится.
-          if (launches >= START_BURST) return Object.assign(row, { state: "starting" });
-          launches++;
-          noteRestartAttempt(state, now());
-          state.quietUp = state.boot; // подъём после запуска службы — и его «ожил» тоже не новость
-          if (state.boot) state.boot = false;
-          else notify("registry.service.notice.reviving", { name: agent.name, attempt: state.attempts.length, max: MAX_RESTARTS });
-          // Пока подъём ждал очереди, владелец мог остановить агента или уже запустить его.
-          exclusive(agent, async () => { if (!quitting && isWanted(agent, wantedKeys()) && !pidOf(agent)) await startProcess(agent); })
-            .catch((error) => log(`${agent.key}: не поднялся: ${error.message}`));
-          return Object.assign(row, { state: "starting" });
-        }
-        if (decision === "gave-up" && !state.gaveUpNoticed) {
-          state.gaveUpNoticed = true;
-          notify("registry.service.notice.gave_up", { name: agent.name, count: MAX_RESTARTS });
-        }
-        return Object.assign(row, { state: decision === "gave-up" ? "crash-loop" : "crashed" });
-      } catch (error) {
-        log(`${agent.key}: ${error.message}`);
-        return row;
+    const said = new Map(agents.map((agent) => [agent.key, []]));
+    const rows = agents.map((agent) => observe(agent, decisions, paused, said.get(agent.key)));
+    const restartPlans = planRestarts(rows, restarts, { now: now(), quitting });
+    const sleepy = new Set(planSleep(rows, watch, { decisions, busy: (key) => busy.has(key), quitting, codeChangedAt: rows.some((row) => row.pid) ? changedAt() : null }));
+    for (const row of rows) {
+      const { agent } = row;
+      const plan = restartPlans.get(agent.key);
+      for (const { key, params } of [...plan?.first ?? [], ...said.get(agent.key) ?? [], ...plan?.notices ?? []]) notify(key, params);
+      if (plan?.state) row.state = plan.state;
+      if (plan?.start) {
+        // Пока подъём ждал очереди, владелец мог остановить агента или уже запустить его.
+        exclusive(agent, async () => { if (!quitting && isWanted(agent, wantedKeys()) && !pidOf(agent)) await startProcess(agent); })
+          .catch((error) => log(`${agent.key}: не поднялся: ${error.message}`));
       }
-    });
+      if (sleepy.has(row)) exclusive(agent, () => putToSleep(agent)).catch((error) => log(`${agent.key}: не заснул: ${error.message}`));
+    }
+    return rows;
   }
 
   // --- таймеры ---------------------------------------------------------------------------
@@ -701,7 +596,7 @@ export function createService({
     writeFileAtomic(statusPath(env), JSON.stringify({
       version: 1, supervisor: { pid: process.pid, mode: "service", startedAt: new Date(startedAt).toISOString() },
       writtenAt: new Date(at).toISOString(), sleepEnabled: readDecisions().sleepEnabled,
-      notice: notice && at - notice.at < NOTICE_MS ? `${new Date(notice.at).toTimeString().slice(0, 5)} ${t(notice.key, notice.params)}` : null, agents,
+      notice: noticeLine.text(at, t), agents,
     }));
     history.note(rows.filter((row) => ENGINES.includes(row.agent.kind))
       .map((row) => ({ agentId: row.agent.name, engine: row.agent.kind, state: row.state, limitUntil: row.limit?.until ?? null })));
@@ -721,7 +616,6 @@ export function createService({
     if (now() - publishedAt >= PUBLISH_MS || commands.length) {
       publishedAt = now();
       const all = supervise();
-      latestRows = all;
       publish(all);
       servicePause.tick(all).catch((error) => log(`пауза агентов: ${error.message}`));
       // Дальше — по агентам с каталогом: таймерам и расписанию у «сломанного» читать нечего.

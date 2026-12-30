@@ -1,5 +1,7 @@
 // Кого служба Linux и macOS может запускать и что каждый делает (docs/ПЕРЕНОС.md).
 // Только чтение. Запуск, остановка и память о процессах — service.mjs.
+// Чтение с диска (readRegistry, readSecretaries, readActivityFiles) отделено от того, что
+// из прочитанного следует (fleetFrom, activityFrom): вторые файлов не трогают.
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -78,7 +80,27 @@ export const registryProblem = (env = process.env) => readRegistry(env).error;
  * (launch-claude-shared.mjs); unsupported — запустить нечем: нет tmux.
  */
 export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
-  const { config } = readRegistry(env);
+  return fleetFrom({ config: readRegistry(env).config, secretaries: readSecretaries(env), consoles, env });
+}
+
+/** Каталоги секретарей с настройками: [{name, stateDir, settings}]. Только чтение диска. */
+function readSecretaries(env = process.env) {
+  const root = secretaryRoot(env);
+  const found = [];
+  for (const entry of existsSync(root) ? readdirSync(root, { withFileTypes: true }) : []) {
+    const stateDir = join(root, entry.name);
+    if (!entry.isDirectory() || !existsSync(join(stateDir, "secretary.json"))) continue;
+    found.push({ name: entry.name, stateDir, settings: readJsonOrDefault(join(stateDir, "secretary.json")) ?? {} });
+  }
+  return found;
+}
+
+/**
+ * Флот из прочитанного: разобранный реестр (config, может быть null) и секретари
+ * (readSecretaries). Файлов не читает; env — только для путей каталогов агентов,
+ * consoles() — есть ли tmux.
+ */
+export function fleetFrom({ config, secretaries, consoles, env = process.env }) {
   // Агента незнакомого движка (реестр более новой версии) служба не поднимает вовсе — ни им
   // самим, ни как агента Claude; validateConfig называет его проблемой реестра.
   const fleet = (config?.agents ?? []).filter((agent) => isEngine(agent.engine)).map((agent) => {
@@ -101,20 +123,16 @@ export function listFleet({ env = process.env, consoles = hasConsoles } = {}) {
       unsupported: shared && !consoles(),
     };
   });
-  const root = secretaryRoot(env);
-  for (const entry of existsSync(root) ? readdirSync(root, { withFileTypes: true }) : []) {
-    const stateDir = join(root, entry.name);
-    if (!entry.isDirectory() || !existsSync(join(stateDir, "secretary.json"))) continue;
-    const settings = readJsonOrDefault(join(stateDir, "secretary.json")) ?? {};
+  for (const { name, stateDir, settings } of secretaries) {
     // Проект — как у панели Windows: явный из настроек или тот, в чьей папке лежат знания.
     const project = config?.projects?.some((p) => p.id === settings.project) ? settings.project : pathOwnerProject(config, String(settings.knowledgeDir ?? "")) || null;
     fleet.push({
-      key: `secretary:${entry.name}`, kind: "secretary", name: entry.name, role: "", model: String(settings.model ?? ""),
+      key: `secretary:${name}`, kind: "secretary", name, role: "", model: String(settings.model ?? ""),
       // Режим виден в таблице: спутать «черновики» с «отвечает сам от вашего имени» — самая
       // дорогая ошибка чтения этой строки (панель Windows показывает его в колонке модели).
       autoReply: settings.draftMode === false,
       project, enabled: true, stateDir, problem: null, script: SCRIPTS.secretary, arg: stateDir,
-      checks: [{ kind: "secretary", id: entry.name, dir: stateDir }], scripts: [SCRIPTS.secretary], shared: false, unsupported: false,
+      checks: [{ kind: "secretary", id: name, dir: stateDir }], scripts: [SCRIPTS.secretary], shared: false, unsupported: false,
     });
   }
   // Имя с недопустимыми знаками панель не примет ни в снимке, ни в команде.
@@ -238,10 +256,31 @@ export function secretaryLastActivity(stateDir) {
 
 /** Чем занят живой агент: {state, chats, lastActivity}. pid — процесс лаунчера, он же и мост. */
 export function activityOf(agent, pid, { now = Date.now() } = {}) {
+  return activityFrom(agent, pid, readActivityFiles(agent), { now });
+}
+
+/**
+ * Файлы, по которым видно, чем занят живой агент (только чтение): статус лаунчера общего
+ * режима (shared), статус роутера чатов или моста «сессии на чат» (router), bridge.pid моста
+ * и секретаря (bridgePid, 0 — нет), state.json моста (state), последнее сообщение секретаря.
+ */
+function readActivityFiles(agent) {
+  // Пишет лаунчер общего режима по транскрипту сессии (launch-claude-shared.mjs).
+  if (agent.shared) return { shared: readJsonOrDefault(join(agent.stateDir, "shared", "status.json")) };
+  if (harnessOf(agent) === "claude") return { router: readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent))) };
+  const own = join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "");
+  let bridgePid = 0;
+  try { bridgePid = Number(readFileSync(join(own, "bridge.pid"), "utf8")); } catch { /* мост ещё не поднялся */ }
+  if (agent.kind === "secretary") return { bridgePid, secretaryLastActivity: secretaryLastActivity(agent.stateDir) };
+  return { bridgePid, state: readJsonOrDefault(join(own, "state.json")),
+    router: agent.perChat ? readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent))) : null };
+}
+
+/** Чем занят живой агент — по прочитанным файлам (readActivityFiles). Диска не трогает. */
+export function activityFrom(agent, pid, files, { now = Date.now() } = {}) {
   const starting = { state: "starting", chats: null, lastActivity: null };
   if (agent.shared) {
-    // Пишет лаунчер общего режима по транскрипту сессии (launch-claude-shared.mjs).
-    const status = readJsonOrDefault(join(agent.stateDir, "shared", "status.json"));
+    const status = files.shared;
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     const consolePid = Number.isSafeInteger(status.consolePid) && status.consolePid > 0 ? status.consolePid : null;
     const state = String(status.state || "idle");
@@ -249,22 +288,19 @@ export function activityOf(agent, pid, { now = Date.now() } = {}) {
       limit: state === "limit" ? { until: limitUntil(status.limit, now), engine: "claude" } : null };
   }
   if (harnessOf(agent) === "claude") {
-    const status = readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
+    const status = files.router;
     // Чужой или старый файл остался от прошлого запуска.
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     return chatsActivity(status, "claude");
   }
-  const own = join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "");
-  let bridgePid = 0;
-  try { bridgePid = Number(readFileSync(join(own, "bridge.pid"), "utf8")); } catch { /* мост ещё не поднялся */ }
-  if (bridgePid !== pid) return starting;
-  if (agent.kind === "secretary") return { ...starting, state: "online", lastActivity: secretaryLastActivity(agent.stateDir) };
-  const state = readJsonOrDefault(join(own, "state.json"));
+  if (files.bridgePid !== pid) return starting;
+  if (agent.kind === "secretary") return { ...starting, state: "online", lastActivity: files.secretaryLastActivity };
+  const state = files.state;
   // Разлогин должен увидеть человек: со сном он выглядел бы обычным спящим.
   if (state?.authFailure) return { ...starting, state: "need-login" };
   // «Сессия на чат» у моста Codex: чаты и их состояния — в status.json моста, формат роутера Claude.
   if (agent.perChat) {
-    const status = readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
+    const status = files.router;
     if (status?.pid === pid && now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS) {
       const activity = chatsActivity(status, "codex");
       // Лимит подписки общий для всех чатов агента (state.usageLimit): чат, ещё не упиравшийся в

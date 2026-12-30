@@ -10,6 +10,8 @@
 //                   {{root}} — корень временного мира;
 //   expected.json — строки (key, state, pid) и решения сна. drift — нынешнее расхождение: «windows» или
 //                   «node» пока даёт это значение вместо нормы; сведённое расхождение пометку теряет.
+// Строку каждая сторона Node считает дважды: службой целиком (createService) и лестницей
+// supervise-plan.mjs (planStartup → rowState → planRestarts) по фактам набора — без службы.
 // Тот же expected.json сверяет tests/Test-SupervisorParity.ps1 функциями супервизора Windows: две
 // среды в одной задаче CI не нужны. Процесс каждая сторона строит своей системы: здесь — номер с
 // командной строкой лаунчера (как его видит ps), там — снимок Win32_Process.
@@ -26,7 +28,10 @@ import { routerDirOf } from "../console-core/engines.mjs";
 import { readJsonRequired } from "../console-core/fsutil.mjs";
 import { BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES } from "../console-core/service/restart-policy.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
-import { listFleet, pathEngineOf } from "../console-core/service/fleet.mjs";
+import { activityOf, claimedPid, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork } from "../console-core/service/fleet.mjs";
+import { createAgentProcesses } from "../console-core/service/agent-process.mjs";
+import { createDecisions } from "../console-core/service/decisions.mjs";
+import { planRestarts, planStartup, rowState } from "../console-core/service/supervise-plan.mjs";
 import { pendingWorkAnswer } from "../console-core/service/pending-work.mjs";
 import { FAIL_GRACE_MS, FLOOD_MS, IDLE_MS, MAX_PROBES, PROBE_MS, PROBE_TIMEOUT_MS } from "../console-core/service/sleep.mjs";
 import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
@@ -54,6 +59,31 @@ function copyTree(from, to, context) {
     if (entry.isDirectory()) { mkdirSync(target, { recursive: true }); copyTree(source, target, context); }
     else writeFileSync(target, expand(readFileSync(source, "utf8"), context));
   }
+}
+
+/**
+ * Строки первого прохода лестницей supervise-plan.mjs, без службы: факты — из файлов набора и
+ * case.json (токен и доступ), как их передаёт служба. Проба Telegram первого прохода — «спит»
+ * (ответ ещё не пришёл), очередей и паузы нет.
+ */
+function ladderRows({ env, now, fleet, facts, processes }) {
+  const { readDecisions, isWanted } = createDecisions({ wantedFile: join(env.AGENT_CONSOLE_HOME, "service.json"), now: () => now, watch: null });
+  const { pidOf } = createAgentProcesses({ env, processes, claimed: claimedPid, log: () => {}, now: () => now, stopMs: 0, pause: async () => {}, reap: () => null });
+  const agents = fleet();
+  const decisions = planStartup(agents.filter((a) => !a.problem), readDecisions(), { running: (a) => pidOf(a) > 0 })?.decisions ?? readDecisions();
+  const rows = agents.map((agent) => {
+    const pid = agent.problem ? 0 : pidOf(agent);
+    const { state } = rowState({
+      problem: agent.problem, alive: pid > 0, activity: pid ? activityOf(agent, pid, { now }) : null,
+      kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
+      accessBlocked: facts(agent).accessBlocked === true, isolationBlocked: isolationBlocked(agent, { env }) || isolationSelfCheckFailed(agent),
+      tokenReady: facts(agent).token === true, wanted: isWanted(agent, decisions.wanted), busy: false, paused: false,
+      sleeping: decisions.sleeping.has(agent.key), sleepEnabled: decisions.sleepEnabled, pendingWork: pendingWork(agent, { env, now }), probe: "sleep", quitting: false,
+    });
+    return { agent, pid, state };
+  });
+  const plans = planRestarts(rows, new Map(), { now, quitting: false });
+  return rows.map((row) => ({ ...row, state: plans.get(row.agent.key)?.state ?? row.state }));
 }
 
 /** Что должна дать эта сторона: норма или пометка нынешнего расхождения. */
@@ -110,12 +140,14 @@ for (const name of cases) {
         const pid = facts(agent).pid;
         if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: now - (facts(agent).startedMinutesAgo ?? 5) * 60_000 });
       }
+      const processes = {
+        identity: (pid) => alive.get(pid) ?? null, exists: (pid) => alive.has(pid), signal: () => {},
+        start: async (agent) => { throw new Error(`набор равенства не поднимает агентов: ${agent.key}`); },
+      };
+      // Лестница — до службы: служба пишет решения и просьбы сна, а лестнице нужен набор как есть.
+      const ladder = ladderRows({ env, now, fleet, facts, processes });
       const service = createService({
-        env, fleet, now: () => now, log: () => {},
-        processes: {
-          identity: (pid) => alive.get(pid) ?? null, exists: (pid) => alive.has(pid), signal: () => {},
-          start: async (agent) => { throw new Error(`набор равенства не поднимает агентов: ${agent.key}`); },
-        },
+        env, fleet, now: () => now, log: () => {}, processes,
         tokenReady: (agent) => facts(agent).token === true, blocked: (agent) => facts(agent).accessBlocked === true,
         probe: async () => 0, token: () => "123456:parity", memory: () => 0, background: () => false,
         timers: { ...realTimers, ensureDaemon: () => {} }, codeChanged: () => null, registry: () => null,
@@ -130,6 +162,8 @@ for (const name of cases) {
         if (want === "missing") { assert.equal(row, undefined, `${item.key}: строки нет`); continue; }
         assert.ok(row, `${item.key}: строка есть`);
         assert.deepEqual({ key: item.key, state: row.state, pid: row.pid }, { key: item.key, state: want, pid: item.pid });
+        const planned = ladder.find((r) => r.agent.key === item.key);
+        assert.deepEqual({ key: item.key, state: planned.state, pid: planned.pid }, { key: item.key, state: want, pid: item.pid }, "лестница rowState");
       }
       for (const item of expected.sleep ?? []) {
         const agent = fleet().find((a) => a.key === item.key);
