@@ -327,8 +327,10 @@ test("окно в трее или свёрнуто — страница скры
   assert.equal(probeDelay(false), SERVER_PROBE_HIDDEN_MS);
   assert.ok(SERVER_PROBE_HIDDEN_MS >= 10 * SERVER_PROBE_MS, "в трее — заметно реже");
   const main = source("desktop/main.mjs");
-  assert.match(main, /backgroundThrottling: true, paintWhenInitiallyHidden: !hidden \|\| Boolean\(testReport\)/,
-    "окно, ни разу не показанное (--hidden), — скрытое для страницы; проверочная копия — как открытое");
+  assert.match(main, /nodeIntegration: false, backgroundThrottling: true \}/, "скрытая страница притормаживается");
+  assert.match(main, /let pageDeferred = hidden && !testReport;/, "запуск в трее — без страницы; проверочная копия — как открытое окно");
+  assert.match(main, /origin = new URL\(url\)\.origin;\s*if \(pageDeferred\) return;/, "сервер поднимается сразу, страница — нет");
+  assert.match(main, /win\.focus\(\);\s*if \(pageDeferred\) \{ pageDeferred = false; load\(\); \}/, "первый показ — вход по свежей ссылке");
   assert.match(main, /win\.on\("close", \(event\) => \{ if \(!quitting\) \{ event\.preventDefault\(\); win\.hide\(\); \} \}\);/, "закрыть окно — убрать в трей (hide): страница становится скрытой");
   assert.match(main, /const shown = \(\) => Boolean\(testReport\) \|\| Boolean\(win && !win\.isDestroyed\(\) && win\.isVisible\(\) && !win\.isMinimized\(\)\);/);
   assert.match(main, /timer = setTimeout\(probe, probeDelay\(shown\(\)\)\);/, "срок — по тому, видно ли окно");

@@ -354,7 +354,7 @@ test("ящик рисует подписи после загрузки слов�
   for (const line of created) assert.doesNotMatch(line, /\bt\(/, line.trim());
   assert.match(terminals, /function paintBar\(\) \{\s*if \(!ready\) return;/, "строка ящика — только со словарём");
   assert.match(terminals, /function paint\(\) \{\s*if \(!ready\) return;/);
-  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);[^\n]*\n[^\n]*window\.LiverPolls\.every\(POLL_MS, poll\);/, "опрос — когда словарь загружен");
+  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);\s*\/\/[^\n]*\n\s*window\.LiverPolls\.every\(POLL_MS, poll\);/, "опрос — когда словарь загружен");
   assert.match(read("web-panel/public/app-i18n.js"), /translateStatic\(\);\s*i18nLoaded\(\);/);
 });
 

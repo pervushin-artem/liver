@@ -634,7 +634,7 @@ const SILENT_CATCHES = new Map(Object.entries({
   "console-core/service/service.mjs": 1,
   "console-core/service/sleep.mjs": 1,
   "console-host/start.mjs": 1,
-  "desktop/main.mjs": 3,
+  "desktop/main.mjs": 2,
   "install/start-panel.ps1": 1,
   "panel/agent-config.ps1": 1,
   "panel/agent-instance.ps1": 4,

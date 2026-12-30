@@ -68,6 +68,13 @@ let origin = null;
 let quitting = false;
 let loading = null;
 let lastLogin = 0;
+// Запуск значком в трее (--hidden): страница не грузится, пока окно не показали. Окно, которое
+// ещё не показывали, Chromium считает видимым (document.visibilityState — "visible" и при
+// paintWhenInitiallyHidden: false; проверка 30.12.2026, tests/test-desktop-hidden.mjs), и
+// страница опрашивала бы сервер весь день. Сервер и служба поднимаются сразу (open.mjs), окно
+// входит по свежей ссылке при первом показе. Проверочная копия на экран не выходит, но ведёт
+// себя как открытое окно: ей страница — сразу.
+let pageDeferred = hidden && !testReport;
 
 // Windows: права администратора (console-core/elevation.mjs). Запущена без них, а нужны —
 // запускается задача Планировщика заданий с наивысшими правами (окна UAC нет), эта копия
@@ -97,6 +104,7 @@ function load() {
     try {
       const url = await panelLoginUrl({ electronPath: process.execPath });
       origin = new URL(url).origin;
+      if (pageDeferred) return;   // сервер поднят; ссылку — заново при показе (show)
       note({ event: "login" });
       // Сбой загрузки показывает did-fail-load; прерванная загрузка (новый переход) — не сбой.
       await win.loadURL(url).catch(() => {});
@@ -135,11 +143,9 @@ function createWindow() {
     icon: join(here, appIconFile()), autoHideMenuBar: true,
     // Окно убрано в трей или свёрнуто — страница «скрыта» (document.visibilityState) и не делает
     // ничего: опросы страницы стоят (web-panel/public/polls.js), таймеры Chromium притормаживает
-    // (backgroundThrottling — так и по умолчанию, здесь — явно). Окно, которое ни разу не
-    // показывали (запуск значком в трее, --hidden), без paintWhenInitiallyHidden: false считалось
-    // бы видимым и опрашивало бы сервер весь день. Проверочная копия (LIVER_TEST_REPORT) на экран
-    // не выходит, но должна вести себя как открытое окно: ей — как раньше.
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: true, paintWhenInitiallyHidden: !hidden || Boolean(testReport) },
+    // (backgroundThrottling — так и по умолчанию, здесь — явно). Окно, которое ещё не
+    // показывали, — без страницы (pageDeferred).
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: true },
   });
   const contents = win.webContents;
   // Новые окна не открываются: ссылки наружу — в браузере владельца, остальное молча нет.
@@ -237,6 +243,7 @@ function show() {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+  if (pageDeferred) { pageDeferred = false; load(); }
 }
 
 function refreshTray() {

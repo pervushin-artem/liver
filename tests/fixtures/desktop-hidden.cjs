@@ -2,8 +2,8 @@
 // сколько запросов к /api/ делает страница, пока окно скрыто, и что видит она сама
 // (document.visibilityState, заведённые опросы LiverPolls.armed). Запускает tests/test-desktop-hidden.mjs:
 //   electron desktop-hidden.cjs <файл задания JSON> <файл отчёта JSON>
-// Задание: {url, show}. show — можно ли показать окно (только на одноразовой машине CI: на
-// компьютере разработчика окно на экран не выходит). Отчёт: {steps: [{name, state, armed, requests}]}.
+// Задание: {url}. Окно показывается (showInactive), поэтому запускается только на одноразовой
+// машине CI. Отчёт: {steps: [{name, state, armed, requests}]}.
 const { app, BrowserWindow } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -19,9 +19,8 @@ app.whenReady().then(async () => {
   const steps = [];
   const errors = [];
   try {
-    // Как окно программы, запущенной значком в трее (--hidden): ни разу не показано.
     const win = new BrowserWindow({ width: 1280, height: 860, show: false,
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: true, paintWhenInitiallyHidden: false } });
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: true } });
     let requests = 0;
     win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
       if (/^http:\/\/127\.0\.0\.1:\d+\/api\//.test(details.url)) requests += 1;
@@ -37,24 +36,23 @@ app.whenReady().then(async () => {
       await wait(ms);
       steps.push({ name, ...seen, requests: requests - before });
     }
+    // Окно, которое ещё не показывали, Chromium считает видимым — его тоже записываем: поэтому
+    // программа при запуске в трее страницу не грузит (desktop/main.mjs, pageDeferred).
     await win.loadURL(job.url);
     await wait(6000);   // загрузка страницы — разовые запросы, их не считаем
-    await measure("never-shown");
-    if (job.show) {
-      win.showInactive();
-      // Первые 2 с после показа: опросы, чей срок прошёл, — сразу.
-      const before = requests;
-      await wait(2000);
-      steps.push({ name: "shown-first-2s", ...await page(), requests: requests - before });
-      await measure("shown", { settle: 0, ms: 8000 });
-      win.hide();
-      await measure("hidden");
-      win.showInactive();
-      await wait(1500);
-      win.minimize();
-      await measure("minimized");
-      win.restore();
-    }
+    await measure("never-shown", { settle: 0, ms: 2000 });
+    win.showInactive();
+    await measure("shown", { ms: 8000 });
+    win.hide();
+    await measure("hidden");
+    // Вернулось окно после 11 с в трее: первые 2 с — опросы, чей срок прошёл, сразу.
+    win.showInactive();
+    const before = requests;
+    await wait(2000);
+    steps.push({ name: "back-first-2s", ...await page(), requests: requests - before });
+    win.minimize();
+    await measure("minimized");
+    win.restore();
   } catch (error) {
     errors.push(String(error && error.stack || error));
   }

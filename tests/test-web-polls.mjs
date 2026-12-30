@@ -39,7 +39,9 @@ function harness() {
       if (!due) break;
       state.timers.delete(due[0]);
       state.clock = Math.max(state.clock, due[1].at);
-      await due[1].fn();
+      // Не ждать сам опрос: медленный ответ тест отпускает сам (release), а время идёт.
+      due[1].fn();
+      await new Promise((r) => setImmediate(r));
     }
     state.clock = until;
   }
