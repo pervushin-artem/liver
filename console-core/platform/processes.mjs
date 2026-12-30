@@ -128,8 +128,10 @@ export function processAncestors(pid = process.pid) {
 
 // Потомки агента, которые выполняют работу: оболочки (через них идут фоновые команды),
 // python, ffmpeg. MCP-серверы (node, bun) — служебные. Имя — без пути и «.exe», без
-// регистра. Тот же список — $BackgroundWorkProcessNames в panel/agent-sleep.ps1 (сверяет
-// tests/test-platform-process-table.mjs).
+// регистра. Список $BackgroundWorkProcessNames в panel/agent-sleep.ps1 входит сюда целиком
+// (сверяет tests/test-platform-process-table.mjs); лишние здесь — оболочки и python с версией
+// Linux и macOS, на Windows их нет. Обход здесь ещё и отсекает сирот по времени старта
+// (bornUnder) — Get-BackgroundWorkProcesses этого не делает, он уходит вместе с супервизором.
 const WORK = /^-?(bash|sh|zsh|dash|fish|powershell|pwsh|cmd|py|pythonw?[\d.]*|ffmpeg|ffprobe)$/;
 
 // Слушатель таймеров панели (хук asyncRewake, `sh -c "node timer-listener.mjs"`) живёт всю

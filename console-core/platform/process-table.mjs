@@ -15,7 +15,15 @@
 // неполадка уходит в onFailure один раз на серию сбоев (onRecover — когда снова удался), как
 // Get-ProcessSnapshot супервизора Windows: пустой снимок показал бы всех агентов закрытыми.
 // Прежний снимок старше staleMs — «не узнать» для всех функций: номер за это время мог
-// достаться другому процессу.
+// достаться другому процессу. Опознание строже: после неудачного снимка — сразу «не узнать»
+// (по нему процесс снимают или берут под присмотр, и чужой с тем же номером — беда), а
+// фоновая работа корня, которого в снимке нет (поднят после снимка), — «идёт».
+//
+// Отметка старта Windows — время старта из GetProcessTimes в мс. Прежнее опознание
+// (Win32_Process.CreationDate) даёт то же число для процесса, поднятого при нынешнем часовом
+// сдвиге (сверяет tests/test-platform-process-table.mjs); у процесса, поднятого до перевода
+// часов, CIM может разойтись на час — отметки, записанные прежней дорогой, при переходе на
+// таблицу переписываются, а не сверяются.
 
 import { isProgramRunning } from "./agent-processes.mjs";
 import { createWindowsHelper } from "./process-memory.mjs";
@@ -75,7 +83,7 @@ export function createProcessTable({ platform = process.platform, helper = null,
     processIdentity(pid) {
       const id = Number(pid);
       const s = current();
-      if (!s || !Number.isSafeInteger(id) || id <= 0 || !alive(id)) return null;
+      if (!s || failing || !Number.isSafeInteger(id) || id <= 0 || !alive(id)) return null;
       const row = s.index.byPid.get(id);
       // Время старта есть только у процессов, которые помощник открыл (свой пользователь).
       return row && Number.isFinite(row.created) ? { commandLine: row.command ?? "", created: row.created, stamp: String(row.created) } : null;
@@ -85,10 +93,11 @@ export function createProcessTable({ platform = process.platform, helper = null,
       const s = current();
       return s ? s.rows.some((row) => matches(row.name ?? "")) : null;
     },
-    /** Идёт ли у агента фоновая работа; не узнать — «да»: усыпить значило бы её оборвать. */
+    /** Идёт ли у агента фоновая работа; не узнать (нет снимка, корня в нём нет) — «да»: усыпить значило бы её оборвать. */
     hasBackgroundWork(pid) {
       const s = current();
-      return s ? workingDescendantsIn(s.index, Number(pid), 1).length > 0 : true;
+      if (!s || !s.index.byPid.has(Number(pid))) return true;
+      return workingDescendantsIn(s.index, Number(pid), 1).length > 0;
     },
     /** Команды фоновой работы агента; не узнать — пусто. */
     backgroundCommands(pid) {

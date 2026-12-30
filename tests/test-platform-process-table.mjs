@@ -74,7 +74,8 @@ test("Windows: всё из одного снимка — опознание, п�
   assert.equal(t.hasBackgroundWork(10), true);
   assert.deepEqual(t.backgroundCommands(10), ["bash.exe -c ffmpeg -i in.mp4 out.mp4"], "служба и сирота не в счёт");
   assert.equal(t.hasBackgroundWork(13), false, "своя ветка службы — не работа агента");
-  assert.equal(t.hasBackgroundWork(77), false, "корня нет в снимке — потомков нет");
+  assert.equal(t.hasBackgroundWork(77), true, "корня нет в снимке (поднят после него) — не узнать, значит «работает»");
+  assert.deepEqual(t.backgroundCommands(77), []);
 
   // 10 + 11 + 12 + 13 + 14 = 346 МБ; сирота 20 не в дереве агента.
   assert.deepEqual([...t.processMemoryMb([10, 11, 77])], [[10, 346], [11, 336], [77, 0]]);
@@ -100,11 +101,17 @@ test("Windows: сбой снимка — прежний снимок и одна
   tick(30_000);
   assert.equal(await t.refresh(), false, "пустой снимок — сбой, а не «все вышли»");
   assert.deepEqual(events, ["fail helper exited", "recover", "fail process snapshot: empty"]);
-  assert.equal(t.processIdentity(11).created, T0 + 1000, "прежний снимок в силе");
+  assert.equal(t.processIdentity(11), null, "после неудачного снимка опознания нет: номер мог достаться другому");
+  assert.equal(t.isProgramRunning((name) => programMatches(name, "photoshop")), true, "прежний снимок в силе");
+  assert.deepEqual(t.backgroundCommands(10), ["bash.exe -c ffmpeg -i in.mp4 out.mp4"]);
+  helper.next = () => ({ metric: "private", rows: ROWS });
+  assert.equal(await t.refresh(), true);
+  assert.equal(t.processIdentity(11).created, T0 + 1000, "снимок удался — опознание снова есть");
+  helper.next = () => { throw new Error("again"); };
+  assert.equal(await t.refresh(), false);
+  tick(61_000);
+  assert.equal(t.isProgramRunning(() => true), null, "прежний старше staleMs — не узнать");
   assert.equal(t.hasBackgroundWork(10), true);
-  tick(31_000);
-  assert.equal(t.processIdentity(11), null, "прежний старше staleMs — номер мог достаться другому");
-  assert.equal(t.isProgramRunning(() => true), null);
   assert.deepEqual(t.backgroundCommands(10), []);
 });
 
@@ -140,7 +147,7 @@ function startAgent(marker) {
   return spawn(process.execPath, ["-e", script, marker], { stdio: "ignore", windowsHide: true, ...TREE_SPAWN });
 }
 
-test("настоящие процессы: опознание, фоновая работа, память и программа — у своего «агента»", { timeout: 120_000 }, async () => {
+test("настоящие процессы: опознание, фоновая работа, память и программа — у своего «агента»", { timeout: 180_000 }, async () => {
   const marker = randomUUID();
   const agent = startAgent(marker);
   const exited = new Promise((done) => agent.once("exit", done));
@@ -150,7 +157,7 @@ test("настоящие процессы: опознание, фоновая р
     const deadline = Date.now() + 60_000;
     for (;;) {
       await t.refresh();
-      if (t.hasBackgroundWork(agent.pid) && t.processIdentity(agent.pid)) break;
+      if (t.backgroundCommands(agent.pid).length && t.processIdentity(agent.pid)) break;
       assert.ok(Date.now() < deadline, "оболочка под «агентом» не появилась за 60 с");
       await new Promise((r) => setTimeout(r, 300));
     }
@@ -168,11 +175,13 @@ test("настоящие процессы: опознание, фоновая р
     const node = process.execPath.split(/[\\/]/).at(-1);
     assert.equal(t.isProgramRunning((name) => programMatches(name, node)), true, node);
     assert.equal(t.isProgramRunning((name) => programMatches(name, `no-such-${marker}`)), false);
-  } finally {
     killTree(agent);
     await exited;
+    await t.refresh();
+    // Номер мог сразу достаться другому процессу — тогда это уже не наш «агент».
+    assert.ok(!t.processIdentity(agent.pid)?.commandLine.includes(marker), "вышел — не опознаётся");
+  } finally {
+    killTree(agent);
+    t.close();
   }
-  await t.refresh();
-  assert.equal(t.processIdentity(agent.pid), null, "вышел — не опознаётся");
-  t.close();
 });

@@ -163,7 +163,8 @@ $script:BackgroundWorkProcessNames = @(
     'python.exe', 'pythonw.exe', 'py.exe', 'ffmpeg.exe', 'ffprobe.exe'
 )
 # Службы панели внутри агента: живут всю сессию и работой не считаются (их ветка — тоже).
-# Тот же список — SERVICE в console-core/platform/processes.mjs.
+# Тот же список — SERVICE в console-core/platform/processes.mjs; WORK там же включает
+# весь список выше (и оболочки Linux и macOS), а обход там ещё отсекает сирот по времени старта.
 $script:BackgroundServicePattern = '(timer-listener|computer-mcp)\.mjs'
 
 function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
