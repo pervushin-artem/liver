@@ -190,8 +190,10 @@ function Read-AgentConsoleConfig([string]$Path = (Get-AgentConsoleConfigPath)) {
             DefaultModel     = $(if ($a.defaultModel) { [string]$a.defaultModel } elseif ($caps) { [string]$caps.defaultModel } else { '' })
             PromptFile       = $(if ($a.promptFile) { [string]$a.promptFile } else { "agents/$id/prompt.md" })
             Enabled          = ($a.enabled -ne $false)
+            # Ступень рассуждения — по шкале движка (engines.json, efforts); не задана — умолчание
+            # движка (defaultEffort), у Claude — пусто: лаунчер тогда флага не передаёт.
+            Effort           = $(if ($a.effort) { [string]$a.effort } elseif ($caps -and $caps.defaultEffort) { [string]$caps.defaultEffort } else { '' })
             # Поля агента Codex; у агентов Claude не используются.
-            Effort           = $(if ($a.effort) { [string]$a.effort } else { 'high' })
             Sandbox          = $(if ($a.sandbox) { [string]$a.sandbox } else { 'workspace-write' })
             NetworkAccess    = ($a.networkAccess -eq $true)
             ApprovalPolicy   = $(if ($a.approvalPolicy) { [string]$a.approvalPolicy } else { 'never' })

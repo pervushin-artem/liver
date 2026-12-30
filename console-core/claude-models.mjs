@@ -13,6 +13,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { knownEngine } from "./engines.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const raw = JSON.parse(readFileSync(join(here, "claude-models.json"), "utf8").replace(/^\uFEFF/, ""));
 
@@ -33,4 +35,13 @@ export function isClaudeModel(id) {
 /** Подпись модели для людей («Opus 5.6»); неизвестная — сам id. */
 export function claudeModelLabel(id) {
   return LABELS.get(String(id ?? "")) ?? String(id ?? "");
+}
+
+/**
+ * Флаг ступени рассуждения Claude Code (`claude --effort <ступень>`) — общий для лаунчеров общего
+ * режима и сессий чатов. Ступень — из шкалы движка (engines.json, efforts); не задана или не из
+ * шкалы — флага нет, и Claude Code думает со своим умолчанием.
+ */
+export function claudeEffortArgs(engine, effort) {
+  return knownEngine(engine)?.efforts.includes(effort) ? ["--effort", effort] : [];
 }

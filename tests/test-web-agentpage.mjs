@@ -197,6 +197,9 @@ function agentScenario(lang, width) {
     if (live.querySelector("select")) fail("в «Сейчас» — выбор модели");
     const models = main.querySelectorAll('select[name="defaultModel"]');
     if (models.length !== 1 || !models[0].closest("#agent-settings")) fail("выбор модели не один или не в «Основном»: " + models.length);
+    // Ступень рассуждения у Claude — в «Основном»: «По умолчанию» и пять ступеней, не задана — «По умолчанию».
+    const effort = document.querySelector('#agent-settings select[name="effort"]');
+    if (id !== "cutter-c3" && (!effort || effort.options.length !== 6 || effort.value !== "")) fail("у агента Claude нет выбора ступени с «По умолчанию»: " + (effort ? effort.options.length + " " + effort.value : "нет"));
     // Кнопки «Сейчас» по состоянию.
     const acts = [...live.querySelectorAll("button[data-action]")].map((b) => b.dataset.action + (b.classList.contains("primary") ? "*" : ""));
     const expect = { "planner-a1": "stop,restart", "producer-b2": "start*", "cutter-c3": "stop,restart", "mailer-d4": "start*" }[id];

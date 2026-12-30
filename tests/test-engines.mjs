@@ -23,7 +23,7 @@ import {
 } from "../console-core/engines.mjs";
 import {
   CODEX_EFFORTS, CODEX_FIELDS, DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL, ENGINES as CONFIG_ENGINES, addAgent, checkChatRouting, defaultModelFor,
-  emptyConfig, modelIssue, normalizeConfig, promptTemplate, updateAgent, validateConfig,
+  effortIssue, emptyConfig, modelIssue, normalizeConfig, promptTemplate, updateAgent, validateConfig,
 } from "../console-core/config.mjs";
 import { CODEX_DM_POLICIES, DM_POLICIES, checkAccessForEngine, readAccess } from "../console-core/access.mjs";
 import { chatLogRoot } from "../console-core/chat-log.mjs";
@@ -33,6 +33,7 @@ import { stateDirOf } from "../console-core/paths.mjs";
 import { createAgent } from "../console-core/provision.mjs";
 import { AGENT_KINDS, parseAgentKey, validateCommand } from "../console-core/agent-status.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
+import { claudeEffortArgs } from "../console-core/claude-models.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { listFleet } from "../console-core/service/fleet.mjs";
@@ -88,8 +89,9 @@ test("claude и codex: значения таблицы — прежнее пов
   assert.equal(DEFAULT_CODEX_MODEL, codex.defaultModel);
   assert.deepEqual([...CODEX_EFFORTS], ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
   assert.deepEqual([...CODEX_FIELDS], ["effort", "sandbox", "networkAccess", "approvalPolicy", "allowNoIsolation", "chatRouting"]);
-  assert.deepEqual([...claude.registryFields], ["chatRouting", "browser"]);
-  assert.deepEqual([...claude.efforts], []);
+  assert.deepEqual([...claude.registryFields], ["chatRouting", "browser", "effort"]);
+  assert.deepEqual([...claude.efforts], ["low", "medium", "high", "xhigh", "max"], "шкала claude --effort");
+  assert.deepEqual([claude.defaultEffort, codex.defaultEffort, ENGINE_TABLE.local.defaultEffort, ENGINE_TABLE.deepseek.defaultEffort], [null, "high", null, null]);
   assert.equal(modelIssue("codex", "any-new-model"), null, "Codex: модели из кэша — по форме имени");
   assert.equal(modelIssue("claude", "any-new-model").key, "registry.model.unknown", "Claude: только каталог");
   assert.equal(claude.modelSource, "catalog");
@@ -177,6 +179,42 @@ function tempRegistry() {
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify(config));
   return { dir, env, path: join(env.AGENT_CONSOLE_HOME, "config.json"), config: normalizeConfig(config) };
 }
+
+test("ступень рассуждения — по шкале своего движка: проверка, умолчание, флаг Claude, смена движка", () => {
+  for (const id of ENGINES) {
+    const caps = ENGINE_TABLE[id];
+    assert.equal(caps.registryFields.includes("effort"), caps.efforts.length > 0, `${id}: поле effort — ровно у движка со шкалой`);
+    assert.ok(caps.defaultEffort === null || caps.efforts.includes(caps.defaultEffort), `${id}: умолчание — из шкалы`);
+    for (const effort of caps.efforts) assert.equal(effortIssue(id, effort), null, `${id}: ${effort}`);
+  }
+  assert.equal(effortIssue("claude", "ultra").key, "registry.codex.unknown_effort", "у Claude нет ultra");
+  assert.equal(effortIssue("claude", ""), null, "у Claude пусто — умолчание Claude Code");
+  assert.equal(effortIssue("codex", "").key, "registry.codex.unknown_effort", "у Codex умолчание своё — пусто не ступень");
+  assert.equal(effortIssue("local", "high").key, "registry.codex.unknown_effort", "у модели этой машины шкалы нет");
+
+  const base = { projects: [{ id: "alpha", name: "A", workDir: "/w" }], agents: [] };
+  const config = normalizeConfig({ ...base, agents: [
+    { id: "c1", engine: "claude", project: "alpha", effort: "max" }, { id: "c2", engine: "claude", project: "alpha", effort: "ultra" },
+    { id: "l1", engine: "local", project: "alpha", effort: "high" }, { id: "x1", engine: "codex", project: "alpha" },
+  ] });
+  assert.deepEqual(config.agents.map((a) => a.effort), ["max", undefined, undefined, "high"], "чужое шкале и у движка без шкалы — поля нет; у Codex — его умолчание");
+  assert.ok(!("effort" in config.agents[1]) && !("effort" in config.agents[2]));
+  const set = updateAgent(config, "c2", { effort: "low" });
+  assert.equal(set.agents.find((a) => a.id === "c2").effort, "low");
+  assert.ok(!("effort" in updateAgent(set, "c2", { effort: "" }).agents.find((a) => a.id === "c2")), "«По умолчанию» снимает поле");
+  assert.throws(() => updateAgent(config, "c1", { effort: "ultra" }), (e) => e.key === "registry.codex.unknown_effort");
+  assert.equal(addAgent(normalizeConfig(base), { id: "c3", engine: "claude", project: "alpha", effort: "xhigh" }).agents[0].effort, "xhigh");
+  assert.throws(() => addAgent(normalizeConfig(base), { id: "c3", engine: "claude", project: "alpha", effort: "minimal" }), (e) => e.key === "registry.codex.unknown_effort");
+
+  // Флаг claude --effort — только ступень из шкалы; нет — флага нет.
+  assert.deepEqual(claudeEffortArgs("claude", "max"), ["--effort", "max"]);
+  for (const effort of [undefined, "", "ultra", "max --x"]) assert.deepEqual(claudeEffortArgs("claude", effort), [], String(effort));
+  assert.deepEqual(claudeEffortArgs("nova", "max"), [], "неизвестный движок — без флага");
+
+  // Смена движка: ступень другой шкалы не переносится — новый движок начинает со своего умолчания.
+  assert.ok(!("effort" in switchedRecord({ id: "a", engine: "codex", effort: "high" }, "claude")));
+  assert.equal(normalizeConfig({ ...base, agents: [switchedRecord({ id: "a", engine: "claude", project: "alpha", effort: "max" }, "codex")] }).agents[0].effort, "high");
+});
 
 test("неизвестный движок отвергается во входных точках, а не становится Claude", () => {
   assert.throws(() => engineOf("nova"), unsupported("nova"));

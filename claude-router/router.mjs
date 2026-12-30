@@ -38,7 +38,8 @@ import { OPERATOR_CHAT } from "../console-core/timers.mjs";
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { busyText, createBusyNotice } from "../console-core/busy-notice.mjs";
-import { createPanelRestart, restartOwnerOf } from "../console-core/telegram-restart.mjs";
+import { commandOwnerOf } from "../console-core/telegram-command-base.mjs";
+import { createPanelCommands } from "../console-core/telegram-commands.mjs";
 import { normalizeChatRouting } from "../console-core/config.mjs";
 import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { assertWired, late } from "../console-core/wiring.mjs";
@@ -174,12 +175,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       chat: { kind: key.startsWith("dm-") ? "dm" : "grp", chatId: chatIdOfKey(key) }, system: true, text,
     }),
   });
-  // Перезапуск из Telegram (/restart): спрашивает роутер, исполняет супервизор
-  // (console-core/telegram-restart.mjs). Владелец — из 2FA; без неё — как у копий писем агентов.
-  const restartAgent = { engine: spec.sessionEnv?.AGENT_CONSOLE_ENGINE, id: agentId };
-  const panelRestart = createPanelRestart({ stateDir, env: genv, agent: restartAgent, t: panelT, log: (text) => log(text),
-    call: (method, payload) => tg.call(method, payload), ownerOf: () => ownerId || restartOwnerOf(restartAgent, genv) });
-  Object.assign(router, { loop, addressing, panelT, sendService, relay, timers, panelRestart });
+  // Команды владельца в меню бота (/restart, /model, /effort): исполняет панель, а не сессия
+  // (console-core/telegram-commands.mjs). Владелец — из 2FA; без неё — как у копий писем агентов.
+  const commandsAgent = { engine: spec.sessionEnv?.AGENT_CONSOLE_ENGINE, id: agentId };
+  const panelCommands = createPanelCommands({ stateDir, env: genv, agent: commandsAgent, t: panelT, log: (text) => log(text),
+    call: (method, payload) => tg.call(method, payload), ownerOf: () => ownerId || commandOwnerOf(commandsAgent, genv) });
+  Object.assign(router, { loop, addressing, panelT, sendService, relay, timers, panelCommands });
 
   // --- статус для супервизора (router-status.mjs) ------------------------------------
   Object.assign(router, createRouterStatus(router));
@@ -205,10 +206,10 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   router.abort = abort;
   const dispatchTimer = setInterval(() => void dispatch(), Number(spec.dispatchMs ?? 500));
   writeStatus();
-  // Меню бота у владельца и итог перезапуска, о котором спрашивал прежний процесс.
-  if (panelRestart) {
-    void panelRestart.menu(["start", "help", "status"]).catch((e) => log.error(`меню бота не записано: ${e.message}`));
-    void panelRestart.resume().catch((e) => log.error(`итог перезапуска: ${e.message}`));
+  // Меню бота у владельца, итог перезапуска и кнопки, о которых спрашивал прежний процесс.
+  if (panelCommands) {
+    void panelCommands.menu(["start", "help", "status"]).catch((e) => log.error(`меню бота не записано: ${e.message}`));
+    void panelCommands.resume().catch((e) => log.error(`итог команд панели: ${e.message}`));
   }
   let backoff = 1000;
   const pollLoop = (async () => {

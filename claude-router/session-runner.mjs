@@ -154,10 +154,10 @@ export function sessionEnv(parentEnv, extra = {}) {
 // Инструкция — файлом, а не аргументом (2.1.332, исполнением): аргументы видны в списке
 // процессов, а длинная лента чата не помещается в командную строку Windows
 // (ENAMETOOLONG). Нет файла — claude не запускается, а не работает без роли.
-export function buildArgs({ model, settingsFile, mcpFile, promptFile, sessionId, resume, profile, addDirs = [] }) {
+export function buildArgs({ model, effortArgs = [], settingsFile, mcpFile, promptFile, sessionId, resume, profile, addDirs = [] }) {
   const args = [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-    "--model", model,
+    "--model", model, ...effortArgs,
     "--setting-sources", "project,local",
     "--settings", settingsFile,
     "--mcp-config", mcpFile, "--strict-mcp-config",

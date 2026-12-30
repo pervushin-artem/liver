@@ -1,5 +1,5 @@
 // Правки server.ts Telegram-плагина Claude, которые грузят модули ядра по пути от лаунчера:
-// журнал чужих сообщений, отметка неразрешённых групп, «агент занят» и команда /restart (корень
+// журнал чужих сообщений, отметка неразрешённых групп, «агент занят» и команды владельца /restart, /model, /effort (корень
 // правок — console-core/plugin-reply-patch.mjs; карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
 import { applyEdits } from "./plugin-patch-edits.mjs";
 
@@ -138,15 +138,62 @@ export function applyBusyPatch(source) {
   return { text: out, state: "patched" };
 }
 
-// --- Перезапуск из Telegram ---------------------------------------------------------
-// /restart в меню бота у владельца (console-core/telegram-restart.mjs): плагин узнаёт команду
-// раньше агента, спрашивает подтверждение кнопками и отдаёт действие «restart» супервизору.
-// Агенту команда не доходит — работает и у зависшего. Обработчики стоят перед командами плагина
-// и его разбором кнопок: grammy отдаёт обновление первому подходящему. Модуль — по пути от
-// лаунчера (AGENT_CONSOLE_RESTART_MODULE); нет его или он сломан — команды нет, плагин как прежде.
-export const RESTART_MARK = "agent-console: restart v1";
+// --- Команды владельца в меню бота -------------------------------------------------
+// /restart, /model, /effort у владельца (console-core/telegram-commands.mjs): плагин узнаёт
+// команду раньше агента и отдаёт её панели вместе с нажатиями кнопок; агенту команда не
+// доходит — работает и у зависшего. Перечень команд — у модуля (names): новая команда панели
+// новой вставки не требует. Обработчики стоят перед командами плагина и его разбором кнопок:
+// grammy отдаёт обновление первому подходящему. Модуль — по пути от лаунчера
+// (AGENT_CONSOLE_COMMANDS_MODULE); нет его или он сломан — команд нет, плагин как прежде.
+// v1 знала только /restart (модуль console-core/telegram-restart.mjs по AGENT_CONSOLE_RESTART_MODULE):
+// она снимается целиком и ставится v2 на то же место.
+export const RESTART_MARK = "agent-console: restart v2";
+const RESTART_V1_MARK = "agent-console: restart v1";
 const RESTART_EDITS = [
   ["bot.command('start', async ctx => {\n", `// ${RESTART_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+const agentConsoleCommands: any = await (async () => {
+  const file = process.env.AGENT_CONSOLE_COMMANDS_MODULE
+  if (!file) return undefined
+  try {
+    const { pathToFileURL } = await import('node:url')
+    const mod = await import(pathToFileURL(file).href)
+    return mod.createPanelCommands({ stateDir: STATE_DIR, call: (method: string, payload: any) => (bot.api.raw as any)[method](payload),
+      log: (m: string) => process.stderr.write('telegram channel: ' + m + '\\n') }) ?? undefined
+  } catch (err) {
+    process.stderr.write('telegram channel: panel commands are off: ' + err + '\\n')
+    return undefined
+  }
+})()
+if (agentConsoleCommands) {
+  // Имя бота в команде («/model@имя») grammy уже сверил: сюда приходят только свои.
+  bot.command([...agentConsoleCommands.names], async (ctx, next) => {
+    // Подпись к файлу с командой — не команда: файл идёт агенту, как у моста и роутера.
+    if (typeof ctx.msg?.text !== 'string') return next()
+    try {
+      const chat = ctx.chat
+      const known = chat?.type === 'private' ? Boolean(dmCommandGate(ctx)) : Boolean(chat && loadAccess().groups[String(chat.id)])
+      await agentConsoleCommands.command(ctx.msg, { known })
+    } catch (err) {
+      process.stderr.write('telegram channel: panel command: ' + err + '\\n')
+    }
+  })
+  bot.callbackQuery(/^lvr-/, async ctx => {
+    try {
+      await agentConsoleCommands.callback(ctx.callbackQuery)
+    } catch (err) {
+      process.stderr.write('telegram channel: panel command: ' + err + '\\n')
+    }
+  })
+  void agentConsoleCommands.menu(['start', 'help', 'status']).catch((err: unknown) => process.stderr.write('telegram channel: panel menu: ' + err + '\\n'))
+  void agentConsoleCommands.resume().catch((err: unknown) => process.stderr.write('telegram channel: panel commands result: ' + err + '\\n'))
+}
+
+bot.command('start', async ctx => {
+`],
+];
+// Прежняя вставка дословно: по ней v1 снимается (applyEdits в обратную сторону).
+const RESTART_V1_EDITS = [
+  ["bot.command('start', async ctx => {\n", `// ${RESTART_V1_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
 const agentConsoleRestart: any = await (async () => {
   const file = process.env.AGENT_CONSOLE_RESTART_MODULE
   if (!file) return undefined
@@ -189,6 +236,9 @@ bot.command('start', async ctx => {
 
 export function applyRestartPatch(source) {
   if (source.includes(RESTART_MARK)) return { text: source, state: "already" };
-  const text = applyEdits(source, RESTART_EDITS);
-  return text === null ? { text: source, state: "no-anchor" } : { text, state: "patched" };
+  const upgrade = source.includes(RESTART_V1_MARK);
+  const base = upgrade ? applyEdits(source, RESTART_V1_EDITS, { reverse: true }) : source;
+  const text = base === null ? null : applyEdits(base, RESTART_EDITS);
+  if (text === null) return { text: source, state: "no-anchor" };
+  return { text, state: upgrade ? "upgraded" : "patched" };
 }

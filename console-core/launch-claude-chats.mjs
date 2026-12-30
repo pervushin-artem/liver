@@ -36,6 +36,8 @@ export function routerSpec({ agent, project, prompt, stateDir, baseSettings }, {
     stateDir,
     consoleHome: home,
     model,
+    // Ступень рассуждения (claude --effort): "" — флага нет, умолчание Claude Code.
+    effort: agent.effort ?? "",
     rolePrompt: prompt,
     guide: agentGuide({ engine: "claude", agentId: agent.id, projectId: project.id, projectDir: project.workDir, dataDir: project.dataDir, home, usageHome: home }),
     baseSettings,

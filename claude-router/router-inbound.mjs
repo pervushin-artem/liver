@@ -7,7 +7,6 @@ import { readJsonOrDefault } from "../console-core/fsutil.mjs";
 import { chatKeyOf, dmCommandGate, gateMessage } from "../console-core/telegram-gate.mjs";
 import { describeMessage } from "../console-core/telegram-content.mjs";
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
-import { isRestartCommand } from "../console-core/telegram-restart.mjs";
 import { CHAT_UPDATES } from "../console-core/chat-log.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { writeJson } from "./chat-store.mjs";
@@ -17,7 +16,7 @@ class NotStored extends Error {}
 
 /** Зависимости — из объекта роутера: значения сразу, функции других модулей — при вызове (late). */
 export function createInbound(router) {
-  const { spec, stateDir, store, log, tg, chatLog, relay, addressing, busy, labels, botUsername, ownerId, chatRouting, loadAccess, saveAccess, panelRestart, retryMs: RETRY_MS } = router;
+  const { spec, stateDir, store, log, tg, chatLog, relay, addressing, busy, labels, botUsername, ownerId, chatRouting, loadAccess, saveAccess, panelCommands, retryMs: RETRY_MS } = router;
   const { dispatch, sendService } = late(router, "роутер чатов");
 
   const COMMAND_RE = /^\/(start|help|status)(?:@([A-Za-z0-9_]+))?(?:\s|$)/;
@@ -49,7 +48,7 @@ export function createInbound(router) {
 
   async function handleUpdate(update) {
     if (update.callback_query) {
-      if (panelRestart?.isCallback(update.callback_query)) await panelRestart.callback(update.callback_query);
+      if (panelCommands?.isCallback(update.callback_query)) await panelCommands.callback(update.callback_query);
       else await relay.handleCallback(update.callback_query);
       return;
     }
@@ -59,11 +58,12 @@ export function createInbound(router) {
     const message = update.message;
     if (!message) return;
     noteUnallowedGroup(message);
-    // /restart исполняет панель, а не сессия: до очереди чата он не доходит (console-core/telegram-restart.mjs).
-    if (panelRestart && isRestartCommand(message, botUsername)) {
+    // Команды владельца (/restart, /model, /effort) исполняет панель, а не сессия: до очереди чата
+    // они не доходят (console-core/telegram-commands.mjs).
+    if (panelCommands?.isCommand(message, botUsername)) {
       const access = loadAccess();
       const known = message.chat?.type === "private" ? Boolean(dmCommandGate(access, message)) : Boolean(access.groups[String(message.chat?.id)]);
-      await panelRestart.command(message, { known });
+      await panelCommands.command(message, { known });
       return;
     }
     const cmd = COMMAND_RE.exec(message.text ?? "");

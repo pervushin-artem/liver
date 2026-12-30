@@ -493,10 +493,21 @@ $claudeBots = @(
         $alpha | Add-Member -NotePropertyName chatRouting -NotePropertyValue ([pscustomobject]@{ mode = $Mode }) -Force
         [IO.File]::WriteAllText($registryPath, (ConvertTo-Json -InputObject $reg -Depth 20), $utf8)
     }
+    function Set-AlphaEffort([string]$Effort) {
+        $reg = [IO.File]::ReadAllText($registryPath) | ConvertFrom-Json
+        $alpha = @($reg.agents | Where-Object { $_.id -eq 'alpha-dev' })[0]
+        $alpha | Add-Member -NotePropertyName effort -NotePropertyValue $Effort -Force
+        [IO.File]::WriteAllText($registryPath, (ConvertTo-Json -InputObject $reg -Depth 20), $utf8)
+    }
     try {
         $shared = & (Join-Path $repoRoot 'agents\claude\launch.ps1') -AgentId 'alpha-dev' -DryRun
         Assert-Equal 'по умолчанию — общий режим, как раньше' $shared.Mode 'shared'
         Assert-Equal 'общий режим без 2FA владельца: компьютер не подключается' @($shared.ComputerArgs).Count 0
+        Assert-Equal 'ступень рассуждения не задана — флага --effort нет' @($shared.Effort).Count 0
+        Set-AlphaEffort 'ultra'
+        Assert-Equal 'ступень не из шкалы Claude — флага нет' @((& (Join-Path $repoRoot 'agents\claude\launch.ps1') -AgentId 'alpha-dev' -DryRun).Effort).Count 0
+        Set-AlphaEffort 'max'
+        Assert-Equal 'ступень из реестра — claude --effort' (@((& (Join-Path $repoRoot 'agents\claude\launch.ps1') -AgentId 'alpha-dev' -DryRun).Effort) -join ' ') '--effort max'
         Set-AlphaChatRouting 'per-chat'
         $perChatDry = & (Join-Path $repoRoot 'agents\claude\launch.ps1') -AgentId 'alpha-dev' -DryRun
         Assert-Equal 'per-chat: лаунчер выбирает роутер' $perChatDry.Mode 'per-chat'
@@ -505,6 +516,7 @@ $claudeBots = @(
         Assert-Equal 'per-chat: и ту же памятку' $perChatDry.RouterSpec.guide $dry.AppendPrompt
         Assert-Equal 'per-chat: и те же запреты изоляции проектов' ((@($perChatDry.RouterSpec.baseSettings.permissions.deny) | Sort-Object) -join ';') ((@($sessionSettings.permissions.deny) | Sort-Object) -join ';')
         Assert-Equal 'per-chat: рабочая папка проекта' $perChatDry.RouterSpec.workDir $workA
+        Assert-Equal 'per-chat: роутер получает ступень рассуждения' $perChatDry.RouterSpec.effort 'max'
         # Ту же спецификацию собирает лаунчер для Linux и macOS (console-core\launch-claude-chats.mjs).
         $nodeSpec = (& node (Join-Path $repoRoot 'tests\fixtures\router-spec-dump.mjs') 'alpha-dev' $perChatDry.Model) | ConvertFrom-Json
         $psSpec = (ConvertTo-Json -InputObject $perChatDry.RouterSpec -Depth 20) | ConvertFrom-Json

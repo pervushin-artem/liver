@@ -1,6 +1,8 @@
-// Перезапуск агента из Telegram (console-core/telegram-restart.mjs, docs/ЧАТЫ.md, «Перезапуск из
+// Перезапуск агента из Telegram (console-core/telegram-restart.mjs) и общая основа команд владельца
+// (console-core/telegram-commands.mjs, telegram-command-base.mjs; docs/ЧАТЫ.md, «Команды владельца в
 // Telegram»): кто может, подтверждение кнопками, команда в очередь супервизора, итог из нового
-// процесса — ровно один. Bot API — поддельный вызов, супервизор — снимок status.json и файлы ответов.
+// процесса — ровно один; подключение у трёх приёмников и вставка плагина. Bot API — поддельный
+// вызов, супервизор — снимок status.json и файлы ответов.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -13,17 +15,18 @@ import test from "node:test";
 import { validateCommand } from "../console-core/agent-status.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { isServiceText, serviceText } from "../console-core/service-text.mjs";
-import {
-  RESTART_FILE, createPanelRestart, isRestartCommand, restartOwnerOf, restartTargetOf, restartVerdict,
-} from "../console-core/telegram-restart.mjs";
-import { RESTART_MARK, applyRestartPatch, patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
+import { RESTART_FILE } from "../console-core/telegram-restart.mjs";
+import { PANEL_COMMANDS, createPanelCommands, isPanelCommand } from "../console-core/telegram-commands.mjs";
+import { commandOwnerOf, commandTargetOf, commandVerdict } from "../console-core/telegram-command-base.mjs";
+import { RESTART_MARK, applyRestartPatch, hasNewerMark, patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
 import { BUN, PLUGIN_SERVER, pluginSkip } from "./helpers/plugin.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
-const MODULE = join(root, "console-core", "telegram-restart.mjs");
+const MODULE = join(root, "console-core", "telegram-commands.mjs");
+const SETTING_MODULE = join(root, "console-core", "telegram-agent-setting.mjs");
 
 const OWNER = "7001";
 const GUEST = "7002";
@@ -87,7 +90,7 @@ const press = (data, { from = OWNER, chat = OWNER, type = "private", messageId }
 });
 
 function make(s, api, extra = {}) {
-  return createPanelRestart({ stateDir: s.stateDir, call: api.call, env: s.env, agent: { engine: "claude", id: "cook" }, stepMs: 10, ...extra });
+  return createPanelCommands({ stateDir: s.stateDir, call: api.call, env: s.env, agent: { engine: "claude", id: "cook" }, stepMs: 10, ...extra });
 }
 
 /** Спросить владельца: сообщение с кнопками и их данные. */
@@ -99,47 +102,49 @@ async function ask(restart, api) {
   return { asked, yes: buttons[0].callback_data, no: buttons[1].callback_data, messageId };
 }
 
-test("команда: /restart и /restart@свой_бот — да; чужой бот, другое слово, середина текста, подпись к файлу — нет", () => {
+test("команда: /restart, /model, /effort и с именем своего бота — да; чужой бот, другое слово, середина текста, подпись к файлу — нет", () => {
   const msg = (text, extra = {}) => ({ text, entities: [{ type: "bot_command", offset: 0, length: String(text).split(" ")[0].length }], ...extra });
-  for (const text of ["/restart", "/restart now", "/restart@Agent_One_Bot", "/restart@agent_one_bot x"]) assert.ok(isRestartCommand(msg(text), "agent_one_bot"), text);
-  for (const text of ["/restart@other_bot", "/restarted", "please /restart", "restart", "/Restart", ""]) assert.ok(!isRestartCommand(msg(text), "agent_one_bot"), text);
-  assert.ok(!isRestartCommand(msg("/restart@agent_one_bot"), ""), "имя бота неизвестно — с именем не наша");
-  assert.ok(!isRestartCommand({ text: "/restart" }, "agent_one_bot"), "без отметки команды Telegram — не команда");
-  assert.ok(!isRestartCommand({ caption: "/restart", caption_entities: [{ type: "bot_command", offset: 0, length: 8 }] }, "agent_one_bot"), "подпись к файлу — не команда");
-  assert.ok(!isRestartCommand(null));
+  assert.deepEqual(PANEL_COMMANDS.map((c) => c.name), ["restart", "model", "effort"]);
+  for (const text of ["/restart", "/restart now", "/restart@Agent_One_Bot", "/restart@agent_one_bot x", "/model", "/effort@agent_one_bot"]) assert.ok(isPanelCommand(msg(text), "agent_one_bot"), text);
+  for (const text of ["/restart@other_bot", "/restarted", "please /restart", "restart", "/Restart", "", "/models", "/start", "/effort@other_bot"]) assert.ok(!isPanelCommand(msg(text), "agent_one_bot"), text);
+  assert.ok(!isPanelCommand(msg("/restart@agent_one_bot"), ""), "имя бота неизвестно — с именем не наша");
+  assert.ok(!isPanelCommand({ text: "/restart" }, "agent_one_bot"), "без отметки команды Telegram — не команда");
+  assert.ok(!isPanelCommand({ caption: "/restart", caption_entities: [{ type: "bot_command", offset: 0, length: 8 }] }, "agent_one_bot"), "подпись к файлу — не команда");
+  assert.ok(!isPanelCommand(null));
 });
 
 test("кто может: только владелец в своей личке; группа и другие — отказ, закрытый чат — тишина", () => {
   const base = { ownerId: OWNER, known: true };
-  assert.equal(restartVerdict({ ...base, chatType: "private", chatId: OWNER, senderId: OWNER }), "ask");
-  assert.equal(restartVerdict({ ...base, chatType: "private", chatId: GUEST, senderId: GUEST }), "not-owner");
-  assert.equal(restartVerdict({ ...base, chatType: "supergroup", chatId: GROUP, senderId: OWNER }), "group", "владелец в группе — отказ");
-  assert.equal(restartVerdict({ ...base, chatType: "private", chatId: OWNER, senderId: GUEST }), "not-owner", "чужой в чате владельца");
-  assert.equal(restartVerdict({ ...base, known: false, chatType: "private", chatId: GUEST, senderId: GUEST }), "drop");
-  assert.equal(restartVerdict({ ...base, known: false, chatType: "group", chatId: GROUP, senderId: GUEST }), "drop");
-  assert.equal(restartVerdict({ ...base, ownerId: "", chatType: "private", chatId: OWNER, senderId: OWNER }), "not-owner", "владелец не известен — никому");
-  assert.equal(restartVerdict({ ...base, ownerId: "abc", chatType: "private", chatId: "abc", senderId: "abc" }), "not-owner", "не номер — не владелец");
+
+  assert.equal(commandVerdict({ ...base, chatType: "private", chatId: OWNER, senderId: OWNER }), "ask");
+  assert.equal(commandVerdict({ ...base, chatType: "private", chatId: GUEST, senderId: GUEST }), "not-owner");
+  assert.equal(commandVerdict({ ...base, chatType: "supergroup", chatId: GROUP, senderId: OWNER }), "group", "владелец в группе — отказ");
+  assert.equal(commandVerdict({ ...base, chatType: "private", chatId: OWNER, senderId: GUEST }), "not-owner", "чужой в чате владельца");
+  assert.equal(commandVerdict({ ...base, known: false, chatType: "private", chatId: GUEST, senderId: GUEST }), "drop");
+  assert.equal(commandVerdict({ ...base, known: false, chatType: "group", chatId: GROUP, senderId: GUEST }), "drop");
+  assert.equal(commandVerdict({ ...base, ownerId: "", chatType: "private", chatId: OWNER, senderId: OWNER }), "not-owner", "владелец не известен — никому");
+  assert.equal(commandVerdict({ ...base, ownerId: "abc", chatType: "private", chatId: "abc", senderId: "abc" }), "not-owner", "не номер — не владелец");
 });
 
 test("цель команды — агент реестра: движок таблицы и id; секретарь, пусто и негодный id — нет", () => {
-  assert.equal(restartTargetOf({ engine: "codex", id: "artist" }), "codex:artist");
-  assert.equal(restartTargetOf({ engine: "claude", id: "cook" }), "claude:cook");
+  assert.equal(commandTargetOf({ engine: "codex", id: "artist" }), "codex:artist");
+  assert.equal(commandTargetOf({ engine: "claude", id: "cook" }), "claude:cook");
   for (const agent of [{ engine: "secretary", id: "s" }, { engine: "claude", id: "" }, { engine: "", id: "cook" }, { engine: "claude", id: "a/b" }, { engine: "nope", id: "x" }, {}]) {
-    assert.equal(restartTargetOf(agent), "", JSON.stringify(agent));
+    assert.equal(commandTargetOf(agent), "", JSON.stringify(agent));
   }
-  assert.equal(createPanelRestart({ stateDir: "x", call: async () => {}, agent: { engine: "secretary", id: "s" } }), null, "не агент реестра — команды нет");
+  assert.equal(createPanelCommands({ stateDir: "x", call: async () => {}, agent: { engine: "secretary", id: "s" } }), null, "не агент реестра — команд нет");
 });
 
 test("владелец: без 2FA — единственный человек списка, двое — никто; с 2FA — id из неё", (t) => {
   const s = sandbox(t);
   const agent = { engine: "claude", id: "cook" };
-  assert.equal(restartOwnerOf(agent, s.env), OWNER);
+  assert.equal(commandOwnerOf(agent, s.env), OWNER);
   writeFileSync(join(s.stateDir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER, GUEST], groups: {} }));
-  assert.equal(restartOwnerOf(agent, s.env), "");
+  assert.equal(commandOwnerOf(agent, s.env), "");
   mkdirSync(join(s.home, "security"), { recursive: true });
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: GUEST }));
   writeFileSync(join(s.home, "security", "guard.key"), "k".repeat(32));
-  assert.equal(restartOwnerOf(agent, s.env), GUEST, "2FA включена — владелец из неё");
+  assert.equal(commandOwnerOf(agent, s.env), GUEST, "2FA включена — владелец из неё");
 });
 
 test("владелец: спрос с кнопками и сроком, с пометкой панели; «Перезапустить» — команда restart супервизору", async (t) => {
@@ -168,7 +173,7 @@ test("владелец: спрос с кнопками и сроком, с по�
   await restart.callback(press(yes, { messageId }));
   await restart.callback(press(no, { messageId }));
   assert.equal(s.commands().length, 1, "повтор не перезапускает второй раз");
-  assert.equal(api.of("answerCallbackQuery").at(-1).text, T("restart.telegram.stale"));
+  assert.equal(api.of("answerCallbackQuery").at(-1).text, T("telegram.command.stale"));
 });
 
 test("подделки: чужой, группа, чужое сообщение, неверный ключ, старый запрос, истёкший срок — без команды", async (t) => {
@@ -270,18 +275,22 @@ test("служба молчит — «не ответила»; перезапу�
   assert.equal(s.commands().length, 1);
 });
 
-test("меню: только в личке владельца, свои команды приёмника и «Перезапустить»; владельца нет — меню не трогаем", async (t) => {
+test("меню: только в личке владельца, свои команды приёмника и команды панели; ступень — у движка со шкалой; владельца нет — меню не трогаем", async (t) => {
   const s = sandbox(t);
   const api = fakeApi();
   assert.equal(await make(s, api).menu(["start", "help", "status"]), true);
   const [set] = api.of("setMyCommands");
   assert.deepEqual(set.scope, { type: "chat", chat_id: OWNER });
-  assert.deepEqual(set.commands.map((c) => c.command), ["start", "help", "status", "restart"]);
-  assert.equal(set.commands.at(-1).description, T("telegram.menu.restart"));
+  assert.deepEqual(set.commands.map((c) => c.command), ["start", "help", "status", "restart", "model", "effort"]);
+  assert.deepEqual(set.commands.slice(3).map((c) => c.description), ["restart", "model", "effort"].map((name) => T(`telegram.menu.${name}`)));
   for (const lang of ["ru", "en"]) {
     const tr = translator(lang);
-    for (const name of ["start", "help", "status", "new", "restart"]) assert.notEqual(tr(`telegram.menu.${name}`), `telegram.menu.${name}`, `${lang}: ${name}`);
+    for (const name of ["start", "help", "status", "new", "restart", "model", "effort"]) assert.notEqual(tr(`telegram.menu.${name}`), `telegram.menu.${name}`, `${lang}: ${name}`);
   }
+  // У движка без шкалы ступеней пункта «Насколько тщательно думать» в меню нет.
+  const local = fakeApi();
+  await make(s, local, { agent: { engine: "local", id: "cook" }, ownerOf: () => OWNER }).menu(["status"]);
+  assert.deepEqual(local.of("setMyCommands")[0].commands.map((c) => c.command), ["status", "restart", "model"]);
   const lonely = fakeApi();
   writeFileSync(join(s.stateDir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER, GUEST], groups: {} }));
   assert.equal(await make(s, lonely).menu(["start"]), false);
@@ -289,19 +298,24 @@ test("меню: только в личке владельца, свои кома
 });
 
 
-test("подключено у каждого приёмника: роутер, мост Codex, плагин и лаунчеры Claude", () => {
-  assert.match(routerSource, /if \(panelRestart\?\.isCallback\(update\.callback_query\)\) await panelRestart\.callback\(update\.callback_query\);\s*else await relay\.handleCallback/);
-  assert.match(routerSource, /if \(panelRestart && isRestartCommand\(message, botUsername\)\) \{/);
-  assert.ok(routerSource.indexOf("isRestartCommand(message, botUsername)") > 0 && routerSource.indexOf("isRestartCommand(message, botUsername)") < routerSource.indexOf("const described = describeMessage(message);"), "до очереди чата");
-  assert.match(routerSource, /panelRestart\.menu\(\["start", "help", "status"\]\)/);
-  assert.match(routerSource, /panelRestart\.resume\(\)/);
-  assert.match(bridgeSource, /if \(panelRestart\?\.isCallback\(update\.callback_query\)\) await panelRestart\.callback\(update\.callback_query\);/);
-  assert.ok(bridgeSource.indexOf("isRestartCommand(message, runtime.botUsername)") > 0 && bridgeSource.indexOf("isRestartCommand(message, runtime.botUsername)") < bridgeSource.indexOf("if (accessGate.gate(message, runtime.botUsername) !== \"deliver\")"), "до проверки доступа и хода Codex");
+test("подключено у каждого приёмника: роутер, мост Codex, плагин и лаунчеры Claude — один модуль команд, без своих списков", () => {
+  assert.match(routerSource, /if \(panelCommands\?\.isCallback\(update\.callback_query\)\) await panelCommands\.callback\(update\.callback_query\);\s*else await relay\.handleCallback/);
+  assert.match(routerSource, /if \(panelCommands\?\.isCommand\(message, botUsername\)\) \{/);
+  assert.ok(routerSource.indexOf("isCommand(message, botUsername)") > 0 && routerSource.indexOf("isCommand(message, botUsername)") < routerSource.indexOf("const described = describeMessage(message);"), "до очереди чата");
+  assert.match(routerSource, /panelCommands\.menu\(\["start", "help", "status"\]\)/);
+  assert.match(routerSource, /panelCommands\.resume\(\)/);
+  assert.match(bridgeSource, /if \(panelCommands\?\.isCallback\(update\.callback_query\)\) await panelCommands\.callback\(update\.callback_query\);/);
+  assert.ok(bridgeSource.indexOf("isCommand(message, runtime.botUsername)") > 0 && bridgeSource.indexOf("isCommand(message, runtime.botUsername)") < bridgeSource.indexOf("if (accessGate.gate(message, runtime.botUsername) !== \"deliver\")"), "до проверки доступа и хода Codex");
   assert.match(bridgeSource, /allowed_updates: \[\.\.\.CHAT_UPDATES, "callback_query"\]/);
-  assert.match(bridgeSource, /panelRestart\.menu\(\["status", "new", "help"\]\)/);
-  assert.match(bridgeSource, /panelRestart\.resume\(\)/);
-  assert.match(read("agents/claude/launch.ps1"), /\$env:AGENT_CONSOLE_RESTART_MODULE = Join-Path \$repoRoot 'console-core\\telegram-restart\.mjs'/);
-  assert.match(read("console-core/launch-claude-shared.mjs"), /out\.AGENT_CONSOLE_RESTART_MODULE = join\(REPO, "console-core", "telegram-restart\.mjs"\)/);
+  assert.match(bridgeSource, /panelCommands\.menu\(\["status", "new", "help"\]\)/);
+  assert.match(bridgeSource, /panelCommands\.resume\(\)/);
+  // Перечень команд — только у модуля: приёмники не называют /model и /effort сами.
+  for (const [who, source] of [["роутер", routerSource], ["мост", bridgeSource]]) assert.doesNotMatch(source, /["'](model|effort)["']\s*[,)\]]/, `${who}: своего списка команд нет`);
+  assert.match(read("agents/claude/launch.ps1"), /\$env:AGENT_CONSOLE_COMMANDS_MODULE = Join-Path \$repoRoot 'console-core\\telegram-commands\.mjs'/);
+  assert.match(read("console-core/launch-claude-shared.mjs"), /out\.AGENT_CONSOLE_COMMANDS_MODULE = join\(REPO, "console-core", "telegram-commands\.mjs"\)/);
+  for (const file of ["agents/claude/launch.ps1", "console-core/launch-claude-shared.mjs"]) assert.doesNotMatch(read(file), /AGENT_CONSOLE_RESTART_MODULE/, `${file}: прежняя переменная v1 не задаётся`);
+  // Плагин Claude грузит модуль команд при запуске; настройки агента (реестр, каталоги моделей) — только при первой /model или /effort.
+  assert.doesNotMatch(read("console-core/telegram-commands.mjs"), /^import[^\n]*(telegram-agent-setting|provision|config|engine-models)\.mjs/m);
 });
 
 const SYNTHETIC = [
@@ -317,14 +331,16 @@ const SYNTHETIC = [
   "",
 ].join("\n");
 
-test("вставка restart v1: один раз, перед командами и кнопками плагина; без якоря — не ставится", () => {
+test("вставка restart v2: один раз, перед командами и кнопками плагина; без якоря — не ставится", () => {
+  assert.equal(RESTART_MARK, "agent-console: restart v2");
   for (const eol of ["\n", "\r\n"]) {
     const source = SYNTHETIC.replaceAll("\n", eol);
     const first = applyRestartPatch(source);
     assert.equal(first.state, "patched");
     assert.ok(first.text.includes(RESTART_MARK));
-    assert.match(first.text, /process\.env\.AGENT_CONSOLE_RESTART_MODULE/);
-    for (const handler of ["bot.command('restart'", "bot.callbackQuery(/^lvr-restart:/"]) {
+    assert.match(first.text, /process\.env\.AGENT_CONSOLE_COMMANDS_MODULE/);
+    assert.match(first.text, /mod\.createPanelCommands\(/);
+    for (const handler of ["bot.command([...agentConsoleCommands.names]", "bot.callbackQuery(/^lvr-/"]) {
       assert.ok(first.text.indexOf(handler) < first.text.indexOf("bot.command('start'"), `${handler} — раньше команд плагина`);
       assert.ok(first.text.indexOf(handler) < first.text.indexOf("bot.on('callback_query:data'"), `${handler} — раньше разбора кнопок плагина`);
     }
@@ -334,7 +350,21 @@ test("вставка restart v1: один раз, перед командами 
   for (const source of ["", SYNTHETIC.replace("bot.command('start'", "bot.command('begin'"), SYNTHETIC + SYNTHETIC]) assert.equal(applyRestartPatch(source).state, "no-anchor");
 });
 
-test("настоящий плагин: цепочка правок ставит restart, файл разбирается bun, модуль грузится под bun", { skip: pluginSkip({ bun: true }), timeout: 120_000 }, (t) => {
+test("вставка restart v1 (только /restart) заменяется v2 на месте; прежняя панель v2 не трогает", () => {
+  // Файл с v1 — дословно то, что ставила прежняя версия панели на SYNTHETIC.
+  const v1 = readFileSync(join(root, "tests", "fixtures", "plugin-restart-v1.ts.txt"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(v1, /agent-console: restart v1/);
+  for (const eol of ["\n", "\r\n"]) {
+    const upgraded = applyRestartPatch(v1.replaceAll("\n", eol));
+    assert.equal(upgraded.state, "upgraded");
+    assert.equal(upgraded.text, applyRestartPatch(SYNTHETIC.replaceAll("\n", eol)).text, "как свежая v2 на том же файле");
+    assert.doesNotMatch(upgraded.text, /restart v1|agentConsoleRestart|AGENT_CONSOLE_RESTART_MODULE/, "от v1 ничего не осталось");
+    assert.ok(hasNewerMark(upgraded.text, "agent-console: restart v1"), "панель прежней версии увидит вставку новее и файл не тронет");
+  }
+  assert.equal(applyRestartPatch(v1.replace("bot.callbackQuery(/^lvr-restart:/", "bot.callbackQuery(/^lvr-other:/")).state, "no-anchor", "v1 изменена руками — файл не трогаем");
+});
+
+test("настоящий плагин: цепочка правок ставит restart v2, файл разбирается bun, модули команд грузятся под bun", { skip: pluginSkip({ bun: true }), timeout: 120_000 }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "restart-bun-"));
   t.after(() => removeTestDir(dir));
   const plugin = join(dir, ".claude", "plugins", "marketplaces", "claude-plugins-official", "external_plugins", "telegram");
@@ -345,6 +375,7 @@ test("настоящий плагин: цепочка правок ставит 
   assert.doesNotMatch(result.state, /no-anchor/, result.state);
   execFileSync(BUN, ["build", "--no-bundle", join(plugin, "server.ts")], { windowsHide: true, stdio: "ignore" });
   const probe = join(dir, "probe.mjs");
-  writeFileSync(probe, `const mod = await import(${JSON.stringify(pathToFileURL(MODULE).href)});\nconst r = mod.createPanelRestart({ stateDir: ${JSON.stringify(dir)}, call: async () => {}, agent: { engine: "claude", id: "cook" } });\nconsole.log(typeof r.command, typeof r.callback, typeof r.resume, typeof r.menu);\n`);
-  assert.equal(execFileSync(BUN, ["run", probe], { windowsHide: true, encoding: "utf8" }).trim(), "function function function function");
+  // Модуль настроек агента плагин грузит лениво, при первой /model или /effort, — тоже под bun.
+  writeFileSync(probe, `const mod = await import(${JSON.stringify(pathToFileURL(MODULE).href)});\nconst r = mod.createPanelCommands({ stateDir: ${JSON.stringify(dir)}, call: async () => {}, agent: { engine: "claude", id: "cook" } });\nconst setting = await import(${JSON.stringify(pathToFileURL(SETTING_MODULE).href)});\nconsole.log(typeof r.command, typeof r.callback, typeof r.resume, typeof r.menu, r.names.join(","), typeof setting.createSettingCommand);\n`);
+  assert.equal(execFileSync(BUN, ["run", probe], { windowsHide: true, encoding: "utf8" }).trim(), "function function function function restart,model,effort function");
 });

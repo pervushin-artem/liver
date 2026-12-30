@@ -131,9 +131,33 @@ export function defaultModelFor(engine) {
   return engineOf(engine).defaultModel;
 }
 
+// --- Ступень рассуждения: у каждого движка своя шкала (engines.json, efforts) ----------
+// Пустое значение — «как решит сам движок»: у движка без своей ступени по умолчанию
+// (defaultEffort null, Claude) лаунчер тогда не передаёт флага вовсе.
+
+/** Ошибка ступени рассуждения ключом словаря ({ key, params }) или null — по движку агента. */
+export function effortIssue(engine, effort) {
+  const caps = engineOf(engine);
+  if (effort === "" && caps.defaultEffort === null) return null;
+  return caps.efforts.includes(effort) ? null : { key: "registry.codex.unknown_effort", params: { value: effort } };
+}
+
+function checkEffort(engine, effort) {
+  const issue = effort === undefined || !engineOf(engine).registryFields.includes("effort") ? null : effortIssue(engine, effort);
+  if (issue) throw new TextError(issue.key, issue.params);
+}
+
+/** Ступень агента в полной форме: своя из шкалы движка, иначе его умолчание; нет умолчания — поля нет. */
+function withEffort(agent, a, caps) {
+  const effort = caps.registryFields.includes("effort") && caps.efforts.includes(a?.effort) ? a.effort : caps.defaultEffort;
+  const out = { ...agent };
+  if (effort) out.effort = effort;
+  else delete out.effort;
+  return out;
+}
+
 /** Проверка полей Codex; бросает с понятным текстом. */
 function checkCodexFields(fields) {
-  if (fields.effort !== undefined && !CODEX_EFFORTS.includes(fields.effort)) throw new TextError("registry.codex.unknown_effort", { value: fields.effort });
   if (fields.sandbox !== undefined && !CODEX_SANDBOXES.includes(fields.sandbox)) throw new TextError("registry.codex.unknown_sandbox", { value: fields.sandbox });
   if (fields.approvalPolicy !== undefined && !CODEX_APPROVAL_POLICIES.includes(fields.approvalPolicy)) {
     throw new TextError("registry.codex.unknown_approval", { value: fields.approvalPolicy });
@@ -144,7 +168,6 @@ function checkCodexFields(fields) {
 function normalizeCodexFields(a, caps) {
   const routing = normalizeChatRouting(a?.chatRouting);
   return {
-    effort: CODEX_EFFORTS.includes(a?.effort) ? a.effort : "high",
     sandbox: CODEX_SANDBOXES.includes(a?.sandbox) ? a.sandbox : "workspace-write",
     networkAccess: a?.networkAccess === true,
     approvalPolicy: CODEX_APPROVAL_POLICIES.includes(a?.approvalPolicy) ? a.approvalPolicy : "never",
@@ -186,7 +209,7 @@ export function normalizeConfig(raw) {
       // Неизвестный движок (реестр более новой версии) остаётся как есть: validateConfig
       // назовёт его проблемой, сохранить такой реестр нельзя, и полей чужого движка у него нет.
       const caps = isEngine(engine) ? engineOf(engine) : null;
-      return {
+      const agent = {
         ...a,
         id: text(a?.id),
         engine,
@@ -203,6 +226,7 @@ export function normalizeConfig(raw) {
           browser: a?.browser === true,
         }),
       };
+      return caps ? withEffort(agent, a, caps) : agent;
     }),
   };
 }
@@ -317,6 +341,8 @@ export function addAgent(config, agent) {
     promptFile: text(agent.promptFile) || defaultPromptFile(agent.id),
     enabled: agent.enabled !== false,
   };
+  checkEffort(engine, agent.effort);
+  if (engineOf(engine).registryFields.includes("effort") && agent.effort !== undefined) entry.effort = agent.effort;
   if (engineOf(engine).harness === "codex") {
     checkCodexFields(agent);
     Object.assign(entry, normalizeCodexFields(agent, engineOf(engine)));
@@ -347,6 +373,7 @@ export function updateAgent(config, id, changes) {
   if (allowed.defaultModel !== undefined) {
     checkModel(current.engine, allowed.defaultModel);
   }
+  checkEffort(current.engine, allowed.effort);
   if (engineOf(current.engine).harness === "codex") checkCodexFields(allowed);
   if (allowed.chatRouting !== undefined) {
     // Правка частичная: незаданные поля остаются прежними, botLoop сливается по полям.

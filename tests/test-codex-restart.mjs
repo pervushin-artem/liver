@@ -1,7 +1,7 @@
-// Перезапуск из Telegram у агента под мостом Codex (console-core/telegram-restart.mjs, docs/ЧАТЫ.md,
-// «Перезапуск из Telegram»): настоящий bridge.mjs, поддельный Telegram (fixtures/fake-bot-api.mjs) и
-// поддельный app-server. /restart до Codex не доходит; кнопка владельца — команда супервизору; итог
-// пишет уже новый мост.
+// Команды владельца в Telegram у агента под мостом Codex (console-core/telegram-commands.mjs,
+// docs/ЧАТЫ.md, «Команды владельца в Telegram»): настоящий bridge.mjs, поддельный Telegram
+// (fixtures/fake-bot-api.mjs) и поддельный app-server. /restart и /effort до Codex не доходят;
+// кнопка владельца — команда супервизору или правка реестра; итог перезапуска пишет уже новый мост.
 import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -100,7 +100,7 @@ test("мост Codex: /restart — меню у владельца, отказы,
 
   const menu = await until(() => bot.calls.find((c) => c.method === "setMyCommands"), { what: () => `меню бота\n${first.output()}` });
   assert.deepEqual(menu.body.scope, { type: "chat", chat_id: OWNER });
-  assert.deepEqual(menu.body.commands.map((c) => c.command), ["status", "new", "help", "restart"]);
+  assert.deepEqual(menu.body.commands.map((c) => c.command), ["status", "new", "help", "restart", "model", "effort"]);
   // Меню пишется до первого опроса: опрос ждём, а не проверяем сразу.
   const poll = await until(() => bot.calls.find((c) => c.method === "getUpdates"), { what: "первый опрос" });
   assert.ok(poll.body.allowed?.includes("callback_query"), "мост просит нажатия кнопок");
@@ -134,4 +134,27 @@ test("мост Codex: /restart — меню у владельца, отказы,
   const done = await until(() => sentTo(bot, OWNER).find((b) => b.reply_parameters?.message_id === request.messageId), { what: () => `итог перезапуска\n${second.output()}` });
   assert.ok(texts("restart.telegram.done").includes(done.text), done.text);
   assert.equal(commands().length, 1, "второй команды нет");
+});
+
+test("мост Codex: /effort владельца — шкала Codex кнопками, выбор — реестр, предложение перезапуска; Codex команды не видел", { timeout: 180_000 }, async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.home, "config.json"), JSON.stringify({
+    version: 1, projects: [{ id: "p", name: "P", workDir: s.work }], agents: [{ id: "cx", engine: "codex", project: "p", purpose: "Помощник" }],
+  }));
+  const bot = await startFakeBotApi({ username: ME });
+  t.after(() => bot.close());
+  const bridge = startBridge(s, bot);
+  await until(() => bot.calls.find((c) => c.method === "getUpdates"), { what: () => `первый опрос\n${bridge.output()}` });
+  bot.push(message(OWNER, OWNER, "/effort"));
+  const asked = await until(() => sentTo(bot, OWNER).find((b) => b.reply_markup), { what: () => `варианты ступени\n${bridge.output()}` });
+  assert.ok(isServiceText(asked.text), asked.text);
+  const buttons = asked.reply_markup.inline_keyboard.flat();
+  assert.equal(buttons.length, 8, "семь ступеней Codex и «Отмена»");
+  const request = await until(() => { try { return JSON.parse(readFileSync(join(s.stateDir, "panel-effort.json"), "utf8")); } catch { return null; } }, { what: "запрос ступени" });
+  bot.push({ callback_query: { id: "e1", from: { id: Number(OWNER) }, data: buttons[1].callback_data, message: { message_id: request.messageId, date: 1, chat: { id: Number(OWNER), type: "private" } } } });
+  const effort = () => JSON.parse(readFileSync(join(s.home, "config.json"), "utf8")).agents[0].effort;
+  await until(() => effort() === "low", { what: () => `ступень в реестре\n${bridge.output()}` });
+  const offer = await until(() => bot.calls.find((c) => c.method === "editMessageText" && c.body.reply_markup), { what: "предложение перезапуска" });
+  assert.match(offer.body.reply_markup.inline_keyboard[0][0].callback_data, /^lvr-restart:yes:/);
+  assert.ok(!turnInputs(s).some((text) => text.includes("/effort")), "Codex команды не видел");
 });

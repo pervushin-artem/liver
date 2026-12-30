@@ -126,12 +126,26 @@ function modelSelect(value, name = "defaultModel", engine = "claude") {
   return h("select", { name }, options.map((m) => h("option", { value: m.id, selected: m.id === value }, m.label)));
 }
 
-/** Поля агента Codex: как он думает. Глубины рассуждений нет у модели этой машины (efforts: []). */
+/**
+ * «Насколько тщательно думать» — по шкале движка (engines.json, efforts); нет шкалы (модель этой
+ * машины, DeepSeek) — поля нет. У движка без своего умолчания (Claude) первый вариант — «По
+ * умолчанию»: тогда лаунчер флага не передаёт.
+ */
+function effortField(agent) {
+  const caps = engineCaps(agent.engine || "codex");
+  const efforts = caps?.efforts ?? [];
+  if (!efforts.length) return null;
+  const free = caps.defaultEffort === null;
+  const options = free ? ["", ...efforts] : efforts;
+  const labels = { ...effortLabels(), ...(free ? { "": t("agent.effort_default") } : {}) };
+  return field(t("codex.effort"), optionSelect("effort", options, labels, agent.effort || caps.defaultEffort || ""), free ? t("agent.effort_hint") : undefined);
+}
+
+/** Поля агента Codex: как он думает. */
 function codexRunFields(agent) {
-  const efforts = engineCaps(agent.engine || "codex")?.efforts ?? state.codex.efforts;
   return [
     h("div", { class: "two" },
-      efforts.length ? field(t("codex.effort"), optionSelect("effort", efforts, effortLabels(), agent.effort || "high")) : null,
+      effortField(agent),
       field(t("codex.approvals"), optionSelect("approvalPolicy", state.codex.approvalPolicies, approvalLabels(), agent.approvalPolicy || "never"))),
   ];
 }
@@ -399,10 +413,12 @@ function agentSettingsCard(agent) {
       await withCode(() => api("PATCH", `/api/agents/${agent.id}`, {
         purpose: f.get("purpose"), role: f.get("role"), project: f.get("project"), enabled: f.get("enabled") === "on",
         ...(switchLive || model === current ? {} : { defaultModel: model }),
-        ...(codex ? { ...(f.has("effort") ? { effort: f.get("effort") } : {}), approvalPolicy: f.get("approvalPolicy") } : {}),
+        ...(f.has("effort") ? { effort: f.get("effort") } : {}),
+        ...(codex ? { approvalPolicy: f.get("approvalPolicy") } : {}),
       }));
+      const effortChanged = f.has("effort") && f.get("effort") !== (agent.effort ?? "");
       if (switchLive) await runAction("model", agent.key, model);
-      else toast(codex ? t("agent.saved_next_start") : t("agent.saved"));
+      else toast(codex || effortChanged ? t("agent.saved_next_start") : t("agent.saved"));
       await refresh(); render();
     } catch (error) { toast(error.message, true); if (button) button.disabled = false; }
   } },
@@ -414,7 +430,7 @@ function agentSettingsCard(agent) {
     field(t("agent.model"), modelSelect(current, "defaultModel", agent.engine), modelHint),
     field(t("dash.col.project"), projectSelect(agent.project), t("agent.project_hint"))),
   checkbox("enabled", agent.enabled, t("agent.enabled"), t("agent.enabled_hint")),
-  codex ? codexRunFields(agent) : null,
+  codex ? codexRunFields(agent) : effortField(agent),
   h("div", { class: "actions" }, h("button", { class: "primary" }, t("common.save"))));
 }
 
