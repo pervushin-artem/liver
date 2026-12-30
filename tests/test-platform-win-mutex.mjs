@@ -132,23 +132,29 @@ function fakeRun(started) {
 test("помощник: просьбы подряд — ответы по порядку; держит мьютекс — не выходит по простою", async () => {
   const started = [];
   const helper = createWindowsHelper({ run: fakeRun(started), idleMs: 30 });
-  const [snap, held, free] = await Promise.all([helper.take(), helper.request("HOLD Local\\AgentConsole-x"), helper.request("PROBE Local\\AgentConsole-y")]);
-  assert.equal(snap.rows[0].name, "x.exe");
-  assert.deepEqual([held, free], ["END held\n", "END free\n"], "ответы не перепутаны и не склеены");
-  await assert.rejects(helper.request("HOLD a\nPROBE b"), /line break/, "перенос строки в просьбе — две просьбы, отказ");
+  // Таймер простоя помощника не держит процесс (unref), подставной ребёнок — тоже: держит тест.
+  const alive = setInterval(() => {}, 1000);
+  try {
+    const [snap, held, free] = await Promise.all([helper.take(), helper.request("HOLD Local\\AgentConsole-x"), helper.request("PROBE Local\\AgentConsole-y")]);
+    assert.equal(snap.rows[0].name, "x.exe");
+    assert.deepEqual([held, free], ["END held\n", "END free\n"], "ответы не перепутаны и не склеены");
+    await assert.rejects(helper.request("HOLD a\nPROBE b"), /line break/, "перенос строки в просьбе — две просьбы, отказ");
 
-  helper.keep(true);
-  await sleep(120);
-  assert.equal(helper.running, true, "держит — простой его не закрывает");
-  const ended = new Promise((done) => helper.onEnd(done));
-  helper.keep(false);
-  assert.match((await ended).message, /idle/, "отпустил — ушёл по простою");
-  assert.equal(started[0].ended, true, "stdin закрыт: так помощник отпускает мьютексы");
-  assert.equal(helper.running, false);
+    helper.keep(true);
+    await sleep(120);
+    assert.equal(helper.running, true, "держит — простой его не закрывает");
+    const ended = new Promise((done) => helper.onEnd(done));
+    helper.keep(false);
+    assert.match((await ended).message, /idle/, "отпустил — ушёл по простою");
+    assert.equal(started[0].ended, true, "stdin закрыт: так помощник отпускает мьютексы");
+    assert.equal(helper.running, false);
 
-  await helper.take();
-  assert.equal(started.length, 2, "следующая просьба поднимает новый помощник");
-  helper.close();
+    await helper.take();
+    assert.equal(started.length, 2, "следующая просьба поднимает новый помощник");
+    helper.close();
+  } finally {
+    clearInterval(alive);
+  }
 });
 
 // --- настоящие мьютексы Windows ------------------------------------------------------------
@@ -175,6 +181,7 @@ test("PowerShell даёт ровно золотые имена и то же им
     const profile = join(dir, "profile");
     mkdirSync(profile);
     const q = (p) => p.replace(/'/g, "''");
+    // Последняя строка: модули при загрузке могут что-то напечатать раньше.
     const out = JSON.parse(runPowerShell(dir, `
 $f = [IO.File]::ReadAllText('${q(fixturePath)}', [Text.Encoding]::UTF8) | ConvertFrom-Json
 $supervisor = @(foreach ($c in $f.supervisor) { $env:AGENT_CONSOLE_HOME = [string]$c.home; Get-PanelMutexName })
@@ -184,7 +191,7 @@ $own = Get-PanelMutexName
 $env:AGENT_CONSOLE_HOME = ''
 $byDefault = Get-PanelMutexName
 ConvertTo-Json -InputObject ([ordered]@{ supervisor = $supervisor; agent = $agent; own = $own; byDefault = $byDefault }) -Depth 5 -Compress
-`, { ...process.env, USERPROFILE: profile }));
+`, { ...process.env, USERPROFILE: profile }).trim().split("\n").pop());
     assert.deepEqual(out.supervisor, golden.supervisor.map((c) => c.name), "Get-PanelMutexName — золотые имена");
     assert.deepEqual(out.agent.map((names) => names.split("|")), golden.agent.map((c) => c.names), "Get-AgentInstanceMutexNames — золотые имена");
     const env = { ...process.env, USERPROFILE: profile, AGENT_CONSOLE_HOME: home };
@@ -214,7 +221,7 @@ try { $owned = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owne
 if ($owned) { $m.ReleaseMutex() }
 $m.Dispose()
 [string]$owned
-`, env).trim();
+`, env).trim().split("\n").pop().trim();
     assert.equal(taken, "False", "launch-all.ps1 того же реестра не встал бы");
     await lease.release();
     const next = await second.holdSupervisor(env);
@@ -303,7 +310,7 @@ test("Windows: служба убита — её помощник уходит, �
 // --- Linux и macOS -------------------------------------------------------------------------
 
 test("Linux и macOS: те же имена функций над сокетами — супервизор один, замок лаунчера виден", { skip: posixOnly, timeout: 60_000 }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), "liver-locks-"));
+  const dir = mkdtempSync(join(tmpdir(), "lk-")); // коротко: путь сокета macOS — не длиннее 103 байт
   chmodSync(dir, 0o700);
   const runDir = join(dir, "run");
   mkdirSync(runDir, { mode: 0o700 });

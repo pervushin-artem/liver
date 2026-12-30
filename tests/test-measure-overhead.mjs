@@ -43,7 +43,8 @@ test("команда варианта на каждой системе — ка�
   const table = variantCommand({ kind: "table", flags: [] }, { ...at, table: "file:///c/process-table.mjs" });
   assert.deepEqual(table.slice(0, 2), ["/n/node", "-e"]);
   assert.match(table[2], /^import\("file:\/\/\/c\/process-table\.mjs"\)\.then.*createProcessTable\(\).*setInterval\(async \(\) => \{ await t\.refresh\(\);.*\}, 1000\)/, "раз в секунду — снимок и вопросы, как тик службы");
-  const locks = variantCommand({ kind: "locks", flags: [] }, { ...at, table: "file:///c/t.mjs", memory: "file:///c/m.mjs", locks: "file:///c/l.mjs" });
+  const locks = variantCommand({ kind: "locks", flags: [] }, { ...at, table: "file:///c/t.mjs", memory: "file:///c/m.mjs", locks: "file:///c/l.mjs", runDir: "/r" });
+  assert.match(locks[2], /const runDir = "\/r";/, "каталог сокетов — от замера");
   assert.match(locks[2], /createWindowsHelper\(\); const t = createProcessTable\(\{ helper \}\); const l = createInstanceLocks\(\{ helper, runDir \}\);/, "один помощник на таблицу и замки");
   assert.match(locks[2], /holdSupervisor\(process\.env\)\)\) process\.exit\(3\).*await l\.agentHeld\(/, "замок держится весь замер, проба — на каждом тике");
   for (const platform of ["linux", "darwin"]) {

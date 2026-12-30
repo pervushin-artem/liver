@@ -84,14 +84,14 @@ export function parseArgs(argv) {
 
 /** Команда варианта → [программа, …аргументы] или null (нет оболочки хука на этой машине). */
 export function variantCommand(variant, { agent, home, node = process.execPath, listener = LISTENER, table = PROCESS_TABLE, memory = PROCESS_MEMORY, locks = INSTANCE_LOCKS,
-  platform = process.platform, env = process.env, exists } = {}) {
+  runDir = "", platform = process.platform, env = process.env, exists } = {}) {
   if (variant.kind === "node") return [node, ...variant.flags, "-e", "setInterval(() => {}, 1000)"];
   if (variant.kind === "locks") {
     // Помощник создаётся на любой системе, но поднимается, только если его спросят (Windows).
     // Замок не взят — код 3: замер увидит вышедший вариант и упадёт, а не измерит пустое.
     return [node, ...variant.flags, "-e", `Promise.all([import(${JSON.stringify(table)}), import(${JSON.stringify(memory)}), import(${JSON.stringify(locks)})])`
       + ".then(async ([{ createProcessTable }, { createWindowsHelper }, { createInstanceLocks }]) => {"
-      + ' const runDir = require("path").join(process.env.AGENT_CONSOLE_HOME, "run"); require("fs").mkdirSync(runDir, { recursive: true, mode: 0o700 });'
+      + ` const runDir = ${JSON.stringify(runDir)};`
       + " const helper = createWindowsHelper(); const t = createProcessTable({ helper }); const l = createInstanceLocks({ helper, runDir });"
       + " if (!(await l.holdSupervisor(process.env))) process.exit(3);"
       + " setInterval(async () => { await t.refresh(); t.processIdentity(process.pid); t.hasBackgroundWork(process.pid); t.processMemoryMb([process.pid]); await l.agentHeld(process.env.AGENT_CONSOLE_HOME); }, 1000); });"];
@@ -132,6 +132,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function measure(options) {
   const home = mkdtempSync(join(tmpdir(), "liver-overhead-"));
+  // Сокеты замков Linux и macOS — в коротком каталоге: путь сокета не длиннее 103 байт, а
+  // временная папка macOS и без того ~50.
+  const runDir = mkdtempSync(join(tmpdir(), "lv-"));
   const env = measureEnv(home);
   const panelHome = env.AGENT_CONSOLE_HOME;
   mkdirSync(panelHome, { recursive: true });
@@ -142,7 +145,7 @@ async function measure(options) {
   try {
     variants.forEach((variant, i) => {
       const agent = `probe-${i + 1}`;
-      const command = variantCommand(variant, { agent, home: panelHome });
+      const command = variantCommand(variant, { agent, home: panelHome, runDir });
       if (!command) { runs.push({ variant, skipped: "no hook shell on this machine" }); return; }
       const [program, ...args] = command;
       const child = spawn(program, args, { env: { ...env, CLAUDE_PID: String(session.pid) }, stdio: ["pipe", "ignore", "pipe"], windowsHide: true, ...TREE_SPAWN });
@@ -168,7 +171,7 @@ async function measure(options) {
     await sleep(options.idleS * 1000);
     const after = await processUsage();
     const dead = runs.find((r) => r.child && r.exited !== null);
-    if (dead) throw new Error(`${dead.variant.name} exited (${dead.exited}) while measuring`);
+    if (dead) throw new Error(`${dead.variant.name} exited (${dead.exited}) while measuring${dead.stderr ? `: ${dead.stderr.trim()}` : ""}`);
     for (const r of runs) {
       if (!r.child) continue;
       r.usage = idleUsage(before, after, r.child.pid);
@@ -185,7 +188,9 @@ async function measure(options) {
     session.kill();
     for (const r of runs) if (r.child && r.exited === null) killTree(r.child);
     await sleep(1000);
-    try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch (error) { console.warn(`warning: remove the temporary folder: ${error.message}`); }
+    for (const dir of [home, runDir]) {
+      try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch (error) { console.warn(`warning: remove the temporary folder: ${error.message}`); }
+    }
   }
 }
 
