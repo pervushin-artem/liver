@@ -128,7 +128,7 @@ export function createTelegramDispatch(bridge) {
     const chatType = message.chat.type ?? "private";
     const group = chatType === "group" || chatType === "supergroup";
     // /restart исполняет панель, а не агент: до Codex он не доходит; отказ — тем, кому бот отвечает.
-    if (panelRestart && isRestartCommand(message.text, runtime.botUsername)) {
+    if (panelRestart && isRestartCommand(message, runtime.botUsername)) {
       await panelRestart.command(message, { known: accessGate.allows(senderId, chatType, chatId) });
       return;
     }

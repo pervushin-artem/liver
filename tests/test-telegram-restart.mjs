@@ -78,8 +78,9 @@ function fakeApi() {
 }
 
 let nextId = 1;
-const dm = (from, text = "/restart") => ({ message_id: nextId++, date: 1, chat: { id: Number(from), type: "private" }, from: { id: Number(from), is_bot: false }, text });
-const inGroup = (from, text = "/restart") => ({ message_id: nextId++, date: 1, chat: { id: Number(GROUP), type: "supergroup", title: "G" }, from: { id: Number(from), is_bot: false }, text });
+const CMD = [{ type: "bot_command", offset: 0, length: 8 }];
+const dm = (from, text = "/restart") => ({ message_id: nextId++, date: 1, chat: { id: Number(from), type: "private" }, from: { id: Number(from), is_bot: false }, text, entities: CMD });
+const inGroup = (from, text = "/restart") => ({ message_id: nextId++, date: 1, chat: { id: Number(GROUP), type: "supergroup", title: "G" }, from: { id: Number(from), is_bot: false }, text, entities: CMD });
 const press = (data, { from = OWNER, chat = OWNER, type = "private", messageId } = {}) => ({
   id: `cq${nextId++}`, from: { id: Number(from), is_bot: false }, data, message: { message_id: messageId, date: 1, chat: { id: Number(chat), type } },
 });
@@ -97,10 +98,14 @@ async function ask(restart, api) {
   return { asked, yes: buttons[0].callback_data, no: buttons[1].callback_data, messageId };
 }
 
-test("команда: /restart и /restart@свой_бот — да; чужой бот, другое слово, середина текста — нет", () => {
-  for (const text of ["/restart", "/restart now", "/restart@Agent_One_Bot", "/restart@agent_one_bot x"]) assert.ok(isRestartCommand(text, "agent_one_bot"), text);
-  for (const text of ["/restart@other_bot", "/restarted", "please /restart", "restart", "/Restart", "", null]) assert.ok(!isRestartCommand(text, "agent_one_bot"), String(text));
-  assert.ok(!isRestartCommand("/restart@agent_one_bot", ""), "имя бота неизвестно — с именем не наша");
+test("команда: /restart и /restart@свой_бот — да; чужой бот, другое слово, середина текста, подпись к файлу — нет", () => {
+  const msg = (text, extra = {}) => ({ text, entities: [{ type: "bot_command", offset: 0, length: String(text).split(" ")[0].length }], ...extra });
+  for (const text of ["/restart", "/restart now", "/restart@Agent_One_Bot", "/restart@agent_one_bot x"]) assert.ok(isRestartCommand(msg(text), "agent_one_bot"), text);
+  for (const text of ["/restart@other_bot", "/restarted", "please /restart", "restart", "/Restart", ""]) assert.ok(!isRestartCommand(msg(text), "agent_one_bot"), text);
+  assert.ok(!isRestartCommand(msg("/restart@agent_one_bot"), ""), "имя бота неизвестно — с именем не наша");
+  assert.ok(!isRestartCommand({ text: "/restart" }, "agent_one_bot"), "без отметки команды Telegram — не команда");
+  assert.ok(!isRestartCommand({ caption: "/restart", caption_entities: [{ type: "bot_command", offset: 0, length: 8 }] }, "agent_one_bot"), "подпись к файлу — не команда");
+  assert.ok(!isRestartCommand(null));
 });
 
 test("кто может: только владелец в своей личке; группа и другие — отказ, закрытый чат — тишина", () => {
@@ -215,10 +220,11 @@ test("отказы: другой человек, группа — коротко
   const restart = make(s, api);
   await restart.command(dm(GUEST), { known: true });
   await restart.command(inGroup(OWNER), { known: true });
+  await restart.command(inGroup(GUEST), { known: true });
   assert.deepEqual(api.of("sendMessage").map((m) => [m.chat_id, m.text]), [[GUEST, say("restart.telegram.owner_only")], [GROUP, say("restart.telegram.owner_only")]]);
   await restart.command(dm(GUEST), { known: false });
   await restart.command(inGroup(GUEST), { known: false });
-  assert.equal(api.of("sendMessage").length, 2, "посторонним — ничего");
+  assert.equal(api.of("sendMessage").length, 2, "посторонним — ничего; в группе — один отказ на срок, а не на каждое сообщение");
 
   await restart.command(dm(OWNER), { known: true });
   assert.equal(api.of("sendMessage").at(-1).text, say("restart.telegram.failed", { reason: T("restart.telegram.service_down") }));
@@ -236,9 +242,10 @@ test("итог: сообщает новый процесс и ровно оди�
   s.answer(command.id, true, "restarting");
   // Два новых процесса (например, сирота прежнего и новый) — итог один.
   await Promise.all([make(s, api).resume(), make(s, api).resume()]);
-  await new Promise((r) => setTimeout(r, 100));
   const results = api.of("sendMessage").filter((m) => m.reply_parameters?.message_id === messageId);
   assert.deepEqual(results.map((m) => m.text), [say("restart.telegram.done")]);
+  // Прежний процесс могли снять до правки «перезапускаю»: новый снимает кнопки сам.
+  assert.equal(api.of("editMessageText").filter((e) => e.message_id === messageId).at(-1).text, say("restart.telegram.queued"));
   assert.ok(!existsSync(join(s.stateDir, RESTART_FILE)));
 
   // Супервизор отказал — процесс жив и сам говорит причину.
@@ -283,12 +290,12 @@ test("меню: только в личке владельца, свои кома
 
 test("подключено у каждого приёмника: роутер, мост Codex, плагин и лаунчеры Claude", () => {
   assert.match(routerSource, /if \(panelRestart\?\.isCallback\(update\.callback_query\)\) await panelRestart\.callback\(update\.callback_query\);\s*else await relay\.handleCallback/);
-  assert.match(routerSource, /if \(panelRestart && isRestartCommand\(message\.text, botUsername\)\) \{/);
-  assert.ok(routerSource.indexOf("isRestartCommand(message.text, botUsername)") < routerSource.indexOf("const described = describeMessage(message);"), "до очереди чата");
+  assert.match(routerSource, /if \(panelRestart && isRestartCommand\(message, botUsername\)\) \{/);
+  assert.ok(routerSource.indexOf("isRestartCommand(message, botUsername)") > 0 && routerSource.indexOf("isRestartCommand(message, botUsername)") < routerSource.indexOf("const described = describeMessage(message);"), "до очереди чата");
   assert.match(routerSource, /panelRestart\.menu\(\["start", "help", "status"\]\)/);
   assert.match(routerSource, /panelRestart\.resume\(\)/);
   assert.match(bridgeSource, /if \(panelRestart\?\.isCallback\(update\.callback_query\)\) await panelRestart\.callback\(update\.callback_query\);/);
-  assert.ok(bridgeSource.indexOf("isRestartCommand(message.text, runtime.botUsername)") < bridgeSource.indexOf("if (accessGate.gate(message, runtime.botUsername) !== \"deliver\")"), "до проверки доступа и хода Codex");
+  assert.ok(bridgeSource.indexOf("isRestartCommand(message, runtime.botUsername)") > 0 && bridgeSource.indexOf("isRestartCommand(message, runtime.botUsername)") < bridgeSource.indexOf("if (accessGate.gate(message, runtime.botUsername) !== \"deliver\")"), "до проверки доступа и хода Codex");
   assert.match(bridgeSource, /allowed_updates: \[\.\.\.CHAT_UPDATES, "callback_query"\]/);
   assert.match(bridgeSource, /panelRestart\.menu\(\["status", "new", "help"\]\)/);
   assert.match(bridgeSource, /panelRestart\.resume\(\)/);

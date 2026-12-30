@@ -25,6 +25,7 @@
   "restart.telegram.failed": "Перезапустить агента «{name}» не вышло: {reason}",
   "restart.telegram.no_answer": "служба панели не ответила.",
   "restart.telegram.not_replaced": "служба панели приняла команду, но агент остался прежним.",
+  "restart.telegram.not_queued": "панель не приняла команду (подробности — в журнале агента).",
   "restart.telegram.service_down": "служба панели не запущена. Запустите Liver на компьютере.",
   "restart.telegram.cancelled": "Перезапуск отменён.",
   "restart.telegram.expired": "Кнопки больше не действуют — перезапуска не было. Чтобы перезапустить, отправьте /restart ещё раз.",

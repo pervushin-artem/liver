@@ -60,7 +60,7 @@ export function createInbound(router) {
     if (!message) return;
     noteUnallowedGroup(message);
     // /restart исполняет панель, а не сессия: до очереди чата он не доходит (console-core/telegram-restart.mjs).
-    if (panelRestart && isRestartCommand(message.text, botUsername)) {
+    if (panelRestart && isRestartCommand(message, botUsername)) {
       const access = loadAccess();
       const known = message.chat?.type === "private" ? Boolean(dmCommandGate(access, message)) : Boolean(access.groups[String(message.chat?.id)]);
       await panelRestart.command(message, { known });

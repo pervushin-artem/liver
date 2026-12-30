@@ -30,6 +30,8 @@ import { serviceText } from "./service-text.mjs";
 export const RESTART_COMMAND = "restart";
 /** Сколько действуют кнопки подтверждения. */
 export const RESTART_CONFIRM_MS = 2 * 60_000;
+/** Отказ в одной группе — не чаще раза в этот срок: участники не засыплют чат ответами бота. */
+const GROUP_REFUSAL_MS = 10 * 60_000;
 /** Сколько ждать ответа супервизора после «Перезапустить»; дольше — «служба не ответила». */
 export const RESTART_RESULT_MS = 3 * 60_000;
 /** Запрос в каталоге состояния бота: переживает перезапуск процесса, который спрашивал. */
@@ -59,10 +61,14 @@ export function restartOwnerOf(agent, env = process.env) {
   } catch { return ""; } // реестр или 2FA не читаются — владельца не знаем, перезапуска нет
 }
 
-/** Текст — команда /restart этому боту (без имени или с именем этого бота). */
-export function isRestartCommand(text, botUsername = "") {
-  const m = COMMAND_RE.exec(String(text ?? ""));
-  if (!m) return false;
+/**
+ * Сообщение — команда /restart этому боту: текст (не подпись к файлу) с командой в начале, как её
+ * помечает Telegram (bot_command с нуля), без имени или с именем этого бота.
+ */
+export function isRestartCommand(message, botUsername = "") {
+  const m = COMMAND_RE.exec(typeof message?.text === "string" ? message.text : "");
+  const first = message?.entities?.[0];
+  if (!m || first?.type !== "bot_command" || first.offset !== 0) return false;
   return !m[1] || (Boolean(botUsername) && m[1].toLowerCase() === String(botUsername).toLowerCase());
 }
 
@@ -99,6 +105,7 @@ export function createPanelRestart({
   const file = join(stateDir, RESTART_FILE);
   const name = String(agent.id).trim();
   let expiryTimer = null;
+  const groupRefused = new Map(); // чат группы → когда отказали
 
   const owner = () => {
     try { const id = String(ownerOf() ?? ""); return ID_RE.test(id) ? id : ""; } catch { return ""; } // не узнали — никого
@@ -175,7 +182,17 @@ export function createPanelRestart({
     const reply = (text, extra = {}) => call("sendMessage", {
       chat_id: String(chat.id), text, reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true }, ...extra,
     });
-    if (verdict !== "ask") { log(`перезапуск: /restart от ${message?.from?.id} (${verdict}) — отказ`); await reply(say("restart.telegram.owner_only")); return; }
+    if (verdict !== "ask") {
+      log(`перезапуск: /restart от ${message?.from?.id} (${verdict}) — отказ`);
+      if (verdict === "group") {
+        const at = groupRefused.get(String(chat.id));
+        if (at !== undefined && now() - at < GROUP_REFUSAL_MS) return;
+        for (const [id, when] of groupRefused) if (now() - when >= GROUP_REFUSAL_MS) groupRefused.delete(id);
+        groupRefused.set(String(chat.id), now());
+      }
+      await reply(say("restart.telegram.owner_only"));
+      return;
+    }
     if (!readFleetStatus(env).running) { await reply(say("restart.telegram.failed", { reason: t("restart.telegram.service_down") })); return; }
     const previous = read();
     if (previous?.state === "queued" && now() - Number(previous.queuedAt) < resultMs) { await reply(say("restart.telegram.busy")); return; }
@@ -193,7 +210,7 @@ export function createPanelRestart({
       ]] },
     });
     const messageId = Number(sent?.message_id);
-    if (!Number.isSafeInteger(messageId)) throw new Error("Telegram не вернул номер сообщения с кнопками");
+    if (!Number.isSafeInteger(messageId)) { log("перезапуск: Telegram не вернул номер сообщения с кнопками — запроса нет"); return; }
     const record = { version: 1, token, chatId: String(chat.id), messageId, state: "asked", askedAt: now(), expiresAt: now() + confirmMs };
     writeFileAtomic(file, JSON.stringify(record));
     armExpiry(record);
@@ -214,7 +231,9 @@ export function createPanelRestart({
     const record = read();
     const current = record?.state === "asked" && tokensEqual(record.token, token) && record.chatId === String(msg.chat.id) && record.messageId === Number(msg.message_id);
     if (!current || !(now() < record.expiresAt)) {
-      await answer(t("restart.telegram.stale"));
+      // Нажатие, которое Telegram отдал ещё раз новому процессу после перезапуска, — без слов.
+      const redelivered = !record && Number(msg.date) * 1000 < now() - confirmMs;
+      await answer(redelivered ? "" : t("restart.telegram.stale"));
       const taken = current ? take(token) : null;
       if (taken) await edit(taken, say("restart.telegram.expired")).catch(quiet("срок не показан"));
       // Старое сообщение с кнопками: снять их, чтобы не нажимали снова.
@@ -228,23 +247,28 @@ export function createPanelRestart({
       if (taken) await edit(taken, say("restart.telegram.cancelled")).catch(quiet("отмена не показана"));
       return;
     }
-    let commandId = "";
-    try {
-      if (!readFleetStatus(env).running) throw new Error(t("restart.telegram.service_down"));
-      commandId = enqueueCommand(env, { action: "restart", target });
-    } catch (error) {
-      log(`перезапуск: команда не отдана: ${error?.message ?? error}`);
+    if (!readFleetStatus(env).running) {
       const taken = take(token);
       await answer();
-      if (taken) await edit(taken, say("restart.telegram.failed", { reason: messageOf(error, t) })).catch(quiet("отказ не показан"));
+      if (taken) await edit(taken, say("restart.telegram.failed", { reason: t("restart.telegram.service_down") })).catch(quiet("отказ не показан"));
+      return;
+    }
+    // Ответ на нажатие и «перезапускаю» — до команды: после неё процесс могут снять в любой миг.
+    await answer();
+    await edit(record, say("restart.telegram.queued")).catch(quiet("«перезапускаю» не показано"));
+    let commandId = "";
+    try { commandId = enqueueCommand(env, { action: "restart", target }); } catch (error) {
+      log(`перезапуск: команда не отдана: ${error?.message ?? error}`);
+      const taken = take(token);
+      // Человеку — простыми словами; код и путь ошибки — в журнал.
+      const reason = error?.key ? messageOf(error, t) : t("restart.telegram.not_queued");
+      if (taken) await edit(taken, say("restart.telegram.failed", { reason })).catch(quiet("отказ не показан"));
       return;
     }
     // Сразу за командой — отметка «отдано»: итог прочитает новый процесс, если этот снимут.
     const queued = { ...record, state: "queued", queuedAt: now(), commandId };
     try { writeFileAtomic(file, JSON.stringify(queued)); } catch (error) { quiet("отметка не записана — итог не придёт")(error); }
     log(`перезапуск: владелец подтвердил, команда ${commandId} отдана супервизору`);
-    await answer();
-    await edit(queued, say("restart.telegram.queued")).catch(quiet("«перезапускаю» не показано"));
     void watch(queued, { reportOk: false }).catch(quiet("ответ супервизора"));
   }
 
@@ -253,7 +277,12 @@ export function createPanelRestart({
     const record = read();
     if (!record) return;
     if (record.state === "asked") { if (now() < record.expiresAt) armExpiry(record); else await expire(record.token); return; }
-    if (record.state === "queued" && typeof record.commandId === "string" && record.commandId) { await watch(record, { reportOk: true }); return; }
+    if (record.state === "queued" && typeof record.commandId === "string" && record.commandId) {
+      // Прежний процесс могли снять до правки сообщения: кнопки убрать и здесь (повтор безвреден).
+      await edit(record, say("restart.telegram.queued")).catch(quiet("кнопки не сняты (может быть, уже)"));
+      await watch(record, { reportOk: true });
+      return;
+    }
     take(record.token); // вид неизвестен — убрать, чтобы не мешал следующему
   }
 

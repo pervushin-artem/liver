@@ -43,8 +43,9 @@ function setup(t) {
   // Уборка — после остановки моста: app-server держит рабочую папку своей текущей.
   t.after(async () => { for (const stop of s.stops) await stop(); rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
   for (const dir of [s.home, s.stateDir, s.work, join(s.home, "security"), join(s.home, "runtime")]) mkdirSync(dir, { recursive: true });
-  // Владелец — из 2FA, как у моста всегда.
+  // Владелец — из включённой 2FA (секрет и ключ подписи).
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));
+  writeFileSync(join(s.home, "security", "guard.key"), "k".repeat(32));
   writeFileSync(s.accessFile, JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER, GUEST], groups: { [String(GROUP)]: { requireMention: false, allowFrom: [] } } }));
   utimesSync(s.accessFile, new Date(), new Date(Date.now() + 1000));
   // Служба панели работает: свежий снимок с живым процессом.
@@ -109,7 +110,8 @@ test("мост Codex: /restart — меню у владельца, отказы,
   await until(() => sentTo(bot, GROUP).length && sentTo(bot, GUEST).length, { what: "отказы" });
   for (const chat of [GROUP, GUEST]) assert.ok(texts("restart.telegram.owner_only").includes(sentTo(bot, chat)[0].text), `отказ ${chat}`);
 
-  const request = JSON.parse(readFileSync(join(s.stateDir, "panel-restart.json"), "utf8"));
+  // Запрос записывается, когда Telegram вернул номер сообщения с кнопками, — чуть позже отправки.
+  const request = await until(() => { try { return JSON.parse(readFileSync(join(s.stateDir, "panel-restart.json"), "utf8")); } catch { return null; } }, { what: "запрос перезапуска" });
   const yes = asked.reply_markup.inline_keyboard[0][0].callback_data;
   bot.push({ callback_query: { id: "c0", from: { id: Number(GUEST) }, data: yes, message: { message_id: request.messageId, date: 1, chat: { id: Number(GUEST), type: "private" } } } });
   bot.push({ callback_query: { id: "c1", from: { id: Number(OWNER) }, data: yes, message: { message_id: request.messageId, date: 1, chat: { id: Number(OWNER), type: "private" } } } });
@@ -117,6 +119,7 @@ test("мост Codex: /restart — меню у владельца, отказы,
   const commands = () => (existsSync(commandsDir) ? readdirSync(commandsDir).filter((n) => n.endsWith(".json")).map((n) => JSON.parse(readFileSync(join(commandsDir, n), "utf8"))) : []);
   const [command] = await until(() => (commands().length ? commands() : null), { what: () => `команда супервизору\n${first.output()}` });
   assert.deepEqual([command.action, command.target], ["restart", "codex:cx"]);
+  await until(() => bot.sent("answerCallbackQuery").length >= 2, { what: "ответы на нажатия" });
   assert.equal(bot.sent("answerCallbackQuery").length, 2, "на оба нажатия — ответ");
   assert.ok(!turnInputs(s).some((text) => text.includes("/restart")), "Codex команды не видел");
 

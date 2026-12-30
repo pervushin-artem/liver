@@ -178,12 +178,12 @@ process.on("exit", () => computerTools.close());
 // state.json; адресат — общий с роутером Claude модуль, он создаётся, когда известно имя бота.
 const ownerKey = ownerUserId ? `dm-${ownerUserId}` : "";
 // Перезапуск из Telegram (/restart): спрашивает мост, исполняет супервизор той же очередью, что
-// веб-панель (console-core/telegram-restart.mjs). Только агенту реестра; владелец — из 2FA, без неё —
-// как у копий писем агентов.
+// веб-панель (console-core/telegram-restart.mjs). Только агенту реестра; владелец — по общему правилу
+// restartOwnerOf: из включённой 2FA, без неё — как у копий писем агентов.
 const restartAgent = { engine: engineCaps.id, id: process.env.AGENT_CONSOLE_AGENT_ID };
 const panelRestart = createPanelRestart({
   stateDir, agent: restartAgent, call: (method, payload) => tg.call(method, payload),
-  ownerOf: () => ownerUserId || restartOwnerOf(restartAgent), log: (text) => console.warn(`[перезапуск] ${text}`),
+  ownerOf: () => restartOwnerOf(restartAgent), log: (text) => console.warn(`[перезапуск] ${text}`),
 });
 const loopStore = createLoopStore({ getState: () => state, save: saveState, onSaveError: stateNotSaved });
 const loopGuard = createLoopGuard({

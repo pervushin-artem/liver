@@ -25,6 +25,7 @@
   "restart.telegram.failed": "Could not restart the agent “{name}”: {reason}",
   "restart.telegram.no_answer": "the panel service did not answer.",
   "restart.telegram.not_replaced": "the panel service took the command, but the agent was not replaced.",
+  "restart.telegram.not_queued": "the panel did not take the command (details are in the agent's log).",
   "restart.telegram.service_down": "the panel service is not running. Start Liver on the computer.",
   "restart.telegram.cancelled": "Restart cancelled.",
   "restart.telegram.expired": "These buttons no longer work — nothing was restarted. To restart, send /restart again.",

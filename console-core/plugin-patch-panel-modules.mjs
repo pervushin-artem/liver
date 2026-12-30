@@ -161,7 +161,9 @@ const agentConsoleRestart: any = await (async () => {
   }
 })()
 if (agentConsoleRestart) {
-  bot.command('restart', async ctx => {
+  bot.command('restart', async (ctx, next) => {
+    // Подпись к файлу с /restart — не команда: файл идёт агенту, как у моста и роутера.
+    if (typeof ctx.msg?.text !== 'string') return next()
     try {
       const chat = ctx.chat
       const known = chat?.type === 'private' ? Boolean(dmCommandGate(ctx)) : Boolean(chat && loadAccess().groups[String(chat.id)])

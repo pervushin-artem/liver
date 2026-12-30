@@ -966,14 +966,16 @@ test("/restart: меню у владельца, отказ группе и др�
     await waitFor(() => sentTo(t.api, GROUP).length && sentTo(t.api, STRANGER).length, 15_000, "отказы");
     for (const chat of [GROUP, STRANGER]) assert.ok(texts("restart.telegram.owner_only").includes(sentTo(t.api, chat)[0].text), `отказ ${chat}`);
 
-    const request = JSON.parse(readFileSync(join(t.stateDir, "panel-restart.json"), "utf8"));
+    // Запрос записывается, когда Telegram вернул номер сообщения с кнопками, — чуть позже отправки.
+    const request = await waitFor(() => { try { return JSON.parse(readFileSync(join(t.stateDir, "panel-restart.json"), "utf8")); } catch { return null; } }, 15_000, "запрос перезапуска");
     const yes = asked.reply_markup.inline_keyboard[0][0].callback_data;
     // Чужое нажатие той же кнопки — ничего; нажатие владельца — команда.
     t.api.push({ callback_query: { id: "c0", from: { id: STRANGER, is_bot: false }, data: yes, message: { message_id: request.messageId, date: 1, chat: { id: STRANGER, type: "private" } } } });
     t.api.push({ callback_query: { id: "c1", from: { id: OWNER, is_bot: false }, data: yes, message: { message_id: request.messageId, date: 1, chat: { id: OWNER, type: "private" } } } });
     const [command] = await waitFor(() => { const c = commands(); return c.length ? c : null; }, 15_000, "команда супервизору");
     assert.deepEqual([command.action, command.target], ["restart", "claude:agent-a"]);
-    assert.equal(t.api.calls.filter((c) => c.method === "answerCallbackQuery").length >= 1, true);
+    await waitFor(() => t.api.calls.filter((c) => c.method === "answerCallbackQuery").length >= 2, 15_000, "ответы на нажатия");
+    assert.equal(t.api.calls.filter((c) => c.method === "answerCallbackQuery").length, 2, "на оба нажатия — ответ");
     assert.ok(!t.turns().some((e) => e.ev === "start"), "сессия не поднималась: /restart до неё не дошёл");
 
     // Супервизор перезапустил: ответ в results, роутер — новый.
