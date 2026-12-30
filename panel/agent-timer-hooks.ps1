@@ -17,10 +17,22 @@ $script:timerHookTimeoutSeconds = 1900000
 
 function ConvertTo-HookPath([string]$Path) { return ($Path -replace '\\', '/') }
 
+# Флаги Node слушателя — один источник с лаунчером на Node: console-core\timer-listener.json
+# (смысл и проверка вида флага — console-core\timer-listener-flags.mjs).
+function Get-AgentTimerListenerFlags([string]$RepoRoot) {
+    $file = Join-Path $RepoRoot 'console-core\timer-listener.json'
+    $flags = @(([IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) | ConvertFrom-Json).nodeFlags)
+    foreach ($flag in $flags) {
+        if ([string]$flag -notmatch '^--[a-zA-Z0-9][a-zA-Z0-9-]*(=[a-zA-Z0-9.-]+)?$') { throw "timer-listener.json: флаг Node не того вида: $flag" }
+    }
+    return $flags
+}
+
 function Get-AgentTimerHookCommand([string]$AgentId, [string]$RepoRoot, [string]$ConsoleHome) {
     $listener = Join-Path $RepoRoot 'console-core\timer-listener.mjs'
+    $flags = (@(Get-AgentTimerListenerFlags $RepoRoot) | ForEach-Object { "$_ " }) -join ''
     # Прямые слэши и кавычки: команду хука Claude Code на Windows исполняет bash.
-    return ('node "{0}" --agent {1} --home "{2}"' -f (ConvertTo-HookPath $listener), $AgentId, (ConvertTo-HookPath $ConsoleHome))
+    return ('node {0}"{1}" --agent {2} --home "{3}"' -f $flags, (ConvertTo-HookPath $listener), $AgentId, (ConvertTo-HookPath $ConsoleHome))
 }
 
 function Get-AgentTimerHooks([string]$AgentId, [string]$RepoRoot, [string]$ConsoleHome) {

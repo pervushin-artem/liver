@@ -1,40 +1,28 @@
-// Хранилище таймеров: пути файлов каталога консоли, замок хранилища, чтение и запись
-// timers.json под замком (mutate), агент таймера по id. Часть таймеров панели
+// Хранилище таймеров: чтение и запись timers.json под замком хранилища (mutate), агент таймера
+// по id; пути и замок — из основы (timers-base.mjs). Часть таймеров панели
 // (console-core/timers.mjs — корень, docs/ТАЙМЕРЫ.md).
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
 import { readJsonOrDefault, writeFileAtomic, stripBom } from "./fsutil.mjs";
-import { withFileLock } from "./file-lock.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
-import { codexChannelsRoot, configPath, consoleHome, stateDirOf } from "./paths.mjs";
-import { pidAlive } from "./platform/processes.mjs";
+import { codexChannelsRoot, configPath, stateDirOf } from "./paths.mjs";
+import { timersFile, withStoreLock as withBaseLock } from "./timers-base.mjs";
 
 export const TIMERS_VERSION = 1;
 
-// --- пути ---------------------------------------------------------------------
+// Пути и замок — в лёгкой основе (timers-base.mjs): их держит и слушатель в сессии.
+export {
+  timersFile, timersDir, inboxDir, keyFile, listenerFile, startRequestFile, historyFile, panelStateFile, daemonFile,
+} from "./timers-base.mjs";
 
-export function timersFile(env = process.env) { return join(consoleHome(env), "timers.json"); }
-export function timersDir(env = process.env) { return join(consoleHome(env), "timers"); }
-export function inboxDir(agentId, env = process.env) { return join(timersDir(env), "inbox", agentId); }
-export function keyFile(agentId, env = process.env) { return join(timersDir(env), "keys", `${agentId}.key`); }
-export function listenerFile(agentId, env = process.env) { return join(timersDir(env), "listeners", `${agentId}.json`); }
-export function startRequestFile(agentId, env = process.env) { return join(timersDir(env), "start-requests", `${agentId}.json`); }
-export function historyFile(agentId, env = process.env) { return join(timersDir(env), "history", `${agentId}.jsonl`); }
-export function panelStateFile(env = process.env) { return join(timersDir(env), "panel-state.json"); }
-export function daemonFile(env = process.env) { return join(timersDir(env), "daemon.json"); }
-
-// --- замок хранилища ------------------------------------------------------------
-//
-// Общий замок на файл (file-lock.mjs): держат миллисекунды; оставшийся от упавшего процесса
-// снимается по смерти владельца или по возрасту.
+/** Замок хранилища (timers-base.mjs); не дождались — ошибка словаря. */
 export function withStoreLock(env, fn, { timeoutMs = 10_000 } = {}) {
-  mkdirSync(timersDir(env), { recursive: true });
-  return withFileLock(join(timersDir(env), "store.lock"), fn, { timeoutMs, alive: pidAlive, busy: () => new TextError("timer.error.store_busy") });
+  return withBaseLock(env, fn, { timeoutMs, busy: () => new TextError("timer.error.store_busy") });
 }
 
 // --- хранилище -----------------------------------------------------------------

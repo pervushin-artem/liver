@@ -2,49 +2,19 @@
 // панели, место демона таймеров. Часть таймеров панели (console-core/timers.mjs — корень,
 // docs/ТАЙМЕРЫ.md).
 
-import { rmSync, statSync, utimesSync } from "node:fs";
-import { uptime } from "node:os";
+import { rmSync } from "node:fs";
 
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { isValidId } from "./ids.mjs";
 import { pidAlive } from "./platform/processes.mjs";
-import { daemonFile, listenerFile, panelStateFile, withStoreLock } from "./timers-store.mjs";
+import { beatFresh } from "./timers-base.mjs";
+import { daemonFile, panelStateFile, withStoreLock } from "./timers-store.mjs";
 
 // --- процессы -----------------------------------------------------------------
 
-// Живость демона и слушателей — по пульсу, а не только по номеру процесса: после перезагрузки
-// номер из файла достаётся другому процессу, и «жив» по номеру значило бы «демона больше не
-// поднимут», а «Остановить → Всё» сняло бы чужую программу. Живым считается тот, кто отметился
-// (файл переписан или тронут) после загрузки машины и не пропустил три пульса подряд — как
-// держатели консолей (console-host/client.mjs).
+// Пульс файлов и место слушателя — в лёгкой основе (timers-base.mjs): их держит и сам слушатель.
 export const DAEMON_TICK_MS = 15_000;
-export const LISTENER_BEAT_MS = 10_000;
-const MISSED_BEATS = 3;
-export function beatFresh(file, beatMs, { now = Date.now(), bootedAt = Date.now() - uptime() * 1000 } = {}) {
-  let at;
-  try { at = statSync(file).mtimeMs; } catch { return false; }
-  return at > bootedAt && now - at < MISSED_BEATS * beatMs;
-}
-/** Отметиться: тронуть свой файл, не переписывая его. */
-export function touchBeat(file) {
-  const t = new Date();
-  try { utimesSync(file, t, t); return true; } catch { return false; }
-}
-
-// --- состояние агента ---------------------------------------------------------------------
-
-/** alive — слушатель жив и отмечается; sessionAlive — и его сессия (номер из того же файла). */
-export function readListener(agentId, env = process.env) {
-  const file = listenerFile(agentId, env);
-  const listener = readJsonOrDefault(file, null);
-  if (!listener) return null;
-  // Слушатель без отметки beat — прежней версии (сессия поднята до обновления): он не
-  // отбивает пульс, и судить его можно только по номеру процесса — но лишь если файл
-  // записан после загрузки машины. Иначе служба сочла бы его мёртвой и доставила бы событие
-  // второй раз вводом в консоль.
-  const fresh = listener.beat ? beatFresh(file, LISTENER_BEAT_MS) : beatFresh(file, Infinity);
-  return { ...listener, fresh, alive: fresh && pidAlive(listener.pid), sessionAlive: fresh && pidAlive(listener.claudePid) };
-}
+export { LISTENER_BEAT_MS, beatFresh, touchBeat, readListener } from "./timers-base.mjs";
 
 export function readPanelState(env, now) {
   const state = readJsonOrDefault(panelStateFile(env), null);

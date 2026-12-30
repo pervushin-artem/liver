@@ -16,17 +16,19 @@
 // живёт дольше своей сессии (CLAUDE_PID — номер процесса claude, его ставит сам
 // Claude Code в окружение хука; проверено исполнением).
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import {
-  LISTENER_BEAT_MS, agentKey, consoleState, formatPrompt, listenerFile, readInbox, readListener, takeEvents, timersDir, touchBeat,
-  verifyEvent, withStoreLock,
-} from "./timers.mjs";
+// Пока слушатель ждёт (всю жизнь сессии), в памяти — только лёгкая основа таймеров
+// (timers-base.mjs) и пути. Проверка подписи, забор событий и текст задания — в timers.mjs со
+// словарями и расписанием: он загружается, только когда в ящике появилось событие
+// (tests/test-timers.mjs держит граф импортов). Флаги Node, с которыми хук запускает слушателя, —
+// timer-listener-flags.mjs.
+import { writeFileAtomic } from "./fsutil.mjs";
+import { idIssue } from "./id-rules.mjs";
 import { agentStateDir } from "./paths.mjs";
 import { pidAlive } from "./platform/processes.mjs";
-import { writeFileAtomic } from "./fsutil.mjs";
-import { isValidId } from "./ids.mjs";
+import { LISTENER_BEAT_MS, inboxDir, listenerFile, readListener, timersDir, touchBeat, withStoreLock } from "./timers-base.mjs";
 
 const POLL_MS = Number(process.env.AGENT_CONSOLE_TIMER_POLL_MS || 1000);
 // Хуку задан потолок в ~22 суток (лаунчер, `timeout`). Слушатель продлевает себя
@@ -87,7 +89,7 @@ function releaseSlot() {
 }
 
 async function main() {
-  if (!isValidId(agentId)) return finish(0);
+  if (idIssue(agentId)) return finish(0);
   const input = await readStdin();
   let hook = {};
   try { hook = JSON.parse(input || "{}"); } catch { hook = {}; }
@@ -105,47 +107,73 @@ async function main() {
   if (!claimed) return finish(0);
   log(`слушаю (сессия ${claudePid}, ${hook.hook_event_name ?? "?"})`);
 
-  const key = agentKey(agentId, env);
   const startedAt = Date.now();
   // Пульс: панель считает слушателя живым, только пока он отмечается (номер процесса после
   // перезагрузки достаётся другому).
   let beatAt = Date.now();
 
-  const loop = () => {
-    try {
-      if (!pidAlive(claudePid)) { releaseSlot(); log("сессия закрыта — выхожу"); return finish(0); }
-      if (!ownsSlot()) { log("место занял другой слушатель — выхожу"); return finish(0); }
-      if (Date.now() - beatAt >= LISTENER_BEAT_MS / 2) { beatAt = Date.now(); touchBeat(listenerFile(agentId, env)); }
-
-      const valid = [];
-      for (const event of readInbox(agentId, env)) {
-        if (event.agent === agentId && verifyEvent(event, key)) { valid.push(event); continue; }
-        // Неподписанное или чужое — не исполняем и откладываем в сторону для разбора.
-        const rejected = join(timersDir(env), "rejected");
-        mkdirSync(rejected, { recursive: true });
-        try { renameSync(event.path, join(rejected, `${agentId}-${Date.now()}.json`)); } catch { rmSync(event.path, { force: true }); }
-        log(`отклонено событие без верной подписи`);
-      }
-      // Событие, которое супервизор сейчас набирает в консоль (или уже набрал), — его; берём
-      // только свободные, и под замком хранилища (takeEvents): одно событие — один доставщик.
-      const free = valid.filter((e) => consoleState(e) === null);
-      const taken = free.length ? takeEvents(agentId, free, { env, via: "hook" }) : [];
-      if (taken.length) {
-        releaseSlot();
-        log(`доставляю: ${taken.map((e) => e.id).join(", ")}`);
-        return finish(2, formatPrompt(taken, { operatorChat: operatorChat() }));
-      }
-      if (Date.now() - startedAt > REFRESH_MS) {
-        releaseSlot();
-        log("продлеваю слушатель");
-        return finish(2, "[Панель агентов] Служебное продление слушателя таймеров. Ничего делать не нужно и отвечать оператору не нужно — просто закончи ход.");
-      }
-    } catch (error) {
-      log(`сбой цикла: ${error.message}`);
+  // Шаг ожидания: true — слушатель уходит (process.exit уже вызван), false — ждать дальше.
+  const step = async () => {
+    if (!pidAlive(claudePid)) { releaseSlot(); log("сессия закрыта — выхожу"); finish(0); return true; }
+    if (!ownsSlot()) { log("место занял другой слушатель — выхожу"); finish(0); return true; }
+    if (Date.now() - beatAt >= LISTENER_BEAT_MS / 2) { beatAt = Date.now(); touchBeat(listenerFile(agentId, env)); }
+    const prompt = inboxHasEvents() ? await takeDeliverable() : "";
+    if (prompt === null) { releaseSlot(); finish(0); return true; }
+    if (prompt) { releaseSlot(); finish(2, prompt); return true; }
+    if (Date.now() - startedAt > REFRESH_MS) {
+      releaseSlot();
+      log("продлеваю слушатель");
+      finish(2, "[Панель агентов] Служебное продление слушателя таймеров. Ничего делать не нужно и отвечать оператору не нужно — просто закончи ход.");
+      return true;
     }
-    setTimeout(loop, POLL_MS);
+    return false;
+  };
+  const loop = async () => {
+    let done = false;
+    try { done = await step(); } catch (error) { log(`сбой цикла: ${error.message}`); }
+    if (!done) setTimeout(loop, POLL_MS);
   };
   loop();
+}
+
+/** Есть ли в ящике файл события — дёшево, без чтения и без модулей таймеров. */
+function inboxHasEvents() {
+  try { return readdirSync(inboxDir(agentId, env)).some((name) => name.endsWith(".json")); } catch { return false; }
+}
+
+let timers = null;   // console-core/timers.mjs — при первом событии в ящике
+
+/**
+ * Подписанные свободные события ящика → текст задания (забраны под замком), иначе "".
+ * Неподписанное или чужое не исполняется и откладывается в сторону для разбора.
+ * null — код таймеров не загрузился: слушатель уходит.
+ */
+async function takeDeliverable() {
+  // Панель обновилась, пока сессия жила (обновление агентов не перезапускает), и новый код не
+  // сходится с уже загруженной основой — слушатель уходит молча и освобождает место. Событие
+  // ждёт в ящике: его наберёт в консоль супервизор, как сессии без слушателя, а следующий Stop
+  // поставит слушателя новой версии. Будить модель здесь нельзя: при сломанной установке каждый
+  // новый слушатель будил бы её снова.
+  if (!timers) {
+    try { timers = await import("./timers.mjs"); }
+    catch (error) { log(`код таймеров не загрузился (${error.message}) — выхожу`); return null; }
+  }
+  const key = timers.agentKey(agentId, env);
+  const valid = [];
+  for (const event of timers.readInbox(agentId, env)) {
+    if (event.agent === agentId && timers.verifyEvent(event, key)) { valid.push(event); continue; }
+    const rejected = join(timersDir(env), "rejected");
+    mkdirSync(rejected, { recursive: true });
+    try { renameSync(event.path, join(rejected, `${agentId}-${Date.now()}.json`)); } catch { rmSync(event.path, { force: true }); }
+    log(`отклонено событие без верной подписи`);
+  }
+  // Событие, которое супервизор сейчас набирает в консоль (или уже набрал), — его; берём
+  // только свободные, и под замком хранилища (takeEvents): одно событие — один доставщик.
+  const free = valid.filter((e) => timers.consoleState(e) === null);
+  const taken = free.length ? timers.takeEvents(agentId, free, { env, via: "hook" }) : [];
+  if (!taken.length) return "";
+  log(`доставляю: ${taken.map((e) => e.id).join(", ")}`);
+  return timers.formatPrompt(taken, { operatorChat: operatorChat() });
 }
 
 main().catch((error) => { log(`сбой: ${error.message}`); finish(0); });

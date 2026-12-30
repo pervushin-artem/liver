@@ -5,10 +5,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { agentGuide, autoModeRules, claudeSessionSettings, shellArg, timerCommand, usageCommand } from "../console-core/agent-session.mjs";
 import { claudeDenyRules } from "../console-core/isolation.mjs";
+import { LISTENER_NODE_FLAGS, checkNodeFlags } from "../console-core/timer-listener-flags.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const HOSTILE = ["простая папка", "a$(echo взлом)b", "a`echo взлом`b", "$HOME", "it's", "a\"b", "a\\b", "a;b&c|d", "*", "'; echo взлом; '"];
 
@@ -110,16 +114,23 @@ test("настройки Claude: запреты, ровно нужные раз�
     assert.equal(hook.asyncRewake, true);
     assert.ok(hook.timeout * 1000 < 2 ** 31);
     assert.match(hook.command, / --agent a-bot --home /);
+    assert.ok(LISTENER_NODE_FLAGS.length > 0, "у слушателя есть флаги Node");
+    assert.ok(hook.command.startsWith(`node ${LISTENER_NODE_FLAGS.join(" ")} ${shellArg(join(root, "console-core", "timer-listener.mjs"))} `), "флаги Node — перед скриптом слушателя");
   }
   // Второй хук Stop — напоминание ответить в Telegram (reply-check.mjs), без asyncRewake: ход ждёт его решения.
   const replyCheck = settings.hooks.Stop[0].hooks[1];
   assert.match(replyCheck.command, /reply-check\.mjs/);
   assert.equal(replyCheck.asyncRewake, undefined);
   for (const command of [settings.hooks.Stop[0].hooks[0].command, replyCheck.command, settings.statusLine.command, usageCommand(), timerCommand()]) {
-    const script = /^node (["'])(.+?)\1/.exec(command)[2];
+    const script = /^node (?:--\S+ )*(["'])(.+?)\1/.exec(command)[2];
     assert.ok(existsSync(script), `команда указывает на существующий файл: ${script}`);
   }
   for (const id of ["a-cx", "нет"]) assert.throws(() => claudeSessionSettings(config, id, { env: env() }), /нет агента Claude/);
+});
+
+test("флаги Node слушателя: только вида --имя[=значение] — они идут в строку оболочки без кавычек", () => {
+  assert.deepEqual(checkNodeFlags(["--lite-mode", "--max-semi-space-size=1"]), ["--lite-mode", "--max-semi-space-size=1"]);
+  for (const bad of [["--a b"], ["-x"], ["--a;rm"], ["--a=$(x)"], ["--a=`x`"], "--lite-mode", [1]]) assert.throws(() => checkNodeFlags(bad), /nodeFlags/, JSON.stringify(bad));
 });
 
 test("со «*» в пути разрешений на команды нет: они открыли бы и другие", () => {

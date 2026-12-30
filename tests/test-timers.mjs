@@ -5,12 +5,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";
 import { createTimerBridge } from "../claude-router/timer-bridge.mjs";
 
 import {
@@ -340,8 +341,9 @@ function fakeSession() {
   return spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { windowsHide: true, stdio: "ignore" });
 }
 
-function startListener(env, sessionPid, hookEvent = "SessionStart") {
-  const child = spawn(process.execPath, [LISTENER, "--agent", "mail", "--home", env.AGENT_CONSOLE_HOME], { windowsHide: true,
+// С теми же флагами Node, что в команде хука: доставка проверяется в том виде, в каком идёт у агента.
+function startListener(env, sessionPid, hookEvent = "SessionStart", listener = LISTENER) {
+  const child = spawn(process.execPath, [...LISTENER_NODE_FLAGS, listener, "--agent", "mail", "--home", env.AGENT_CONSOLE_HOME], { windowsHide: true,
     env: { ...env, CLAUDE_PID: String(sessionPid), AGENT_CONSOLE_TIMER_POLL_MS: "100" },
   });
   let out = "";
@@ -383,6 +385,50 @@ test("слушатель: доставляет подписанное (код 2)
     assert.equal(loadTimers(s.env).timers[0].lastResult.status, "delivered");
     assert.equal(readInbox("mail", s.env).length, 0);
     assert.equal(existsSync(listenerFile("mail", s.env)), false, "место освобождено для следующего");
+  } finally { session.kill(); s.done(); }
+});
+
+/** Статические импорты модуля и всех, кого он тянет (без import() по ходу работы), — пути от корня. */
+function staticImports(entry) {
+  const seen = new Set();
+  const queue = [entry];
+  while (queue.length) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const src = readFileSync(join(root, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    for (const m of src.matchAll(/^\s*(?:import|export)\s(?:[^;]*?\sfrom\s*)?["'](\.[^"']+)["']/gm)) queue.push(posix.normalize(posix.join(posix.dirname(file), m[1])));
+  }
+  return seen;
+}
+
+test("слушатель, пока ждёт, держит только лёгкую основу: словари, реестр и расписание — по событию", () => {
+  const heavy = ["console-core/timers.mjs", "console-core/i18n.mjs", "console-core/config.mjs", "console-core/timers-store.mjs", "console-core/cron-schedule.mjs"];
+  const waiting = staticImports("console-core/timer-listener.mjs");
+  assert.ok(waiting.has("console-core/timers-base.mjs") && waiting.has("console-core/platform/processes.mjs"), "обход импортов видит основу");
+  assert.deepEqual(heavy.filter((f) => waiting.has(f)), [], "тяжёлое — только import() при событии в ящике");
+  // Негатив-контроль: корень таймеров тянет всё тяжёлое.
+  const all = staticImports("console-core/timers.mjs");
+  assert.deepEqual(heavy.filter((f) => !all.has(f)), []);
+});
+
+test("слушатель: код таймеров не загрузился (панель обновилась под живой сессией) — уходит молча, место свободно, событие ждёт", async () => {
+  const s = sandbox();
+  const session = fakeSession();
+  try {
+    const timer = addTimer(hourly(), { env: s.env, caller: OPERATOR, now: T0 });
+    // Копия ядра, в которой корень таймеров не загружается.
+    const core = join(s.dir, "app", "console-core");
+    cpSync(join(root, "console-core"), core, { recursive: true });
+    writeFileSync(join(core, "timers.mjs"), "throw new Error(\"обновлён посреди сессии\");\n");
+    const listener = startListener(s.env, session.pid, "SessionStart", join(core, "timer-listener.mjs"));
+    assert.ok(await waitFor(() => existsSync(listenerFile("mail", s.env))), "слушатель занял место");
+    fireNow(timer.id, { env: s.env });
+    const result = await listener.exited;
+    assert.equal(result.code, 0, "модель не будится");
+    assert.equal(result.out, "");
+    assert.equal(existsSync(listenerFile("mail", s.env)), false, "место освобождено: событие наберёт ввод в консоль");
+    assert.equal(readInbox("mail", s.env).length, 1, "событие ждёт в ящике");
   } finally { session.kill(); s.done(); }
 });
 

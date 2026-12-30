@@ -404,10 +404,14 @@ $claudeBots = @(
     # консоли с timers.json, очередью и ключами остаётся закрыт) и инструкция агенту
     # в том же --append-system-prompt, что и инструкция о расходе.
     $sessionSettings = Get-Content -LiteralPath $dry.Settings[1] -Raw -Encoding UTF8 | ConvertFrom-Json
+    # Флаги Node слушателя — из того же файла, что у лаунчера на Node (console-core\timer-listener.json).
+    $listenerFlags = @(([IO.File]::ReadAllText((Join-Path $repoRoot 'console-core\timer-listener.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).nodeFlags)
+    Assert-True 'таймеры: у слушателя есть флаги Node' ($listenerFlags.Count -gt 0)
     foreach ($eventName in @('SessionStart', 'Stop')) {
         $hook = @($sessionSettings.hooks.$eventName)[0].hooks[0]
         Assert-True "таймеры: хук $eventName с asyncRewake" ([bool]$hook.asyncRewake)
         Assert-True "таймеры: хук $eventName зовёт слушателя своего агента" ($hook.command -like '*timer-listener.mjs" --agent alpha-dev --home *')
+        Assert-Equal "таймеры: хук $eventName — node с флагами слушателя перед скриптом" ([regex]::Match($hook.command, '^node (.*?)"').Groups[1].Value) (($listenerFlags | ForEach-Object { "$_ " }) -join '')
         Assert-True "таймеры: потолок хука меньше 2^31 мс" (([double]$hook.timeout * 1000) -lt [Math]::Pow(2, 31))
     }
     # Второй хук Stop — напоминание ответить в Telegram, тот же у лаунчера на Node.

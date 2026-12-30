@@ -38,6 +38,7 @@ export const UI_FILES = [
   "console-core/timers.mjs",
   // Модули таймеров (корень — console-core/timers.mjs).
   "console-core/timers-text.mjs",
+  "console-core/timers-base.mjs",
   "console-core/timers-store.mjs",
   "console-core/timers-presence.mjs",
   "console-core/timers-schedule.mjs",

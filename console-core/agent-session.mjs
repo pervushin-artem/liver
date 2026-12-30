@@ -13,6 +13,7 @@ import { claudeDenyRules } from "./isolation.mjs";
 import { agentStateDir, consoleHome } from "./paths.mjs";
 import { claudeAllowPath } from "./platform/paths.mjs";
 import { claudeShellTools, shellArg } from "./platform/shell.mjs";
+import { LISTENER_NODE_FLAGS } from "./timer-listener-flags.mjs";
 
 const CORE = fileURLToPath(new URL(".", import.meta.url));
 // Claude Code держит срок хука таймером JavaScript: больше 2^31 мс он сработал бы сразу.
@@ -24,8 +25,9 @@ export { shellArg };
 /** Инструменты хука PreToolUse — SCHEDULE_TOOL_MATCHER из schedule-origin.mjs (сверяет тест). */
 export const SCHEDULE_HOOK_MATCHER = "CronCreate|ScheduleWakeup";
 
-const nodeCommand = (script, home, platform, middle = "") => (
-  `node ${shellArg(join(CORE, script), platform)}${middle} --home ${shellArg(home, platform)}`
+// flags — флаги Node перед скриптом (у слушателя таймеров — timer-listener-flags.mjs).
+const nodeCommand = (script, home, platform, middle = "", flags = []) => (
+  `node ${flags.map((f) => `${f} `).join("")}${shellArg(join(CORE, script), platform)}${middle} --home ${shellArg(home, platform)}`
 );
 
 /** Команды, которые агент исполняет сам: каталог консоли ему закрыт. */
@@ -125,7 +127,7 @@ export function claudeSessionSettings(config, agentId, { env = process.env, plat
   const inbox = claudeAllowPath(join(agentStateDir(agentId, env), "inbox"), platform);
   const forAgent = ` --agent ${agentId}`;
   const hook = {
-    type: "command", command: nodeCommand("timer-listener.mjs", home, platform, forAgent), asyncRewake: true,
+    type: "command", command: nodeCommand("timer-listener.mjs", home, platform, forAgent, LISTENER_NODE_FLAGS), asyncRewake: true,
     timeout: TIMER_HOOK_SECONDS, rewakeMessage: "Панель агентов — сработал таймер:", rewakeSummary: "таймер панели",
   };
   return {
