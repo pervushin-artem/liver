@@ -70,6 +70,17 @@ test("остановка: сначала просьба, ждём срок, по
   assert.deepEqual(calls.filter(([kind]) => kind === "force").map(([, pid]) => pid), [2, 3]);
 });
 
+test("остановка без просьбы (ask: false, Stop-AgentTree): сразу принудительно, без ожидания", async () => {
+  const alive = new Set([1, 2]);
+  const calls = [];
+  const ops = { alive: (pid) => alive.has(pid), polite: (pid) => { calls.push(["polite", pid]); return true; }, force: (pid) => { calls.push(["force", pid]); alive.delete(pid); } };
+  let waited = 0;
+  const result = await stopProcesses([{ pid: 1, command: "a" }, { pid: 2, command: "b" }], { ops, ask: false, graceMs: 0, wait: async (ms) => { waited += ms; } });
+  assert.deepEqual(calls, [["force", 1], ["force", 2]]);
+  assert.equal(waited, 0);
+  assert.deepEqual(result.map((r) => r.forced), [true, true]);
+});
+
 test("уборка по метке: убранные — в журнал и в запись для сообщения после паузы", async () => {
   const home = mkdtempSync(join(tmpdir(), "liver-reap-"));
   try {

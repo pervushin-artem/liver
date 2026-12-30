@@ -16,7 +16,9 @@
 // Кого убрали — в журнал и в runtime/reaped/<агент>.json (последняя уборка): по нему
 // сообщение после паузы агентов называет оборванные команды (agent-pause.mjs).
 //
-// Команда для лаунчера Windows: node console-core/agent-reap.mjs job --input <файл> --json-out <файл>.
+// Команда для Windows: node console-core/agent-reap.mjs job --input <файл> --json-out <файл>
+// [--now] — лаунчер при выходе (вежливо, с отсрочкой) и остановка агента супервизором
+// (Stop-AgentTree, --now — сразу принудительно).
 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,9 +90,10 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  * Остановить процессы: всем — просьба, ждать до graceMs (пока жив хоть один из попрошенных),
  * оставшихся — принудительно. Результат: [{pid, command, forced}] — тех, кто был жив.
  */
-export async function stopProcesses(targets, { ops = systemOps(), graceMs = REAP_GRACE_MS, stepMs = 100, wait = sleep } = {}) {
+export async function stopProcesses(targets, { ops = systemOps(), graceMs = REAP_GRACE_MS, stepMs = 100, wait = sleep, ask = true } = {}) {
   const live = targets.filter((p) => ops.alive(p.pid));
-  const asked = live.filter((p) => ops.polite(p.pid));
+  // ask: false — без просьбы, сразу принудительно (остановка агента супервизором, Stop-AgentTree).
+  const asked = ask ? live.filter((p) => ops.polite(p.pid)) : [];
   for (let waited = 0; waited < graceMs && asked.some((p) => ops.alive(p.pid)); waited += stepMs) await wait(stepMs);
   const result = [];
   for (const p of live) {
@@ -136,13 +139,13 @@ export async function reapMarked(marker, { env = process.env, platform = process
  * Windows: убрать участников задания агента. members — номера процессов задания, snapshot —
  * вывод LiverProcessSnapshot (номер, родитель, команда всех процессов), self — лаунчер.
  */
-export async function reapJob({ marker, members, snapshot, self }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, now = () => new Date() } = {}) {
+export async function reapJob({ marker, members, snapshot, self }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, ask = true, now = () => new Date() } = {}) {
   const { rows } = parseWindowsSnapshot(snapshot);
   const inJob = new Set(members.map(Number));
   const table = new Map(rows.map((r) => [r.pid, r.ppid]));
   const keep = [Number(self), ...ancestorsIn(table, Number(self))];
   const { targets, spared } = selectReapTargets(rows, { owned: (p) => inJob.has(p.pid), keep, roots: [Number(self)] });
-  const killed = await stopProcesses(targets, { ops, graceMs });
+  const killed = await stopProcesses(targets, { ops, graceMs, ask });
   if (validMarker(marker)) recordReaped(marker, killed, env, now());
   return { killed, spared: spared.map((p) => p.pid) };
 }
@@ -157,7 +160,7 @@ if (isMain(import.meta.url)) {
   };
   try {
     if (command !== "job" || !arg("--input")) throw new Error("usage: node console-core/agent-reap.mjs job --input <file> [--json-out <file>]");
-    emit(await reapJob(readJsonRequired(arg("--input"))));
+    emit(await reapJob(readJsonRequired(arg("--input")), rest.includes("--now") ? { ask: false, graceMs: 0 } : {}));
   } catch (error) {
     emit({ error: String(error?.message ?? error) });
     process.exitCode = 1;

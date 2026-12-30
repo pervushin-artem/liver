@@ -15,6 +15,7 @@
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
+. (Join-Path $panelDir 'agent-job.ps1')
 . (Join-Path $panelDir 'agent-quit.ps1')
 Set-PanelLanguageOverride 'ru'
 
@@ -166,6 +167,33 @@ try {
     Assert-True 'снимок без WMI: свой процесс со временем запуска' ($real[$PID] -and $real[$PID].CreationDate -and [int]$real[$PID].ParentProcessId -gt 0)
     $selfCim = CimCmdlets\Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
     Assert-True 'время запуска без WMI совпадает с WMI до секунды' ([math]::Abs(($real[$PID].CreationDate - $selfCim.CreationDate).TotalSeconds) -lt 1) ("{0} / {1}" -f $real[$PID].CreationDate, $selfCim.CreationDate)
+
+    Write-Host 'Агент в задании Windows: снимаются ровно участники задания:' -ForegroundColor Cyan
+    $jobDir = Join-Path ([IO.Path]::GetTempPath()) ('agent-quit-job-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $jobDir | Out-Null
+    try {
+        $childFile = Join-Path $jobDir 'child'
+        $jobScript = (". '{0}'; Import-AgentJobTypes; `$job = [LiverAgentJob]::Enter(); " -f (Join-Path $panelDir 'agent-job.ps1')) +
+            ("`$c = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru; [IO.File]::WriteAllText('{0}', [string]`$c.Id); Start-Sleep -Seconds 120" -f $childFile)
+        $launcher = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', $jobScript) -WindowStyle Hidden -PassThru
+        $foreign = Start-FakeAgent   # чужая программа: не в задании агента
+        $procs += $launcher; $procs += $foreign
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not (Test-Path -LiteralPath $childFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        $jobChild = $null
+        if (Test-Path -LiteralPath $childFile) { $jobChild = Get-Process -Id ([int](Get-Content -LiteralPath $childFile -Raw).Trim()) -ErrorAction SilentlyContinue }
+        if ($jobChild) { $procs += $jobChild }
+        Import-AgentJobTypes
+        $members = [LiverAgentJob]::MembersOf($launcher.Id)
+        Assert-True 'задание лаунчера открывается по номеру и времени запуска' ($null -ne $members -and ($members -contains $launcher.Id) -and $jobChild -and ($members -contains $jobChild.Id)) ("участники: {0}" -f (@($members) -join ','))
+        Assert-True 'у процесса без задания — нет задания' ($null -eq [LiverAgentJob]::MembersOf($foreign.Id))
+        Stop-AgentTree $launcher.Id
+        $childGone = $jobChild -and $jobChild.WaitForExit(10000)
+        $null = $launcher.WaitForExit(10000)
+        Assert-True 'по заданию сняты лаунчер и его ребёнок' ($launcher.HasExited -and $childGone)
+        Assert-True 'чужая программа вне задания жива' (-not $foreign.HasExited)
+    }
+    finally { if (-not (Remove-TestTempDir $jobDir)) { $script:failed++ } }
 
     Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
     $errors = $null

@@ -7,6 +7,12 @@
 // убит (закрыли вкладку, сбой). Уборка — штатным выходом лаунчера (agent-reap.mjs), она службы
 // панели щадит. BREAKAWAY_OK — программа, которая сама просит выйти из задания
 // (CREATE_BREAKAWAY_FROM_JOB), запускается, а не падает с отказом доступа.
+//
+// Имя задания — по номеру и времени запуска лаунчера (NameFor): супервизор, знающий процесс
+// агента, открывает его задание (MembersOf) и снимает ровно его участников — по принадлежности,
+// а не по угаданному по номерам родителей дереву (номер родителя сироты Windows не меняет, и обход
+// по нему однажды снял чужой Discord). Время запуска в имени — от переиспользованного номера:
+// у другого процесса с тем же номером другое время, его задание не откроется.
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -22,9 +28,33 @@ public static class LiverAgentJob {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length, out uint returned);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
   [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr OpenJobObjectW(uint access, bool inherit, string name);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+  [DllImport("kernel32.dll")] static extern int GetCurrentProcessId();
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
   const int ExtendedLimitInformation = 9, BasicProcessIdList = 3;
-  const uint BreakawayOk = 0x800;
+  const uint BreakawayOk = 0x800, JobQuery = 0x4, QueryLimited = 0x1000;
+
+  /** Имя задания лаунчера с этим номером: время запуска отличает его от процесса, получившего номер позже. Нет процесса — null. */
+  public static string NameFor(int pid) {
+    IntPtr h = OpenProcess(QueryLimited, false, pid);
+    if (h == IntPtr.Zero) return null;
+    try {
+      long created, exited, kernel, user;
+      if (!GetProcessTimes(h, out created, out exited, out kernel, out user) || created <= 0) return null;
+      return "Local\\LiverAgentJob." + pid + "." + created;
+    } finally { CloseHandle(h); }
+  }
+
+  /** Участники задания лаунчера pid; задания нет (лаунчер без него, старая Windows, вышел) — null. */
+  public static int[] MembersOf(int pid) {
+    string name = NameFor(pid);
+    if (name == null) return null;
+    IntPtr job = OpenJobObjectW(JobQuery, false, name);
+    if (job == IntPtr.Zero) return null;
+    try { return Members(job); } finally { CloseHandle(job); }
+  }
 
   static void SetFlags(IntPtr job, uint flags) {
     var info = new ExtendedLimit();
@@ -32,9 +62,9 @@ public static class LiverAgentJob {
     if (!SetInformationJobObject(job, ExtendedLimitInformation, ref info, (uint)Marshal.SizeOf(typeof(ExtendedLimit)))) throw new Win32Exception(Marshal.GetLastWin32Error());
   }
 
-  /** Новое задание без имени, лаунчер — в нём. Дескриптор держит лаунчер до выхода. */
+  /** Новое задание лаунчера (имя — NameFor), лаунчер — в нём. Дескриптор держит лаунчер до выхода. */
   public static IntPtr Enter() {
-    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, NameFor(GetCurrentProcessId()));
     if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
     try {
       SetFlags(job, BreakawayOk);

@@ -29,7 +29,10 @@
 # снимается только корень, и агент не засчитывается остановленным, даже если корень вышел:
 # его дети могли остаться писать в папку, которую переезд собирается переносить.
 #
-# Дерево — только по снимку со временем запуска, никогда taskkill /T. На Windows номер
+# Процессы агента снимаются по заданию Windows его лаунчера (Stop-AgentJob, panel/agent-job.ps1):
+# участник задания — процесс агента по принадлежности, чужая программа в нём быть не может.
+# Задания нет (старая Windows, запрет политики) — дерево по снимку со временем запуска, никогда
+# taskkill /T. На Windows номер
 # родителя у сироты не меняется: программа, запущенная через выходящую сразу запускалку
 # (Discord, Slack, Teams — Update.exe --processStart), навсегда помнит номер умершей
 # запускалки. Когда этот номер достаётся процессу в дереве агента, taskkill /T и обход по
@@ -99,6 +102,14 @@ function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
 }
 
 function Stop-AgentTree([int]$RootProcessId) {
+    # Сначала — по заданию лаунчера (panel/agent-job.ps1, Stop-AgentJob): процессы агента
+    # известны по принадлежности, а не по номерам родителей. Дерево по снимку ниже — запасной
+    # путь для лаунчера без задания. Сбой уборки задания — не подтверждено (исключение).
+    $byJob = $false
+    try { $byJob = Stop-AgentJob $RootProcessId }
+    catch { throw (New-AgentTreeUnconfirmedError $RootProcessId $_.Exception.Message) }
+    if ($byJob) { return }
+
     $snapshot = Get-ProcessSnapshot
     if (-not $snapshot.ById[$RootProcessId]) {
         if ($snapshot.ById.Count -gt 0 -or -not (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) { return }

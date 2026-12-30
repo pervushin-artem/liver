@@ -44,29 +44,55 @@ function Join-AgentJob($Lock, [string]$Marker, [string]$Log = '') {
     }
 }
 
-# Участники задания, кроме самого лаунчера, — в console-core\agent-reap.mjs job; кого убрал — в журнал.
-function Invoke-AgentJobReap($Job, [string]$Marker, [string]$Log, [string]$When) {
+# Участники задания $Members, кроме $Self и его предков, — в console-core\agent-reap.mjs job: он
+# щадит службы панели под агентом. Ответ — {killed, spared}; сбой — исключение. -Now — без
+# вежливой просьбы и отсрочки, сразу принудительно.
+function Invoke-AgentReap([int[]]$Members, [string]$Marker, [int]$Self, [switch]$Now) {
+    Import-AgentJobTypes
     $in = Join-Path ([IO.Path]::GetTempPath()) ("liver-reap-in-{0}.json" -f [guid]::NewGuid().ToString('N'))
     $out = Join-Path ([IO.Path]::GetTempPath()) ("liver-reap-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
     try {
-        $members = @([LiverAgentJob]::Members($Job) | Where-Object { $_ -ne $PID })
-        if ($members.Count -eq 0) { return }
-        $request = [ordered]@{ marker = $Marker; members = $members; snapshot = [LiverProcessSnapshot]::Take(); self = $PID }
+        $request = [ordered]@{ marker = $Marker; members = @($Members); snapshot = [LiverProcessSnapshot]::Take(); self = $Self }
         [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $request -Compress -Depth 4), (New-Object Text.UTF8Encoding $false))
+        $grace = @(); if ($Now) { $grace = @('--now') }
         $savedPreference = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        try { $null = & node (Join-Path $script:agentJobRepo 'console-core\agent-reap.mjs') job --input $in --json-out $out 2>$null }
+        try { $null = & node (Join-Path $script:agentJobRepo 'console-core\agent-reap.mjs') job --input $in --json-out $out @grace 2>$null }
         finally { $ErrorActionPreference = $savedPreference }
         if (-not [IO.File]::Exists($out)) { throw 'agent-reap: no answer' }
         $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
         if ($result.error) { throw [string]$result.error }
+        return $result
+    }
+    finally { foreach ($file in @($in, $out)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } }
+}
+
+# Участники задания, кроме самого лаунчера, — Invoke-AgentReap; кого убрал — в журнал.
+function Invoke-AgentJobReap($Job, [string]$Marker, [string]$Log, [string]$When) {
+    try {
+        $members = @([LiverAgentJob]::Members($Job) | Where-Object { $_ -ne $PID })
+        if ($members.Count -eq 0) { return }
+        $result = Invoke-AgentReap $members $Marker $PID
         if (@($result.killed).Count -gt 0) {
             $names = @($result.killed | ForEach-Object { '{0}{1} {2}' -f $_.pid, $(if ($_.forced) { '!' } else { '' }), $_.command }) -join '; '
             Write-AgentJobLog $Log "убраны оставшиеся процессы агента ($When): $names"
         }
     }
     catch { Write-AgentJobLog $Log "уборка процессов агента не удалась: $($_.Exception.Message)" }
-    finally { foreach ($file in @($in, $out)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } }
+}
+
+# Остановка агента супервизором по заданию его лаунчера: снимаются ровно участники задания (кроме
+# служб панели под агентом и самого вызывающего), потом лаунчер. $true — снято по заданию; $false —
+# задания у лаунчера нет (старая Windows, запрет политики, лаунчер вышел): решает вызывающий.
+# Сбой уборки — исключение.
+function Stop-AgentJob([int]$RootProcessId) {
+    Import-AgentJobTypes
+    $members = [LiverAgentJob]::MembersOf($RootProcessId)
+    if ($null -eq $members) { return $false }
+    $others = @($members | Where-Object { $_ -ne $RootProcessId -and $_ -ne $PID })
+    if ($others.Count -gt 0) { $null = Invoke-AgentReap $others '' $RootProcessId -Now }
+    Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
+    return $true
 }
 
 function Exit-AgentJob($Lock) {
