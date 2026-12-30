@@ -1,6 +1,5 @@
 // Входящее из Telegram: обновление под отметкой в state.json, доступ, команды лички (/status, /new, /help), группы, передача ввода агенту сейчас или в очередь.
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
-import { isRestartCommand } from "../console-core/telegram-restart.mjs";
 import { noteUsageLimit } from "../console-core/usage-limit.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { appServerError } from "./app-server-client.mjs";
@@ -24,7 +23,7 @@ export function createTelegramDispatch(bridge) {
   const {
     accessGate, approvalPolicy, busyNotice, chatLog, chatRouting, computerTools, effort,
     engineCaps, groupContext, inputQueue, localModel, loopGuard, networkAccess, ownedMessages,
-    ownerUserId, panelRestart, perChat, restart, restartPlan, runtime, sandbox, slots, state, stateDir,
+    ownerUserId, panelCommands, perChat, restart, restartPlan, runtime, sandbox, slots, state, stateDir,
   } = bridge;
   const {
     anyActiveTurn, buildCodexInput, ensureLocalBackend, errorForOwner, initializeCodexThread,
@@ -101,9 +100,9 @@ export function createTelegramDispatch(bridge) {
   }
 
   async function handleUpdate(update) {
-    // Кнопки у моста — только подтверждение перезапуска (console-core/telegram-restart.mjs).
+    // Кнопки у моста — только команд владельца (console-core/telegram-commands.mjs).
     if (update.callback_query) {
-      if (panelRestart?.isCallback(update.callback_query)) await panelRestart.callback(update.callback_query);
+      if (panelCommands?.isCallback(update.callback_query)) await panelCommands.callback(update.callback_query);
       return;
     }
     // Правка человека хода не начинает: лента просто показывает то, что теперь в чате.
@@ -127,9 +126,10 @@ export function createTelegramDispatch(bridge) {
     const senderId = String(message.from.id);
     const chatType = message.chat.type ?? "private";
     const group = chatType === "group" || chatType === "supergroup";
-    // /restart исполняет панель, а не агент: до Codex он не доходит; отказ — тем, кому бот отвечает.
-    if (panelRestart && isRestartCommand(message, runtime.botUsername)) {
-      await panelRestart.command(message, { known: accessGate.allows(senderId, chatType, chatId) });
+    // Команды владельца (/restart, /model, /effort) исполняет панель, а не агент: до Codex они не
+    // доходят; отказ — тем, кому бот отвечает.
+    if (panelCommands?.isCommand(message, runtime.botUsername)) {
+      await panelCommands.command(message, { known: accessGate.allows(senderId, chatType, chatId) });
       return;
     }
     // Правило плагина Claude (gateMessage): личка — по списку, группа — по своей записи groups.

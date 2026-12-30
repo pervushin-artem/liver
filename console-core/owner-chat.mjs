@@ -1,6 +1,6 @@
 // Личка владельца у агента: кому панель пишет сама (копии писем агентов, agent-mail-copy.mjs;
-// передача при смене движка, engine-switch.mjs) и кто может перезапустить агента из Telegram
-// (telegram-restart.mjs). Отдельным модулем: его грузит и плагин Claude под bun, а модуль писем
+// передача при смене движка, engine-switch.mjs) и кому подвластны команды панели из Telegram
+// (telegram-command-base.mjs). Отдельным модулем: его грузит и плагин Claude под bun, а модуль писем
 // тянет за собой таймеры и всю почту.
 import { guardKindOf } from "./engines.mjs";
 import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard.mjs";

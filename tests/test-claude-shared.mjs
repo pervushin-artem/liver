@@ -247,6 +247,10 @@ test("общий режим: команда и окружение как у ла
   assert.equal(argv[6], "--append-system-prompt");
   assert.match(argv[7], /a-bot/);
   assert.deepEqual(argv.slice(8), ["--system-prompt-snapshot", "off", "--chrome", "--model", "opus", "--channels", "plugin:telegram@claude-plugins-official"]);
+  // Ступень рассуждения из реестра — флагом claude --effort; не задана или чужая шкале — флага нет.
+  const thinking = sharedCommand({ ...launch, agent: { ...launch.agent, effort: "max" } }, { session, settingsFile: "/s.json", model: "opus", env });
+  assert.deepEqual(thinking.slice(-5), ["opus", "--effort", "max", "--channels", "plugin:telegram@claude-plugins-official"]);
+  assert.ok(!sharedCommand({ ...launch, agent: { ...launch.agent, effort: "ultra" } }, { session, settingsFile: "/s.json", model: "opus", env }).includes("--effort"));
   const out = sharedEnv(launch, { access: ok, env });
   assert.equal(out.TELEGRAM_STATE_DIR, at("claude", "a-bot"));
   assert.equal(out.AGENT_PROJECT_DATA_DIR, at("data"));

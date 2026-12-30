@@ -132,6 +132,8 @@
   "agent.role_short": "What it does, briefly",
   "agent.saved_after_restart": "Saved. Takes effect after \"Restart\".",
   "agent.saved_next_start": "Saved. Takes effect the next time the agent starts.",
+  "agent.effort_default": "Default",
+  "agent.effort_hint": "“Default” lets the engine decide; takes effect the next time the agent starts",
   "agent.to_overview": "Back to overview",
   "agent.token.missing_hint": "No bot connected: the agent gets no messages. Paste the bot token from @BotFather.",
   "agent.token.save": "Connect bot",

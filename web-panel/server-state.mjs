@@ -12,6 +12,7 @@ import {
 import { HANDOVER_MESSAGES, agentAlive } from "../console-core/engine-switch.mjs";
 import { CLAUDE_LEGACY_MODELS, isClaudeModel } from "../console-core/claude-models.mjs";
 import { defaultModelFor } from "../console-core/config.mjs";
+import { installedModelChoices } from "../console-core/engine-models.mjs";
 import { engineOf, engineTableForPage, isEngine, knownEngine } from "../console-core/engines.mjs";
 import { formatVersion } from "../console-core/update.mjs";
 import { modelServerStatus, readConfig as readModelServerConfig } from "../console-core/model-server/index.mjs";
@@ -44,18 +45,12 @@ function localModelsForPage(env, { platform = process.platform, catalog = readCa
   let config = null;
   try { config = readModelServerConfig(env); } catch { config = null; }
   const enabled = config?.enabled === true;
-  let name = null;
-  if (enabled && config.modelId) {
-    try { name = catalog().models.find((m) => m.id === config.modelId)?.name ?? null; } catch { name = null; }
-    // Уже скачанная своя модель (Ollama, LM Studio) — её имя оттуда.
-    if (!name && config.modelPath && config.modelName) name = config.modelName;
-  }
   let server = null;
   try {
     const s = serverStatus(env);
     server = { running: s.running, state: s.status?.state ?? null, memoryMb: s.status?.memory?.rssMb ?? null, configError: s.configError };
   } catch { server = null; }
-  return { enabled, platform, server, models: enabled && config.modelId ? [{ id: config.modelId, label: name ?? config.modelId }] : [] };
+  return { enabled, platform, server, models: installedModelChoices(config, catalog) };
 }
 
 /** DeepSeek коротко для страницы (мастер): включён ли и на какой модели. Ключа здесь нет. */
@@ -152,8 +147,10 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
         access: accessSummary(stateDir, env, agent.id, agent.engine),
         // Режим чатов и адресат в группе — у движка с группами (у моста Codex режим всегда общий).
         ...(caps.groups || caps.perChat ? { chatRouting: agent.chatRouting } : {}),
+        // Ступень рассуждения — у движка со своей шкалой (engines.json, efforts); "" — умолчание движка.
+        ...(caps.registryFields.includes("effort") ? { effort: agent.effort ?? "" } : {}),
         ...(codex ? {
-          effort: agent.effort, sandbox: agent.sandbox, networkAccess: agent.networkAccess,
+          sandbox: agent.sandbox, networkAccess: agent.networkAccess,
           approvalPolicy: agent.approvalPolicy, allowNoIsolation: agent.allowNoIsolation,
           bridge: codexBridgeState(stateDir, panelTranslator(env)),
         } : { browser: agent.browser === true }),

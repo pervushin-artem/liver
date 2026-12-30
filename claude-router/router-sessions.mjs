@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
 import { chatIdOfKey } from "../console-core/telegram-gate.mjs";
 import { guardTag } from "../console-core/telegram-content.mjs";
+import { claudeEffortArgs } from "../console-core/claude-models.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 import { FALLBACK, readLanguage } from "../console-core/i18n.mjs";
 import { limitText, parseUsageLimit } from "../console-core/usage-limit.mjs";
@@ -36,6 +37,8 @@ function claudeCommand(spec, env) {
 export function createSessions(router) {
   const { spec, env, stateDir, workDir, home, store, log, runtime, bySecret, ownerId, ownerKey, profiles, pipeName, computerTestEnv, busy, panelT, chatOf } = router;
   const { computerState, sendService, writeStatus } = late(router, "роутер чатов");
+  // Ступень рассуждения из спецификации лаунчера — одна на агента; чужая шкале движка — без флага.
+  const effortArgs = claudeEffortArgs(spec.sessionEnv?.AGENT_CONSOLE_ENGINE, spec.effort);
 
   function siblingsAndForeign(key) {
     const keys = store.listKeys();
@@ -129,7 +132,7 @@ export function createSessions(router) {
       // Claude читает по ней файлы хозяина, хотя по одним правилам отказывает (исполнением, 2.1.332).
       const addDirs = profile === "restricted" ? [p.inbox, p.memory, p.outbox] : [p.inbox];
       writeFileAtomic(p.prompt, appendPrompt);
-      const args = buildArgs({ model: spec.model, settingsFile: p.settings, mcpFile: p.mcp, promptFile: p.prompt, sessionId, resume, profile, addDirs });
+      const args = buildArgs({ model: spec.model, effortArgs, settingsFile: p.settings, mcpFile: p.mcp, promptFile: p.prompt, sessionId, resume, profile, addDirs });
       const secret = newSecret();
       c.generation += 1;
       const generation = c.generation;

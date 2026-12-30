@@ -201,6 +201,9 @@ $appendArgs = @('--append-system-prompt', (ConvertTo-NativeArgument $appendSyste
 # Браузер (галочка в панели): агент работает в Chrome владельца через расширение «Claude».
 # Без расширения флаг безвреден — инструментов браузера просто не будет.
 $browserArgs = @(if ($agent.Browser) { '--chrome' } else { '--no-chrome' })
+# Ступень рассуждения (claude --effort): только из шкалы движка; не задана — флага нет, и
+# Claude Code думает со своим умолчанием (то же решает claudeEffortArgs в console-core\claude-models.mjs).
+$effortArgs = @(if ($agent.Effort -and (@((Get-EngineInfo $agent.Engine).efforts) -contains [string]$agent.Effort)) { '--effort', [string]$agent.Effort })
 
 if ($perChat) {
     # Профили чатов (chats.json): кому из чатов расширен доступ до full. Под 2FA — как
@@ -230,6 +233,7 @@ if ($perChat) {
         stateDir     = $stateDir
         consoleHome  = (Get-AgentConsoleHome)
         model        = $model
+        effort       = [string]$agent.Effort
         rolePrompt   = $prompt
         guide        = $appendSystemPrompt
         baseSettings = $baseSettings
@@ -303,6 +307,7 @@ if ($DryRun) {
         Session      = $sessionArgs
         Settings     = $settingsArgs
         Browser      = $browserArgs
+        Effort       = $effortArgs
         StateDir     = $stateDir
         AppendPrompt = $appendSystemPrompt
         Access       = $accessGate
@@ -339,11 +344,11 @@ $env:AGENT_CONSOLE_FOREIGN_LOG_MODULE = Join-Path $repoRoot 'console-core\foreig
 $env:AGENT_CONSOLE_SEEN_GROUPS_MODULE = Join-Path $repoRoot 'console-core\seen-groups.mjs'
 # Агент занят долгим делом, а человек ждёт ответа: плагин один раз пишет за него (console-core\busy-notice.mjs).
 $env:AGENT_CONSOLE_BUSY_NOTICE_MODULE = Join-Path $repoRoot 'console-core\busy-notice.mjs'
-# /restart в меню бота: плагин спрашивает владельца, перезапускает супервизор (console-core\telegram-restart.mjs).
-$env:AGENT_CONSOLE_RESTART_MODULE = Join-Path $repoRoot 'console-core\telegram-restart.mjs'
+# Команды владельца в меню бота (/restart, /model, /effort): исполняет панель (console-core\telegram-commands.mjs).
+$env:AGENT_CONSOLE_COMMANDS_MODULE = Join-Path $repoRoot 'console-core\telegram-commands.mjs'
 # Вопрос о разрешении плагин пишет на языке панели (вставка permission).
 $env:AGENT_CONSOLE_LANG = Get-PanelLanguage
-claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model --channels plugin:telegram@claude-plugins-official 2>> $log
+claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model @effortArgs --channels plugin:telegram@claude-plugins-official 2>> $log
 $exitCode = $LASTEXITCODE
 "[$(Get-Date -Format s)] claude exited with code $exitCode" | Out-File -Encoding utf8 -Append $log
 Exit-AgentInstanceLock $instanceLock

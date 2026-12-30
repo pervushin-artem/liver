@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 
 import { agentGuide, claudeSessionSettings } from "./agent-session.mjs";
 import { APPROVED_ACCESS, setApproved } from "./approved-access.mjs";
+import { claudeEffortArgs } from "./claude-models.mjs";
 import { computerAccess } from "./computer-access.mjs";
 import { readTotpConfig } from "./guard.mjs";
 import { readBotToken } from "./envfile.mjs";
@@ -56,12 +57,12 @@ export function prepareClaudeShared(agentId, { env = process.env } = {}) {
 // а не те, с которыми он когда-то начался (docs/ЧАТЫ.md, A15 и A19).
 const FRESH_PROMPT = ["--system-prompt-snapshot", "off"];
 
-/** Командная строка claude — как у лаунчера Windows: роль, сессия, настройки, памятка, браузер, модель, канал. */
+/** Командная строка claude — как у лаунчера Windows: роль, сессия, настройки, памятка, браузер, модель, ступень, канал. */
 export function sharedCommand({ agent, project, prompt }, { session, settingsFile, model, mcpFile = null, env = process.env }) {
   const home = consoleHome(env);
   const guide = agentGuide({ engine: "claude", agentId: agent.id, projectId: project.id, projectDir: project.workDir, dataDir: project.dataDir, home, usageHome: home });
   return ["claude", prompt, ...session.args, "--settings", settingsFile, "--append-system-prompt", guide, ...FRESH_PROMPT,
-    agent.browser ? "--chrome" : "--no-chrome", ...(mcpFile ? ["--mcp-config", mcpFile] : []), "--model", model, "--channels", CHANNEL];
+    agent.browser ? "--chrome" : "--no-chrome", ...(mcpFile ? ["--mcp-config", mcpFile] : []), "--model", model, ...claudeEffortArgs(agent.engine, agent.effort), "--channels", CHANNEL];
 }
 
 /** Окружение claude: служебное — по решению сверки доступа, а не по наследству. */
@@ -88,8 +89,8 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   out.AGENT_CONSOLE_SEEN_GROUPS_MODULE = join(REPO, "console-core", "seen-groups.mjs");
   // Агент занят долгим делом, а человек ждёт ответа: плагин один раз пишет за него.
   out.AGENT_CONSOLE_BUSY_NOTICE_MODULE = join(REPO, "console-core", "busy-notice.mjs");
-  // /restart в меню бота: плагин спрашивает владельца, перезапускает супервизор.
-  out.AGENT_CONSOLE_RESTART_MODULE = join(REPO, "console-core", "telegram-restart.mjs");
+  // Команды владельца в меню бота (/restart, /model, /effort): исполняет панель, а не агент.
+  out.AGENT_CONSOLE_COMMANDS_MODULE = join(REPO, "console-core", "telegram-commands.mjs");
   out.AGENT_CONSOLE_LANG = readLanguage(env) ?? FALLBACK;
   // Управление компьютером: плагину — файл, где он считает сообщения владельца (новое
   // снимает остановку), и id владельца. Не положено — переменных нет.

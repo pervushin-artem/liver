@@ -148,3 +148,10 @@ export function setAgentModel(id, model, { env = process.env, path = configPath(
   }
   return agent;
 }
+
+/** Ступень рассуждения агента в реестре (шкала его движка; "" — умолчание движка). Действует со следующего запуска. */
+export function setAgentEffort(id, effort, { env = process.env, path = configPath(env) } = {}) {
+  const next = updateAgent(loadConfig(path), id, { effort });
+  saveConfig(next, path);
+  return next.agents.find((a) => a.id === id);
+}
