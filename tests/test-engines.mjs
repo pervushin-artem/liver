@@ -185,11 +185,16 @@ test("ступень рассуждения — по шкале своего д�
     assert.equal(caps.registryFields.includes("effort"), caps.efforts.length > 0, `${id}: поле effort — ровно у движка со шкалой`);
     assert.ok(caps.defaultEffort === null || caps.efforts.includes(caps.defaultEffort), `${id}: умолчание — из шкалы`);
     for (const effort of caps.efforts) assert.equal(effortIssue(id, effort), null, `${id}: ${effort}`);
+    // Поле на шкале (fieldScales) — поле реестра движка, шкала — список той же таблицы.
+    for (const [field, scale] of Object.entries(caps.fieldScales)) {
+      assert.ok(caps.registryFields.includes(field) && Array.isArray(caps[scale]), `${id}: ${field} → ${scale}`);
+    }
+    assert.equal("effort" in caps.fieldScales, caps.registryFields.includes("effort"), `${id}: ступень — на шкале`);
   }
-  assert.equal(effortIssue("claude", "ultra").key, "registry.codex.unknown_effort", "у Claude нет ultra");
+  assert.equal(effortIssue("claude", "ultra").key, "registry.agent.unknown_effort", "у Claude нет ultra");
   assert.equal(effortIssue("claude", ""), null, "у Claude пусто — умолчание Claude Code");
-  assert.equal(effortIssue("codex", "").key, "registry.codex.unknown_effort", "у Codex умолчание своё — пусто не ступень");
-  assert.equal(effortIssue("local", "high").key, "registry.codex.unknown_effort", "у модели этой машины шкалы нет");
+  assert.equal(effortIssue("codex", "").key, "registry.agent.unknown_effort", "у Codex умолчание своё — пусто не ступень");
+  assert.equal(effortIssue("local", "high").key, "registry.agent.unknown_effort", "у модели этой машины шкалы нет");
 
   const base = { projects: [{ id: "alpha", name: "A", workDir: "/w" }], agents: [] };
   const config = normalizeConfig({ ...base, agents: [
@@ -201,9 +206,9 @@ test("ступень рассуждения — по шкале своего д�
   const set = updateAgent(config, "c2", { effort: "low" });
   assert.equal(set.agents.find((a) => a.id === "c2").effort, "low");
   assert.ok(!("effort" in updateAgent(set, "c2", { effort: "" }).agents.find((a) => a.id === "c2")), "«По умолчанию» снимает поле");
-  assert.throws(() => updateAgent(config, "c1", { effort: "ultra" }), (e) => e.key === "registry.codex.unknown_effort");
+  assert.throws(() => updateAgent(config, "c1", { effort: "ultra" }), (e) => e.key === "registry.agent.unknown_effort");
   assert.equal(addAgent(normalizeConfig(base), { id: "c3", engine: "claude", project: "alpha", effort: "xhigh" }).agents[0].effort, "xhigh");
-  assert.throws(() => addAgent(normalizeConfig(base), { id: "c3", engine: "claude", project: "alpha", effort: "minimal" }), (e) => e.key === "registry.codex.unknown_effort");
+  assert.throws(() => addAgent(normalizeConfig(base), { id: "c3", engine: "claude", project: "alpha", effort: "minimal" }), (e) => e.key === "registry.agent.unknown_effort");
 
   // Флаг claude --effort — только ступень из шкалы; нет — флага нет.
   assert.deepEqual(claudeEffortArgs("claude", "max"), ["--effort", "max"]);

@@ -15,6 +15,14 @@ function New-BrokenAgentRow([int]$Index, [string]$Engine, [string]$Name, [string
     }
 }
 
+# Ячейка «Модель»: у движка со шкалой рассуждения (engines.json, efforts) — и ступень агента,
+# у любого такого движка, а не по его имени.
+function Format-AgentModelCell([string]$Engine, [string]$ModelLabel, [string]$Effort) {
+    $efforts = @(if (Test-EngineKnown $Engine) { @((Get-EngineInfo $Engine).efforts) })
+    if (-not $Effort -or $efforts -notcontains $Effort) { return $ModelLabel }
+    return ('{0} · {1}' -f $ModelLabel, $Effort)
+}
+
 function Get-AgentStatusRows {
     $statusRows = @()
     $agentIndex = 0
@@ -108,7 +116,7 @@ function Get-AgentStatusRows {
             Провайдер  = 'Claude'
             Бот        = $bot.Dir
             Роль       = $bot.Role
-            Модель     = $modelLabel
+            Модель     = (Format-AgentModelCell $bot.Engine $modelLabel ([string]$bot.Effort))
             Статус     = $status
             PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
             Действие   = (Get-RowActionText ([bool]$process) ([bool]$bot.Enabled))
@@ -172,7 +180,7 @@ function Get-AgentStatusRows {
             Провайдер  = [string](Get-EngineInfo $botEngine).label
             Бот        = $bot.Name
             Роль       = $bot.Role
-            Модель     = $(if (-not $bot.Effort) { [string]$bot.ModelLabel } else { ('{0} · {1}' -f $(if ($bot.ModelLabel) { $bot.ModelLabel } else { 'GPT' }), $bot.Effort) })
+            Модель     = $(if (-not $bot.Effort) { [string]$bot.ModelLabel } else { Format-AgentModelCell $botEngine $(if ($bot.ModelLabel) { [string]$bot.ModelLabel } else { 'GPT' }) ([string]$bot.Effort) })
             Статус     = $status
             PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
             Действие   = (Get-RowActionText ([bool]$process) ([bool]$bot.Enabled))

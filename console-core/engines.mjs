@@ -28,7 +28,7 @@ export const DEFAULT_ENGINE = raw.default;
 /** Поля, которые обязана задать каждая запись таблицы (tests/test-engines.mjs). */
 export const ENGINE_FIELDS = Object.freeze([
   "id", "label", "service", "harness", "guardKind", "chatsGuardKind", "tokenStore", "runtimeSubdir", "pidFile",
-  "ownFiles", "channelsEnv", "registryFields", "defaultModel", "modelSource", "efforts", "defaultEffort", "needsLogin", "account",
+  "ownFiles", "channelsEnv", "registryFields", "defaultModel", "modelSource", "efforts", "defaultEffort", "fieldScales", "needsLogin", "account",
   "hasSubscriptionUsage", "authFailureKind", "dmPolicies", "defaultDmPolicy", "pairing", "groups", "perChat",
   "replyTool", "timerInbox", "timerCli", "liveModelSwitch", "wake", "voiceInput", "photoInput", "imageGen",
   "webSearch", "maxConcurrency", "trust", "modelServer", "windowsSandbox", "groupTextApprovals", "sharedGroupOrders", "toolProfile", "turnLimits",

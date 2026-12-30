@@ -146,16 +146,22 @@ export function applyBusyPatch(source) {
 // grammy отдаёт обновление первому подходящему. Модуль — по пути от лаунчера
 // (AGENT_CONSOLE_COMMANDS_MODULE); нет его или он сломан — команд нет, плагин как прежде.
 // v1 знала только /restart (модуль console-core/telegram-restart.mjs по AGENT_CONSOLE_RESTART_MODULE):
-// она снимается целиком и ставится v2 на то же место.
+// она снимается целиком и ставится v2 на то же место. server.ts один на всех агентов Claude, а
+// окружение у каждого claude своё: v2 может встать в claude, поднятом прежним лаунчером (знает
+// только AGENT_CONSOLE_RESTART_MODULE), — модуль команд тогда берётся рядом с ним. Обратно:
+// лаунчеры задают обе переменные, и плагин, где v1 осталась (нет якоря), не теряет /restart —
+// createPanelRestart в telegram-restart.mjs отдаёт те же команды.
 export const RESTART_MARK = "agent-console: restart v2";
 const RESTART_V1_MARK = "agent-console: restart v1";
 const RESTART_EDITS = [
   ["bot.command('start', async ctx => {\n", `// ${RESTART_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
 const agentConsoleCommands: any = await (async () => {
-  const file = process.env.AGENT_CONSOLE_COMMANDS_MODULE
-  if (!file) return undefined
+  const legacy = process.env.AGENT_CONSOLE_RESTART_MODULE
+  if (!process.env.AGENT_CONSOLE_COMMANDS_MODULE && !legacy) return undefined
   try {
     const { pathToFileURL } = await import('node:url')
+    const { dirname, join } = await import('node:path')
+    const file = process.env.AGENT_CONSOLE_COMMANDS_MODULE || join(dirname(legacy as string), 'telegram-commands.mjs')
     const mod = await import(pathToFileURL(file).href)
     return mod.createPanelCommands({ stateDir: STATE_DIR, call: (method: string, payload: any) => (bot.api.raw as any)[method](payload),
       log: (m: string) => process.stderr.write('telegram channel: ' + m + '\\n') }) ?? undefined

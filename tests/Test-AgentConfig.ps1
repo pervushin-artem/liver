@@ -484,6 +484,37 @@ $claudeBots = @(
     if ($LASTEXITCODE -ne 0) { $disabledFailed = $true }
     Assert-True 'выключенный агент не запускается' $disabledFailed
 
+    # Claude Code отверг --effort (новая шкала у CLI): лаунчер сразу запускает claude без флага.
+    Write-Host 'Отказ claude в ступени рассуждения:' -ForegroundColor Cyan
+    $effortLog = Join-Path $root 'effort.log'
+    [IO.File]::WriteAllText($effortLog, "старое: --effort`n", $utf8)
+    $from = (Get-Item -LiteralPath $effortLog).Length
+    Assert-True 'старый текст журнала — не отказ' (-not (Test-ClaudeEffortRejected @('--effort', 'max') 1 (Get-Date) $effortLog $from))
+    [IO.File]::AppendAllText($effortLog, "error: option '--effort <level>' argument 'max' is invalid`n", $utf8)
+    Assert-True 'отказ: код не 0, первая минута, флаг в stderr' (Test-ClaudeEffortRejected @('--effort', 'max') 1 (Get-Date) $effortLog $from)
+    Assert-True 'без флага — не отказ в нём' (-not (Test-ClaudeEffortRejected @() 1 (Get-Date) $effortLog $from))
+    Assert-True 'код 0 — не отказ' (-not (Test-ClaudeEffortRejected @('--effort', 'max') 0 (Get-Date) $effortLog $from))
+    Assert-True 'вышел позже минуты — не отказ в флаге' (-not (Test-ClaudeEffortRejected @('--effort', 'max') 1 (Get-Date).AddMinutes(-2) $effortLog $from))
+    $registryText = [IO.File]::ReadAllText((Get-AgentConsoleConfigPath))
+    $effortReg = $registryText | ConvertFrom-Json
+    @($effortReg.agents | Where-Object { $_.id -eq 'alpha-dev' })[0] | Add-Member -NotePropertyName effort -NotePropertyValue 'max' -Force
+    [IO.File]::WriteAllText((Get-AgentConsoleConfigPath), (ConvertTo-Json -InputObject $effortReg -Depth 20), $utf8)
+    $effortStub = Join-Path $root 'stub-effort'
+    New-Item -ItemType Directory -Force -Path $effortStub | Out-Null
+    [IO.File]::WriteAllText((Join-Path $effortStub 'claude.ps1'), "if (`$args -contains '--effort') { Write-Error `"error: option '--effort <level>' argument 'max' is invalid`"; exit 1 }`r`nWrite-Error 'stub-no-effort'`r`nexit 0`r`n", $utf8)
+    $savedPath = $env:PATH
+    $savedPreference = $ErrorActionPreference
+    try {
+        $env:PATH = "$effortStub;$env:PATH"
+        $ErrorActionPreference = 'Continue'
+        $null = $null | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'agents\claude\launch.ps1') -AgentId 'alpha-dev' 2>&1
+    }
+    finally { $env:PATH = $savedPath; $ErrorActionPreference = $savedPreference; [IO.File]::WriteAllText((Get-AgentConsoleConfigPath), $registryText, $utf8) }
+    $effortText = $utf8.GetString([IO.File]::ReadAllBytes((Join-Path $dry.StateDir 'launch.log')))
+    $rejectedAt = $effortText.LastIndexOf('claude отверг --effort max')
+    Assert-True 'отказ записан в launch.log' ($rejectedAt -ge 0)
+    Assert-True 'второй запуск — без флага, и claude поднялся' ($effortText.IndexOf('stub-no-effort', [Math]::Max(0, $rejectedAt)) -gt $rejectedAt -and $effortText -match 'claude exited with code 0')
+
     Write-Host 'Режим «сессия на чат» (docs/ЧАТЫ.md):' -ForegroundColor Cyan
     $registryPath = Get-AgentConsoleConfigPath
     $registryBefore = [IO.File]::ReadAllText($registryPath)

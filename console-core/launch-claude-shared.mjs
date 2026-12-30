@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 import { agentGuide, claudeSessionSettings } from "./agent-session.mjs";
 import { APPROVED_ACCESS, setApproved } from "./approved-access.mjs";
-import { claudeEffortArgs } from "./claude-models.mjs";
+import { claudeEffortArgs, effortRejected, withoutEffort } from "./claude-models.mjs";
 import { computerAccess } from "./computer-access.mjs";
 import { readTotpConfig } from "./guard.mjs";
 import { readBotToken } from "./envfile.mjs";
@@ -91,6 +91,8 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   out.AGENT_CONSOLE_BUSY_NOTICE_MODULE = join(REPO, "console-core", "busy-notice.mjs");
   // Команды владельца в меню бота (/restart, /model, /effort): исполняет панель, а не агент.
   out.AGENT_CONSOLE_COMMANDS_MODULE = join(REPO, "console-core", "telegram-commands.mjs");
+  // И прежняя переменная: плагин, где осталась вставка restart v1, грузит по ней /restart.
+  out.AGENT_CONSOLE_RESTART_MODULE = join(REPO, "console-core", "telegram-restart.mjs");
   out.AGENT_CONSOLE_LANG = readLanguage(env) ?? FALLBACK;
   // Управление компьютером: плагину — файл, где он считает сообщения владельца (новое
   // снимает остановку), и id владельца. Не положено — переменных нет.
@@ -191,23 +193,14 @@ export async function launchClaudeShared(agentId, {
     const deferredFile = join(shared, "stop.deferred");
     const wakeFile = join(shared, "wake.request");
     const pidFile = join(shared, "console.pid");
-    rmSync(exitFile, { force: true });
     rmSync(drainFile, { force: true }); // старая просьба новый запуск не трогает
     rmSync(deferredFile, { force: true });
     rmSync(wakeFile, { force: true });
-    rmSync(pidFile, { force: true });
-    const specFile = join(shared, `spec-${randomBytes(8).toString("hex")}.json`);
-    writePrivate(specFile, JSON.stringify({
-      cwd: launch.project.workDir, argv: sharedCommand(launch, { session, settingsFile, model, mcpFile, env }),
-      env: sharedEnv(launch, { access, computer, env }), log: join(stateDir, "launch.log"), exitFile, launcherPid: process.pid, pidFile,
-    }));
-    try { consoles.start(name, { cwd: launch.project.workDir, command: [process.execPath, SHIM, specFile] }); } catch (error) {
-      rmSync(specFile, { force: true });
-      throw new Error(`консоль не открылась: ${error.message}`);
-    }
-
-    const startedAt = now();
+    const logFile = join(stateDir, "launch.log");
+    const logSize = () => { try { return statSync(logFile).size; } catch { return 0; } };
+    const logSince = (from) => { try { return readFileSync(logFile).subarray(from).toString("utf8"); } catch { return ""; } };
     let stopping = false;
+    let startedAt = now();
     // Замок отпускается, когда claude действительно вышел: иначе новый запуск застал бы
     // старый плагин на том же боте (409 до тех пор, пока тот не умрёт).
     const exited = async () => {
@@ -217,51 +210,76 @@ export async function launchClaudeShared(agentId, {
     const wake = createWakePlan({ maxAttempts: WAKE_MAX });
     let lastWake = null; // для строки уведомлений службы
     const wakeText = () => wakeMessage(env);
-    try {
-      while (!stopping && consoles.alive(name)) {
-        const transcript = findTranscript(projectsRoot, session.sessionId);
-        const activity = transcriptActivity(transcript ? tailLines(transcript) : []);
-        let lastActivity = null;
-        try { lastActivity = transcript ? statSync(transcript).mtime.toISOString() : null; } catch { /* файл ротируют */ }
-        const login = activity.stallKind === "auth" ? loginAt() : null;
-        let state = sharedState(activity, { loginAt: login, now: now() });
-        if (now() - startedAt >= channelGraceMs) state = channel(stateDir, agentId) ?? state;
-        if (existsSync(drainFile)) {
-          rmSync(drainFile, { force: true });
-          if (state === "idle") {
-            log("сон: простаивает — закрываю консоль");
-            stopping = true;
-            consoles.stop(name);
-            await exited();
-            break;
-          }
-          log(`сон отложен: агент ${state}`);
-          writeFileAtomic(deferredFile, new Date(now()).toISOString());
-        }
-        writeFileAtomic(statusFile(stateDir), JSON.stringify({ pid: process.pid, updatedAt: new Date(now()).toISOString(), state, lastActivity, sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile),
-          limit: state === "limit" ? { at: activity.limit.at, until: activity.limit.until ?? null } : null }));
-        // Первую минуту не будим: экран claude ещё не готов принять текст, а сессия,
-        // поднятая на обрыве, может и сама продолжить.
-        if (existsSync(wakeFile)) {
-          rmSync(wakeFile, { force: true });
-          wake.touched(now());
-          try { consoles.type(name, wakeText()); log("будильник: по кнопке в панели"); } catch (error) { log(`будильник: не набрал текст: ${error.message}`); }
-        } else if (now() - startedAt >= graceMs && wake.decide(activity, now(), { loginAt: login }) === "wake") {
-          const attempt = wake.attempted(now());
-          lastWake = { attempt, max: WAKE_MAX, at: new Date(now()).toISOString() };
-          const why = activity.stallKind === "auth" ? "вход восстановлен" : "сбой API";
-          try { consoles.type(name, wakeText()); log(`будильник: ${why}, попытка ${attempt}`); } catch (error) { log(`будильник: не набрал текст: ${error.message}`); }
-        }
-        await Promise.race([sleep(pollMs), stopped]);
+
+    /** Одна консоль с claude: до выхода claude или остановки. Код выхода — из exitFile. */
+    async function runConsole(argv) {
+      rmSync(exitFile, { force: true });
+      rmSync(pidFile, { force: true });
+      const specFile = join(shared, `spec-${randomBytes(8).toString("hex")}.json`);
+      writePrivate(specFile, JSON.stringify({
+        cwd: launch.project.workDir, argv, env: sharedEnv(launch, { access, computer, env }), log: logFile, exitFile, launcherPid: process.pid, pidFile,
+      }));
+      try { consoles.start(name, { cwd: launch.project.workDir, command: [process.execPath, SHIM, specFile] }); } catch (error) {
+        rmSync(specFile, { force: true });
+        throw new Error(`консоль не открылась: ${error.message}`);
       }
-    } finally {
-      rmSync(statusFile(stateDir), { force: true });
-      rmSync(specFile, { force: true });
-      if (!stopping) consoles.stop(name);
+      startedAt = now();
+      try {
+        while (!stopping && consoles.alive(name)) {
+          const transcript = findTranscript(projectsRoot, session.sessionId);
+          const activity = transcriptActivity(transcript ? tailLines(transcript) : []);
+          let lastActivity = null;
+          try { lastActivity = transcript ? statSync(transcript).mtime.toISOString() : null; } catch { /* файл ротируют */ }
+          const login = activity.stallKind === "auth" ? loginAt() : null;
+          let state = sharedState(activity, { loginAt: login, now: now() });
+          if (now() - startedAt >= channelGraceMs) state = channel(stateDir, agentId) ?? state;
+          if (existsSync(drainFile)) {
+            rmSync(drainFile, { force: true });
+            if (state === "idle") {
+              log("сон: простаивает — закрываю консоль");
+              stopping = true;
+              consoles.stop(name);
+              await exited();
+              break;
+            }
+            log(`сон отложен: агент ${state}`);
+            writeFileAtomic(deferredFile, new Date(now()).toISOString());
+          }
+          writeFileAtomic(statusFile(stateDir), JSON.stringify({ pid: process.pid, updatedAt: new Date(now()).toISOString(), state, lastActivity, sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile),
+            limit: state === "limit" ? { at: activity.limit.at, until: activity.limit.until ?? null } : null }));
+          // Первую минуту не будим: экран claude ещё не готов принять текст, а сессия,
+          // поднятая на обрыве, может и сама продолжить.
+          if (existsSync(wakeFile)) {
+            rmSync(wakeFile, { force: true });
+            wake.touched(now());
+            try { consoles.type(name, wakeText()); log("будильник: по кнопке в панели"); } catch (error) { log(`будильник: не набрал текст: ${error.message}`); }
+          } else if (now() - startedAt >= graceMs && wake.decide(activity, now(), { loginAt: login }) === "wake") {
+            const attempt = wake.attempted(now());
+            lastWake = { attempt, max: WAKE_MAX, at: new Date(now()).toISOString() };
+            const why = activity.stallKind === "auth" ? "вход восстановлен" : "сбой API";
+            try { consoles.type(name, wakeText()); log(`будильник: ${why}, попытка ${attempt}`); } catch (error) { log(`будильник: не набрал текст: ${error.message}`); }
+          }
+          await Promise.race([sleep(pollMs), stopped]);
+        }
+      } finally {
+        rmSync(statusFile(stateDir), { force: true });
+        rmSync(specFile, { force: true });
+        if (!stopping) consoles.stop(name);
+      }
+      let exit = null;
+      try { exit = JSON.parse(readFileSync(exitFile, "utf8")); } catch { /* закрыли снаружи */ }
+      log(`консоль ${name} закрыта${exit ? `: claude вышел с кодом ${exit.code ?? exit.signal}` : ""}`);
+      return exit;
     }
-    let exit = null;
-    try { exit = JSON.parse(readFileSync(exitFile, "utf8")); } catch { /* закрыли снаружи */ }
-    log(`консоль ${name} закрыта${exit ? `: claude вышел с кодом ${exit.code ?? exit.signal}` : ""}`);
+
+    const argv = sharedCommand(launch, { session, settingsFile, model, mcpFile, env });
+    const logFrom = logSize();
+    const exit = await runConsole(argv);
+    // Новая версия Claude Code отвергла ступень рассуждения: без флага, чтобы бот не молчал.
+    if (!stopping && effortRejected({ argv, code: exit?.code, elapsedMs: now() - startedAt, stderr: logSince(logFrom) })) {
+      log(`claude отверг --effort ${launch.agent.effort}: запускаю без ступени рассуждения (Claude Code думает со своим умолчанием)`);
+      await runConsole(withoutEffort(argv));
+    }
   });
 }
 

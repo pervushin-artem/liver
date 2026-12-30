@@ -87,7 +87,15 @@ jobs:
       # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "Linux"
+      # Настоящий Claude Code — отдельно, вне PATH и домашней папки: по его `claude --help`
+      # тест сверяет шкалу --effort с console-core/engines.json (tests/test-claude-cli-effort.mjs).
+      # Свежая версия — намеренно: проверка ловит смену шкалы в новом CLI.
+      - name: Claude Code CLI (effort scale check)
+        continue-on-error: true
+        run: npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/claude-cli" @anthropic-ai/claude-code
       - name: Node tests (Linux)
+        env:
+          LIVER_TEST_CLAUDE: ${{ runner.temp }}/claude-cli/node_modules/.bin/claude
         run: node tools/portable-tests.mjs
 
   # Минуты macOS в закрытом репозитории в 10 раз дороже Linux, поэтому раз в неделю и

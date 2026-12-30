@@ -11,7 +11,7 @@
 // перезапуск процесса, который спрашивал. Забирается переименованием (take) — из двух процессов
 // (уходящего и нового) запрос получает ровно один.
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { renameSync, rmSync } from "node:fs";
+import { linkSync, renameSync, rmSync } from "node:fs";
 
 import { parseAgentKey } from "./agent-status.mjs";
 import { ENGINES } from "./engines.mjs";
@@ -94,8 +94,9 @@ const validRecord = (v) => v !== null && typeof v === "object" && typeof v.token
 /**
  * Запрос одной команды с кнопками — файлом file. onExpire(record) — показать, что срок кнопок
  * вышел (запрос уже забран). Таймер срока — один на запрос: у команды один открытый запрос.
+ * readTaken — чтение забранного файла (тесты подменяют его, чтобы записать запрос посреди take).
  */
-export function createButtonStore({ file, log, now, onExpire }) {
+export function createButtonStore({ file, log, now, onExpire, readTaken = readJsonOptional }) {
   let timer = null;
   const quiet = (what) => (error) => log(`${what}: ${error?.message ?? error}`);
 
@@ -111,9 +112,14 @@ export function createButtonStore({ file, log, now, onExpire }) {
       return null;
     }
     try {
-      const record = readJsonOptional(taken);
+      const record = readTaken(taken);
       if (validRecord(record) && tokensEqual(record.token, token)) return record;
-      renameSync(taken, file); // успел смениться — чужой запрос на место
+      // Успел смениться — чужой запрос на место, но только если места никто не занял: более
+      // новый запрос (записан после переименования) не затирается. Жёсткая ссылка появляется
+      // целиком и не заменяет существующий файл, в отличие от переименования.
+      try { linkSync(taken, file); } catch (error) {
+        if (error?.code !== "EEXIST") quiet("чужой запрос не возвращён")(error);
+      }
       return null;
     } catch (error) { quiet("запрос не прочитан")(error); return null; }
     finally { rmSync(taken, { force: true }); }

@@ -11,7 +11,7 @@
   "registry.routing.per_chat_unsupported": "у агента {engine} «сессии на чат» пока нет — только общий режим",
   "registry.model.bad_codex": "неверное имя модели Codex {model}",
   "registry.model.unknown": "неизвестная модель {model}",
-  "registry.codex.unknown_effort": "неизвестная ступень рассуждения {value}",
+  "registry.agent.unknown_effort": "неизвестная ступень рассуждения {value}",
   "registry.codex.unknown_sandbox": "неизвестная песочница {value}",
   "registry.codex.unknown_approval": "неизвестная политика подтверждений {value}",
   "registry.problem.project_named": "проект «{name}»: {problem}",

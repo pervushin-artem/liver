@@ -22,13 +22,14 @@ const setting = (name) => async (ctx) => (await import("./telegram-agent-setting
 
 /**
  * Команды по порядку меню. file — запрос с кнопками в каталоге состояния бота; refusal — отказ
- * не владельцу; expired — текст, когда срок кнопок вышел; inMenu(caps) — показывать ли в меню бота
- * у агента этого движка (набрать команду можно всегда: ответ скажет, чего движок не умеет).
+ * не владельцу; expired — текст, когда срок кнопок вышел; available(caps) — есть ли у движка то, что
+ * команда меняет: по нему и пункт меню бота, и ответ «у этого движка такого нет» (набрать команду
+ * можно всегда).
  */
 export const PANEL_COMMANDS = Object.freeze([
-  { name: "restart", file: RESTART_FILE, refusal: "restart.telegram.owner_only", expired: "restart.telegram.expired", inMenu: () => true },
-  { name: "model", file: "panel-model.json", refusal: "agent_setting.telegram.owner_only", expired: "agent_setting.telegram.expired", inMenu: () => true, create: setting("model") },
-  { name: "effort", file: "panel-effort.json", refusal: "agent_setting.telegram.owner_only", expired: "agent_setting.telegram.expired", inMenu: (caps) => caps.efforts.length > 0, create: setting("effort") },
+  { name: "restart", file: RESTART_FILE, refusal: "restart.telegram.owner_only", expired: "restart.telegram.expired", available: () => true },
+  { name: "model", file: "panel-model.json", refusal: "agent_setting.telegram.owner_only", expired: "agent_setting.telegram.expired", available: () => true, create: setting("model") },
+  { name: "effort", file: "panel-effort.json", refusal: "agent_setting.telegram.owner_only", expired: "agent_setting.telegram.expired", available: (caps) => caps.efforts.length > 0, create: setting("effort") },
 ]);
 const NAMES = Object.freeze(PANEL_COMMANDS.map((c) => c.name));
 const BY_NAME = new Map(PANEL_COMMANDS.map((c) => [c.name, c]));
@@ -68,7 +69,8 @@ export function createPanelCommands({
   const handlers = new Map([["restart", Promise.resolve(restart)]]);
   function handler(name) {
     if (!handlers.has(name)) {
-      const pending = BY_NAME.get(name).create({ ...ctx(name), offerRestart: restart.offer });
+      const entry = BY_NAME.get(name);
+      const pending = entry.create({ ...ctx(name), available: entry.available, offerRestart: restart.offer });
       pending.catch(() => handlers.delete(name)); // не загрузился — при следующей команде попробовать снова
       handlers.set(name, pending);
     }
@@ -157,11 +159,14 @@ export function createPanelCommands({
     }
   }
 
-  /** Меню бота у владельца: свои команды приёмника и команды панели (область — его личка). */
-  async function menu(names = []) {
+  /**
+   * Меню бота у владельца: свои команды приёмника и команды панели (область — его личка); only —
+   * только эти команды панели (приёмник передаёт не все).
+   */
+  async function menu(names = [], { only = NAMES } = {}) {
     const ownerId = owner();
     if (!ownerId) return false;
-    const own = PANEL_COMMANDS.filter((c) => c.inMenu(caps)).map((c) => c.name);
+    const own = PANEL_COMMANDS.filter((c) => only.includes(c.name) && c.available(caps)).map((c) => c.name);
     const commands = [...new Set([...names, ...own])].map((command) => ({ command, description: t(`telegram.menu.${command}`) }));
     await call("setMyCommands", { commands, scope: { type: "chat", chat_id: ownerId } });
     return true;

@@ -26,6 +26,13 @@ const sid = resume ?? arg("--session-id");
 const transcript = join(HOME, "sessions", `${sid}.jsonl`);
 if (resume && !existsSync(transcript)) { process.stderr.write(`No conversation found with session ID: ${sid}\n`); process.exit(1); }
 
+// Шкала --effort этой «версии CLI» (FAKE_CLAUDE_EFFORTS): чужая ступень — отказ, как у commander.
+const effort = arg("--effort");
+if (effort !== undefined && process.env.FAKE_CLAUDE_EFFORTS && !process.env.FAKE_CLAUDE_EFFORTS.split(",").includes(effort)) {
+  process.stderr.write(`error: option '--effort <level>' argument '${effort}' is invalid. Allowed choices are ${process.env.FAKE_CLAUDE_EFFORTS.split(",").join(", ")}.\n`);
+  process.exit(1);
+}
+
 // Настоящий claude 2.1.332 без файла инструкции не запускается.
 const promptFile = arg("--append-system-prompt-file");
 if (!promptFile || !existsSync(promptFile)) { process.stderr.write(`Error: Append system prompt file not found: ${promptFile}\n`); process.exit(1); }

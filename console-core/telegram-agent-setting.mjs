@@ -25,12 +25,11 @@ import { callbackData, newToken } from "./telegram-command-base.mjs";
 const MAX_CHOICES = 24;
 const CANCEL = "x";
 
-const effortLabel = (t, id) => (id ? t(`codex.effort_level.${id}`) : t("agent.effort_default"));
+const effortLabel = (t, id) => (id ? t(`agent.effort_level.${id}`) : t("agent.effort_default"));
 
 /**
  * Что меняет команда. choices — варианты движка ({ id, label }), current — значение агента,
- * apply — запись в реестр; history — событие истории агента (agent-history.mjs); absent — у
- * движка этой настройки нет вовсе (ответ agent_setting.telegram.<имя>_none).
+ * apply — запись в реестр; history — событие истории агента (agent-history.mjs).
  */
 const SETTINGS = Object.freeze({
   model: {
@@ -48,7 +47,6 @@ const SETTINGS = Object.freeze({
       return ids.map((id) => ({ id, label: effortLabel(t, id) }));
     },
     current: (agent) => agent.effort ?? "",
-    absent: (caps) => caps.efforts.length === 0,
     label: (_agent, id, { t }) => effortLabel(t, id),
     apply: (id, value, env) => setAgentEffort(id, value, { env }),
     history: (id, _from, _to, env) => recordEvent(id, "settings", { fields: ["effort"] }, { env }),
@@ -57,9 +55,10 @@ const SETTINGS = Object.freeze({
 
 /**
  * Команда /model или /effort одного бота (name). ctx — от telegram-commands.mjs: агент, store
- * (запрос с кнопками), say и t, offerRestart — предложение перезапуска (telegram-restart.mjs).
+ * (запрос с кнопками), say и t, available(caps) — есть ли настройка у движка (та же строка
+ * PANEL_COMMANDS, что решает пункт меню), offerRestart — предложение перезапуска (telegram-restart.mjs).
  */
-export function createSettingCommand({ env, agentId, t, say, store, confirmMs, now, log, edit, quiet, offerRestart }, name) {
+export function createSettingCommand({ env, agentId, t, say, store, confirmMs, now, log, edit, quiet, available = () => true, offerRestart }, name) {
   const setting = SETTINGS[name];
   if (!setting) throw new Error(`нет такой настройки агента: ${name}`);
 
@@ -79,7 +78,7 @@ export function createSettingCommand({ env, agentId, t, say, store, confirmMs, n
     if (!agent) { await reply(say(t("agent_setting.telegram.no_agent"))); return; }
     const caps = engineOf(agent.engine);
     const { choices, current, currentLabel } = view(agent);
-    if (setting.absent?.(caps)) { await reply(say(t(`agent_setting.telegram.${name}_none`, { engine: caps.label }))); return; }
+    if (!available(caps)) { await reply(say(t(`agent_setting.telegram.${name}_none`, { engine: caps.label }))); return; }
     if (choices.length < 2) { await reply(say(t(`agent_setting.telegram.${name}_only`, { current: currentLabel, engine: caps.label }))); return; }
     const previous = store.read();
     if (previous) {

@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
 import { chatIdOfKey } from "../console-core/telegram-gate.mjs";
 import { guardTag } from "../console-core/telegram-content.mjs";
-import { claudeEffortArgs } from "../console-core/claude-models.mjs";
+import { claudeEffortArgs, effortRejected } from "../console-core/claude-models.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 import { FALLBACK, readLanguage } from "../console-core/i18n.mjs";
 import { limitText, parseUsageLimit } from "../console-core/usage-limit.mjs";
@@ -38,7 +38,8 @@ export function createSessions(router) {
   const { spec, env, stateDir, workDir, home, store, log, runtime, bySecret, ownerId, ownerKey, profiles, pipeName, computerTestEnv, busy, panelT, chatOf } = router;
   const { computerState, sendService, writeStatus } = late(router, "роутер чатов");
   // Ступень рассуждения из спецификации лаунчера — одна на агента; чужая шкале движка — без флага.
-  const effortArgs = claudeEffortArgs(spec.sessionEnv?.AGENT_CONSOLE_ENGINE, spec.effort);
+  // Claude Code её отверг (новая версия CLI) — до конца работы роутера сессии идут без флага.
+  let effortArgs = claudeEffortArgs(spec.sessionEnv?.AGENT_CONSOLE_ENGINE, spec.effort);
 
   function siblingsAndForeign(key) {
     const keys = store.listKeys();
@@ -141,6 +142,7 @@ export function createSessions(router) {
       const start = (options) => {
         try { return startSession(options); } catch (e) { bySecret.delete(secret); throw e; }
       };
+      const startedAt = Date.now();
       const proc = start({
         command: claudeCommand(spec, env), args, cwd: workDir,
         // Чат сессии — последним: таймер, заведённый ею, вернётся в этот же чат.
@@ -188,7 +190,10 @@ export function createSessions(router) {
             log.warn(`чат ${key}: сессия ${sessionId} не найдена — начинаю новую`);
             patchState(key, { started: false });
           }
-          if (code && !runtime.stopping && !c.blocked) {
+          if (effortRejected({ argv: args, code, elapsedMs: Date.now() - startedAt, stderr })) {
+            log.warn(`чат ${key}: claude отверг --effort ${spec.effort} — сессии чатов дальше без ступени рассуждения`);
+            effortArgs = [];
+          } else if (code && !runtime.stopping && !c.blocked) {
             c.crashes = [...c.crashes.filter((t) => Date.now() - t < 5 * 60_000), Date.now()];
             log.error(`чат ${key}: сессия вышла с кодом ${code}: ${String(stderr).trim().slice(-300)}`);
             if (c.crashes.length >= 3) {

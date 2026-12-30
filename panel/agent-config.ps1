@@ -373,6 +373,21 @@ function ConvertTo-NativeArgument([string]$Value) {
     return [regex]::Replace($escaped, '(\\+)$', { param($m) $m.Groups[1].Value * 2 })
 }
 
+# Claude Code отверг ступень рассуждения (--effort): вышел с ошибкой в первую минуту, и в его
+# stderr (launch.log с отметки From) — этот флаг. Новая версия CLI могла сменить шкалу;
+# лаунчер тогда запускает claude без флага, чтобы владелец не остался без агента в Telegram.
+# То же решает effortRejected в console-core\claude-models.mjs (граница — EFFORT_REJECT_MS).
+$script:EffortRejectSeconds = 60
+function Test-ClaudeEffortRejected([object[]]$EffortArgs, [int]$ExitCode, [datetime]$Started, [string]$Log, [long]$From, [datetime]$Now = (Get-Date)) {
+    if (@($EffortArgs) -notcontains '--effort' -or $ExitCode -eq 0) { return $false }
+    if (($Now - $Started).TotalSeconds -ge $script:EffortRejectSeconds) { return $false }
+    if (-not (Test-Path -LiteralPath $Log)) { return $false }
+    $bytes = [IO.File]::ReadAllBytes($Log)
+    if ($From -ge $bytes.Length) { return $false }
+    $text = [Text.Encoding]::UTF8.GetString($bytes, [int][Math]::Max(0, $From), $bytes.Length - [int][Math]::Max(0, $From))
+    return ($text -match '--effort\b')
+}
+
 # --- Памятка агенту и расход подписки -----------------------------------------
 #
 # Что агент такое и что умеет сверх роли (проект и изоляция, Telegram и список

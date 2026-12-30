@@ -118,7 +118,7 @@ test("/effort у Claude: «По умолчанию» и пять ступене�
   const commands = make(s, api);
   const first = await ask(commands, api, "/effort");
   assert.equal(first.asked.text, say("agent_setting.telegram.effort_ask", { current: T("agent.effort_default"), minutes: 2 }));
-  assert.deepEqual(first.buttons.map((b) => b.text), [`✓ ${T("agent.effort_default")}`, ...["low", "medium", "high", "xhigh", "max"].map((e) => T(`codex.effort_level.${e}`)), T("agent_setting.telegram.cancel")]);
+  assert.deepEqual(first.buttons.map((b) => b.text), [`✓ ${T("agent.effort_default")}`, ...["low", "medium", "high", "xhigh", "max"].map((e) => T(`agent.effort_level.${e}`)), T("agent_setting.telegram.cancel")]);
 
   await commands.callback(press(first.buttons[5].callback_data, first.messageId));
   assert.equal(s.agent("cook").effort, "max");
@@ -126,12 +126,12 @@ test("/effort у Claude: «По умолчанию» и пять ступене�
   const offer = api.of("editMessageText").at(-1);
   const later = offer.reply_markup.inline_keyboard.flat()[1];
   await commands.callback(press(later.callback_data, first.messageId));
-  const prefix = say("agent_setting.telegram.effort_set", { from: T("agent.effort_default"), to: T("codex.effort_level.max") });
+  const prefix = say("agent_setting.telegram.effort_set", { from: T("agent.effort_default"), to: T("agent.effort_level.max") });
   assert.equal(api.of("editMessageText").at(-1).text, serviceText(`${prefix}\n\n${T("restart.telegram.later")}`, T));
   assert.deepEqual(s.commands(), [], "«Позже» — без перезапуска");
 
   const second = await ask(commands, api, "/effort");
-  assert.equal(second.buttons[5].text, `✓ ${T("codex.effort_level.max")}`);
+  assert.equal(second.buttons[5].text, `✓ ${T("agent.effort_level.max")}`);
   await commands.callback(press(second.buttons[0].callback_data, second.messageId));
   assert.ok(!("effort" in s.agent("cook")), "«По умолчанию» — поля нет, флага --effort нет");
 
@@ -149,7 +149,7 @@ test("другие движки: Codex — своя шкала и модели �
   const api = fakeApi();
   const codex = make(s, api, "cx", "codex");
   const effort = await ask(codex, api, "/effort");
-  assert.deepEqual(effort.buttons.map((b) => b.text).slice(0, -1), ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"].map((e) => (e === "high" ? "✓ " : "") + T(`codex.effort_level.${e}`)), "без «По умолчанию»: у Codex своё умолчание");
+  assert.deepEqual(effort.buttons.map((b) => b.text).slice(0, -1), ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"].map((e) => (e === "high" ? "✓ " : "") + T(`agent.effort_level.${e}`)), "без «По умолчанию»: у Codex своё умолчание");
   await codex.callback(press(effort.buttons[1].callback_data, effort.messageId));
   assert.equal(s.agent("cx").effort, "low");
   const model = await ask(codex, api, "/model");

@@ -139,7 +139,7 @@ export function defaultModelFor(engine) {
 export function effortIssue(engine, effort) {
   const caps = engineOf(engine);
   if (effort === "" && caps.defaultEffort === null) return null;
-  return caps.efforts.includes(effort) ? null : { key: "registry.codex.unknown_effort", params: { value: effort } };
+  return caps.efforts.includes(effort) ? null : { key: "registry.agent.unknown_effort", params: { value: effort } };
 }
 
 function checkEffort(engine, effort) {
