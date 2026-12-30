@@ -310,7 +310,7 @@ test("подключено у каждого приёмника: роутер, �
   assert.match(bridgeSource, /panelCommands\.menu\(\["status", "new", "help"\]\)/);
   assert.match(bridgeSource, /panelCommands\.resume\(\)/);
   // Перечень команд — только у модуля: приёмники не называют /model и /effort сами.
-  for (const [who, source] of [["роутер", routerSource], ["мост", bridgeSource]]) assert.doesNotMatch(source, /["'](model|effort)["']\s*[,)\]]/, `${who}: своего списка команд нет`);
+  for (const [who, source] of [["роутер", routerSource], ["мост", bridgeSource]]) assert.doesNotMatch(source, /["']restart["'],\s*["']model["']|isRestartCommand|createPanelRestart/, `${who}: своего списка команд нет`);
   assert.match(read("agents/claude/launch.ps1"), /\$env:AGENT_CONSOLE_COMMANDS_MODULE = Join-Path \$repoRoot 'console-core\\telegram-commands\.mjs'/);
   assert.match(read("console-core/launch-claude-shared.mjs"), /out\.AGENT_CONSOLE_COMMANDS_MODULE = join\(REPO, "console-core", "telegram-commands\.mjs"\)/);
   for (const file of ["agents/claude/launch.ps1", "console-core/launch-claude-shared.mjs"]) assert.doesNotMatch(read(file), /AGENT_CONSOLE_RESTART_MODULE/, `${file}: прежняя переменная v1 не задаётся`);

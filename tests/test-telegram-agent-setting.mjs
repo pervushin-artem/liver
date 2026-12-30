@@ -33,7 +33,7 @@ function sandbox(t, { running = true } = {}) {
   writeFileSync(join(home, "config.json"), JSON.stringify({
     version: 1, language: "en", projects: [{ id: "life", name: "Home", workDir: join(dir, "w") }],
     agents: [
-      { id: "cook", engine: "claude", project: "life", purpose: "Cook" },
+      { id: "cook", engine: "claude", project: "life", purpose: "Cook", defaultModel: "claude-opus-5-6" },
       { id: "cx", engine: "codex", project: "life", purpose: "Coder" },
       { id: "lm", engine: "local", project: "life", purpose: "Local" },
       { id: "ds", engine: "deepseek", project: "life", purpose: "Cloud" },
