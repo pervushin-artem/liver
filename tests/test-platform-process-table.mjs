@@ -73,7 +73,7 @@ test("Windows: всё из одного снимка — опознание, п�
 
   assert.equal(t.hasBackgroundWork(10), true);
   assert.deepEqual(t.backgroundCommands(10), ["bash.exe -c ffmpeg -i in.mp4 out.mp4"], "служба и сирота не в счёт");
-  assert.equal(t.hasBackgroundWork(13), false, "своя ветка службы — не работа агента");
+  assert.equal(t.hasBackgroundWork(12), false, "в снимке, но без рабочих потомков — работы нет");
   assert.equal(t.hasBackgroundWork(77), true, "корня нет в снимке (поднят после него) — не узнать, значит «работает»");
   assert.deepEqual(t.backgroundCommands(77), []);
 
