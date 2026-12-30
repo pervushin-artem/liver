@@ -1,6 +1,7 @@
 // Альбомы Codex-моста: несколько картинок одним сообщением (sendMediaGroup).
 // Без них агент склеивал серию обложек в коллаж и слал архив (14.11.2026).
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -159,7 +160,7 @@ try {
     check("без sendAlbum — прежняя доставка по одной", singles.join() === "a.png,b.jpg" && result.sent === 2);
   }
 } finally {
-  await rm(root, { recursive: true, force: true });
+  removeTestDir(root);
 }
 
 console.log("");

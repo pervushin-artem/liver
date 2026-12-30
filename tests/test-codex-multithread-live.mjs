@@ -86,10 +86,7 @@ function makeRoot(port) {
   }
   // Windows отпускает файлы завершённого Codex (его базы sqlite) не сразу: ждём до минуты.
   const remove = async () => {
-    for (let i = 0; i < 60 && existsSync(root); i++) {
-      try { removeTestDir(root); } catch { await new Promise((d) => setTimeout(d, 1000)); }
-    }
-    if (existsSync(root)) console.error(`не убрана временная папка теста: ${root}`);
+    try { removeTestDir(root, { timeoutMs: 60_000 }); } catch (error) { console.error(`не убрана временная папка теста: ${root} (${error.code})`); }
   };
   return { root, home, cwd, remove };
 }

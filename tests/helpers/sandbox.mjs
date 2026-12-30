@@ -33,6 +33,7 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { Serializer } from "node:v8";
 
 /** Переменные путей панели → имя внутри песочницы. */
 export const SANDBOX_PATHS = Object.freeze({
@@ -90,8 +91,10 @@ const roots = await realDataRoots(original);
 const missing = roots.filter((dir) => !existsSync(dir));
 const sandbox = enterSandbox(process.env);
 
-/** Кусок отчёта node --test: сообщение v8.serialize начинается заголовком 0xFF 0x0F. */
-export const isReportChunk = (chunk) => chunk instanceof Uint8Array && chunk[0] === 0xff && chunk[1] === 0x0f;
+/** Заголовок v8.serialize этой версии Node (0xFF и номер формата, в Node 22 — 0x0F). */
+const V8_HEADER = (() => { const s = new Serializer(); s.writeHeader(); return s.releaseBuffer(); })();
+/** Кусок отчёта node --test: сообщение v8.serialize начинается заголовком V8_HEADER. */
+export const isReportChunk = (chunk) => chunk instanceof Uint8Array && chunk.length >= V8_HEADER.length && V8_HEADER.every((byte, i) => chunk[i] === byte);
 
 /** Процесс файла теста под node --test (не потомок теста и не сам запускатель). */
 export const isTestFileProcess = (env = process.env, argv = process.argv) => env.NODE_TEST_CONTEXT === "child-v8" && /^test-.*\.mjs$/.test(basename(String(argv[1] ?? "")));

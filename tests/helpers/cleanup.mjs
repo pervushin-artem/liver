@@ -14,9 +14,15 @@ import { rmSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { isTransientFsRefusal } from "../../console-core/platform/files.mjs";
-import { pidAlive } from "../../console-core/platform/processes.mjs";
 
 const BLOCK = new Int32Array(new SharedArrayBuffer(4));
+
+// Проба «жив ли» — своя, а не pidAlive из console-core/platform/processes.mjs: тот модуль при
+// загрузке правит PATH процесса (exec-search.mjs), а помощник уборки грузит каждый тест.
+// Мёртв — только ESRCH, как у pidAlive.
+function probe(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code !== "ESRCH"; }
+}
 
 /**
  * Занятость, которую стоит переждать: временный отказ Windows (EPERM, EBUSY, EACCES —
@@ -72,7 +78,7 @@ export function killAndWait(child, { signal = "SIGTERM", ...options } = {}) {
  * Дождаться, пока процесса с номером pid не станет (не наш потомок: внук, чужой запуск).
  * true — ушёл, false — жив и через timeoutMs.
  */
-export async function pidGone(pid, { timeoutMs = 30_000, stepMs = 50, alive = pidAlive } = {}) {
+export async function pidGone(pid, { timeoutMs = 30_000, stepMs = 50, alive = probe } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (alive(pid)) {
     if (Date.now() >= deadline) return false;

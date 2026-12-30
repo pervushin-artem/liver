@@ -222,15 +222,16 @@ test("наборы PowerShell убирают временные папки че�
 // что вышедший процесс ещё держит файлы (EBUSY, EPERM), и голый rmSync ронял зелёный тест в
 // уборке (test-desktop-e2e.mjs, test-chat-router.mjs — 29–30.12.2026). Свои — помощник и
 // песочница (на выходе процесса, только предупреждение).
-const BARE_REMOVE = /(?<![\w.$])rmSync\([^\n]*\{\s*recursive:\s*true,\s*force:\s*true/;
+const BARE_REMOVE = /(?<![\w.$])(?:rmSync|rm)\([^\n]*\{\s*recursive:\s*true,\s*force:\s*true/;
 const REMOVE_OWNERS = new Set(["tests/helpers/cleanup.mjs", "tests/helpers/sandbox.mjs"]);
 
-test("тесты Node убирают папки через removeTestDir, а не голым rmSync", () => {
+test("тесты Node убирают папки через removeTestDir, а не голым rmSync или rm", () => {
   const files = repoFiles((f) => /^tests\/.+\.(?:mjs|cjs|js)$/.test(f) && !REMOVE_OWNERS.has(f));
   assert.ok(files.includes("tests/test-desktop-e2e.mjs"), "обход не сломан");
   assert.deepEqual(files.filter((f) => BARE_REMOVE.test(readFileSync(join(root, f), "utf8"))), []);
   const call = ["rmSync(root, { recursive", ": true, force: true })"].join("");
   assert.ok(BARE_REMOVE.test(call) && BARE_REMOVE.test(call.replace(" })", ", maxRetries: 5, retryDelay: 100 })")), "негатив-контроль");
+  assert.ok(BARE_REMOVE.test(`await ${call.replace("rmSync", "rm")}`), "негатив-контроль: rm из node:fs/promises");
   assert.ok(!BARE_REMOVE.test(`fs.${call}`) && !BARE_REMOVE.test("removeTestDir(root)"), "чужой rmSync и помощник — не голые");
 });
 
