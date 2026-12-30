@@ -339,6 +339,8 @@ $env:AGENT_CONSOLE_FOREIGN_LOG_MODULE = Join-Path $repoRoot 'console-core\foreig
 $env:AGENT_CONSOLE_SEEN_GROUPS_MODULE = Join-Path $repoRoot 'console-core\seen-groups.mjs'
 # Агент занят долгим делом, а человек ждёт ответа: плагин один раз пишет за него (console-core\busy-notice.mjs).
 $env:AGENT_CONSOLE_BUSY_NOTICE_MODULE = Join-Path $repoRoot 'console-core\busy-notice.mjs'
+# /restart в меню бота: плагин спрашивает владельца, перезапускает супервизор (console-core\telegram-restart.mjs).
+$env:AGENT_CONSOLE_RESTART_MODULE = Join-Path $repoRoot 'console-core\telegram-restart.mjs'
 # Вопрос о разрешении плагин пишет на языке панели (вставка permission).
 $env:AGENT_CONSOLE_LANG = Get-PanelLanguage
 claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model --channels plugin:telegram@claude-plugins-official 2>> $log

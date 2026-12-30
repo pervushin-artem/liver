@@ -31,6 +31,7 @@ import { readTotpConfig } from "../console-core/guard.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { hasPosixModes } from "../console-core/platform/files.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
+import { createPanelRestart, restartOwnerOf } from "../console-core/telegram-restart.mjs";
 import { assertWired, late } from "../console-core/wiring.mjs";
 import { AGENT_MESSAGE_TOOL } from "./agent-message-tool.mjs";
 import { defineAppServerClient } from "./app-server-client.mjs";
@@ -176,6 +177,14 @@ process.on("exit", () => computerTools.close());
 // Группы (group-chat.mjs): сторож петли ботов, «свои» номера сообщений и контекст групп — в
 // state.json; адресат — общий с роутером Claude модуль, он создаётся, когда известно имя бота.
 const ownerKey = ownerUserId ? `dm-${ownerUserId}` : "";
+// Перезапуск из Telegram (/restart): спрашивает мост, исполняет супервизор той же очередью, что
+// веб-панель (console-core/telegram-restart.mjs). Только агенту реестра; владелец — из 2FA, без неё —
+// как у копий писем агентов.
+const restartAgent = { engine: engineCaps.id, id: process.env.AGENT_CONSOLE_AGENT_ID };
+const panelRestart = createPanelRestart({
+  stateDir, agent: restartAgent, call: (method, payload) => tg.call(method, payload),
+  ownerOf: () => ownerUserId || restartOwnerOf(restartAgent), log: (text) => console.warn(`[перезапуск] ${text}`),
+});
 const loopStore = createLoopStore({ getState: () => state, save: saveState, onSaveError: stateNotSaved });
 const loopGuard = createLoopGuard({
   store: loopStore, config: chatRouting.botLoop, ownerKey,
@@ -207,7 +216,7 @@ const chatStatus = perChat
 
 // --- сборка модулей ------------------------------------------------------------------------
 Object.assign(bridge, {
-  runtime, busyNotice, tg, panelTools, state, stateWriter, computerTools, ownerUserId, ownerKey, loopStore, loopGuard,
+  runtime, busyNotice, tg, panelTools, state, stateWriter, computerTools, ownerUserId, ownerKey, loopStore, loopGuard, panelRestart,
   ownedMessages, groupContext, perChat, streamedItemsEver, finalizationTasks, turnLimit, chatStatus, saveState, stateNotSaved,
 });
 // Слоты чатов и очередь (chat-queue.mjs) — до остальных модулей: те берут slots и inputQueue значениями.
@@ -266,6 +275,11 @@ async function main() {
     consoleHome: consoleHome(), agentId: localAgentId || scheduleOwner, loop: loopGuard,
   });
   await noteGroupPrivacy(me.result);
+  // Меню бота у владельца и итог перезапуска, о котором спрашивал прежний процесс моста.
+  if (panelRestart) {
+    void panelRestart.menu(["status", "new", "help"]).catch((error) => console.warn(`[перезапуск] меню бота не записано: ${formatError(error)}`));
+    void panelRestart.resume().catch((error) => console.warn(`[перезапуск] итог: ${formatError(error)}`));
+  }
   await reportInterruptedDispatches();
   await reportInterruptedScheduleDispatches();
   await reportInterruptedFinalizations();
@@ -296,7 +310,7 @@ async function main() {
       const updates = await telegram("getUpdates", {
         offset: state.updateOffset,
         timeout: 25,
-        allowed_updates: CHAT_UPDATES,
+        allowed_updates: [...CHAT_UPDATES, "callback_query"],
       });
 
       for (const update of updates.result) {
@@ -338,7 +352,7 @@ function printBanner(username) {
   console.log(` Thread:   ${slots.get(SHARED_SLOT)?.threadId ?? "—"}`);
   console.log(` Доступ:   ${sandbox}; сеть ${networkAccess || sandbox === "danger-full-access" ? "включена" : "выключена"}; approvals ${approvalPolicy}`);
   console.log(" Режим:    поток событий + steering новых сообщений");
-  console.log(" Команды:  /status, /new, /help");
+  console.log(" Команды:  /status, /new, /help, /restart");
   console.log("------------------------------------------------------------");
   console.log("Ожидаю сообщения. Ход работы Codex будет отображаться здесь.\n");
 }

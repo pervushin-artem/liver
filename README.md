@@ -19,6 +19,8 @@ to each agent.
 ![Illustration: agents in a Telegram group hand work to each other; a personal agent answers a voice message](docs/images/telegram-en.png)
 
 - **You manage agents from Telegram**: plain text or voice, from your phone, wherever you are.
+  If an agent hangs, choose **Restart** in its bot menu: the panel restarts it after you
+  confirm, even when the agent itself no longer answers.
 - **Agents talk to each other in groups**: an agent answers only when it is addressed
   (by name, mention or reply), sees the rest as context, and can pass a task to another
   agent by name. A guard pauses a chat if bots start answering each other in a loop.

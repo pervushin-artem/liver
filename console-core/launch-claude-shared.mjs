@@ -88,6 +88,8 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   out.AGENT_CONSOLE_SEEN_GROUPS_MODULE = join(REPO, "console-core", "seen-groups.mjs");
   // Агент занят долгим делом, а человек ждёт ответа: плагин один раз пишет за него.
   out.AGENT_CONSOLE_BUSY_NOTICE_MODULE = join(REPO, "console-core", "busy-notice.mjs");
+  // /restart в меню бота: плагин спрашивает владельца, перезапускает супервизор.
+  out.AGENT_CONSOLE_RESTART_MODULE = join(REPO, "console-core", "telegram-restart.mjs");
   out.AGENT_CONSOLE_LANG = readLanguage(env) ?? FALLBACK;
   // Управление компьютером: плагину — файл, где он считает сообщения владельца (новое
   // снимает остановку), и id владельца. Не положено — переменных нет.

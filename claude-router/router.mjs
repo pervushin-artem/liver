@@ -38,6 +38,7 @@ import { OPERATOR_CHAT } from "../console-core/timers.mjs";
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { busyText, createBusyNotice } from "../console-core/busy-notice.mjs";
+import { createPanelRestart, restartOwnerOf } from "../console-core/telegram-restart.mjs";
 import { normalizeChatRouting } from "../console-core/config.mjs";
 import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { assertWired, late } from "../console-core/wiring.mjs";
@@ -173,7 +174,12 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       chat: { kind: key.startsWith("dm-") ? "dm" : "grp", chatId: chatIdOfKey(key) }, system: true, text,
     }),
   });
-  Object.assign(router, { loop, addressing, panelT, sendService, relay, timers });
+  // Перезапуск из Telegram (/restart): спрашивает роутер, исполняет супервизор
+  // (console-core/telegram-restart.mjs). Владелец — из 2FA; без неё — как у копий писем агентов.
+  const restartAgent = { engine: spec.sessionEnv?.AGENT_CONSOLE_ENGINE, id: agentId };
+  const panelRestart = createPanelRestart({ stateDir, env: genv, agent: restartAgent, t: panelT, log: (text) => log(text),
+    call: (method, payload) => tg.call(method, payload), ownerOf: () => ownerId || restartOwnerOf(restartAgent, genv) });
+  Object.assign(router, { loop, addressing, panelT, sendService, relay, timers, panelRestart });
 
   // --- статус для супервизора (router-status.mjs) ------------------------------------
   Object.assign(router, createRouterStatus(router));
@@ -199,6 +205,11 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   router.abort = abort;
   const dispatchTimer = setInterval(() => void dispatch(), Number(spec.dispatchMs ?? 500));
   writeStatus();
+  // Меню бота у владельца и итог перезапуска, о котором спрашивал прежний процесс.
+  if (panelRestart) {
+    void panelRestart.menu(["start", "help", "status"]).catch((e) => log.error(`меню бота не записано: ${e.message}`));
+    void panelRestart.resume().catch((e) => log.error(`итог перезапуска: ${e.message}`));
+  }
   let backoff = 1000;
   const pollLoop = (async () => {
     while (!runtime.stopping && !runtime.draining) {

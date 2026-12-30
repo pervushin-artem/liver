@@ -26,7 +26,7 @@
   "codex.status.network_off": "off",
   "codex.status.busy": "working on a task; new messages from this chat go into the running turn",
   "codex.status.idle": "free",
-  "codex.help": "I am a local Codex agent. You can send new details while a task is running: they go straight into it. I accept text, voice messages, photos, videos and documents. /status shows my state, /new starts a new conversation.",
+  "codex.help": "I am a local Codex agent. You can send new details while a task is running: they go straight into it. I accept text, voice messages, photos, videos and documents. /status shows my state, /new starts a new conversation, /restart restarts the agent (owner only, in a private chat).",
   "codex.new.interrupted": "Your task was stopped: another person using this agent started a new conversation. Send it again if you still need it.",
   "codex.new.failed": "Could not safely start a new conversation: {error}. The previous conversation was kept.",
   "codex.new.done": "Started a new Codex conversation.",

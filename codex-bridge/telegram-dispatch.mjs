@@ -1,5 +1,6 @@
 // Входящее из Telegram: обновление под отметкой в state.json, доступ, команды лички (/status, /new, /help), группы, передача ввода агенту сейчас или в очередь.
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
+import { isRestartCommand } from "../console-core/telegram-restart.mjs";
 import { noteUsageLimit } from "../console-core/usage-limit.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { appServerError } from "./app-server-client.mjs";
@@ -23,7 +24,7 @@ export function createTelegramDispatch(bridge) {
   const {
     accessGate, approvalPolicy, busyNotice, chatLog, chatRouting, computerTools, effort,
     engineCaps, groupContext, inputQueue, localModel, loopGuard, networkAccess, ownedMessages,
-    ownerUserId, perChat, restart, restartPlan, runtime, sandbox, slots, state, stateDir,
+    ownerUserId, panelRestart, perChat, restart, restartPlan, runtime, sandbox, slots, state, stateDir,
   } = bridge;
   const {
     anyActiveTurn, buildCodexInput, ensureLocalBackend, errorForOwner, initializeCodexThread,
@@ -100,6 +101,11 @@ export function createTelegramDispatch(bridge) {
   }
 
   async function handleUpdate(update) {
+    // Кнопки у моста — только подтверждение перезапуска (console-core/telegram-restart.mjs).
+    if (update.callback_query) {
+      if (panelRestart?.isCallback(update.callback_query)) await panelRestart.callback(update.callback_query);
+      return;
+    }
     // Правка человека хода не начинает: лента просто показывает то, что теперь в чате.
     if (update.edited_message) { chatLog.edited(update.edited_message); return; }
     if (update.message_reaction) {
@@ -121,6 +127,11 @@ export function createTelegramDispatch(bridge) {
     const senderId = String(message.from.id);
     const chatType = message.chat.type ?? "private";
     const group = chatType === "group" || chatType === "supergroup";
+    // /restart исполняет панель, а не агент: до Codex он не доходит; отказ — тем, кому бот отвечает.
+    if (panelRestart && isRestartCommand(message.text, runtime.botUsername)) {
+      await panelRestart.command(message, { known: accessGate.allows(senderId, chatType, chatId) });
+      return;
+    }
     // Правило плагина Claude (gateMessage): личка — по списку, группа — по своей записи groups.
     if (accessGate.gate(message, runtime.botUsername) !== "deliver") {
       console.warn(`Заблокирован Telegram sender ${senderId} в chat ${chatId}`);

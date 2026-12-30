@@ -14,7 +14,8 @@ import { runRouter } from "../claude-router/router.mjs";
 import { addTimer, fireNow, loadTimers } from "../console-core/timers.mjs";
 import { readSeenGroups } from "../console-core/seen-groups.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
-import { isServiceText } from "../console-core/service-text.mjs";
+import { isServiceText, serviceText } from "../console-core/service-text.mjs";
+import { translator } from "../console-core/i18n.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -940,4 +941,48 @@ test("сессия лички владельца получает правила
     assert.equal(buildChatSettings({ ...args, profile: "full", key: "dm-2", owner: false }).autoMode, undefined);
     assert.equal(buildChatSettings({ ...args, profile: "restricted", key: "grp-1" }).autoMode, undefined);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Перезапуск из Telegram (console-core/telegram-restart.mjs): /restart до сессии не доходит, спрашивает
+// роутер, команду исполняет супервизор, итог пишет уже новый роутер.
+test("/restart: меню у владельца, отказ группе и другому, кнопка — команда супервизору, итог — от нового роутера", async () => {
+  const t = await setup({ spec: { sessionEnv: { AGENT_CONSOLE_ENGINE: "claude" } } });
+  const texts = (key) => ["ru", "en"].map((lang) => { const tr = translator(lang); return serviceText(tr(key, { name: "agent-a" }), tr); });
+  const commandsDir = join(t.consoleHome, "runtime", "commands");
+  const commands = () => (existsSync(commandsDir) ? readdirSync(commandsDir).filter((n) => n.endsWith(".json")).map((n) => JSON.parse(readFileSync(join(commandsDir, n), "utf8"))) : []);
+  try {
+    mkdirSync(join(t.consoleHome, "runtime"), { recursive: true });
+    writeFileSync(join(t.consoleHome, "runtime", "status.json"), JSON.stringify({ writtenAt: new Date().toISOString(), supervisor: { pid: process.pid, mode: "test" }, agents: [] }));
+    const menu = await waitFor(() => t.api.calls.find((c) => c.method === "setMyCommands"), 15_000, "меню бота");
+    assert.deepEqual(menu.body.scope, { type: "chat", chat_id: String(OWNER) });
+    assert.deepEqual(menu.body.commands.map((c) => c.command), ["start", "help", "status", "restart"]);
+
+    const cmd = { entities: [{ type: "bot_command", offset: 0, length: 8 }] };
+    t.api.push(grp("/restart", cmd));
+    t.api.push(dm(STRANGER, "/restart", cmd));
+    t.api.push(dm(OWNER, "/restart", cmd));
+    const asked = await waitFor(() => sentTo(t.api, OWNER).find((b) => b.reply_markup), 15_000, "вопрос с кнопками");
+    assert.ok(isServiceText(asked.text), asked.text);
+    await waitFor(() => sentTo(t.api, GROUP).length && sentTo(t.api, STRANGER).length, 15_000, "отказы");
+    for (const chat of [GROUP, STRANGER]) assert.ok(texts("restart.telegram.owner_only").includes(sentTo(t.api, chat)[0].text), `отказ ${chat}`);
+
+    const request = JSON.parse(readFileSync(join(t.stateDir, "panel-restart.json"), "utf8"));
+    const yes = asked.reply_markup.inline_keyboard[0][0].callback_data;
+    // Чужое нажатие той же кнопки — ничего; нажатие владельца — команда.
+    t.api.push({ callback_query: { id: "c0", from: { id: STRANGER, is_bot: false }, data: yes, message: { message_id: request.messageId, date: 1, chat: { id: STRANGER, type: "private" } } } });
+    t.api.push({ callback_query: { id: "c1", from: { id: OWNER, is_bot: false }, data: yes, message: { message_id: request.messageId, date: 1, chat: { id: OWNER, type: "private" } } } });
+    const [command] = await waitFor(() => { const c = commands(); return c.length ? c : null; }, 15_000, "команда супервизору");
+    assert.deepEqual([command.action, command.target], ["restart", "claude:agent-a"]);
+    assert.equal(t.api.calls.filter((c) => c.method === "answerCallbackQuery").length >= 1, true);
+    assert.ok(!t.turns().some((e) => e.ev === "start"), "сессия не поднималась: /restart до неё не дошёл");
+
+    // Супервизор перезапустил: ответ в results, роутер — новый.
+    mkdirSync(join(t.consoleHome, "runtime", "results"), { recursive: true });
+    writeFileSync(join(t.consoleHome, "runtime", "results", `${command.id}.json`), JSON.stringify({ id: command.id, ok: true, message: "restarting", at: new Date().toISOString() }));
+    await t.router.stop();
+    t.router = await runRouter(t.spec, { env: t.env });
+    const done = await waitFor(() => sentTo(t.api, OWNER).find((b) => b.reply_parameters?.message_id === request.messageId), 15_000, "итог перезапуска");
+    assert.ok(texts("restart.telegram.done").includes(done.text), done.text);
+    assert.equal(commands().length, 1, "второй команды нет");
+  } finally { await t.close(); }
 });

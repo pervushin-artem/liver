@@ -28,7 +28,7 @@ import {
   applyAlwaysLoadPatch, applyChatLogPatch, applyEditPatch, applyPollPatch,
 } from "./plugin-patch-tools.mjs";
 import {
-  BUSY_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applySeenGroupsPatch,
+  BUSY_MARK, FOREIGN_LOG_MARK, RESTART_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applyRestartPatch, applySeenGroupsPatch,
 } from "./plugin-patch-panel-modules.mjs";
 import { INBOUND_MARK, TEXT_SPLIT_MARK, applyInboundPatch, applyTextSplitPatch, inboundBlock, textModuleIife } from "./plugin-patch-embed.mjs";
 import { ACCESS_MARK, FLOOD_MARK, applyAccessPatch, applyFloodPatch } from "./plugin-patch-bot.mjs";
@@ -41,7 +41,7 @@ export {
   PERMISSION_MARK, PERMISSION_OLD, applyPermissionPatch, permissionDictionary,
   ALWAYS_LOAD_MARK, ALWAYS_LOAD_TOOLS, CHATLOG_MARK, EDIT_MARK, POLL_MARK,
   applyAlwaysLoadPatch, applyChatLogPatch, applyEditPatch, applyPollPatch,
-  BUSY_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applySeenGroupsPatch,
+  BUSY_MARK, FOREIGN_LOG_MARK, RESTART_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applyRestartPatch, applySeenGroupsPatch,
   INBOUND_MARK, TEXT_SPLIT_MARK, applyInboundPatch, applyTextSplitPatch, inboundBlock, textModuleIife,
   ACCESS_MARK, FLOOD_MARK, applyAccessPatch, applyFloodPatch,
 };
@@ -68,7 +68,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, ANIMATION_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, BUSY_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, ANIMATION_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, BUSY_MARK, RESTART_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -112,12 +112,13 @@ function patchOne(file, write) {
     const busyPatch = applyBusyPatch(seen.text);
     // После подписи: её якорь — строка вызова chunk(), которую эта правка меняет.
     const split = applyTextSplitPatch(busyPatch.text);
-    const loaded = { ...loaded0, text: split.text };
+    const restart = applyRestartPatch(split.text);
+    const loaded = { ...loaded0, text: restart.text };
     // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) write(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}, text split ${split.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}, text split ${split.state}, restart ${restart.state}` };
   }
 }
 

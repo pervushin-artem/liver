@@ -1,7 +1,7 @@
 // Правки server.ts Telegram-плагина Claude, которые грузят модули ядра по пути от лаунчера:
-// журнал чужих сообщений, отметка неразрешённых групп и «агент занят» (корень правок —
-// console-core/plugin-reply-patch.mjs;
-// карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
+// журнал чужих сообщений, отметка неразрешённых групп, «агент занят» и команда /restart (корень
+// правок — console-core/plugin-reply-patch.mjs; карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
+import { applyEdits } from "./plugin-patch-edits.mjs";
 
 // --- Кто писал, кроме владельца ---------------------------------------------------
 // Таймер панели, письмо коллеге или расписание Claude Code, заведённые по просьбе участника
@@ -136,4 +136,57 @@ export function applyBusyPatch(source) {
     out = parts.join(to.replaceAll("\n", eol));
   }
   return { text: out, state: "patched" };
+}
+
+// --- Перезапуск из Telegram ---------------------------------------------------------
+// /restart в меню бота у владельца (console-core/telegram-restart.mjs): плагин узнаёт команду
+// раньше агента, спрашивает подтверждение кнопками и отдаёт действие «restart» супервизору.
+// Агенту команда не доходит — работает и у зависшего. Обработчики стоят перед командами плагина
+// и его разбором кнопок: grammy отдаёт обновление первому подходящему. Модуль — по пути от
+// лаунчера (AGENT_CONSOLE_RESTART_MODULE); нет его или он сломан — команды нет, плагин как прежде.
+export const RESTART_MARK = "agent-console: restart v1";
+const RESTART_EDITS = [
+  ["bot.command('start', async ctx => {\n", `// ${RESTART_MARK} (agent-console/console-core/plugin-reply-patch.mjs)
+const agentConsoleRestart: any = await (async () => {
+  const file = process.env.AGENT_CONSOLE_RESTART_MODULE
+  if (!file) return undefined
+  try {
+    const { pathToFileURL } = await import('node:url')
+    const mod = await import(pathToFileURL(file).href)
+    return mod.createPanelRestart({ stateDir: STATE_DIR, call: (method: string, payload: any) => (bot.api.raw as any)[method](payload),
+      log: (m: string) => process.stderr.write('telegram channel: ' + m + '\\n') }) ?? undefined
+  } catch (err) {
+    process.stderr.write('telegram channel: restart command is off: ' + err + '\\n')
+    return undefined
+  }
+})()
+if (agentConsoleRestart) {
+  bot.command('restart', async ctx => {
+    try {
+      const chat = ctx.chat
+      const known = chat?.type === 'private' ? Boolean(dmCommandGate(ctx)) : Boolean(chat && loadAccess().groups[String(chat.id)])
+      await agentConsoleRestart.command(ctx.msg, { known })
+    } catch (err) {
+      process.stderr.write('telegram channel: restart: ' + err + '\\n')
+    }
+  })
+  bot.callbackQuery(/^lvr-restart:/, async ctx => {
+    try {
+      await agentConsoleRestart.callback(ctx.callbackQuery)
+    } catch (err) {
+      process.stderr.write('telegram channel: restart: ' + err + '\\n')
+    }
+  })
+  void agentConsoleRestart.menu(['start', 'help', 'status']).catch((err: unknown) => process.stderr.write('telegram channel: restart menu: ' + err + '\\n'))
+  void agentConsoleRestart.resume().catch((err: unknown) => process.stderr.write('telegram channel: restart result: ' + err + '\\n'))
+}
+
+bot.command('start', async ctx => {
+`],
+];
+
+export function applyRestartPatch(source) {
+  if (source.includes(RESTART_MARK)) return { text: source, state: "already" };
+  const text = applyEdits(source, RESTART_EDITS);
+  return text === null ? { text: source, state: "no-anchor" } : { text, state: "patched" };
 }
