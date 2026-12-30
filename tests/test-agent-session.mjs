@@ -2,7 +2,7 @@
 // на PowerShell целиком (-DryRun) сверяет Test-AgentConfig.ps1.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -131,6 +131,13 @@ test("настройки Claude: запреты, ровно нужные раз�
 test("флаги Node слушателя: только вида --имя[=значение] — они идут в строку оболочки без кавычек", () => {
   assert.deepEqual(checkNodeFlags(["--lite-mode", "--max-semi-space-size=1"]), ["--lite-mode", "--max-semi-space-size=1"]);
   for (const bad of [["--a b"], ["-x"], ["--a;rm"], ["--a=$(x)"], ["--a=`x`"], "--lite-mode", [1]]) assert.throws(() => checkNodeFlags(bad), /nodeFlags/, JSON.stringify(bad));
+});
+
+test("node с флагами слушателя ничего не пишет в stderr: при коде 2 Claude Code показал бы модели его вместо задания", () => {
+  const out = spawnSync(process.execPath, [...LISTENER_NODE_FLAGS, "-e", "process.stdout.write('задание')"], { encoding: "utf8", windowsHide: true });
+  assert.equal(out.status, 0);
+  assert.equal(out.stdout, "задание");
+  assert.equal(out.stderr, "", "stderr пуст");
 });
 
 test("со «*» в пути разрешений на команды нет: они открыли бы и другие", () => {
