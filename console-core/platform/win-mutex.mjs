@@ -14,7 +14,7 @@
 //   имя каталога из agent-lease.mjs, которое держит лаунчер.
 //
 // Пути — как у PowerShell: полный путь (GetFullPath) без завершающих «\» и «/», строчными
-// (ToLowerInvariant), без разрешения ссылок. Части пути с точкой или пробелом на конце
+// (ToLowerInvariant — по одному знаку: «Σ» → «σ» и в конце слова, «İ» → «i»), без разрешения ссылок. Части пути с точкой или пробелом на конце
 // GetFullPath срезает, а path.win32 — нет; такие папки Windows сама создавать не даёт.
 
 import { createHash } from "node:crypto";
@@ -34,7 +34,22 @@ const sha256 = (text) => createHash("sha256").update(String(text), "utf8").diges
 
 /** Ключ пути, как Get-AgentInstancePathKey: полный путь Windows без «\» и «/» в конце, строчными. */
 function windowsPathKey(path) {
-  return win32.resolve(String(path)).replace(/[\\/]+$/, "").toLowerCase();
+  return lowerInvariant(win32.resolve(String(path)).replace(/[\\/]+$/, ""));
+}
+
+/**
+ * Строчные, как .NET ToLowerInvariant: знак за знаком, без правил по соседям и без раскрытия в
+ * два знака. toLowerCase() JS даёт «ς» в конце слова и «i̇» (два знака) из «İ» — у PowerShell
+ * тогда был бы другой хэш и чужой замок не виден.
+ */
+function lowerInvariant(text) {
+  let out = "";
+  for (const ch of text) {
+    if (ch === "\u0130") { out += "i"; continue; }
+    const lower = ch.toLowerCase();
+    out += [...lower].length === 1 ? lower : ch;
+  }
+  return out;
 }
 
 /** Имя мьютекса супервизора по каталогу реестра — как Get-PanelMutexName. */
@@ -75,7 +90,9 @@ function windowsLocks(own, shared) {
   return {
     async holdSupervisor(env = process.env) {
       const name = supervisorMutexName(consoleHome(env), defaultConsoleHome(env));
+      // Отметка — до просьбы: две одновременные просьбы одного процесса не получат два замка.
       if (mine.has(name)) throw new Error("mutex: already held by this process");
+      mine.add(name);
       const h = use();
       // Подписка и «не выходить по простою» — до просьбы: помощник, ушедший сразу после
       // ответа, должен отметить замок потерянным, а не оставить его «взятым».
@@ -83,12 +100,12 @@ function windowsLocks(own, shared) {
       let reportLost;
       const lost = new Promise((done) => { reportLost = done; });
       const off = h.onEnd((reason) => { off(); mine.delete(name); lostReason = reason; reportLost(reason); });
-      h.keep(true);
+      const unkeep = h.keep();
+      const drop = () => { off(); mine.delete(name); unkeep(); };
       let answer;
-      try { answer = await ask("HOLD", name); } catch (error) { off(); h.keep(false); throw error; }
+      try { answer = await ask("HOLD", name); } catch (error) { drop(); throw error; }
       if (lostReason) throw lostReason;
-      if (answer !== "held") { off(); h.keep(false); return null; }
-      mine.add(name);
+      if (answer !== "held") { drop(); return null; }
       let released = false;
       return {
         name,
@@ -97,9 +114,7 @@ function windowsLocks(own, shared) {
         async release() {
           if (released || lostReason) return;
           released = true;
-          off();
-          mine.delete(name);
-          h.keep(false);
+          drop();
           mutexAnswer(await h.request(`RELEASE ${name}`));
         },
       };

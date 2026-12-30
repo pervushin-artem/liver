@@ -12,9 +12,10 @@ public static class LiverMutexes {
     new System.Collections.Generic.Dictionary<string, System.Threading.Mutex>(System.StringComparer.Ordinal);
 
   // Взять без ожидания. Занят живым — busy. Чужой с запретом доступа (его создал процесс с правами
-  // администратора) — тоже busy: объект есть, значит, у кого-то открыт, и это держатель.
+  // администратора) — тоже busy: объект есть, значит, у кого-то открыт, и это держатель. Уже наш —
+  // busy: мьютекс повторно входим, и второй «held» дал бы двум держателям один замок.
   public static string Hold(string name) {
-    if (held.ContainsKey(name)) return "END held\n";
+    if (held.ContainsKey(name)) return "END busy\n";
     System.Threading.Mutex m;
     try { m = new System.Threading.Mutex(false, name); }
     catch (System.UnauthorizedAccessException) { return "END busy\n"; }
@@ -53,7 +54,8 @@ public static class LiverMutexes {
     } finally { m.Dispose(); }
   }
 
-  // stdin закрыт — отпустить всё по-хорошему (ядро сняло бы и так, но брошенным).
+  // stdin закрыт — отпустить всё по-хорошему (ядро сняло бы и так, но брошенным: так бывает, если
+  // помощника убили).
   public static void ReleaseAll() {
     foreach (var name in new System.Collections.Generic.List<string>(held.Keys)) Release(name);
   }

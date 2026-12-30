@@ -28,6 +28,8 @@ const IDLE_MS = 60_000;
 const MAX_REPLY = 32 * 1024 * 1024;
 /** Ответ дольше этого — отказ: помощник завис (или не поднялся на перегруженной машине). */
 const TAKE_TIMEOUT_MS = 30_000;
+/** Закрытому помощнику — столько, чтобы отпустить мьютексы самому, потом его убивают. */
+const EXIT_GRACE_MS = 2_000;
 
 // --- Windows: один PowerShell на все снимки и мьютексы ---------------------------------
 //
@@ -78,11 +80,15 @@ export function parseWindowsSnapshot(text) {
 
 /**
  * Помощник Windows. take() — снимок; request(строка) — сырой ответ (мьютексы, win-mutex.mjs);
- * keep(true|false) — пока держат хоть раз, помощник не выходит по простою (в нём мьютексы);
+ * keep() — не выходить по простою, пока не позовут возвращённую функцию (в помощнике мьютексы);
+ * она касается только того помощника, при котором её взяли: после его ухода — ничего не делает.
  * onEnd(fn) — помощник ушёл (упал, завис, закрыт): fn(причина), вернёт отписку; close() — выход.
- * Упал или завис — следующая просьба поднимет новый, но мьютексы прежнего уже сняты ядром.
+ * Ушёл — мьютексы его сняты ядром; следующая просьба поднимет новый. Зависшая просьба (снимок
+ * дольше timeoutMs) убивает помощника — и мьютексы с ним: держатель узнает об этом по onEnd.
+ * Выход по простою и close() — закрыть stdin и дать помощнику отпустить мьютексы самому
+ * (EXIT_GRACE_MS), потом убить; сбой — убить сразу.
  */
-export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs = TAKE_TIMEOUT_MS } = {}) {
+export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs = TAKE_TIMEOUT_MS, schedule = setTimeout } = {}) {
   let child = null;
   let buffer = "";
   let lineStart = 0; // начало ещё не проверенной строки буфера
@@ -90,6 +96,7 @@ export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs =
   let snapshot = null; // снимок в пути: второй take() ждёт его же
   let idle = null;
   let keeps = 0;
+  let generation = 0; // номер помощника: keep() прежнего не трогает нынешний
   const ends = new Set();
 
   // Пока ответа ждут, помощник держит процесс живым; между просьбами — нет: простаивающий
@@ -100,10 +107,10 @@ export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs =
   function scheduleIdle() {
     clearTimeout(idle);
     if (!child || queue.length || keeps > 0) return;
-    idle = setTimeout(() => stop(new Error("windows helper: idle")), idleMs);
+    idle = schedule(() => stop(new Error("windows helper: idle"), { graceful: true }), idleMs);
     idle.unref?.();
   }
-  function stop(reason = new Error("windows helper: closed")) {
+  function stop(reason = new Error("windows helper: closed"), { graceful = false } = {}) {
     clearTimeout(idle);
     if (!child) return;
     const c = child;
@@ -112,7 +119,15 @@ export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs =
     lineStart = 0;
     keeps = 0;
     try { c.stdin.end(); } catch { /* уже закрыт */ }
-    try { c.kill(); } catch { /* уже вышел */ }
+    const kill = () => { try { c.kill(); } catch { /* уже вышел */ } };
+    if (graceful) {
+      // Не дождался (завис) — убить; таймер не держит процесс: выйдет node — stdin закрыт и так.
+      const killer = setTimeout(kill, EXIT_GRACE_MS);
+      killer.unref?.();
+      c.once("exit", () => clearTimeout(killer));
+    } else {
+      kill();
+    }
     for (const fn of [...ends]) fn(reason);
   }
   function fail(error) {
@@ -127,6 +142,7 @@ export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs =
     entry.resolve(text);
   }
   function start() {
+    generation++;
     buffer = "";
     lineStart = 0;
     child = run(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(WINDOWS_HELPER)],
@@ -172,13 +188,22 @@ export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs =
     snapshot = request("").then(parseWindowsSnapshot).finally(() => { snapshot = null; });
     return snapshot;
   }
-  function keep(on) {
-    keeps = Math.max(0, keeps + (on ? 1 : -1));
-    if (keeps > 0) clearTimeout(idle);
-    else scheduleIdle();
+  function keep() {
+    if (!child) start(); // держат — значит, помощник нужен: счёт идёт у этого помощника
+    const mine = generation;
+    let done = false;
+    keeps++;
+    clearTimeout(idle);
+    return () => {
+      if (done) return;
+      done = true;
+      if (mine !== generation || !child) return; // тот помощник ушёл, и счёт уже обнулён
+      keeps = Math.max(0, keeps - 1);
+      scheduleIdle();
+    };
   }
   function onEnd(fn) { ends.add(fn); return () => ends.delete(fn); }
-  return { take, request, keep, onEnd, close: () => stop(), get running() { return Boolean(child); }, get pid() { return child?.pid ?? null; } };
+  return { take, request, keep, onEnd, close: () => stop(undefined, { graceful: true }), get running() { return Boolean(child); }, get pid() { return child?.pid ?? null; } };
 }
 
 // --- Linux: /proc без запуска программ -----------------------------------------------------

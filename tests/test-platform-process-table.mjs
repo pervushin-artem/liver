@@ -82,7 +82,7 @@ test("Windows: всё из одного снимка — опознание, п�
   assert.deepEqual([...t.processMemoryMb([])], []);
   assert.equal(t.rows.length, ROWS.length);
   t.close();
-  assert.equal(helper.closed, true);
+  assert.equal(helper.closed, false, "переданный помощник (в нём могут быть мьютексы) закрывает его хозяин");
 });
 
 test("Windows: сбой снимка — прежний снимок и одна неполадка на серию; давний прежний — «не узнать»", async () => {

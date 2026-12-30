@@ -112,6 +112,7 @@ export function createProcessTable({ platform = process.platform, helper = null,
     },
     /** Строки последнего снимка — для поиска агентов по командным строкам; не узнать — null. */
     get rows() { return current()?.rows ?? null; },
-    close() { windows?.close(); },
+    /** Закрыть своего помощника; переданный (общий с замками, win-mutex.mjs) закрывает его хозяин. */
+    close() { if (windows && windows !== helper) windows.close(); },
   };
 }

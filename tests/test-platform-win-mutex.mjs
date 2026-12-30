@@ -56,7 +56,7 @@ function fakeHelper(answers) {
   const h = {
     sent: [], keeps: 0, closed: 0,
     async request(line) { h.sent.push(line); return answers(line); },
-    keep(on) { h.keeps += on ? 1 : -1; },
+    keep() { h.keeps++; let done = false; return () => { if (!done) { done = true; h.keeps--; } }; },
     onEnd(fn) { ends.add(fn); return () => ends.delete(fn); },
     end(reason) { h.keeps = 0; for (const fn of [...ends]) fn(reason); },
     close() { h.closed++; },
@@ -81,6 +81,9 @@ test("Windows (подставной помощник): замок суперви
   assert.equal(helper.keeps, 1, "пока держит — помощник не выходит по простою");
   await assert.rejects(locks.holdSupervisor(env), /already held/, "второй раз из того же процесса — ошибка, а не тихое «да»");
   await lease.release();
+  const both = await Promise.allSettled([locks.holdSupervisor(env), locks.holdSupervisor(env)]);
+  assert.deepEqual(both.map((r) => r.status), ["fulfilled", "rejected"], "две просьбы разом — один замок, а не два");
+  await both[0].value.release();
   assert.deepEqual(helper.sent.slice(-1), [`RELEASE ${name}`]);
   assert.equal(helper.keeps, 0);
 
@@ -131,8 +134,11 @@ function fakeRun(started) {
 
 test("помощник: просьбы подряд — ответы по порядку; держит мьютекс — не выходит по простою", async () => {
   const started = [];
-  const helper = createWindowsHelper({ run: fakeRun(started), idleMs: 30 });
-  // Таймер простоя помощника не держит процесс (unref), подставной ребёнок — тоже: держит тест.
+  // Простой — подставным таймером: «не вышел» проверяется тем, что таймер не взведён, а не паузой.
+  const armed = [];
+  const schedule = (fn) => { const t = { fn, unref() {} }; armed.push(t); return t; };
+  const helper = createWindowsHelper({ run: fakeRun(started), idleMs: 30, schedule });
+  // Подставной ребёнок процесс не держит: держит тест.
   const alive = setInterval(() => {}, 1000);
   try {
     const [snap, held, free] = await Promise.all([helper.take(), helper.request("HOLD Local\\AgentConsole-x"), helper.request("PROBE Local\\AgentConsole-y")]);
@@ -140,17 +146,29 @@ test("помощник: просьбы подряд — ответы по пор
     assert.deepEqual([held, free], ["END held\n", "END free\n"], "ответы не перепутаны и не склеены");
     await assert.rejects(helper.request("HOLD a\nPROBE b"), /line break/, "перенос строки в просьбе — две просьбы, отказ");
 
-    helper.keep(true);
-    await sleep(120);
-    assert.equal(helper.running, true, "держит — простой его не закрывает");
+    const idleAt = armed.length;
+    const unkeep = helper.keep();
+    await helper.request("PROBE Local\\AgentConsole-y");
+    assert.equal(armed.length, idleAt, "держит — после ответа простой не взводится");
     const ended = new Promise((done) => helper.onEnd(done));
-    helper.keep(false);
+    unkeep();
+    unkeep();
+    assert.equal(armed.length, idleAt + 1, "отпустил — простой взведён (повторный вызов ничего не меняет)");
+    armed.at(-1).fn();
     assert.match((await ended).message, /idle/, "отпустил — ушёл по простою");
     assert.equal(started[0].ended, true, "stdin закрыт: так помощник отпускает мьютексы");
     assert.equal(helper.running, false);
 
+    const stale = helper.keep(); // поднимает новый помощник
+    assert.equal(started.length, 2, "держат — помощник нужен: поднят новый");
+    helper.close();
+    const fresh = helper.keep();
+    assert.equal(started.length, 3);
+    stale();
+    const before = armed.length;
     await helper.take();
-    assert.equal(started.length, 2, "следующая просьба поднимает новый помощник");
+    assert.equal(armed.length, before, "keep прежнего помощника не отпускает нынешний");
+    fresh();
     helper.close();
   } finally {
     clearInterval(alive);
@@ -180,6 +198,14 @@ test("PowerShell даёт ровно золотые имена и то же им
     const home = join(dir, "реестр", "panel");
     const profile = join(dir, "profile");
     mkdirSync(profile);
+    // Каталог реестра по умолчанию, как его видит Node: у нового профиля — папка Liver на рабочем
+    // столе, у профиля с прежним каталогом панели — сам прежний каталог. PowerShell с ним как
+    // AGENT_CONSOLE_HOME должен узнать «по умолчанию» и дать прежнее имя.
+    const legacy = join(dir, "legacy");
+    mkdirSync(join(legacy, ".agent-console"), { recursive: true });
+    writeFileSync(join(legacy, ".agent-console", "config.json"), "{}");
+    const defaults = [profile, legacy].map((p) => ({ profile: p, home: defaultConsoleHome({ ...process.env, USERPROFILE: p, AGENT_CONSOLE_HOME: "" }) }));
+    assert.equal(defaults[1].home, join(legacy, ".agent-console"), "прежний каталог узнан");
     const q = (p) => p.replace(/'/g, "''");
     // Последняя строка: модули при загрузке могут что-то напечатать раньше.
     const out = JSON.parse(runPowerShell(dir, `
@@ -188,17 +214,14 @@ $supervisor = @(foreach ($c in $f.supervisor) { $env:AGENT_CONSOLE_HOME = [strin
 $agent = @(foreach ($c in $f.agent) { @(Get-AgentInstanceMutexNames ([string]$c.stateDir) ([string]$c.token)) -join '|' })
 $env:AGENT_CONSOLE_HOME = '${q(home)}'
 $own = Get-PanelMutexName
-$env:AGENT_CONSOLE_HOME = ''
-$byDefault = Get-PanelMutexName
+$byDefault = @(foreach ($c in ('${q(JSON.stringify(defaults))}' | ConvertFrom-Json)) { $env:USERPROFILE = [string]$c.profile; $env:AGENT_CONSOLE_HOME = [string]$c.home; Get-PanelMutexName })
 ConvertTo-Json -InputObject ([ordered]@{ supervisor = $supervisor; agent = $agent; own = $own; byDefault = $byDefault }) -Depth 5 -Compress
 `, { ...process.env, USERPROFILE: profile }).trim().split("\n").pop());
     assert.deepEqual(out.supervisor, golden.supervisor.map((c) => c.name), "Get-PanelMutexName — золотые имена");
     assert.deepEqual(out.agent.map((names) => names.split("|")), golden.agent.map((c) => c.names), "Get-AgentInstanceMutexNames — золотые имена");
     const env = { ...process.env, USERPROFILE: profile, AGENT_CONSOLE_HOME: home };
     assert.equal(out.own, supervisorMutexName(consoleHome(env), defaultConsoleHome(env)), "временный реестр — одно имя у Node и PowerShell");
-    const plain = { ...env, AGENT_CONSOLE_HOME: "" };
-    assert.equal(out.byDefault, "Local\\AgentConsolePanel");
-    assert.equal(supervisorMutexName(consoleHome(plain), defaultConsoleHome(plain)), "Local\\AgentConsolePanel", "реестр по умолчанию — у Node то же прежнее имя");
+    assert.deepEqual(out.byDefault, ["Local\\AgentConsolePanel", "Local\\AgentConsolePanel"], "каталог по умолчанию у Node — он же у PowerShell (Get-AgentDataDir)");
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
