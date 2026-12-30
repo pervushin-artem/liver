@@ -83,7 +83,8 @@ jobs:
         working-directory: codex-bridge
         run: npm ci
       # Замер постоянных процессов панели (tools/measure-overhead.mjs): память и процессор
-      # слушателя таймеров, пока он ждёт. Только отчёт — числа в итоге задания, сборку не валят.
+      # слушателя таймеров, пока он ждёт, и таблицы процессов службы на тике в секунду (с помощником
+      # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "Linux"
       - name: Node tests (Linux)
@@ -108,7 +109,8 @@ jobs:
         working-directory: codex-bridge
         run: npm ci
       # Замер постоянных процессов панели (tools/measure-overhead.mjs): память и процессор
-      # слушателя таймеров, пока он ждёт. Только отчёт — числа в итоге задания, сборку не валят.
+      # слушателя таймеров, пока он ждёт, и таблицы процессов службы на тике в секунду (с помощником
+      # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "macOS"
       - name: Node tests (macOS)
@@ -205,7 +207,8 @@ jobs:
       - name: Console host libraries
         run: node console-host/runtime.mjs install
       # Замер постоянных процессов панели (tools/measure-overhead.mjs): память и процессор
-      # слушателя таймеров, пока он ждёт. Только отчёт — числа в итоге задания, сборку не валят.
+      # слушателя таймеров, пока он ждёт, и таблицы процессов службы на тике в секунду (с помощником
+      # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "Windows"
       # Предел на тест (10 мин): зависший не съедает всё задание. Песочница

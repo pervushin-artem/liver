@@ -127,15 +127,95 @@ export function processAncestors(pid = process.pid) {
 }
 
 // Потомки агента, которые выполняют работу: оболочки (через них идут фоновые команды),
-// python, ffmpeg. MCP-серверы (node, bun) — служебные. Тот же список, что на Windows.
-const WORK = /^-?(bash|sh|zsh|dash|fish|python[\d.]*|ffmpeg|ffprobe)$/;
+// python, ffmpeg. MCP-серверы (node, bun) — служебные. Имя — без пути и «.exe», без
+// регистра. Тот же список — $BackgroundWorkProcessNames в panel/agent-sleep.ps1 (сверяет
+// tests/test-platform-process-table.mjs).
+const WORK = /^-?(bash|sh|zsh|dash|fish|powershell|pwsh|cmd|py|pythonw?[\d.]*|ffmpeg|ffprobe)$/;
 
 // Слушатель таймеров панели (хук asyncRewake, `sh -c "node timer-listener.mjs"`) живёт всю
 // сессию: это служба, а не работа, — иначе агент Claude не засыпал бы никогда (19.12.2026).
 // Так же служба — сервер управления компьютером (computer-mcp.mjs): после первого действия с
 // экраном он держит своего помощника всю сессию. Ветка службы пропускается целиком.
 // Тот же список — $BackgroundServicePattern в panel/agent-sleep.ps1.
-const SERVICE = /(timer-listener|computer-mcp)\.mjs/;
+const SERVICE = /(timer-listener|computer-mcp)\.mjs/i; // без регистра, как -match PowerShell
+
+/** Выполняет ли программа с этим именем работу агента (оболочка, python, ffmpeg); имя — с путём или без, с «.exe» или без. */
+export function isWorkProgram(name) {
+  return WORK.test(String(name ?? "").split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, ""));
+}
+
+/** Служба панели внутри агента (слушатель таймеров, сервер управления компьютером) — по командной строке. */
+export function isServiceCommand(command) {
+  return SERVICE.test(String(command ?? ""));
+}
+
+/** Строки снимка → указатели: первый из повторённых номеров побеждает (второй — другой процесс или повтор). */
+export function indexSnapshot(rows) {
+  const byPid = new Map();
+  for (const row of rows ?? []) {
+    if (!Number.isSafeInteger(row?.pid) || row.pid <= 0 || byPid.has(row.pid)) continue;
+    byPid.set(row.pid, row);
+  }
+  const children = new Map();
+  for (const row of byPid.values()) {
+    if (row.ppid === row.pid) continue;
+    if (!children.has(row.ppid)) children.set(row.ppid, []);
+    children.get(row.ppid).push(row);
+  }
+  return { byPid, children };
+}
+
+/**
+ * Ребёнок по снимку и правда ребёнок: ребёнок старше своего «родителя» — сирота, чей родитель
+ * умер, а номер достался новому процессу (на Windows ppid сироты не меняется). Время старта
+ * неизвестно — верим ppid.
+ */
+const bornUnder = (child, parent) => !(Number.isFinite(child.created) && Number.isFinite(parent?.created) && child.created < parent.created);
+
+/** Потомки корня по индексу (без него самого), корня в снимке нет — пусто; skip(ребёнок) — не заходить в ветку. */
+function* descendants(index, root, skip = () => false) {
+  if (!index.byPid.has(root)) return;
+  const seen = new Set([root]);
+  for (const current of seen) {
+    const parent = index.byPid.get(current);
+    for (const child of index.children.get(current) ?? []) {
+      if (seen.has(child.pid) || !bornUnder(child, parent) || skip(child)) continue;
+      seen.add(child.pid);
+      yield child;
+    }
+  }
+}
+
+/** Рабочие потомки процесса pid по индексу снимка (indexSnapshot): [{pid, args}] — не больше limit. */
+export function workingDescendantsIn(index, pid, limit = Infinity) {
+  const found = [];
+  for (const child of descendants(index, pid, (row) => isServiceCommand(row.command))) {
+    if (!isWorkProgram(child.name)) continue;
+    found.push({ pid: child.pid, args: child.command || child.name });
+    if (found.length >= limit) break;
+  }
+  return found;
+}
+
+/** Память процессов вместе с потомками по индексу снимка: Map(корень → сумма size(строка)). */
+export function treeTotalsIn(index, roots, size) {
+  return new Map(roots.map((root) => {
+    const own = index.byPid.get(root);
+    let total = own ? size(own) ?? 0 : 0;
+    for (const row of descendants(index, root)) total += size(row) ?? 0;
+    return [root, total];
+  }));
+}
+
+/** Строки `ps … -o pid= -o ppid= -o args=` → [{pid, ppid, name, command}]; имя — первое слово команды без пути. */
+function psArgsRows(text) {
+  const rows = [];
+  for (const line of String(text).split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), name: m[3].split(/\s+/)[0].split("/").at(-1), command: m[3] });
+  }
+  return rows;
+}
 
 /** Есть ли у процесса рабочие потомки; text — вывод `ps -A -o pid= -o ppid= -o args=`. */
 export function hasWorkingDescendants(text, pid) {
@@ -144,28 +224,7 @@ export function hasWorkingDescendants(text, pid) {
 
 /** Рабочие потомки процесса pid: [{pid, args}] — не больше limit (их команды называет пауза агентов). */
 export function workingDescendants(text, pid, limit = Infinity) {
-  const found = [];
-  const children = new Map();
-  for (const line of String(text).split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
-    if (!m) continue;
-    const parent = Number(m[2]);
-    if (!children.has(parent)) children.set(parent, []);
-    // Имя — первое слово команды без пути (macOS даёт полный путь).
-    children.get(parent).push({ pid: Number(m[1]), name: m[3].split(/\s+/)[0].split("/").at(-1), args: m[3] });
-  }
-  const seen = new Set([pid]);
-  for (const current of seen) {
-    for (const child of children.get(current) ?? []) {
-      if (SERVICE.test(child.args)) continue;
-      if (WORK.test(child.name)) {
-        found.push({ pid: child.pid, args: child.args });
-        if (found.length >= limit) return found;
-      }
-      seen.add(child.pid);
-    }
-  }
-  return found;
+  return workingDescendantsIn(indexSnapshot(psArgsRows(text)), pid, limit);
 }
 
 /** Идёт ли у агента фоновая работа (Linux и macOS). Не удалось узнать — «да»: усыпить значило бы её оборвать. */
@@ -188,25 +247,12 @@ export function backgroundCommands(pid) {
 
 /** Память процессов вместе с потомками, КБ: Map(pid -> КБ); text — `ps -A -o pid= -o ppid= -o rss=`. */
 export function treeMemory(text, pids) {
-  const own = new Map();
-  const children = new Map();
+  const rows = [];
   for (const line of String(text).split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
-    if (!m) continue;
-    const [pid, parent, rss] = m.slice(1).map(Number);
-    own.set(pid, rss);
-    if (!children.has(parent)) children.set(parent, []);
-    children.get(parent).push(pid);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), kb: Number(m[3]) });
   }
-  return new Map(pids.map((root) => {
-    const seen = new Set([root]); // множество растёт по ходу обхода и не даёт зациклиться
-    let total = 0;
-    for (const pid of seen) {
-      total += own.get(pid) ?? 0;
-      for (const child of children.get(pid) ?? []) seen.add(child);
-    }
-    return [root, total];
-  }));
+  return treeTotalsIn(indexSnapshot(rows), pids, (row) => row.kb);
 }
 
 /** Память агентов, МБ (Linux и macOS). Не удалось узнать — пусто: снимок важнее этой цифры. */

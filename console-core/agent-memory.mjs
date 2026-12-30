@@ -15,26 +15,14 @@
 // приписывает агенту чужой флот, а процесс не считается дважды.
 
 import { maskSecrets } from "./agent-status.mjs";
+import { indexSnapshot } from "./platform/processes.mjs";
 
 const MB = 1024 * 1024;
 /** Запас на округление времени: статус пишется с миллисекундами, ps — с секундами. */
 const START_SLACK_MS = 2000;
 
-/** Строки снимка → указатели: первый из повторённых номеров побеждает (второй — другой процесс или повтор). */
-export function indexSnapshot(rows) {
-  const byPid = new Map();
-  for (const row of rows ?? []) {
-    if (!Number.isSafeInteger(row?.pid) || row.pid <= 0 || byPid.has(row.pid)) continue;
-    byPid.set(row.pid, row);
-  }
-  const children = new Map();
-  for (const row of byPid.values()) {
-    if (row.ppid === row.pid) continue;
-    if (!children.has(row.ppid)) children.set(row.ppid, []);
-    children.get(row.ppid).push(row);
-  }
-  return { byPid, children };
-}
+// Указатели снимка — общие с поиском фоновой работы (platform/processes.mjs).
+export { indexSnapshot };
 
 const known = (t) => Number.isFinite(t);
 

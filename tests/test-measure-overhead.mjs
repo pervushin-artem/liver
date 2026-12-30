@@ -1,6 +1,7 @@
 // Замер постоянных процессов панели (tools/measure-overhead.mjs): параметры, команды вариантов
 // на каждой системе, самый большой процесс дерева, строки итога; короткий настоящий замер этой
-// машины — слушатель занял место, измерен и ушёл вместе с «сессией». Сам замер — шаг checks.yml.
+// машины — слушатель занял место, измерен и ушёл вместе с «сессией»; таблица процессов службы
+// измерена вместе со своим помощником. Сам замер — шаг checks.yml.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -23,11 +24,12 @@ test("параметры: по умолчанию минута ожидания;
   assert.throws(() => parseArgs(["--x", "1"]), /unknown option/);
 });
 
-test("варианты: голый node, слушатель без флагов и с флагами хука, команда хука через оболочку", () => {
+test("варианты: голый node, слушатель без флагов и с флагами хука, команда хука через оболочку, таблица процессов", () => {
   const byName = Object.fromEntries(VARIANTS.map((v) => [v.name, v]));
   assert.deepEqual(byName["listener as hook"].flags, LISTENER_NODE_FLAGS, "флаги — те же, что в хуке");
   assert.deepEqual(byName["listener without flags"].flags, []);
   assert.deepEqual(byName["hook command"].flags, LISTENER_NODE_FLAGS);
+  assert.equal(byName["process table every 1 s"].kind, "table");
   assert.equal(new Set(VARIANTS.map((v) => v.name)).size, VARIANTS.length, "имена различны");
   assert.deepEqual(VARIANTS.filter((v) => v.name.includes(",")), [], "без запятых: --only делит по ним");
 });
@@ -37,6 +39,9 @@ test("команда варианта на каждой системе — ка�
   const hook = VARIANTS.find((v) => v.name === "hook command");
   assert.deepEqual(variantCommand({ kind: "node", flags: ["--lite-mode"] }, at), ["/n/node", "--lite-mode", "-e", "setInterval(() => {}, 1000)"]);
   assert.deepEqual(variantCommand({ kind: "listener", flags: ["--lite-mode"] }, at), ["/n/node", "--lite-mode", "/c/timer-listener.mjs", "--agent", "probe-1", "--home", "/h"]);
+  const table = variantCommand({ kind: "table", flags: [] }, { ...at, table: "file:///c/process-table.mjs" });
+  assert.deepEqual(table.slice(0, 2), ["/n/node", "-e"]);
+  assert.match(table[2], /^import\("file:\/\/\/c\/process-table\.mjs"\)\.then.*createProcessTable\(\).*setInterval\(async \(\) => \{ await t\.refresh\(\);.*\}, 1000\)/, "раз в секунду — снимок и вопросы, как тик службы");
   for (const platform of ["linux", "darwin"]) {
     assert.deepEqual(variantCommand(hook, { ...at, platform }), ["/bin/sh", "-c", ["'/n/node'", ...LISTENER_NODE_FLAGS, "'/c/timer-listener.mjs'", "--agent", "probe-1", "--home", "'/h'"].join(" ")]);
   }
@@ -61,4 +66,13 @@ test("настоящий замер: слушатель с флагами хук
     encoding: "utf8", windowsHide: true, timeout: 120_000, env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
   });
   assert.match(out, /^overhead test: listener as hook: memory \d+\.\d MB in [1-9]\d* processes .* left with session: yes$/m);
+});
+
+test("настоящий замер: таблица процессов на тике в секунду измерена вместе со своим помощником", () => {
+  const out = execFileSync(process.execPath, [join(root, "tools", "measure-overhead.mjs"), "--idle", "3", "--label", "test", "--only", "process table every 1 s"], {
+    encoding: "utf8", windowsHide: true, timeout: 120_000, env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
+  });
+  // На Windows в дереве — node и помощник снимков (powershell.exe), на Linux и macOS — node.
+  const processes = Number(/^overhead test: process table every 1 s: memory \d+\.\d MB in (\d+) processes .* left with session: —$/m.exec(out)?.[1]);
+  assert.ok(processes >= (process.platform === "win32" ? 2 : 1), out);
 });

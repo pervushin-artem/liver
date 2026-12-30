@@ -1,7 +1,8 @@
 // Замер постоянных процессов панели при работающем агенте (.github/workflows/checks.yml, шаг
 // «Measure overhead»): сколько памяти и процессора занимает слушатель таймеров
-// (console-core/timer-listener.mjs), пока он ждёт событие. Только отчёт: числа сборку не валят;
-// валит замер, который не смог запустить слушателя (код 1).
+// (console-core/timer-listener.mjs), пока он ждёт событие, и таблица процессов службы
+// (console-core/platform/process-table.mjs) на тике в секунду. Только отчёт: числа сборку не
+// валят; валит замер, который не смог запустить вариант (код 1).
 //
 //   node tools/measure-overhead.mjs [--idle <секунд>] [--label <имя>] [--only <вариант>,…]
 //
@@ -12,13 +13,17 @@
 // и macOS) — с оболочкой и консолью (conhost на Windows). Память — рабочий набор (Windows) или
 // RSS (Linux, macOS) каждого процесса дерева, как у замера окна (tools/measure-window.mjs). После
 // замера «сессия» закрывается, и замер отмечает, ушёл ли каждый слушатель вместе с ней.
+// Таблица процессов — процесс node, который раз в секунду, как тик службы, снимает процессы
+// (refresh) и спрашивает опознание, фоновую работу и память своего номера; на Windows в её
+// дереве — постоянный помощник снимков (powershell.exe с C#), на Linux и macOS — /proc и ps
+// на каждый вопрос.
 // Итог — строки в журнал задания и таблица в $GITHUB_STEP_SUMMARY.
 
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
@@ -29,6 +34,7 @@ import { idleUsage, measureEnv } from "./measure-window.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const LISTENER = join(REPO, "console-core", "timer-listener.mjs");
+const PROCESS_TABLE = pathToFileURL(join(REPO, "console-core", "platform", "process-table.mjs")).href;
 const MB = 1024 * 1024;
 /** Сколько ждать, пока каждый слушатель займёт своё место. */
 const CLAIM_TIMEOUT_MS = 30_000;
@@ -39,14 +45,19 @@ const EXIT_TIMEOUT_MS = 10_000;
 
 /**
  * Варианты замера. kind: node — голый node, ждущий таймером (нижняя граница); listener —
- * слушатель напрямую; hook — команда хука через оболочку Claude Code. flags — флаги Node.
+ * слушатель напрямую; hook — команда хука через оболочку Claude Code; table — таблица
+ * процессов службы на тике в секунду. flags — флаги Node.
  */
 export const VARIANTS = Object.freeze([
   { name: "node idle", kind: "node", flags: [] },
   { name: "listener without flags", kind: "listener", flags: [] },
   { name: "listener as hook", kind: "listener", flags: LISTENER_NODE_FLAGS },
   { name: "hook command", kind: "hook", flags: LISTENER_NODE_FLAGS },
+  { name: "process table every 1 s", kind: "table", flags: [] },
 ]);
+
+/** Слушатель ли вариант: ждёт ли его замер на месте и уходит ли он вместе с «сессией». */
+const listens = (variant) => variant.kind === "listener" || variant.kind === "hook";
 
 /** Параметры командной строки → {idleS, label, only}. */
 export function parseArgs(argv) {
@@ -66,8 +77,12 @@ export function parseArgs(argv) {
 }
 
 /** Команда варианта → [программа, …аргументы] или null (нет оболочки хука на этой машине). */
-export function variantCommand(variant, { agent, home, node = process.execPath, listener = LISTENER, platform = process.platform, env = process.env, exists } = {}) {
+export function variantCommand(variant, { agent, home, node = process.execPath, listener = LISTENER, table = PROCESS_TABLE, platform = process.platform, env = process.env, exists } = {}) {
   if (variant.kind === "node") return [node, ...variant.flags, "-e", "setInterval(() => {}, 1000)"];
+  if (variant.kind === "table") {
+    return [node, ...variant.flags, "-e", `import(${JSON.stringify(table)}).then(({ createProcessTable }) => { const t = createProcessTable();`
+      + " setInterval(async () => { await t.refresh(); t.processIdentity(process.pid); t.hasBackgroundWork(process.pid); t.processMemoryMb([process.pid]); }, 1000); });"];
+  }
   const args = ["--agent", agent, "--home", home];
   if (variant.kind === "listener") return [node, ...variant.flags, listener, ...args];
   const command = [shellArg(node, platform), ...variant.flags, shellArg(listener, platform), "--agent", agent, "--home", shellArg(home, platform)].join(" ");
@@ -119,10 +134,10 @@ async function measure(options) {
       child.on("exit", (code, signal) => { run.exited = code ?? signal; });
       child.on("error", (error) => { run.exited = error.message; });
       child.stdin.on("error", () => { /* вариант вышел раньше, чем прочёл stdin, — это видно по exited */ });
-      if (variant.kind !== "node") child.stdin.end(JSON.stringify({ session_id: "measure", hook_event_name: "SessionStart" }));
+      if (listens(variant)) child.stdin.end(JSON.stringify({ session_id: "measure", hook_event_name: "SessionStart" }));
       runs.push(run);
     });
-    const listeners = runs.filter((r) => r.child && r.variant.kind !== "node");
+    const listeners = runs.filter((r) => r.child && listens(r.variant));
     const deadline = Date.now() + CLAIM_TIMEOUT_MS;
     const claimed = (r) => existsSync(join(panelHome, "timers", "listeners", `${r.agent}.json`));
     while (!listeners.every(claimed)) {
@@ -147,7 +162,7 @@ async function measure(options) {
     while (Date.now() < exitBy && listeners.some((r) => r.exited === null)) await sleep(200);
     return runs.map((r) => ({
       name: r.variant.name, idleS: options.idleS, skipped: r.skipped, usage: r.usage, largest: r.largest,
-      left: r.variant.kind === "node" ? null : r.exited !== null,
+      left: listens(r.variant) ? r.exited !== null : null,
     }));
   } finally {
     session.kill();
