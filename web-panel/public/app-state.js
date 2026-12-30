@@ -68,8 +68,8 @@ const sandboxLabels = () => ({
 const approvalLabels = () => ({ never: t("codex.approval.never"), "on-request": t("codex.approval.on_request"), untrusted: t("codex.approval.untrusted") });
 // Глубина рассуждений словами («Тщательно»), сырое значение («high») — в подсказке варианта.
 const effortLabels = () => ({
-  minimal: t("codex.effort_level.minimal"), low: t("codex.effort_level.low"), medium: t("codex.effort_level.medium"), high: t("codex.effort_level.high"),
-  xhigh: t("codex.effort_level.xhigh"), max: t("codex.effort_level.max"), ultra: t("codex.effort_level.ultra"),
+  minimal: t("agent.effort_level.minimal"), low: t("agent.effort_level.low"), medium: t("agent.effort_level.medium"), high: t("agent.effort_level.high"),
+  xhigh: t("agent.effort_level.xhigh"), max: t("agent.effort_level.max"), ultra: t("agent.effort_level.ultra"),
 });
 
 const { onboardingSteps, attentionItems, shortWhen, timerChips, scheduleByHour, scheduleSummary, RUN_NOTES } = globalThis.AgentDash;

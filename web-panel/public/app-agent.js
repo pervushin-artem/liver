@@ -138,7 +138,7 @@ function effortField(agent) {
   const free = caps.defaultEffort === null;
   const options = free ? ["", ...efforts] : efforts;
   const labels = { ...effortLabels(), ...(free ? { "": t("agent.effort_default") } : {}) };
-  return field(t("codex.effort"), optionSelect("effort", options, labels, agent.effort || caps.defaultEffort || ""), free ? t("agent.effort_hint") : undefined);
+  return field(t("agent.effort"), optionSelect("effort", options, labels, agent.effort || caps.defaultEffort || ""), free ? t("agent.effort_hint") : undefined);
 }
 
 /** Поля агента Codex: как он думает. */
@@ -417,8 +417,11 @@ function agentSettingsCard(agent) {
         ...(codex ? { approvalPolicy: f.get("approvalPolicy") } : {}),
       }));
       const effortChanged = f.has("effort") && f.get("effort") !== (agent.effort ?? "");
-      if (switchLive) await runAction("model", agent.key, model);
-      else toast(codex || effortChanged ? t("agent.saved_next_start") : t("agent.saved"));
+      if (switchLive) {
+        await runAction("model", agent.key, model);
+        // Модель сменилась на ходу, а ступень рассуждения — только со следующего запуска.
+        if (effortChanged) toast(t("agent.model_live_effort_next_start"));
+      } else toast(codex || effortChanged ? t("agent.saved_next_start") : t("agent.saved"));
       await refresh(); render();
     } catch (error) { toast(error.message, true); if (button) button.disabled = false; }
   } },

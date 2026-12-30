@@ -83,11 +83,15 @@ export function switchedRecord(agent, engine, { model, codex = {} } = {}) {
   if (issue) throw new TextError(issue.key, issue.params);
   // Поля, которые знают оба движка (chatRouting: адресат в группе, сторож петли), остаются:
   // их приведёт к виду нового движка normalizeConfig (у моста Codex режим всегда общий).
-  // Ступень рассуждения — по шкале движка: у другой шкалы то же слово значит другое, и новый
-  // движок начинает со своего умолчания.
+  // Поле на шкале движка (fieldScales: ступень рассуждения — по efforts) переносится, только если
+  // шкала у нового движка та же: у другой то же слово значит другое, и движок начинает со своего
+  // умолчания.
   const before = engineOfAgent(agent);
-  const sameScale = before.efforts.join() === caps.efforts.join();
-  const drop = before.registryFields.filter((key) => !caps.registryFields.includes(key) || (key === "effort" && !sameScale));
+  const sameScale = (key) => {
+    const scale = before.fieldScales[key];
+    return !scale || (caps.fieldScales[key] === scale && before[scale].join() === caps[scale].join());
+  };
+  const drop = before.registryFields.filter((key) => !caps.registryFields.includes(key) || !sameScale(key));
   const kept = Object.fromEntries(Object.entries(agent).filter(([key]) => !drop.includes(key)));
   // Поля нового движка, заданные при смене (у Codex — ступень, песочница и т. д.).
   const extra = caps.harness === "codex" ? Object.fromEntries(caps.registryFields.filter((k) => codex[k] !== undefined).map((k) => [k, codex[k]])) : {};

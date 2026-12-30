@@ -990,6 +990,21 @@ test("/restart: меню у владельца, отказ группе и др�
   } finally { await t.close(); }
 });
 
+test("ступень рассуждения: claude отверг --effort — сессии чатов дальше без флага, чат не блокируется", async () => {
+  const t = await setup({ spec: { effort: "max", sessionEnv: { AGENT_CONSOLE_ENGINE: "claude" } }, env: { FAKE_CLAUDE_EFFORTS: "low,medium,high" } });
+  try {
+    t.api.push(dm(OWNER, DO({ call: "reply", args: { text: "раз" } })));
+    // Первое сообщение могло уйти в сессию, которая не поднялась, — второе точно дойдёт.
+    await new Promise((r) => setTimeout(r, 3000));
+    t.api.push(dm(OWNER, DO({ call: "reply", args: { text: "два" } })));
+    await waitFor(() => sentTo(t.api, OWNER).some((b) => b.text === "раз" || b.text === "два"), 20_000, "ответ без ступени");
+    const starts = t.turns().filter((e) => e.ev === "start");
+    assert.ok(starts.length >= 1 && starts.every((s) => !s.args.includes("--effort")), "поднялась сессия без --effort");
+    const status = JSON.parse(readFileSync(t.router.statusFile, "utf8"));
+    assert.ok(!status.chats.find((c) => c.key === `dm-${OWNER}`)?.blocked, "чат не заблокирован");
+  } finally { await t.close(); }
+});
+
 test("ступень рассуждения: сессии чатов — с --effort из спецификации; /effort владельца меняет реестр, до сессии не доходит и предлагает перезапуск", async () => {
   const t = await setup({ spec: { effort: "max", sessionEnv: { AGENT_CONSOLE_ENGINE: "claude" } } });
   try {

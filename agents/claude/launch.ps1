@@ -346,9 +346,21 @@ $env:AGENT_CONSOLE_SEEN_GROUPS_MODULE = Join-Path $repoRoot 'console-core\seen-g
 $env:AGENT_CONSOLE_BUSY_NOTICE_MODULE = Join-Path $repoRoot 'console-core\busy-notice.mjs'
 # Команды владельца в меню бота (/restart, /model, /effort): исполняет панель (console-core\telegram-commands.mjs).
 $env:AGENT_CONSOLE_COMMANDS_MODULE = Join-Path $repoRoot 'console-core\telegram-commands.mjs'
+# И прежняя переменная: плагин, где осталась вставка restart v1, грузит по ней /restart.
+$env:AGENT_CONSOLE_RESTART_MODULE = Join-Path $repoRoot 'console-core\telegram-restart.mjs'
 # Вопрос о разрешении плагин пишет на языке панели (вставка permission).
 $env:AGENT_CONSOLE_LANG = Get-PanelLanguage
+$logFrom = $(if (Test-Path -LiteralPath $log) { (Get-Item -LiteralPath $log).Length } else { 0 })
+$claudeStarted = Get-Date
 claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model @effortArgs --channels plugin:telegram@claude-plugins-official 2>> $log
 $exitCode = $LASTEXITCODE
 "[$(Get-Date -Format s)] claude exited with code $exitCode" | Out-File -Encoding utf8 -Append $log
+# Новая версия Claude Code отвергла ступень рассуждения: без флага, чтобы бот не молчал
+# (Test-ClaudeEffortRejected в panel\agent-config.ps1; то же — у лаунчера Linux и macOS).
+if (Test-ClaudeEffortRejected $effortArgs $exitCode $claudeStarted $log $logFrom) {
+    "[$(Get-Date -Format s)] claude отверг --effort $($agent.Effort): запускаю без ступени рассуждения" | Out-File -Encoding utf8 -Append $log
+    claude $promptArgument @sessionArgs @settingsArgs @appendArgs @browserArgs @computerArgs --model $model --channels plugin:telegram@claude-plugins-official 2>> $log
+    $exitCode = $LASTEXITCODE
+    "[$(Get-Date -Format s)] claude exited with code $exitCode" | Out-File -Encoding utf8 -Append $log
+}
 Exit-AgentInstanceLock $instanceLock

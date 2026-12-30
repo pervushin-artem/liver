@@ -15,6 +15,17 @@ import { callbackData, newToken } from "./telegram-command-base.mjs";
 import { messageOf } from "./i18n.mjs";
 import { serviceText } from "./service-text.mjs";
 
+/**
+ * Для вставки плагина restart v1 (console-core/plugin-patch-panel-modules.mjs): она грузит этот
+ * модуль по AGENT_CONSOLE_RESTART_MODULE и зовёт createPanelRestart. Отдаёт команды владельца v2,
+ * но в меню — только /restart: другие команды v1 плагину не передаёт. Модуль команд грузится
+ * здесь, при вызове (он сам импортирует этот).
+ */
+export async function createPanelRestart(options) {
+  const commands = (await import("./telegram-commands.mjs")).createPanelCommands(options);
+  return commands && { ...commands, menu: (names = []) => commands.menu(names, { only: ["restart"] }) };
+}
+
 /** Запрос в каталоге состояния бота: переживает перезапуск процесса, который спрашивал. */
 export const RESTART_FILE = "panel-restart.json";
 /** Сколько ждать ответа супервизора после «Перезапустить»; дольше — «служба не ответила». */
@@ -58,15 +69,20 @@ export function createRestartCommand({
     }
   }
 
+  /**
+   * Отданный перезапуск, чей срок ответа давно вышел, а итог так никто и не сообщил (процесс
+   * сняли раньше): сообщать о нём под старым сообщением поздно — запрос убирается молча.
+   */
+  const stale = (record) => record?.state === "queued" && !(now() - Number(record.queuedAt) < resultMs);
   /** Перезапуск уже идёт — второй не начинать. */
-  const busy = (previous) => previous?.state === "queued" && now() - Number(previous.queuedAt) < resultMs;
+  const busy = (previous) => previous?.state === "queued" && !stale(previous);
 
   // У нового запроса свой ключ: кнопки прежнего больше не действуют.
   async function closePrevious(previous) {
     if (!previous) return;
     const old = store.take(previous.token);
     if (old?.state === "asked") await edit(old, old.expired ?? say(t("restart.telegram.expired"))).catch(quiet("прежние кнопки не сняты"));
-    else if (old) await report(old, false);
+    else if (old) log(`прежний перезапуск (команда ${old.commandId || "-"}) остался без итога — запрос убран`);
   }
 
   function remember(record) {
@@ -125,26 +141,27 @@ export function createRestartCommand({
       return;
     }
     if (choice !== "yes") { await answer(t("telegram.command.stale")); return; }
+    // Запрос забирается до первого ожидания: второе нажатие (или второе обновление, если их
+    // разбирают не по одному) уже ничего не найдёт, и команда уйдёт ровно одна.
+    const taken = store.take(record.token);
+    if (!taken) { await answer(t("telegram.command.stale")); return; }
+    await answer();
     if (!running()) {
-      const taken = store.take(record.token);
-      await answer();
-      if (taken) await edit(taken, withPrefix(taken, t("restart.telegram.failed", { reason: t("restart.telegram.service_down") }))).catch(quiet("отказ не показан"));
+      await edit(taken, withPrefix(taken, t("restart.telegram.failed", { reason: t("restart.telegram.service_down") }))).catch(quiet("отказ не показан"));
       return;
     }
-    // Ответ на нажатие и «перезапускаю» — до команды: после неё процесс могут снять в любой миг.
-    await answer();
-    await edit(record, withPrefix(record, t("restart.telegram.queued"))).catch(quiet("«перезапускаю» не показано"));
+    // «Перезапускаю» — до команды: после неё процесс могут снять в любой миг.
+    await edit(taken, withPrefix(taken, t("restart.telegram.queued"))).catch(quiet("«перезапускаю» не показано"));
     let commandId = "";
     try { commandId = enqueueCommand(env, { action: "restart", target }); } catch (error) {
       log(`команда не отдана: ${error?.message ?? error}`);
-      const taken = store.take(record.token);
       // Человеку — простыми словами; код и путь ошибки — в журнал.
       const reason = error?.key ? messageOf(error, t) : t("restart.telegram.not_queued");
-      if (taken) await edit(taken, withPrefix(taken, t("restart.telegram.failed", { reason }))).catch(quiet("отказ не показан"));
+      await edit(taken, withPrefix(taken, t("restart.telegram.failed", { reason }))).catch(quiet("отказ не показан"));
       return;
     }
     // Сразу за командой — отметка «отдано»: итог прочитает новый процесс, если этот снимут.
-    const queued = { ...record, state: "queued", queuedAt: now(), commandId };
+    const queued = { ...taken, state: "queued", queuedAt: now(), commandId };
     try { store.write(queued); } catch (error) { quiet("отметка не записана — итог не придёт")(error); }
     log(`владелец подтвердил перезапуск, команда ${commandId} отдана супервизору`);
     void watch(queued, { reportOk: false }).catch(quiet("ответ супервизора"));
@@ -154,6 +171,11 @@ export function createRestartCommand({
   async function resume() {
     const record = store.read();
     if (!record || await store.resumeAsked(record)) return;
+    if (stale(record)) {
+      store.take(record.token);
+      log(`перезапуск (команда ${record.commandId || "-"}) остался без итога, срок давно вышел — запрос убран`);
+      return;
+    }
     if (record.state === "queued" && typeof record.commandId === "string" && record.commandId) {
       // Прежний процесс могли снять до правки сообщения: кнопки убрать и здесь (повтор безвреден).
       await edit(record, withPrefix(record, t("restart.telegram.queued"))).catch(quiet("кнопки не сняты (может быть, уже)"));

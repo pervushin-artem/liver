@@ -398,6 +398,45 @@ test("общий режим: компьютер — только агенту, �
   assert.equal(mcp.mcpServers.computer.env.COMPUTER_STATE_DIR, at("claude", "a-bot"));
 }));
 
+test("общий режим: claude отверг --effort сразу после запуска — второй запуск без флага, с записью в журнал; поздний выход — без повтора", () => withWorld(async ({ at, env }) => {
+  const config = JSON.parse(readFileSync(at("home", "config.json"), "utf8"));
+  config.agents[0].effort = "max";
+  writeFileSync(at("home", "config.json"), JSON.stringify(config));
+  const run = async ({ early }) => {
+    const starts = [];
+    const logs = [];
+    let time = 0;
+    const consoles = fakeConsoles([]);
+    const start = consoles.start;
+    consoles.start = (name, options) => {
+      start(name, options);
+      const spec = JSON.parse(readFileSync(options.command[2], "utf8"));
+      starts.push(spec.argv);
+      if (starts.length === 1) {
+        // Как claude-shim.mjs: stderr claude — в launch.log, код выхода — в exitFile.
+        writeFileSync(spec.log, "error: option '--effort <level>' argument 'max' is invalid.\n", { flag: "a" });
+        writeFileSync(spec.exitFile, JSON.stringify({ code: 1 }));
+      }
+    };
+    // Консоль закрывается на первой проверке: сразу или через две минуты работы.
+    consoles.alive = () => { if (!early) time += 120_000; consoles.sessions.clear(); return false; };
+    await launchClaudeShared("a-bot", {
+      env, platform: "linux", consoles, projectsRoot: at("projects"), patchPlugin: () => [], trust: () => ({ state: "already" }),
+      wait: () => new Promise(() => {}), now: () => time, pollMs: 1, sleep: async () => {},
+      acquire: async () => ({ release: async () => {} }), enforce: async () => ok, log: (text) => logs.push(text),
+    });
+    return { starts, logs };
+  };
+  const early = await run({ early: true });
+  assert.equal(early.starts.length, 2, "второй запуск");
+  assert.deepEqual(early.starts[0].slice(early.starts[0].indexOf("--effort"), early.starts[0].indexOf("--effort") + 2), ["--effort", "max"]);
+  assert.ok(!early.starts[1].includes("--effort") && !early.starts[1].includes("max"), "без флага и его значения");
+  assert.deepEqual(early.starts[1], early.starts[0].filter((a, i, all) => a !== "--effort" && all[i - 1] !== "--effort"), "остальное — как было");
+  assert.ok(early.logs.some((l) => /отверг --effort max/.test(l)), "в журнале");
+  const late = await run({ early: false });
+  assert.equal(late.starts.length, 1, "вышел не сразу — это не отказ во флаге");
+}));
+
 test("общий режим: будильник по кнопке — сразу, попыток не тратит, авто после него ждёт паузу", () => withWorld(async ({ at, env }) => {
   const steps = [];
   const consoles = fakeConsoles(steps);

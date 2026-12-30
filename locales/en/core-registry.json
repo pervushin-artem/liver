@@ -11,7 +11,7 @@
   "registry.routing.per_chat_unsupported": "a {engine} agent has no \"session per chat\" yet: shared mode only",
   "registry.model.bad_codex": "invalid Codex model name {model}",
   "registry.model.unknown": "unknown model {model}",
-  "registry.codex.unknown_effort": "unknown reasoning effort {value}",
+  "registry.agent.unknown_effort": "unknown reasoning effort {value}",
   "registry.codex.unknown_sandbox": "unknown sandbox {value}",
   "registry.codex.unknown_approval": "unknown approval policy {value}",
   "registry.problem.project_named": "project \"{name}\": {problem}",

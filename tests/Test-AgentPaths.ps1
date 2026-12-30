@@ -93,11 +93,16 @@ try {
     Write-Host 'Супервизор: сломан только этот агент:' -ForegroundColor Cyan
     $errors = $null
     $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($name in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'New-BrokenAgentRow', 'Get-ActiveRows', 'Invoke-PanelAction', 'New-PanelActionResult', 'Start-AgentFromRow')) {
+    foreach ($name in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'New-BrokenAgentRow', 'Get-ActiveRows', 'Invoke-PanelAction', 'New-PanelActionResult', 'Start-AgentFromRow', 'Format-AgentModelCell')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
         if (-not $fn) { throw "в коде супервизора нет функции $name — тест устарел вместе с панелью" }
         . ([scriptblock]::Create($fn.Extent.Text))
     }
+    # Ступень рассуждения в ячейке «Модель» — у любого движка со шкалой (engines.json), а не только у Codex.
+    Assert-True 'ступень Claude — в ячейке модели' ((Format-AgentModelCell 'claude' 'Opus 5.6' 'max') -eq 'Opus 5.6 · max')
+    Assert-True 'ступень Codex — так же' ((Format-AgentModelCell 'codex' 'GPT' 'high') -eq 'GPT · high')
+    Assert-True 'движок без шкалы — без ступени' ((Format-AgentModelCell 'local' 'qwen' 'high') -eq 'qwen')
+    Assert-True 'ступень не из шкалы движка — без неё' ((Format-AgentModelCell 'claude' 'Opus 5.6' 'ultra') -eq 'Opus 5.6')
     $codexRoot = Join-Path $root 'no-legacy-codex'
     $codexLauncher = Join-Path $repoRoot 'agents\codex\launch.ps1'
     $claudeBots = @(Get-ClaudeBotsFromConfig $registry)

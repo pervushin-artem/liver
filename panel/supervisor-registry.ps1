@@ -26,6 +26,8 @@ function Get-ClaudeBotsFromConfig($Config) {
             Purpose      = $agent.Purpose
             Role         = $(if ($agent.Role) { $agent.Role } else { $agent.Purpose })
             DefaultModel = $agent.DefaultModel
+            Engine       = [string](Get-EngineInfo $agent.Engine).id
+            Effort       = $agent.Effort
             Project      = $agent.Project
             Enabled      = [bool]$agent.Enabled
         }

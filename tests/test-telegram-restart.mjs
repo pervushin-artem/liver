@@ -17,9 +17,9 @@ import { translator } from "../console-core/i18n.mjs";
 import { isServiceText, serviceText } from "../console-core/service-text.mjs";
 import { RESTART_FILE } from "../console-core/telegram-restart.mjs";
 import { PANEL_COMMANDS, createPanelCommands, isPanelCommand } from "../console-core/telegram-commands.mjs";
-import { commandOwnerOf, commandTargetOf, commandVerdict } from "../console-core/telegram-command-base.mjs";
+import { commandOwnerOf, commandTargetOf, commandVerdict, createButtonStore, newToken } from "../console-core/telegram-command-base.mjs";
 import { RESTART_MARK, applyRestartPatch, hasNewerMark, patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
-import { BUN, PLUGIN_SERVER, pluginSkip } from "./helpers/plugin.mjs";
+import { BUN, PLUGIN_SERVER, bunSkip, pluginSkip } from "./helpers/plugin.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
@@ -205,6 +205,30 @@ test("подделки: чужой, группа, чужое сообщение,
   assert.ok(!existsSync(join(s.stateDir, RESTART_FILE)), "запрос закрыт");
 });
 
+test("запрос забирается только своим ключом; чужой возвращается на место, но новый, записанный посреди, не затирается", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-store-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "panel-x.json");
+  const record = (token) => ({ version: 1, token, chatId: OWNER, messageId: 7, state: "asked", askedAt: 1, expiresAt: 2 });
+  const [a, b, c] = [newToken(), newToken(), newToken()];
+  const store = createButtonStore({ file, log: () => {}, now: Date.now, onExpire: () => {} });
+  store.write(record(a));
+  assert.equal(store.take(b), null, "чужой ключ — ничего");
+  assert.equal(store.read().token, a, "запрос на месте");
+  assert.equal(store.take(a).token, a);
+  assert.equal(store.read(), null, "забран");
+  // Посреди take другой процесс записал новый запрос: старый на его место не возвращается.
+  const racing = createButtonStore({ file, log: () => {}, now: Date.now, onExpire: () => {}, readTaken: (path) => {
+    const old = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(file, JSON.stringify(record(c)));
+    return old;
+  } });
+  racing.write(record(a));
+  assert.equal(racing.take(b), null);
+  assert.equal(racing.read().token, c, "новый запрос цел");
+  assert.deepEqual(readdirSync(dir).sort(), ["panel-x.json"], "забранных копий не осталось");
+});
+
 test("отмена — без команды; срок вышел сам — сообщение говорит об этом", async (t) => {
   const s = sandbox(t);
   const api = fakeApi();
@@ -275,6 +299,31 @@ test("служба молчит — «не ответила»; перезапу�
   assert.equal(s.commands().length, 1);
 });
 
+test("давний отданный перезапуск без итога убирается молча: не «перезапуск не удался» под старым сообщением", async (t) => {
+  const s = sandbox(t);
+  const api = fakeApi();
+  const old = (token) => writeFileSync(join(s.stateDir, RESTART_FILE), JSON.stringify({
+    version: 1, token, chatId: OWNER, messageId: 42, state: "queued", askedAt: 1, expiresAt: 2, queuedAt: Date.now() - 60 * 60_000, commandId: "c-old",
+  }));
+  old(newToken());
+  await make(s, api).resume();
+  assert.deepEqual(api.calls, [], "новый процесс — без сообщений");
+  assert.ok(!existsSync(join(s.stateDir, RESTART_FILE)), "запрос убран");
+  old(newToken());
+  const { asked } = await ask(make(s, api), api);
+  assert.equal(asked.text, say("restart.telegram.ask", { minutes: 2 }), "новый /restart спрашивает как обычно");
+  assert.ok(!api.calls.some((c) => c.payload.reply_parameters?.message_id === 42 || c.payload.message_id === 42), "под старым сообщением — ничего");
+});
+
+test("двойное нажатие «Перезапустить» разом (обновления не по одному) — одна команда", async (t) => {
+  const s = sandbox(t);
+  const api = fakeApi();
+  const restart = make(s, api);
+  const { yes, messageId } = await ask(restart, api);
+  await Promise.all([restart.callback(press(yes, { messageId })), restart.callback(press(yes, { messageId }))]);
+  assert.equal(s.commands().length, 1);
+});
+
 test("меню: только в личке владельца, свои команды приёмника и команды панели; ступень — у движка со шкалой; владельца нет — меню не трогаем", async (t) => {
   const s = sandbox(t);
   const api = fakeApi();
@@ -313,7 +362,9 @@ test("подключено у каждого приёмника: роутер, �
   for (const [who, source] of [["роутер", routerSource], ["мост", bridgeSource]]) assert.doesNotMatch(source, /["']restart["'],\s*["']model["']|isRestartCommand|createPanelRestart/, `${who}: своего списка команд нет`);
   assert.match(read("agents/claude/launch.ps1"), /\$env:AGENT_CONSOLE_COMMANDS_MODULE = Join-Path \$repoRoot 'console-core\\telegram-commands\.mjs'/);
   assert.match(read("console-core/launch-claude-shared.mjs"), /out\.AGENT_CONSOLE_COMMANDS_MODULE = join\(REPO, "console-core", "telegram-commands\.mjs"\)/);
-  for (const file of ["agents/claude/launch.ps1", "console-core/launch-claude-shared.mjs"]) assert.doesNotMatch(read(file), /AGENT_CONSOLE_RESTART_MODULE/, `${file}: прежняя переменная v1 не задаётся`);
+  // И прежняя переменная — для плагина, где осталась вставка v1 (createPanelRestart в telegram-restart.mjs).
+  assert.match(read("agents/claude/launch.ps1"), /\$env:AGENT_CONSOLE_RESTART_MODULE = Join-Path \$repoRoot 'console-core\\telegram-restart\.mjs'/);
+  assert.match(read("console-core/launch-claude-shared.mjs"), /out\.AGENT_CONSOLE_RESTART_MODULE = join\(REPO, "console-core", "telegram-restart\.mjs"\)/);
   // Плагин Claude грузит модуль команд при запуске; настройки агента (реестр, каталоги моделей) — только при первой /model или /effort.
   assert.doesNotMatch(read("console-core/telegram-commands.mjs"), /^import[^\n]*(telegram-agent-setting|provision|config|engine-models)\.mjs/m);
 });
@@ -358,10 +409,52 @@ test("вставка restart v1 (только /restart) заменяется v2 
     const upgraded = applyRestartPatch(v1.replaceAll("\n", eol));
     assert.equal(upgraded.state, "upgraded");
     assert.equal(upgraded.text, applyRestartPatch(SYNTHETIC.replaceAll("\n", eol)).text, "как свежая v2 на том же файле");
-    assert.doesNotMatch(upgraded.text, /restart v1|agentConsoleRestart|AGENT_CONSOLE_RESTART_MODULE/, "от v1 ничего не осталось");
+    assert.doesNotMatch(upgraded.text, /restart v1|agentConsoleRestart|createPanelRestart/, "от v1 ничего не осталось");
     assert.ok(hasNewerMark(upgraded.text, "agent-console: restart v1"), "панель прежней версии увидит вставку новее и файл не тронет");
   }
   assert.equal(applyRestartPatch(v1.replace("bot.callbackQuery(/^lvr-restart:/", "bot.callbackQuery(/^lvr-other:/")).state, "no-anchor", "v1 изменена руками — файл не трогаем");
+});
+
+// server.ts один на всех агентов Claude, окружение — у каждого claude своё. Вставка исполняется под
+// bun с заглушками grammy: какие команды плагин отдал панели при каком окружении.
+test("вставки под bun в обе стороны: v2 у claude прежнего лаунчера (только AGENT_CONSOLE_RESTART_MODULE) и v1 у нового", { skip: bunSkip(), timeout: 120_000 }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "restart-env-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stubs = [
+    "class Bot { api = { raw: {} }; command(n: any) { ((globalThis as any).registered ??= []).push(n) } callbackQuery(re: any) { ((globalThis as any).registered ??= []).push(String(re)) } on() {} }",
+    "const TOKEN = ''",
+    `const STATE_DIR = ${JSON.stringify(dir)}`,
+    "function loadAccess() { return { groups: {} } }",
+  ].join("\n");
+  const run = (text, env) => {
+    const file = join(dir, `probe-${Math.random().toString(36).slice(2)}.ts`);
+    writeFileSync(file, `${stubs}\n${text}\nconsole.log(JSON.stringify((globalThis as any).registered))\n`);
+    const out = execFileSync(BUN, ["run", file], {
+      windowsHide: true, encoding: "utf8",
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir, TMPDIR: dir, HOME: dir, USERPROFILE: dir, AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "ch"),
+        AGENT_CONSOLE_ENGINE: "claude", AGENT_CONSOLE_AGENT_ID: "cook", AGENT_CONSOLE_LANG: "en", ...env },
+    });
+    return JSON.parse(out.trim().split("\n").at(-1));
+  };
+  const v2 = applyRestartPatch(SYNTHETIC).text;
+  const v1 = readFileSync(join(root, "tests", "fixtures", "plugin-restart-v1.ts.txt"), "utf8");
+  const restartModule = join(root, "console-core", "telegram-restart.mjs");
+  const commands = [["restart", "model", "effort"], "/^lvr-/", "start"];
+  assert.deepEqual(run(v2, { AGENT_CONSOLE_COMMANDS_MODULE: MODULE }), commands, "новый лаунчер");
+  assert.deepEqual(run(v2, { AGENT_CONSOLE_RESTART_MODULE: restartModule }), commands, "claude прежнего лаунчера: модуль команд — рядом с модулем v1");
+  assert.deepEqual(run(v2, {}), ["start"], "без переменных — плагин как прежде");
+  assert.deepEqual(run(v1, { AGENT_CONSOLE_COMMANDS_MODULE: MODULE, AGENT_CONSOLE_RESTART_MODULE: restartModule }), ["restart", "/^lvr-restart:/", "start"], "v1 осталась — /restart работает");
+});
+
+test("v1 по прежнему имени получает команды v2, а в меню — только /restart", async (t) => {
+  const s = sandbox(t);
+  const api = fakeApi();
+  const { createPanelRestart } = await import("../console-core/telegram-restart.mjs");
+  const legacy = await createPanelRestart({ stateDir: s.stateDir, call: api.call, env: s.env, agent: { engine: "claude", id: "cook" } });
+  assert.equal(await legacy.menu(["start", "help", "status"]), true);
+  assert.deepEqual(api.of("setMyCommands")[0].commands.map((c) => c.command), ["start", "help", "status", "restart"]);
+  await legacy.command(dm(OWNER), { known: true });
+  assert.equal(api.of("sendMessage").at(-1).text, say("restart.telegram.ask", { minutes: 2 }));
 });
 
 test("настоящий плагин: цепочка правок ставит restart v2, файл разбирается bun, модули команд грузятся под bun", { skip: pluginSkip({ bun: true }), timeout: 120_000 }, (t) => {

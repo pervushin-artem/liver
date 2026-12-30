@@ -45,3 +45,24 @@ export function claudeModelLabel(id) {
 export function claudeEffortArgs(engine, effort) {
   return knownEngine(engine)?.efforts.includes(effort) ? ["--effort", effort] : [];
 }
+
+/**
+ * Сколько после запуска выход claude ещё считается отказом в аргументах. Та же граница — у
+ * лаунчера Windows (agents/claude/launch.ps1, $effortRejectSeconds).
+ */
+export const EFFORT_REJECT_MS = 60_000;
+
+/**
+ * Claude Code отверг ступень (--effort): вышел с ошибкой сразу после запуска, и в его stderr —
+ * этот флаг. Новая версия CLI могла сменить шкалу; лаунчер тогда запускает claude без флага,
+ * чтобы владелец не остался без агента в Telegram.
+ */
+export function effortRejected({ argv, code, elapsedMs, stderr }) {
+  return argv.includes("--effort") && Number.isInteger(code) && code !== 0 && elapsedMs < EFFORT_REJECT_MS && /--effort\b/.test(String(stderr ?? ""));
+}
+
+/** Те же аргументы без --effort и его значения. */
+export function withoutEffort(argv) {
+  const at = argv.indexOf("--effort");
+  return at < 0 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)];
+}
