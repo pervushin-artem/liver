@@ -83,8 +83,15 @@ function startVia({ program, args, env, spawnImpl, timeoutMs = 20_000 }) {
     const timer = setTimeout(() => { try { child.kill(); } catch { /* уже вышел */ } reject(new Error(`timeout ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
     child.stdout?.on("data", (c) => { out += c; });
     child.once("error", (error) => { clearTimeout(timer); reject(error); });
-    child.once("exit", (code) => {
+    // exit приходит и раньше, чем прочитан вывод: pid помощника тогда терялся, и запоздавшего
+    // помощника второго способа было не завершить (CI Linux, 30.12.2026). Вывод дочитывается до
+    // конца потока, но не дольше 2 с: помощник, унаследовавший поток, не держит ответ.
+    let ended = false;
+    const end = new Promise((done) => { if (!child.stdout) return done(); child.stdout.once("end", done); child.stdout.once("close", done); });
+    end.then(() => { ended = true; });
+    child.once("exit", async (code) => {
       clearTimeout(timer);
+      if (!ended) await Promise.race([end, new Promise((done) => setTimeout(done, 2000))]);
       if (code !== 0) return reject(new Error(`exit ${code}`));
       const pid = Number.parseInt(out.trim(), 10);
       resolve(Number.isInteger(pid) ? pid : null);
