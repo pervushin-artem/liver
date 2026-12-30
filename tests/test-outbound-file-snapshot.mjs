@@ -1,16 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import {
-  appendFile,
-  mkdtemp,
-  mkdir,
-  open,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, open, rename, symlink, writeFile,  } from "node:fs/promises";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -191,7 +183,7 @@ try {
     );
   }
 } finally {
-  await rm(root, { recursive: true, force: true });
+  removeTestDir(root);
 }
 
 console.log("");

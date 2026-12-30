@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { deliverPendingFiles, executeTelegramFileReply } from "../codex-bridge/telegram-file-reply.mjs";
@@ -261,7 +262,7 @@ try {
   check("сбой отметки не меняет исход: отправка неизвестна", silentResult.uncertain === 1);
   check("сбой отметки виден в журнале", warnings.some((line) => /отметка отправки не записана: receipt disk full/.test(line)));
 } finally {
-  await rm(root, { recursive: true, force: true });
+  removeTestDir(root);
 }
 
 console.log("");

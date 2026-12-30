@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,7 +140,7 @@ try {
   await first?.release();
   await replacement?.release();
   await junctionLease?.release();
-  await rm(root, { recursive: true, force: true });
+  removeTestDir(root);
 }
 
 console.log("");
