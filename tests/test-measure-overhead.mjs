@@ -1,0 +1,64 @@
+// Замер постоянных процессов панели (tools/measure-overhead.mjs): параметры, команды вариантов
+// на каждой системе, самый большой процесс дерева, строки итога; короткий настоящий замер этой
+// машины — слушатель занял место, измерен и ушёл вместе с «сессией». Сам замер — шаг checks.yml.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";
+import { SUMMARY_HEADER, VARIANTS, largest, parseArgs, summaryLine, summaryRow, variantCommand } from "../tools/measure-overhead.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+test("параметры: по умолчанию минута ожидания; --only — только известные варианты", () => {
+  assert.equal(parseArgs([]).idleS, 60);
+  assert.equal(parseArgs([]).only, null);
+  const o = parseArgs(["--idle", "5", "--label", "Linux", "--only", "node idle, listener as hook"]);
+  assert.deepEqual([o.idleS, o.label, o.only], [5, "Linux", ["node idle", "listener as hook"]]);
+  assert.throws(() => parseArgs(["--only", "нет такого"]), /unknown variant/);
+  assert.throws(() => parseArgs(["--idle", "0"]), /seconds/);
+  assert.throws(() => parseArgs(["--idle"]), /no value/);
+  assert.throws(() => parseArgs(["--x", "1"]), /unknown option/);
+});
+
+test("варианты: голый node, слушатель без флагов и с флагами хука, команда хука через оболочку", () => {
+  const byName = Object.fromEntries(VARIANTS.map((v) => [v.name, v]));
+  assert.deepEqual(byName["listener as hook"].flags, LISTENER_NODE_FLAGS, "флаги — те же, что в хуке");
+  assert.deepEqual(byName["listener without flags"].flags, []);
+  assert.deepEqual(byName["hook command"].flags, LISTENER_NODE_FLAGS);
+  assert.equal(new Set(VARIANTS.map((v) => v.name)).size, VARIANTS.length, "имена различны");
+  assert.deepEqual(VARIANTS.filter((v) => v.name.includes(",")), [], "без запятых: --only делит по ним");
+});
+
+test("команда варианта на каждой системе — как у сессии Claude", () => {
+  const at = { agent: "probe-1", home: "/h", node: "/n/node", listener: "/c/timer-listener.mjs" };
+  const hook = VARIANTS.find((v) => v.name === "hook command");
+  assert.deepEqual(variantCommand({ kind: "node", flags: ["--lite-mode"] }, at), ["/n/node", "--lite-mode", "-e", "setInterval(() => {}, 1000)"]);
+  assert.deepEqual(variantCommand({ kind: "listener", flags: ["--lite-mode"] }, at), ["/n/node", "--lite-mode", "/c/timer-listener.mjs", "--agent", "probe-1", "--home", "/h"]);
+  for (const platform of ["linux", "darwin"]) {
+    assert.deepEqual(variantCommand(hook, { ...at, platform }), ["/bin/sh", "-c", ["'/n/node'", ...LISTENER_NODE_FLAGS, "'/c/timer-listener.mjs'", "--agent", "probe-1", "--home", "'/h'"].join(" ")]);
+  }
+  const win = { ...at, node: "C:\\n\\node.exe", home: "C:\\h", listener: "C:\\c\\timer-listener.mjs", platform: "win32", env: { ProgramFiles: "C:\\P" }, exists: () => true };
+  assert.deepEqual(variantCommand(hook, win), ["C:\\P\\Git\\bin\\bash.exe", "-c", ['"C:/n/node.exe"', ...LISTENER_NODE_FLAGS, '"C:/c/timer-listener.mjs"', "--agent", "probe-1", "--home", '"C:/h"'].join(" ")]);
+  assert.equal(variantCommand(hook, { ...win, exists: () => false }), null, "нет Git Bash — вариант пропускается");
+});
+
+test("самый большой процесс дерева и строки итога", () => {
+  const rows = [{ pid: 1, ppid: 0, bytes: 5 }, { pid: 2, ppid: 1, bytes: 30 }, { pid: 3, ppid: 2, bytes: null }, { pid: 9, ppid: 0, bytes: 99 }];
+  assert.equal(largest(rows, 1), 30, "чужой процесс не в счёт");
+  const r = { name: "listener as hook", idleS: 60, usage: { processes: 2, bytes: 40 * 1024 * 1024, cpuMs: 30 }, largest: 32 * 1024 * 1024, left: true };
+  assert.equal(summaryLine("Linux", r), "overhead Linux: listener as hook: memory 40.0 MB in 2 processes (largest 32.0 MB), idle CPU 0.03 s over 60 s, left with session: yes");
+  assert.equal(summaryRow("Linux", r), "| Linux | listener as hook | 40.0 MB (2) | 32.0 MB | 0.03 s / 60 s | yes |");
+  assert.equal(summaryRow("Linux", { ...r, left: false }).endsWith("| NO |"), true, "не ушёл с сессией — видно");
+  assert.equal(summaryRow("Windows", { name: "hook command", skipped: "no hook shell" }), "| Windows | hook command | skipped: no hook shell | — | — | — |");
+  assert.equal(SUMMARY_HEADER.split("\n")[0].split("|").length, summaryRow("Linux", r).split("|").length, "столбцов столько же, сколько в заголовке");
+});
+
+test("настоящий замер: слушатель с флагами хука занял место, измерен и ушёл вместе с сессией", () => {
+  const out = execFileSync(process.execPath, [join(root, "tools", "measure-overhead.mjs"), "--idle", "2", "--label", "test", "--only", "listener as hook"], {
+    encoding: "utf8", windowsHide: true, timeout: 120_000, env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
+  });
+  assert.match(out, /^overhead test: listener as hook: memory \d+\.\d MB in [1-9]\d* processes .* left with session: yes$/m);
+});

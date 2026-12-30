@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
-import { claudeShellTools, listDirCommand, makeDirCommand, readFileCommand, shellArg } from "../console-core/platform/shell.mjs";
+import { claudeShellTools, hookShellCommand, listDirCommand, makeDirCommand, readFileCommand, shellArg } from "../console-core/platform/shell.mjs";
 import { listCommand, readCommand } from "../codex-bridge/sandbox-profile.mjs";
 import { shellArg as sessionShellArg } from "../console-core/agent-session.mjs";
 
@@ -18,6 +18,14 @@ test("инструменты-оболочки Claude: PowerShell — тольк�
   assert.deepEqual(claudeShellTools("win32"), ["Bash", "PowerShell"]);
   assert.deepEqual(claudeShellTools("linux"), ["Bash"]);
   assert.deepEqual(claudeShellTools("darwin"), ["Bash"]);
+});
+
+test("команда хука — как её исполняет Claude Code: Git Bash на Windows, /bin/sh на Linux и macOS", () => {
+  for (const platform of ["linux", "darwin"]) assert.deepEqual(hookShellCommand("node x", { platform }), ["/bin/sh", "-c", "node x"]);
+  const exists = () => true;
+  assert.deepEqual(hookShellCommand("node x", { platform: "win32", env: { ProgramFiles: "D:\\P" }, exists }), ["D:\\P\\Git\\bin\\bash.exe", "-c", "node x"]);
+  assert.deepEqual(hookShellCommand("node x", { platform: "win32", env: { CLAUDE_CODE_GIT_BASH_PATH: "E:\\g\\bash.exe", ProgramFiles: "D:\\P" }, exists }), ["E:\\g\\bash.exe", "-c", "node x"], "путь Claude Code — первым");
+  assert.equal(hookShellCommand("node x", { platform: "win32", env: {}, exists: () => false }), null, "нет Git Bash — null");
 });
 
 test("команды проверок песочницы — полным путём на каждой системе", () => {

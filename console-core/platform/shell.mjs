@@ -1,6 +1,9 @@
 // Оболочка и короткие команды по системам (docs/ПЕРЕНОС.md, «Интерфейс платформы»). Только
 // чистые функции: система — параметром (tests/test-platform-shell.mjs).
 
+import { existsSync } from "node:fs";
+import { win32 } from "node:path";
+
 import { windowsProgram } from "./exec-search.mjs";
 
 /**
@@ -17,6 +20,18 @@ export function shellArg(value, platform = process.platform) {
 /** Инструменты-оболочки Claude Code на этой системе: Bash везде, PowerShell — ещё и на Windows. */
 export function claudeShellTools(platform = process.platform) {
   return ["Bash", ...(platform === "win32" ? ["PowerShell"] : [])];
+}
+
+/**
+ * Как Claude Code исполняет команду хука: на Windows — Git Bash (путь из
+ * CLAUDE_CODE_GIT_BASH_PATH или обычная установка Git), на Linux и macOS — /bin/sh. Нужна
+ * замеру слушателя таймеров (tools/measure-overhead.mjs): он запускает слушателя так же, как
+ * сессия. Нет Git Bash — null.
+ */
+export function hookShellCommand(command, { platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  if (platform !== "win32") return ["/bin/sh", "-c", command];
+  const bash = String(env.CLAUDE_CODE_GIT_BASH_PATH ?? "").trim() || win32.join(env.ProgramFiles || "C:\\Program Files", "Git", "bin", "bash.exe");
+  return exists(bash) ? [bash, "-c", command] : null;
 }
 
 // Короткие команды проверок песочницы — полным путём там, где PATH может быть подменён:

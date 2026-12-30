@@ -82,6 +82,10 @@ jobs:
       - name: npm ci (codex-bridge)
         working-directory: codex-bridge
         run: npm ci
+      # Замер постоянных процессов панели (tools/measure-overhead.mjs): память и процессор
+      # слушателя таймеров, пока он ждёт. Только отчёт — числа в итоге задания, сборку не валят.
+      - name: Measure overhead
+        run: node tools/measure-overhead.mjs --label "Linux"
       - name: Node tests (Linux)
         run: node tools/portable-tests.mjs
 
@@ -103,6 +107,10 @@ jobs:
       - name: npm ci (codex-bridge)
         working-directory: codex-bridge
         run: npm ci
+      # Замер постоянных процессов панели (tools/measure-overhead.mjs): память и процессор
+      # слушателя таймеров, пока он ждёт. Только отчёт — числа в итоге задания, сборку не валят.
+      - name: Measure overhead
+        run: node tools/measure-overhead.mjs --label "macOS"
       - name: Node tests (macOS)
         run: node tools/portable-tests.mjs
 
@@ -196,6 +204,10 @@ jobs:
       # (tests/test-console-host.mjs), без них эти проверки пропускаются.
       - name: Console host libraries
         run: node console-host/runtime.mjs install
+      # Замер постоянных процессов панели (tools/measure-overhead.mjs): память и процессор
+      # слушателя таймеров, пока он ждёт. Только отчёт — числа в итоге задания, сборку не валят.
+      - name: Measure overhead
+        run: node tools/measure-overhead.mjs --label "Windows"
       # Предел на тест (10 мин): зависший не съедает всё задание. Песочница
       # (tests/helpers/sandbox.mjs) — до загрузки каждого теста: каталоги панели — временные,
       # созданный тестом настоящий каталог данных — красный тест. LIVER_REAL_ELEVATION_TESTS —

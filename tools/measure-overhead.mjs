@@ -1,0 +1,175 @@
+// Замер постоянных процессов панели при работающем агенте (.github/workflows/checks.yml, шаг
+// «Measure overhead»): сколько памяти и процессора занимает слушатель таймеров
+// (console-core/timer-listener.mjs), пока он ждёт событие. Только отчёт: числа сборку не валят;
+// валит замер, который не смог запустить слушателя (код 1).
+//
+//   node tools/measure-overhead.mjs [--idle <секунд>] [--label <имя>] [--only <вариант>,…]
+//
+// Слушатель запускается так, как его запускает сессия Claude: подставная «сессия» — отдельный
+// процесс node, её номер — в CLAUDE_PID, на stdin — JSON хука SessionStart, данные панели — временная
+// папка. Варианты: голый node для сравнения, слушатель с флагами Node из хука и без них, и та же
+// команда хука через оболочку, как её исполняет Claude Code (Git Bash на Windows, /bin/sh на Linux
+// и macOS) — с оболочкой и консолью (conhost на Windows). Память — рабочий набор (Windows) или
+// RSS (Linux, macOS) каждого процесса дерева, как у замера окна (tools/measure-window.mjs). После
+// замера «сессия» закрывается, и замер отмечает, ушёл ли каждый слушатель вместе с ней.
+// Итог — строки в журнал задания и таблица в $GITHUB_STEP_SUMMARY.
+
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { isMain } from "../console-core/platform/is-main.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
+import { hookShellCommand, shellArg } from "../console-core/platform/shell.mjs";
+import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";
+import { idleUsage, measureEnv } from "./measure-window.mjs";
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const LISTENER = join(REPO, "console-core", "timer-listener.mjs");
+const MB = 1024 * 1024;
+/** Сколько ждать, пока каждый слушатель займёт своё место. */
+const CLAIM_TIMEOUT_MS = 30_000;
+/** После того как все заняли место, — дать им успокоиться до начала замера. */
+const SETTLE_MS = 5_000;
+/** Сколько ждать, пока слушатели уйдут вслед за закрытой сессией (опрос — раз в секунду). */
+const EXIT_TIMEOUT_MS = 10_000;
+
+/**
+ * Варианты замера. kind: node — голый node, ждущий таймером (нижняя граница); listener —
+ * слушатель напрямую; hook — команда хука через оболочку Claude Code. flags — флаги Node.
+ */
+export const VARIANTS = Object.freeze([
+  { name: "node idle", kind: "node", flags: [] },
+  { name: "listener without flags", kind: "listener", flags: [] },
+  { name: "listener as hook", kind: "listener", flags: LISTENER_NODE_FLAGS },
+  { name: "hook command", kind: "hook", flags: LISTENER_NODE_FLAGS },
+]);
+
+/** Параметры командной строки → {idleS, label, only}. */
+export function parseArgs(argv) {
+  const out = { idleS: 60, label: `${process.platform}-${process.arch}`, only: null };
+  for (let i = 0; i < argv.length; i += 2) {
+    const [name, value] = [argv[i], argv[i + 1]];
+    if (value === undefined) throw new Error(`${name}: no value`);
+    if (name === "--idle") out.idleS = Number(value);
+    else if (name === "--label") out.label = value;
+    else if (name === "--only") out.only = value.split(",").map((s) => s.trim()).filter(Boolean);
+    else throw new Error(`unknown option ${name}`);
+  }
+  if (!(out.idleS > 0)) throw new Error("--idle: seconds > 0");
+  const unknown = (out.only ?? []).filter((n) => !VARIANTS.some((v) => v.name === n));
+  if (unknown.length) throw new Error(`unknown variant: ${unknown.join(", ")}`);
+  return out;
+}
+
+/** Команда варианта → [программа, …аргументы] или null (нет оболочки хука на этой машине). */
+export function variantCommand(variant, { agent, home, node = process.execPath, listener = LISTENER, platform = process.platform, env = process.env, exists } = {}) {
+  if (variant.kind === "node") return [node, ...variant.flags, "-e", "setInterval(() => {}, 1000)"];
+  const args = ["--agent", agent, "--home", home];
+  if (variant.kind === "listener") return [node, ...variant.flags, listener, ...args];
+  const command = [shellArg(node, platform), ...variant.flags, shellArg(listener, platform), "--agent", agent, "--home", shellArg(home, platform)].join(" ");
+  return hookShellCommand(command, { platform, env, ...(exists ? { exists } : {}) });
+}
+
+/** Самый большой процесс дерева root (обычно сам node), байты. */
+export function largest(rows, root) {
+  const tree = treeOf(rows, root);
+  return rows.filter((r) => tree.has(r.pid)).reduce((max, r) => Math.max(max, r.bytes ?? 0), 0);
+}
+
+const mb = (bytes) => (bytes / MB).toFixed(1);
+const verdict = (left) => (left === null ? "—" : left ? "yes" : "NO");
+
+/** Строка итога варианта для журнала задания. */
+export function summaryLine(label, r) {
+  if (r.skipped) return `overhead ${label}: ${r.name}: skipped (${r.skipped})`;
+  return `overhead ${label}: ${r.name}: memory ${mb(r.usage.bytes)} MB in ${r.usage.processes} processes (largest ${mb(r.largest)} MB), idle CPU ${(r.usage.cpuMs / 1000).toFixed(2)} s over ${r.idleS} s, left with session: ${verdict(r.left)}`;
+}
+
+export const SUMMARY_HEADER = "| System | Variant | Memory (processes) | Largest process | Idle CPU | Left with session |\n|---|---|---|---|---|---|";
+/** Строка таблицы $GITHUB_STEP_SUMMARY. */
+export function summaryRow(label, r) {
+  if (r.skipped) return `| ${label} | ${r.name} | skipped: ${r.skipped} | — | — | — |`;
+  return `| ${label} | ${r.name} | ${mb(r.usage.bytes)} MB (${r.usage.processes}) | ${mb(r.largest)} MB | ${(r.usage.cpuMs / 1000).toFixed(2)} s / ${r.idleS} s | ${verdict(r.left)} |`;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function measure(options) {
+  const home = mkdtempSync(join(tmpdir(), "liver-overhead-"));
+  const env = measureEnv(home);
+  const panelHome = env.AGENT_CONSOLE_HOME;
+  mkdirSync(panelHome, { recursive: true });
+  const variants = VARIANTS.filter((v) => !options.only || options.only.includes(v.name));
+  // «Сессия Claude» — отдельный процесс: его закрытие проверяет, что слушатели уходят вместе с ней.
+  const session = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const runs = [];
+  try {
+    variants.forEach((variant, i) => {
+      const agent = `probe-${i + 1}`;
+      const command = variantCommand(variant, { agent, home: panelHome });
+      if (!command) { runs.push({ variant, skipped: "no hook shell on this machine" }); return; }
+      const [program, ...args] = command;
+      const child = spawn(program, args, { env: { ...env, CLAUDE_PID: String(session.pid) }, stdio: ["pipe", "ignore", "pipe"], windowsHide: true, ...TREE_SPAWN });
+      const run = { variant, agent, child, exited: null, stderr: "" };
+      child.stderr.on("data", (chunk) => { run.stderr = (run.stderr + chunk).slice(-2000); });
+      child.on("exit", (code, signal) => { run.exited = code ?? signal; });
+      child.on("error", (error) => { run.exited = error.message; });
+      child.stdin.on("error", () => { /* вариант вышел раньше, чем прочёл stdin, — это видно по exited */ });
+      if (variant.kind !== "node") child.stdin.end(JSON.stringify({ session_id: "measure", hook_event_name: "SessionStart" }));
+      runs.push(run);
+    });
+    const listeners = runs.filter((r) => r.child && r.variant.kind !== "node");
+    const deadline = Date.now() + CLAIM_TIMEOUT_MS;
+    const claimed = (r) => existsSync(join(panelHome, "timers", "listeners", `${r.agent}.json`));
+    while (!listeners.every(claimed)) {
+      const dead = runs.find((r) => r.child && r.exited !== null);
+      if (dead) throw new Error(`${dead.variant.name} exited (${dead.exited}) before listening${dead.stderr ? `: ${dead.stderr.trim()}` : ""}`);
+      if (Date.now() > deadline) throw new Error(`listeners did not start in ${CLAIM_TIMEOUT_MS / 1000} s: ${listeners.filter((r) => !claimed(r)).map((r) => r.variant.name).join(", ")}`);
+      await sleep(200);
+    }
+    await sleep(SETTLE_MS);
+    const before = await processUsage();
+    await sleep(options.idleS * 1000);
+    const after = await processUsage();
+    const dead = runs.find((r) => r.child && r.exited !== null);
+    if (dead) throw new Error(`${dead.variant.name} exited (${dead.exited}) while measuring`);
+    for (const r of runs) {
+      if (!r.child) continue;
+      r.usage = idleUsage(before, after, r.child.pid);
+      r.largest = largest(after, r.child.pid);
+    }
+    session.kill();
+    const exitBy = Date.now() + EXIT_TIMEOUT_MS;
+    while (Date.now() < exitBy && listeners.some((r) => r.exited === null)) await sleep(200);
+    return runs.map((r) => ({
+      name: r.variant.name, idleS: options.idleS, skipped: r.skipped, usage: r.usage, largest: r.largest,
+      left: r.variant.kind === "node" ? null : r.exited !== null,
+    }));
+  } finally {
+    session.kill();
+    for (const r of runs) if (r.child && r.exited === null) killTree(r.child);
+    await sleep(1000);
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch (error) { console.warn(`warning: remove the temporary folder: ${error.message}`); }
+  }
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const options = parseArgs(process.argv.slice(2));
+    const results = await measure(options);
+    for (const r of results) console.log(summaryLine(options.label, r));
+    const summary = process.env.GITHUB_STEP_SUMMARY;
+    if (summary) {
+      const empty = !existsSync(summary) || !readFileSync(summary, "utf8").includes(SUMMARY_HEADER.split("\n")[0]);
+      appendFileSync(summary, `${empty ? `${SUMMARY_HEADER}\n` : ""}${results.map((r) => summaryRow(options.label, r)).join("\n")}\n`);
+    }
+    process.exit(0);
+  } catch (error) {
+    console.error(`overhead measure failed: ${error.message}`);
+    process.exit(1);
+  }
+}
