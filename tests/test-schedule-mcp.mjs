@@ -6,6 +6,7 @@
 // tools — значит и проверка должна быть вызовом.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,7 +187,7 @@ try {
   check("своё задание удаляется", deleted.parsed?.deleted === true);
 } finally {
   client.stop();
-  rmSync(stateDir, { recursive: true, force: true });
+  removeTestDir(stateDir);
 }
 
 console.log("");

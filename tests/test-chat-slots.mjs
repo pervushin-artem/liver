@@ -2,7 +2,8 @@
 // где лежит поток слота и как общий поток паркуется при переходе в «сессию на чат».
 // Прежние агенты Codex обязаны остаться в своей беседе: общий слот — верхние поля state.json.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,7 +12,7 @@ import { RETIRED_KEEP, SHARED_SLOT, THREAD_FIELDS, concurrencyLimit, createChatS
 
 function setup(t, state = {}) {
   const dir = mkdtempSync(join(tmpdir(), "chat-slots-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(dir));
   const box = { state: { updateOffset: 5, ...state }, saves: 0, logs: [] };
   const slots = createChatSlots({ stateDir: dir, getState: () => box.state, saveState: async () => { box.saves++; }, log: (line) => box.logs.push(line) });
   return { dir, box, slots };
@@ -157,7 +158,7 @@ test("предел одновременных ходов: общий — оди�
 
 test("строгий выбор слота («сессия на чат»): без номера потока — ничей, даже если слот один; запасной путь — номер хода", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "chat-slots-strict-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(dir));
   const decorated = [];
   const slots = createChatSlots({ stateDir: dir, getState: () => ({}), saveState: async () => {}, strict: true, decorate: (slot) => decorated.push(slot.key) });
   const dm = slots.ensure("dm-7");

@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -205,7 +206,7 @@ test("плагин: занятость — по снимку супервизо�
     notice.called("sendMessage", { chat_id: "5", text: "ok" });
     notice.received(dm(5));
     assert.deepEqual(await notice.tick(), [], "агент свободен — молчит");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("правки без текста (кнопки) — не ответ агента", async () => {
@@ -270,7 +271,7 @@ test("настоящий плагин со вставкой busy разбира�
     const probe = join(dir, "probe.mjs");
     writeFileSync(probe, `const mod = await import(${JSON.stringify(pathToFileURL(MODULE).href)});\nconst n = mod.createPluginBusyNotice({ stateDir: ${JSON.stringify(dir)}, send: async () => {}, ticks: false });\nconsole.log(typeof n.received, typeof n.called);\n`);
     assert.equal(execFileSync(BUN, ["run", probe], { windowsHide: true, encoding: "utf8" }).trim(), "function function");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("памятка: долгое — в фоне, у каждого движка своими словами", () => {

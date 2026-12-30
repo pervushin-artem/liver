@@ -2,7 +2,8 @@
 // чего он не видел, а сообщать владельцу. Настоящий класс Secretary, без сети и модели.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,7 +30,7 @@ async function withSecretary(run) {
   t.chat = () => secretary.store.read("42");
   try { await run(t); } finally {
     secretary.cancelPending("42");
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 }
 

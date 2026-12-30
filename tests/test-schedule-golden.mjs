@@ -11,7 +11,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,7 @@ const cases = readdirSync(FIXTURES).filter((name) => statSync(join(FIXTURES, nam
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "schedule-golden-"));
-  try { return run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { return run(dir); } finally { removeTestDir(dir); }
 }
 
 /** Команда ядра так, как её зовёт супервизор Windows: вход и ответ — файлами. */

@@ -6,7 +6,8 @@
 
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,7 +102,7 @@ test("кусок разговора: только целые строки, after
     const tail = readTranscriptChunk(big, 0);
     assert.equal(tail.reset, true);
     assert.ok(tail.lines.every((l) => JSON.parse(l)));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 function chatState(stateDir, { status, sessions = {} }) {
@@ -137,7 +138,7 @@ test("список чатов: из status.json и каталога chats, ли�
     assert.equal(chatSessionId(dir, "dm-42"), SID);
     assert.equal(chatSessionId(dir, "grp-100"), null, "нет session.id и нет в статусе");
     assert.equal(chatSessionId(dir, "../dm-42"), null);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("файл разговора: папка проекта агента, иначе любая папка projects; id не UUID — ничего", () => {
@@ -156,7 +157,7 @@ test("файл разговора: папка проекта агента, ин�
     const state = join(dir, "state");
     chatState(state, { sessions: { "dm-1": SID } });
     assert.deepEqual(chatTranscript({ stateDir: state, key: "dm-2", projectsRoot: projects }).available, false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // --- настоящий сервер ---------------------------------------------------------------
@@ -257,7 +258,7 @@ test("сервер: чаты и разговор — за входом, ключ
     const tabs = (await s.get("/api/terminals")).json.terminals;
     assert.deepEqual(tabs, [], "консолей нет — и списка нет");
     assert.equal((await s.get("/api/agents/..%2Fhelper/chats")).status, 404);
-  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { server.close(); removeTestDir(dir); }
 });
 
 // --- журнал роутера -----------------------------------------------------------------
@@ -274,7 +275,7 @@ test("журнал роутера: ход работы — info, сбой — er
     const lines = readFileSync(file, "utf8").trim().split("\n");
     assert.deepEqual(lines.map((l) => /^\[[^\]]+\] (\w+): \[router a\] /.exec(l)?.[1]), ["info", "warn", "error"]);
     assert.deepEqual(written, ["[router a] чат dm-1: засыпает после 10 мин простоя\n", "[router a] чат dm-1: неизвестная команда x\n", "[router a] чат dm-1: сессия вышла с кодом 1\n"]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
   // Роутер пишет своим журналом с уровнем, а не console.error: обычные события — log(…),
   // сбои — log.error(…).
   const router = routerSource;

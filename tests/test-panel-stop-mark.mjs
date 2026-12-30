@@ -4,7 +4,8 @@
 // просроченная метка сторожа не держат.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -19,7 +20,7 @@ import { withStopped } from "../install/move-to-projects.mjs";
 
 function withDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "ac-stopmark-"));
-  return Promise.resolve(fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
+  return Promise.resolve(fn(dir)).finally(() => removeTestDir(dir));
 }
 
 // Таблица общая с супервизором Windows (Get-MoveHold, tests/Test-AgentQuit.ps1): имя файла, вид

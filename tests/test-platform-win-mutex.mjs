@@ -6,7 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -223,7 +224,7 @@ ConvertTo-Json -InputObject ([ordered]@{ supervisor = $supervisor; agent = $agen
     assert.equal(out.own, supervisorMutexName(consoleHome(env), defaultConsoleHome(env)), "временный реестр — одно имя у Node и PowerShell");
     assert.deepEqual(out.byDefault, ["Local\\AgentConsolePanel", "Local\\AgentConsolePanel"], "каталог по умолчанию у Node — он же у PowerShell (Get-AgentDataDir)");
   } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeTestDir(dir);
   }
 });
 
@@ -283,7 +284,7 @@ $lock = Enter-AgentInstanceLock '${q(stateDir)}' '123456:TEST-token' 5
     holder?.kill();
     first.close();
     second.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeTestDir(dir);
   }
 });
 
@@ -326,7 +327,7 @@ test("Windows: служба убита — её помощник уходит, �
   } finally {
     service?.kill("SIGKILL");
     locks.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeTestDir(dir);
   }
 });
 
@@ -358,6 +359,6 @@ test("Linux и macOS: те же имена функций над сокетам�
     assert.equal(await locks.agentHeld(stateDir), false);
     assert.equal(await locks.agentHeld(join(dir, "нет такого")), false, "каталога нет — никто не держит");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });

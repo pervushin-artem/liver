@@ -6,7 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -156,7 +157,7 @@ console.log(JSON.stringify(out))
     const r = spawnSync(BUN, ["run", file], { windowsHide: true, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim().split("\n").at(-1));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 }
 
 const normalize = (r) => ({ calls: r.calls, outcome: r.ok ? "ok" : r.error === "gone" ? "gone" : "other error" });

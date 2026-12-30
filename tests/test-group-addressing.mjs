@@ -3,7 +3,8 @@
 // то, что модуль помнит между сообщениями: свои и чужие имена, кто говорил последним, отметки
 // «первого откликнувшегося» и сторож петли ботов.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -19,7 +20,7 @@ const msg = (text, extra = {}) => ({ message_id: nextId++, date: 1_000_000, chat
 
 function setup(t, options = {}) {
   const home = mkdtempSync(join(tmpdir(), "group-addressing-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => removeTestDir(home));
   const addressing = createGroupAddressing({
     botUsername: "MyHelperBot", names: ["Хелпер", "Помощник"], consoleHome: home, agentId: "helper", now: () => 1_000_000_000, ...options,
   });

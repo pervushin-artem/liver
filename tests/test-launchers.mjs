@@ -5,7 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,7 +48,7 @@ async function withWorld(run) {
   save();
   writeFileSync(at("home", "agents", "a-bot", "prompt.md"), "Ты почтальон.");
   writeFileSync(at("claude", "a-bot", ".env"), `TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
-  try { await run({ at, env, config, save }); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { await run({ at, env, config, save }); } finally { removeTestDir(root); }
 }
 
 test("порядок: замок, все сверки по очереди, работа, замок свободен", async () => {

@@ -4,7 +4,8 @@
 // же разговор, после сжатия действуют последние, вызов доходит до моста с номером потока.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,7 +133,7 @@ test("обновили инструменты и роль — разговор �
     await now?.stop().catch(() => {});
     await model.close();
     // Windows отпускает файлы завершённого Codex не сразу: остаток во временной папке не страшен.
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* система уберёт */ }
+    try { removeTestDir(root); } catch { /* система уберёт */ }
   }
 });
 
@@ -150,6 +151,6 @@ test("без секрета моста инструменты не отвеча�
     assert.equal(out, "");
   } finally {
     await panel.close();
-    rmSync(root, { recursive: true, force: true });
+    removeTestDir(root);
   }
 });

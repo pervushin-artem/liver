@@ -8,7 +8,8 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -45,12 +46,13 @@ async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afte
     writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, textMax, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
     await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 150_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
-    assert.deepEqual(pages.map((p) => p.route), routes, "открылись все страницы");
+    // Окно не дошло до страниц (desktop-e2e.cjs, «(load)») — его ошибка в тексте отказа.
+    assert.deepEqual(pages.map((p) => p.route), routes, `открылись все страницы: ${pages.filter((p) => p.route === "(load)").map((p) => p.errors.join(" | ")).join("; ")}`);
     return pages;
   } finally {
     terminals?.close();
     await new Promise((resolve) => server.server.close(resolve));
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 }
 
@@ -317,7 +319,7 @@ test("страница ошибки: «Попробовать снова» до�
     const report = JSON.parse(readFileSync(reportFile, "utf8"));
     assert.match(report.text, /Панель не открылась[\s\S]*порт занят[\s\S]*Попробовать снова/);
     assert.deepEqual(report.navigations, [RETRY_URL]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // Сама программа (desktop/main.mjs) на временных данных: свой профиль (LIVER_TEST_REPORT),
@@ -380,6 +382,6 @@ test("программа Liver входит заново сама: после о
     if (server) { server.server.closeAllConnections(); await new Promise((r) => server.server.close(r)); }
     if (foreign.listening) await new Promise((r) => foreign.close(r));
     await sleep(1000);
-    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    removeTestDir(home);
   }
 });

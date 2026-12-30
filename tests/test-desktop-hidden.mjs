@@ -5,7 +5,8 @@
 // одноразовой машине CI: на компьютере разработчика он пропускается.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,6 +54,6 @@ test("скрытое окно: ни запросов к серверу, ни о�
     clearInterval(service);
     server.server.closeAllConnections?.();
     await new Promise((resolve) => server.server.close(resolve));
-    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    removeTestDir(home);
   }
 });

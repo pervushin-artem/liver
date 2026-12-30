@@ -5,7 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,7 +18,7 @@ const MODULE = new URL("../console-core/platform/posix-lease.mjs", import.meta.u
 
 function tempRun() {
   const dir = mkdtempSync(join(tmpdir(), "lease-"));
-  return { dir, clean: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, clean: () => removeTestDir(dir) };
 }
 
 // Процесс ждёт строки в stdin (общий старт), пробует взять владение и остаётся жить.

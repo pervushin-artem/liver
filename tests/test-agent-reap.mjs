@@ -6,7 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,7 +90,7 @@ test("уборка по метке: убранные — в журнал и в �
     assert.deepEqual(readReaped("mail", env).killed.map((k) => k.command), ["ffmpeg -i a b"]);
     assert.equal(readReaped("secretary:s", env), null);
     assert.deepEqual((await reapMarked("bad marker!", { env, list, ops })).killed, [], "негодная метка — ничего");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 // --- настоящие процессы -------------------------------------------------------------------
@@ -117,7 +118,7 @@ test("Linux и macOS: внук, ушедший от родителя (двойн
     assert.deepEqual(marked(), [], "с меткой не осталось никого");
   } finally {
     for (const p of (() => { try { return listMarkedProcesses(AGENT_MARKER); } catch { return []; } })()) if (p.marker === marker) { try { process.kill(p.pid, "SIGKILL"); } catch { /* уже нет */ } }
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -156,5 +157,5 @@ Exit-AgentJob $lock
     if (alive) { try { process.kill(gpid); } catch { /* уже нет */ } }
     assert.equal(alive, false, `внук задания убран; журнал: ${(() => { try { return readFileSync(log, "utf8"); } catch { return "—"; } })()}`);
     assert.match(readFileSync(log, "utf8"), new RegExp(String(gpid)), "в журнале лаунчера — кого убрали");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });

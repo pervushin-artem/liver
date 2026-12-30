@@ -7,7 +7,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -669,7 +670,7 @@ test("настоящий Codex: ход с outputSchema и инструменто
     await panel.close();
     await gw.close();
     await llama.close();
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows отпускает файлы не сразу */ }
+    try { removeTestDir(root); } catch { /* Windows отпускает файлы не сразу */ }
   });
 
   await request("initialize", { clientInfo: { name: "test", version: "1" }, capabilities: { experimentalApi: true } });

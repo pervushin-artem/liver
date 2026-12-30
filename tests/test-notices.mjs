@@ -1,6 +1,7 @@
 // Лицензии панели и программ в установке (console-core/notices.mjs): что находится, что пропускается.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -22,7 +23,7 @@ test("лицензии: установка из репозитория — то�
     assert.deepEqual(readNotices({ root }).map((n) => n.name), ["Liver", "ffmpeg", "Node.js", "Git"]);
     // Нечитаемый файл не роняет список.
     assert.deepEqual(readNotices({ root, read: (p) => { if (p.includes("node")) throw new Error("EACCES"); return "x"; } }).map((n) => n.name), ["Liver", "ffmpeg", "Git"]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
   assert.ok(NOTICE_FILES.every((n) => n.files.length));
 });
 
@@ -34,7 +35,7 @@ test("лицензии: распознавание голоса — whisper.cpp 
     writeFileSync(join(root, "cuda.txt"), "NVIDIA EULA");
     const voice = () => [{ name: "whisper.cpp", files: [join(root, "whisper.txt")] }, { name: "NVIDIA CUDA", files: [join(root, "cuda.txt")] }, { name: "нет файла", files: [join(root, "none.txt")] }];
     assert.deepEqual(readNotices({ root, voice }).map((n) => [n.name, n.text]), [["Liver", "MIT"], ["whisper.cpp", "MIT whisper"], ["NVIDIA CUDA", "NVIDIA EULA"]]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("лицензии: кнопка в Настройках, маршрут сервера и подписи ru/en", () => {

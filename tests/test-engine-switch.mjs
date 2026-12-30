@@ -1,7 +1,8 @@
 // Смена движка агента (console-core/engine-switch.mjs): тот же бот, люди, роль и история чата.
 import { AGENT_ENV } from "./fixtures/clean-agent-env.mjs";   // первым: окружение сессии агента не участвует
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -37,7 +38,7 @@ function sandbox(agent) {
     alive: () => false,
     platform: "linux",
   };
-  return { root, env, claudeDir, codexDir, tokens, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, claudeDir, codexDir, tokens, cleanup: () => removeTestDir(root) };
 }
 
 const message = (id, text, mine = false) => JSON.stringify({ id, at: new Date(T0 + id * 1000).toISOString(), ...(mine ? { mine: true } : { from: "owner" }), text });

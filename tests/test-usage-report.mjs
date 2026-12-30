@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,7 @@ function withHome(snapshot, fn) {
   try {
     if (snapshot) writeFileSync(join(home, "usage.json"), JSON.stringify(snapshot));
     return fn(home);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 }
 
 const NOW = new Date("2026-10-31T10:00:00Z");

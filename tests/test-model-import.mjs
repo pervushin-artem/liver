@@ -10,6 +10,7 @@ import "./fixtures/clean-agent-env.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -140,7 +141,7 @@ function world() {
   const hash = async (path, o) => { hashed.push(path); const body = readFileSync(path); o?.onProgress?.(body.length, body.length); return sha(body); };
   const opts = (extra = {}) => ({ env, catalog, hardware: HW, server, hash, awake: () => () => {}, freeBytes: () => 1e15, probe: async () => { throw new Error("движок не ставится"); }, ...extra });
   const find = () => findExternalModels({ env, catalog, home: root, platform: "linux", roots: { ollama: [ollama], lmstudio: lmStudioRoots({ env, platform: "linux", home: root }) } });
-  return { root, env, catalog, ollama, lm, lmCatalog, catalogFile, mistral, own, ownSha, catSha, server, serverCalls, hashed, opts, find, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, catalog, ollama, lm, lmCatalog, catalogFile, mistral, own, ownSha, catSha, server, serverCalls, hashed, opts, find, cleanup: () => removeTestDir(root) };
 }
 
 // --- заголовок GGUF -------------------------------------------------------------------------
@@ -161,7 +162,7 @@ test("заголовок GGUF: архитектура, имя, размер, к�
     writeFileSync(file, chat("x").subarray(0, 40));
     assert.equal(readGgufInfo(file), null, "обрезанный заголовок");
     assert.equal(readGgufInfo(join(root, "нет.gguf")), null);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 // --- поиск ------------------------------------------------------------------------------------
@@ -259,7 +260,7 @@ test("подсчёт sha: ход в байтах и отмена сразу, а 
     const running = hashWithProgress(file, { signal: mid.signal });
     mid.abort();
     await assert.rejects(running, (e) => e.code === "ABORTED");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 // --- окно и память своей модели ------------------------------------------------------------------

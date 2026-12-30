@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,7 +87,7 @@ function setup(t, { config = {}, backend = "vulkan", extraEnv = {} } = {}) {
     await stopModelServer(env).catch(() => {});
     for (const c of children) { try { process.kill(c.pid, "SIGKILL"); } catch { /* вышел */ } }
     for (const r of record()) { try { process.kill(r.pid, "SIGKILL"); } catch { /* вышел */ } }
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   });
   return { dir, data, env, engineDir, marker, writeConfig, record, handles, children };
 }

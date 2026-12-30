@@ -2,7 +2,8 @@
 // (codex-bridge/agent-message-tool.mjs): мост исполняет вызов вне песочницы от имени своего
 // агента. Инструмент есть только у агента реестра и входит в отпечаток потока.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +27,7 @@ function sandbox() {
       { id: "cook", engine: "claude", project: "home", purpose: "Повар", role: "меню" },
     ],
   }));
-  return { env, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { env, done: () => removeTestDir(dir) };
 }
 
 test("AgentMessage: list — коллеги проекта, send — сообщение в очередь получателя с ответом командой Claude", async () => {

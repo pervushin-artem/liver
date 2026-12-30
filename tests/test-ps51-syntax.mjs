@@ -12,7 +12,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +55,7 @@ function parse51(files) {
     const result = JSON.parse(out);
     return { ...result, found: [result.found ?? []].flat() };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 }
 
@@ -91,6 +92,6 @@ test("негатив-контроль: парсер 5.1 находит `??`, `?.
     for (const name of Object.keys(samples).filter((n) => n !== "good.ps1")) assert.ok(hit(name) > 0, `${name} не найден: ${JSON.stringify(found)}`);
     assert.equal(hit("good.ps1"), 0, "синтаксис 5.1, комментарий и строка — не находки");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });

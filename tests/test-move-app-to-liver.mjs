@@ -2,7 +2,8 @@
 // Claude Code, проверки до переноса. Служба и настоящий репозиторий не участвуют.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,7 +31,7 @@ test("проекты внутри репозитория переезжают, �
     assert.deepEqual(changed, ["panel"]);
     assert.equal(next.projects.find((p) => p.id === "panel").workDir, to);
     assert.equal(next.projects.find((p) => p.id === "other").workDir, join(home, "other"));
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("разговоры Claude Code копируются под новое имя, оригинал и чужие папки на месте", () => {
@@ -52,7 +53,7 @@ test("разговоры Claude Code копируются под новое им
     assert.ok(existsSync(join(root, claudeProjectKey(from), "s1.jsonl")), "оригинал остаётся");
     assert.ok(!existsSync(join(root, `${claudeProjectKey(to)}x`)), "папка другого проекта не копируется");
     assert.deepEqual(copyClaudeTranscripts({ env: { USERPROFILE: home }, from, to }), [], "повтор ничего не затирает");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("до переноса: цель занята или код уже в Liver — отказ", () => {
@@ -67,7 +68,7 @@ test("до переноса: цель занята или код уже в Liver
     assert.match(planApp({ env, repo: join(home, "wt") }).problems.join(), /worktree/);
     mkdirSync(join(home, "Desktop", "Liver", "app"), { recursive: true });
     assert.match(planApp({ env, repo: join(home, "x") }).problems.join(), /уже есть/);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("программа Liver не закрылась — переезд не начинается, папка на месте", async () => {
@@ -81,5 +82,5 @@ test("программа Liver не закрылась — переезд не �
     await assert.rejects(runApp({ env: { USERPROFILE: home }, repo, log: () => {}, closeApp }), /Liver не закрылась \(pid 41\)/);
     assert.deepEqual(asked, [join(repo, "desktop")], "закрывается программа из переносимой папки");
     assert.ok(existsSync(repo), "код не тронут");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });

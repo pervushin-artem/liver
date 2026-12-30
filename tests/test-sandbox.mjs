@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,7 +21,7 @@ const preload = pathToFileURL(join(root, "tests", "helpers", "sandbox.mjs")).hre
 /** Временный профиль: USERPROFILE, HOME и XDG — внутри него, переменных агента нет. */
 function fakeProfile(t) {
   const home = mkdtempSync(join(tmpdir(), "liver-sandbox-profile-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => removeTestDir(home));
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(AGENT_|TELEGRAM_|LIVER_TEST_SANDBOX$)/i.test(name)));
   return { home, env: { ...env, USERPROFILE: home, HOME: home, XDG_CONFIG_HOME: join(home, ".config") } };
 }
@@ -54,14 +55,14 @@ test("тест, создавший настоящий каталог данны�
   const bad = run(make(join(home, "Desktop", "Liver", "data", "panel")), env);
   assert.notEqual(bad.status, 0, "создал папку данных Liver — красный");
   assert.match(bad.stderr, /\[sandbox\]/);
-  rmSync(join(home, "Desktop"), { recursive: true, force: true });
+  removeTestDir(join(home, "Desktop"));
 
   assert.notEqual(run(make(join(home, ".agent-console", "agents")), env).status, 0, "прежний каталог панели с данными — красный");
-  rmSync(join(home, ".agent-console"), { recursive: true, force: true });
+  removeTestDir(join(home, ".agent-console"));
 
   const lease = run(make(join(home, ".agent-console", "run")), env);
   assert.equal(lease.status, 0, `только сокеты замков (run) — не данные: ${lease.stderr}`);
-  rmSync(join(home, ".agent-console"), { recursive: true, force: true });
+  removeTestDir(join(home, ".agent-console"));
 
   const sandboxed = run('import { mkdirSync } from "node:fs"; mkdirSync(process.env.AGENT_CONSOLE_HOME, { recursive: true });', env);
   assert.equal(sandboxed.status, 0, `запись в песочницу — зелёный: ${sandboxed.stderr}`);
@@ -76,6 +77,39 @@ test("каталог, который был до теста, не сверяет
   mkdirSync(join(home, "absent"));
   assert.deepEqual(createdRoots(missing), [join(home, "absent")]);
   assert.deepEqual(createdRoots([live].filter((d) => !existsSync(d))), [], "существовавший не попадает в снимок");
+});
+
+// Канал отчёта node --test (песочница, пункт 5): текст теста между двумя сообщениями отчёта
+// разборщик Node 22 читал как сообщение — «Unable to deserialize cloned data due to invalid or
+// unsupported version», файл красный при зелёных проверках (test-codex-inbound.mjs, 29–30.12.2026).
+test("процесс файла теста: свой вывод в stdout — в stderr, отчёт node --test — в stdout; потомки не трогаются", (t) => {
+  const { home, env: inherited } = fakeProfile(t);
+  const { NODE_TEST_CONTEXT: _context, ...env } = inherited; // сам тест идёт под node --test
+  const file = join(home, "test-print.mjs");
+  writeFileSync(file, 'process.stdout.write(Buffer.from([0xff, 0x0f, 7])); console.log("строка теста"); process.stdout.write("сырой текст\\n");');
+  const childEnv = { ...env, NODE_TEST_CONTEXT: "child-v8" };
+  const r = spawnSync(process.execPath, ["--import", preload, file], { env: childEnv, windowsHide: true, timeout: 60_000 });
+  assert.equal(r.status, 0, String(r.stderr));
+  assert.deepEqual([...r.stdout], [0xff, 0x0f, 7], "в stdout — только кусок отчёта");
+  assert.match(String(r.stderr), /строка теста[^]*сырой текст/, "текст теста виден — в stderr");
+  // Потомок теста унаследовал NODE_TEST_CONTEXT, но он не файл теста: его stdout читает тест.
+  assert.equal(run('console.log("потомок")', childEnv).stdout.trim(), "потомок");
+  const helper = join(home, "helper.mjs");
+  writeFileSync(helper, 'console.log("помощник");');
+  assert.equal(spawnSync(process.execPath, ["--import", preload, helper], { env: childEnv, encoding: "utf8", windowsHide: true, timeout: 60_000 }).stdout.trim(), "помощник", "не test-*.mjs — stdout как есть");
+  // Вне node --test песочница stdout не трогает.
+  assert.equal(spawnSync(process.execPath, ["--import", preload, file], { env, windowsHide: true, timeout: 60_000 }).stdout.length, 3 + Buffer.byteLength("строка теста\nсырой текст\n"));
+});
+
+test("файл теста, который много пишет в stdout между проверками, проходит под node --test с песочницей", (t) => {
+  const { home, env: inherited } = fakeProfile(t);
+  const { NODE_TEST_CONTEXT: _context, ...env } = inherited; // свой запускатель, а не дочерний файл
+  const file = join(home, "test-chatty.mjs");
+  writeFileSync(file, 'import test from "node:test";\nfor (let i = 0; i < 300; i++) test(`t${i}`, () => { console.log(`[голос] #${i}: ${"расшифровка ".repeat(i % 40)}`); process.stdout.write("сырой\\n"); });\n');
+  const r = spawnSync(process.execPath, ["--import", preload, "--test", "--test-reporter=tap", file], { env, encoding: "utf8", windowsHide: true, timeout: 120_000 });
+  assert.equal(r.status, 0, `${r.stdout.slice(-2000)}\n${r.stderr.slice(-2000)}`);
+  assert.match(r.stdout, /^# pass 300$/m);
+  assert.doesNotMatch(r.stdout + r.stderr, /Unable to deserialize/);
 });
 
 /** Строки workflow, которые запускают тесты Node (node … --test). */

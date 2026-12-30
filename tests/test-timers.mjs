@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,7 +53,7 @@ function sandbox() {
     ],
   }));
   for (const id of ["mail", "other", "off"]) mkdirSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, id), { recursive: true });
-  return { dir, env, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env, done: () => removeTestDir(dir) };
 }
 
 /** Делает агента «на связи со слушателем»: процесс-слушатель и сессия — этот тест. */

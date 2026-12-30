@@ -5,7 +5,8 @@
 // очередью (chat-queue.mjs) — собранные, как в корне bridge.mjs, с подставным app-server.
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,7 +24,7 @@ import { createTurns } from "../codex-bridge/turns.mjs";
 mock.timers.enable({ apis: ["setInterval"] });
 // Отметка хода (turn-origin.mjs) пишется в папку состояния — во временную.
 const stateDir = mkdtempSync(join(tmpdir(), "codex-input-queue-"));
-after(() => { mock.timers.reset(); rmSync(stateDir, { recursive: true, force: true }); });
+after(() => { mock.timers.reset(); removeTestDir(stateDir); });
 
 function bridge({ denied = new Set() } = {}) {
   const t = { calls: [], sent: [], finalized: [], disk: null, steer: async () => ({}), denied };

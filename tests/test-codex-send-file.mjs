@@ -4,7 +4,8 @@
 // («путь вне разрешённого каталога отправки»).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +21,7 @@ function world() {
   };
   for (const dir of [dirs.outboxDir, dirs.imagesDir, ...dirs.projectDirs, dirs.consoleHome, at("other")]) mkdirSync(dir, { recursive: true });
   const put = (path, text = "x") => { writeFileSync(path, text); return path; };
-  return { root, at, dirs, put, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, at, dirs, put, done: () => removeTestDir(root) };
 }
 
 test("файл из папки проекта, папки данных и outbox уходит; чужая папка — нет", async () => {

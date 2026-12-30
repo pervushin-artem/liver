@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +21,7 @@ function withState(run) {
   const put = (name, text) => writeFileSync(file(name), text);
   const get = (name) => (existsSync(file(name)) ? readFileSync(file(name), "utf8") : null);
   const talk = (id) => writeFileSync(join(projectsRoot, "C--work", `${id}.jsonl`), "{}\n");
-  try { return run({ dir, projectsRoot, file, put, get, talk }); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { return run({ dir, projectsRoot, file, put, get, talk }); } finally { removeTestDir(root); }
 }
 
 test("разговор на месте — продолжается; метка BOM и перевод строки не мешают", () => withState(({ dir, projectsRoot, put, get, talk }) => {

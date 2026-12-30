@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,7 +18,7 @@ const t = translator("ru");
 const quiet = { t, log() {} };
 async function withDir(fn) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "liver-install-")));
-  try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  try { return await fn(dir); } finally { removeTestDir(dir); }
 }
 const download = (dir) => { mkdirSync(join(dir, ".git"), { recursive: true }); writeFileSync(join(dir, "README.md"), "liver"); return dir; };
 const HOME = { USERPROFILE: userInfo().homedir, HOME: userInfo().homedir };

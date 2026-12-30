@@ -3,7 +3,8 @@
 // подписью терялось само видео, а опрос мост отвергал.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,7 +36,7 @@ registerHooks({
 
 // Вложения скачиваются по-настоящему (getFile → download → файл в папке вложений) — во временную папку.
 const root = mkdtempSync(join(tmpdir(), "codex-inbound-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => removeTestDir(root));
 const inbox = join(root, "inbox");
 mkdirSync(inbox);
 

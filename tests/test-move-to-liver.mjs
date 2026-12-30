@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,7 +25,7 @@ function profile() {
   put(".secretary/acc/secretary.json", "{}");
   put(".secretary/acc/operator-stop.json", "{}");
   const config = { agents: [{ id: "a", engine: "claude" }, { id: "b", engine: "codex" }, { id: "gone", engine: "claude" }] };
-  return { home, env, config, done: () => rmSync(home, { recursive: true, force: true }) };
+  return { home, env, config, done: () => removeTestDir(home) };
 }
 
 test("без метки — прежние места, с меткой — Liver\\data; переменные сильнее обоих", () => {
@@ -105,7 +106,7 @@ test("новая установка (прежнего каталога пане�
     assert.equal(consoleHome(env), join(liverDataTarget(env), "panel"));
     writeFileSync(join(home, ".agent-console", "config.json"), "{}");
     assert.equal(consoleHome(env), join(home, ".agent-console"));
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("рабочий стол Linux — из XDG_DESKTOP_DIR («Рабочий стол»), иначе Desktop", () => {
@@ -119,7 +120,7 @@ test("рабочий стол Linux — из XDG_DESKTOP_DIR («Рабочий �
     assert.equal(desktopDir(env, "darwin"), join(home, "Desktop"), "macOS — всегда Desktop");
     writeFileSync(join(home, ".config", "user-dirs.dirs"), 'XDG_DESKTOP_DIR="$HOME/"\n');
     assert.equal(desktopDir(env, "linux"), join(home, "Desktop"), "рабочий стол = профиль — не кладём Liver в корень профиля");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 // Удаление и переезд останавливают веб-панель на всех системах (16.12.2026, аудит систем).

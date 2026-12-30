@@ -5,7 +5,8 @@ import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
@@ -123,7 +124,7 @@ test("настоящий Codex: команда не видит токен, а п
     // Негатив-контроль. Если Codex сам начнёт скрывать токен, это не сбой, но знать стоит.
     if (!(await commandOutput(env, root)).includes(FAKE)) t.diagnostic("этот Codex сам не отдаёт токен командам");
   } finally {
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
+    try { removeTestDir(root); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
   }
 });
 
@@ -158,6 +159,6 @@ test("настоящий Codex: ключи и пароли из окружени
     assert.doesNotMatch(online, /fake-secret/);
     assert.equal((await commandOutput(childEnv(env), root)).match(/fake-secret-\d/g)?.length, Object.keys(secrets).length, "негатив-контроль: без списка видно всё");
   } finally {
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
+    try { removeTestDir(root); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
   }
 });

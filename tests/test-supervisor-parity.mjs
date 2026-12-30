@@ -17,7 +17,8 @@
 // командной строкой лаунчера (как его видит ps), там — снимок Win32_Process.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,7 +113,7 @@ test("pending-work.mjs: без аргументов — «работа есть�
     mkdirSync(join(dir, "a", "chats", "dm-1", "queue"), { recursive: true });
     writeFileSync(join(dir, "a", "chats", "dm-1", "queue", "20261229120000.json"), "{}");
     assert.equal(pendingWorkAnswer(["claude", "a", join(dir, "a")], env), true, "сообщение в очереди чата");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("золотые наборы прочитаны", () => {
@@ -174,7 +175,7 @@ for (const name of cases) {
         assert.equal(asked ? "sleep" : "refuse", expectedFor(item, "decision"), `${item.key}: решение сна`);
       }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removeTestDir(root);
     }
   });
 }

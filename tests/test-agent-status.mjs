@@ -11,6 +11,7 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,7 +187,7 @@ test("снимок супервизора: каждый отказ называ�
     assert.equal(readFleetStatus(env, { isAlive: () => false }).reason, "process-gone");
     writeStatus(env, { writtenAt: new Date(Date.now() - 120_000).toISOString() });
     assert.equal(readFleetStatus(env).reason, "stale");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("служба запускается: снимок прошлого запуска не выдаётся ни за текущий, ни за «не работает»", () => {
@@ -212,7 +213,7 @@ test("служба запускается: снимок прошлого зап�
     assert.equal(readFleetStatus(env, { now }).reason, "not-started");
     writeFileSync(marker, "{ полу");
     assert.equal(readFleetStatus(env, { now }).reason, "not-started", "битая отметка — не «запускается»");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("команда пульта: проверка до записи, файл забирает супервизор", () => {
@@ -234,7 +235,7 @@ test("команда пульта: проверка до записи, файл 
     assert.deepEqual(files, [`${id}.json`], "временный файл не остаётся и не похож на команду");
     const body = JSON.parse(readFileSync(join(commandsDir(env), files[0]), "utf8"));
     assert.deepEqual({ ...body, issuedAt: undefined }, { id, action: "restart", target: "claude:shop", value: "", issuedAt: undefined });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("журнал: коротко, без токенов, по виду агента", () => {
@@ -288,7 +289,7 @@ test("журнал: коротко, без токенов, по виду аге�
       "2026-11-01T03:00:00|service|запуск: лаунчер pid 1", "|error|Error: boom •••", "2026-11-01T03:00:05|service|мост завершился с кодом 1",
     ]);
     assert.throws(() => agentLogTail(env, "claude:.."), /неверный агент/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("супервизор поднимается только если не работает, скрыто и без переменных сессии Claude", async () => {
@@ -311,7 +312,7 @@ test("супервизор поднимается только если не р�
     exitCode = 1;
     await assert.rejects(ensureSupervisor({ env: home, spawnImpl, status: { running: false }, platform: "win32" }), /не запустился/, "отказ запуска не выдаётся за успех");
     assert.equal(readFleetStatus(home).reason, "not-started", "неудачный запуск отметку не ставит");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
   assert.equal(calls.length, 2);
   const { file, args, options } = calls[0];
   assert.equal(file, windowsProgram("powershell.exe"));

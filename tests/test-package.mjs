@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ import { FFMPEG_FILE, ffmpegNotice, partFiles, placeFfmpeg } from "../tools/buil
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(ROOT, path), "utf8").replaceAll("\r\n", "\n");
-const withDir = (fn) => { const dir = mkdtempSync(join(tmpdir(), "liver-package-")); try { return fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); } };
+const withDir = (fn) => { const dir = mkdtempSync(join(tmpdir(), "liver-package-")); try { return fn(dir); } finally { removeTestDir(dir); } };
 
 test("PATH: свой Node первым, git, bun и ffmpeg человека главнее принесённых; повтор ничего не меняет", () => {
   const win = { root: "C:\\L\\app\\runtime", platform: "win32", home: "C:\\U", exists: () => true };
@@ -313,7 +314,7 @@ test("плагин Telegram: библиотеки ставятся при под
     writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "telegram@claude-plugins-official": [{ installPath: "/x/0.0.9" }] } }));
     assert.equal(pluginInstallPath({ env: {}, home }), "/x/0.0.9");
     assert.equal(pluginInstallPath({ env: {}, home: join(home, "нет") }), null);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 // Linux без сети: из меню и из магазина приложений вывода не видно — окно или уведомление на языке человека.

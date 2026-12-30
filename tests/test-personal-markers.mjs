@@ -22,7 +22,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -115,7 +116,7 @@ test("личные маркеры читаются из файла вне реп
     assert.equal(findMarkers("код id123 вот", markers).length, 1);
     assert.equal(findMarkers("ничего личного", markers).length, 0);
     assert.deepEqual(loadOwnerMarkers({ AGENT_CONSOLE_HOME: join(dir, "нет") }), [], "нет файла — нет маркеров");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("в отслеживаемых файлах нет личных данных", () => {

@@ -8,7 +8,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
@@ -94,7 +95,7 @@ test("песочница Codex на Linux: токен не читается, ч�
     });
   } finally {
     // Ошибка уборки не должна заменить результат проверки.
-    try { rmSync(root, { recursive: true, force: true }); }
+    try { removeTestDir(root); }
     catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
   }
 });

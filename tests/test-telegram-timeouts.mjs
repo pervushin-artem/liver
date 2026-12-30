@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -100,7 +101,7 @@ test("секретарь: зависший Bot API — опрос обрывае
   } finally {
     globalThis.fetch = realFetch;
     await api.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 

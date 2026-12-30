@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -32,7 +33,7 @@ function world() {
   const fetchImpl = async (url) => { calls.push(url); return url.endsWith("ff.tar.gz") ? new Response(body, { status: 200, headers: { "content-length": String(body.length) } }) : new Response("no", { status: 404 }); };
   const gpl = join(root, "gpl.txt");
   writeFileSync(gpl, "GPL text");
-  return { root, runtime, parts, target, fetchImpl, calls, gpl, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, runtime, parts, target, fetchImpl, calls, gpl, cleanup: () => removeTestDir(root) };
 }
 
 test("ffmpeg: нет в программе из установщика — ставится по таблице; только ffmpeg и ffprobe; NOTICE с лицензиями", async () => {

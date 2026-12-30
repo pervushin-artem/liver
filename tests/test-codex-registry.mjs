@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,7 +35,7 @@ function sandbox() {
     ...cleanEnv(root), AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"),
     AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), CODEX_HOME: join(root, "codex-home"),
   };
-  return { root, env, path: join(root, "home", "config.json"), done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, path: join(root, "home", "config.json"), done: () => removeTestDir(root) };
 }
 
 function withProject(s) {

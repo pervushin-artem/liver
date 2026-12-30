@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -238,7 +239,7 @@ test("секретарь: длинный ответ уходит частями 
     assert.ok(sent.some((m) => m.business_connection_id === "conn"), "черновик ушёл собеседнику по цитате первой части");
   } finally {
     globalThis.fetch = realFetch;
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -369,5 +370,5 @@ await Bun.write(${JSON.stringify(join(dir, "out.json"))}, JSON.stringify(out))
     cases.forEach(([text, limit, mode], i) => {
       assert.deepEqual(out[i], [chunkText(text, limit, mode), chunkText(text, limit, mode, { markdownV2: true }), clipText(text, limit)], `${i}: ${limit}/${mode}`);
     });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });

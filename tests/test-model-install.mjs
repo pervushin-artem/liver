@@ -11,7 +11,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -189,7 +190,7 @@ async function world() {
   });
   return {
     root, env, catalog, net, probes, probe, awake, serverCalls, fakeServer, opts, big, small,
-    cleanup: async () => { await net.close(); rmSync(root, { recursive: true, force: true }); },
+    cleanup: async () => { await net.close(); removeTestDir(root); },
   };
 }
 
@@ -343,7 +344,7 @@ test("Vulkan не видит устройства — тот же путь с CP
     assert.equal(readEngineMarker(join(enginesRoot(w.env), "b13368-cpu")).backend, "cpu");
     assert.equal(readConfig(w.env).engine, "b13368-cpu");
     // Чужая сборка в пробе — отказ, не «как-нибудь».
-    rmSync(enginesRoot(w.env), { recursive: true, force: true });
+    removeTestDir(enginesRoot(w.env));
     const wrong = async () => ({ version: "version: 1.0.0 (build 9999, commit x)", devices: "" });
     await assert.rejects(installLocalModel(w.opts({ model: "big", probe: wrong, backend: "cpu" })), (e) => e.code === "probe_failed");
     assert.ok(!existsSync(join(enginesRoot(w.env), "b13368-cpu", "installed.json")));
@@ -689,7 +690,7 @@ test("скачивание: 5xx — ещё попытка, 4xx — сразу о
     const rates = [];
     await download("https://x/f", join(root, "d"), sha(body), { fetchImpl: full, onProgress: (d, t, r) => rates.push(r) });
     assert.ok(rates.every((r) => typeof r.speed === "number" && "eta" in r));
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 // --- веб-панель -----------------------------------------------------------------------------
@@ -755,7 +756,7 @@ test("веб-панель: каталог, совет и состояние; у�
     assert.equal((await call("POST", "/api/local-models/remove", { headers, body: { what: "disk" } })).status, 400);
     assert.equal((await call("POST", "/api/local-models/remove", { headers, body: { what: "engine" } })).status, 200);
     assert.deepEqual(calls.at(-1), { remove: "engine" });
-  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { server.close(); removeTestDir(root); }
 
   const ru = JSON.parse(readFileSync(new URL("../locales/ru/models.json", import.meta.url), "utf8"));
   const en = JSON.parse(readFileSync(new URL("../locales/en/models.json", import.meta.url), "utf8"));
@@ -820,7 +821,7 @@ test("веб-панель: ускорение CUDA — вид, включени�
     assert.equal((await call("GET", "/api/local-models", { headers })).json.job.step, "done");
     assert.equal((await call("POST", "/api/local-models/acceleration", { headers, body: { enabled: false } })).status, 200);
     assert.deepEqual(calls.at(-1), { remove: "acceleration" });
-  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { server.close(); removeTestDir(root); }
 });
 
 test("веб-панель: замок одного хода — ставится до ожидания железа (второй запрос — 409) и держится, пока убирается ускорение", async () => {
@@ -874,5 +875,5 @@ test("веб-панель: замок одного хода — ставится
     assert.equal((await removing).status, 200);
     assert.equal((await call("POST", "/api/local-models/install", { headers, body: { model } })).status, 200, "после — замок снят");
     assert.deepEqual(calls, ["accelerate", "remove acceleration", "install"]);
-  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { server.close(); removeTestDir(root); }
 });

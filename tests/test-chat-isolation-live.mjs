@@ -12,7 +12,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -80,6 +81,6 @@ test("настоящий claude: секрет чата A не виден сес�
   } finally {
     await router.stop();
     await api.close();
-    rmSync(root, { recursive: true, force: true });
+    removeTestDir(root);
   }
 });

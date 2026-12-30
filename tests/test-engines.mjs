@@ -10,7 +10,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -212,7 +213,7 @@ test("неизвестный движок отвергается во входн
     assert.ok(!("chatRouting" in newer.agents[0]) && !("effort" in newer.agents[0]), "полей чужого движка у него нет");
     assert.equal(newer.agents[0].defaultModel, "");
     assert.ok(validateConfig(newer).some((p) => p.includes("nova")));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("агент неизвестного движка в реестре не роняет изоляцию, таймеры и вид реестра остальных", async () => {
@@ -232,7 +233,7 @@ test("агент неизвестного движка в реестре не р
     assert.equal(agent.engine, "nova");
     assert.equal(agent.stateDir, null, "каталога нет — срабатывание запишет «нет адаптера», обход таймеров идёт дальше");
     assert.doesNotThrow(() => registryView({ env, caller: { kind: "operator" } }));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 function call(port, method, path, { body, headers = {} } = {}) {
@@ -270,7 +271,7 @@ test("веб-панель: агент с неизвестным движком �
     assert.match(action.json.error, /nova/);
     assert.deepEqual(listFleet({ env, consoles: () => true }).filter((a) => a.name === "n"), []);
     assert.deepEqual(listGuardedAgents(env).filter((a) => a.id === "n"), []);
-  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { server.close(); removeTestDir(dir); }
 });
 
 test("пути роутера чатов и чатов: у Claude — прежние (в каталоге агента), у движков под мостом Codex — в state", () => {
@@ -347,7 +348,7 @@ $out | ConvertTo-Json -Depth 6 -Compress
     // Роутер чатов и чаты — те же пути, что у Node (routerStatusPath, chatsDirOf).
     assert.deepEqual(out.routerStatus, ENGINES.map((id) => routerStatusPath("C:\\agent", id)));
     assert.deepEqual(out.chatsDirs, ENGINES.map((id) => chatsDirOf("C:\\agent", id)));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // Где искать сравнения: весь код, кроме самой таблицы, тестов и зависимостей.

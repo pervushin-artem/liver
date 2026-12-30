@@ -10,7 +10,8 @@
 // потока цел» на нём красные; state.json он при сбое чтения начинал с пустого (State reset).
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -32,7 +33,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 async function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "codex-state-"));
-  try { return await run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { return await run(dir); } finally { removeTestDir(dir); }
 }
 
 /**

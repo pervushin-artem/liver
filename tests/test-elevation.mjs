@@ -5,7 +5,8 @@
 // уникальное имя, выключенная (не сработает), удаляется в конце.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -34,7 +35,7 @@ function withElevationOn(fn) {
 function withHome(fn) {
   const root = mkdtempSync(join(tmpdir(), "liver-elevation-"));
   const env = { AGENT_CONSOLE_HOME: join(root, "panel") };
-  return Promise.resolve(fn({ root, env })).finally(() => rmSync(root, { recursive: true, force: true }));
+  return Promise.resolve(fn({ root, env })).finally(() => removeTestDir(root));
 }
 
 /** Подставной Windows: маркер и задачи в памяти, вызовы — списком. */
@@ -175,7 +176,7 @@ test("метка «программа задачи поднялась»: жда�
     markStarted(name, { dir, now: 5000 });
     assert.equal(waitStarted(name, 4000, { ...timing, timeoutMs: 1000 }), true);
     assert.notEqual(startedMarkFile(name, dir), startedMarkFile(`${name}-logon`, dir));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("ссылка из окна с правами — через Проводник Windows (браузер без прав)", () => {

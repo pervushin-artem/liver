@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,7 +43,7 @@ function world({ t0 = T0 } = {}) {
   confirmEnrollment(env, totp(key, t0 / 1000), t0);
   let clock = t0;
   const next = () => { clock += 30_000; return { code: totp(key, clock / 1000), now: clock }; };
-  return { root, at, env, key, next, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, at, env, key, next, cleanup: () => removeTestDir(root) };
 }
 const config = (w) => loadConfig(configPath(w.env));
 const fleet = (agents) => ({ running: true, agents });

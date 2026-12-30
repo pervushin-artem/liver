@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,7 +87,7 @@ function makeRoot(port) {
   // Windows отпускает файлы завершённого Codex (его базы sqlite) не сразу: ждём до минуты.
   const remove = async () => {
     for (let i = 0; i < 60 && existsSync(root); i++) {
-      try { rmSync(root, { recursive: true, force: true }); } catch { await new Promise((d) => setTimeout(d, 1000)); }
+      try { removeTestDir(root); } catch { await new Promise((d) => setTimeout(d, 1000)); }
     }
     if (existsSync(root)) console.error(`не убрана временная папка теста: ${root}`);
   };

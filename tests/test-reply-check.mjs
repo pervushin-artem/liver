@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,5 +39,5 @@ test("второй раз не напоминает; нет транскрипт
     const out = execFileSync(process.execPath, [script.pathname.replace(/^\/([A-Za-z]:)/, "$1"), "--home", dir], { windowsHide: true, input: JSON.stringify({ transcript_path: transcript }), encoding: "utf8" });
     assert.deepEqual(JSON.parse(out), { decision: "block", reason: REMINDER });
     assert.equal(execFileSync(process.execPath, [script.pathname.replace(/^\/([A-Za-z]:)/, "$1")], { windowsHide: true, input: "не json", encoding: "utf8" }), "");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });

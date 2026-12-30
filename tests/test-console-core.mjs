@@ -3,7 +3,8 @@
 // не трогается: все пути идут через AGENT_CONSOLE_* во временную папку.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -20,7 +21,7 @@ const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "ac-core-"));
   const env = { AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "channels"), USERPROFILE: root };
-  return { root, env, path: join(root, "home", "config.json"), done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, path: join(root, "home", "config.json"), done: () => removeTestDir(root) };
 }
 
 test("id: строчная латиница, цифры и дефис — остальное отвергается", () => {

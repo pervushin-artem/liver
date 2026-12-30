@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -19,7 +20,7 @@ import {
 
 function tempDir(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  return { dir, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, done: () => removeTestDir(dir) };
 }
 
 test("доступ: access.json перечитывается при изменении; без групп в нём — лишь личка и лишь допущенные", () => {

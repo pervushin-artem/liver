@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -71,7 +72,7 @@ test("панель поднимает службу своей системы и 
       await assert.rejects(ensureSupervisor({ ...options, spawnImpl: start("error") }), /не запустилась/);
       assert.equal(await ensureSupervisor({ ...options, spawnImpl: () => assert.fail("уже работает"), status: { running: true } }), "running");
     }
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("пути программ не зашиты мимо общего модуля; голосовые вне Windows — python3", () => {

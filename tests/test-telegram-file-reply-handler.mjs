@@ -3,7 +3,8 @@
 // executeTelegramAlbumReply): подставные — только проверка файла, отправка в Telegram и хранилище
 // квитанций. Так проверяется форма ответа item/tool/call без Telegram и без хода модели.
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { defineAppServerClient } from "../codex-bridge/app-server-client.mjs";
@@ -181,7 +182,7 @@ console.log("Ошибка и неизвестный инструмент:");
   check("чужой namespace не исполняется", writes.length === 1 && writes[0]?.result?.success === false);
 }
 
-rmSync(root, { recursive: true, force: true });
+removeTestDir(root);
 
 console.log("");
 if (failed) {

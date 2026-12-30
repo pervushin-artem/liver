@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +40,7 @@ function world({ t0 = T0 } = {}) {
   confirmEnrollment(env, totp(key, t0 / 1000), t0);
   let clock = t0;
   const next = () => { clock += 30_000; return { code: totp(key, clock / 1000), now: clock }; };
-  return { root, at, env, config, next, key, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, at, env, config, next, key, cleanup: () => removeTestDir(root) };
 }
 const closes = (deny, path) => deny.includes(`Read(${claudeDenyPath(path)}/**)`);
 

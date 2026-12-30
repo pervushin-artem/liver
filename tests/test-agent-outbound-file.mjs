@@ -2,7 +2,8 @@
 // чатов Claude и моста Codex: свои папки, прочие корни, служебные каталоги, секреты по правилу.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,7 +16,7 @@ function world() {
   for (const dir of [join(state, "outbox"), at("work"), at("panel"), at("other")]) mkdirSync(dir, { recursive: true });
   const put = (path, text = "x") => { writeFileSync(path, text); return path; };
   const rules = (secrets) => ({ own: [{ base: at("work"), path: join(state, "outbox") }], roots: [at("work")], forbidden: [state, at("panel")], secrets });
-  return { at, state, put, rules, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { at, state, put, rules, done: () => removeTestDir(root) };
 }
 
 test("свои папки и корни пускают, служебный каталог внутри корня и чужое — нет", async () => {

@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,7 +68,7 @@ test("плагин правит только запуск скрипта, а н�
     assert.equal(readFileSync(server, "utf8"), SYNTHETIC, "import ничего не меняет");
     assert.match(run(fileURLToPath(script)), /inbound patched/);
     assert.ok(readFileSync(server, "utf8").includes(INBOUND_MARK), "запуск лаунчером — дополняет");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("список доступа: правка одна, повтор ничего не меняет, чужой вид не трогается", () => {
@@ -120,7 +121,7 @@ console.log(JSON.stringify(loadAccess()))
     assert.notEqual(run({ TELEGRAM_ACCESS_MODE: "static", TELEGRAM_APPROVED_ACCESS: "{" }).status, 0, "повреждённый список — плагин не работает");
     const live = run({ TELEGRAM_APPROVED_ACCESS: JSON.stringify(approved) });
     assert.deepEqual(JSON.parse(live.stdout).allowFrom, ["111", "666"], "негатив-контроль: без 2FA действует файл");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 /** Обновление плагина кладёт новую папку версии: дополняются обе, и прежняя, и новая. */
@@ -143,7 +144,7 @@ test("после обновления плагина новая версия д�
     for (const state of after) assert.match(state, good);
     for (const state of states()) assert.match(state, /inbound already, voice already, motion already, permission already, chat log already, always load already, edit already, poll already, foreign log already, seen groups already, busy already, text split already, restart already$/);
     for (const file of pluginServerFiles(home)) assert.ok(readFileSync(file, "utf8").includes(`${INBOUND_MARK} begin`));
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 /** Одну копию записать не вышло — остальные всё равно дополняются, ошибка не обрывает обход. */
@@ -166,7 +167,7 @@ test("ошибка записи одной копии плагина не меш
     assert.doesNotMatch(result[1].state, /error/);
     assert.equal(readFileSync(first, "utf8"), source);
     assert.ok(readFileSync(second, "utf8").includes(`${INBOUND_MARK} begin`));
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 /** Все обработчики плагина по порядку, как у grammY: сообщение берёт первый подошедший. */
@@ -217,7 +218,7 @@ console.log(JSON.stringify({ out, replies }))
     assert.equal(r.status, 0, r.stderr);
     const result = JSON.parse(r.stdout.trim().split("\n").at(-1));
     return { ...result, sent: result.out.filter((n) => n.method === "notifications/claude/channel").map((n) => n.params) };
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 }
 
 const OWNER = { id: 111, is_bot: false, username: "owner" };

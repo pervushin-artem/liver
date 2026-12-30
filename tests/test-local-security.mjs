@@ -12,7 +12,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,7 +46,7 @@ const refusalTexts = (params) => ["ru", "en"].map((lang) => translator(lang)("cl
 
 function world(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "local-sec-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTestDir(root));
   const at = (...parts) => join(root, ...parts);
   const env = {
     AGENT_CONSOLE_HOME: at("data", "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: at("data", "agents", "claude"),
@@ -232,7 +233,7 @@ test("Windows, песочница без elevated: запрет чтения ACL
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "local-sandbox-")));
     // Папку убирает последний шаг: после остановки демона (движок держит свою папку).
     let cleaned = false;
-    const clean = () => { if (!cleaned) { cleaned = true; rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); } };
+    const clean = () => { if (!cleaned) { cleaned = true; removeTestDir(root); } };
     t.after(() => { try { clean(); } catch { /* демон ещё держит — уберёт его шаг */ } });
     const s = { work: join(root, "work"), codexHome: join(root, "codex-home"), secret: join(root, "secret") };
     for (const dir of Object.values(s)) mkdirSync(dir, { recursive: true });

@@ -3,7 +3,8 @@
 // Настоящий класс Secretary без сети и модели.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,7 +31,7 @@ async function withSecretary(run, { draftMode = true, decision = { ok: false, er
   t.say = (text, extra = {}) => t.secretary.handleOperatorMessage({ message_id: t.next++, chat: { id: "555" }, text, ...extra });
   t.draft = async (chatId, text) => { t.secretary.store.append(chatId, "them", "вопрос"); const id = t.next; await t.secretary.offerToOperator(chatId, "draft", text, text); return id; };
   t.quote = (id) => ({ reply_to_message: { message_id: id } });
-  try { await run(t); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { await run(t); } finally { removeTestDir(dir); }
 }
 
 test("команда отправки — только явная", () => {

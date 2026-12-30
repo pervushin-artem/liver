@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,7 +52,7 @@ test("prepareMotion и командная строка: настоящий ро�
     assert.equal(out.sheet, done.sheet);
     assert.ok(existsSync(out.sheet));
     assert.ok(out.note.includes("кружок.mp4"));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 const SYNTHETIC = "  const imagePath = downloadImage ? await downloadImage() : undefined\n";
@@ -98,5 +99,5 @@ test("настоящий плагин со всеми правками, вклю
   try {
     writeFileSync(join(dir, "server.ts"), permission.text);
     execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { windowsHide: true, stdio: "ignore" });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });

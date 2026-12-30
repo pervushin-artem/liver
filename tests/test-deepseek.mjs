@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -232,7 +233,7 @@ function tempHome(t) {
   const dir = mkdtempSync(join(tmpdir(), "ac-deepseek-"));
   const env = { ...cleanEnv(dir), AGENT_CONSOLE_HOME: join(dir, "panel"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "claude") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
-  t.after(() => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows отпускает не сразу */ } });
+  t.after(() => { try { removeTestDir(dir); } catch { /* Windows отпускает не сразу */ } });
   return { dir, env };
 }
 
@@ -819,7 +820,7 @@ async function codexTurn(t, { script, text }) {
     await panel.close();
     await gw.close();
     await fake.close();
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows отпускает файлы не сразу */ }
+    try { removeTestDir(root); } catch { /* Windows отпускает файлы не сразу */ }
   });
   await rpc("initialize", { clientInfo: { name: "test", version: "1" }, capabilities: { experimentalApi: true } });
   child.stdin.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);

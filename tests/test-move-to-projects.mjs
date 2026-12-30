@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -44,7 +45,7 @@ function profile(marker = {}) {
       { id: "coder", engine: "codex", project: "one" },
     ],
   }, configPath(env));
-  return { home, env, data, put, has: (rel) => existsSync(join(data, rel)), read: (rel) => readFileSync(join(data, rel), "utf8"), done: () => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
+  return { home, env, data, put, has: (rel) => existsSync(join(data, rel)), read: (rel) => readFileSync(join(data, rel), "utf8"), done: () => removeTestDir(home) };
 }
 async function withProfile(marker, fn) { const p = profile(marker); try { await fn(p); } finally { p.done(); } }
 

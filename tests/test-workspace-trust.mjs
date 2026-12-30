@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import test from "node:test";
@@ -44,7 +45,7 @@ function sandbox({ claudeJson = SAMPLE } = {}) {
   config = addAgent(config, { id: "alpha-dev", project: "alpha" });
   saveConfig(config, join(env.AGENT_CONSOLE_HOME, "config.json"));
   if (claudeJson !== null) writeFileSync(env.AGENT_CONSOLE_CLAUDE_JSON, JSON.stringify(claudeJson, null, 2), "utf8");
-  return { root, profile, work, env, file: env.AGENT_CONSOLE_CLAUDE_JSON, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, profile, work, env, file: env.AGENT_CONSOLE_CLAUDE_JSON, done: () => removeTestDir(root) };
 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));

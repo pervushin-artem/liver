@@ -2,7 +2,8 @@
 // (codex-bridge/telegram-chat-tools.mjs) и таймеры панели (codex-bridge/panel-timers-tool.mjs).
 // И общий список возможностей: у каждого движка каждая либо есть, либо названа недостающей.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +34,7 @@ async function withChat(run) {
     renderPdf: async (bytes, out) => { writeFileSync(out, "%PDF-"); return out; },
   };
   try { await run({ calls, dir, call: (name, args, extra = {}) => executeChatTool(name, args, { ...base, ...extra }) }); }
-  finally { rmSync(dir, { recursive: true, force: true }); }
+  finally { removeTestDir(dir); }
 }
 
 test("реакция: на сообщение хода или по номеру; чужой номер и чужой ход — отказ", () => withChat(async ({ calls, call }) => {
@@ -77,7 +78,7 @@ test("таймеры: завёл, увидел, удалил — только с
     assert.equal((await call({ action: "delete", id })).success, true);
     assert.equal((await call({ action: "add", every: "1m", title: "x", prompt: "x" })).success, false, "чаще предела");
     assert.equal((await call({ action: "list" }, "")).success, false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
   assert.throws(() => timerArgs({ action: "panel-sync" }), /action/);
   assert.throws(() => timerArgs({ action: "add", prompt: "--prompt-file" }), /не начинай/);
   assert.throws(() => timerArgs({ action: "delete", id: "--home" }), /id/);

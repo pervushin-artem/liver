@@ -4,7 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,5 +81,5 @@ console.log(JSON.stringify(${JSON.stringify(names)}.map((name) => String(spawnSy
       assert.deepEqual(run(""), [true, true], `негатив-контроль: ${place}`);
       for (const guard of guards) assert.deepEqual(run(guard), [false, false], `${place}: ${guard}`);
     }
-  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+  } finally { removeTestDir(root); }
 });

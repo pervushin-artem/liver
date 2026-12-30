@@ -4,7 +4,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,7 +43,7 @@ test("с rate_limits: строка «5ч · нед» и снимок в usage.js
     assert.equal(usage.stale, false);
     assert.equal(usage.five_hour.expired, false);
     assert.equal(formatUsage(usage), "5ч 34% · нед 12%");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("без rate_limits (API ключ, до первого ответа): строка есть, файла нет", () => {
@@ -51,7 +52,7 @@ test("без rate_limits (API ключ, до первого ответа): ст�
     assert.equal(run(home, { model: { display_name: "Sonnet 5.5" } }), "alpha-seo · Sonnet 5.5");
     assert.equal(existsSync(join(home, "usage.json")), false);
     assert.equal(run(home, "не json"), "alpha-seo", "мусор на входе не роняет строку");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("только одно окно: второе отсутствует, а не нулевое", () => {
@@ -59,7 +60,7 @@ test("только одно окно: второе отсутствует, а н
   try {
     assert.equal(run(home, { rate_limits: { seven_day: { used_percentage: 80, resets_at: 4102444800 } } }), "alpha-seo · нед 80%");
     assert.equal(readUsage({ AGENT_CONSOLE_HOME: home }).five_hour, null);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("более свежий снимок не затирается старым; истёкшее окно и давность видны", () => {
@@ -76,5 +77,5 @@ test("более свежий снимок не затирается стары�
     assert.equal(usage.five_hour.expired, true, "срок сброса прошёл — процент относится к прошлому окну");
     assert.equal(usage.stale, true);
     assert.equal(usage.age_minutes, 20);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });

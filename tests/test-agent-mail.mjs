@@ -3,7 +3,8 @@
 // моста), спящего будят, лимит в час, команда агента timers.mjs send / agents.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +45,7 @@ function sandbox() {
       { id: "boss", engine: "claude", project: "work", purpose: "Бухгалтер" },
     ],
   }));
-  return { dir, env, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env, done: () => removeTestDir(dir) };
 }
 
 test("сообщение коллеге: подписанное событие в очереди получателя, текст с именем, проектом и правилами", () => {

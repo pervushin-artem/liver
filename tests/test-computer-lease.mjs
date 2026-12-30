@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -53,7 +54,7 @@ function sandbox() {
       { id: "hidden", engine: "claude", project: "secret", purpose: "Тайный" },
     ],
   }));
-  return { dir, env, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env, done: () => removeTestDir(dir) };
 }
 
 const selfOf = (id, engine, name, pid, project = "life") => ({ agentId: id, name, engine, project, pid });
@@ -608,7 +609,7 @@ test("Ctrl+Esc: метка остановки и память обёртки н�
   try {
     const self = createLease({ env: other.env, self: selfOf("gamma", "claude", "Гамма", process.pid), notify: () => {} });
     const lockDir = dirname(leaseFile(other.env));
-    rmSync(lockDir, { recursive: true, force: true });
+    removeTestDir(lockDir);
     mkdirSync(dirname(lockDir), { recursive: true });
     writeFileSync(lockDir, "не каталог");
     assert.throws(() => self.markStopped());

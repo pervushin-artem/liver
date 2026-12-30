@@ -10,7 +10,8 @@ import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -103,7 +104,7 @@ test("доступ: группы — правило плагина (список
     writeFileSync(file, JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER], groups: {} }));
     utimesSync(file, new Date(), new Date(Date.now() + 5000));
     assert.deepEqual([gate.chatAllowed("-100"), gate.gate(groupMessage(STRANGER, "x"), ME)], [false, "drop"]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("строки группы: чат и адресат, контекст одной строкой без подделки, правила для агента", () => {
@@ -194,7 +195,7 @@ test("очередь: у сообщения группы свой отправи
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "codex-groups-"));
   // Уборка — после остановки моста (stop()): app-server держит рабочую папку своей текущей.
-  t.after(async () => { await s.stop?.(); rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
+  t.after(async () => { await s.stop?.(); removeTestDir(root); });
   const home = join(root, "home");
   const stateDir = join(root, "agent", "state");
   const work = join(root, "work");
@@ -411,7 +412,7 @@ test("строки моста не подделать: имя и названи�
     assert.equal(foreignTurn(dir), true, "не читается — отказ");
     writeTurnOrigin(dir, false);
     assert.equal(foreignTurn(dir), false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("мост: финальный ответ в группе доходит, сколько бы промежуточных ни было; сбой отправки предел не тратит; на паузе петли — не молча",

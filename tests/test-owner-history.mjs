@@ -3,7 +3,8 @@
 // записи и теги.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,7 +18,7 @@ const SID = "11111111-2222-3333-4444-555555555555";
 function withStore(run) {
   const root = mkdtempSync(join(tmpdir(), "owner-history-"));
   const store = createChatStore({ stateDir: join(root, "state"), consoleHome: join(root, "console"), agentId: "a" });
-  return Promise.resolve(run({ root, store })).finally(() => rmSync(root, { recursive: true, force: true }));
+  return Promise.resolve(run({ root, store })).finally(() => removeTestDir(root));
 }
 
 test("список чатов и переписка чата; чужое — одной строкой и без тегов", () => withStore(({ store }) => {

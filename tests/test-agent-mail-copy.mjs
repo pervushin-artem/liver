@@ -2,7 +2,8 @@
 // описания инструментов чата, которые Claude Code видит всегда (anthropic/alwaysLoad).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,7 +43,7 @@ async function sandbox(run) {
       return { ok: true, json: async () => ({ ok: true, result: { message_id: calls.length, date: 1, chat: { id: 42 }, text: body.text } }) };
     };
     await run({ dir, env, access, calls, fetchImpl, tokenOf: (a) => TOKENS[a.id] });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 }
 
 test("владелец видит сообщение дословно в чатах обоих агентов, без звука, и оно в архиве чата", () => sandbox(async ({ dir, env, calls, fetchImpl, tokenOf }) => {

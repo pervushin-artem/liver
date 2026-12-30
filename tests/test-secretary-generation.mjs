@@ -3,7 +3,8 @@
 // настоящий дочерний процесс-заглушка; запросов к модели нет.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -29,7 +30,7 @@ test("пустой список инструментов доходит пуст
     const result = await startGeneration("x", { command: { program: `"${join(dir, "claude.cmd")}"`, args, shell: true }, parse: JSON.parse }).done;
     assert.equal(result[result.indexOf("--tools") + 1], "");
     assert.equal(result[result.indexOf("--tools") + 2], "--strict-mcp-config");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("окружение: токенов и переменных агентов нет, вход в Claude остаётся", () => {
@@ -86,7 +87,7 @@ test("отмена снимает и то, что запустил процес�
     assert.deepEqual(await generation.done, { ok: false, cancelled: true });
     for (let i = 0; i < 100 && alive(); i++) await new Promise((done) => setTimeout(done, 50));
     assert.equal(alive(), false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("секретарь запускает модель только этим способом", () => {

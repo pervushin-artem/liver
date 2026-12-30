@@ -16,6 +16,15 @@
 // 3. Панель не запускается через задачу Планировщика заданий (LIVER_ELEVATION=off,
 //    console-core/elevation.mjs): тесты не трогают задачи этой машины.
 // 4. Песочница убирается на выходе. Не убралась — предупреждение (держит файл живой потомок).
+// 5. Вывод самого теста в stdout (console.log, process.stdout.write) уходит в stderr. stdout
+//    процесса теста — канал отчёта node --test: сообщения v8.serialize подряд, и разборщик Node 22
+//    (FileTest в internal/test_runner/runner) ищет чужой текст только перед первым сообщением
+//    куска. Текст между двумя сообщениями одного куска он читает как сообщение и падает «Unable
+//    to deserialize cloned data due to invalid or unsupported version» — весь файл красный, хотя
+//    проверки прошли (test-codex-inbound.mjs на Linux и macOS: мост пишет «[голос] …»). Отчёт
+//    (куски с заголовком v8 0xFF 0x0F) идёт в stdout как прежде. Только в процессе файла теста
+//    (NODE_TEST_CONTEXT=child-v8 и главный модуль test-*.mjs): потомки теста, унаследовавшие
+//    переменную, и их stdout, который тест читает, не трогаются.
 //
 // Тест задаёт свои значения поверх, как и прежде: песочница — страховка, а не замена.
 // tests/fixtures/clean-agent-env.mjs снимает и её переменные (они AGENT_*): такие тесты сами
@@ -23,7 +32,7 @@
 
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 /** Переменные путей панели → имя внутри песочницы. */
 export const SANDBOX_PATHS = Object.freeze({
@@ -80,6 +89,20 @@ const original = { ...process.env };
 const roots = await realDataRoots(original);
 const missing = roots.filter((dir) => !existsSync(dir));
 const sandbox = enterSandbox(process.env);
+
+/** Кусок отчёта node --test: сообщение v8.serialize начинается заголовком 0xFF 0x0F. */
+export const isReportChunk = (chunk) => chunk instanceof Uint8Array && chunk[0] === 0xff && chunk[1] === 0x0f;
+
+/** Процесс файла теста под node --test (не потомок теста и не сам запускатель). */
+export const isTestFileProcess = (env = process.env, argv = process.argv) => env.NODE_TEST_CONTEXT === "child-v8" && /^test-.*\.mjs$/.test(basename(String(argv[1] ?? "")));
+
+/** stdout процесса теста: отчёт — как есть, остальное — в stderr (пункт 5). */
+export function keepReportChannel(stdout = process.stdout, stderr = process.stderr) {
+  const write = stdout.write.bind(stdout);
+  stdout.write = (chunk, ...rest) => (isReportChunk(chunk) ? write(chunk, ...rest) : stderr.write(chunk, ...rest));
+}
+
+if (isTestFileProcess()) keepReportChannel();
 
 process.on("exit", () => {
   const touched = createdRoots(missing);

@@ -1,7 +1,8 @@
 // Финальная доставка, остановка и пробуждения по расписанию в одном жизненном цикле моста —
 // настоящими модулями (turn-finalization.mjs, bridge-shutdown.mjs, schedule-glue.mjs, rpc из
 // app-server-lifecycle.mjs) с подставленными эффектами: Telegram, app-server и диск — свои.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
@@ -396,7 +397,7 @@ check("scheduled wake использует тот же mutex и durable start ma
     && bridgeSource.includes("pendingScheduleDispatchIds"));
 
 process.exit = realExit;
-rmSync(scratch, { recursive: true, force: true });
+removeTestDir(scratch);
 console.log("");
 if (failed) {
   console.log(`ПРОВАЛЕНО проверок: ${failed} из ${failed + passed}`);

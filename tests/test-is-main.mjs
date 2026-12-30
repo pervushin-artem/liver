@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,7 +14,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 test("isMain: прямой запуск, импорт и путь через ссылку на папку", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "is-main-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(dir));
   const helper = pathToFileURL(join(ROOT, "console-core", "platform", "is-main.mjs")).href;
   const real = join(dir, "real");
   spawnSync(process.execPath, ["-e", `require("fs").mkdirSync(${JSON.stringify(real)})`], { windowsHide: true });
