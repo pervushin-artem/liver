@@ -89,10 +89,10 @@ jobs:
         run: node tools/measure-overhead.mjs --label "Linux"
       # Настоящий Claude Code — отдельно, вне PATH и домашней папки: по его `claude --help`
       # тест сверяет шкалу --effort с console-core/engines.json (tests/test-claude-cli-effort.mjs).
-      # Свежая версия — намеренно: проверка ловит смену шкалы в новом CLI.
+      # Свежая версия — намеренно: проверка ловит смену шкалы в новом CLI. Не поставился (сбой
+      # сети) — тест пропускается с пометкой в итоге, остальные тесты идут.
       - name: Claude Code CLI (effort scale check)
-        continue-on-error: true
-        run: npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/claude-cli" @anthropic-ai/claude-code
+        run: npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/claude-cli" @anthropic-ai/claude-code || echo "::warning::Claude Code CLI не поставился — сверка шкалы --effort пропущена"
       - name: Node tests (Linux)
         env:
           LIVER_TEST_CLAUDE: ${{ runner.temp }}/claude-cli/node_modules/.bin/claude
