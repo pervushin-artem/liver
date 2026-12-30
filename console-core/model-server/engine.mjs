@@ -17,7 +17,8 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { processIdentity, processInfoFromPs, processMemoryMb, killTree, TREE_SPAWN } from "../platform/processes.mjs";
+import { processIdentity, processInfoFromPs, processMemoryMb } from "../platform/processes.mjs";
+import { killTree, TREE_SPAWN } from "../platform/process-tree.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { windowsProgram } from "../platform/exec-search.mjs";
 

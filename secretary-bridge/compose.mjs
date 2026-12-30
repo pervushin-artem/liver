@@ -16,7 +16,7 @@ import { claudeProgram, needsShellForCmd } from "../console-core/platform/progra
 import { cap, ownerNames } from "./owner.mjs";
 import { oneLine } from "./prompt-data.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
-import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
 
 // Файлы базы знаний лежат в репозитории ПРИЛОЖЕНИЯ, а не панели: знание о
 // продукте общее и понадобится будущим агентам поддержки и продаж.

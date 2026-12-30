@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
 import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 import { hookShellCommand, shellArg } from "../console-core/platform/shell.mjs";
 import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";

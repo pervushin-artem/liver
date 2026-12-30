@@ -17,7 +17,7 @@ import { createInterface } from "node:readline";
 import { randomBytes } from "node:crypto";
 
 import { claudeAllowPath, claudeDenyPath } from "../console-core/platform/paths.mjs";
-import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
 import { guardTag } from "../console-core/telegram-content.mjs";
 import { writeJson } from "./chat-store.mjs";
 import { SECRET_DIRS, SECRET_FILE_NAMES } from "../console-core/agent-outbound-file.mjs";

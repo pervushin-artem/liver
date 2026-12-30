@@ -57,7 +57,7 @@ test("сирота снимается, только если это точно �
 });
 
 test("killTree снимает процесс вместе с потомками (как сессию claude с её MCP-серверами)", async () => {
-  const { TREE_SPAWN, killTree } = await import("../console-core/platform/processes.mjs");
+  const { TREE_SPAWN, killTree } = await import("../console-core/platform/process-tree.mjs");
   // Родитель поднимает потомка (как claude — MCP-сервер) и печатает его pid.
   const parentCode = "const { spawn } = require('node:child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000);";
   const parent = spawn(process.execPath, ["-e", parentCode], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, ...TREE_SPAWN });
@@ -74,7 +74,7 @@ test("killTree снимает процесс вместе с потомками 
 });
 
 test("killTree без pid ничего не делает (kill(-0) снял бы свою же группу)", async () => {
-  const { killTree } = await import("../console-core/platform/processes.mjs");
+  const { killTree } = await import("../console-core/platform/process-tree.mjs");
   const calls = [];
   killTree({ pid: undefined, kill: () => calls.push("kill") }, { platform: "win32", snapshot: () => calls.push("snapshot"), kill: () => calls.push("kill") });
   killTree(null);
@@ -82,7 +82,7 @@ test("killTree без pid ничего не делает (kill(-0) снял бы
 });
 
 test("killTree на Windows: чужая программа с номером умершей запускалки — не потомок (Discord, 30.12.2026)", async () => {
-  const { killTree } = await import("../console-core/platform/processes.mjs");
+  const { killTree } = await import("../console-core/platform/process-tree.mjs");
   const t = 1_800_000_000_000;
   const rows = [
     { pid: 100, ppid: 1, created: t + 10 },    // снимаемый процесс

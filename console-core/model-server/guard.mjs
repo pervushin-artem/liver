@@ -11,7 +11,7 @@
 import { spawn } from "node:child_process";
 import { constants, setPriority } from "node:os";
 
-import { killTree } from "../platform/processes.mjs";
+import { killTree } from "../platform/process-tree.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const [command, ...args] = process.argv.slice(2);

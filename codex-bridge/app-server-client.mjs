@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { isSlowAnswer, timeoutVerdict } from "./app-server-restart.mjs";
 import { delay, formatError } from "./bridge-util.mjs";

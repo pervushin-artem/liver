@@ -28,7 +28,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { electronBinary } from "../console-core/platform/desktop.mjs";
-import { TREE_SPAWN, killTree } from "../console-core/platform/processes.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
 import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");

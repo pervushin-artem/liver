@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 import { programMatches } from "../console-core/agent-pause.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { createProcessTable } from "../console-core/platform/process-table.mjs";
-import { TREE_SPAWN, isServiceCommand, isWorkProgram, killTree, processIdentity } from "../console-core/platform/processes.mjs";
+import { isServiceCommand, isWorkProgram, processIdentity } from "../console-core/platform/processes.mjs";
+import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MB = 1024 * 1024;
