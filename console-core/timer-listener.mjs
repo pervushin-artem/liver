@@ -114,11 +114,14 @@ async function main() {
 
   // Шаг ожидания: true — слушатель уходит (process.exit уже вызван), false — ждать дальше.
   const step = async () => {
+    // Код доставки — до проверок сессии и места: загрузка идёт долго, и после неё сессия могла
+    // закрыться — забранное для мёртвой сессии событие пропало бы.
+    const pending = inboxHasEvents();
+    if (pending && !(await loadTimers())) { releaseSlot(); finish(0); return true; }
     if (!pidAlive(claudePid)) { releaseSlot(); log("сессия закрыта — выхожу"); finish(0); return true; }
     if (!ownsSlot()) { log("место занял другой слушатель — выхожу"); finish(0); return true; }
     if (Date.now() - beatAt >= LISTENER_BEAT_MS / 2) { beatAt = Date.now(); touchBeat(listenerFile(agentId, env)); }
-    const prompt = inboxHasEvents() ? await takeDeliverable() : "";
-    if (prompt === null) { releaseSlot(); finish(0); return true; }
+    const prompt = pending ? takeDeliverable() : "";
     if (prompt) { releaseSlot(); finish(2, prompt); return true; }
     if (Date.now() - startedAt > REFRESH_MS) {
       releaseSlot();
@@ -128,9 +131,14 @@ async function main() {
     }
     return false;
   };
+  // Повторяющийся сбой (ключ не читается, хранилище занято) — в журнал один раз, а не каждую секунду.
+  let lastFailure = "";
   const loop = async () => {
     let done = false;
-    try { done = await step(); } catch (error) { log(`сбой цикла: ${error.message}`); }
+    try { done = await step(); lastFailure = ""; } catch (error) {
+      if (error.message !== lastFailure) log(`сбой цикла: ${error.message}`);
+      lastFailure = error.message;
+    }
     if (!done) setTimeout(loop, POLL_MS);
   };
   loop();
@@ -144,20 +152,26 @@ function inboxHasEvents() {
 let timers = null;   // console-core/timers.mjs — при первом событии в ящике
 
 /**
+ * Загрузить код доставки (timers.mjs со словарями и расписанием). false — не загрузился:
+ * панель обновилась под живой сессией (обновление агентов не перезапускает), и новый код не
+ * сходится с уже загруженной основой. Тогда слушатель уходит молча и освобождает место: событие
+ * ждёт в ящике, его наберёт в консоль супервизор, как сессии без слушателя, а следующий Stop
+ * поставит слушателя новой версии. Будить модель здесь нельзя: при сломанной установке каждый
+ * новый слушатель будил бы её снова. Загрузка, которая прошла, берёт из памяти уже загруженную
+ * основу (timers-base.mjs, пути, замок) прежней версии — как и раньше, когда слушатель грузил всё
+ * при старте: формат ящика и места слушателя между версиями не меняется молча.
+ */
+async function loadTimers() {
+  if (timers) return true;
+  try { timers = await import("./timers.mjs"); return true; }
+  catch (error) { log(`код таймеров не загрузился (${error.message}) — выхожу`); return false; }
+}
+
+/**
  * Подписанные свободные события ящика → текст задания (забраны под замком), иначе "".
  * Неподписанное или чужое не исполняется и откладывается в сторону для разбора.
- * null — код таймеров не загрузился: слушатель уходит.
  */
-async function takeDeliverable() {
-  // Панель обновилась, пока сессия жила (обновление агентов не перезапускает), и новый код не
-  // сходится с уже загруженной основой — слушатель уходит молча и освобождает место. Событие
-  // ждёт в ящике: его наберёт в консоль супервизор, как сессии без слушателя, а следующий Stop
-  // поставит слушателя новой версии. Будить модель здесь нельзя: при сломанной установке каждый
-  // новый слушатель будил бы её снова.
-  if (!timers) {
-    try { timers = await import("./timers.mjs"); }
-    catch (error) { log(`код таймеров не загрузился (${error.message}) — выхожу`); return null; }
-  }
+function takeDeliverable() {
   const key = timers.agentKey(agentId, env);
   const valid = [];
   for (const event of timers.readInbox(agentId, env)) {

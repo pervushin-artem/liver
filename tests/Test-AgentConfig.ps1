@@ -424,7 +424,7 @@ $claudeBots = @(
     # несуществующий скрипт выглядели бы рабочими, а агент получал бы «нет файла»
     # (так и было: управляющий символ вместо «\t» в пути, поймано живым прогоном).
     foreach ($commandText in @($timerCommand, $hook.command)) {
-        $scriptPath = [regex]::Match($commandText, '^node "([^"]+)"').Groups[1].Value
+        $scriptPath = [regex]::Match($commandText, '^node (?:--\S+ )*"([^"]+)"').Groups[1].Value
         Assert-True "таймеры: команда указывает на существующий файл ($(($scriptPath -split '/')[-1]))" ($scriptPath -and ($scriptPath -notmatch '[\x00-\x1f]') -and (Test-Path -LiteralPath $scriptPath))
     }
     $expectedAllow = @("Bash($usageCommand)", "Bash($usageCommand *)", "PowerShell($usageCommand)", "PowerShell($usageCommand *)",

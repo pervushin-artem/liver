@@ -2,15 +2,18 @@
 //
 // Один источник — timer-listener.json рядом; его же читает лаунчер Windows
 // (panel/agent-timer-hooks.ps1). Слушатель ждёт всю жизнь сессии и почти ничего не исполняет,
-// поэтому оптимизирующий компилятор V8 ему не нужен: --lite-mode снимает его и экономит память
-// процесса. Замер на CI трёх систем — tools/measure-overhead.mjs, числа — docs/ТАЙМЕРЫ.md.
+// поэтому JIT-компиляция V8 ему не нужна: --lite-mode оставляет только интерпретатор и бережливую
+// к памяти настройку кучи (WebAssembly с ним недоступен — слушателю он не нужен). Замер на CI трёх
+// систем — tools/measure-overhead.mjs (шаг «Measure overhead» в checks.yml).
 //
 // Флаг попадает в строку оболочки без кавычек, поэтому годится только вида --имя или
 // --имя=значение из латиницы, цифр, точки и дефиса; иное — отказ при загрузке.
 
-import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const raw = JSON.parse(readFileSync(new URL("./timer-listener.json", import.meta.url), "utf8").replace(/^\uFEFF/, ""));
+import { readJsonRequired } from "./fsutil.mjs";
+
+const raw = readJsonRequired(fileURLToPath(new URL("./timer-listener.json", import.meta.url)));
 const SAFE_FLAG = /^--[a-z0-9][a-z0-9-]*(=[a-z0-9.-]+)?$/i;
 
 /** Проверка списка флагов: массив строк безопасного вида. */
