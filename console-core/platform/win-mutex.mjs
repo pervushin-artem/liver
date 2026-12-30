@@ -14,10 +14,15 @@
 //   имя каталога из agent-lease.mjs, которое держит лаунчер.
 //
 // Пути — как у PowerShell: полный путь (GetFullPath) без завершающих «\» и «/», строчными
-// (ToLowerInvariant — по одному знаку: «Σ» → «σ» и в конце слова, «İ» → «i»), без разрешения ссылок. Части пути с точкой или пробелом на конце
-// GetFullPath срезает, а path.win32 — нет; такие папки Windows сама создавать не даёт.
+// (ToLowerInvariant — по одному знаку: «Σ» → «σ» и в конце слова, «İ» остаётся «İ»). Короткие
+// имена 8.3 («RUNNER~1») GetFullPath .NET Framework раскрывает в длинные у существующих частей
+// пути — здесь их раскрывает настоящий путь существующей части (realpath); ссылки он при этом
+// тоже разрешает, а GetFullPath — нет: расходятся только пути, где есть и «~», и ссылка. Части
+// пути с точкой или пробелом на конце GetFullPath срезает, а path.win32 — нет; такие папки
+// Windows сама создавать не даёт.
 
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { win32 } from "node:path";
 
 import { agentDirLeaseDigest } from "../agent-lease.mjs";
@@ -34,18 +39,33 @@ const sha256 = (text) => createHash("sha256").update(String(text), "utf8").diges
 
 /** Ключ пути, как Get-AgentInstancePathKey: полный путь Windows без «\» и «/» в конце, строчными. */
 function windowsPathKey(path) {
-  return lowerInvariant(win32.resolve(String(path)).replace(/[\\/]+$/, ""));
+  return lowerInvariant(longNames(win32.resolve(String(path))).replace(/[\\/]+$/, ""));
+}
+
+/** Короткие имена 8.3 существующей части пути — длинными, как GetFullPath; без «~» — как есть. */
+function longNames(full) {
+  if (!full.includes("~")) return full;
+  const rest = [];
+  for (let prefix = full; ; prefix = win32.dirname(prefix)) {
+    try {
+      const real = realpathSync.native(prefix);
+      return rest.length ? win32.join(real, ...rest.reverse()) : real;
+    } catch {
+      // Этой части пути нет (или не открыть) — раскрыть ту, что выше; дошли до корня — как есть.
+      if (win32.dirname(prefix) === prefix) return full;
+      rest.push(win32.basename(prefix));
+    }
+  }
 }
 
 /**
  * Строчные, как .NET ToLowerInvariant: знак за знаком, без правил по соседям и без раскрытия в
- * два знака. toLowerCase() JS даёт «ς» в конце слова и «i̇» (два знака) из «İ» — у PowerShell
- * тогда был бы другой хэш и чужой замок не виден.
+ * два знака. toLowerCase() JS даёт «ς» в конце слова и «i̇» (два знака) из «İ», а .NET — «σ» и
+ * «İ» как есть (сверено исполнением PowerShell 5.1); иначе хэш другой и чужой замок не виден.
  */
 function lowerInvariant(text) {
   let out = "";
   for (const ch of text) {
-    if (ch === "\u0130") { out += "i"; continue; }
     const lower = ch.toLowerCase();
     out += [...lower].length === 1 ? lower : ch;
   }
