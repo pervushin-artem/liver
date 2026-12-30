@@ -38,7 +38,7 @@ import { readJsonOrDefault } from "./fsutil.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { MAIL_TIMER_ID, adapters, requestStart } from "./timers.mjs";
 import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-status.mjs";
-import { ownerChatOf } from "./agent-mail-copy.mjs";
+import { ownerChatOf } from "./owner-chat.mjs";
 import { gatewayAgentModel } from "./provision.mjs";
 import { forgetDeepseekAgent, recordDeepseekConsent } from "./deepseek.mjs";
 import { readConfigForWrite } from "./model-server/index.mjs";

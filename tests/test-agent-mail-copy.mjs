@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { mailResultText } from "../console-core/agent-mail.mjs";
-import { ownerChatOf, sendAgentMessageShown } from "../console-core/agent-mail-copy.mjs";
+import { sendAgentMessageShown } from "../console-core/agent-mail-copy.mjs";
+import { ownerChatOf } from "../console-core/owner-chat.mjs";
 import { openCodexToken, writeCodexToken } from "../console-core/codex-token.mjs";
 import { writeLanguage } from "../console-core/i18n.mjs";
 import { ALWAYS_LOAD_TOOLS, applyAlwaysLoadPatch } from "../console-core/plugin-reply-patch.mjs";

@@ -12,31 +12,14 @@ import { appendFileSync } from "node:fs";
 import { mailLogFile, sendAgentMessage } from "./agent-mail.mjs";
 import { chatLogFile, chatLogRoot, createChatLog } from "./chat-log.mjs";
 import { openCodexToken } from "./codex-token.mjs";
-import { engineOfAgent, guardKindOf } from "./engines.mjs";
+import { engineOfAgent } from "./engines.mjs";
 import { readBotToken } from "./envfile.mjs";
-import { getApproval, isEnrolled, readProjection, readTotpConfig } from "./guard.mjs";
 import { messageOf, panelTranslator } from "./i18n.mjs";
+import { ownerChatOf } from "./owner-chat.mjs";
 import { stateDirOf } from "./paths.mjs";
 import { apiBaseFromEnv, createTelegramApi } from "./telegram-api.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "./telegram-text.mjs";
 import { resolveAgent } from "./timers.mjs";
-
-/**
- * Личка владельца у этого агента; "" — показывать некому. С 2FA список людей — только
- * одобренный кодом. Владелец в панели не назван — им считается единственный человек списка.
- */
-export function ownerChatOf(agent, env = process.env) {
-  const kind = guardKindOf(agent.engine);
-  let projection;
-  if (isEnrolled(env)) {
-    const approval = getApproval(env, kind, agent.id);
-    projection = approval?.valid ? approval.projection : null;
-  } else ({ projection } = readProjection(kind, agent.id, { env }));
-  const people = (projection?.allowFrom ?? []).map(String);
-  const owner = String(readTotpConfig(env)?.ownerUserId ?? "");
-  if (owner) return people.includes(owner) ? owner : "";
-  return people.length === 1 && /^\d+$/.test(people[0]) ? people[0] : "";
-}
 
 async function show(agent, text, { env, fetchImpl, tokenOf }) {
   const chat = ownerChatOf(agent, env);
