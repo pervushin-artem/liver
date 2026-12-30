@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +22,7 @@ const MODULE = join(root, "console-core", "seen-groups.mjs");
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "seen-groups-"));
-  try { return run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { return run(dir); } finally { removeTestDir(dir); }
 }
 
 test("отметки: номер и название одной строкой, повтор не чаще раза в 10 минут, пределы числа и срока, разрешённые не показываются", () => withDir((dir) => {

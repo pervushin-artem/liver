@@ -1,7 +1,8 @@
 // Multipart и запасной путь настоящих функций отправки моста (sendFile, sendAlbum из
 // telegram-outbound.mjs) с настоящим клиентом Bot API моста (telegram-client.mjs); fetch
 // подменяется здесь же, в Telegram ничего не уходит.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -181,7 +182,7 @@ try {
   check("в Telegram ничего не ушло", seen.length === 0);
 } finally {
   globalThis.fetch = originalFetch;
-  rmSync(root, { recursive: true, force: true });
+  removeTestDir(root);
 }
 
 console.log("");

@@ -4,7 +4,8 @@
 // видеокарты тест не трогает.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -108,7 +109,7 @@ test("voiceRun: отметки читаются из папки, занятая 
     markGpuFailed(dir, { backend: "vulkan", error: "device lost" });
     assert.equal((await voiceRun(status, { load: async () => assert.fail("после сбоя загрузку не спрашиваем") })).reason, "failed");
     assert.equal(gpuFailure(dir).error, "device lost");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("занятость видеокарты: правило — свободная память и загрузка; nvidia-smi по имени; sysfs AMD; не узнать — свободна", async () => {

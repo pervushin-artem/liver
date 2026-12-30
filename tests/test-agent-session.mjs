@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -184,5 +185,5 @@ test("автоматический режим: личка владельца и�
       const rules = autoModeRules("node t.mjs", { ownerUserId: bad });
       assert.doesNotMatch([...rules.environment, ...rules.allow].join("\n"), /Owner Telegram/, `номер «${bad}» не принят`);
     }
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });

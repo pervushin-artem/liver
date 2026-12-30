@@ -9,7 +9,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,7 +94,7 @@ function setup(t, { enabled = true, extraEnv = {} } = {}) {
     for (const c of children) { try { c.kill(); } catch { /* вышел */ } }
     for (const h of handles) await h.stop?.().catch(() => {});
     await stopModelServer(env).catch(() => {});
-    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows отпускает файлы не сразу */ }
+    try { removeTestDir(dir); } catch { /* Windows отпускает файлы не сразу */ }
   });
   return { dir, data, env, work, registry, handles, children };
 }
@@ -352,7 +353,7 @@ test("мост: сервер моделей выключен — агент жи
 test("мост: ход в личке через шлюз демона — инструмент панели, ответ в Telegram, ключ только в окружении; повтор команды останавливает ход",
   { skip: existsSync(codex) ? false : "нет Codex моста (npm ci в codex-bridge)", timeout: 240_000 }, async (t) => {
     const requests = join(mkdtempSync(join(tmpdir(), "local-agent-req-")), "requests.jsonl");
-    t.after(() => rmSync(join(requests, ".."), { recursive: true, force: true }));
+    t.after(() => removeTestDir(join(requests, "..")));
     const loop = { call: { name: "exec_command", arguments: JSON.stringify({ cmd: "echo loop" }) } };
     const s = setup(t, { extraEnv: {
       FAKE_LLAMA_REQUESTS: requests,

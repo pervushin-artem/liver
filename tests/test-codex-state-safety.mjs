@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
@@ -23,7 +24,7 @@ function withState(run) {
   for (const dir of ["inbox", "outbox", "usage", "images", "other"]) mkdirSync(join(state, dir), { recursive: true });
   writeFileSync(join(state, "state.json"), "{}");
   mkdirSync(join(root, "target"));
-  return Promise.resolve(run({ root, state })).finally(() => rmSync(root, { recursive: true, force: true }));
+  return Promise.resolve(run({ root, state })).finally(() => removeTestDir(root));
 }
 
 test("ссылка на месте любого служебного файла или папки — отказ; обычный каталог и новый агент — нет", async () => {
@@ -174,7 +175,7 @@ test("настоящая песочница: в state не пишется, в ou
     // Осталось старое разрешение — мост не запустится. Молча пройти проверка не может.
     for (const text of after) assert.match(text, /может писать в служебную/);
   } finally {
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
+    try { removeTestDir(root); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
   }
 });
 
@@ -197,7 +198,7 @@ test("настоящая песочница: настройки Claude в про
       assert.match(problems.join(), /может писать в служебную/, "негатив-контроль: без запрета запись проходит");
     }
   } finally {
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
+    try { removeTestDir(root); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
   }
 });
 
@@ -224,6 +225,6 @@ test("настоящая песочница: служебные папки пр�
     assert.equal(await planted(false, ".claude"), true, "негатив-контроль: без правила папка создаётся");
     for (const name of PROJECT_READONLY_DIRS) assert.equal(await planted(true, name), false, name);
   } finally {
-    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
+    try { removeTestDir(root); } catch (error) { t.diagnostic(`временная папка не убрана: ${root} (${error.code})`); }
   }
 });

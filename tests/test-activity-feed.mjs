@@ -6,7 +6,8 @@
 
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -140,7 +141,7 @@ test("Codex: ходы и шаги из rollout, сбои и лимит из laun
     assert.equal(buildActivity({ sources: [rolloutSource(other), codexLogSource(log)], after: shrunk.cursor, t: ru }).reset, true);
     assert.equal(buildActivity({ sources, after: "мусор", t: ru }).reset, true, "чужой курсор — с конца");
     assert.equal(decodeCursor("e30"), null);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 const CLAUDE = [
@@ -178,7 +179,7 @@ test("Claude общего режима: ходы по каналу с чатом
     // Хвост с середины файла: первая строка оборвана — отброшена, не «битая запись».
     const chunk = readLinesAfter(file, null, { tailBytes: 200 });
     assert.ok(chunk.lines.every((l) => { try { JSON.parse(l.text); return true; } catch { return false; } }));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("«сессия на чат»: сессии чатов агента, записи — с чатом сессии; один чат — только его", () => {
@@ -206,7 +207,7 @@ test("«сессия на чат»: сессии чатов агента, зап
     assert.deepEqual(all.entries.map((e) => [e.kind, e.chat]), [["turn", "dm-42"], ["step", "dm-42"], ["in", "grp-7"], ["turn", "grp-7"]]);
     const one = buildActivity({ sources: agentActivitySources({ engine: "claude", stateDir, perChat: true, chat: "grp-7", projectsRoot: projects, workDirs: [workDir] }), chat: "grp-7", t: ru });
     assert.deepEqual(one.entries.map((e) => e.kind), ["in", "turn"]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("«сейчас»: работает — последний шаг; лимит — строка лимита; простой, сон, сбой; без супервизора — пусто", () => {
@@ -321,7 +322,7 @@ test("сервер: лента за входом, ровно по договор
     assert.equal((await s.get("/api/agents/nobody/activity")).status, 404);
     assert.equal((await s.get("/api/agents/..%2Fhelper/activity")).status, 404);
     assert.equal((await s.send("POST", "/api/agents/helper/activity", {})).status, 404, "только чтение");
-  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { server.close(); removeTestDir(dir); }
 });
 
 test("имя файла в шаге — с путём любой системы, на любой системе", () => {

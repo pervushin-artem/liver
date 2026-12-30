@@ -4,7 +4,8 @@
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,7 +60,7 @@ async function withHolder(fn, { parseMs = 0, backlogLimit } = {}) {
   const exits = [];
   const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, backlogLimit, onExit: (code) => exits.push(code) });
   await holder.ready;
-  try { await fn({ holder, dir, child: fake.spawned[0], exits }); } finally { holder.close(); rmSync(dir, { recursive: true, force: true }); }
+  try { await fn({ holder, dir, child: fake.spawned[0], exits }); } finally { holder.close(); removeTestDir(dir); }
 }
 
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -157,7 +158,7 @@ async function inkSession({ rows, resizes = [], frames = 20 }) {
     }
     const snap = await new Promise((r) => { client.on("snapshot", r); client.subscribe(); });
     return { copies: snap.data.split("ВХОДЯЩЕЕ-ИЗ-TELEGRAM").length - 1, rows: snap.rows, sizes: child.sizes };
-  } finally { client.close(); holder.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { client.close(); holder.close(); removeTestDir(dir); }
 }
 
 test("опыт: в консоли ниже нижней части Claude Code сообщение копится в прокрутке; от 40 строк — одно", { skip: !headless && "библиотеки консолей не установлены" }, async () => {
@@ -225,7 +226,7 @@ test("держатель считает ширину по таблице ConPTY 
     const snap = await new Promise((r) => { client.on("snapshot", r); client.subscribe(); });
     assert.deepEqual(snap.unicode, table);
     client.close();
-  } finally { holder.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { holder.close(); removeTestDir(dir); }
 });
 
 // Опыт на записи настоящего вывода ConPTY: Claude Code 2.1.358 в консоли 60x40, ответ с эмодзи,
@@ -261,7 +262,7 @@ async function replayConpty({ widths }) {
     const lines = Array.from({ length: page.rows }, (_, i) => b.getLine(b.viewportY + i).translateToString(true));
     const words = lines.join("\n").match(/\bw\d+/g).map((w) => Number(w.slice(1)));
     return { lines, words, message: lines.join("\n").split("INCOMINGTG").length - 1 };
-  } finally { client.close(); holder.close(); page.dispose(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { client.close(); holder.close(); page.dispose(); removeTestDir(dir); }
 }
 const inOrder = (words) => words.every((w, i) => i === 0 || w === words[i - 1] + 1);
 
@@ -331,7 +332,7 @@ test("файл состояния чужой версии или битый — 
     assert.equal(readHolderStatus(join(dir, "a.json")), null);
     assert.equal(readHolderStatus(join(dir, "b.json")), null);
     assert.equal(readHolderStatus(join(dir, "нет.json")), null);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("библиотеки — в каталоге по хэшу lock-файла; прежние убираются, занятые держателями — нет", () => {
@@ -347,7 +348,7 @@ test("библиотеки — в каталоге по хэшу lock-файла
     assert.deepEqual(pruneRuntimes({ hostDir: host, inUse: new Set(["old2"]) }), ["old1"]);
     writeFileSync(join(host, "package-lock.json"), "{\"v\":2}");
     assert.notEqual(runtimeName(host), name, "другой набор библиотек — другой каталог");
-  } finally { rmSync(host, { recursive: true, force: true }); }
+  } finally { removeTestDir(host); }
 });
 
 test("package.json держателя: точные версии, lock-файл совпадает", () => {
@@ -390,7 +391,7 @@ test("настоящая псевдоконсоль: снимок с кирил�
     client.write("тест\r");
     assert.equal(await exited, 0);
     assert.match(out.join(""), /получил:тест/);
-  } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { child.kill(); removeTestDir(dir); }
 });
 
 test("не запустилась программа — держатель не пишет файл состояния и сообщает отказ", async () => {
@@ -401,7 +402,7 @@ test("не запустилась программа — держатель не
     const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime });
     await assert.rejects(holder.ready, /нет такой программы/);
     assert.equal(existsSync(join(dir, STATUS_FILE)), false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("точка входа: команда — лаунчер этого репозитория по виду агента; чужое не принимается", async () => {
@@ -439,7 +440,7 @@ test("на запросы программы отвечает невидимый
     await holder.ready;
     fake.spawned[0].emit("запрос\x1b[6n");
     assert.deepEqual(fake.spawned[0].written, ["\x1b[1;1R"]);
-  } finally { holder.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { holder.close(); removeTestDir(dir); }
 });
 
 test("ensureRuntime: на Windows ставит и убирает прежние, кроме занятых; на других системах — ничего", async () => {
@@ -459,7 +460,7 @@ test("ensureRuntime: на Windows ставит и убирает прежние,
     const result = await ensureRuntime({ env, hostDir: host, platform: "win32", install });
     assert.equal(installs, 1);
     assert.deepEqual(result.pruned, ["old"], "занятый держателем каталог остаётся");
-  } finally { rmSync(host, { recursive: true, force: true }); }
+  } finally { removeTestDir(host); }
 });
 
 test("xterm.js в странице и невидимый терминал держателя — одной версии", () => {
@@ -503,7 +504,7 @@ test("держатель живой по файлу — только при св
     utimesSync(file, old, old);
     assert.equal(holderFresh(file, { pid: 1 }, { isAlive: yes }), false, "pid жив, но держатель давно молчит");
     assert.equal(holderFresh(join(dir, "нет"), { pid: 1 }, { isAlive: yes }), false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("держатель обновляет свой файл (пульс) и после выхода агента не пишет в закрытый терминал", async () => {
@@ -535,7 +536,7 @@ test("установка библиотек: вторая установка н�
     mkdirSync(join(host, "runtime", "old.tmp-999999"), { recursive: true });
     const removed = pruneRuntimes({ hostDir: host, isAlive: (pid) => pid === process.pid });
     assert.deepEqual(removed, ["old.tmp-999999"]);
-  } finally { rmSync(host, { recursive: true, force: true }); }
+  } finally { removeTestDir(host); }
 });
 
 // Медленный зритель: держатель писал ему без оглядки, и очередь канала росла без предела.
@@ -603,7 +604,7 @@ test("сервер: окно ушло, пока шло подключение к
     assert.equal(await terminals.stream("claude-dev", res), true, "предел не исчерпан брошенными запросами");
     assert.equal(subscribed, 1);
     onClose();
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 // Окно не читает поток (зависшая вкладка): сервер копил бы его вывод без предела.
@@ -641,7 +642,7 @@ test("сервер: окно отстало сверх предела — пот
     assert.equal(slow.res.writableEnded, true, "отставшему окну поток закрыт");
     assert.equal(slow.client.closed, 1, "подписка у держателя снята");
     assert.ok(slow.res.writableLength <= big.length + limit + 300, `в очереди ${slow.res.writableLength}`);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("перезапуск: прежний держатель доживает секунды — новый ждёт его ухода, а не отвечает «уже работает»", async () => {

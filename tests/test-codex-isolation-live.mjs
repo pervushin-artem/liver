@@ -16,7 +16,8 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import readline from "node:readline";
@@ -52,7 +53,7 @@ const skip = process.platform !== "win32" ? "только Windows"
 // раннере GitHub (30.11.2026) папка оставалась занята и после выхода Codex, и за EBUSY
 // не было видно, прошла изоляция или нет. Поэтому неубранная папка — предупреждение.
 function cleanup(t, root) {
-  try { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); }
+  try { removeTestDir(root); }
   catch (error) { t.diagnostic(`временная папка не убрана, удалите вручную: ${root} (${error.code})`); }
 }
 

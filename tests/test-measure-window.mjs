@@ -2,7 +2,8 @@
 // (console-core/platform/process-usage.mjs): разбор вывода каждой системы, дерево окна, итог по
 // двум снимкам, окружение без живых данных, строка итога. Сам замер — шаг release.yml.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -88,7 +89,7 @@ test("вес пакета: файл или папка целиком", () => {
     writeFileSync(join(dir, "sub", "b"), Buffer.alloc(50));
     assert.equal(sizeOf(join(dir, "a")), 100);
     assert.equal(sizeOf(dir), 150);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("настоящий снимок этой машины: свой процесс — с родителем, памятью и процессором", async () => {

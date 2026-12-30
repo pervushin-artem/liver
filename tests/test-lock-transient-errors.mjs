@@ -5,7 +5,8 @@
 // Отказ подставляется в нужный вызов файловой системы — без надежды поймать гонку.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +39,7 @@ async function withFault(target, name, matches, run, { times = 1, code = "EPERM"
 
 async function inTemp(run) {
   const dir = mkdtempSync(join(tmpdir(), "lock-transient-"));
-  try { await run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { await run(dir); } finally { removeTestDir(dir); }
 }
 
 const isLock = (path) => path.endsWith(`${STORE}.lock`);

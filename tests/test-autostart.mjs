@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -37,7 +38,7 @@ test("особые знаки в путях не меняют смысл фай�
 
 async function withHome(run) {
   const home = mkdtempSync(join(tmpdir(), "autostart-"));
-  try { await run(home); } finally { rmSync(home, { recursive: true, force: true }); }
+  try { await run(home); } finally { removeTestDir(home); }
 }
 
 test("Linux: включить, повторить, выключить; сбой systemd не оставляет «включён»", () => withHome(async (home) => {

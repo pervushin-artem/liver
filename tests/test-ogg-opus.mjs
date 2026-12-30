@@ -2,7 +2,8 @@
 // Образец — синус 440 Гц, 1 с (tests/fixtures/tone-1s.opus.ogg, сделан ffmpeg, без голоса).
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +42,7 @@ test("WAV: 16 кГц моно 16 бит, звук тот же (440 Гц)", async
     const hz = crossings / 2 / (mid.length / 16000);
     assert.ok(Math.abs(hz - 440) < 15, `частота ${hz}`);
     assert.ok(Math.max(...mid.map(Math.abs)) > 3000, "звук не пропал");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("не Opus — понятный отказ; усреднение и WAV-заголовок", async () => {

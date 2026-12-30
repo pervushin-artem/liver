@@ -12,7 +12,8 @@
 //
 // Модули моста импортируются как есть: ход собирается фабрикой createTurns с
 // подставными зависимостями, настройки читает настоящий readBridgeConfig.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -107,8 +108,8 @@ for (const step of ladder) {
 }
 const rejected = await startWith("superduper");
 check("значение вне лестницы отвергается", /Unsupported CODEX_TELEGRAM_EFFORT: superduper/.test(rejected?.message ?? ""), "мост принял бы мусор и упал бы уже на turn/start");
-rmSync(stateDir, { recursive: true, force: true });
-rmSync(origin, { recursive: true, force: true });
+removeTestDir(stateDir);
+removeTestDir(origin);
 
 console.log("");
 console.log("Мост и launcher знают одну и ту же лестницу:");

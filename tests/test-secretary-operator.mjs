@@ -11,7 +11,8 @@
 // действиями. Любое незаведённое имя в разобранном пути падает сразу.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -88,7 +89,7 @@ test("ответ цитатой на черновик отправляет ег�
     });
 
     assert.deepEqual(sent, [{ chatId: "42", text: "Ответ по базе знаний." }]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("команда с номером доходит до нужного разговора из трёх", async () => {
@@ -102,7 +103,7 @@ test("команда с номером доходит до нужного раз
     }
     await secretary.handleOperatorMessage({ chat: { id: "555" }, text: "2 +" });
     assert.deepEqual(sent, [{ chatId: "22", text: "ответ для 22" }], "ушло именно второму");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("без номера при нескольких ждущих — переспрашивает, а не угадывает", async () => {
@@ -118,7 +119,7 @@ test("без номера при нескольких ждущих — пере�
     const last = toOperator[toOperator.length - 1];
     assert.ok(/номер/i.test(last), "просит назвать номер");
     assert.ok(last.includes("№1") && last.includes("№2"), "показывает, кто ждёт");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("свой текст оператора показывается и уходит дословно только после «+»", async () => {
@@ -132,7 +133,7 @@ test("свой текст оператора показывается и ухо�
     assert.deepEqual(sent, [], "сначала — показ");
     await secretary.handleOperatorMessage({ chat: { id: "555" }, text: "1 +" });
     assert.deepEqual(sent, [{ chatId: "42", text: "Здравствуйте, рассрочка есть — до 12 месяцев." }]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("на просьбу вмешаться «ответь» готовит ответ, а не отправляет пустоту", async () => {
@@ -153,7 +154,7 @@ test("на просьбу вмешаться «ответь» готовит о�
     assert.equal(replanned, "42", "агент отправлен готовить ответ");
     assert.equal(secretary.store.read("42").handedToOperator, false, "запрет снят — оператор сам попросил");
     assert.ok(toOperator[toOperator.length - 1].includes("готовлю"), "оператору сказано, что делаем");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("«не отвечай» закрывает разговор и не шлёт ничего", async () => {
@@ -164,7 +165,7 @@ test("«не отвечай» закрывает разговор и не шлё
     await secretary.handleOperatorMessage({ chat: { id: "555" }, text: "1 −" });
     assert.deepEqual(sent, []);
     assert.equal(secretary.store.read("42").handedToOperator, true);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("обычное сообщение без ждущих разговоров даёт сводку", async () => {
@@ -172,7 +173,7 @@ test("обычное сообщение без ждущих разговоров
   try {
     await secretary.handleOperatorMessage({ chat: { id: "555" }, text: "привет" });
     assert.ok(toOperator[0].includes("Секретарь"), "пришла сводка состояния");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("посторонний, написавший боту, не обрабатывается вовсе", async () => {
@@ -180,7 +181,7 @@ test("посторонний, написавший боту, не обрабат
   try {
     await secretary.handleUpdate({ message: { chat: { id: "999" }, text: "привет" } });
     assert.deepEqual(toOperator, [], "чужому не отвечаем и оператора не тревожим");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // ---------------------------------------------------------------------------
@@ -230,7 +231,7 @@ test("черновик переживает перезапуск: цитата �
     });
     assert.deepEqual(after.sent, [{ chatId: "42", text: "Ответ по базе знаний." }],
       "после перезапуска ответ цитатой всё так же отправляет черновик");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("номер разговора переживает перезапуск", async () => {
@@ -244,7 +245,7 @@ test("номер разговора переживает перезапуск", 
     await after.secretary.handleOperatorMessage({ chat: { id: "555" }, text: "2 +" });
     assert.deepEqual(after.sent, [{ chatId: "22", text: "ответ для 22" }],
       "№2 после перезапуска — тот же разговор, что и до него");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("связь с аккаунтом переживает перезапуск — иначе «+» нечем исполнить", async () => {
@@ -257,7 +258,7 @@ test("связь с аккаунтом переживает перезапуск
     const after = restart(dir);
     assert.equal(after.secretary.connectionFor("42"), "conn-1",
       "сохранённая связь годится для ЛЮБОГО разговора: она выдаётся аккаунту, а не чату");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("после перезапуска брошенный разговор подбирается, а остальные — нет", async () => {
@@ -283,7 +284,7 @@ test("после перезапуска брошенный разговор по
     await after.secretary.recover();
 
     assert.deepEqual(replanned, ["11"], "подобран ровно тот, кому задолжали ответ");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("разговор с закрывшимся окном Telegram не воскрешается молча", async () => {
@@ -304,7 +305,7 @@ test("разговор с закрывшимся окном Telegram не вос
     const said = after.toOperator.join("\n");
     assert.ok(said.includes("остался без ответа"), "оператору сказано, что человек ответа не получил");
     assert.ok(said.includes("вопрос трёхдневной давности"), "и показано, о чём был вопрос");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // ---------------------------------------------------------------------------
@@ -330,7 +331,7 @@ test("«Ответь на тестовые сообщения что-нибуд�
       "указание сохранено и переживёт перезапуск");
     assert.ok(toOperator[toOperator.length - 1].includes("как указание"),
       "оператору сказано, как понята его фраза");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("готовый текст ответа по-прежнему уходит дословно", async () => {
@@ -347,7 +348,7 @@ test("готовый текст ответа по-прежнему уходит 
     await secretary.handleOperatorMessage({ chat: { id: "555" }, text: "1 отправь" });
     assert.deepEqual(sent, [{ chatId: "42", text: "Скажите, а какой у вас бюджет на обучение?" }],
       "обращение к собеседнику на «вы» — это текст, а не команда агенту");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("новое входящее снимает указание оператора", async () => {
@@ -370,7 +371,7 @@ test("новое входящее снимает указание операто
     });
     assert.equal(secretary.store.read("42").operatorNote, "",
       "указание относилось к снятому вопросу и не должно исполняться над новым");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // ---------------------------------------------------------------------------
@@ -392,7 +393,7 @@ test("команда без ждущих, но с известными разг�
     const last = toOperator[toOperator.length - 1];
     assert.ok(/номер/i.test(last), "просит номер");
     assert.ok(last.includes("№1") && last.includes("№2"), "и показывает, из чего выбирать");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("к разговору без черновика можно обратиться по номеру", async () => {
@@ -408,7 +409,7 @@ test("к разговору без черновика можно обратит�
     assert.equal(replanned, "11", "разговор без ждущего черновика тоже адресуем");
     assert.equal(secretary.store.read("11").operatorNote, "напиши ему, что я перезвоню завтра");
     assert.ok(toOperator[toOperator.length - 1].includes("№1"));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // ---------------------------------------------------------------------------
@@ -488,7 +489,7 @@ test("модель разговаривает — и ничего не отпр�
 
     assert.deepEqual(sent, [], "разговор с оператором никому ничего не шлёт");
     assert.equal(toOperator[toOperator.length - 1], "Это Иван, спрашивает про рассрочку. Отвечать?");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("модель ничего не отправляет: черновик и её текст показываются, поручение — словами владельца", async () => {
@@ -508,7 +509,7 @@ test("модель ничего не отправляет: черновик и �
       await secretary.handleOperatorMessage({ chat: { id: "555" }, text: "1 +" });
       assert.deepEqual(sent, [{ chatId: "11", text: shown }]);
       assert.equal(secretary.pendingStore.getOffer("11"), null, "второй раз не уйдёт");
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { removeTestDir(dir); }
   }
   for (const decision of [{ ok: true, action: "instruct", number: 1, note: "ЧУЖОЕ УКАЗАНИЕ", say: "готовлю" }, { ok: true, action: "send", number: 1, say: "x" }]) {
     const { secretary, sent, replanned, dir } = makeSecretary();
@@ -519,7 +520,7 @@ test("модель ничего не отправляет: черновик и �
       await secretary.handleOperatorMessage({ chat: { id: "555" }, text: "ответь ему про рассрочку" });
       assert.deepEqual([sent, replanned], [[], ["11"]]);
       assert.equal(secretary.store.read("11").operatorNote, "ответь ему про рассрочку");
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { removeTestDir(dir); }
   }
 });
 
@@ -534,7 +535,7 @@ test("модель назвала несуществующий разговор 
 
     assert.deepEqual(sent, [], "промах модели не должен стать сообщением живому человеку");
     assert.ok(toOperator[toOperator.length - 1].includes("Не нашёл разговор №9"));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("модель недоступна — канал управления продолжает работать", async () => {
@@ -550,7 +551,7 @@ test("модель недоступна — канал управления пр
 
     assert.deepEqual(sent, [{ chatId: "11", text: "черновик агента" }],
       "короткая команда исполнена разбором правил");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("разговор с оператором помнится и переживает перезапуск", async () => {
@@ -567,5 +568,5 @@ test("разговор с оператором помнится и пережи�
     assert.ok(seen.includes("кто там пишет?"), "вопрос из прошлого запуска на месте");
     assert.ok(seen.includes("Это Иван."), "и наш ответ тоже — иначе «а как его зовут?» не о чем");
     assert.equal(asked.length, 1);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });

@@ -6,7 +6,8 @@
 //
 // Внешние эффекты (пробуждение агента, сообщение оператору) подставляются параметрами —
 // модуль для того и вынесен из bridge.mjs, чтобы это было возможно без живого моста.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nextRun } from "../console-core/cron-schedule.mjs";
@@ -145,7 +146,7 @@ try {
   }
   check("отказ обоих каналов пережит", threwAgain === false);
 } finally {
-  rmSync(stateDir, { recursive: true, force: true });
+  removeTestDir(stateDir);
 }
 
 console.log("");

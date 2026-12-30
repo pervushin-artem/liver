@@ -3,7 +3,8 @@
 // системе, настоящие права — там, где они есть (CI на Ubuntu).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,7 +70,7 @@ test("настоящие права: корни 0700, файл 0600, в том �
     writeFileAtomic(file, "new");
     assert.equal(readFileSync(file, "utf8"), "new");
     assert.equal(mode(file), 0o600);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("каждая точка входа, которая пишет состояние, закрывает каталоги", () => {

@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ const needsFfmpeg = { skip: hasFfmpeg ? false : "нет ffmpeg", timeout: 180_00
 
 async function withDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "note-test-"));
-  try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { return await fn(dir); } finally { removeTestDir(dir); }
 }
 const clipOf = (dir, name, filter, ...args) => {
   const file = join(dir, name);

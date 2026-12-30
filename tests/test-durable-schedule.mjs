@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +37,7 @@ const NOW = Date.parse("2026-09-03T12:00:00Z");
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "durable-schedule-"));
-  return Promise.resolve(run(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
+  return Promise.resolve(run(dir)).finally(() => removeTestDir(dir));
 }
 const transcript = (dir, lines, name = "t.jsonl") => {
   const file = join(dir, name);

@@ -3,7 +3,8 @@
 // прежней переписки у app-server и отдаёт агенту с первым сообщением нового потока.
 // Команда /new — явная просьба забыть: её это не касается.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,7 +118,7 @@ test("мост: перенос при потере потока, перед пе
   assert.equal(sent[0].input[0].text, "ПЕРЕНОС", "перенос — первым входом");
   assert.equal(sent[0].input[1].text, "привет");
   assert.equal(record.carryOver, null, "ушёл — снят");
-  rmSync(dir, { recursive: true, force: true });
+  removeTestDir(dir);
 
   // /new (telegram-dispatch.mjs) начинает поток с чистого листа: перенос снят до нового потока.
   const dispatch = readFileSync(join(root, "codex-bridge", "telegram-dispatch.mjs"), "utf8").replaceAll("\r\n", "\n");

@@ -1,7 +1,8 @@
 // Место на диске (console-core/disk-usage.mjs): выдуманное дерево во временной папке.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -47,5 +48,5 @@ test("записи разговоров — своему агенту, чужи�
     assert.equal(roots.secretary, 0, "нет папки — ноль, а не ошибка");
     assert.deepEqual(usage.agents.map((a) => a.name), ["cl", "cx"], "самые тяжёлые — первыми");
     assert.deepEqual(await treeSize(at("нет такой")), { bytes: 0, files: 0, skipped: 1 });
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });

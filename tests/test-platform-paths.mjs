@@ -1,7 +1,8 @@
 // Пути по системам (console-core/platform/paths.mjs).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 
@@ -70,7 +71,7 @@ test("роутер чатов: запреты действуют и для па�
     assert.ok(deny.includes(`Read(${claudeDenyPath(stateDir)}/.env)`));
     for (const rule of deny.filter((r) => /^(Read|Edit)\(\/\//.test(r))) assert.doesNotMatch(rule, /[[\]]/);
     assert.deepEqual(allow.filter((r) => /^(Read|Edit)\(/.test(r)), []);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("роутер берёт корень диска из общего модуля", () => {

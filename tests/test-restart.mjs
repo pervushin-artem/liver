@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { pidGone, removeTestDir } from "./helpers/cleanup.mjs";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +25,7 @@ function withHome(fn) {
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root, HOME: root };
   for (const name of ["RESTART_FIXTURE_SILENT", "RESTART_FIXTURE_DELAY_MS", "RESTART_FIXTURE_WRONG_TOKEN"]) delete env[name];
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
-  return Promise.resolve(fn({ root, env })).finally(() => rmSync(root, { recursive: true, force: true }));
+  return Promise.resolve(fn({ root, env })).finally(() => removeTestDir(root));
 }
 
 test("помощник запущен и подтвердил готовность — сервер может выходить; метка убрана", async () => {
@@ -203,9 +204,14 @@ function sleeper() {
 test("запоздавший помощник не оживает: перед отказом завершается и по своему pid, и по pid из метки", async () => {
   await withHome(async ({ env }) => {
     // Метка с опозданием: засчитанный неудачным помощник завершён раньше, чем её поставил.
-    const late = { ...env, RESTART_FIXTURE_DELAY_MS: "2500" };
-    await assert.rejects(launchRestartHelper({ env: late, serverPid: 1, script: FIXTURE, readyTimeoutMs: 400 }), /restart_not_started|не начался|did not start/);
-    await new Promise((r) => setTimeout(r, 3500));
+    // Ждём не время, а выхода каждого завершённого помощника: ушёл — метку уже не поставит.
+    // Опоздание с запасом: на медленной машине CI между запуском и завершением проходят секунды.
+    const late = { ...env, RESTART_FIXTURE_DELAY_MS: "10000" };
+    const killed = [];
+    const kill = (pid) => { killed.push(pid); process.kill(pid); };
+    await assert.rejects(launchRestartHelper({ env: late, serverPid: 1, script: FIXTURE, readyTimeoutMs: 400, kill }), /restart_not_started|не начался|did not start/);
+    assert.equal(killed.length, restartMethods().length, `каждый способ запуска — свой помощник, и каждый завершён: ${killed}`);
+    for (const pid of killed) assert.ok(await pidGone(pid, { timeoutMs: 8000 }), `завершённый помощник ${pid} вышел`);
     assert.equal(existsSync(restartReadyFile(env)), false, "завершённый помощник метку уже не поставил");
     // pid неизвестен (спрятан), но помощник поставил метку с чужим токеном и своим pid — завершается по ней.
     const wrong = { ...env, RESTART_FIXTURE_WRONG_TOKEN: "1" };

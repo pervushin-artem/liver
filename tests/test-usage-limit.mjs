@@ -5,7 +5,8 @@
 // без пояса считается теми же местными часами.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -124,7 +125,7 @@ test("служба Linux и macOS: Codex с usageLimit — limit со сроко
       chats: [{ key: "dm-1", state: "working" }, { key: "dm-2", state: "limit", limitUntil: until }] }));
     const seen = activityOf(chats, 7, { now });
     assert.deepEqual([seen.state, seen.limit], ["limit", { until, engine: "claude" }], "лимит общий для всех чатов");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("снимок супервизора: limit со сроком и движком доходит до веба, у прочих — null; в каталоге — fix", () => {
@@ -146,7 +147,7 @@ test("снимок супервизора: limit со сроком и движк
     const state = AGENT_STATES.find((s) => s.code === "limit");
     assert.deepEqual(state.fix, { page: "agent", label: state.fix.label });
     assert.equal(state.tone, "warn");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("слова о лимите: «Требуют внимания» и Telegram на обоих языках, со временем и без", () => {

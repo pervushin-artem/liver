@@ -3,7 +3,8 @@
 // их же проверяет tests/Test-AgentStatus.ps1): одна таблица на двух языках.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -65,5 +66,5 @@ test("история: последняя запись класса — с вре
     recordEvent("bot", "state", { state: "sleeping", from: "running" }, { env, now: new Date("2026-12-29T06:00:00Z") });
     recordEvent("bot", "timer", { change: "added" }, { env, now: new Date("2026-12-29T06:10:00Z") });
     assert.deepEqual(lastStateEntry("bot", env), { state: "sleeping", time: "2026-12-29T06:00:00.000Z" });
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });

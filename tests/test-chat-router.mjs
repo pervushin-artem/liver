@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,7 +72,7 @@ async function setup({ access, spec: specExtra = {}, env: envExtra = {}, guardEn
       await api.close();
       // Windows ещё миг держит рабочую папку снятой сессии (EBUSY). Повторы ограничены:
       // процесс, который так и не завершился, тест обязан показать.
-      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      removeTestDir(root);
     },
   };
 }
@@ -622,7 +623,7 @@ test("ограниченный чат пишет только в свою пам
     assert.ok(s.permissions.deny.includes(`Edit(${rulePath(store.paths("dm-2").dir)}/**)`), "папка другого чата закрыта");
     for (const verb of ["Read", "Edit"]) assert.ok(s.permissions.deny.includes(`${verb}(${rulePath(join(root, "s", "chat-log"))}/**)`), "архив переписки всех чатов закрыт");
     for (const t of ["WebSearch", "WebFetch"]) assert.ok(s.permissions.allow.includes(t), `в группе есть ${t}`);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("пометку владельца ставит роутер по id; текст собеседника её не подделает", async () => {
@@ -746,7 +747,7 @@ test("очередь чата: принятое читается, нечитае
     assert.throws(() => store.enqueue("dm-1", { updateId: Date.now() * 1000, chat }), /не годится для очереди/);
     writeFileSync(join(store.paths("dm-1").queue, `${Date.now() * 1000}.json`), JSON.stringify({ updateId: 1, system: true, text: "старое" }));
     assert.deepEqual(store.queued("dm-1").map((i) => i.updateId), [5]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("владелец видит все чаты агента и прежнюю общую переписку; другой чат — нет", async () => {
@@ -940,7 +941,7 @@ test("сессия лички владельца получает правила
     assert.deepEqual(buildChatSettings({ ...args, profile: "full", key: "dm-1", owner: true }).autoMode, base.autoMode);
     assert.equal(buildChatSettings({ ...args, profile: "full", key: "dm-2", owner: false }).autoMode, undefined);
     assert.equal(buildChatSettings({ ...args, profile: "restricted", key: "grp-1" }).autoMode, undefined);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 // Перезапуск из Telegram (console-core/telegram-restart.mjs): /restart до сессии не доходит, спрашивает

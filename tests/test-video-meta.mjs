@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -35,7 +36,7 @@ test("videoMeta: вертикальный ролик — 1080×1920, облож�
     const dims = parseProbe(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", thumbFile], { windowsHide: true, encoding: "utf8" }));
     assert.equal(dims.height, 320, "большая сторона — 320");
     assert.ok(dims.width < dims.height, "обложка тоже вертикальная");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("videoMeta: не видео — пусто, без исключения", async () => {

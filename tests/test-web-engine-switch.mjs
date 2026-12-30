@@ -10,7 +10,8 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -84,11 +85,12 @@ async function inApp(routes, { platform = "win32", local = true, deepseek = true
     writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, width }));
     await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 150_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
-    assert.deepEqual(pages.map((p) => p.route), routes, "открылись все страницы");
+    // Окно не дошло до страниц (desktop-e2e.cjs, «(load)») — его ошибка в тексте отказа.
+    assert.deepEqual(pages.map((p) => p.route), routes, `открылись все страницы: ${pages.filter((p) => p.route === "(load)").map((p) => p.errors.join(" | ")).join("; ")}`);
     return pages;
   } finally {
     await new Promise((resolve) => server.server.close(resolve));
-    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    removeTestDir(home);
   }
 }
 const problems = (pages) => pages.filter((p) => p.errors.length).map((p) => `${p.route}: ${p.errors.join(" | ")}`);

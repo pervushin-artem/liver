@@ -218,6 +218,22 @@ test("наборы PowerShell убирают временные папки че�
   assert.ok(!SILENT_RECURSE.test("Remove-Item -LiteralPath $root -Recurse -Force"), "громкое удаление — не молчаливое");
 });
 
+// Тесты Node убирают папки через removeTestDir (tests/helpers/cleanup.mjs): на Windows только
+// что вышедший процесс ещё держит файлы (EBUSY, EPERM), и голый rmSync ронял зелёный тест в
+// уборке (test-desktop-e2e.mjs, test-chat-router.mjs — 29–30.12.2026). Свои — помощник и
+// песочница (на выходе процесса, только предупреждение).
+const BARE_REMOVE = /(?<![\w.$])rmSync\([^\n]*\{\s*recursive:\s*true,\s*force:\s*true/;
+const REMOVE_OWNERS = new Set(["tests/helpers/cleanup.mjs", "tests/helpers/sandbox.mjs"]);
+
+test("тесты Node убирают папки через removeTestDir, а не голым rmSync", () => {
+  const files = repoFiles((f) => /^tests\/.+\.(?:mjs|cjs|js)$/.test(f) && !REMOVE_OWNERS.has(f));
+  assert.ok(files.includes("tests/test-desktop-e2e.mjs"), "обход не сломан");
+  assert.deepEqual(files.filter((f) => BARE_REMOVE.test(readFileSync(join(root, f), "utf8"))), []);
+  const call = ["rmSync(root, { recursive", ": true, force: true })"].join("");
+  assert.ok(BARE_REMOVE.test(call) && BARE_REMOVE.test(call.replace(" })", ", maxRetries: 5, retryDelay: 100 })")), "негатив-контроль");
+  assert.ok(!BARE_REMOVE.test(`fs.${call}`) && !BARE_REMOVE.test("removeTestDir(root)"), "чужой rmSync и помощник — не голые");
+});
+
 // Сервер панели в тесте — на чистой машине (tests/helpers/clean-machine.mjs): иначе он видит
 // аккаунты, профиль, данные, железо и метки версий компьютера, где его запустили, и у
 // разработчика проверяет не то, что в CI. Исключений нет; появится — сюда с причиной, и

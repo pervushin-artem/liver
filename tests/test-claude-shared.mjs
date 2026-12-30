@@ -5,7 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -62,7 +63,7 @@ test("хвост транскрипта и поиск файла сессии", 
     assert.deepEqual(tailLines(file, { maxBytes: 30 }), [line({ a: 1 }), line({ a: 2 })], "первая обрезанная строка отброшена");
     assert.deepEqual(tailLines(file, { maxLines: 1 }), [line({ a: 2 })]);
     assert.deepEqual(tailLines(join(root, "нет.jsonl")), []);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("будильник: не больше трёх раз за полосу сбоя, с паузой; разлогин не будит; ожил — счёт заново", () => {
@@ -100,7 +101,7 @@ test("будильник после разлогина: будит, только
     assert.equal(claudeLoginAt({ CLAUDE_CONFIG_DIR: dir }), null, "нет файла входа");
     writeFileSync(join(dir, ".credentials.json"), "{}");
     assert.equal(claudeLoginAt({ CLAUDE_CONFIG_DIR: dir }), statSync(join(dir, ".credentials.json")).mtimeMs);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("общий режим: после нового входа разлогиненный агент будится; без входа — нет", () => withWorld(async ({ at, env }) => {
@@ -202,7 +203,7 @@ test("запуск в консоли: задание читается и уда�
     assert.equal(readFileSync(log, "utf8").match(/claude exited/g).length, 1, "конец отмечен один раз");
     assert.equal(JSON.parse(readFileSync(exitFile, "utf8")).code, 3);
     assert.match(readFileSync(log, "utf8"), /claude exited with code 3/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 async function withWorld(run) {
@@ -222,7 +223,7 @@ async function withWorld(run) {
   writeFileSync(at("home", "config.json"), JSON.stringify(config));
   for (const id of ["a-bot", "c-bot"]) writeFileSync(at("home", "agents", id, "prompt.md"), "Ты почтальон.");
   writeFileSync(at("claude", "a-bot", ".env"), `TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
-  try { await run({ at, env }); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { await run({ at, env }); } finally { removeTestDir(root); }
 }
 
 function fakeConsoles(steps) {
@@ -462,7 +463,7 @@ test("настоящий tmux: запуск с кавычками и «#(…)» 
     assert.equal(realTmux.alive(name), false);
   } finally {
     realTmux.stop(name);
-    rmSync(root, { recursive: true, force: true });
+    removeTestDir(root);
   }
 });
 
@@ -476,7 +477,7 @@ test("канал Telegram: жив плагин из bot.pid — порядок; 
     assert.equal(channelProblem(root, "a", { alive: () => false, trusted: trusted(true) }), "no-channel");
     assert.equal(channelProblem(root, "a", { alive: () => false, trusted: trusted(false) }), "trust-prompt");
     assert.equal(channelProblem(root, "a", { alive: () => false, trusted: trusted(null) }), "no-channel", "не узнать — без канала");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("вето авторизации плагина: записи Telegram сняты, чужие остались; нечитаемый файл удалён", () => {
@@ -494,7 +495,7 @@ test("вето авторизации плагина: записи Telegram сн
     writeFileSync(file, "{битый");
     assert.equal(clearChannelAuthVeto(file).status, "reset");
     assert.equal(existsSync(file), false);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("общий режим: канал проверяется после выдержки и попадает в состояние; вето снимается до запуска", () => withWorld(async ({ at, env }) => {

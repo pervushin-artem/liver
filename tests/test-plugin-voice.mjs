@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -49,7 +50,7 @@ test("настоящий плагин со всеми правками разб�
   try {
     writeFileSync(join(dir, "server.ts"), permission.text);
     execFileSync(bun, ["build", "--no-bundle", join(dir, "server.ts")], { windowsHide: true, stdio: "ignore" });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("голосовые: вставка v1 обновляется до нынешней — тот же смысл, язык и срок, что у роутера и моста Codex", async () => {
@@ -92,7 +93,7 @@ test("вставка новее, чем знает панель, — файл н
     const [result] = patchPluginServer(home);
     assert.match(result.state, /^newer: .*voice v4/);
     assert.equal(readFileSync(file, "utf8"), body, "файл не тронут");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("голосовые v3: язык панели и 10 минут, как у роутера и моста Codex", async () => {
@@ -117,7 +118,7 @@ test("голосовые v4: плагин зовёт тот же модуль, �
   let out = "";
   const voiceDir = mkdtempSync(join(tmpdir(), "plugin-voice-dir-"));
   const code = await main(["/no/such.oga", "--language", "en"], { ...process.env, AGENT_CONSOLE_PYTHON: "liver-no-such-python", AGENT_CONSOLE_VOICE_DIR: voiceDir }, (s) => { out += s; });
-  rmSync(voiceDir, { recursive: true, force: true });
+  removeTestDir(voiceDir);
   assert.equal(code, 0);
   const parsed = JSON.parse(out);
   assert.equal(parsed.text, "");

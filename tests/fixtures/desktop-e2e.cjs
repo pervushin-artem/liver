@@ -64,8 +64,11 @@ app.whenReady().then(async () => {
     app.exit(0);
     return;
   }
+  // Шаг, на котором окно споткнулось, — в отчёт: «(load)» без него не говорит, где.
+  let step = "загрузка ссылки входа";
   try {
     await win.loadURL(job.url);
+    step = "ожидание после загрузки";
     await wait(job.waitMs ?? 1500);
     // Нарушения CSP и необработанные ошибки — и из обработчиков страницы.
     await win.webContents.executeJavaScript(`
@@ -75,6 +78,7 @@ app.whenReady().then(async () => {
       window.addEventListener("unhandledrejection", (e) => window.__e2e.push("rejection " + (e.reason && e.reason.message || e.reason)));
       true;`);
     for (const [index, route] of job.routes.entries()) {
+      step = `страница ${route}`;
       if (index > 0) errors = [];   // первой странице достаются и ошибки загрузки
       await win.webContents.executeJavaScript(`window.__e2e.length = 0; location.hash = ${JSON.stringify("#" + route)}; true;`);
       await wait(job.waitMs ?? 1500);
@@ -89,7 +93,7 @@ app.whenReady().then(async () => {
       pages.push({ route, errors: [...errors, ...inPage], text, dock: String(dock).slice(0, 2000), title: String(title) });
     }
   } catch (error) {
-    pages.push({ route: "(load)", errors: [String(error && error.stack || error)], text: "" });
+    pages.push({ route: "(load)", errors: [`${step}: ${String(error && error.stack || error)}`, ...errors], text: "" });
   }
   fs.writeFileSync(reportFile, JSON.stringify({ pages }, null, 2));
   app.exit(0);

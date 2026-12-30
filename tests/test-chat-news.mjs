@@ -4,7 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -22,7 +23,7 @@ const STRANGER = "777";
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "chat-news-"));
-  return Promise.resolve().then(() => run(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
+  return Promise.resolve().then(() => run(dir)).finally(() => removeTestDir(dir));
 }
 let nextId = 100;
 const inbound = (chatId, text, from = { id: Number(chatId), username: "owner" }) => ({ message_id: nextId++, date: Math.floor(Date.now() / 1000), chat: { id: Number(chatId), type: "private" }, from, text });

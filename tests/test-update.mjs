@@ -2,7 +2,8 @@
 // «GitHub» — голый репозиторий с метками v1.0.0 и v1.1.0, «установка» — его клон.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -46,7 +47,7 @@ function fixture() {
   const home = join(root, "home");
   mkdirSync(home);
   writeFileSync(join(home, "config.json"), "{\"agents\":[]}\n");
-  return { root, install, release, commit, env: { AGENT_CONSOLE_HOME: home }, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, install, release, commit, env: { AGENT_CONSOLE_HOME: home }, cleanup: () => removeTestDir(root) };
 }
 
 test("версии сравниваются по числам, а не строкой", () => {
@@ -448,7 +449,7 @@ test("обновление: библиотеки консолей (Windows) но
     const result = await defaultInstallHost(root, { platform: "win32" });
     assert.equal(result.hostDir, join(root, "console-host"), "модуль — из новой версии, каталог передан");
     assert.notEqual(result.pid, process.pid, "отдельным процессом Node");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("части версии: держит обновление только «не скачалось»; сборка не запустилась, мало места — не держат", async () => {

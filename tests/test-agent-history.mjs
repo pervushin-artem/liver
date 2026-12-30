@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request } from "node:http";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +41,7 @@ function sandbox() {
     AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"),
   };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
-  return { dir, env, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env, done: () => removeTestDir(dir) };
 }
 
 test("журнал: дописывание, новые сверху, страницы через before, чужое не пишется", () => {

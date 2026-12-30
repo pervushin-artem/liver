@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +73,7 @@ async function withPanel(fn, { enrolled = false, ...panelOptions } = {}) {
   }
   const { server, port } = await startServer({ env, port: 0, secret: SECRET, clock: () => now, stopMarkDir: join(root, "stop-marks"), ...cleanPanelOptions(), ...panelOptions });
   const clock = { advance(ms) { now += ms; } };
-  try { await fn({ port, root, env, otp, clock }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+  try { await fn({ port, root, env, otp, clock }); } finally { server.close(); removeTestDir(root); }
 }
 
 async function login(port) {
@@ -161,7 +162,7 @@ test("файлы обновились без перезапуска: серве�
       assert.equal((await s.get("/new.js")).status, 404);
       assert.equal((await s.get("/api/state")).json.outdated, true);
     }, { publicDir: dir, codeChanged: () => changed });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("другая версия на диске: по содержимому, не чаще раза в минуту; сбой чтения ответа не меняет", () => {
@@ -175,7 +176,7 @@ test("другая версия на диске: по содержимому, н
     assert.equal(codeStamp([dir]), before, "то же содержимое — та же версия");
     writeFileSync(join(dir, "a", "x.mjs"), "2");
     assert.notEqual(codeStamp([dir]), before);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 
   let time = 0;
   let disk = "v1";
@@ -859,7 +860,7 @@ async function withPanelOptions(options, fn) {
   const root = mkdtempSync(join(tmpdir(), "ac-web-"));
   const env = { AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "channels"), ...profileEnv(root) };
   const { server, port } = await startServer({ env, port: 0, secret: SECRET, stopMarkDir: join(root, "stop-marks"), ...cleanPanelOptions(), ...options });
-  try { await fn({ port, root, env }); } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+  try { await fn({ port, root, env }); } finally { server.close(); removeTestDir(root); }
 }
 
 function fakeSnapshot(env, agents) {

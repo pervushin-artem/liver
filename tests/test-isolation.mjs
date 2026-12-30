@@ -2,7 +2,8 @@
 // PowerShell на Windows сверяют Test-AgentConfig.ps1 и Test-CodexAgents.ps1.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,7 +30,7 @@ function withWorld(run) {
   const put = (name, text) => { mkdirSync(join(at(...name.split("/")), ".."), { recursive: true }); writeFileSync(at(...name.split("/")), text); };
   // Windows: junction не требует прав; на Linux и macOS тип не важен.
   const link = (target, path) => symlinkSync(target, path, "junction");
-  try { return run({ root, at, env, config, put, link }); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { return run({ root, at, env, config, put, link }); } finally { removeTestDir(root); }
 }
 const closes = (deny, path) => ["Read", "Edit"].every((tool) => deny.includes(`${tool}(${claudeDenyPath(path)}/**)`));
 
@@ -217,12 +218,12 @@ test("агент подменил свою рабочую папку ссылк�
 test("чужой агент ссылкой не закроет другому проекту его папку", () => withWorld(({ at, env, config, link }) => {
   mkdirSync(at("work", "a", "sub"));
   for (const target of [at("work"), at("work", "a"), at("work", "a", "sub")]) {
-    rmSync(at("data", "b"), { recursive: true, force: true });
+    removeTestDir(at("data", "b"));
     link(target, at("data", "b"));
     const { deny } = claudeDenyRules(config, "a-bot", { env });
     assert.ok(closes(deny, at("data", "b")));
     assert.ok(!closes(deny, target), target);
-    rmSync(at("data", "b"), { recursive: true, force: true });
+    removeTestDir(at("data", "b"));
   }
 }));
 

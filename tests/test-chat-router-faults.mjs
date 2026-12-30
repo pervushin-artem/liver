@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConnection } from "node:net";
@@ -52,7 +53,7 @@ async function withRouter(run, specExtra = {}, prepare = () => {}) {
   try { await run(t); } finally {
     await router.stop();
     await api.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    removeTestDir(root);
   }
 }
 
@@ -252,5 +253,5 @@ test("закрываемая и не запустившаяся сессия с�
     assert.equal(await missing.session.waitVerified(), false);
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual([live.exits(), missing.exits()], [1, 1]);
-  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
+  } finally { removeTestDir(dir); }
 });

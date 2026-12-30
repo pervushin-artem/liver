@@ -6,7 +6,8 @@ import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,7 +42,7 @@ function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "codex-restart-"));
   const s = { root, home: join(root, "home"), stateDir: join(root, "agent", "state"), work: join(root, "work"), log: join(root, "codex.jsonl"), accessFile: join(root, "agent", "access.json"), stops: [] };
   // Уборка — после остановки моста: app-server держит рабочую папку своей текущей.
-  t.after(async () => { for (const stop of s.stops) await stop(); rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
+  t.after(async () => { for (const stop of s.stops) await stop(); removeTestDir(root); });
   for (const dir of [s.home, s.stateDir, s.work, join(s.home, "security"), join(s.home, "runtime")]) mkdirSync(dir, { recursive: true });
   // Владелец — из включённой 2FA (секрет и ключ подписи).
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));

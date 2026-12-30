@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -51,7 +52,7 @@ function world() {
   };
   const net = fakeNet({ "https://good.example/whisper.tar.gz": engine, "https://hf.example/m.bin": model });
   const dir = join(root, "runtime", "voice");
-  return { root, dir, parts, net, model, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, dir, parts, net, model, cleanup: () => removeTestDir(root) };
 }
 
 test("место: рядом с данными, при подставном AGENT_CONSOLE_HOME — рядом с ним; явная папка важнее", () => {
@@ -218,7 +219,7 @@ test("веб-панель: состояние, установка в фоне с
     await new Promise((ok) => setTimeout(ok, 50));
     assert.deepEqual([cudaCalls, gpuCalls], [[true], [true, true]]);
     assert.equal((await call("POST", "/api/voice/remove", { headers, body: {} })).json.state, "none");
-  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { server.close(); removeTestDir(root); }
 });
 
 test("страница: карточка распознавания в настройках, все её тексты на обоих языках", () => {

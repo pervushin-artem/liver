@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
@@ -19,7 +20,7 @@ import { routerSource } from "./helpers/router-source.mjs";
 
 async function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "media-safety-"));
-  try { await run(dir); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+  try { await run(dir); } finally { removeTestDir(dir); }
 }
 
 // Печатают браузер и, если его нет, Electron программы Liver: граница одна для обоих.
@@ -103,7 +104,7 @@ test("PDF в outbox: браузер печатает в свою папку, п�
   assert.equal(readFileSync(join(outbox, "zanyato.pdf"), "utf8"), "%PDF-w");
   assert.equal(removed.path, join(printedTo, ".."));
   assert.ok(removed.opts.maxRetries > 0 && removed.opts.recursive, "с повторами");
-  rmSync(removed.path, { recursive: true, force: true });
+  removeTestDir(removed.path);
   assert.match(routerSource, /renderPdfInto\(snap\.bytes, store\.paths\(key\)\.outbox, pdfTitle\(args\.name, snap\.fileName\),/, "make_pdf роутера печатает через renderPdfInto");
 }));
 

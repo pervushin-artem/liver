@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +38,7 @@ function withHome(run) {
     assert.match(r.stdout, /^[\x20-\x7e]+\n$/, "одна строка ASCII");
     return { code: r.status, out: JSON.parse(r.stdout) };
   };
-  try { return run({ root, env, config, file, call }); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { return run({ root, env, config, file, call }); } finally { removeTestDir(root); }
 }
 
 test("Claude: запреты и на ссылку чужого проекта, и на настоящую папку", () => withHome(({ root, call }) => {

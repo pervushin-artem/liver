@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -100,7 +101,7 @@ test("история переписки переживает перезапус�
     // Считаются только входящие: по ним определяется устаревшая подготовка.
     assert.equal(reopened.lastIncomingSeq, 2);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -116,7 +117,7 @@ test("ответ оператора руками тоже попадает в и
     assert.equal(chat.messages.length, 2);
     assert.equal(chat.lastIncomingSeq, 1, "ответ оператора не считается входящим");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -154,7 +155,7 @@ test("битый файл истории, ждущих и разговора с 
     assert.equal(seen.length, 4);
     assert.equal(readdirSync(dir).filter((name) => name.includes(".corrupt-")).length, 2, "оба отложены рядом");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -167,7 +168,7 @@ test("файл состояния: нет — null, не читается — и
     assert.throws(() => readJsonState(busy, { onCorrupt: () => assert.fail("это не порча") }));
     assert.ok(existsSync(busy), "не тронут");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -191,7 +192,7 @@ test("секретарь: испорченный файл — строка жу�
     assert.equal(logged.length, 2, "сбой записи — одна строка на серию");
     assert.equal(secretary.dialogue.recent().length, 2);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -238,7 +239,7 @@ test("отсутствующая база знаний не притворяет
   try {
     assert.equal(readKnowledge(dir), "", "пустой каталог даёт пустую строку, а не выдумку");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -340,7 +341,7 @@ test("50 человек по 5 сообщений: контексты не см�
       assert.deepEqual(foreign, [], `в запрос собеседника ${person} попали чужие сообщения: ${foreign}`);
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -430,7 +431,7 @@ test("передача оператору не запирает разговор
     assert.equal(chat.messages.length, 2, "оба сообщения на месте");
     assert.equal(chat.lastIncomingSeq, 2, "счётчик входящих продолжает расти");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
@@ -533,7 +534,7 @@ test("номер разговора постоянен и не переиспо�
     const third = new ConversationStore(dir);
     third.append("33", "them", "три");
     assert.equal(third.numberFor("33"), 3, "следующий номер, а не освободившийся первый");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("указание оператора попадает в задание как указание, а не как реплика", () => {

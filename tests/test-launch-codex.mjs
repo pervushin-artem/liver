@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -44,8 +45,8 @@ async function withWorld(run) {
     loadBridge: async () => { steps.push("bridge"); }, openConsole: () => false, ...extra,
   });
   try { await run({ root, env, config, save, prompt, access, agentDir, runDir, steps, launch }); } finally {
-    rmSync(root, { recursive: true, force: true });
-    if (POSIX) rmSync(runDir, { recursive: true, force: true });
+    removeTestDir(root);
+    if (POSIX) removeTestDir(runDir);
   }
 }
 

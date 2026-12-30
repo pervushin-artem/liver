@@ -3,7 +3,8 @@
 // процесса — ровно один. Bot API — поддельный вызов, супервизор — снимок status.json и файлы ответов.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -42,7 +43,7 @@ async function waitFor(fn, what, ms = 10_000) {
 
 function sandbox(t, { running = true, people = [OWNER] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tg-restart-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTestDir(dir));
   const env = {
     ...process.env, AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"),
     LIVER_DATA_DIR: join(dir, "data"), USERPROFILE: dir, HOME: dir, AGENT_CONSOLE_LANG: "en", AGENT_CONSOLE_TEST: "1",
@@ -335,7 +336,7 @@ test("вставка restart v1: один раз, перед командами 
 
 test("настоящий плагин: цепочка правок ставит restart, файл разбирается bun, модуль грузится под bun", { skip: pluginSkip({ bun: true }), timeout: 120_000 }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "restart-bun-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(dir));
   const plugin = join(dir, ".claude", "plugins", "marketplaces", "claude-plugins-official", "external_plugins", "telegram");
   mkdirSync(plugin, { recursive: true });
   writeFileSync(join(plugin, "server.ts"), readFileSync(PLUGIN_SERVER, "utf8"));

@@ -9,7 +9,8 @@ import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -92,7 +93,7 @@ test("инструменты панели: у профиля свой секре
     profiles: { full: tools.map((tool) => tool.name), restricted: ["TelegramReact"] },
     call: async (name, args, meta) => { calls.push([name, meta.profile, meta.threadId]); return { success: true, text: "ok" }; },
   });
-  t.after(async () => { await server.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { await server.close(); removeTestDir(dir); });
   const envOf = (config) => config["mcp_servers.panel"].env;
   const full = envOf(server.configFor("full"));
   const restricted = envOf(server.configFor("restricted"));
@@ -125,7 +126,7 @@ test("инструменты панели: у профиля свой секре
 
 test("статус чатов: состояние по слоту, формат роутера Claude, запись при изменении и не реже раза в 10 с; служба его принимает", (t) => {
   const agentDir = mkdtempSync(join(tmpdir(), "codex-per-chat-status-"));
-  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(agentDir));
   const stateDir = join(agentDir, "state");
   assert.equal(chatState({ slot: { blocked: "x", activeTurn: {} } }), "isolation-blocked");
   assert.equal(chatState({ slot: { activeTurn: {} }, paused: true }), "loop-paused");
@@ -175,7 +176,7 @@ test("статус чатов: состояние по слоту, формат 
 
 test("служба: агент Codex в «сессии на чат» читается по статусу чатов, в общем режиме — как раньше; проверки 2FA — и профили чатов", (t) => {
   const home = mkdtempSync(join(tmpdir(), "codex-per-chat-fleet-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => removeTestDir(home));
   const env = { AGENT_CONSOLE_HOME: join(home, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(home, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(home, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(home, "secretary") };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   let config = addProject(emptyConfig(), { id: "home", name: "Дом", workDir: join(home, "work") });
@@ -191,7 +192,7 @@ test("служба: агент Codex в «сессии на чат» читае�
 
 test("команды панели чату: забираются по порядку и удаляются; неизвестное — в журнал, не исполняется", (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), "codex-per-chat-control-"));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(stateDir));
   const control = join(stateDir, "chats", "dm-1", "control");
   mkdirSync(control, { recursive: true });
   writeFileSync(join(control, "0000000000000000002-b.json"), JSON.stringify({ action: "reset-context", at: "x" }));
@@ -209,7 +210,7 @@ test("команды панели чату: забираются по поряд
 
 test("разговор чата Codex — из rollout потока по номеру из thread.json; место потоков чатов — этого агента", async (t) => {
   const agentDir = mkdtempSync(join(tmpdir(), "codex-per-chat-transcript-"));
-  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(agentDir));
   const thread = threadIdOf(7);
   mkdirSync(join(agentDir, "state", "chats", "dm-5"), { recursive: true });
   writeFileSync(join(agentDir, "state", "chats", "dm-5", "thread.json"), JSON.stringify({ threadId: thread, previousThreadId: threadIdOf(6) }));
@@ -258,7 +259,7 @@ function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "codex-per-chat-"));
   const s = { root, home: join(root, "home"), agentDir: join(root, "agent"), stateDir: join(root, "agent", "state"), work: join(root, "work"), log: join(root, "codex.jsonl"), rollouts: join(root, "rollouts") };
   // Уборка — после остановки моста: app-server держит рабочую папку своей текущей.
-  t.after(async () => { await s.stop?.(); rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
+  t.after(async () => { await s.stop?.(); removeTestDir(root); });
   for (const dir of [s.home, s.stateDir, s.work, join(s.home, "security")]) mkdirSync(dir, { recursive: true });
   // Владелец — из 2FA, как у роутера Claude: без неё все чаты ограничены.
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));
@@ -541,8 +542,13 @@ test("мост: самопроверка потока гостя, /status гос
     assert.match(String(chatOf(s, `dm-${GUEST}`).blocked), /sandbox:workspaceWrite/);
     assert.equal(requests(s, "turn/start").length, 0, "ход гостя не начат");
     assert.equal(existsSync(join(s.stateDir, "chats", `dm-${GUEST}`, "thread.json")) ? threadRecord(s, `dm-${GUEST}`).threadId : null, null, "чужой песочницы поток гостю не записан");
-    const orphan = requests(s, "thread/unsubscribe").at(-1)?.threadId;
-    assert.ok(orphan && bridgeState(s).retiredThreadIds.includes(orphan), "отвергнутый поток — отписан и остаётся агенту");
+    // Закрытие чата видно в статусе раньше, чем мост отписал поток и записал state.json
+    // (codex-threads.mjs, checkGuestThread): ждём записи, а не читаем файл в тот же миг.
+    const retired = () => { try { return bridgeState(s).retiredThreadIds; } catch { return []; /* state.json ещё не записан или занят (Windows) — ждём */ } };
+    await until(() => {
+      const orphan = requests(s, "thread/unsubscribe").at(-1)?.threadId;
+      return orphan && retired().includes(orphan);
+    }, { what: () => `отвергнутый поток — отписан и остаётся агенту: ${JSON.stringify(retired())}` });
     const starts = requests(s, "thread/start").length;
     dm(bot, GUEST, "ещё раз");
     await until(() => textsTo(bot, GUEST).filter((text) => said([text], "codex.chat.blocked")).length >= 2, { what: "второй отказ" });

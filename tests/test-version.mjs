@@ -5,7 +5,8 @@
 // уже поставленная панель 1.3.0 своим прежним кодом видит новую метку v1.3001.0.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -84,7 +85,7 @@ function repo() {
   git("tag", "runtime-whisper-1.9.6");
   let n = 0;
   const commit = (msg = `fix ${++n}`) => { writeFileSync(join(dir, "code.txt"), `${msg}\n`); git("add", "code.txt"); git("commit", "-q", "-m", msg); };
-  return { dir, git, pkg, commit, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, git, pkg, commit, cleanup: () => removeTestDir(dir) };
 }
 
 test("номер правки — метка + правки после неё; без git и меток — VERSION", () => {
@@ -246,5 +247,5 @@ test("запасной номер из VERSION (git не ответил) — з�
     assert.equal(currentVersion(dir, { now }), "1.3002.0", "в пределах минуты — запомненный, без нового запуска git");
     time += 31_000;
     assert.equal(currentVersion(dir, { now }), "1.3003.0", "минута прошла — спрашивается снова");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });

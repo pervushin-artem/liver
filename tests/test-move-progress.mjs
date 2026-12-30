@@ -16,6 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -44,7 +45,7 @@ function sandbox() {
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), JSON.stringify({ port: 40000 + Math.floor(Math.random() * 20000), secret: "s" }));
   const marks = join(root, "marks");
   mkdirSync(marks);
-  return { root, env, marks, port: JSON.parse(readFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), "utf8")).port, done: () => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
+  return { root, env, marks, port: JSON.parse(readFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), "utf8")).port, done: () => removeTestDir(root) };
 }
 async function withSandbox(fn) { const s = sandbox(); try { await fn(s); } finally { s.done(); } }
 
@@ -56,18 +57,21 @@ function publish(env, agents, { supervisor = process.pid } = {}) {
   }));
 }
 
-/** Подменная служба: забирает команды из каталога и решает, что с ними делать. */
+/**
+ * Подменная служба: забирает команды из каталога и решает, что с ними делать. Ответ может быть
+ * обещанием: как настоящая служба, она отвечает, когда снятые агенты уже вышли.
+ */
 function fakeService(env, onCommand) {
   const timer = setInterval(() => {
     const dir = commandsDir(env);
     for (const name of existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".json")) : []) {
       let command;
       try { command = JSON.parse(readFileSync(join(dir, name), "utf8")); rmSync(join(dir, name)); } catch { continue; }
-      const answer = onCommand(command);
-      if (answer) {
+      Promise.resolve(onCommand(command)).then((answer) => {
+        if (!answer) return;
         mkdirSync(resultsDir(env), { recursive: true });
         writeFileSync(join(resultsDir(env), `${command.id}.json`), JSON.stringify({ id: command.id, ...answer, at: new Date().toISOString() }));
-      }
+      });
     }
   }, 50);
   return { stop: () => clearInterval(timer) };
@@ -131,11 +135,14 @@ test("агенты посреди хода, служба не ответила: 
     publish(env, agents.map((a, i) => ({ name: a.name, pid: a.child.pid, state: i >= 5 ? "working" : "idle" })), { supervisor: supervisor.child.pid });
     // Служба гасит свободных, а занятых и ответ — нет (как 27.12.2026); остановку она взяла
     // и выйдет по ней — позже, чем переезд перестал ждать ответа.
+    // Срок ответа — с запасом на медленную машину CI: убитые заглушки уходят не сразу, а
+    // «5 из 7» и имена неостановившихся считаются по живым процессам.
+    const quitWaitMs = 6000;
     let exitedAt = 0;
     const service = fakeService(env, (command) => {
       if (command.action === "quit") {
         for (const a of agents.slice(0, 5)) a.child.kill();
-        setTimeout(() => { exitedAt = Date.now(); supervisor.child.kill(); }, 3500);
+        setTimeout(() => { exitedAt = Date.now(); supervisor.child.kill(); }, quitWaitMs + 1000);
       }
       return null;
     });
@@ -143,11 +150,11 @@ test("агенты посреди хода, служба не ответила: 
     const saved = {};
     const logs = [];
     try {
-      await assert.rejects(stopEverything(env, (line) => logs.push(line), saved, { stopPanel: false, quitWaitMs: 2500, exitWaitMs: 15_000, stepMs: 100, progress: (p) => steps.push(p) }), (error) => {
+      await assert.rejects(stopEverything(env, (line) => logs.push(line), saved, { stopPanel: false, quitWaitMs, exitWaitMs: 15_000, stepMs: 100, progress: (p) => steps.push(p) }), (error) => {
         assert.ok(error instanceof MoveError);
         assert.equal(error.code, "quit-no-answer");
         assert.equal(error.params.names, "Разработчик, Тестировщик");
-        assert.match(error.message, /не ответила на остановку за 3 с; не остановились: Разработчик, Тестировщик/);
+        assert.match(error.message, /не ответила на остановку за 6 с; не остановились: Разработчик, Тестировщик/);
         return true;
       });
     } finally { service.stop(); }
@@ -180,9 +187,9 @@ test("служба ответила, но остановила не всех —
   agents.push(supervisor);
   try {
     publish(env, agents.slice(0, 2).map((a) => ({ name: a.name, pid: a.child.pid, state: "idle" })), { supervisor: supervisor.child.pid });
-    const service = fakeService(env, (command) => {
+    const service = fakeService(env, async (command) => {
       if (command.action !== "quit") return null;
-      agents[0].child.kill();
+      await killAndWait(agents[0].child, { what: "заглушка агента" });
       setTimeout(() => supervisor.child.kill(), 300);   // ответила и выходит — как настоящая
       return { ok: false, message: "Остановил не всех. Остановлены: Один. Не остановились: Разработчик (процесс 1 не завершился)" };
     });
@@ -197,9 +204,9 @@ test("служба ответила и вышла — остановка уда�
   const agents = fakeAgents(["Один"]);
   try {
     publish(env, [{ name: "Один", pid: agents[0].child.pid, state: "idle" }, { name: "Спящий", state: "sleeping" }]);
-    const service = fakeService(env, (command) => {
+    const service = fakeService(env, async (command) => {
       if (command.action !== "quit") return null;
-      agents[0].child.kill();
+      await killAndWait(agents[0].child, { what: "заглушка агента" });
       setTimeout(() => rmSync(statusPath(env), { force: true }), 200);   // служба вышла — снимка нет
       return { ok: true, message: "Агенты остановлены, служба останавливается. Остановил 1." };
     });
@@ -360,7 +367,7 @@ async function withPanel(fn) {
     await fn({ env, data, call, launches, marks });
   } finally {
     server.close(); server.closeAllConnections?.();
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTestDir(home);
   }
 }
 

@@ -4,7 +4,8 @@ import test from "node:test";
 import { COMPUTER_TOOLS, computerInstructions } from "../claude-router/computer.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, utimesSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -86,6 +87,6 @@ test("сервер общего режима: снимок, Ctrl+Esc закры�
     assert.match((await s.call("computer_done")).content.at(-1).text, /снова у владельца/);
   } finally {
     s.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });

@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,7 +60,7 @@ function sandbox({ owner = "" } = {}) {
   const stateDir = join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "mail");
   mkdirSync(stateDir, { recursive: true });
   mkdirSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "peer"), { recursive: true });
-  return { dir, env, stateDir, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env, stateDir, done: () => removeTestDir(dir) };
 }
 
 const agentEnv = (env) => ({ ...env, AGENT_CONSOLE_AGENT_ID: "mail" });

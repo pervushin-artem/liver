@@ -1,14 +1,8 @@
 // Persistent TelegramFileReply receipts: real filesystem, atomic rewrites,
 // process-level locking and restart recovery. No Telegram/model calls are made.
 import { spawn } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -454,10 +448,10 @@ try {
       /invalid JSON/,
     );
   } finally {
-    rmSync(corruptDir, { recursive: true, force: true });
+    removeTestDir(corruptDir);
   }
 } finally {
-  rmSync(root, { recursive: true, force: true });
+  removeTestDir(root);
 }
 
 console.log("");

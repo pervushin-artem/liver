@@ -9,7 +9,8 @@
 // и «пауза петли держится» на нём красные.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,7 +29,7 @@ const readFileSync = (path, encoding) => realRead(path, encoding);
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "state-files-"));
-  try { return run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { return run(dir); } finally { removeTestDir(dir); }
 }
 
 /** На время run вызов fs[name] с путём из locked отказывает с code; calls — сколько было попыток. */

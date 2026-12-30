@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +40,7 @@ function sandbox() {
     AGENT_CONSOLE_TEST: "1",
   };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
-  return { root, env, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, cleanup: () => removeTestDir(root) };
 }
 
 /** Включает 2FA на поддельных часах; code(n) — код n-го следующего шага. */
@@ -149,7 +150,7 @@ test("ограничение каталога снимает и уже стоя�
     writeFileSync(join(dir, "secret.txt"), "x");
     const file = execFileSync(systemTool("icacls.exe"), [join(dir, "secret.txt")], { windowsHide: true, encoding: "utf8" }).split(/\r?\n/).filter((l) => /:\(/.test(l));
     assert.equal(file.length, 1, `у файла одна запись, а не ${file.length}`);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeTestDir(root); }
 });
 
 test("неверные коды: пять подряд — блокировка, и тогда не проходит даже верный", () => {
@@ -690,13 +691,13 @@ test("следы прежней 2FA: включить заново поверх 
       for (const [name, data] of Object.entries(saved)) writeFileSync(join(security, name), data);
     }
     // Начатое включение не подтверждается, если следы появились после начала.
-    rmSync(security, { recursive: true, force: true });
+    removeTestDir(security);
     const { secret } = beginEnrollment(env, { now: T0 });
     mkdirSync(security, { recursive: true });
     writeFileSync(join(security, "approved.json"), "{}");
     assert.throws(() => confirmEnrollment(env, totp(base32Decode(secret), T0 / 1000), T0), /часть её файлов осталась/);
     // Выход из документации: папка целиком — одобрений нет, агента одобряют заново.
-    rmSync(security, { recursive: true, force: true });
+    removeTestDir(security);
     enroll(env);
     assert.equal(accessStatus("claude", "a", { env }).state, "unapproved");
   } finally { cleanup(); }

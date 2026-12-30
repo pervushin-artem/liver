@@ -9,7 +9,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -33,7 +34,7 @@ function tempHome(t) {
     AGENT_CONSOLE_SECRETARY_HOME: join(dir, "secretary"), AGENT_CONSOLE_TEST: "1",
   };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
-  t.after(() => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows отпускает не сразу */ } });
+  t.after(() => { try { removeTestDir(dir); } catch { /* Windows отпускает не сразу */ } });
   return { dir, env };
 }
 

@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,11 +18,11 @@ async function withAudio(run) {
   const dir = mkdtempSync(join(tmpdir(), "voice-"));
   const audio = join(dir, "voice.oga");
   writeFileSync(audio, "голос");
-  try { await run(audio, dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { await run(audio, dir); } finally { removeTestDir(dir); }
 }
 // Проверка не трогает живые данные: замок — во временной папке, whisper.cpp не ищется.
 const LOCK_DIR = mkdtempSync(join(tmpdir(), "voice-lock-"));
-test.after(() => rmSync(LOCK_DIR, { recursive: true, force: true }));
+test.after(() => removeTestDir(LOCK_DIR));
 const fake = (mode, extra = {}) => ({ python: process.execPath, script: FAKE, env: { ...process.env, FAKE_WHISPER: mode }, whisper: false, lockFile: join(LOCK_DIR, "voice.lock"), ...extra });
 
 test("текст голосового; язык передаётся, чужой — «auto»", () => withAudio(async (audio) => {
@@ -75,7 +76,7 @@ process.stdout.write(process.env.FAKE_CLI === "blank" ? " [BLANK_AUDIO]\\n" : " 
     assert.ok(!readFileSync(log, "utf8").includes("v.oga\""), "в whisper-cli идёт WAV, а не Opus");
     await assert.rejects(transcribeVoice(voice, { whisper: engine, lockFile: join(dir, "l"), env: { ...process.env, FAKE_CLI: "blank" } }), /речь не распознана/);
     assert.ok(!existsSync(`${voice}.16k.wav`), "временный WAV убран");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // Видеокарта упала (драйвер, нехватка памяти): то же голосовое сразу на процессоре, сбой
@@ -119,7 +120,7 @@ test("видеокарта упала — то же голосовое на пр
     writeFileSync(calls, "");
     assert.equal(await transcribeVoice(voice, { ...opts, plan: async () => { throw new Error("ENOENT"); } }), "текст с процессора");
     assert.match(readFileSync(calls, "utf8"), /^cpu .* -ng -nt -np\n$/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("whisper.cpp не читает mp4/m4a — тогда запасной faster-whisper; замок: ждём живого, снимаем мёртвый", async () => {
@@ -141,7 +142,7 @@ test("whisper.cpp не читает mp4/m4a — тогда запасной fast
     release();
     const again = await takeLock(file, { waitMs: 400 });
     again();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("установленный whisper.cpp берётся, только если программа та же, что поставила панель (sha)", async () => {
@@ -163,7 +164,7 @@ test("установленный whisper.cpp берётся, только есл
     writeFileSync(join(dir, "engine", "e", "whisper-cli"), "engine v2 подменён");
     assert.equal(await installedWhisper(env), null, "подменённая программа не запускается");
     assert.equal(await installedWhisper({ ...process.env, AGENT_CONSOLE_VOICE_DIR: join(dir, "нет") }), null);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // Кружок и m4a: ffmpeg (свой из установки или человека) кладёт WAV 16 кГц моно, его читает
@@ -218,7 +219,7 @@ const wav = readFileSync(f); process.stdout.write(" кружок " + wav.readUIn
     rmSync(log);
     assert.equal(await transcribeVoice(note, { ...options("ok"), whisper: false }), "услышано: не звук (ru)");
     assert.ok(!existsSync(log));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 let realFfmpeg = true;
@@ -239,7 +240,7 @@ test("настоящий ffmpeg: m4a → WAV 16 кГц моно; список в
     writeFileSync(list, "ffconcat version 1.0\nfile 'a.m4a'\n");
     assert.equal(await ffmpegWav(list), null, "ffconcat открыл соседний файл");
     assert.ok(!existsSync(`${list}.16k.wav`));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("брошенный упавшим процессом временный WAV убирается при следующей расшифровке, свежий и чужие файлы — нет", async () => {
@@ -255,5 +256,5 @@ test("брошенный упавшим процессом временный WA
     assert.equal(existsSync(old), false);
     assert.ok(existsSync(fresh) && existsSync(voice));
     assert.equal(sweepTempWav(join(dir, "нет")), 0);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });

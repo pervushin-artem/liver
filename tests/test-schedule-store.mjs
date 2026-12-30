@@ -3,7 +3,8 @@
 // Главное здесь — дедупликация. Оба будильника (cron и разовый) будят ОДНУ задачу, и
 // без атомарного замка работа сделается дважды: в случае Codex-агента это повторные
 // production-загрузки картинок. Проверяем именно это, а не «функция вернула объект».
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, existsSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -111,7 +112,7 @@ try {
     check("ни одно пробуждение не затёрто соседом", wakeups.length === 120, `осталось ${wakeups.length} из 120`);
     check("замок файла снят после правок", !existsSync(join(raceDir, "schedule.json.lock")));
   } finally {
-    rmSync(raceDir, { recursive: true, force: true });
+    removeTestDir(raceDir);
   }
 
   console.log("Битый файл не роняет мост:");
@@ -119,7 +120,7 @@ try {
   const afterCorruption = new ScheduleStore(dir);
   check("читается как пустое, без исключения", afterCorruption.listCrons(OWNER).length === 0);
 } finally {
-  rmSync(dir, { recursive: true, force: true });
+  removeTestDir(dir);
 }
 
 console.log("");

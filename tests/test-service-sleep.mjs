@@ -4,6 +4,7 @@ import test from "node:test";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -135,7 +136,7 @@ function withWorld(run) {
   /** Агент исполнил мягкую остановку. */
   t.exit = (service, a) => { rmSync(t.request(a), { force: true }); t.alive.delete(service.pidOf(a)); };
   t.saved = () => JSON.parse(readFileSync(join(env.AGENT_CONSOLE_HOME, "service.json"), "utf8"));
-  return Promise.resolve(run(t)).finally(() => rmSync(root, { recursive: true, force: true }));
+  return Promise.resolve(run(t)).finally(() => removeTestDir(root));
 }
 
 /** Поднять Codex и Claude и довести до сна. */

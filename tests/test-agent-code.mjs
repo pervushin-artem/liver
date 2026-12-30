@@ -1,6 +1,7 @@
 // Устаревший агент: отпечаток кода агентов и момент его смены (console-core/agent-code.mjs).
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,7 +15,7 @@ function world() {
   writeFileSync(join(root, "console-core", "agent-guide.md"), "памятка");
   writeFileSync(join(root, "panel", "launch.ps1"), "лаунчер");
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(dir, "home") };
-  return { root, env, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { root, env, done: () => removeTestDir(dir) };
 }
 
 test("отпечаток: меняет его код, памятка и лаунчер; не меняют node_modules, скрытые и чужие файлы", () => {

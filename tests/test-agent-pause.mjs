@@ -4,7 +4,8 @@
 import test from "node:test";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,7 +31,7 @@ function home() {
   const env = { AGENT_CONSOLE_HOME: join(root, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"),
     AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root };
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
-  return { root, env, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, done: () => removeTestDir(root) };
 }
 
 const row = (key, state, extra = {}) => ({ key, kind: key.split(":")[0], id: key.split(":")[1], name: key.split(":")[1], state, alive: true, background: [], chats: [], ...extra });

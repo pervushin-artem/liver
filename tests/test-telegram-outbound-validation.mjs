@@ -1,6 +1,7 @@
 // Настоящая проверка исходящего файла моста (validateOutboundFile из telegram-outbound.mjs):
 // фабрика модуля получает подставные папки, без запуска самого моста (тот начал бы опрос Telegram).
-import { closeSync, ftruncateSync, mkdtempSync, mkdirSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdtempSync, mkdirSync, openSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTelegramOutbound } from "../codex-bridge/telegram-outbound.mjs";
@@ -93,7 +94,7 @@ try {
     }
   }
 } finally {
-  rmSync(root, { recursive: true, force: true });
+  removeTestDir(root);
 }
 
 console.log("");

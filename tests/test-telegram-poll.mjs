@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,7 +60,7 @@ test("Codex: TelegramPoll в чат хода; TelegramStopPoll — только 
     await assert.rejects(call("TelegramStopPoll", { messageId: "1" }), /не твоё/);
     assert.match(await call("TelegramStopPoll", { messageId: "5" }), /опрос закрыт[\s\S]*1\. a \(голосов: 1\)/);
     assert.deepEqual(calls.at(-1), ["stopPoll", { chat_id: "42", message_id: 5 }]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 // Плагин: настоящий server.ts после правки, ветки send_poll/stop_poll исполняются в bun.
@@ -114,7 +115,7 @@ console.log(JSON.stringify({ calls, out }))
     const r = spawnSync(bun, ["run", file], { windowsHide: true, encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_CHAT_LOG_MODULE: chatLogModule } });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim().split("\n").at(-1));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 }
 
 test("плагин: send_poll и stop_poll исполняются; чужой чат и неверные варианты — отказ", { skip: pluginSkip({ bun: true }) }, () => {

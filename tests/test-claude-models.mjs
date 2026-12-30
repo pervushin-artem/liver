@@ -4,7 +4,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,7 +119,7 @@ $out | ConvertTo-Json -Depth 4 -Compress
     assert.deepEqual(out.keys, [...CLAUDE_MODELS.map((m) => m.id), ""], "цифра — модель по порядку, лишняя — ничего");
     assert.equal(out.numpad, CLAUDE_MODELS[0].id);
     assert.equal(out.other, "");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 test("лаунчер PowerShell: прошлую модель оставляет, незнакомую меняет на модель по умолчанию", { skip: process.platform !== "win32" && "только Windows: PowerShell 5.1" }, () => {
@@ -137,7 +138,7 @@ test("лаунчер PowerShell: прошлую модель оставляет,
     assert.deepEqual(run("claude-x-unknown"), [legacy, legacy], "незнакомая в реестре — запас из model.txt");
     writeFileSync(join(dir, "model.txt"), "чужая");
     assert.deepEqual(run("claude-x-unknown"), [DEFAULT_CLAUDE_MODEL, DEFAULT_CLAUDE_MODEL], "ни одной знакомой — модель по умолчанию");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTestDir(dir); }
 });
 
 /** Тело функции страницы по имени: от объявления до парной закрывающей скобки. */

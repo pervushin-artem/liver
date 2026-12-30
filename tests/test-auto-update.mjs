@@ -2,14 +2,15 @@
 // 16.12.2026: проверка — при запуске и не чаще раза в сутки; автообновление по умолчанию
 // выключено; новая версия — только кнопкой.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { createAutoUpdater } from "../web-panel/auto-update.mjs";
 
-const withHome = async (fn) => { const home = mkdtempSync(join(tmpdir(), "liver-auto-")); try { await fn(home); } finally { rmSync(home, { recursive: true, force: true }); } };
+const withHome = async (fn) => { const home = mkdtempSync(join(tmpdir(), "liver-auto-")); try { await fn(home); } finally { removeTestDir(home); } };
 const SHA = "a".repeat(40);
 const info = (extra = {}) => ({ current: "1.3052.0", latest: "1.3054.0", available: true, target: SHA, patchTarget: SHA, patchVersion: "1.3054.0", patchNotes: "1.3054 — голос", kind: "patch", ...extra });
 
@@ -214,6 +215,6 @@ test("незаконченная установка: git не читает па�
       const auto = createAutoUpdater({ env: env2, check: async () => info({ kind: "release", patchTarget: null, ...extra }), install: async (t) => { installed.push(t); } });
       assert.deepEqual(await auto.run(), { installed: SHA });
       assert.deepEqual([installed, installPending(env2)], [[SHA], false]);
-    } finally { rmSync(home2, { recursive: true, force: true }); }
+    } finally { removeTestDir(home2); }
   }
 }));

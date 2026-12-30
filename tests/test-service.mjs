@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -116,7 +117,7 @@ function withWorld(run) {
     return readCommandResult(env, id);
   };
   t.settle = async (service) => { const rows = service.supervise(); await new Promise((done) => setTimeout(done, 20)); return Object.fromEntries(rows.map((r) => [r.agent.key, r.state])); };
-  return Promise.resolve(run(t)).finally(() => rmSync(root, { recursive: true, force: true }));
+  return Promise.resolve(run(t)).finally(() => removeTestDir(root));
 }
 
 test("сам поднимается только тот, кого решено держать: секретарь — да, агенты реестра — по команде", () => withWorld(async (t) => {
@@ -926,7 +927,7 @@ test("служба целиком: одна на каталог, снимок е
     await running;
     assert.equal(existsSync(statusPath(t.env)), false);
     await assert.rejects(runService({ env: t.env, platform: "win32" }), /launch-all\.ps1/);
-  } finally { rmSync(runDir, { recursive: true, force: true }); }
+  } finally { removeTestDir(runDir); }
 }));
 
 test("quit agents отвечает всегда и вовремя: агент, чья очередь занята, не держит ответ — кто остановлен, кто нет и почему", () => withWorld(async (t) => {

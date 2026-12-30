@@ -4,7 +4,8 @@
 // само окно — в tests/test-desktop-e2e.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -55,7 +56,7 @@ test("панель отдаёт ссылку — она и открываетс�
     assert.equal(fallback, "http://127.0.0.1:4310/login?code=xyz");
     assert.deepEqual(nodeCommand({ electronPath: "e.exe", env: {} }), { program: "node", fallback: { program: "e.exe", env: { ELECTRON_RUN_AS_NODE: "1" } } });
   } finally {
-    for (const dir of [ok, bad, silent, home]) rmSync(dir, { recursive: true, force: true });
+    for (const dir of [ok, bad, silent, home]) removeTestDir(dir);
   }
 });
 

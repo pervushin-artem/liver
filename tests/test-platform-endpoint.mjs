@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import { chatRouterEndpoint } from "../console-core/platform/endpoint.mjs";
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "ep-"));
-  return Promise.resolve(run(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
+  return Promise.resolve(run(dir)).finally(() => removeTestDir(dir));
 }
 
 test("Windows — именованный канал, свой на каждый запуск; регистр папки не важен", () => {

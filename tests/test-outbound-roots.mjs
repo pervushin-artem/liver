@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -23,7 +24,7 @@ async function withWorld(run) {
     mkdirSync(join(secret, ...tail.split("/")), { recursive: true });
     writeFileSync(join(secret, ...tail.split("/"), "f.txt"), "SECRET");
   }
-  try { await run({ at, secret }); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { await run({ at, secret }); } finally { removeTestDir(root); }
 }
 
 /** Заменить папку ссылкой (на Windows — junction, прав не требует). */

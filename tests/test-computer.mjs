@@ -1,7 +1,8 @@
 // Управление компьютером (claude-router/computer.mjs) на поддельных драйверах: мышь не двигается.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +23,7 @@ function withFake(env, fn) {
   const driver = processDriver([process.execPath, FAKE], { env: { ...process.env, FAKE_COMPUTER_LOG: log, ...env } });
   const computer = createComputer({ driver, dir: join(dir, "shots"), wait: async () => {} });
   const ops = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  return fn({ computer, ops }).finally(() => { computer.close(); rmSync(dir, { recursive: true, force: true }); });
+  return fn({ computer, ops }).finally(() => { computer.close(); removeTestDir(dir); });
 }
 
 test("снимок основного монитора, клик пересчитан в настоящие пиксели, другой монитор — со смещением", () => withFake({}, async ({ computer, ops }) => {
@@ -312,7 +313,7 @@ test("надписи называют агента: имя из реестра, 
     assert.equal(agentDisplayName(env, () => ({ agents: [{ id: "writer", purpose: "x".repeat(80) }] })).length, 40);
     assert.equal(agentDisplayName({ AGENT_CONSOLE_LANG: "ru" }), "", "вне агента имени нет");
     assert.equal(uiTexts({ AGENT_CONSOLE_LANG: "ru" }).banner, "Компьютером управляет агент");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });
 
 test("Windows: код плашки и курсора компилируется и рисует (без запуска перехвата)", { skip: process.platform !== "win32" }, () => {
@@ -536,7 +537,7 @@ test("computer_hold с duration_ms: подержал и отпустил тол�
     assert.deepEqual([down.op, down.keys], ["down", ["shift", "w"]]);
     assert.deepEqual([up.op, up.keys], ["up", ["w"]], "shift зажат раньше — остаётся");
     await assert.rejects(computer.call("computer_hold", { keys: "w", duration_ms: 20_000 }), /duration_ms/);
-  } finally { computer.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { computer.close(); removeTestDir(dir); }
 });
 
 test("Ctrl+Esc нельзя и по частям: Esc при зажатом Ctrl, Ctrl при зажатом Esc, modifiers ctrl при зажатом Esc", () => withFake({}, async ({ computer, ops }) => {
@@ -608,7 +609,7 @@ test("Windows-драйвер упал с зажатой клавишей — н�
     assert.deepEqual([unstick.keys, unstick.buttons], [["w"], ["left"]]);
     computer.close();
     await until((l) => l.at(-1).op === "EOF", "процессу не дали выйти самому");
-  } finally { computer.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { computer.close(); removeTestDir(dir); }
 });
 
 test("Linux: держать клавиши и кнопку — keydown/mousedown, отпустить — keyup/mouseup; сдвиг — mousemove_relative; close отпускает", async () => {
@@ -961,7 +962,7 @@ test("Windows: снимок с курсором и без — код компи�
     assert.equal(r.status, 0, r.stderr);
     assert.ok(existsSync(join(out, "with.png")) && existsSync(join(out, "without.png")));
     assert.equal(r.stdout.trim().split(/\s+/).at(-1), "0", "полупрозрачная тень не стала тёмной");
-  } finally { rmSync(out, { recursive: true, force: true }); }
+  } finally { removeTestDir(out); }
 });
 
 // Windows (UIPI, 28.12.2026): пока в фокусе окно с правами администратора («Диспетчер задач»),
@@ -1007,7 +1008,7 @@ function withWinFake(env, fn) {
   const warnings = [];
   const computer = createComputer({ driver, env: { ...process.env, AGENT_CONSOLE_LANG: "en" }, dir: join(dir, "shots"), wait: async () => {}, warn: (w) => warnings.push(w) });
   const ops = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  return fn({ computer, ops, warnings, t: translator("en") }).finally(() => { computer.close(); rmSync(dir, { recursive: true, force: true }); });
+  return fn({ computer, ops, warnings, t: translator("en") }).finally(() => { computer.close(); removeTestDir(dir); });
 }
 
 const ELEVATED = JSON.stringify({ self: 0x2000, fg: { title: "Диспетчер задач", app: "Taskmgr", pid: 4242, level: 0x3000, denied: false } });

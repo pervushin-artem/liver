@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +18,7 @@ import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 const CHAT = 7001;
 async function withDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "chat-log-"));
-  try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
+  try { return await fn(dir); } finally { removeTestDir(dir); }
 }
 const open = (dir) => createChatLog({ fileFor: (id) => (id === String(CHAT) ? chatLogFile(dir, id) : null) });
 const at = (day, hour = 12) => Math.floor(new Date(`${day}T${String(hour).padStart(2, "0")}:00:00`).getTime() / 1000);
