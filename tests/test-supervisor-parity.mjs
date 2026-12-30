@@ -64,17 +64,20 @@ function copyTree(from, to, context) {
 /**
  * Строки первого прохода лестницей supervise-plan.mjs, без службы: факты — из файлов набора и
  * case.json (токен и доступ), как их передаёт служба. Проба Telegram первого прохода — «спит»
- * (ответ ещё не пришёл), очередей и паузы нет.
+ * (ответ ещё не пришёл), очередей и паузы нет. Свои отметки процессов лестница пишет в отдельный
+ * каталог консоли: служба после неё должна застать набор как есть и опознать агента сама.
  */
 function ladderRows({ env, now, fleet, facts, processes }) {
   const { readDecisions, isWanted } = createDecisions({ wantedFile: join(env.AGENT_CONSOLE_HOME, "service.json"), now: () => now, watch: null });
-  const { pidOf } = createAgentProcesses({ env, processes, claimed: claimedPid, log: () => {}, now: () => now, stopMs: 0, pause: async () => {}, reap: () => null });
+  const own = { ...env, AGENT_CONSOLE_HOME: join(dirname(env.AGENT_CONSOLE_HOME), "ladder-home") };
+  const { pidOf } = createAgentProcesses({ env: own, processes, claimed: claimedPid, log: () => {}, now: () => now, stopMs: 0, pause: async () => {}, reap: () => null });
   const agents = fleet();
   const decisions = planStartup(agents.filter((a) => !a.problem), readDecisions(), { running: (a) => pidOf(a) > 0 })?.decisions ?? readDecisions();
   const rows = agents.map((agent) => {
-    const pid = agent.problem ? 0 : pidOf(agent);
+    if (agent.problem) return { agent, pid: 0, state: rowState({ problem: agent.problem }).state };
+    const pid = pidOf(agent);
     const { state } = rowState({
-      problem: agent.problem, alive: pid > 0, activity: pid ? activityOf(agent, pid, { now }) : null,
+      alive: pid > 0, activity: pid ? activityOf(agent, pid, { now }) : null,
       kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
       accessBlocked: facts(agent).accessBlocked === true, isolationBlocked: isolationBlocked(agent, { env }) || isolationSelfCheckFailed(agent),
       tokenReady: facts(agent).token === true, wanted: isWanted(agent, decisions.wanted), busy: false, paused: false,

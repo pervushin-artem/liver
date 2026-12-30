@@ -118,12 +118,13 @@ test("planSleep: кого усыпить и кому отсчёт простоя
   const memory = { idleLongEnough: (key, idle, limitMs) => { calls.push([key, idle, limitMs]); return idle; } };
   const row = (name, extra = {}) => ({ agent: agent(name, extra.agent), pid: 10, state: "idle", startedAt: NOW - 60 * MINUTE, lastActivity: null, ...extra.row });
   const rows = [row("a"), row("busy"), row("asleep"), row("unwanted"), row("work", { row: { state: "working" } }), row("sec", { agent: { kind: "secretary", key: "secretary:sec" } }),
-    row("dead", { row: { pid: 0 } }), row("broken", { row: { state: "unknown" } }), row("old", { row: { startedAt: NOW - 2 * 60 * MINUTE } })];
+    row("odd", { row: { state: "unknown" } }), row("old", { row: { startedAt: NOW - 2 * 60 * MINUTE } })];
   const decisions = { wanted: new Set(["codex:a", "codex:busy", "codex:asleep", "codex:work", "codex:old", "secretary:sec"]), sleeping: new Set(["codex:asleep"]), sleepEnabled: true };
   const changed = new Date(NOW - 90 * MINUTE).toISOString();
   const picked = planSleep(rows, memory, { decisions, busy: (key) => key === "codex:busy", quitting: false, codeChangedAt: changed });
   assert.deepEqual(picked.map((r) => r.agent.name), ["a", "old"]);
-  assert.deepEqual(calls.map(([key]) => key), ["codex:a", "codex:busy", "codex:asleep", "codex:unwanted", "codex:work", "secretary:sec", "codex:old"], "отсчёт — у каждого живого с известным состоянием");
+  assert.deepEqual(calls.map(([key]) => key), ["codex:a", "codex:busy", "codex:asleep", "codex:unwanted", "codex:work", "secretary:sec", "codex:odd", "codex:old"], "отсчёт — у каждого живого, и непростой сбрасывает его");
+  assert.equal(calls.find(([key]) => key === "codex:odd")[1], false, "непонятное состояние — не простой");
   assert.deepEqual(calls.find(([key]) => key === "codex:old")[2], OUTDATED_IDLE_MINUTES * MINUTE, "поднят до смены кода — короткий простой");
   assert.equal(calls[0][2], IDLE_MS);
   calls.length = 0;

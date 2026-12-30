@@ -6,9 +6,8 @@
 // - Кого держать запущенным — решение владельца, оно на диске: агенты реестра — в
 //   <каталог консоли>/service.json, секретарь — пока нет operator-stop.json в его каталоге
 //   («в резерве», как на Windows). Перезапуск службы и машины его не меняет.
-// - Агенты — отдельные процессы и переживают перезапуск службы. Процесс узнаётся по
-//   номеру, команде И отметке старта: номер система выдаёт заново, и сигнал ушёл бы чужому.
-//   Жив, но не опознан (ps не ответил) — неизвестно: ни второй копии, ни сигнала.
+// - Агенты — отдельные процессы и переживают перезапуск службы (agent-process.mjs).
+// - Решения прохода — чистые функции supervise-plan.mjs; здесь факты для них и исполнение.
 // - Таймер с offline=start поднимает агента Claude, которого не держат запущенным. Упавшего
 //   поднимают только правила перезапуска: иначе таймер обходил бы «падает раз за разом».
 // - Сон (sleep.mjs): простаивающего агента служба мягко останавливает, а поднимает на
@@ -64,9 +63,6 @@ import "../platform/exec-search.mjs"; // не искать программы в
 
 // Настоящие процессы и таймеры живут в real.mjs; проверки берут их отсюда, как прежде.
 export { agentEnv, realProcesses, realTimers } from "./real.mjs";
-export { START_BURST, STARTUP_LIMIT } from "./supervise-plan.mjs";
-export { NOTICE_MS } from "./notice.mjs";
-export { isAgentProcess } from "./agent-process.mjs";
 
 const TICK_MS = 1000;
 const PUBLISH_MS = 5000;
@@ -356,7 +352,6 @@ export function createService({
   }
 
   // --- присмотр и снимок -------------------------------------------------------------------
-  // Решения — supervise-plan.mjs; здесь факты для них и исполнение.
   let booted = false;
   /** Первый проход службы: лежащих — спать или не больше предела (planStartup). */
   function bootstrap(agents) {
@@ -435,8 +430,11 @@ export function createService({
     row.state = state;
   }
 
-  /** Строка агента по фактам. Сбой одного агента других не касается: строка — «неизвестно». */
-  function observe(agent, decisions, paused, said) {
+  /**
+   * Строка агента по фактам. Сбой одного агента других не касается: строка — «неизвестно», и
+   * усыплять его на этом проходе не решают (failed).
+   */
+  function observe(agent, decisions, paused, said, failed) {
     const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: agent.kind === "secretary" ? secretaryLastActivity(agent.stateDir) : null };
     // Без каталога: не запущен и не запустится; причина — в ответе на команду.
     if (agent.problem) return Object.assign(row, rowState({ problem: agent.problem }));
@@ -446,6 +444,7 @@ export function createService({
       else observeDown(agent, row, decisions, paused, said);
     } catch (error) {
       log(`${agent.key}: ${error.message}`);
+      failed.add(row);
     }
     return row;
   }
@@ -463,20 +462,26 @@ export function createService({
     const decisions = readDecisions();
     const paused = servicePause.paused();
     const said = new Map(agents.map((agent) => [agent.key, []]));
-    const rows = agents.map((agent) => observe(agent, decisions, paused, said.get(agent.key)));
+    const failed = new Set();
+    const rows = agents.map((agent) => observe(agent, decisions, paused, said.get(agent.key), failed));
     const restartPlans = planRestarts(rows, restarts, { now: now(), quitting });
-    const sleepy = new Set(planSleep(rows, watch, { decisions, busy: (key) => busy.has(key), quitting, codeChangedAt: rows.some((row) => row.pid) ? changedAt() : null }));
+    const live = rows.filter((row) => row.pid && !failed.has(row));
+    const sleepy = new Set(planSleep(live, watch, { decisions, busy: (key) => busy.has(key), quitting, codeChangedAt: live.length ? changedAt() : null }));
     for (const row of rows) {
       const { agent } = row;
-      const plan = restartPlans.get(agent.key);
-      for (const { key, params } of [...plan?.first ?? [], ...said.get(agent.key) ?? [], ...plan?.notices ?? []]) notify(key, params);
-      if (plan?.state) row.state = plan.state;
-      if (plan?.start) {
-        // Пока подъём ждал очереди, владелец мог остановить агента или уже запустить его.
-        exclusive(agent, async () => { if (!quitting && isWanted(agent, wantedKeys()) && !pidOf(agent)) await startProcess(agent); })
-          .catch((error) => log(`${agent.key}: не поднялся: ${error.message}`));
+      try {
+        const plan = restartPlans.get(agent.key);
+        for (const { key, params } of [...plan?.first ?? [], ...said.get(agent.key) ?? [], ...plan?.notices ?? []]) notify(key, params);
+        if (plan?.state) row.state = plan.state;
+        if (plan?.start) {
+          // Пока подъём ждал очереди, владелец мог остановить агента или уже запустить его.
+          exclusive(agent, async () => { if (!quitting && isWanted(agent, wantedKeys()) && !pidOf(agent)) await startProcess(agent); })
+            .catch((error) => log(`${agent.key}: не поднялся: ${error.message}`));
+        }
+        if (sleepy.has(row)) exclusive(agent, () => putToSleep(agent)).catch((error) => log(`${agent.key}: не заснул: ${error.message}`));
+      } catch (error) {
+        log(`${agent.key}: ${error.message}`);
       }
-      if (sleepy.has(row)) exclusive(agent, () => putToSleep(agent)).catch((error) => log(`${agent.key}: не заснул: ${error.message}`));
     }
     return rows;
   }

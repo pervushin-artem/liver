@@ -57,8 +57,8 @@ export function rowState(facts) {
 }
 
 /**
- * Кого из живых усыпить на этом проходе. rows — строки присмотра ({agent, pid, state,
- * lastActivity, startedAt}); живыми считаются строки с pid и известным состоянием. memory —
+ * Кого из живых усыпить на этом проходе. rows — строки живых агентов, прочитанные без сбоя
+ * ({agent, pid, state, lastActivity, startedAt}). memory —
  * присмотр за простоем (createSleepWatch, sleep.mjs): зовётся для каждого живого, чтобы
  * отсчёт простоя шёл и сбрасывался. decisions — {wanted, sleeping, sleepEnabled};
  * busy(key) — у агента идёт команда; codeChangedAt — когда сменился код агентов.
@@ -68,7 +68,6 @@ export function planSleep(rows, memory, { decisions, busy, quitting, codeChanged
   const { wanted, sleeping, sleepEnabled } = decisions;
   return rows.filter((row) => {
     const { agent } = row;
-    if (!row.pid || row.state === "unknown") return false;
     // Уже засыпающий доводит начатое: второй просьбы не нужно.
     const maySleep = sleepEnabled && agent.kind !== "secretary" && wanted.has(agent.key) && !sleeping.has(agent.key) && !busy(agent.key);
     // Поднят до смены кода — спит после короткого простоя и проснётся уже с новым. Простой —
@@ -84,10 +83,10 @@ export function planSleep(rows, memory, { decisions, busy, quitting, codeChanged
  * перезапусков (restart-policy.mjs), меняется на месте: это память между проходами.
  * Сверх порции START_BURST — на следующем проходе: попытка не тратится.
  * @returns Map key → {state?, start, notices: [{key, params}], first: [{key, params}]}:
- *   state — код для лежащего, start — поднять, notices — уведомления после своих строки,
- *   first — до них (ожил после падения — раньше того, что агент сделал потом).
+ *   state — код для лежащего, start — поднять; notices — после уведомлений самой строки
+ *   (поднимаю, падает), first — до них (ожил после падения — раньше того, что агент сделал потом).
  */
-export function planRestarts(rows, memory, { now, quitting, burst = START_BURST }) {
+export function planRestarts(rows, memory, { now, quitting }) {
   const plans = new Map();
   let launches = 0;
   for (const { agent, pid, state } of rows) {
@@ -117,7 +116,7 @@ export function planRestarts(rows, memory, { now, quitting, burst = START_BURST 
     const decision = decideRestart(restart, { alive: false, now });
     if (decision === "restart" && !quitting) {
       plan.state = "starting";
-      if (launches >= burst) continue;
+      if (launches >= START_BURST) continue;
       launches++;
       noteRestartAttempt(restart, now);
       plan.start = true;

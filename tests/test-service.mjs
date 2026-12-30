@@ -14,7 +14,10 @@ import { CONSOLE_READY_MS } from "../console-core/durable-schedule.mjs";
 import { processIdentity, processMemoryMb, treeMemory } from "../console-core/platform/processes.mjs";
 import { accessBlocked, activityOf, isolationBlocked, listFleet, secretaryLastActivity } from "../console-core/service/fleet.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
-import { LOG_MAX_BYTES, NOTICE_MS, STARTUP_LIMIT, START_BURST, agentEnv, createService, isAgentProcess, realProcesses, realTimers, rotateServiceLog, runService } from "../console-core/service/service.mjs";
+import { LOG_MAX_BYTES, agentEnv, createService, realProcesses, realTimers, rotateServiceLog, runService } from "../console-core/service/service.mjs";
+import { STARTUP_LIMIT, START_BURST } from "../console-core/service/supervise-plan.mjs";
+import { NOTICE_MS } from "../console-core/service/notice.mjs";
+import { isAgentProcess } from "../console-core/service/agent-process.mjs";
 import { addTimer, fireNow, listStartRequests, loadTimers, readInbox, takeEvents } from "../console-core/timers.mjs";
 
 const MIN = 60_000;

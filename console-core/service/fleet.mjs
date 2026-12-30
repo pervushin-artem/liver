@@ -1,7 +1,8 @@
 // Кого служба Linux и macOS может запускать и что каждый делает (docs/ПЕРЕНОС.md).
-// Только чтение. Запуск, остановка и память о процессах — service.mjs.
-// Чтение с диска (readRegistry, readSecretaries, readActivityFiles) отделено от того, что
-// из прочитанного следует (fleetFrom, activityFrom): вторые файлов не трогают.
+// Только чтение. Запуск, остановка и память о процессах — agent-process.mjs.
+// Чтение файлов агентов (readRegistry, readSecretaries, readActivityFiles) отделено от того,
+// что из прочитанного следует (fleetFrom, activityFrom): вторые файлов агентов не читают
+// (пути каталогов строит paths.mjs).
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -97,8 +98,8 @@ function readSecretaries(env = process.env) {
 
 /**
  * Флот из прочитанного: разобранный реестр (config, может быть null) и секретари
- * (readSecretaries). Файлов не читает; env — только для путей каталогов агентов,
- * consoles() — есть ли tmux.
+ * (readSecretaries). Файлов агентов не читает; env — для путей их каталогов (stateDirOrProblem,
+ * paths.mjs), consoles() — есть ли tmux.
  */
 export function fleetFrom({ config, secretaries, consoles, env = process.env }) {
   // Агента незнакомого движка (реестр более новой версии) служба не поднимает вовсе — ни им
@@ -256,24 +257,27 @@ export function secretaryLastActivity(stateDir) {
 
 /** Чем занят живой агент: {state, chats, lastActivity}. pid — процесс лаунчера, он же и мост. */
 export function activityOf(agent, pid, { now = Date.now() } = {}) {
-  return activityFrom(agent, pid, readActivityFiles(agent), { now });
+  return activityFrom(agent, pid, readActivityFiles(agent, pid), { now });
 }
 
 /**
  * Файлы, по которым видно, чем занят живой агент (только чтение): статус лаунчера общего
  * режима (shared), статус роутера чатов или моста «сессии на чат» (router), bridge.pid моста
  * и секретаря (bridgePid, 0 — нет), state.json моста (state), последнее сообщение секретаря.
+ * bridge.pid не этого процесса — остальное не читается: мост ещё поднимается.
  */
-function readActivityFiles(agent) {
+function readActivityFiles(agent, pid) {
   // Пишет лаунчер общего режима по транскрипту сессии (launch-claude-shared.mjs).
   if (agent.shared) return { shared: readJsonOrDefault(join(agent.stateDir, "shared", "status.json")) };
   if (harnessOf(agent) === "claude") return { router: readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent))) };
   const own = join(agent.stateDir, knownEngine(agent.kind)?.runtimeSubdir ?? "");
   let bridgePid = 0;
   try { bridgePid = Number(readFileSync(join(own, "bridge.pid"), "utf8")); } catch { /* мост ещё не поднялся */ }
+  if (bridgePid !== pid) return { bridgePid };
   if (agent.kind === "secretary") return { bridgePid, secretaryLastActivity: secretaryLastActivity(agent.stateDir) };
-  return { bridgePid, state: readJsonOrDefault(join(own, "state.json")),
-    router: agent.perChat ? readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent))) : null };
+  const state = readJsonOrDefault(join(own, "state.json"));
+  // Разлогин решает раньше чатов (activityFrom): статус роутера тогда не нужен.
+  return { bridgePid, state, router: agent.perChat && !state?.authFailure ? readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent))) : null };
 }
 
 /** Чем занят живой агент — по прочитанным файлам (readActivityFiles). Диска не трогает. */
