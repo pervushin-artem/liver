@@ -1,7 +1,7 @@
 // Замер постоянных процессов панели (tools/measure-overhead.mjs): параметры, команды вариантов
 // на каждой системе, самый большой процесс дерева, строки итога; короткий настоящий замер этой
 // машины — слушатель занял место, измерен и ушёл вместе с «сессией»; таблица процессов службы
-// измерена вместе со своим помощником. Сам замер — шаг checks.yml.
+// измерена вместе со своим помощником, с замками экземпляров — без второго. Сам замер — шаг checks.yml.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -30,6 +30,7 @@ test("варианты: голый node, слушатель без флагов 
   assert.deepEqual(byName["listener without flags"].flags, []);
   assert.deepEqual(byName["hook command"].flags, LISTENER_NODE_FLAGS);
   assert.equal(byName["process table every 1 s"].kind, "table");
+  assert.equal(byName["process table and locks every 1 s"].kind, "locks");
   assert.equal(new Set(VARIANTS.map((v) => v.name)).size, VARIANTS.length, "имена различны");
   assert.deepEqual(VARIANTS.filter((v) => v.name.includes(",")), [], "без запятых: --only делит по ним");
 });
@@ -42,6 +43,9 @@ test("команда варианта на каждой системе — ка�
   const table = variantCommand({ kind: "table", flags: [] }, { ...at, table: "file:///c/process-table.mjs" });
   assert.deepEqual(table.slice(0, 2), ["/n/node", "-e"]);
   assert.match(table[2], /^import\("file:\/\/\/c\/process-table\.mjs"\)\.then.*createProcessTable\(\).*setInterval\(async \(\) => \{ await t\.refresh\(\);.*\}, 1000\)/, "раз в секунду — снимок и вопросы, как тик службы");
+  const locks = variantCommand({ kind: "locks", flags: [] }, { ...at, table: "file:///c/t.mjs", memory: "file:///c/m.mjs", locks: "file:///c/l.mjs" });
+  assert.match(locks[2], /createWindowsHelper\(\); const t = createProcessTable\(\{ helper \}\); const l = createInstanceLocks\(\{ helper, runDir \}\);/, "один помощник на таблицу и замки");
+  assert.match(locks[2], /holdSupervisor\(process\.env\)\)\) process\.exit\(3\).*await l\.agentHeld\(/, "замок держится весь замер, проба — на каждом тике");
   for (const platform of ["linux", "darwin"]) {
     assert.deepEqual(variantCommand(hook, { ...at, platform }), ["/bin/sh", "-c", ["'/n/node'", ...LISTENER_NODE_FLAGS, "'/c/timer-listener.mjs'", "--agent", "probe-1", "--home", "'/h'"].join(" ")]);
   }
@@ -75,4 +79,13 @@ test("настоящий замер: таблица процессов на ти
   // На Windows в дереве — node и помощник снимков (powershell.exe), на Linux и macOS — node.
   const processes = Number(/^overhead test: process table every 1 s: memory \d+\.\d MB in (\d+) processes .* left with session: —$/m.exec(out)?.[1]);
   assert.ok(processes >= (process.platform === "win32" ? 2 : 1), out);
+});
+
+test("настоящий замер: замки экземпляров не добавляют процессов — тот же помощник, что у таблицы", () => {
+  const out = execFileSync(process.execPath, [join(root, "tools", "measure-overhead.mjs"), "--idle", "3", "--label", "test", "--only", "process table every 1 s,process table and locks every 1 s"], {
+    encoding: "utf8", windowsHide: true, timeout: 180_000, env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
+  });
+  const count = (name) => Number(new RegExp(`^overhead test: ${name}: memory \\d+\\.\\d MB in (\\d+) processes .* left with session: —$`, "m").exec(out)?.[1]);
+  assert.ok(count("process table and locks every 1 s") >= 1, out);
+  assert.equal(count("process table and locks every 1 s"), count("process table every 1 s"), `второго помощника нет:\n${out}`);
 });

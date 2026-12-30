@@ -94,3 +94,16 @@ export async function acquirePosixLease(digest, { runDir = defaultRunDir(), prob
     await sleep(20 + Math.random() * 130);
   }
 }
+
+/**
+ * Владеет ли кто-то живой — не занимая владения (супервизор спрашивает о замке агента).
+ * Каталога нет — никто; непонятный ответ сокета — владеет, как при захвате.
+ */
+export async function posixLeaseHeld(digest, { runDir = defaultRunDir(), probe = probeSocket } = {}) {
+  let names;
+  try { names = await readdir(runDir); } catch (error) { if (error.code === "ENOENT") return false; throw error; }
+  for (const name of names) {
+    if (name.startsWith(`${digest}.`) && await probe(join(runDir, name))) return true;
+  }
+  return false;
+}

@@ -1,0 +1,17 @@
+{
+  "comment": "Золотые имена мьютексов Windows: Get-PanelMutexName и Get-AgentInstanceMutexNames (PowerShell) и console-core/platform/win-mutex.mjs (Node) дают ровно эти. Сверяет tests/test-platform-win-mutex.mjs: Node — на каждой системе, PowerShell — на Windows.",
+  "supervisor": [
+    { "home": "C:\\Liver Test\\data\\panel", "name": "Local\\AgentConsolePanel-1a2078a5fba8fcd1" },
+    { "home": "C:\\Liver Test\\data\\panel\\", "name": "Local\\AgentConsolePanel-1a2078a5fba8fcd1" },
+    { "home": "c:/liver test/DATA/panel", "name": "Local\\AgentConsolePanel-1a2078a5fba8fcd1" },
+    { "home": "C:\\a\\b\\..\\panel", "name": "Local\\AgentConsolePanel-2b80c1bc067c5a91" },
+    { "home": "D:\\Пользователи\\Тест\\Liver\\data\\panel", "name": "Local\\AgentConsolePanel-a48cd2268b8edf07" },
+    { "home": "\\\\server\\share\\liver\\panel", "name": "Local\\AgentConsolePanel-5d8415e18d8b6c78" }
+  ],
+  "agent": [
+    { "stateDir": "C:\\Liver Test\\data\\agents\\claude\\bot", "token": "", "names": ["Local\\AgentConsole-Agent-Dir-0a5a20d110d99781475f9d6f4dd28cb5"] },
+    { "stateDir": "c:/LIVER TEST/data/agents/claude/bot/", "token": "   ", "names": ["Local\\AgentConsole-Agent-Dir-0a5a20d110d99781475f9d6f4dd28cb5"] },
+    { "stateDir": "C:\\Liver Test\\data\\agents\\claude\\bot", "token": "123456:TEST-token", "names": ["Local\\AgentConsole-Agent-Dir-0a5a20d110d99781475f9d6f4dd28cb5", "Local\\AgentConsole-Agent-Bot-ec82d68c9489a8fdbd53ceb36f07bcb8"] },
+    { "stateDir": "D:\\Проекты\\Агент-1", "token": "  123456:TEST-token  ", "names": ["Local\\AgentConsole-Agent-Dir-3c4474c7701f0182867fd043e85156da", "Local\\AgentConsole-Agent-Bot-ec82d68c9489a8fdbd53ceb36f07bcb8"] }
+  ]
+}

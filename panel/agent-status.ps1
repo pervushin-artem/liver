@@ -273,6 +273,8 @@ function Get-PanelRuntimeDir { return (Join-Path (Get-AgentConsoleHome) 'runtime
 # Один супервизор на реестр. У реестра по умолчанию имя прежнее — панель старой
 # версии, ещё открытая во время переезда, его узнаёт. Временный реестр (проверки,
 # AGENT_CONSOLE_HOME) получает своё имя и не упирается в живую панель.
+# Двойник для службы Node — supervisorMutexName (console-core/platform/win-mutex.mjs): имя одно
+# у обоих, его держит tests/test-platform-win-mutex.mjs (золотой набор и исполнение здесь).
 function Get-PanelMutexName {
     $home_ = [IO.Path]::GetFullPath((Get-AgentConsoleHome)).TrimEnd('\').ToLowerInvariant()
     $default = [IO.Path]::GetFullPath((Get-AgentDataDir 'panel')).TrimEnd('\').ToLowerInvariant()

@@ -13,7 +13,7 @@
 // Цена (замер 29.12.2026, Windows 11, ~400 процессов): запуск powershell.exe со сборкой C#
 // (Add-Type) — 0,4–0,9 с до первого снимка, поэтому на Windows помощник один и живёт, пока
 // снимки просят; снимок в нём — ~0,015 с процессора помощника и ~0,005 с у node (WMI стоил бы ~0,3 с: Win32_Process и счётчики процессов в WmiPrvSE).
-// Без просьб IDLE_MS помощник выходит сам.
+// Без просьб IDLE_MS помощник выходит сам, если не держит мьютекс (win-mutex.mjs).
 
 import { execFile, spawn } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -24,25 +24,38 @@ import { windowsProgram } from "./exec-search.mjs";
 
 /** Помощник Windows без просьб дольше этого — выходит. */
 const IDLE_MS = 60_000;
-/** Ответ помощника больше этого — сбой, а не снимок (в ответе ~0,1–1 МБ). */
+/** Ответ помощника больше этого — сбой (снимок — ~0,1–1 МБ). */
 const MAX_REPLY = 32 * 1024 * 1024;
-/** Снимок дольше этого — отказ: помощник завис (или не поднялся на перегруженной машине). */
+/** Ответ дольше этого — отказ: помощник завис (или не поднялся на перегруженной машине). */
 const TAKE_TIMEOUT_MS = 30_000;
 
-// --- Windows: один PowerShell на все снимки ---------------------------------------------
+// --- Windows: один PowerShell на все снимки и мьютексы ---------------------------------
 //
-// Строка на stdin — просьба о снимке; ответ — строки снимка (process-snapshot-win.cs) и
-// последняя «END метрика» или «FAIL причина». stdin закрыт — выход. Скрипт — через
-// -EncodedCommand: в C# есть кавычки, а их -Command из командной строки теряет.
+// Один помощник на процесс службы: снимки (process-snapshot-win.cs) и именованные мьютексы
+// (win-mutex.cs, смысл — win-mutex.mjs) — в одном powershell.exe (~96 МБ, замер CI 30.12.2026):
+// второй постоянный PowerShell стоил бы столько же ещё раз. Просьба — строка на stdin:
+// пустая — снимок; «HOLD имя», «RELEASE имя», «PROBE имя» — мьютекс. Ответ — строки и последняя
+// «END …» или «FAIL причина»; ответы идут в порядке просьб. stdin закрыт — помощник отпускает
+// мьютексы и выходит; убит — ядро снимает их само. Скрипт — через -EncodedCommand: в C# есть
+// кавычки, а их -Command из командной строки теряет. Оба текста C# — одной сборкой Add-Type
+// (вторая стоила бы ещё запуск компилятора).
 const WINDOWS_SOURCE = readFileSync(new URL("./process-snapshot-win.cs", import.meta.url), "utf8");
+const MUTEX_SOURCE = readFileSync(new URL("./win-mutex.cs", import.meta.url), "utf8");
 const WINDOWS_HELPER = [
   "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
-  `Add-Type -TypeDefinition @'\n${WINDOWS_SOURCE}\n'@`,
-  "while ($null -ne [Console]::In.ReadLine()) {",
-  "  try { $out = [LiverProcessSnapshot]::Take() } catch { $out = 'FAIL ' + ([string]$_.Exception.Message -replace '[\\r\\n]', ' ') + [char]10 }",
+  `Add-Type -TypeDefinition @'\n${WINDOWS_SOURCE}\n${MUTEX_SOURCE}\n'@`,
+  "while ($null -ne ($line = [Console]::In.ReadLine())) {",
+  "  try {",
+  "    if ($line -ceq '') { $out = [LiverProcessSnapshot]::Take() }",
+  "    elseif ($line -clike 'HOLD *') { $out = [LiverMutexes]::Hold($line.Substring(5)) }",
+  "    elseif ($line -clike 'RELEASE *') { $out = [LiverMutexes]::Release($line.Substring(8)) }",
+  "    elseif ($line -clike 'PROBE *') { $out = [LiverMutexes]::Probe($line.Substring(6)) }",
+  "    else { $out = 'FAIL unknown request' + [char]10 }",
+  "  } catch { $out = 'FAIL ' + ([string]$_.Exception.Message -replace '[\\r\\n]', ' ') + [char]10 }",
   "  [Console]::Out.Write($out)",
   "  [Console]::Out.Flush()",
   "}",
+  "[LiverMutexes]::ReleaseAll()",
 ].join("\n");
 const encoded = (script) => Buffer.from(script, "utf16le").toString("base64");
 
@@ -63,73 +76,109 @@ export function parseWindowsSnapshot(text) {
   return { metric: lines[end].slice(4).trim() === "private" ? "private" : "workingSet", rows };
 }
 
-/** Помощник Windows: take() — снимок, close() — выход. Упал или завис — следующий take поднимет новый. */
+/**
+ * Помощник Windows. take() — снимок; request(строка) — сырой ответ (мьютексы, win-mutex.mjs);
+ * keep(true|false) — пока держат хоть раз, помощник не выходит по простою (в нём мьютексы);
+ * onEnd(fn) — помощник ушёл (упал, завис, закрыт): fn(причина), вернёт отписку; close() — выход.
+ * Упал или завис — следующая просьба поднимет новый, но мьютексы прежнего уже сняты ядром.
+ */
 export function createWindowsHelper({ run = spawn, idleMs = IDLE_MS, timeoutMs = TAKE_TIMEOUT_MS } = {}) {
   let child = null;
   let buffer = "";
-  let pending = null;
+  let lineStart = 0; // начало ещё не проверенной строки буфера
+  const queue = []; // ждут ответа, по порядку просьб: { resolve, reject, timer }
+  let snapshot = null; // снимок в пути: второй take() ждёт его же
   let idle = null;
+  let keeps = 0;
+  const ends = new Set();
 
-  function stop() {
+  // Пока ответа ждут, помощник держит процесс живым; между просьбами — нет: простаивающий
+  // помощник (и даже держащий мьютекс) не мешает процессу выйти, а выход закрывает stdin.
+  function hold(on) {
+    for (const handle of [child, child?.stdout, child?.stdin]) { try { if (on) handle?.ref?.(); else handle?.unref?.(); } catch { /* уже закрыт */ } }
+  }
+  function scheduleIdle() {
+    clearTimeout(idle);
+    if (!child || queue.length || keeps > 0) return;
+    idle = setTimeout(() => stop(new Error("windows helper: idle")), idleMs);
+    idle.unref?.();
+  }
+  function stop(reason = new Error("windows helper: closed")) {
     clearTimeout(idle);
     if (!child) return;
     const c = child;
     child = null;
+    buffer = "";
+    lineStart = 0;
+    keeps = 0;
     try { c.stdin.end(); } catch { /* уже закрыт */ }
     try { c.kill(); } catch { /* уже вышел */ }
+    for (const fn of [...ends]) fn(reason);
   }
   function fail(error) {
-    const p = pending;
-    pending = null;
-    stop();
-    p?.reject(error);
+    const waiting = queue.splice(0);
+    stop(error);
+    for (const entry of waiting) { clearTimeout(entry.timer); entry.reject(error); }
+  }
+  function answered(text) {
+    const entry = queue.shift();
+    clearTimeout(entry.timer);
+    if (!queue.length) hold(false);
+    entry.resolve(text);
   }
   function start() {
     buffer = "";
+    lineStart = 0;
     child = run(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(WINDOWS_HELPER)],
       { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, env: windowsPowerShellEnv() });
     const mine = child;
     mine.stdout.setEncoding("utf8");
     mine.stdout.on("data", (chunk) => {
-      if (mine !== child || !pending) return;
-      // Конец ответа ищется только в хвосте: весь буфер на каждом куске — квадратично.
-      const tail = buffer.slice(-512) + chunk;
+      if (mine !== child || !queue.length) return;
       buffer += chunk;
-      if (buffer.length > MAX_REPLY) { fail(new Error("process snapshot: reply too large")); return; }
-      if (!/(^|\n)(END|FAIL) [^\n]*\n/.test(tail)) return;
-      const text = buffer;
-      buffer = "";
-      const p = pending;
-      pending = null;
-      try { p.resolve(parseWindowsSnapshot(text)); } catch (error) { p.reject(error); }
+      if (buffer.length > MAX_REPLY) { fail(new Error("windows helper: reply too large")); return; }
+      // Каждая строка проверяется один раз: весь буфер на каждом куске — квадратично.
+      for (let nl = buffer.indexOf("\n", lineStart); nl >= 0 && queue.length; nl = buffer.indexOf("\n", lineStart)) {
+        if (buffer.startsWith("END ", lineStart) || buffer.startsWith("FAIL ", lineStart)) {
+          const text = buffer.slice(0, nl + 1);
+          buffer = buffer.slice(nl + 1);
+          lineStart = 0;
+          answered(text);
+        } else {
+          lineStart = nl + 1;
+        }
+      }
+      if (mine === child && !queue.length) scheduleIdle();
     });
     mine.once("error", (error) => { if (mine === child) fail(error); });
     // Запись в вышедший помощник (EPIPE) — не падение сервера: его выход ловит «exit» ниже.
     mine.stdin.on("error", () => {});
-    mine.once("exit", () => { if (mine === child) fail(new Error("process snapshot: helper exited")); });
+    mine.once("exit", () => { if (mine === child) fail(new Error("windows helper: exited")); });
   }
-  // Пока снимок ждут, помощник держит процесс живым; между снимками — нет: простаивающий
-  // помощник не мешает серверу панели выйти.
-  function hold(on) {
-    for (const handle of [child, child?.stdout, child?.stdin]) { try { if (on) handle?.ref?.(); else handle?.unref?.(); } catch { /* уже закрыт */ } }
-  }
-  function take() {
-    if (pending) return pending.promise;
+  function request(line, ms = timeoutMs) {
+    if (/[\r\n]/.test(line)) return Promise.reject(new Error("windows helper: line break in request"));
     clearTimeout(idle);
     if (!child) start();
-    let resolve, reject;
-    const promise = new Promise((ok, no) => { resolve = ok; reject = no; });
-    const timer = setTimeout(() => fail(new Error("process snapshot: timeout")), timeoutMs);
-    hold(true);
-    const settle = () => { clearTimeout(timer); hold(false); };
-    pending = { promise, resolve: (v) => { settle(); resolve(v); }, reject: (e) => { settle(); reject(e); } };
-    child.stdin.write("\n");
-    // И после отказа («FAIL»): помощник, которого больше не спрашивают, выходит сам.
-    const later = () => { if (!pending && child) { clearTimeout(idle); idle = setTimeout(stop, idleMs); idle.unref?.(); } };
-    promise.then(later, later);
-    return promise;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => fail(new Error("windows helper: timeout")), ms);
+      queue.push({ resolve, reject, timer });
+      hold(true);
+      child.stdin.write(`${line}\n`);
+    });
   }
-  return { take, close: stop, get running() { return Boolean(child); } };
+  function take() {
+    if (snapshot) return snapshot;
+    // После отказа («FAIL») тоже: помощник, которого больше не спрашивают, выходит сам.
+    snapshot = request("").then(parseWindowsSnapshot).finally(() => { snapshot = null; });
+    return snapshot;
+  }
+  function keep(on) {
+    keeps = Math.max(0, keeps + (on ? 1 : -1));
+    if (keeps > 0) clearTimeout(idle);
+    else scheduleIdle();
+  }
+  function onEnd(fn) { ends.add(fn); return () => ends.delete(fn); }
+  return { take, request, keep, onEnd, close: () => stop(), get running() { return Boolean(child); }, get pid() { return child?.pid ?? null; } };
 }
 
 // --- Linux: /proc без запуска программ -----------------------------------------------------

@@ -16,7 +16,9 @@
 // Таблица процессов — процесс node, который раз в секунду, как тик службы, снимает процессы
 // (refresh) и спрашивает опознание, фоновую работу и память своего номера; на Windows в её
 // дереве — постоянный помощник снимков (powershell.exe с C#), на Linux и macOS — /proc и ps
-// на каждый вопрос.
+// на каждый вопрос. Таблица с замками — то же и вдобавок замок супервизора
+// (console-core/platform/win-mutex.mjs) и проба замка агента на каждом тике: на Windows — тем же
+// помощником, его дерево должно остаться одним powershell.exe; на Linux и macOS — сокеты.
 // Итог — строки в журнал задания и таблица в $GITHUB_STEP_SUMMARY.
 
 import { spawn } from "node:child_process";
@@ -35,6 +37,8 @@ import { idleUsage, measureEnv } from "./measure-window.mjs";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const LISTENER = join(REPO, "console-core", "timer-listener.mjs");
 const PROCESS_TABLE = pathToFileURL(join(REPO, "console-core", "platform", "process-table.mjs")).href;
+const PROCESS_MEMORY = pathToFileURL(join(REPO, "console-core", "platform", "process-memory.mjs")).href;
+const INSTANCE_LOCKS = pathToFileURL(join(REPO, "console-core", "platform", "win-mutex.mjs")).href;
 const MB = 1024 * 1024;
 /** Сколько ждать, пока каждый слушатель займёт своё место. */
 const CLAIM_TIMEOUT_MS = 30_000;
@@ -46,7 +50,8 @@ const EXIT_TIMEOUT_MS = 10_000;
 /**
  * Варианты замера. kind: node — голый node, ждущий таймером (нижняя граница); listener —
  * слушатель напрямую; hook — команда хука через оболочку Claude Code; table — таблица
- * процессов службы на тике в секунду. flags — флаги Node.
+ * процессов службы на тике в секунду; locks — она же с замками экземпляров на общем помощнике.
+ * flags — флаги Node.
  */
 export const VARIANTS = Object.freeze([
   { name: "node idle", kind: "node", flags: [] },
@@ -54,6 +59,7 @@ export const VARIANTS = Object.freeze([
   { name: "listener as hook", kind: "listener", flags: LISTENER_NODE_FLAGS },
   { name: "hook command", kind: "hook", flags: LISTENER_NODE_FLAGS },
   { name: "process table every 1 s", kind: "table", flags: [] },
+  { name: "process table and locks every 1 s", kind: "locks", flags: [] },
 ]);
 
 /** Слушатель ли вариант: ждёт ли его замер на месте и уходит ли он вместе с «сессией». */
@@ -77,8 +83,19 @@ export function parseArgs(argv) {
 }
 
 /** Команда варианта → [программа, …аргументы] или null (нет оболочки хука на этой машине). */
-export function variantCommand(variant, { agent, home, node = process.execPath, listener = LISTENER, table = PROCESS_TABLE, platform = process.platform, env = process.env, exists } = {}) {
+export function variantCommand(variant, { agent, home, node = process.execPath, listener = LISTENER, table = PROCESS_TABLE, memory = PROCESS_MEMORY, locks = INSTANCE_LOCKS,
+  platform = process.platform, env = process.env, exists } = {}) {
   if (variant.kind === "node") return [node, ...variant.flags, "-e", "setInterval(() => {}, 1000)"];
+  if (variant.kind === "locks") {
+    // Помощник создаётся на любой системе, но поднимается, только если его спросят (Windows).
+    // Замок не взят — код 3: замер увидит вышедший вариант и упадёт, а не измерит пустое.
+    return [node, ...variant.flags, "-e", `Promise.all([import(${JSON.stringify(table)}), import(${JSON.stringify(memory)}), import(${JSON.stringify(locks)})])`
+      + ".then(async ([{ createProcessTable }, { createWindowsHelper }, { createInstanceLocks }]) => {"
+      + ' const runDir = require("path").join(process.env.AGENT_CONSOLE_HOME, "run"); require("fs").mkdirSync(runDir, { recursive: true, mode: 0o700 });'
+      + " const helper = createWindowsHelper(); const t = createProcessTable({ helper }); const l = createInstanceLocks({ helper, runDir });"
+      + " if (!(await l.holdSupervisor(process.env))) process.exit(3);"
+      + " setInterval(async () => { await t.refresh(); t.processIdentity(process.pid); t.hasBackgroundWork(process.pid); t.processMemoryMb([process.pid]); await l.agentHeld(process.env.AGENT_CONSOLE_HOME); }, 1000); });"];
+  }
   if (variant.kind === "table") {
     return [node, ...variant.flags, "-e", `import(${JSON.stringify(table)}).then(({ createProcessTable }) => { const t = createProcessTable();`
       + " setInterval(async () => { await t.refresh(); t.processIdentity(process.pid); t.hasBackgroundWork(process.pid); t.processMemoryMb([process.pid]); }, 1000); });"];

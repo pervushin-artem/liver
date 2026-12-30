@@ -20,6 +20,11 @@ export class AgentAlreadyRunningError extends Error {
 
 const digest = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
+/** Имя замка каталога агента (настоящий путь: ссылки не дают второго имени). Каталога нет — ENOENT. */
+export function agentDirLeaseDigest(stateDir) {
+  return digest(`agent-dir:${pathKey(realpathSync.native(stateDir))}`);
+}
+
 /**
  * Занять каталог и бота. Бот — по его номеру (до двоеточия): после замены токена это тот же
  * бот. Порядок всегда один. Заняты — AgentAlreadyRunningError, и ничего не остаётся занятым.
@@ -31,8 +36,8 @@ export async function acquireAgentLease(stateDir, token, { runDir = defaultRunDi
   const held = [];
   const release = async () => { for (const lease of held.splice(0).reverse()) await lease.release(); };
   try {
-    for (const [reason, key] of [["dir", `agent-dir:${pathKey(realpathSync.native(stateDir))}`], ["bot", `agent-bot:${botId}`]]) {
-      const lease = await acquirePosixLease(digest(key), { runDir });
+    for (const [reason, name] of [["dir", agentDirLeaseDigest(stateDir)], ["bot", digest(`agent-bot:${botId}`)]]) {
+      const lease = await acquirePosixLease(name, { runDir });
       if (!lease) throw new AgentAlreadyRunningError(reason);
       held.push(lease);
     }

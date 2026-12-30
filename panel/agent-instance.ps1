@@ -36,6 +36,8 @@ function Get-AgentInstancePathKey([string]$Path) {
     return ([IO.Path]::GetFullPath($Path).TrimEnd('\', '/')).ToLowerInvariant()
 }
 
+# Двойник для службы Node — agentInstanceMutexNames (console-core/platform/win-mutex.mjs): имена
+# одни у обоих, их держит tests/test-platform-win-mutex.mjs (золотой набор и исполнение здесь).
 function Get-AgentInstanceMutexNames([string]$StateDir, [string]$Token = '') {
     $names = @('Local\AgentConsole-Agent-Dir-' + (Get-AgentInstanceHash ('dir|' + (Get-AgentInstancePathKey $StateDir))))
     if ($Token -and $Token.Trim()) { $names += 'Local\AgentConsole-Agent-Bot-' + (Get-AgentInstanceHash ('bot|' + $Token.Trim())) }

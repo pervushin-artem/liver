@@ -26,6 +26,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { basename, join } from "node:path";
 
 import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
+import { supervisorLeaseDigest } from "../platform/win-mutex.mjs";
 import { createStateRecorder, lastStateEntry } from "../agent-history.mjs";
 import { nextSince } from "../state-since.mjs";
 import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, statusPath, validateCommand } from "../agent-status.mjs";
@@ -665,8 +666,7 @@ export async function runService({ env = process.env, platform = process.platfor
   // Переезд данных остановил службу нарочно и поднимет её сам (метка «move», panel-stop-mark.mjs).
   if (hold(env)) { log("идёт переезд каталогов агентов: служба поднимется по его окончании"); return; }
   securePrivateRoots(env, [runDir]);
-  const digest = createHash("sha256").update(`service:${consoleHome(env)}`).digest("hex").slice(0, 16);
-  const lease = await acquirePosixLease(digest, { runDir });
+  const lease = await acquirePosixLease(supervisorLeaseDigest(env), { runDir });
   if (!lease) { log("служба уже запущена"); return; }
   try {
     const service = createService({ env, log, timers });

@@ -106,9 +106,14 @@ function dataDir(env, part) {
   return root ? liverDirs(root)[part] : legacyDataDirs(env)[part];
 }
 
+/** Каталог панели без AGENT_CONSOLE_HOME — как Get-AgentDataDir 'panel' в panel/agent-config.ps1. */
+export function defaultConsoleHome(env = process.env) {
+  return resolve(dataDir(env, "panel"));
+}
+
 export function consoleHome(env = process.env) {
   const override = String(env.AGENT_CONSOLE_HOME ?? "").trim();
-  return resolve(override || dataDir(env, "panel"));
+  return override ? resolve(override) : defaultConsoleHome(env);
 }
 
 /**
