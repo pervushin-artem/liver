@@ -25,40 +25,71 @@
 # повышенными правами) — тот ли это процесс, решает время его запуска.
 # Снимок процессов (WMI, Get-ProcessSnapshot) — один на всех агентов, а не по снимку на
 # каждого: зависший WMI ждётся один раз, а не по 20 секунд на агента. WMI не ответил —
-# дерево снимает taskkill /T (Stop-ProcessTreeWithoutWmi ниже); не подтвердил,
-# что снял всех, — агент не засчитывается остановленным, даже если корневой процесс вышел:
+# снимок без WMI (Toolhelp, console-core\platform\process-snapshot-win.cs). Не вышло и это —
+# снимается только корень, и агент не засчитывается остановленным, даже если корень вышел:
 # его дети могли остаться писать в папку, которую переезд собирается переносить.
+#
+# Дерево — только по снимку со временем запуска, никогда taskkill /T. На Windows номер
+# родителя у сироты не меняется: программа, запущенная через выходящую сразу запускалку
+# (Discord, Slack, Teams — Update.exe --processStart), навсегда помнит номер умершей
+# запускалки. Когда этот номер достаётся процессу в дереве агента, taskkill /T и обход по
+# одному ParentProcessId считают чужую программу его ребёнком и снимают её (так 30.12.2026
+# пауза агентов закрыла Discord). Ребёнок, запущенный раньше своего «родителя», — сирота
+# с чужим номером родителя: его не трогаем (Test-ProcessBornUnder; то же правило — bornUnder
+# в console-core/platform/processes.mjs).
 
-# Дерево процессов без WMI: taskkill /T находит детей сам, без Win32_Process. Windows не
-# снимает детей вместе с родителем — снять один корневой лаунчер значило бы оставить
-# claude.exe, node, app-server Codex и детей MCP писать в папки агента, а переезд считал бы
-# агента остановленным. Код taskkill не 0 (кого-то не снял) или он не уложился в предел —
-# снятие не подтверждено: исключение с меткой LiverAgentTreeUnconfirmed, и
-# Stop-AgentRowsBounded не засчитывает агента остановленным, даже когда корень вышел.
-function Stop-ProcessTreeWithoutWmi([int]$RootProcessId, [int]$TimeoutMs = 15000) {
-    $reason = ''
-    try {
-        $info = New-Object System.Diagnostics.ProcessStartInfo
-        $info.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'taskkill.exe'
-        $info.Arguments = ('/PID {0} /T /F' -f $RootProcessId)
-        $info.UseShellExecute = $false
-        $info.CreateNoWindow = $true
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
-        $kill = [System.Diagnostics.Process]::Start($info)
-        try {
-            $null = $kill.StandardOutput.ReadToEndAsync()
-            $null = $kill.StandardError.ReadToEndAsync()
-            if (-not $kill.WaitForExit($TimeoutMs)) {
-                try { $kill.Kill() } catch { }
-                $reason = 'taskkill: timeout'
-            }
-            elseif ($kill.ExitCode -ne 0) { $reason = ('taskkill: {0}' -f $kill.ExitCode) }
-        }
-        finally { $kill.Dispose() }
+# Ребёнок по снимку и правда ребёнок: запущен не раньше родителя. Время неизвестно — верим номеру.
+function Test-ProcessBornUnder($Child, $Parent) {
+    if (-not $Child -or -not $Parent -or -not $Child.CreationDate -or -not $Parent.CreationDate) { return $true }
+    return ([datetime]$Child.CreationDate) -ge ([datetime]$Parent.CreationDate)
+}
+
+# Снимок процессов без WMI — Toolhelp (тот же код, что у помощника службы и уборки задания):
+# ById номер → {ProcessId, ParentProcessId, CreationDate}. Сбой — исключение.
+function Get-ProcessSnapshotWithoutWmi {
+    if (-not ('LiverProcessSnapshot' -as [type])) {
+        $source = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\platform\process-snapshot-win.cs'), [Text.Encoding]::UTF8)
+        Add-Type -TypeDefinition $source -ErrorAction Stop
     }
-    catch { $reason = $_.Exception.Message }
-    if ($reason) { throw (New-AgentTreeUnconfirmedError $RootProcessId $reason) }
+    $byId = @{}
+    foreach ($line in ([LiverProcessSnapshot]::Take() -split "`n")) {
+        $cells = $line.Split("`t")
+        if ($cells.Count -lt 3 -or $cells[0] -notmatch '^\d+$') { continue }
+        $created = $null
+        if ($cells[2] -match '^\d+$') { $created = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$cells[2]).LocalDateTime }
+        $byId[[int]$cells[0]] = [pscustomobject]@{ ProcessId = [int]$cells[0]; ParentProcessId = [int]$cells[1]; CreationDate = $created }
+    }
+    if ($byId.Count -eq 0) { throw 'Toolhelp: empty' }
+    return $byId
+}
+
+# Потомки корня по снимку (без корня), только настоящие — Test-ProcessBornUnder.
+function Get-ProcessTreeDescendants($ById, [int]$RootProcessId) {
+    $byParent = @{}
+    foreach ($process in $ById.Values) {
+        $parentId = [int]$process.ParentProcessId
+        if ($parentId -eq [int]$process.ProcessId) { continue }
+        if (-not $byParent.ContainsKey($parentId)) { $byParent[$parentId] = New-Object System.Collections.ArrayList }
+        [void]$byParent[$parentId].Add($process)
+    }
+    $seen = @{ $RootProcessId = $true }
+    $found = New-Object System.Collections.ArrayList
+    $frontier = @($RootProcessId)
+    while ($frontier.Count -gt 0) {
+        $next = @()
+        foreach ($parentId in $frontier) {
+            if (-not $byParent.ContainsKey($parentId)) { continue }
+            foreach ($child in $byParent[$parentId]) {
+                $childId = [int]$child.ProcessId
+                if ($seen.ContainsKey($childId) -or -not (Test-ProcessBornUnder $child $ById[$parentId])) { continue }
+                $seen[$childId] = $true
+                [void]$found.Add($childId)
+                $next += $childId
+            }
+        }
+        $frontier = $next
+    }
+    return @($found)
 }
 
 function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
@@ -70,23 +101,19 @@ function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
 function Stop-AgentTree([int]$RootProcessId) {
     $snapshot = Get-ProcessSnapshot
     if (-not $snapshot.ById[$RootProcessId]) {
-        # Снимок пуст (WMI завис или отказал): детей по снимку не узнать — дерево снимает
-        # taskkill /T (Stop-ProcessTreeWithoutWmi), не подтвердил — исключение.
-        if ($snapshot.ById.Count -eq 0 -and (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) {
-            Stop-ProcessTreeWithoutWmi $RootProcessId
+        if ($snapshot.ById.Count -gt 0 -or -not (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) { return }
+        # Снимок WMI пуст (WMI завис или отказал) — снимок без WMI. Не вышло и он: детей не
+        # узнать — снимаем только корень, и снятие не подтверждено (исключение).
+        $byId = $null
+        try { $byId = Get-ProcessSnapshotWithoutWmi }
+        catch {
+            Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
+            throw (New-AgentTreeUnconfirmedError $RootProcessId $_.Exception.Message)
         }
-        return
     }
+    else { $byId = $snapshot.ById }
 
-    $descendants = @()
-    $frontier = @($RootProcessId)
-    while ($frontier.Count -gt 0) {
-        $parentIds = @($frontier)
-        $frontier = @($snapshot.ById.Values | Where-Object {
-            $parentIds -contains [int]$_.ParentProcessId
-        } | ForEach-Object { [int]$_.ProcessId })
-        $descendants += $frontier
-    }
+    $descendants = Get-ProcessTreeDescendants $byId $RootProcessId
 
     foreach ($processId in @($descendants | Sort-Object -Descending -Unique)) {
         Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue

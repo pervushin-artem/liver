@@ -15,7 +15,7 @@
 // снимки просят; снимок в нём — ~0,015 с процессора помощника и ~0,005 с у node (WMI стоил бы ~0,3 с: Win32_Process и счётчики процессов в WmiPrvSE).
 // Без просьб IDLE_MS помощник выходит сам, если не держит мьютекс (win-mutex.mjs).
 
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { basename } from "node:path";
 
@@ -60,6 +60,22 @@ const WINDOWS_HELPER = [
   "[LiverMutexes]::ReleaseAll()",
 ].join("\n");
 const encoded = (script) => Buffer.from(script, "utf16le").toString("base64");
+
+// Разовый снимок без постоянного помощника — для редкого и синхронного (снятие дерева, killTree
+// в processes.mjs): сборка C# и запуск powershell.exe стоят около секунды.
+const WINDOWS_ONCE = [
+  "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
+  `Add-Type -TypeDefinition @'\n${WINDOWS_SOURCE}\n'@`,
+  "[Console]::Out.Write([LiverProcessSnapshot]::Take())",
+].join("\n");
+
+/** Разовый снимок Windows синхронно: строки parseWindowsSnapshot; сбой — исключение. */
+export function takeWindowsSnapshotSync({ run = spawnSync, timeoutMs = TAKE_TIMEOUT_MS } = {}) {
+  const out = run(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(WINDOWS_ONCE)],
+    { encoding: "utf8", windowsHide: true, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: windowsPowerShellEnv() });
+  if (out.error) throw out.error;
+  return parseWindowsSnapshot(out.stdout).rows;
+}
 
 const num = (s) => (s === "" || s == null ? null : Number(s));
 

@@ -148,10 +148,29 @@ try {
     $sameNoHandle = [pscustomobject]@{ Id = $other.Id; Process = $null; StartTime = (Get-Process -Id $other.Id).StartTime; Held = $false }
     Assert-True 'негатив-контроль: тот же процесс без дескриптора — жив' (-not (Test-AgentProcessGone $sameNoHandle))
 
+    Write-Host 'Дерево по снимку: сирота с чужим номером родителя — не потомок:' -ForegroundColor Cyan
+    # Как Discord 30.12.2026: его запускалка вышла, номер достался процессу в дереве агента.
+    $t0 = Get-Date '2026-01-01T10:00:00'
+    $fake = @{
+        100 = [pscustomobject]@{ ProcessId = 100; ParentProcessId = 1;   CreationDate = $t0.AddMinutes(10) }   # корень агента
+        101 = [pscustomobject]@{ ProcessId = 101; ParentProcessId = 100; CreationDate = $t0.AddMinutes(11) }   # его ребёнок
+        102 = [pscustomobject]@{ ProcessId = 102; ParentProcessId = 101; CreationDate = $t0.AddMinutes(12) }   # внук
+        200 = [pscustomobject]@{ ProcessId = 200; ParentProcessId = 101; CreationDate = $t0 }                  # чужая программа: номер её умершей запускалки = 101
+        201 = [pscustomobject]@{ ProcessId = 201; ParentProcessId = 200; CreationDate = $t0.AddMinutes(1) }    # её ребёнок
+        103 = [pscustomobject]@{ ProcessId = 103; ParentProcessId = 100; CreationDate = $null }                # время неизвестно — верим номеру
+    }
+    $found = @(Get-ProcessTreeDescendants $fake 100 | Sort-Object)
+    Assert-True 'потомки агента — свои, включая без времени' (($found -join ',') -eq '101,102,103') ($found -join ',')
+    Assert-True 'чужая программа и её дети не в дереве агента' (-not ($found -contains 200) -and -not ($found -contains 201)) ($found -join ',')
+    $real = Get-ProcessSnapshotWithoutWmi
+    Assert-True 'снимок без WMI: свой процесс со временем запуска' ($real[$PID] -and $real[$PID].CreationDate -and [int]$real[$PID].ParentProcessId -gt 0)
+    $selfCim = CimCmdlets\Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
+    Assert-True 'время запуска без WMI совпадает с WMI до секунды' ([math]::Abs(($real[$PID].CreationDate - $selfCim.CreationDate).TotalSeconds) -lt 1) ("{0} / {1}" -f $real[$PID].CreationDate, $selfCim.CreationDate)
+
     Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
     $errors = $null
     $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    # Stop-AgentTree, Stop-ProcessTreeWithoutWmi и New-AgentTreeUnconfirmedError — из agent-quit.ps1 (подключён выше).
+    # Stop-AgentTree, Get-ProcessSnapshotWithoutWmi, Get-ProcessTreeDescendants и New-AgentTreeUnconfirmedError — из agent-quit.ps1 (подключён выше).
     foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
@@ -187,7 +206,7 @@ try {
     $began = Get-Date
     $result = Stop-AgentRowsBounded $rows -GraceSeconds 1 -VerifySeconds 3
     $elapsed = ((Get-Date) - $began).TotalSeconds
-    Assert-True 'WMI без ответа — процессы агентов всё равно сняты (taskkill /T)' (@($result.Stopped).Count -eq 3 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
+    Assert-True 'WMI без ответа — процессы агентов всё равно сняты (снимок без WMI)' (@($result.Stopped).Count -eq 3 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
     Assert-True 'и за предел, с одним обращением к WMI' ($elapsed -lt 15 -and $script:cimCalls -le 2) ("{0:N1} с, обращений: {1}" -f $elapsed, $script:cimCalls)
     Assert-True 'сбой WMI записан в журнал супервизора один раз' (@($script:supervisorLog).Count -eq 1) (@($script:supervisorLog) -join ' | ')
 
@@ -214,28 +233,19 @@ try {
         Assert-True 'заглушка: у агента есть живой дочерний процесс' ($null -ne $tree.Child -and -not $tree.Child.HasExited)
         $result = Stop-AgentRowsBounded @((New-FakeRow 'Дерево' 'claude' $tree.Parent)) -GraceSeconds 1 -VerifySeconds 3
         $childGone = $tree.Child.WaitForExit(5000)
-        Assert-True 'WMI без ответа — снят и дочерний процесс агента (taskkill /T), а не только корень' ($tree.Parent.HasExited -and $childGone) ("корень вышел: {0}, ребёнок вышел: {1}" -f $tree.Parent.HasExited, $childGone)
+        Assert-True 'WMI без ответа — снят и дочерний процесс агента (снимок без WMI), а не только корень' ($tree.Parent.HasExited -and $childGone) ("корень вышел: {0}, ребёнок вышел: {1}" -f $tree.Parent.HasExited, $childGone)
         Assert-True 'и агент засчитан остановленным' ((@($result.Stopped) -join ',') -eq 'Дерево' -and @($result.Failed).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
 
-        # Настоящий taskkill на номере, которого нет: снятие не подтверждено — ошибка с меткой.
-        $nobody = Start-FakeAgent; Stop-Process -Id $nobody.Id -Force; $nobody.WaitForExit()
-        $caught = $null
-        try { Stop-ProcessTreeWithoutWmi $nobody.Id } catch { $caught = $_ }
-        Assert-True 'taskkill не подтвердил — ошибка с меткой «дерево не снято наверняка»' ($null -ne $caught -and (Test-AgentTreeUnconfirmed $caught) -and $caught.Exception.Message -match "процесс $($nobody.Id)") $(if ($caught) { $caught.Exception.Message } else { 'без ошибки' })
-
-        # Снятие дерева не подтвердилось (здесь — как прежде, снят только корень): корень вышел,
-        # но агент НЕ засчитан остановленным, и переезд откажет, а не перенесёт папки под живыми детьми.
-        function Stop-ProcessTreeWithoutWmi([int]$RootProcessId, [int]$TimeoutMs = 15000) {
-            Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
-            throw (New-AgentTreeUnconfirmedError $RootProcessId 'taskkill: 1')
-        }
+        # Нет и снимка без WMI: снят только корень, агент НЕ засчитан остановленным, и переезд
+        # откажет, а не перенесёт папки под живыми детьми.
+        function Get-ProcessSnapshotWithoutWmi { throw 'Toolhelp: 5' }
         $tree = Start-FakeAgentWithChild 'orphan'
         $procs += $tree.Parent; if ($tree.Child) { $procs += $tree.Child }
         $result = Stop-AgentRowsBounded @((New-FakeRow 'Сирота' 'claude' $tree.Parent)) -GraceSeconds 1 -VerifySeconds 2
         $null = $tree.Parent.WaitForExit(5000)
         Assert-True 'негатив-контроль: снят один корень — дочерний процесс жив' ($tree.Parent.HasExited -and $tree.Child -and -not $tree.Child.HasExited)
         Assert-True 'не подтверждено снятие дерева — агент не остановлен, хотя корень вышел, причина названа' (@($result.Stopped).Count -eq 0 -and @($result.Failed).Count -eq 1 -and $result.Failed[0].Reason -match 'дочерние') ($result | ConvertTo-Json -Compress -Depth 3)
-        Remove-Item Function:\Stop-ProcessTreeWithoutWmi
+        Remove-Item Function:\Get-ProcessSnapshotWithoutWmi
     }
     finally { if (-not (Remove-TestTempDir $treeDir)) { $script:failed++ } }
     $script:wmiHung = $false

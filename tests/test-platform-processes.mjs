@@ -76,7 +76,29 @@ test("killTree снимает процесс вместе с потомками 
 test("killTree без pid ничего не делает (kill(-0) снял бы свою же группу)", async () => {
   const { killTree } = await import("../console-core/platform/processes.mjs");
   const calls = [];
-  killTree({ pid: undefined, kill: () => calls.push("kill") }, { run: () => calls.push("run") });
+  killTree({ pid: undefined, kill: () => calls.push("kill") }, { platform: "win32", snapshot: () => calls.push("snapshot"), kill: () => calls.push("kill") });
   killTree(null);
   assert.deepEqual(calls, []);
+});
+
+test("killTree на Windows: чужая программа с номером умершей запускалки — не потомок (Discord, 30.12.2026)", async () => {
+  const { killTree } = await import("../console-core/platform/processes.mjs");
+  const t = 1_800_000_000_000;
+  const rows = [
+    { pid: 100, ppid: 1, created: t + 10 },    // снимаемый процесс
+    { pid: 101, ppid: 100, created: t + 11 },  // его ребёнок
+    { pid: 102, ppid: 101, created: t + 12 },  // внук
+    { pid: 200, ppid: 101, created: t },       // чужая программа: её запускалка умерла, номер 101 достался ребёнку
+    { pid: 201, ppid: 200, created: t + 1 },   // её ребёнок
+    { pid: 103, ppid: 100, created: null },    // время неизвестно — верим номеру
+  ];
+  const killed = [];
+  killTree({ pid: 100 }, { platform: "win32", snapshot: () => rows, kill: (pid) => killed.push(pid) });
+  assert.deepEqual(killed.slice(-1), [100], "сам процесс — последним");
+  assert.deepEqual([...killed].sort(), [100, 101, 102, 103], "свои потомки сняты, чужая программа и её дети — нет");
+  assert.ok(killed.indexOf(102) < killed.indexOf(101), "сначала глубокие");
+
+  const only = [];
+  killTree({ pid: 100 }, { platform: "win32", snapshot: () => { throw new Error("нет снимка"); }, kill: (pid) => only.push(pid) });
+  assert.deepEqual(only, [100], "снимка нет — снят только сам процесс, а не дерево наугад");
 });
