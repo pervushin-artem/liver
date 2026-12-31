@@ -66,10 +66,12 @@ async function main() {
   const known = knownFailures();
   const results = new Map();
   for (const file of readdirSync(join(ROOT, "tests")).filter((name) => name.endsWith(".mjs")).sort()) {
+    const startedAt = Date.now();
     const { ok, output } = await runFile(file);
+    const seconds = Math.round((Date.now() - startedAt) / 1000);
     results.set(file, ok);
     const skipped = skippedCount(output);
-    console.log(`${ok ? "ok    " : "ОТКАЗ "} ${file}${skipped ? ` (пропущено тестов: ${skipped})` : ""}`);
+    console.log(`${ok ? "ok    " : "ОТКАЗ "} ${file} — ${seconds} с${skipped ? ` (пропущено тестов: ${skipped})` : ""}`);
     if (!ok && (report || !known.includes(file))) console.log(output.split("\n").filter((l) => /not ok|error:|Error|expected|actual|предел времени/.test(l)).slice(0, 12).map((l) => `         ${l.trim()}`).join("\n"));
   }
   const failed = [...results.values()].filter((ok) => !ok).length;

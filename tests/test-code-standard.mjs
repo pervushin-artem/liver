@@ -220,7 +220,7 @@ test("наборы PowerShell убирают временные папки че�
 
 // Тесты Node убирают папки через removeTestDir (tests/helpers/cleanup.mjs): на Windows только
 // что вышедший процесс ещё держит файлы (EBUSY, EPERM), и голый rmSync ронял зелёный тест в
-// уборке (test-desktop-e2e.mjs, test-chat-router.mjs — 29–30.12.2026). Свои — помощник и
+// уборке (test-desktop-e2e.mjs, test-chat-router*.mjs — 29–30.12.2026). Свои — помощник и
 // песочница (на выходе процесса, только предупреждение).
 const BARE_REMOVE = /(?<![\w.$])(?:rmSync|rm)\([^\n]*\{\s*recursive:\s*true,\s*force:\s*true/;
 const REMOVE_OWNERS = new Set(["tests/helpers/cleanup.mjs", "tests/helpers/sandbox.mjs"]);

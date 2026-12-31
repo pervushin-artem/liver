@@ -1,6 +1,6 @@
 // Адрес канала роутера чатов (console-core/platform/endpoint.mjs). Найдено полным прогоном
 // на Linux и macOS 30.11.2026: там `\\.\pipe\…` — файл в рабочей папке роутера, и агент
-// из своей папки ответить в чат не мог. Сквозная проверка — tests/test-chat-router.mjs.
+// из своей папки ответить в чат не мог. Сквозная проверка — tests/test-chat-router-isolation.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

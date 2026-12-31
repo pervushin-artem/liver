@@ -115,6 +115,11 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     holdMethod(method) { let free; heldMethod = { method, gate: new Promise((r) => { free = r; }) }; return () => { heldMethod = null; free(); }; },
     addFile(fileId, bytes) { files.set(`f/${fileId}.txt`, Buffer.from(bytes)); },
     sent(method = "sendMessage") { return calls.filter((c) => c.method === method).map((c) => c.body); },
-    close() { const w = waiters; waiters = []; for (const f of w) f(); return new Promise((r) => server.close(r)); },
+    // Соединения fetch живут после ответа ещё несколько секунд (keep-alive), и close() ждал бы их
+    // в каждом тесте: разговор окончен — рвём сами.
+    close() {
+      const w = waiters; waiters = []; for (const f of w) f();
+      return new Promise((r) => { server.close(r); server.closeAllConnections(); });
+    },
   };
 }

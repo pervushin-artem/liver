@@ -1,7 +1,7 @@
 // Группы, где бот есть, но не разрешены (console-core/seen-groups.mjs; docs/ЧАТЫ.md, «Группы,
 // где бот есть, но не разрешены»): формат и пределы отметок, вставка в Telegram-плагин общего
 // режима и настоящая проверка доступа плагина под bun, переменная лаунчеров. Роутер чатов —
-// в test-chat-router.mjs, мост Codex — в test-codex-groups.mjs, карточка панели — в test-web-panel.mjs.
+// в test-chat-router-groups.mjs, мост Codex — в test-codex-groups.mjs, карточка панели — в test-web-panel.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
