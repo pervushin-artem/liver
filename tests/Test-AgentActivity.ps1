@@ -162,8 +162,9 @@ foreach ($case in @($golden.growth)) {
         $step = 0
         foreach ($item in @($case.steps)) {
             $step++
-            if ($item.write) { [IO.File]::WriteAllText($path, (Expand-GoldenLines $item.write)) }
-            elseif ($item.append) { [IO.File]::AppendAllText($path, (Expand-GoldenLines $item.append)) }
+            # Именно $null: массив из одной пустой строки в условии — «ложь».
+            if ($null -ne $item.write) { [IO.File]::WriteAllText($path, (Expand-GoldenLines $item.write)) }
+            elseif ($null -ne $item.append) { [IO.File]::AppendAllText($path, (Expand-GoldenLines $item.append)) }
             else { [IO.File]::AppendAllText($path, (Expand-GoldenText ([string]$item.raw))) }
             Assert-Golden ('{0}, шаг {1}' -f $case.name, $step) $path $item.expect
         }

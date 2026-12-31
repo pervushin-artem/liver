@@ -60,7 +60,6 @@ function recordDelivered(data, agentId, ids, via, now, env) {
 export const CONSOLE_CLAIM_MS = 5 * 60_000;
 const CONSOLE_TYPE_MARGIN_MS = 60_000;
 
-
 export function consoleState(event, now = Date.now()) {
   const mark = event?.console;
   if (!mark || typeof mark !== "object") return null;
