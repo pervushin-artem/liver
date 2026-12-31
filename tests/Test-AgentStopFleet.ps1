@@ -106,6 +106,8 @@ public static class Stub {
     Add-Type -TypeDefinition $source -OutputAssembly $exe -OutputType ConsoleApplication -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing'
     foreach ($name in @('agent', 'window', 'claude')) { Copy-Item -LiteralPath $exe -Destination (Join-Path $stubDir "$name.exe") }
 
+    # Участники задания процесса; ещё не в задании — пусто (MembersOf отвечает $null).
+    function Get-JobMembers([int]$Id) { foreach ($member in [LiverAgentJob]::MembersOf($Id)) { [int]$member } }
     # Лаунчеры-заглушки и их агенты: { Launcher; Root — процесс агента; All — все его процессы }.
     function Start-StubAgents([int]$Count, [string[]]$Arguments = @(), [int]$Processes = 2) {
         $launchers = @(1..$Count | ForEach-Object {
@@ -118,7 +120,7 @@ public static class Stub {
         [void](Wait-Until {
             $byId = (Get-ProcessSnapshotWithoutWmi).ById
             foreach ($launcher in @($launchers | Where-Object { -not $found[$_.Id] })) {
-                $members = @([LiverAgentJob]::MembersOf($launcher.Id) | Where-Object { $_ -ne $launcher.Id -and $byId[$_] -and $byId[$_].Name -notin @('conhost.exe', 'cmd.exe') })
+                $members = @(Get-JobMembers $launcher.Id | Where-Object { $_ -ne $launcher.Id -and $byId[$_] -and $byId[$_].Name -notin @('conhost.exe', 'cmd.exe') })
                 $agent = @($members | Where-Object { $byId[$_].Name -eq 'agent.exe' })[0]
                 if ($agent -and $members.Count -ge $Processes) { $found[$launcher.Id] = [pscustomobject]@{ Launcher = $launcher; Root = [int]$agent; All = $members; ById = $byId } }
             }
@@ -161,7 +163,7 @@ public static class Stub {
     $members = @()
     $up = Wait-Until {
         $script:byId = (Get-ProcessSnapshotWithoutWmi).ById
-        $script:members = @([LiverAgentJob]::MembersOf($launcher.Id) | Where-Object { $script:byId[$_] })
+        $script:members = @(Get-JobMembers $launcher.Id | Where-Object { $script:byId[$_] })
         @($script:members | Where-Object { $script:byId[$_].Name -eq 'claude.exe' }).Count -eq 1 -and @($script:members | Where-Object { $script:byId[$_].Name -eq 'PING.EXE' }).Count -eq 2 -and
             @($script:members | Where-Object { $script:byId[$_].Name -eq 'cmd.exe' }).Count -eq 0
     } 90
