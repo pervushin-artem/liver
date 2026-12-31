@@ -62,7 +62,8 @@ export function deliverResumeMessage(entry, state, { env = process.env, now = ne
   const { to, adapter } = box;
   let reaped = null;
   try { reaped = readReaped(agentMarker({ kind: entry.kind, id: entry.id }), env); } catch { /* имя без метки — убранного не узнать */ }
-  const lately = reaped && Date.parse(reaped.at) >= Date.parse(state.since) ? reaped.killed.map((k) => k.command) : [];
+  // Время — у каждой команды своё; у записей прежней версии — одно на всех.
+  const lately = (reaped?.killed ?? []).filter((k) => Date.parse(k.at ?? reaped.at) >= Date.parse(state.since)).map((k) => k.command);
   const event = {
     id: messageId(state), agent: to.id, timerId: MAIL_TIMER_ID,
     title: t("pause.resume.title"), prompt: resumeMessage(entry, { since: state.since, endedAt: state.endedAt, reaped: lately }, t),

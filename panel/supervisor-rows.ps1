@@ -267,6 +267,7 @@ function Get-AgentStatusRows {
         }
         $agentIndex++
     }
+    foreach ($row in $statusRows) { Set-RowLockState $row }
     # Когда запущен процесс: простой после перезапуска панели — не раньше него (panel/state-since.ps1).
     foreach ($row in $statusRows) { $row | Add-Member -NotePropertyName ProcessStartedAt -NotePropertyValue (Get-SnapshotProcessStart $memorySnapshot.ById ([int]$row.ProcessId)) -Force }
     $script:processSnapshotHoldUntil = [DateTime]::MinValue
@@ -288,13 +289,34 @@ function Get-StatusSignature([object[]]$Rows) {
     }) -join ';')
 }
 
-# Живой = процесс агента существует, независимо от того, занят он или простаивает.
-function Test-RowAlive($Row) { return ([int]$Row.ProcessId -gt 0) }
+# Процесс агента не найден — а замок его экземпляра? LockHeld — занят прямо сейчас, LockHolderId —
+# номер лаунчера (0 — не узнать). Подтверждено, что это не подъём и не уборка (Get-AgentLockState), —
+# агент работает, запущенный вручную: строка живая, её процесс — лаунчер. Вторым его не запустит
+# никто: замок занят.
+function Set-RowLockState($Row) {
+    $lock = $(if ($Row.Problem) { $null } elseif ([int]$Row.ProcessId -gt 0) { $script:lockHeldSince.Remove([string]$Row.Dir); $null } else { Get-AgentLockState ([string]$Row.Dir) })
+    $Row | Add-Member -NotePropertyName LockHeld -NotePropertyValue ([bool]($lock -and $lock.Held)) -Force
+    $Row | Add-Member -NotePropertyName LockHolderId -NotePropertyValue $(if ($lock) { [int]$lock.HolderId } else { 0 }) -Force
+    if (-not $lock -or -not $lock.Manual) { return }
+    $state = 'manual'
+    $Row.StateCode = $state
+    $Row.Статус = Get-AgentStateLabel $state
+    $Row.Действие = Get-RowActionText $true (-not $Row.Disabled)
+    if ($lock.HolderId) { $Row.ProcessId = $lock.HolderId; $Row.ProcessIds = @($lock.HolderId); $Row.PID = [string]$lock.HolderId }
+}
+
+# Живой = агент работает, независимо от того, занят он или простаивает: есть его процесс или
+# подтверждено, что он запущен вручную.
+function Test-RowAlive($Row) { return ([int]$Row.ProcessId -gt 0 -or $Row.StateCode -eq 'manual') }
+
+# Не остановлен: живой или замок занят прямо сейчас — лаунчер ещё поднимается, прибирает или запущен
+# вручную. По этому «Остановить» решает, кого останавливать.
+function Test-RowOccupied($Row) { return ((Test-RowAlive $Row) -or [bool]$Row.LockHeld) }
 
 # Без конвейера: проверка идёт на каждом тике цикла, а Where-Object со скриптблоком
 # в Windows PowerShell 5.1 стоит заметно дороже простого перебора.
 function Test-AnyRowAlive([object[]]$Rows) {
-    foreach ($row in $Rows) { if ([int]$row.ProcessId -gt 0) { return $true } }
+    foreach ($row in $Rows) { if ([int]$row.ProcessId -gt 0 -or $row.StateCode -eq 'manual') { return $true } }
     return $false
 }
 

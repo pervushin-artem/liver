@@ -4,18 +4,18 @@
 # Инцидент 27.12.2026: «Разложить по проектам» отправило службе quit agents; остановились
 # все, кроме двух агентов посреди хода, а ответа служба так и не дала — переезд ждал 180 с и
 # откатился. Здесь: свободные гасятся сразу, «занятый» Codex (просьба прервать ход) ждётся
-# общим пределом и снимается деревом, упрямый (процесс не завершается) назван с причиной —
+# общим пределом и снимается, упрямый (процесс не завершается) назван с причиной —
 # и всё это за ограниченное время. Плюс метка переезда (Get-MoveHold) — тот же файл, что
 # пишет console-core/panel-stop-mark.mjs: по ней супервизор не встаёт посреди переезда.
-# Дальше — с настоящими Stop-AgentFromRow и Get-ProcessSnapshot из launch-all.ps1: один
-# снимок WMI на всех, WMI без ответа — процессы всё равно сняты, и с детьми (снимок без WMI), а
+# Дальше — с настоящими Stop-AgentFromRow и Get-ProcessSnapshot из launch-all.ps1: WMI остановке
+# не нужен, и без его ответа процессы сняты, и с детьми (снимок Toolhelp), а
 # не подтверждённое снятие дерева — отказ, даже когда корень вышел; номер вышедшего агента,
 # доставшийся другому процессу, не считается агентом.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 . (Join-Path $panelDir 'agent-config.ps1')
-. (Join-Path $panelDir 'agent-job.ps1')
+. (Join-Path $panelDir 'agent-instance.ps1')
 . (Join-Path $panelDir 'agent-quit.ps1')
 Set-PanelLanguageOverride 'ru'
 
@@ -30,8 +30,10 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
 function Start-FakeAgent { return (Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 120') -WindowStyle Hidden -PassThru) }
 function New-FakeRow([string]$Name, [string]$Kind, $Process) { [pscustomobject]@{ Бот = $Name; Kind = $Kind; ProcessId = $Process.Id; Dir = '' } }
 
-# Подмены пульта: Claude гасится сразу; Codex только получает просьбу (выйдет сам или нет);
-# «упрямый» не гасится ничем.
+# Подмены пульта: Claude снимает вызывающий (Stop-AgentTrees); Codex только получает просьбу (выйдет
+# сам или нет); «упрямый» не гасится ничем.
+function Write-SupervisorProblem { return $false }
+function Clear-SupervisorProblem { }
 $script:calls = @()
 $script:exitOnRequest = @{}
 $script:stubborn = @{}
@@ -43,7 +45,7 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
         if ($script:exitOnRequest[$Row.Бот]) { Stop-Process -Id $Row.ProcessId -Force -ErrorAction SilentlyContinue }
         return 'pending'
     }
-    Stop-Process -Id $Row.ProcessId -Force -ErrorAction SilentlyContinue
+    return 'tree'
 }
 
 $procs = @()
@@ -163,7 +165,7 @@ try {
     $found = @(Get-ProcessTreeDescendants $fake 100 | Sort-Object)
     Assert-True 'потомки агента — свои, включая без времени' (($found -join ',') -eq '101,102,103') ($found -join ',')
     Assert-True 'чужая программа и её дети не в дереве агента' (-not ($found -contains 200) -and -not ($found -contains 201)) ($found -join ',')
-    $real = Get-ProcessSnapshotWithoutWmi
+    $real = (Get-ProcessSnapshotWithoutWmi).ById
     Assert-True 'снимок без WMI: свой процесс со временем запуска' ($real[$PID] -and $real[$PID].CreationDate -and [int]$real[$PID].ParentProcessId -gt 0)
     $selfCim = CimCmdlets\Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
     Assert-True 'время запуска без WMI совпадает с WMI до секунды' ([math]::Abs(($real[$PID].CreationDate - $selfCim.CreationDate).TotalSeconds) -lt 1) ("{0} / {1}" -f $real[$PID].CreationDate, $selfCim.CreationDate)
@@ -187,7 +189,7 @@ try {
         $members = [LiverAgentJob]::MembersOf($launcher.Id)
         Assert-True 'задание лаунчера открывается по номеру и времени запуска' ($null -ne $members -and ($members -contains $launcher.Id) -and $jobChild -and ($members -contains $jobChild.Id)) ("участники: {0}" -f (@($members) -join ','))
         Assert-True 'у процесса без задания — нет задания' ($null -eq [LiverAgentJob]::MembersOf($foreign.Id))
-        Stop-AgentTree $launcher.Id
+        $null = Stop-AgentTrees @([pscustomobject]@{ Root = $launcher.Id; Marker = '' })
         $childGone = $jobChild -and $jobChild.WaitForExit(10000)
         $null = $launcher.WaitForExit(10000)
         Assert-True 'по заданию сняты лаунчер и его ребёнок' ($launcher.HasExited -and $childGone)
@@ -220,8 +222,8 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
         while (-not (Test-Path -LiteralPath $idsFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
         $main, $child, $panel = @([IO.File]::ReadAllText($idsFile) -split ' ' | ForEach-Object { Get-Process -Id ([int]$_) -ErrorAction SilentlyContinue })
         $procs += @($main, $child, $panel | Where-Object { $_ })
-        Assert-True 'задание процесса агента — задание его лаунчера' ((Get-AgentJobOwner $main.Id).Launcher -eq $launcher.Id)
-        Stop-AgentTree $main.Id
+        Assert-True 'задание процесса агента — задание его лаунчера' ((Get-AgentJobOwner $main.Id (Get-ProcessSnapshotWithoutWmi).ById).Launcher -eq $launcher.Id)
+        $null = Stop-AgentTrees @([pscustomobject]@{ Root = $main.Id; Marker = '' })
         Assert-True 'сняты процесс агента и его ребёнок' ($main.WaitForExit(10000) -and $child.WaitForExit(10000))
         $null = $launcher.WaitForExit(20000)
         Assert-True 'лаунчер не снят, а вышел сам: вкладка закрывается штатно' ($launcher.HasExited -and (Test-Path -LiteralPath $leftFile))
@@ -231,10 +233,10 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
     }
     finally { if (-not (Remove-TestTempDir $jobDir)) { $script:failed++ } }
 
-    Write-Host 'Настоящие Stop-AgentFromRow и Get-ProcessSnapshot: один снимок WMI, WMI без ответа:' -ForegroundColor Cyan
+    Write-Host 'Настоящий Stop-AgentFromRow: снимок без WMI, WMI без ответа:' -ForegroundColor Cyan
     $errors = $null
     $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    # Stop-AgentTree, Get-ProcessSnapshotWithoutWmi, Get-ProcessTreeDescendants и New-AgentTreeUnconfirmedError — из agent-quit.ps1 (подключён выше).
+    # Stop-AgentTrees, Get-ProcessSnapshotWithoutWmi, Get-ProcessTreeDescendants и New-AgentTreeUnconfirmedError — из agent-quit.ps1 (подключён выше).
     foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
@@ -259,7 +261,7 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
     $procs += $fleet
     $rows = @(0..3 | ForEach-Object { New-FakeRow ('Агент{0}' -f $_) 'claude' $fleet[$_] })
     $result = Stop-AgentRowsBounded $rows -GraceSeconds 1 -VerifySeconds 3
-    Assert-True 'снимок процессов — один на всех агентов' ($script:cimCalls -eq 1) ("снимков: {0}" -f $script:cimCalls)
+    Assert-True 'WMI остановке не нужен: снимок — Toolhelp' ($script:cimCalls -eq 0) ("снимков: {0}" -f $script:cimCalls)
     Assert-True 'все сняты деревом' (@($result.Stopped).Count -eq 4 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
 
     $script:wmiHung = $true
@@ -271,8 +273,7 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
     $result = Stop-AgentRowsBounded $rows -GraceSeconds 1 -VerifySeconds 3
     $elapsed = ((Get-Date) - $began).TotalSeconds
     Assert-True 'WMI без ответа — процессы агентов всё равно сняты (снимок без WMI)' (@($result.Stopped).Count -eq 3 -and @($fleet | Where-Object { -not $_.HasExited }).Count -eq 0) ($result | ConvertTo-Json -Compress -Depth 3)
-    Assert-True 'и за предел, с одним обращением к WMI' ($elapsed -lt 15 -and $script:cimCalls -le 2) ("{0:N1} с, обращений: {1}" -f $elapsed, $script:cimCalls)
-    Assert-True 'сбой WMI записан в журнал супервизора один раз' (@($script:supervisorLog).Count -eq 1) (@($script:supervisorLog) -join ' | ')
+    Assert-True 'и за предел, без обращений к WMI' ($elapsed -lt 15 -and $script:cimCalls -eq 0) ("{0:N1} с, обращений: {1}" -f $elapsed, $script:cimCalls)
 
     # Агент — лаунчер с дочерним процессом (как claude.exe, app-server Codex, дети MCP).
     # Windows не снимает детей вместе с родителем: снять один корень — дети продолжают писать
@@ -309,6 +310,7 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
         $null = $tree.Parent.WaitForExit(5000)
         Assert-True 'негатив-контроль: снят один корень — дочерний процесс жив' ($tree.Parent.HasExited -and $tree.Child -and -not $tree.Child.HasExited)
         Assert-True 'не подтверждено снятие дерева — агент не остановлен, хотя корень вышел, причина названа' (@($result.Stopped).Count -eq 0 -and @($result.Failed).Count -eq 1 -and $result.Failed[0].Reason -match 'дочерние') ($result | ConvertTo-Json -Compress -Depth 3)
+        Assert-True 'сбой WMI записан в журнал супервизора один раз' (@($script:supervisorLog).Count -eq 1) (@($script:supervisorLog) -join ' | ')
         Remove-Item Function:\Get-ProcessSnapshotWithoutWmi
     }
     finally { if (-not (Remove-TestTempDir $treeDir)) { $script:failed++ } }

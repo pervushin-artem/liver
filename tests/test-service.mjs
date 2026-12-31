@@ -14,6 +14,7 @@ import { loadConfig } from "../console-core/config.mjs";
 import { CONSOLE_READY_MS } from "../console-core/durable-schedule.mjs";
 import { processIdentity, processMemoryMb, treeMemory } from "../console-core/platform/processes.mjs";
 import { accessBlocked, activityOf, isolationBlocked, listFleet, secretaryLastActivity } from "../console-core/service/fleet.mjs";
+import { CONFIRM_MS } from "../console-core/service/lock-watch.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
 import { agentEnv } from "../console-core/platform/agent-env.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";
@@ -169,6 +170,31 @@ test("агент без каталога: «закрыт», команды — �
   assert.ok(!t.started.includes("claude:bad"));
   const row = readFleetStatus(t.env).agents.find((a) => a.key === "claude:bad");
   assert.equal(row.state, "closed");
+}));
+
+// Агента запустили мимо панели: процесса по файлам не видно, а замок экземпляра занят.
+test("запущенный вручную: не «закрыт», «остановить всех» его не прячет, второй не поднимается", () => withWorld(async (t) => {
+  const tr = panelTranslator(t.env);
+  t.processes.agentLocked = async (stateDir) => stateDir === t.fleet[0].stateDir;
+  const service = t.make();
+  assert.equal((await t.settle(service))["codex:cx"], "closed", "миг подъёма или уборки — ещё не «вручную»");
+  const early = await t.command(service, "stop-all");
+  assert.equal(early.ok, false, "замок занят сейчас — «остановлены все» было бы неправдой");
+  t.time += CONFIRM_MS;
+  assert.equal((await t.settle(service))["codex:cx"], "manual");
+  const reason = tr("registry.service.locked_elsewhere", { name: "codex:cx" });
+  for (const action of ["start", "stop"]) {
+    const answer = await t.command(service, action, "codex:cx");
+    assert.deepEqual([answer.ok, answer.message], [false, reason], action);
+  }
+  const all = await t.command(service, "stop-all");
+  assert.ok(!all.ok && all.message.includes(reason), all.message);
+  assert.ok(!t.started.includes("codex:cx"));
+  t.processes.agentLocked = async () => false;
+  t.time += 10_000;
+  await t.settle(service);
+  t.time += 10_000;
+  assert.equal((await t.settle(service))["codex:cx"], "closed", "замок отпустили, а решение владельца — «остановить»");
 }));
 
 test("«В резерв» — только секретарю: живой гасится, упавший только отмечается; служба его не поднимает, «Запустить» возвращает", () => withWorld(async (t) => {

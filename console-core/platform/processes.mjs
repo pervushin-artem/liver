@@ -174,12 +174,6 @@ export function indexSnapshot(rows) {
  */
 export const bornUnder = (child, parent) => !(Number.isFinite(child.created) && Number.isFinite(parent?.created) && child.created < parent.created);
 
-/** Родитель строки по снимку; номер родителя достался процессу моложе ребёнка (bornUnder) — родителя нет. */
-export function parentIn(byPid, row) {
-  const parent = byPid.get(row.ppid);
-  return parent && parent !== row && bornUnder(row, parent) ? parent : null;
-}
-
 /** Потомки корня по индексу (без него самого), корня в снимке нет — пусто; skip(ребёнок) — не заходить в ветку. */
 export function* descendants(index, root, skip = () => false) {
   if (!index.byPid.has(root)) return;

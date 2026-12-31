@@ -163,7 +163,7 @@ function Invoke-AgentPause([string]$Value, [object[]]$Rows) {
     $table = Get-AgentProcessSnapshotTable
     # Записано до остановки: супервизор, упавший посреди, поднимется уже на паузе.
     $state = Invoke-PauseCli 'on' @{ value = $Value; rows = @($usable | ForEach-Object { ConvertTo-PauseRow $_ $table }) }
-    $alive = @($usable | Where-Object { Test-RowAlive $_ })
+    $alive = @($usable | Where-Object { Test-RowOccupied $_ })
     Write-SupervisorLog ('пауза агентов: останавливаю {0}' -f $alive.Count)
     $failed = @()
     if ($alive.Count -gt 0) {

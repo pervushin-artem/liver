@@ -6,6 +6,8 @@
   "state.idle.hint": "turn finished, waiting for a message",
   "state.online.label": "online",
   "state.online.hint": "the secretary service is listening to the chat",
+  "state.manual.label": "started by hand",
+  "state.manual.hint": "the agent is running but was started outside the panel: its lock is taken and the panel cannot see its process; the panel will not start a second copy",
   "state.starting.label": "starting",
   "state.starting.hint": "the window is open, the session is still starting",
   "state.no-channel.label": "no channel",

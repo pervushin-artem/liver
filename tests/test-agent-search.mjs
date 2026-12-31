@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createAgentSearch, readPidFile } from "../console-core/agent-search.mjs";
+import { createAgentSearch, readHolder, readPidFile } from "../console-core/agent-search.mjs";
 import { indexSnapshot } from "../console-core/platform/processes.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
@@ -17,6 +17,7 @@ const NOW = 1_800_000_000_000;
 const place = (text) => text.replaceAll("{root}", ROOT).replaceAll("{home}", "C:\\home");
 const ago = (minutes) => NOW - minutes * 60_000;
 const written = (file) => (file ? { pid: file.pid, writtenAt: ago(file.minutesAgo) } : null);
+const holds = (holder) => (holder ? { pid: holder.pid, created: ago(holder.minutesAgo) } : null);
 const pid = (found) => found?.process.pid ?? 0;
 
 for (const spec of golden.cases) {
@@ -25,7 +26,7 @@ for (const spec of golden.cases) {
     for (const processes of [spec.processes, [...spec.processes].reverse()]) {
       const search = createAgentSearch(indexSnapshot(processes.map((p) => ({ pid: p.pid, ppid: p.ppid, created: ago(p.minutesAgo), name: p.name, command: place(p.command) }))), { root: ROOT });
       for (const agent of spec.agents) {
-        const facts = { id: agent.id, dir: place(agent.dir), plugin: written(agent.plugin), bridge: written(agent.bridge), routerPid: agent.routerPid };
+        const facts = { id: agent.id, dir: place(agent.dir), plugin: written(agent.plugin), bridge: written(agent.bridge), routerPid: agent.routerPid, holder: holds(agent.holder) };
         const label = `${agent.kind} ${agent.id ?? agent.dir}`;
         if (agent.kind === "codex") assert.equal(pid(search.codex(facts)), agent.want, label);
         else if (agent.kind === "secretary") {
@@ -55,6 +56,21 @@ test("номер из файла: номер и время записи; нет 
     utimesSync(file, new Date(NOW), new Date(NOW));
     assert.deepEqual(readPidFile(file), { pid: 42, writtenAt: NOW });
     for (const text of ["", "0", "12x", "-5"]) { writeFileSync(file, text); assert.equal(readPidFile(file), null, text); }
+  } finally { removeTestDir(dir); }
+});
+
+test("держатель замка из instance.json: номер и время запуска; нет файла, мусор и прежний вид — ничего", () => {
+  const dir = mkdtempSync(join(tmpdir(), "liver-holder-"));
+  try {
+    assert.equal(readHolder(dir), null);
+    const file = join(dir, "instance.json");
+    writeFileSync(file, JSON.stringify({ pid: 42, started: "2026-12-30T15:00:00.1234567+03:00", launcher: "" }));
+    const holder = readHolder(dir);
+    assert.deepEqual(holder, { pid: 42, created: Date.parse("2026-12-30T12:00:00.123Z") });
+    for (const text of ["", "{", "{}", '{"pid":42}', '{"pid":0,"started":"2026-12-30T12:00:00Z"}']) { writeFileSync(file, text); assert.equal(readHolder(dir), null, text); }
+    const row = { pid: 42, ppid: 4, created: holder.created + 400, name: "powershell.exe", command: "powershell.exe -NoExit" };
+    assert.equal(createAgentSearch(indexSnapshot([row])).holder(holder), row, "время — до секунды");
+    assert.equal(createAgentSearch(indexSnapshot([{ ...row, created: holder.created + 5_000 }])).holder(holder), null, "номер достался другому");
   } finally { removeTestDir(dir); }
 });
 

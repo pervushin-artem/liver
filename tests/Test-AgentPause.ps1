@@ -42,6 +42,7 @@ function Write-SupervisorLog([string]$Text) { }
 function New-PanelActionResult([bool]$Ok, [string]$Message, [int]$RefreshMs = 700) { return [pscustomobject]@{ Ok = $Ok; Message = $Message } }
 function Find-RowByKey([object[]]$Rows, [string]$Key) { return ($Rows | Where-Object { [string]$_.Key -eq $Key } | Select-Object -First 1) }
 function Test-RowAlive($Row) { return [bool]$script:alive[[string]$Row.Key] }
+function Test-RowOccupied($Row) { return (Test-RowAlive $Row) }
 function Get-RowAgentId($Row) { return ([string]$Row.Key).Split(':')[1] }
 function Get-AgentProcessSnapshotTable { return @{} }
 function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {

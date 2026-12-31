@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   RESUME_LIMIT, autoEnd, beginPause, endPause, isPaused, parsePauseValue, pauseFile, pauseView, pausedWithin, programMatches, readPause,
@@ -15,7 +15,7 @@ import {
 } from "../console-core/agent-pause.mjs";
 import { enqueueCommand, readCommandResult, validateCommand } from "../console-core/agent-status.mjs";
 import { translator } from "../console-core/i18n.mjs";
-import { pauseAutoEnd, pauseDismiss, pauseOff, pauseOn, pauseStep } from "../console-core/pause-resume.mjs";
+import { deliverResumeMessage, pauseAutoEnd, pauseDismiss, pauseOff, pauseOn, pauseStep } from "../console-core/pause-resume.mjs";
 import { runPauseCommand } from "../console-core/pause-cli.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { ScheduleStore } from "../console-core/schedule-store.mjs";
@@ -203,6 +203,26 @@ test("сообщение агенту после паузы: время, обо�
   assert.match(english, /from 14:05 to 16:40/);
   assert.match(english, /continue/);
   assert.doesNotMatch(english, /[а-я]/i, "английский текст без русских слов");
+});
+
+test("сообщение после паузы называет убранное за время паузы — у каждой команды своё время", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({ version: 1, projects: [{ id: "p", workDir: h.env.AGENT_CONSOLE_HOME }], agents: [{ id: "a", engine: "claude", project: "p", purpose: "x" }] }));
+    const file = join(h.env.AGENT_CONSOLE_HOME, "runtime", "reaped", "a.json");
+    mkdirSync(dirname(file), { recursive: true });
+    const said = [];
+    const send = (reaped) => {
+      writeFileSync(file, JSON.stringify(reaped));
+      deliverResumeMessage({ key: "claude:a", kind: "claude", id: "a", background: ["npm run build"], chats: [] }, { since: at(10).toISOString(), endedAt: at(40).toISOString() },
+        { env: h.env, now: at(40), t: ru, adapterSet: { claude: { deliver: (_to, event) => said.push(event.prompt) } } });
+      return said.at(-1);
+    };
+    const text = send({ at: at(11).toISOString(), killed: [{ command: "ffmpeg -i a b", at: at(11).toISOString() }, { command: "прежняя", at: at(9).toISOString() }] });
+    assert.match(text, /«npm run build»; «ffmpeg -i a b»/);
+    assert.doesNotMatch(text, /прежняя/, "убранное до паузы — не о ней");
+    assert.match(send({ at: at(11).toISOString(), killed: [{ command: "sleep 9" }] }), /«sleep 9»/, "запись прежней версии — время одно на всех");
+  } finally { h.done(); }
 });
 
 test("файл паузы переживает перезапуск; испорченный откладывается, а не роняет супервизор", () => {

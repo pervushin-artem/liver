@@ -29,6 +29,9 @@ foreach ($fn in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.
 # Снимок процессов набора вместо Win32_Process.
 $script:fakeProcesses = @{}
 function Get-ProcessSnapshot { return [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:fakeProcesses } }
+# Замок экземпляра — факт набора (locked), а не мьютекс этой машины.
+$script:lockedDirs = @{}
+function Test-AgentInstanceLockHeld([string]$StateDir) { return [bool]$script:lockedDirs[$StateDir] }
 # Запущен startedMinutesAgo минут назад (case.json; без него — 5, как в наборе Node).
 function Add-FakeProcess([int]$Id, [int]$Parent, [string]$Name, [string]$CommandLine, [double]$StartedMinutesAgo = 5) {
     $script:fakeProcesses[$Id] = [pscustomobject]@{
@@ -44,6 +47,7 @@ $codexLegacyLauncher = Join-Path $repoRoot 'agents\codex\launch-telegram-agent.p
 $secretaryLauncher = Join-Path $repoRoot 'agents\secretary\launch.ps1'
 $consoleHostStart = Join-Path $repoRoot 'console-host\start.mjs'
 $launchGraceSeconds = 120
+$script:lockConfirmSeconds = 30
 $wakeMaxAttempts = 3
 $Once = $false
 $script:codeChangedAt = $null
@@ -122,6 +126,14 @@ foreach ($case in $cases) {
 
         $facts = @{}
         if ($spec.agents) { foreach ($prop in @($spec.agents.PSObject.Properties)) { $facts[$prop.Name] = $prop.Value } }
+        $script:lockedDirs = @{}
+        $script:lockHeldSince = @{}
+        foreach ($key in @($facts.Keys | Where-Object { $facts[$_].locked -eq $true })) {
+            $kind, $name = $key -split ':', 2
+            $lockedDir = $(if ($kind -eq 'codex') { Get-CodexAgentStateDir $name } else { Get-ClaudeAgentStateDir $name })
+            $script:lockedDirs[$lockedDir] = $true
+            $script:lockHeldSince[$lockedDir] = (Get-Date).AddMinutes(-1)
+        }
         # Токен бота — в форме Windows: .env (его читает проба сна) и token.dpapi у Codex.
         foreach ($key in @($facts.Keys)) {
             $kind, $name = $key -split ':', 2

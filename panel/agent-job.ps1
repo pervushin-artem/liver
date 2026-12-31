@@ -11,16 +11,23 @@
 # оставляет процессы агента жить — их уборка тогда за следующей остановкой не делается.
 
 $script:agentJobRepo = Split-Path $PSScriptRoot -Parent
-$script:agentJobTypesLoaded = $false
+# Сборка вида не удалась (политика, нет компилятора) — причина помнится: заново на каждого агента
+# его не компилируют, это секунды работы.
+$script:nativeTypeErrors = @{}
+
+function Import-NativeType([string]$TypeName, [string]$File) {
+    if ($TypeName -as [type]) { return }
+    if ($script:nativeTypeErrors[$TypeName]) { throw $script:nativeTypeErrors[$TypeName] }
+    try {
+        $source = [IO.File]::ReadAllText((Join-Path $script:agentJobRepo "console-core\platform\$File"), [Text.Encoding]::UTF8)
+        Add-Type -TypeDefinition $source -ErrorAction Stop
+    }
+    catch { $script:nativeTypeErrors[$TypeName] = $_.Exception.Message; throw }
+}
 
 function Import-AgentJobTypes {
-    if ($script:agentJobTypesLoaded) { return }
-    $sources = @('agent-job-win.cs', 'process-snapshot-win.cs') | ForEach-Object {
-        [IO.File]::ReadAllText((Join-Path $script:agentJobRepo "console-core\platform\$_"), [Text.Encoding]::UTF8)
-    }
-    if (-not ('LiverAgentJob' -as [type])) { Add-Type -TypeDefinition $sources[0] -ErrorAction Stop }
-    if (-not ('LiverProcessSnapshot' -as [type])) { Add-Type -TypeDefinition $sources[1] -ErrorAction Stop }
-    $script:agentJobTypesLoaded = $true
+    Import-NativeType 'LiverAgentJob' 'agent-job-win.cs'
+    Import-NativeType 'LiverProcessSnapshot' 'process-snapshot-win.cs'
 }
 
 # Ребёнок по снимку и правда ребёнок: запущен не раньше родителя. Время неизвестно — верим номеру.
@@ -50,27 +57,48 @@ function Join-AgentJob($Lock, [string]$Marker, [string]$Log = '') {
     }
 }
 
-# Участники задания $Members, кроме $Self и его предков, — в console-core\agent-reap.mjs job: он
-# щадит службы панели под агентом и других агентов, которых они запустили. Ответ — {killed, spared}; сбой — исключение. -Now — без
-# вежливой просьбы и отсрочки, сразу принудительно.
-function Invoke-AgentReap([int[]]$Members, [string]$Marker, [int]$Self, [switch]$Now) {
-    Import-AgentJobTypes
+# Команда console-core\agent-reap.mjs: просьба и ответ — файлами. Процесс node один и не дольше
+# $script:agentReapLimitSeconds: зависший снимается, и вызывающий идёт запасным путём. Пока он
+# работает, зовётся $OnWait — пульс супервизора. Нет node, вышел срок, нет ответа, ошибка в
+# ответе — исключение.
+$script:agentReapScript = Join-Path $script:agentJobRepo 'console-core\agent-reap.mjs'
+$script:agentReapLimitSeconds = 20
+function Invoke-AgentReapCli([string]$Command, $Request, [scriptblock]$OnWait = $null) {
+    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $node) { throw 'agent-reap: node not found' }
     $in = Join-Path ([IO.Path]::GetTempPath()) ("liver-reap-in-{0}.json" -f [guid]::NewGuid().ToString('N'))
     $out = Join-Path ([IO.Path]::GetTempPath()) ("liver-reap-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $process = $null
     try {
-        $request = [ordered]@{ marker = $Marker; members = @($Members); jobs = [LiverAgentJob]::NestedJobs($Members); snapshot = [LiverProcessSnapshot]::Take(); self = $Self }
-        [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $request -Compress -Depth 4), (New-Object Text.UTF8Encoding $false))
-        $grace = @(); if ($Now) { $grace = @('--now') }
-        $savedPreference = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try { $null = & node (Join-Path $script:agentJobRepo 'console-core\agent-reap.mjs') job --input $in --json-out $out @grace 2>$null }
-        finally { $ErrorActionPreference = $savedPreference }
-        if (-not [IO.File]::Exists($out)) { throw 'agent-reap: no answer' }
+        [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $Request -Compress -Depth 6), (New-Object Text.UTF8Encoding $false))
+        $start = New-Object Diagnostics.ProcessStartInfo $node.Source, ('"{0}" {1} --input "{2}" --json-out "{3}"' -f $script:agentReapScript, $Command, $in, $out)
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $process = [Diagnostics.Process]::Start($start)
+        $deadline = [DateTime]::UtcNow.AddSeconds($script:agentReapLimitSeconds)
+        while (-not $process.WaitForExit(100)) {
+            if ([DateTime]::UtcNow -ge $deadline) {
+                try { $process.Kill() } catch { }   # вышел сам в этот миг
+                throw ('agent-reap: no answer in {0} s' -f $script:agentReapLimitSeconds)
+            }
+            if ($OnWait) { try { & $OnWait } catch { } }   # пульс вспомогателен: остановке не мешает
+        }
+        if (-not [IO.File]::Exists($out)) { throw ('agent-reap: no answer, exit code {0}' -f $process.ExitCode) }
         $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
         if ($result.error) { throw [string]$result.error }
         return $result
     }
-    finally { foreach ($file in @($in, $out)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } }
+    finally {
+        if ($process) { $process.Dispose() }
+        foreach ($file in @($in, $out)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# Участники задания $Members, кроме $Self и его предков: просьба, отсрочка, принудительно. Щадит службы
+# панели под агентом и других агентов, которых они запустили. Ответ — {killed, spared}; сбой — исключение.
+function Invoke-AgentReap([int[]]$Members, [string]$Marker, [int]$Self) {
+    Import-AgentJobTypes
+    return (Invoke-AgentReapCli 'job' ([ordered]@{ marker = $Marker; members = @($Members); jobs = [LiverAgentJob]::NestedJobs($Members); snapshot = [LiverProcessSnapshot]::Take(); self = $Self }))
 }
 
 # Участники задания, кроме самого лаунчера, — Invoke-AgentReap; кого убрал — в журнал.

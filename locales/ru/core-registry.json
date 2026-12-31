@@ -87,6 +87,7 @@
   "registry.service.no_token": "{name}: нет токена бота",
   "registry.service.access_blocked": "{name}: список доступа не одобрен или изменён в обход панели",
   "registry.service.already_running": "{name} уже работает",
+  "registry.service.locked_elsewhere": "{name} работает, запущен вручную: замок агента занят, а процесс панели не виден — остановите его там, где запускали",
   "registry.service.starting": "{name} запускается",
   "registry.service.stopped": "{name} остановлен",
   "registry.service.stopped_all": "все агенты остановлены",

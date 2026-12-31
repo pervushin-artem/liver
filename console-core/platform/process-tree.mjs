@@ -160,62 +160,45 @@ export function jobAnswer(out) {
 /** Корни дерева: сам процесс и, если он — обёртка, её программа: под корнем всё — его, даже если команда похожа на службу панели. */
 const rootsIn = (rows, pid, wrapped) => [pid, ...(wrapped ? rows.filter((row) => row.ppid === pid).map((row) => row.pid) : [])];
 
-/**
- * Кого снять по ответу members владельца задания pid: { targets, spared } — номера участников; spared —
- * службы панели, другие агенты и всё под ними. launcher — владелец не обёртка, а лаунчер агента: он
- * выходит сам и в targets не входит. owns(участники, снимок) — то ли это задание; не то — исключение.
- */
-export function jobTargets(text, pid, { launcher = false, owns = () => true } = {}) {
-  const members = new Set(text.slice(0, text.indexOf("\n")).replace(/^JOB ?/, "").trim().split(" ").filter(Boolean).map(Number));
-  const { rows } = parseWindowsSnapshot(text);
-  if (!owns(members, rows)) throw new Error("the job belongs to another process");
-  const { spared } = selectReapTargets(rows, { owned: (row) => members.has(row.pid), roots: rootsIn(rows, pid, !launcher), launchers: true, jobs: parseNestedJobs(text) });
-  const keep = new Set(spared.map((row) => row.pid));
-  return { targets: [...members].filter((member) => !keep.has(member) && !(launcher && member === pid)), spared: [...keep] };
+/** Ответ members: { members — номера участников, rows — снимок процессов }. */
+export function jobMembers(text) {
+  const members = text.slice(0, text.indexOf("\n")).replace(/^JOB ?/, "").trim().split(" ").filter(Boolean).map(Number);
+  return { members, rows: parseWindowsSnapshot(text).rows };
 }
 
-/**
- * Снять участников задания владельца pid: yield — слова вопроса обёртке, обратно — её ответ
- * (jobAnswer). Спрашивают по-разному: killTree синхронно (stopJob), служба агентов — не блокируя цикл
- * (agent-stop.mjs). У лаунчера (launcher, как у jobTargets) круг один: оставшееся он убирает сам, и второй
- * круг снял бы его уборщика. Исключение — не вышло, решает запасной путь.
- */
-export function* stopRounds(pid, options = {}) {
+/** Кого снять по ответу members обёртки pid: { targets, spared } — номера участников; spared — службы панели, другие агенты и всё под ними. */
+export function jobTargets(text, pid) {
+  const { members: numbers, rows } = jobMembers(text);
+  const members = new Set(numbers);
+  const { spared } = selectReapTargets(rows, { owned: (row) => members.has(row.pid), roots: rootsIn(rows, pid, true), launchers: true, jobs: parseNestedJobs(text) });
+  const keep = new Set(spared.map((row) => row.pid));
+  return { targets: [...members].filter((member) => !keep.has(member)), spared: [...keep] };
+}
+
+/** Снять участников задания обёртки pid. Исключение — не вышло, решает запасной путь. */
+function stopJob(path, pid, run, now = Date.now) {
+  const deadline = now() + STOP_TIMEOUT_MS;
+  const ask = (...args) => jobAnswer(run(path, args, { ...jobRunOptions(deadline - now()), windowsHide: true }));
   for (let round = 0; round < KILL_ROUNDS; round++) {
-    const members = yield ["members", String(pid)];
+    const members = ask("members", String(pid));
     if (members === null) {
       if (round > 0) return; // снято прошлым кругом, и обёртка вышла вслед за программой
       throw new Error("the job is not found");
     }
-    const { targets, spared } = jobTargets(members, pid, options);
+    const { targets, spared } = jobTargets(members, pid);
     if (!targets.length) return;
-    const byNumber = options.launcher || spared.length > 0;
-    if ((yield ["kill", String(pid), ...(byNumber ? targets.map(String) : ["all"])]) === null || !byNumber || options.launcher) return;
+    if (ask("kill", String(pid), ...(spared.length ? targets.map(String) : ["all"])) === null || !spared.length) return;
   }
   throw new Error("processes keep starting");
 }
 
-/** Снять участников задания обёртки pid синхронно. */
-function stopJob(path, pid, run, now = Date.now) {
-  const deadline = now() + STOP_TIMEOUT_MS;
-  const rounds = stopRounds(pid);
-  let step = rounds.next();
-  while (!step.done) step = rounds.next(jobAnswer(run(path, step.value, { ...jobRunOptions(deadline - now()), windowsHide: true })));
-}
-
-/** Потомки корня по снимку со временем запуска, глубокие первыми, — без тех, кого щадит и задание. */
-export function treeTargets(rows, pid, roots = [pid]) {
-  const tree = [...descendants(indexSnapshot(rows), pid)];
-  const inTree = new Set(tree.map((row) => row.pid));
-  const spared = new Set(selectReapTargets(rows, { owned: (row) => inTree.has(row.pid), roots, launchers: true }).spared);
-  return tree.filter((row) => !spared.has(row)).reverse();
-}
-
-/** Снять потомков по снимку. bound — всех: щадить там некого. Снимка нет — исключение. */
+/** Потомки по снимку со временем запуска: сначала глубокие. Щадит тех же, что и задание; bound — никого. Снимка нет — исключение. */
 function killDescendants(pid, { path, bound }, snapshot, kill) {
   const rows = snapshot();
-  const targets = bound ? [...descendants(indexSnapshot(rows), pid)].reverse() : treeTargets(rows, pid, rootsIn(rows, pid, Boolean(path)));
-  for (const row of targets) { try { kill(row.pid); } catch { /* уже вышел */ } }
+  const tree = [...descendants(indexSnapshot(rows), pid)];
+  const inTree = new Set(tree.map((row) => row.pid));
+  const spared = bound ? [] : selectReapTargets(rows, { owned: (row) => inTree.has(row.pid), roots: rootsIn(rows, pid, Boolean(path)), launchers: true }).spared;
+  for (const row of tree.filter((one) => !spared.includes(one)).reverse()) { try { kill(row.pid); } catch { /* уже вышел */ } }
 }
 
 /** Снять процесс, запущенный spawnTree, и всё, что он запустил. Процесс не запустился (нет pid) — ничего. */

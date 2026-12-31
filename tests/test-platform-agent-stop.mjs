@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readReaped } from "../console-core/agent-reap.mjs";
 import { createAgentSearch } from "../console-core/agent-search.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
@@ -41,51 +42,60 @@ const TARGET = { process: { pid: 11, created: 20 }, launcher: { pid: 10, created
 const membersText = (pids, rows = ROWS) => `JOB ${pids.join(" ")}\n${rows.map(([pid, ppid, created, command]) => [pid, ppid, created, 1, "x.exe", command].join("\t")).join("\n")}\nEND private\n`;
 const asRows = (rows) => rows.map(([pid, ppid, created, command]) => ({ pid, ppid, created, command, name: "x.exe" }));
 
-async function stopWith({ answers = [], path = "job.exe", rows = ROWS, target = TARGET, snapshot = async () => asRows(rows) }) {
-  const seen = { asked: [], killed: [], said: [], snapshots: 0 };
+async function stopWith({ answers = [], path = "job.exe", rows = ROWS, target = TARGET, snapshot = async () => asRows(rows), env = {} }) {
+  const seen = { asked: [], did: [], said: [], snapshots: 0 };
   const run = async (_path, args, options) => {
     assert.ok(options.timeout > 0, "срок есть у каждого вопроса");
     seen.asked.push(args.join(" "));
     return answers.shift() ?? { status: 0, stdout: "NONE\n" };
   };
+  const gone = new Set();
+  const ops = { alive: (pid) => !gone.has(pid), polite: async (pid) => { seen.did.push(`ask ${pid}`); return true; }, force: (pid) => { seen.did.push(`kill ${pid}`); gone.add(pid); } };
   const tool = { prepare: async () => path, report: (kind, text) => seen.said.push(`${kind}: ${text}`) };
-  await killAgent(target, { platform: "win32", tool, run, snapshot: () => { seen.snapshots++; return snapshot(); }, kill: (pid) => seen.killed.push(pid) });
+  await killAgent(target, { platform: "win32", env, tool, run, snapshot: () => { seen.snapshots++; return snapshot(); }, ops, graceMs: 100 });
   return seen;
 }
 const ok = (stdout) => ({ status: 0, stdout });
 
-test("Windows: участники задания лаунчера, один круг; лаунчер, служба панели и другой агент живут", async () => {
-  const seen = await stopWith({ answers: [ok(membersText([10, 11, 12, 13, 14, 15])), ok("DONE\n")] });
-  assert.deepEqual(seen, { asked: ["members 10", "kill 10 11 12 13"], killed: [], said: [], snapshots: 0 });
-  const alone = await stopWith({ answers: [ok(membersText([10, 11])), ok("DONE\n")] });
-  assert.deepEqual(alone.asked, ["members 10", "kill 10 11"], "щадить некого — всё равно по номерам: «all» снял бы и лаунчер");
+test("Windows: агент и его дерево — сразу, сирота задания — просьба и отсрочка; лаунчер, служба панели и другой агент живут", async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-stop-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home };
+    const seen = await stopWith({ answers: [ok(membersText([10, 11, 12, 13, 14, 15]))], target: { ...TARGET, marker: "a" }, env });
+    assert.deepEqual(seen, { asked: ["members 10"], did: ["kill 11", "kill 12", "ask 13", "kill 13"], said: [], snapshots: 0 });
+    assert.deepEqual(readReaped("a", env).killed.map((k) => k.command), ["node orphan.mjs"], "оборванное — в записи для сообщения после паузы");
+  } finally { removeTestDir(home); }
 });
 
-test("Windows: задания нет, оно чужое или обёртка подвела — снимок: сначала глубокие, без служб панели и сирот с чужим родителем", async () => {
+test("Windows: задания нет, оно чужое или обёртка подвела — дерево по снимку: без служб панели и сирот с чужим родителем", async () => {
   const broken = [
     { answers: [ok("NONE\n")] }, { path: null }, { answers: [{ status: 1, stdout: "" }] }, { answers: [{ status: null, error: new Error("срок") }] },
     { answers: [ok(membersText([10, 12]))] }, // агент не участник
     { answers: [ok(membersText([10, 11], ROWS.map((row) => (row[0] === 10 ? [10, 9, 11, row[3]] : row))))] }, // номер лаунчера у другого процесса
-    { answers: [ok(membersText([10, 11, 12])), ok("NONE\n")], partial: true }, // лаунчер вышел между вопросами — он всё убрал
   ];
-  for (const { partial, ...options } of broken) {
+  for (const options of broken) {
     const seen = await stopWith(options);
-    assert.deepEqual(seen.killed, partial ? [] : [12, 11], JSON.stringify(options));
-    assert.equal(seen.said.length, partial || options.path === null ? 0 : 1);
+    assert.deepEqual(seen.did, ["kill 11", "kill 12"], JSON.stringify(options));
+    assert.equal(seen.said.length, options.path === null ? 0 : 1, "почему нет обёртки, говорит её подготовка");
   }
   const noLauncher = await stopWith({ target: { process: TARGET.process, launcher: null } });
-  assert.deepEqual([noLauncher.asked, noLauncher.killed], [[], [12, 11]]);
+  assert.deepEqual([noLauncher.asked, noLauncher.did], [[], ["kill 11", "kill 12"]]);
+});
+
+test("Windows: часы перевели назад — агент «старше» лаунчера, но участник его задания: снимается по заданию", async () => {
+  const rows = ROWS.map((row) => (row[0] === 10 ? [10, 9, 25, row[3]] : row));
+  const seen = await stopWith({ rows, answers: [ok(membersText([10, 11, 12, 13], rows))], target: { ...TARGET, launcher: { pid: 10, created: 25 } } });
+  assert.deepEqual([seen.did, seen.said], [["kill 11", "kill 12", "ask 13", "kill 13"], []]);
 });
 
 test("Windows: агент вышел, а номер достался другому — никого; снимка нет — исключение и никого", async () => {
   for (const created of [21, null]) {
     const seen = await stopWith({ rows: ROWS.map((row) => (row[0] === 11 ? [11, 10, created, "other.exe"] : row)) });
-    assert.deepEqual(seen.killed, []);
+    assert.deepEqual(seen.did, []);
   }
-  const killed = [];
-  await assert.rejects(killAgent({ process: TARGET.process }, { platform: "win32", tool: {}, snapshot: async () => { throw new Error("помощник"); }, kill: (pid) => killed.push(pid) }),
+  const ops = { alive: () => assert.fail("никого не трогать"), polite: () => assert.fail("никого не трогать"), force: () => assert.fail("никого не трогать") };
+  await assert.rejects(killAgent({ process: TARGET.process }, { platform: "win32", tool: {}, ops, snapshot: async () => { throw new Error("помощник"); } }),
     (error) => error.key === "ps.quit.tree_unconfirmed" && error.params.pid === 11);
-  assert.deepEqual(killed, []);
 });
 
 test("Windows: настоящий лаунчер — агент, его ребёнок и сирота сняты, служба панели жива, лаунчер выходит сам", windowsOnly, async () => {

@@ -110,6 +110,10 @@ $claudeProjectsRoot = Join-Path $env:USERPROFILE '.claude\projects'
 # Сколько после запуска агент считается «запускается», а не «закрыт»/«спит».
 $launchGraceSeconds = 120
 $script:launchRequestedAt = @{}
+# каталог агента -> с какого момента его замок занят, а процесс не найден; через сколько секунд
+# подряд это «запущен вручную», а не лаунчер, который поднимается или прибирает (Get-AgentLockState)
+$script:lockHeldSince = @{}
+$script:lockConfirmSeconds = 30
 # каталог агента -> с какого момента у живой сессии нет канала (Test-ChannelLossConfirmed)
 $script:channelLostAt = @{}
 # Модели Claude и их подписи — таблица console-core\claude-models.json (panel\claude-models.ps1).

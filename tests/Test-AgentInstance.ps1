@@ -255,7 +255,7 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     # терминала не открываются — Start-AgentTabs записывает, что открыл бы.
     $errors = $null
     $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($fnName in @('Start-AgentFromRow', 'Invoke-PanelAction', 'Invoke-PanelActionSafely', 'New-PanelActionResult', 'Test-RowAlive')) {
+    foreach ($fnName in @('Start-AgentFromRow', 'Invoke-PanelAction', 'Invoke-PanelActionSafely', 'New-PanelActionResult', 'Test-RowAlive', 'Test-RowOccupied')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }

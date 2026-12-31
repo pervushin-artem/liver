@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AGENT_MARKER, agentMarker, displayCommand, isPanelProcess, readReaped, reapJob, reapMarked, selectReapTargets, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
+import { AGENT_MARKER, agentMarker, displayCommand, isPanelProcess, readReaped, reapJob, reapMarked, selectReapTargets, stopGroups, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
 import { listMarkedProcesses, markerIn, parsePsTable } from "../console-core/platform/agent-processes.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
@@ -66,14 +66,16 @@ test("кого убрать на Windows: номер родителя у сир�
     { pid: 301, ppid: 300, created: 41, command: "node bridge.mjs" },
     { pid: 302, ppid: 260, created: 42, command: "node orphan-of-other.js" },
     { pid: 303, ppid: 261, created: 43, command: "node orphan-of-mail.js" },
+    { pid: 310, ppid: 262, created: 44, command: "powershell.exe -NoProfile -Command \"& 'C:\\app\\agents\\claude\\launch.ps1' -AgentId byhand\"" }, // лаунчера выдаёт его задание
+    { pid: 311, ppid: 310, created: 45, command: "claude" },
   ];
   const snapshot = `${processes.map((p) => [p.pid, p.ppid, p.created, 1, "x.exe", p.command].join("\t")).join("\n")}\nEND private\n`;
   const forced = [];
   const ops = { alive: (pid) => !forced.includes(pid), polite: () => false, force: (pid) => forced.push(pid) };
   const members = processes.map((p) => p.pid);
-  const { spared } = await reapJob({ marker: "", members, snapshot, self: 100, jobs: "NESTED 300 300 301 302\n" }, { ops, ask: false, graceMs: 0 });
+  const { spared } = await reapJob({ marker: "", members, snapshot, self: 100, jobs: "NESTED 300 300 301 302\nNESTED 310 310 311\n" }, { ops, graceMs: 0 });
   // 200 — потомок сессии самого лаунчера (100): цепочка дошла до корня, но сама служба панели щадится всегда.
-  assert.deepEqual([forced, spared], [[101, 102, 303], [200, 201, 300, 301, 302]]);
+  assert.deepEqual([forced, spared], [[101, 102, 303], [200, 201, 300, 301, 302, 310, 311]]);
 });
 
 test("остановка: сначала просьба, ждём срок, потом принудительно — и в ответе, кого пришлось", async () => {
@@ -92,15 +94,59 @@ test("остановка: сначала просьба, ждём срок, по
   assert.deepEqual(calls.filter(([kind]) => kind === "force").map(([, pid]) => pid), [2, 3]);
 });
 
-test("остановка без просьбы (ask: false, Stop-AgentTree): сразу принудительно, без ожидания", async () => {
-  const alive = new Set([1, 2]);
+// Два агента: 10 → 11 → 12, сироты 13 (окно) и 14; служба панели 15; 20 → 21, сирота 22.
+const GROUP_ROWS = [
+  [10, 4, "powershell.exe -File C:\\app\\agents\\claude\\launch.ps1 -AgentId a"], [11, 10, "claude"], [12, 11, "node build.mjs"], [13, 90, "notepad.exe notes.txt"], [14, 91, "node orphan.mjs"],
+  [15, 11, "powershell.exe -File C:\\app\\panel\\launch-all.ps1"], [20, 4, "powershell.exe -File C:\\app\\agents\\codex\\launch.ps1 -AgentId b"], [21, 20, "node bridge.mjs"], [22, 92, "ffmpeg -i a b"],
+].map(([pid, ppid, command]) => ({ pid, ppid, created: pid, name: "x.exe", command }));
+const GROUPS = [{ root: 11, launcher: 10, members: [10, 11, 12, 13, 14, 15], marker: "a" }, { root: 21, launcher: 20, members: [20, 21, 22], marker: "b" }];
+
+/** Действия над выдуманными процессами: closes — кто закрывается по просьбе. */
+function fakeOps({ closes = [], windowless = [] } = {}) {
+  const alive = new Set(GROUP_ROWS.map((row) => row.pid));
   const calls = [];
-  const ops = { alive: (pid) => alive.has(pid), polite: (pid) => { calls.push(["polite", pid]); return true; }, force: (pid) => { calls.push(["force", pid]); alive.delete(pid); } };
-  let waited = 0;
-  const result = await stopProcesses([{ pid: 1, command: "a" }, { pid: 2, command: "b" }], { ops, ask: false, graceMs: 0, wait: async (ms) => { waited += ms; } });
-  assert.deepEqual(calls, [["force", 1], ["force", 2]]);
-  assert.equal(waited, 0);
-  assert.deepEqual(result.map((r) => r.forced), [true, true]);
+  return { calls, alive, ops: {
+    alive: (pid) => alive.has(pid),
+    polite: async (pid) => { calls.push(`ask ${pid}`); if (closes.includes(pid)) alive.delete(pid); return !windowless.includes(pid); },
+    force: (pid) => { calls.push(`kill ${pid}`); alive.delete(pid); },
+  } };
+}
+
+test("остановка агентов одним вызовом: процесс и его дерево — сразу, сиротам — просьба и одна отсрочка на всех", async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-groups-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home };
+    const { ops, calls, alive } = fakeOps({ closes: [13], windowless: [14] });
+    const began = Date.now();
+    const answer = await stopGroups(GROUPS, GROUP_ROWS, { env, ops, graceMs: 300 });
+    assert.deepEqual(calls, ["kill 11", "kill 21", "kill 12", "ask 13", "ask 14", "ask 22", "kill 14", "kill 22"], "просьба — до снятия");
+    assert.ok(Date.now() - began < 5_000, "ждут 22 не дольше отсрочки");
+    assert.deepEqual([...alive], [10, 15, 20], "лаунчеры и служба панели живы");
+    assert.deepEqual(answer.map(({ root, killed, spared }) => [root, killed.map((k) => `${k.pid}${k.forced ? "!" : ""}`), spared]), [[11, ["13", "14!"], [15]], [21, ["22!"], []]]);
+    assert.deepEqual(readReaped("a", env).killed.map((k) => k.command), ["notepad.exe notes.txt", "node orphan.mjs"]);
+    assert.deepEqual(readReaped("b", env).killed.map((k) => k.command), ["ffmpeg -i a b"]);
+    const kept = fakeOps();
+    await stopGroups(GROUPS, GROUP_ROWS, { env, ops: kept.ops, graceMs: 0, keep: [11, 12] });
+    assert.ok(kept.alive.has(11) && kept.alive.has(12), "вызывающего не снимают никогда");
+  } finally { removeTestDir(home); }
+});
+
+test("запись убранных: лаунчер и супервизор одной остановки складываются, прошлая остановка — нет", async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-merge-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home };
+    const at = (time) => () => new Date(`2026-12-30T10:${time}Z`);
+    const snapshot = `${GROUP_ROWS.map((p) => [p.pid, p.ppid, p.created, 1, p.name, p.command].join("\t")).join("\n")}\nEND private\n`;
+    const reap = (members, now) => reapJob({ marker: "a", members, snapshot, self: 10, jobs: "" }, { env, ops: fakeOps().ops, graceMs: 0, now });
+    const said = () => readReaped("a", env).killed.map((k) => k.command);
+    await reap([12], at("00:00"));
+    await stopGroups([GROUPS[0]], GROUP_ROWS, { env, ops: fakeOps().ops, graceMs: 0, now: at("05:00") });
+    assert.deepEqual(said(), ["notepad.exe notes.txt", "node orphan.mjs"], "прошлая остановка не в счёт");
+    await reap([12, 14], at("05:03"));
+    assert.deepEqual(said(), ["notepad.exe notes.txt", "node build.mjs", "node orphan.mjs"], "записаны оба, повтор — один раз");
+    await reap([10], at("05:04"));
+    assert.equal(said().length, 3, "убирать было нечего — запись цела");
+  } finally { removeTestDir(home); }
 });
 
 test("уборка по метке: убранные — в журнал и в запись для сообщения после паузы", async () => {

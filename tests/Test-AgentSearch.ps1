@@ -18,7 +18,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
 }
 
 $ast = Get-SupervisorAst $sourceRoot
-foreach ($name in @('Get-ClaudeAgentInfo', 'Test-ConsoleHolderCommandLine')) {
+foreach ($name in @('Get-ClaudeAgentInfo', 'Test-ClaudeSessionProcess', 'Test-ConsoleHolderCommandLine')) {
     $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -30,6 +30,10 @@ $script:rows = @{}
 $script:routerPid = 0
 function Get-ProcessSnapshot { return [pscustomobject]@{ ById = $script:rows } }
 function Read-ChatRouterStatus([string]$Dir, [int]$ProcessId, $Engine) { if ($ProcessId -eq $script:routerPid) { return [pscustomobject]@{ pid = $ProcessId } } }
+
+# Замок занят у того, чей держатель назван набором: сам мьютекс проверяет Test-AgentInstance.
+$script:heldDirs = @{}
+function Test-AgentInstanceLockHeld([string]$StateDir) { return [bool]$script:heldDirs[$StateDir] }
 
 function Get-ItemId($Process) { if ($Process) { return [int]$Process.ProcessId } return 0 }
 
@@ -55,6 +59,11 @@ foreach ($case in @($golden.cases)) {
                 [IO.File]::WriteAllText($path, [string]$files[$file].pid)
                 [IO.File]::SetLastWriteTime($path, $now.AddMinutes(-$files[$file].minutesAgo))
             }
+            if ($agent.holder) {
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                [IO.File]::WriteAllText((Join-Path $dir 'instance.json'), (@{ pid = [int]$agent.holder.pid; started = $now.AddMinutes(-$agent.holder.minutesAgo).ToString('o'); launcher = '' } | ConvertTo-Json -Compress))
+                $script:heldDirs[$dir] = $true
+            }
             if ($agent.kind -eq 'codex') { Assert-Equal $label (Get-ItemId (Find-CodexBridgeProcess $script:rows $dir)) $agent.want; continue }
             if ($agent.kind -eq 'secretary') {
                 Assert-Equal "${label}: мост" (Get-ItemId (Find-SecretaryBridgeProcess $script:rows $dir)) $agent.want.primary
@@ -70,7 +79,8 @@ foreach ($case in @($golden.cases)) {
             if ($info.Primary) { Assert-Equal "${label}: окно" $(if ($info.Primary.InLiver) { 'liver' } elseif ($info.InTab) { 'tab' } else { 'window' }) $agent.want.place }
         }
     }
-    finally { if (-not (Remove-TestTempDir $root)) { $failed++ } }
+    # Держатель отпустил замок, а файл остался: по нему никого не ищут.
+    finally { $script:heldDirs = @{}; if (-not (Remove-TestTempDir $root)) { $failed++ } }
 }
 
 Write-Host ''

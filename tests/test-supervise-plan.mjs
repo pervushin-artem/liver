@@ -8,6 +8,7 @@ import { BACKOFF_MINUTES, MAX_RESTARTS } from "../console-core/service/restart-p
 import { IDLE_MS } from "../console-core/service/sleep.mjs";
 import { OUTDATED_IDLE_MINUTES } from "../console-core/agent-code.mjs";
 import { activityFrom, fleetFrom } from "../console-core/service/fleet.mjs";
+import { CONFIRM_MS, createLockWatch } from "../console-core/service/lock-watch.mjs";
 import { START_BURST, STARTUP_LIMIT, planRestarts, planSleep, planStartup, rowState } from "../console-core/service/supervise-plan.mjs";
 
 const MINUTE = 60_000;
@@ -15,12 +16,15 @@ const NOW = Date.parse("2026-12-30T12:00:00Z");
 const agent = (name, extra = {}) => ({ key: `codex:${name}`, kind: "codex", name, enabled: true, unsupported: false, ...extra });
 /** Лежащий агент, которого держат запущенным: дальше лестницы — правила перезапуска. */
 const down = (extra = {}) => ({ alive: false, kind: "codex", enabled: true, unsupported: false, accessBlocked: false, isolationBlocked: false, tokenReady: true,
-  wanted: true, busy: false, paused: false, sleeping: false, sleepEnabled: true, pendingWork: false, probe: "sleep", quitting: false, ...extra });
+  lockHeld: false, wanted: true, busy: false, paused: false, sleeping: false, sleepEnabled: true, pendingWork: false, probe: "sleep", quitting: false, ...extra });
 
 test("rowState: ступени лестницы по порядку", () => {
   const cases = [
     [{ problem: { key: "x" } }, "closed"],
     [{ alive: true, activity: { state: "working" } }, "working"],
+    [{ alive: true, lockHeld: true, activity: { state: "idle" } }, "idle"],
+    [down({ lockHeld: true, enabled: false, sleeping: true }), "manual"],
+    [down({ lockHeld: true, busy: true }), "starting"],
     [down({ enabled: false, accessBlocked: true }), "disabled"],
     [down({ accessBlocked: true, isolationBlocked: true, tokenReady: false }), "access-blocked"],
     [down({ isolationBlocked: true, tokenReady: false }), "isolation-blocked"],
@@ -51,13 +55,40 @@ test("rowState: факты читаются только до ступени, н
   const lazy = (values) => Object.fromEntries(Object.keys(values).map((key) => [key, { enumerable: true, get: () => { read.push(key); return values[key]; } }]));
   const facts = (values) => Object.defineProperties({}, lazy(values));
   rowState(facts(down({ enabled: false })));
-  assert.deepEqual(read, ["alive", "enabled"], "выключенного не проверяют на доступ, токен и пробу");
+  assert.deepEqual(read, ["alive", "lockHeld", "enabled"], "выключенного не проверяют на доступ, токен и пробу");
   read.length = 0;
   rowState(facts(down({ sleeping: true, pendingWork: true })));
   assert.ok(!read.includes("probe"), "принятая работа будит без пробы Telegram");
   read.length = 0;
   rowState(facts(down({ sleeping: true })));
   assert.equal(read.filter((key) => key === "probe").length, 1, "проба — один раз за проход");
+});
+
+test("запущенный вручную: не лежит — правила перезапуска второго не поднимают", () => {
+  const plans = planRestarts([{ agent: agent("m"), pid: 0, state: "manual" }], new Map(), { now: NOW, quitting: false });
+  assert.ok(!plans.get("codex:m")?.start);
+});
+
+test("замок без процесса: «вручную» — только когда его держат подряд дольше выдержки", async () => {
+  let clock = NOW;
+  let answer = true;
+  const errors = [];
+  const locks = createLockWatch({ held: async () => { if (answer instanceof Error) throw answer; return answer; }, now: () => clock, onError: (error) => errors.push(error.message) });
+  const one = agent("m", { stateDir: "/m" });
+  const pass = async (ms) => { clock += ms; const seen = locks.check(one); await new Promise(setImmediate); return seen; };
+  assert.deepEqual([await pass(0), await pass(CONFIRM_MS - 1), await pass(1)], [false, false, true]);
+  answer = false;
+  await pass(10_000);
+  assert.equal(await pass(10_000), false, "замок отпустили");
+  answer = true;
+  await pass(10_000);
+  assert.equal(await pass(CONFIRM_MS), true);
+  locks.forget(one);
+  assert.equal(await pass(0), false, "процесс находился — отсчёт заново");
+  answer = new Error("помощник");
+  await pass(10_000);
+  assert.deepEqual(errors, ["помощник"], "сбой опроса не роняет проход и не скрыт");
+  assert.equal(createLockWatch({ held: null }).check(one), false, "спросить не у кого — не занят");
 });
 
 test("planRestarts: первый подъём после запуска службы — сразу и молча, порцией START_BURST", () => {

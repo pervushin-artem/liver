@@ -176,7 +176,7 @@ Assert-True 'шесть падений раз в полтора часа — ш�
 # --- Связка с настоящим кодом панели --------------------------------------------
 Write-Host 'Панель: Invoke-SecretaryWatch и действия пульта:' -ForegroundColor Cyan
 $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
-foreach ($name in @('Invoke-SecretaryWatch', 'Write-SupervisorLog', 'Set-SecretaryOperatorIntent', 'Invoke-PanelAction', 'New-PanelActionResult', 'Test-RowAlive')) {
+foreach ($name in @('Invoke-SecretaryWatch', 'Write-SupervisorLog', 'Set-SecretaryOperatorIntent', 'Invoke-PanelAction', 'New-PanelActionResult', 'Test-RowAlive', 'Test-RowOccupied')) {
     $fn = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)

@@ -1,0 +1,24 @@
+{
+  "rows": [
+    {
+      "key": "claude:rp",
+      "state": "manual",
+      "pid": 0
+    },
+    {
+      "key": "codex:cx",
+      "state": "manual",
+      "pid": 0
+    },
+    {
+      "key": "claude:off",
+      "state": "manual",
+      "pid": 0
+    },
+    {
+      "key": "claude:free",
+      "state": "sleeping",
+      "pid": 0
+    }
+  ]
+}

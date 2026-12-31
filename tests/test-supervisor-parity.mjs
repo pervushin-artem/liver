@@ -5,6 +5,7 @@
 //                   решение «держать запущенным» и «спит», включён ли сон, номер живого процесса и
 //                   сколько минут назад он запущен (startedMinutesAgo, без него — 5: простой не
 //                   раньше запуска, и живой простаивающий не засыпает в том же проходе);
+//                   locked — замок экземпляра держат давно, а процесса агента не видно;
 //   files/        — файлы агента как есть (реестр в home/config.json, state.json моста, status.json
 //                   роутера, bridge.pid, очередь чата…); {{now-45s}} — время относительно «сейчас»,
 //                   {{root}} — корень временного мира;
@@ -30,6 +31,7 @@ import { readJsonRequired } from "../console-core/fsutil.mjs";
 import { BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES } from "../console-core/service/restart-policy.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
 import { activityOf, claimedPid, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork } from "../console-core/service/fleet.mjs";
+import { CONFIRM_MS } from "../console-core/service/lock-watch.mjs";
 import { createAgentProcesses } from "../console-core/service/agent-process.mjs";
 import { createDecisions } from "../console-core/service/decisions.mjs";
 import { planRestarts, planStartup, rowState } from "../console-core/service/supervise-plan.mjs";
@@ -78,7 +80,7 @@ function ladderRows({ env, now, fleet, facts, processes }) {
     if (agent.problem) return { agent, pid: 0, state: rowState({ problem: agent.problem }).state };
     const pid = pidOf(agent);
     const { state } = rowState({
-      alive: pid > 0, activity: pid ? activityOf(agent, pid, { now }) : null,
+      alive: pid > 0, lockHeld: facts(agent).locked === true, activity: pid ? activityOf(agent, pid, { now }) : null,
       kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
       accessBlocked: facts(agent).accessBlocked === true, isolationBlocked: isolationBlocked(agent, { env }) || isolationSelfCheckFailed(agent),
       tokenReady: facts(agent).token === true, wanted: isWanted(agent, decisions.wanted), busy: false, paused: false,
@@ -146,17 +148,26 @@ for (const name of cases) {
       }
       const processes = {
         identity: (pid) => alive.get(pid) ?? null, exists: (pid) => alive.has(pid), signal: () => {},
+        ...(keysWith("locked").length ? { agentLocked: async (dir) => fleet().some((agent) => agent.stateDir === dir && facts(agent).locked) } : {}),
         start: async (agent) => { throw new Error(`набор равенства не поднимает агентов: ${agent.key}`); },
       };
       // Лестница — до службы: служба пишет решения и просьбы сна, а лестнице нужен набор как есть.
       const ladder = ladderRows({ env, now, fleet, facts, processes });
+      let clock = now;
       const service = createService({
-        env, fleet, now: () => now, log: () => {}, processes,
+        env, fleet, now: () => clock, log: () => {}, processes,
         tokenReady: (agent) => facts(agent).token === true, blocked: (agent) => facts(agent).accessBlocked === true,
         probe: async () => 0, token: () => "123456:parity", memory: () => 0, background: () => false,
         timers: { ...realTimers, ensureDaemon: () => {} }, codeChanged: () => null, registry: () => null,
       });
-      const rows = service.supervise();
+      let rows = service.supervise();
+      if (processes.agentLocked) {
+        // «Запущен вручную» — замок, который держат дольше выдержки, а не миг подъёма или уборки.
+        assert.ok(rows.every((row) => row.state !== "manual"), "первый проход ещё не знает");
+        await new Promise((done) => setTimeout(done, 20));
+        clock += CONFIRM_MS;
+        rows = service.supervise();
+      }
       // Сон решается в очереди агента (putToSleep): дать ей пройти.
       await new Promise((done) => setTimeout(done, 50));
 

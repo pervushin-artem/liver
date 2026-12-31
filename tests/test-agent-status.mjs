@@ -72,7 +72,7 @@ test("у каждого состояния решено, нужен ли чел�
 });
 
 test("супервизор выдаёт РОВНО те состояния, что в каталоге", () => {
-  const rows = psFunction(supervisor, "Get-AgentStatusRows");
+  const rows = psFunction(supervisor, "Get-AgentStatusRows") + psFunction(supervisor, "Set-RowLockState");
   const sleep = psFunction(supervisor, "Get-SleepStatusCode");
   const emitted = new Set([
     ...[...rows.matchAll(/\$state\s*=\s*'([a-z-]+)'/g)].map((m) => m[1]),

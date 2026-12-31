@@ -46,22 +46,23 @@ $root = New-TestTempDir 'ac-lifecycle'
 try {
     Write-Host 'Сон гасит роутер чатов мягко:' -ForegroundColor Cyan
     $script:killed = @()
-    function global:Stop-AgentTree([int]$RootProcessId) { $script:killed += $RootProcessId }
-    function global:Get-ProcessSnapshot { return @{ ById = @{ 4242 = [pscustomobject]@{ ProcessId = 4242; ParentProcessId = 1; Name = 'node.exe' } } } }
+    function global:Stop-AgentTrees([object[]]$Targets, [scriptblock]$OnWait) { $script:killed += @($Targets | ForEach-Object { $_.Root }); return @{} }
+    Import-PanelFunction 'panel\agent-quit.ps1' @('Get-RowStopTargets', 'Get-RowMarker')
+    $live = $PID   # живой процесс вместо роутера: снятие подменено, трогать его некому
     $dir = Join-Path $root 'chat-bot'
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'router') | Out-Null
-    $row = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'chat-bot'; Dir = $dir; ProcessId = 4242; ProcessIds = @(4242); ChatRouter = $true }
+    $row = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'chat-bot'; Dir = $dir; ProcessId = $live; ProcessIds = @($live); ChatRouter = $true }
     Stop-AgentFromRow $row -Drain
     $request = Join-Path $dir 'router\stop.request'
     Assert-True 'роутеру — просьба router\stop.request (drain)' ((Test-Path -LiteralPath $request) -and ([IO.File]::ReadAllText($request) -like 'drain *'))
     Assert-True 'дерево роутера не убито: начатые ходы доводятся' ($script:killed.Count -eq 0) ($script:killed -join ',')
     Remove-Item -LiteralPath $request -Force
     Stop-AgentFromRow $row
-    Assert-True 'кнопка «Остановить» (без -Drain) гасит сразу' (($script:killed -join ',') -eq '4242' -and -not (Test-Path -LiteralPath $request))
+    Assert-True 'кнопка «Остановить» (без -Drain) гасит сразу' (($script:killed -join ',') -eq "$live" -and -not (Test-Path -LiteralPath $request))
     $script:killed = @()
-    $shared = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'shared'; Dir = $dir; ProcessId = 4242; ProcessIds = @(4242); ChatRouter = $false }
+    $shared = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'shared'; Dir = $dir; ProcessId = $live; ProcessIds = @($live); ChatRouter = $false }
     Stop-AgentFromRow $shared -Drain
-    Assert-True 'общий режим Windows: сон гасит сессию, как раньше (решение «простаивает» принято панелью)' (($script:killed -join ',') -eq '4242' -and -not (Test-Path -LiteralPath $request))
+    Assert-True 'общий режим Windows: сон гасит сессию, как раньше (решение «простаивает» принято панелью)' (($script:killed -join ',') -eq "$live" -and -not (Test-Path -LiteralPath $request))
 
     Write-Host 'Задание по расписанию, к которому агент не поднимается:' -ForegroundColor Cyan
     $scheduleGiveUpMinutes = 15

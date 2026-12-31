@@ -8,12 +8,15 @@
 # Переезд ждал ответа 180 секунд, не дождался и откатился; за это время снимок устарел,
 # страница сказала «служба не работает», а окно Liver начало поднимать новые супервизоры.
 #
-# Теперь в три шага, с общим пределом:
-#   1. каждому живому — просьба остановиться сразу: Claude и секретарь снимаются деревом
-#      процессов, Codex получает stop.request (прервать ход, сохранить историю) — без ожидания;
+# Теперь в четыре шага, с общим пределом:
+#   1. каждому живому — просьба остановиться сразу: Codex получает stop.request (прервать ход,
+#      сохранить историю) — без ожидания; Claude и секретари снимаются все одним вызовом
+#      (Stop-AgentTrees);
 #   2. одно общее ожидание агентов Codex, не больше GraceSeconds на всех; не вышедшие —
-#      деревом процессов;
-#   3. проверка, что процесс каждого действительно завершился (VerifySeconds).
+#      тоже одним вызовом;
+#   3. проверка, что процессы каждого действительно завершились (VerifySeconds);
+#   4. замок экземпляра каждого свободен (LockSeconds): занятый — агент ещё работает или его
+#      лаунчер не вышел, и остановленным агент не считается.
 # Итог — кто остановлен и кто нет с причиной: из него супервизор пишет ответ на команду.
 # OnProgress вызывается на каждом шаге и в ожидании (сделано, всего, кого ждём): по нему
 # супервизор пишет пульс, чтобы служба не выглядела зависшей.
@@ -23,17 +26,18 @@
 # программе, и «вышел ли» (HasExited) и «снять» относятся к тому самому процессу, а не к
 # чужому, получившему освободившийся номер. Дескриптор не открылся (чужой процесс с
 # повышенными правами) — тот ли это процесс, решает время его запуска.
-# Снимок процессов (WMI, Get-ProcessSnapshot) — один на всех агентов, а не по снимку на
-# каждого: зависший WMI ждётся один раз, а не по 20 секунд на агента. WMI не ответил —
-# снимок без WMI (Toolhelp, console-core\platform\process-snapshot-win.cs). Не вышло и это —
-# снимается только корень, и агент не засчитывается остановленным, даже если корень вышел:
-# его дети могли остаться писать в папку, которую переезд собирается переносить.
 #
-# Процессы агента снимаются по заданию Windows его лаунчера (Stop-AgentJob): участник задания —
-# процесс агента по принадлежности, чужая программа в нём быть не может. То же у службы Node —
-# killAgent в console-core/platform/agent-stop.mjs.
-# Задания нет (старая Windows, запрет политики) — дерево по снимку со временем запуска, никогда
-# taskkill /T. На Windows номер
+# Кого снимать. Процессы агента известны по заданию Windows его лаунчера: участник задания —
+# процесс агента по принадлежности, чужая программа в нём быть не может. Процесс агента и его
+# живое дерево снимаются сразу; остальные участники — программы, чья запускалка вышла (среди них
+# редактор или браузер, открытые владельцу), — получают просьбу закрыться и отсрочку, одну на всех
+# агентов. Лаунчер не снимается: увидев выход агента, он отпускает замок и выходит, а вкладка
+# закрывается штатно. Решает и снимает node console-core\agent-reap.mjs groups — тем же правилом, что
+# у службы Node (killAgent в console-core/platform/agent-stop.mjs): один снимок и один процесс node
+# на всю остановку. Его нет, он завис или ответил ошибкой — то же по тому же снимку делает
+# Stop-AgentGroupsHere.
+# Задания нет (старая Windows, запрет политики) — группа агента это его дерево по снимку со временем
+# запуска, никогда taskkill /T. На Windows номер
 # родителя у сироты не меняется: программа, запущенная через выходящую сразу запускалку
 # (Discord, Slack, Teams — Update.exe --processStart), навсегда помнит номер умершей
 # запускалки. Когда этот номер достаётся процессу в дереве агента, taskkill /T и обход по
@@ -41,24 +45,26 @@
 # пауза агентов закрыла Discord). Ребёнок, запущенный раньше своего «родителя», — сирота
 # с чужим номером родителя: его не трогаем (Test-ProcessBornUnder в panel/agent-job.ps1; то же правило — bornUnder
 # в console-core/platform/processes.mjs).
+# Снимок — без WMI (Toolhelp): миллисекунды, и зависший WMI остановке не мешает; не вышел он — снимок WMI
+# супервизора. Не вышло и это — снимается только корень, и агент не засчитывается остановленным, даже
+# если корень вышел: его дети могли остаться писать в папку, которую переезд собирается переносить.
 
-# Снимок процессов без WMI — Toolhelp (тот же код, что у помощника службы и уборки задания):
-# ById номер → {ProcessId, ParentProcessId, CreationDate}. Сбой — исключение.
+# Снимок процессов без WMI — Toolhelp (тот же код, что у помощника службы и уборки задания): Text —
+# как есть, для agent-reap.mjs, ById — номер → {ProcessId, ParentProcessId, CreationDate, Name,
+# CommandLine}. Сбой — исключение.
 function Get-ProcessSnapshotWithoutWmi {
-    if (-not ('LiverProcessSnapshot' -as [type])) {
-        $source = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\platform\process-snapshot-win.cs'), [Text.Encoding]::UTF8)
-        Add-Type -TypeDefinition $source -ErrorAction Stop
-    }
+    Import-NativeType 'LiverProcessSnapshot' 'process-snapshot-win.cs'
+    $text = [LiverProcessSnapshot]::Take()
     $byId = @{}
-    foreach ($line in ([LiverProcessSnapshot]::Take() -split "`n")) {
+    foreach ($line in ($text -split "`n")) {
         $cells = $line.Split("`t")
         if ($cells.Count -lt 3 -or $cells[0] -notmatch '^\d+$') { continue }
         $created = $null
         if ($cells[2] -match '^\d+$') { $created = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$cells[2]).LocalDateTime }
-        $byId[[int]$cells[0]] = [pscustomobject]@{ ProcessId = [int]$cells[0]; ParentProcessId = [int]$cells[1]; CreationDate = $created }
+        $byId[[int]$cells[0]] = [pscustomobject]@{ ProcessId = [int]$cells[0]; ParentProcessId = [int]$cells[1]; CreationDate = $created; Name = [string]$cells[4]; CommandLine = [string]$cells[5] }
     }
     if ($byId.Count -eq 0) { throw 'Toolhelp: empty' }
-    return $byId
+    return [pscustomobject]@{ Text = $text; ById = $byId }
 }
 
 # Потомки корня по снимку (без корня), только настоящие — Test-ProcessBornUnder.
@@ -91,75 +97,146 @@ function Get-ProcessTreeDescendants($ById, [int]$RootProcessId) {
 }
 
 function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
-    $failure = New-Object System.InvalidOperationException (Get-PanelText 'ps.quit.tree_unconfirmed' @{ pid = $RootProcessId; reason = $Reason })
-    $failure.Data['LiverAgentTreeUnconfirmed'] = $true
-    return $failure
+    return (New-Object System.InvalidOperationException (Get-PanelText 'ps.quit.tree_unconfirmed' @{ pid = $RootProcessId; reason = $Reason }))
 }
 
 # Лаунчер, в чьём задании работает процесс агента, и участники этого задания: сам процесс (строка
 # называет лаунчер) или его прямой родитель. Выше не ищем: там уже могло бы быть задание другого
-# агента, поднявшего панель из своей сессии. Задания нет — $null.
-function Get-AgentJobOwner([int]$ProcessId) {
+# агента, поднявшего панель из своей сессии. Время запуска не сверяется: участие в задании само
+# доказывает, чей процесс, — и тогда, когда часы переводили назад. Задания нет — $null.
+function Get-AgentJobOwner([int]$ProcessId, $ById) {
     $members = [LiverAgentJob]::MembersOf($ProcessId)
     if ($null -ne $members) { return [pscustomobject]@{ Launcher = $ProcessId; Members = $members } }
-    $byId = Get-ProcessSnapshotWithoutWmi
-    $process = $byId[$ProcessId]
-    $parent = $(if ($process) { $byId[[int]$process.ParentProcessId] })
-    if (-not $parent -or -not (Test-ProcessBornUnder $process $parent)) { return $null }
-    $members = [LiverAgentJob]::MembersOf([int]$parent.ProcessId)
+    $process = $ById[$ProcessId]
+    if (-not $process -or -not $ById[[int]$process.ParentProcessId]) { return $null }
+    $launcher = [int]$process.ParentProcessId
+    $members = [LiverAgentJob]::MembersOf($launcher)
     if ($null -eq $members -or $members -notcontains $ProcessId) { return $null }
-    return [pscustomobject]@{ Launcher = [int]$parent.ProcessId; Members = $members }
+    return [pscustomobject]@{ Launcher = $launcher; Members = $members }
 }
 
-# Остановка агента по заданию его лаунчера: снимаются участники задания, кроме служб панели под
-# агентом, других агентов и самого вызывающего (Invoke-AgentReap). Лаунчер не снимается: увидев
-# выход агента, он убирает оставшееся, отпускает замок и выходит, а вкладка закрывается штатно; назван
-# он сам — снимается последним. $true — снято; $false — задания нет или уборка не удалась: решает снимок.
-function Stop-AgentJob([int]$RootProcessId) {
+# Группа агента для остановки (stopGroups в console-core\agent-reap.mjs): по заданию лаунчера, без
+# задания — дерево по снимку. Задания Windows недоступны — в журнал, один раз на вид сбоя.
+function New-AgentStopGroup([int]$RootProcessId, [string]$Marker, $ById) {
     try {
         Import-AgentJobTypes
-        $owner = Get-AgentJobOwner $RootProcessId
-        if (-not $owner) { return $false }
-        $others = @($owner.Members | Where-Object { $_ -ne $owner.Launcher -and $_ -ne $PID })
-        if ($others.Count -gt 0) { $null = Invoke-AgentReap $others '' $owner.Launcher -Now }
+        $owner = Get-AgentJobOwner $RootProcessId $ById
+        $jobs = $(if ($owner) { [LiverAgentJob]::NestedJobs($owner.Members) } else { '' })
+        Clear-SupervisorProblem 'agent-job'
+        if ($owner) { return [pscustomobject]@{ root = $RootProcessId; launcher = $owner.Launcher; members = @($owner.Members); jobs = $jobs; marker = $Marker } }
     }
-    catch { return $false }   # старая Windows, запрет политики, нет node: дерево снимется по снимку
-    if ($owner.Launcher -eq $RootProcessId) { Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue }
-    return $true
+    catch { [void](Write-SupervisorProblem 'agent-job' 'ps.log.agent_job_unavailable' @{ error = $_.Exception.Message }) }
+    return [pscustomobject]@{ root = $RootProcessId; launcher = $RootProcessId; members = @(@($RootProcessId) + @(Get-ProcessTreeDescendants $ById $RootProcessId)); jobs = ''; marker = $Marker }
 }
 
-function Stop-AgentTree([int]$RootProcessId) {
-    # Сначала — по заданию лаунчера: процессы агента известны по принадлежности, а не по номерам
-    # родителей. Дерево по снимку ниже — запасной путь для лаунчера без задания.
-    if (Stop-AgentJob $RootProcessId) { return }
+# Остановка агентов всех разом. $Targets — {Root — процесс агента, Marker — его метка для записи
+# убранных}; $OnWait зовётся, пока идёт остановка. Ответ — таблица «корень → ошибка» тех, чьё
+# снятие не подтверждено. Сам супервизор ($PID) не снимается никогда.
+function Stop-AgentTrees([object[]]$Targets, [scriptblock]$OnWait = $null) {
+    $failures = @{}
+    if (@($Targets).Count -eq 0) { return $failures }
+    $reason = ''
+    try { $snapshot = Get-ProcessSnapshotWithoutWmi }
+    catch {
+        $reason = $_.Exception.Message
+        $snapshot = [pscustomobject]@{ Text = ''; ById = (Get-ProcessSnapshot).ById }
+    }
+    $groups = @()
+    foreach ($target in $Targets) {
+        $root = [int]$target.Root
+        if ($root -eq $PID -or $groups.root -contains $root) { continue }
+        if ($snapshot.ById[$root]) { $groups += New-AgentStopGroup $root ([string]$target.Marker) $snapshot.ById; continue }
+        $process = Get-Process -Id $root -ErrorAction SilentlyContinue
+        if (-not $process -or $process.HasExited) { continue }
+        # Снимков нет: детей не узнать — снимаем только корень.
+        Stop-Process -Id $root -Force -ErrorAction SilentlyContinue
+        $failures[$root] = New-AgentTreeUnconfirmedError $root $(if ($reason) { $reason } else { 'not in the process snapshot' })
+    }
+    if ($groups.Count -eq 0) { return $failures }
+    if ($snapshot.Text) {
+        try {
+            $null = Invoke-AgentReapCli 'groups' ([ordered]@{ keep = @($PID); groups = @($groups); snapshot = $snapshot.Text }) $OnWait
+            Clear-SupervisorProblem 'agent-reap'
+            return $failures
+        }
+        catch { [void](Write-SupervisorProblem 'agent-reap' 'ps.log.agent_reap_failed' @{ error = $_.Exception.Message }) }
+    }
+    Stop-AgentGroupsHere $groups $snapshot.ById $OnWait
+    return $failures
+}
 
-    $snapshot = Get-ProcessSnapshot
-    if (-not $snapshot.ById[$RootProcessId]) {
-        if ($snapshot.ById.Count -gt 0 -or -not (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) { return }
-        # Снимок WMI пуст (WMI завис или отказал) — снимок без WMI. Не вышло и он: детей не
-        # узнать — снимаем только корень, и снятие не подтверждено (исключение).
-        $byId = $null
-        try { $byId = Get-ProcessSnapshotWithoutWmi }
-        catch {
-            Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
-            throw (New-AgentTreeUnconfirmedError $RootProcessId $_.Exception.Message)
+# Служба панели, лаунчер агента или окно Windows Terminal — по спискам console-core\agent-owner.json, как
+# isPanelProcess и isAgentLauncher в console-core/reap-targets.mjs.
+function Get-AgentOwnerTable {
+    if (-not $script:agentOwnerTable) { $script:agentOwnerTable = [IO.File]::ReadAllText((Join-Path $script:agentJobRepo 'console-core\agent-owner.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json }
+    return $script:agentOwnerTable
+}
+function Test-PanelOwnProcess($Process) {
+    $command = [string]$Process.CommandLine
+    if (-not $command) { return $false }
+    $kind = $(if ($Process.Name -match '^(?:powershell|pwsh)\.exe$') { 'powershell' } elseif ($Process.Name -match '^(?:node|electron|liver)\b') { 'node' } else { '' })
+    $launch = $(if ($kind) { Get-LaunchedScript $command $kind })
+    $parts = @{
+        program = $(if ($command -match $script:programWord) { $Matches[0].Trim().Trim('"') } else { '' })
+        script  = $(if ($launch) { $launch.Script } else { '' })
+        first   = $(if ($launch -and $launch.Rest -match '^\s+("[^"]*"|[^\s"]+)') { $Matches[1].Trim('"') } else { '' })
+    }
+    $table = Get-AgentOwnerTable
+    foreach ($sample in @($table.panelProcesses) + @($table.agentLaunchers)) {
+        $other = @($sample.PSObject.Properties | Where-Object { $parts[$_.Name].Replace('\', '/') -notmatch ('(?:^|/)(?:{0})$' -f $_.Value) })
+        if ($other.Count -eq 0) { return $true }
+    }
+    return $false
+}
+
+# То же, что stopGroups в console-core\agent-reap.mjs, когда node нет или он завис: процесс агента и его
+# живое дерево — сразу, остальным участникам — просьба закрыть окно и одна отсрочка на всех, затем
+# принудительно. Супервизор, службы панели, лаунчеры других агентов и всё под ними живут. Записи
+# убранных для сообщения после паузы здесь нет: её ведёт node.
+function Stop-AgentGroupsHere([object[]]$Groups, $ById, [scriptblock]$OnWait = $null) {
+    # Зависший node мог успеть снять часть, а их номера — достаться другим: сверяется время запуска.
+    $fresh = $ById
+    try { $fresh = (Get-ProcessSnapshotWithoutWmi).ById } catch { }   # Toolhelp отказал: снимок тот же
+    $now = @(); $ask = @{}
+    foreach ($group in $Groups) {
+        $spared = @{ $PID = $true; [int]$group.launcher = $true }
+        foreach ($line in ([string]$group.jobs -split "`r?`n")) {
+            if ($line -notmatch '^NESTED (\d+)') { continue }
+            $owner = $ById[[int]$Matches[1]]
+            if ($owner -and ($owner.Name -match '^(?:powershell|pwsh)\.exe$' -or (Test-PanelOwnProcess $owner))) { foreach ($id in $line.Substring(7).Trim().Split(' ')) { $spared[[int]$id] = $true } }
+        }
+        $tree = @{}
+        foreach ($id in @(Get-ProcessTreeDescendants $ById ([int]$group.root))) { $tree[[int]$id] = $true }
+        if ([int]$group.root -ne $PID) { $now = @([int]$group.root) + $now }   # корни — первыми: живой агент поднял бы снятое заново
+        foreach ($id in @($group.members)) {
+            $id = [int]$id
+            if ($spared[$id] -or $id -eq [int]$group.root) { continue }
+            $foreign = $false
+            $step = $ById[$id]
+            for ($depth = 0; $step -and $depth -lt 64; $depth++) {
+                if ($depth -gt 0 -and [int]$step.ProcessId -eq [int]$group.launcher) { break }
+                if ((Test-PanelOwnProcess $step)) { $foreign = $true; break }
+                $parent = $ById[[int]$step.ParentProcessId]
+                $step = $(if ($parent -and $parent -ne $step -and (Test-ProcessBornUnder $step $parent)) { $parent })
+            }
+            if ($foreign) { continue }
+            if ($tree[$id]) { $now += $id } else { $ask[$id] = $true }
         }
     }
-    else { $byId = $snapshot.ById }
+    $same = { param($id) $fresh[$id] -and $ById[$id] -and $fresh[$id].CreationDate -eq $ById[$id].CreationDate }
+    foreach ($id in $now) { if (& $same $id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }
 
-    # Потомки — тем же правилом, что участники задания: службы панели под агентом и другие агенты
-    # живут. Уборка не удалась (нет node, политика) — снимаются все.
-    $descendants = @(Get-ProcessTreeDescendants $byId $RootProcessId)
-    if ($descendants.Count -gt 0) {
-        try { $null = Invoke-AgentReap $descendants '' $RootProcessId -Now }
-        catch { foreach ($processId in $descendants) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue } }
+    $handles = @($ask.Keys | Where-Object { & $same $_ } | ForEach-Object { Get-AgentProcessHandle $_ } | Where-Object { $_ })
+    $asked = @($handles | Where-Object { try { $_.Process.CloseMainWindow() } catch { $false } })
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([int](Get-AgentOwnerTable).graceMs)
+    while ([DateTime]::UtcNow -lt $deadline -and @($asked | Where-Object { -not (Test-AgentProcessGone $_) }).Count -gt 0) {
+        if ($OnWait) { try { & $OnWait } catch { } }   # пульс вспомогателен: остановке не мешает
+        Start-Sleep -Milliseconds 100
     }
-    Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
-}
-
-# Ошибка остановки, после которой агента нельзя считать остановленным по одному корню.
-function Test-AgentTreeUnconfirmed($ErrorRecord) {
-    try { return [bool]$ErrorRecord.Exception.Data['LiverAgentTreeUnconfirmed'] } catch { return $false }
+    foreach ($handle in $handles) {
+        if (-not (Test-AgentProcessGone $handle)) { Stop-Process -Id $handle.Id -Force -ErrorAction SilentlyContinue }
+        $handle.Process.Dispose()
+    }
 }
 
 function Get-AgentProcessHandle([int]$ProcessId) {
@@ -189,7 +266,23 @@ function Test-AgentProcessGone($Handle) {
     try { return ($now.StartTime -ne $Handle.StartTime) } catch { return $false }
 }
 
-function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [scriptblock]$OnProgress = $null) {
+# Метка агента строки — та же, что ставит его лаунчер (Join-AgentJob); каталога нет — ''.
+function Get-RowMarker($Row) {
+    if (-not $Row.Dir) { return '' }
+    $id = Split-Path ([string]$Row.Dir) -Leaf
+    return $(if ($Row.Kind -eq 'secretary') { "secretary:$id" } else { $id })
+}
+
+# Корни остановки агента: все его сессии (дубль держал бы токен), а не видно ни одной — лаунчер,
+# который держит замок.
+function Get-RowStopTargets($Row) {
+    $ids = @(@($Row.ProcessIds) + @($Row.ProcessId) | Where-Object { $_ -gt 0 } | Select-Object -Unique)
+    if ($ids.Count -eq 0) { $ids = @($Row.LockHolderId | Where-Object { $_ -gt 0 }) }
+    $marker = Get-RowMarker $Row
+    return @($ids | ForEach-Object { [pscustomobject]@{ Root = [int]$_; Marker = $marker } })
+}
+
+function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [int]$LockSeconds = 15, [scriptblock]$OnProgress = $null) {
     $entries = @()
     $report = {
         if (-not $OnProgress) { return }
@@ -197,57 +290,77 @@ function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$V
         $waiting = @($entries | Where-Object { -not $_.Gone -and -not $_.Error } | ForEach-Object { $_.Name })
         try { & $OnProgress $done $Rows.Count $waiting } catch { }   # пульс — вспомогательный, его сбой не мешает остановке
     }
-    # Один снимок процессов на весь шаг: каждая строка берёт его же.
-    $script:processSnapshot = $null
-    $script:processSnapshotHoldUntil = (Get-Date).AddSeconds($GraceSeconds + $VerifySeconds + 60)
-    try {
-        foreach ($row in @($Rows)) {
-            $entry = [pscustomobject]@{ Row = $row; Name = [string]$row.Бот; Pid = [int]$row.ProcessId; Handle = (Get-AgentProcessHandle ([int]$row.ProcessId)); Pending = $false; Gone = $false; Error = ''; Unconfirmed = $false }
-            try {
-                Set-SecretaryOperatorIntent $row $true
-                $answer = Stop-AgentFromRow $row -NoWait
-                $entry.Pending = ($answer -eq 'pending')
+    $isGone = { param($entry) @($entry.Handles | Where-Object { -not (Test-AgentProcessGone $_) }).Count -eq 0 }
+    # Снять процессы этих агентов — одним вызовом; не подтверждённое снятие — отказ агента.
+    $stopTrees = {
+        param($some)
+        $failures = Stop-AgentTrees @($some | ForEach-Object { Get-RowStopTargets $_.Row }) $report
+        foreach ($entry in $some) {
+            foreach ($target in @(Get-RowStopTargets $entry.Row)) {
+                if ($failures[$target.Root]) { $entry.Error = $failures[$target.Root].Message; $entry.Unconfirmed = $true }
             }
-            catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = Test-AgentTreeUnconfirmed $_ }
-            if (-not $entry.Pending -and -not $entry.Error) { $entry.Gone = Test-AgentProcessGone $entry.Handle }
-            $entries += $entry
-            & $report
         }
-
-        # Общее ожидание тех, кого попросили прервать ход (Codex).
-        $deadline = (Get-Date).AddSeconds($GraceSeconds)
+    }
+    # Подождать, пока у всех $some не станет верно $check; ход виден раз в секунду.
+    $waitFor = {
+        param($some, [int]$seconds, [scriptblock]$check)
+        $deadline = (Get-Date).AddSeconds($seconds)
         $lastReport = Get-Date
-        while ((Get-Date) -lt $deadline) {
-            $waiting = @($entries | Where-Object { $_.Pending -and -not $_.Gone })
-            if ($waiting.Count -eq 0) { break }
+        while ($true) {
+            $left = @($some | Where-Object { -not (& $check $_) })
+            if ($left.Count -eq 0 -or (Get-Date) -ge $deadline) { return }
             Start-Sleep -Milliseconds 200
-            foreach ($entry in $waiting) { $entry.Gone = Test-AgentProcessGone $entry.Handle }
             if (((Get-Date) - $lastReport).TotalSeconds -ge 1) { & $report; $lastReport = Get-Date }
         }
-        # Снятие деревом — по свежему снимку, одному на всех не вышедших; вышедший за это время
-        # не снимается: его номер мог достаться другой программе.
-        $script:processSnapshot = $null
-        foreach ($entry in @($entries | Where-Object { $_.Pending -and -not $_.Gone })) {
-            $entry.Gone = Test-AgentProcessGone $entry.Handle
-            if ($entry.Gone) { continue }
-            try { $null = Stop-AgentFromRow $entry.Row -Kill } catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = Test-AgentTreeUnconfirmed $_ }
+    }
+    $updateGone = { param($entry) if (-not $entry.Gone) { $entry.Gone = (& $isGone $entry) }; $entry.Gone }
+    try {
+        foreach ($row in @($Rows)) {
+            $targets = @(Get-RowStopTargets $row)
+            $entry = [pscustomobject]@{
+                Row = $row; Name = [string]$row.Бот; Pid = $(if ($targets.Count) { $targets[0].Root } else { 0 })
+                Handles = @($targets | ForEach-Object { Get-AgentProcessHandle $_.Root } | Where-Object { $_ }); Asked = ''; Gone = $false; Error = ''; Unconfirmed = $false
+            }
+            try {
+                Set-SecretaryOperatorIntent $row $true
+                $entry.Asked = [string](Stop-AgentFromRow $row -NoWait)
+            }
+            catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = $true }
+            $entries += $entry
         }
+        & $report
+        & $stopTrees @($entries | Where-Object { $_.Asked -eq 'tree' })
 
-        # Проверка: процесс каждого должен завершиться. Не подтверждённое снятие дерева
+        # Общее ожидание тех, кого попросили прервать ход (Codex); не вышедшие — снятием, одним на всех.
+        # Вышедший за это время не снимается: его номер мог достаться другой программе.
+        $pending = @($entries | Where-Object { $_.Asked -eq 'pending' })
+        & $waitFor $pending $GraceSeconds $updateGone
+        $late = @($pending | Where-Object { -not $_.Gone })
+        foreach ($entry in $late) {
+            try { $null = Stop-AgentFromRow $entry.Row -Kill -NoWait } catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = $true }
+        }
+        & $stopTrees $late
+
+        # Проверка: процессы каждого должны завершиться. Не подтверждённое снятие дерева
         # остаётся отказом: вышедший корень не значит, что вышли его дети.
-        $deadline = (Get-Date).AddSeconds($VerifySeconds)
-        do {
-            foreach ($entry in @($entries | Where-Object { -not $_.Gone -and -not $_.Unconfirmed })) { $entry.Gone = Test-AgentProcessGone $entry.Handle }
-            if (@($entries | Where-Object { -not $_.Gone -and -not $_.Unconfirmed }).Count -eq 0) { break }
-            Start-Sleep -Milliseconds 200
-        } while ((Get-Date) -lt $deadline)
+        $sure = @($entries | Where-Object { -not $_.Unconfirmed })
+        foreach ($entry in @($entries | Where-Object { $_.Unconfirmed })) { $entry.Gone = $false }
+        & $waitFor $sure $VerifySeconds $updateGone
+        # Замок отпускает лаунчер, увидев выход агента; занятый — агент (или кто-то на его месте) ещё работает.
+        $locked = { param($entry) [bool]($entry.Row.Dir -and (Test-AgentInstanceLockHeld ([string]$entry.Row.Dir))) }
+        $closing = @($sure | Where-Object { $_.Gone -and $_.Row.Dir })
+        & $waitFor $closing $LockSeconds { param($entry) -not (& $locked $entry) }
+        foreach ($entry in @($closing | Where-Object { & $locked $_ })) {
+            $holder = Read-AgentInstanceHolder ([string]$entry.Row.Dir)
+            $entry.Gone = $false
+            $entry.Error = Get-PanelText 'ps.quit.lock_held' @{ pid = $(if ($holder) { $holder.pid } else { '?' }) }
+        }
         & $report
     }
     finally {
-        # Снимок больше не держится: следующий проход статуса видит процессы заново.
-        $script:processSnapshotHoldUntil = [DateTime]::MinValue
+        # Следующий проход статуса видит процессы заново.
         $script:processSnapshot = $null
-        foreach ($entry in $entries) { if ($entry.Handle) { try { $entry.Handle.Process.Dispose() } catch { } } }
+        foreach ($handle in @($entries | ForEach-Object { $_.Handles })) { try { $handle.Process.Dispose() } catch { } }
     }
 
     $failed = @($entries | Where-Object { -not $_.Gone } | ForEach-Object {

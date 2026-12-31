@@ -1,0 +1,27 @@
+{
+  "_comment": "Замок экземпляра держит процесс, которого не найти: агент запущен вручную мимо панели — не закрыт, не спит и не выключен. locked — замок занят (подтверждено).",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true,
+      "wanted": true,
+      "locked": true,
+      "sleeping": true
+    },
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true,
+      "locked": true
+    },
+    "claude:off": {
+      "token": true,
+      "locked": true
+    },
+    "claude:free": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}

@@ -320,70 +320,64 @@ function Start-AgentFromRow($Row) {
 # («сессия на чат») в этом режиме доделывают принятые ходы и уходят сами; добивать
 # их по таймауту нельзя. Так же служба Linux и macOS (console-core/service). Остановка
 # оператором (клавиша) — без -Drain: ход прерывается, история сохраняется, вкладка закрывается.
-# -NoWait — только попросить: агенту Codex отдаётся stop.request, а ждёт его и снимает
-# вызывающий (Stop-AgentRowsBounded, ответ 'pending'). -Kill — без вежливой просьбы:
-# дерево процессов сразу (Codex, не вышедший за отведённое время).
+# -NoWait — только попросить, для остановки многих сразу (Stop-AgentRowsBounded): 'pending' — агенту
+# Codex отдан stop.request, ждёт и снимает вызывающий; 'tree' — снять процессы (Get-RowStopTargets)
+# должен вызывающий, всех одним вызовом; пусто — снимать некого. -Kill — без вежливой просьбы:
+# снятие сразу (Codex, не вышедший за отведённое время).
 function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) {
-    if (-not $Row.ProcessId) { return }
-
+    # Агент запущен мимо панели: его процесса не видно, а замок занят. Известен лаунчер — снимается он со
+    # всем, что под ним; нет — остановить некого, и сказать «остановлен» было бы неправдой.
+    if (-not $Row.ProcessId -and $Row.LockHeld -and -not $Row.LockHolderId) { throw (Get-PanelText 'ps.quit.locked') }
     # У каталога может оказаться несколько сессий (см. Get-ClaudeAgentInfo).
     # «Остановить» обязано убрать их все, иначе невидимый дубль продолжит
     # держать токен и писать в тот же транскрипт.
-    $targets = @($Row.ProcessIds | Where-Object { $_ -gt 0 })
-    if ($targets.Count -eq 0) { $targets = @([int]$Row.ProcessId) }
-    # Дубль, чьё дерево не удалось снять наверняка (Stop-AgentTree без WMI), не мешает
-    # остановить основной процесс, но отказ всплывает в конце: остановка не «удалась».
-    $extraFailure = $null
-    if ($targets.Count -gt 1) {
-        foreach ($extraPid in @($targets | Where-Object { $_ -ne [int]$Row.ProcessId })) {
-            try { Stop-AgentTree $extraPid } catch { if (-not $extraFailure) { $extraFailure = $_ } }
-        }
+    $targets = @(Get-RowStopTargets $Row)
+    if ($targets.Count -eq 0) { return }
+    $main = [int]$(if ($Row.ProcessId) { $Row.ProcessId } else { $targets[0].Root })
+    $extra = @($targets | Where-Object { $_.Root -ne $main })
+    $pulse = { Send-SupervisorPulse }
+
+    if (-not (Get-Process -Id $main -ErrorAction SilentlyContinue)) { $targets = $extra }
+    # Роутер чатов по router\stop.request перестаёт брать новые сообщения, доводит начатые
+    # ходы сессий чатов и выходит сам (claude-router/router.mjs); вкладка закрывается за ним.
+    elseif ($Drain -and $Row.ChatRouter) {
+        Write-Utf8NoBomAtomic (Join-Path ([string]$Row.Dir) 'router\stop.request') ('drain {0}' -f [DateTimeOffset]::Now.ToString('O'))
+        $targets = $extra
     }
-    try {
-        $snapshot = Get-ProcessSnapshot
-        $target = $snapshot.ById[[int]$Row.ProcessId]
-        # WMI не ответил (снимок пуст) — жив ли агент, скажет Get-Process: остановка не должна
-        # молча пропустить живого (Stop-AgentTree возьмёт тогда снимок без WMI).
-        if (-not $target -and $snapshot.ById.Count -eq 0) { $target = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue }
-        if (-not $target) { return }
-
-        # Роутер чатов по router\stop.request перестаёт брать новые сообщения, доводит начатые
-        # ходы сессий чатов и выходит сам (claude-router/router.mjs); вкладка закрывается за ним.
-        if ($Drain -and $Row.ChatRouter) {
-            Write-Utf8NoBomAtomic (Join-Path ([string]$Row.Dir) 'router\stop.request') ('drain {0}' -f [DateTimeOffset]::Now.ToString('O'))
-            return
-        }
-
-        # Codex app-server пишет историю инструментов потоково. Принудительное
-        # завершение node.exe посередине tool-call оставляет вызов без результата и
-        # после resume даёт "Custom tool call output is missing". Просим мост
-        # прервать активный turn, сохранить историю и закрыть вкладку штатно.
-        if ((Get-RowEngine $Row).harness -eq 'codex' -and $Kill) {
-            Remove-Item -LiteralPath (Join-Path ([string]$Row.Dir) 'state\stop.request') -Force -ErrorAction SilentlyContinue
-        }
-        elseif ((Get-RowEngine $Row).harness -eq 'codex') {
-            $stopRequest = Join-Path ([string]$Row.Dir) 'state\stop.request'
+    # Codex app-server пишет историю инструментов потоково. Принудительное
+    # завершение node.exe посередине tool-call оставляет вызов без результата и
+    # после resume даёт "Custom tool call output is missing". Просим мост
+    # прервать активный turn, сохранить историю и закрыть вкладку штатно.
+    elseif ((Get-RowEngine $Row).harness -eq 'codex') {
+        $stopRequest = Join-Path ([string]$Row.Dir) 'state\stop.request'
+        if (-not $Kill) {
             # Атомарно (временный файл + переименование): мост читает режим по событию
             # появления файла и не должен увидеть его пустым.
             $mode = $(if ($Drain) { 'drain' } else { 'interrupt' })
             Write-Utf8NoBomAtomic $stopRequest ('{0} {1}' -f $mode, [DateTimeOffset]::Now.ToString('O'))
-            if ($Drain) { return }
             if ($NoWait) { return 'pending' }
-            $deadline = (Get-Date).AddSeconds(25)
-            do {
-                Start-Sleep -Milliseconds 100
-                $stillRunning = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue
-            } while ($stillRunning -and (Get-Date) -lt $deadline)
-            if (-not $stillRunning) { return }
-            Remove-Item -LiteralPath $stopRequest -Force -ErrorAction SilentlyContinue
+            if ($Drain) { $targets = $extra }
+            else {
+                $deadline = (Get-Date).AddSeconds(25)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    & $pulse
+                    $stillRunning = Get-Process -Id $main -ErrorAction SilentlyContinue
+                } while ($stillRunning -and (Get-Date) -lt $deadline)
+                if (-not $stillRunning) { $targets = $extra }
+            }
         }
-
-        # Завершаем только дерево выбранного агента. Launcher теперь работает без
-        # -NoExit: после завершения агента он штатно заканчивает работу, и Windows
-        # Terminal автоматически закрывает соответствующую вкладку.
-        Stop-AgentTree ([int]$Row.ProcessId)
+        if (-not $Drain -and $targets.Count -gt $extra.Count) { Remove-Item -LiteralPath $stopRequest -Force -ErrorAction SilentlyContinue }
     }
-    finally { if ($extraFailure) { throw $extraFailure } }
+    if ($targets.Count -eq 0) { return }
+    if ($NoWait) { return 'tree' }
+
+    # Завершаем только процессы выбранного агента. Launcher теперь работает без
+    # -NoExit: после завершения агента он штатно заканчивает работу, и Windows
+    # Terminal автоматически закрывает соответствующую вкладку. Снятие, которое не
+    # подтверждено, — отказ, но уже после того, как сняты остальные сессии.
+    $failures = Stop-AgentTrees $targets $pulse
+    foreach ($failure in $failures.Values) { throw $failure }
 }
 
 function Restart-AgentFromRow($Row) {

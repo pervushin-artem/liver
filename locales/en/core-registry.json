@@ -83,6 +83,7 @@
   "registry.service.no_token": "{name}: no bot token",
   "registry.service.access_blocked": "{name}: the access list is not approved or was changed outside the panel",
   "registry.service.already_running": "{name} is already running",
+  "registry.service.locked_elsewhere": "{name} is running, started by hand: the agent lock is taken but the panel cannot see the process; stop it where you started it",
   "registry.service.starting": "{name} is starting",
   "registry.service.stopped": "{name} stopped",
   "registry.service.stopped_all": "all agents stopped",

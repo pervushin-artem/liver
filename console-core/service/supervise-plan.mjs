@@ -22,6 +22,7 @@ const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
 /**
  * Лестница состояния одного агента. facts — что о нём известно:
  *   problem (каталог не определить), alive (процесс жив), activity (чем занят живой, activityOf),
+ *   lockHeld (процесса не нашли, а замок экземпляра держат — lock-watch.mjs),
  *   kind, enabled, unsupported, accessBlocked, isolationBlocked (нет изоляции или самопроверка
  *   моста не прошла), tokenReady, wanted (решено держать запущенным), busy (идёт команда или
  *   подъём), paused (его держит пауза агентов), sleeping, sleepEnabled, pendingWork (принятая работа на
@@ -34,6 +35,9 @@ const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
 export function rowState(facts) {
   if (facts.problem) return { state: "closed" }; // не запущен и не запустится; причина — в ответе на команду
   if (facts.alive) return { state: facts.activity.state };
+  // Замок экземпляра занят, а процесс не найден: агент работает, запущенный мимо панели. Лежачим он не
+  // считается, иначе «остановлены все» было бы неправдой, а правила перезапуска поднимали бы второго.
+  if (facts.lockHeld) return { state: facts.busy ? "starting" : "manual" };
   if (!facts.enabled) return { state: "disabled" };
   // Доступ не одобрен или изоляции нет — видно сразу, и у спящего (как у Windows): лаунчер
   // такого не поднимет, а «спит» прятало бы причину до первого сообщения. Самопроверка моста

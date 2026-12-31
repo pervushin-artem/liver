@@ -45,23 +45,48 @@ function Get-ProcessSnapshot {
 # пишет в тот же транскрипт. Так и случалось на деле.
 function Get-ClaudeLauncher([string]$Name) { return $claudeLauncher }
 
+# Сессия Claude: claude.exe или, в режиме «сессия на чат», роутер чатов — он сам держит сессии чатов
+# дочерними процессами (docs/ЧАТЫ.md).
+function Test-ClaudeSessionProcess($Process) {
+    if ($Process.Name -eq 'claude.exe') { return $true }
+    if ($Process.Name -ne 'node.exe') { return $false }
+    $launch = Get-LaunchedScript $Process.CommandLine 'node'
+    return [bool]($launch -and ('\' + $launch.Script) -like '*\claude-router\router.mjs')
+}
+
+# Процесс агента не найден — а замок экземпляра? Held — занят прямо сейчас: лаунчер поднимается,
+# прибирает за вышедшим агентом или запущен мимо панели. Manual — занят $lockConfirmSeconds подряд, и панель
+# его не запускала: агент работает, запущенный вручную. HolderId — номер лаунчера, 0 — не узнать.
+# То же у службы Node — console-core\service\lock-watch.mjs.
+function Get-AgentLockState([string]$Dir) {
+    $free = [pscustomobject]@{ Held = $false; Manual = $false; HolderId = 0 }
+    $held = $false
+    try { $held = [bool]($Dir -and (Test-AgentInstanceLockHeld $Dir)); Clear-SupervisorProblem 'agent-locks' }
+    catch { [void](Write-SupervisorProblem 'agent-locks' 'ps.log.agent_locks_failed' @{ error = $_.Exception.Message }) }
+    if (-not $held) { $script:lockHeldSince.Remove($Dir); return $free }
+    $now = Get-Date
+    if (-not $script:lockHeldSince[$Dir]) { $script:lockHeldSince[$Dir] = $now }
+    $launched = $script:launchRequestedAt[$Dir]
+    $manual = ($now - $script:lockHeldSince[$Dir]).TotalSeconds -ge $script:lockConfirmSeconds -and -not ($launched -and ($now - $launched).TotalSeconds -lt $launchGraceSeconds)
+    $holder = Get-AgentHolderProcess (Get-ProcessSnapshot).ById $Dir
+    return [pscustomobject]@{ Held = $true; Manual = $manual; HolderId = $(if ($holder) { [int]$holder.ProcessId } else { 0 }) }
+}
+
 function Get-ClaudeAgentInfo([string]$Dir) {
     $snapshot = Get-ProcessSnapshot
     $name = Split-Path $Dir -Leaf
     $legacyLaunchers = Get-ClaudeLegacyLaunchers $repoRoot $Dir
 
-    $sessions = @()
-    foreach ($process in @($snapshot.ById.Values | Where-Object { $_.Name -in @('claude.exe', 'node.exe') } | Sort-Object ProcessId)) {
-        # Режим «сессия на чат»: под лаунчером живёт не claude, а роутер чатов, и уже он
-        # держит сессии чатов дочерними процессами (docs/ЧАТЫ.md).
-        $isRouter = $process.Name -eq 'node.exe'
-        if ($isRouter) {
-            $launch = Get-LaunchedScript $process.CommandLine 'node'
-            if (-not $launch -or ('\' + $launch.Script) -notlike '*\claude-router\router.mjs') { continue }
-        }
+    $found = @(foreach ($process in @($snapshot.ById.Values | Where-Object { $_.Name -in @('claude.exe', 'node.exe') -and (Test-ClaudeSessionProcess $_) } | Sort-Object ProcessId)) {
         $window = Get-ParentProcess $snapshot.ById $process
         if (-not $window -or $window.Name -ne 'powershell.exe' -or -not $window.CommandLine) { continue }
-        if (-not (Test-ClaudeLauncherCommandLine $window.CommandLine $name $legacyLaunchers $claudeLauncher)) { continue }
+        if (Test-ClaudeLauncherCommandLine $window.CommandLine $name $legacyLaunchers $claudeLauncher) { $process }
+    })
+    if ($found.Count -eq 0) { $found = @(Get-HeldAgentProcesses $snapshot.ById $Dir | Where-Object { Test-ClaudeSessionProcess $_ }) }
+    $sessions = @()
+    foreach ($process in $found) {
+        $isRouter = $process.Name -eq 'node.exe'
+        $window = $snapshot.ById[[int]$process.ParentProcessId]
 
         # Заголовок вкладки задаёт Windows Terminal (--title --suppressApplicationTitle).
         # Сессия вне терминала показывает своё имя сама — так и появляется «Claude Code».

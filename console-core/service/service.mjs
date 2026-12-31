@@ -52,6 +52,7 @@ import { reserveSecretary } from "./reserve.mjs";
 import { MODELS_ENSURE_MS, realModels, realProcesses, realTimers } from "./real.mjs";
 import { createServicePause } from "./pause.mjs";
 import { createDecisions } from "./decisions.mjs";
+import { createLockWatch } from "./lock-watch.mjs";
 import { createTimerInput } from "./timer-input.mjs";
 import { agentMarker, reapMarked } from "../agent-reap.mjs";
 import { hasProcessMarkers } from "../platform/agent-processes.mjs";
@@ -126,6 +127,8 @@ export function createService({
   const logText = translator("ru");
   const problems = createProblemLog(log);
   const wakesSeen = new Map();
+  // Агент, чей процесс не найден, а замок экземпляра занят: запущен мимо панели.
+  const locks = createLockWatch({ held: processes.agentLocked ?? null, now, onError: (error) => problems.report("agent-locks", "ps.log.agent_locks_failed", logText("ps.log.agent_locks_failed", { error: error.message })) });
 
   // --- сон --------------------------------------------------------------------------------
   /** Мягко остановить простаивающего. Пока просьба ждала очереди, всё могло измениться. */
@@ -168,6 +171,7 @@ export function createService({
     restarts.set(agent.key, newRestartState());
     setWanted(agent, true);
     if (pidOf(agent)) return answer(false, "registry.service.already_running", { name });
+    if (locks.check(agent)) return answer(false, "registry.service.locked_elsewhere", { name });
     await startProcess(agent);
     // Модель этой машины или DeepSeek не включена в веб-панели — агент ответит «работать не могу»: сказать сразу.
     if (!agentModelOn(agent.kind, agent.name, env)) return answer(true, knownEngine(agent.kind)?.modelSource === "api" ? "ps.action.starting_deepseek_off" : "ps.action.starting_local_off", { name });
@@ -181,6 +185,10 @@ export function createService({
   async function stop(agent) {
     const name = agent.key;
     const decisions = readDecisions();
+    if (!pidOf(agent) && locks.check(agent)) {
+      setWanted(agent, false); // закроют его там, где запустили, — служба не поднимет снова
+      return answer(false, "registry.service.locked_elsewhere", { name });
+    }
     if (!pidOf(agent) && (!isWanted(agent, decisions.wanted) || decisions.sleeping.has(name))) return answer(false, "ps.action.not_running", { name });
     // Сначала решение: служба, упавшая посреди остановки, не поднимет агента снова.
     if (agent.kind === "secretary") setWanted(agent, false);
@@ -228,6 +236,9 @@ export function createService({
       try { return pidOf(agent) > 0; } catch { return true; } // не опознан — пусть stop скажет почему
     });
     const tr = panelTranslator(env);
+    // Чей замок держит неизвестный процесс — тот работает, и флот не остановлен. Спрашивается сразу, без выдержки.
+    const down = processes.agentLocked ? agents.filter((agent) => !alive.includes(agent)) : [];
+    const locked = Promise.all(down.map((agent) => locks.ask(agent).catch(() => false)));
     const results = await Promise.allSettled(alive.map((agent) => {
       let timer;
       const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new TextError("registry.service.stop_timeout", { seconds: Math.max(1, Math.round(stopLimitMs / 1000)) })), stopLimitMs); });
@@ -235,7 +246,8 @@ export function createService({
     }));
     const stopped = alive.filter((_, i) => results[i].status === "fulfilled").map((agent) => agent.key);
     const failed = alive.map((agent, i) => (results[i].status === "rejected" ? `${agent.key} (${messageOf(results[i].reason, tr)})` : null)).filter(Boolean);
-    return { stopped, failed };
+    const held = down.length ? await locked : [];
+    return { stopped, failed: [...failed, ...down.filter((_, i) => held[i]).map((agent) => tr("registry.service.locked_elsewhere", { name: agent.key }))] };
   }
 
   /**
@@ -387,6 +399,7 @@ export function createService({
    * снимок этого прохода, правится вместе с диском).
    */
   function observeAlive(agent, row, decisions, said) {
+    locks.forget(agent);
     if (decisions.sleeping.has(agent.key) && takeStopDeferred(agent)) {
       setSleeping(agent, false);
       decisions.sleeping.delete(agent.key);
@@ -412,7 +425,7 @@ export function createService({
    */
   function observeDown(agent, row, decisions, held, said) {
     const facts = {
-      alive: false, kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
+      alive: false, get lockHeld() { return locks.check(agent); }, kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
       get accessBlocked() { return blocked(agent); },
       get isolationBlocked() { return unisolated(agent) || selfCheckFailed(agent); },
       get tokenReady() { return tokenReady(agent); },

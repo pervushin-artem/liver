@@ -6,6 +6,7 @@ import { ensureModelServer } from "../model-server/index.mjs";
 import { agentEnv } from "../platform/agent-env.mjs";
 import { launchAgents } from "../platform/agent-launch.mjs";
 import { killAgent } from "../platform/agent-stop.mjs";
+import { createInstanceLocks } from "../platform/win-mutex.mjs";
 import { processIdentity } from "../platform/processes.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
 import {
@@ -23,12 +24,16 @@ function markerEnv(agent) {
   try { return { [AGENT_MARKER]: agentMarker({ kind: agent.kind, id: agent.name }) }; } catch { return {}; }
 }
 
+const instanceLocks = createInstanceLocks();
+
 /** Настоящие процессы; в проверках подменяются. */
 export const realProcesses = {
   identity: processIdentity,
   signal: (pid, signal) => process.kill(pid, signal),
   // EPERM — процесс другого пользователя: номер выдан заново, это не наш.
   exists(pid) { try { process.kill(pid, 0); return true; } catch { return false; } },
+  /** Держит ли кто-то замок экземпляра агента: обещание. */
+  agentLocked: (stateDir) => instanceLocks.agentHeld(stateDir),
   /** Снять принудительно со всем, что поднял. */
   kill: (target) => killAgent(target),
   /** Номер процесса лаунчера; не запустился — исключение. */

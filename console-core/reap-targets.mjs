@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { readJsonRequired } from "./fsutil.mjs";
 import { launchedBy } from "./platform/command-line.mjs";
-import { parentIn } from "./platform/processes.mjs";
+import { bornUnder } from "./platform/processes.mjs";
 
 const OWNER = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url)));
 /**
@@ -27,6 +27,19 @@ const matcher = (samples) => {
 export const isPanelProcess = matcher(OWNER.panelProcesses);
 /** Лаунчер агента, держатель его консоли или окно Windows Terminal: под ним — другой агент. */
 export const isAgentLauncher = matcher(OWNER.agentLaunchers);
+
+/** Лаунчер, запущенный как угодно (powershell -Command, из своей консоли), выдаёт задание, которое он держит. */
+const isPowerShell = (command) => /(?:^|\/)(powershell|pwsh)(\.exe)?$/i.test(launchedBy(command).program);
+
+/**
+ * Родитель строки по снимку; номер родителя достался процессу моложе ребёнка (bornUnder) — родителя нет.
+ * Живёт здесь, а не в processes.mjs: тот держат загруженным процессы прежней версии (слушатель
+ * таймеров, мосты), и новый модуль не нашёл бы в нём нового имени.
+ */
+export function parentIn(byPid, row) {
+  const parent = byPid.get(row.ppid);
+  return parent && parent !== row && bornUnder(row, parent) ? parent : null;
+}
 
 /** Предки процесса pid по снимку, ближайший первым. */
 export function ancestorsOf(processes, pid) {
@@ -54,14 +67,15 @@ export function parseNestedJobs(text) {
  * агента (его лаунчер): цепочка родителей, дошедшая до корня, — агента, даже если выше стоит
  * служба панели. Процесс под службой панели (или сама служба) — в spared: агент поднял панель.
  * launchers — так же щадить лаунчер другого агента: его служба могла уже выйти. Нужен там, где
- * принадлежность — задание Windows: в него входит всё, что запустила служба. jobs — задания внутри
+ * принадлежность — задание Windows: в него входит всё, что запустила служба; узнаётся он по командной
+ * строке или, поданный иначе, по своему заданию. jobs — задания внутри
  * задания (parseNestedJobs): участники задания пощажённого лаунчера — его, и потерявшие родителя.
  */
 export function selectReapTargets(processes, { owned, keep = [], roots = [], launchers = false, jobs = new Map() }) {
   const byPid = new Map(processes.map((p) => [p.pid, p]));
   const keepSet = new Set(keep.map(Number));
   const rootSet = new Set(roots.map(Number));
-  const isForeign = (p) => isPanelProcess(p.command) || (launchers && isAgentLauncher(p.command));
+  const isForeign = (p) => isPanelProcess(p.command) || (launchers && (isAgentLauncher(p.command) || (jobs.has(p.pid) && isPowerShell(p.command))));
   const underForeign = (p) => {
     const seen = new Set();
     for (let cur = p; cur && !seen.has(cur.pid) && seen.size < 64; cur = parentIn(byPid, cur)) {

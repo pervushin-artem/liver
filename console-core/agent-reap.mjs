@@ -15,21 +15,29 @@
 // отдал ей свою метку и своё задание.
 //
 // Кого убрали — в журнал и в runtime/reaped/<агент>.json (последняя уборка): по нему
-// сообщение после паузы агентов называет оборванные команды (agent-pause.mjs).
+// сообщение после паузы агентов называет оборванные команды (agent-pause.mjs). Одну остановку
+// записывают двое — лаунчер и супервизор: записи складываются (recordReaped).
 //
-// Команда для Windows: node console-core/agent-reap.mjs job --input <файл> --json-out <файл>
-// [--now] — лаунчер при выходе (вежливо, с отсрочкой) и остановка агента супервизором
-// (Stop-AgentTree, --now — сразу принудительно).
+// Остановка агента супервизором (stopGroups) снимает сразу только сам процесс агента и его живое
+// дерево. Остальные участники задания — программы, чья запускалка вышла: среди них редактор или
+// браузер, открытые владельцу, — получают просьбу и отсрочку, как при выходе лаунчера.
+//
+// Команды для Windows: node console-core/agent-reap.mjs <команда> --input <файл> --json-out <файл>
+//   job    — лаунчер при выходе: {marker, members, jobs, snapshot, self} (panel/agent-job.ps1);
+//   groups — остановка агентов супервизором, одним вызовом на всех: {snapshot, keep, groups}
+//            (Stop-AgentTrees в panel/agent-quit.ps1).
 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { maskSecrets } from "./agent-status.mjs";
+import { withFileLock } from "./file-lock.mjs";
 import { readJsonOptional, readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { consoleHome } from "./paths.mjs";
 import { listMarkedProcesses, systemOps } from "./platform/agent-processes.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { parseWindowsSnapshot } from "./platform/process-memory.mjs";
+import { descendants, indexSnapshot, pidAlive } from "./platform/processes.mjs";
 import { ancestorsOf, parseNestedJobs, selectReapTargets } from "./reap-targets.mjs";
 
 export { isPanelProcess, selectReapTargets } from "./reap-targets.mjs";
@@ -62,32 +70,43 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  * Остановить процессы: всем — просьба, ждать до graceMs (пока жив хоть один из попрошенных),
  * оставшихся — принудительно. Результат: [{pid, command, forced}] — тех, кто был жив.
  */
-export async function stopProcesses(targets, { ops = systemOps(), graceMs = REAP_GRACE_MS, stepMs = 100, wait = sleep, ask = true } = {}) {
+export async function stopProcesses(targets, { ops = systemOps(), graceMs = REAP_GRACE_MS, stepMs = 100, wait = sleep } = {}) {
   const live = targets.filter((p) => ops.alive(p.pid));
-  // ask: false — без просьбы, сразу принудительно (остановка агента супервизором, Stop-AgentTree).
-  const asked = ask ? live.filter((p) => ops.polite(p.pid)) : [];
-  for (let waited = 0; waited < graceMs && asked.some((p) => ops.alive(p.pid)); waited += stepMs) await wait(stepMs);
-  const result = [];
-  for (const p of live) {
-    const forced = ops.alive(p.pid);
-    if (forced) ops.force(p.pid);
-    result.push({ pid: p.pid, command: displayCommand(p.command), forced });
-  }
-  return result;
+  const answers = await Promise.all(live.map((p) => ops.polite(p.pid)));
+  // Вышедший из ожидания не возвращается: его номер мог достаться другой программе.
+  const left = new Set(live);
+  const drop = () => { for (const p of left) if (!ops.alive(p.pid)) left.delete(p); };
+  drop();
+  const asked = live.filter((_, i) => answers[i]);
+  for (let waited = 0; waited < graceMs && asked.some((p) => left.has(p)); waited += stepMs) { await wait(stepMs); drop(); }
+  for (const p of left) ops.force(p.pid);
+  return live.map((p) => ({ pid: p.pid, command: displayCommand(p.command), forced: left.has(p) }));
 }
 
 const reapedFile = (marker, env) => join(consoleHome(env), "runtime", "reaped", `${String(marker).replace(":", "--")}.json`);
 
-/** Последняя уборка агента: { at, killed: [{pid, command, forced}] } или null. */
+/** Записи одной остановки разделяет не больше этого: отсрочка и срок самой уборки — секунды. */
+const SAME_STOP_MS = 60_000;
+/** Сколько убранных помнить. */
+const KEEP_KILLED = 50;
+
+/** Последняя уборка агента: { at, killed: [{pid, command, forced, at}] } или null. */
 export function readReaped(marker, env = process.env) {
   if (!validMarker(marker)) return null;
   try { return readJsonOptional(reapedFile(marker, env)); } catch { return null; }
 }
 
 function recordReaped(marker, killed, env, now) {
-  if (!killed.length) return;
-  try { writeFileAtomic(reapedFile(marker, env), `${JSON.stringify({ at: now.toISOString(), marker, killed: killed.slice(0, 50) })}\n`); }
-  catch { /* запись для сообщения после паузы: без неё уборка всё равно сделана, а журнал сказал кого */ }
+  if (!killed.length || !validMarker(marker)) return;
+  const file = reapedFile(marker, env);
+  const at = now.toISOString();
+  try {
+    withFileLock(`${file}.lock`, () => {
+      const same = (k) => killed.some((one) => one.pid === k.pid && one.command === k.command);
+      const earlier = (readReaped(marker, env)?.killed ?? []).filter((k) => now - Date.parse(k.at) <= SAME_STOP_MS && !same(k));
+      writeFileAtomic(file, `${JSON.stringify({ at, marker, killed: [...earlier, ...killed.map((k) => ({ ...k, at }))].slice(-KEEP_KILLED) })}\n`);
+    }, { timeoutMs: 2_000, alive: pidAlive });
+  } catch { /* запись для сообщения после паузы: без неё уборка всё равно сделана, а журнал сказал кого */ }
 }
 
 /**
@@ -111,14 +130,49 @@ export async function reapMarked(marker, { env = process.env, platform = process
  * вывод LiverProcessSnapshot (номер, родитель, команда всех процессов), self — лаунчер, jobs —
  * задания других лаунчеров внутри этого (LiverAgentJob.NestedJobs).
  */
-export async function reapJob({ marker, members, snapshot, self, jobs }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, ask = true, now = () => new Date() } = {}) {
+export async function reapJob({ marker, members, snapshot, self, jobs }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, now = () => new Date() } = {}) {
   const { rows } = parseWindowsSnapshot(snapshot);
   const inJob = new Set(members.map(Number));
   const keep = [Number(self), ...ancestorsOf(rows, Number(self))];
   const { targets, spared } = selectReapTargets(rows, { owned: (p) => inJob.has(p.pid), keep, roots: [Number(self)], launchers: true, jobs: parseNestedJobs(jobs) });
-  const killed = await stopProcesses(targets, { ops, graceMs, ask });
-  if (validMarker(marker)) recordReaped(marker, killed, env, now());
+  const killed = await stopProcesses(targets, { ops, graceMs });
+  recordReaped(marker, killed, env, now());
   return { killed, spared: spared.map((p) => p.pid) };
+}
+
+/**
+ * Windows: снять агентов — всех одним вызовом. rows — один снимок процессов на всех; группа:
+ *   root — процесс агента: он и его живое дерево снимаются сразу;
+ *   members, jobs — участники задания лаунчера launcher и задания внутри него (как у reapJob);
+ *     задания нет — launcher равен root, members — его дерево по снимку;
+ *   marker — метка агента для записи убранных.
+ * Остальные участники (их родитель вышел) — просьба всем сразу, одна отсрочка на всех, затем
+ * принудительно: лаунчер их добьёт не всегда — сирота, унаследовавший его stderr, держит и его, и
+ * замок. Сам лаунчер не снимается, пока не назван корнем: увидев выход агента, он выходит сам.
+ * keep — кого не трогать никогда (супервизор). → [{ root, killed, spared }]: killed — попрошенные;
+ * дерево агента в запись не идёт, его работу пауза агентов назвала до остановки (rememberAgent).
+ */
+export async function stopGroups(groups, rows, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, keep = [], now = () => new Date() } = {}) {
+  const index = indexSnapshot(rows);
+  const plans = groups.map((group) => {
+    const root = Number(group.root);
+    const launcher = Number(group.launcher);
+    const inJob = new Set((group.members ?? []).map(Number));
+    const { targets, spared } = selectReapTargets(rows, {
+      owned: (p) => inJob.has(p.pid), keep: [...keep, launcher, ...ancestorsOf(rows, launcher)], roots: [launcher], launchers: true, jobs: parseNestedJobs(group.jobs),
+    });
+    const tree = new Set([...descendants(index, root)].map((p) => p.pid));
+    return { marker: group.marker, root, tree: targets.filter((p) => tree.has(p.pid)), rest: targets.filter((p) => p.pid !== root && !tree.has(p.pid)), spared: spared.map((p) => p.pid) };
+  });
+  // Сначала корни: живой агент поднял бы снятое заново.
+  for (const plan of plans) if (index.byPid.has(plan.root) && !keep.map(Number).includes(plan.root)) ops.force(plan.root);
+  for (const plan of plans) for (const p of plan.tree) ops.force(p.pid);
+  const rest = await stopProcesses([...new Map(plans.flatMap((plan) => plan.rest).map((p) => [p.pid, p])).values()], { ops, graceMs });
+  return plans.map(({ marker, root, rest: own, spared }) => {
+    const killed = rest.filter((k) => own.some((p) => p.pid === k.pid));
+    recordReaped(marker, killed, env, now());
+    return { root, killed, spared };
+  });
 }
 
 if (isMain(import.meta.url)) {
@@ -130,8 +184,10 @@ if (isMain(import.meta.url)) {
     if (out) writeFileAtomic(out, text); else process.stdout.write(text);
   };
   try {
-    if (command !== "job" || !arg("--input")) throw new Error("usage: node console-core/agent-reap.mjs job --input <file> [--json-out <file>]");
-    emit(await reapJob(readJsonRequired(arg("--input")), rest.includes("--now") ? { ask: false, graceMs: 0 } : {}));
+    if (!["job", "groups"].includes(command) || !arg("--input")) throw new Error("usage: node console-core/agent-reap.mjs job|groups --input <file> [--json-out <file>]");
+    const request = readJsonRequired(arg("--input"));
+    if (command === "job") emit(await reapJob(request));
+    else emit({ groups: await stopGroups(request.groups, parseWindowsSnapshot(request.snapshot).rows, { keep: request.keep }) });
   } catch (error) {
     emit({ error: String(error?.message ?? error) });
     process.exitCode = 1;

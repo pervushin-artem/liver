@@ -10,7 +10,7 @@
 // - Windows — не здесь: процессы агента держит задание Windows (panel/agent-job.ps1), а
 //   окружение чужого процесса без чтения его памяти не узнать.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { joinWords, quotePaths } from "./command-line.mjs";
@@ -92,13 +92,18 @@ export function isProgramRunning(matches, { list = () => execFileSync("/bin/ps",
 /** Есть ли у этой системы метки процессов (окружение читается): Linux и macOS. На Windows — задание лаунчера. */
 export const hasProcessMarkers = (platform = process.platform) => platform === "linux" || platform === "darwin";
 
-/** Действия над процессами этой системы; в проверках подменяются. */
+/** Сколько ждать саму просьбу закрыться (taskkill). */
+const ASK_TIMEOUT_MS = 3_000;
+
+/** Действия над процессами этой системы: polite — да/нет или обещание; в проверках подменяются. */
 export function systemOps(platform = process.platform) {
   if (platform === "win32") {
     return {
       // Без /F taskkill только просит окна процесса закрыться; у процесса без окна (консольный)
-      // просьба не проходит (код не 0) — его ждать незачем.
-      polite: (pid) => spawnSync(windowsProgram("taskkill.exe"), ["/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 10_000 }).status === 0,
+      // просьба не проходит (код не 0) — его ждать незачем. Обещанием: просят многих сразу.
+      polite: (pid) => new Promise((done) => {
+        execFile(windowsProgram("taskkill.exe"), ["/PID", String(pid)], { windowsHide: true, timeout: ASK_TIMEOUT_MS }, (error) => done(!error));
+      }),
       force: (pid) => { try { process.kill(pid, "SIGKILL"); } catch { /* уже вышел */ } },
       alive: pidAlive,
     };
