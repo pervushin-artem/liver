@@ -35,6 +35,7 @@ function Import-PanelFunction([string]$File, [string[]]$Names) {
     }
 }
 . (Join-Path $repoRoot 'panel\engines.ps1')   # функции панели решают по таблице движков (Get-RowEngine)
+function Test-PauseHoldsAgent([string]$Key) { return $false }   # паузы агентов здесь нет
 Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive', 'Test-AnyRowAlive', 'Get-SupervisorTickMilliseconds', 'Get-AgentToken')
 Import-PanelFunction 'panel\agent-config.ps1' @('Write-Utf8NoBomAtomic')
 . (Join-Path $repoRoot 'panel\console-input.ps1')   # ввод в консоль до квитанции будильника

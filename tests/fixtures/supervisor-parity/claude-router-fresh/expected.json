@@ -3,7 +3,8 @@
     {
       "key": "claude:rp",
       "state": "working",
-      "pid": 4201
+      "pid": 4201,
+      "channel": true
     }
   ]
 }

@@ -6,12 +6,12 @@
 
 import { statSync } from "node:fs";
 
-import { isPaused, parsePauseValue, pauseFile, pauseView, programMatches, readPause } from "../agent-pause.mjs";
+import { holdsAgent, isPaused, parsePauseValue, pauseFile, pauseView, programMatches, readPause } from "../agent-pause.mjs";
 import { TextError, panelTranslator } from "../i18n.mjs";
 import { stopModelServer } from "../model-server/index.mjs";
 import { isProgramRunning } from "../platform/agent-processes.mjs";
 import { backgroundCommands } from "../platform/processes.mjs";
-import { announcePause } from "../pause-notice.mjs";
+import { announcePause, noticesOverdue } from "../pause-notice.mjs";
 import { pauseAutoEnd, pauseOff, pauseOn, pauseStartFailed, pauseStep, pauseStopped } from "../pause-resume.mjs";
 
 const TICK_MS = 3000;
@@ -31,13 +31,14 @@ export function pauseRowOf(row, commandsOf) {
 
 /**
  * stopAll(keys?) — остановить живых, как «Остановить всех» ({stopped, failed}); keys — только
- * этих; start(agent) — запустить, как кнопка; release(agent) — снять остановку, поставленную
+ * этих; start(agent) — запустить, как кнопка, уже работающий — тоже ok; release(agent) — снять остановку, поставленную
  * паузой (секретарю — отметку «остановлен оператором»), когда подъём не удался; agentOf(key) —
  * агент флота; programRunning(name) — открыта ли программа. Строки агентов служба отдаёт в tick
  * каждым проходом: что делал каждый до паузы, запоминается по строкам последнего прохода.
- * announce() — сказать людям в чатах агентов (pause-notice.mjs): шлёт отдельный процесс, его не ждут.
+ * announce({ retry }) — сказать людям в чатах агентов (pause-notice.mjs): шлёт отдельный процесс,
+ * его не ждут; retry — прошлая отправка не доделала.
  */
-export function createServicePause({ env, now = Date.now, log, notify, stopAll, start, release = () => {}, agentOf, announce = () => announcePause(env),
+export function createServicePause({ env, now = Date.now, log, notify, stopAll, start, release = () => {}, agentOf, announce = (options) => announcePause(env, options),
   stopModels = () => stopModelServer(env), commandsOf = backgroundCommands, programRunning = (name) => isProgramRunning((processName) => programMatches(processName, name)) }) {
   const t = () => panelTranslator(env);
   const onCorrupt = ({ aside }) => log(`файл паузы испорчен, отложен: ${aside}`);
@@ -47,6 +48,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
   let ticking = false; // подъём порции ждёт запусков — следующий тик не наслаивается
   let enforced = false; // первая проверка после запуска службы: пауза уже стояла
   let greeted = false; // первый тик службы: досказать то, что не успела прежняя
+  const raising = new Set(); // порция, которую шаг поднимает прямо сейчас
   let lastRows = []; // строки последнего прохода присмотра (tick)
 
   /** Состояние паузы: файл перечитывается, только когда изменился. */
@@ -60,6 +62,11 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
   // секунду дату не меняет.
   const wrote = () => { cache = { stamp: undefined, state: null }; };
   const paused = () => isPaused(current());
+  /** key → держит ли пауза агента: поднимать его остальным подсистемам службы нельзя. */
+  function holds() {
+    const state = current();
+    return (key) => raising.has(key) || holdsAgent(state, key);
+  }
 
   async function on(choice) {
     if (paused()) throw new TextError("pause.error.already");
@@ -104,7 +111,8 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
   async function step(rows) {
     nextTick = now() + TICK_MS;
     const state = current();
-    if (!greeted && state) announce();
+    if (state && !greeted) announce();
+    else if (state && noticesOverdue(env, now())) announce({ retry: true });
     greeted = true;
     if (!state || state.state === "off") return;
     if (isPaused(state)) {
@@ -116,30 +124,40 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
       if (end) { wrote(); announce(); nextTick = 0; log(`пауза агентов кончилась сама: ${end}`); notify(`pause.notice.ended_${end}`); }
       return;
     }
-    const up = new Map(rows.filter((row) => row.pid > 0).map((row) => [row.agent.key, row.state]));
-    const portion = pauseStep(env, { now: new Date(now()), stateOf: (key) => up.get(key) ?? null, log, onCorrupt });
+    // Непрочитанная строка живого («неизвестно») — как «запускается»: о нём ещё ничего не ясно.
+    const live = new Map(rows.filter((row) => row.pid > 0).map((row) => [row.agent.key, { state: row.state === "unknown" ? "starting" : row.state, channel: row.channel ?? null }]));
+    const portion = pauseStep(env, { now: new Date(now()), liveOf: (key) => live.get(key) ?? null, log, onCorrupt });
     wrote();
     const names = [];
-    for (const entry of portion.start) {
-      // Владелец поставил новую паузу посреди порции — остальных не поднимать.
-      if (paused()) break;
-      const agent = agentOf(entry.key);
-      if (!agent) { startFailed(entry.key); continue; }
-      try {
-        const result = await start(agent);
-        if (result?.ok === false && !up.has(entry.key)) throw new Error(result.message);
-        names.push(agent.name);
-      } catch (error) {
-        log(`пауза агентов: ${entry.key} не поднят: ${error.message}`);
-        try { release(agent); } catch (failure) { log(`пауза агентов: ${entry.key}: ${failure.message}`); }
-        startFailed(entry.key);
+    for (const { key } of portion.start) raising.add(key);
+    try {
+      for (const { key } of portion.start) {
+        // Владелец поставил новую паузу посреди порции — остальных не поднимать.
+        if (paused()) break;
+        if (await raise(key)) names.push(agentOf(key)?.name ?? key);
+        raising.delete(key);
       }
-    }
+    } finally { raising.clear(); }
     announce();
     if (names.length) notify("pause.notice.resuming", { names: names.join(", ") });
     if (portion.done) log("пауза агентов: подъём закончен");
   }
 
+  /** Поднять одного из порции; false — не поднялся (отмечен). */
+  async function raise(key) {
+    const agent = agentOf(key);
+    if (!agent) { startFailed(key); return false; }
+    try {
+      const result = await start(agent);
+      if (result?.ok === false) throw new Error(result.message);
+      return true;
+    } catch (error) {
+      log(`пауза агентов: ${key} не поднят: ${error.message}`);
+      try { release(agent); } catch (failure) { log(`пауза агентов: ${key}: ${failure.message}`); }
+      startFailed(key);
+      return false;
+    }
+  }
   const startFailed = (key) => { pauseStartFailed(env, key, { now: new Date(now()), onCorrupt }); wrote(); };
 
   /**
@@ -148,7 +166,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
    */
   function confirmStopped(state, rows) {
     const up = new Set(rows.filter((row) => row.pid > 0 || row.state === "unknown").map((row) => row.agent.key));
-    if (!(state.agents ?? []).some((a) => !a.stopped && !up.has(a.key))) return;
+    if (!(state.agents ?? []).some((a) => a.stopped === false && !up.has(a.key))) return;
     pauseStopped(env, (key) => up.has(key), { onCorrupt });
     wrote();
     announce();
@@ -172,5 +190,5 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
     if (failed.length) log(`пауза агентов: не остановлены: ${failed.join("; ")}`);
   }
 
-  return { paused, command, tick };
+  return { paused, holds, command, tick };
 }

@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 
 import {
-  DEFAULT_TIMEOUTS, NO_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken,
+  DEFAULT_TIMEOUTS, NO_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken, isConnectFailure, isNetworkFailure,
 } from "../console-core/telegram-api.mjs";
 
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -99,6 +99,19 @@ test("срок: зависший запрос обрывается; NO_TIMEOUTS 
   await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: NO_TIMEOUTS }).call("getMe", {}, { signal: own.signal });
   assert.equal(signal, own.signal, "без срока — только свой signal");
   assert.deepEqual(DEFAULT_TIMEOUTS, { call: 30_000, upload: 600_000, album: 600_000, download: 120_000 });
+});
+
+test("соединение не состоялось — только причины до отправки; обрыв открытого соединения — не они", () => {
+  const failed = (cause) => new TypeError("fetch failed", { cause });
+  const code = (value, extra = {}) => Object.assign(new Error("x"), { code: value, ...extra });
+  for (const cause of [code("ENOTFOUND"), code("EAI_AGAIN"), code("ECONNREFUSED"), code("ENETUNREACH"), code("EHOSTUNREACH"), code("UND_ERR_CONNECT_TIMEOUT"),
+    code("ETIMEDOUT", { syscall: "connect" }), new AggregateError([code("ECONNREFUSED"), code("ENETUNREACH")])]) assert.equal(isConnectFailure(failed(cause)), true, cause.code);
+  for (const cause of [undefined, code("ECONNRESET"), code("UND_ERR_SOCKET"), code("EPIPE"), code("ETIMEDOUT", { syscall: "read" }), code("UND_ERR_HEADERS_TIMEOUT"),
+    new AggregateError([code("ECONNREFUSED"), code("ECONNRESET")])]) {
+    assert.equal(isConnectFailure(failed(cause)), false, cause?.code);
+    assert.equal(isNetworkFailure(failed(cause)), true, "правило повторов самого клиента прежнее");
+  }
+  assert.equal(isConnectFailure(code("ECONNREFUSED")), false);
 });
 
 test("повтор: только обрыв до ответа и только JSON-методы и скачивание; загрузка — без повтора", async () => {

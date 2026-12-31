@@ -5,17 +5,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { beginPause, endPause, resumeStep } from "../console-core/agent-pause.mjs";
 import { runShim, shimEnv } from "../console-core/claude-shim.mjs";
 import { clearChannelAuthVeto } from "../console-core/channel-veto.mjs";
 import { wakeMessage, channelProblem, launchClaudeShared, prepareClaudeShared, sharedCommand, sharedComputer, sharedEnv, sharedState, statusFile } from "../console-core/launch-claude-shared.mjs";
 import { consoleLine, TMUX_SOCKET, createConsoles, sessionName, shellQuote } from "../console-core/platform/consoles.mjs";
 import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailLines, transcriptActivity } from "../console-core/transcript-activity.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { activityOf } from "../console-core/service/fleet.mjs";
 
 const TOKEN = "123456789:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 const SESSION = "11111111-2222-3333-4444-555555555555";
@@ -560,6 +562,36 @@ test("общий режим: канал проверяется после выд
   });
   assert.deepEqual(states, ["idle", "idle", "trust-prompt"]);
   assert.ok(logs.some((l) => /вето авторизации плагина: cleared \(plugin:telegram:telegram\)/.test(l)), logs.join("\n"));
+}));
+
+test("общий режим: канал пропал — подъём после паузы ждёт его и говорит «не работает», а появился — «поднялся» сразу", () => withWorld(async ({ at, env }) => {
+  // Настоящая цепочка: лаунчер → status.json → служба (activityOf) → шаг подъёма. Канал — bot.pid.
+  for (const pluginAt of [null, 24_000]) {
+    const consoles = fakeConsoles([]);
+    const stateDir = at("claude", "a-bot");
+    rmSync(join(stateDir, "bot.pid"), { force: true });
+    const begun = Date.parse("2026-12-03T10:00:00Z");
+    let time = begun;
+    const row = { key: "claude:a-bot", kind: "claude", id: "a-bot", name: "a-bot", state: "working", alive: true };
+    let pause = resumeStep(endPause(beginPause(null, [row], { now: new Date(time) }), { now: new Date(time) }), { now: new Date(time) }).state;
+    let doneAt = null;
+    await launchClaudeShared("a-bot", {
+      env, platform: "linux", consoles, projectsRoot: at("projects"), patchPlugin: () => [], trust: () => ({ state: "already" }),
+      wait: () => new Promise(() => {}), now: () => time, pollMs: 1, exitWaitMs: 0, clearVeto: () => ({ status: "absent", removed: [], error: null }),
+      sleep: async () => {
+        const seen = activityOf({ kind: "claude", shared: true, stateDir }, process.pid, { now: time });
+        pause = resumeStep(pause, { now: new Date(time), liveOf: () => seen }).state;
+        if (pause.state === "off") { doneAt = time - begun; consoles.sessions.clear(); return; }
+        time += 3000;
+        if (pluginAt !== null && time - begun >= pluginAt) writeFileSync(join(stateDir, "bot.pid"), String(process.pid));
+        if (time - begun > 200_000) consoles.sessions.clear();
+      },
+      acquire: async () => ({ release: async () => {} }), enforce: async () => ok, log: () => {},
+    });
+    const { upState } = pause.agents[0];
+    if (pluginAt === null) assert.ok(["no-channel", "trust-prompt"].includes(upState) && doneAt === 90_000, `${upState} ${doneAt}`);
+    else assert.deepEqual([upState, doneAt], ["idle", pluginAt], "всю выдержку здоровый не ждёт");
+  }
 }));
 
 test("строка в консоль: управляющие знаки — пробел, одна строка, чужой текст не начинает строку", () => {

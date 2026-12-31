@@ -3,7 +3,8 @@
 // пропускает аргументы и вывод внешней программы через ANSI, и кириллица превратилась бы в мусор.
 //   node console-core/pause-cli.mjs <on|stopped|off|auto|step|failed|announce|status> [--input <файл>] --json-out <файл>
 // on — { value, rows, modelServer }; stopped — { up: [ключи работающих] }; auto — { programRunning };
-// step — { up: [{ key, state }] }; failed — { key }.
+// step — { up: [{ key, state, channel }] } (channel — слышит ли Telegram); failed — { key };
+// announce — { retry } (true — прошлая отправка не доделала, pause-notice.mjs).
 // После шага, которому есть что сказать людям, сообщения шлёт отдельный процесс
 //   node console-core/pause-cli.mjs notify
 // (pause-notice.mjs): его запускает эта же команда (announce — только проверить и запустить) или
@@ -38,9 +39,10 @@ export function runPauseCommand(command, input, { env = process.env, now = new D
       return { end: pauseAutoEnd(env, { now, programRunning: typeof running === "boolean" ? running : null, onCorrupt }) };
     }
     case "step": {
-      // Супервизор прежней версии (обновление на ходу) присылает одни ключи — без состояния.
-      const states = new Map((input.up ?? []).map((row) => (typeof row === "string" ? [row, "idle"] : [String(row?.key), String(row?.state || "idle")])));
-      const { start, done } = pauseStep(env, { now, stateOf: (key) => states.get(key) ?? null, log, onCorrupt });
+      // Супервизор прежней версии (обновление на ходу) присылает одни ключи — без состояния и канала.
+      const live = new Map((input.up ?? []).map((row) => (typeof row === "string" ? { key: row } : row))
+        .map((row) => [String(row?.key), { state: String(row?.state || "idle"), channel: typeof row?.channel === "boolean" ? row.channel : null }]));
+      const { start, done } = pauseStep(env, { now, liveOf: (key) => live.get(key) ?? null, log, onCorrupt });
       return { start: start.map(({ key, kind, id }) => ({ key, kind, id })), done };
     }
     case "failed":
@@ -63,8 +65,9 @@ if (isMain(import.meta.url)) {
   try {
     if (command === "notify") await runPauseNotices(process.env);
     else {
-      emit(runPauseCommand(command, arg("--input") ? readJsonRequired(arg("--input")) : {}));
-      if (command !== "status") announcePause(process.env);
+      const input = arg("--input") ? readJsonRequired(arg("--input")) : {};
+      emit(runPauseCommand(command, input));
+      if (command !== "status") announcePause(process.env, { retry: command === "announce" && input.retry === true });
     }
   } catch (error) {
     emit({ error: messageOf(error, panelTranslator(process.env)) });

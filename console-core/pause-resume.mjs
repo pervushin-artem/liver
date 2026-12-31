@@ -65,13 +65,13 @@ export function deliverResumeMessage(entry, state, { env = process.env, now = ne
 }
 
 /**
- * Следующая порция подъёма: stateOf(key) — код состояния живого агента, null — не работает. Тем,
+ * Следующая порция подъёма: liveOf(key) — живой агент { state, channel } (resumeStep), null — не работает. Тем,
  * кого пора поднимать, сначала — сообщение (один раз на запись), потом их возвращают супервизору. → { start, done, state }.
  */
-export function pauseStep(env, { now = new Date(), stateOf, limit, deliver = deliverResumeMessage, log = () => {}, onCorrupt } = {}) {
+export function pauseStep(env, { now = new Date(), liveOf, limit, deliver = deliverResumeMessage, log = () => {}, onCorrupt } = {}) {
   const current = readPause(env, { onCorrupt });
   if (current.state !== "resuming") return { start: [], done: current.state === "off", state: current };
-  let { start, state } = resumeStep(current, { now, stateOf, limit });
+  let { start, state } = resumeStep(current, { now, liveOf, limit });
   for (const entry of start) {
     if (entry.messaged || entry.kind === "secretary") continue;
     try { if (deliver(entry, state, { env, now })) state = markAgent(state, entry.key, { messaged: true }); }

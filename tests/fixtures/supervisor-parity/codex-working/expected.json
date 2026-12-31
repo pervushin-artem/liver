@@ -3,7 +3,8 @@
     {
       "key": "codex:cx",
       "state": "working",
-      "pid": 4101
+      "pid": 4101,
+      "channel": true
     }
   ]
 }

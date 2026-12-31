@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { removeTestDir } from "./helpers/cleanup.mjs";
-import { beginPause, endPause, markFailed, markStopped, readPause, resumeStep, writePause } from "../console-core/agent-pause.mjs";
+import { CANNOT_WORK, beginPause, endPause, markFailed, markStopped, readPause, resumeStep, writePause } from "../console-core/agent-pause.mjs";
 import { AGENT_STATES } from "../console-core/agent-status.mjs";
 import { writeCodexToken } from "../console-core/codex-token.mjs";
 import { ENGINES, engineOf, guardKindOf } from "../console-core/engines.mjs";
@@ -23,7 +23,7 @@ import { availableLanguages, translator, writeLanguage } from "../console-core/i
 import { OwnerMessageError } from "../console-core/owner-message.mjs";
 import { operatorChatOf, ownerChatOf } from "../console-core/owner-chat.mjs";
 import { stateDirOf } from "../console-core/paths.mjs";
-import { CANNOT_WORK, NOTICE_LIMIT, announcePause, dueNotices, noticeText, noticesFile, noticesLog, runPauseNotices } from "../console-core/pause-notice.mjs";
+import { NOTICE_LIMIT, announcePause, dueNotices, noticeText, noticesFile, noticesLog, noticesOverdue, runPauseNotices } from "../console-core/pause-notice.mjs";
 import { isServiceText } from "../console-core/service-text.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
 
@@ -37,10 +37,10 @@ const after = (date, seconds) => new Date(date.getTime() + seconds * 1000);
 
 /** Поднять всех ждущих в состоянии code: шаг запуска, появились, проработали. */
 function resumed(state, code, now, { messaged = true } = {}) {
-  let next = resumeStep(state, { now, stateOf: dead }).state;
+  let next = resumeStep(state, { now, liveOf: dead }).state;
   next = { ...next, agents: next.agents.map((a) => (a.status === "starting" ? { ...a, messaged: messaged && a.kind !== "secretary" } : a)) };
-  next = resumeStep(next, { now: after(now, 1), stateOf: () => code }).state;
-  return resumeStep(next, { now: after(now, 12), stateOf: () => code }).state;
+  next = resumeStep(next, { now: after(now, 1), liveOf: () => ({ state: code, channel: true }) }).state;
+  return resumeStep(next, { now: after(now, 12), liveOf: () => ({ state: code, channel: true }) }).state;
 }
 
 /** Временный каталог консоли и Bot API, который помнит вызовы; answers(token, n) — ответ на n-й вызов бота или undefined. */
@@ -55,6 +55,7 @@ async function sandbox(run) {
     const body = JSON.parse(raw || "{}");
     calls.push({ token, method, ...body });
     const custom = world.answer(token, calls.filter((c) => c.token === token).length);
+    if (custom === "reset") return req.socket.destroy(); // запрос принят, ответа не будет
     res.writeHead(custom?.error_code ?? 200, { "content-type": "application/json" });
     res.end(JSON.stringify(custom ?? { ok: true, result: { message_id: calls.length, date: 1, chat: { id: Number(body.chat_id) }, text: body.text } }));
   });
@@ -106,27 +107,55 @@ test("что сказать: по тому, что с агентом на дел
   const lifted = endPause(partly, { now });
   assert.deepEqual(dueNotices(lifted, null, now).map((n) => [n.key, n.text]), [["claude:quiet", "idle"]], "занятые ещё не поднялись");
   const texts = (state) => Object.fromEntries(dueNotices(state, null, after(now, 12)).map((n) => [n.key, n.text]));
-  const asked = resumeStep(lifted, { now, stateOf: dead }).state;
+  const asked = resumeStep(lifted, { now, liveOf: dead }).state;
   assert.deepEqual(texts(asked), { "claude:quiet": "idle" }, "запуск попросили — это ещё не «продолжает»");
-  assert.deepEqual(texts(resumed(lifted, "working", now)), { "claude:busy": "working", "codex:bg": "working", "claude:quiet": "idle", "secretary:sec": "online" });
+  assert.deepEqual(texts(resumed(lifted, "working", now)), { "claude:busy": "working", "claude:quiet": "idle", "secretary:sec": "online" }, "кого пауза не остановила — тому и о снятии не пишется");
   assert.equal(texts(resumed(lifted, "working", now, { messaged: false }))["claude:busy"], "online", "продолжить ему не передали");
   for (const code of CANNOT_WORK.filter((c) => c !== "starting")) assert.equal(texts(resumed(lifted, code, now))["claude:busy"], "blocked", code);
   assert.equal(texts(markFailed(asked, "claude:busy", now))["claude:busy"], "failed");
 });
 
-test("что уже сказано — не повторяется; новая пауза без «снята» между ними — не второе «на паузе»; старое не догоняет", () => {
+test("что уже сказано — не повторяется; старое не догоняет", () => {
   const now = new Date();
   const paused = markStopped(beginPause(null, [row("claude:a")], { now }), () => false);
   const said = (event, told) => ({ agents: { "claude:a": { event, told } } });
   assert.deepEqual(dueNotices(paused, said(`paused:${paused.since}`, null), now), []);
-  assert.deepEqual(dueNotices(paused, said("paused:earlier", "paused"), now), []);
   assert.equal(dueNotices(paused, said("resumed:earlier", "resumed"), now).length, 1);
+  assert.equal(dueNotices(paused, said("resumed:earlier", "paused"), now).length, 1, "«снята» не дошла, но эта пауза — новая: сказать о ней");
   const over = resumed(endPause(paused, { now }), "idle", now);
   assert.equal(over.state, "off");
   assert.equal(dueNotices(over, said(`paused:${paused.since}`, "paused"), after(now, 60)).length, 1);
   assert.deepEqual(dueNotices(over, null, after(now, 2 * 3600)), [], "подъём кончился давно");
   const { finishedAt: _none, ...legacy } = over;
   assert.deepEqual(dueNotices(legacy, null, now), [], "пауза прошлой версии панели, законченная до обновления");
+});
+
+test("пауза, оборвавшая подъём, для агента не кончалась: второго «на паузе» нет — кроме нового срока; о снятии он узнает", () => {
+  const now = new Date();
+  const first = markStopped(beginPause(null, [row("claude:a")], { now }), () => false);
+  const lifting = resumeStep(endPause(first, { now: after(now, 5) }), { now: after(now, 5), liveOf: dead }).state;
+  const said = (told) => ({ agents: { "claude:a": { event: "earlier", told } } });
+  const until = after(now, 3600).toISOString();
+  const again = (choice = {}, rows = []) => markStopped(beginPause(lifting, rows, { now: after(now, 8), ...choice }), () => false);
+  assert.deepEqual(dueNotices(again(), said("paused"), now), []);
+  assert.deepEqual(dueNotices(again({}, [row("claude:a", "idle")]), said("paused"), now), [], "уже поднявшийся — так же");
+  assert.deepEqual(dueNotices(again({ until }), said("paused"), now).map((n) => n.text), ["paused_until"], "срок сменился — прежнее сообщение врёт");
+  assert.deepEqual(dueNotices(again({ until }), said(`paused ${until}`), now), []);
+  assert.deepEqual(dueNotices(again({ program: "game.exe" }), said(`paused ${until}`), now).map((n) => n.text), ["paused_program"]);
+  assert.equal(dueNotices(again(), said("resumed"), now).length, 1, "о снятии уже слышал — он снова на паузе");
+  // Сняли раньше, чем остановка подтвердилась: знающий «на паузе» о снятии всё равно услышит.
+  const quick = beginPause(lifting, [row("claude:a")], { now: after(now, 8) });
+  const over = resumed(endPause(quick, { now: after(now, 9) }), "idle", after(now, 9));
+  assert.deepEqual(dueNotices(over, said("paused"), after(now, 30)).map((n) => n.text), ["working"]);
+  assert.deepEqual(dueNotices(over, null, after(now, 30)), []);
+});
+
+test("панель обновили посреди паузы: о давней паузе и о её конце не пишется", () => {
+  const now = new Date();
+  const old = beginPause(null, [row("claude:a"), row("claude:b", "idle")], { now });
+  old.agents = old.agents.map(({ stopped: _stopped, continued: _continued, ...a }) => a);
+  assert.deepEqual(dueNotices(markStopped(old, () => false), null, now), []);
+  assert.deepEqual(dueNotices(resumed(endPause(old, { now }), "idle", now), null, after(now, 12)), []);
 });
 
 test("тексты: на каждом языке, с пометкой панели, без пустых подстановок; коды состояний — из каталога", () => {
@@ -231,6 +260,15 @@ test("429 и нет соединения — повтор; отказ и нея�
   assert.match(w.log(), /claude:offline: .*network TypeError/);
   assert.doesNotMatch(w.log(), /1234567\d:/);
 
+  // Соединение оборвалось, когда запрос уже принят: «fetch failed» тот же, но сообщение могло дойти.
+  w.agents([{ id: "reset", engine: "claude" }]);
+  w.pause([row("claude:reset")], new Date(Date.now() + 1500));
+  w.answer = () => "reset";
+  waits.length = 0;
+  await runPauseNotices(w.env, { wait: async (ms) => { waits.push(ms); } });
+  assert.deepEqual([count("reset"), waits, w.said()["claude:reset"].told], [1, [], "paused"]);
+  w.answer = () => undefined;
+
   // Ответа не дождались: сообщение могло дойти — второго нет.
   w.agents([{ id: "unsure", engine: "claude" }]);
   w.pause([row("claude:unsure")], new Date(Date.now() + 2000));
@@ -321,6 +359,31 @@ test("остановлен — отправка запущена, сказано
   assert.match(w.log(), /нет Node/);
 }));
 
+test("отправка не доделала (файл занят): отметка остаётся, супервизор просит снова — не больше пяти раз; доделала — отметки нет", () => sandbox(async (w) => {
+  let starts = 0;
+  const start = () => { starts++; };
+  const sent = [];
+  const send = { target: (n) => n.key, send: async (key) => { sent.push(key); } };
+  const minute = () => Date.now() + 61_000;
+  w.pause([row("claude:a")], new Date());
+  mkdirSync(noticesFile(w.env)); // на месте файла папка: ни прочитать, ни записать
+  announcePause(w.env, { start });
+  await runPauseNotices(w.env, send);
+  assert.deepEqual([starts, sent], [1, []]);
+  assert.match(w.log(), /отправка прервана/);
+  assert.deepEqual([noticesOverdue(w.env), noticesOverdue(w.env, minute())], [false, true], "минуту ждём идущую отправку");
+  removeTestDir(noticesFile(w.env));
+  announcePause(w.env, { retry: true, start });
+  await runPauseNotices(w.env, send);
+  assert.deepEqual([starts, sent, noticesOverdue(w.env, minute())], [2, ["claude:a"], false]);
+
+  writePause(endPause(readPause(w.env), { now: new Date() }), w.env);
+  writePause(markFailed(readPause(w.env), "claude:a"), w.env);
+  announcePause(w.env, { start });
+  for (let i = 0; i < 20 && noticesOverdue(w.env, minute()); i++) announcePause(w.env, { retry: true, start });
+  assert.equal(starts, 2 + 1 + 5, "первая и пять повторов");
+}));
+
 test("замок долгой работы: занят — сразу отказ, снят — свободен; оставшийся от мёртвого — перехвачен", () => sandbox(async (w) => {
   const lock = join(w.root, "run.lock");
   const release = tryFileLock(lock, { staleMs: 60_000, alive: () => true });
@@ -346,7 +409,8 @@ test("настоящий путь: команда pause-cli.mjs отвечает
   };
   const heard = async (count) => {
     const lock = join(w.env.AGENT_CONSOLE_HOME, "runtime", "pause-notices.lock");
-    for (let i = 0; i < 600 && (w.calls.length < count || w.said()["claude:quiet"]?.result === "sending" || existsSync(lock)); i++) await sleep(100);
+    // Отметку «есть несказанное» отправка снимает последним делом.
+    for (let i = 0; i < 600 && (w.calls.length < count || existsSync(lock) || existsSync(lock.replace(/lock$/, "due"))); i++) await sleep(100);
     assert.equal(w.calls.length, count, w.log());
   };
   cli("on", { value: "on", rows: [row("claude:quiet", "idle")] });

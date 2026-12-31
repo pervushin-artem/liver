@@ -14,7 +14,7 @@ import { messageOf, panelTranslator } from "./i18n.mjs";
 import { ownerTarget, sendToOwner } from "./owner-message.mjs";
 import { resolveAgent } from "./timers.mjs";
 
-const show = async (agent, text, { env, fetchImpl, tokenOf }) => sendToOwner(ownerTarget(agent, env, { ...(tokenOf ? { tokenOf } : {}) }), text, { env, fetchImpl });
+const show = async (agent, text, { env, fetchImpl, tokenOf }) => sendToOwner(ownerTarget(agent, env, { tokenOf }), text, { env, fetchImpl });
 
 /** Отправить сообщение коллеге и показать его владельцу в чатах обоих агентов. → + hidden: кому не показано. */
 export async function sendAgentMessageShown(message, { env = process.env, caller, now, fetchImpl = globalThis.fetch, tokenOf, send = sendAgentMessage } = {}) {

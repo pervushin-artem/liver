@@ -241,6 +241,7 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         if ($inputState -eq 'pending') { continue }
 
         if (-not (Test-RowAlive $row)) {
+            if (Test-PauseHoldsAgent ([string]$row.Key)) { continue }   # поднимет его подъём после паузы
             if (-not $item.LaunchedAt -or ((($now - $item.LaunchedAt).TotalSeconds) -ge $scheduleRelaunchSeconds)) {
                 # Попытка отмечается и при отказе (замок, доступ, изоляция): иначе её повторял бы
                 # каждый тик цикла — по 6 с ожидания замка — все 15 минут. Отказ сказан один раз.

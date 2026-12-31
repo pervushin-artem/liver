@@ -24,7 +24,7 @@ const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
  *   problem (каталог не определить), alive (процесс жив), activity (чем занят живой, activityOf),
  *   kind, enabled, unsupported, accessBlocked, isolationBlocked (нет изоляции или самопроверка
  *   моста не прошла), tokenReady, wanted (решено держать запущенным), busy (идёт команда или
- *   подъём), paused (пауза агентов), sleeping, sleepEnabled, pendingWork (принятая работа на
+ *   подъём), paused (его держит пауза агентов), sleeping, sleepEnabled, pendingWork (принятая работа на
  *   диске), probe (проба Telegram спящего: "wake" | "sleep" | "failed"), quitting (служба выходит).
  * Поля читаются по порядку ступеней и только нужные: служба передаёт их геттерами, чтобы диск
  * и Telegram спрашивались ровно там, где ступень до них дошла.

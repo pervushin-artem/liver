@@ -108,7 +108,7 @@ test("служба Linux и macOS: Codex с usageLimit — limit со сроко
     writeFileSync(join(cx.stateDir, "state", "bridge.pid"), "7");
     const put = (state) => writeFileSync(join(cx.stateDir, "state", "state.json"), JSON.stringify(state));
     put({ usageLimit: { at: new Date(now).toISOString(), until } });
-    assert.deepEqual(activityOf(cx, 7, { now }), { state: "limit", chats: null, lastActivity: null, limit: { until, engine: "codex" } });
+    assert.deepEqual(activityOf(cx, 7, { now }), { state: "limit", channel: true, chats: null, lastActivity: null, limit: { until, engine: "codex" } });
     put({ usageLimit: { at: new Date(now).toISOString(), until }, activeTurnId: "t" });
     assert.equal(activityOf(cx, 7, { now }).state, "working", "ход идёт — значит, пробует");
     put({ usageLimit: { at: new Date(now - 7200_000).toISOString(), until: new Date(now - 60_000).toISOString() } });

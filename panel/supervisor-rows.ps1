@@ -11,7 +11,7 @@ function New-BrokenAgentRow([int]$Index, [string]$Engine, [string]$Name, [string
         Индекс = $Index; Kind = $Engine; Key = ('{0}:{1}' -f $Engine, $Name); StateCode = 'closed'; LastActivity = $null; Chats = $null
         Провайдер = [string](Get-EngineInfo $Engine).label; Бот = $Name; Роль = $Role; Модель = ''; Статус = (Get-AgentStateLabel 'closed')
         PID = '-'; Действие = ''; Dir = $null; Title = $Name; Launcher = $null; Arguments = @(); Disabled = (-not $Enabled); Project = $Project
-        ProcessId = 0; ProcessIds = @(); ПамятьМб = 0; ModelId = ''; ВнеВкладки = $false; ApiStall = $null; LimitUntil = $null; Problem = $Problem
+        ProcessId = 0; ProcessIds = @(); ПамятьМб = 0; ModelId = ''; ВнеВкладки = $false; ApiStall = $null; LimitUntil = $null; ChannelUp = $false; Problem = $Problem
     }
 }
 
@@ -110,6 +110,8 @@ function Get-AgentStatusRows {
             Kind       = 'claude'
             Key        = ('claude:{0}' -f $bot.Dir)
             StateCode  = $state
+            # Слышит ли агент Telegram прямо сейчас — без выдержки, с которой канал входит в состояние.
+            ChannelUp  = [bool]$info.ChannelAlive
             LastActivity = $(if ($info.RouterStatus) { Get-ChatRouterLastActivity $info.RouterStatus } else { Get-ClaudeLastActivity $dir $claudeProjectsRoot (Get-Date) })
             Chats        = $(if ($info.RouterStatus) { @($info.RouterStatus.chats) } else { $null })
             ChatRouter   = [bool]($info.Primary -and $info.Primary.Router)
@@ -175,6 +177,7 @@ function Get-AgentStatusRows {
             Kind       = $botEngine
             Key        = ('{0}:{1}' -f $botEngine, (Split-Path $bot.Dir -Leaf))
             StateCode  = $state
+            ChannelUp  = [bool]$process   # канал держит сам мост
             LastActivity = $(if ($codexRouter) { Get-ChatRouterLastActivity $codexRouter } else { Get-NewestFileTime @((Join-Path $bot.Dir 'state\state.json')) })
             Chats        = $(if ($codexRouter) { @($codexRouter.chats) } else { $null })
             Провайдер  = [string](Get-EngineInfo $botEngine).label
@@ -240,6 +243,7 @@ function Get-AgentStatusRows {
             Key        = ('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))
             Project    = $secretaryProject
             StateCode  = $state
+            ChannelUp  = [bool]$process
             LastActivity = (Get-SecretaryLastActivity $bot.Dir)
             Провайдер  = 'Секретарь'
             Бот        = $bot.Name

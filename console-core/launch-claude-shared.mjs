@@ -232,7 +232,8 @@ export async function launchClaudeShared(agentId, {
           try { lastActivity = transcript ? statSync(transcript).mtime.toISOString() : null; } catch { /* файл ротируют */ }
           const login = activity.stallKind === "auth" ? loginAt() : null;
           let state = sharedState(activity, { loginAt: login, now: now() });
-          if (now() - startedAt >= channelGraceMs) state = channel(stateDir, agentId) ?? state;
+          const lost = channel(stateDir, agentId);
+          if (now() - startedAt >= channelGraceMs) state = lost ?? state;
           if (existsSync(drainFile)) {
             rmSync(drainFile, { force: true });
             if (state === "idle") {
@@ -245,7 +246,7 @@ export async function launchClaudeShared(agentId, {
             log(`сон отложен: агент ${state}`);
             writeFileAtomic(deferredFile, new Date(now()).toISOString());
           }
-          writeFileAtomic(statusFile(stateDir), JSON.stringify({ pid: process.pid, updatedAt: new Date(now()).toISOString(), state, lastActivity, sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile),
+          writeFileAtomic(statusFile(stateDir), JSON.stringify({ pid: process.pid, updatedAt: new Date(now()).toISOString(), state, channel: lost === null, lastActivity, sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile),
             limit: state === "limit" ? { at: activity.limit.at, until: activity.limit.until ?? null } : null }));
           // Первую минуту не будим: экран claude ещё не готов принять текст, а сессия,
           // поднятая на обрыве, может и сама продолжить.

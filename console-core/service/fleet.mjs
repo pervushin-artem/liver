@@ -255,7 +255,7 @@ export function secretaryLastActivity(stateDir) {
   return newest ? new Date(newest).toISOString() : null;
 }
 
-/** Чем занят живой агент: {state, chats, lastActivity}. pid — процесс лаунчера, он же и мост. */
+/** Чем занят живой агент: {state, channel, chats, lastActivity}. pid — процесс лаунчера, он же и мост. */
 export function activityOf(agent, pid, { now = Date.now() } = {}) {
   return activityFrom(agent, pid, readActivityFiles(agent, pid), { now });
 }
@@ -280,8 +280,18 @@ function readActivityFiles(agent, pid) {
   return { bridgePid, state, router: agent.perChat && !state?.authFailure ? readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent))) : null };
 }
 
-/** Чем занят живой агент — по прочитанным файлам (readActivityFiles). Диска не трогает. */
-export function activityFrom(agent, pid, files, { now = Date.now() } = {}) {
+/**
+ * Чем занят живой агент — по прочитанным файлам (readActivityFiles). Диска не трогает. channel —
+ * слышит ли он Telegram: роутер чатов, мост и секретарь держат канал сами (их процесс поднялся и
+ * отметился), за плагин общего режима отвечает его лаунчер; null — лаунчер прошлой версии молчит.
+ */
+export function activityFrom(agent, pid, files, options) {
+  const seen = activityState(agent, pid, files, options);
+  const up = seen.state !== "starting";
+  return { ...seen, channel: up && agent.shared ? files.shared.channel ?? null : up };
+}
+
+function activityState(agent, pid, files, { now = Date.now() } = {}) {
   const starting = { state: "starting", chats: null, lastActivity: null };
   if (agent.shared) {
     const status = files.shared;

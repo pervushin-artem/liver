@@ -14,7 +14,7 @@ import { readBotToken } from "./envfile.mjs";
 import { readProjection } from "./guard.mjs";
 import { operatorChatOf, ownerChatOf } from "./owner-chat.mjs";
 import { stateDirOf } from "./paths.mjs";
-import { TelegramError, apiBaseFromEnv, createTelegramApi, isNetworkFailure } from "./telegram-api.mjs";
+import { TelegramError, apiBaseFromEnv, createTelegramApi, isConnectFailure } from "./telegram-api.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "./telegram-text.mjs";
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -42,7 +42,7 @@ function sendFailure(error) {
     const kind = error.status === 429 ? "flood" : error.status >= 400 ? "refused" : "uncertain";
     return new OwnerMessageError(`HTTP ${error.status}`, kind, error.retryAfter * 1000);
   }
-  return new OwnerMessageError(`network ${error.name}`, isNetworkFailure(error) ? "network" : "uncertain"); // наружу только класс ошибки
+  return new OwnerMessageError(`network ${error.name}`, isConnectFailure(error) ? "network" : "uncertain"); // наружу только класс ошибки
 }
 
 const agentToken = (agent, stateDir, env) => (engineOfAgent(agent).tokenStore === "codex-token" ? openCodexTokenAsync(stateDir, { env }) : readBotToken(stateDir));

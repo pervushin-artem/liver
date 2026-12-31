@@ -611,7 +611,7 @@ try {
             }
             # Упавшего секретаря тоже поднимает панель: сообщением его не разбудить.
             $reviveNotice = ''
-            try { $reviveNotice = $(if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch $newRows }) }
+            try { $reviveNotice = $(if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch (Select-RowsNotHeldByPause $newRows) }) }
             catch { $reviveNotice = Get-PanelText 'ps.notice.secretary_watch_failed' @{ error = $_.Exception.Message } }
             if ($reviveNotice) {
                 $script:processSnapshot = $null
@@ -652,7 +652,7 @@ try {
         # Включённые строки — один раз на тик: ими пользуются все подсистемы ниже.
         $activeRows = Get-ActiveRows $rows
         $sleepNotice = ''
-        try { if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep $activeRows } }
+        try { if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep (Select-RowsNotHeldByPause $activeRows) } }
         catch { $sleepNotice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
         if ($sleepNotice) {
             $notice = $sleepNotice

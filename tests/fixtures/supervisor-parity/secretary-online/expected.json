@@ -3,7 +3,8 @@
     {
       "key": "secretary:sec",
       "state": "online",
-      "pid": 4301
+      "pid": 4301,
+      "channel": true
     }
   ]
 }

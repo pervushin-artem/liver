@@ -200,6 +200,7 @@ foreach ($case in $cases) {
             if (-not $row) { Assert-Equal ('{0}: строка есть' -f $item.key) $false $true; continue }
             Assert-Equal ('{0}: состояние' -f $item.key) $row.StateCode $want
             Assert-Equal ('{0}: номер процесса' -f $item.key) ([int]$row.ProcessId) ([int]$item.pid)
+            if ($null -ne $item.channel) { Assert-Equal ('{0}: слышит ли Telegram' -f $item.key) ([bool]$row.ChannelUp) ([bool]$item.channel) }
             Assert-Equal ('{0}: подпись — из каталога состояний' -f $item.key) $row.Статус (Get-AgentStateLabel $want)
         }
 

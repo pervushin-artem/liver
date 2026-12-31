@@ -12,16 +12,20 @@
 // посреди неё, сообщение потеряет, но не повторит. Повторяется только то, что заведомо не
 // дошло (соединение не состоялось, 429). Файл runtime/pause-notices.json пишет один процесс —
 // тот, что держит замок:
-//   { version, agents: { <ключ>: { event, result: sending|sent|failed, told: paused|resumed|null, at } } }
-// told — что человек видел последним: остановленному снова до «пауза снята» второго «на паузе» нет.
+//   { version, agents: { <ключ>: { event, result: sending|sent|failed, told, at } } }
+// told — что человек видел последним: "resumed", "paused <до каких пор>" или null. Пауза, оборвавшая
+// подъём после прошлой (continued), для него не кончалась: второго «на паузе» нет, если не сменился срок.
+//
+// Отправка, не доделавшая своего (файл занят антивирусом, процесс убит), оставляет отметку
+// runtime/pause-notices.due: супервизор видит её по дате и просит снова — без лишних процессов.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { clockText, isPaused, readPause } from "./agent-pause.mjs";
+import { CANNOT_WORK, clockText, isPaused, readPause } from "./agent-pause.mjs";
 import { readFleetStatus } from "./agent-status.mjs";
 import { tryFileLock } from "./file-lock.mjs";
 import { readJsonOrDefault, readJsonState, writeFileAtomic } from "./fsutil.mjs";
@@ -50,11 +54,13 @@ const FRESH_MS = 60 * 60_000;
 const RECHECK_MS = 1000;
 const MAX_LOG_BYTES = 256 * 1024;
 
-/** Состояния живого агента (agent-states.json), в которых он работать не может, пока не вмешается человек или срок. */
-export const CANNOT_WORK = Object.freeze(["starting", "no-channel", "trust-prompt", "duplicate", "need-login", "limit", "isolation-blocked"]);
+/** Отметка «есть несказанное» старше этого — отправка не справилась; столько раз её просят снова. */
+const OVERDUE_MS = 60_000;
+const MAX_RETRIES = 5;
 
 const CLI = fileURLToPath(new URL("./pause-cli.mjs", import.meta.url));
 const runtimeFile = (name, env) => join(consoleHome(env), "runtime", name);
+const dueFile = (env) => runtimeFile("pause-notices.due", env);
 export const noticesFile = (env = process.env) => runtimeFile("pause-notices.json", env);
 export const noticesLog = (env = process.env) => runtimeFile("pause-notices.log", env);
 
@@ -69,23 +75,30 @@ function resumedText(agent) {
   return agent.messaged ? "working" : "online";
 }
 
-/** Сообщение об одной записи паузы: { key, kind, id, phase, event, text } или null — сказать пока нечего. */
+/** Сообщение об одной записи паузы: { key, kind, id, event, told, text } или null — сказать пока нечего. */
 function noticeOf(state, agent, now) {
   const base = { key: agent.key, kind: agent.kind, id: agent.id };
   if (isPaused(state)) {
-    return agent.stopped ? { ...base, phase: "paused", event: `paused:${state.since}`, text: state.until ? "paused_until" : state.program ? "paused_program" : "paused" } : null;
+    return { ...base, told: `paused ${state.until ?? state.program ?? ""}`.trim(), event: `paused:${state.since}`, text: state.until ? "paused_until" : state.program ? "paused_program" : "paused" };
   }
   const over = state.state === "off";
   if (over && !(now.getTime() - Date.parse(state.finishedAt) < FRESH_MS)) return null;
   const text = over || state.state === "resuming" ? resumedText(agent) : null;
-  return text && { ...base, phase: "resumed", event: `resumed:${state.endedAt}`, text, upState: agent.upState };
+  return text && { ...base, told: "resumed", event: `resumed:${state.endedAt}`, text, upState: agent.upState };
 }
 
-/** Что ещё не сказано. said — содержимое файла «что уже сказано» (может быть null). */
+/**
+ * Что ещё не сказано. said — содержимое файла «что уже сказано» (может быть null). Пишется только
+ * тем, кого пауза действительно остановила; у оборванного подъёма — и тем, кто знает лишь «на паузе».
+ */
 export function dueNotices(state, said, now = new Date()) {
-  return (state?.agents ?? []).map((agent) => noticeOf(state, agent, now)).filter((notice) => {
-    const last = said?.agents?.[notice?.key];
-    return notice && last?.event !== notice.event && !(notice.phase === "paused" && last?.told === "paused");
+  return (state?.agents ?? []).flatMap((agent) => {
+    const notice = noticeOf(state, agent, now);
+    const last = said?.agents?.[agent.key];
+    if (!notice || last?.event === notice.event) return [];
+    const stillPaused = Boolean(agent.continued && last?.told?.startsWith("paused"));
+    const due = isPaused(state) ? agent.stopped && !(stillPaused && last.told === notice.told) : agent.stopped || stillPaused;
+    return due ? [notice] : [];
   });
 }
 
@@ -106,11 +119,28 @@ function spawnNotify(env) {
   child.unref();
 }
 
-/** Есть что сказать — запустить отправку, не дожидаясь её. Сбой паузе не мешает: он в журнале. */
-export function announcePause(env = process.env, { now = new Date(), start = spawnNotify } = {}) {
+/**
+ * Есть что сказать — запустить отправку, не дожидаясь её. Сбой паузе не мешает: он в журнале.
+ * retry — прошлая отправка не доделала (noticesOverdue): не больше MAX_RETRIES раз подряд.
+ */
+export function announcePause(env = process.env, { retry = false, now = new Date(), start = spawnNotify } = {}) {
+  const mark = dueFile(env);
   try {
-    if (dueNotices(readPause(env), readJsonOrDefault(noticesFile(env)), now).length) start(env);
+    let due = true; // не прочиталось — разберётся отправка: она перечитает
+    try { due = dueNotices(readPause(env), readJsonOrDefault(noticesFile(env)), now).length > 0; } catch (error) { writeLog(env, `сообщения о паузе: ${error.message}`); }
+    const tries = retry ? (Number(readJsonOrDefault(mark)?.tries) || 0) + 1 : 0;
+    if (tries > MAX_RETRIES) writeLog(env, `сообщения о паузе не отправлены: повторов ${MAX_RETRIES}`);
+    if (!due || tries > MAX_RETRIES) return rmSync(mark, { force: true });
+    // Отметка — страховка: не записалась — отправка всё равно идёт.
+    try { writeFileAtomic(mark, JSON.stringify({ tries })); } catch (error) { writeLog(env, `отметка о несказанном: ${error.message}`); }
+    start(env);
   } catch (error) { writeLog(env, `сообщения о паузе: ${error.message}`); }
+}
+
+/** Отправка не доделала своего: отметке больше минуты. Один взгляд на дату файла — для каждого тика супервизора. */
+export function noticesOverdue(env = process.env, now = Date.now()) {
+  const at = statSync(dueFile(env), { throwIfNoEntry: false })?.mtimeMs;
+  return at !== undefined && now - at > OVERDUE_MS;
 }
 
 // --- отправка ----------------------------------------------------------------------------------
@@ -176,11 +206,11 @@ export async function runPauseNotices(env = process.env, { send = sendToOwner, t
     try {
       const text = noticeText(notice, pause, t, { sleepEnabled: readFleetStatus(env).sleepEnabled });
       const to = target(notice, env);
-      record(notice, { result: "sending", told: notice.phase });
+      record(notice, { result: "sending", told: notice.told });
       const tries = { network: 0, flood: 0 };
       for (;;) {
-        try { await send(to, text, { env }); told = notice.phase; break; } catch (error) {
-          if (error.kind === "uncertain") told = notice.phase;
+        try { await send(to, text, { env }); told = notice.told; break; } catch (error) {
+          if (error.kind === "uncertain") told = notice.told;
           const delay = error instanceof OwnerMessageError ? retryDelay(error, tries) : null;
           if (delay === null || now().getTime() + delay > deadline) throw error;
           await wait(delay);
@@ -224,7 +254,7 @@ export async function runPauseNotices(env = process.env, { send = sendToOwner, t
       const release = await acquire();
       if (!release) return;
       try { await drain(); } finally { release(); }
-      if (!pending().length) return;
+      if (!pending().length) return rmSync(dueFile(env), { force: true });
     }
   } catch (error) { log(`отправка прервана: ${error.message}`); }
 }

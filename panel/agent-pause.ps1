@@ -41,6 +41,28 @@ function Test-FleetPaused {
     return [bool]($pause -and [string]$pause.state -eq 'paused')
 }
 
+# Держит ли пауза агента: стоит сама или он ждёт своей порции подъёма (holdsAgent в ядре).
+# Такого поднимает только Invoke-AgentPauseTick — не сон, не срок и не сторож секретарей.
+function Test-PauseHoldsAgent([string]$Key) {
+    $pause = Get-FleetPause
+    if (-not $pause) { return $false }
+    if ([string]$pause.state -eq 'paused') { return $true }
+    if ([string]$pause.state -ne 'resuming') { return $false }
+    return (@($pause.agents | Where-Object { $_ -and [string]$_.key -eq $Key -and $_.resume -and [string]$_.status -eq 'waiting' }).Count -gt 0)
+}
+
+function Select-RowsNotHeldByPause([object[]]$Rows) {
+    $pause = Get-FleetPause
+    if (-not $pause -or [string]$pause.state -eq 'off') { return $Rows }   # каждый тик цикла: паузы обычно нет
+    return @($Rows | Where-Object { $_ -and -not (Test-PauseHoldsAgent ([string]$_.Key)) })
+}
+
+# Отправка сообщений людям не доделала своего: отметке ядра больше минуты (noticesOverdue).
+function Test-PauseNoticesOverdue {
+    $mark = Join-Path (Get-PanelRuntimeDir) 'pause-notices.due'
+    return ([IO.File]::Exists($mark) -and ((Get-Date).ToUniversalTime() - [IO.File]::GetLastWriteTimeUtc($mark)).TotalSeconds -gt 60)
+}
+
 function Invoke-PauseCli([string]$Command, $InputObject) {
     $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-pause-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
     $in = Join-Path ([IO.Path]::GetTempPath()) ("panel-pause-in-{0}.json" -f [guid]::NewGuid().ToString('N'))
@@ -153,10 +175,11 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
     $script:pauseNextTick = (Get-Date).AddSeconds($script:pauseTickSeconds)
     $pause = Get-FleetPause
     if (-not $pause) { return '' }
-    # Первый тик супервизора: досказать людям то, что не успел прежний.
-    if (-not $script:pauseGreeted) {
+    # Досказать людям: первый тик — то, что не успел прежний супервизор; отметка — не доделала отправка.
+    $overdue = Test-PauseNoticesOverdue
+    if (-not $script:pauseGreeted -or $overdue) {
         $script:pauseGreeted = $true
-        try { $null = Invoke-PauseCli 'announce' @{} } catch { Write-SupervisorLog "пауза агентов: сообщения: $($_.Exception.Message)" }
+        try { $null = Invoke-PauseCli 'announce' @{ retry = $overdue } } catch { Write-SupervisorLog "пауза агентов: сообщения: $($_.Exception.Message)" }
     }
     if ([string]$pause.state -eq 'paused') {
         # Первую минуту паузы — добрать тех, чей подъём уже шёл (вкладка открыта до паузы, лаунчер
@@ -178,7 +201,7 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
         # Отметить остановленных: им в чат уйдёт «на паузе». Остановленный только что ($late)
         # отметится на следующем тике.
         $up = @($Rows | Where-Object { Test-RowAlive $_ } | ForEach-Object { [string]$_.Key })
-        if (@($pause.agents | Where-Object { $_ -and -not $_.stopped -and $up -notcontains [string]$_.key }).Count -gt 0) {
+        if (@($pause.agents | Where-Object { $_ -and $_.stopped -eq $false -and $up -notcontains [string]$_.key }).Count -gt 0) {
             try { $null = Invoke-PauseCli 'stopped' @{ up = $up } } catch { Write-SupervisorLog "пауза агентов: остановленные: $($_.Exception.Message)" }
         }
         if (-not $pause.until -and -not $pause.program) { return '' }
@@ -199,7 +222,7 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
     # считался бы лежащим (и запускался второй раз), а лежащий — поднятым.
     $script:processSnapshot = $null
     $Rows = @(Get-AgentStatusRows)
-    $up = @($Rows | Where-Object { Test-RowAlive $_ } | ForEach-Object { [ordered]@{ key = [string]$_.Key; state = [string]$_.StateCode } })
+    $up = @($Rows | Where-Object { Test-RowAlive $_ } | ForEach-Object { [ordered]@{ key = [string]$_.Key; state = [string]$_.StateCode; channel = [bool]$_.ChannelUp } })
     $step = Invoke-PauseCli 'step' @{ up = $up }
     $started = @()
     foreach ($item in @($step.start)) {
@@ -211,6 +234,9 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
             $started += [string]$row.Бот
         }
         catch {
+            # Замок держит лаунчер: агента уже поднял кто-то другой. Это удача, а не «не поднялся»;
+            # уйдёт этот лаунчер, не поднявшись, — агента через две минуты поднимет сам подъём.
+            if ($row.Dir -and (Test-AgentInstanceLockHeld ([string]$row.Dir))) { $started += [string]$row.Бот; continue }
             Write-SupervisorLog ('пауза агентов: {0} не поднят: {1}' -f $row.Бот, $_.Exception.Message)
             $null = Invoke-PauseCli 'failed' @{ key = [string]$item.key }
         }

@@ -256,9 +256,18 @@ export function createService({
     return { stopped, failed };
   }
 
+  /**
+   * Подъём после паузы — как «Запустить», но уже работающий — удача: пока просьба ждала очереди,
+   * его могли поднять человек или прежний проход. Жив ли он, решает процесс, а не строка прохода.
+   */
+  async function raiseForPause(agent) {
+    const result = await start(agent);
+    return !result.ok && pidOf(agent) ? answer(true, "registry.service.starting", { name: agent.key }) : result;
+  }
+
   // Пауза агентов (service/pause.mjs): останавливает как «Остановить всех», поднимает как «Запустить».
   const servicePause = createServicePause({ env, now, log, notify, stopAll: (keys) => stopAll(fleet().filter((a) => !a.problem && (!keys || keys.has(a.key)))),
-    start: (agent) => exclusive(agent, () => start(agent)), release: (agent) => { if (agent.kind === "secretary") setWanted(agent, true); }, agentOf: (key) => fleet().find((a) => a.key === key && !a.problem), ...pauseDeps });
+    start: (agent) => exclusive(agent, () => raiseForPause(agent)), release: (agent) => { if (agent.kind === "secretary") setWanted(agent, true); }, agentOf: (key) => fleet().find((a) => a.key === key && !a.problem), ...pauseDeps });
 
   async function execute(command) {
     const { action, target, value } = validateCommand(command);
@@ -411,14 +420,14 @@ export function createService({
    * спрашиваются, только когда ступень до них дошла. Спящего пора будить — сон снимается здесь,
    * а поднимут его правила перезапуска (planRestarts), с теми же проверками.
    */
-  function observeDown(agent, row, decisions, paused, said) {
+  function observeDown(agent, row, decisions, held, said) {
     const facts = {
       alive: false, kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
       get accessBlocked() { return blocked(agent); },
       get isolationBlocked() { return unisolated(agent) || selfCheckFailed(agent); },
       get tokenReady() { return tokenReady(agent); },
       get wanted() { return isWanted(agent, decisions.wanted); },
-      busy: busy.has(agent.key), paused, sleeping: decisions.sleeping.has(agent.key), sleepEnabled: decisions.sleepEnabled,
+      busy: busy.has(agent.key), paused: held(agent.key), sleeping: decisions.sleeping.has(agent.key), sleepEnabled: decisions.sleepEnabled,
       get pendingWork() { return pending(agent); },
       get probe() { return watch.check(agent.key, () => token(agent)); },
       quitting,
@@ -435,14 +444,14 @@ export function createService({
    * Строка агента по фактам. Сбой одного агента других не касается: строка — «неизвестно», и
    * усыплять его на этом проходе не решают (failed).
    */
-  function observe(agent, decisions, paused, said, failed) {
+  function observe(agent, decisions, held, said, failed) {
     const row = { agent, pid: 0, state: "unknown", chats: null, lastActivity: agent.kind === "secretary" ? secretaryLastActivity(agent.stateDir) : null };
     // Без каталога: не запущен и не запустится; причина — в ответе на команду.
     if (agent.problem) return Object.assign(row, rowState({ problem: agent.problem }));
     try {
       row.pid = pidOf(agent);
       if (row.pid) observeAlive(agent, row, decisions, said);
-      else observeDown(agent, row, decisions, paused, said);
+      else observeDown(agent, row, decisions, held, said);
     } catch (error) {
       log(`${agent.key}: ${error.message}`);
       failed.add(row);
@@ -461,10 +470,10 @@ export function createService({
     // спрятал, после исправления поднялись бы мимо правил первого прохода (сон, порция).
     if (!booted && !registryBroken) bootstrap(agents.filter((a) => !a.problem));
     const decisions = readDecisions();
-    const paused = servicePause.paused();
+    const held = servicePause.holds();
     const said = new Map(agents.map((agent) => [agent.key, []]));
     const failed = new Set();
-    const rows = agents.map((agent) => observe(agent, decisions, paused, said.get(agent.key), failed));
+    const rows = agents.map((agent) => observe(agent, decisions, held, said.get(agent.key), failed));
     const restartPlans = planRestarts(rows, restarts, { now: now(), quitting });
     const live = rows.filter((row) => row.pid && !failed.has(row));
     const sleepy = new Set(planSleep(live, watch, { decisions, busy: (key) => busy.has(key), quitting, codeChangedAt: live.length ? changedAt() : null }));
@@ -494,7 +503,7 @@ export function createService({
   /**
    * Поднять агента к сроку (таймер, расписание). Решение проверяется в очереди агента: пока
    * просьба ждала, владелец мог его запустить или остановить, а правила перезапуска — поднять.
-   * Упавшего поднимают правила перезапуска, а не срок. Спящего и закрытого — как кнопкой
+   * Упавшего поднимают правила перезапуска, а не срок, ждущего порции после паузы — пауза. Спящего и закрытого — как кнопкой
    * «Запустить» (так и на Windows): отказ возвращается с причиной. null — служба выходит.
    */
   function raiseForWork(agent) {
@@ -503,7 +512,7 @@ export function createService({
       const broken = brokenAnswer(agent);
       if (broken) return broken;
       const decisions = readDecisions();
-      if (pidOf(agent) || (isWanted(agent, decisions.wanted) && !decisions.sleeping.has(agent.key))) return answer(true, "registry.service.starting", { name: agent.key });
+      if (pidOf(agent) || servicePause.holds()(agent.key) || (isWanted(agent, decisions.wanted) && !decisions.sleeping.has(agent.key))) return answer(true, "registry.service.starting", { name: agent.key });
       if (blocked(agent)) return answer(false, "registry.service.access_blocked", { name: agent.key });
       return start(agent);
     });

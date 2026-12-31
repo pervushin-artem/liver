@@ -11,7 +11,8 @@
 //   { version, state: "paused" | "resuming" | "off", since, until, program, programSeen,
 //     endedAt, endedBy, finishedAt, agents: [запись], modelServer, spans: [{from, to}] }
 // запись: { key, kind, id, name, was: working|background|idle|secretary, background: [команды],
-//   chats: [ключи], stopped (остановка подтверждена), resume, status: waiting|starting|done|failed,
+//   chats: [ключи], stopped (остановка подтверждена), continued (пауза оборвала подъём после
+//   прошлой: она для этого агента не кончалась), resume, status: waiting|starting|done|failed,
 //   startedAt, upSince (с какого времени работает), upState (код состояния, с которым поднялся),
 //   messaged }. finishedAt — подъём закончен. Сообщения людям по этим полям — pause-notice.mjs.
 // spans — прошлые паузы (последние MAX_SPANS): срок доставки события таймера их не считает.
@@ -31,6 +32,13 @@ export const RESUME_LIMIT = 12;
 export const RESUME_START_TIMEOUT_MS = 120_000;
 /** Поднялся — значит, столько проработал: мост, упавший через секунду после запуска, не поднялся. */
 export const RESUME_STEADY_MS = 10_000;
+/**
+ * Сколько ждать, что агент слышит Telegram. Дольше выдержек панели (30 с на Windows, 90 с в
+ * launch-claude-shared.mjs): к этому сроку канала либо нет в самом состоянии, либо он мигает.
+ */
+export const RESUME_CHANNEL_MS = 120_000;
+/** Состояния живого агента (agent-states.json), в которых он работать не может, пока не вмешается человек или срок. */
+export const CANNOT_WORK = Object.freeze(["starting", "no-channel", "trust-prompt", "duplicate", "need-login", "limit", "isolation-blocked"]);
 /** Сколько раз пробовать поднять агента после паузы. */
 export const RESUME_TRIES = 3;
 const MAX_SPANS = 20;
@@ -90,7 +98,7 @@ export function rememberAgent(row) {
   const was = row.kind === "secretary" ? "secretary" : background.length ? "background" : row.state === "working" || chats.length ? "working" : "idle";
   return {
     key: String(row.key), kind: String(row.kind), id: String(row.id ?? ""), name: String(row.name ?? row.key),
-    was, background, chats, stopped: false, resume: was !== "idle", status: was === "idle" ? "done" : "waiting",
+    was, background, chats, stopped: false, continued: false, resume: was !== "idle", status: was === "idle" ? "done" : "waiting",
     startedAt: null, upSince: null, upState: null, messaged: false,
   };
 }
@@ -100,26 +108,30 @@ export function beginPause(previous, rows, { now = new Date(), until = null, pro
   if (previous?.state === "paused") throw new TextError("pause.error.already");
   // Порция прошлой паузы ещё поднимается: ждущие и поднимающиеся переходят в новую паузу.
   // Простаивавшие — тоже: их остановила пауза, и о её конце им ещё скажут (pause-notice.mjs).
-  const resuming = previous?.state === "resuming" ? (previous.agents ?? []).filter((a) => a.status !== "failed") : [];
-  const carried = resuming.filter((a) => !a.resume || a.status === "waiting" || a.status === "starting");
+  const unfinished = previous?.state === "resuming" ? (previous.agents ?? []).filter((a) => a.status !== "failed") : [];
+  const interrupted = new Set(unfinished.map((a) => a.key));
+  const carried = unfinished.filter((a) => !a.resume || a.status === "waiting" || a.status === "starting");
   // Уже поднятый прошлой порцией сейчас обычно простаивает: «занят до первой паузы» не теряется.
-  const carriedBy = new Map(resuming.filter((a) => a.resume).map((a) => [a.key, a]));
-  const fresh = rows.filter((r) => r.alive).map(rememberAgent).map((a) => {
+  const carriedBy = new Map(unfinished.filter((a) => a.resume).map((a) => [a.key, a]));
+  const fresh = rows.filter((r) => r.alive).map((r) => ({ ...rememberAgent(r), continued: interrupted.has(String(r.key)) })).map((a) => {
     const before = carriedBy.get(a.key);
     return before && !a.resume ? { ...a, was: before.was, background: before.background, chats: before.chats, resume: true, status: "waiting" } : a;
   });
   const keys = new Set(fresh.map((a) => a.key));
   return {
     version: PAUSE_VERSION, state: "paused", since: now.toISOString(), until, program, programSeen: false, endedAt: null, endedBy: null,
-    agents: [...fresh, ...carried.filter((a) => !keys.has(a.key)).map((a) => ({ ...a, stopped: false, status: a.resume ? "waiting" : "done", startedAt: null, upSince: null, upState: null, messaged: false, tries: 0 }))],
+    agents: [...fresh, ...carried.filter((a) => !keys.has(a.key)).map((a) => ({ ...a, stopped: false, continued: true, status: a.resume ? "waiting" : "done", startedAt: null, upSince: null, upState: null, messaged: false, tries: 0 }))],
     modelServer: Boolean(modelServer), spans: (previous?.spans ?? []).slice(-MAX_SPANS),
   };
 }
 
-/** Отметить остановленных: кто из списка паузы больше не работает. Ничего не изменилось — то же состояние. */
+/**
+ * Отметить остановленных: кто из списка паузы больше не работает. Ничего не изменилось — то же
+ * состояние. Записи прошлой версии панели (поля stopped нет) не отмечаются: их остановили давно.
+ */
 export function markStopped(state, isUp) {
   if (!isPaused(state)) return state;
-  const fresh = (a) => !a.stopped && !isUp(a.key);
+  const fresh = (a) => a.stopped === false && !isUp(a.key);
   if (!(state.agents ?? []).some(fresh)) return state;
   return { ...state, agents: state.agents.map((a) => (fresh(a) ? { ...a, stopped: true } : a)) };
 }
@@ -161,25 +173,47 @@ function finishIfDone(state, now) {
 }
 
 /**
- * Шаг снятия паузы. stateOf(key) — код состояния живого агента, null — не работает. Работающий
- * («запускается» — ещё не работает) освобождает место в порции сразу, а проработав
- * RESUME_STEADY_MS, отмечается done. Зависшие дольше RESUME_START_TIMEOUT_MS — снова в очередь.
+ * С каким состоянием агент поднялся; null — ещё не ясно. Поднялся — проработал RESUME_STEADY_MS и
+ * слышит Telegram; состояние, в котором он работать не может, ясно и без канала.
+ */
+function settledState({ state, channel }, upMs) {
+  if (upMs < RESUME_STEADY_MS) return null;
+  if (channel === true || CANNOT_WORK.includes(state)) return state;
+  if (upMs < RESUME_CHANNEL_MS) return null;
+  // null — супервизор или лаунчер прошлой версии о канале не говорит; его состояние уже учло потерю.
+  return channel === false ? "no-channel" : state;
+}
+
+/**
+ * Держит ли пауза агента: стоит сама или он ждёт своей порции подъёма. Такого поднимает только
+ * подъём паузы — не сон, не срок и не правила перезапуска: иначе порция не имела бы предела.
+ */
+export function holdsAgent(state, key) {
+  return isPaused(state) || (state?.state === "resuming" && (state.agents ?? []).some((a) => a.key === key && a.resume && a.status === "waiting"));
+}
+
+/**
+ * Шаг снятия паузы. liveOf(key) — живой агент { state: код состояния, channel: слышит ли он
+ * Telegram (true | false | null — не известно) }, null — не работает. Работающий
+ * («запускается» — ещё не работает) освобождает место в порции сразу, а done отмечается, когда
+ * ясно, с чем он поднялся (settledState). Зависшие дольше RESUME_START_TIMEOUT_MS — снова в очередь.
  * В свободные места (не больше limit одновременно поднимающихся) — следующие ждущие.
  * Возвращает { start: [записи], state } — state "off", когда ждать больше некого.
  */
-export function resumeStep(state, { now = new Date(), stateOf = () => null, limit = RESUME_LIMIT, startTimeoutMs = RESUME_START_TIMEOUT_MS } = {}) {
+export function resumeStep(state, { now = new Date(), liveOf = () => null, limit = RESUME_LIMIT, startTimeoutMs = RESUME_START_TIMEOUT_MS } = {}) {
   if (state?.state !== "resuming") return { start: [], state };
   const at = now.getTime();
   const agents = (state.agents ?? []).map((a) => {
     if (a.status !== "starting") return a;
-    const code = stateOf(a.key);
-    if (code && code !== "starting") {
+    const live = liveOf(a.key);
+    if (live && live.state !== "starting") {
       const upSince = a.upSince ?? now.toISOString();
-      return at - Date.parse(upSince) < RESUME_STEADY_MS ? { ...a, upSince } : { ...a, upSince, status: "done", upState: code };
+      const upState = settledState(live, at - Date.parse(upSince));
+      return upState ? { ...a, upSince, status: "done", upState } : { ...a, upSince };
     }
     if (at - Date.parse(a.startedAt) < startTimeoutMs) return a.upSince ? { ...a, upSince: null } : a;
     // Процесс есть, но так и «запускается»: второй раз запускать нечего.
-    if (code) return { ...a, status: "done", upState: code };
+    if (live) return { ...a, status: "done", upState: live.state };
     // Не поднялся вовремя (вкладка не открылась, супервизор упал между шагом и запуском) —
     // в очередь снова; после RESUME_TRIES попыток — failed: место не держит вечно.
     const tries = (a.tries ?? 0) + 1;

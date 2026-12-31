@@ -166,6 +166,7 @@ for (const name of cases) {
         if (want === "missing") { assert.equal(row, undefined, `${item.key}: строки нет`); continue; }
         assert.ok(row, `${item.key}: строка есть`);
         assert.deepEqual({ key: item.key, state: row.state, pid: row.pid }, { key: item.key, state: want, pid: item.pid });
+        if ("channel" in item) assert.equal(row.channel, item.channel, `${item.key}: слышит ли Telegram`);
         const planned = ladder.find((r) => r.agent.key === item.key);
         assert.deepEqual({ key: item.key, state: planned.state, pid: planned.pid }, { key: item.key, state: want, pid: item.pid }, "лестница rowState");
       }

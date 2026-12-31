@@ -20,6 +20,7 @@ $env:AGENT_CONSOLE_TEST = '1'
 $botApi = $null
 . (Join-Path $panelDir 'agent-config.ps1')
 Set-PanelLanguageOverride 'ru'
+. (Join-Path $panelDir 'agent-status.ps1')   # потеря канала — настоящая (Test-ChannelLossConfirmed)
 function Get-PanelRuntimeDir { return (Join-Path (Get-AgentConsoleHome) 'runtime') }
 . (Join-Path $panelDir 'agent-pause.ps1')
 
@@ -51,14 +52,28 @@ function Stop-AgentRowsBounded([object[]]$Rows, [scriptblock]$OnProgress) {
     foreach ($row in $Rows) { $script:stopped += [string]$row.Key; $script:alive.Remove([string]$row.Key) }
     return [pscustomobject]@{ Stopped = @($Rows | ForEach-Object { $_.Бот }); Failed = @() }
 }
-function Start-AgentFromRow($Row) { $script:started += [string]$Row.Key }
+$script:startFails = @{}
+$script:locked = @{}
+function Start-AgentFromRow($Row) {
+    if ($script:startFails[[string]$Row.Key]) { throw 'не запускается' }
+    $script:started += [string]$Row.Key
+}
+function Test-AgentInstanceLockHeld([string]$StateDir) { return [bool]$script:locked[$StateDir] }
 function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { if ($Row.Kind -eq 'secretary') { $script:intents += ('{0}:{1}' -f $Row.Key, $Stopped) } }
 function Publish-PanelStatus { }
-function Get-AgentStatusRows { return $script:allRows }
+$script:deafSince = @{}
+function Get-AgentStatusRows {
+    # Канал — как в настоящих строках (supervisor-rows.ps1): сразу фактом, в состояние — с выдержкой.
+    foreach ($row in @($script:allRows | Where-Object { $_.Deaf })) {
+        $row.ChannelUp = $false
+        $row.StateCode = $(if (Test-ChannelLossConfirmed $script:deafSince ([string]$row.Key) $false (Get-Date)) { 'no-channel' } else { 'idle' })
+    }
+    return $script:allRows
+}
 
 function New-Row([string]$Key, [string]$State, [int]$ProcessId) {
     $script:alive[$Key] = $true
-    [pscustomobject]@{ Key = $Key; Kind = $Key.Split(':')[0]; Бот = $Key.Split(':')[1]; StateCode = $State; ProcessId = $ProcessId; Chats = $null; Problem = $null }
+    [pscustomobject]@{ Key = $Key; Kind = $Key.Split(':')[0]; Бот = $Key.Split(':')[1]; StateCode = $State; ProcessId = $ProcessId; Chats = $null; Problem = $null; Dir = $Key; ChannelUp = $true; Deaf = $false }
 }
 
 function Write-TestFile([string]$Path, [string]$Text) {
@@ -79,9 +94,12 @@ function Get-BotCalls {
 }
 # Отправка — отдельный процесс: сказано Count и замок отпущен.
 function Wait-BotCalls([int]$Count) {
-    $lock = Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause-notices.lock'
-    return (Wait-Until { (Get-BotCalls).Count -ge $Count -and -not (Test-Path -LiteralPath $lock) })
+    # Замок снят и отметки «есть несказанное» нет — отправка закончила.
+    $left = @('lock', 'due') | ForEach-Object { Join-Path $env:AGENT_CONSOLE_HOME ('runtime\pause-notices.' + $_) }
+    return (Wait-Until { (Get-BotCalls).Count -ge $Count -and @($left | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 0 })
 }
+function Read-PauseState { return ([IO.File]::ReadAllText((Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json) }
+function Invoke-TickNow { $script:pauseNextTick = [DateTime]::MinValue; return (Invoke-AgentPauseTick $script:allRows) }
 
 try {
     # Два агента реестра с токеном и личкой владельца; у остальных строк бота нет.
@@ -150,18 +168,65 @@ try {
     Assert-True 'после снятия: занятый «продолжает работу», простаивавший «ждёт», по разу' ($calls.Count -eq 4 -and $texts['busy'] -match 'продолжает работу' -and $texts['quiet'] -match 'был свободен') ($calls | ConvertTo-Json -Compress)
     Assert-True 'все поднялись — пауза закончена' (-not (Test-FleetPaused) -and ((Get-FleetPause).state -eq 'off'))
     Assert-True 'снимать нечего — отказ' (-not (Invoke-AgentPause 'off' $all).Ok)
+
+    Write-Host 'Кто уже запущен и кто не слышит Telegram:' -ForegroundColor Cyan
+    $busy = $rows[0]
+    $fails = New-Row 'codex:broken' 'working' 205
+    $script:allRows = @($busy, $fails)
+    $null = Invoke-AgentPause 'on' $script:allRows
+    $null = Invoke-TickNow
+    $null = Wait-BotCalls 5
+    $null = Invoke-AgentPause 'off' $script:allRows
+    Assert-True 'ждущего порции держит пауза: сон, срок и сторож его не поднимают' ((Test-PauseHoldsAgent 'claude:busy') -and @(Select-RowsNotHeldByPause $script:allRows).Count -eq 0)
+    # Обоих Start-AgentFromRow не поднял: у busy замок держит уже поднятый лаунчер, у broken — никого.
+    $script:startFails = @{ 'claude:busy' = $true; 'codex:broken' = $true }
+    $script:locked = @{ 'claude:busy' = $true }
+    $null = Invoke-TickNow
+    $state = Read-PauseState
+    Assert-True 'лаунчер уже поднят — это не «не запустился»' (($state.agents | Where-Object key -eq 'claude:busy').status -eq 'starting') ($state | ConvertTo-Json -Compress -Depth 5)
+    Assert-True 'не поднялся вовсе — «не запустился»' (($state.agents | Where-Object key -eq 'codex:broken').status -eq 'failed')
+    Assert-True 'поднятого порцией пауза больше не держит' (-not (Test-PauseHoldsAgent 'claude:busy'))
+
+    # Процесс поднялся, а канала нет: работает дольше 10 с, но «продолжает» не говорится.
+    $script:alive['claude:busy'] = $true
+    $busy.Deaf = $true
+    $null = Invoke-TickNow
+    $state = Read-PauseState
+    ($state.agents | Where-Object key -eq 'claude:busy').upSince = (Get-Date).ToUniversalTime().AddSeconds(-20).ToString('o')
+    [IO.File]::WriteAllText((Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause.json'), ($state | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding $false))
+    $null = Invoke-TickNow
+    $state = Read-PauseState
+    Assert-True 'без канала ещё не поднят' ($state.state -eq 'resuming') ($state | ConvertTo-Json -Compress -Depth 5)
+    $script:deafSince['claude:busy'] = (Get-Date).AddSeconds(-31)   # выдержка потери канала вышла
+    $null = Invoke-TickNow
+    $state = Read-PauseState
+    Assert-True 'выдержка вышла — «без канала»' ($state.state -eq 'off' -and ($state.agents | Where-Object key -eq 'claude:busy').upState -eq 'no-channel') ($state | ConvertTo-Json -Compress -Depth 5)
+    $null = Wait-BotCalls 6
+    $calls = @(Get-BotCalls)
+    Assert-True 'владельцу сказано, что работать не может' ($calls.Count -eq 6 -and $calls[5].text -match 'работать пока не может: без канала') ($calls | ConvertTo-Json -Compress)
+
+    # Отправка не доделала: отметка старше минуты — тик просит снова, и ядро её разбирает.
+    $mark = Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause-notices.due'
+    [IO.File]::WriteAllText($mark, '{"tries":0}')
+    $null = Invoke-TickNow
+    Assert-True 'свежую отметку тик не трогает' (Test-Path -LiteralPath $mark)
+    [IO.File]::SetLastWriteTimeUtc($mark, [DateTime]::UtcNow.AddMinutes(-2))
+    $null = Invoke-TickNow
+    Assert-True 'говорить нечего — старая отметка снята' (-not (Test-Path -LiteralPath $mark))
+
     Assert-True 'клавиша консоли без значения — включить' ((Invoke-AgentPause '' @()).Ok -and (Test-FleetPaused))
     Assert-True 'та же клавиша снова — снять' ((Invoke-AgentPause '' @()).Ok -and -not (Test-FleetPaused))
 
     Write-Host 'Супервизор: на паузе не будит ни одна подсистема:' -ForegroundColor Cyan
     $text = Get-SupervisorText (Split-Path $panelDir -Parent)
     foreach ($guard in @(
-            @('сон', 'if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep'),
+            @('сон', 'if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep (Select-RowsNotHeldByPause $activeRows)'),
             @('будильник сбоя API', "if (Test-FleetPaused) { '' } else { Invoke-AgentAutoWake"),
-            @('сторож секретарей', "if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch"),
-            @('просьбы таймеров', "Where-Object { `$_.Kind -ne 'start' -or -not (Test-FleetPaused) }"),
+            @('сторож секретарей', "if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch (Select-RowsNotHeldByPause `$newRows)"),
+            @('просьбы таймеров', "Where-Object { `$_.Kind -ne 'start' -or -not (Test-PauseHoldsAgent ([string]`$_.Row.Key)) }"),
             @('сбор расписания', '$script:scheduleNextSweep -and -not (Test-FleetPaused)'),
             @('доставка расписания', 'if (-not (Test-FleetPaused)) { $deliveryNotice = Invoke-ScheduleDelivery'),
+            @('доставка расписания посреди подъёма', 'if (Test-PauseHoldsAgent ([string]$row.Key)) { continue }'),
             @('сервер моделей', '$script:modelServerNextEnsure -and -not (Test-FleetPaused)'),
             @('старт супервизора', 'if (-not (Test-FleetPaused)) { Select-StartupLaunchSet'),
             @('команда pause', "'pause' { return (Invoke-AgentPause `$Value `$Rows) }"),

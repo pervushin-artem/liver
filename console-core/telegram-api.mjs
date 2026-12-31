@@ -81,8 +81,21 @@ export function attemptTimeout(method, payload, timeoutMs, graceMs = LONG_POLL_G
   return Math.max(timeoutMs, poll + graceMs);
 }
 
-/** Обрыв до ответа Telegram («fetch failed»): соединение не состоялось, повтор не задвоит. */
+/** Обрыв до ответа Telegram («fetch failed»). Запрос мог уже уйти: не задвоит только isConnectFailure. */
 export const isNetworkFailure = (error) => error instanceof TypeError && /fetch failed/i.test(error.message);
+
+const CONNECT_CODES = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"];
+/**
+ * Соединение не состоялось: запрос Telegram точно не получил, и повтор сообщения не задвоит.
+ * Обрыв уже открытого соединения (ECONNRESET, «other side closed») даёт тот же «fetch failed», но
+ * сюда не входит. Несколько адресов сервера — отказать должны все (AggregateError).
+ */
+export function isConnectFailure(error) {
+  if (!isNetworkFailure(error)) return false;
+  const { cause } = error;
+  const reasons = Array.isArray(cause?.errors) && cause.errors.length ? cause.errors : [cause];
+  return reasons.every((e) => CONNECT_CODES.includes(e?.code) || (e?.code === "ETIMEDOUT" && e.syscall === "connect"));
+}
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_DOWNLOAD = 20 * 1024 * 1024;

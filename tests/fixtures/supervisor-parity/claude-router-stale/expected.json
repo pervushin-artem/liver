@@ -3,7 +3,8 @@
     {
       "key": "claude:rp",
       "state": "starting",
-      "pid": 4201
+      "pid": 4201,
+      "channel": false
     }
   ]
 }

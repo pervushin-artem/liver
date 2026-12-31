@@ -17,7 +17,7 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
         $script:processSnapshot = $null
         $fresh = @(Get-ActiveRows @(Get-AgentStatusRows))
     }
-    foreach ($action in @($actions | Where-Object { $_.Kind -ne 'start' -or -not (Test-FleetPaused) })) {
+    foreach ($action in @($actions | Where-Object { $_.Kind -ne 'start' -or -not (Test-PauseHoldsAgent ([string]$_.Row.Key)) })) {
         switch ($action.Kind) {
             'start' {
                 $row = $(if ($action.Row.Key) { Find-RowByKey $fresh ([string]$action.Row.Key) } else { $null })
