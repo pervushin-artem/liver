@@ -1,0 +1,13 @@
+{
+  "_comment": "Какие переменные окружения лаунчер агента не получает по наследству (docs/БЕЗОПАСНОСТЬ.md, «Чужие переменные окружения»). Панель часто поднимают из сессии агента: с его TELEGRAM_BOT_TOKEN другой агент заговорил бы в чужом боте. Один список на оба мира: console-core/platform/agent-env.mjs и panel/agent-env.ps1. Имя — целиком или началом со звёздочкой в конце, без учёта регистра. agent — то, что агенту ставит его лаунчер, роутер или мост: снимают и служба, и сам лаунчер. starter — ставит тот, кто запускает лаунчер (служба Linux и macOS, держатель консоли): снимает служба и супервизор, но не лаунчер. session — сессия Claude, из которой подняли панель: с ними агент на Windows — «дочерняя сессия», без транскрипта и канала Telegram. keep — настройки машины, а не агента: остаются, хотя подходят под agent.",
+  "version": 1,
+  "agent": [
+    "TELEGRAM_*", "CODEX_TELEGRAM_*", "CODEX_AGENT_*", "CHAT_*", "AGENT_PROJECT_*",
+    "AGENT_CONSOLE_AGENT_ID", "AGENT_CONSOLE_ENGINE", "AGENT_CONSOLE_PROJECT_ID", "AGENT_CONSOLE_EXTRA_INSTRUCTIONS",
+    "AGENT_CONSOLE_CHAT_KEY", "AGENT_CONSOLE_CHAT_OWNER", "AGENT_CONSOLE_COMPUTER_SEQ", "AGENT_CONSOLE_COMPUTER_OWNER",
+    "CLAUDECODE", "CLAUDE_PID", "CLAUDE_AGENT_SDK_*", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"
+  ],
+  "starter": ["LIVER_AGENT_ID", "AGENT_CONSOLE_HOSTED"],
+  "session": ["CLAUDE*", "ANTHROPIC*", "MCP_TIMEOUT"],
+  "keep": ["CODEX_TELEGRAM_PYTHON", "CODEX_AGENT_TIMEZONE"]
+}

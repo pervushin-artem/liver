@@ -29,7 +29,8 @@ import { moveHold } from "./panel-stop-mark.mjs";
 import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
-import { desktopAppEnv, nodeChildEnv, powershellScripts, scrubbedEnv } from "./platform/programs.mjs";
+import { scrubbedEnv } from "./platform/agent-env.mjs";
+import { desktopAppEnv, nodeChildEnv, powershellScripts } from "./platform/programs.mjs";
 import { encodedCommand, psQuote } from "./platform/start-process.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 

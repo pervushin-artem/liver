@@ -29,6 +29,7 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $repoRoot 'panel\agent-instance.ps1')
 # Каталоги модулей PowerShell 7 из PSModulePath — прочь до первого ConvertTo-SecureString (panel\desktop-modules.ps1).
 . (Join-Path $repoRoot 'panel\desktop-modules.ps1')
+Clear-ForeignAgentEnv   # токен и настройки другого агента (panel\agent-env.ps1)
 
 # Текст для человека — ключом словаря (locales/*/panel.json, ps.launcher.*): в окно —
 # на языке панели, в launch.log — по-русски, как прочие строки журнала.

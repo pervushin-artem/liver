@@ -35,4 +35,4 @@ export async function launchSecretary(dir, {
   });
 }
 
-await runLauncher(import.meta.url, "каталог секретаря", launchSecretary);
+await runLauncher(import.meta.url, "каталог секретаря", launchSecretary, (dir) => ({ kind: "secretary", id: basename(resolve(dir)) }));

@@ -42,6 +42,7 @@ function Get-AgentConsoleHome {
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 . (Join-Path $PSScriptRoot 'engines.ps1')
+. (Join-Path $PSScriptRoot 'agent-env.ps1')
 # Изоляция проектов и агентов Codex — panel\agent-isolation.ps1.
 . (Join-Path $PSScriptRoot 'agent-isolation.ps1')
 

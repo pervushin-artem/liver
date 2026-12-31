@@ -23,10 +23,11 @@ import { authCachePath, clearChannelAuthVeto } from "../channel-veto.mjs";
 import { readJsonOrDefault } from "../fsutil.mjs";
 import { readConsolesMode } from "../i18n.mjs";
 import { windowsPowerShellEnv } from "../winps.mjs";
+import { agentEnv, scrubbedEnv } from "./agent-env.mjs";
 import { quoted } from "./command-line.mjs";
 import { windowsProgram } from "./exec-search.mjs";
 import { pathDirs } from "./paths.mjs";
-import { agentEnv, desktopAppEnv, longLivedNode, nodeChildEnv, scrubbedEnv } from "./programs.mjs";
+import { desktopAppEnv, longLivedNode, nodeChildEnv } from "./programs.mjs";
 import { startApart } from "./start-process.mjs";
 
 /** Постоянное имя окна: вкладки агентов — в одном окне, а не в последнем активном. */
@@ -52,6 +53,12 @@ const line = (args) => args.map((value) => argument(String(value))).join(" ");
  * строки: заголовок «x;программа» запустил бы программу, а агент не поднялся бы.
  */
 const terminalArgument = (value) => argument(value.replaceAll(";", "\\;"));
+
+/**
+ * Строку вкладки Terminal пропускает через ExpandEnvironmentStrings: папка «%USERNAME%» стала бы именем
+ * пользователя, и экранирования у него нет. Такому агенту — своё окно (там «%» экранирует cmd).
+ */
+const needsWindow = ({ kind, agent }, root) => launcherArgs(kind, agent, root).some((value) => /%[^%]+%/.test(value));
 
 /** Аргументы wt.exe: вкладка на агента, все одним вызовом; между вкладками — настоящий разделитель. */
 export const terminalLine = (agents, root = REPO) => `-w ${WINDOW_NAME} ${agents.map(({ kind, agent, title }) => (
@@ -173,19 +180,28 @@ export async function launchOnWindows(agents, {
     return { result: "unknown", via: "window", problem: "cmd.exe has not exited" };
   }
 
-  async function inTabs(tabs) {
-    if (signal?.aborted) return tabs.map(() => cancelled("terminal"));
+  const windows = async (tabs, problem) => (await each(tabs, inWindow)).map((answer) => ({ ...answer, problem: [problem, answer.problem].filter(Boolean).join("; ") }));
+
+  async function inTabs(all) {
+    if (signal?.aborted) return all.map(() => cancelled("terminal"));
     const wt = terminal(env);
-    let problem = "wt.exe not found";
-    if (wt) {
-      // windowsHide здесь спрятал бы само окно Terminal: wt.exe передаёт ему вид своего окна.
-      const { code, error } = await outcome(() => spawnImpl(wt, [terminalLine(tabs, root)], { ...verbatim(wt), cwd: root, env: cleanEnv, detached: true, windowsHide: false }), windowWaitMs, signal);
-      if (code === 0) return tabs.map(() => ({ result: "started", via: "terminal" }));
-      // wt ещё жив — вкладки, скорее всего, созданы: запасное окно подняло бы вторую копию агента.
-      if (!error && code === undefined) return tabs.map(() => ({ result: "unknown", via: "terminal", problem: "wt.exe has not exited" }));
-      problem = `wt.exe: ${error?.message ?? `exit ${code}`}`;
-    }
-    return (await each(tabs, inWindow)).map((answer) => ({ ...answer, problem: [problem, answer.problem].filter(Boolean).join("; ") }));
+    if (!wt) return windows(all, "wt.exe not found");
+    const [separate, tabs] = [true, false].map((own) => all.filter((agent) => needsWindow(agent, root) === own));
+    const opened = new Map();
+    const keep = (list, answers) => list.forEach((agent, i) => opened.set(agent, answers[i]));
+    keep(separate, await windows(separate, "Windows Terminal would expand %…% in the path"));
+    if (tabs.length) keep(tabs, await openTabs(wt, tabs));
+    return all.map((agent) => opened.get(agent));
+  }
+
+  async function openTabs(wt, tabs) {
+    if (signal?.aborted) return tabs.map(() => cancelled("terminal"));
+    // windowsHide здесь спрятал бы само окно Terminal: wt.exe передаёт ему вид своего окна.
+    const { code, error } = await outcome(() => spawnImpl(wt, [terminalLine(tabs, root)], { ...verbatim(wt), cwd: root, env: cleanEnv, detached: true, windowsHide: false }), windowWaitMs, signal);
+    if (code === 0) return tabs.map(() => ({ result: "started", via: "terminal" }));
+    // wt ещё жив — вкладки, скорее всего, созданы: запасное окно подняло бы вторую копию агента.
+    if (!error && code === undefined) return tabs.map(() => ({ result: "unknown", via: "terminal", problem: "wt.exe has not exited" }));
+    return windows(tabs, `wt.exe: ${error?.message ?? `exit ${code}`}`);
   }
 
   const each = (items, run) => Promise.all(items.map((item) => slot(() => run(item))));

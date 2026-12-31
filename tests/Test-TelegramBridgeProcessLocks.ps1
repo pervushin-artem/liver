@@ -22,7 +22,9 @@ $runtimeDir = Join-Path $root 'runtime'
 $stateDir = Join-Path $agentDir 'state'
 [IO.Directory]::CreateDirectory($runtimeDir) | Out-Null
 [IO.Directory]::CreateDirectory($stateDir) | Out-Null
-$previousToken = $env:TELEGRAM_BOT_TOKEN
+$foreignNames = @('TELEGRAM_BOT_TOKEN', 'AGENT_CONSOLE_CHAT_KEY', 'LIVER_AGENT_ID')
+$previous = @{}
+foreach ($name in $foreignNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name) }
 # Своя пустая папка панели: иначе лаунчер видит 2FA этой машины и не поднимает
 # мост с неодобренным списком (тест зависел от того, на какой машине его гоняют).
 $previousHome = $env:AGENT_CONSOLE_HOME
@@ -49,15 +51,29 @@ try {
     [IO.File]::WriteAllText((Join-Path $agentDir 'agent.json'), $config, (New-Object Text.UTF8Encoding $false))
     [IO.File]::WriteAllText((Join-Path $agentDir 'role.md'), 'test role', (New-Object Text.UTF8Encoding $false))
     $fakeBridge = @'
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+writeFileSync(join(process.env.CODEX_TELEGRAM_STATE_DIR, "env.json"), JSON.stringify([process.env.TELEGRAM_BOT_TOKEN, process.env.AGENT_CONSOLE_CHAT_KEY ?? "", process.env.LIVER_AGENT_ID]));
 appendFileSync(join(process.env.CODEX_TELEGRAM_STATE_DIR, "starts.log"), "start\n");
 await new Promise((resolve) => setTimeout(resolve, 2500));
 '@
     [IO.File]::WriteAllText((Join-Path $runtimeDir 'bridge.mjs'), $fakeBridge, (New-Object Text.UTF8Encoding $false))
 
+    Write-Host 'Inherited variables of another agent stay out:' -ForegroundColor Cyan
+    $env:TELEGRAM_BOT_TOKEN = 'token-of-another-agent'
+    $env:AGENT_CONSOLE_CHAT_KEY = 'another-chat'
+    $env:LIVER_AGENT_ID = 'another-agent'
+    $tokenFile = Join-Path $agentDir 'token.dpapi'
+    # No token file and nobody to type one: the launcher must fail, not adopt the inherited token.
+    $orphan = Start-Process -FilePath 'powershell.exe' `
+        -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $launcher, '-AgentDir', $agentDir) `
+        -RedirectStandardOutput (Join-Path $root 'orphan.out') -RedirectStandardError (Join-Path $root 'orphan.err') -PassThru -WindowStyle Hidden
+    $orphan | Wait-Process -Timeout 30
+    Assert-True 'inherited token is not written to token.dpapi' (-not (Test-Path -LiteralPath $tokenFile))
+    Assert-True 'and no bridge starts with it' (-not (Test-Path -LiteralPath (Join-Path $stateDir 'starts.log')))
+    ConvertTo-SecureString 'own-token' -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -LiteralPath $tokenFile -Encoding Ascii
+
     Write-Host 'Central launcher permits exactly one bridge:' -ForegroundColor Cyan
-    $env:TELEGRAM_BOT_TOKEN = 'test-token-not-used'
     $firstOut = Join-Path $root 'first.out'
     $firstErr = Join-Path $root 'first.err'
     $secondOut = Join-Path $root 'second.out'
@@ -72,6 +88,9 @@ await new Promise((resolve) => setTimeout(resolve, 2500));
         Start-Sleep -Milliseconds 50
     }
     Assert-True 'first bridge started' (Test-Path -LiteralPath $startsFile)
+
+    $seen = [IO.File]::ReadAllText((Join-Path $stateDir 'env.json')) | ConvertFrom-Json
+    Assert-True 'bridge got its own token, marker and no foreign chat' (($seen -join '|') -eq 'own-token||agent') 'env.json differs'
 
     $second = Start-Process -FilePath 'powershell.exe' `
         -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher, '-AgentDir', $agentDir) `
@@ -99,8 +118,7 @@ finally {
     }
     if ($null -eq $previousHome) { Remove-Item Env:AGENT_CONSOLE_HOME -ErrorAction SilentlyContinue }
     else { $env:AGENT_CONSOLE_HOME = $previousHome }
-    if ($null -eq $previousToken) { Remove-Item Env:TELEGRAM_BOT_TOKEN -ErrorAction SilentlyContinue }
-    else { $env:TELEGRAM_BOT_TOKEN = $previousToken }
+    foreach ($name in $foreignNames) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
     if (Test-Path -LiteralPath $root) {
         Remove-Item -LiteralPath $root -Recurse -Force
     }

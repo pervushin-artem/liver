@@ -21,6 +21,7 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-instance.ps1')
 . (Join-Path $repoRoot 'panel\agent-timer-hooks.ps1')
+Clear-ForeignAgentEnv   # токен и настройки другого агента (panel\agent-env.ps1)
 
 # Текст для человека — ключом словаря (locales/*/panel.json, ps.launcher.*): окно
 # агента говорит на языке панели.

@@ -17,16 +17,16 @@ function Add-AgentTab([string]$Title, [string]$Launcher, [string[]]$LauncherArgu
 # поднимается Telegram-канал, причём молча, без ошибки в логах MCP.
 # Поймано исполнением: агент не поднимал канал четыре запуска подряд, а тот же
 # launcher с вычищенным окружением поднял его сразу.
-# Чистим здесь, в точке запуска: так это не зависит от того, кто запустил панель.
+# Так же опасны переменные ДРУГОГО агента: с его TELEGRAM_BOT_TOKEN лаунчер взял бы чужого бота.
+# Чистим здесь, в точке запуска: так это не зависит от того, кто запустил панель. Что именно —
+# console-core\agent-env.json (agent-env.ps1); прокси, CODEX_HOME и пути консоли остаются.
 function Start-ScrubbedProcess([string]$FileName, [string]$Arguments, [switch]$NoWindow) {
     $startInfo = New-Object Diagnostics.ProcessStartInfo
     $startInfo.FileName = $FileName
     $startInfo.Arguments = $Arguments
     $startInfo.UseShellExecute = $false   # обязательно: иначе EnvironmentVariables игнорируется
     $startInfo.CreateNoWindow = [bool]$NoWindow
-    foreach ($name in @($startInfo.EnvironmentVariables.Keys | Where-Object {
-        $_ -like 'CLAUDE*' -or $_ -like 'ANTHROPIC*' -or $_ -eq 'MCP_TIMEOUT'
-    })) {
+    foreach ($name in @(Get-ForeignEnvNames @($startInfo.EnvironmentVariables.Keys) @('agent', 'starter', 'session'))) {
         $startInfo.EnvironmentVariables.Remove($name) | Out-Null
     }
     return [Diagnostics.Process]::Start($startInfo)
@@ -55,6 +55,12 @@ function Get-TabLauncherArguments($Tab) {
     $arguments = @($Tab.LauncherArguments | ForEach-Object { [string]$_ })
     if ($arguments.Count -eq 2 -and $arguments[0] -eq '-AgentDir' -and $arguments[1].Length -gt 3) { $arguments[1] = $arguments[1].TrimEnd([char[]]'\/') }
     return $arguments
+}
+
+# Строку вкладки Terminal пропускает через ExpandEnvironmentStrings: папка «%USERNAME%» стала бы именем
+# пользователя, и экранирования у него нет. Такому агенту — своё окно (там «%» экранирует cmd).
+function Test-TabNeedsWindow($Tab) {
+    return [bool](@([string]$Tab.Launcher) + @(Get-TabLauncherArguments $Tab) -match '%[^%]+%')
 }
 
 # Запуск консольного процесса в ОТДЕЛЬНОМ окне.
@@ -93,6 +99,12 @@ function Get-ConsoleStartArguments([string]$FileName, [string]$Arguments, [strin
 function Start-ScrubbedConsoleProcess([string]$FileName, [string]$Arguments, [string]$Title) {
     # cmd.exe — из System32 полным путём, а не по ComSpec: переменную окружения задаёт кто угодно.
     return Start-ScrubbedProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') (Get-ConsoleStartArguments $FileName $Arguments $Title)
+}
+
+function Start-AgentWindow($Tab) {
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', [string]$Tab.Launcher) + @(Get-TabLauncherArguments $Tab)
+    $commandLine = (@($arguments | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) }) -join ' ')
+    Start-ScrubbedConsoleProcess 'powershell.exe' $commandLine ([string]$Tab.Title) | Out-Null
 }
 
 # Секретарь — служба без интерфейса, поэтому идёт без окна. Раньше он открывался
@@ -215,6 +227,10 @@ function Start-AgentTabs([object[]]$Tabs) {
 
     $terminal = Get-Command wt.exe -ErrorAction SilentlyContinue
     if ($terminal) {
+        foreach ($tab in @($Tabs | Where-Object { Test-TabNeedsWindow $_ })) { Start-AgentWindow $tab }
+        $Tabs = @($Tabs | Where-Object { -not (Test-TabNeedsWindow $_) })
+        if ($Tabs.Count -eq 0) { return }
+
         # Постоянное имя окна гарантирует, что запуск из панели управления
         # добавляет вкладку к остальным агентам, а не в последнее активное окно.
         # Если такого окна ещё нет, Windows Terminal создаст его автоматически.
@@ -259,12 +275,7 @@ function Start-AgentTabs([object[]]$Tabs) {
         Write-Host (Get-PanelText 'ps.wt.fallback') -ForegroundColor Yellow
     }
 
-    foreach ($tab in $Tabs) {
-        $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', [string]$tab.Launcher)
-        $arguments += @(Get-TabLauncherArguments $tab)
-        $commandLine = (@($arguments | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) }) -join ' ')
-        Start-ScrubbedConsoleProcess 'powershell.exe' $commandLine ([string]$tab.Title) | Out-Null
-    }
+    foreach ($tab in $Tabs) { Start-AgentWindow $tab }
 }
 
 function Start-AgentFromRow($Row) {

@@ -89,21 +89,6 @@ export function desktopAppEnv(env = process.env) {
   return rest;
 }
 
-/**
- * Окружение без токенов, сессии Claude и переменных ДРУГОГО агента (и его метки LIVER_AGENT_ID): служба,
- * поднятая из сессии агента, отдала бы их всем. Пути консоли и вход остаются.
- */
-export function agentEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => (
-    !/^(TELEGRAM_|CODEX_TELEGRAM_|CODEX_AGENT_|CHAT_|AGENT_PROJECT_|AGENT_CONSOLE_(AGENT_ID|PROJECT_ID|EXTRA_INSTRUCTIONS)$|CLAUDECODE$|CLAUDE_PID$|CLAUDE_AGENT_SDK_|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|ENTRYPOINT)$|LIVER_AGENT_ID$)/i.test(name)
-  )));
-}
-
-/** Окружение без переменных сессии Claude, из которой запустили панель: с ними агент — «дочерняя сессия», без канала Telegram. */
-export function scrubbedEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(CLAUDE|ANTHROPIC)/i.test(name) && name.toUpperCase() !== "MCP_TIMEOUT"));
-}
-
 /** Имя программы на диске: на Windows — с .exe (если его ещё нет), на Linux и macOS — как есть. */
 export function executableName(base, platform = process.platform) {
   return platform === "win32" && !/\.exe$/i.test(base) ? `${base}.exe` : base;

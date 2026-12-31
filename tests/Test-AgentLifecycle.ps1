@@ -539,6 +539,7 @@ try {
     Write-Host 'Запасной запуск через cmd: данные — не команды:' -ForegroundColor Cyan
     # Тот же разбор строки настоящим cmd.exe, что у запуска в своём окне, но с start /b — без
     # нового окна. Имя каталога — как у папки Codex старой схемы, где «&» — допустимый знак.
+    . (Join-Path $repoRoot 'panel\agent-env.ps1')
     Import-PanelFunction 'panel\launch-all.ps1' @('ConvertTo-CommandLineArgument', 'ConvertTo-CmdEscapedLine', 'Get-ConsoleStartArguments', 'Start-ScrubbedProcess')
     $probeDir = Join-Path $root 'cmd-probe'
     New-Item -ItemType Directory -Force -Path $probeDir | Out-Null

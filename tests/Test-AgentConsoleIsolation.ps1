@@ -17,6 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-env.ps1')
 $failures = New-Object Collections.Generic.List[string]
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -42,7 +43,7 @@ foreach ($name in @('Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument', 'C
 # Запасной путь обязан звать именно оконный запуск. Утверждение выводится из
 # текста функции, а не повторяет его: вернут Start-ScrubbedProcess — тест покраснеет.
 if ($functions.ContainsKey('Start-AgentTabs')) {
-    $tabsText = $functions['Start-AgentTabs'].Extent.Text
+    $tabsText = $functions['Start-AgentTabs'].Extent.Text + "`n" + $functions['Start-AgentWindow'].Extent.Text
     Assert-True ($tabsText -match 'Start-ScrubbedConsoleProcess') 'запасной путь Start-AgentTabs поднимает агента в своём окне'
     $fallbackLine = @($tabsText -split "`n" | Where-Object { $_ -match "Start-Scrubbed\w*Process\s+'powershell\.exe'" })
     Assert-True (@($fallbackLine | Where-Object { $_ -notmatch 'Start-ScrubbedConsoleProcess' }).Count -eq 0) `

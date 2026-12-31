@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
 try {
     $errors = $null
     $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($fnName in @('Get-ConsolesMode', 'Get-ConsoleHolderTarget', 'Get-ConsoleHolderDir', 'Get-TabLauncherArguments', 'ConvertTo-TerminalArgument', 'Test-ConsoleHolderCommandLine', 'Start-ConsoleHolder', 'Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument')) {
+    foreach ($fnName in @('Get-ConsolesMode', 'Get-ConsoleHolderTarget', 'Get-ConsoleHolderDir', 'Get-TabLauncherArguments', 'Test-TabNeedsWindow', 'Start-AgentWindow', 'ConvertTo-TerminalArgument', 'Test-ConsoleHolderCommandLine', 'Start-ConsoleHolder', 'Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         if (-not $fn) { throw "нет функции $fnName" }
         . ([scriptblock]::Create($fn.Extent.Text))

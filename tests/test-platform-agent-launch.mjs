@@ -138,16 +138,20 @@ $terminal = @(foreach ($tab in $tabs) { (Read-Lines { Start-AgentTabs @($tab) })
 $together = (Read-Lines { Start-AgentTabs $tabs })[0]
 $script:exitCode = 1
 $window = @(Read-Lines { Start-AgentTabs $tabs } | ForEach-Object { $_ } | Select-Object -Skip 1)
+$script:exitCode = 0
+$percent = @(Read-Lines { Start-AgentTabs @($tabs[0], [pscustomobject]@{ Title = 'p'; Launcher = $codexLegacyLauncher; LauncherArguments = @('-AgentDir', 'D:\\bots\\%USERNAME%') }) } | ForEach-Object { $_ })
 $script:exitCode = 4
 $script:mode = 'liver'
 $holder = @(Read-Lines { Start-AgentTabs $tabs } | ForEach-Object { $_ })
 $hidden = @(foreach ($s in $f.secretaries) { (Read-Lines { Start-SecretaryHidden ([string]$s.agent) })[0] })
-ConvertTo-Json -InputObject ([ordered]@{ terminal = $terminal; together = $together; window = $window; holder = $holder; hidden = $hidden }) -Depth 4 -Compress
+ConvertTo-Json -InputObject ([ordered]@{ terminal = $terminal; together = $together; window = $window; holder = $holder; hidden = $hidden; percent = $percent }) -Depth 4 -Compress
 `, "utf8");
     const out = JSON.parse(execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
       { encoding: "utf8", env: windowsPowerShellEnv(process.env), windowsHide: true, timeout: 90_000 }).trim().split("\n").pop());
     for (const field of ["terminal", "holder", "window"]) assert.deepEqual(out[field], golden.agents.map((agent) => agent[field]), field);
     assert.equal(out.together, golden.together);
+    const percent = { kind: "codex-legacy", agent: "D:\\bots\\%USERNAME%", title: "p" };
+    assert.deepEqual(out.percent, [windowLine(percent, golden.root), golden.agents[0].terminal], "«%ИМЯ%» — своим окном, остальные — вкладкой");
     assert.deepEqual(out.hidden, golden.secretaries.map((secretary) => secretary.hidden));
   } finally {
     removeTestDir(dir);
@@ -196,7 +200,7 @@ function stage(mode, { exits = {}, held = () => ({ pid: 7, exitCode: 4 }) } = {}
     events, spawned, home, done: () => removeTestDir(home),
     options: {
       platform: "win32", root: golden.root, node: { program: "C:\\n\\node.exe", electron: false }, stepMs: 5, startMs: 60, waitMs: 60, windowWaitMs: 60,
-      env: { AGENT_CONSOLE_HOME: home, PATH: "p", CLAUDECODE: "1", ANTHROPIC_API_KEY: "k", mcp_timeout: "1", ELECTRON_RUN_AS_NODE: "1", PSModulePath: "x", TELEGRAM_BOT_TOKEN: "t", CODEX_TELEGRAM_MODEL: "m", CODEX_HOME: "c", AGENT_CONSOLE_AGENT_ID: "other", LIVER_AGENT_ID: "claude:other" },
+      env: { AGENT_CONSOLE_HOME: home, PATH: "p", CLAUDECODE: "1", ANTHROPIC_API_KEY: "k", mcp_timeout: "1", ELECTRON_RUN_AS_NODE: "1", PSModulePath: "x", TELEGRAM_BOT_TOKEN: "t", CODEX_TELEGRAM_MODEL: "m", CODEX_HOME: "c", AGENT_CONSOLE_AGENT_ID: "other", AGENT_CONSOLE_CHAT_KEY: "1", AGENT_CONSOLE_HOSTED: "1", LIVER_AGENT_ID: "other" },
       terminal: () => "C:\\apps\\wt.exe", exists: () => true,
       clearVeto: () => { events.push("veto"); return { status: "clean" }; },
       spawnImpl: (file, args, options) => {
@@ -252,6 +256,20 @@ test("wt не сработал или его нет — окно на агент
     const s = stage("terminal", { exits });
     try { assert.deepEqual(results(await launchAgents([claude], s.options)), [expected]); } finally { s.done(); }
   }
+});
+
+test("«%ИМЯ%» в пути Terminal раскрыл бы — такому агенту своё окно, остальным вкладка", async () => {
+  const s = stage("terminal");
+  const legacy = (dir) => ({ kind: "codex-legacy", agent: `D:\\bots\\${dir}`, title: "%PATH%" });
+  try {
+    const answer = await launchAgents([claude, legacy("%USERNAME%"), legacy("100%")], s.options);
+    assert.deepEqual(results(answer), ["terminal:started", "window:started", "terminal:started"]);
+    const [cmd, wt] = s.spawned;
+    assert.deepEqual([cmd.args, wt.args], [[windowLine(legacy("%USERNAME%"), golden.root)], [terminalLine([claude, legacy("100%")], golden.root)]]);
+    s.spawned.length = 0;
+    assert.deepEqual(results(await launchAgents([legacy("%A%")], s.options)), ["window:started"]);
+    assert.equal(s.spawned.length, 1, "wt без вкладок не зовётся");
+  } finally { s.done(); }
 });
 
 test("держатель: исходы по коду, файлу состояния и молчанию; окна не открываются никогда", async () => {
@@ -359,6 +377,7 @@ while (-not [IO.File]::Exists("$dir\\stop") -and (Get-Date) -lt $until) { Start-
 exit 0
 `;
   put(["agents", "claude", "launch.ps1"], ps("AgentId", "window-$AgentId"));
+  put(["agents", "codex", "launch-telegram-agent.ps1"], ps("AgentDir", "legacy-$([IO.Path]::GetFileName($AgentDir)[0])"));
   put(["agents", "secretary", "launch.ps1"], ps("AgentDir", "secretary"));
   put(["console-host", "start.mjs"], `import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -444,14 +463,21 @@ test("Windows: держатель и секретарь переживают у�
   } finally { await s.close(); }
 });
 
-test("Windows Terminal: вкладки открылись и с «;» в заголовке и пути, служба убита — живы", { skip: windowsOnly || (process.env.GITHUB_ACTIONS !== "true" && "только на GitHub: открывает окно"), timeout: 170_000 }, async (t) => {
+test("Windows Terminal: вкладки открылись и с «;» в заголовке и пути, «%ИМЯ%» — в своём окне, служба убита — живы", { skip: windowsOnly || (process.env.GITHUB_ACTIONS !== "true" && "только на GitHub: открывает окно"), timeout: 170_000 }, async (t) => {
   if (!findTerminal(process.env)) { t.skip("на этой машине нет Windows Terminal"); return; }
   const s = stubs();
   try {
     writeFileSync(join(s.home, "settings.json"), "{}");
     const agents = [{ kind: "claude", agent: "tab-1", title: `Код; сборка;${s.dir}\\нет.exe;y` }, { kind: "claude", agent: "tab-2", title: "Второй" }];
-    const answer = await launchAndKillService(s, agents, () => agents.every(({ agent }) => existsSync(s.report(`window-${agent}`))));
-    assert.deepEqual(results(answer), ["terminal:started", "terminal:started"], JSON.stringify(answer));
+    const percent = (n) => ({ kind: "codex-legacy", agent: `${s.dir}\\${n}-%USERNAME%`, title: "%USERNAME%" });
+    const answer = await launchAndKillService(s, [...agents, percent(1)], () => existsSync(s.report("legacy-1")) && agents.every(({ agent }) => existsSync(s.report(`window-${agent}`))));
+    assert.deepEqual(results(answer), ["terminal:started", "terminal:started", "window:started"], JSON.stringify(answer));
+    assert.equal(s.read("legacy-1").agent, percent(1).agent, "каталог дошёл знак в знак");
+    // Нужен ли обход: что сделал бы с таким каталогом сам Terminal этой машины — в журнал, не в исход.
+    const wt = findTerminal(process.env);
+    spawn(wt, [terminalLine([percent(2)], s.root)], { windowsVerbatimArguments: true, argv0: `"${wt}"`, env: s.env, stdio: "ignore", windowsHide: true });
+    await until(() => existsSync(s.report("legacy-2")), 40_000, "вкладка").then(
+      () => t.diagnostic(`Terminal раскрыл «%ИМЯ%»: ${s.read("legacy-2").agent !== percent(2).agent}`), (error) => t.diagnostic(error.message));
     for (const { agent } of agents) {
       const tab = s.read(`window-${agent}`);
       assert.deepEqual([tab.agent, tab.claude], [agent, ""]);

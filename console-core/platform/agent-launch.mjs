@@ -8,9 +8,10 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import { agentEnv } from "./agent-env.mjs";
 import { launchOnWindows } from "./agent-launch-win.mjs";
 import "./exec-search.mjs"; // не искать программы в текущей папке
-import { agentEnv, nodeChildEnv } from "./programs.mjs";
+import { nodeChildEnv } from "./programs.mjs";
 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
@@ -41,7 +42,7 @@ async function launchOnPosix({ script, agent, stateDir, errorLog = "bridge.log",
 }
 
 /**
- * Запустить агентов. Окружение чистится здесь (programs.mjs, agentEnv; на Windows вдобавок scrubbedEnv):
+ * Запустить агентов. Окружение чистится здесь (agent-env.mjs, agentEnv; на Windows вдобавок scrubbedEnv):
  * вызывающий отдаёт своё как есть.
  * @param {object[]} agents { kind, agent, title } — вид лаунчера (agent-launchers.mjs: claude, codex,
  *   codex-legacy, secretary), id или каталог агента, заголовок консоли; Linux и macOS берут
@@ -52,7 +53,7 @@ async function launchOnPosix({ script, agent, stateDir, errorLog = "bridge.log",
  * @returns {Promise<{agents: object[], veto: object|null}>} agents — по порядку: { result, via, pid, detail, problem }.
  *   result: started; failed — точно не запущен; unknown — мог запуститься, второй раз не запускать, а
  *   останавливать — как работающего; cancelled — отменён до запуска. via: liver, terminal, window
- *   (Windows Terminal не сработал, problem — почему) или hidden. pid при started — держателя (liver) или
+ *   (вкладки не вышло, problem — почему) или hidden. pid при started — держателя (liver) или
  *   лаунчера (hidden); у вкладки и окна номера нет. started без pid в режиме liver — живого процесса от
  *   этого запуска нет: detail "running" — агент уже работал в прежнем держателе, "exited" — запустился и
  *   сразу вышел (отказ лаунчера), повторный запуск — по обычным выдержкам. veto — что сделано с вето

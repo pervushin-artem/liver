@@ -9,6 +9,9 @@ $ErrorActionPreference = 'Stop'
 # Messages for the person are dictionary keys (locales/*/panel.json, ps.launcher.*),
 # shown in the panel language.
 . (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'panel\i18n.ps1')
+# Whatever this session inherited from another agent goes first (panel\agent-env.ps1).
+. (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'panel\agent-env.ps1')
+Clear-ForeignAgentEnv
 $AgentDir = [IO.Path]::GetFullPath($AgentDir)
 $configFile = Join-Path $AgentDir 'agent.json'
 $tokenFile = Join-Path $AgentDir 'token.dpapi'
@@ -62,13 +65,9 @@ function Set-TokenEnvironment([Security.SecureString]$SecureToken) {
     }
 }
 
-if ($env:TELEGRAM_BOT_TOKEN) {
-    if (-not (Test-Path -LiteralPath $tokenFile)) {
-        $secureToken = ConvertTo-SecureString $env:TELEGRAM_BOT_TOKEN -AsPlainText -Force
-        $secureToken | ConvertFrom-SecureString | Set-Content -LiteralPath $tokenFile -Encoding Ascii
-    }
-}
-elseif (Test-Path -LiteralPath $tokenFile) {
+# The token comes from the agent's own file or from the person at the keyboard, never from
+# the environment: an inherited one belongs to another agent.
+if (Test-Path -LiteralPath $tokenFile) {
     $encryptedToken = (Get-Content -LiteralPath $tokenFile -Raw).Trim()
     $secureToken = $encryptedToken | ConvertTo-SecureString
     Set-TokenEnvironment $secureToken

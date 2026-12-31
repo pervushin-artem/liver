@@ -27,6 +27,7 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 # Корень репозитория: agents\secretary -> agents -> agent-console.
 . (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-instance.ps1')
+Clear-ForeignAgentEnv   # токен и настройки другого агента (panel\agent-env.ps1)
 $bridge = Join-Path $repoRoot 'secretary-bridge\bridge.mjs'
 if (-not (Test-Path -LiteralPath $bridge)) {
     Write-Host (Get-PanelText 'ps.launcher.no_bridge' @{ path = $bridge }) -ForegroundColor Red

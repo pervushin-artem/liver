@@ -6,13 +6,14 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { AgentAlreadyRunningError, acquireAgentLease } from "./agent-lease.mjs";
-import { AGENT_MARKER, reapMarked } from "./agent-reap.mjs";
+import { AGENT_MARKER, agentMarker, reapMarked } from "./agent-reap.mjs";
 import { loadConfig } from "./config.mjs";
 import { engineOf, isEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { enforceAtLaunch } from "./guard.mjs";
 import { idProblem } from "./ids.mjs";
 import { configPath, resolveFromHome } from "./paths.mjs";
+import { dropForeignEnv } from "./platform/agent-env.mjs";
 import { powershellScripts } from "./platform/programs.mjs";
 
 /** На Windows замки другие (мьютексы), и два лаунчера не увидели бы друг друга. */
@@ -66,7 +67,7 @@ export async function withGuardedLaunch({ stateDir, token, checks, env = process
   }
 }
 
-/** Убрать процессы со своей меткой (agent-reap.mjs); метку ставит служба (service.mjs). */
+/** Убрать процессы со своей меткой (agent-reap.mjs); её ставят служба и runLauncher. */
 async function reapOwn(env, log) {
   const marker = env[AGENT_MARKER];
   if (marker) await reapMarked(marker, { env, roots: [process.pid], log });
@@ -87,12 +88,26 @@ export function waitForStop(stop, { source = process } = {}) {
 
 const realPath = (path) => { try { return realpathSync.native(path); } catch { return null; } };
 
-/** Запуск из командной строки: один аргумент (пустое имя — без него), понятная причина отказа. При import — ничего. */
-export async function runLauncher(moduleUrl, argument, launch) {
+/**
+ * Лаунчер мог подняться не службой, а из сессии другого агента: её токен и настройки — прочь, метка
+ * процессов — своя, иначе уборка сняла бы процессы того агента. Имя, негодное для метки, — без неё.
+ */
+export function claimLauncherEnv(target, env = process.env) {
+  dropForeignEnv(env);
+  delete env[AGENT_MARKER];
+  try { env[AGENT_MARKER] = agentMarker(target); } catch { /* уборка держится на группе процессов, как у службы */ }
+}
+
+/**
+ * Запуск из командной строки: один аргумент (пустое имя — без него), понятная причина отказа. При
+ * import — ничего. target(аргумент) — чей это лаунчер, { kind, id }; у службы его нет.
+ */
+export async function runLauncher(moduleUrl, argument, launch, target = null) {
   const file = fileURLToPath(moduleUrl);
   if (!process.argv[1] || realPath(process.argv[1]) !== realPath(file)) return;
   try {
     if (process.argv.length !== (argument ? 3 : 2)) throw new Error(`использование: node ${file}${argument ? ` <${argument}>` : ""}`);
+    if (target) claimLauncherEnv(target(process.argv[2]));
     await launch(process.argv[2]);
     process.exit(0);
   } catch (error) {

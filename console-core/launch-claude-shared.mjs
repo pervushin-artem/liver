@@ -293,4 +293,4 @@ export async function launchClaudeShared(agentId, {
   });
 }
 
-await runLauncher(import.meta.url, "id агента", launchClaudeShared);
+await runLauncher(import.meta.url, "id агента", launchClaudeShared, (id) => ({ kind: "agent", id }));

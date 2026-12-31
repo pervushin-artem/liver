@@ -3,8 +3,8 @@
 
 import { AGENT_MARKER, agentMarker } from "../agent-reap.mjs";
 import { ensureModelServer } from "../model-server/index.mjs";
+import { agentEnv } from "../platform/agent-env.mjs";
 import { launchAgents } from "../platform/agent-launch.mjs";
-import { agentEnv } from "../platform/programs.mjs";
 import { processIdentity } from "../platform/processes.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
 import {

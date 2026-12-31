@@ -22,6 +22,7 @@ import { codexAgentStateDir, consoleHome } from "./paths.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { APPROVED_ACCESS, APPROVED_CHATS, setApproved } from "./approved-access.mjs";
 import { perChatAgent } from "./engines.mjs";
+import { dropForeignEnv } from "./platform/agent-env.mjs";
 import { codexSessionName, createConsoles } from "./platform/consoles.mjs";
 
 const BRIDGE = new URL("../codex-bridge/bridge.mjs", import.meta.url);
@@ -92,9 +93,9 @@ export function codexBridgeEnv({ agent, project, promptFile, plan, agentDir }, {
   };
 }
 
-/** Поставить переменные моста. Чужие CODEX_TELEGRAM_* (от другого агента) снимаются. */
+/** Поставить переменные моста. Чужие (от другого агента) снимаются. */
 export function applyBridgeEnv(values, token, env = process.env) {
-  for (const name of Object.keys(env)) if (/^CODEX_TELEGRAM_/i.test(name)) delete env[name];
+  dropForeignEnv(env);
   for (const [name, value] of Object.entries(values)) {
     if (value) env[name] = value; else delete env[name];
   }
@@ -143,4 +144,4 @@ export async function launchCodex(agentId, {
   });
 }
 
-await runLauncher(import.meta.url, "id агента", launchCodex);
+await runLauncher(import.meta.url, "id агента", launchCodex, (id) => ({ kind: "agent", id }));
