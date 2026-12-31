@@ -74,7 +74,7 @@ export function readToken(stateDir) {
   } catch { return ""; }
 }
 
-export async function runRouter(spec, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
+export async function runRouter(spec, { env = process.env, fetchImpl = globalThis.fetch, prepare = prepareTree } = {}) {
   const { agentId, stateDir, consoleHome, workDir } = spec;
   // Значения и пределы — те же, что проверяет реестр (normalizeChatRouting). Тестам
   // нужны доли минуты, поэтому только при AGENT_CONSOLE_TEST=1 действует chatRoutingTest.
@@ -91,11 +91,15 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const log = createLevelLog(logFile, `[router ${agentId}]`);
 
   const lease = await acquireBridgeInstanceLease(store.routerDir);
-  void prepareTree({ log: log.warn }); // к первой сессии (session-runner.mjs)
   const token = readToken(stateDir);
   // Объект роутера — общее модулей: значения берут сразу, функции друг друга — при вызове
-  // (console-core/wiring.mjs, late). Изменяемые флаги остановки — в runtime.
-  const runtime = { stopping: false, draining: false, pollStopped: false };
+  // (console-core/wiring.mjs, late). Изменяемые флаги — в runtime. treeReady — обёртка для сессий
+  // (session-runner.mjs) готова или её не будет: до этого обход чатов сессий не запускает, а
+  // сообщения ждут в очереди. Ждать не дольше срока prepareTree.
+  const runtime = { stopping: false, draining: false, pollStopped: false, treeReady: false };
+  prepare({ log: log.warn })
+    .catch((error) => log.warn(`подготовка обёртки процессов: ${error.message}`))
+    .finally(() => { runtime.treeReady = true; });
   const chats = new Map(); // key → живое состояние
   // Управление компьютером: состояние ворот по чату (router-computer.mjs).
   const computerStates = new Map();

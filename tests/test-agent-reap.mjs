@@ -6,8 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { removeTestDir } from "./helpers/cleanup.mjs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -150,6 +150,26 @@ test("Linux и macOS: внук, ушедший от родителя (двойн
     assert.deepEqual(marked(), [], "с меткой не осталось никого");
   } finally {
     for (const p of (() => { try { return listMarkedProcesses(AGENT_MARKER); } catch { return []; } })()) if (p.marker === marker) { try { process.kill(p.pid, "SIGKILL"); } catch { /* уже нет */ } }
+    removeTestDir(home);
+  }
+});
+
+test("Linux и macOS: служба панели в папке с пробелом узнаётся среди настоящих процессов, её файл в аргументе — нет", { skip: process.platform === "win32" && "командную строку Windows отдаёт в кавычках сама" }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver reap мой-"));
+  const marker = runMarker();
+  const children = [];
+  try {
+    const service = join(home, "web-panel", "server.mjs");
+    const work = join(home, "work.mjs");
+    mkdirSync(dirname(service));
+    for (const file of [service, work]) writeFileSync(file, "setInterval(() => {}, 1000);");
+    for (const args of [[service], [work, service]]) children.push(spawn(process.execPath, args, { env: { ...process.env, [AGENT_MARKER]: marker }, stdio: "ignore", windowsHide: true }));
+    const commands = () => { const rows = listMarkedProcesses(AGENT_MARKER); return children.map((child) => rows.find((p) => p.pid === child.pid && p.marker === marker)?.command ?? ""); };
+    for (let i = 0; i < 50 && !commands().every((command) => command.includes("web-panel")); i++) await sleep(100);
+    const seen = commands();
+    assert.ok(isPanelProcess(seen[0]) && seen[1].includes("web-panel") && !isPanelProcess(seen[1]), JSON.stringify(seen));
+  } finally {
+    for (const child of children) await killAndWait(child, { signal: "SIGKILL" });
     removeTestDir(home);
   }
 });

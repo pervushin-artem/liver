@@ -63,7 +63,7 @@ export function defineAppServerClient(bridge) {
     }
 
     async start() {
-      await prepareTree();
+      await prepareTree({ signal: runtime.stop?.signal });
       if (this.stopRequested || runtime.stopping) throw appServerError("stopped", "Codex app-server остановлен до запуска");
       this.startedAt = Date.now();
       // Не уложился в срок — снимается вместе с запущенными командами (spawnTree, killTree).

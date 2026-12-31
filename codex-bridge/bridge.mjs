@@ -81,12 +81,14 @@ const bridge = {};
 // (startCodexBackend, ensureLocalBackend): «не готов» — то же, что «нет».
 // backendChain — подъёмы app-server по одному (exclusiveBackend): локальный путь перед ходом и
 // подъём после сбоя не запускают второй процесс одновременно с первым.
+// stop — прерывает ожидания, которых остановка ждать не должна (requestShutdown).
 // stateSaveChain — последняя запись state.json (saveState); её ждёт остановка.
 const runtime = {
   appServer: null,
   backendChain: Promise.resolve(),
   stateSaveChain: Promise.resolve(),
   stopping: false,
+  stop: new AbortController(),
   shutdownPromise: null,
   shutdownMode: null,
   botUsername: "",

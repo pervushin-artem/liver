@@ -31,7 +31,7 @@ function bridge({ denied = new Set() } = {}) {
   let turns = 0;
   const state = { queuedInputs: [], startingInput: null, activeTurnId: null, finalizingTurnIds: [], authFailure: null };
   const runtime = {
-    stopping: false, shutdownMode: null, backendChain: Promise.resolve(),
+    stopping: false, stop: new AbortController(), shutdownMode: null, backendChain: Promise.resolve(),
     appServer: { async request(method, params) {
       if (method === "turn/steer") { await t.steer(params); t.calls.push(["steer", params.expectedTurnId, params.input[0].text]); return {}; }
       const id = "turn-" + (++turns);

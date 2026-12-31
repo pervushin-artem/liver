@@ -29,7 +29,7 @@ async function waitFor(fn, what) {
   throw new Error(`не дождались: ${what}`);
 }
 
-async function withRouter(run, specExtra = {}, prepare = () => {}) {
+async function withRouter(run, specExtra = {}, prepare = () => {}, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "router-faults-"));
   const at = (...parts) => join(root, ...parts);
   for (const dir of ["state", "console", "project"]) mkdirSync(at(dir));
@@ -43,7 +43,7 @@ async function withRouter(run, specExtra = {}, prepare = () => {}) {
     agentId: "agent-a", workDir: at("project"), stateDir: at("state"), consoleHome: at("console"), model: "x", rolePrompt: "Роль.", guide: "",
     ownerUserId: String(OWNER), guardEnrolled: false, baseSettings: {}, claudeCommand: [process.execPath, FAKE_CLAUDE],
     pollTimeoutSeconds: 1, dispatchMs: 25, retryMs: 50, stopGraceMs: 3000, chatRouting: { maxLiveChats: 3, botLoop: { debounceMs: 0 } }, ...specExtra,
-  }, { env });
+  }, { env, ...options });
   const t = {
     at, api, router,
     dm: (from, text, extra = {}) => api.push({ message: { message_id: Math.floor(Math.random() * 1e6), date: 1, chat: { id: from, type: "private" }, from: { id: from, is_bot: false }, text, ...extra } }),
@@ -56,6 +56,22 @@ async function withRouter(run, specExtra = {}, prepare = () => {}) {
     removeTestDir(root);
   }
 }
+
+test("обёртка процессов ещё готовится — сессия не начинается, сообщение ждёт в очереди; готова или сбой — ход идёт", async () => {
+  for (const finish of ["resolve", "reject"]) {
+    const gate = Promise.withResolvers();
+    await withRouter(async (t) => {
+      t.dm(OWNER, "пришло раньше обёртки");
+      await waitFor(() => existsSync(t.at("state", "chats", `dm-${OWNER}`, "queue")) && t.queue(OWNER) === 1, "сообщение в очереди");
+      await new Promise((r) => setTimeout(r, 300)); // десяток обходов (dispatchMs)
+      assert.deepEqual([t.queue(OWNER), Boolean(t.router.chats.get(`dm-${OWNER}`)?.proc)], [1, false], "сессии нет");
+      gate[finish](new Error("подготовка упала"));
+      await waitFor(() => t.turns("пришло раньше обёртки").length, `ход после подготовки (${finish})`);
+      await waitFor(() => t.queue(OWNER) === 0, "очередь пуста");
+      assert.equal(t.turns("пришло раньше обёртки").length, 1);
+    }, {}, () => {}, { prepare: () => gate.promise });
+  }
+});
 
 test("канал инструментов: строка без конца длиннее предела и чужой секрет — разрыв, роутер жив", () => withRouter(async (t) => {
   const closed = (send) => new Promise((resolve, reject) => {

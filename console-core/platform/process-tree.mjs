@@ -50,15 +50,23 @@ const trees = new WeakMap();
 /**
  * Подготовить обёртку заранее (Windows): служба зовёт при старте, а перед долгоживущим процессом —
  * ждёт. Не блокирует и не отклоняется; не готова за waitMs — процесс запустится без неё. log — журнал
- * службы, log(строка), для неполадок обёртки. panelEnv — как у spawnTree.
+ * службы, log(строка), для неполадок обёртки. signal — запуск отменён: не ждать. panelEnv — как у spawnTree.
  */
-export async function prepareTree({ panelEnv = process.env, log = null, waitMs = PREPARE_WAIT_MS } = {}, { platform = process.platform, tool = null } = {}) {
+export async function prepareTree({ panelEnv = process.env, log = null, signal = null, waitMs = PREPARE_WAIT_MS } = {}, { platform = process.platform, tool = null } = {}) {
   if (platform !== "win32") return;
   const own = tool ?? treeJobTool(panelEnv);
   if (log) own.setLog(log);
+  const ready = own.prepare(); // и при отмене: обёртка пригодится следующему запуску
+  if (signal?.aborted) return;
   let timer;
-  await Promise.race([own.prepare(), new Promise((done) => { timer = setTimeout(done, waitMs); })]);
+  let stop;
+  await Promise.race([ready, new Promise((done) => {
+    stop = done;
+    timer = setTimeout(done, waitMs);
+    signal?.addEventListener("abort", done);
+  })]);
   clearTimeout(timer);
+  signal?.removeEventListener("abort", stop);
 }
 
 const isFile = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
@@ -105,18 +113,28 @@ export function spawnTree(program, args = [], { bound = false, panelEnv = proces
   // shell: Node запустил бы cmd со строкой «программа аргументы…» — то же через обёртку.
   const file = base.shell ? windowsProgram("cmd.exe") : find(program, env);
   const path = file && own.path();
+  let child = null; // программа без обёртки
+  let refusal = null;
+  // Не запустилась и сама программа (нет рабочей папки, строка длиннее предела) — дело не в обёртке:
+  // ошибку увидит вызывающий, а обёртка послужит следующим. Строка обёртки длиннее на её путь —
+  // программа на самом пределе запускается без неё, и это тоже не поломка.
+  const settle = () => {
+    if (!refusal || child?.pid === undefined) return;
+    if (refusal.code === "ENAMETOOLONG") own.report("program", `${program}: command line is too long for the wrapper, will be stopped by a snapshot`);
+    else own.fail(`does not start: ${refusal.message}`);
+  };
   if (path) {
     const call = wrappedSpawn(path, file, base.shell ? [program, ...args] : args, { ...base, env: bound ? { ...env, [BOUND_ENV]: "1" } : env }, bound);
     try {
-      const child = run(call.program, call.args, { ...call.options, windowsHide: true });
-      if (child.pid !== undefined) { trees.set(child, { path, bound, report: own.report }); return child; }
-      child.on("error", (error) => own.fail(`does not start: ${error.message}`));
-    } catch (error) { own.fail(`does not start: ${error.message}`); }
-    // Та же программа без обёртки: ошибку самой программы увидит вызывающий.
+      const wrapper = run(call.program, call.args, { ...call.options, windowsHide: true });
+      if (wrapper.pid !== undefined) { trees.set(wrapper, { path, bound, report: own.report }); return wrapper; }
+      wrapper.on("error", (error) => { refusal = error; settle(); }); // приходит позже запуска ниже
+    } catch (error) { refusal = error; }
   }
-  const child = run(program, args, { ...base, env, windowsHide: true });
+  child = run(program, args, { ...base, env, windowsHide: true });
   trees.set(child, { path: null, bound, report: own.report });
   if (!file && child.pid !== undefined) own.report("program", `${program}: not an .exe or .com on PATH, started without the wrapper and will be stopped by a snapshot`);
+  settle();
   return child;
 }
 

@@ -78,7 +78,7 @@ function loadShutdownHarness(_label) {
   let saveGate = Promise.resolve();
   const state = { pendingScheduleDispatchIds: [], queuedInputs: [] };
   const runtime = {
-    stopping: false, shutdownMode: null, shutdownPromise: null, scheduleTimer: null, chatTimer: null, panelServer: null,
+    stopping: false, stop: new AbortController(), shutdownMode: null, shutdownPromise: null, scheduleTimer: null, chatTimer: null, panelServer: null,
     backendChain: Promise.resolve(), stateSaveChain: Promise.resolve(),
     appServer: {
       // turn/interrupt ends the active turn, as the app-server does.
@@ -315,6 +315,7 @@ starting.holdBackendStart(new Promise((resolve) => { releaseStart = resolve; }))
 const startingStop = starting.requestShutdown("operator", "interrupt");
 await new Promise((resolve) => setTimeout(resolve, 50));
 check("пока app-server поднимается, остановка не завершает процесс", !starting.events.includes("process-exit"));
+check("ожидание перед запуском app-server прервано сразу (prepareTree, app-server-client.mjs)", starting.runtime.stop.signal.aborted);
 releaseStart();
 await startingStop;
 check("поднявшийся app-server остановлен до выхода процесса",

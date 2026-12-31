@@ -55,6 +55,7 @@ export function createShutdown(bridge) {
     }
     runtime.shutdownMode = mode;
     runtime.stopping = true;
+    runtime.stop.abort();
     clearTimeout(restart.timer);
     restart.timer = null;
     if (runtime.scheduleTimer) {

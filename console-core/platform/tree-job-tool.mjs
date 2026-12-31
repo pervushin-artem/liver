@@ -99,7 +99,7 @@ async function probe(path, { run }) {
  *   report(kind, text) — строка в журнал, одна на вид неполадки за RETRY_MS;
  *   setLog(log) — журнал службы, log(строка); без него — stderr.
  */
-export function createTreeJobTool({ env = process.env, run = runFile, exists = existsSync, now = Date.now, log = (text) => console.error(text) } = {}) {
+export function createTreeJobTool({ env = process.env, run = runFile, exists = existsSync, now = Date.now, toolPath = treeJobToolPath, log = (text) => console.error(text) } = {}) {
   let ready = null;
   let pending = null;
   let retryAt = 0;
@@ -116,19 +116,19 @@ export function createTreeJobTool({ env = process.env, run = runFile, exists = e
   }
   async function make() {
     try {
-      const path = treeJobToolPath(env);
+      const path = toolPath(env);
       if (!exists(path)) await build(path, { run, env, now });
       await probe(path, { run });
       try { utimesSync(path, new Date(now()), new Date(now())); } catch { /* время — только для уборки старых версий */ }
       ready = path;
     } catch (error) { fail(error.message); }
-    pending = null;
     return ready;
   }
   function prepare() {
     if (ready && exists(ready)) return Promise.resolve(ready);
     ready = null;
-    if (!pending && now() >= retryAt) pending = make();
+    // Сброс — снаружи make: она может не дойти ни до одного ожидания, а присвоение здесь — позже неё.
+    if (!pending && now() >= retryAt) pending = make().finally(() => { pending = null; });
     return pending ?? Promise.resolve(null);
   }
   function path() {

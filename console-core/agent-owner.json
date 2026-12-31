@@ -1,21 +1,23 @@
 {
-  "_comment": "Чьи процессы — какого агента (docs/АРХИТЕКТУРА.md, «Процессы агента и их уборка»). marker — переменная окружения, которую лаунчер ставит своему агенту, а дети наследуют; graceMs — сколько ждать после вежливой просьбы, прежде чем снять принудительно. panelProcesses — службы самой панели (регулярные выражения, без учёта регистра): агент, который поднял панель из своей сессии, отдаёт им свою метку и (на Windows) своё задание, но уборка его процессов их и их потомков не трогает. agentLaunchers — лаунчеры агентов и держатели их консолей на Windows, тоже чужое: служба, поднятая из сессии, запускает других агентов внутри задания этой сессии и может выйти раньше них (свой лаунчер — корень уборки). На Linux и macOS чужого агента отличает метка. Читают console-core/agent-reap.mjs и console-core/reap-targets.mjs (все системы) и panel/agent-job.ps1 (Windows) — один список на обоих.",
+  "_comment": "Чьи процессы — какого агента (docs/АРХИТЕКТУРА.md, «Процессы агента и их уборка»). marker — переменная окружения, которую лаунчер ставит своему агенту, а дети наследуют; graceMs — сколько ждать после вежливой просьбы, прежде чем снять принудительно. panelProcesses — службы самой панели: агент, который поднял панель из своей сессии, отдаёт им свою метку и (на Windows) своё задание, но уборка его процессов их и их потомков не трогает. agentLaunchers — лаунчеры агентов и держатели их консолей на Windows, тоже чужое: служба, поднятая из сессии, запускает других агентов внутри задания этой сессии и может выйти раньше них (свой лаунчер — корень уборки). WindowsTerminal.exe — там же: супервизор открывает агентов вкладками одного процесса Terminal; запущенный из сессии впервые, он мог бы унаследовать её задание, и его снятие закрыло бы вкладки всех. На Linux и macOS чужого агента отличает метка. Образец — что запущено (console-core/platform/command-line.mjs, launchedBy): program — программа, script — скрипт Node или PowerShell, first — первое слово за скриптом; совпасть должны все названные. Значение — регулярное выражение для конца пути, разделитель «/», без учёта регистра. Решает по спискам только console-core/reap-targets.mjs — для уборки на всех системах, лаунчера Windows (panel/agent-job.ps1 спрашивает agent-reap.mjs) и снятия дерева процессов.",
   "version": 1,
   "marker": "LIVER_AGENT_ID",
   "graceMs": 5000,
   "panelProcesses": [
-    "panel[\\\\/]launch-all\\.ps1",
-    "console-core[\\\\/]service[\\\\/]service\\.mjs",
-    "web-panel[\\\\/](server|open|restart|restart-launch)\\.mjs",
-    "console-core[\\\\/]timers\\.mjs\"?\\s+daemon",
-    "console-core[\\\\/]model-server[\\\\/](daemon|guard|engine)\\.mjs",
-    "desktop[\\\\/]main\\.mjs",
-    "[\\\\/]Liver\\.exe(\"|\\s|$)",
-    "[\\\\/]Liver\\.app[\\\\/]",
-    "install[\\\\/][\\w.-]+\\.mjs"
+    { "script": "panel/launch-all\\.ps1" },
+    { "script": "console-core/service/service\\.mjs" },
+    { "script": "web-panel/(server|open|restart|restart-launch)\\.mjs" },
+    { "script": "console-core/timers\\.mjs", "first": "daemon" },
+    { "script": "console-core/model-server/(daemon|guard|engine)\\.mjs" },
+    { "script": "desktop/main\\.mjs" },
+    { "program": "desktop/node_modules/electron/dist/(electron(\\.exe)?|Electron\\.app/Contents/MacOS/Electron)", "script": "desktop" },
+    { "program": "Liver\\.exe" },
+    { "program": "Liver\\.app/.+" },
+    { "script": "install/[\\w.-]+\\.mjs" }
   ],
   "agentLaunchers": [
-    "-File\\s+(\"[^\"]*|\\S*)[\\\\/]agents[\\\\/](claude|codex|secretary)[\\\\/]([^\\\\/\"]+[\\\\/])?launch[\\w-]*\\.ps1",
-    "console-host[\\\\/]start\\.mjs"
+    { "script": "agents/(claude|codex|secretary)/([^/]+/)?launch[\\w-]*\\.ps1" },
+    { "script": "console-host/start\\.mjs" },
+    { "program": "WindowsTerminal\\.exe" }
   ]
 }

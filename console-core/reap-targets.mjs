@@ -7,17 +7,25 @@
 import { fileURLToPath } from "node:url";
 
 import { readJsonRequired } from "./fsutil.mjs";
+import { launchedBy } from "./platform/command-line.mjs";
 import { bornUnder } from "./platform/processes.mjs";
 
 const OWNER = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url)));
-const matcher = (sources) => {
-  const patterns = sources.map((source) => new RegExp(source, "i"));
-  return (command) => patterns.some((re) => re.test(String(command ?? "")));
+/**
+ * Подходит ли запущенное под образец списка. Сверяются программа, её скрипт и первое слово за ним
+ * (launchedBy), а не вся строка: роль агента, папка проекта и файл в команде называют те же пути.
+ */
+const matcher = (samples) => {
+  const tests = samples.map((sample) => Object.entries(sample).map(([part, source]) => [part, new RegExp(`(?:^|/)(?:${source})$`, "i")]));
+  return (command) => {
+    const launched = launchedBy(command);
+    return tests.some((parts) => parts.every(([part, re]) => re.test(launched[part])));
+  };
 };
 
 /** Служба самой панели (её не трогают): супервизор, сервер, демоны, окно Liver, установщик. */
 export const isPanelProcess = matcher(OWNER.panelProcesses);
-/** Лаунчер агента или держатель его консоли на Windows: под ним — другой агент. */
+/** Лаунчер агента, держатель его консоли или окно Windows Terminal: под ним — другой агент. */
 export const isAgentLauncher = matcher(OWNER.agentLaunchers);
 
 /** Родитель по снимку; номер родителя достался процессу моложе ребёнка (bornUnder) — родителя нет. */

@@ -157,6 +157,7 @@ export function createQueue(router) {
     // уходит вместе с ним, в порядке прихода.
     const queue = all.some((i) => !i.contextOnly) ? all : [];
     if (queue.length && !c.proc) {
+      if (!runtime.treeReady) return; // следующий обход (router.mjs)
       const live = [...chats.values()].filter((x) => x.proc).length;
       if (live < chatRouting.maxLiveChats) spawnChat(key);
       return;

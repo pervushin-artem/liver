@@ -13,6 +13,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 
+import { joinWords, quotePaths } from "./command-line.mjs";
 import { windowsProgram } from "./exec-search.mjs";
 import { pidAlive } from "./processes.mjs";
 
@@ -37,7 +38,9 @@ function linuxProcesses(name) {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
-      const command = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
+      // Одно слово — программа сама переписала свою строку (setproctitle): как есть.
+      const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0+$/, "").split("\0");
+      const command = argv.length > 1 ? joinWords(argv) : argv[0].trim();
       let marker = null;
       try { marker = markerIn(readFileSync(`/proc/${pid}/environ`, "utf8"), name, "\0"); } catch { /* чужой процесс: окружение закрыто — не наш */ }
       rows.push({ pid, ppid: Number.isSafeInteger(ppid) ? ppid : 0, command, marker });
@@ -57,16 +60,18 @@ export function parsePsTable(text) {
 }
 
 function macProcesses(name) {
+  // UTF-8, а не C: с C ps заменяет нелатинские буквы кодами, и путь службы на диске не найти.
   const ps = (args) => execFileSync("/bin/ps", args, { encoding: "utf8", windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
+    stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "en_US.UTF-8" } });
   // Две выдачи: команда — без окружения (её показывают человеку), метка — из выдачи с -E.
   const table = parsePsTable(ps(["-axww", "-o", "pid=", "-o", "ppid=", "-o", "args="]));
   const markers = new Map(parsePsTable(ps(["-axwwE", "-o", "pid=", "-o", "ppid=", "-o", "args="])).map((row) => [row.pid, markerIn(row.command, name, " ")]));
-  return table.map((row) => ({ ...row, marker: markers.get(row.pid) ?? null }));
+  return table.map((row) => ({ ...row, command: quotePaths(row.command), marker: markers.get(row.pid) ?? null }));
 }
 
 /**
- * Все процессы машины: [{pid, ppid, command, marker}], marker — значение метки name или null.
+ * Все процессы машины: [{pid, ppid, command, marker}], marker — значение метки name или null,
+ * command — слова с пробелом внутри в кавычках (command-line.mjs).
  * Windows — исключение: там процессы агента перечисляет его задание.
  */
 export function listMarkedProcesses(name, { platform = process.platform } = {}) {
