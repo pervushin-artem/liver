@@ -1,4 +1,4 @@
-// Чем занят агент Claude в общем режиме — по хвосту транскрипта сессии (.jsonl).
+// Чем занят агент Claude в общем режиме — по последней содержательной записи транскрипта сессии (.jsonl).
 // Те же правила у супервизора Windows — Get-TranscriptActivity в panel/agent-activity.ps1, там же их
 // причины: разбор идёт на каждую новую запись работающего агента, и звать ради него node супервизору
 // PowerShell дорого. Одни ответы держит tests/fixtures/supervisor-parity/transcript-activity.json.
@@ -22,57 +22,142 @@ import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
 import { isMain } from "./platform/is-main.mjs";
 const MEANINGFUL = new Set(["assistant", "user", "queue-operation"]);
 const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed"]);
+export const IDLE = Object.freeze({ busy: false, stall: null, stallKind: null });
+export const BUSY = Object.freeze({ busy: true, stall: null, stallKind: null });
 
 const textOf = (content) => (typeof content === "string" ? content
   : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join(" ") : "");
 
-/** Состояние по строкам хвоста: {busy, stall, stallKind, limit?}; limit — {at, until}. */
-export function transcriptActivity(lines) {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let record;
-    try { record = JSON.parse(lines[i]); } catch { continue; }
-    const type = String(record?.type ?? "");
-    if (!MEANINGFUL.has(type)) continue;
-    if (type === "assistant" && record.isApiErrorMessage) {
-      const stall = String(record.timestamp ?? "unknown");
-      if (AUTH_ERRORS.has(String(record.error ?? ""))) return { busy: false, stall, stallKind: "auth" };
-      // Лимит подписки — по тексту отказа: error = rate_limit бывает и у разового 429.
-      const limit = parseUsageLimit(textOf(record.message?.content), { at: Date.parse(stall) || Date.now() });
-      if (limit) return { busy: false, stall, stallKind: "limit", limit };
-      // Неизвестный код — transient: не разбудить настоящий обрыв дороже, чем разбудить зря.
-      return { busy: false, stall, stallKind: "transient" };
-    }
-    if (type === "assistant") {
-      const content = record.message?.content;
-      const blocks = Array.isArray(content) ? content.map((b) => String(b?.type ?? "")) : [];
-      return { busy: blocks.includes("tool_use"), stall: null, stallKind: null };
-    }
-    return { busy: true, stall: null, stallKind: null };
+/** Что значит запись: {busy, stall, stallKind, limit?}; limit — {at, until}. Служебная — null. */
+function recordActivity(record) {
+  const type = String(record?.type ?? "");
+  if (!MEANINGFUL.has(type)) return null;
+  if (type !== "assistant") return BUSY;
+  if (record.isApiErrorMessage) {
+    const stall = String(record.timestamp ?? "unknown");
+    if (AUTH_ERRORS.has(String(record.error ?? ""))) return { busy: false, stall, stallKind: "auth" };
+    // Лимит подписки — по тексту отказа: error = rate_limit бывает и у разового 429.
+    const limit = parseUsageLimit(textOf(record.message?.content), { at: Date.parse(stall) || Date.now() });
+    if (limit) return { busy: false, stall, stallKind: "limit", limit };
+    // Неизвестный код — transient: не разбудить настоящий обрыв дороже, чем разбудить зря.
+    return { busy: false, stall, stallKind: "transient" };
   }
-  return { busy: false, stall: null, stallKind: null };
+  const content = record.message?.content;
+  return Array.isArray(content) && content.some((b) => b?.type === "tool_use") ? BUSY : IDLE;
 }
 
-/** Сколько с конца файла смотрит разбор: байт и непустых строк. */
-export const TAIL_BYTES = 262_144;
-const TAIL_LINES = 15;
+// --- чтение -------------------------------------------------------------------------------------
+//
+// Транскрипт бывает в сотни мегабайт и только растёт. Первый раз последняя содержательная запись
+// ищется назад от конца, растущим окном; дальше читается только дописанное: одни служебные записи
+// прежнего ответа не меняют, недописанная строка ждёт конца. Файл стал короче, другой или перед
+// прочитанным местом лежит не то, что было, — поиск заново.
+//
+// Начала файла поиск не достал, а содержательной записи нет — «работает»: по «простаивает» агента
+// усыпили бы посреди хода.
 
-/** Последние непустые строки хвоста; cut — хвост начат посреди записи, она отбрасывается. */
-export function meaningfulTail({ lines, cut }, maxLines = TAIL_LINES) {
-  return (cut && lines.length > 1 ? lines.slice(1) : lines).filter((line) => line.trim()).slice(-maxLines);
+/** Окна поиска от конца файла. Прирост больше последнего — тоже поиск. Те же — $transcriptWindows PowerShell. */
+export const SEARCH_WINDOWS = [256 * 1024, 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024];
+/** Столько байтов перед прочитанным местом помнится: по ним видно, что файл — тот же и только вырос. */
+export const PRINT_BYTES = 256;
+const NEWLINE = 10;
+/** Дешёвый отсев служебных строк; тип решает разбор JSON. */
+const MEANINGFUL_LINE = /"type"\s*:\s*"(?:assistant|user|queue-operation)"/;
+
+/** Файл для чтения кусками: size, read(от, до), close(). Не открылся или стал короче — исключение с code. */
+export function openTranscript(path) {
+  const fd = openSync(path, "r");
+  return {
+    size: fstatSync(fd).size,
+    read(from, to) {
+      const buffer = Buffer.alloc(to - from);
+      for (let done = 0; done < buffer.length;) {
+        const n = readSync(fd, buffer, done, buffer.length - done, from + done);
+        if (n === 0) throw Object.assign(new Error(`${path}: the file became shorter`), { code: "ESHORT" });
+        done += n;
+      }
+      return buffer;
+    },
+    close() { closeSync(fd); },
+  };
 }
 
-/** Последние строки файла: читается только хвост. Не открылся — пусто. */
-export function tailLines(path, { maxBytes = TAIL_BYTES, maxLines = TAIL_LINES } = {}) {
-  let fd;
-  try { fd = openSync(path, "r"); } catch { return []; }
+/** Целые строки от новых к старым: дополнить found тем, чего в нём ещё нет. */
+function judge(part, found) {
+  const lines = part.toString("utf8").split("\n");
+  for (let i = lines.length - 1; i >= 0 && !(found.activity && found.lastMessageAt !== null); i--) {
+    if (!MEANINGFUL_LINE.test(lines[i])) continue;
+    let record;
+    try { record = JSON.parse(lines[i]); } catch { continue; } // не JSON — не запись
+    found.activity ??= recordActivity(record);
+    if (found.lastMessageAt !== null || (record?.type !== "user" && record?.type !== "assistant")) continue;
+    const at = Date.parse(record.timestamp);
+    if (Number.isFinite(at)) found.lastMessageAt = at;
+  }
+}
+
+/** Поиск от конца файла. offset — конец последней целой строки; null — в самом большом окне её нет. */
+function search(file) {
+  const found = { activity: null, lastMessageAt: null };
+  let offset = null;
+  let low = file.size;
+  let rest = Buffer.alloc(0); // начало окна до первого перевода строки: запись целиком — в следующем
+  for (const window of SEARCH_WINDOWS) {
+    const from = Math.max(0, file.size - window);
+    let part = Buffer.concat([file.read(from, low), rest]);
+    low = from;
+    if (offset === null) {
+      const end = part.lastIndexOf(NEWLINE) + 1;
+      if (end === 0 && from > 0) { rest = part; continue; }
+      offset = from + end;
+      part = part.subarray(0, end);
+    }
+    const start = from === 0 ? 0 : part.indexOf(NEWLINE) + 1;
+    judge(part.subarray(start), found);
+    rest = part.subarray(0, start);
+    if (from === 0 || (found.activity && found.lastMessageAt !== null)) break;
+  }
+  return { offset, print: offset === null ? null : file.read(Math.max(0, offset - PRINT_BYTES), offset),
+    activity: found.activity ?? (low === 0 ? IDLE : BUSY), lastMessageAt: found.lastMessageAt };
+}
+
+/** Дочитать дописанное после known; null — файл не тот или прирост велик: искать заново. */
+function follow(file, known) {
+  if (known.offset === null || file.size < known.offset || file.size - known.offset > SEARCH_WINDOWS.at(-1)) return null;
+  const from = known.offset - known.print.length;
+  const part = file.read(from, file.size);
+  const own = known.print.length;
+  if (!part.subarray(0, own).equals(known.print)) return null;
+  const end = Math.max(own, part.lastIndexOf(NEWLINE) + 1);
+  const found = { activity: null, lastMessageAt: null };
+  judge(part.subarray(own, end), found);
+  return { offset: from + end, print: Buffer.from(part.subarray(Math.max(0, end - PRINT_BYTES), end)),
+    activity: found.activity ?? known.activity, lastMessageAt: found.lastMessageAt ?? known.lastMessageAt };
+}
+
+/**
+ * Что известно о транскрипте: { activity, lastMessageAt (мс; сообщений не нашлось — null), mtimeMs, … }.
+ * known — прежний ответ этой функции: не изменившийся файл стоит одного stat. Файла нет — null; не
+ * прочитался (занят другой программой) — исключение с code: прежний ответ остаётся у вызывающего.
+ */
+export function readTranscript(path, known = null, { open = openTranscript } = {}) {
+  const info = statSync(path, { throwIfNoEntry: false });
+  if (!info) return null;
+  const { ino, size, mtimeMs } = info;
+  const same = known?.path === path && known.ino === ino;
+  if (same && known.size === size && known.mtimeMs === mtimeMs) return known;
+  const file = open(path);
+  try { return { path, ino, size, mtimeMs, ...((same ? follow(file, known) : null) ?? search(file)) }; } finally { file.close(); }
+}
+
+/** Последние непустые строки файла; первая, обрезанная началом хвоста, отбрасывается. Не прочитался — исключение. */
+export function tailLines(path, { maxBytes, maxLines }) {
+  const file = openTranscript(path);
   try {
-    const { size } = fstatSync(fd);
-    const take = Math.min(maxBytes, size);
-    if (take <= 0) return [];
-    const buffer = Buffer.alloc(take);
-    const read = readSync(fd, buffer, 0, take, size - take);
-    return meaningfulTail({ lines: buffer.toString("utf8", 0, read).split("\n"), cut: take < size }, maxLines);
-  } finally { closeSync(fd); }
+    const from = Math.max(0, file.size - maxBytes);
+    const lines = file.read(from, file.size).toString("utf8").split("\n");
+    return (from > 0 && lines.length > 1 ? lines.slice(1) : lines).filter((line) => line.trim()).slice(-maxLines);
+  } finally { file.close(); }
 }
 
 /** Транскрипт сессии: projects/<папка проекта>/<id>.jsonl; имя папки не вычисляем — ищем. */
@@ -135,9 +220,13 @@ export function createWakePlan({ maxAttempts = 3, cooldownMs = 90_000 } = {}) {
 
 // Супервизор Windows (panel/launch-all.ps1) разбирает транскрипт сам, а лимит и его срок
 // спрашивает здесь — один разбор на обе панели: node transcript-activity.mjs limit <файл>
-// печатает {"at","until"} или null.
-const invokedDirectly = isMain(import.meta.url);
-if (invokedDirectly && process.argv[2] === "limit") {
-  const activity = transcriptActivity(process.argv[3] ? tailLines(process.argv[3]) : []);
-  process.stdout.write(`${JSON.stringify(activity.stallKind === "limit" ? activity.limit : null)}\n`);
+// печатает {"at","until"} или null (не лимит). Файл не прочитался — код 1: «не узнал», а не «не лимит».
+if (isMain(import.meta.url) && process.argv[2] === "limit") {
+  try {
+    const activity = readTranscript(process.argv[3])?.activity;
+    process.stdout.write(`${JSON.stringify(activity?.stallKind === "limit" ? activity.limit : null)}\n`);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
 }

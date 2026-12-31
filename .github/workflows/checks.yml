@@ -228,6 +228,9 @@ jobs:
       # Проход службы по 20 агентам с транскриптами по 300 МБ (tools/measure-transcripts.mjs). Только отчёт.
       - name: Measure transcripts
         run: node tools/measure-transcripts.mjs --label "Windows"
+      # То же у супервизора PowerShell. Только отчёт.
+      - name: Measure transcripts (PowerShell)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/measure-transcripts.ps1
       # Цена задания Windows, в котором панель держит сессии, app-server и движок модели
       # (tools/measure-tree.mjs): память обёртки, время запуска и остановки. Только отчёт.
       - name: Measure process tree

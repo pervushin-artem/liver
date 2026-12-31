@@ -293,6 +293,28 @@ try {
     $lock = [IO.File]::Open($next, 'Open', 'ReadWrite', 'None')
     try { Assert-Equal 'новая сессия занята — ответ прежней не годится' ([bool](Get-ClaudeAgentActivity $agentDir).Busy) $true }
     finally { $lock.Dispose() }
+
+    Write-Host 'Лимит подписки: «не узнал» — не «не лимит»:' -ForegroundColor Cyan
+    $script:nodeCalls = 0
+    $script:nodeAnswer = ''
+    function node { $script:nodeCalls++; $global:LASTEXITCODE = $(if ($script:nodeAnswer) { 0 } else { 1 }); $script:nodeAnswer }
+    [IO.File]::WriteAllText($next, '{"type":"assistant","timestamp":"2026-12-01T10:00:00.000Z","isApiErrorMessage":true,"message":{"content":[]}}' + "`n", $utf8)
+    Assert-Equal 'node не ответил — обычный обрыв' (Get-ClaudeAgentActivity $agentDir).StallKind 'transient'
+    $null = Get-ClaudeAgentActivity $agentDir
+    Assert-Equal 'и сразу он снова не запускается' $script:nodeCalls 1
+    $script:activityCache[$agentDir].LimitRetryAt = (Get-Date).AddSeconds(-1)
+    $script:nodeAnswer = '{"at":"2026-12-01T10:00:00.000Z","until":"2099-01-01T00:00:00.000Z"}'
+    Assert-Equal 'пауза прошла — спрошен снова, лимит узнан' (Get-ClaudeAgentActivity $agentDir).StallKind 'limit'
+    [IO.File]::AppendAllText($next, '{"type":"cost-state"}' + "`n", $utf8)
+    $script:nodeAnswer = ''
+    Assert-Equal 'служебная запись после того же обрыва — ответ прежний' (Get-ClaudeAgentActivity $agentDir).StallKind 'limit'
+    Assert-Equal 'и node ради неё не запускается' $script:nodeCalls 2
+    Remove-Item function:node
+    $missing = Get-ClaudeTranscriptLimit $next
+    Assert-Equal 'настоящий ответ «не лимит» известен' ('{0}|{1}' -f $missing.Known, $missing.Limit) 'True|'
+    $lock = [IO.File]::Open($next, 'Open', 'ReadWrite', 'None')
+    try { Assert-Equal 'занятый файл — «не узнал»' (Get-ClaudeTranscriptLimit $next).Known $false }
+    finally { $lock.Dispose() }
 }
 finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
 foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }

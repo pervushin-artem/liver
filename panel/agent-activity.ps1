@@ -6,35 +6,9 @@
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 
-# Разбор повторён в Node (console-core/transcript-activity.mjs): он идёт на каждую новую запись
-# работающего агента, и запуск node ради него стоил бы дороже самого разбора. Одни ответы на один файл
+# Разбор и чтение повторены в Node (console-core/transcript-activity.mjs): они идут на каждую новую запись
+# работающего агента, и запуск node ради них стоил бы дороже самого разбора. Одни ответы на один файл
 # держит tests\fixtures\supervisor-parity\transcript-activity.json.
-
-# Последние строки транскрипта. Не открылся (занят другой программой) — исключение, а не «пусто»:
-# по пустому работающий агент выглядел бы простаивающим. throw — чтобы разбор прервался и там, где
-# ошибки .NET не останавливают ($ErrorActionPreference не Stop).
-function Get-TranscriptTailLines([string]$Path, [int]$MaxBytes = 262144, [int]$MaxLines = 15) {
-    # ReadWrite в share: агент держит файл открытым на запись прямо сейчас.
-    try { $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite) }
-    catch { throw }
-
-    try {
-        $length = $stream.Length
-        $take = [Math]::Min([long]$MaxBytes, $length)
-        if ($take -le 0) { return @() }
-        $stream.Seek($length - $take, [IO.SeekOrigin]::Begin) | Out-Null
-        $buffer = New-Object byte[] $take
-        $read = $stream.Read($buffer, 0, [int]$take)
-    }
-    finally { $stream.Dispose() }
-
-    $lines = @(([Text.Encoding]::UTF8.GetString($buffer, 0, $read)) -split "`n")
-    # Первая строка обрезана серединой записи, если читали не с начала файла.
-    if ($take -lt $length -and $lines.Count -gt 1) { $lines = @($lines[1..($lines.Count - 1)]) }
-    $lines = @($lines | Where-Object { $_.Trim() -ne '' })
-    if ($lines.Count -gt $MaxLines) { $lines = @($lines[($lines.Count - $MaxLines)..($lines.Count - 1)]) }
-    return $lines
-}
 
 # Запись транскрипта. ConvertFrom-Json отвергает верный JSON, если у объекта ключи отличаются только
 # регистром или ключ пустой (вход инструмента бывает любым): запись пропала бы, и состояние решила бы
@@ -45,6 +19,7 @@ function ConvertFrom-TranscriptLine([string]$Line) {
         Add-Type -AssemblyName System.Web.Extensions
         $json = New-Object Web.Script.Serialization.JavaScriptSerializer
         $json.MaxJsonLength = [int]::MaxValue
+        $json.RecursionLimit = 1000   # своё ограничение — 100 уровней: вход инструмента бывает глубже
         return $json.DeserializeObject($Line)
     }
 }
@@ -97,42 +72,171 @@ $authErrorKinds = @('authentication_failed', 'oauth_org_not_allowed')
 #   assistant только с текстом     — ход завершён, ответ отдан           → простаивает;
 #   user (в т.ч. tool_result)      — мяч на стороне модели               → работает;
 #   queue-operation                — в очереди лежит сообщение оператора → работает.
-function Get-TranscriptActivity([string]$Transcript) {
-    $idle = [pscustomobject]@{ Busy = $false; Stall = $null; StallKind = $null }
-    if (-not $Transcript -or -not (Test-Path -LiteralPath $Transcript)) { return $idle }
-
-    $activity = $idle
-    $lines = @(Get-TranscriptTailLines $Transcript)
-    for ($index = $lines.Count - 1; $index -ge 0; $index--) {
-        try { $record = ConvertFrom-TranscriptLine $lines[$index] }
-        catch { continue }   # не JSON: строка ещё пишется
-        $type = [string]$record.type
-        # Незнакомая запись — служебная (см. разбор белого списка выше).
-        if ($meaningfulRecordTypes -notcontains $type) { continue }
-
-        if ($type -eq 'assistant' -and $record.isApiErrorMessage) {
-            $stamp = $(if ($record.timestamp) { [string]$record.timestamp } else { 'unknown' })
-            # Неизвестный/отсутствующий код трактуем как 'transient': будить впустую —
-            # потеря контекста на одного агента, НЕ будить настоящий обрыв — стоящая
-            # сессия до прихода оператора. Второе дороже, поэтому default мягкий.
-            $kind = $(if ($authErrorKinds -contains [string]$record.error) { 'auth' } else { 'transient' })
-            $activity = [pscustomobject]@{ Busy = $false; Stall = $stamp; StallKind = $kind }
-            break
-        }
-        if ($type -eq 'assistant') {
-            $content = $record.message.content
-            $blocks = @()
-            if ($content -isnot [string]) { $blocks = @($content | ForEach-Object { [string]$_.type }) }
-            $activity = [pscustomobject]@{ Busy = ($blocks -contains 'tool_use'); Stall = $null; StallKind = $null }
-            break
-        }
-        # Осталось ровно два содержательных типа: `user` (мяч на стороне модели) и
-        # `queue-operation` (сообщение оператора ждёт в очереди) — ход не закрыт.
-        $activity = [pscustomobject]@{ Busy = $true; Stall = $null; StallKind = $null }
-        break
+function Get-TranscriptRecordActivity($Record) {
+    $type = [string]$Record.type
+    # Незнакомая запись — служебная (см. разбор белого списка выше).
+    if ($meaningfulRecordTypes -cnotcontains $type) { return $null }
+    if ($type -ceq 'assistant' -and $Record.isApiErrorMessage) {
+        $stamp = $(if ($Record.timestamp) { [string]$Record.timestamp } else { 'unknown' })
+        # Неизвестный/отсутствующий код трактуем как 'transient': будить впустую —
+        # потеря контекста на одного агента, НЕ будить настоящий обрыв — стоящая
+        # сессия до прихода оператора. Второе дороже, поэтому default мягкий.
+        $kind = $(if ($authErrorKinds -contains [string]$Record.error) { 'auth' } else { 'transient' })
+        return [pscustomobject]@{ Busy = $false; Stall = $stamp; StallKind = $kind }
     }
+    # `user` (мяч на стороне модели) и `queue-operation` (сообщение оператора ждёт в очереди) — ход не закрыт.
+    $busy = $true
+    if ($type -ceq 'assistant') {
+        $content = $Record.message.content
+        $blocks = @()
+        if ($content -isnot [string]) { $blocks = @($content | ForEach-Object { [string]$_.type }) }
+        $busy = ($blocks -ccontains 'tool_use')
+    }
+    return [pscustomobject]@{ Busy = $busy; Stall = $null; StallKind = $null }
+}
 
-    return $activity
+# --- Чтение транскрипта --------------------------------------------------------
+#
+# Транскрипт бывает в сотни мегабайт и только растёт. Первый раз последняя содержательная запись
+# ищется назад от конца, растущим окном; дальше читается только дописанное: одни служебные записи
+# прежнего ответа не меняют, недописанная строка ждёт конца. Файл стал короче, другой или перед
+# прочитанным местом лежит не то, что было, — поиск заново. Начала файла поиск не достал, а
+# содержательной записи нет — «работает»: по «простаивает» агента усыпили бы посреди хода.
+$transcriptWindows = @(262144, 1048576, 4194304, 16777216)   # SEARCH_WINDOWS в transcript-activity.mjs
+$transcriptPrintBytes = 256                                  # PRINT_BYTES там же
+# Дешёвый отсев служебных строк; тип решает разбор JSON.
+$transcriptMeaningfulLine = New-Object Text.RegularExpressions.Regex '"type"\s*:\s*"(?:assistant|user|queue-operation)"'
+$script:transcriptStates = @{}   # путь → что прочитано (Get-TranscriptState)
+
+function Read-TranscriptPart($Stream, [long]$From, [long]$To) {
+    $buffer = New-Object byte[] ([int]($To - $From))
+    [void]$Stream.Seek($From, [IO.SeekOrigin]::Begin)
+    $done = 0
+    while ($done -lt $buffer.Length) {
+        $read = $Stream.Read($buffer, $done, $buffer.Length - $done)
+        if ($read -le 0) { throw 'the transcript became shorter' }
+        $done += $read
+    }
+    return , $buffer
+}
+
+# Байты перед прочитанным местом — строкой: по ним видно, что файл тот же и только вырос.
+function Get-TranscriptPrint([byte[]]$Bytes, [int]$End) {
+    $take = [Math]::Min($transcriptPrintBytes, $End)
+    return [Convert]::ToBase64String($Bytes, $End - $take, $take)
+}
+
+# Целые строки от новых к старым: дополнить $Found тем, чего в нём ещё нет.
+function Find-TranscriptFacts([byte[]]$Bytes, [int]$From, [int]$To, [hashtable]$Found) {
+    if ($To -le $From) { return }
+    $lines = [Text.Encoding]::UTF8.GetString($Bytes, $From, $To - $From).Split([char]10)
+    for ($i = $lines.Length - 1; $i -ge 0 -and -not ($Found.Activity -and $Found.LastMessage); $i--) {
+        if (-not $transcriptMeaningfulLine.IsMatch($lines[$i])) { continue }
+        try { $record = ConvertFrom-TranscriptLine $lines[$i] } catch { continue }   # не JSON — не запись
+        if (-not $Found.Activity) { $Found.Activity = Get-TranscriptRecordActivity $record }
+        if ($Found.LastMessage -or @('user', 'assistant') -cnotcontains [string]$record.type) { continue }
+        $parsed = [datetime]::MinValue
+        $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+        if ([datetime]::TryParse([string]$record.timestamp, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) { $Found.LastMessage = $parsed.ToLocalTime() }
+    }
+}
+
+# Поиск от конца файла. Offset — конец последней целой строки; -1 — в самом большом окне её нет.
+function Search-Transcript($Stream, [long]$Size) {
+    $found = @{ Activity = $null; LastMessage = $null }
+    $offset = [long]-1
+    $print = ''
+    $low = $Size
+    $rest = New-Object byte[] 0   # начало окна до первого перевода строки: запись целиком — в следующем
+    foreach ($window in $transcriptWindows) {
+        $from = [Math]::Max([long]0, $Size - $window)
+        $head = Read-TranscriptPart $Stream $from $low
+        $part = New-Object byte[] ($head.Length + $rest.Length)
+        [Buffer]::BlockCopy($head, 0, $part, 0, $head.Length)
+        [Buffer]::BlockCopy($rest, 0, $part, $head.Length, $rest.Length)
+        $low = $from
+        $end = $part.Length
+        if ($offset -lt 0) {
+            $end = [Array]::LastIndexOf($part, [byte]10) + 1
+            if ($end -eq 0 -and $from -gt 0) { $rest = $part; continue }
+            $offset = $from + $end
+        }
+        $start = $(if ($from -eq 0) { 0 } else { [Array]::IndexOf($part, [byte]10) + 1 })
+        Find-TranscriptFacts $part $start $end $found
+        if ($from -eq 0 -or ($found.Activity -and $found.LastMessage)) { break }
+        $rest = New-Object byte[] $start
+        [Buffer]::BlockCopy($part, 0, $rest, 0, $start)
+    }
+    if ($offset -gt 0) {
+        $before = Read-TranscriptPart $Stream ([Math]::Max([long]0, $offset - $transcriptPrintBytes)) $offset
+        $print = Get-TranscriptPrint $before $before.Length
+    }
+    if (-not $found.Activity) { $found.Activity = [pscustomobject]@{ Busy = ($low -gt 0); Stall = $null; StallKind = $null } }
+    return @{ Offset = $offset; Print = $print; Activity = $found.Activity; LastMessage = $found.LastMessage }
+}
+
+# Дочитать дописанное после $Known; $null — файл не тот или прирост велик: искать заново.
+function Read-TranscriptGrowth($Stream, [long]$Size, $Known) {
+    if ($Known.Offset -lt 0 -or $Size -lt $Known.Offset -or ($Size - $Known.Offset) -gt $transcriptWindows[-1]) { return $null }
+    $own = [int][Math]::Min([long]$transcriptPrintBytes, $Known.Offset)
+    $from = $Known.Offset - $own
+    $part = Read-TranscriptPart $Stream $from $Size
+    if ((Get-TranscriptPrint $part $own) -cne $Known.Print) { return $null }
+    $end = [Math]::Max($own, [Array]::LastIndexOf($part, [byte]10) + 1)
+    $found = @{ Activity = $null; LastMessage = $null }
+    Find-TranscriptFacts $part $own $end $found
+    return @{
+        Offset = $from + $end; Print = (Get-TranscriptPrint $part $end)
+        Activity = $(if ($found.Activity) { $found.Activity } else { $Known.Activity })
+        LastMessage = $(if ($found.LastMessage) { $found.LastMessage } else { $Known.LastMessage })
+    }
+}
+
+# Что известно о транскрипте: Activity, LastMessage ($null — сообщений не нашлось), Changed — время файла.
+# Не изменившийся файл не открывается. Файла нет — $null; не открылся (занят другой программой) —
+# исключение, запомненное остаётся: прежний ответ берёт вызывающий.
+function Get-TranscriptState([string]$Path) {
+    $info = [IO.FileInfo]::new($Path)
+    if (-not $info.Exists) { return $null }
+    $known = $script:transcriptStates[$Path]
+    $same = $known -and $known.Created -eq $info.CreationTimeUtc
+    if ($same -and $known.Size -eq $info.Length -and $known.Changed -eq $info.LastWriteTime) { return $known }
+    # ReadWrite: агент держит файл открытым на запись прямо сейчас. throw — чтобы разбор прервался и
+    # там, где ошибки .NET не останавливают ($ErrorActionPreference не Stop).
+    try { $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)) }
+    catch { throw }
+    try {
+        $size = $stream.Length
+        $state = $(if ($same) { Read-TranscriptGrowth $stream $size $known })
+        if (-not $state) { $state = Search-Transcript $stream $size }
+    }
+    finally { $stream.Dispose() }
+    $state.Size = $info.Length
+    $state.Changed = $info.LastWriteTime
+    $state.Created = $info.CreationTimeUtc
+    # Сессии сменяются, а супервизор живёт неделями: прежние пути не копятся.
+    if ($script:transcriptStates.Count -ge 1000) { $script:transcriptStates.Clear() }
+    $script:transcriptStates[$Path] = $state
+    return $state
+}
+
+function Get-TranscriptActivity([string]$Transcript) {
+    $state = $(if ($Transcript) { Get-TranscriptState $Transcript })
+    if (-not $state) { return [pscustomobject]@{ Busy = $false; Stall = $null; StallKind = $null } }
+    return $state.Activity
+}
+
+# Время последнего сообщения разговора — из самого транскрипта, а не по дате
+# изменения файла. Дату файла сдвигает не только разговор: копия профиля на
+# другой компьютер, подъём сессии, служебные записи. Владелец видел «17 дн назад»
+# у агента, которому не писал месяцами (23.11.2026). Сообщений не нашлось — дата файла.
+# Файл занят другой программой — прежнее время, и оно не запоминается как новое.
+function Get-TranscriptLastMessageTime([string]$Path) {
+    try { $state = Get-TranscriptState $Path }
+    catch { $state = $script:transcriptStates[$Path]; if (-not $state) { return [IO.File]::GetLastWriteTime($Path) } }
+    if (-not $state) { return $null }
+    if ($state.LastMessage) { return $state.LastMessage }
+    return $state.Changed
 }
 
 

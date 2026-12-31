@@ -124,24 +124,84 @@ Assert-Activity 'служебные, но сверху tool_use -> работа�
 
 Write-Host 'Золотой набор — те же ответы, что у Node (tests\test-claude-shared-facts.mjs):' -ForegroundColor Cyan
 $golden = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures\supervisor-parity\transcript-activity.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+# Строки случая: {line, repeat} — повтор, {{pad:N}} — N знаков «x», {{deep:N}} — массив вложенности N.
+function Expand-GoldenText([string]$Text) {
+    $Text = [regex]::Replace($Text, '\{\{pad:(\d+)\}\}', { param($m) 'x' * [int]$m.Groups[1].Value })
+    return [regex]::Replace($Text, '\{\{deep:(\d+)\}\}', { param($m) ('[' * [int]$m.Groups[1].Value) + (']' * [int]$m.Groups[1].Value) })
+}
+function Expand-GoldenLines($Items) {
+    $text = New-Object Text.StringBuilder
+    foreach ($item in @($Items)) {
+        $line = Expand-GoldenText $(if ($item -is [string]) { $item } else { [string]$item.line })
+        for ($i = 0; $i -lt $(if ($item -is [string]) { 1 } else { [int]$item.repeat }); $i++) { [void]$text.Append($line).Append("`n") }
+    }
+    return $text.ToString()
+}
+function Assert-Golden([string]$Name, [string]$Path, $Expect) {
+    $activity = Get-TranscriptActivity $Path
+    $last = Get-TranscriptLastMessageTime $Path
+    $wantLast = $(if ($Expect.lastMessage) { [string]$Expect.lastMessage } else { 'время файла' })
+    $gotLast = $(if ($last -eq (Get-Item -LiteralPath $Path).LastWriteTime) { 'время файла' } else { $last.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture) })
+    $got = '{0}|{1}|{2}|{3}' -f [bool]$activity.Busy, [string]$activity.Stall, [string]$activity.StallKind, $gotLast
+    $want = '{0}|{1}|{2}|{3}' -f [bool]$Expect.busy, [string]$Expect.stall, [string]$Expect.kind, $wantLast
+    if ($got -eq $want) { $script:passed++; Write-Host ("  OK   {0}" -f $Name) -ForegroundColor Green }
+    else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: ждали {1}, получили {2}" -f $Name, $want, $got) -ForegroundColor Red }
+}
 foreach ($case in @($golden.cases)) {
-    $records = @(foreach ($item in @($case.lines)) {
-        $line = $(if ($item -is [string]) { $item } else { [string]$item.line })
-        $line = [regex]::Replace($line, '\{\{pad:(\d+)\}\}', { param($m) 'x' * [int]$m.Groups[1].Value })
-        for ($i = 0; $i -lt $(if ($item -is [string]) { 1 } else { [int]$item.repeat }); $i++) { $line }
-    })
-    $path = New-Transcript $records
+    $path = New-Transcript @()
     try {
-        $activity = Get-TranscriptActivity $path
-        $last = Get-TranscriptLastMessageTime $path
-        $wantLast = $(if ($case.expect.lastMessage) { [string]$case.expect.lastMessage } else { 'время файла' })
-        $gotLast = $(if ($last -eq (Get-Item -LiteralPath $path).LastWriteTime) { 'время файла' } else { $last.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture) })
-        $got = '{0}|{1}|{2}|{3}' -f [bool]$activity.Busy, [string]$activity.Stall, [string]$activity.StallKind, $gotLast
-        $want = '{0}|{1}|{2}|{3}' -f [bool]$case.expect.busy, [string]$case.expect.stall, [string]$case.expect.kind, $wantLast
-        if ($got -eq $want) { $passed++; Write-Host ("  OK   {0}" -f $case.name) -ForegroundColor Green }
-        else { $failed++; Write-Host ("  ПРОВАЛ {0}: ждали {1}, получили {2}" -f $case.name, $want, $got) -ForegroundColor Red }
+        [IO.File]::WriteAllText($path, (Expand-GoldenLines $case.lines))
+        Assert-Golden $case.name $path $case.expect
     }
     finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+}
+foreach ($case in @($golden.growth)) {
+    $path = New-Transcript @()
+    [IO.File]::WriteAllText($path, '')
+    try {
+        $step = 0
+        foreach ($item in @($case.steps)) {
+            $step++
+            if ($item.write) { [IO.File]::WriteAllText($path, (Expand-GoldenLines $item.write)) }
+            elseif ($item.append) { [IO.File]::AppendAllText($path, (Expand-GoldenLines $item.append)) }
+            else { [IO.File]::AppendAllText($path, (Expand-GoldenText ([string]$item.raw))) }
+            Assert-Golden ('{0}, шаг {1}' -f $case.name, $step) $path $item.expect
+        }
+    }
+    finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+}
+
+Write-Host 'Читается только дописанное:' -ForegroundColor Cyan
+function Assert-That([string]$Name, [bool]$Ok, [string]$Detail = '') {
+    if ($Ok) { $script:passed++; Write-Host ("  OK   {0}" -f $Name) -ForegroundColor Green }
+    else { $script:failed++; Write-Host ("  ПРОВАЛ {0} {1}" -f $Name, $Detail) -ForegroundColor Red }
+}
+$realRead = ${function:Read-TranscriptPart}
+$script:readBytes = [long]0
+function Read-TranscriptPart($Stream, [long]$From, [long]$To) { $script:readBytes += ($To - $From); return , (& $realRead $Stream $From $To) }
+$path = New-Transcript @($toolUse)
+try {
+    [IO.File]::AppendAllText($path, (Expand-GoldenLines @([pscustomobject]@{ line = '{"type":"cost-state","x":"{{pad:1000}}"}'; repeat = 3000 })) + $textOnly + "`n")
+    $null = Get-TranscriptActivity $path
+    Assert-That 'первый раз — хвост, а не весь файл' ($script:readBytes -gt 0 -and $script:readBytes -lt 300000) $script:readBytes
+    $script:readBytes = 0
+    $null = Get-TranscriptActivity $path
+    $null = Get-TranscriptLastMessageTime $path
+    Assert-That 'не менялся — не читается, занятость и время — из одного ответа' ($script:readBytes -eq 0) $script:readBytes
+    [IO.File]::AppendAllText($path, $userText + "`n")
+    $busy = (Get-TranscriptActivity $path).Busy
+    Assert-That 'вырос — читается дописанное' ($busy -and $script:readBytes -gt 0 -and $script:readBytes -lt 1000) $script:readBytes
+    # Занят другой программой: прежнее время, а не время файла, и оно не запоминается как новое.
+    $before = Get-TranscriptLastMessageTime $path
+    [IO.File]::AppendAllText($path, ($textOnly -replace '2026-08-07', '2026-08-09') + "`n")
+    $lock = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+    try { Assert-That 'файл занят — прежнее время последнего сообщения' ((Get-TranscriptLastMessageTime $path) -eq $before) }
+    finally { $lock.Dispose() }
+    Assert-That 'освободился — новое' ((Get-TranscriptLastMessageTime $path).ToUniversalTime().ToString('yyyy-MM-dd') -eq '2026-08-09')
+}
+finally {
+    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    Set-Item function:Read-TranscriptPart $realRead
 }
 
 # --- Цена агента в памяти (запрос оператора 02.09.2026) -----------------------

@@ -1,5 +1,5 @@
 {
-  "_comment": "Разбор транскрипта Claude: один файл — один ответ у Node (transcriptFacts, console-core/claude-shared-facts.mjs) и PowerShell (Get-TranscriptActivity и Get-TranscriptLastMessageTime). lines — строки файла; {line, repeat} — строка несколько раз; {{pad:N}} — N знаков «x». lastMessage: null — сообщений нет, время — самого файла. Сверяют tests/test-claude-shared-facts.mjs и tests/Test-AgentActivity.ps1.",
+  "_comment": "Чтение и разбор транскрипта Claude: один файл — один ответ у Node (readTranscript, console-core/transcript-activity.mjs) и PowerShell (Get-TranscriptActivity и Get-TranscriptLastMessageTime, panel/agent-activity.ps1). cases — файл целиком; growth — тот же файл по шагам: write — записать заново, append — дописать строки, raw — дописать без перевода строки. {line, repeat} — строка несколько раз; {{pad:N}} — N знаков «x», {{deep:N}} — массив вложенности N. lastMessage: null — сообщений нет, время — самого файла. Сверяют tests/test-claude-shared-facts.mjs и tests/Test-AgentActivity.ps1.",
   "cases": [
     {
       "name": "пустой транскрипт",
@@ -250,13 +250,13 @@
       }
     },
     {
-      "name": "14 служебных записей после инструмента",
+      "name": "15 служебных записей после инструмента",
       "lines": [
         "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
         "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
         {
           "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
-          "repeat": 14
+          "repeat": 15
         }
       ],
       "expect": {
@@ -267,30 +267,13 @@
       }
     },
     {
-      "name": "предел разбора: 15 служебных записей — работа не видна",
-      "lines": [
-        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
-        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
-        {
-          "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
-          "repeat": 15
-        }
-      ],
-      "expect": {
-        "busy": false,
-        "stall": null,
-        "kind": null,
-        "lastMessage": "2026-12-01T10:00:02.000Z"
-      }
-    },
-    {
-      "name": "предел разбора: последняя запись длиннее хвоста — работа не видна",
+      "name": "последняя запись длиннее 256 КБ",
       "lines": [
         "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
         "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"{{pad:300000}}\"}]},\"timestamp\":\"2026-12-01T10:00:02.000Z\"}"
       ],
       "expect": {
-        "busy": false,
+        "busy": true,
         "stall": null,
         "kind": null,
         "lastMessage": "2026-12-01T10:00:02.000Z"
@@ -308,6 +291,327 @@
         "kind": null,
         "lastMessage": "2026-12-01T10:00:02.000Z"
       }
+    },
+    {
+      "name": "300 КБ служебных записей после инструмента",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        {
+          "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"x\":\"{{pad:100}}\"}",
+          "repeat": 3000
+        }
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "300 КБ служебных записей после ответа",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        {
+          "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"x\":\"{{pad:100}}\"}",
+          "repeat": 3000
+        }
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "служебных больше 256 КБ, содержательных нет вовсе",
+      "lines": [
+        {
+          "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"x\":\"{{pad:100}}\"}",
+          "repeat": 3000
+        }
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": null
+      }
+    },
+    {
+      "name": "служебных больше, чем смотрит поиск: содержательная не найдена — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        {
+          "line": "{\"type\":\"cost-state\",\"x\":\"{{pad:1000000}}\"}",
+          "repeat": 17
+        }
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": null
+      }
+    },
+    {
+      "name": "вход инструмента вложен глубже 100 уровней",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{deep:300}}}]}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "служебная запись со словами содержательной внутри",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"progress\",\"data\":{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\"}]}},\"timestamp\":\"2026-12-01T10:00:09.000Z\"}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:01.000Z"
+      }
+    }
+  ],
+  "growth": [
+    {
+      "name": "служебные записи после работающего и простаивающего",
+      "steps": [
+        {
+          "write": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}"
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:02.000Z"
+          }
+        },
+        {
+          "append": [
+            "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
+            "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}"
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:02.000Z"
+          }
+        },
+        {
+          "append": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}"
+          ],
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:03.000Z"
+          }
+        },
+        {
+          "append": [
+            {
+              "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"x\":\"{{pad:100}}\"}",
+              "repeat": 3000
+            }
+          ],
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:03.000Z"
+          }
+        },
+        {
+          "append": [
+            "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:05.000Z\"}"
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:03.000Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "незаконченная огромная строка ждёт конца",
+      "steps": [
+        {
+          "write": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}"
+          ],
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:02.000Z"
+          }
+        },
+        {
+          "raw": "{\"type\":\"user\",\"message\":{\"content\":\"{{pad:300000}}",
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:02.000Z"
+          }
+        },
+        {
+          "raw": "{{pad:300000}}\"},\"timestamp\":\"2026-12-01T10:00:03.000Z\"}",
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:02.000Z"
+          }
+        },
+        {
+          "append": [
+            ""
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:03.000Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "файл начат с незаконченной строки",
+      "steps": [
+        {
+          "raw": "{\"type\":\"user\",\"message\":{\"content\":\"{{pad:300000}}",
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": null
+          }
+        },
+        {
+          "append": [
+            "\"},\"timestamp\":\"2026-12-01T10:00:01.000Z\"}"
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:01.000Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "файл стал короче",
+      "steps": [
+        {
+          "write": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+            "{\"type\":\"user\",\"message\":{\"content\":\"Сделай отчёт.\"},\"timestamp\":\"2026-12-01T10:00:03.000Z\"}",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:04.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}"
+          ],
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:04.000Z"
+          }
+        },
+        {
+          "write": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:05.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}"
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:05.000Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "усечён и вырос дальше прочитанного: прежний ответ не годится",
+      "steps": [
+        {
+          "write": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}"
+          ],
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:02.000Z"
+          }
+        },
+        {
+          "write": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+            "{\"type\":\"user\",\"message\":{\"content\":\"{{pad:2000}}\"},\"timestamp\":\"2026-12-01T10:00:04.000Z\"}",
+            "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
+            "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}"
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:04.000Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "прирост больше самого большого окна",
+      "steps": [
+        {
+          "write": [
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}"
+          ],
+          "expect": {
+            "busy": true,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:01.000Z"
+          }
+        },
+        {
+          "append": [
+            {
+              "line": "{\"type\":\"cost-state\",\"x\":\"{{pad:1000000}}\"}",
+              "repeat": 17
+            },
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}"
+          ],
+          "expect": {
+            "busy": false,
+            "stall": null,
+            "kind": null,
+            "lastMessage": "2026-12-01T10:00:02.000Z"
+          }
+        }
+      ]
     }
   ]
 }

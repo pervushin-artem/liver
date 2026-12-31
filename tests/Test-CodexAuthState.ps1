@@ -114,10 +114,10 @@ try {
     $transcript = Join-Path $d 'session.jsonl'
     $record = '{"type":"assistant","timestamp":"' + (& $iso $now) + '","error":"rate_limit","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"You''ve hit your limit · resets 4:30pm (Europe/Berlin)"}]}}'
     [IO.File]::WriteAllText($transcript, $record + "`n", (New-Object Text.UTF8Encoding $false))
-    $claudeLimit = Get-ClaudeTranscriptLimit $transcript
+    $claudeLimit = (Get-ClaudeTranscriptLimit $transcript).Limit
     Assert-True 'транскрипт Claude «hit your limit» -> лимит со сроком' ($claudeLimit -and $claudeLimit.until -and (Test-UsageLimitActive $claudeLimit)) ([string]$claudeLimit.until)
     [IO.File]::WriteAllText($transcript, ($record -replace 'You''ve hit your limit · resets 4:30pm \(Europe/Berlin\)', 'API Error: 429') + "`n", (New-Object Text.UTF8Encoding $false))
-    Assert-True 'транскрипт Claude «API Error: 429» -> не лимит' ($null -eq (Get-ClaudeTranscriptLimit $transcript))
+    Assert-True 'транскрипт Claude «API Error: 429» -> не лимит' ((Get-ClaudeTranscriptLimit $transcript).Known -and -not (Get-ClaudeTranscriptLimit $transcript).Limit)
 }
 finally {
     foreach ($d in $dirs) { if (-not (Remove-TestTempDir $d)) { $script:failed++ } }

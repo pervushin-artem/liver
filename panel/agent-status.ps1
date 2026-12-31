@@ -364,63 +364,7 @@ function Get-ClaudeLastActivity([string]$Dir, [string]$ProjectsRoot, [datetime]$
     if ($sessionId -notmatch '^[0-9a-f-]{36}$') { return $null }
     $path = (Get-TranscriptIndex $ProjectsRoot $Now)[$sessionId]
     if (-not $path -or -not [IO.File]::Exists($path)) { return $null }
-    return (Get-TranscriptLastMessageTime $path)
-}
-
-# Время последнего сообщения разговора — из самого транскрипта, а не по дате
-# изменения файла. Дату файла сдвигает не только разговор: копия профиля на
-# другой компьютер, подъём сессии, служебные записи. Владелец видел «17 дн назад»
-# у агента, которому не писал месяцами (23.11.2026). Берётся последняя запись
-# user/assistant с её timestamp; читается только хвост файла, ответ кэшируется по
-# размеру и дате файла — цикл панели не перечитывает транскрипт без нужды.
-# Не нашлось (другой формат, огромная последняя запись) — дата файла, как раньше.
-$script:transcriptLastMessage = @{}
-function Get-TranscriptLastMessageTime([string]$Path) {
-    $info = [IO.FileInfo]::new($Path)
-    if (-not $info.Exists) { return $null }
-    $stamp = [string]$info.Length + '|' + [string]$info.LastWriteTimeUtc.Ticks
-    $cached = $script:transcriptLastMessage[$Path]
-    if ($cached -and $cached.Stamp -eq $stamp) { return $cached.Value }
-    $value = $null
-    foreach ($tail in @(262144, 4194304)) {
-        $value = Read-TranscriptTailTimestamp $Path $tail
-        if ($value -or $info.Length -le $tail) { break }
-    }
-    if (-not $value) { $value = $info.LastWriteTime }
-    $script:transcriptLastMessage[$Path] = @{ Stamp = $stamp; Value = $value }
-    return $value
-}
-
-function Read-TranscriptTailTimestamp([string]$Path, [int]$TailBytes) {
-    try {
-        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-        try {
-            $start = [Math]::Max([long]0, $stream.Length - $TailBytes)
-            [void]$stream.Seek($start, [IO.SeekOrigin]::Begin)
-            $buffer = New-Object byte[] ([int]($stream.Length - $start))
-            $read = 0
-            while ($read -lt $buffer.Length) {
-                $n = $stream.Read($buffer, $read, $buffer.Length - $read)
-                if ($n -le 0) { break }
-                $read += $n
-            }
-        }
-        finally { $stream.Dispose() }
-        $lines = [Text.Encoding]::UTF8.GetString($buffer, 0, $read) -split "`n"
-        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
-            $line = $lines[$i]
-            if ($line -notmatch '"type"\s*:\s*"(user|assistant)"') { continue }
-            if ($line -match '"timestamp"\s*:\s*"([^"]+)"') {
-                $parsed = [datetime]::MinValue
-                $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
-                if ([datetime]::TryParse($matches[1], [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
-                    return $parsed.ToLocalTime()
-                }
-            }
-        }
-    }
-    catch { }
-    return $null
+    return (Get-TranscriptLastMessageTime $path)   # agent-activity.ps1
 }
 
 function Get-NewestFileTime([string[]]$Paths) {

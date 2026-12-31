@@ -198,36 +198,48 @@ function Get-ClaudeAgentActivity([string]$Dir) {
     $item = Get-Item -LiteralPath $transcript -ErrorAction SilentlyContinue
     if (-not $item) { return [pscustomobject]@{ Busy = $false; Stall = $null } }
 
-    # Разбор JSON стоит дорого, а между тиками файл обычно не меняется.
     $key = '{0}|{1}' -f $item.Length, $item.LastWriteTimeUtc.Ticks
     $cached = $script:activityCache[$Dir]
-    if ($cached -and $cached.Key -eq $key) { return $cached.Activity }
+    if ($cached -and $cached.Transcript -ne $transcript) { $cached = $null }   # сессия другая
+    if ($cached -and $cached.Key -eq $key -and (-not $cached.LimitRetryAt -or (Get-Date) -lt $cached.LimitRetryAt)) { return $cached.Activity }
 
     try { $activity = Get-TranscriptActivity $transcript }
     catch {
-        # Файл занят другой программой: прежний ответ этой же сессии, а без него — «работает» (по
-        # «простаивает» агента усыпили бы посреди хода). Не запоминается: следующий проход прочтёт снова.
-        if ($cached -and $cached.Transcript -eq $transcript) { return $cached.Activity }
+        # Файл занят другой программой: прежний ответ, а без него — «работает» (по «простаивает»
+        # агента усыпили бы посреди хода). Не запоминается: следующий проход прочтёт снова.
+        if ($cached) { return $cached.Activity }
         return [pscustomobject]@{ Busy = $true; Stall = $null; StallKind = $null }
     }
     # Обрыв ошибкой API может быть исчерпанным лимитом подписки. Это и его срок разбирает
     # node (console-core/transcript-activity.mjs limit) — один разбор на обе панели. Вызов
-    # редкий: только при новой записи транскрипта, которая к тому же обрыв.
+    # редкий: раз на обрыв. Не ответил — обрыв остаётся обычным, а вопрос повторяется через полминуты:
+    # «не узнал» — не «не лимит», но и node на каждом проходе не запускается.
+    $retryAt = $null
     if ($activity.Stall -and [string]$activity.StallKind -eq 'transient') {
-        $limit = Get-ClaudeTranscriptLimit $transcript
-        if ($limit) { $activity = [pscustomobject]@{ Busy = $false; Stall = $activity.Stall; StallKind = 'limit'; Limit = $limit } }
+        if ($cached -and -not $cached.LimitRetryAt -and [string]$cached.Activity.Stall -eq [string]$activity.Stall -and [string]$activity.Stall -ne 'unknown') { $activity = $cached.Activity }
+        else {
+            $answer = Get-ClaudeTranscriptLimit $transcript
+            if (-not $answer.Known) { $retryAt = (Get-Date).AddSeconds(30) }
+            elseif ($answer.Limit) { $activity = [pscustomobject]@{ Busy = $false; Stall = $activity.Stall; StallKind = 'limit'; Limit = $answer.Limit } }
+        }
     }
-    $script:activityCache[$Dir] = [pscustomobject]@{ Key = $key; Transcript = $transcript; Activity = $activity }
+    $script:activityCache[$Dir] = [pscustomobject]@{ Key = $key; Transcript = $transcript; Activity = $activity; LimitRetryAt = $retryAt }
     return $activity
 }
 
-# Лимит подписки Claude по хвосту транскрипта: {at, until} или $null.
+# Лимит подписки Claude по транскрипту: Known — ответил ли node, Limit — {at, until} или $null (не лимит).
 function Get-ClaudeTranscriptLimit([string]$Transcript) {
-    $script = Join-Path $repoRoot 'console-core\transcript-activity.mjs'
-    try { $answer = [string](@(& node $script limit $Transcript 2>$null) -join '').Trim() }
-    catch { return $null }
-    if (-not $answer -or $answer -eq 'null') { return $null }
-    try { return ($answer | ConvertFrom-Json) } catch { return $null }
+    $unknown = [pscustomobject]@{ Known = $false; Limit = $null }
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $answer = [string](@(& node (Join-Path $repoRoot 'console-core\transcript-activity.mjs') limit $Transcript 2>$null) -join '').Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $answer) { return $unknown }
+        if ($answer -eq 'null') { return [pscustomobject]@{ Known = $true; Limit = $null } }
+        return [pscustomobject]@{ Known = $true; Limit = ($answer | ConvertFrom-Json) }
+    }
+    catch { return $unknown }
+    finally { $ErrorActionPreference = $savedPreference }
 }
 
 # Действует ли лимит подписки {at, until}: до срока; срок неизвестен — usageLimit.unknownHours

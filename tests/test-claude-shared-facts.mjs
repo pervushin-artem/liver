@@ -3,74 +3,84 @@
 // читает: ничего, пока файл не менялся, и только хвост, когда вырос; канал, доверие, вход, занятый файл.
 // Состояния строк целиком — наборы claude-shared* (tests/test-supervisor-parity.mjs).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CHANNEL_LOSS_MS, botPidStamp, createClaudeFacts, pluginAlive, transcriptFacts } from "../console-core/claude-shared-facts.mjs";
-import { TAIL_BYTES } from "../console-core/transcript-activity.mjs";
+import { CHANNEL_LOSS_MS, botPidStamp, createClaudeFacts, pluginAlive } from "../console-core/claude-shared-facts.mjs";
+import { sharedStatus } from "../console-core/launch-claude-shared.mjs";
+import { PRINT_BYTES, SEARCH_WINDOWS, openTranscript, readTranscript, tailLines } from "../console-core/transcript-activity.mjs";
 import { parseArgs } from "../tools/measure-transcripts.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-const GOLDEN = JSON.parse(readFileSync(join(REPO, "tests", "fixtures", "supervisor-parity", "transcript-activity.json"), "utf8")).cases;
+const GOLDEN = JSON.parse(readFileSync(join(REPO, "tests", "fixtures", "supervisor-parity", "transcript-activity.json"), "utf8"));
 const SESSION = "00000000-0000-4000-8000-000000000001";
 
 function withDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "ac-facts-"));
   try { return fn(dir); } finally { removeTestDir(dir); }
 }
-const pad = (text) => text.replace(/\{\{pad:(\d+)\}\}/g, (_, n) => "x".repeat(Number(n)));
-const linesOf = ({ lines }) => lines.flatMap((item) => (typeof item === "string" ? [pad(item)] : Array(item.repeat).fill(pad(item.line))));
+const expand = (text) => text.replace(/\{\{pad:(\d+)\}\}/g, (_, n) => "x".repeat(Number(n))).replace(/\{\{deep:(\d+)\}\}/g, (_, n) => "[".repeat(Number(n)) + "]".repeat(Number(n)));
+const textOf = (lines) => lines.map((item) => (typeof item === "string" ? `${expand(item)}\n` : `${expand(item.line)}\n`.repeat(item.repeat))).join("");
 const record = (type, content, extra = {}) => `${JSON.stringify({ type, timestamp: "2026-12-01T10:00:00.000Z", message: { content }, ...extra })}\n`;
 const TOOL = record("assistant", [{ type: "tool_use" }]);
 const DONE = record("assistant", [{ type: "text", text: "готово" }]);
 
-test("золотой набор: разбор транскрипта и время последнего сообщения", () => withDir((dir) => {
-  assert.ok(GOLDEN.length >= 20);
-  for (const item of GOLDEN) {
-    const file = join(dir, "t.jsonl");
-    writeFileSync(file, `${linesOf(item).join("\n")}\n`);
-    const { mtimeMs } = statSync(file);
-    const { activity, lastMessageAt } = transcriptFacts(file, { mtimeMs });
-    const { busy, stall, kind, lastMessage } = item.expect;
-    assert.deepEqual({ busy: activity.busy, stall: activity.stall, kind: activity.stallKind }, { busy, stall, kind }, item.name);
-    assert.equal(lastMessageAt, lastMessage ? Date.parse(lastMessage) : mtimeMs, item.name);
+test("золотой набор: файл целиком и по шагам — занятость и время последнего сообщения", () => withDir((dir) => {
+  assert.ok(GOLDEN.cases.length >= 25 && GOLDEN.growth.length >= 6);
+  const check = (name, seen, { busy, stall, kind, lastMessage }) => assert.deepEqual(
+    { busy: seen.activity.busy, stall: seen.activity.stall, kind: seen.activity.stallKind, at: seen.lastMessageAt },
+    { busy, stall, kind, at: lastMessage ? Date.parse(lastMessage) : null }, name);
+  const file = join(dir, "t.jsonl");
+  for (const { name, lines, expect } of GOLDEN.cases) {
+    writeFileSync(file, textOf(lines));
+    check(name, readTranscript(file), expect);
+  }
+  for (const { name, steps } of GOLDEN.growth) {
+    writeFileSync(file, "");
+    let known = null;
+    for (const [i, { write, append, raw, expect }] of steps.entries()) {
+      if (write) writeFileSync(file, textOf(write)); else appendFileSync(file, append ? textOf(append) : expand(raw));
+      known = readTranscript(file, known);
+      check(`${name}, шаг ${i + 1}`, known, expect);
+    }
   }
 }));
 
-/** Мир с одним транскриптом: look(), журнал чтений (сколько байт просили), часы. */
+/** Мир с одним транскриптом: look(), журнал чтений (сколько байтов), часы. */
 function world(dir, options = {}) {
   const w = { reads: [], now: 1_000_000, logins: 0, trusts: 0, file: join(dir, "projects", "p", `${SESSION}.jsonl`) };
   mkdirSync(dirname(w.file), { recursive: true });
   const facts = createClaudeFacts({
     env: {}, projectsRoot: join(dir, "projects"), now: () => w.now,
     trusted: () => { w.trusts++; return null; }, loginAt: () => { w.logins++; return null; }, ...options,
-    read: (path, maxBytes) => {
-      w.reads.push(maxBytes);
+    open: (path) => {
       if (w.busy) throw Object.assign(new Error("занят"), { code: "EBUSY" });
-      const text = readFileSync(path, "utf8");
-      return { lines: text.slice(-maxBytes).split("\n"), cut: text.length > maxBytes };
+      const file = openTranscript(path);
+      return { ...file, read: (from, to) => { w.reads.push(to - from); return file.read(from, to); } };
     },
   });
+  w.taken = () => w.reads.splice(0).reduce((sum, bytes) => sum + bytes, 0);
   w.look = (extra = {}) => facts.look({ agentId: "a", sessionId: SESSION, channel: true, ...extra });
   w.forget = () => facts.forget("a");
   return w;
 }
 
-test("файл не менялся — не читается; вырос — читается хвост; переписан или переехал — тоже виден", () => withDir((dir) => {
+test("файл не менялся — не читается; вырос — читается дописанное; переписан или переехал — тоже виден", () => withDir((dir) => {
   const w = world(dir);
-  assert.deepEqual([w.look().state, w.look().writtenAt, w.reads.length], ["idle", null, 0], "разговора ещё нет");
-  writeFileSync(w.file, TOOL);
+  assert.deepEqual([w.look().state, w.look().lastMessageAt, w.reads.length], ["idle", null, 0], "разговора ещё нет");
+  writeFileSync(w.file, `{"type":"cost-state","x":"${"y".repeat(1000)}"}\n`.repeat(3000) + TOOL);
   assert.equal(w.look().state, "working");
+  assert.ok(w.taken() <= SEARCH_WINDOWS[0] + PRINT_BYTES, "первый раз — хвост");
   for (let i = 0; i < 5; i++) w.look();
-  assert.deepEqual(w.reads, [TAIL_BYTES]);
+  assert.equal(w.reads.length, 0);
   appendFileSync(w.file, DONE);
   assert.equal(w.look().state, "idle");
-  assert.equal(w.reads.length, 2);
+  assert.ok(w.taken() <= DONE.length * 2 + PRINT_BYTES, "только дописанное");
   writeFileSync(w.file, TOOL);
   assert.equal(w.look().state, "working", "стал короче");
   const moved = join(dir, "projects", "q", `${SESSION}.jsonl`);
@@ -82,6 +92,36 @@ test("файл не менялся — не читается; вырос — ч�
   assert.deepEqual([w.look().state, w.look().lastMessageAt], ["idle", null]);
   assert.equal(w.look({ sessionId: null }).state, "idle");
   assert.deepEqual([w.logins, w.trusts], [0, 0], "вход и доверие — только когда нужны");
+}));
+
+test("сообщений в разговоре нет — время файла; служебные записи время сообщения не сдвигают", () => withDir((dir) => {
+  const w = world(dir);
+  writeFileSync(w.file, '{"type":"cost-state"}\n');
+  assert.equal(w.look().lastMessageAt, statSync(w.file).mtimeMs);
+  appendFileSync(w.file, DONE);
+  const at = Date.parse("2026-12-01T10:00:00.000Z");
+  assert.equal(w.look().lastMessageAt, at);
+  appendFileSync(w.file, '{"type":"bridge-session"}\n');
+  assert.equal(w.look().lastMessageAt, at);
+  const status = sharedStatus(w.look(), { channel: true, now: w.now, sessionId: SESSION });
+  assert.equal(status.lastActivity, new Date(at).toISOString(), "и это же лаунчер отдаёт службе");
+}));
+
+test("транскрипт не открылся — исключение, а не «пусто»; команда limit отвечает кодом 1", () => withDir((dir) => {
+  const cli = (path) => spawnSync(process.execPath, [join(REPO, "console-core", "transcript-activity.mjs"), "limit", path], { encoding: "utf8", windowsHide: true, timeout: 60_000 });
+  const file = join(dir, "t.jsonl");
+  assert.throws(() => tailLines(file, { maxBytes: 100, maxLines: 5 }));
+  writeFileSync(file, DONE);
+  // Занятый файл на Windows — в tests/Test-SupervisorParity.ps1: держать его закрытым для чтения Node не умеет.
+  if (process.platform !== "win32" && process.getuid() !== 0) {
+    chmodSync(file, 0);
+    assert.throws(() => readTranscript(file), (error) => Boolean(error.code));
+    assert.deepEqual([cli(file).status, cli(file).stdout], [1, ""]);
+    chmodSync(file, 0o600);
+  }
+  assert.deepEqual([cli(file).status, cli(file).stdout], [0, "null\n"]);
+  writeFileSync(file, record("assistant", [{ type: "text", text: "You've hit your limit" }], { isApiErrorMessage: true }) + '{"type":"cost-state"}\n'.repeat(40));
+  assert.ok(JSON.parse(cli(file).stdout).at, "за служебными записями лимит виден");
 }));
 
 test("файл занят: прежний ответ, без него — «работает»; освободился — прочитан", () => withDir((dir) => {
@@ -96,18 +136,6 @@ test("файл занят: прежний ответ, без него — «ра
   assert.equal(w.look().state, "idle");
   w.busy = false;
   assert.equal(w.look().state, "working");
-}));
-
-test("последнее сообщение дальше хвоста ищется в большом хвосте, и только тогда", () => withDir((dir) => {
-  const w = world(dir);
-  const at = "2026-12-01T09:00:00.000Z";
-  writeFileSync(w.file, record("user", "x", { timestamp: at }) + `{"type":"cost-state","x":"${"y".repeat(TAIL_BYTES)}"}\n`);
-  assert.equal(w.look().lastMessageAt, Date.parse(at));
-  assert.equal(w.reads.length, 2);
-  utimesSync(w.file, 1, 1);
-  appendFileSync(w.file, DONE);
-  w.look();
-  assert.equal(w.reads.length, 3);
 }));
 
 test("канал: миг — не тревога, дольше выдержки — состояние; причина — доверие, не чаще раза в 30 с", () => withDir((dir) => {
@@ -164,8 +192,9 @@ test("замер прохода (tools/measure-transcripts.mjs) идёт и са
   assert.match(out, /^transcripts test: 3 agents, 2 MB each: first pass [\d.]+ ms; unchanged pass [\d.]+ ms .*changed pass [\d.]+ ms/);
 });
 
-test("выдержка канала и хвост транскрипта — те же, что у PowerShell", () => {
+test("выдержка канала и окна поиска в транскрипте — те же, что у PowerShell", () => {
   const ps = (name) => readFileSync(join(REPO, "panel", name), "utf8");
   assert.match(ps("agent-status.ps1"), new RegExp(`function Test-ChannelLossConfirmed\\(.*\\[int\\]\\$GraceSeconds = ${CHANNEL_LOSS_MS / 1000}\\)`));
-  assert.match(ps("agent-activity.ps1"), new RegExp(`\\[int\\]\\$MaxBytes = ${TAIL_BYTES}, \\[int\\]\\$MaxLines = 15\\)`));
+  assert.match(ps("agent-activity.ps1"), new RegExp(`\\$transcriptWindows = @\\(${SEARCH_WINDOWS.join(", ")}\\)`));
+  assert.match(ps("agent-activity.ps1"), new RegExp(`\\$transcriptPrintBytes = ${PRINT_BYTES}\\b`));
 });
