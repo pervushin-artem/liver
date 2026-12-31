@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { HOLDER_STATUS_FILE, holderDir } from "../console-core/agent-launchers.mjs";
 import { IN_FLIGHT_MS, RECEIPT_FRESH_MS, createConsoleInputs } from "../console-core/console-input.mjs";
-import { CLEAR_DELAY_MS, ENTER_DELAY_MS, inputFiles, isReceiptPath, typeOnce } from "../console-core/console-line.mjs";
+import { CLEAR_DELAY_MS, ENTER_DELAY_MS, READY_MS, inputFiles, isReceiptPath, refusalOf, typeOnce } from "../console-core/console-line.mjs";
 import { PROTOCOL } from "../console-core/holder-protocol.mjs";
 import { createConsoles } from "../console-core/platform/consoles.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
@@ -60,6 +60,7 @@ test("паузы ввода и давность квитанции — те же
   const wake = readFileSync(join(REPO, "panel", "wake-agent.ps1"), "utf8");
   assert.ok(wake.includes(`::Send($ProcessId, $message, ${ENTER_DELAY_MS})`), "пауза перед Enter");
   assert.ok(wake.includes(`Thread.Sleep(${CLEAR_DELAY_MS});`), "пауза после стирания строки");
+  assert.ok(wake.includes(`$line.Wait(${READY_MS})`), "ожидание ответа, простаивает ли агент");
   const queue = readFileSync(join(REPO, "panel", "console-input.ps1"), "utf8");
   assert.match(queue, new RegExp(`consoleInputReceiptHours = ${RECEIPT_FRESH_MS / 3600_000}\\b`));
   assert.match(queue, new RegExp(`consoleInputInFlightSeconds = ${IN_FLIGHT_MS / 1000}\\b`));
@@ -109,6 +110,7 @@ test("один ввод: простаивает ли агент, спрашив�
   slow.ready = async () => { time = 3000; return ""; };
   assert.equal((await typeOnce(slow, { text: "x", notAfter: new Date(2000).toISOString() }, { ...quick, now: () => time })).result, "failed", "ответ пришёл после срока");
   assert.deepEqual([busy.log, slow.log], [[], []]);
+  assert.match(await refusalOf(() => new Promise(() => {}), { ms: 20 }), /no answer/, "источник молчит — очередь консоли не стоит вечно");
 });
 
 test("очередь по ключу: один ключ — по порядку, разные — разом; пустой ключ забыт", async () => {

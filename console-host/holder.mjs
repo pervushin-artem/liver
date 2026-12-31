@@ -34,7 +34,7 @@ import { setTimeout as pause } from "node:timers/promises";
 
 import { HOLDER_STATUS_FILE } from "../console-core/agent-launchers.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
-import { CLEAR_DELAY_MS, failed, isReceiptPath, typeOnce } from "../console-core/console-line.mjs";
+import { CLEAR_DELAY_MS, READY_MS, failed, isReceiptPath, typeOnce } from "../console-core/console-line.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { ipcPath } from "../console-core/platform/paths.mjs";
 import { START_SLACK_MS, processStartedAt } from "../console-core/platform/process-start.mjs";
@@ -47,7 +47,7 @@ export const SCROLLBACK = 1000;
 const MAX_INPUT = 64 * 1024;
 const MAX_TYPING = 16;   // вводов (type) в очереди: каждый держит консоль около секунды
 const MAX_HELD = 256 * 1024;   // ввод человека, ждущий конца ввода службы, знаков
-const ANSWER_MS = 10_000;   // служба отвечает, простаивает ли ещё агент
+
 // Пульс: держатель раз в 10 с обновляет время изменения своего файла состояния. Файл,
 // который давно не обновлялся, остался от убитого держателя (TerminateProcess, сбой,
 // перезагрузка), и его pid мог достаться чужому процессу (console-core/holder-client.mjs: holderFresh).
@@ -145,7 +145,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
   function ask(socket, id) {
     return new Promise((resolve) => {
       const question = { socket, id, done: (refusal) => { clearTimeout(timer); asked.delete(question); resolve(refusal); } };
-      const timer = setTimeout(() => question.done("the asker did not answer"), ANSWER_MS);
+      const timer = setTimeout(() => question.done("the asker did not answer"), READY_MS);
       asked.add(question);
       if (!send(socket, { type: "ask", id })) question.done("the asker has gone");
     });

@@ -14,12 +14,11 @@
 
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
+import { join } from "node:path";
 
 import { isMain } from "./platform/is-main.mjs";
+import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
+
 const MEANINGFUL = new Set(["assistant", "user", "queue-operation"]);
 const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed"]);
 export const IDLE = Object.freeze({ busy: false, stall: null, stallKind: null });

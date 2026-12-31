@@ -21,6 +21,7 @@ import { isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 export const CHANNEL_LOSS_MS = 30_000;
 /** Ответ о доверии стоит чтения реестра и всего файла настроек Claude Code. */
 const TRUST_MS = 30_000;
+
 /** Отпечаток bot.pid: меняется с каждой записью плагина; null — файла нет. */
 export function botPidStamp(stateDir) {
   const file = join(stateDir, "bot.pid");

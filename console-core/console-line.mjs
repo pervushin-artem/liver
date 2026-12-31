@@ -62,8 +62,16 @@ export function deadline(notAfter, ms, now = Date.now()) {
 /** Срок прошёл? Непонятный — тоже «поздно». */
 export const tooLate = (notAfter, now = Date.now()) => Boolean(notAfter) && !(now <= Date.parse(notAfter));
 
+/** Столько ждут ответа «агент всё ещё простаивает»: очередь его консоли в это время стоит. */
+export const READY_MS = 10_000;
+
 /** Вопрос источника «агент всё ещё простаивает?» (ready, может ответить обещанием) — отказом печатать или "". */
-export const refusalOf = async (ready) => (!ready || await ready() ? "" : "the agent is not idle any more");
+export async function refusalOf(ready, { ms = READY_MS } = {}) {
+  if (!ready) return "";
+  let timer;
+  const silence = new Promise((done) => { timer = setTimeout(done, ms, "no answer whether the agent is idle"); });
+  try { return await Promise.race([Promise.resolve(ready()).then((idle) => (idle ? "" : "the agent is not idle any more")), silence]); } finally { clearTimeout(timer); }
+}
 
 /**
  * Один ввод: стереть строку, набрать текст, подождать, Enter, записать квитанцию. Вызывающий держит
