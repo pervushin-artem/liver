@@ -6,11 +6,13 @@
 // аргументы — только id агента (или каталог агента старой схемы Codex). Готовую команду
 // снаружи он не принимает ни аргументами, ни по каналу.
 //
-// Коды выхода ДО запуска агента (2, 3, 5 — «точно не запущен»: супервизор сообщает об этом, а
-// вкладку сам не открывает):
+// Коды выхода (кроме 0 и 4 — «агент не запущен»: супервизор сообщает об этом, а вкладку сам не
+// открывает):
+//   0 — агент запускался и вышел;
 //   2 — неверные аргументы; 3 — библиотеки консолей не установлены или не грузятся;
 //   4 — держатель этого агента уже работает; 5 — не открылся канал или псевдоконсоль.
-// После запуска код выхода — код лаунчера агента. Виды, каталог и коды — console-core/agent-launchers.mjs.
+// Прочее — держатель упал сам (ошибка загрузки модуля — 1). Виды, каталог и коды —
+// console-core/agent-launchers.mjs.
 
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -83,7 +85,7 @@ async function main() {
   const holder = createHolder({
     agentId: options.agent, statusDir: dir, spec: launchSpec(options), runtime, runtimeName: runtimeName(),
     // ConPTY держит цикл событий и после выхода программы — завершаемся сами.
-    onExit: (code) => setTimeout(() => process.exit(Number.isInteger(code) ? code : 1), 200),
+    onExit: () => setTimeout(() => process.exit(EXIT.ended), 200),
   });
   for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK"]) process.on(signal, () => { holder.kill(); });
   // Канал или псевдоконсоль не открылись — агент точно не запущен (код «до запуска»).

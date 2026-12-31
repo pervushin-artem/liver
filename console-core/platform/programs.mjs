@@ -5,7 +5,9 @@
 import { existsSync } from "node:fs";
 import { posix, win32 } from "node:path";
 
+import { bundledNode } from "./bundled.mjs";
 import { windowsProgram } from "./exec-search.mjs";
+import { pathDirs } from "./paths.mjs";
 
 /** Claude Code: родной установщик кладёт его в ~/.local/bin; иначе — поиск в PATH. */
 export function claudeProgram({ platform = process.platform, home, exists = existsSync }) {
@@ -62,6 +64,22 @@ export function nodeChildEnv(env = process.env, { electron = Boolean(process.ver
 }
 
 /**
+ * Node для процесса, который живёт дольше запустившего (держатель консоли): свой (runtime/node), Node
+ * этого процесса, node из PATH; Electron в режиме Node — последним: пока он работает, программу
+ * Liver не обновить. electron — для nodeChildEnv.
+ */
+export function longLivedNode({
+  env = process.env, platform = process.platform, bundled = bundledNode({ platform }), execPath = process.execPath,
+  electron = Boolean(process.versions.electron), exists = existsSync,
+} = {}) {
+  if (bundled) return { program: bundled, electron: false };
+  if (!electron) return { program: execPath, electron: false };
+  const join = (platform === "win32" ? win32 : posix).join;
+  const found = pathDirs(env, platform).map((dir) => join(dir, executableName("node", platform))).find((file) => exists(file));
+  return found ? { program: found, electron: false } : { program: execPath, electron: true };
+}
+
+/**
  * Окружение для запуска программы Liver (Electron) и всего, что не Node этой программы:
  * без ELECTRON_RUN_AS_NODE. Иначе переменная, нужная только серверу панели на Electron,
  * доходит до окна, и Electron вместо окна запускается как Node.
@@ -69,6 +87,16 @@ export function nodeChildEnv(env = process.env, { electron = Boolean(process.ver
 export function desktopAppEnv(env = process.env) {
   const { ELECTRON_RUN_AS_NODE: _drop, ...rest } = env;
   return rest;
+}
+
+/**
+ * Окружение без токенов, сессии Claude и переменных ДРУГОГО агента (и его метки LIVER_AGENT_ID): служба,
+ * поднятая из сессии агента, отдала бы их всем. Пути консоли и вход остаются.
+ */
+export function agentEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => (
+    !/^(TELEGRAM_|CODEX_TELEGRAM_|CODEX_AGENT_|CHAT_|AGENT_PROJECT_|AGENT_CONSOLE_(AGENT_ID|PROJECT_ID|EXTRA_INSTRUCTIONS)$|CLAUDECODE$|CLAUDE_PID$|CLAUDE_AGENT_SDK_|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|ENTRYPOINT)$|LIVER_AGENT_ID$)/i.test(name)
+  )));
 }
 
 /** Окружение без переменных сессии Claude, из которой запустили панель: с ними агент — «дочерняя сессия», без канала Telegram. */

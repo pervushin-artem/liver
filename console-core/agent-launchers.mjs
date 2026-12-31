@@ -27,11 +27,18 @@ export function launcherScript(kind, root = REPO) {
   return row && win32.join(root, ...row.script);
 }
 
+/**
+ * Агент, как он идёт в командную строку. Каталог старой схемы Codex — без косых в конце (кроме
+ * корня диска): Windows Terminal собирает строку вкладки заново и ставит кавычки, не удваивая косые, —
+ * последняя съела бы кавычку.
+ */
+export const agentArgument = (kind, agent) => (kind === "codex-legacy" && agent.length > 3 ? agent.replace(/[\\/]+$/, "") : agent);
+
 /** Аргументы powershell.exe для лаунчера: agent — id, у секретаря и старой схемы Codex — каталог. */
 export function launcherArgs(kind, agent, root = REPO) {
   const script = launcherScript(kind, root);
   if (kind === "secretary") return ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script, SECRETARY.flag, agent, "-Background"];
-  return ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, CONSOLE_KINDS[kind].flag, agent];
+  return ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, CONSOLE_KINDS[kind].flag, agentArgument(kind, agent)];
 }
 
 export const holderScript = (root = REPO) => win32.join(root, "console-host", "start.mjs");
@@ -45,8 +52,12 @@ export function holderDir(kind, agent, env = process.env) {
 /** Файл держателя в его каталоге: { pid, … } — пишет, когда агент запущен. */
 export const HOLDER_STATUS_FILE = "holder.json";
 
-/** Коды выхода держателя ДО запуска агента; после — код лаунчера. */
-export const HOLDER_EXIT = { usage: 2, runtime: 3, running: 4, holder: 5 };
+/**
+ * Коды выхода держателя. ended — агент запускался и вышел (его собственный код не важен: причина — в
+ * журнале лаунчера); running — работает прежний держатель. Остальное — агент не запущен: usage,
+ * runtime, holder и любой другой код — так выходит держатель, который упал сам (ошибка загрузки
+ * модуля — 1). Упавший уже после запуска унёс агента с собой: консоль закрылась.
+ */
+export const HOLDER_EXIT = { ended: 0, usage: 2, runtime: 3, running: 4, holder: 5 };
 
-/** Держатель вышел с этим кодом — агент точно не запущен. running — работает прежний держатель; прочее — агент запускался и вышел сам. */
-export const holderNotStarted = (code) => [HOLDER_EXIT.usage, HOLDER_EXIT.runtime, HOLDER_EXIT.holder].includes(code);
+export const holderNotStarted = (code) => code !== HOLDER_EXIT.ended && code !== HOLDER_EXIT.running;

@@ -22,7 +22,7 @@
       "kind": "codex",
       "agent": "cx",
       "title": "Код & сборка (100%); \"черновик\" ! ^ <a|b>",
-      "terminal": "-w AgentConsole new-tab --title \"Код & сборка (100%); \\\"черновик\\\" ! ^ <a|b>\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch.ps1\" -AgentId cx",
+      "terminal": "-w AgentConsole new-tab --title \"Код & сборка (100%)\\; \\\"черновик\\\" ! ^ <a|b>\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch.ps1\" -AgentId cx",
       "holder": "\"C:\\Liver Test\\app\\console-host\\start.mjs\" --kind codex --agent cx --title \"Код & сборка (100%); \\\"черновик\\\" ! ^ <a|b>\"",
       "window": "/d /v:off /c start ^\"Код ^& сборка ^(100^%^); 'черновик' ^! ^^ ^<a^|b^>^\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File ^\"C:\\Liver Test\\app\\agents\\codex\\launch.ps1^\" -AgentId cx"
     },
@@ -46,9 +46,9 @@
       "kind": "codex-legacy",
       "agent": "C:\\Старые агенты\\x&calc\\",
       "title": "Прежний агент",
-      "terminal": "-w AgentConsole new-tab --title \"Прежний агент\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir \"C:\\Старые агенты\\x&calc\\\\\"",
-      "holder": "\"C:\\Liver Test\\app\\console-host\\start.mjs\" --kind codex-legacy --agent \"C:\\Старые агенты\\x&calc\\\\\" --title \"Прежний агент\"",
-      "window": "/d /v:off /c start ^\"Прежний агент^\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File ^\"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1^\" -AgentDir ^\"C:\\Старые агенты\\x^&calc\\\\^\""
+      "terminal": "-w AgentConsole new-tab --title \"Прежний агент\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir \"C:\\Старые агенты\\x&calc\"",
+      "holder": "\"C:\\Liver Test\\app\\console-host\\start.mjs\" --kind codex-legacy --agent \"C:\\Старые агенты\\x&calc\" --title \"Прежний агент\"",
+      "window": "/d /v:off /c start ^\"Прежний агент^\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File ^\"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1^\" -AgentDir ^\"C:\\Старые агенты\\x^&calc^\""
     },
     {
       "kind": "codex-legacy",
@@ -57,9 +57,33 @@
       "terminal": "-w AgentConsole new-tab --title \"C:\\p q\\\\\\\"r\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir C:\\old\\x&calc",
       "holder": "\"C:\\Liver Test\\app\\console-host\\start.mjs\" --kind codex-legacy --agent C:\\old\\x&calc --title \"C:\\p q\\\\\\\"r\"",
       "window": "/d /v:off /c start ^\"C:\\p q\\'r^\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File ^\"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1^\" -AgentDir C:\\old\\x^&calc"
+    },
+    {
+      "kind": "claude",
+      "agent": "dev-3",
+      "title": "x;C:\\p\\evil.exe;y",
+      "terminal": "-w AgentConsole new-tab --title \"x\\;C:\\p\\evil.exe\\;y\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId dev-3",
+      "holder": "\"C:\\Liver Test\\app\\console-host\\start.mjs\" --kind claude --agent dev-3 --title \"x;C:\\p\\evil.exe;y\"",
+      "window": "/d /v:off /c start ^\"x;C:\\p\\evil.exe;y^\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File ^\"C:\\Liver Test\\app\\agents\\claude\\launch.ps1^\" -AgentId dev-3"
+    },
+    {
+      "kind": "codex-legacy",
+      "agent": "C:\\a;b\\старые; агенты\\;c",
+      "title": ";начало \\; и конец;",
+      "terminal": "-w AgentConsole new-tab --title \"\\;начало \\\\; и конец\\;\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir \"C:\\a\\;b\\старые\\; агенты\\\\;c\"",
+      "holder": "\"C:\\Liver Test\\app\\console-host\\start.mjs\" --kind codex-legacy --agent \"C:\\a;b\\старые; агенты\\;c\" --title \";начало \\; и конец;\"",
+      "window": "/d /v:off /c start ^\";начало \\; и конец;^\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File ^\"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1^\" -AgentDir ^\"C:\\a;b\\старые; агенты\\;c^\""
+    },
+    {
+      "kind": "codex-legacy",
+      "agent": "D:\\",
+      "title": "корень",
+      "terminal": "-w AgentConsole new-tab --title корень --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir D:\\",
+      "holder": "\"C:\\Liver Test\\app\\console-host\\start.mjs\" --kind codex-legacy --agent D:\\ --title корень",
+      "window": "/d /v:off /c start ^\"корень^\" powershell.exe -NoProfile -ExecutionPolicy Bypass -File ^\"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1^\" -AgentDir D:\\"
     }
   ],
-  "together": "-w AgentConsole new-tab --title mail --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId mail \";\" new-tab --title \"Почта и письма — Claude Opus\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId dev-1 \";\" new-tab --title \"Код & сборка (100%); \\\"черновик\\\" ! ^ <a|b>\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch.ps1\" -AgentId cx \";\" new-tab --title \"хвост с косой\\\\\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch.ps1\" -AgentId cx-2 \";\" new-tab --title \"две\r\nстроки\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId dev-2 \";\" new-tab --title \"Прежний агент\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir \"C:\\Старые агенты\\x&calc\\\\\" \";\" new-tab --title \"C:\\p q\\\\\\\"r\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir C:\\old\\x&calc",
+  "together": "-w AgentConsole new-tab --title mail --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId mail \";\" new-tab --title \"Почта и письма — Claude Opus\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId dev-1 \";\" new-tab --title \"Код & сборка (100%)\\; \\\"черновик\\\" ! ^ <a|b>\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch.ps1\" -AgentId cx \";\" new-tab --title \"хвост с косой\\\\\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch.ps1\" -AgentId cx-2 \";\" new-tab --title \"две\r\nстроки\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId dev-2 \";\" new-tab --title \"Прежний агент\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir \"C:\\Старые агенты\\x&calc\" \";\" new-tab --title \"C:\\p q\\\\\\\"r\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir C:\\old\\x&calc \";\" new-tab --title \"x\\;C:\\p\\evil.exe\\;y\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\claude\\launch.ps1\" -AgentId dev-3 \";\" new-tab --title \"\\;начало \\\\; и конец\\;\" --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir \"C:\\a\\;b\\старые\\; агенты\\\\;c\" \";\" new-tab --title корень --suppressApplicationTitle powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Liver Test\\app\\agents\\codex\\launch-telegram-agent.ps1\" -AgentDir D:\\",
   "secretaries": [
     {
       "agent": "C:\\data\\secretary\\one",

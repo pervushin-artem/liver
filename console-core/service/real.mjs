@@ -4,6 +4,7 @@
 import { AGENT_MARKER, agentMarker } from "../agent-reap.mjs";
 import { ensureModelServer } from "../model-server/index.mjs";
 import { launchAgents } from "../platform/agent-launch.mjs";
+import { agentEnv } from "../platform/programs.mjs";
 import { processIdentity } from "../platform/processes.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
 import {
@@ -21,16 +22,6 @@ function markerEnv(agent) {
   try { return { [AGENT_MARKER]: agentMarker({ kind: agent.kind, id: agent.name }) }; } catch { return {}; }
 }
 
-/**
- * Окружение агента: без токенов, сессий Claude и переменных ДРУГОГО агента (и его метки
- * LIVER_AGENT_ID — свою ставит start). Пути консоли остаются.
- */
-export function agentEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => (
-    !/^(TELEGRAM_|CODEX_TELEGRAM_|CODEX_AGENT_|CHAT_|AGENT_PROJECT_|AGENT_CONSOLE_(AGENT_ID|PROJECT_ID|EXTRA_INSTRUCTIONS)$|CLAUDECODE$|CLAUDE_PID$|CLAUDE_AGENT_SDK_|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|ENTRYPOINT)$|LIVER_AGENT_ID$)/i.test(name)
-  )));
-}
-
 /** Настоящие процессы; в проверках подменяются. */
 export const realProcesses = {
   identity: processIdentity,
@@ -42,7 +33,7 @@ export const realProcesses = {
     // Мост Codex сам пишет ошибки в launch.log — второй копии там не нужно. Метка LIVER_AGENT_ID —
     // у всех потомков агента, и ушедших из его группы (agent-reap.mjs).
     const errorLog = harnessOf(agent) === "codex" ? "bridge.log" : "launch.log";
-    const { agents: [answer] } = await launchAgents([{ script: agent.script, agent: agent.arg, stateDir: agent.stateDir, errorLog, extraEnv: markerEnv(agent) }], { env: agentEnv(env) });
+    const { agents: [answer] } = await launchAgents([{ script: agent.script, agent: agent.arg, stateDir: agent.stateDir, errorLog, extraEnv: markerEnv(agent) }], { env });
     if (answer.result !== "started") throw answer.error;
     return answer.pid;
   },

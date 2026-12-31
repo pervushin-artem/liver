@@ -63,7 +63,8 @@ import { codeChangedAt } from "../agent-code.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
 // Настоящие процессы и таймеры живут в real.mjs; проверки берут их отсюда, как прежде.
-export { agentEnv, realProcesses, realTimers } from "./real.mjs";
+export { agentEnv } from "../platform/programs.mjs";
+export { realProcesses, realTimers } from "./real.mjs";
 
 const TICK_MS = 1000;
 const PUBLISH_MS = 5000;

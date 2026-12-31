@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 import { launchOnWindows } from "./agent-launch-win.mjs";
 import "./exec-search.mjs"; // не искать программы в текущей папке
-import { nodeChildEnv } from "./programs.mjs";
+import { agentEnv, nodeChildEnv } from "./programs.mjs";
 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
@@ -29,7 +29,7 @@ async function launchOnPosix({ script, agent, stateDir, errorLog = "bridge.log",
     logs.push(openLog(stateDir, "bridge.log"));
     if (errorLog !== "bridge.log") logs.push(openLog(stateDir, errorLog));
     // Своя группа: агент переживает службу, а принудительная остановка снимает и его программы.
-    const child = spawn(process.execPath, [script, agent], { windowsHide: true, detached: true, stdio: ["ignore", logs[0], logs.at(-1)], env: { ...nodeChildEnv(env), ...extraEnv } });
+    const child = spawn(process.execPath, [script, agent], { windowsHide: true, detached: true, stdio: ["ignore", logs[0], logs.at(-1)], env: { ...nodeChildEnv(agentEnv(env)), ...extraEnv } });
     child.unref();
     await new Promise((done, fail) => { child.once("spawn", done); child.once("error", fail); });
     return { result: "started", via: "hidden", pid: child.pid };
@@ -41,17 +41,21 @@ async function launchOnPosix({ script, agent, stateDir, errorLog = "bridge.log",
 }
 
 /**
- * Запустить агентов.
+ * Запустить агентов. Окружение чистится здесь (programs.mjs, agentEnv; на Windows вдобавок scrubbedEnv):
+ * вызывающий отдаёт своё как есть.
  * @param {object[]} agents { kind, agent, title } — вид лаунчера (agent-launchers.mjs: claude, codex,
  *   codex-legacy, secretary), id или каталог агента, заголовок консоли; Linux и macOS берут
  *   { script, agent, stateDir, errorLog, extraEnv } — лаунчер, его аргумент, каталог журналов,
  *   журнал ошибок, если он отдельный, и метку процессов (на Windows её ставит сам лаунчер).
  * @param {object} [o]
  * @param {AbortSignal} [o.signal] запуск больше не нужен («Остановить», пауза, выход службы)
- * @returns {Promise<{agents: object[], veto: object|null}>} agents — по порядку: { result, via, pid, problem }.
+ * @returns {Promise<{agents: object[], veto: object|null}>} agents — по порядку: { result, via, pid, detail, problem }.
  *   result: started; failed — точно не запущен; unknown — мог запуститься, второй раз не запускать, а
  *   останавливать — как работающего; cancelled — отменён до запуска. via: liver, terminal, window
- *   (Windows Terminal не сработал, problem — почему) или hidden. veto — что сделано с вето
+ *   (Windows Terminal не сработал, problem — почему) или hidden. pid при started — держателя (liver) или
+ *   лаунчера (hidden); у вкладки и окна номера нет. started без pid в режиме liver — живого процесса от
+ *   этого запуска нет: detail "running" — агент уже работал в прежнем держателе, "exited" — запустился и
+ *   сразу вышел (отказ лаунчера), повторный запуск — по обычным выдержкам. veto — что сделано с вето
  *   авторизации плагина (channel-veto.mjs); на Linux и macOS его снимает лаунчер — null.
  */
 export async function launchAgents(agents, { platform = process.platform, ...options } = {}) {

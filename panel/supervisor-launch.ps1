@@ -42,6 +42,21 @@ function ConvertTo-CommandLineArgument([string]$Value) {
     return '"' + $escaped + '"'
 }
 
+# Аргумент wt.exe: «;» — с «\». Terminal делит по нему команды и внутри кавычек, уже после
+# разбора строки: заголовок «x;программа» запустил бы программу, а агент не поднялся бы.
+function ConvertTo-TerminalArgument([string]$Value) {
+    return ConvertTo-CommandLineArgument $Value.Replace(';', '\;')
+}
+
+# Аргументы лаунчера вкладки. Каталог агента старой схемы Codex — без косых в конце (кроме корня
+# диска): Terminal собирает строку вкладки заново и ставит кавычки, не удваивая косые, —
+# последняя съела бы кавычку. То же — agentArgument в console-core\agent-launchers.mjs.
+function Get-TabLauncherArguments($Tab) {
+    $arguments = @($Tab.LauncherArguments | ForEach-Object { [string]$_ })
+    if ($arguments.Count -eq 2 -and $arguments[0] -eq '-AgentDir' -and $arguments[1].Length -gt 3) { $arguments[1] = $arguments[1].TrimEnd([char[]]'\/') }
+    return $arguments
+}
+
 # Запуск консольного процесса в ОТДЕЛЬНОМ окне.
 #
 # ProcessStartInfo не умеет CREATE_NEW_CONSOLE, а дочерний консольный процесс при
@@ -102,7 +117,7 @@ function Get-ConsolesMode {
 
 # Вид агента для держателя — по лаунчеру вкладки; команду держатель строит сам.
 function Get-ConsoleHolderTarget($Tab) {
-    $arguments = @($Tab.LauncherArguments)
+    $arguments = @(Get-TabLauncherArguments $Tab)
     if ($arguments.Count -ne 2) { return $null }
     $kind = switch ([string]$Tab.Launcher) {
         $claudeLauncher { 'claude' }
@@ -133,7 +148,9 @@ function Get-ConsoleHolderDir([string]$Kind, [string]$Agent) {
 }
 
 function Test-ConsoleHolderCommandLine([string]$CommandLine) {
-    return $CommandLine.ToLowerInvariant().Contains($consoleHostStart.ToLowerInvariant())
+    # Программа — любая: без Node на машине держатель идёт на Electron (longLivedNode в
+    # console-core\platform\programs.mjs). Скрипт — первым словом за ней, а не где-то в тексте роли.
+    return $CommandLine -match ('^\s*("[^"]*"|\S+|[a-z]:[^":]*?\.exe)\s+"?{0}"?(\s|$)' -f [regex]::Escape($consoleHostStart))
 }
 
 # Запуск в держателе. 'started' — держатель работает (или уже работал); 'failed' — точно НЕ
@@ -158,11 +175,11 @@ function Start-ConsoleHolder($Tab, [int]$TimeoutSeconds = 20) {
             if ($holderPid -eq $process.Id) { return 'started' }
         }
         if ($process.HasExited) {
-            # 2 — аргументы, 3 — библиотеки, 5 — канал или псевдоконсоль: до запуска агента.
-            # 4 — держатель уже работает. Прочее — агент запускался и вышел сам (отказ
-            # лаунчера): вкладка его не спасёт.
-            if ($process.ExitCode -in @(2, 3, 5)) { return 'failed' }
-            return 'started'
+            # 0 — агент запускался и вышел сам (отказ лаунчера): вкладка его не спасёт. 4 —
+            # держатель уже работает. Прочее — агент не запущен: аргументы, библиотеки, псевдоконсоль
+            # или держатель упал сам (HOLDER_EXIT в console-core\agent-launchers.mjs).
+            if ($process.ExitCode -in @(0, 4)) { return 'started' }
+            return 'failed'
         }
         Start-Sleep -Milliseconds 200
     }
@@ -201,13 +218,14 @@ function Start-AgentTabs([object[]]$Tabs) {
         # Постоянное имя окна гарантирует, что запуск из панели управления
         # добавляет вкладку к остальным агентам, а не в последнее активное окно.
         # Если такого окна ещё нет, Windows Terminal создаст его автоматически.
-        $terminalArgs = @('-w', $agentWindowName)
+        $terminalArgs = @()
         $firstTab = $true
 
         foreach ($tab in $Tabs) {
-            if (-not $firstTab) { $terminalArgs += ';' }
+            # Разделитель вкладок — настоящий «;», в значениях он экранирован.
+            if (-not $firstTab) { $terminalArgs += (ConvertTo-CommandLineArgument ';') }
             $firstTab = $false
-            $terminalArgs += @(
+            $terminalArgs += @(@(
                 'new-tab',
                 '--title', [string]$tab.Title,
                 '--suppressApplicationTitle',
@@ -215,11 +233,10 @@ function Start-AgentTabs([object[]]$Tabs) {
                 '-NoProfile',
                 '-ExecutionPolicy', 'Bypass',
                 '-File', [string]$tab.Launcher
-            )
-            $terminalArgs += @($tab.LauncherArguments)
+            ) + @(Get-TabLauncherArguments $tab) | ForEach-Object { ConvertTo-TerminalArgument ([string]$_) })
         }
 
-        $commandLine = (@($terminalArgs | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) }) -join ' ')
+        $commandLine = (@('-w', $agentWindowName) + $terminalArgs) -join ' '
         try {
             $process = Start-ScrubbedProcess $terminal.Source $commandLine
             # Булев результат WaitForExit читается ОБЯЗАТЕЛЬНО: обращение к ExitCode
@@ -244,7 +261,7 @@ function Start-AgentTabs([object[]]$Tabs) {
 
     foreach ($tab in $Tabs) {
         $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', [string]$tab.Launcher)
-        $arguments += @($tab.LauncherArguments)
+        $arguments += @(Get-TabLauncherArguments $tab)
         $commandLine = (@($arguments | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) }) -join ' ')
         Start-ScrubbedConsoleProcess 'powershell.exe' $commandLine ([string]$tab.Title) | Out-Null
     }

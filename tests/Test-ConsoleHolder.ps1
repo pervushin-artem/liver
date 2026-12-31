@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
 try {
     $errors = $null
     $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($fnName in @('Get-ConsolesMode', 'Get-ConsoleHolderTarget', 'Get-ConsoleHolderDir', 'Test-ConsoleHolderCommandLine', 'Start-ConsoleHolder', 'Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument')) {
+    foreach ($fnName in @('Get-ConsolesMode', 'Get-ConsoleHolderTarget', 'Get-ConsoleHolderDir', 'Get-TabLauncherArguments', 'ConvertTo-TerminalArgument', 'Test-ConsoleHolderCommandLine', 'Start-ConsoleHolder', 'Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         if (-not $fn) { throw "нет функции $fnName" }
         . ([scriptblock]::Create($fn.Extent.Text))
@@ -85,8 +85,10 @@ try {
     Remove-Item -LiteralPath $status -Force
     $consoleHostStart = & $fake 'setTimeout(() => {}, 5000);'
     Assert-Equal 'молчит — «не знаю», вкладку НЕ открывать (иначе ДУБЛЬ)' (Start-ConsoleHolder $claudeTab 2) 'unknown'
-    $consoleHostStart = & $fake 'process.exit(1);'
-    Assert-Equal 'агент запускался и вышел сам — вкладка его не спасёт' (Start-ConsoleHolder $claudeTab) 'started'
+    $consoleHostStart = & $fake 'process.exit(0);'
+    Assert-Equal 'агент запускался и вышел сам (0) — вкладка его не спасёт' (Start-ConsoleHolder $claudeTab) 'started'
+    $consoleHostStart = & $fake "import './нет-такого.mjs';"
+    Assert-Equal 'держатель упал до запуска агента (ошибка загрузки) — не запущен' (Start-ConsoleHolder $claudeTab) 'failed'
     $consoleHostStart = $realHostStart
     Assert-Equal 'чужая вкладка — не в держатель' (Start-ConsoleHolder (& $tab 'C:\x.ps1' @('-AgentId', 'a'))) 'failed'
 
@@ -150,6 +152,8 @@ try {
 
     Write-Host 'Сессия в Liver узнаётся по командной строке держателя:' -ForegroundColor Cyan
     Assert-Equal 'node console-host\start.mjs' (Test-ConsoleHolderCommandLine ('"C:\Program Files\nodejs\node.exe" "{0}" --kind claude --agent a' -f $realHostStart.ToUpperInvariant())) $true
+    Assert-Equal 'держатель на Electron' (Test-ConsoleHolderCommandLine ('"C:\Programs\Liver.exe" "{0}" --kind claude --agent a' -f $realHostStart)) $true
+    Assert-Equal 'путь держателя в тексте роли — нет' (Test-ConsoleHolderCommandLine ('"C:\u\claude.exe" --append-system-prompt "правишь {0} и другое"' -f $realHostStart)) $false
     Assert-Equal 'другой node — нет' (Test-ConsoleHolderCommandLine '"node.exe" C:\other\start.mjs') $false
 }
 finally {

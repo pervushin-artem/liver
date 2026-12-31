@@ -80,7 +80,7 @@ function Get-ClaudeAgentInfo([string]$Dir) {
 
         # Заголовок вкладки задаёт Windows Terminal (--title --suppressApplicationTitle).
         # Сессия вне терминала показывает своё имя сама — так и появляется «Claude Code».
-        # Консоль внутри Liver — тоже «во вкладке»: её держатель (node console-host\start.mjs)
+        # Консоль внутри Liver — тоже «во вкладке»: её держатель (console-host\start.mjs)
         # узнаётся по командной строке, а не по pid из файла (pid переиспользуются).
         $inTab = $false
         $inLiver = $false
@@ -89,7 +89,7 @@ function Get-ClaudeAgentInfo([string]$Dir) {
             $up = $snapshot.ById[[int]$cursor.ParentProcessId]
             if (-not $up) { break }
             if ($up.Name -eq 'WindowsTerminal.exe') { $inTab = $true; break }
-            if ($up.Name -eq 'node.exe' -and (Test-ConsoleHolderCommandLine ([string]$up.CommandLine))) { $inTab = $true; $inLiver = $true; break }
+            if (Test-ConsoleHolderCommandLine ([string]$up.CommandLine)) { $inTab = $true; $inLiver = $true; break }
             $cursor = $up
         }
         $sessions += [pscustomobject]@{ Process = $process; InTab = $inTab; InLiver = $inLiver; Router = $isRouter }
