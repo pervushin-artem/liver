@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { killTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
+import { killTree, prepareTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 import { hookShellCommand, shellArg } from "../console-core/platform/shell.mjs";
 import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";
@@ -140,6 +140,7 @@ async function measure(options) {
   mkdirSync(panelHome, { recursive: true });
   // Обёртку процессов (tree-job-tool.mjs) этот процесс собирает сам — тоже во временных данных.
   process.env.AGENT_CONSOLE_HOME = panelHome;
+  await prepareTree();
   const variants = VARIANTS.filter((v) => !options.only || options.only.includes(v.name));
   // «Сессия Claude» — отдельный процесс: его закрытие проверяет, что слушатели уходят вместе с ней.
   const session = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });

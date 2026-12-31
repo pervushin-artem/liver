@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { processIdentity, processInfoFromPs, processMemoryMb } from "../platform/processes.mjs";
-import { killTree, spawnTree } from "../platform/process-tree.mjs";
+import { killTree, prepareTree, spawnTree } from "../platform/process-tree.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { windowsProgram } from "../platform/exec-search.mjs";
 
@@ -162,6 +162,7 @@ export function createEngine({
       state = "failed";
       return;
     }
+    await prepareTree({ panelEnv, log: (text) => log({ event: "process_job", text }) });
     if (my !== generation || !wanted) return;
     state = "loading";
     startedAt = now();

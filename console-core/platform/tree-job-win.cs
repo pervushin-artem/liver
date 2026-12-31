@@ -10,7 +10,8 @@
 //                                   панели, поднятые агентом). Обёртка вышла — участники живут.
 //   bound <программа> <аргументы…>  задание без имени, закрывается вместе с обёрткой: вышла или
 //                                   снята обёртка — система снимает всех участников.
-//   members <номер обёртки>         «JOB <номера>» и снимок процессов (LiverProcessSnapshot);
+//   members <номер обёртки>         «JOB <номера>», задания внутри него (LiverAgentJob.NestedJobs) и
+//                                   снимок процессов (LiverProcessSnapshot);
 //                                   задания нет — «NONE».
 //   kill <номер обёртки> all        снять всё задание разом (TerminateJobObject);
 //   kill <номер обёртки> <номера…>  снять этих участников; не участник — цел. Ответ — «DONE» или «NONE».
@@ -75,7 +76,7 @@ public static class LiverTreeJob {
 
   static string MembersText(int pid) {
     int[] members = LiverAgentJob.MembersOf(pid);
-    return members == null ? "NONE\n" : "JOB " + string.Join(" ", members) + "\n" + LiverProcessSnapshot.Take();
+    return members == null ? "NONE\n" : "JOB " + string.Join(" ", members) + "\n" + LiverAgentJob.NestedJobs(members) + LiverProcessSnapshot.Take();
   }
 
   static string Kill(int pid, string[] args) {

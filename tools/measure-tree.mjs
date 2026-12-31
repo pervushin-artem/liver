@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { createWindowsHelper } from "../console-core/platform/process-memory.mjs";
-import { killTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
+import { killTree, prepareTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { processUsage } from "../console-core/platform/process-usage.mjs";
 
 /** Середина и худшее, мс. */
@@ -29,7 +29,7 @@ export function summary(r) {
     `| First output of node | ${ms(r.start.direct)} | ${ms(r.start.wrapped)} |`,
     `| Stop, blocking | snapshot: ${ms(r.stop.snapshot)} | job: ${ms(r.stop.job)}; bound: ${ms(r.stop.bound)} |`,
     `| Wrapper memory while running | — | private ${(r.privateBytes / 1024 / 1024).toFixed(1)} MB, working set ${(r.workingSet / 1024 / 1024).toFixed(1)} MB |`,
-    `| First use in a node process (build, probe) | — | ${Math.round(r.firstUse)} ms |`].join("\n");
+    `| Preparation in a node process (build, probe), not blocking | — | ${Math.round(r.firstUse)} ms |`].join("\n");
 }
 
 const PROGRAM = ["-e", "console.log(1); setInterval(() => {}, 1000)"];
@@ -57,8 +57,9 @@ async function measure(runs) {
   const wrapped = (bound) => started(() => spawnTree(process.execPath, PROGRAM, { ...OPTIONS, bound }));
   await stopped((await direct()).child); // прогреть кэш файлов
   const from = performance.now();
-  const first = spawnTree(process.execPath, PROGRAM, OPTIONS); // синхронно: сборка и проба внутри
+  await prepareTree(); // сборка и проба, цикл событий свободен
   r.firstUse = performance.now() - from;
+  const first = spawnTree(process.execPath, PROGRAM, OPTIONS);
   if (!wrapperPid(first)) throw new Error("no wrapper on this machine");
   const helper = createWindowsHelper();
   await new Promise((done) => setTimeout(done, 5_000));
@@ -72,7 +73,9 @@ async function measure(runs) {
     r.stop.snapshot.push(await stopped(plain.child));
     const own = await wrapped(false);
     r.start.wrapped.push(own.ms);
-    r.stop.job.push(await stopped(own.child, { snapshot: () => { throw new Error("fallback used"); } }));
+    let fallback = false;
+    r.stop.job.push(await stopped(own.child, { snapshot: () => { fallback = true; return []; } }));
+    if (fallback) throw new Error("the job was not stopped by the wrapper");
     r.stop.bound.push(await stopped((await wrapped(true)).child));
   }
   return r;

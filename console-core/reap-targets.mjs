@@ -1,41 +1,76 @@
 // Кого снимать, а кого щадить при остановке: службы самой панели, поднятые агентом из своей сессии,
-// и всё под ними живут дальше (docs/АРХИТЕКТУРА.md, «Процессы агента и их уборка»). Отдельно от
-// agent-reap.mjs: то же решение берёт снятие процесса с потомками (platform/process-tree.mjs), а его
-// грузят и маленькие постоянные процессы — сторож движка модели, мосты.
+// другие агенты, которых они запустили, и всё под ними живут дальше (docs/АРХИТЕКТУРА.md, «Процессы
+// агента и их уборка»). Отдельно от agent-reap.mjs: то же решение берёт снятие процесса с потомками
+// (platform/process-tree.mjs), а его грузят и маленькие постоянные процессы — сторож движка модели,
+// мосты.
 
 import { fileURLToPath } from "node:url";
 
 import { readJsonRequired } from "./fsutil.mjs";
+import { bornUnder } from "./platform/processes.mjs";
 
-const PANEL = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url))).panelProcesses.map((source) => new RegExp(source, "i"));
+const OWNER = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url)));
+const matcher = (sources) => {
+  const patterns = sources.map((source) => new RegExp(source, "i"));
+  return (command) => patterns.some((re) => re.test(String(command ?? "")));
+};
 
 /** Служба самой панели (её не трогают): супервизор, сервер, демоны, окно Liver, установщик. */
-export const isPanelProcess = (command) => PANEL.some((re) => re.test(String(command ?? "")));
+export const isPanelProcess = matcher(OWNER.panelProcesses);
+/** Лаунчер агента или держатель его консоли на Windows: под ним — другой агент. */
+export const isAgentLauncher = matcher(OWNER.agentLaunchers);
+
+/** Родитель по снимку; номер родителя достался процессу моложе ребёнка (bornUnder) — родителя нет. */
+function parentIn(byPid, row) {
+  const parent = byPid.get(row.ppid);
+  return parent && bornUnder(row, parent) ? parent : null;
+}
+
+/** Предки процесса pid по снимку, ближайший первым. */
+export function ancestorsOf(processes, pid) {
+  const byPid = new Map(processes.map((p) => [p.pid, p]));
+  const chain = new Set();
+  const self = byPid.get(pid);
+  for (let cur = self && parentIn(byPid, self); cur && cur !== self && !chain.has(cur.pid); cur = parentIn(byPid, cur)) chain.add(cur.pid);
+  return [...chain];
+}
+
+/** Задания внутри задания (LiverAgentJob.NestedJobs): строки «NESTED <владелец> <участники…>» → Map(владелец → участники). */
+export function parseNestedJobs(text) {
+  const jobs = new Map();
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (!line.startsWith("NESTED ")) continue;
+    const [owner, ...members] = line.slice(7).trim().split(" ").map(Number);
+    jobs.set(owner, members);
+  }
+  return jobs;
+}
 
 /**
- * Кого убрать. processes — [{pid, ppid, command}], owned(p) — принадлежит ли агенту (метка,
+ * Кого убрать. processes — [{pid, ppid, command, created?}], owned(p) — принадлежит ли агенту (метка,
  * участие в задании). keep — не трогать никогда (сам уборщик и его предки). roots — корни
  * агента (его лаунчер): цепочка родителей, дошедшая до корня, — агента, даже если выше стоит
  * служба панели. Процесс под службой панели (или сама служба) — в spared: агент поднял панель.
+ * launchers — так же щадить лаунчер другого агента: его служба могла уже выйти. Нужен там, где
+ * принадлежность — задание Windows: в него входит всё, что запустила служба. jobs — задания внутри
+ * задания (parseNestedJobs): участники задания пощажённого лаунчера — его, и потерявшие родителя.
  */
-export function selectReapTargets(processes, { owned, keep = [], roots = [] }) {
+export function selectReapTargets(processes, { owned, keep = [], roots = [], launchers = false, jobs = new Map() }) {
   const byPid = new Map(processes.map((p) => [p.pid, p]));
   const keepSet = new Set(keep.map(Number));
   const rootSet = new Set(roots.map(Number));
-  const underPanel = (p) => {
+  const isForeign = (p) => isPanelProcess(p.command) || (launchers && isAgentLauncher(p.command));
+  const underForeign = (p) => {
     const seen = new Set();
-    for (let cur = p; cur && !seen.has(cur.pid) && seen.size < 64; cur = byPid.get(cur.ppid)) {
+    for (let cur = p; cur && !seen.has(cur.pid) && seen.size < 64; cur = parentIn(byPid, cur)) {
       seen.add(cur.pid);
       if (cur !== p && rootSet.has(cur.pid)) return false;
-      if (isPanelProcess(cur.command)) return true;
+      if (isForeign(cur)) return true;
     }
     return false;
   };
-  const targets = [];
-  const spared = [];
-  for (const p of processes) {
-    if (keepSet.has(p.pid) || rootSet.has(p.pid) || !owned(p)) continue;
-    (underPanel(p) ? spared : targets).push(p);
-  }
-  return { targets, spared };
+  const mine = processes.filter((p) => !keepSet.has(p.pid) && !rootSet.has(p.pid) && owned(p));
+  const foreign = new Set(mine.filter(underForeign).map((p) => p.pid));
+  for (const pid of [...foreign]) for (const member of jobs.get(pid) ?? []) foreign.add(member);
+  return { targets: mine.filter((p) => !foreign.has(p.pid)), spared: mine.filter((p) => foreign.has(p.pid)) };
 }

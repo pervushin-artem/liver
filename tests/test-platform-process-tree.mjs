@@ -3,16 +3,16 @@
 // (tree-job-win.cs), настоящие процессы: каналы и код выхода, внук без родителя, чужая программа с
 // номером родителя из дерева, служба панели под агентом, смерть запустившего, задание агента
 // снаружи, отказ обёртки. Снимаются только процессы, которые тест запустил сам.
-import test from "node:test";
+import test, { before } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
-import { jobTargets, killBeforeExit, killTree, programFile, spawnTree, wrappedSpawn, wrapperPid } from "../console-core/platform/process-tree.mjs";
+import { jobTargets, killBeforeExit, killTree, prepareTree, programFile, spawnTree, wrappedSpawn, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { createTreeJobTool, findCsc, treeJobToolPath } from "../console-core/platform/tree-job-tool.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -34,6 +34,21 @@ function fakeRun(...answers) {
 }
 const ok = (stdout) => ({ status: 0, stdout });
 
+/** Обёртка для spawnTree без сборки: путь (или null) и всё, что о ней сказано. */
+function fakeTool(path) {
+  const said = [];
+  return { said, path: () => path, prepare: async () => path, fail: (text) => said.push(["fail", text]), report: (kind, text) => said.push([kind, text]), setLog() {} };
+}
+const failed = () => { throw new Error("снимка нет"); };
+/** Снять по заданию: сбой снимка killTree не роняет, поэтому запасной путь виден по флагу. */
+function killByJob(child) {
+  let fallback = false;
+  killTree(child, { snapshot: () => { fallback = true; return []; } });
+  assert.equal(fallback, false, "снято по заданию, а не по снимку");
+}
+
+before(() => prepareTree());
+
 test("кого снять: участники задания; службы панели и всё под ними — нет; сама программа — всегда", () => {
   const rows = [
     [10, 1, "liver-job.exe run claude"], [11, 10, "claude --add-dir C:\\app\\install\\setup.mjs"], [12, 11, "node chat-mcp.mjs"],
@@ -46,9 +61,18 @@ test("кого снять: участники задания; службы па�
   assert.deepEqual(jobTargets("JOB \nEND private\n", 10), { targets: [], spared: [] });
 });
 
+test("чужой агент под службой, которая уже вышла: его лаунчер, всё под ним и участники его задания живут", () => {
+  const launcher = [20, 97, 'powershell.exe -NoProfile -File "C:\\a b\\agents\\codex\\launch.ps1" -AgentId other'];
+  const rows = [[10, 1, "liver-job.exe run claude"], [11, 10, "claude"], [12, 96, "node orphan-of-session.js"], launcher, [21, 20, "node bridge.mjs"], [22, 95, "node orphan-of-other.js"]];
+  const text = members([11, 12, 20, 21, 22], rows).replace("\n", "\nNESTED 20 20 21 22\n");
+  const picked = jobTargets(text, 10);
+  assert.deepEqual([picked.targets, picked.spared.sort()], [[11, 12], [20, 21, 22]]);
+  assert.deepEqual(jobTargets(members([11, 12, 20, 21, 22], rows), 10).targets, [11, 12, 22], "негатив-контроль: без задания сирота чужого агента не узнаётся");
+});
+
 test("остановка на Windows: всё задание разом; есть служба панели — по номерам участников", () => {
   const killed = [];
-  const at = (run, job = { path: "w.exe", bound: false }) => ({ platform: "win32", run, job, kill: (pid) => killed.push(pid), snapshot: () => assert.fail("снимок не нужен") });
+  const at = (run, bound = false) => ({ platform: "win32", run, tree: { path: "w.exe", bound, report: (kind, text) => assert.fail(text) }, kill: (pid) => killed.push(pid), snapshot: () => assert.fail("снимок не нужен") });
   const all = fakeRun(ok(members([11, 12], [[11, 10, "claude"], [12, 11, "node"]])), ok("DONE\n"));
   killTree({ pid: 10 }, at(all.run));
   assert.deepEqual(all.calls, [["members", "10"], ["kill", "10", "all"]]);
@@ -61,21 +85,51 @@ test("остановка на Windows: всё задание разом; ест�
   assert.deepEqual(killed.splice(0), [10]);
 
   const none = fakeRun();
-  killTree({ pid: 10 }, at(none.run, { path: "w.exe", bound: true }));
+  killTree({ pid: 10 }, at(none.run, true));
   assert.deepEqual([none.calls, killed.splice(0)], [[], [10]], "bound: снята обёртка — остальное снимает система");
 });
 
-test("обёртка не ответила, упала или задания нет — запасной путь по снимку; уже вышедший не трогается", () => {
+test("обёртка не ответила или упала на любом круге, задания нет — запасной путь по снимку и строка в журнал; уже вышедший не трогается", () => {
   const rows = [{ pid: 10, ppid: 1, created: 5 }, { pid: 11, ppid: 10, created: 6 }, { pid: 60, ppid: 11, created: 1 }];
   const listed = ok(members([11], [[11, 10, "claude"]]));
-  for (const answers of [[{ error: new Error("ETIMEDOUT"), status: null }], [{ status: 127, stdout: "" }], [ok("NONE\n")], [ok("мусор")], [listed, { error: new Error("ETIMEDOUT"), status: null }]]) {
+  const withPanel = ok(members([11, 14], [[11, 10, "claude"], [14, 98, "node web-panel/server.mjs"]]));
+  const timeout = { error: new Error("ETIMEDOUT"), status: null };
+  for (const answers of [[timeout], [{ status: 127, stdout: "" }], [ok("NONE\n")], [ok("мусор")], [listed, timeout], [withPanel, timeout], [withPanel, ok("DONE\n"), timeout], [withPanel, ok("DONE\n"), { status: 127, stdout: "" }]]) {
     const killed = [];
-    killTree({ pid: 10 }, { platform: "win32", run: fakeRun(...answers).run, job: { path: "w.exe", bound: false }, snapshot: () => rows, kill: (pid) => killed.push(pid) });
-    assert.deepEqual(killed, [11, 10], JSON.stringify(answers));
+    const said = [];
+    killTree({ pid: 10 }, { platform: "win32", run: fakeRun(...answers).run, tree: { path: "w.exe", bound: false, report: (kind) => said.push(kind) }, snapshot: () => rows, kill: (pid) => killed.push(pid) });
+    assert.deepEqual([killed, said], [[11, 10], ["stop"]], JSON.stringify(answers));
   }
+  const gone = [];
+  killTree({ pid: 10 }, { platform: "win32", run: fakeRun(withPanel, ok("DONE\n"), ok("NONE\n")).run, tree: { path: "w.exe", bound: false, report: (kind, text) => assert.fail(text) }, snapshot: failed, kill: (pid) => gone.push(pid) });
+  assert.deepEqual(gone, [10], "задание ушло после первого круга — снято");
   for (const gone of [{ exitCode: 0 }, { exitCode: null, signalCode: "SIGTERM" }]) {
     killTree({ pid: 10, ...gone }, { platform: "win32", snapshot: () => assert.fail("номер уже мог достаться другому"), kill: () => assert.fail("не наш") });
   }
+});
+
+test("запасной путь щадит службы панели и чужих агентов, а с bound — никого; нет снимка — снят сам процесс, причина в журнале", () => {
+  const row = (pid, ppid, command) => ({ pid, ppid, created: pid, command });
+  const rows = [row(10, 1, "claude"), row(11, 10, "node chat-mcp.mjs"), row(12, 11, "node C:\\app\\web-panel\\server.mjs"), row(13, 12, "node child.js"), row(14, 11, "powershell -File C:\\app\\agents\\claude\\launch.ps1 -AgentId x")];
+  const stop = (tree, snapshot = () => rows) => { const killed = []; killTree({ pid: 10 }, { platform: "win32", tree, snapshot, kill: (pid) => killed.push(pid) }); return killed; };
+  const said = [];
+  const report = (kind) => said.push(kind);
+  assert.deepEqual(stop({ path: null, bound: false, report }), [11, 10]);
+  assert.deepEqual(stop({ path: null, bound: true, report }).sort(), [10, 11, 12, 13, 14]);
+  assert.deepEqual(said, []);
+  assert.deepEqual(stop({ path: null, bound: false, report }, failed), [10]);
+  assert.deepEqual(said, ["snapshot"]);
+});
+
+test("какой файл запустит обёртка: тот же, что Node; пакетный файл, путь от текущей папки и ненайденное — самому Node", () => {
+  const files = new Set(["C:\\a\\tool.cmd", "C:\\b\\tool.exe", "C:\\b\\only.cmd", "C:\\b\\py3.12.exe", "C:\\b\\two.com", "C:\\b\\two.exe", "C:\\b\\plain"]);
+  const find = (program) => programFile(program, { PATH: '"C:\\a";relative;C:\\b' }, (file) => files.has(file));
+  assert.equal(find("tool"), "C:\\b\\tool.exe");
+  assert.equal(find("two"), "C:\\b\\two.com", ".com раньше .exe");
+  assert.equal(find("py3.12"), "C:\\b\\py3.12.exe", "точка в имени — не расширение программы");
+  assert.equal(find("C:\\b\\tool"), "C:\\b\\tool.exe", "полный путь — по тем же правилам");
+  assert.equal(find("C:/b/tool.exe"), "C:\\b\\tool.exe");
+  for (const other of ["tool.cmd", "C:\\b\\only.cmd", "only", "C:\\b\\plain", ".\\tool.exe", "b\\tool", "нет"]) assert.equal(find(other), null, other);
 });
 
 test("запуск: Linux и macOS — своей группой, Windows без обёртки — как есть; окна нет нигде", () => {
@@ -83,16 +137,15 @@ test("запуск: Linux и macOS — своей группой, Windows без
   const run = (program, args, options) => { calls.push([program, args, options]); return { pid: 5, on() {} }; };
   spawnTree("/bin/x", ["a"], { stdio: "ignore", bound: true }, { platform: "linux", run });
   assert.deepEqual(calls.shift(), ["/bin/x", ["a"], { stdio: "ignore", windowsHide: true, detached: true }]);
-  const child = spawnTree(process.execPath, ["a"], { env: { A: "1" } }, { platform: "win32", run, findTool: () => null });
-  assert.deepEqual(calls.shift(), [process.execPath, ["a"], { env: { A: "1" }, windowsHide: true }]);
+  const none = fakeTool(null);
+  const child = spawnTree("p.exe", ["a"], { env: { A: "1" }, panelEnv: { AGENT_CONSOLE_HOME: "x" } }, { platform: "win32", run, find: () => "p.exe", tool: none });
+  assert.deepEqual(calls.shift(), ["p.exe", ["a"], { env: { A: "1" }, windowsHide: true }], "panelEnv процессу не уходит");
   assert.equal(wrapperPid(child), null);
-  const panelEnv = { AGENT_CONSOLE_HOME: "panel-of-test" };
-  spawnTree(process.execPath, [], { env: {}, panelEnv }, { platform: "win32", run, findTool: (env) => { assert.equal(env, panelEnv, "обёртка — в каталоге этой панели"); return null; } });
-  assert.deepEqual(calls.shift(), [process.execPath, [], { env: {}, windowsHide: true }], "panelEnv процессу не уходит");
-  spawnTree("no-such-program", [], { env: {} }, { platform: "win32", run, findTool: () => assert.fail("нет программы — нет обёртки: ошибку даст сам запуск") });
-  assert.equal(calls.shift()[0], "no-such-program");
-  assert.equal(programFile(process.execPath), process.execPath);
-  assert.equal(programFile(join(tmpdir(), "no-such-program")), null);
+  assert.deepEqual(none.said, [], "почему обёртки нет, говорит она сама");
+  const unknown = fakeTool("w.exe");
+  spawnTree("tool.cmd", [], { env: {} }, { platform: "win32", run, find: () => null, tool: unknown });
+  assert.equal(calls.shift()[0], "tool.cmd", "не .exe — обёртка не берётся");
+  assert.equal(unknown.said[0][0], "program");
 
   assert.deepEqual(wrappedSpawn("w.exe", "p.exe", ["a b"], { cwd: "d" }), { program: "w.exe", args: ["run", "p.exe", "a b"], options: { cwd: "d" } });
   assert.deepEqual(wrappedSpawn("C:\\a b\\w.exe", "C:\\cmd.exe", ["claude", "--tools", '""'], { shell: true }, true), {
@@ -100,33 +153,55 @@ test("запуск: Linux и macOS — своей группой, Windows без
   }, "строка cmd — как у Node с shell: true");
 });
 
-test("обёртка не запустилась (антивирус, запрет) — та же программа без неё, ошибки вызывающий не видит", () => {
-  for (const refuse of [() => { throw new Error("UNKNOWN"); }, () => ({ pid: undefined, on: (name) => assert.equal(name, "error") })]) {
+test("обёртка не запустилась (антивирус, запрет) — та же программа без неё, ошибки вызывающий не видит, журнал видит", () => {
+  const denied = new Error("UNKNOWN");
+  for (const refuse of [() => { throw denied; }, () => ({ pid: undefined, on: (name, listener) => { assert.equal(name, "error"); listener(denied); } })]) {
     const programs = [];
+    const tool = fakeTool("w.exe");
     const run = (program) => { programs.push(program); return program === "w.exe" ? refuse() : { pid: 7 }; };
-    const child = spawnTree(process.execPath, [], {}, { platform: "win32", run, findTool: () => "w.exe" });
-    assert.deepEqual([programs, child.pid, wrapperPid(child)], [["w.exe", process.execPath], 7, null]);
+    const child = spawnTree("p.exe", [], {}, { platform: "win32", run, find: () => "p.exe", tool });
+    assert.deepEqual([programs, child.pid, wrapperPid(child)], [["w.exe", "p.exe"], 7, null]);
+    assert.match(tool.said.map(([kind, text]) => `${kind} ${text}`).join(), /^fail does not start: UNKNOWN$/);
   }
 });
 
-test("нет компилятора или проба не прошла — обёртки нет, причина сказана один раз, повтор не раньше срока", () => {
+test("подготовка: не блокирует и ждёт не дольше срока; пока не готова — null и одна строка; одна на всех; неудача — повтор не раньше срока", async () => {
   const home = mkdtempSync(join(tmpdir(), "liver-tool-"));
   try {
-    const warned = [];
+    const said = [];
     let time = 0;
+    let finish;
+    const calls = [];
     const env = { AGENT_CONSOLE_HOME: join(home, "panel"), SystemRoot: home };
-    const tool = createTreeJobTool({ env, now: () => time, warn: (text) => warned.push(text), run: () => assert.fail("собирать нечем") });
-    assert.equal(tool.get(), null);
-    assert.equal(tool.get(), null);
-    assert.equal(warned.length, 1, warned.join("\n"));
+    const run = (file) => { calls.push(file); return new Promise((done) => { finish = done; }); };
+    const slow = createTreeJobTool({ env, exists: () => true, now: () => time, run });
+    await prepareTree({ log: (text) => said.push(text), waitMs: 20 }, { platform: "win32", tool: slow });
+    assert.deepEqual([slow.path(), slow.path(), calls.length], [null, null, 1], "проба одна");
+    assert.equal(said.length, 1);
+    assert.match(said[0], /not ready yet/);
+    const waiting = slow.prepare();
+    finish({ status: 7 });
+    assert.equal(await waiting, treeJobToolPath(env));
+    assert.equal(slow.path(), treeJobToolPath(env));
+    slow.fail("denied");
+    assert.equal(slow.path(), null, "не запустилась — до срока без неё");
+    assert.equal(calls.length, 1);
     time += 24 * 3600_000;
-    assert.equal(tool.get(), null);
-    assert.equal(warned.length, 2, "через срок — новая попытка");
-    const broken = createTreeJobTool({ env, exists: () => true, warn: (text) => warned.push(text), run: () => ({ status: 1, stderr: "denied" }) });
-    assert.equal(broken.get(), null);
-    assert.match(warned.at(-1), /probe exit 1: denied/);
+    assert.equal(slow.path(), null);
+    assert.equal(calls.length, 2, "через срок — новая попытка");
+    finish({ status: 1, stderr: "denied" });
+    assert.equal(await slow.prepare(), null);
+    assert.match(said.at(-1), /probe exit 1: denied/);
+
+    const warned = [];
+    const bare = createTreeJobTool({ env, now: () => time, log: (text) => warned.push(text), run: () => assert.fail("собирать нечем") });
+    assert.equal(await bare.prepare(), null);
+    assert.equal(await bare.prepare(), null);
+    assert.equal(warned.length, 1, warned.join("\n"));
+    assert.match(warned[0], /no \.NET Framework compiler/);
     assert.match(findCsc({ env: { SystemRoot: "R" }, arch: "arm64", exists: () => true }), /FrameworkArm64/);
     assert.match(findCsc({ env: { SystemRoot: "R" }, arch: "x64", exists: () => true }), /Framework64/);
+    await prepareTree({ log: () => assert.fail("только Windows") }, { platform: "linux", tool: { prepare: () => assert.fail("только Windows") } });
   } finally { removeTestDir(home); }
 });
 
@@ -197,6 +272,73 @@ test("Windows: программа закрыла свой канал — род�
   } finally { killTree(child); await exited(child); }
 });
 
+test("Windows: пробел и кириллица в пути обёртки и программы; пакетный файл без shell — тот же отказ, что без обёртки", windowsOnly, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "liver папка ё-"));
+  try {
+    const panelEnv = { ...process.env, AGENT_CONSOLE_HOME: join(dir, "панель моя", "panel") };
+    await prepareTree({ panelEnv, log: (text) => assert.fail(text) });
+    const program = join(dir, "моя программа.exe");
+    copyFileSync(process.execPath, program);
+    for (const file of [program, program.slice(0, -".exe".length)]) {
+      const child = spawnTree(file, ["-e", "console.log(JSON.stringify([process.execPath, process.argv[1]])); process.exit(5)", "а б"], { panelEnv, stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
+      assert.equal(wrapperPid(child), child.pid, "в обёртке");
+      let out = "";
+      child.stdout.on("data", (d) => { out += d; });
+      assert.equal(await new Promise((done) => child.once("close", done)), 5);
+      assert.deepEqual(JSON.parse(out), [program, "а б"]);
+    }
+    const batch = join(dir, "x.cmd");
+    writeFileSync(batch, "@exit 0\r\n");
+    const refusal = (start) => { try { start(); } catch (error) { return error.code; } return null; };
+    const plain = refusal(() => spawn(batch, ["a&b"], { stdio: "ignore", windowsHide: true }));
+    assert.ok(plain, "негатив-контроль: Node отказывает");
+    assert.equal(refusal(() => spawnTree(batch, ["a&b"], { panelEnv, stdio: "ignore", windowsHide: true })), plain);
+  } finally { removeTestDir(dir); }
+});
+
+test("Windows: служба, поднятая из сессии, запустила другого агента и вышла — остановка сессии его не трогает", windowsOnly, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "liver-other-"));
+  const file = (...parts) => { mkdirSync(join(dir, ...parts.slice(0, -1)), { recursive: true }); return join(dir, ...parts); };
+  const q = (text) => `'${text.replace(/'/g, "''")}'`;
+  const answer = join(dir, "seen.json");
+  // Лаунчер другого агента: своё задание, как у настоящего, и сирота в нём.
+  const orphan = file("orphan.cjs");
+  writeFileSync(orphan, `const c = require("child_process").spawn(process.execPath, ["-e", "${HOLD}"], { stdio: "ignore", windowsHide: true, detached: true }); require("fs").writeFileSync(process.argv[2], String(c.pid)); c.unref();`);
+  const launcher = file("agents", "claude", "launch.ps1");
+  writeFileSync(launcher, `\uFEFF$ErrorActionPreference = 'Stop'
+. ${q(join(repo, "panel", "agent-job.ps1"))}
+Import-AgentJobTypes
+$job = [LiverAgentJob]::Enter()
+& ${q(process.execPath)} ${q(orphan)} ${q(join(dir, "orphan.txt"))}
+[IO.File]::WriteAllText(${q(`${answer}.tmp`)}, (@{ launcher = $PID; orphan = [int](Get-Content ${q(join(dir, "orphan.txt"))}) } | ConvertTo-Json -Compress))
+Move-Item ${q(`${answer}.tmp`)} ${q(answer)}
+Start-Sleep 600
+`);
+  const service = file("panel", "launch-all.ps1");
+  writeFileSync(service, `\uFEFFStart-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ${q(`"${launcher}"`)}, '-AgentId', 'other')
+$until = (Get-Date).AddSeconds(90)
+while (-not (Test-Path ${q(answer)}) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 100 }
+`);
+  const child = wrappedChild(["-e", `const s = require("child_process").spawn(${JSON.stringify(windowsProgram("powershell.exe"))}, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ${JSON.stringify(service)}], { stdio: "ignore", windowsHide: true });
+    s.on("exit", () => console.log(JSON.stringify({ program: process.pid, service: s.pid }))); ${HOLD}`], { stdio: ["ignore", "pipe", "ignore"], env: windowsPowerShellEnv() });
+  let other = {};
+  try {
+    const seen = await firstLine(child);
+    other = JSON.parse(readFileSync(answer, "utf8"));
+    assert.ok(!pidAlive(seen.service) && pidAlive(other.launcher) && pidAlive(other.orphan), "служба вышла, агент работает");
+    killByJob(child);
+    assert.ok(await pidGone(seen.program), "сессия снята");
+    await exited(child);
+    assert.ok(pidAlive(other.launcher), "другой агент жив");
+    assert.ok(pidAlive(other.orphan), "и его процесс без родителя — тоже");
+  } finally {
+    killTree(child);
+    sweep([other.launcher, other.orphan]);
+    for (const pid of [other.launcher, other.orphan]) if (pid) await pidGone(pid);
+    removeTestDir(dir);
+  }
+});
+
 // Программа → средний процесс, который поднимает внука и сразу выходит (или «служба панели»).
 const orphanScript = (extra = "") => `
   const { spawn } = require("child_process");
@@ -213,7 +355,7 @@ test("Windows: снимается и внук, чей родитель выше�
     try {
       seen = await firstLine(child);
       assert.ok(pidAlive(seen.orphan) && (!panel || pidAlive(seen.panel)));
-      killTree(child, { snapshot: () => assert.fail("запасной путь не нужен") });
+      killByJob(child);
       assert.ok(await pidGone(seen.program), "программа снята");
       assert.ok(await pidGone(seen.orphan), "внук без родителя снят");
       await exited(child);
@@ -248,7 +390,7 @@ Start-Sleep 600
   try {
     assert.ok(wrapperPid(child));
     seen = await firstLine(child);
-    killTree(child, { snapshot: () => assert.fail("запасной путь не нужен") });
+    killByJob(child);
     assert.ok(await pidGone(seen.parent), "участник снят");
     await exited(child);
     assert.ok(pidAlive(seen.foreign), "чужая программа жива");
@@ -266,7 +408,8 @@ test("Windows: обёртка не отвечает на остановку — 
 });
 
 /** Процесс, который запускает дерево и ждёт: его снимают, как сняли бы роутер или демон. */
-const callerScript = (bound) => `import(${JSON.stringify(TREE)}).then(({ spawnTree, wrapperPid }) => {
+const callerScript = (bound) => `import(${JSON.stringify(TREE)}).then(async ({ prepareTree, spawnTree, wrapperPid }) => {
+  await prepareTree();
   const child = spawnTree(process.execPath, ["-e", ${JSON.stringify(orphanScript(PANEL_CHILD))}], { stdio: ["ignore", "pipe", "ignore"], bound: ${bound} });
   if (!wrapperPid(child)) process.exit(9);
   child.stdout.pipe(process.stdout); });`;
@@ -291,18 +434,20 @@ test("Windows: внутри задания агента — своё задан�
   try {
     const node = join(dir, "caller.mjs");
     writeFileSync(node, `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
-import { killTree, spawnTree, wrapperPid } from ${JSON.stringify(TREE)};
+import { killTree, prepareTree, spawnTree, wrapperPid } from ${JSON.stringify(TREE)};
 import { exited, pidGone } from ${JSON.stringify(pathToFileURL(join(repo, "tests", "helpers", "cleanup.mjs")).href)};
+await prepareTree();
 const neighbour = spawn(process.execPath, ["-e", "${HOLD}"], { stdio: "ignore", windowsHide: true });
 const child = spawnTree(process.execPath, ["-e", ${JSON.stringify(orphanScript())}], { stdio: ["ignore", "pipe", "ignore"] });
 const seen = JSON.parse(await new Promise((done) => child.stdout.once("data", (d) => done(String(d)))));
 writeFileSync("seen.json", JSON.stringify({ ...seen, wrapped: Boolean(wrapperPid(child)), caller: process.pid }));
 await new Promise((done) => { process.stdin.once("data", done); });
-killTree(child, { snapshot: () => { throw new Error("fallback"); } });
+let fallback = false;
+killTree(child, { snapshot: () => { fallback = true; return []; } });
 const gone = await pidGone(seen.program) && await pidGone(seen.orphan); await exited(child);
 let alive = true; try { process.kill(neighbour.pid, 0); } catch { alive = false; }
 neighbour.kill();
-console.log(JSON.stringify({ gone, neighbour: alive })); process.exit(0);`);
+console.log(JSON.stringify({ gone, fallback, neighbour: alive })); process.exit(0);`);
     const script = join(dir, "job.ps1");
     writeFileSync(script, `\uFEFF$ErrorActionPreference = 'Stop'
 . '${join(repo, "panel", "agent-job.ps1").replace(/'/g, "''")}'
@@ -326,21 +471,23 @@ $answer = $p.StandardOutput.ReadToEnd()
     const result = JSON.parse(readFileSync(join(dir, "out.json"), "utf8"));
     assert.equal(seen.wrapped, true);
     for (const pid of [seen.program, seen.orphan]) assert.ok(result.members.includes(pid), "участник и задания агента: остановка агента снимет его");
-    assert.deepEqual(JSON.parse(result.answer), { gone: true, neighbour: true });
+    assert.deepEqual(JSON.parse(result.answer), { gone: true, fallback: false, neighbour: true });
   } finally { removeTestDir(dir); }
 });
 
-test("Windows: прежняя версия обёртки убирается следующей сборкой", windowsOnly, () => {
+test("Windows: сборка новой версии убирает только заведомо старое — работающая прежняя и чужой черновик остаются", windowsOnly, async () => {
   const home = mkdtempSync(join(tmpdir(), "liver-tool-"));
   try {
     const env = { ...process.env, AGENT_CONSOLE_HOME: join(home, "panel") };
-    const tool = createTreeJobTool({ env, warn: (text) => assert.fail(text) });
-    const path = tool.get();
+    const tool = createTreeJobTool({ env, log: (text) => assert.fail(text) });
+    const path = await tool.prepare();
     assert.equal(path, treeJobToolPath(env));
-    const old = join(dirname(path), "liver-job-0000000000000000.exe");
-    writeFileSync(old, "x");
+    const put = (name, ageMs) => { const file = join(dirname(path), name); writeFileSync(file, "x"); const at = new Date(Date.now() - ageMs); utimesSync(file, at, at); return file; };
+    const hour = 3600_000;
+    const kept = [put("liver-job-1111111111111111.exe", 24 * hour), put("liver-job-1111111111111111.5.tmp.exe", 60_000)];
+    const old = [put("liver-job-0000000000000000.exe", 60 * 24 * hour), put("liver-job-0000000000000000.5.tmp.exe", 5 * hour)];
     removeTestDir(path);
-    assert.equal(tool.get(), path, "файл пропал — собран снова");
-    assert.equal(existsSync(old), false, basename(old));
+    assert.equal(await tool.prepare(), path, "файл пропал — собран снова");
+    assert.deepEqual([kept.map(existsSync), old.map(existsSync)], [[true, true], [false, false]]);
   } finally { removeTestDir(home); }
 });

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AGENT_MARKER, agentMarker, displayCommand, isPanelProcess, readReaped, reapMarked, selectReapTargets, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
+import { AGENT_MARKER, agentMarker, displayCommand, isPanelProcess, readReaped, reapJob, reapMarked, selectReapTargets, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
 import { listMarkedProcesses, markerIn, parsePsTable } from "../console-core/platform/agent-processes.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
@@ -53,6 +53,27 @@ test("кого убрать: метка агента — да; службы па
   assert.ok(!isPanelProcess("node my-server.mjs"));
   assert.doesNotMatch(displayCommand(`curl -H "Authorization: Bearer sk-ant-oat01-${"A".repeat(40)}" x`), /AAAAAAAAAA/, "секрет в командной строке скрыт");
   assert.equal(displayCommand("x".repeat(500)).length, 160);
+});
+
+test("кого убрать на Windows: номер родителя у сироты достался службе моложе неё — сирота убирается; чужой агент под вышедшей службой — нет", async () => {
+  const processes = [
+    { pid: 100, ppid: 1, created: 10, command: "powershell -File C:\\app\\agents\\claude\\launch.ps1 -AgentId mail" },
+    { pid: 101, ppid: 100, created: 20, command: "claude" },
+    { pid: 102, ppid: 200, created: 30, command: "node orphan.js" }, // родитель вышел, его номер — у службы ниже
+    { pid: 200, ppid: 101, created: 90, command: "node C:\\app\\panel\\launch-all.ps1" },
+    { pid: 201, ppid: 200, created: 95, command: "node child-of-panel.js" },
+    { pid: 300, ppid: 250, created: 40, command: 'powershell.exe -File "C:\\my app\\agents\\codex\\launch.ps1" -AgentId other' },
+    { pid: 301, ppid: 300, created: 41, command: "node bridge.mjs" },
+    { pid: 302, ppid: 260, created: 42, command: "node orphan-of-other.js" },
+    { pid: 303, ppid: 261, created: 43, command: "node orphan-of-mail.js" },
+  ];
+  const snapshot = `${processes.map((p) => [p.pid, p.ppid, p.created, 1, "x.exe", p.command].join("\t")).join("\n")}\nEND private\n`;
+  const forced = [];
+  const ops = { alive: (pid) => !forced.includes(pid), polite: () => false, force: (pid) => forced.push(pid) };
+  const members = processes.map((p) => p.pid);
+  const { spared } = await reapJob({ marker: "", members, snapshot, self: 100, jobs: "NESTED 300 300 301 302\n" }, { ops, ask: false, graceMs: 0 });
+  // 200 — потомок сессии самого лаунчера (100): цепочка дошла до корня, но сама служба панели щадится всегда.
+  assert.deepEqual([forced, spared], [[101, 102, 303], [200, 201, 300, 301, 302]]);
 });
 
 test("остановка: сначала просьба, ждём срок, потом принудительно — и в ответе, кого пришлось", async () => {

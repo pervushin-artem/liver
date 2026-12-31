@@ -18,6 +18,7 @@
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class LiverAgentJob {
   [StructLayout(LayoutKind.Sequential)]
   struct BasicLimit { public long PerProcessUserTimeLimit, PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass, SchedulingClass; }
@@ -86,6 +87,16 @@ public static class LiverAgentJob {
     var info = new ExtendedLimit();
     info.Basic.LimitFlags = flags;
     if (!SetInformationJobObject(job, ExtendedLimitInformation, ref info, (uint)Marshal.SizeOf(typeof(ExtendedLimit)))) throw new Win32Exception(Marshal.GetLastWin32Error());
+  }
+
+  /** Задания, которые держат сами участники (лаунчер другого агента, обёртка): строка «NESTED владелец участники…» на каждое. */
+  public static string NestedJobs(int[] members) {
+    var text = new StringBuilder();
+    foreach (int pid in members) {
+      int[] nested = MembersOf(pid);
+      if (nested != null) text.Append("NESTED ").Append(pid).Append(' ').Append(string.Join(" ", nested)).Append('\n');
+    }
+    return text.ToString();
   }
 
   /** Новое пустое задание: named — с именем этого процесса (NameFor), иначе безымянное. */

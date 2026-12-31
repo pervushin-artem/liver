@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { electronBinary } from "../console-core/platform/desktop.mjs";
-import { killTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
+import { killTree, prepareTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -162,6 +162,7 @@ async function measure(options) {
     writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
     const desktop = join(options.root, "desktop");
     const [program, ...args] = options.command ?? [electronBinary(desktop), desktop];
+    await prepareTree({ panelEnv: env });
     app = spawnTree(program, args, { env, panelEnv: env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, bound: true });
     app.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
     app.on("exit", (code, signal) => { exited = code ?? signal; });

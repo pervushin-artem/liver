@@ -26,6 +26,7 @@ import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { createTelegramApi } from "../console-core/telegram-api.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
 import { hasPosixModes } from "../console-core/platform/files.mjs";
+import { prepareTree } from "../console-core/platform/process-tree.mjs";
 import { ConversationStore, recentMessages } from "./store.mjs";
 import { PendingStore } from "./pending.mjs";
 import { OperatorDialogue } from "./operator.mjs";
@@ -620,6 +621,7 @@ export class Secretary extends SecretaryOperatorSide {
   }
 
   async run() {
+    void prepareTree({ log: (text) => this.log(text) }); // к первому ответу (compose.mjs)
     this.log(`секретарь запущен, черновики ${this.config.draftMode ? "ВКЛ" : "выкл"}, модель ${this.config.model}`);
     try {
       await this.recover();

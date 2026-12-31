@@ -14,42 +14,71 @@
 //   родитель вышел, а чужой туда не попадает. Два вида:
 //     bound: true — всё живёт не дольше обёртки: снять её — и система снимает остальное;
 //     иначе (под процессом работает агент) — участников спрашивают по имени задания и щадят службы
-//     панели, поднятые агентом (reap-targets.mjs).
-//   Обёртки нет (tree-job-tool.mjs сказал почему) или она не ответила в срок — запасной путь:
-//   снимок процессов со временем запуска (bornUnder в processes.mjs), никогда taskkill /T.
+//     панели, поднятые агентом, и других агентов под ними (reap-targets.mjs).
+//   Обёртку готовят заранее (prepareTree). Её ещё или вовсе нет, она не ответила в срок — запасной
+//   путь: снимок процессов со временем запуска (bornUnder в processes.mjs), никогда taskkill /T;
+//   причина — в журнале службы.
 //
 // Отдельно от processes.mjs: его грузят прежние версии при обновлении (console-host/runtime.mjs),
 // и новых импортов там быть не может.
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { extname, isAbsolute, join } from "node:path";
+import { statSync } from "node:fs";
+import { win32 } from "node:path";
 
-import { selectReapTargets } from "../reap-targets.mjs";
+import { parseNestedJobs, selectReapTargets } from "../reap-targets.mjs";
 import { windowsProgram } from "./exec-search.mjs";
 import { pathEnvValue } from "./paths.mjs";
 import { parseWindowsSnapshot, takeWindowsSnapshotSync } from "./process-memory.mjs";
 import { descendants, indexSnapshot } from "./processes.mjs";
 import { treeJobTool } from "./tree-job-tool.mjs";
 
-/** Вопрос обёртке о задании: дольше — запасной путь. */
-const ASK_TIMEOUT_MS = 5_000;
-/** Сколько раз спросить участников, если щадят службы панели: снимаемый мог успеть запустить ещё. */
+/** Все вопросы обёртке за одну остановку: дольше — запасной путь. */
+const STOP_TIMEOUT_MS = 5_000;
+/** Снимок запасного пути: дольше — снимается только сам процесс. Меньше трёх пульсов демона моделей. */
+const SNAPSHOT_TIMEOUT_MS = 10_000;
+/** Сколько ждать обёртку перед запуском (prepareTree): дольше — без неё. */
+const PREPARE_WAIT_MS = 10_000;
+/** Сколько раз спросить участников, если кого-то щадят: снимаемый мог успеть запустить ещё. */
 const KILL_ROUNDS = 3;
 /** Метка процессу, запущенному с bound: всё, что он запустил, снимет система (killBeforeExit). */
 const BOUND_ENV = "LIVER_BOUND_JOB";
 
-/** Процессы в обёртке: child → { path — программа обёртки, bound }. */
-const wrapped = new WeakMap();
+/** Запущенное spawnTree на Windows: child → { path — программа обёртки или null, bound, report — в журнал }. */
+const trees = new WeakMap();
 
-/** Полный путь программы: имя без пути — по PATH (обёртка сама не ищет); не нашлась — null. */
-export function programFile(program, env = process.env, exists = existsSync) {
-  if (isAbsolute(program)) return exists(program) ? program : null;
-  if (/[\\/]/.test(program)) return null;
-  const names = extname(program) ? [program] : [`${program}.com`, `${program}.exe`];
-  for (const dir of String(pathEnvValue(env, "win32") ?? "").split(";").map((d) => d.trim().replace(/^"(.*)"$/, "$1"))) {
-    if (!dir || !isAbsolute(dir)) continue;
-    for (const name of names) if (exists(join(dir, name))) return join(dir, name);
+/**
+ * Подготовить обёртку заранее (Windows): служба зовёт при старте, а перед долгоживущим процессом —
+ * ждёт. Не блокирует и не отклоняется; не готова за waitMs — процесс запустится без неё. log — журнал
+ * службы, log(строка), для неполадок обёртки. panelEnv — как у spawnTree.
+ */
+export async function prepareTree({ panelEnv = process.env, log = null, waitMs = PREPARE_WAIT_MS } = {}, { platform = process.platform, tool = null } = {}) {
+  if (platform !== "win32") return;
+  const own = tool ?? treeJobTool(panelEnv);
+  if (log) own.setLog(log);
+  let timer;
+  await Promise.race([own.prepare(), new Promise((done) => { timer = setTimeout(done, waitMs); })]);
+  clearTimeout(timer);
+}
+
+const isFile = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
+
+/**
+ * Файл программы, который запустит обёртка, — тот же, что выбрал бы Node: имя как есть, если с
+ * расширением, затем с .com и .exe; без пути — по PATH. null — решает сам Node: не нашлась, путь от
+ * текущей папки или найден не .exe и не .com. Пакетный файл (.cmd, .bat) Node без shell не запускает —
+ * его аргументы разобрал бы cmd, — и обойти этот отказ через обёртку нельзя.
+ */
+export function programFile(program, env = process.env, found = isFile) {
+  const bare = !/[\\/]/.test(program);
+  if (!bare && !win32.isAbsolute(program)) return null;
+  const dirs = bare ? String(pathEnvValue(env, "win32") ?? "").split(";").map((d) => d.trim().replace(/^"(.*)"$/, "$1")).filter((d) => win32.isAbsolute(d)) : [""];
+  const names = [...(win32.extname(program) ? [program] : []), `${program}.com`, `${program}.exe`];
+  for (const dir of dirs) {
+    for (const name of names) {
+      const file = win32.join(dir, name);
+      if (found(file)) return /\.(exe|com)$/i.test(file) ? file : null;
+    }
   }
   return null;
 }
@@ -68,70 +97,84 @@ export function wrappedSpawn(path, file, args, { shell = false, ...options } = {
  * panelEnv — окружение самой панели (где её каталог, а в нём обёртка), если оно не process.env;
  * env, как у spawn, — окружение процесса.
  */
-export function spawnTree(program, args = [], { bound = false, panelEnv = process.env, ...options } = {}, { platform = process.platform, run = spawn, findTool = (env) => treeJobTool(env).get() } = {}) {
+export function spawnTree(program, args = [], { bound = false, panelEnv = process.env, ...options } = {}, { platform = process.platform, run = spawn, find = programFile, tool = null } = {}) {
   const base = { ...options, windowsHide: true };
   if (platform !== "win32") return run(program, args, { ...base, windowsHide: true, detached: true });
+  const own = tool ?? treeJobTool(panelEnv);
   const { [BOUND_ENV]: _outer, ...env } = options.env ?? process.env;
   // shell: Node запустил бы cmd со строкой «программа аргументы…» — то же через обёртку.
-  const file = base.shell ? windowsProgram("cmd.exe") : programFile(program, env);
-  const path = file && findTool(panelEnv);
+  const file = base.shell ? windowsProgram("cmd.exe") : find(program, env);
+  const path = file && own.path();
   if (path) {
     const call = wrappedSpawn(path, file, base.shell ? [program, ...args] : args, { ...base, env: bound ? { ...env, [BOUND_ENV]: "1" } : env }, bound);
     try {
       const child = run(call.program, call.args, { ...call.options, windowsHide: true });
-      if (child.pid !== undefined) { wrapped.set(child, { path, bound }); return child; }
-      child.on("error", () => { /* обёртка не запустилась — ниже та же программа без неё, её ошибку увидит вызывающий */ });
-    } catch { /* то же: ошибку настоящего запуска бросит запуск без обёртки */ }
+      if (child.pid !== undefined) { trees.set(child, { path, bound, report: own.report }); return child; }
+      child.on("error", (error) => own.fail(`does not start: ${error.message}`));
+    } catch (error) { own.fail(`does not start: ${error.message}`); }
+    // Та же программа без обёртки: ошибку самой программы увидит вызывающий.
   }
-  return run(program, args, { ...base, env, windowsHide: true });
+  const child = run(program, args, { ...base, env, windowsHide: true });
+  trees.set(child, { path: null, bound, report: own.report });
+  if (!file && child.pid !== undefined) own.report("program", `${program}: not an .exe or .com on PATH, started without the wrapper and will be stopped by a snapshot`);
+  return child;
 }
 
 /** Номер обёртки, если процесс запущен через неё (child.pid — её), иначе null: замеры её не считают. */
-export const wrapperPid = (child) => (wrapped.has(child) ? child.pid : null);
+export const wrapperPid = (child) => (trees.get(child)?.path ? child.pid : null);
 
-/** Ответ обёртки или null: не ответила в срок, упала, задания нет. */
-function askJob(path, args, run) {
-  const out = run(path, args, { encoding: "utf8", windowsHide: true, timeout: ASK_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-  return out.error || out.status !== 0 || String(out.stdout).startsWith("NONE") ? null : String(out.stdout);
+/** Ответ обёртки: текст; null — такого задания нет. Не ответила в срок или упала — исключение. */
+function askJob(path, args, run, timeout) {
+  if (timeout <= 0) throw new Error("no answer in time");
+  const out = run(path, args, { encoding: "utf8", windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  if (out.error) throw out.error;
+  if (out.status !== 0) throw new Error(`exit ${out.status}`);
+  const text = String(out.stdout);
+  if (/^NONE\s*$/.test(text)) return null;
+  if (!/^(JOB|DONE)\b/.test(text)) throw new Error("unknown answer");
+  return text;
 }
 
-/** Кого снять по ответу members обёртки pid: { targets, spared } — номера участников; spared — службы панели и всё под ними. */
+/** Корни дерева: сам процесс и, если он — обёртка, её программа: под корнем всё — его, даже если команда похожа на службу панели. */
+const rootsIn = (rows, pid, wrapped) => [pid, ...(wrapped ? rows.filter((row) => row.ppid === pid).map((row) => row.pid) : [])];
+
+/** Кого снять по ответу members обёртки pid: { targets, spared } — номера участников; spared — службы панели, другие агенты и всё под ними. */
 export function jobTargets(text, pid) {
-  const end = text.indexOf("\n");
-  const members = new Set(text.slice(0, end).replace(/^JOB ?/, "").trim().split(" ").filter(Boolean).map(Number));
-  const { rows } = parseWindowsSnapshot(text.slice(end + 1));
-  // Сама программа — корень, как и обёртка: под корнем всё — её, даже если её команда похожа на службу панели.
-  const programs = rows.filter((row) => row.ppid === pid && members.has(row.pid)).map((row) => row.pid);
-  const { spared } = selectReapTargets(rows, { owned: (row) => members.has(row.pid), roots: [pid, ...programs] });
+  const members = new Set(text.slice(0, text.indexOf("\n")).replace(/^JOB ?/, "").trim().split(" ").filter(Boolean).map(Number));
+  const { rows } = parseWindowsSnapshot(text);
+  const { spared } = selectReapTargets(rows, { owned: (row) => members.has(row.pid), roots: rootsIn(rows, pid, true), launchers: true, jobs: parseNestedJobs(text) });
   const keep = new Set(spared.map((row) => row.pid));
   return { targets: [...members].filter((member) => !keep.has(member)), spared: [...keep] };
 }
 
-/** Снять участников задания обёртки pid. false — не вышло, решает запасной путь. */
-function stopJob(path, pid, run) {
-  try {
-    for (let round = 0; round < KILL_ROUNDS; round++) {
-      const members = askJob(path, ["members", String(pid)], run);
-      // Задания уже нет: снято прошлым кругом, и обёртка вышла вслед за программой.
-      if (members === null) return round > 0;
-      const { targets, spared } = jobTargets(members, pid);
-      if (!spared.length) return askJob(path, ["kill", String(pid), "all"], run) !== null;
-      if (!targets.length) return true;
-      if (askJob(path, ["kill", String(pid), ...targets.map(String)], run) === null) return round > 0;
+/** Снять участников задания обёртки pid. Исключение — не вышло, решает запасной путь. */
+function stopJob(path, pid, run, now = Date.now) {
+  const deadline = now() + STOP_TIMEOUT_MS;
+  const ask = (...args) => askJob(path, args, run, deadline - now());
+  for (let round = 0; round < KILL_ROUNDS; round++) {
+    const members = ask("members", String(pid));
+    if (members === null) {
+      if (round > 0) return; // снято прошлым кругом, и обёртка вышла вслед за программой
+      throw new Error("the job is not found");
     }
-    return true;
-  } catch { return false; } // непонятный ответ — запасной путь
+    const { targets, spared } = jobTargets(members, pid);
+    if (!targets.length) return;
+    if (ask("kill", String(pid), ...(spared.length ? targets.map(String) : ["all"])) === null || !spared.length) return;
+  }
+  throw new Error("processes keep starting");
 }
 
-/** Потомки по снимку со временем запуска: сначала глубокие. Снимка нет — никого. */
-function killDescendants(pid, snapshot, kill) {
-  let rows = [];
-  try { rows = snapshot(); } catch { /* без снимка — только сам процесс */ }
-  for (const row of [...descendants(indexSnapshot(rows), pid)].reverse()) { try { kill(row.pid); } catch { /* уже вышел */ } }
+/** Потомки по снимку со временем запуска: сначала глубокие. Щадит тех же, что и задание; bound — никого. Снимка нет — исключение. */
+function killDescendants(pid, { path, bound }, snapshot, kill) {
+  const rows = snapshot();
+  const tree = [...descendants(indexSnapshot(rows), pid)];
+  const inTree = new Set(tree.map((row) => row.pid));
+  const spared = bound ? [] : selectReapTargets(rows, { owned: (row) => inTree.has(row.pid), roots: rootsIn(rows, pid, Boolean(path)), launchers: true }).spared;
+  for (const row of tree.filter((one) => !spared.includes(one)).reverse()) { try { kill(row.pid); } catch { /* уже вышел */ } }
 }
 
 /** Снять процесс, запущенный spawnTree, и всё, что он запустил. Процесс не запустился (нет pid) — ничего. */
-export function killTree(child, { platform = process.platform, snapshot = takeWindowsSnapshotSync, kill = (pid) => process.kill(pid), run = spawnSync, job = wrapped.get(child) } = {}) {
+export function killTree(child, { platform = process.platform, snapshot = () => takeWindowsSnapshotSync({ timeoutMs: SNAPSHOT_TIMEOUT_MS }), kill = (pid) => process.kill(pid), run = spawnSync, tree = trees.get(child) } = {}) {
   if (!child?.pid) return;   // kill(-0) снял бы группу самого вызывающего
   if (platform !== "win32") {
     try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* уже нет */ } }
@@ -139,7 +182,15 @@ export function killTree(child, { platform = process.platform, snapshot = takeWi
   }
   // Уже вышел: номер мог достаться чужому процессу.
   if ((child.exitCode ?? null) !== null || (child.signalCode ?? null) !== null) return;
-  if (!job || (!job.bound && !stopJob(job.path, child.pid, run))) killDescendants(child.pid, snapshot, kill);
+  // Без spawnTree (сторож без обёртки снимает движок) — как не bound: по снимку, щадя чужое.
+  const { path, bound, report } = tree ?? { path: null, bound: false, report: (kind, text) => console.error(`[process job] ${text}`) };
+  let done = Boolean(path) && bound; // снята обёртка — остальное снимает система
+  if (path && !bound) {
+    try { stopJob(path, child.pid, run); done = true; } catch (error) { report("stop", `wrapper did not stop the job, using a snapshot: ${error.message}`); }
+  }
+  if (!done) {
+    try { killDescendants(child.pid, { path, bound }, snapshot, kill); } catch (error) { report("snapshot", `no process snapshot, only the process itself is stopped: ${error.message}`); }
+  }
   try { kill(child.pid); } catch { /* уже вышел */ }
 }
 

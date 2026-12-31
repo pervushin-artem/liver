@@ -2,7 +2,7 @@
 import { dirname, join } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { killTree, spawnTree } from "../console-core/platform/process-tree.mjs";
+import { killTree, prepareTree, spawnTree } from "../console-core/platform/process-tree.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { isSlowAnswer, timeoutVerdict } from "./app-server-restart.mjs";
 import { delay, formatError } from "./bridge-util.mjs";
@@ -63,6 +63,8 @@ export function defineAppServerClient(bridge) {
     }
 
     async start() {
+      await prepareTree();
+      if (this.stopRequested || runtime.stopping) throw appServerError("stopped", "Codex app-server остановлен до запуска");
       this.startedAt = Date.now();
       // Не уложился в срок — снимается вместе с запущенными командами (spawnTree, killTree).
       // PowerShell shell snapshots пока не поддерживаются самим Codex и только

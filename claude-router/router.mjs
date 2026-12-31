@@ -27,6 +27,7 @@ import { stripBom } from "../console-core/fsutil.mjs";
 import { chatAllowed, chatIdOfKey, isChatKey } from "../console-core/telegram-gate.mjs";
 import { createGroupAddressing } from "../console-core/group-addressing.mjs";
 import { processIdentity } from "../console-core/platform/processes.mjs";
+import { prepareTree } from "../console-core/platform/process-tree.mjs";
 import { createChatStore } from "./chat-store.mjs";
 import { chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { apiBaseFromEnv, assertBotToken, createTelegramApi } from "../console-core/telegram-api.mjs";
@@ -90,6 +91,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const log = createLevelLog(logFile, `[router ${agentId}]`);
 
   const lease = await acquireBridgeInstanceLease(store.routerDir);
+  void prepareTree({ log: log.warn }); // к первой сессии (session-runner.mjs)
   const token = readToken(stateDir);
   // Объект роутера — общее модулей: значения берут сразу, функции друг друга — при вызове
   // (console-core/wiring.mjs, late). Изменяемые флаги остановки — в runtime.

@@ -45,14 +45,14 @@ function Join-AgentJob($Lock, [string]$Marker, [string]$Log = '') {
 }
 
 # Участники задания $Members, кроме $Self и его предков, — в console-core\agent-reap.mjs job: он
-# щадит службы панели под агентом. Ответ — {killed, spared}; сбой — исключение. -Now — без
+# щадит службы панели под агентом и других агентов, которых они запустили. Ответ — {killed, spared}; сбой — исключение. -Now — без
 # вежливой просьбы и отсрочки, сразу принудительно.
 function Invoke-AgentReap([int[]]$Members, [string]$Marker, [int]$Self, [switch]$Now) {
     Import-AgentJobTypes
     $in = Join-Path ([IO.Path]::GetTempPath()) ("liver-reap-in-{0}.json" -f [guid]::NewGuid().ToString('N'))
     $out = Join-Path ([IO.Path]::GetTempPath()) ("liver-reap-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
     try {
-        $request = [ordered]@{ marker = $Marker; members = @($Members); snapshot = [LiverProcessSnapshot]::Take(); self = $Self }
+        $request = [ordered]@{ marker = $Marker; members = @($Members); jobs = [LiverAgentJob]::NestedJobs($Members); snapshot = [LiverProcessSnapshot]::Take(); self = $Self }
         [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $request -Compress -Depth 4), (New-Object Text.UTF8Encoding $false))
         $grace = @(); if ($Now) { $grace = @('--now') }
         $savedPreference = $ErrorActionPreference

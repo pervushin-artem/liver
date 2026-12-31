@@ -10,8 +10,9 @@
 //   - задание Windows (Job Object, panel/agent-job.ps1): в него входит лаунчер, и каждый его
 //     потомок входит сам, если не попросил выйти; по нему убирает Windows.
 // Уборка вежливая: сначала просьба (SIGTERM; на Windows — закрыть окно), через graceMs —
-// принудительно. Службы самой панели (agent-owner.json, panelProcesses) и всё под ними не
-// трогаются никогда: агент, поднявший панель из своей сессии, отдал им свою метку.
+// принудительно. Службы самой панели (agent-owner.json, panelProcesses), другие агенты, которых
+// они запустили, и всё под ними не трогаются никогда: агент, поднявший панель из своей сессии,
+// отдал ей свою метку и своё задание.
 //
 // Кого убрали — в журнал и в runtime/reaped/<агент>.json (последняя уборка): по нему
 // сообщение после паузы агентов называет оборванные команды (agent-pause.mjs).
@@ -29,8 +30,7 @@ import { consoleHome } from "./paths.mjs";
 import { listMarkedProcesses, systemOps } from "./platform/agent-processes.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { parseWindowsSnapshot } from "./platform/process-memory.mjs";
-import { ancestorsIn } from "./platform/processes.mjs";
-import { selectReapTargets } from "./reap-targets.mjs";
+import { ancestorsOf, parseNestedJobs, selectReapTargets } from "./reap-targets.mjs";
 
 export { isPanelProcess, selectReapTargets } from "./reap-targets.mjs";
 
@@ -98,8 +98,7 @@ export async function reapMarked(marker, { env = process.env, platform = process
   ops = systemOps(platform), graceMs = REAP_GRACE_MS, now = () => new Date(), log = () => {} } = {}) {
   if (!validMarker(marker)) return { killed: [], spared: [] };
   const processes = list(AGENT_MARKER, { platform });
-  const table = new Map(processes.map((p) => [p.pid, p.ppid]));
-  const ancestors = keep.flatMap((pid) => ancestorsIn(table, Number(pid)));
+  const ancestors = keep.flatMap((pid) => ancestorsOf(processes, Number(pid)));
   const { targets, spared } = selectReapTargets(processes, { owned: (p) => p.marker === marker, keep: [...keep, ...ancestors], roots });
   const killed = await stopProcesses(targets, { ops, graceMs });
   if (killed.length) log(`${marker}: убраны оставшиеся процессы агента: ${killed.map((k) => `${k.pid}${k.forced ? "!" : ""} ${k.command}`).join("; ")}`);
@@ -109,14 +108,14 @@ export async function reapMarked(marker, { env = process.env, platform = process
 
 /**
  * Windows: убрать участников задания агента. members — номера процессов задания, snapshot —
- * вывод LiverProcessSnapshot (номер, родитель, команда всех процессов), self — лаунчер.
+ * вывод LiverProcessSnapshot (номер, родитель, команда всех процессов), self — лаунчер, jobs —
+ * задания других лаунчеров внутри этого (LiverAgentJob.NestedJobs).
  */
-export async function reapJob({ marker, members, snapshot, self }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, ask = true, now = () => new Date() } = {}) {
+export async function reapJob({ marker, members, snapshot, self, jobs }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, ask = true, now = () => new Date() } = {}) {
   const { rows } = parseWindowsSnapshot(snapshot);
   const inJob = new Set(members.map(Number));
-  const table = new Map(rows.map((r) => [r.pid, r.ppid]));
-  const keep = [Number(self), ...ancestorsIn(table, Number(self))];
-  const { targets, spared } = selectReapTargets(rows, { owned: (p) => inJob.has(p.pid), keep, roots: [Number(self)] });
+  const keep = [Number(self), ...ancestorsOf(rows, Number(self))];
+  const { targets, spared } = selectReapTargets(rows, { owned: (p) => inJob.has(p.pid), keep, roots: [Number(self)], launchers: true, jobs: parseNestedJobs(jobs) });
   const killed = await stopProcesses(targets, { ops, graceMs, ask });
   if (validMarker(marker)) recordReaped(marker, killed, env, now());
   return { killed, spared: spared.map((p) => p.pid) };

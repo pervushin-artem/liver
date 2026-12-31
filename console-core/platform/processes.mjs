@@ -172,7 +172,7 @@ export function indexSnapshot(rows) {
  * умер, а номер достался новому процессу (на Windows ppid сироты не меняется). Время старта
  * неизвестно — верим ppid.
  */
-const bornUnder = (child, parent) => !(Number.isFinite(child.created) && Number.isFinite(parent?.created) && child.created < parent.created);
+export const bornUnder = (child, parent) => !(Number.isFinite(child.created) && Number.isFinite(parent?.created) && child.created < parent.created);
 
 /** Потомки корня по индексу (без него самого), корня в снимке нет — пусто; skip(ребёнок) — не заходить в ветку. */
 export function* descendants(index, root, skip = () => false) {
