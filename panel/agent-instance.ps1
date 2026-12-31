@@ -81,11 +81,17 @@ function Read-AgentInstanceHolder([string]$StateDir) {
 }
 
 # Ждём, а не сразу отказываем: при перезапуске из панели прежний лаунчер ещё
-# доживает секунды, и мгновенный отказ оставил бы агента лежать.
+# убирает процессы агента, и мгновенный отказ оставил бы агента лежать.
 function Get-AgentInstanceWaitSeconds {
-    # Переменная — только для проверок: им незачем ждать 20 секунд отказа.
+    # Переменная — только для проверок: им незачем ждать отказа весь срок.
     if ($env:AGENT_CONSOLE_INSTANCE_WAIT_SECONDS -match '^\d+$') { return [int]$env:AGENT_CONSOLE_INSTANCE_WAIT_SECONDS }
-    return 20
+    return Get-AgentLockWaitSeconds
+}
+
+function Write-AgentInstanceHolder([string]$StateDir, [string]$Launcher) {
+    if (-not (Test-Path -LiteralPath $StateDir)) { return }
+    $info = [ordered]@{ pid = $PID; started = (Get-Process -Id $PID).StartTime.ToString('o'); launcher = $Launcher }
+    try { [IO.File]::WriteAllText((Get-AgentInstanceHolderFile $StateDir), (ConvertTo-Json -InputObject $info -Compress), (New-Object Text.UTF8Encoding $false)) } catch { }   # замок держит мьютекс, файл — для человека и панели
 }
 
 function Enter-AgentInstanceLock([string]$StateDir, [string]$Token = '', [int]$WaitSeconds = (Get-AgentInstanceWaitSeconds)) {
@@ -98,15 +104,13 @@ function Enter-AgentInstanceLock([string]$StateDir, [string]$Token = '', [int]$W
             foreach ($m in $held) { try { $m.ReleaseMutex() } catch { }; $m.Dispose() }
             return [pscustomobject]@{
                 Acquired = $false; Mutexes = @(); Reason = $(if ($name -like '*-Bot-*') { 'token' } else { 'dir' })
-                Holder = (Read-AgentInstanceHolder $StateDir)
+                Holder = $(if ($held.Count -eq 0) { Read-AgentInstanceHolder $StateDir })   # кто держит бота в другом каталоге, здесь не записано
             }
         }
         $held += $mutex
-    }
-    if (Test-Path -LiteralPath $StateDir) {
-        $self = Get-Process -Id $PID
-        $info = [ordered]@{ pid = $PID; started = $self.StartTime.ToString('o'); launcher = [string]$MyInvocation.PSCommandPath }
-        try { [IO.File]::WriteAllText((Get-AgentInstanceHolderFile $StateDir), (ConvertTo-Json -InputObject $info -Compress), (New-Object Text.UTF8Encoding $false)) } catch { }
+        # Каталог взят — сразу назвать держателя: замка бота лаунчер ещё может ждать, и всё это время
+        # панель должна знать, чей он. Не дождался — замок каталога свободен, и файл ничего не значит.
+        if ($held.Count -eq 1) { Write-AgentInstanceHolder $StateDir ([string]$MyInvocation.PSCommandPath) }
     }
     return [pscustomobject]@{ Acquired = $true; Mutexes = $held; Reason = ''; Holder = $null }
 }
@@ -133,6 +137,15 @@ function Test-AgentInstanceLockHeld([string]$StateDir) {
     }
     finally { $mutex.Dispose() }
 }
+
+# Отказ запуска из-за занятого замка — своим видом: автомат (сон, расписание, таймеры, подъём после паузы)
+# повторит попытку, а не запишет сбой.
+function New-AgentLockedError([string]$Message) {
+    $failure = New-Object InvalidOperationException $Message
+    $failure.Data['LiverAgentLocked'] = $true
+    return $failure
+}
+function Test-AgentLockedError($ErrorRecord) { return [bool]$ErrorRecord.Exception.Data['LiverAgentLocked'] }
 
 # --- Копии, поднятые без замка ------------------------------------------------
 #

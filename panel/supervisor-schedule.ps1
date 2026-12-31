@@ -48,6 +48,7 @@ function Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now, [string]$Id = '
 # этому агенту не выдаётся — оно могло уже жить у него в памяти и сработало бы дважды.
 function Get-ScheduleProcessStart($Row) {
     if (-not (Test-RowAlive $Row)) { return @{ Known = $true; At = $null } }
+    if ([int]$Row.ProcessId -le 0) { return @{ Known = $false; At = $null } }   # запущен вручную: процесса не видно
     $running = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue
     if (-not $running) { return @{ Known = $true; At = $null } }
     try { $startedAt = $running.StartTime } catch { $startedAt = $null }
@@ -60,6 +61,7 @@ function Get-ScheduleProcessStart($Row) {
 # момента (UTC, ISO) будильник не печатает: у события таймера кончается захват (timers.mjs
 # claimConsole), и событие снова может взять слушатель.
 function Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId, [string]$NotAfter = '') {
+    if ($ProcessId -le 0) { throw 'console input: no agent process' }
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}"' -f
         $wakeScript, $ProcessId, $File, $wakeLog
     if ($Receipt) { $arguments += (' -ReceiptPath "{0}"' -f $Receipt) }
@@ -89,6 +91,7 @@ function Start-ConsoleInput([string]$Dir, [int]$ProcessId, [string]$Text) {
 }
 
 function Test-ConsoleInputReady($Row, $Now) {
+    if ([int]$Row.ProcessId -le 0) { return $false }
     $running = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue
     if (-not $running) { return $false }
     $problem = 'console-start:' + [string]$Row.Dir
@@ -139,7 +142,13 @@ function Invoke-CodexScheduleWake($Row, $Now) {
     if (-not (Test-CodexWakeDue (Get-CodexNextDue $dir $Now) $Now $codexWakeLeadMinutes)) { return '' }
 
     $script:codexWokeAt[$dir] = Get-Date
-    Start-AgentFromRow $Row
+    try { Start-AgentFromRow $Row -Unattended }
+    catch {
+        # Замок занят — прежний лаунчер убирает: следующий обход повторит. Прочий отказ — вслух, и остальным
+        # агентам обхода он не мешает.
+        if (Test-AgentLockedError $_) { $script:codexWokeAt.Remove($dir); return '' }
+        return (Get-PanelText 'ps.notice.schedule.start_failed' @{ bot = $Row.Бот; reason = $_.Exception.Message })
+    }
     return (Get-PanelText 'ps.notice.schedule.codex_wake' @{ bot = $Row.Бот })
 }
 
@@ -243,14 +252,16 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         if (-not (Test-RowAlive $row)) {
             if (Test-PauseHoldsAgent ([string]$row.Key) -OrStarting) { continue }   # поднимет его подъём после паузы
             if (-not $item.LaunchedAt -or ((($now - $item.LaunchedAt).TotalSeconds) -ge $scheduleRelaunchSeconds)) {
-                # Попытка отмечается и при отказе (замок, доступ, изоляция): иначе её повторял бы
-                # каждый тик цикла — по 6 с ожидания замка — все 15 минут. Отказ сказан один раз.
+                # Попытка отмечается и при отказе (доступ, изоляция): иначе её повторял бы каждый тик
+                # цикла все 15 минут. Отказ сказан один раз. Занятый замок — не отказ: прежний лаунчер
+                # ещё убирает, повтор — скоро и без уведомления.
                 $item.LaunchedAt = $now
                 try {
-                    Start-AgentFromRow $row
+                    Start-AgentFromRow $row -Unattended
                     $notice = Get-PanelText 'ps.notice.schedule.starting' @{ bot = $row.Бот }
                 }
                 catch {
+                    if (Test-AgentLockedError $_) { $item.LaunchedAt = $now.AddSeconds($scheduleLockRetrySeconds - $scheduleRelaunchSeconds); continue }
                     if (-not $item.StartFailed) {
                         $item.StartFailed = $true
                         $notice = Get-PanelText 'ps.notice.schedule.start_failed' @{ bot = $row.Бот; reason = $_.Exception.Message }

@@ -322,7 +322,7 @@ export function createService({
       // Ручной будильник (кнопка у «СБОЙ API»): текст в консоль набирает лаунчер общего режима.
       if (!knownEngine(agent.kind)?.wake) return answer(false, "ps.action.wake_claude_only");
       if (!agent.shared) return answer(false, "registry.service.wake_per_chat", { name: agent.key });
-      if (!pidOf(agent)) return answer(false, "ps.action.wake_no_window", { name: agent.key });
+      if (!pidOf(agent)) return answer(false, locks.check(agent) ? "ps.action.wake_manual" : "ps.action.wake_no_window", { name: agent.key });
       mkdirSync(join(agent.stateDir, "shared"), { recursive: true });
       writeFileAtomic(join(agent.stateDir, "shared", "wake.request"), new Date(now()).toISOString());
       return answer(true, "ps.action.wake_sent", { name: agent.key });

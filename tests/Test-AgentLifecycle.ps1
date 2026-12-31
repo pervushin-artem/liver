@@ -36,8 +36,9 @@ function Import-PanelFunction([string]$File, [string[]]$Names) {
 }
 . (Join-Path $repoRoot 'panel\engines.ps1')   # функции панели решают по таблице движков (Get-RowEngine)
 function Test-PauseHoldsAgent([string]$Key, [switch]$OrStarting) { return $false }   # паузы агентов здесь нет
-Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive', 'Test-AnyRowAlive', 'Get-SupervisorTickMilliseconds', 'Get-AgentToken')
+Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive', 'Test-AnyRowOccupied', 'Get-SupervisorTickMilliseconds', 'Get-AgentToken')
 Import-PanelFunction 'panel\agent-config.ps1' @('Write-Utf8NoBomAtomic')
+Import-PanelFunction 'panel\agent-instance.ps1' @('New-AgentLockedError', 'Test-AgentLockedError')
 . (Join-Path $repoRoot 'panel\console-input.ps1')   # ввод в консоль до квитанции будильника
 Import-PanelFunction 'panel\launch-all.ps1' @('Start-TrackedConsoleInput', 'Write-ConsoleInputFailure', 'Complete-ScheduleDelivery')
 $script:consoleInputs = New-ConsoleInputQueue
@@ -67,8 +68,9 @@ try {
     Write-Host 'Задание по расписанию, к которому агент не поднимается:' -ForegroundColor Cyan
     $scheduleGiveUpMinutes = 15
     $scheduleRelaunchSeconds = 90
+    $scheduleLockRetrySeconds = 10
     $script:starts = 0
-    function global:Start-AgentFromRow($Row) { $script:starts++; throw 'замок держит другой экземпляр' }
+    function global:Start-AgentFromRow($Row, [switch]$Unattended) { $script:starts++; throw 'доступ не одобрен' }
     function global:Start-WakeProcess([string]$File, [string]$Receipt, [int]$ProcessId) { throw 'не должен вызываться' }
     $down = [pscustomobject]@{ Бот = 'sched'; Dir = 'C:\x\sched'; ProcessId = 0; Статус = 'спит' }
     $script:schedulePending = @{ 'C:\x\sched|job' = @{ Dir = 'C:\x\sched'; Job = @{ Text = 'x'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
@@ -76,12 +78,34 @@ try {
     $second = Invoke-ScheduleDelivery @($down)
     Assert-True 'отказ не повторяется каждый тик' ($script:starts -eq 1) "запусков: $($script:starts)"
     Assert-True 'попытка отмечена и при отказе' ($null -ne $script:schedulePending['C:\x\sched|job'].LaunchedAt)
-    Assert-True 'отказ сказан с причиной' ($first -like '*sched*замок держит другой экземпляр*') $first
+    Assert-True 'отказ сказан с причиной' ($first -like '*sched*доступ не одобрен*') $first
     Assert-True 'второй тик молчит' (-not $second) $second
     $script:schedulePending['C:\x\sched|job'].LaunchedAt = (Get-Date).AddSeconds(-100)
     $third = Invoke-ScheduleDelivery @($down)
     Assert-True 'через 90 с — новая попытка' ($script:starts -eq 2)
     Assert-True 'тот же отказ второй раз не объявляется' (-not $third) $third
+
+    Write-Host 'Замок занят — прежний лаунчер ещё убирает:' -ForegroundColor Cyan
+    $script:unattended = $false
+    function global:Start-AgentFromRow($Row, [switch]$Unattended) { $script:starts++; $script:unattended = [bool]$Unattended; throw (New-AgentLockedError 'замок занят') }
+    $script:starts = 0
+    $script:schedulePending = @{ 'C:\x\sched|job' = @{ Dir = 'C:\x\sched'; Job = @{ Text = 'x'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $said = @(1..2 | ForEach-Object { Invoke-ScheduleDelivery @($down) }) -join ''
+    $item = $script:schedulePending['C:\x\sched|job']
+    Assert-True 'не отказ: молчит, не каждый тик, замка не ждёт' (-not $said -and $script:starts -eq 1 -and $script:unattended -and -not $item.StartFailed) $said
+    $item.LaunchedAt = $item.LaunchedAt.AddSeconds(-11)
+    $null = Invoke-ScheduleDelivery @($down)
+    Assert-True 'через 10 с — новая попытка, а не через 90' ($script:starts -eq 2)
+    Import-PanelFunction 'panel\launch-all.ps1' @('Invoke-CodexScheduleWake')
+    function global:Test-CodexWakeDue { return $true }
+    function global:Get-CodexNextDue { return $null }
+    $script:codexWokeAt = @{}
+    $said = Invoke-CodexScheduleWake $down (Get-Date)
+    Assert-True 'Codex к сроку: занятый замок попытку не тратит' (-not $said -and $script:codexWokeAt.Count -eq 0) $said
+    function global:Start-AgentFromRow($Row, [switch]$Unattended) { throw 'доступ не одобрен' }
+    $said = Invoke-CodexScheduleWake $down (Get-Date)
+    Assert-True 'прочий отказ назван, обход не прерван, повтор — после выдержки' ($said -like '*sched*доступ не одобрен*' -and $script:codexWokeAt.Count -eq 1) $said
+    Remove-Item -Path function:global:Test-CodexWakeDue, function:global:Get-CodexNextDue, function:global:Invoke-CodexScheduleWake
 
     Write-Host 'Отметка о выполнении не сохранилась:' -ForegroundColor Cyan
     $script:sent = 0
@@ -380,6 +404,9 @@ try {
     Send-AgentWake ([pscustomobject]@{ ProcessId = 12 })
     $wakeFiles = @(Get-ChildItem -LiteralPath $wakeRuntime -File)
     Assert-True 'два пробуждения в одном тике — два файла, без квитанции' ($wakeFiles.Count -eq 2 -and $script:wakeArgs.Count -eq 2 -and $script:wakeArgs[0] -ne $script:wakeArgs[1] -and $script:wakeArgs[0] -notlike '*-ReceiptPath*') ($script:wakeArgs -join ' | ')
+    $refused = $false
+    try { Send-AgentWake ([pscustomobject]@{ ProcessId = 0 }) } catch { $refused = $true }
+    Assert-True 'процесса агента нет — будильник не запущен, файла не осталось' ($refused -and $script:wakeArgs.Count -eq 2 -and @(Get-ChildItem -LiteralPath $wakeRuntime -File).Count -eq 2)
     Remove-Item -Path function:global:Start-Process, function:global:Get-PanelRuntimeDir
     # Настоящий будильник на несуществующем процессе: ввод не удался — файл убран, квитанции нет.
     $realFile = Join-Path $promptDir 'real.txt'
@@ -586,9 +613,10 @@ try {
     $source = Get-SupervisorText $repoRoot
     Assert-True 'цикл спит столько, сколько велит Get-SupervisorTickMilliseconds' ($source -match 'Start-Sleep -Milliseconds \$tickMilliseconds' -and $source -notmatch 'Start-Sleep -Milliseconds 50\s')
     Assert-True 'включённые строки считаются один раз на тик' (([regex]::Matches($source, 'Get-ActiveRows \$rows')).Count -eq 1)
-    Assert-True 'живой агент есть' (Test-AnyRowAlive @([pscustomobject]@{ ProcessId = 0 }, [pscustomobject]@{ ProcessId = 7 }))
-    Assert-True 'живых нет' (-not (Test-AnyRowAlive @([pscustomobject]@{ ProcessId = 0 })))
-    Assert-True 'пустой список' (-not (Test-AnyRowAlive @()))
+    Assert-True 'живой агент есть' (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0 }, [pscustomobject]@{ ProcessId = 7 }))
+    Assert-True 'лаунчер ещё держит замок — пересчёт нужен' (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0; LockHeld = $true }))
+    Assert-True 'живых нет' (-not (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0 })))
+    Assert-True 'пустой список' (-not (Test-AnyRowOccupied @()))
 
     $script:agentTokens = @{}
     $script:agentTokenMissAt = @{}

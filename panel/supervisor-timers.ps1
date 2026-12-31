@@ -22,7 +22,8 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
             'start' {
                 $row = $(if ($action.Row.Key) { Find-RowByKey $fresh ([string]$action.Row.Key) } else { $null })
                 if (-not $row) { $row = $action.Row }
-                $result = Invoke-PanelActionSafely 'start' $row '' $fresh
+                $result = Invoke-PanelActionSafely 'start' $row '' $fresh -Unattended
+                if ($result.Locked) { continue }   # прежний лаунчер ещё убирает: просьба остаётся, следующий обмен повторит
                 $null = Invoke-TimersCli @('clear-start', '--agent', $action.Agent)
                 if ($result.Ok) { $notice = Get-PanelText 'ps.notice.timers.starting' @{ bot = $row.Бот } }
                 else {

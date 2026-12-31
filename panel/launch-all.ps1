@@ -110,10 +110,10 @@ $claudeProjectsRoot = Join-Path $env:USERPROFILE '.claude\projects'
 # Сколько после запуска агент считается «запускается», а не «закрыт»/«спит».
 $launchGraceSeconds = 120
 $script:launchRequestedAt = @{}
-# каталог агента -> с какого момента его замок занят, а процесс не найден; через сколько секунд
-# подряд это «запущен вручную», а не лаунчер, который поднимается или прибирает (Get-AgentLockState)
+# каталог агента -> с какого момента его замок занят, а процесс не найден, и когда процесс видели в
+# последний раз: по ним Get-AgentLockState решает, поднимается лаунчер, завис или запущен вручную
 $script:lockHeldSince = @{}
-$script:lockConfirmSeconds = 30
+$script:agentSeenAt = @{}
 # каталог агента -> с какого момента у живой сессии нет канала (Test-ChannelLossConfirmed)
 $script:channelLostAt = @{}
 # Модели Claude и их подписи — таблица console-core\claude-models.json (panel\claude-models.ps1).
@@ -395,6 +395,7 @@ $schedulePolicy = (Get-SupervisorPolicy).schedule
 $scheduleSweepSeconds = [int]$schedulePolicy.sweepSeconds         # как часто пересматривать расписания
 $scheduleGiveUpMinutes = [int]$schedulePolicy.giveUpMinutes       # сколько пытаться доставить одно задание
 $scheduleRelaunchSeconds = [int]$schedulePolicy.relaunchSeconds   # выдержка между попытками поднять агента
+$scheduleLockRetrySeconds = 10                                    # то же, когда прежний лаунчер агента ещё убирает
 $codexWakeLeadMinutes = [int]$schedulePolicy.codexLeadMinutes     # насколько раньше срока поднимать мост Codex
 $script:codexWokeAt = @{}           # каталог -> когда его последний раз поднимали
 # Решения расписания — команда ядра (Invoke-DurableScheduleCli); пояс — местный (пусто).
@@ -607,6 +608,9 @@ try {
         if ($refreshAfter -and (Get-Date) -ge $refreshAfter) {
             $script:processSnapshot = $null
             $newRows = @(Get-AgentStatusRows)
+            # Агент вышел, а его лаунчер завис на уборке: снять, иначе замок не даст поднять агента.
+            try { if ((Stop-StuckLaunchers $newRows { Send-SupervisorPulse }) -gt 0) { $newRows = @(Get-AgentStatusRows) } }
+            catch { Write-SupervisorLog "stuck launchers: $($_.Exception.Message)" }
 
             # Оборванного агента панель поднимает сама: оператор может отойти от
             # компьютера, а сессия будет стоять ровно до его возвращения.
@@ -716,7 +720,7 @@ try {
         # таблице до первого нажатия клавиши.
         # Секретари — тоже: упавшего замечает только пересчёт, и он нужен даже когда
         # живых нет вовсе, а сон выключен.
-        if (-not $refreshAfter -and ((Test-AnyRowAlive $rows) -or
+        if (-not $refreshAfter -and ((Test-AnyRowOccupied $rows) -or
                 $script:sleepEnabled -or $script:schedulePending.Count -gt 0 -or $script:secretaryBots.Count -gt 0)) {
             $refreshAfter = (Get-Date).AddSeconds(4)
         }

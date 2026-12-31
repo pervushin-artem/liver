@@ -23,7 +23,7 @@
 // и новых импортов там быть не может.
 
 import { spawn, spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { win32 } from "node:path";
 
 import { parseNestedJobs, selectReapTargets } from "../reap-targets.mjs";
@@ -31,7 +31,7 @@ import { windowsProgram } from "./exec-search.mjs";
 import { pathDirs } from "./paths.mjs";
 import { parseWindowsSnapshot, takeWindowsSnapshotSync } from "./process-memory.mjs";
 import { descendants, indexSnapshot } from "./processes.mjs";
-import { treeJobTool } from "./tree-job-tool.mjs";
+import { runFile, treeJobTool, treeJobToolPath } from "./tree-job-tool.mjs";
 
 /** Все вопросы обёртке за одну остановку: дольше — запасной путь. */
 export const STOP_TIMEOUT_MS = 5_000;
@@ -164,6 +164,20 @@ const rootsIn = (rows, pid, wrapped) => [pid, ...(wrapped ? rows.filter((row) =>
 export function jobMembers(text) {
   const members = text.slice(0, text.indexOf("\n")).replace(/^JOB ?/, "").trim().split(" ").filter(Boolean).map(Number);
   return { members, rows: parseWindowsSnapshot(text).rows };
+}
+
+/**
+ * Свежий снимок Windows для разовой команды: обёрткой (десятки миллисекунд; ещё не собрана — соберётся),
+ * без неё — отдельным PowerShell (около секунды). Сбой — исключение.
+ */
+export async function takeSnapshotOnce({ env = process.env, tool = treeJobTool(env), exists = existsSync, toolPath = treeJobToolPath, run = runFile, fallback = () => takeWindowsSnapshotSync({ timeoutMs: SNAPSHOT_TIMEOUT_MS }) } = {}) {
+  try {
+    const built = toolPath(env);
+    const path = exists(built) ? built : await tool.prepare();
+    const out = path && await run(path, ["snapshot"], { ...jobRunOptions(STOP_TIMEOUT_MS), windowsHide: true });
+    if (out && !out.error && out.status === 0) return parseWindowsSnapshot(out.stdout).rows;
+  } catch { /* обёртка не ответила — снимок возьмёт PowerShell */ }
+  return fallback();
 }
 
 /** Кого снять по ответу members обёртки pid: { targets, spared } — номера участников; spared — службы панели, другие агенты и всё под ними. */

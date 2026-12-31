@@ -120,9 +120,7 @@ $instanceLock = $null
 if (-not $DryRun) {
     $instanceLock = Enter-AgentInstanceLock $agentDir $token
     if (-not $instanceLock.Acquired) {
-        $byToken = $instanceLock.Reason -eq 'token'
-        $lockKey = $(if ($instanceLock.Holder) { $(if ($byToken) { 'ps.launcher.already_running.token_holder' } else { 'ps.launcher.already_running.agent_holder' }) }
-            elseif ($byToken) { 'ps.launcher.already_running.token' } else { 'ps.launcher.already_running.agent' })
+        $lockKey = $(if ($instanceLock.Reason -eq 'token') { 'ps.launcher.already_running.token' } elseif ($instanceLock.Holder) { 'ps.launcher.already_running.agent_holder' } else { 'ps.launcher.already_running.agent' })
         Exit-AlreadyRunning $lockKey @{ id = $AgentId; pid = $(if ($instanceLock.Holder) { $instanceLock.Holder.pid } else { '' }) }
     }
     $existing = Find-CodexBridgeProcess (Get-AgentProcessSnapshotTable) $agentDir

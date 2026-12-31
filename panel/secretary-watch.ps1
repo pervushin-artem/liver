@@ -59,7 +59,7 @@ function Resolve-SecretaryRevivePlan {
     Кого из секретарей поднимать на этом тике. Мутирует $State, возвращает решение.
 
     .DESCRIPTION
-    Строка: Dir, ProcessId (>0 — служба жива), StateCode, OperatorStopped, Disabled.
+    Строка: Dir, ProcessId (>0 — служба жива), StateCode ('manual' — тоже жива, запущена вручную), OperatorStopped, Disabled.
 
     .OUTPUTS
     Revive — строки к подъёму; GaveUp — кто сдался ИМЕННО на этом тике (для журнала,
@@ -88,7 +88,7 @@ function Resolve-SecretaryRevivePlan {
         # различает регистр — см. agent-wake.ps1).
         $entry = $State[$dir]
 
-        if ([int]$row.ProcessId -gt 0) {
+        if ([int]$row.ProcessId -gt 0 -or [string]$row.StateCode -eq 'manual') {
             if ($entry) {
                 if ($entry.AwaitingUp) { $recovered += [pscustomobject]@{ Row = $row; DownSince = $entry.DownSince } }
                 $entry.DownSince = $null
@@ -146,7 +146,7 @@ function Set-SecretaryRevived([hashtable]$State, [string]$Dir, [datetime]$Now) {
 # секретарь: Claude и Codex и так спят, пока им не пишут.
 function Invoke-SecretaryReserve($Row, [string]$Name) {
     if (-not $Row -or $Row.Kind -ne 'secretary' -or -not $Row.Dir) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_secretary_only')) }
-    $alive = Test-RowAlive $Row
+    $alive = Test-RowOccupied $Row   # и лаунчер, который ещё поднимается или прибирает
     # Ждал подъёма после паузы: отметку поставила пауза, а не владелец, — его решение исполняется.
     $lifted = @(Stop-PauseResumeOf @($Row))
     if (-not $alive -and $lifted.Count -eq 0 -and (Test-SecretaryOperatorStop ([string]$Row.Dir))) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_already' @{ name = $Name })) }

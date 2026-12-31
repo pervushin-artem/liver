@@ -360,7 +360,12 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
 
             if (Test-ShouldWake $answer.Count $State.LastLaunchAt[$dir] $Now $Config.Cooldown) {
                 $State.LastLaunchAt[$dir] = $Now
-                & $Actions.StartAgent $row
+                $started = & $Actions.StartAgent $row
+                if ($started -is [bool] -and -not $started) {
+                    # Прежний лаунчер ещё убирает: сообщение ждёт в Telegram, следующая проба — новая попытка.
+                    $State.LastLaunchAt.Remove($dir)
+                    continue
+                }
                 $notice = Get-PanelText 'ps.notice.sleep.waking' @{ bot = $row.Бот }
             }
             continue

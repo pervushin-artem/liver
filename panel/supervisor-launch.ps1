@@ -278,7 +278,29 @@ function Start-AgentTabs([object[]]$Tabs) {
     foreach ($tab in $Tabs) { Start-AgentWindow $tab }
 }
 
-function Start-AgentFromRow($Row) {
+# Дождаться замка экземпляра: $true — свободен. Держит его лаунчер вышедшего агента, пока убирает
+# оставленные процессы, — не дольше предела уборки (Get-AgentLockWaitSeconds); столько и ждёт человек,
+# с пульсом. -Unattended — спросить один раз: автомат повторит сам и цикл супервизора не держит. Уборка
+# зависла — её лаунчер снимается.
+function Wait-AgentLockFree($Row, [switch]$Unattended) {
+    $dir = [string]$Row.Dir
+    if (-not $dir) { return $true }
+    $lock = Get-AgentLockState $dir
+    if ($lock.Held -and -not $lock.Stuck -and -not $lock.Manual -and -not $Unattended) {
+        $deadline = (Get-Date).AddSeconds((Get-AgentLockWaitSeconds))
+        while ((Test-AgentInstanceLockHeld $dir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200; Send-SupervisorPulse }
+        $script:processSnapshot = $null
+        $lock = Get-AgentLockState $dir
+    }
+    if (-not $lock.Stuck) { return (-not $lock.Held) }
+    foreach ($name in @('LockStuck', 'LockHeld')) { $Row | Add-Member -NotePropertyName $name -NotePropertyValue $true -Force }
+    $Row | Add-Member -NotePropertyName LockHolderId -NotePropertyValue $lock.HolderId -Force
+    $null = Stop-StuckLaunchers @($Row) { Send-SupervisorPulse }
+    return (-not (Test-AgentInstanceLockHeld $dir))
+}
+
+# -Unattended — запускает не человек, а сон, расписание, таймер, сторож или подъём после паузы.
+function Start-AgentFromRow($Row, [switch]$Unattended) {
     if ($Row.Problem) { throw ([string]$Row.Problem) }
     if ($Row.Disabled) { throw (Get-PanelText 'ps.start.disabled' @{ bot = $Row.Бот }) }
     # Лаунчер такого не поднимет (console-core\guard.mjs) — не открываем вкладку,
@@ -294,16 +316,8 @@ function Start-AgentFromRow($Row) {
     if ($script:pauseLateStops) { $script:pauseLateStops.Remove([string]$Row.Key) }
     # Замок держит лаунчер живого экземпляра — кто бы его ни поднял. Лаунчер и
     # сам откажется от второго, но вкладка-пустышка оператору ни к чему.
-    # При перезапуске прежний лаунчер доживает доли секунды — даём ему уйти.
-    if ($Row.Dir) {
-        $deadline = (Get-Date).AddSeconds(6)
-        while ((Test-AgentInstanceLockHeld ([string]$Row.Dir)) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-        if (Test-AgentInstanceLockHeld ([string]$Row.Dir)) {
-            # Вид отказа — в Data: подъём после паузы отличает «уже запускается» от «не запустился».
-            $failure = New-Object InvalidOperationException (Get-PanelText 'ps.start.locked' @{ bot = $Row.Бот })
-            $failure.Data['LiverAgentLocked'] = $true
-            throw $failure
-        }
+    if (-not (Wait-AgentLockFree $Row -Unattended:$Unattended)) {
+        throw (New-AgentLockedError (Get-PanelText 'ps.start.locked' @{ bot = $Row.Бот }))
     }
     $script:launchRequestedAt[[string]$Row.Dir] = Get-Date
     if ($Row.Kind -eq 'secretary') { Start-SecretaryHidden ([string]$Row.Dir); return }
@@ -348,7 +362,8 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
     # завершение node.exe посередине tool-call оставляет вызов без результата и
     # после resume даёт "Custom tool call output is missing". Просим мост
     # прервать активный turn, сохранить историю и закрыть вкладку штатно.
-    elseif ((Get-RowEngine $Row).harness -eq 'codex') {
+    # Моста нет, а снимается лаунчер — просить некого: просьба дождалась бы следующего моста.
+    elseif ($Row.ProcessId -and (Get-RowEngine $Row).harness -eq 'codex') {
         $stopRequest = Join-Path ([string]$Row.Dir) 'state\stop.request'
         if (-not $Kill) {
             # Атомарно (временный файл + переименование): мост читает режим по событию
@@ -382,9 +397,9 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
 
 function Restart-AgentFromRow($Row) {
     if (Test-RowAlive $Row) {
-        $oldPid = [int]$Row.ProcessId
+        $targets = @(Get-RowStopTargets $Row)
         Stop-AgentFromRow $Row
-        if (-not (Wait-AgentProcessExit $oldPid)) { throw (Get-PanelText 'ps.restart.timeout' @{ pid = $oldPid }) }
+        foreach ($target in $targets) { if (-not (Wait-AgentProcessExit $target.Root)) { throw (Get-PanelText 'ps.restart.timeout' @{ pid = $target.Root }) } }
     }
     $script:processSnapshot = $null
     $fresh = Find-RowByKey @(Get-AgentStatusRows) ([string]$Row.Key)

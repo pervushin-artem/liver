@@ -15,8 +15,9 @@
 #   2. одно общее ожидание агентов Codex, не больше GraceSeconds на всех; не вышедшие —
 #      тоже одним вызовом;
 #   3. проверка, что процессы каждого действительно завершились (VerifySeconds);
-#   4. замок экземпляра каждого свободен (LockSeconds): занятый — агент ещё работает или его
-#      лаунчер не вышел, и остановленным агент не считается.
+#   4. замок экземпляра каждого свободен (LockSeconds — предел уборки лаунчера с запасом): лаунчер,
+#      чья уборка зависла, снимается сам (Stop-StuckLaunchers); занятый и после этого — агент ещё
+#      работает, и остановленным не считается.
 # Итог — кто остановлен и кто нет с причиной: из него супервизор пишет ответ на команду.
 # OnProgress вызывается на каждом шаге и в ожидании (сделано, всего, кого ждём): по нему
 # супервизор пишет пульс, чтобы служба не выглядела зависшей.
@@ -116,17 +117,35 @@ function Get-AgentJobOwner([int]$ProcessId, $ById) {
 }
 
 # Группа агента для остановки (stopGroups в console-core\agent-reap.mjs): по заданию лаунчера, без
-# задания — дерево по снимку. Задания Windows недоступны — в журнал, один раз на вид сбоя.
+# задания — дерево по снимку. handle — открытое задание (закрывает Stop-AgentTrees): по нему участников
+# спрашивают снова, даже если лаунчер снят. Задания Windows недоступны — в журнал, один раз на вид сбоя.
 function New-AgentStopGroup([int]$RootProcessId, [string]$Marker, $ById) {
     try {
         Import-AgentJobTypes
         $owner = Get-AgentJobOwner $RootProcessId $ById
         $jobs = $(if ($owner) { [LiverAgentJob]::NestedJobs($owner.Members) } else { '' })
         Clear-SupervisorProblem 'agent-job'
-        if ($owner) { return [pscustomobject]@{ root = $RootProcessId; launcher = $owner.Launcher; members = @($owner.Members); jobs = $jobs; marker = $Marker } }
+        if ($owner) { return [pscustomobject]@{ root = $RootProcessId; launcher = $owner.Launcher; members = @($owner.Members); jobs = $jobs; marker = $Marker; handle = [LiverAgentJob]::Open($owner.Launcher) } }
     }
     catch { [void](Write-SupervisorProblem 'agent-job' 'ps.log.agent_job_unavailable' @{ error = $_.Exception.Message }) }
-    return [pscustomobject]@{ root = $RootProcessId; launcher = $RootProcessId; members = @(@($RootProcessId) + @(Get-ProcessTreeDescendants $ById $RootProcessId)); jobs = ''; marker = $Marker }
+    return [pscustomobject]@{ root = $RootProcessId; launcher = $RootProcessId; members = @(@($RootProcessId) + @(Get-ProcessTreeDescendants $ById $RootProcessId)); jobs = ''; marker = $Marker; handle = [IntPtr]::Zero }
+}
+
+# Кто вошёл в задание между снимком и снятием: участники, которых в снимке $ById не было, — новой группой
+# без корня (агент уже снят). $Fresh — новый снимок. Не они — помощник самого лаунчера: увидев выход агента,
+# тот запускает свою уборку (Invoke-AgentReapCli). Никого — $null. То же у службы Node — lateMembers в
+# console-core/platform/agent-stop.mjs.
+function Get-LateStopGroup($Group, $ById, $Fresh) {
+    $members = @([LiverAgentJob]::Members($Group.handle))
+    $helpers = @{}
+    if ([int]$Group.launcher -ne [int]$Group.root) {
+        foreach ($child in @($Fresh.Values | Where-Object { [int]$_.ParentProcessId -eq [int]$Group.launcher -and [int]$_.ProcessId -ne [int]$Group.root })) {
+            foreach ($id in @([int]$child.ProcessId) + @(Get-ProcessTreeDescendants $Fresh ([int]$child.ProcessId))) { $helpers[[int]$id] = $true }
+        }
+    }
+    $late = @($members | Where-Object { -not $ById[[int]$_] -and $Fresh[[int]$_] -and -not $helpers[[int]$_] })
+    if ($late.Count -eq 0) { return $null }
+    return [pscustomobject]@{ root = 0; launcher = $Group.launcher; members = $late; jobs = [LiverAgentJob]::NestedJobs($members); marker = $Group.marker; handle = $Group.handle }
 }
 
 # Остановка агентов всех разом. $Targets — {Root — процесс агента, Marker — его метка для записи
@@ -152,26 +171,86 @@ function Stop-AgentTrees([object[]]$Targets, [scriptblock]$OnWait = $null) {
         Stop-Process -Id $root -Force -ErrorAction SilentlyContinue
         $failures[$root] = New-AgentTreeUnconfirmedError $root $(if ($reason) { $reason } else { 'not in the process snapshot' })
     }
-    if ($groups.Count -eq 0) { return $failures }
-    if ($snapshot.Text) {
+    $handles = @($groups | ForEach-Object { $_.handle } | Where-Object { $_ -ne [IntPtr]::Zero })
+    try {
+        for ($round = 0; $groups.Count -gt 0 -and $round -lt $script:stopRounds; $round++) {
+            Stop-AgentGroups $groups $snapshot $OnWait
+            $groups = @($groups | Where-Object { $_.handle -ne [IntPtr]::Zero })
+            try {
+                # Снимок — только если спросить есть кого: в задании появился кто-то, кого прежний не знал.
+                if (@($groups | Where-Object { @([LiverAgentJob]::Members($_.handle) | Where-Object { -not $snapshot.ById[[int]$_] }).Count -gt 0 }).Count -eq 0) { break }
+                $fresh = Get-ProcessSnapshotWithoutWmi
+                $groups = @($groups | ForEach-Object { Get-LateStopGroup $_ $snapshot.ById $fresh.ById } | Where-Object { $_ })
+                $snapshot = $fresh
+            }
+            catch { [void](Write-SupervisorProblem 'agent-late' 'ps.log.agent_job_unavailable' @{ error = $_.Exception.Message }); break }   # известные сняты, поздних уберёт лаунчер при выходе
+        }
+    }
+    finally { foreach ($handle in $handles) { [LiverAgentJob]::Release($handle) } }
+    return $failures
+}
+
+# Сколько раз спросить участников задания: снимаемый мог успеть запустить ещё.
+$script:stopRounds = 3
+
+# Один круг остановки: node, а не вышло — здесь же, по тому же снимку.
+function Stop-AgentGroups([object[]]$Groups, $Snapshot, [scriptblock]$OnWait) {
+    if ($Snapshot.Text) {
         try {
-            $null = Invoke-AgentReapCli 'groups' ([ordered]@{ keep = @($PID); groups = @($groups); snapshot = $snapshot.Text }) $OnWait
+            $request = @($Groups | Select-Object root, launcher, members, jobs, marker)
+            $null = Invoke-AgentReapCli 'groups' ([ordered]@{ keep = @($PID); groups = $request; snapshot = $Snapshot.Text }) $OnWait
             Clear-SupervisorProblem 'agent-reap'
-            return $failures
+            return
         }
         catch { [void](Write-SupervisorProblem 'agent-reap' 'ps.log.agent_reap_failed' @{ error = $_.Exception.Message }) }
     }
-    Stop-AgentGroupsHere $groups $snapshot.ById $OnWait
-    return $failures
+    Stop-AgentGroupsHere $Groups $Snapshot.ById $OnWait
+}
+
+# Лаунчеры панели, чья уборка зависла (LockStuck строки, Get-AgentLockState): агент вышел, а замок не
+# отпущен. Снимаются со всем, что под ними, после чего агента поднимают как обычно — «Запустить», сон,
+# таймеры, расписание. Держатель узнаётся заново: строка могла устареть. Возвращает число снятых; не вышло —
+# в журнал, следующая попытка — через тот же срок.
+function Stop-StuckLaunchers([object[]]$Rows, [scriptblock]$OnWait = $null) {
+    $stuck = @($Rows | Where-Object { $_.LockStuck })
+    if ($stuck.Count -eq 0) { return 0 }
+    $script:processSnapshot = $null
+    $targets = @(foreach ($row in $stuck) {
+        $lock = Get-AgentLockState ([string]$row.Dir)
+        if ($lock.Stuck) { [pscustomobject]@{ Root = $lock.HolderId; Marker = (Get-RowMarker $row); Row = $row } }
+    })
+    if ($targets.Count -eq 0) { return 0 }
+    $failures = Stop-AgentTrees $targets $OnWait
+    $held = { param($target) Test-AgentInstanceLockHeld ([string]$target.Row.Dir) }
+    $deadline = (Get-Date).AddSeconds(5)
+    while (@($targets | Where-Object { & $held $_ }).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    $freed = 0
+    foreach ($target in $targets) {
+        $dir = [string]$target.Row.Dir
+        if (& $held $target) {
+            $script:lockHeldSince[$dir] = Get-Date
+            $reason = $(if ($failures[$target.Root]) { $failures[$target.Root].Message } else { Get-PanelText 'ps.quit.lock_held' @{ pid = $target.Root } -Lang 'ru' })
+            Write-SupervisorLog (Get-PanelText 'ps.log.launcher_stuck_failed' @{ bot = $target.Row.Бот; pid = $target.Root; error = $reason } -Lang 'ru')
+            continue
+        }
+        $freed++
+        $script:lockHeldSince.Remove($dir)
+        $target.Row.LockStuck = $false; $target.Row.LockHeld = $false; $target.Row.LockHolderId = 0
+        Write-SupervisorLog (Get-PanelText 'ps.log.launcher_stuck' @{ bot = $target.Row.Бот; pid = $target.Root } -Lang 'ru')
+    }
+    $script:processSnapshot = $null
+    return $freed
 }
 
 # Служба панели, лаунчер агента или окно Windows Terminal — по спискам console-core\agent-owner.json, как
 # isPanelProcess и isAgentLauncher в console-core/reap-targets.mjs.
-function Get-AgentOwnerTable {
-    if (-not $script:agentOwnerTable) { $script:agentOwnerTable = [IO.File]::ReadAllText((Join-Path $script:agentJobRepo 'console-core\agent-owner.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json }
-    return $script:agentOwnerTable
-}
 function Test-PanelOwnProcess($Process) {
+    $table = Get-AgentOwnerTable
+    return (Test-ProcessSample $Process (@($table.panelProcesses) + @($table.agentLaunchers)))
+}
+# Процесс — лаунчер агента, запущенный панелью (-File лаунчер): по agentLaunchers того же файла.
+function Test-AgentLauncherProcess($Process) { return (Test-ProcessSample $Process @((Get-AgentOwnerTable).agentLaunchers)) }
+function Test-ProcessSample($Process, [object[]]$Samples) {
     $command = [string]$Process.CommandLine
     if (-not $command) { return $false }
     $kind = $(if ($Process.Name -match '^(?:powershell|pwsh)\.exe$') { 'powershell' } elseif ($Process.Name -match '^(?:node|electron|liver)\b') { 'node' } else { '' })
@@ -181,8 +260,7 @@ function Test-PanelOwnProcess($Process) {
         script  = $(if ($launch) { $launch.Script } else { '' })
         first   = $(if ($launch -and $launch.Rest -match '^\s+("[^"]*"|[^\s"]+)') { $Matches[1].Trim('"') } else { '' })
     }
-    $table = Get-AgentOwnerTable
-    foreach ($sample in @($table.panelProcesses) + @($table.agentLaunchers)) {
+    foreach ($sample in $Samples) {
         $other = @($sample.PSObject.Properties | Where-Object { $parts[$_.Name].Replace('\', '/') -notmatch ('(?:^|/)(?:{0})$' -f $_.Value) })
         if ($other.Count -eq 0) { return $true }
     }
@@ -208,7 +286,7 @@ function Stop-AgentGroupsHere([object[]]$Groups, $ById, [scriptblock]$OnWait = $
         }
         $tree = @{}
         foreach ($id in @(Get-ProcessTreeDescendants $ById ([int]$group.root))) { $tree[[int]$id] = $true }
-        if ([int]$group.root -ne $PID) { $now = @([int]$group.root) + $now }   # корни — первыми: живой агент поднял бы снятое заново
+        if ([int]$group.root -gt 0 -and [int]$group.root -ne $PID) { $now = @([int]$group.root) + $now }   # корни — первыми: живой агент поднял бы снятое заново
         foreach ($id in @($group.members)) {
             $id = [int]$id
             if ($spared[$id] -or $id -eq [int]$group.root) { continue }
@@ -283,7 +361,7 @@ function Get-RowStopTargets($Row) {
     return @($ids | ForEach-Object { [pscustomobject]@{ Root = [int]$_; Marker = $marker } })
 }
 
-function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [int]$LockSeconds = 15, [scriptblock]$OnProgress = $null) {
+function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [int]$LockSeconds = (Get-AgentLockWaitSeconds), [scriptblock]$OnProgress = $null) {
     $entries = @()
     $report = {
         if (-not $OnProgress) { return }
@@ -347,10 +425,15 @@ function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$V
         $sure = @($entries | Where-Object { -not $_.Unconfirmed })
         foreach ($entry in @($entries | Where-Object { $_.Unconfirmed })) { $entry.Gone = $false }
         & $waitFor $sure $VerifySeconds $updateGone
-        # Замок отпускает лаунчер, увидев выход агента; занятый — агент (или кто-то на его месте) ещё работает.
+        # Замок отпускает лаунчер, увидев выход агента и убрав за ним. Занят дольше предела — его уборка
+        # зависла (снять) или на месте агента работает кто-то ещё.
         $locked = { param($entry) [bool]($entry.Row.Dir -and (Test-AgentInstanceLockHeld ([string]$entry.Row.Dir))) }
         $closing = @($sure | Where-Object { $_.Gone -and $_.Row.Dir })
+        foreach ($entry in @($closing | Where-Object { & $locked $_ })) { if (-not $script:lockHeldSince[[string]$entry.Row.Dir]) { $script:lockHeldSince[[string]$entry.Row.Dir] = Get-Date } }
         & $waitFor $closing $LockSeconds { param($entry) -not (& $locked $entry) }
+        $stuck = @($closing | Where-Object { & $locked $_ } | ForEach-Object { $_.Row })
+        foreach ($row in $stuck) { $row | Add-Member -NotePropertyName LockStuck -NotePropertyValue $true -Force }
+        $null = Stop-StuckLaunchers $stuck $report
         foreach ($entry in @($closing | Where-Object { & $locked $_ })) {
             $holder = Read-AgentInstanceHolder ([string]$entry.Row.Dir)
             $entry.Gone = $false

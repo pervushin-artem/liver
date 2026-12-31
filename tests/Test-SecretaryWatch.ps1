@@ -199,6 +199,8 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
 function Test-AgentProcessGone($Handle) { return $true }
 function Get-SecretaryProcess([string]$AgentDir) { if ($script:liveCopy) { return [pscustomobject]@{ ProcessId = 999 } } }
 function Test-AgentInstanceLockHeld([string]$StateDir) { return $script:lockHeld }
+$script:lockStuck = $false
+function Get-AgentLockState([string]$Dir) { return [pscustomobject]@{ Held = $script:lockHeld; Manual = $false; Stuck = $script:lockStuck; HolderId = 0 } }
 $script:panelActions = [pscustomobject]@{ Actions = @(
     [pscustomobject]@{ id = 'start'; scope = 'agent' }, [pscustomobject]@{ id = 'stop'; scope = 'agent' }, [pscustomobject]@{ id = 'reserve'; scope = 'agent' },
     [pscustomobject]@{ id = 'stop-all'; scope = 'fleet' }) }
@@ -241,7 +243,16 @@ try {
     Invoke-WatchAt (New-PanelRow) 14 | Out-Null
     Assert-True 'при живой копии или замке не поднимает' ($script:started.Count -eq 0)
     Assert-True 'и попытки на это не тратит' (@($script:secretaryWatch[$secDir].Restarts).Count -eq 0)
-    $script:lockHeld = $false
+    $script:lockStuck = $true
+    Invoke-WatchAt (New-PanelRow) 14 | Out-Null
+    Assert-True 'уборка прежнего лаунчера зависла — поднимает: снимет её сам запуск' ($script:started.Count -eq 1)
+    $script:lockHeld = $false; $script:lockStuck = $false; $script:secretaryWatch = @{}
+    Invoke-WatchAt (New-PanelRow) 14 | Out-Null
+    $manual = New-PanelRow 0 'manual'
+    Invoke-WatchAt $manual 40 | Out-Null
+    Assert-True 'запущенный вручную — жив: сторож его не считает упавшим' ($script:started.Count -eq 1 -and -not $script:secretaryWatch[$secDir].DownSince)
+    $script:secretaryWatch = @{}
+    Invoke-WatchAt (New-PanelRow) 14 | Out-Null
 
     # Отказ запуска — попытка засчитана, отказ назван.
     $script:startFails = $true

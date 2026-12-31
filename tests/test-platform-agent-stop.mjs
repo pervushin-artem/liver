@@ -62,9 +62,19 @@ test("Windows: агент и его дерево — сразу, сирота з
   try {
     const env = { AGENT_CONSOLE_HOME: home };
     const seen = await stopWith({ answers: [ok(membersText([10, 11, 12, 13, 14, 15]))], target: { ...TARGET, marker: "a" }, env });
-    assert.deepEqual(seen, { asked: ["members 10"], did: ["kill 11", "kill 12", "ask 13", "kill 13"], said: [], snapshots: 0 });
+    assert.deepEqual(seen, { asked: ["members 10", "members 10"], did: ["kill 11", "kill 12", "ask 13", "kill 13"], said: [], snapshots: 0 });
     assert.deepEqual(readReaped("a", env).killed.map((k) => k.command), ["node orphan.mjs"], "оборванное — в записи для сообщения после паузы");
   } finally { removeTestDir(home); }
+});
+
+test("Windows: процесс, рождённый между снимком и снятием, снимается вторым кругом; помощник лаунчера и пощажённые живут", async () => {
+  // 17 — сирота 12, 18 — уборка, которую запустил сам лаунчер, 19 под ней.
+  const after = [ROWS[1], ROWS[5], ROWS[6], [17, 12, 40, "node late.mjs"], [18, 10, 41, "node agent-reap.mjs job"], [19, 18, 42, "liver-job.exe snapshot"]];
+  const seen = await stopWith({ answers: [ok(membersText([10, 11, 12, 14, 15])), ok(membersText([10, 14, 15, 17, 18, 19], after)), ok(membersText([10, 14, 15, 18, 19], after))] });
+  assert.deepEqual(seen, { asked: ["members 10", "members 10", "members 10"], did: ["kill 11", "kill 12", "ask 17", "kill 17"], said: [], snapshots: 0 });
+  const silent = await stopWith({ answers: [ok(membersText([10, 11, 12])), { status: null, error: new Error("срок") }] });
+  assert.deepEqual(silent.did, ["kill 11", "kill 12"], "второй вопрос без ответа — агент всё равно снят");
+  assert.equal(silent.said.length, 1);
 });
 
 test("Windows: задания нет, оно чужое или обёртка подвела — дерево по снимку: без служб панели и сирот с чужим родителем", async () => {

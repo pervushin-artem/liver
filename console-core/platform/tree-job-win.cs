@@ -13,6 +13,7 @@
 //   members <номер обёртки>         «JOB <номера>», задания внутри него (LiverAgentJob.NestedJobs) и
 //                                   снимок процессов (LiverProcessSnapshot);
 //                                   задания нет — «NONE».
+//   snapshot                        только снимок процессов.
 //   kill <номер обёртки> all        снять всё задание разом (TerminateJobObject);
 //   kill <номер обёртки> <номера…>  снять этих участников; не участник — цел. Ответ — «DONE» или «NONE».
 //
@@ -61,6 +62,7 @@ public static class LiverTreeJob {
       if (args.Length >= 2 && args[0] == "run") return Run(false);
       if (args.Length >= 2 && args[0] == "bound") return Run(true);
       if (args.Length == 2 && args[0] == "members") { Print(MembersText(int.Parse(args[1]))); return 0; }
+      if (args.Length == 1 && args[0] == "snapshot") { Print(LiverProcessSnapshot.Take()); return 0; }
       if (args.Length >= 3 && args[0] == "kill") { Print(Kill(int.Parse(args[1]), args)); return 0; }
     } catch (Exception e) {
       Console.Error.WriteLine("liver process job: " + e.Message);

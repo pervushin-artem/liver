@@ -53,7 +53,8 @@ function Send-ChatControl($Row, [string]$ChatKey, [string]$Action, [string]$What
     return (New-PanelActionResult $true ((Get-PanelText 'ps.chat.done' @{ bot = $Row.Бот; chat = $ChatKey; what = $What }) + $tail) 1500)
 }
 
-function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Rows) {
+# -Unattended — действие не человека, а таймера: занятый замок не ждут (Start-AgentFromRow).
+function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Rows, [switch]$Unattended) {
     $needsRow = @($script:panelActions.Actions | Where-Object { $_.id -eq $Action -and $_.scope -in @('agent', 'chat') }).Count -gt 0
     if ($needsRow -and -not $Row) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.no_agent')) }
     # Агент без каталога (негодный проект в реестре): действие с ним — отказ с причиной. Действия
@@ -64,7 +65,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
         'start' {
             if (Test-RowAlive $Row) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.already_running' @{ name = $name })) }
             if ($Row.StateCode -eq 'need-token') { return (New-PanelActionResult $false (Get-PanelText 'ps.action.no_token' @{ name = $name })) }
-            Start-AgentFromRow $Row
+            Start-AgentFromRow $Row -Unattended:$Unattended
             Set-SecretaryOperatorIntent $Row $false
             # Агент на модели этой машины или DeepSeek, чья модель не включена в веб-панели,
             # поднимется и будет отвечать «работать не могу» — сказать об этом сразу.
@@ -93,6 +94,8 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
         'wake' {
             if (-not (Get-RowEngine $Row).wake) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.wake_claude_only')) }
             if (-not (Test-RowAlive $Row)) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.wake_no_window' @{ name = $name })) }
+            # Процесса агента не видно, известен только лаунчер: его консоль может быть окном человека.
+            if ($Row.StateCode -eq 'manual') { return (New-PanelActionResult $false (Get-PanelText 'ps.action.wake_manual' @{ name = $name })) }
             Send-AgentWake $Row
             # Ручная побудка не тратит автоматические попытки, но сбрасывает паузу —
             # иначе авто сработает сразу следом.
@@ -231,11 +234,15 @@ function Send-PanelCommandResult([string]$Id, [bool]$Ok, [string]$Message) {
     catch { [void](Write-SupervisorProblem 'command-result' 'ps.log.command_result_failed' @{ path = $script:resultsDir; error = $_.Exception.Message }) }
 }
 
-function Invoke-PanelActionSafely([string]$Action, $Row, [string]$Value, [object[]]$Rows) {
+# Locked ответа — агента не запустили, потому что занят замок: автомат повторит попытку.
+function Invoke-PanelActionSafely([string]$Action, $Row, [string]$Value, [object[]]$Rows, [switch]$Unattended) {
     try {
-        $result = Invoke-PanelAction $Action $Row $Value $Rows
+        $result = Invoke-PanelAction $Action $Row $Value $Rows -Unattended:$Unattended
         if (-not $result.Ok -and -not (Test-PanelErrorText $result.Message)) { $result.Message = Format-PanelError $result.Message }
         return $result
     }
-    catch { return (New-PanelActionResult $false (Format-PanelError $_.Exception.Message)) }
+    catch {
+        $locked = Test-AgentLockedError $_
+        return (New-PanelActionResult $false (Format-PanelError $_.Exception.Message) | Add-Member -NotePropertyName Locked -NotePropertyValue $locked -PassThru)
+    }
 }

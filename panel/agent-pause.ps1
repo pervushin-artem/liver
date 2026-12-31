@@ -72,7 +72,7 @@ function Stop-PauseResumeOf([object[]]$Rows) {
         if (@($answer.dismissed) -notcontains [string]$row.Key) { continue }
         $names += [string]$row.Бот
         Set-SecretaryOperatorIntent $row $true   # порция отметку сняла: без неё его поднял бы сторож
-        if ($starting -contains [string]$row.Key -and -not (Test-RowAlive $row)) { $script:pauseLateStops[[string]$row.Key] = (Get-Date).AddMinutes(2) }
+        if ($starting -contains [string]$row.Key -and -not ((Test-RowOccupied $row) -and @(Get-RowStopTargets $row).Count -gt 0)) { $script:pauseLateStops[[string]$row.Key] = (Get-Date).AddMinutes(2) }
     }
     if ($names.Count -gt 0) { Write-SupervisorLog ('пауза агентов: подъём отменён владельцем: {0}' -f ($names -join ', ')) }
     return $names
@@ -85,9 +85,10 @@ function Stop-PauseLateStarts {
     $fresh = @(Get-AgentStatusRows)
     foreach ($key in @($script:pauseLateStops.Keys)) {
         $row = Find-RowByKey $fresh $key
-        if ($row -and (Test-RowAlive $row)) {
+        if ($row -and (Test-RowOccupied $row)) {
             Write-SupervisorLog ('пауза агентов: {0} встал после остановки, останавливаю' -f $row.Бот)
-            $null = Stop-AgentRowsBounded @($row)
+            $result = Stop-AgentRowsBounded @($row)
+            if (@($result.Failed).Count -gt 0 -and (Get-Date) -lt $script:pauseLateStops[$key]) { continue }
         }
         elseif ((Get-Date) -lt $script:pauseLateStops[$key]) { continue }
         $script:pauseLateStops.Remove($key)
@@ -236,7 +237,7 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
             $listed = @($pause.agents | ForEach-Object { [string]$_.key })
             $script:processSnapshot = $null
             $Rows = @(Get-AgentStatusRows)
-            $late = @($Rows | Where-Object { -not $_.Problem -and (Test-RowAlive $_) -and ($early -or $listed -contains [string]$_.Key) })
+            $late = @($Rows | Where-Object { -not $_.Problem -and (Test-RowOccupied $_) -and ($early -or $listed -contains [string]$_.Key) })
             if ($late.Count -gt 0) {
                 Write-SupervisorLog ('пауза агентов: поднялись во время остановки, останавливаю: {0}' -f (@($late | ForEach-Object { $_.Бот }) -join ', '))
                 $null = Stop-AgentRowsBounded $late
@@ -274,14 +275,14 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
         if (-not $row) { $null = Invoke-PauseCli 'failed' @{ key = [string]$item.key }; continue }
         try {
             Set-SecretaryOperatorIntent $row $false
-            if (-not (Test-RowAlive $row)) { Start-AgentFromRow $row }
+            if (-not (Test-RowAlive $row)) { Start-AgentFromRow $row -Unattended }
             $started += [string]$row.Бот
         }
         catch {
             # Замок держит лаунчер: агента уже поднял кто-то другой. Это удача, а не «не поднялся»;
             # уйдёт этот лаунчер, не поднявшись, — агента через две минуты поднимет сам подъём.
             # Решает вид отказа, а не новый взгляд на замок: лаунчер мог уйти сразу после отказа.
-            if ($_.Exception.Data['LiverAgentLocked']) { $started += [string]$row.Бот; continue }
+            if (Test-AgentLockedError $_) { $started += [string]$row.Бот; continue }
             Write-SupervisorLog ('пауза агентов: {0} не поднят: {1}' -f $row.Бот, $_.Exception.Message)
             $null = Invoke-PauseCli 'failed' @{ key = [string]$item.key }
         }

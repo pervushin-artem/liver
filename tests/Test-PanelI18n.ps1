@@ -161,7 +161,7 @@ try {
     New-Item -ItemType Directory -Force -Path $secDir | Out-Null
     function Start-AgentFromRow($Row) { }
     function Get-SecretaryProcess([string]$AgentDir) { return $null }
-    function Test-AgentInstanceLockHeld([string]$StateDir) { return $false }
+    function Get-AgentLockState([string]$Dir) { return [pscustomobject]@{ Held = $false; Stuck = $false } }
     $script:secretaryWatch = @{}
     $secretaryReviveMax = 3
     $script:statusPath = Join-Path $runtime 'status.json'

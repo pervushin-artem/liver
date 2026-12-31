@@ -47,7 +47,6 @@ $codexLegacyLauncher = Join-Path $repoRoot 'agents\codex\launch-telegram-agent.p
 $secretaryLauncher = Join-Path $repoRoot 'agents\secretary\launch.ps1'
 $consoleHostStart = Join-Path $repoRoot 'console-host\start.mjs'
 $launchGraceSeconds = 120
-$script:lockConfirmSeconds = 30
 $wakeMaxAttempts = 3
 $Once = $false
 $script:codeChangedAt = $null
@@ -128,6 +127,7 @@ foreach ($case in $cases) {
         if ($spec.agents) { foreach ($prop in @($spec.agents.PSObject.Properties)) { $facts[$prop.Name] = $prop.Value } }
         $script:lockedDirs = @{}
         $script:lockHeldSince = @{}
+        $script:agentSeenAt = @{}
         foreach ($key in @($facts.Keys | Where-Object { $facts[$_].locked -eq $true })) {
             $kind, $name = $key -split ':', 2
             $lockedDir = $(if ($kind -eq 'codex') { Get-CodexAgentStateDir $name } else { Get-ClaudeAgentStateDir $name })

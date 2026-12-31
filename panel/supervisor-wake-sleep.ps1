@@ -29,7 +29,7 @@ function Send-AgentWake($Row) {
 function Invoke-AgentAutoWake([object[]]$Rows) {
     $messages = @()
     $now = Get-Date
-    $candidates = @($Rows | Where-Object { (Get-RowEngine $_).wake -and ((-not $_.ApiStall) -or (Test-RowAlive $_)) })
+    $candidates = @($Rows | Where-Object { (Get-RowEngine $_).wake -and $_.StateCode -ne 'manual' -and ((-not $_.ApiStall) -or (Test-RowAlive $_)) })
     $plan = Resolve-AgentWakePlan -Rows $candidates -State $script:wakeState -Now $now `
         -MaxAttempts $wakeMaxAttempts -CooldownSeconds $wakeCooldownSeconds -LoginAt (Get-ClaudeLoginAt)
 
@@ -87,12 +87,15 @@ function Invoke-SecretaryWatch([object[]]$Rows) {
         $events += @{ Key = 'ps.notice.secretary.gave_up'; Params = @{ bot = $row.Бот; count = $secretaryReviveMax } }
     }
     foreach ($row in $plan.Revive) {
-        # Строка могла устареть: живая копия или держатель замка — не поднимать второй.
+        # Строка могла устареть: живая копия или держатель замка — не поднимать второй. Зависшую уборку
+        # снимет сам запуск.
         $script:processSnapshot = $null
-        if ((Get-SecretaryProcess ([string]$row.Dir)) -or (Test-AgentInstanceLockHeld ([string]$row.Dir))) { continue }
+        if (Get-SecretaryProcess ([string]$row.Dir)) { continue }
+        $lock = Get-AgentLockState ([string]$row.Dir)
+        if ($lock.Held -and -not $lock.Stuck) { continue }
         $attempt = Set-SecretaryRevived -State $script:secretaryWatch -Dir ([string]$row.Dir) -Now $now
         try {
-            Start-AgentFromRow $row
+            Start-AgentFromRow $row -Unattended
             $events += @{ Key = 'ps.notice.secretary.reviving'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $secretaryReviveMax } }
         }
         catch { $events += @{ Key = 'ps.notice.secretary.revive_failed'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $secretaryReviveMax; error = $_.Exception.Message } } }
@@ -226,7 +229,12 @@ function New-SupervisorSleepActions {
         IsAlive   = { param($row) Test-RowAlive $row }
         GetToken  = { param($dir) Get-AgentToken $dir }
         StopAgent = { param($row) Stop-AgentFromRow $row -Drain }
-        StartAgent = { param($row) Start-AgentFromRow $row }
+        # $false — замок занят: лаунчер ещё поднимается или убирает, попытку повторит следующая проба.
+        StartAgent = {
+            param($row)
+            try { $null = Start-AgentFromRow $row -Unattended } catch { if (Test-AgentLockedError $_) { return $false }; throw }
+            return $true
+        }
         HasBackgroundWork = {
             param($row)
             $pidValue = [int]$row.ProcessId

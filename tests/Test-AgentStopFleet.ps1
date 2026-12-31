@@ -2,7 +2,11 @@
 # запущенный мимо панели, — на настоящих процессах, которые тест запустил сам:
 #   - настоящий agents\claude\launch.ps1 с замком и заданием, поданный через -Command, и сирота, которая
 #     держит его stderr: агент виден, остановлен, лаунчер вышел, замок свободен, убранное записано;
-#   - замок занят, а процесса агента нет — «запущен вручную»; «остановить всех» его не пропускает;
+#   - замок занят, а процесса агента нет — «запущен вручную»: «остановить всех» его не пропускает, в его
+#     консоль не печатают;
+#   - лаунчер самой панели завис на уборке (сирота на просьбу не отвечает): не «вручную»; «перезапустить»,
+#     сообщение и таймер поднимают агента, прежний лаунчер снят;
+#   - процесс, рождённый между снимком и снятием, снят тоже — и через node, и без него;
 #   - программа с окном, чья запускалка вышла, получает просьбу закрыться и закрывается сама;
 #   - node завис или его нет, задания недоступны: пульс идёт, снимает запасной путь, причина — в журнале
 #     один раз; службы панели и сам вызывающий живы;
@@ -36,8 +40,10 @@ $consoleHostStart = Join-Path $repoRoot 'console-host\start.mjs'
 $claudeProjectsRoot = Join-Path $env:USERPROFILE '.claude\projects'
 $wakeMaxAttempts = 3
 $launchGraceSeconds = 120
+$codexLauncher = Join-Path $repoRoot 'agents\codex\launch.ps1'
+$codexLegacyLauncher = Join-Path $repoRoot 'agents\codex\launch-telegram-agent.ps1'
 $script:lockHeldSince = @{}
-$script:lockConfirmSeconds = 30
+$script:agentSeenAt = @{}
 $Once = $true
 foreach ($name in @('launchRequestedAt', 'channelLostAt', 'transcriptCache', 'activityCache', 'wakeState', 'accessBlocked', 'probeFailed', 'agentTokens', 'agentTokenMissAt', 'trustProbe', 'supervisorProblems')) { Set-Variable -Scope Script -Name $name -Value @{} }
 $script:processSnapshotHoldUntil = [DateTime]::MinValue
@@ -57,6 +63,7 @@ $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
 $env:AGENT_CONSOLE_CLAUDE_CHANNELS = Join-Path $root 'channels'
 $env:AGENT_CONSOLE_CODEX_CHANNELS = Join-Path $root 'codex'
 $env:AGENT_CONSOLE_SECRETARY_HOME = Join-Path $root 'secretary'
+$codexRoot = $env:AGENT_CONSOLE_CODEX_CHANNELS
 $env:AGENT_CONSOLE_INSTANCE_WAIT_SECONDS = '1'
 $env:AGENT_CONSOLE_TELEGRAM_API = 'http://127.0.0.1:9'   # сообщения владельцу из теста никуда не уходят
 $env:AGENT_CONSOLE_PLUGIN_HOME = Join-Path $root 'plugin-home'
@@ -97,6 +104,10 @@ public static class Stub {
     // Сирота: cmd выходит, ping остаётся и держит унаследованный stderr лаунчера.
     if (name == "claude") Run("cmd.exe", "/c start /b ping.exe -n 299 127.0.0.1");
     if (args.Length > 1 && args[0] == "window") Run("cmd.exe", "/c start \"\" \"" + Dir + "window.exe\" \"" + args[1] + "\"");
+    if (args.Length > 1 && args[0] == "late") {
+      while (!System.IO.File.Exists(args[1])) System.Threading.Thread.Sleep(20);
+      System.IO.File.WriteAllText(args[1] + ".pid", Run("ping.exe", "-n 298 127.0.0.1").Id.ToString());
+    }
     if (args.Length > 1 && args[0] == "service") Run("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + args[1] + "\"");
     System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
   }
@@ -198,11 +209,17 @@ public static class Stub {
     Assert-True 'только что: ещё не «вручную», но уже не остановлен' ($row.StateCode -ne 'manual' -and $row.LockHeld -and (Test-RowOccupied $row)) $row.StateCode
     $script:lockHeldSince[$stateDir] = (Get-Date).AddMinutes(-1)
     $row = Get-BotRow
-    Assert-True 'держат давно — «запущен вручную», процесс — лаунчер' ($row.StateCode -eq 'manual' -and $row.ProcessId -eq $holder.Id -and (Test-RowAlive $row)) ("{0} {1}" -f $row.StateCode, $row.ProcessId)
+    Assert-True 'держат давно, и держит не панель — «запущен вручную»; лаунчер — не процесс агента' ($row.StateCode -eq 'manual' -and $row.ProcessId -eq 0 -and $row.LockHolderId -eq $holder.Id -and -not $row.LockStuck -and (Test-RowAlive $row)) ("{0} {1} {2}" -f $row.StateCode, $row.ProcessId, $row.LockHolderId)
     Assert-True 'подпись — из каталога, действие — «Остановить»' ($row.Статус -eq (Get-AgentStateLabel 'manual') -and $row.Действие -eq (Get-RowActionText $true $true)) ("{0} {1}" -f $row.Статус, $row.Действие)
     function Stop-PauseResumeOf([object[]]$Rows) { return @() }   # подъёма после паузы здесь нет
     $answer = Invoke-PanelActionSafely 'start' $row '' @($row)
     Assert-True 'второй не поднимается' (-not $answer.Ok) $answer.Message
+    $script:typed = 0
+    $realWake = ${function:Start-WakeProcess}
+    function Start-WakeProcess { $script:typed++ }
+    $answer = Invoke-PanelActionSafely 'wake' $row '' @($row)
+    Set-Item Function:\Start-WakeProcess $realWake
+    Assert-True '«разбудить» — отказ с причиной, в консоль лаунчера ничего не напечатано' (-not $answer.Ok -and $script:typed -eq 0 -and $answer.Message.Contains('вручную')) $answer.Message
     $answer = Invoke-PanelActionSafely 'stop-all' $null '' @($row)
     Assert-True '«остановить всех» снимает и его: лаунчер вышел, замок свободен' ($answer.Ok -and $holder.WaitForExit(5000) -and -not (Test-AgentInstanceLockHeld $stateDir)) $answer.Message
     $row = Get-BotRow
@@ -218,6 +235,138 @@ public static class Stub {
     $answer = Invoke-PanelActionSafely 'stop' $row '' @($row)
     Assert-True '«остановить» — отказ с причиной' (-not $answer.Ok -and $answer.Message.Contains((Get-PanelText 'ps.quit.locked'))) $answer.Message
     Stop-Process -Id $holder.Id -Force; $holder.WaitForExit()
+
+    # --- зависшая уборка лаунчера панели -----------------------------------------------------------
+    # Лаунчер, запущенный как это делает панель (-File …\agents\<вид>\launch.ps1): агент вышел, а сирота в его
+    # задании не даёт лаунчеру дойти до выхода.
+    $owner = Get-AgentOwnerTable
+    $savedOwner = @($owner.cleanupLimitMs, $owner.cleanupMarginMs)
+    $owner.cleanupLimitMs = 2000; $owner.cleanupMarginMs = 1000   # ждать настоящие 25 с тесту незачем
+    foreach ($kind in @('claude', 'codex')) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $root "agents\$kind") | Out-Null
+        $state = $(if ($kind -eq 'codex') { $env:AGENT_CONSOLE_CODEX_CHANNELS } else { $env:AGENT_CONSOLE_CLAUDE_CHANNELS })
+        [IO.File]::WriteAllText((Join-Path $root "agents\$kind\launch.ps1"), (@"
+param([string]`$AgentId, [string]`$Ready)
+. '$(Join-Path $repoRoot 'panel\agent-instance.ps1')'
+`$lock = Enter-AgentInstanceLock (Join-Path '$state' `$AgentId) '' 1
+Join-AgentJob `$lock `$AgentId
+if (`$lock.Acquired) { cmd.exe /c 'start /b ping.exe -n 297 127.0.0.1 >nul' }
+[IO.File]::WriteAllText(`$Ready, [string]`$lock.Acquired)
+Start-Sleep -Seconds 300
+"@), (New-Object Text.UTF8Encoding $true))
+    }
+    function Start-PanelLauncher([string]$Kind, [string]$Id) {
+        $ready = Join-Path $root ('ready-' + [guid]::NewGuid().ToString('N'))
+        $process = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f (Join-Path $root "agents\$Kind\launch.ps1")), '-AgentId', $Id, '-Ready', ('"{0}"' -f $ready)) -WindowStyle Hidden -PassThru
+        $mine.Add($process.Id)
+        if (-not (Wait-Until { (Test-Path -LiteralPath $ready) -and [IO.File]::ReadAllText($ready) } 30)) { throw 'лаунчер не поднялся' }
+        $byId = (Get-ProcessSnapshotWithoutWmi).ById
+        $orphan = [int]@(Get-JobMembers $process.Id | Where-Object { $byId[$_] -and $byId[$_].Name -eq 'PING.EXE' })[0]
+        if ($orphan) { $mine.Add($orphan) }
+        return [pscustomobject]@{ Process = $process; Orphan = $orphan; Acquired = ([IO.File]::ReadAllText($ready) -eq 'True') }
+    }
+    # Вкладку вместо Terminal «открывает» тот же лаунчер: поднялся — значит, получил замок.
+    $script:opened = $null
+    function Start-AgentTabs([object[]]$Tabs) { $script:opened = Start-PanelLauncher $script:tabKind ([string]$Tabs[0].LauncherArguments[1]) }
+    function Test-Replaced($Old) { return ($script:opened -and $script:opened.Acquired -and $Old.Orphan -and -not (Test-Alive $Old.Process.Id) -and -not (Test-Alive $Old.Orphan)) }
+    function Remove-Opened { foreach ($id in @($script:opened.Process.Id, $script:opened.Orphan)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }; $script:opened.Process.WaitForExit(); $script:opened = $null }
+
+    Write-Host 'Codex: мост вышел, сирота не отвечает, лаунчер завис:' -ForegroundColor Cyan
+    $registry.agents += [ordered]@{ id = 'cx'; engine = 'codex'; project = 'p'; purpose = 'Кодекс' }
+    Write-Utf8NoBomAtomic (Get-AgentConsoleConfigPath) (ConvertTo-Json -InputObject $registry -Depth 6)
+    $cxDir = Join-Path $env:AGENT_CONSOLE_CODEX_CHANNELS 'cx'
+    New-Item -ItemType Directory -Force -Path $cxDir, (Join-Path $env:AGENT_CONSOLE_HOME 'agents\cx') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $env:AGENT_CONSOLE_HOME 'agents\cx\prompt.md'), "Роль.`n", $utf8)
+    $script:claudeBots = @(); $script:codexBots = @(Get-CodexBotsFromConfig (Read-AgentConsoleConfig))
+    foreach ($bot in $script:codexBots) { $bot.IsolationProblem = '' }   # Codex на машине проверок не установлен
+    $script:tabKind = 'codex'
+    $script:log.Clear(); $script:supervisorProblems = @{}; $script:lockHeldSince = @{}
+    $old = Start-PanelLauncher 'codex' 'cx'
+    $script:agentSeenAt[$cxDir] = Get-Date   # мост под ним работал и вышел
+    $row = Get-BotRow
+    Assert-True 'только что: уборка, а не зависание' ($row.LockHeld -and -not $row.LockStuck -and $row.LockHolderId -eq $old.Process.Id -and $row.ProcessId -eq 0) ($row | ConvertTo-Json -Compress -Depth 3)
+    $script:pulses = 0
+    $began = Get-Date
+    $answer = Invoke-PanelActionSafely 'restart' $row '' @($row)
+    Assert-True '«Перезапустить»: ждал предел уборки с пульсом' (((Get-Date) - $began).TotalSeconds -ge 3 -and $script:pulses -ge 5) ("{0:N1} с, пульсов {1}" -f ((Get-Date) - $began).TotalSeconds, $script:pulses)
+    Assert-True 'агент поднялся: прежний лаунчер и сирота сняты, замок у нового' ($answer.Ok -and (Test-Replaced $old)) $answer.Message
+    Assert-True 'просьбы моста не осталось: её прочёл бы новый' (-not (Test-Path -LiteralPath (Join-Path $cxDir 'state\stop.request')))
+    Assert-True 'снятый лаунчер — в журнале' ($script:log.Count -eq 1 -and $script:log[0] -match 'завис на уборке') ($script:log -join ' | ')
+    $row = Get-BotRow
+    $script:lockHeldSince[$cxDir] = (Get-Date).AddMinutes(-1)
+    $row = Get-BotRow
+    Assert-True 'новый лаунчер ещё поднимает агента — не завис и не «вручную»' ($row.LockHeld -and -not $row.LockStuck -and $row.StateCode -ne 'manual') $row.StateCode
+    Remove-Opened
+
+    Write-Host 'Claude спит, а его лаунчер завис на уборке:' -ForegroundColor Cyan
+    $script:codexBots = @(); $script:claudeBots = @(Get-ClaudeBotsFromConfig (Read-AgentConsoleConfig) | Where-Object { $_.Dir -eq 'bot' })
+    $script:tabKind = 'claude'
+    $script:sleepEnabled = $true
+    function Get-StuckRow {
+        $script:launchRequestedAt.Remove($stateDir)
+        $script:lockHeldSince[$stateDir] = (Get-Date).AddMinutes(-1)
+        $script:agentSeenAt[$stateDir] = Get-Date
+        return (Get-BotRow)
+    }
+    $old = Start-PanelLauncher 'claude' 'bot'
+    $row = Get-StuckRow
+    Assert-True 'не «вручную»: спит, и замок назван зависшим' ($row.StateCode -eq 'sleeping' -and $row.LockStuck -and -not (Test-RowAlive $row) -and (Test-RowOccupied $row)) $row.StateCode
+    $actions = New-SupervisorSleepActions
+    $actions.StartProbe = { param($token) return 1 }
+    $actions.PollProbe = { param($handle) return @{ Done = $true; Ok = $true; Count = 1; Error = '' } }
+    $sleep = New-SleepState
+    $null = Update-SleepState $sleep @($row) (Get-Date) (Get-SupervisorSleepConfig) $actions
+    $notice = Update-SleepState $sleep @($row) (Get-Date).AddSeconds(1) (Get-SupervisorSleepConfig) $actions
+    Assert-True 'сообщение будит: лаунчер снят, агент поднимается' ($notice -and (Test-Replaced $old)) $notice
+    Remove-Opened
+
+    $old = Start-PanelLauncher 'claude' 'bot'
+    $row = Get-StuckRow
+    $script:timerCalls = @()
+    function Invoke-TimersCli([string[]]$Arguments, $InputObject = $null) {
+        $script:timerCalls += $Arguments[0]
+        if ($Arguments[0] -eq 'panel-sync') { return [pscustomobject]@{ startRequests = @([pscustomobject]@{ agent = 'bot' }); stale = @(); timers = @() } }
+        return [pscustomobject]@{ ok = $true }
+    }
+    function Test-PauseHoldsAgent([string]$Key, [switch]$OrStarting) { return $false }
+    $script:timerInputs = @{}
+    $notice = Invoke-PanelTimersSync @($row)
+    Assert-True 'таймер поднимает, а не снимает просьбу как «уже запущен»' ($notice -and (Test-Replaced $old) -and ($script:timerCalls -join ',') -eq 'panel-sync,clear-start') ("{0} {1}" -f $notice, ($script:timerCalls -join ','))
+    Remove-Opened
+
+    $old = Start-PanelLauncher 'claude' 'bot'
+    $row = Get-StuckRow
+    Assert-True 'цикл супервизора снимает зависшего сам, замок свободен' ((Stop-StuckLaunchers @($row) $pulse) -eq 1 -and -not (Test-Alive $old.Process.Id) -and -not (Test-Alive $old.Orphan) -and -not (Test-AgentInstanceLockHeld $stateDir))
+    $row = Get-BotRow
+    Assert-True 'дальше — обычный спящий' ($row.StateCode -eq 'sleeping' -and -not (Test-RowOccupied $row)) $row.StateCode
+    $old = Start-PanelLauncher 'claude' 'bot'
+    $row = Get-BotRow
+    $script:agentSeenAt[$stateDir] = Get-Date
+    $result = Stop-AgentRowsBounded @([pscustomobject]@{ Бот = 'bot'; Kind = 'claude'; Dir = $stateDir; ProcessId = 0; ProcessIds = @(); LockHolderId = 0; LockHeld = $false })
+    Assert-True '«остановить»: лаунчер, не отпустивший замок за предел уборки, снят' (@($result.Stopped).Count -eq 1 -and -not (Test-Alive $old.Process.Id) -and -not (Test-Alive $old.Orphan)) ($result | ConvertTo-Json -Compress -Depth 4)
+    $script:sleepEnabled = $false
+    $owner.cleanupLimitMs, $owner.cleanupMarginMs = $savedOwner
+
+    # --- процесс, рождённый между снимком и снятием ------------------------------------------------
+    $realSnapshot = ${function:Get-ProcessSnapshotWithoutWmi}
+    foreach ($way in @('node', 'без node')) {
+        Write-Host "Процесс запущен после снимка ($way):" -ForegroundColor Cyan
+        $file = Join-Path $root ('late-' + [guid]::NewGuid().ToString('N'))
+        $agents = @(Start-StubAgents 1 @('late', $file))
+        $script:snapshots = 0
+        function Get-ProcessSnapshotWithoutWmi {
+            $taken = & $realSnapshot
+            if ($script:snapshots++ -eq 0) { [IO.File]::WriteAllText($file, 'x'); [void](Wait-Until { (Test-Path -LiteralPath "$file.pid") -and [IO.File]::ReadAllText("$file.pid") } 20) }
+            return $taken
+        }
+        if ($way -ne 'node') { $script:agentReapScript = Join-Path $root 'no-such.mjs' }
+        $failures = Stop-AgentTrees (Get-Targets $agents) $pulse
+        $script:agentReapScript = $reapScript
+        Set-Item Function:\Get-ProcessSnapshotWithoutWmi $realSnapshot
+        $late = [int][IO.File]::ReadAllText("$file.pid")
+        $mine.Add($late)
+        Assert-True 'снят и он, и агент с работой' ($failures.Count -eq 0 -and $late -gt 0 -and (Wait-Until { -not (Test-Alive $late) } 5) -and (Test-AgentsGone $agents))
+    }
 
     # --- окно владельца, открытое через вышедшую запускалку -----------------------------------------
     foreach ($way in @('node', 'снимок без node')) {

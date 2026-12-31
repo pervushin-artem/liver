@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AGENT_MARKER, agentMarker, displayCommand, isPanelProcess, readReaped, reapJob, reapMarked, selectReapTargets, stopGroups, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
+import { AGENT_MARKER, LOCK_WAIT_MS, agentMarker, displayCommand, isPanelProcess, readReaped, reapJob, reapMarked, selectReapTargets, stopGroups, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
 import { listMarkedProcesses, markerIn, parsePsTable } from "../console-core/platform/agent-processes.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
@@ -129,6 +129,30 @@ test("остановка агентов одним вызовом: процес�
     await stopGroups(GROUPS, GROUP_ROWS, { env, ops: kept.ops, graceMs: 0, keep: [11, 12] });
     assert.ok(kept.alive.has(11) && kept.alive.has(12), "вызывающего не снимают никогда");
   } finally { removeTestDir(home); }
+});
+
+test("номер достался другому процессу между снимком и снятием — не трогается; свежего снимка нет — верим прежнему", async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-recheck-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home };
+    const fresh = GROUP_ROWS.filter((row) => row.pid !== 14).map((row) => ([12, 21, 22].includes(row.pid) ? { ...row, created: 999 } : row));
+    const groups = fakeOps();
+    await stopGroups(GROUPS, GROUP_ROWS, { env, ops: groups.ops, graceMs: 0, recheck: async () => fresh });
+    assert.deepEqual(groups.calls, ["kill 11", "ask 13", "kill 13"]);
+    const snapshot = `${GROUP_ROWS.map((p) => [p.pid, p.ppid, p.created, 1, p.name, p.command].join("\t")).join("\n")}\nEND private\n`;
+    const job = fakeOps();
+    await reapJob({ marker: "a", members: [12, 13, 14], snapshot, self: 10, jobs: "" }, { env, ops: job.ops, graceMs: 0, recheck: async () => fresh });
+    assert.deepEqual(job.calls, ["ask 13", "kill 13"], "и лаунчер при выходе");
+    const blind = fakeOps();
+    await stopGroups(GROUPS, GROUP_ROWS, { env, ops: blind.ops, graceMs: 0, recheck: async () => { throw new Error("Toolhelp"); } });
+    assert.ok(blind.calls.includes("kill 12") && blind.calls.includes("kill 21"));
+  } finally { removeTestDir(home); }
+});
+
+test("предел уборки: один файл, ожидание замка — предел с запасом, и оно длиннее самой уборки", () => {
+  const owner = JSON.parse(readFileSync(join(repo, "console-core", "agent-owner.json"), "utf8"));
+  assert.equal(LOCK_WAIT_MS, owner.cleanupLimitMs + owner.cleanupMarginMs);
+  assert.ok(owner.graceMs < owner.cleanupLimitMs && owner.cleanupMarginMs > 0);
 });
 
 test("запись убранных: лаунчер и супервизор одной остановки складываются, прошлая остановка — нет", async () => {

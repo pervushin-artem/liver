@@ -27,6 +27,9 @@ async function takeSnapshot() {
   try { return (await helper.take()).rows; } finally { helper.close(); }
 }
 
+/** Сколько раз спросить участников задания: снимаемый мог успеть запустить ещё. */
+const STOP_ROUNDS = 3;
+
 const sameProcess = (rows, target) => rows.find((row) => row.pid === target.pid && row.created === target.created) ?? null;
 
 /**
@@ -41,7 +44,24 @@ async function jobGroup(target, launcher, { tool, run }) {
   const { members, rows } = jobMembers(text);
   // Участие в задании само доказывает, чей процесс: сверяется только, что номера не достались другим.
   if (!members.includes(target.pid) || !sameProcess(rows, target) || !sameProcess(rows, launcher)) throw new Error("the job belongs to another process");
-  return { group: { launcher: launcher.pid, members, jobs: text }, rows };
+  return { group: { launcher: launcher.pid, members, jobs: text }, rows, path };
+}
+
+/**
+ * Кто вошёл в задание между снимком seen и снятием: участники, которых в нём не было, — новой группой без
+ * корня. Не они — помощник самого лаунчера: увидев выход агента, тот запускает свою уборку. Никого или
+ * лаунчер уже вышел (он убрал за собой сам) — null. У супервизора PowerShell — Get-LateStopGroup.
+ */
+async function lateMembers(target, launcher, seen, { path, run }) {
+  const text = jobAnswer(await run(path, ["members", String(launcher.pid)], jobRunOptions(STOP_TIMEOUT_MS)));
+  if (text === null) return null;
+  const { members, rows } = jobMembers(text);
+  if (!sameProcess(rows, launcher)) return null;
+  const index = indexSnapshot(rows);
+  const helpers = new Set(launcher.pid === target.pid ? [] : rows.filter((row) => row.ppid === launcher.pid && row.pid !== target.pid)
+    .flatMap((row) => [row.pid, ...[...descendants(index, row.pid)].map((child) => child.pid)]));
+  const late = members.filter((pid) => { const row = index.byPid.get(pid); return row && !helpers.has(pid) && !sameProcess(seen, row); });
+  return late.length ? { group: { launcher: launcher.pid, members: late, jobs: text }, rows } : null;
 }
 
 /** Дерево агента по снимку — та же группа без задания; агент уже вышел — null. */
@@ -60,7 +80,18 @@ async function killWindowsAgent({ process: target, launcher = null, marker = "" 
     catch (error) { tool.report("agent", `agent ${target.pid} is not stopped by its job, using a snapshot: ${error.message}`); }
   }
   found ??= await treeGroup(target, snapshot);
-  if (found) await stopGroups([{ ...found.group, root: target.pid, marker }], found.rows, { env, keep: [self], ...stop });
+  if (!found) return;
+  await stopGroups([{ ...found.group, root: target.pid, marker }], found.rows, { env, keep: [self], ...stop });
+  if (!found.path) return;
+  try {
+    let { rows } = found;
+    for (let round = 1; round < STOP_ROUNDS; round++) {
+      const late = await lateMembers(target, launcher, rows, { path: found.path, run });
+      if (!late) return;
+      await stopGroups([{ ...late.group, root: 0, marker }], late.rows, { env, keep: [self], ...stop });
+      rows = late.rows;
+    }
+  } catch (error) { tool.report("agent", `agent ${target.pid} is stopped, its job did not answer about late processes: ${error.message}`); }
 }
 
 /** Группой — вместе с детьми; запущенный вручную может не быть главой группы — тогда сам. */

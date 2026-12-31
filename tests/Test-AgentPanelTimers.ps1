@@ -66,7 +66,7 @@ try {
         if ($Arguments[0] -eq 'panel-sync') { return [pscustomobject]@{ startRequests = @([pscustomobject]@{ agent = 'sleepy' }); stale = @(); timers = @() } }
         return [pscustomobject]@{ ok = $true }
     }
-    function Invoke-PanelActionSafely([string]$Action, $Row, [string]$Value, [object[]]$Rows) { $script:calls.Add("action:${Action}:$($Row.Key)"); return $script:actionResult }
+    function Invoke-PanelActionSafely([string]$Action, $Row, [string]$Value, [object[]]$Rows, [switch]$Unattended) { $script:calls.Add("action:${Action}:$($Row.Key)"); return $script:actionResult }
     function Start-AgentFromRow($Row) { $script:calls.Add('BYPASS:Start-AgentFromRow') }
     function Start-AgentTabs { $script:calls.Add('BYPASS:Start-AgentTabs') }
     function Get-AgentStatusRows { $script:calls.Add('fresh-rows'); return @($sleepyRow) }
@@ -93,6 +93,9 @@ try {
     $script:calls.Clear(); $script:actionResult = [pscustomobject]@{ Ok = $true; Message = 'Запускаю Claude/Спит…' }
     $null = Invoke-PanelTimersSync @($sleepyRow)
     Assert-True 'удачный подъём сбоем не помечается, просьба снята' ((-not ($script:calls -join '|').Contains('start-failed')) -and ($script:calls -join '|').Contains('cli:clear-start --agent sleepy'))
+    $script:calls.Clear(); $script:actionResult = [pscustomobject]@{ Ok = $false; Message = 'замок занят'; Locked = $true }
+    $notice = Invoke-PanelTimersSync @($sleepyRow)
+    Assert-True 'прежний лаунчер ещё убирает — просьба остаётся, сбоя нет' (($script:calls -join '|').Contains('action:start') -and ($script:calls -join '|') -notmatch 'start-failed|clear-start' -and -not $notice) ($script:calls -join '|')
     $script:calls.Clear(); $script:portionStarting = $true
     $null = Invoke-PanelTimersSync @($sleepyRow)
     Assert-True 'агента уже поднимает подъём после паузы — просьба ждёт, сбоя нет' (($script:calls -join '|') -notmatch 'action:start|start-failed|clear-start') ($script:calls -join '|')

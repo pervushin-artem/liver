@@ -22,6 +22,8 @@ $botApi = $null
 Set-PanelLanguageOverride 'ru'
 . (Join-Path $panelDir 'agent-status.ps1')   # потеря канала — настоящая (Test-ChannelLossConfirmed)
 function Get-PanelRuntimeDir { return (Join-Path (Get-AgentConsoleHome) 'runtime') }
+. (Join-Path $panelDir 'agent-instance.ps1')
+. (Join-Path $panelDir 'agent-quit.ps1')
 . (Join-Path $panelDir 'agent-pause.ps1')
 
 $failed = 0
@@ -57,9 +59,7 @@ $script:startFails = @{}
 $script:locked = @{}
 function Start-AgentFromRow($Row) {
     if ($script:locked[[string]$Row.Key]) {
-        $failure = New-Object InvalidOperationException 'замок держит лаунчер'
-        $failure.Data['LiverAgentLocked'] = $true
-        throw $failure
+        throw (New-AgentLockedError 'замок держит лаунчер')
     }
     if ($script:startFails[[string]$Row.Key]) { throw 'не запускается' }
     $script:started += [string]$Row.Key

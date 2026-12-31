@@ -133,6 +133,18 @@ try {
     $otherToken = Enter-AgentInstanceLock $otherDir 'TOKEN-B' 1
     Assert-Equal 'другой каталог и другой токен — свободны' $otherToken.Acquired $true
     Exit-AgentInstanceLock $otherToken
+    # Каталог взят, а бота ещё ждут: держатель каталога уже назван.
+    $env:AGENT_CONSOLE_INSTANCE_WAIT_SECONDS = '20'
+    $waiter = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('". ''{0}''; $null = Enter-AgentInstanceLock ''{1}'' ''TOKEN-A''"' -f (Join-Path $repoRoot 'panel\agent-instance.ps1'), $otherDir))
+    $script:children += $waiter
+    $env:AGENT_CONSOLE_INSTANCE_WAIT_SECONDS = '1'
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and -not (Test-AgentInstanceLockHeld $otherDir)) { Start-Sleep -Milliseconds 100 }
+    Start-Sleep -Milliseconds 500
+    $known = Get-AgentHolderProcess (Get-AgentProcessSnapshotTable) $otherDir
+    Assert-Equal 'лаунчер ждёт замок бота — держатель каталога известен' $(if ($known) { $known.ProcessId } else { 0 }) $waiter.Id
+    Assert-Equal 'кто держит бота, по этому каталогу не узнать' $sameToken.Holder $null
+    Stop-Process -Id $waiter.Id -Force; $waiter.WaitForExit()
     Stop-Process -Id $holder.Id -Force
     $holder.WaitForExit()
     Assert-Equal 'убитый держатель (брошенный мьютекс) замок не держит' (Test-AgentInstanceLockHeld $lockDir) $false
@@ -255,11 +267,16 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     # терминала не открываются — Start-AgentTabs записывает, что открыл бы.
     $errors = $null
     $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($fnName in @('Start-AgentFromRow', 'Invoke-PanelAction', 'Invoke-PanelActionSafely', 'New-PanelActionResult', 'Test-RowAlive', 'Test-RowOccupied')) {
+    foreach ($fnName in @('Start-AgentFromRow', 'Wait-AgentLockFree', 'Get-AgentLockState', 'Write-SupervisorProblem', 'Clear-SupervisorProblem', 'Invoke-PanelAction', 'Invoke-PanelActionSafely', 'New-PanelActionResult', 'Test-RowAlive', 'Test-RowOccupied')) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     . (Join-Path $repoRoot 'panel\agent-status.ps1')
+    . (Join-Path $repoRoot 'panel\agent-quit.ps1')
+    function Get-ProcessSnapshot { return [pscustomobject]@{ ById = (Get-AgentProcessSnapshotTable) } }
+    function Send-SupervisorPulse { }
+    $script:lockHeldSince = @{}; $script:agentSeenAt = @{}; $script:supervisorProblems = @{}
+    $launchGraceSeconds = 120
     # Start зовёт Get-RowEngine и Test-AgentModelOn (агент без подписки): как в launch-all.ps1.
     if (-not (Get-Command Get-RowEngine -ErrorAction SilentlyContinue)) { . (Join-Path $repoRoot 'panel\engines.ps1') }
     $script:opened = @()
@@ -278,8 +295,13 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     $blockedRow = & $mkRow (Join-Path $root 'blocked-agent') 'access-blocked'
     $holder = Start-LockHolder $heldDir
     $thrown = $null
-    try { Start-AgentFromRow $held } catch { $thrown = $_ }
-    Assert-True 'отказ по замку узнаётся по виду (подъём после паузы: уже запускается)' ($thrown -and $thrown.Exception.Data['LiverAgentLocked'] -eq $true)
+    $began = Get-Date
+    try { Start-AgentFromRow $held -Unattended } catch { $thrown = $_ }
+    Assert-True 'автомат занятого замка не ждёт' (((Get-Date) - $began).TotalSeconds -lt 5)
+    Assert-True 'отказ по замку узнаётся по виду (подъём после паузы: уже запускается)' ($thrown -and (Test-AgentLockedError $thrown))
+    $r = Invoke-PanelActionSafely 'start' $held '' @($held) -Unattended
+    Assert-True 'и в ответе на действие таймера — тоже: просьбу он не снимает' ($r.Locked -and -not $r.Ok)
+    $script:lockHeldSince[$heldDir] = (Get-Date).AddMinutes(-1)   # держат давно, и держатель — не лаунчер панели
     $r = Invoke-PanelActionSafely 'start' $held '' @($held)
     Assert-True 'start: замок держит чужой лаунчер — вкладка не открыта, причина названа' ($script:opened.Count -eq 0 -and -not $r.Ok -and $r.Message -match 'уже запущен')
     # «Запустить всех» убран (оператор 31.10.2026: разом поднятый флот кладёт машину).
@@ -298,7 +320,6 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     # «Остановить → Всё»: quit agents гасит агентов и выходит одним действием.
     $script:stoppedRows = @()
     function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) { $script:stoppedRows += $Row.Key }
-    . (Join-Path $repoRoot 'panel\agent-quit.ps1')
     function Test-AgentProcessGone($Handle) { return $true }
     function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { }
     function Test-RowAlive($Row) { return $Row.Key -eq $script:aliveKey }

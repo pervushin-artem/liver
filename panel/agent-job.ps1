@@ -11,6 +11,18 @@
 # оставляет процессы агента жить — их уборка тогда за следующей остановкой не делается.
 
 $script:agentJobRepo = Split-Path $PSScriptRoot -Parent
+# Таблица процессов агента: метка, сроки уборки, службы панели и лаунчеры (console-core\agent-owner.json).
+function Get-AgentOwnerTable {
+    if (-not $script:agentOwnerTable) { $script:agentOwnerTable = [IO.File]::ReadAllText((Join-Path $script:agentJobRepo 'console-core\agent-owner.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json }
+    return $script:agentOwnerTable
+}
+# Сколько ждать занятый замок агента: предел уборки с запасом. Дольше его держит не уборка. То же у
+# службы Node — LOCK_WAIT_MS в console-core\agent-reap.mjs.
+function Get-AgentLockWaitSeconds {
+    $table = Get-AgentOwnerTable
+    return [int](([int]$table.cleanupLimitMs + [int]$table.cleanupMarginMs) / 1000)
+}
+
 # Сборка вида не удалась (политика, нет компилятора) — причина помнится: заново на каждого агента
 # его не компилируют, это секунды работы.
 $script:nativeTypeErrors = @{}
@@ -62,7 +74,7 @@ function Join-AgentJob($Lock, [string]$Marker, [string]$Log = '') {
 # работает, зовётся $OnWait — пульс супервизора. Нет node, вышел срок, нет ответа, ошибка в
 # ответе — исключение.
 $script:agentReapScript = Join-Path $script:agentJobRepo 'console-core\agent-reap.mjs'
-$script:agentReapLimitSeconds = 20
+$script:agentReapLimitSeconds = [int]((Get-AgentOwnerTable).cleanupLimitMs / 1000)
 function Invoke-AgentReapCli([string]$Command, $Request, [scriptblock]$OnWait = $null) {
     $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $node) { throw 'agent-reap: node not found' }

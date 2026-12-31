@@ -14,6 +14,7 @@ import { loadConfig } from "../console-core/config.mjs";
 import { CONSOLE_READY_MS } from "../console-core/durable-schedule.mjs";
 import { processIdentity, processMemoryMb, treeMemory } from "../console-core/platform/processes.mjs";
 import { accessBlocked, activityOf, isolationBlocked, listFleet, secretaryLastActivity } from "../console-core/service/fleet.mjs";
+import { LOCK_WAIT_MS } from "../console-core/agent-reap.mjs";
 import { CONFIRM_MS } from "../console-core/service/lock-watch.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
 import { agentEnv } from "../console-core/platform/agent-env.mjs";
@@ -190,6 +191,7 @@ test("запущенный вручную: не «закрыт», «остано
   }
   const all = await t.command(service, "stop-all");
   assert.ok(!all.ok && all.message.includes(reason), all.message);
+  assert.equal(CONFIRM_MS, LOCK_WAIT_MS, "срок — тот же, что у ожидания замка");
   assert.ok(!t.started.includes("codex:cx"));
   heldDir = "";
   t.time += 10_000;
@@ -590,6 +592,18 @@ test("кнопка «разбудить»: только живому Claude в �
   assert.ok(existsSync(request));
   assert.equal((await t.command(service, "wake", "claude:chat")).ok, false, "по чатам будить нечего");
   assert.equal((await t.command(service, "wake", "codex:cx")).ok, false, "только Claude");
+}));
+
+test("«разбудить» запущенного вручную — отказ с причиной, просьбы нет", () => withWorld(async (t) => {
+  t.fleet = [t.agent("claude", "sh", { shared: true })];
+  t.processes.agentLocked = async () => true;
+  const service = t.make();
+  await t.settle(service);
+  t.time += CONFIRM_MS;
+  assert.equal((await t.settle(service))["claude:sh"], "manual");
+  const answer = await t.command(service, "wake", "claude:sh");
+  assert.deepEqual([answer.ok, answer.message], [false, panelTranslator(t.env)("ps.action.wake_manual", { name: "claude:sh" })]);
+  assert.equal(existsSync(join(t.fleet[0].stateDir, "shared", "wake.request")), false);
 }));
 
 test("после загрузки агенты поднимаются порциями, попытка сверх порции не тратится", () => withWorld(async (t) => {

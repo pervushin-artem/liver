@@ -350,6 +350,15 @@ Assert-Equal 'пришло сообщение — подняли' (($log.Started
 [void](Update-SleepState $state @((New-Row 'A' 'спит' $false)) $t0.AddSeconds(40) $config $actions)
 Assert-Equal 'второй экземпляр не поднимаем' ($log.Started.Count) 1
 
+# Замок занят (прежний лаунчер ещё убирает): попытка — на следующей пробе, а не через выдержку.
+$log = New-Log $tokens
+$state = New-SleepState
+$actions = New-FakeActions $log $pending
+$actions.StartAgent = { param($row) $log.Started += [string]$row.Dir; return ($log.Started.Count -gt 1) }.GetNewClosure()
+$notices = @(0, 1, 12, 13, 24, 25 | ForEach-Object { Update-SleepState $state @((New-Row 'A' 'спит' $false)) $t0.AddSeconds($_) $config $actions })
+Assert-Equal 'замок занят — повтор со следующей пробой, поднятый — один раз' ($log.Started.Count) 2
+Assert-Equal 'о пробуждении сказано один раз' (@($notices | Where-Object { $_ }).Count) 1
+
 # Пустая очередь — не повод будить.
 $log = New-Log $tokens
 $state = New-SleepState

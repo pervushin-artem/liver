@@ -277,8 +277,11 @@ try {
     # Start-AgentTabs только записывает, что открыл бы.
     $errors = $null
     $panelAst = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-AgentFromRow' }, $true)
-    . ([scriptblock]::Create($fn.Extent.Text))
+    foreach ($fnName in @('Start-AgentFromRow', 'Wait-AgentLockFree', 'Get-AgentLockState', 'Clear-SupervisorProblem')) {
+        $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $script:lockHeldSince = @{}; $script:supervisorProblems = @{}
     $script:opened = @()
     function Start-AgentTabs([object[]]$Tabs) { $script:opened += @($Tabs) }
     $script:launchRequestedAt = @{}

@@ -654,7 +654,7 @@ const SILENT_CATCHES = new Map(Object.entries({
   "desktop/main.mjs": 2,
   "install/start-panel.ps1": 1,
   "panel/agent-config.ps1": 1,
-  "panel/agent-instance.ps1": 4,
+  "panel/agent-instance.ps1": 3,
   "panel/agent-quit.ps1": 4,
   "panel/agent-schedule.ps1": 3,
   "panel/agent-status.ps1": 2,

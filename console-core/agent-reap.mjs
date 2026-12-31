@@ -37,6 +37,7 @@ import { consoleHome } from "./paths.mjs";
 import { listMarkedProcesses, systemOps } from "./platform/agent-processes.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { parseWindowsSnapshot } from "./platform/process-memory.mjs";
+import { takeSnapshotOnce } from "./platform/process-tree.mjs";
 import { descendants, indexSnapshot, pidAlive } from "./platform/processes.mjs";
 import { ancestorsOf, parseNestedJobs, selectReapTargets } from "./reap-targets.mjs";
 
@@ -45,6 +46,8 @@ export { isPanelProcess, selectReapTargets } from "./reap-targets.mjs";
 const OWNER = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url)));
 export const AGENT_MARKER = OWNER.marker;
 export const REAP_GRACE_MS = OWNER.graceMs;
+/** Дольше замок агента держит не уборка за ним: предел с запасом. У PowerShell — Get-AgentLockWaitSeconds. */
+export const LOCK_WAIT_MS = OWNER.cleanupLimitMs + OWNER.cleanupMarginMs;
 // id агента реестра (ids.mjs) или имя каталога секретаря с приставкой: двоеточия в id нет,
 // так что секретарь и агент с одним именем не совпадут.
 const MARKER_RE = /^(secretary:)?[A-Za-z0-9._-]{1,64}$/;
@@ -62,6 +65,19 @@ export function agentMarker({ kind, id }) {
 export function displayCommand(command, max = 160) {
   const text = maskSecrets(String(command ?? "")).replace(/\s+/g, " ").trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * Тот ли это ещё процесс: снимок просьбы взят другой программой раньше, и номер вышедшего мог достаться
+ * чужому. recheck — свежий снимок (строки); нет его или не вышел — верим прежнему.
+ */
+async function sameProcesses(rows, recheck) {
+  let fresh = null;
+  try { fresh = await recheck?.(); } catch { /* снимок не вышел: остаётся тот, что в просьбе */ }
+  if (!fresh) return () => true;
+  const created = new Map(fresh.map((row) => [row.pid, row.created]));
+  const before = new Map(rows.map((row) => [row.pid, row.created]));
+  return (pid) => created.has(pid) && created.get(pid) === before.get(pid);
 }
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -128,14 +144,15 @@ export async function reapMarked(marker, { env = process.env, platform = process
 /**
  * Windows: убрать участников задания агента. members — номера процессов задания, snapshot —
  * вывод LiverProcessSnapshot (номер, родитель, команда всех процессов), self — лаунчер, jobs —
- * задания других лаунчеров внутри этого (LiverAgentJob.NestedJobs).
+ * задания других лаунчеров внутри этого (LiverAgentJob.NestedJobs). recheck — sameProcesses.
  */
-export async function reapJob({ marker, members, snapshot, self, jobs }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, now = () => new Date() } = {}) {
+export async function reapJob({ marker, members, snapshot, self, jobs }, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, recheck = null, now = () => new Date() } = {}) {
   const { rows } = parseWindowsSnapshot(snapshot);
   const inJob = new Set(members.map(Number));
   const keep = [Number(self), ...ancestorsOf(rows, Number(self))];
   const { targets, spared } = selectReapTargets(rows, { owned: (p) => inJob.has(p.pid), keep, roots: [Number(self)], launchers: true, jobs: parseNestedJobs(jobs) });
-  const killed = await stopProcesses(targets, { ops, graceMs });
+  const same = targets.length ? await sameProcesses(rows, recheck) : null;
+  const killed = await stopProcesses(targets.filter((p) => same(p.pid)), { ops, graceMs });
   recordReaped(marker, killed, env, now());
   return { killed, spared: spared.map((p) => p.pid) };
 }
@@ -149,10 +166,10 @@ export async function reapJob({ marker, members, snapshot, self, jobs }, { env =
  * Остальные участники (их родитель вышел) — просьба всем сразу, одна отсрочка на всех, затем
  * принудительно: лаунчер их добьёт не всегда — сирота, унаследовавший его stderr, держит и его, и
  * замок. Сам лаунчер не снимается, пока не назван корнем: увидев выход агента, он выходит сам.
- * keep — кого не трогать никогда (супервизор). → [{ root, killed, spared }]: killed — попрошенные;
+ * keep — кого не трогать никогда (супервизор); recheck — sameProcesses. → [{ root, killed, spared }]: killed — попрошенные;
  * дерево агента в запись не идёт, его работу пауза агентов назвала до остановки (rememberAgent).
  */
-export async function stopGroups(groups, rows, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, keep = [], now = () => new Date() } = {}) {
+export async function stopGroups(groups, rows, { env = process.env, ops = systemOps("win32"), graceMs = REAP_GRACE_MS, keep = [], recheck = null, now = () => new Date() } = {}) {
   const index = indexSnapshot(rows);
   const plans = groups.map((group) => {
     const root = Number(group.root);
@@ -164,10 +181,12 @@ export async function stopGroups(groups, rows, { env = process.env, ops = system
     const tree = new Set([...descendants(index, root)].map((p) => p.pid));
     return { marker: group.marker, root, tree: targets.filter((p) => tree.has(p.pid)), rest: targets.filter((p) => p.pid !== root && !tree.has(p.pid)), spared: spared.map((p) => p.pid) };
   });
+  const same = await sameProcesses(rows, recheck);
   // Сначала корни: живой агент поднял бы снятое заново.
-  for (const plan of plans) if (index.byPid.has(plan.root) && !keep.map(Number).includes(plan.root)) ops.force(plan.root);
-  for (const plan of plans) for (const p of plan.tree) ops.force(p.pid);
-  const rest = await stopProcesses([...new Map(plans.flatMap((plan) => plan.rest).map((p) => [p.pid, p])).values()], { ops, graceMs });
+  for (const plan of plans) if (index.byPid.has(plan.root) && !keep.map(Number).includes(plan.root) && same(plan.root)) ops.force(plan.root);
+  for (const plan of plans) for (const p of plan.tree) if (same(p.pid)) ops.force(p.pid);
+  const asked = plans.flatMap((plan) => plan.rest).filter((p) => same(p.pid));
+  const rest = await stopProcesses([...new Map(asked.map((p) => [p.pid, p])).values()], { ops, graceMs });
   return plans.map(({ marker, root, rest: own, spared }) => {
     const killed = rest.filter((k) => own.some((p) => p.pid === k.pid));
     recordReaped(marker, killed, env, now());
@@ -186,8 +205,9 @@ if (isMain(import.meta.url)) {
   try {
     if (!["job", "groups"].includes(command) || !arg("--input")) throw new Error("usage: node console-core/agent-reap.mjs job|groups --input <file> [--json-out <file>]");
     const request = readJsonRequired(arg("--input"));
-    if (command === "job") emit(await reapJob(request));
-    else emit({ groups: await stopGroups(request.groups, parseWindowsSnapshot(request.snapshot).rows, { keep: request.keep }) });
+    const recheck = () => takeSnapshotOnce();
+    if (command === "job") emit(await reapJob(request, { recheck }));
+    else emit({ groups: await stopGroups(request.groups, parseWindowsSnapshot(request.snapshot).rows, { keep: request.keep, recheck }) });
   } catch (error) {
     emit({ error: String(error?.message ?? error) });
     process.exitCode = 1;

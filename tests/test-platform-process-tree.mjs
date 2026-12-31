@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
-import { jobTargets, killBeforeExit, killTree, prepareTree, programFile, spawnTree, wrappedSpawn, wrapperPid } from "../console-core/platform/process-tree.mjs";
+import { jobTargets, killBeforeExit, killTree, prepareTree, programFile, spawnTree, takeSnapshotOnce, wrappedSpawn, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { createTreeJobTool, findCsc, treeJobToolPath } from "../console-core/platform/tree-job-tool.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -136,6 +136,31 @@ test("запасной путь щадит службы панели и чужи
   assert.deepEqual(said, []);
   assert.deepEqual(stop({ path: null, bound: false, report }, failed), [10]);
   assert.deepEqual(said, ["snapshot"]);
+});
+
+test("разовый снимок: собранной обёрткой; не собрана — собрать; не вышло — запасным путём", async () => {
+  const text = "7\t1\t5\t1\tx.exe\tx\nEND private\n";
+  const spare = [{ pid: 9 }];
+  const take = async (options) => {
+    const calls = [];
+    const rows = await takeSnapshotOnce({
+      env: {}, toolPath: () => "built.exe", exists: () => true, fallback: () => spare, ...options,
+      tool: { prepare: async () => { calls.push("prepare"); return options.prepared ?? null; } },
+      run: async (path, args) => { calls.push([path, ...args].join(" ")); return options.answer ?? ok(text); },
+    });
+    return [calls, rows.map((row) => row.pid)];
+  };
+  assert.deepEqual(await take({}), [["built.exe snapshot"], [7]]);
+  assert.deepEqual(await take({ exists: () => false, prepared: "new.exe" }), [["prepare", "new.exe snapshot"], [7]]);
+  assert.deepEqual(await take({ exists: () => false }), [["prepare"], [9]], "собрать нельзя");
+  assert.deepEqual(await take({ answer: { error: new Error("срок"), status: null } }), [["built.exe snapshot"], [9]]);
+});
+
+test("Windows: разовый снимок настоящий — в нём сам тест с тем же временем запуска", windowsOnly, async () => {
+  const [first, second] = [await takeSnapshotOnce(), await takeSnapshotOnce({ exists: () => false, tool: { prepare: async () => null } })];
+  const self = (rows) => rows.find((row) => row.pid === process.pid)?.created;
+  assert.ok(self(first) > 0);
+  assert.equal(self(second), self(first), "запасной путь даёт то же время: по нему сверяют, тот ли процесс");
 });
 
 test("какой файл запустит обёртка: тот же, что Node; пакетный файл, путь от текущей папки и ненайденное — самому Node", () => {
