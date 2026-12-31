@@ -1,0 +1,10 @@
+{
+  "rows": [
+    {
+      "key": "claude:asking",
+      "state": "trust-prompt",
+      "pid": 4301,
+      "channel": false
+    }
+  ]
+}

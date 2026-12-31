@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"{{now-10s}}","message":{"content":[{"type":"text","text":"Готово."}]}}
+{"type":"assistant","timestamp":"{{now-10s}}","message":{"content":[{"type":"tool_use","name":"Bash","input":{"Path":1,"PATH":2}}]}}

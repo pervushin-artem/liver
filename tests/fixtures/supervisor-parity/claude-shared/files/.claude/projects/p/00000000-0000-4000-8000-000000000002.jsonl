@@ -1,0 +1,3 @@
+{"type":"user","timestamp":"{{now-10s}}","message":{"content":"привет"}}
+{"type":"assistant","timestamp":"{{now-10s}}","message":{"content":[{"type":"text","text":"Готово."}]}}
+{"type":"cost-state"}

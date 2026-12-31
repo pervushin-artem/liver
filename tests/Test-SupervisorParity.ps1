@@ -92,7 +92,7 @@ function Get-ExpectedValue($Item, [string]$Field) {
 }
 
 $saved = @{}
-foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+foreach ($name in @('AGENT_CONSOLE_HOME', 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'AGENT_CONSOLE_CLAUDE_JSON')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $utf8 = New-Object Text.UTF8Encoding $false
 
 Write-Host 'Числа супервизора — из console-core\supervisor-policy.json:' -ForegroundColor Cyan
@@ -114,6 +114,10 @@ foreach ($case in $cases) {
         $env:AGENT_CONSOLE_CLAUDE_CHANNELS = Join-Path $root 'claude'
         $env:AGENT_CONSOLE_CODEX_CHANNELS = Join-Path $root 'codex'
         $env:AGENT_CONSOLE_SECRETARY_HOME = Join-Path $root 'secretary'
+        # Транскрипты и настройки Claude Code — в профиле: у набора он свой.
+        $env:USERPROFILE = $root
+        $env:CLAUDE_CONFIG_DIR = $null
+        $env:AGENT_CONSOLE_CLAUDE_JSON = $null
         foreach ($dir in @($env:AGENT_CONSOLE_HOME, $env:AGENT_CONSOLE_CLAUDE_CHANNELS, $env:AGENT_CONSOLE_CODEX_CHANNELS, $env:AGENT_CONSOLE_SECRETARY_HOME)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         $nowUtc = (Get-Date).ToUniversalTime()
         $late = @($spec.late | Where-Object { $_ })
@@ -185,7 +189,18 @@ foreach ($case in $cases) {
             $window = $pidValue + 50000
             $started = $(if ($null -ne $facts[$key].startedMinutesAgo) { [double]$facts[$key].startedMinutesAgo } else { 5 })
             $shell = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "{0}" {1}'
-            if ($kind -eq 'claude') {
+            if ($kind -eq 'claude' -and $facts[$key].shared) {
+                # Общий режим: claude.exe под лаунчером, плагин Telegram (bot.pid) — под ним.
+                Add-FakeProcess $window 900 'powershell.exe' ($shell -f $claudeLauncher, ('-AgentId ' + $name)) $started
+                Add-FakeProcess $pidValue $window 'claude.exe' '"claude.exe"' $started
+                $agentDir = Get-ClaudeAgentStateDir $name
+                if ($facts[$key].channelLost) { $script:channelLostAt[$agentDir] = (Get-Date).AddMinutes(-1) }
+                else {
+                    Add-FakeProcess ($pidValue + 70000) $pidValue 'bun.exe' '"bun.exe" run' $started
+                    [IO.File]::WriteAllText((Join-Path $agentDir 'bot.pid'), [string]($pidValue + 70000), $utf8)
+                }
+            }
+            elseif ($kind -eq 'claude') {
                 Add-FakeProcess $window 900 'powershell.exe' ($shell -f $claudeLauncher, ('-AgentId ' + $name)) $started
                 Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'claude-router\router.mjs')) $started
             }
@@ -249,6 +264,37 @@ foreach ($case in $cases) {
         if (-not (Remove-TestTempDir $root)) { $script:failed++ }
     }
 }
+
+Write-Host 'Транскрипт, занятый другой программой:' -ForegroundColor Cyan
+$root = New-TestTempDir 'ac-busy-transcript'
+try {
+    $env:USERPROFILE = $root
+    $agentDir = Join-Path $root 'a'
+    $transcript = Join-Path $root '.claude\projects\p\00000000-0000-4000-8000-000000000001.jsonl'
+    foreach ($dir in @($agentDir, (Split-Path $transcript -Parent))) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    [IO.File]::WriteAllText((Join-Path $agentDir 'session.id'), '00000000-0000-4000-8000-000000000001', $utf8)
+    [IO.File]::WriteAllText($transcript, '{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}' + "`n", $utf8)
+    $script:transcriptCache = @{}
+    $script:activityCache = @{}
+    $lock = [IO.File]::Open($transcript, 'Open', 'ReadWrite', 'None')
+    try { Assert-Equal 'прежнего ответа нет — «работает», а не «простаивает»' ([bool](Get-ClaudeAgentActivity $agentDir).Busy) $true }
+    finally { $lock.Dispose() }
+    Assert-Equal 'освободился — прочитан' ([bool](Get-ClaudeAgentActivity $agentDir).Busy) $false
+    [IO.File]::AppendAllText($transcript, '{"type":"user","message":{"content":"y"}}' + "`n", $utf8)
+    $lock = [IO.File]::Open($transcript, 'Open', 'ReadWrite', 'None')
+    try { Assert-Equal 'снова занят — прежний ответ' ([bool](Get-ClaudeAgentActivity $agentDir).Busy) $false }
+    finally { $lock.Dispose() }
+    Assert-Equal 'и он не запомнен как новый' ([bool](Get-ClaudeAgentActivity $agentDir).Busy) $true
+    [IO.File]::WriteAllText($transcript, '{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}' + "`n", $utf8)
+    $null = Get-ClaudeAgentActivity $agentDir
+    $next = $transcript -replace '1\.jsonl$', '2.jsonl'
+    [IO.File]::WriteAllText($next, '{"type":"user","message":{"content":"y"}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $agentDir 'session.id'), '00000000-0000-4000-8000-000000000002', $utf8)
+    $lock = [IO.File]::Open($next, 'Open', 'ReadWrite', 'None')
+    try { Assert-Equal 'новая сессия занята — ответ прежней не годится' ([bool](Get-ClaudeAgentActivity $agentDir).Busy) $true }
+    finally { $lock.Dispose() }
+}
+finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
 foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
 
 Write-Host ''

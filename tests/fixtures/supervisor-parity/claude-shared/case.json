@@ -1,0 +1,49 @@
+{
+  "_comment": "Claude в общем режиме: состояние — по транскрипту сессии. channelLost — канал Telegram молчит дольше выдержки; настроек Claude Code нет, и доверена ли папка, не узнать.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:working": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4301
+    },
+    "claude:idle": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4302
+    },
+    "claude:fresh": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4303
+    },
+    "claude:stalled": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4304
+    },
+    "claude:login": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4305
+    },
+    "claude:limit": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4306
+    },
+    "claude:lost": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4307,
+      "channelLost": true
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "p",
+      "workDir": "{{root}}"
+    }
+  ],
+  "agents": [
+    {
+      "id": "asking",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    }
+  ]
+}

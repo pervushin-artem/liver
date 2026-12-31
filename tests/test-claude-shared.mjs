@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { beginPause, endPause, resumeStep } from "../console-core/agent-pause.mjs";
 import { runShim, shimEnv } from "../console-core/claude-shim.mjs";
 import { clearChannelAuthVeto } from "../console-core/channel-veto.mjs";
-import { wakeMessage, channelProblem, launchClaudeShared, prepareClaudeShared, sharedCommand, sharedComputer, sharedEnv, sharedState, statusFile } from "../console-core/launch-claude-shared.mjs";
+import { sharedState } from "../console-core/claude-shared-facts.mjs";
+import { wakeMessage, launchClaudeShared, prepareClaudeShared, sharedCommand, sharedComputer, sharedEnv, statusFile } from "../console-core/launch-claude-shared.mjs";
 import { consoleLine } from "../console-core/console-line.mjs";
 import { TMUX_SOCKET, createConsoles, sessionName, shellQuote } from "../console-core/platform/consoles.mjs";
 import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailLines, transcriptActivity } from "../console-core/transcript-activity.mjs";
@@ -283,7 +284,7 @@ test("общий режим: замок и сверка, консоль, сос�
   const done = launchClaudeShared("a-bot", {
     env, platform: "linux", consoles, projectsRoot: at("projects"), patchPlugin: () => [{ state: "patched", file: "server.ts" }],
     trust: () => ({ state: "already" }), wait: (fn) => new Promise((resolve) => { stop = async () => { await fn(); resolve(); }; }),
-    now: () => time, pollMs: 1, graceMs: 0, exitWaitMs: 0, channel: () => null,
+    now: () => time, pollMs: 1, graceMs: 0, exitWaitMs: 0, channel: () => true,
     sleep: async () => {
       ticks++;
       seen.push(JSON.parse(readFileSync(statusFile(at("claude", "a-bot")), "utf8")).state);
@@ -513,19 +514,6 @@ test("настоящий tmux: запуск с кавычками и «#(…)» 
   }
 });
 
-test("канал Telegram: жив плагин из bot.pid — порядок; нет — «ждёт доверия» или «без канала»", () => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "channel-")));
-  try {
-    const trusted = (value) => () => value;
-    assert.equal(channelProblem(root, "a", { alive: () => true, trusted: trusted(true) }), "no-channel", "bot.pid нет");
-    writeFileSync(join(root, "bot.pid"), "4242");
-    assert.equal(channelProblem(root, "a", { alive: (pid) => pid === 4242, trusted: trusted(true) }), null);
-    assert.equal(channelProblem(root, "a", { alive: () => false, trusted: trusted(true) }), "no-channel");
-    assert.equal(channelProblem(root, "a", { alive: () => false, trusted: trusted(false) }), "trust-prompt");
-    assert.equal(channelProblem(root, "a", { alive: () => false, trusted: trusted(null) }), "no-channel", "не узнать — без канала");
-  } finally { removeTestDir(root); }
-});
-
 test("вето авторизации плагина: записи Telegram сняты, чужие остались; нечитаемый файл удалён", () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "veto-")));
   try {
@@ -552,7 +540,7 @@ test("общий режим: канал проверяется после выд
   const logs = [];
   await launchClaudeShared("a-bot", {
     env, platform: "linux", consoles, projectsRoot: at("projects"), patchPlugin: () => [], trust: () => ({ state: "already" }),
-    wait: () => new Promise(() => {}), now: () => time, pollMs: 1, channelGraceMs: 90_000, channel: () => "trust-prompt",
+    wait: () => new Promise(() => {}), now: () => time, pollMs: 1, channelGraceMs: 90_000, channel: () => false, trusted: () => false,
     clearVeto: () => ({ status: "cleared", removed: ["plugin:telegram:telegram"], error: null }),
     sleep: async () => {
       states.push(JSON.parse(readFileSync(statusFile(at("claude", "a-bot")), "utf8")).state);

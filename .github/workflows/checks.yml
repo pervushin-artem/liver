@@ -87,6 +87,9 @@ jobs:
       # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "Linux"
+      # Проход службы по 20 агентам с транскриптами по 300 МБ (tools/measure-transcripts.mjs). Только отчёт.
+      - name: Measure transcripts
+        run: node tools/measure-transcripts.mjs --label "Linux"
       # Настоящий Claude Code — отдельно, вне PATH и домашней папки: по его `claude --help`
       # тест сверяет шкалу --effort с console-core/engines.json (tests/test-claude-cli-effort.mjs).
       # Свежая версия — намеренно: проверка ловит смену шкалы в новом CLI. Не поставился (сбой
@@ -121,6 +124,9 @@ jobs:
       # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "macOS"
+      # Проход службы по 20 агентам с транскриптами по 300 МБ (tools/measure-transcripts.mjs). Только отчёт.
+      - name: Measure transcripts
+        run: node tools/measure-transcripts.mjs --label "macOS"
       - name: Node tests (macOS)
         run: node tools/portable-tests.mjs
 
@@ -219,6 +225,9 @@ jobs:
       # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "Windows"
+      # Проход службы по 20 агентам с транскриптами по 300 МБ (tools/measure-transcripts.mjs). Только отчёт.
+      - name: Measure transcripts
+        run: node tools/measure-transcripts.mjs --label "Windows"
       # Цена задания Windows, в котором панель держит сессии, app-server и движок модели
       # (tools/measure-tree.mjs): память обёртки, время запуска и остановки. Только отчёт.
       - name: Measure process tree

@@ -159,7 +159,7 @@ function Test-ClaudeTrustPromptLikely([string]$AgentId) {
     $answer = ''
     $savedPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $answer = [string](@(& node (Join-Path $PSScriptRoot '..\console-core\workspace-trust.mjs') check --agent $AgentId 2>$null) -join '').Trim() }
+    try { $answer = [string](@(& node (Join-Path $repoRoot 'console-core\workspace-trust.mjs') check --agent $AgentId 2>$null) -join '').Trim() }
     catch { $answer = '' }
     finally { $ErrorActionPreference = $savedPreference }
     $untrusted = ($answer -eq 'false')

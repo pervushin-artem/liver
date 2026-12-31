@@ -1,6 +1,8 @@
 // Чем занят агент Claude в общем режиме — по хвосту транскрипта сессии (.jsonl).
-// Перенос Get-TranscriptActivity из panel/agent-activity.ps1 для Linux и macOS; правила
-// и их причины описаны там. Коротко:
+// Те же правила у супервизора Windows — Get-TranscriptActivity в panel/agent-activity.ps1, там же их
+// причины: разбор идёт на каждую новую запись работающего агента, и звать ради него node супервизору
+// PowerShell дорого. Одни ответы держит tests/fixtures/supervisor-parity/transcript-activity.json.
+// Коротко:
 // - содержательные записи — белый список (assistant, user, queue-operation): служебные
 //   записи обвязки появляются с каждым обновлением Claude Code и выдавали бы
 //   простаивающего за работающего;
@@ -50,8 +52,17 @@ export function transcriptActivity(lines) {
   return { busy: false, stall: null, stallKind: null };
 }
 
-/** Последние строки файла: читается только хвост, первая обрезанная строка отбрасывается. */
-export function tailLines(path, { maxBytes = 262_144, maxLines = 15 } = {}) {
+/** Сколько с конца файла смотрит разбор: байт и непустых строк. */
+export const TAIL_BYTES = 262_144;
+const TAIL_LINES = 15;
+
+/** Последние непустые строки хвоста; cut — хвост начат посреди записи, она отбрасывается. */
+export function meaningfulTail({ lines, cut }, maxLines = TAIL_LINES) {
+  return (cut && lines.length > 1 ? lines.slice(1) : lines).filter((line) => line.trim()).slice(-maxLines);
+}
+
+/** Последние строки файла: читается только хвост. Не открылся — пусто. */
+export function tailLines(path, { maxBytes = TAIL_BYTES, maxLines = TAIL_LINES } = {}) {
   let fd;
   try { fd = openSync(path, "r"); } catch { return []; }
   try {
@@ -60,9 +71,7 @@ export function tailLines(path, { maxBytes = 262_144, maxLines = 15 } = {}) {
     if (take <= 0) return [];
     const buffer = Buffer.alloc(take);
     const read = readSync(fd, buffer, 0, take, size - take);
-    let lines = buffer.subarray(0, read).toString("utf8").split("\n");
-    if (take < size && lines.length > 1) lines = lines.slice(1);
-    return lines.filter((l) => l.trim()).slice(-maxLines);
+    return meaningfulTail({ lines: buffer.toString("utf8", 0, read).split("\n"), cut: take < size }, maxLines);
   } finally { closeSync(fd); }
 }
 

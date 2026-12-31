@@ -203,7 +203,13 @@ function Get-ClaudeAgentActivity([string]$Dir) {
     $cached = $script:activityCache[$Dir]
     if ($cached -and $cached.Key -eq $key) { return $cached.Activity }
 
-    $activity = Get-TranscriptActivity $transcript
+    try { $activity = Get-TranscriptActivity $transcript }
+    catch {
+        # Файл занят другой программой: прежний ответ этой же сессии, а без него — «работает» (по
+        # «простаивает» агента усыпили бы посреди хода). Не запоминается: следующий проход прочтёт снова.
+        if ($cached -and $cached.Transcript -eq $transcript) { return $cached.Activity }
+        return [pscustomobject]@{ Busy = $true; Stall = $null; StallKind = $null }
+    }
     # Обрыв ошибкой API может быть исчерпанным лимитом подписки. Это и его срок разбирает
     # node (console-core/transcript-activity.mjs limit) — один разбор на обе панели. Вызов
     # редкий: только при новой записи транскрипта, которая к тому же обрыв.
@@ -211,7 +217,7 @@ function Get-ClaudeAgentActivity([string]$Dir) {
         $limit = Get-ClaudeTranscriptLimit $transcript
         if ($limit) { $activity = [pscustomobject]@{ Busy = $false; Stall = $activity.Stall; StallKind = 'limit'; Limit = $limit } }
     }
-    $script:activityCache[$Dir] = [pscustomobject]@{ Key = $key; Activity = $activity }
+    $script:activityCache[$Dir] = [pscustomobject]@{ Key = $key; Transcript = $transcript; Activity = $activity }
     return $activity
 }
 

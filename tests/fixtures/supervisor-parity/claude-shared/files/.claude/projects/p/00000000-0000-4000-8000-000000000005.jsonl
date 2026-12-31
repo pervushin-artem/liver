@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"{{now-10s}}","error":"authentication_failed","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"Please run /login"}]}}

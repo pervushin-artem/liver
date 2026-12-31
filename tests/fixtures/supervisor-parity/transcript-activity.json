@@ -1,0 +1,313 @@
+{
+  "_comment": "Разбор транскрипта Claude: один файл — один ответ у Node (transcriptFacts, console-core/claude-shared-facts.mjs) и PowerShell (Get-TranscriptActivity и Get-TranscriptLastMessageTime). lines — строки файла; {line, repeat} — строка несколько раз; {{pad:N}} — N знаков «x». lastMessage: null — сообщений нет, время — самого файла. Сверяют tests/test-claude-shared-facts.mjs и tests/Test-AgentActivity.ps1.",
+  "cases": [
+    {
+      "name": "пустой транскрипт",
+      "lines": [],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": null
+      }
+    },
+    {
+      "name": "инструмент запущен, ответа нет",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "ход закрыт текстом",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:03.000Z"
+      }
+    },
+    {
+      "name": "ответ инструмента — мяч у модели",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "сообщение человека строкой",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":\"Сделай отчёт.\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "сообщение в очереди",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:02.000Z\"}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:01.000Z"
+      }
+    },
+    {
+      "name": "ответ строкой — ход закрыт",
+      "lines": [
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":\"Готово.\"}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "служебные записи после ответа",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"bridge-session\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
+        "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
+        "{\"type\":\"что-то-новое\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:01.000Z"
+      }
+    },
+    {
+      "name": "служебные записи после инструмента",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"ai-title\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:01.000Z"
+      }
+    },
+    {
+      "name": "обрыв: вход",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"error\":\"authentication_failed\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": "2026-12-01T10:00:02.000Z",
+        "kind": "auth",
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "обрыв: доступ организации",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"error\":\"oauth_org_not_allowed\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": "2026-12-01T10:00:02.000Z",
+        "kind": "auth",
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "обрыв: сервер",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"error\":\"server_error\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": "2026-12-01T10:00:02.000Z",
+        "kind": "transient",
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "обрыв без кода",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": "2026-12-01T10:00:02.000Z",
+        "kind": "transient",
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "обрыв без времени",
+      "lines": [
+        "{\"type\":\"assistant\",\"error\":\"server_error\",\"isApiErrorMessage\":true,\"message\":{\"content\":[]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": "unknown",
+        "kind": "transient",
+        "lastMessage": null
+      }
+    },
+    {
+      "name": "после обрыва агент ожил",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"error\":\"server_error\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}]}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":\"Продолжай\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "последняя строка ещё пишется",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"ty"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "пустые строки",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "",
+        "   ",
+        ""
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "ключи отличаются только регистром",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"env\":{\"Path\":\"a\",\"PATH\":\"b\"}}}]}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "пустой ключ",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"\":\"a\"}}]}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "14 служебных записей после инструмента",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        {
+          "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
+          "repeat": 14
+        }
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "предел разбора: 15 служебных записей — работа не видна",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        {
+          "line": "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}",
+          "repeat": 15
+        }
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "предел разбора: последняя запись длиннее хвоста — работа не видна",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"{{pad:300000}}\"}]},\"timestamp\":\"2026-12-01T10:00:02.000Z\"}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "огромная запись раньше последних",
+      "lines": [
+        "{\"type\":\"user\",\"message\":{\"content\":\"{{pad:300000}}\"},\"timestamp\":\"2026-12-01T10:00:01.000Z\"}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    }
+  ]
+}

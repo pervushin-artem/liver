@@ -5,6 +5,7 @@
 # «простаивает» на длинном инструменте — ровно тот дефект, который ловил оператор.
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-activity.ps1')
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-status.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -120,6 +121,28 @@ Assert-Activity 'обрыв + новые служебные записи -> вс
 # знаком.
 Assert-Activity 'служебные, но сверху ход оператора -> работает'      @($bridge, $atis, $userText) $true $false
 Assert-Activity 'служебные, но сверху tool_use -> работает'           @($bridge, $aiTitle, $toolUse) $true $false
+
+Write-Host 'Золотой набор — те же ответы, что у Node (tests\test-claude-shared-facts.mjs):' -ForegroundColor Cyan
+$golden = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures\supervisor-parity\transcript-activity.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+foreach ($case in @($golden.cases)) {
+    $records = @(foreach ($item in @($case.lines)) {
+        $line = $(if ($item -is [string]) { $item } else { [string]$item.line })
+        $line = [regex]::Replace($line, '\{\{pad:(\d+)\}\}', { param($m) 'x' * [int]$m.Groups[1].Value })
+        for ($i = 0; $i -lt $(if ($item -is [string]) { 1 } else { [int]$item.repeat }); $i++) { $line }
+    })
+    $path = New-Transcript $records
+    try {
+        $activity = Get-TranscriptActivity $path
+        $last = Get-TranscriptLastMessageTime $path
+        $wantLast = $(if ($case.expect.lastMessage) { [string]$case.expect.lastMessage } else { 'время файла' })
+        $gotLast = $(if ($last -eq (Get-Item -LiteralPath $path).LastWriteTime) { 'время файла' } else { $last.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture) })
+        $got = '{0}|{1}|{2}|{3}' -f [bool]$activity.Busy, [string]$activity.Stall, [string]$activity.StallKind, $gotLast
+        $want = '{0}|{1}|{2}|{3}' -f [bool]$case.expect.busy, [string]$case.expect.stall, [string]$case.expect.kind, $wantLast
+        if ($got -eq $want) { $passed++; Write-Host ("  OK   {0}" -f $case.name) -ForegroundColor Green }
+        else { $failed++; Write-Host ("  ПРОВАЛ {0}: ждали {1}, получили {2}" -f $case.name, $want, $got) -ForegroundColor Red }
+    }
+    finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+}
 
 # --- Цена агента в памяти (запрос оператора 02.09.2026) -----------------------
 #

@@ -22,11 +22,11 @@ import { fileURLToPath } from "node:url";
 import { agentGuide, claudeSessionSettings } from "./agent-session.mjs";
 import { APPROVED_ACCESS, setApproved } from "./approved-access.mjs";
 import { claudeEffortArgs, effortRejected, withoutEffort } from "./claude-models.mjs";
+import { botPidStamp, createClaudeFacts, pluginAlive } from "./claude-shared-facts.mjs";
 import { computerAccess } from "./computer-access.mjs";
 import { readTotpConfig } from "./guard.mjs";
 import { readBotToken } from "./envfile.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
-import { pidAlive } from "./platform/processes.mjs";
 import { FALLBACK, readLanguage, translator } from "./i18n.mjs";
 import { refuseOnWindows, resolveLaunchAgent, runLauncher, waitForStop, withGuardedLaunch } from "./launcher.mjs";
 import { agentStateDir, consoleHome } from "./paths.mjs";
@@ -34,8 +34,7 @@ import { createConsoles, sessionName } from "./platform/consoles.mjs";
 import { patchPluginServer } from "./plugin-reply-patch.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { chooseClaudeModel, claudeProjectsRoot, resolveClaudeSession, switchSessionMode } from "./session-state.mjs";
-import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailLines, transcriptActivity } from "./transcript-activity.mjs";
-import { limitActive } from "./usage-limit.mjs";
+import { claudeLoginAt, createWakePlan } from "./transcript-activity.mjs";
 import { ensureProjectTrusted, isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 import { authCachePath, clearChannelAuthVeto } from "./channel-veto.mjs";
 import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE } from "./stop-request.mjs";
@@ -116,37 +115,15 @@ export function sharedComputer({ access, env = process.env, totp = readTotpConfi
   return { ...result, ownerId: result.enabled ? ownerId : "" };
 }
 
-/**
- * Канал Telegram: плагин пишет свой номер в bot.pid каталога агента. Через channelGraceMs
- * после старта его нет или процесс мёртв — сессия без канала: сообщения не доходят. Тогда
- * причина, как у панели Windows: папка проекта не доверена — claude стоит на вопросе о
- * доверии («ЖДЁТ ДОВЕРИЯ»), иначе «БЕЗ КАНАЛА». null — канал есть. stale — отпечаток bot.pid до
- * запуска консоли (botPidStamp): нетронутый с тех пор файл — от прошлого запуска, и его номер мог
- * достаться чужой программе. Удалять его нельзя: по нему новый плагин находит и гасит осиротевший.
- */
-export function channelProblem(stateDir, agentId, { stale, env = process.env, alive = pidAlive, trusted = isAgentWorkDirTrusted } = {}) {
-  const botPid = readPid(join(stateDir, "bot.pid"));
-  if (botPid && botPidStamp(stateDir) !== stale && alive(botPid)) return null;
-  return trusted({ agentId, env }) === false ? "trust-prompt" : "no-channel";
-}
-
-/** Отпечаток bot.pid: меняется с каждой записью плагина; null — файла нет. */
-export function botPidStamp(stateDir) {
-  const file = join(stateDir, "bot.pid");
-  try { return `${statSync(file, { bigint: true }).mtimeNs} ${readFileSync(file, "utf8")}`; } catch { return null; }
-}
-
-/**
- * Состояние для службы по транскрипту и будильнику. Вход восстановлен — это уже обрыв, его
- * будят; лимит подписки — «ЛИМИТ» до своего срока, потом тоже обрыв (console-core/usage-limit.mjs).
- */
-export function sharedState(activity, { loginAt = null, now = Date.now() } = {}) {
-  if (activity.stall && activity.stallKind === "limit" && limitActive(activity.limit, now)) return "limit";
-  if (activity.stall) return activity.stallKind === "auth" && !loginRenewedAfter(activity.stall, loginAt) ? "need-login" : "api-stall";
-  return activity.busy ? "working" : "idle";
-}
-
 export const statusFile = (stateDir) => join(stateDir, "shared", "status.json");
+
+/** Что лаунчер пишет службе (activityOf, service/fleet.mjs): seen — факты агента (claude-shared-facts.mjs). */
+export function sharedStatus(seen, { channel, now, sessionId, pid = process.pid, wake = null, consolePid = null }) {
+  return {
+    pid, updatedAt: new Date(now).toISOString(), state: seen.state, channel,
+    lastActivity: seen.writtenAt === null ? null : new Date(seen.writtenAt).toISOString(), sessionId, wake, consolePid, limit: seen.limit,
+  };
+}
 
 const readPid = (file) => { try { const n = Number(readFileSync(file, "utf8").trim()); return Number.isSafeInteger(n) && n > 0 ? n : null; } catch { return null; } };
 
@@ -160,7 +137,7 @@ function writePrivate(file, text) {
 export async function launchClaudeShared(agentId, {
   env = process.env, platform = process.platform, consoles = createConsoles(), wait = waitForStop, trust = ensureProjectTrusted,
   totp = readTotpConfig, patchPlugin = () => patchPluginServer(env.AGENT_CONSOLE_PLUGIN_HOME || env.HOME || env.USERPROFILE || ""), projectsRoot = claudeProjectsRoot(env),
-  clearVeto = () => clearChannelAuthVeto(authCachePath(env)), channel = (dir, id, stale) => channelProblem(dir, id, { env, stale }), channelGraceMs = 90_000,
+  clearVeto = () => clearChannelAuthVeto(authCachePath(env)), channel = (dir, stale) => pluginAlive(dir, { stale }), trusted = isAgentWorkDirTrusted, channelGraceMs = 90_000,
   pollMs = 2000, graceMs = 60_000, exitWaitMs = 15_000, now = Date.now, loginAt = () => claudeLoginAt(env), sleep = (ms) => new Promise((done) => setTimeout(done, ms)), log = console.error, ...guardOptions
 } = {}) {
   refuseOnWindows("agents/claude/launch.ps1", platform);
@@ -175,8 +152,8 @@ export async function launchClaudeShared(agentId, {
     // Замок наш, а консоль с этим именем есть — её оставил упавший лаунчер. Плагин в ней
     // держит бота, и новый не получал бы сообщений.
     if (consoles.alive(name)) { log(`закрываю консоль прошлого запуска ${name}`); consoles.stop(name); }
-    const trusted = trust({ agentId, env });
-    if (!["already", "trusted"].includes(trusted.state)) log(`Доверие к папке проекта: ${trusted.message}`);
+    const given = trust({ agentId, env });
+    if (!["already", "trusted"].includes(given.state)) log(`Доверие к папке проекта: ${given.message}`);
     switchSessionMode(stateDir, false);
     const model = chooseClaudeModel(stateDir, launch.agent.defaultModel);
     const session = resolveClaudeSession(stateDir, { projectsRoot });
@@ -219,6 +196,8 @@ export async function launchClaudeShared(agentId, {
     const wake = createWakePlan({ maxAttempts: WAKE_MAX });
     let lastWake = null; // для строки уведомлений службы
     const wakeText = () => wakeMessage(env);
+    // Канал здесь ждут от запуска консоли (channelGraceMs): пропавший после — виден сразу.
+    const facts = createClaudeFacts({ env, projectsRoot, lossMs: 0, now, trusted, loginAt });
 
     /** Одна консоль с claude: до выхода claude или остановки. Код выхода — из exitFile. */
     async function runConsole(argv) {
@@ -236,14 +215,9 @@ export async function launchClaudeShared(agentId, {
       startedAt = now();
       try {
         while (!stopping && consoles.alive(name)) {
-          const transcript = findTranscript(projectsRoot, session.sessionId);
-          const activity = transcriptActivity(transcript ? tailLines(transcript) : []);
-          let lastActivity = null;
-          try { lastActivity = transcript ? statSync(transcript).mtime.toISOString() : null; } catch { /* файл ротируют */ }
-          const login = activity.stallKind === "auth" ? loginAt() : null;
-          let state = sharedState(activity, { loginAt: login, now: now() });
-          const lost = channel(stateDir, agentId, staleBot);
-          if (now() - startedAt >= channelGraceMs) state = lost ?? state;
+          const heard = channel(stateDir, staleBot);
+          const seen = facts.look({ agentId, sessionId: session.sessionId, channel: heard, settling: now() - startedAt < channelGraceMs });
+          const { state } = seen;
           if (existsSync(drainFile)) {
             rmSync(drainFile, { force: true });
             if (state === "idle") {
@@ -256,18 +230,17 @@ export async function launchClaudeShared(agentId, {
             log(`сон отложен: агент ${state}`);
             writeFileAtomic(deferredFile, new Date(now()).toISOString());
           }
-          writeFileAtomic(statusFile(stateDir), JSON.stringify({ pid: process.pid, updatedAt: new Date(now()).toISOString(), state, channel: lost === null, lastActivity, sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile),
-            limit: state === "limit" ? { at: activity.limit.at, until: activity.limit.until ?? null } : null }));
+          writeFileAtomic(statusFile(stateDir), JSON.stringify(sharedStatus(seen, { channel: heard, now: now(), sessionId: session.sessionId, wake: lastWake, consolePid: readPid(pidFile) })));
           // Первую минуту не будим: экран claude ещё не готов принять текст, а сессия,
           // поднятая на обрыве, может и сама продолжить.
           if (existsSync(wakeFile)) {
             rmSync(wakeFile, { force: true });
             wake.touched(now());
             try { consoles.type(name, wakeText()); log("будильник: по кнопке в панели"); } catch (error) { log(`будильник: не набрал текст: ${error.message}`); }
-          } else if (now() - startedAt >= graceMs && wake.decide(activity, now(), { loginAt: login }) === "wake") {
+          } else if (now() - startedAt >= graceMs && wake.decide(seen.activity, now(), { loginAt: seen.loginAt }) === "wake") {
             const attempt = wake.attempted(now());
             lastWake = { attempt, max: WAKE_MAX, at: new Date(now()).toISOString() };
-            const why = activity.stallKind === "auth" ? "вход восстановлен" : "сбой API";
+            const why = seen.activity.stallKind === "auth" ? "вход восстановлен" : "сбой API";
             try { consoles.type(name, wakeText()); log(`будильник: ${why}, попытка ${attempt}`); } catch (error) { log(`будильник: не набрал текст: ${error.message}`); }
           }
           await Promise.race([sleep(pollMs), stopped]);

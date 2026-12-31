@@ -6,12 +6,17 @@
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 
+# Разбор повторён в Node (console-core/transcript-activity.mjs): он идёт на каждую новую запись
+# работающего агента, и запуск node ради него стоил бы дороже самого разбора. Одни ответы на один файл
+# держит tests\fixtures\supervisor-parity\transcript-activity.json.
+
+# Последние строки транскрипта. Не открылся (занят другой программой) — исключение, а не «пусто»:
+# по пустому работающий агент выглядел бы простаивающим. throw — чтобы разбор прервался и там, где
+# ошибки .NET не останавливают ($ErrorActionPreference не Stop).
 function Get-TranscriptTailLines([string]$Path, [int]$MaxBytes = 262144, [int]$MaxLines = 15) {
-    try {
-        # ReadWrite в share: агент держит файл открытым на запись прямо сейчас.
-        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-    }
-    catch { return @() }
+    # ReadWrite в share: агент держит файл открытым на запись прямо сейчас.
+    try { $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite) }
+    catch { throw }
 
     try {
         $length = $stream.Length
@@ -29,6 +34,19 @@ function Get-TranscriptTailLines([string]$Path, [int]$MaxBytes = 262144, [int]$M
     $lines = @($lines | Where-Object { $_.Trim() -ne '' })
     if ($lines.Count -gt $MaxLines) { $lines = @($lines[($lines.Count - $MaxLines)..($lines.Count - 1)]) }
     return $lines
+}
+
+# Запись транскрипта. ConvertFrom-Json отвергает верный JSON, если у объекта ключи отличаются только
+# регистром или ключ пустой (вход инструмента бывает любым): запись пропала бы, и состояние решила бы
+# предыдущая. Такую разбирает JavaScriptSerializer. Не JSON — исключение.
+function ConvertFrom-TranscriptLine([string]$Line) {
+    try { return ($Line | ConvertFrom-Json) }
+    catch {
+        Add-Type -AssemblyName System.Web.Extensions
+        $json = New-Object Web.Script.Serialization.JavaScriptSerializer
+        $json.MaxJsonLength = [int]::MaxValue
+        return $json.DeserializeObject($Line)
+    }
 }
 
 # Записи, которые пишет обвязка, а не работа агента. По ним нельзя судить,
@@ -86,8 +104,8 @@ function Get-TranscriptActivity([string]$Transcript) {
     $activity = $idle
     $lines = @(Get-TranscriptTailLines $Transcript)
     for ($index = $lines.Count - 1; $index -ge 0; $index--) {
-        try { $record = $lines[$index] | ConvertFrom-Json }
-        catch { continue }
+        try { $record = ConvertFrom-TranscriptLine $lines[$index] }
+        catch { continue }   # не JSON: строка ещё пишется
         $type = [string]$record.type
         # Незнакомая запись — служебная (см. разбор белого списка выше).
         if ($meaningfulRecordTypes -notcontains $type) { continue }

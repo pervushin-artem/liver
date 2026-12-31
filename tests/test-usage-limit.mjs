@@ -15,7 +15,7 @@ import {
   UNKNOWN_LIMIT_MS, clearUsageLimit, isUsageLimitText, limitActive, limitClock, limitText, limitUntil, noteUsageLimit, parseResetTime, parseUsageLimit,
 } from "../console-core/usage-limit.mjs";
 import { createWakePlan, transcriptActivity } from "../console-core/transcript-activity.mjs";
-import { sharedState } from "../console-core/launch-claude-shared.mjs";
+import { sharedState } from "../console-core/claude-shared-facts.mjs";
 import { activityOf } from "../console-core/service/fleet.mjs";
 import { AGENT_STATES, readFleetStatus, statusPath } from "../console-core/agent-status.mjs";
 import { translator } from "../console-core/i18n.mjs";

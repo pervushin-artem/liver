@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "p",
+      "workDir": "{{root}}"
+    }
+  ],
+  "agents": [
+    {
+      "id": "working",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "idle",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "fresh",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "stalled",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "login",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "limit",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "lost",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    }
+  ]
+}

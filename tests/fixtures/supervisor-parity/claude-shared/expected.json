@@ -1,0 +1,46 @@
+{
+  "rows": [
+    {
+      "key": "claude:working",
+      "state": "working",
+      "pid": 4301,
+      "channel": true
+    },
+    {
+      "key": "claude:idle",
+      "state": "idle",
+      "pid": 4302,
+      "channel": true
+    },
+    {
+      "key": "claude:fresh",
+      "state": "idle",
+      "pid": 4303,
+      "channel": true
+    },
+    {
+      "key": "claude:stalled",
+      "state": "api-stall",
+      "pid": 4304,
+      "channel": true
+    },
+    {
+      "key": "claude:login",
+      "state": "need-login",
+      "pid": 4305,
+      "channel": true
+    },
+    {
+      "key": "claude:limit",
+      "state": "limit",
+      "pid": 4306,
+      "channel": true
+    },
+    {
+      "key": "claude:lost",
+      "state": "no-channel",
+      "pid": 4307,
+      "channel": false
+    }
+  ]
+}

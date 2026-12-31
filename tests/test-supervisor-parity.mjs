@@ -6,6 +6,8 @@
 //                   сколько минут назад он запущен (startedMinutesAgo, без него — 5: простой не
 //                   раньше запуска, и живой простаивающий не засыпает в том же проходе);
 //                   locked — замок экземпляра держат давно, а процесса агента не видно;
+//                   shared — живой сеанс общего режима Claude (без роутера), channelLost — его канал
+//                   Telegram молчит дольше выдержки;
 //   files/        — файлы агента как есть (реестр в home/config.json, state.json моста, status.json
 //                   роутера, bridge.pid, очередь чата…); {{now-45s}} — время относительно «сейчас»,
 //                   {{root}} — корень временного мира;
@@ -25,9 +27,11 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { OUTDATED_IDLE_MINUTES } from "../console-core/agent-code.mjs";
+import { CHANNEL_LOSS_MS, createClaudeFacts } from "../console-core/claude-shared-facts.mjs";
 import { CONSOLE_READY_MS, GIVE_UP_MS, RELAUNCH_MS, SWEEP_MS } from "../console-core/durable-schedule.mjs";
 import { routerDirOf } from "../console-core/engines.mjs";
 import { readJsonRequired } from "../console-core/fsutil.mjs";
+import { sharedStatus, statusFile } from "../console-core/launch-claude-shared.mjs";
 import { BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES } from "../console-core/service/restart-policy.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
 import { activityOf, claimedPid, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork } from "../console-core/service/fleet.mjs";
@@ -92,6 +96,20 @@ function ladderRows({ env, now, fleet, facts, processes }) {
   return rows.map((row) => ({ ...row, state: plans.get(row.agent.key)?.state ?? row.state }));
 }
 
+/** Статусы общего режима — как их пишет лаунчер: по фактам claude-shared-facts.mjs о файлах набора. */
+function writeSharedStatuses({ env, now, fleet, facts }) {
+  let clock = now - CHANNEL_LOSS_MS;
+  const claude = createClaudeFacts({ env, now: () => clock });
+  const look = (agent) => claude.look({ agentId: agent.name, sessionId: readFileSync(join(agent.stateDir, "session.id"), "utf8").trim(), channel: !facts(agent).channelLost });
+  const agents = fleet().filter((agent) => facts(agent).shared);
+  for (const agent of agents) if (facts(agent).channelLost) assert.ok(!["no-channel", "trust-prompt"].includes(look(agent).state), `${agent.key}: канал пропал только что — не тревога`);
+  clock = now;
+  for (const agent of agents) {
+    mkdirSync(dirname(statusFile(agent.stateDir)), { recursive: true });
+    writeFileSync(statusFile(agent.stateDir), JSON.stringify(sharedStatus(look(agent), { pid: facts(agent).pid, channel: !facts(agent).channelLost, now, sessionId: "" })));
+  }
+}
+
 /** Что должна дать эта сторона: норма или пометка нынешнего расхождения. */
 const expectedFor = (item, field) => (item.drift && Object.hasOwn(item.drift, SIDE) ? item.drift[SIDE] : item[field]);
 
@@ -140,6 +158,7 @@ for (const name of cases) {
       writeFileSync(join(env.AGENT_CONSOLE_HOME, "service.json"), JSON.stringify({ version: 1, wanted: keysWith("wanted"), sleeping: keysWith("sleeping"), sleepEnabled: spec.sleepEnabled !== false }));
 
       const fleet = () => listFleet({ env, consoles: () => true });
+      writeSharedStatuses({ env, now, fleet, facts });
       // Живые процессы — как их видит ps: номер, отметка старта, командная строка лаунчера агента.
       const alive = new Map();
       for (const agent of fleet()) {

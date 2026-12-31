@@ -1,0 +1,13 @@
+{
+  "_comment": "Claude в общем режиме без канала, а папке проекта Claude Code не доверяет: сессия стоит на вопросе о доверии.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:asking": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4301,
+      "channelLost": true
+    }
+  }
+}
