@@ -175,7 +175,8 @@ test("агент без каталога: «закрыт», команды — �
 // Агента запустили мимо панели: процесса по файлам не видно, а замок экземпляра занят.
 test("запущенный вручную: не «закрыт», «остановить всех» его не прячет, второй не поднимается", () => withWorld(async (t) => {
   const tr = panelTranslator(t.env);
-  t.processes.agentLocked = async (stateDir) => stateDir === t.fleet[0].stateDir;
+  let heldDir = t.fleet[0].stateDir;
+  t.processes.agentLocked = async (stateDir) => stateDir === heldDir;
   const service = t.make();
   assert.equal((await t.settle(service))["codex:cx"], "closed", "миг подъёма или уборки — ещё не «вручную»");
   const early = await t.command(service, "stop-all");
@@ -190,7 +191,7 @@ test("запущенный вручную: не «закрыт», «остано
   const all = await t.command(service, "stop-all");
   assert.ok(!all.ok && all.message.includes(reason), all.message);
   assert.ok(!t.started.includes("codex:cx"));
-  t.processes.agentLocked = async () => false;
+  heldDir = "";
   t.time += 10_000;
   await t.settle(service);
   t.time += 10_000;
