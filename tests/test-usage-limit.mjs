@@ -14,7 +14,8 @@ import test from "node:test";
 import {
   UNKNOWN_LIMIT_MS, clearUsageLimit, isUsageLimitText, limitActive, limitClock, limitText, limitUntil, noteUsageLimit, parseResetTime, parseUsageLimit,
 } from "../console-core/usage-limit.mjs";
-import { createWakePlan, transcriptActivity } from "../console-core/transcript-activity.mjs";
+import { createWakePlan } from "../console-core/transcript-activity.mjs";
+import { activityOfLines } from "./helpers/transcript.mjs";
 import { sharedState } from "../console-core/claude-shared-facts.mjs";
 import { activityOf } from "../console-core/service/fleet.mjs";
 import { AGENT_STATES, readFleetStatus, statusPath } from "../console-core/agent-status.mjs";
@@ -84,11 +85,11 @@ test("действует до срока; без срока — шесть ча�
 test("транскрипт Claude: отказ «limit reached» — stallKind limit со сроком; будильник ждёт срока", () => {
   const stamp = new Date(BASE).toISOString();
   const record = (text, error = "rate_limit") => JSON.stringify({ type: "assistant", timestamp: stamp, error, isApiErrorMessage: true, message: { content: [{ type: "text", text }] } });
-  const activity = transcriptActivity([record("5-hour limit reached ∙ resets 4am")]);
+  const activity = activityOfLines([record("5-hour limit reached ∙ resets 4am")]);
   assert.equal(activity.stallKind, "limit");
   assert.deepEqual(activity.limit, { at: stamp, until: local(2026, 11, 28, 4, 0) });
-  assert.equal(transcriptActivity([record("API Error: 429")]).stallKind, "transient", "разовый 429 — обычный обрыв");
-  assert.equal(transcriptActivity([record("limit reached", "authentication_failed")]).stallKind, "auth", "разлогин важнее");
+  assert.equal(activityOfLines([record("API Error: 429")]).stallKind, "transient", "разовый 429 — обычный обрыв");
+  assert.equal(activityOfLines([record("limit reached", "authentication_failed")]).stallKind, "auth", "разлогин важнее");
 
   assert.equal(sharedState(activity, { now: BASE + 60_000 }), "limit");
   assert.equal(sharedState(activity, { now: Date.parse(activity.limit.until) + 1 }), "api-stall", "срок прошёл — обычный обрыв, его будят");

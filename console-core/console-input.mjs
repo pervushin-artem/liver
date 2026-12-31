@@ -41,7 +41,7 @@ export function createConsoleInputs({ consoles, now = Date.now, log = () => {} }
   const entries = new Map(); // ключ → { dir, files, text, phase, failures, retryAt, problem, dropped, running }
   const begun = new Set();   // каталоги агентов, которым в этом проходе уже начат ввод
 
-  const pathsOf = (dir, key) => { const files = inputFiles(dir, key); return { ...files, unclear: `${files.file}.unclear` }; };
+
   function remove(file) {
     try { rmSync(file, { force: true }); } catch (error) { log(`console input: ${file}: ${error.message}`); }
   }
@@ -113,7 +113,7 @@ export function createConsoleInputs({ consoles, now = Date.now, log = () => {} }
         if (state !== "ready") return state === "failed" ? "waiting" : state;
         if (occupied(dir, foreign(dir))) return "waiting";
       } else {
-        const files = pathsOf(dir, key);
+        const files = inputFiles(dir, key);
         if (ageOf(files.receipt, now()) <= RECEIPT_FRESH_MS) return "sent";
         entry = { dir, files, text, phase: "", failures: 0, retryAt: 0, problem: "", dropped: false, running: null };
         if (ageOf(files.unclear, now()) <= RECEIPT_FRESH_MS) { entries.set(key, { ...entry, phase: "unknown", problem: noted(files.unclear) }); return "unknown"; }
@@ -129,7 +129,7 @@ export function createConsoleInputs({ consoles, now = Date.now, log = () => {} }
       return "pending";
     },
     /** Источник записал отметку о доставке: файлы и учёт больше не нужны. */
-    confirm(key, dir) { inputs.drop(key); forget(pathsOf(dir, key)); },
+    confirm(key, dir) { inputs.drop(key); forget(inputFiles(dir, key)); },
     /** Источник отказался от ввода. Печатается — файлы уберутся, когда попытка кончится. */
     drop(key) {
       const entry = entries.get(key);

@@ -17,7 +17,8 @@ import { sharedState } from "../console-core/claude-shared-facts.mjs";
 import { wakeMessage, launchClaudeShared, prepareClaudeShared, sharedCommand, sharedComputer, sharedEnv, statusFile } from "../console-core/launch-claude-shared.mjs";
 import { consoleLine } from "../console-core/console-line.mjs";
 import { TMUX_SOCKET, createConsoles, sessionName, shellQuote } from "../console-core/platform/consoles.mjs";
-import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailLines, transcriptActivity } from "../console-core/transcript-activity.mjs";
+import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailLines } from "../console-core/transcript-activity.mjs";
+import { activityOfLines } from "./helpers/transcript.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { activityOf } from "../console-core/service/fleet.mjs";
 
@@ -29,16 +30,16 @@ const line = (record) => JSON.stringify(record);
 test("состояние по транскрипту: белый список, обрыв API, инструмент, ход закончен", () => {
   const text = (t) => ({ type: "assistant", message: { content: [{ type: "text", text: t }] } });
   const tool = { type: "assistant", message: { content: [{ type: "text", text: "x" }, { type: "tool_use" }] } };
-  assert.deepEqual(transcriptActivity([]), { busy: false, stall: null, stallKind: null });
-  assert.equal(transcriptActivity([line(text("готово"))]).busy, false);
-  assert.equal(transcriptActivity([line(tool)]).busy, true, "инструмент идёт");
-  assert.equal(transcriptActivity([line(text("a")), line({ type: "user" })]).busy, true, "мяч у модели");
-  assert.equal(transcriptActivity([line(text("a")), line({ type: "queue-operation" })]).busy, true);
+  assert.deepEqual(activityOfLines([]), { busy: false, stall: null, stallKind: null });
+  assert.equal(activityOfLines([line(text("готово"))]).busy, false);
+  assert.equal(activityOfLines([line(tool)]).busy, true, "инструмент идёт");
+  assert.equal(activityOfLines([line(text("a")), line({ type: "user" })]).busy, true, "мяч у модели");
+  assert.equal(activityOfLines([line(text("a")), line({ type: "queue-operation" })]).busy, true);
   for (const service of ["bridge-session", "ai-title", "cost-state", "что-то-новое"]) {
-    assert.equal(transcriptActivity([line(text("a")), line({ type: service })]).busy, false, `${service} — служебная`);
+    assert.equal(activityOfLines([line(text("a")), line({ type: service })]).busy, false, `${service} — служебная`);
   }
-  assert.equal(transcriptActivity([line(tool), "{обрезано"]).busy, true, "битая строка пропускается");
-  const stall = (error) => transcriptActivity([line(tool), line({ type: "assistant", isApiErrorMessage: true, error, timestamp: "T" })]);
+  assert.equal(activityOfLines([line(tool), "{обрезано"]).busy, true, "битая строка пропускается");
+  const stall = (error) => activityOfLines([line(tool), line({ type: "assistant", isApiErrorMessage: true, error, timestamp: "T" })]);
   assert.deepEqual(stall("authentication_failed"), { busy: false, stall: "T", stallKind: "auth" });
   assert.deepEqual(stall("oauth_org_not_allowed").stallKind, "auth");
   assert.deepEqual(stall("server_error"), { busy: false, stall: "T", stallKind: "transient" });
@@ -63,10 +64,11 @@ test("хвост транскрипта и поиск файла сессии", 
     writeFileSync(file, `${"x".repeat(50)}\n${line({ a: 1 })}\n\n${line({ a: 2 })}\n`);
     assert.equal(findTranscript(root, SESSION), file);
     assert.equal(findTranscript(root, ""), null);
-    assert.deepEqual(tailLines(file), ["x".repeat(50), line({ a: 1 }), line({ a: 2 })]);
-    assert.deepEqual(tailLines(file, { maxBytes: 30 }), [line({ a: 1 }), line({ a: 2 })], "первая обрезанная строка отброшена");
-    assert.deepEqual(tailLines(file, { maxLines: 1 }), [line({ a: 2 })]);
-    assert.deepEqual(tailLines(join(root, "нет.jsonl")), []);
+    const all = { maxBytes: 1000, maxLines: 10 };
+    assert.deepEqual(tailLines(file, all), ["x".repeat(50), line({ a: 1 }), line({ a: 2 })]);
+    assert.deepEqual(tailLines(file, { ...all, maxBytes: 30 }), [line({ a: 1 }), line({ a: 2 })], "первая обрезанная строка отброшена");
+    assert.deepEqual(tailLines(file, { ...all, maxLines: 1 }), [line({ a: 2 })]);
+    assert.throws(() => tailLines(join(root, "нет.jsonl"), all), { code: "ENOENT" });
   } finally { removeTestDir(root); }
 });
 

@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { isLocalPath } from "./console-line.mjs";
+import { isLocalPath, unclearOf } from "./console-line.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
@@ -66,8 +66,10 @@ export function consoleState(event, now = Date.now()) {
   if (!mark || typeof mark !== "object") return null;
   if (mark.typed === true) return "typed";
   // Поле не подписано: сетевой путь заставил бы проверку ходить в сеть.
-  if (isLocalPath(mark.receipt) && existsSync(mark.receipt)) return "typed";
-  if (mark.unclear === true) return "unclear";
+  const local = isLocalPath(mark.receipt);
+  if (local && existsSync(mark.receipt)) return "typed";
+  // Пометка у файла ввода: служба упала, не успев отметить событие.
+  if (mark.unclear === true || (local && mark.receipt.endsWith(".sent") && existsSync(unclearOf(mark.receipt)))) return "unclear";
   const at = Date.parse(mark.at);
   return Number.isFinite(at) && Math.abs(now - at) < CONSOLE_CLAIM_MS ? "pending" : null;
 }

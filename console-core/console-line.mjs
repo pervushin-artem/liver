@@ -27,14 +27,16 @@ export function consoleLine(text) {
 }
 
 /**
- * Файл ввода и квитанция по ключу источника («schedule|…», «timer|…») в каталоге агента. Имя — из
+ * Файл ввода, квитанция и пометка «исход неясен» по ключу источника («schedule|…», «timer|…») в каталоге агента. Имя — из
  * хэша ключа и то же, что у супервизора PowerShell (Get-ConsoleInputPaths, panel/console-input.ps1):
  * сменившая его служба находит квитанцию и не печатает строку второй раз.
  */
 export function inputFiles(dir, key) {
   const file = join(dir, `panel-prompt-${createHash("sha256").update(String(key), "utf8").digest("hex").slice(0, 24)}.txt`);
-  return { file, receipt: `${file}.sent` };
+  return { file, receipt: `${file}.sent`, unclear: `${file}.unclear` };
 }
+/** Пометка «исход неясен» того же ввода — по пути его квитанции. */
+export const unclearOf = (receipt) => receipt.replace(/\.sent$/, ".unclear");
 
 const PATH_MAX = 1024;
 /** Локальный абсолютный путь — не сетевой (\\server\…). */

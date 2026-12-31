@@ -556,6 +556,13 @@ test("исход ввода неясен: событие не набираетс
     const [entry] = readHistory("mail", { env: s.env }).filter((r) => r.eventId === first && r.status === "failed");
     assert.equal(entry.detailKey, "timer.detail.console_unclear");
     assert.deepEqual(tick({ env: s.env, now: later }).unclear, [], "один раз");
+    // Служба упала между пометкой у файла ввода и отметкой события.
+    const third = fire(mail, minutes(20));
+    const receipt = join(s.dir, "panel-prompt-y.txt.sent");
+    assert.equal(claimConsole("mail", [third], { env: s.env, receipt, now: later }).claimed, true);
+    writeFileSync(join(s.dir, "panel-prompt-y.txt.unclear"), "нет ответа");
+    assert.equal(consoleState(readInbox("mail", s.env).find((e) => e.id === third), at(minutes(40)).getTime()), "unclear");
+    assert.deepEqual(tick({ env: s.env, now: later }).unclear, [`mail/${third}`]);
     // Квитанция сильнее: набранное остаётся набранным.
     const typed = fire(mail, minutes(21));
     markConsoleTyped("mail", [typed], { env: s.env, now: later });
