@@ -1,5 +1,6 @@
-// Консоли агентов Claude в общем режиме на Linux и macOS: свой сервер tmux (`tmux -L liver`),
-// по сессии на агента (docs/ПЕРЕНОС.md). Claude Code в общем режиме — программа с
+// Консоли агентов Claude в общем режиме: createConsoles() — консоли этой системы, у всех один способ
+// набрать строку — input. Windows — consoles-win.mjs; Linux и macOS — здесь: свой сервер tmux
+// (`tmux -L liver`), по сессии на агента (docs/ПЕРЕНОС.md). Claude Code в общем режиме — программа с
 // экраном (TUI), ей нужен терминал; tmux даёт его без окна, переживает выход из системы
 // (служба пользователя) и позволяет набрать текст в консоль — так работает будильник.
 //
@@ -10,7 +11,11 @@
 import { execFileSync } from "node:child_process";
 
 import { AGENT_MARKER } from "../agent-reap.mjs";
+import { consoleLine, failed, inputFiles, typeOnce } from "../console-line.mjs";
+import { turnByKey } from "../queues.mjs";
+import { createWindowsConsoles } from "./consoles-win.mjs";
 import "./exec-search.mjs";
+import { runFile } from "./tree-job-tool.mjs";
 
 export const TMUX_SOCKET = "liver";
 
@@ -32,32 +37,36 @@ export const sessionName = (agentId) => `agent-${agentId}`;
 /** Консоль агента Codex: журнал его моста (как окно консоли на Windows). */
 export const codexSessionName = (agentId) => `codex-${agentId}`;
 
-/**
- * Строка, которую безопасно набрать в консоль Claude Code. Текст бывает чужим (задание
- * таймера пишет сам агент, а его могла подучить пересланная страница), а консоль — это
- * клавиатура: одиночный \r — Enter, ESC и Ctrl-сочетания — команды экрана, строка с «!» —
- * команда оболочки мимо разрешений, «/» — команда Claude Code, «#» — запись в память.
- * Поэтому: все управляющие знаки (C0, C1, DEL, разделители строк Unicode) — пробел, одна
- * строка, и чужой текст никогда не начинает строку. Тот же разбор — в panel/wake-agent.ps1.
- */
-export function consoleLine(text) {
-  const line = String(text ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
-  return /^[!/#&@\\]/.test(line) ? `Панель: ${line}` : line;
-}
-
 /** Одинарные кавычки для sh: tmux запускает команду сессии через оболочку. */
 export const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 
 // Без метки агента (agent-reap.mjs): сервер tmux, поднятый лаунчером одного агента, держит
 // консоли всех, и с его меткой уборка этого агента сняла бы чужие консоли.
 const tmuxEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== AGENT_MARKER));
-const runTmux = (args) => execFileSync("tmux", args, { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000, env: tmuxEnv() });
+const TMUX_MS = 10_000;
+const runTmux = (args) => execFileSync("tmux", args, { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: TMUX_MS, env: tmuxEnv() });
+/** То же без остановки цикла событий. refused — tmux ответил отказом: клавиша точно не ушла. */
+async function sendTmux(args) {
+  const { status, error, stderr } = await runFile("tmux", args, { timeout: TMUX_MS, env: tmuxEnv() });
+  if (status === 0) return;
+  throw Object.assign(new Error(error?.message ?? `tmux: exit ${status}: ${String(stderr).trim().slice(0, 300)}`), { refused: status !== null || error?.code === "ENOENT" });
+}
 
-/** run(args) — вызов tmux (в тестах подменяется). Все команды — на сокете liver, с UTF-8. */
-export function createConsoles({ run = runTmux } = {}) {
+/** Последний аргумент команды с «;» на конце tmux считает концом команды и знак съедает. */
+const tmuxText = (line) => line.replace(/;$/, "\\;");
+
+/** Консоли этой системы. options — createWindowsConsoles или createTmuxConsoles. */
+export function createConsoles({ platform = process.platform, ...options } = {}) {
+  return consoleHostSupported(platform) ? createWindowsConsoles(options) : createTmuxConsoles(options);
+}
+
+/** run(args), send(args) — вызов tmux: сразу и с ожиданием (в тестах подменяются). Все команды — на сокете liver, с UTF-8. */
+function createTmuxConsoles({ run = runTmux, send = sendTmux, pause } = {}) {
   // -f /dev/null: ~/.tmux.conf пользователя не действует. С его remain-on-exit консоль
   // переживала бы claude и лаунчер ждал бы вечно, с destroy-unattached умирала бы сразу.
-  const tmux = (...args) => run(["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, ...args]);
+  const own = (args) => ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, ...args];
+  const tmux = (...args) => run(own(args));
+  const inTurn = turnByKey();
   // `=имя` — точное совпадение: без него tmux взял бы и сессию agent-a-2 по префиксу agent-a.
   const target = (name) => `=${name}`;
   return {
@@ -77,11 +86,25 @@ export function createConsoles({ run = runTmux } = {}) {
     alive(name) {
       try { tmux("has-session", "-t", target(name)); return true; } catch { return false; }
     },
-    /** Набрать строку и Enter. -l — буквально: «C-c» в тексте не станет сочетанием клавиш. */
+    /** Набрать строку и Enter. -l — буквально: «C-c» в тексте не станет сочетанием клавиш; -- — текст с «-» в начале не флаги. */
     type(name, text) {
       const pane = `${target(name)}:`;
-      tmux("send-keys", "-t", pane, "-l", consoleLine(text));
+      tmux("send-keys", "-t", pane, "-l", "--", tmuxText(consoleLine(text)));
       tmux("send-keys", "-t", pane, "Enter");
+    },
+    /**
+     * Набрать строку агенту { id } с квитанцией — тот же вызов, что у Windows (consoles-win.mjs):
+     * ответ { result: typed | failed | unknown, problem }, исключений нет. Вводы одной консоли — по очереди.
+     */
+    input({ id }, text, { dir, key, notAfter = "" }) {
+      const name = sessionName(id);
+      const keys = (...args) => send(own(["send-keys", "-t", `${target(name)}:`, ...args]));
+      return inTurn(name, () => typeOnce({
+        refusal: () => "",
+        clear: () => keys("C-u"),
+        text: (line) => keys("-l", "--", tmuxText(line)),
+        enter: () => keys("Enter"),
+      }, { text, receipt: inputFiles(dir, key).receipt, notAfter }, { pause })).catch((error) => failed(error.message));
     },
     stop(name) {
       try { tmux("kill-session", "-t", target(name)); } catch { /* уже нет */ }

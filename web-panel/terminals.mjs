@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { runtimeDir } from "../console-core/agent-status.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
-import { connectHolder, holderFresh, readHolderStatus } from "../console-host/client.mjs";
+import { connectHolder, holderFresh, readHolderStatus } from "../console-core/holder-client.mjs";
 import { STATUS_FILE } from "../console-host/holder.mjs";
 
 export const TERMINAL_ID = /^[a-z0-9][a-z0-9-]{0,80}$/;

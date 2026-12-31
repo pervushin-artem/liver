@@ -23,12 +23,18 @@
 # получит квитанцию. Квитанция пишется ТОЛЬКО после Enter; файл ввода читается уже под замком
 # консоли. Поэтому второй будильник того же ввода (панель перезапустилась, пока первый ждал
 # замка) видит квитанцию первого и не печатает текст второй раз.
+#
+# Службе Node (console-core/platform/consoles-win.mjs) будильник говорит в перенаправленный вывод,
+# докуда дошёл: typing — начал печатать, failed — строка не ушла. Снятый посреди печати промолчит, и
+# служба не повторит ввод, который мог состояться.
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][string]$MessagePath,
     [string]$LogPath,
     [string]$ReceiptPath,
     [int]$LockWaitSeconds = 30,
+    # Время запуска процесса агента, мс эпохи: номер мог достаться другому процессу. 0 — не сверять.
+    [long]$StartedAt = 0,
     # Позже этого момента (UTC, ISO 8601) не печатать: у события таймера кончился захват ввода
     # (console-core/timers.mjs claimConsole), и его уже может доставить слушатель сессии.
     [string]$NotAfter
@@ -45,6 +51,12 @@ function Write-WakeLog([string]$Line) {
     # Пишем через .NET: собственной консоли у процесса уже нет. Журнал общий у всех
     # будильников: занятый соседом файл не делает отправленный ввод неудачным.
     try { [IO.File]::AppendAllText($LogPath, "[$stamp] pid=$ProcessId $Line" + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch { <# журнал занят соседом — ввод от этого не хуже #> }
+}
+
+# Только в перенаправленный вывод: своей консоли у будильника после ввода уже нет.
+function Write-WakeStep([string]$Step) {
+    if (-not [Console]::IsOutputRedirected) { return }
+    try { [Console]::Out.WriteLine($Step) } catch { <# читатель ушёл — ввод от этого не хуже #> }
 }
 
 # Сборка C# — до замка консоли: замок держится только на время печати, без паузы на
@@ -188,7 +200,7 @@ public static class AgentConsoleInjector
 }
 '@
 
-# Строка для консоли — как consoleLine в console-core/platform/consoles.mjs: текст бывает
+# Строка для консоли — как consoleLine в console-core/console-line.mjs: текст бывает
 # чужим (задание таймера пишет агент), а консоль — клавиатура. Управляющие знаки (C0, C1,
 # DEL, разделители строк Unicode; одиночный CR — это Enter) — пробел, одна строка, и чужой
 # текст не начинает строку: «!» — команда оболочки мимо разрешений, «/» — команда Claude
@@ -215,6 +227,13 @@ function Test-WakeTooLate([string]$Deadline) {
     return ((Get-Date).ToUniversalTime() -gt $limit)
 }
 
+# Тот ли это процесс: 2 с — на разную точность времени запуска в снимках процессов.
+function Test-WakeTarget([int]$TargetProcessId, [long]$ExpectedStart) {
+    try { $started = ([DateTimeOffset](Get-Process -Id $TargetProcessId -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds() }
+    catch { return $false }
+    return ([Math]::Abs($started - $ExpectedStart) -le 2000)
+}
+
 $waitClock = [Diagnostics.Stopwatch]::StartNew()
 $lockName = Get-ConsoleInputMutexName $ProcessId
 $lock = Enter-NamedMutex $lockName 0
@@ -238,6 +257,7 @@ try {
         Remove-MessageFile
     }
     elseif ($NotAfter -and (Test-WakeTooLate $NotAfter)) { $failure = "too late: the claim on these events ended at $NotAfter, nothing sent"; Remove-MessageFile }
+    elseif ($StartedAt -gt 0 -and -not (Test-WakeTarget $ProcessId $StartedAt)) { $failure = 'the agent process is gone or its number belongs to another process, nothing sent'; Remove-MessageFile }
     elseif (-not (Test-Path -LiteralPath $MessagePath)) { $failure = "no input file: $MessagePath" }
     else {
         # Сообщение берём из файла, а не из аргумента командной строки: аргументы
@@ -247,8 +267,9 @@ try {
         catch { $failure = 'input file not readable: ' + $_.Exception.Message }
         if (-not $failure -and $message -eq '') { $failure = "input file is empty: $MessagePath" }
         if (-not $failure) {
+            Write-WakeStep 'typing'
             try { $result = [AgentConsoleInjector]::Send($ProcessId, $message, 700) }
-            catch { $failure = $_.Exception.Message }
+            catch { $failure = $_.Exception.Message; Write-WakeStep 'failed' }
         }
         # Квитанция — до снятия замка и только после Enter: второй будильник того же ввода
         # ждёт этот замок и по квитанции поймёт, что печатать уже не нужно.

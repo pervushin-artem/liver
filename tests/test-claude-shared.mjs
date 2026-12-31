@@ -14,7 +14,8 @@ import { beginPause, endPause, resumeStep } from "../console-core/agent-pause.mj
 import { runShim, shimEnv } from "../console-core/claude-shim.mjs";
 import { clearChannelAuthVeto } from "../console-core/channel-veto.mjs";
 import { wakeMessage, channelProblem, launchClaudeShared, prepareClaudeShared, sharedCommand, sharedComputer, sharedEnv, sharedState, statusFile } from "../console-core/launch-claude-shared.mjs";
-import { consoleLine, TMUX_SOCKET, createConsoles, sessionName, shellQuote } from "../console-core/platform/consoles.mjs";
+import { consoleLine } from "../console-core/console-line.mjs";
+import { TMUX_SOCKET, createConsoles, sessionName, shellQuote } from "../console-core/platform/consoles.mjs";
 import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailLines, transcriptActivity } from "../console-core/transcript-activity.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { activityOf } from "../console-core/service/fleet.mjs";
@@ -136,7 +137,7 @@ test("окружение claude в консоли: терминал от tmux, �
 test("консоли: свой сокет, UTF-8, точное имя, текст буквально", () => {
   const calls = [];
   let fail = false;
-  const consoles = createConsoles({ run: (args) => { calls.push(args); if (fail) throw new Error("нет"); return ""; } });
+  const consoles = createConsoles({ platform: "linux", run: (args) => { calls.push(args); if (fail) throw new Error("нет"); return ""; } });
   assert.equal(sessionName("a-bot"), "agent-a-bot");
   assert.equal(consoles.available(), true);
   assert.deepEqual(calls.pop(), ["-V"]);
@@ -154,7 +155,7 @@ test("консоли: свой сокет, UTF-8, точное имя, текс�
   assert.deepEqual(calls.pop(), ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, "has-session", "-t", "=agent-a"]);
   consoles.type("agent-a", "строка 1\nC-c");
   assert.deepEqual(calls.splice(-2), [
-    ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, "send-keys", "-t", "=agent-a:", "-l", "строка 1 C-c"],
+    ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, "send-keys", "-t", "=agent-a:", "-l", "--", "строка 1 C-c"],
     ["-u", "-f", "/dev/null", "-L", TMUX_SOCKET, "send-keys", "-t", "=agent-a:", "Enter"],
   ]);
   fail = true;
@@ -484,8 +485,8 @@ test("общий режим: консоль закрылась сама — ла
   assert.match(readFileSync(at("claude", "a-bot", "session.id"), "utf8"), /^[0-9a-f-]{36}$/, "новая сессия записана");
 }));
 
-const realTmux = createConsoles();
-test("настоящий tmux: запуск с кавычками и «#(…)» в пути, ввод текста, закрытие", { skip: (process.platform === "win32" || !realTmux.available()) && "нет tmux", timeout: 30_000 }, async () => {
+const realTmux = process.platform === "win32" ? null : createConsoles();
+test("настоящий tmux: запуск с кавычками и «#(…)» в пути, ввод текста, закрытие", { skip: !realTmux?.available() && "нет tmux", timeout: 30_000 }, async () => {
   // «#(…)» tmux выполнил бы, будь папка в -c: консоль должна открыться ровно в этой папке.
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tmux it's #(echo x)-")));
   const name = `agent-test-${process.pid}`;

@@ -1,11 +1,13 @@
-// Клиент держателя консоли — для сервера панели. Обе стороны доказывают знание ключа
-// подписью над nonce другой стороны (protocol.mjs); пока держатель не доказал своё, клиент
-// не шлёт ему ничего, кроме собственной подписи.
+// Клиент держателя консоли (console-host/holder.mjs) — для сервера панели, ввода в консоль агента
+// (platform/consoles-win.mjs) и нового держателя, который ждёт ухода прежнего. Обе стороны доказывают
+// знание ключа подписью над nonce другой стороны (holder-protocol.mjs); пока держатель не доказал
+// своё, клиент не шлёт ему ничего, кроме собственной подписи.
 
 import { readFileSync, statSync } from "node:fs";
 import { connect } from "node:net";
 
-import { PROTOCOL, lineReader, matches, newNonce, send, sign } from "./protocol.mjs";
+import { failed, unknown } from "./console-line.mjs";
+import { PROTOCOL, lineReader, matches, newNonce, send, sign } from "./holder-protocol.mjs";
 
 /**
  * Жив ли держатель по файлу состояния: pid есть и файл обновлялся недавно (пульс держателя,
@@ -25,7 +27,8 @@ export function readHolderStatus(file) {
 
 /**
  * Подключиться к держателю. Возвращает {info, on(type, fn), subscribe(), write(data),
- * resize(cols, rows), close()}; бросает при неверной подписи, чужом протоколе или тишине.
+ * resize(cols, rows), type(ввод), close()}; бросает при неверной подписи, чужом протоколе или тишине.
+ * info.typing — умеет ли держатель type: прежней версии неизвестное сообщение рвёт канал.
  */
 export function connectHolder(status, { timeoutMs = 5000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -33,6 +36,7 @@ export function connectHolder(status, { timeoutMs = 5000 } = {}) {
     const listeners = new Map();
     const clientNonce = newNonce();
     let ready = false;
+    let inputs = 0;
     const fail = (error) => { socket.destroy(); if (!ready) reject(error); };
     const timer = setTimeout(() => fail(new Error("держатель консоли не ответил")), timeoutMs);
     socket.on("error", (error) => fail(error));
@@ -48,11 +52,25 @@ export function connectHolder(status, { timeoutMs = 5000 } = {}) {
           ready = true;
           clearTimeout(timer);
           const api = {
-            info: { agentId: message.agentId, title: message.title, cols: message.cols, rows: message.rows, exited: message.exited },
+            info: { agentId: message.agentId, title: message.title, cols: message.cols, rows: message.rows, exited: message.exited, typing: message.typing === true },
             on(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); return api; },
             subscribe() { send(socket, { type: "subscribe" }); },
             write(data) { send(socket, { type: "write", data: String(data) }); },
             resize(cols, rows) { send(socket, { type: "resize", cols, rows }); },
+            /**
+             * Набрать строку: { pid, text, receipt, notAfter } — ответ держателя { result, problem }
+             * (console-line.mjs). Канал закрылся или срок вышел без ответа — unknown.
+             */
+            type(input, { timeoutMs }) {
+              const id = ++inputs;
+              return new Promise((done) => {
+                const finish = (answer) => { clearTimeout(limit); done(answer); };
+                const limit = setTimeout(() => finish(unknown("the console holder did not answer")), timeoutMs);
+                api.on("typed", (reply) => { if (reply.id === id) finish({ result: reply.result, problem: reply.problem }); });
+                api.on("close", () => finish(unknown("the console closed before the answer")));
+                if (!send(socket, { ...input, type: "type", id })) finish(failed("the console has closed"));
+              });
+            },
             close() { socket.end(); },
           };
           resolve(api);

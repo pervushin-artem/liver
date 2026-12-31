@@ -4,8 +4,9 @@
 // docs/ТАЙМЕРЫ.md).
 
 import { existsSync, readdirSync, rmSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 
+import { isLocalPath } from "./console-line.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
@@ -60,15 +61,10 @@ export function consoleState(event, now = Date.now()) {
   const mark = event?.console;
   if (!mark || typeof mark !== "object") return null;
   if (mark.typed === true) return "typed";
-  if (receiptPathOk(mark.receipt) && existsSync(mark.receipt)) return "typed";
+  // Поле не подписано: сетевой путь заставил бы проверку ходить в сеть.
+  if (isLocalPath(mark.receipt) && existsSync(mark.receipt)) return "typed";
   const at = Date.parse(mark.at);
   return Number.isFinite(at) && Math.abs(now - at) < CONSOLE_CLAIM_MS ? "pending" : null;
-}
-
-// Квитанция — локальный абсолютный путь: поле не подписано, и сетевой путь (\\server\…)
-// заставил бы проверку ходить в сеть.
-function receiptPathOk(path) {
-  return typeof path === "string" && path.length > 0 && path.length <= RECEIPT_MAX && isAbsolute(path) && !/^[\\/]{2}/.test(path);
 }
 
 function rewriteEvent(event, mark) {
@@ -82,7 +78,7 @@ function rewriteEvent(event, mark) {
  *  { claimed, typeBefore } — позже typeBefore печатать нельзя. */
 export function claimConsole(agentId, eventIds, { env = process.env, receipt = "", now = new Date() } = {}) {
   const ids = [...new Set(eventIds)];
-  if (receipt && !receiptPathOk(receipt)) throw new TextError("timer.error.bad_receipt");
+  if (receipt && !isLocalPath(receipt)) throw new TextError("timer.error.bad_receipt");
   return withStoreLock(env, () => {
     const inbox = new Map(readInbox(agentId, env).map((e) => [e.id, e]));
     const events = ids.map((id) => inbox.get(id));

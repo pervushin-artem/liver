@@ -1,0 +1,79 @@
+// Строка в консоль агента: что можно набрать, где лежат файл ввода и квитанция и порядок самого
+// ввода. Одни правила у всех, кто печатает: tmux на Linux и macOS (platform/consoles.mjs), держатель
+// консоли внутри Liver (console-host/holder.mjs) и будильник Windows (panel/wake-agent.ps1 — свой код,
+// те же правила; сверяют tests/test-claude-shared.mjs и tests/test-console-input.mjs).
+
+import { createHash } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+/** После «стереть строку»: Ctrl+U, пришедший одним куском с текстом, программа приняла бы за вставку. */
+export const CLEAR_DELAY_MS = 120;
+/** Перед Enter: экран агента успевает вставить текст в поле ввода, иначе Enter отправит пустую строку. */
+export const ENTER_DELAY_MS = 700;
+
+/**
+ * Строка, которую безопасно набрать в консоль Claude Code. Текст бывает чужим (задание
+ * таймера пишет сам агент, а его могла подучить пересланная страница), а консоль — это
+ * клавиатура: одиночный \r — Enter, ESC и Ctrl-сочетания — команды экрана, строка с «!» —
+ * команда оболочки мимо разрешений, «/» — команда Claude Code, «#» — запись в память.
+ * Поэтому: все управляющие знаки (C0, C1, DEL, разделители строк Unicode) — пробел, одна
+ * строка, и чужой текст никогда не начинает строку.
+ */
+export function consoleLine(text) {
+  const line = String(text ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return /^[!/#&@\\]/.test(line) ? `Панель: ${line}` : line;
+}
+
+/**
+ * Файл ввода и квитанция по ключу источника («schedule|…», «timer|…») в каталоге агента. Имя — из
+ * хэша ключа и то же, что у супервизора PowerShell (Get-ConsoleInputPaths, panel/console-input.ps1):
+ * сменившая его служба находит квитанцию и не печатает строку второй раз.
+ */
+export function inputFiles(dir, key) {
+  const file = join(dir, `panel-prompt-${createHash("sha256").update(String(key), "utf8").digest("hex").slice(0, 24)}.txt`);
+  return { file, receipt: `${file}.sent` };
+}
+
+const PATH_MAX = 1024;
+/** Локальный абсолютный путь — не сетевой (\\server\…). */
+export const isLocalPath = (path) => typeof path === "string" && path.length > 0 && path.length <= PATH_MAX && isAbsolute(path) && !/^[\\/]{2}/.test(path);
+/** Путь квитанции, который можно принять от другого процесса: локальный и с именем из inputFiles. */
+export const isReceiptPath = (path) => isLocalPath(path) && /[\\/]panel-prompt-[0-9a-f]{24}\.txt\.sent$/.test(path);
+
+/**
+ * Итог ввода: typed — напечатано (Enter нажат); failed — точно нет, можно повторить; unknown —
+ * неизвестно: Enter мог уйти, поэтому сам собой такой ввод не повторяется (console-input.mjs).
+ */
+export const typed = (problem = "") => ({ result: "typed", problem });
+export const failed = (problem) => ({ result: "failed", problem });
+export const unknown = (problem) => ({ result: "unknown", problem });
+
+/**
+ * Один ввод: стереть строку, набрать текст, подождать, Enter, записать квитанцию. Вызывающий держит
+ * очередь консоли — второй ввод того же ключа дождётся её и увидит квитанцию первого.
+ * keys: clear(), text(строка), enter() — печатают; refusal() — почему сейчас печатать нельзя, иначе "".
+ * notAfter (ISO) — позже не печатать; непонятный срок — тоже «поздно».
+ */
+export async function typeOnce(keys, { text, receipt = "", notAfter = "" }, { now = Date.now, pause = sleep } = {}) {
+  const line = consoleLine(text);
+  if (!line) return failed("nothing to type");
+  if (receipt && existsSync(receipt)) return typed("already typed, the receipt is present");
+  if (notAfter && !(now() <= Date.parse(notAfter))) return failed(`too late: the input was allowed until ${notAfter}`);
+  try {
+    let refusal = keys.refusal();
+    if (!refusal) {
+      await keys.clear();
+      await pause(CLEAR_DELAY_MS);
+      await keys.text(line);
+      await pause(ENTER_DELAY_MS);
+      refusal = keys.refusal();
+    }
+    if (refusal) return failed(refusal);
+  } catch (error) { return failed(error.message); } // Enter не нажат: набранное сотрёт следующий ввод
+  try { await keys.enter(); } catch (error) { return error.refused ? failed(error.message) : unknown(error.message); }
+  if (!receipt) return typed();
+  try { writeFileSync(receipt, new Date(now()).toISOString(), { mode: 0o600 }); } catch (error) { return typed(`receipt not written: ${error.message}`); }
+  return typed();
+}

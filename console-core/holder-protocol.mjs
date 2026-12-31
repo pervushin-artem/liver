@@ -1,4 +1,4 @@
-// Канал «сервер панели ↔ держатель консоли»: локальный канал (named pipe на Windows, сокет
+// Канал «панель (сервер и служба агентов) ↔ держатель консоли»: локальный канал (named pipe на Windows, сокет
 // на остальных), сообщения — строки JSON, байты консоли — base64.
 //
 // Взаимная проверка, секрет по проводу не идёт. Канал на Windows Node создаёт с правами по
@@ -16,7 +16,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const PROTOCOL = 1;
-export { MAX_LINE, lineReader } from "../console-core/json-lines.mjs";
+export { MAX_LINE, lineReader } from "./json-lines.mjs";
 
 // Высота консоли агента — не меньше CONSOLE_MIN_ROWS строк, как бы низко ни стоял ящик в окне.
 // Claude Code (Ink) перерисовывает нижнюю часть экрана (очередь сообщений, «⎿ Waiting…»,

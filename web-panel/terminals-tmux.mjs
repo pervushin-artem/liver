@@ -11,7 +11,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { consoleSize } from "../console-host/protocol.mjs";
+import { consoleSize } from "../console-core/holder-protocol.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
 import { TMUX_SOCKET } from "../console-core/platform/consoles.mjs";
 import { CLAUDE_LOGIN_SESSION } from "../console-core/accounts.mjs";
@@ -115,7 +115,7 @@ export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, he
     async resize(id, cols, rows) {
       const session = sessionOf(id);
       if (!session || !(await alive(session))) throw Object.assign(new Error("no terminal"), { code: "ENOTERM" });
-      // Не ниже CONSOLE_MIN_ROWS строк — как у держателя (console-host/protocol.mjs).
+      // Не ниже CONSOLE_MIN_ROWS строк — как у держателя (console-core/holder-protocol.mjs).
       const size = consoleSize(cols, rows);
       if (size) await tmux(["resize-window", "-t", `=${session}`, "-x", String(size.cols), "-y", String(size.rows)]);
     },

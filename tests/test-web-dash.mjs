@@ -827,7 +827,7 @@ test("страница: после POST /api/restart и обновления ж�
   assert.match(app, /t\(IN_LIVER_APP \? "dash\.restart_failed" : "dash\.restart_failed_browser"/);
 });
 test("консоль в окне: размер — не ниже 40 строк, редко и только на виду; низкий ящик держит строку курсора", async () => {
-  const { CONSOLE_MIN_ROWS } = await import("../console-host/protocol.mjs");
+  const { CONSOLE_MIN_ROWS } = await import("../console-core/holder-protocol.mjs");
   assert.equal(dash.CONSOLE_MIN_ROWS, CONSOLE_MIN_ROWS, "окно и держатель — одно число");
   const plain = (v) => JSON.parse(JSON.stringify(v));
   // «Пониже» даёт ~10 строк — консоль всё равно 40: в низкой копии перерисовок копятся в прокрутке.

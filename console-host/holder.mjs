@@ -1,6 +1,6 @@
 // Держатель консоли одного агента (Windows): псевдоконсоль (ConPTY через node-pty), в ней —
 // лаунчер агента, как раньше во вкладке Windows Terminal. Окно Liver показывает экран и
-// печатает в него через сервер панели.
+// печатает в него через сервер панели, служба агентов набирает строки целиком (type).
 //
 // Свой держатель у каждого агента, а не один общий (независимая проверка 04.12.2026):
 // - живёт ровно столько, сколько агент, — без таймеров простоя и гонок «закрылся, пока
@@ -33,16 +33,20 @@ import { dirname, join } from "node:path";
 
 import { HOLDER_STATUS_FILE } from "../console-core/agent-launchers.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
+import { failed, isReceiptPath, typeOnce } from "../console-core/console-line.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { ipcPath } from "../console-core/platform/paths.mjs";
-import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
+import { limiter } from "../console-core/queues.mjs";
+import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "../console-core/holder-protocol.mjs";
 
 export const STATUS_FILE = HOLDER_STATUS_FILE;
 export const SCROLLBACK = 1000;
 const MAX_INPUT = 64 * 1024;
+const MAX_TYPING = 16;   // вводов (type) в очереди: каждый держит консоль около секунды
 // Пульс: держатель раз в 10 с обновляет время изменения своего файла состояния. Файл,
 // который давно не обновлялся, остался от убитого держателя (TerminateProcess, сбой,
-// перезагрузка), и его pid мог достаться чужому процессу (client.mjs: holderFresh).
+// перезагрузка), и его pid мог достаться чужому процессу (console-core/holder-client.mjs: holderFresh).
 export const PULSE_MS = 10_000;
 
 
@@ -64,7 +68,7 @@ export const pipePath = (name, platform = process.platform) => ipcPath(name, pla
  * Порядок: сначала канал, потом агент. Не открылся канал — агент НЕ запущен, и запустивший
  * может спокойно открыть прежнюю вкладку; наоборот вышла бы вторая копия агента (ДУБЛЬ).
  */
-export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = CONSOLE_MIN_ROWS, runtimeName = "", platform = process.platform, backlogLimit = STREAM_BACKLOG_LIMIT, onExit = () => {} }) {
+export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = CONSOLE_MIN_ROWS, runtimeName = "", platform = process.platform, backlogLimit = STREAM_BACKLOG_LIMIT, isAlive = pidAlive, onExit = () => {} }) {
   const key = newKey();
   const name = `liver-console-${newNonce()}`;
   const path = pipePath(name, platform);
@@ -117,15 +121,37 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
         if (message.type !== "auth" || !matches(sign(key, "client", holderNonce), message.proof) || typeof message.nonce !== "string") { socket.destroy(); return; }
         trusted = true;
         socket.setTimeout(0);
-        send(socket, { type: "ready", proof: sign(key, "holder", message.nonce), agentId, title, cols: screen.cols, rows: screen.rows, exited });
+        send(socket, { type: "ready", proof: sign(key, "holder", message.nonce), agentId, title, cols: screen.cols, rows: screen.rows, exited, typing: true });
         return;
       }
       handle(socket, message);
     });
   });
 
+  // Ввод службы агентов — по одному и целиком: стереть строку, текст, пауза, Enter, квитанция. Квитанцию
+  // пишет держатель: служба, упавшая посреди ввода, найдёт её после перезапуска и не напечатает
+  // строку второй раз.
+  const oneByOne = limiter(1);
+  let typing = 0;
+  async function type({ text, receipt, notAfter, pid }) {
+    if (typeof text !== "string" || text.length > MAX_INPUT || !isReceiptPath(receipt) || typeof notAfter !== "string") return failed("bad input request");
+    if (typing >= MAX_TYPING) return failed("the console is busy");
+    typing++;
+    try {
+      return await oneByOne(() => typeOnce({
+        refusal: () => (closed || !child || exited !== null || !isAlive(pid) ? "the agent has exited" : ""),
+        clear: () => child.write("\u0015"),
+        text: (line) => child.write(line),
+        enter: () => child.write("\r"),
+      }, { text, receipt, notAfter }));
+    } finally { typing--; }
+  }
+
   function handle(socket, message) {
     switch (message.type) {
+      case "type":
+        type(message).then((answer) => send(socket, { type: "typed", id: message.id, ...answer }));
+        break;
       case "subscribe": {
         // Невидимый терминал разбирает вывод не сразу (write асинхронный): снимок берём,
         // когда разобрано всё, что уже пришло, а вывод, пришедший за это время, копим и
@@ -148,7 +174,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
         break;
       }
       case "resize": {
-        // Ниже CONSOLE_MIN_ROWS — до него (protocol.mjs: иначе перерисовки Claude Code копятся
+        // Ниже CONSOLE_MIN_ROWS — до него (holder-protocol.mjs: иначе перерисовки Claude Code копятся
         // в прокрутке). Тот же размер — ничего: лишний сигнал «размер сменился» — это лишняя
         // полная перерисовка у программы. Новый размер узнают все зрители (size): окна с
         // разными размерами показывают один экран — последний заданный.

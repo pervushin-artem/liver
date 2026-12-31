@@ -22,6 +22,7 @@ import { HOLDER_EXIT, HOLDER_STATUS_FILE, REPO, agentArgument, hasConsole, holde
 import { authCachePath, clearChannelAuthVeto } from "../channel-veto.mjs";
 import { readJsonOrDefault } from "../fsutil.mjs";
 import { readConsolesMode } from "../i18n.mjs";
+import { limiter } from "../queues.mjs";
 import { windowsPowerShellEnv } from "../winps.mjs";
 import { agentEnv, scrubbedEnv } from "./agent-env.mjs";
 import { quoted } from "./command-line.mjs";
@@ -129,17 +130,6 @@ async function settle(apart, ready, { startMs, waitMs, stepMs, signal }) {
       await sleep(stepMs);
     }
   } finally { apart.stop(); }
-}
-
-/** Очередь с пределом одновременных: slot(run) — ответ run. */
-function limiter(limit) {
-  const waiting = [];
-  let active = 0;
-  return async (run) => {
-    if (active >= limit) await new Promise((go) => waiting.push(go)); // место передаёт закончивший
-    else active++;
-    try { return await run(); } finally { if (waiting.length) waiting.shift()(); else active--; }
-  };
 }
 
 /** launchAgents (agent-launch.mjs) для Windows. Параметры после signal — для проверок. */

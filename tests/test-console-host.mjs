@@ -5,15 +5,16 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { removeTestDir } from "./helpers/cleanup.mjs";
+import { killAndWait, pidGone, removeTestDir } from "./helpers/cleanup.mjs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { connectHolder, readHolderStatus } from "../console-host/client.mjs";
+import { inputFiles } from "../console-core/console-line.mjs";
+import { connectHolder, readHolderStatus } from "../console-core/holder-client.mjs";
 import { createHolder, STATUS_FILE } from "../console-host/holder.mjs";
-import { CONSOLE_MIN_ROWS, consoleSize, lineReader, newNonce, send, sign } from "../console-host/protocol.mjs";
+import { CONSOLE_MIN_ROWS, consoleSize, lineReader, newNonce, send, sign } from "../console-core/holder-protocol.mjs";
 import { loadRuntime, pruneRuntimes, runtimeDir, runtimeName, runtimeReady } from "../console-host/runtime.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
@@ -53,12 +54,12 @@ function fakeRuntime() {
 
 const spec = { file: "powershell.exe", args: ["-File", "launch.ps1", "-AgentId", "a"], cwd: tmpdir(), env: { X: "1" }, title: "Агент A" };
 
-async function withHolder(fn, { parseMs = 0, backlogLimit } = {}) {
+async function withHolder(fn, { parseMs = 0, backlogLimit, isAlive } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
   const fake = fakeRuntime();
   fake.runtime.headless.Terminal.parseMs = parseMs;
   const exits = [];
-  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, backlogLimit, onExit: (code) => exits.push(code) });
+  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, backlogLimit, isAlive, onExit: (code) => exits.push(code) });
   await holder.ready;
   try { await fn({ holder, dir, child: fake.spawned[0], exits }); } finally { holder.close(); removeTestDir(dir); }
 }
@@ -97,6 +98,42 @@ test("клиент с ключом: снимок, затем поток выво
     assert.deepEqual(child.sizes, [[100, 40]]);
     client.close();
   });
+});
+
+test("ввод службы: строки по одной и целиком, квитанцию пишет держатель, одна строка — один раз", async () => {
+  const live = new Set([501]);
+  await withHolder(async ({ dir, child }) => {
+    const status = readHolderStatus(join(dir, STATUS_FILE));
+    const a = await connectHolder(status), b = await connectHolder(status);
+    assert.equal(a.info.typing, true);
+    const limits = { timeoutMs: 20_000 };
+    const ask = (key, text, more = {}) => ({ pid: 501, text, receipt: inputFiles(dir, key).receipt, notAfter: "", ...more });
+    const [one, two, same] = await Promise.all([a.type(ask("k1", "раз\nдва"), limits), b.type(ask("k2", "!три"), limits), a.type(ask("k1", "раз\nдва"), limits)]);
+    assert.deepEqual([one, two, same].map((answer) => answer.result), ["typed", "typed", "typed"]);
+    const inputs = child.written.join("").split("\r").sort();
+    assert.deepEqual(inputs, ["", "\u0015Панель: !три", "\u0015раз два"], "строки не смешались, повтор узнан по квитанции");
+    assert.ok(existsSync(inputFiles(dir, "k1").receipt) && existsSync(inputFiles(dir, "k2").receipt));
+    child.written.length = 0;
+    for (const bad of [{ receipt: join(dir, "чужой.txt") }, { text: 7 }, { text: "x".repeat(70_000) }, { notAfter: "2020-01-01T00:00:00Z" }, { pid: 502 }]) {
+      const { result, problem } = await a.type(ask("k3", "x", bad), limits);
+      assert.deepEqual([result, Boolean(problem)], ["failed", true], JSON.stringify(bad).slice(0, 80));
+    }
+    assert.deepEqual(child.written, []);
+    // Агент вышел, пока строка печаталась: Enter не нажат, квитанции нет.
+    const late = a.type(ask("k4", "поздно"), limits);
+    await tick(300);
+    live.clear();
+    assert.equal((await late).result, "failed");
+    assert.ok(!child.written.includes("\r") && !existsSync(inputFiles(dir, "k4").receipt));
+    // Держатель ушёл, не ответив: что успело напечататься, неизвестно.
+    live.add(501);
+    const lost = b.type(ask("k5", "x"), limits);
+    await tick(100);
+    child.exit(0);
+    assert.notEqual((await lost).result, "typed");
+    assert.equal((await b.type(ask("k6", "x"), limits)).result, "failed", "канал закрыт");
+    a.close();
+  }, { isAlive: (pid) => live.has(pid) });
 });
 
 test("размер: ниже 40 строк — 40, тот же размер — ничего, новый узнают все зрители", async () => {
@@ -394,6 +431,46 @@ test("настоящая псевдоконсоль: снимок с кирил�
   } finally { child.kill(); removeTestDir(dir); }
 });
 
+test("настоящая псевдоконсоль: ввод службы доходит одной строкой", { skip: !real && "библиотеки консолей не установлены" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
+  const reader = join(dir, "reader.mjs");
+  writeFileSync(reader, `
+    import { appendFileSync, writeFileSync } from "node:fs";
+    process.stdin.setRawMode(true);
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => appendFileSync("out.txt", chunk));
+    writeFileSync("ready.txt", "");
+    setTimeout(() => process.exit(0), 60000);
+  `);
+  const script = `
+    import { createHolder } from ${JSON.stringify(new URL("../console-host/holder.mjs", import.meta.url).href)};
+    import { loadRuntime } from ${JSON.stringify(new URL("../console-host/runtime.mjs", import.meta.url).href)};
+    const holder = createHolder({ agentId: "t", statusDir: ${JSON.stringify(dir)}, spec: { file: process.execPath, args: [${JSON.stringify(reader)}], cwd: ${JSON.stringify(dir)}, env: process.env }, runtime: loadRuntime(),
+      onExit: (code) => setTimeout(() => process.exit(code), 100) });
+    await holder.ready;
+    setTimeout(() => process.exit(9), 60000);
+  `;
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { windowsHide: true, stdio: "ignore" });
+  let program = 0;
+  try {
+    for (let i = 0; i < 300 && !existsSync(join(dir, "ready.txt")); i++) await tick(100);
+    const status = readHolderStatus(join(dir, STATUS_FILE));
+    program = status.childPid;
+    const client = await connectHolder(status);
+    const answer = await client.type({ pid: program, text: "привет,\nмир — 1;", receipt: inputFiles(dir, "k").receipt, notAfter: "" }, { timeoutMs: 20_000 });
+    assert.equal(answer.result, "typed", answer.problem);
+    const typed = () => (existsSync(join(dir, "out.txt")) ? readFileSync(join(dir, "out.txt"), "utf8") : "");
+    for (let i = 0; i < 100 && !typed().includes("\r"); i++) await tick(100);
+    assert.equal(typed(), "\u0015привет, мир — 1;\r");
+    client.close();
+  } finally {
+    await killAndWait(child);
+    if (program) await pidGone(program);
+    removeTestDir(dir);
+  }
+});
+
 test("не запустилась программа — держатель не пишет файл состояния и сообщает отказ", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
   const { runtime } = fakeRuntime();
@@ -491,7 +568,7 @@ test("снимок для нового зрителя — после разбо�
 });
 
 test("держатель живой по файлу — только при свежем пульсе: брошенный файл с чужим pid не в счёт", async () => {
-  const { holderFresh } = await import("../console-host/client.mjs");
+  const { holderFresh } = await import("../console-core/holder-client.mjs");
   const { utimesSync, writeFileSync } = await import("node:fs");
   const dir = mkdtempSync(join(tmpdir(), "ac-fresh-"));
   try {

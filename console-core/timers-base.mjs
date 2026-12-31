@@ -45,7 +45,7 @@ export function withStoreLock(env, fn, { timeoutMs = 10_000, busy } = {}) {
 // номер из файла достаётся другому процессу, и «жив» по номеру значило бы «демона больше не
 // поднимут», а «Остановить → Всё» сняло бы чужую программу. Живым считается тот, кто отметился
 // (файл переписан или тронут) после загрузки машины и не пропустил три пульса подряд — как
-// держатели консолей (console-host/client.mjs).
+// держатели консолей (console-core/holder-client.mjs).
 export const LISTENER_BEAT_MS = 10_000;
 const MISSED_BEATS = 3;
 export function beatFresh(file, beatMs, { now = Date.now(), bootedAt = Date.now() - uptime() * 1000 } = {}) {

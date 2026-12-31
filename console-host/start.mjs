@@ -25,7 +25,7 @@ import { scrubbedEnv } from "../console-core/platform/agent-env.mjs";
 import { desktopAppEnv } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { createHolder, STATUS_FILE } from "./holder.mjs";
-import { connectHolder, readHolderStatus } from "./client.mjs";
+import { connectHolder, readHolderStatus } from "../console-core/holder-client.mjs";
 import { loadRuntime, runtimeName } from "./runtime.mjs";
 
 const AGENT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
