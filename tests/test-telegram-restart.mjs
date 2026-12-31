@@ -207,7 +207,7 @@ test("подделки: чужой, группа, чужое сообщение,
 
 test("запрос забирается только своим ключом; чужой возвращается на место, но новый, записанный посреди, не затирается", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "tg-store-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(dir));
   const file = join(dir, "panel-x.json");
   const record = (token) => ({ version: 1, token, chatId: OWNER, messageId: 7, state: "asked", askedAt: 1, expiresAt: 2 });
   const [a, b, c] = [newToken(), newToken(), newToken()];
@@ -419,7 +419,7 @@ test("вставка restart v1 (только /restart) заменяется v2 
 // bun с заглушками grammy: какие команды плагин отдал панели при каком окружении.
 test("вставки под bun в обе стороны: v2 у claude прежнего лаунчера (только AGENT_CONSOLE_RESTART_MODULE) и v1 у нового", { skip: bunSkip(), timeout: 120_000 }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "restart-env-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTestDir(dir));
   const stubs = [
     "class Bot { api = { raw: {} }; command(n: any) { ((globalThis as any).registered ??= []).push(n) } callbackQuery(re: any) { ((globalThis as any).registered ??= []).push(String(re)) } on() {} }",
     "const TOKEN = ''",
