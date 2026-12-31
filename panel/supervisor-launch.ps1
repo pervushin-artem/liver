@@ -272,6 +272,8 @@ function Start-AgentFromRow($Row) {
     if (-not (Test-Path -LiteralPath $Row.Launcher)) {
         throw (Get-PanelText 'ps.start.no_launcher' @{ path = $Row.Launcher })
     }
+    # Новое решение запустить отменяет прежнее «остановить, если встанет» (agent-pause.ps1).
+    if ($script:pauseLateStops) { $script:pauseLateStops.Remove([string]$Row.Key) }
     # Замок держит лаунчер живого экземпляра — кто бы его ни поднял. Лаунчер и
     # сам откажется от второго, но вкладка-пустышка оператору ни к чему.
     # При перезапуске прежний лаунчер доживает доли секунды — даём ему уйти.
@@ -279,7 +281,10 @@ function Start-AgentFromRow($Row) {
         $deadline = (Get-Date).AddSeconds(6)
         while ((Test-AgentInstanceLockHeld ([string]$Row.Dir)) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
         if (Test-AgentInstanceLockHeld ([string]$Row.Dir)) {
-            throw (Get-PanelText 'ps.start.locked' @{ bot = $Row.Бот })
+            # Вид отказа — в Data: подъём после паузы отличает «уже запускается» от «не запустился».
+            $failure = New-Object InvalidOperationException (Get-PanelText 'ps.start.locked' @{ bot = $Row.Бот })
+            $failure.Data['LiverAgentLocked'] = $true
+            throw $failure
         }
     }
     $script:launchRequestedAt[[string]$Row.Dir] = Get-Date

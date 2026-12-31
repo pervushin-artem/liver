@@ -15,6 +15,9 @@ $script:pauseCacheStamp = [DateTime]::MinValue
 $script:pauseNextTick = [DateTime]::MinValue
 $script:pauseEnforced = $false
 $script:pauseGreeted = $false
+# Кого владелец остановил, пока лаунчер ещё поднимался (процесса нет — остановить нечего): ключ →
+# до какого времени останавливать, если всё-таки встанет. Новый запуск (Start-AgentFromRow) снимает.
+$script:pauseLateStops = @{}
 # Как часто проверять паузу: свой срок и программу — раз в 10 с, порцию подъёма — раз в 3 с.
 $script:pauseTickSeconds = 3
 
@@ -43,12 +46,52 @@ function Test-FleetPaused {
 
 # Держит ли пауза агента: стоит сама или он ждёт своей порции подъёма (holdsAgent в ядре).
 # Такого поднимает только Invoke-AgentPauseTick — не сон, не срок и не сторож секретарей.
-function Test-PauseHoldsAgent([string]$Key) {
+# -OrStarting — и того, кого порция поднимает сейчас: тому, кто запишет отказ «уже запускается» как
+# сбой (таймеры, расписание), нужно подождать, а не запускать вторым.
+function Test-PauseHoldsAgent([string]$Key, [switch]$OrStarting) {
     $pause = Get-FleetPause
     if (-not $pause) { return $false }
     if ([string]$pause.state -eq 'paused') { return $true }
     if ([string]$pause.state -ne 'resuming') { return $false }
-    return (@($pause.agents | Where-Object { $_ -and [string]$_.key -eq $Key -and $_.resume -and [string]$_.status -eq 'waiting' }).Count -gt 0)
+    $held = $(if ($OrStarting) { @('waiting', 'starting') } else { @('waiting') })
+    return (@($pause.agents | Where-Object { $_ -and [string]$_.key -eq $Key -and $_.resume -and $held -contains [string]$_.status }).Count -gt 0)
+}
+
+# Владелец останавливает агентов посреди подъёма: ждущих порции и поднимающихся подъём больше не
+# трогает (dismissFromResume в ядре). Возвращает имена тех, чей подъём отменён.
+function Stop-PauseResumeOf([object[]]$Rows) {
+    $pause = Get-FleetPause
+    if (-not $pause -or [string]$pause.state -ne 'resuming') { return @() }
+    $held = @($Rows | Where-Object { $_ -and (Test-PauseHoldsAgent ([string]$_.Key) -OrStarting) })
+    if ($held.Count -eq 0) { return @() }
+    try { $answer = Invoke-PauseCli 'dismiss' @{ keys = @($held | ForEach-Object { [string]$_.Key }) } }
+    catch { Write-SupervisorLog "пауза агентов: подъём не отменён: $($_.Exception.Message)"; return @() }   # самой остановке это не мешает
+    $starting = @($pause.agents | Where-Object { $_ -and [string]$_.status -eq 'starting' } | ForEach-Object { [string]$_.key })
+    $names = @()
+    foreach ($row in $held) {
+        if (@($answer.dismissed) -notcontains [string]$row.Key) { continue }
+        $names += [string]$row.Бот
+        Set-SecretaryOperatorIntent $row $true   # порция отметку сняла: без неё его поднял бы сторож
+        if ($starting -contains [string]$row.Key -and -not (Test-RowAlive $row)) { $script:pauseLateStops[[string]$row.Key] = (Get-Date).AddMinutes(2) }
+    }
+    if ($names.Count -gt 0) { Write-SupervisorLog ('пауза агентов: подъём отменён владельцем: {0}' -f ($names -join ', ')) }
+    return $names
+}
+
+# Лаунчер, открытый до остановки, всё-таки встал — остановить: решение владельца уже принято.
+function Stop-PauseLateStarts {
+    if ($script:pauseLateStops.Count -eq 0) { return }
+    $script:processSnapshot = $null
+    $fresh = @(Get-AgentStatusRows)
+    foreach ($key in @($script:pauseLateStops.Keys)) {
+        $row = Find-RowByKey $fresh $key
+        if ($row -and (Test-RowAlive $row)) {
+            Write-SupervisorLog ('пауза агентов: {0} встал после остановки, останавливаю' -f $row.Бот)
+            $null = Stop-AgentRowsBounded @($row)
+        }
+        elseif ((Get-Date) -lt $script:pauseLateStops[$key]) { continue }
+        $script:pauseLateStops.Remove($key)
+    }
 }
 
 function Select-RowsNotHeldByPause([object[]]$Rows) {
@@ -173,6 +216,7 @@ function Stop-PauseModelServer {
 function Invoke-AgentPauseTick([object[]]$Rows) {
     if ((Get-Date) -lt $script:pauseNextTick) { return '' }
     $script:pauseNextTick = (Get-Date).AddSeconds($script:pauseTickSeconds)
+    Stop-PauseLateStarts
     $pause = Get-FleetPause
     if (-not $pause) { return '' }
     # Досказать людям: первый тик — то, что не успел прежний супервизор; отметка — не доделала отправка.
@@ -236,7 +280,8 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
         catch {
             # Замок держит лаунчер: агента уже поднял кто-то другой. Это удача, а не «не поднялся»;
             # уйдёт этот лаунчер, не поднявшись, — агента через две минуты поднимет сам подъём.
-            if ($row.Dir -and (Test-AgentInstanceLockHeld ([string]$row.Dir))) { $started += [string]$row.Бот; continue }
+            # Решает вид отказа, а не новый взгляд на замок: лаунчер мог уйти сразу после отказа.
+            if ($_.Exception.Data['LiverAgentLocked']) { $started += [string]$row.Бот; continue }
             Write-SupervisorLog ('пауза агентов: {0} не поднят: {1}' -f $row.Бот, $_.Exception.Message)
             $null = Invoke-PauseCli 'failed' @{ key = [string]$item.key }
         }

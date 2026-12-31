@@ -566,10 +566,12 @@ test("общий режим: канал проверяется после выд
 
 test("общий режим: канал пропал — подъём после паузы ждёт его и говорит «не работает», а появился — «поднялся» сразу", () => withWorld(async ({ at, env }) => {
   // Настоящая цепочка: лаунчер → status.json → служба (activityOf) → шаг подъёма. Канал — bot.pid.
-  for (const pluginAt of [null, 24_000]) {
+  // stale — bot.pid прошлого запуска, чей номер достался живой чужой программе: это не канал.
+  for (const [pluginAt, stale] of [[null, false], [24_000, false], [null, true], [24_000, true]]) {
     const consoles = fakeConsoles([]);
     const stateDir = at("claude", "a-bot");
-    rmSync(join(stateDir, "bot.pid"), { force: true });
+    if (stale) writeFileSync(join(stateDir, "bot.pid"), String(process.pid));
+    else rmSync(join(stateDir, "bot.pid"), { force: true });
     const begun = Date.parse("2026-12-03T10:00:00Z");
     let time = begun;
     const row = { key: "claude:a-bot", kind: "claude", id: "a-bot", name: "a-bot", state: "working", alive: true };
@@ -589,6 +591,7 @@ test("общий режим: канал пропал — подъём после
       acquire: async () => ({ release: async () => {} }), enforce: async () => ok, log: () => {},
     });
     const { upState } = pause.agents[0];
+    if (stale && pluginAt === null) assert.equal(readFileSync(join(stateDir, "bot.pid"), "utf8"), String(process.pid), "файл не тронут: по нему новый плагин гасит осиротевший");
     if (pluginAt === null) assert.ok(["no-channel", "trust-prompt"].includes(upState) && doneAt === 90_000, `${upState} ${doneAt}`);
     else assert.deepEqual([upState, doneAt], ["idle", pluginAt], "всю выдержку здоровый не ждёт");
   }

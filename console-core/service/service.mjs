@@ -240,9 +240,11 @@ export function createService({
   // Все разом и с пределом на каждого (stopLimitMs): ответ на команду приходит всегда — кто
   // остановлен, кто нет и почему. Без предела агент, чья очередь занята (подъём посреди
   // команды), держал бы ответ сколько угодно, и переезд ждал бы его впустую (27.12.2026).
-  async function stopAll(agents) {
+  // lifted — чей подъём после паузы отменён этой же командой: он мог упасть, едва встав, и правила
+  // перезапуска подняли бы его снова.
+  async function stopAll(agents, lifted = []) {
     const alive = agents.filter((agent) => {
-      if (busy.has(agent.key)) return true;
+      if (busy.has(agent.key) || lifted.includes(agent.key)) return true;
       try { return pidOf(agent) > 0; } catch { return true; } // не опознан — пусть stop скажет почему
     });
     const tr = panelTranslator(env);
@@ -267,7 +269,7 @@ export function createService({
 
   // Пауза агентов (service/pause.mjs): останавливает как «Остановить всех», поднимает как «Запустить».
   const servicePause = createServicePause({ env, now, log, notify, stopAll: (keys) => stopAll(fleet().filter((a) => !a.problem && (!keys || keys.has(a.key)))),
-    start: (agent) => exclusive(agent, () => raiseForPause(agent)), release: (agent) => { if (agent.kind === "secretary") setWanted(agent, true); }, agentOf: (key) => fleet().find((a) => a.key === key && !a.problem), ...pauseDeps });
+    start: (agent, due) => exclusive(agent, () => (due() ? raiseForPause(agent) : null)), release: (agent) => { if (agent.kind === "secretary") setWanted(agent, true); }, agentOf: (key) => fleet().find((a) => a.key === key && !a.problem), ...pauseDeps });
 
   async function execute(command) {
     const { action, target, value } = validateCommand(command);
@@ -289,11 +291,11 @@ export function createService({
       // Сначала отметка выхода: присмотр, сон и таймеры больше никого не поднимают.
       quitting = true;
       if (value !== "agents") return answer(true, "registry.service.quit");
-      const outcome = await stopAll(agents);
+      const outcome = await stopAll(agents, servicePause.dismiss(agents));
       return outcome.failed.length ? partial(outcome) : answer(true, "registry.service.quit_all");
     }
     if (action === "stop-all") {
-      const outcome = await stopAll(agents);
+      const outcome = await stopAll(agents, servicePause.dismiss(agents));
       if (outcome.failed.length) return partial(outcome);
       const done = answer(true, "registry.service.stopped_all");
       return { ...done, message: done.message + sleepTail() };
@@ -304,8 +306,16 @@ export function createService({
     if (PANEL_ACTIONS.find((a) => a.id === action).scope !== "fleet" && !agent) return answer(false, "registry.service.no_agent", { name: target });
     if (CHAT_ACTIONS[action]) return chatControl(agent, value, CHAT_ACTIONS[action]);
     if (action === "start") return exclusive(agent, () => start(agent));
-    if (action === "stop") return exclusive(agent, () => stop(agent));
-    if (action === "reserve") return exclusive(agent, () => reserveSecretary(agent, { alive: pidOf(agent) > 0, reserved: !isWanted(agent, new Set()), stop: () => stop(agent), answer }));
+    if (action === "stop" || action === "reserve") {
+      // Подъём после паузы отменяется сразу, не дожидаясь очереди агента. Ждавший его ещё не
+      // запущен: отмена и есть остановка.
+      const lifted = (action === "stop" || agent.kind === "secretary") && servicePause.dismiss([agent]).length > 0;
+      const halt = async () => {
+        const result = await stop(agent);
+        return lifted && !result.ok ? answer(true, "pause.answer.dismissed", { names: agent.key }) : result;
+      };
+      return exclusive(agent, action === "stop" ? halt : () => reserveSecretary(agent, { alive: pidOf(agent) > 0, reserved: !lifted && !isWanted(agent, new Set()), stop: halt, answer }));
+    }
     if (action === "restart") return exclusive(agent, async () => { await stopProcess(agent); return start(agent); });
     // Список читается заново: пока команда ждала очереди, модель могли сменить.
     if (action === "model") return exclusive(agent, () => changeModel(fleet().find((a) => a.key === target) ?? agent, value));

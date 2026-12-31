@@ -12,7 +12,7 @@ import { stopModelServer } from "../model-server/index.mjs";
 import { isProgramRunning } from "../platform/agent-processes.mjs";
 import { backgroundCommands } from "../platform/processes.mjs";
 import { announcePause, noticesOverdue } from "../pause-notice.mjs";
-import { pauseAutoEnd, pauseOff, pauseOn, pauseStartFailed, pauseStep, pauseStopped } from "../pause-resume.mjs";
+import { pauseAutoEnd, pauseDismiss, pauseOff, pauseOn, pauseStartFailed, pauseStep, pauseStopped } from "../pause-resume.mjs";
 
 const TICK_MS = 3000;
 const AUTO_MS = 10_000;
@@ -31,7 +31,8 @@ export function pauseRowOf(row, commandsOf) {
 
 /**
  * stopAll(keys?) — остановить живых, как «Остановить всех» ({stopped, failed}); keys — только
- * этих; start(agent) — запустить, как кнопка, уже работающий — тоже ok; release(agent) — снять остановку, поставленную
+ * этих; start(agent, due) — запустить, как кнопка, уже работающий — тоже ok; due() спрашивается, когда
+ * дошла очередь агента: false — подъём отменён, вернуть null; release(agent) — снять остановку, поставленную
  * паузой (секретарю — отметку «остановлен оператором»), когда подъём не удался; agentOf(key) —
  * агент флота; programRunning(name) — открыта ли программа. Строки агентов служба отдаёт в tick
  * каждым проходом: что делал каждый до паузы, запоминается по строкам последнего прохода.
@@ -66,6 +67,21 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
   function holds() {
     const state = current();
     return (key) => raising.has(key) || holdsAgent(state, key);
+  }
+
+  /** Ещё ли поднимать агента из порции: владелец мог его остановить или поставить новую паузу. */
+  const due = (key) => { const state = current(); return state?.state === "resuming" && state.agents.some((a) => a.key === key && a.status === "starting"); };
+
+  /**
+   * Владелец останавливает агентов: их подъём после паузы отменён — и ждущих порции, и тех, кого
+   * она поднимает сейчас. Возвращает ключи отменённых. Сбой записи остановке не мешает.
+   */
+  function dismiss(agents) {
+    try {
+      const keys = pauseDismiss(env, agents.map((agent) => agent.key), { now: new Date(now()), log, onCorrupt });
+      if (keys.length) { wrote(); log(`пауза агентов: подъём отменён владельцем: ${keys.join(", ")}`); }
+      return keys;
+    } catch (error) { log(`пауза агентов: подъём не отменён: ${error.message}`); return []; }
   }
 
   async function on(choice) {
@@ -134,7 +150,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
       for (const { key } of portion.start) {
         // Владелец поставил новую паузу посреди порции — остальных не поднимать.
         if (paused()) break;
-        if (await raise(key)) names.push(agentOf(key)?.name ?? key);
+        if (due(key) && await raise(key)) names.push(agentOf(key)?.name ?? key);
         raising.delete(key);
       }
     } finally { raising.clear(); }
@@ -143,16 +159,18 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
     if (portion.done) log("пауза агентов: подъём закончен");
   }
 
-  /** Поднять одного из порции; false — не поднялся (отмечен). */
+  /** Поднять одного из порции; false — не поднялся (отмечен) или подъём отменён. */
   async function raise(key) {
     const agent = agentOf(key);
     if (!agent) { startFailed(key); return false; }
     try {
-      const result = await start(agent);
-      if (result?.ok === false) throw new Error(result.message);
+      const result = await start(agent, () => due(key));
+      if (!result) return false;
+      if (!result.ok) throw new Error(result.message);
       return true;
     } catch (error) {
       log(`пауза агентов: ${key} не поднят: ${error.message}`);
+      if (!due(key)) return false;
       try { release(agent); } catch (failure) { log(`пауза агентов: ${key}: ${failure.message}`); }
       startFailed(key);
       return false;
@@ -190,5 +208,5 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
     if (failed.length) log(`пауза агентов: не остановлены: ${failed.join("; ")}`);
   }
 
-  return { paused, holds, command, tick };
+  return { paused, holds, dismiss, command, tick };
 }

@@ -73,7 +73,8 @@ try {
     function Get-ActiveRows([object[]]$Rows) { return @($Rows) }
     # Пауза агентов (agent-pause.ps1): во время паузы таймеры никого не поднимают.
     $script:fleetPaused = $false
-    function Test-PauseHoldsAgent([string]$Key) { return $script:fleetPaused }
+    $script:portionStarting = $false
+    function Test-PauseHoldsAgent([string]$Key, [switch]$OrStarting) { return ($script:fleetPaused -or ($OrStarting -and $script:portionStarting)) }
     function Find-RowByKey([object[]]$Rows, [string]$Key) { return @($Rows | Where-Object { $_.Key -eq $Key })[0] }
     function Test-RowAlive($Row) { return ([int]$Row.ProcessId -gt 0) }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -92,6 +93,10 @@ try {
     $script:calls.Clear(); $script:actionResult = [pscustomobject]@{ Ok = $true; Message = 'Запускаю Claude/Спит…' }
     $null = Invoke-PanelTimersSync @($sleepyRow)
     Assert-True 'удачный подъём сбоем не помечается, просьба снята' ((-not ($script:calls -join '|').Contains('start-failed')) -and ($script:calls -join '|').Contains('cli:clear-start --agent sleepy'))
+    $script:calls.Clear(); $script:portionStarting = $true
+    $null = Invoke-PanelTimersSync @($sleepyRow)
+    Assert-True 'агента уже поднимает подъём после паузы — просьба ждёт, сбоя нет' (($script:calls -join '|') -notmatch 'action:start|start-failed|clear-start') ($script:calls -join '|')
+    $script:portionStarting = $false
     Assert-Equal 'сводка по таймерам агента' (Get-AgentTimersSummaryText @([pscustomobject]@{ enabled = $true; title = 'Почта'; nextFireAt = '2026-10-31T12:00:00Z'; lastResult = $null })) ('таймеров 1, активных 1; ближайший «Почта» в {0}.' -f ([DateTime]::Parse('2026-10-31T12:00:00Z').ToLocalTime().ToString('dd.MM HH:mm')))
     Assert-Equal 'сводка без таймеров' (Get-AgentTimersSummaryText @()) 'таймеров нет.'
     Remove-Item function:Invoke-TimersCli, function:Invoke-PanelActionSafely, function:Start-AgentFromRow, function:Start-AgentTabs, function:Get-AgentStatusRows, function:Get-ActiveRows, function:Test-PauseHoldsAgent, function:Find-RowByKey, function:Test-RowAlive, function:Invoke-PanelTimersSync, function:Repair-TimerConsoleInputs

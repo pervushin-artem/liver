@@ -203,6 +203,8 @@ $script:panelActions = [pscustomobject]@{ Actions = @(
     [pscustomobject]@{ id = 'start'; scope = 'agent' }, [pscustomobject]@{ id = 'stop'; scope = 'agent' }, [pscustomobject]@{ id = 'reserve'; scope = 'agent' },
     [pscustomobject]@{ id = 'stop-all'; scope = 'fleet' }) }
 $script:sleepEnabled = $false
+$script:pauseLifted = @()
+function Stop-PauseResumeOf([object[]]$Rows) { return $script:pauseLifted }   # подъём после паузы (agent-pause.ps1)
 $script:secretaryWatch = @{}
 $secretaryReviveMax = 3
 
@@ -268,6 +270,12 @@ try {
     Assert-True 'секретаря в резерве сторож не поднимает' ($script:started.Count -eq 0)
     $result = Invoke-PanelAction 'reserve' (New-PanelRow 0 'reserve') '' @()
     Assert-True 'второй «В резерв» — «уже в резерве», без остановки' (-not $result.Ok -and $result.Message -eq (Get-PanelText 'ps.action.reserve_already' @{ name = ((Get-PanelText 'ps.provider.secretary') + '/sec-main') }) -and $script:stopped.Count -eq 1) $result.Message
+    $script:pauseLifted = @('sec-main')
+    $result = Invoke-PanelAction 'reserve' (New-PanelRow 0 'reserve') '' @()
+    Assert-True 'ждал подъёма после паузы: отметка паузы — ещё не резерв, «В резерв» исполнен' ($result.Ok -and (Test-SecretaryOperatorStop $secDir)) $result.Message
+    $result = Invoke-PanelAction 'stop' (New-PanelRow 0 'reserve') '' @()
+    Assert-True '«Остановить» ждущего — подъём отменён, а не «не запущен»' ($result.Ok -and $result.Message -like '*отменён*') $result.Message
+    $script:pauseLifted = @()
     $result = Invoke-PanelAction 'start' (New-PanelRow 0 'reserve') '' @()
     Assert-True '«Вернуть из резерва» — запуск снимает отметку' ($result.Ok -and -not (Test-SecretaryOperatorStop $secDir) -and $script:started.Count -eq 1)
     $script:stopped = @()

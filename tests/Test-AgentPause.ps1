@@ -55,10 +55,16 @@ function Stop-AgentRowsBounded([object[]]$Rows, [scriptblock]$OnProgress) {
 $script:startFails = @{}
 $script:locked = @{}
 function Start-AgentFromRow($Row) {
+    if ($script:locked[[string]$Row.Key]) {
+        $failure = New-Object InvalidOperationException 'замок держит лаунчер'
+        $failure.Data['LiverAgentLocked'] = $true
+        throw $failure
+    }
     if ($script:startFails[[string]$Row.Key]) { throw 'не запускается' }
     $script:started += [string]$Row.Key
 }
-function Test-AgentInstanceLockHeld([string]$StateDir) { return [bool]$script:locked[$StateDir] }
+# Лаунчер, державший замок, ушёл сразу после отказа: второй взгляд на замок сказал бы «свободен».
+function Test-AgentInstanceLockHeld([string]$StateDir) { return $false }
 function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { if ($Row.Kind -eq 'secretary') { $script:intents += ('{0}:{1}' -f $Row.Key, $Stopped) } }
 function Publish-PanelStatus { }
 $script:deafSince = @{}
@@ -179,13 +185,14 @@ try {
     $null = Invoke-AgentPause 'off' $script:allRows
     Assert-True 'ждущего порции держит пауза: сон, срок и сторож его не поднимают' ((Test-PauseHoldsAgent 'claude:busy') -and @(Select-RowsNotHeldByPause $script:allRows).Count -eq 0)
     # Обоих Start-AgentFromRow не поднял: у busy замок держит уже поднятый лаунчер, у broken — никого.
-    $script:startFails = @{ 'claude:busy' = $true; 'codex:broken' = $true }
+    $script:startFails = @{ 'codex:broken' = $true }
     $script:locked = @{ 'claude:busy' = $true }
     $null = Invoke-TickNow
     $state = Read-PauseState
     Assert-True 'лаунчер уже поднят — это не «не запустился»' (($state.agents | Where-Object key -eq 'claude:busy').status -eq 'starting') ($state | ConvertTo-Json -Compress -Depth 5)
     Assert-True 'не поднялся вовсе — «не запустился»' (($state.agents | Where-Object key -eq 'codex:broken').status -eq 'failed')
     Assert-True 'поднятого порцией пауза больше не держит' (-not (Test-PauseHoldsAgent 'claude:busy'))
+    Assert-True 'но таймер и расписание второй раз его не запускают' (Test-PauseHoldsAgent 'claude:busy' -OrStarting)
 
     # Процесс поднялся, а канала нет: работает дольше 10 с, но «продолжает» не говорится.
     $script:alive['claude:busy'] = $true
@@ -214,6 +221,30 @@ try {
     $null = Invoke-TickNow
     Assert-True 'говорить нечего — старая отметка снята' (-not (Test-Path -LiteralPath $mark))
 
+    Write-Host 'Владелец остановил посреди подъёма:' -ForegroundColor Cyan
+    $script:locked = @{}; $script:startFails = @{}; $busy.Deaf = $false
+    $script:allRows = @($busy, (New-Row 'secretary:sec' 'online' 204))
+    $script:alive['claude:busy'] = $true
+    $busy.StateCode = 'working'
+    $busy.ChannelUp = $true
+    $null = Invoke-AgentPause 'on' $script:allRows
+    $null = Invoke-TickNow
+    $null = Wait-BotCalls 7
+    $null = Invoke-AgentPause 'off' $script:allRows
+    $script:started = @(); $script:stopped = @(); $script:intents = @()
+    Assert-True 'ждущий порции: подъём отменён' ((@(Stop-PauseResumeOf @($script:allRows[1])) -join ',') -eq 'sec')
+    Assert-True 'секретарь — в резерве' (($script:intents -join ',') -eq 'secretary:sec:True') ($script:intents -join ',')
+    $null = Invoke-TickNow
+    Assert-True 'порция поднимает только остальных' (($script:started -join ',') -eq 'claude:busy') ($script:started -join ',')
+    Assert-True 'поднимаемый: подъём отменён, ждать некого' ((@(Stop-PauseResumeOf @($script:allRows)) -join ',') -eq 'busy' -and (Read-PauseState).state -eq 'off')
+    $script:alive['claude:busy'] = $true   # лаунчер, открытый до остановки, всё-таки встал
+    $null = Invoke-TickNow
+    Assert-True 'вставший после остановки остановлен' (($script:stopped -join ',') -eq 'claude:busy') ($script:stopped -join ',')
+    $script:alive['claude:busy'] = $true   # а этого запустил уже владелец
+    $null = Invoke-TickNow
+    Assert-True 'запущенный потом не трогается' ($script:stopped.Count -eq 1 -and $script:started.Count -eq 1)
+    Assert-True 'вне подъёма отменять нечего' (@(Stop-PauseResumeOf $script:allRows).Count -eq 0)
+
     Assert-True 'клавиша консоли без значения — включить' ((Invoke-AgentPause '' @()).Ok -and (Test-FleetPaused))
     Assert-True 'та же клавиша снова — снять' ((Invoke-AgentPause '' @()).Ok -and -not (Test-FleetPaused))
 
@@ -223,12 +254,14 @@ try {
             @('сон', 'if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep (Select-RowsNotHeldByPause $activeRows)'),
             @('будильник сбоя API', "if (Test-FleetPaused) { '' } else { Invoke-AgentAutoWake"),
             @('сторож секретарей', "if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch (Select-RowsNotHeldByPause `$newRows)"),
-            @('просьбы таймеров', "Where-Object { `$_.Kind -ne 'start' -or -not (Test-PauseHoldsAgent ([string]`$_.Row.Key)) }"),
+            @('просьбы таймеров', "Where-Object { `$_.Kind -ne 'start' -or -not (Test-PauseHoldsAgent ([string]`$_.Row.Key) -OrStarting) }"),
             @('сбор расписания', '$script:scheduleNextSweep -and -not (Test-FleetPaused)'),
             @('доставка расписания', 'if (-not (Test-FleetPaused)) { $deliveryNotice = Invoke-ScheduleDelivery'),
-            @('доставка расписания посреди подъёма', 'if (Test-PauseHoldsAgent ([string]$row.Key)) { continue }'),
+            @('доставка расписания посреди подъёма', 'if (Test-PauseHoldsAgent ([string]$row.Key) -OrStarting) { continue }'),
             @('сервер моделей', '$script:modelServerNextEnsure -and -not (Test-FleetPaused)'),
-            @('старт супервизора', 'if (-not (Test-FleetPaused)) { Select-StartupLaunchSet'),
+            @('старт супервизора', '$startupCandidates | Where-Object { -not (Test-PauseHoldsAgent $_.Key) }'),
+            @('«Остановить»', '$lifted = @(Stop-PauseResumeOf @($Row))'),
+            @('«Остановить всех»', '$lifted = @(Stop-PauseResumeOf $Rows)'),
             @('команда pause', "'pause' { return (Invoke-AgentPause `$Value `$Rows) }"),
             @('тик паузы', 'Invoke-AgentPauseTick $rows'))) {
         Assert-True ('спрошена пауза: {0}' -f $guard[0]) ($text.Contains($guard[1]))

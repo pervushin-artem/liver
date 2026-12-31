@@ -119,12 +119,20 @@ export function sharedComputer({ access, env = process.env, totp = readTotpConfi
  * Канал Telegram: плагин пишет свой номер в bot.pid каталога агента. Через channelGraceMs
  * после старта его нет или процесс мёртв — сессия без канала: сообщения не доходят. Тогда
  * причина, как у панели Windows: папка проекта не доверена — claude стоит на вопросе о
- * доверии («ЖДЁТ ДОВЕРИЯ»), иначе «БЕЗ КАНАЛА». null — канал есть.
+ * доверии («ЖДЁТ ДОВЕРИЯ»), иначе «БЕЗ КАНАЛА». null — канал есть. stale — отпечаток bot.pid до
+ * запуска консоли (botPidStamp): нетронутый с тех пор файл — от прошлого запуска, и его номер мог
+ * достаться чужой программе. Удалять его нельзя: по нему новый плагин находит и гасит осиротевший.
  */
-export function channelProblem(stateDir, agentId, { env = process.env, alive = pidAlive, trusted = isAgentWorkDirTrusted } = {}) {
+export function channelProblem(stateDir, agentId, { stale, env = process.env, alive = pidAlive, trusted = isAgentWorkDirTrusted } = {}) {
   const botPid = readPid(join(stateDir, "bot.pid"));
-  if (botPid && alive(botPid)) return null;
+  if (botPid && botPidStamp(stateDir) !== stale && alive(botPid)) return null;
   return trusted({ agentId, env }) === false ? "trust-prompt" : "no-channel";
+}
+
+/** Отпечаток bot.pid: меняется с каждой записью плагина; null — файла нет. */
+export function botPidStamp(stateDir) {
+  const file = join(stateDir, "bot.pid");
+  try { return `${statSync(file, { bigint: true }).mtimeNs} ${readFileSync(file, "utf8")}`; } catch { return null; }
 }
 
 /**
@@ -151,7 +159,7 @@ function writePrivate(file, text) {
 export async function launchClaudeShared(agentId, {
   env = process.env, platform = process.platform, consoles = createConsoles(), wait = waitForStop, trust = ensureProjectTrusted,
   totp = readTotpConfig, patchPlugin = () => patchPluginServer(env.AGENT_CONSOLE_PLUGIN_HOME || env.HOME || env.USERPROFILE || ""), projectsRoot = claudeProjectsRoot(env),
-  clearVeto = () => clearChannelAuthVeto(authCachePath(env)), channel = (dir, id) => channelProblem(dir, id, { env }), channelGraceMs = 90_000,
+  clearVeto = () => clearChannelAuthVeto(authCachePath(env)), channel = (dir, id, stale) => channelProblem(dir, id, { env, stale }), channelGraceMs = 90_000,
   pollMs = 2000, graceMs = 60_000, exitWaitMs = 15_000, now = Date.now, loginAt = () => claudeLoginAt(env), sleep = (ms) => new Promise((done) => setTimeout(done, ms)), log = console.error, ...guardOptions
 } = {}) {
   refuseOnWindows("agents/claude/launch.ps1", platform);
@@ -215,6 +223,7 @@ export async function launchClaudeShared(agentId, {
     async function runConsole(argv) {
       rmSync(exitFile, { force: true });
       rmSync(pidFile, { force: true });
+      const staleBot = botPidStamp(stateDir);
       const specFile = join(shared, `spec-${randomBytes(8).toString("hex")}.json`);
       writePrivate(specFile, JSON.stringify({
         cwd: launch.project.workDir, argv, env: sharedEnv(launch, { access, computer, env }), log: logFile, exitFile, launcherPid: process.pid, pidFile,
@@ -232,7 +241,7 @@ export async function launchClaudeShared(agentId, {
           try { lastActivity = transcript ? statSync(transcript).mtime.toISOString() : null; } catch { /* файл ротируют */ }
           const login = activity.stallKind === "auth" ? loginAt() : null;
           let state = sharedState(activity, { loginAt: login, now: now() });
-          const lost = channel(stateDir, agentId);
+          const lost = channel(stateDir, agentId, staleBot);
           if (now() - startedAt >= channelGraceMs) state = lost ?? state;
           if (existsSync(drainFile)) {
             rmSync(drainFile, { force: true });

@@ -76,6 +76,9 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.starting' @{ name = $name }))
         }
         'stop' {
+            # Подъём после паузы отменяется и у того, кто ещё не запущен: ждать порции ему незачем.
+            $lifted = @(Stop-PauseResumeOf @($Row))
+            if (-not (Test-RowAlive $Row) -and $lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = $name })) }
             if (-not (Test-RowAlive $Row)) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.not_running' @{ name = $name })) }
             Set-SecretaryOperatorIntent $Row $true
             Stop-AgentFromRow $Row
@@ -116,7 +119,9 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.model_set' @{ bot = $Row.Бот; model = $choice.Label }))
         }
         'stop-all' {
+            $lifted = @(Stop-PauseResumeOf $Rows)
             $alive = @($Rows | Where-Object { Test-RowAlive $_ })
+            if ($alive.Count -eq 0 -and $lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = ($lifted -join ', ') })) }
             if ($alive.Count -eq 0) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stop_all_none')) }
             # Все сразу и с общим пределом (panel/agent-quit.ps1): занятый агент не держит ни
             # остальных, ни ответ на команду. Пока ждём, пульс идёт — служба не «зависла».

@@ -1,9 +1,10 @@
 // Пауза агентов для супервизора Windows (panel/agent-pause.ps1): решения и файл паузы — в ядре,
 // у PowerShell — только процессы. Вход и выход — файлами JSON (UTF-8): Windows PowerShell 5.1
 // пропускает аргументы и вывод внешней программы через ANSI, и кириллица превратилась бы в мусор.
-//   node console-core/pause-cli.mjs <on|stopped|off|auto|step|failed|announce|status> [--input <файл>] --json-out <файл>
+//   node console-core/pause-cli.mjs <on|stopped|off|auto|step|failed|dismiss|announce|status> [--input <файл>] --json-out <файл>
 // on — { value, rows, modelServer }; stopped — { up: [ключи работающих] }; auto — { programRunning };
 // step — { up: [{ key, state, channel }] } (channel — слышит ли Telegram); failed — { key };
+// dismiss — { keys } (владелец остановил их посреди подъёма) → { dismissed: [ключи] };
 // announce — { retry } (true — прошлая отправка не доделала, pause-notice.mjs).
 // После шага, которому есть что сказать людям, сообщения шлёт отдельный процесс
 //   node console-core/pause-cli.mjs notify
@@ -15,7 +16,7 @@ import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { messageOf, panelTranslator } from "./i18n.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { announcePause, runPauseNotices } from "./pause-notice.mjs";
-import { pauseAutoEnd, pauseOff, pauseOn, pauseStartFailed, pauseStep, pauseStopped } from "./pause-resume.mjs";
+import { pauseAutoEnd, pauseDismiss, pauseOff, pauseOn, pauseStartFailed, pauseStep, pauseStopped } from "./pause-resume.mjs";
 
 export function runPauseCommand(command, input, { env = process.env, now = new Date(), log = (line) => process.stderr.write(`${line}\n`) } = {}) {
   const onCorrupt = ({ aside }) => log(`файл паузы испорчен, отложен: ${aside}`);
@@ -48,6 +49,8 @@ export function runPauseCommand(command, input, { env = process.env, now = new D
     case "failed":
       pauseStartFailed(env, String(input.key ?? ""), { now, onCorrupt });
       return { ok: true };
+    case "dismiss":
+      return { dismissed: pauseDismiss(env, (input.keys ?? []).map(String), { now, log, onCorrupt }) };
     case "announce":
       return { ok: true };
     case "status":

@@ -9,6 +9,7 @@
   "pause.answer.on_program": "Агенты на паузе, пока открыта программа {program}: остановлено {count}.",
   "pause.answer.off": "Пауза снята. Поднимаются занятые до паузы: {count} (не больше {limit} сразу). Простаивавшие спят до нового сообщения.",
   "pause.answer.not_paused": "Агенты не на паузе.",
+  "pause.answer.dismissed": "Подъём после паузы отменён: {names}.",
   "pause.answer.not_stopped": "Не остановлены: {names}.",
   "pause.answer.models_stopped": "Сервер моделей остановлен.",
   "pause.notice.stopping": "Пауза: остановлено {done} из {total}…",

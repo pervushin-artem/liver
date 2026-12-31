@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { removeTestDir } from "./helpers/cleanup.mjs";
-import { CANNOT_WORK, beginPause, endPause, markFailed, markStopped, readPause, resumeStep, writePause } from "../console-core/agent-pause.mjs";
+import { CANNOT_WORK, beginPause, dismissFromResume, endPause, markFailed, markStopped, readPause, resumeStep, writePause } from "../console-core/agent-pause.mjs";
 import { AGENT_STATES } from "../console-core/agent-status.mjs";
 import { writeCodexToken } from "../console-core/codex-token.mjs";
 import { ENGINES, engineOf, guardKindOf } from "../console-core/engines.mjs";
@@ -383,6 +383,40 @@ test("отправка не доделала (файл занят): отметк
   for (let i = 0; i < 20 && noticesOverdue(w.env, minute()); i++) announcePause(w.env, { retry: true, start });
   assert.equal(starts, 2 + 1 + 5, "первая и пять повторов");
 }));
+
+test("обычный зов каждые 10 с не сбрасывает счёт повторов и не запускает отправку снова; новое сообщение — сбрасывает", () => sandbox(async (w) => {
+  let starts = 0;
+  const start = () => { starts++; };
+  const minute = () => Date.now() + 61_000;
+  const spin = () => {
+    for (let i = 0; i < 20; i++) {
+      announcePause(w.env, { start });
+      if (noticesOverdue(w.env, minute())) announcePause(w.env, { retry: true, start });
+    }
+  };
+  w.pause([row("claude:a")], new Date());
+  spin();
+  assert.equal(starts, 1 + 5, "первая и пять повторов, сколько бы раз ни звали");
+  assert.equal(noticesOverdue(w.env, minute()), false);
+  // Появилось новое сообщение (пауза снята, агент не запустился) — счёт заново.
+  writePause(endPause(readPause(w.env), { now: new Date() }), w.env);
+  writePause(markFailed(readPause(w.env), "claude:a"), w.env);
+  spin();
+  assert.equal(starts, 2 * (1 + 5));
+  // Дошло — ни отметки, ни памяти об отказе.
+  await runPauseNotices(w.env, { target: () => null, send: async () => {} });
+  spin();
+  assert.equal(starts, 2 * (1 + 5));
+}));
+
+test("подъём отменил владелец — ни «продолжает», ни «не запустился»", () => {
+  const paused = beginPause(null, [row("claude:a")], { now: new Date() });
+  const over = endPause(markStopped(paused, () => false), { now: new Date() });
+  const { state } = dismissFromResume(over, ["claude:a"]);
+  assert.equal(state.state, "off");
+  assert.deepEqual(dueNotices(state, null), []);
+  assert.equal(dueNotices(markFailed(over, "claude:a"), null).length, 1, "негатив-контроль");
+});
 
 test("замок долгой работы: занят — сразу отказ, снят — свободен; оставшийся от мёртвого — перехвачен", () => sandbox(async (w) => {
   const lock = join(w.root, "run.lock");

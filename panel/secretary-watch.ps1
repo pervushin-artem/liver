@@ -147,7 +147,9 @@ function Set-SecretaryRevived([hashtable]$State, [string]$Dir, [datetime]$Now) {
 function Invoke-SecretaryReserve($Row, [string]$Name) {
     if (-not $Row -or $Row.Kind -ne 'secretary' -or -not $Row.Dir) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_secretary_only')) }
     $alive = Test-RowAlive $Row
-    if (-not $alive -and (Test-SecretaryOperatorStop ([string]$Row.Dir))) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_already' @{ name = $Name })) }
+    # Ждал подъёма после паузы: отметку поставила пауза, а не владелец, — его решение исполняется.
+    $lifted = @(Stop-PauseResumeOf @($Row))
+    if (-not $alive -and $lifted.Count -eq 0 -and (Test-SecretaryOperatorStop ([string]$Row.Dir))) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_already' @{ name = $Name })) }
     Set-SecretaryOperatorIntent $Row $true
     if ($alive) { Stop-AgentFromRow $Row }
     return (New-PanelActionResult $true (Get-PanelText 'ps.action.reserve_done' @{ name = $Name }))

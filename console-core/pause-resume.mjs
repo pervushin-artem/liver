@@ -4,7 +4,7 @@
 // следующая порция подъёма. Сообщение агенту ложится в его очередь таймеров ДО подъёма (как
 // письмо коллеги): слушатель Claude берёт его при старте сессии, мост Codex — из своего расписания.
 
-import { autoEnd, beginPause, endPause, markAgent, markFailed, markStopped, readPause, resumeMessage, resumeStep, writePause } from "./agent-pause.mjs";
+import { autoEnd, beginPause, dismissFromResume, endPause, markAgent, markFailed, markStopped, readPause, resumeMessage, resumeStep, writePause } from "./agent-pause.mjs";
 import { agentMarker, readReaped } from "./agent-reap.mjs";
 import { knownEngine } from "./engines.mjs";
 import { panelTranslator } from "./i18n.mjs";
@@ -45,18 +45,26 @@ export function pauseAutoEnd(env, { now = new Date(), programRunning = null, onC
   return null;
 }
 
-/** Доставить агенту сообщение «работа стояла на паузе — продолжай». Секретарю — нет (он не ведёт работу ходами). */
-export function deliverResumeMessage(entry, state, { env = process.env, now = new Date(), t = panelTranslator(env), adapterSet = adapters } = {}) {
-  if (entry.kind === "secretary" || !entry.id) return false;
+/** Куда класть сообщение агенту: { to, adapter }; null — некуда (секретарь, удалён, выключен). */
+function mailbox(entry, env, adapterSet) {
+  if (entry.kind === "secretary" || !entry.id) return null;
   const to = resolveAgent(entry.id, env);
   const adapter = to?.stateDir ? adapterSet[knownEngine(to.engine)?.harness ?? to.engine] : null;
-  if (!to || !to.enabled || !adapter) return false;
+  return adapter && to.enabled ? { to, adapter } : null;
+}
+/** Один id на снятие паузы: при повторе (служба перезапустилась посреди снятия) второго письма нет. */
+const messageId = (state) => `pause-${Date.parse(state.endedAt)}`;
+
+/** Доставить агенту сообщение «работа стояла на паузе — продолжай». Секретарю — нет (он не ведёт работу ходами). */
+export function deliverResumeMessage(entry, state, { env = process.env, now = new Date(), t = panelTranslator(env), adapterSet = adapters } = {}) {
+  const box = mailbox(entry, env, adapterSet);
+  if (!box) return false;
+  const { to, adapter } = box;
   let reaped = null;
   try { reaped = readReaped(agentMarker({ kind: entry.kind, id: entry.id }), env); } catch { /* имя без метки — убранного не узнать */ }
   const lately = reaped && Date.parse(reaped.at) >= Date.parse(state.since) ? reaped.killed.map((k) => k.command) : [];
   const event = {
-    // Тот же id при повторе (служба перезапустилась посреди снятия): второго письма нет.
-    id: `pause-${Date.parse(state.endedAt)}`, agent: to.id, timerId: MAIL_TIMER_ID,
+    id: messageId(state), agent: to.id, timerId: MAIL_TIMER_ID,
     title: t("pause.resume.title"), prompt: resumeMessage(entry, { since: state.since, endedAt: state.endedAt, reaped: lately }, t),
     scheduledFor: now.toISOString(), createdAt: now.toISOString(),
   };
@@ -64,9 +72,29 @@ export function deliverResumeMessage(entry, state, { env = process.env, now = ne
   return true;
 }
 
+/** Забрать ещё не прочитанное агентом сообщение: ждущее письмо разбудило бы остановленного. */
+export function withdrawResumeMessage(entry, state, { env = process.env, adapterSet = adapters } = {}) {
+  const box = mailbox(entry, env, adapterSet);
+  box?.adapter.withdraw(box.to, messageId(state), env);
+}
+
 /**
- * Следующая порция подъёма: liveOf(key) — живой агент { state, channel } (resumeStep), null — не работает. Тем,
- * кого пора поднимать, сначала — сообщение (один раз на запись), потом их возвращают супервизору. → { start, done, state }.
+ * Владелец остановил агентов посреди подъёма (keys — ключи флота): их подъём отменён, а сообщение
+ * «продолжай» забрано. Возвращает ключи тех, чей подъём отменён; не подъём — пусто.
+ */
+export function pauseDismiss(env, keys, { now = new Date(), withdraw = withdrawResumeMessage, log = () => {}, onCorrupt } = {}) {
+  const { dismissed, state } = dismissFromResume(readPause(env, { onCorrupt }), keys, now);
+  if (dismissed.length) writePause(state, env);
+  for (const entry of dismissed.filter((a) => a.messaged)) {
+    try { withdraw(entry, state, { env }); } catch (error) { log(`${entry.key}: сообщение после паузы не забрано: ${error.message}`); }
+  }
+  return dismissed.map((entry) => entry.key);
+}
+
+/**
+ * Следующая порция подъёма: liveOf(key) — живой агент { state, channel } (resumeStep), null — не
+ * работает. Тем, кого пора поднимать, сначала — сообщение (один раз на запись), потом их
+ * возвращают супервизору. → { start, done, state }.
  */
 export function pauseStep(env, { now = new Date(), liveOf, limit, deliver = deliverResumeMessage, log = () => {}, onCorrupt } = {}) {
   const current = readPause(env, { onCorrupt });

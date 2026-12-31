@@ -14,7 +14,7 @@
 //   chats: [ключи], stopped (остановка подтверждена), continued (пауза оборвала подъём после
 //   прошлой: она для этого агента не кончалась), resume, status: waiting|starting|done|failed,
 //   startedAt, upSince (с какого времени работает), upState (код состояния, с которым поднялся),
-//   messaged }. finishedAt — подъём закончен. Сообщения людям по этим полям — pause-notice.mjs.
+//   messaged, dismissed (владелец остановил его посреди подъёма: не поднимается) }. finishedAt — подъём закончен. Сообщения людям по этим полям — pause-notice.mjs.
 // spans — прошлые паузы (последние MAX_SPANS): срок доставки события таймера их не считает.
 
 import { join } from "node:path";
@@ -108,7 +108,7 @@ export function beginPause(previous, rows, { now = new Date(), until = null, pro
   if (previous?.state === "paused") throw new TextError("pause.error.already");
   // Порция прошлой паузы ещё поднимается: ждущие и поднимающиеся переходят в новую паузу.
   // Простаивавшие — тоже: их остановила пауза, и о её конце им ещё скажут (pause-notice.mjs).
-  const unfinished = previous?.state === "resuming" ? (previous.agents ?? []).filter((a) => a.status !== "failed") : [];
+  const unfinished = previous?.state === "resuming" ? (previous.agents ?? []).filter((a) => a.status !== "failed" && !a.dismissed) : [];
   const interrupted = new Set(unfinished.map((a) => a.key));
   const carried = unfinished.filter((a) => !a.resume || a.status === "waiting" || a.status === "starting");
   // Уже поднятый прошлой порцией сейчас обычно простаивает: «занят до первой паузы» не теряется.
@@ -231,8 +231,23 @@ export function resumeStep(state, { now = new Date(), liveOf = () => null, limit
   return { start, state: finishIfDone({ ...state, agents: next }, now) };
 }
 
-/** Запуск агента отказал (причина в журнале): запись больше не ждёт. */
-export const markFailed = (state, key, now = new Date()) => finishIfDone(markAgent(state, key, { status: "failed" }), now);
+const unsettled = (a) => a.status === "waiting" || a.status === "starting";
+
+/** Запуск агента отказал (причина в журнале): запись больше не ждёт. Решённую раньше (остановил владелец) не меняет. */
+export const markFailed = (state, key, now = new Date()) =>
+  finishIfDone({ ...state, agents: (state.agents ?? []).map((a) => (a.key === key && unsettled(a) ? { ...a, status: "failed" } : a)) }, now);
+
+/**
+ * Владелец остановил агентов посреди подъёма: ждущие и поднимающиеся из keys больше не
+ * поднимаются и сообщений о паузе не получают. → { dismissed: [записи до отмены], state }.
+ */
+export function dismissFromResume(state, keys, now = new Date()) {
+  const wanted = new Set(keys);
+  const dismissed = state?.state === "resuming" ? (state.agents ?? []).filter((a) => wanted.has(a.key) && a.resume && unsettled(a)) : [];
+  if (!dismissed.length) return { dismissed, state };
+  const agents = state.agents.map((a) => (dismissed.includes(a) ? { ...a, status: "done", dismissed: true, messaged: false } : a));
+  return { dismissed, state: finishIfDone({ ...state, agents }, now) };
+}
 
 /** Отметить запись (messaged — сообщение агенту доставлено). */
 export function markAgent(state, key, patch) {

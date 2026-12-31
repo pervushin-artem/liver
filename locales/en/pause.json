@@ -9,6 +9,7 @@
   "pause.answer.on_program": "Agents paused while {program} is open: {count} stopped.",
   "pause.answer.off": "Pause lifted. Agents that were busy are starting: {count} (at most {limit} at once). Idle ones sleep until a new message.",
   "pause.answer.not_paused": "Agents are not paused.",
+  "pause.answer.dismissed": "Start after the pause cancelled: {names}.",
   "pause.answer.not_stopped": "Not stopped: {names}.",
   "pause.answer.models_stopped": "Model server stopped.",
   "pause.notice.stopping": "Pause: {done} of {total} stopped…",

@@ -265,6 +265,8 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     $script:opened = @()
     function Start-AgentTabs([object[]]$Tabs) { $script:opened += @($Tabs) }
     $script:launchRequestedAt = @{}
+    # Пауза агентов (agent-pause.ps1): подъёма после паузы здесь нет.
+    function Stop-PauseResumeOf([object[]]$Rows) { return @() }
     $startupLaunchLimit = 12
     $fakeLauncher = Join-Path $root 'fake-launch.ps1'
     Set-Content -LiteralPath $fakeLauncher -Value '#'
@@ -275,6 +277,9 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     $free = & $mkRow $freeDir 'closed'
     $blockedRow = & $mkRow (Join-Path $root 'blocked-agent') 'access-blocked'
     $holder = Start-LockHolder $heldDir
+    $thrown = $null
+    try { Start-AgentFromRow $held } catch { $thrown = $_ }
+    Assert-True 'отказ по замку узнаётся по виду (подъём после паузы: уже запускается)' ($thrown -and $thrown.Exception.Data['LiverAgentLocked'] -eq $true)
     $r = Invoke-PanelActionSafely 'start' $held '' @($held)
     Assert-True 'start: замок держит чужой лаунчер — вкладка не открыта, причина названа' ($script:opened.Count -eq 0 -and -not $r.Ok -and $r.Message -match 'уже запущен')
     # «Запустить всех» убран (оператор 31.10.2026: разом поднятый флот кладёт машину).

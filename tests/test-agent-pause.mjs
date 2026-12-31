@@ -11,12 +11,13 @@ import { join } from "node:path";
 
 import {
   RESUME_LIMIT, autoEnd, beginPause, endPause, isPaused, parsePauseValue, pauseFile, pauseView, pausedWithin, programMatches, readPause,
-  holdsAgent, markStopped, rememberAgent, resumeMessage, resumeStep,
+  dismissFromResume, holdsAgent, markFailed, markStopped, rememberAgent, resumeMessage, resumeStep,
 } from "../console-core/agent-pause.mjs";
 import { enqueueCommand, readCommandResult, validateCommand } from "../console-core/agent-status.mjs";
 import { translator } from "../console-core/i18n.mjs";
-import { pauseAutoEnd, pauseOff, pauseOn, pauseStep } from "../console-core/pause-resume.mjs";
+import { pauseAutoEnd, pauseDismiss, pauseOff, pauseOn, pauseStep } from "../console-core/pause-resume.mjs";
 import { runPauseCommand } from "../console-core/pause-cli.mjs";
+import { ScheduleStore } from "../console-core/schedule-store.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
 import { pauseRowOf } from "../console-core/service/pause.mjs";
 import { addTimer, loadTimers, readInbox, tick } from "../console-core/timers.mjs";
@@ -254,6 +255,46 @@ test("команда супервизора Windows (pause-cli): включит�
   } finally { h.done(); }
 });
 
+test("владелец остановил посреди подъёма: ни порция, ни отказ запуска, ни новая пауза его не возвращают", () => {
+  const rows = ["claude:a", "codex:b", "claude:c"].map((key) => row(key, "working"));
+  const begun = resumeStep(endPause(beginPause(null, rows, { now: T0 }), { now: at(10) }), { now: at(10), limit: 1 }).state;
+  assert.deepEqual(begun.agents.map((a) => a.status), ["starting", "waiting", "waiting"]);
+  const { dismissed, state } = dismissFromResume(begun, ["claude:a", "codex:b", "claude:нет"], at(11));
+  assert.deepEqual(dismissed.map((a) => a.key), ["claude:a", "codex:b"]);
+  assert.deepEqual(["claude:a", "codex:b", "claude:c"].map((key) => holdsAgent(state, key)), [false, false, true]);
+  const later = resumeStep(state, { now: at(20) });
+  assert.deepEqual(later.start.map((a) => a.key), ["claude:c"], "и через две минуты отменённых не поднимают");
+  assert.equal(markFailed(later.state, "claude:a").agents[0].status, "done", "отказ, пришедший после отмены, — не «не запустился»");
+  const again = beginPause(later.state, [row("claude:a", "idle")], { now: at(21) });
+  assert.deepEqual(again.agents.map((a) => [a.key, a.resume]), [["claude:a", false], ["claude:c", true]], "запущенный потом вручную — по своему состоянию");
+  assert.equal(dismissFromResume(state, ["claude:c"], at(12)).state.state, "off", "ждать больше некого");
+  const paused = beginPause(null, rows, { now: T0 });
+  assert.equal(dismissFromResume(paused, ["claude:a"]).state, paused, "на самой паузе отменять нечего");
+});
+
+test("отмена подъёма забирает непрочитанное «продолжай»: ждущее письмо разбудило бы остановленного", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.env.AGENT_CONSOLE_HOME, "config.json"), JSON.stringify({
+      version: 1, projects: [{ id: "p", name: "P", workDir: join(h.root, "w") }],
+      agents: [{ id: "mail", engine: "claude", project: "p", purpose: "a" }, { id: "cx", engine: "codex", project: "p", purpose: "b" }],
+    }));
+    mkdirSync(join(h.env.AGENT_CONSOLE_CLAUDE_CHANNELS, "mail"), { recursive: true });
+    mkdirSync(join(h.env.AGENT_CONSOLE_CODEX_CHANNELS, "cx", "state"), { recursive: true });
+    const wakeups = () => new ScheduleStore(join(h.env.AGENT_CONSOLE_CODEX_CHANNELS, "cx", "state")).listWakeups("panel-timers").length;
+    pauseOn(h.env, [row("claude:mail", "working"), row("codex:cx", "working")], { on: true }, { now: T0 });
+    pauseOff(h.env, { now: at(30) });
+    pauseStep(h.env, { now: at(30) });
+    assert.deepEqual([readInbox("mail", h.env).length, wakeups()], [1, 1]);
+    assert.deepEqual(pauseDismiss(h.env, ["claude:mail"], { now: at(31) }), ["claude:mail"]);
+    assert.deepEqual([readInbox("mail", h.env).length, wakeups()], [0, 1], "только у остановленного");
+    assert.deepEqual(runPauseCommand("dismiss", { keys: ["codex:cx"] }, { env: h.env, now: at(31), log: () => {} }), { dismissed: ["codex:cx"] });
+    assert.equal(wakeups(), 0);
+    assert.equal(readPause(h.env).state, "off");
+    assert.deepEqual(pauseDismiss(h.env, ["codex:cx"]), []);
+  } finally { h.done(); }
+});
+
 // --- таймеры на паузе ---------------------------------------------------------------------------
 
 function timersHome() {
@@ -458,6 +499,44 @@ test("служба: настоящий отказ запуска — «не за
     await t.round(service);
     assert.equal(readPause(t.env).agents.find((a) => a.key === "codex:cx").status, "failed");
   } finally { t.done(); }
+});
+
+test("служба: владелец остановил посреди подъёма — и ждущий, и поднимаемый остаются остановленными", async () => {
+  for (const [action, target] of [["stop", null], ["stop-all", ""], ["quit", ""]]) {
+    const t = world();
+    try {
+      let service = t.make();
+      await t.command(service, "start", "codex:cx");
+      await t.command(service, "start", "claude:chat");
+      t.states["codex:cx"] = t.states["claude:chat"] = "working";
+      await t.round(service);
+      await t.command(service, "pause", "", "on");
+      await t.round(service);
+      const before = t.started.length;
+      const start = t.processes.start;
+      const gates = [];
+      t.processes.start = async (a) => { await new Promise((go) => { gates.push(go); }); return start(a); };
+      await t.command(service, "pause", "", "off");
+      for (let i = 0; i < 3; i++) await t.round(service);
+      assert.equal(gates.length, 1, "первый поднимается, остальные ждут");
+      const stops = target === null
+        ? [t.command(service, "stop", "codex:cx"), t.command(service, "stop", "claude:chat"), t.command(service, "reserve", "secretary:sec")]
+        : [t.command(service, action, target, action === "quit" ? "agents" : undefined)];
+      const all = Promise.all(stops);
+      let done = false;
+      all.then(() => { done = true; }, () => { done = true; });
+      for (let i = 0; i < 200 && !done; i++) { gates.splice(0).forEach((go) => go()); await new Promise((next) => setTimeout(next, 10)); }
+      for (const result of await all) assert.equal(result.ok, true, `${action}: ${result.message}`);
+      t.processes.start = start;
+      if (action === "quit") service = t.make(); // служба запущена заново: и тогда никого
+      for (let i = 0; i < 30; i++) await t.round(service, 10_000);
+      assert.ok(t.started.length - before <= 1, `${action}: ${t.started.slice(before)}`);
+      assert.equal(t.alive.size, 0, `${action}: ${[...t.alive.values()].map((p) => p.commandLine)}`);
+      const state = readPause(t.env);
+      assert.deepEqual([state.state, state.agents.map((a) => a.status)], ["off", ["done", "done", "done"]], t.logs.join("\n"));
+      assert.ok(state.agents.every((a) => a.dismissed), action);
+    } finally { t.done(); }
+  }
 });
 
 test("служба: пауза «пока открыта программа» снимается, когда программу закрыли", async () => {

@@ -234,19 +234,21 @@ foreach ($bot in $startupClaude) {
     $dir = $bot.StateDir
     if (-not (Test-Path -LiteralPath (Get-ClaudeLauncher $bot.Dir))) { continue }
     if ((Get-ClaudeBotProcess $dir) -or (Test-AgentInstanceLockHeld $dir)) { continue }
-    $startupCandidates += [pscustomobject]@{ Kind = 'Claude'; Bot = $bot }
+    $startupCandidates += [pscustomobject]@{ Kind = 'Claude'; Key = ('claude:{0}' -f $bot.Dir); Bot = $bot }
 }
 foreach ($bot in $startupCodex) {
     if (-not (Test-Path -LiteralPath $bot.Launcher)) { continue }
     if ((Get-CodexBotProcess $bot.Dir) -or (Test-AgentInstanceLockHeld $bot.Dir)) { continue }
-    $startupCandidates += [pscustomobject]@{ Kind = 'Codex'; Bot = $bot }
+    $startupCandidates += [pscustomobject]@{ Kind = 'Codex'; Key = ('{0}:{1}' -f $bot.Engine, (Split-Path $bot.Dir -Leaf)); Bot = $bot }
 }
 foreach ($bot in $startupSecretaries) {
     if (-not (Test-Path -LiteralPath $secretaryLauncher)) { continue }
     if ((Get-SecretaryProcess $bot.Dir) -or (Test-AgentInstanceLockHeld $bot.Dir)) { continue }
-    $startupCandidates += [pscustomobject]@{ Kind = 'Секретарь'; Bot = $bot; AlwaysOn = $true }
+    $startupCandidates += [pscustomobject]@{ Kind = 'Секретарь'; Key = ('secretary:{0}' -f (Split-Path $bot.Dir -Leaf)); Bot = $bot; AlwaysOn = $true }
 }
-$startupChosen = @($(if (-not (Test-FleetPaused)) { Select-StartupLaunchSet $startupCandidates $script:sleepEnabled $startupLaunchLimit }))
+# Кого держит пауза — стоящая или чей подъём ещё не дошёл до него, — поднимет она сама.
+$startupFree = @($startupCandidates | Where-Object { -not (Test-PauseHoldsAgent $_.Key) })
+$startupChosen = @(Select-StartupLaunchSet $startupFree $script:sleepEnabled $startupLaunchLimit)
 $startupChosenKeys = @{}
 foreach ($item in $startupChosen) {
     $key = '{0}|{1}' -f $item.Kind, $(if ($item.Kind -eq 'Claude') { $item.Bot.Dir } else { $item.Bot.Name })

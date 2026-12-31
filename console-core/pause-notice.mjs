@@ -17,7 +17,9 @@
 // подъём после прошлой (continued), для него не кончалась: второго «на паузе» нет, если не сменился срок.
 //
 // Отправка, не доделавшая своего (файл занят антивирусом, процесс убит), оставляет отметку
-// runtime/pause-notices.due: супервизор видит её по дате и просит снова — без лишних процессов.
+// runtime/pause-notices.due — { tries, ids: [о чём] }: супервизор видит её по дате и просит снова —
+// без лишних процессов. Повторы кончились — вместо неё pause-notices.gaveup с тем же составом: о
+// тех же сообщениях больше не просят, а новое начинает счёт заново.
 
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
@@ -61,12 +63,16 @@ const MAX_RETRIES = 5;
 const CLI = fileURLToPath(new URL("./pause-cli.mjs", import.meta.url));
 const runtimeFile = (name, env) => join(consoleHome(env), "runtime", name);
 const dueFile = (env) => runtimeFile("pause-notices.due", env);
+const gaveUpFile = (env) => runtimeFile("pause-notices.gaveup", env);
 export const noticesFile = (env = process.env) => runtimeFile("pause-notices.json", env);
 export const noticesLog = (env = process.env) => runtimeFile("pause-notices.log", env);
 
 // --- что сказать ---------------------------------------------------------------------------
 
+const idOf = (notice) => `${notice.key} ${notice.event}`;
+
 function resumedText(agent) {
+  if (agent.dismissed) return null; // остановил сам владелец
   if (agent.status === "failed") return "failed";
   if (!agent.resume) return "idle";
   if (agent.status !== "done") return null; // ещё поднимается
@@ -121,18 +127,28 @@ function spawnNotify(env) {
 
 /**
  * Есть что сказать — запустить отправку, не дожидаясь её. Сбой паузе не мешает: он в журнале.
- * retry — прошлая отправка не доделала (noticesOverdue): не больше MAX_RETRIES раз подряд.
+ * retry — прошлая отправка не доделала (noticesOverdue): не больше MAX_RETRIES раз подряд. Обычный
+ * зов (на паузе со сроком — каждые 10 с) счёта не сбрасывает и отправку повторно не запускает, пока
+ * не появилось новое сообщение.
  */
 export function announcePause(env = process.env, { retry = false, now = new Date(), start = spawnNotify } = {}) {
   const mark = dueFile(env);
   try {
-    let due = true; // не прочиталось — разберётся отправка: она перечитает
-    try { due = dueNotices(readPause(env), readJsonOrDefault(noticesFile(env)), now).length > 0; } catch (error) { writeLog(env, `сообщения о паузе: ${error.message}`); }
-    const tries = retry ? (Number(readJsonOrDefault(mark)?.tries) || 0) + 1 : 0;
-    if (tries > MAX_RETRIES) writeLog(env, `сообщения о паузе не отправлены: повторов ${MAX_RETRIES}`);
-    if (!due || tries > MAX_RETRIES) return rmSync(mark, { force: true });
+    let ids = ["?"]; // не прочиталось — разберётся отправка: она перечитает
+    try { ids = dueNotices(readPause(env), readJsonOrDefault(noticesFile(env)), now).map(idOf); } catch (error) { writeLog(env, `сообщения о паузе: ${error.message}`); }
+    if (!ids.length) { for (const file of [mark, gaveUpFile(env)]) rmSync(file, { force: true }); return; }
+    const asked = readJsonOrDefault(mark);
+    const known = new Set([...(asked?.ids ?? []), ...(readJsonOrDefault(gaveUpFile(env))?.ids ?? [])]);
+    const fresh = ids.some((id) => !known.has(id));
+    if (!fresh && !retry) return;
+    const tries = fresh ? 0 : (Number(asked?.tries) || 0) + 1;
+    if (tries > MAX_RETRIES) {
+      writeLog(env, `сообщения о паузе не отправлены: повторов ${MAX_RETRIES}`);
+      writeFileAtomic(gaveUpFile(env), JSON.stringify({ ids: [...known] }));
+      return rmSync(mark, { force: true });
+    }
     // Отметка — страховка: не записалась — отправка всё равно идёт.
-    try { writeFileAtomic(mark, JSON.stringify({ tries })); } catch (error) { writeLog(env, `отметка о несказанном: ${error.message}`); }
+    try { writeFileAtomic(mark, JSON.stringify({ tries, ids: [...new Set([...known, ...ids])] })); } catch (error) { writeLog(env, `отметка о несказанном: ${error.message}`); }
     start(env);
   } catch (error) { writeLog(env, `сообщения о паузе: ${error.message}`); }
 }
@@ -177,7 +193,6 @@ export async function runPauseNotices(env = process.env, { send = sendToOwner, t
   const deadline = now().getTime() + RUN_LIMIT_MS;
   const t = panelTranslator(env);
   const settled = new Set(); // разобранное этим процессом — и когда записать «сказано» не вышло
-  const idOf = (notice) => `${notice.key} ${notice.event}`;
   let said = null;
   const load = () => {
     const saved = readJsonState(noticesFile(env), { onCorrupt: ({ aside }) => log(`файл сообщений о паузе испорчен, отложен: ${aside}`) });
@@ -254,7 +269,11 @@ export async function runPauseNotices(env = process.env, { send = sendToOwner, t
       const release = await acquire();
       if (!release) return;
       try { await drain(); } finally { release(); }
-      if (!pending().length) return rmSync(dueFile(env), { force: true });
+      if (pending().length) continue;
+      // Отметка снимается по записанному на диск: чего там нет, о том попросят снова.
+      load();
+      if (!dueNotices(state, said, now()).length) rmSync(dueFile(env), { force: true });
+      return;
     }
   } catch (error) { log(`отправка прервана: ${error.message}`); }
 }

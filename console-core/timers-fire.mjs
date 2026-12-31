@@ -23,8 +23,8 @@ import { detailOf, errorPhrase } from "./timers-text.mjs";
 // Сколько ждать доставки события, прежде чем признать её несостоявшейся. Тридцать
 // минут покрывают и подъём спящего агента, и долгий ход занятого.
 export const DELIVERY_GIVE_UP_MS = 30 * 60_000;
-// Адаптеры доставки по движку. Каждый отвечает на два вопроса: где агент сейчас и как
-// передать ему событие. Новый движок — новый адаптер, остальное не меняется.
+// Адаптеры доставки по движку. Каждый отвечает: где агент сейчас, как передать ему событие и
+// как забрать событие, которого он ещё не взял (withdraw). Новый движок — новый адаптер, остальное не меняется.
 export const adapters = {
   claude: {
     status(agent, env, now) {
@@ -42,6 +42,9 @@ export const adapters = {
       return writeEvent(agent.id, event, env)
         ? { status: "queued", ...detailOf("timer.detail.queued") }
         : { status: "queued", ...detailOf("timer.detail.already_queued") };
+    },
+    withdraw(agent, eventId, env) {
+      for (const event of readInbox(agent.id, env)) if (event.id === eventId) rmSync(event.path, { force: true });
     },
   },
   codex: {
@@ -65,6 +68,10 @@ export const adapters = {
       const store = new ScheduleStore(join(agent.stateDir, "state"));
       const { created } = store.addWakeup({ owner: "panel-timers", prompt: formatPrompt([event]), runAt: event.createdAt, idempotencyKey: event.id });
       return { status: "delivered", ...detailOf(created ? "timer.detail.codex_passed" : "timer.detail.codex_already") };
+    },
+    withdraw(agent, eventId) {
+      const store = new ScheduleStore(join(agent.stateDir, "state"));
+      for (const { wakeupId, idempotencyKey } of store.listWakeups("panel-timers")) if (idempotencyKey === eventId) store.removeWakeup({ owner: "panel-timers", wakeupId });
     },
   },
 };
