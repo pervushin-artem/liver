@@ -199,7 +199,8 @@ function Stop-AgentGroupsHere([object[]]$Groups, $ById, [scriptblock]$OnWait = $
     try { $fresh = (Get-ProcessSnapshotWithoutWmi).ById } catch { }   # Toolhelp отказал: снимок тот же
     $now = @(); $ask = @{}
     foreach ($group in $Groups) {
-        $spared = @{ $PID = $true; [int]$group.launcher = $true }
+        $spared = @{ $PID = $true }
+        $spared[[int]$group.launcher] = $true   # не литералом: лаунчером бывает и сам супервизор
         foreach ($line in ([string]$group.jobs -split "`r?`n")) {
             if ($line -notmatch '^NESTED (\d+)') { continue }
             $owner = $ById[[int]$Matches[1]]
