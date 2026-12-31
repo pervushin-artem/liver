@@ -11,14 +11,14 @@
 // port_busy, model_load_failed …). Тексты запросов в журнал не попадают и так, но и путь к
 // модели, и имя пользователя в путях держать незачем.
 
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import net from "node:net";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { processIdentity, processInfoFromPs, processMemoryMb } from "../platform/processes.mjs";
-import { killTree, TREE_SPAWN } from "../platform/process-tree.mjs";
+import { killTree, spawnTree } from "../platform/process-tree.mjs";
 import { nodeChildEnv } from "../platform/programs.mjs";
 import { windowsProgram } from "../platform/exec-search.mjs";
 
@@ -91,12 +91,13 @@ export async function processRssMb(pid, { platform = process.platform } = {}) {
  * @param {(kind:string) => boolean} [o.onCrashed]  движок упал или перестал отвечать ПОСЛЕ «готов»
  *   (не по нашей просьбе). true — как у onStartFailed: настройку сменили, попытка сразу
  *   prepare может вернуть loadTimeoutMs — свой срок загрузки этой попытки (короче общего)
+ * @param {object} [o.panelEnv]  окружение панели (spawnTree); движку идёт env из prepare
  */
 export function createEngine({
   prepare, onPort = () => {}, log = () => {}, onPids = () => {}, onStartFailed = () => false, onCrashed = () => false,
   backoffMs = DEFAULT_BACKOFF_MS, stableMs = STABLE_MS, loadTimeoutMs = LOAD_TIMEOUT_MS,
   healthMs = HEALTH_MS, healthFailures = HEALTH_FAILURES, pollMs = 500, memoryMs = 30_000,
-  now = Date.now, rss = processRssMb,
+  now = Date.now, rss = processRssMb, panelEnv = process.env,
 } = {}) {
   let port = null;
   let child = null;
@@ -165,9 +166,10 @@ export function createEngine({
     state = "loading";
     startedAt = now();
     readyAt = null;
-    const proc = spawn(process.execPath, [GUARD, launch.command, ...launch.args], {
+    // bound: движок не живёт дольше сторожа и демона, как бы они ни вышли.
+    const proc = spawnTree(process.execPath, [GUARD, launch.command, ...launch.args], {
       cwd: launch.cwd, env: nodeChildEnv(launch.env), windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe", "ipc"], ...TREE_SPAWN,
+      stdio: ["ignore", "pipe", "pipe", "ipc"], bound: true, panelEnv,
     });
     child = proc;
     proc.match = launch.match ?? null;
@@ -230,7 +232,7 @@ export function createEngine({
     measure();
   }
 
-  // Дерево сторожа: на Windows taskkill /T, на Linux и macOS — его группа; движок в ней.
+  // Сторож вместе с движком (platform/process-tree.mjs).
   function kill(proc) { killTree(proc); }
 
   /**

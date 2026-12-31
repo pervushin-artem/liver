@@ -30,17 +30,17 @@ import { listMarkedProcesses, systemOps } from "./platform/agent-processes.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { parseWindowsSnapshot } from "./platform/process-memory.mjs";
 import { ancestorsIn } from "./platform/processes.mjs";
+import { selectReapTargets } from "./reap-targets.mjs";
+
+export { isPanelProcess, selectReapTargets } from "./reap-targets.mjs";
 
 const OWNER = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url)));
 export const AGENT_MARKER = OWNER.marker;
 export const REAP_GRACE_MS = OWNER.graceMs;
-const PANEL = OWNER.panelProcesses.map((source) => new RegExp(source, "i"));
 // id агента реестра (ids.mjs) или имя каталога секретаря с приставкой: двоеточия в id нет,
 // так что секретарь и агент с одним именем не совпадут.
 const MARKER_RE = /^(secretary:)?[A-Za-z0-9._-]{1,64}$/;
 
-/** Служба самой панели (её не трогают): супервизор, сервер, демоны, окно Liver, установщик. */
-export const isPanelProcess = (command) => PANEL.some((re) => re.test(String(command ?? "")));
 export const validMarker = (value) => MARKER_RE.test(String(value ?? ""));
 
 /** Значение метки агента: id; у секретаря — «secretary:<каталог>». Негодное — исключение. */
@@ -48,34 +48,6 @@ export function agentMarker({ kind, id }) {
   const value = kind === "secretary" ? `secretary:${id}` : String(id ?? "");
   if (!validMarker(value)) throw new Error(`agent marker: bad id ${JSON.stringify(String(id ?? "").slice(0, 80))}`);
   return value;
-}
-
-/**
- * Кого убрать. processes — [{pid, ppid, command}], owned(p) — принадлежит ли агенту (метка,
- * участие в задании). keep — не трогать никогда (сам уборщик и его предки). roots — корни
- * агента (его лаунчер): цепочка родителей, дошедшая до корня, — агента, даже если выше стоит
- * служба панели. Процесс под службой панели (или сама служба) — в spared: агент поднял панель.
- */
-export function selectReapTargets(processes, { owned, keep = [], roots = [] }) {
-  const byPid = new Map(processes.map((p) => [p.pid, p]));
-  const keepSet = new Set(keep.map(Number));
-  const rootSet = new Set(roots.map(Number));
-  const underPanel = (p) => {
-    const seen = new Set();
-    for (let cur = p; cur && !seen.has(cur.pid) && seen.size < 64; cur = byPid.get(cur.ppid)) {
-      seen.add(cur.pid);
-      if (cur !== p && rootSet.has(cur.pid)) return false;
-      if (isPanelProcess(cur.command)) return true;
-    }
-    return false;
-  };
-  const targets = [];
-  const spared = [];
-  for (const p of processes) {
-    if (keepSet.has(p.pid) || rootSet.has(p.pid) || !owned(p)) continue;
-    (underPanel(p) ? spared : targets).push(p);
-  }
-  return { targets, spared };
 }
 
 /** Команда для человека: секреты замаскированы, одной строкой, не длиннее max. */

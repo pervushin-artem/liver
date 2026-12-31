@@ -13,6 +13,8 @@
 // а не по угаданному по номерам родителей дереву (номер родителя сироты Windows не меняет, и обход
 // по нему однажды снял чужой Discord). Время запуска в имени — от переиспользованного номера:
 // у другого процесса с тем же номером другое время, его задание не откроется.
+//
+// Те же имя и функции — у обёртки процессов, которые запускает Node (tree-job-win.cs).
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -33,8 +35,13 @@ public static class LiverAgentJob {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
   [DllImport("kernel32.dll")] static extern int GetCurrentProcessId();
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr process, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
   const int ExtendedLimitInformation = 9, BasicProcessIdList = 3;
-  const uint BreakawayOk = 0x800, JobQuery = 0x4, QueryLimited = 0x1000;
+  const uint JobQuery = 0x4, JobTerminate = 0x8, ProcessTerminate = 0x1, QueryLimited = 0x1000;
+  /** Флаги задания: выйти можно по своей просьбе; дети не входят; закрыт последний дескриптор — участники сняты. */
+  public const uint BreakawayOk = 0x800, SilentBreakawayOk = 0x1000, KillOnClose = 0x2000;
 
   /** Имя задания лаунчера с этим номером: время запуска отличает его от процесса, получившего номер позже. Нет процесса — null. */
   public static string NameFor(int pid) {
@@ -49,11 +56,30 @@ public static class LiverAgentJob {
 
   /** Участники задания лаунчера pid; задания нет (лаунчер без него, старая Windows, вышел) — null. */
   public static int[] MembersOf(int pid) {
-    string name = NameFor(pid);
-    if (name == null) return null;
-    IntPtr job = OpenJobObjectW(JobQuery, false, name);
+    IntPtr job = Open(pid);
     if (job == IntPtr.Zero) return null;
     try { return Members(job); } finally { CloseHandle(job); }
+  }
+
+  /** Задание процесса pid: спросить участников и снять их; нет задания — ноль. */
+  public static IntPtr Open(int pid) {
+    string name = NameFor(pid);
+    return name == null ? IntPtr.Zero : OpenJobObjectW(JobQuery | JobTerminate, false, name);
+  }
+
+  /** Снять всех участников разом — это делает ядро, номера процессов не нужны. */
+  public static void Terminate(IntPtr job) {
+    if (!TerminateJobObject(job, 1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+  }
+
+  /** Снять процесс pid, только если он участник: проверка и снятие — по одному дескриптору, чужой с этим номером цел. */
+  public static bool TerminateMember(IntPtr job, int pid) {
+    IntPtr h = OpenProcess(ProcessTerminate | QueryLimited, false, pid);
+    if (h == IntPtr.Zero) return false;
+    try {
+      bool member;
+      return IsProcessInJob(h, job, out member) && member && TerminateProcess(h, 1);
+    } finally { CloseHandle(h); }
   }
 
   static void SetFlags(IntPtr job, uint flags) {
@@ -62,12 +88,17 @@ public static class LiverAgentJob {
     if (!SetInformationJobObject(job, ExtendedLimitInformation, ref info, (uint)Marshal.SizeOf(typeof(ExtendedLimit)))) throw new Win32Exception(Marshal.GetLastWin32Error());
   }
 
+  /** Новое пустое задание: named — с именем этого процесса (NameFor), иначе безымянное. */
+  public static IntPtr Create(bool named, uint flags) {
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, named ? NameFor(GetCurrentProcessId()) : null);
+    if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+    try { SetFlags(job, flags); return job; } catch { CloseHandle(job); throw; }
+  }
+
   /** Новое задание лаунчера (имя — NameFor), лаунчер — в нём. Дескриптор держит лаунчер до выхода. */
   public static IntPtr Enter() {
-    IntPtr job = CreateJobObjectW(IntPtr.Zero, NameFor(GetCurrentProcessId()));
-    if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+    IntPtr job = Create(true, BreakawayOk);
     try {
-      SetFlags(job, BreakawayOk);
       if (!AssignProcessToJobObject(job, GetCurrentProcess())) throw new Win32Exception(Marshal.GetLastWin32Error());
       return job;
     } catch { CloseHandle(job); throw; }

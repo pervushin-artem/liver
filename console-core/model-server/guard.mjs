@@ -1,8 +1,9 @@
 // Сторож движка: node guard.mjs <программа> [аргументы…] — родитель llama-server, сам — ребёнок
 // демона с каналом IPC. Зачем: демон могут снять жёстко (taskkill /F, OOM, SIGKILL), и тогда
 // llama-server остался бы сиротой с гигабайтами видеопамяти. Канал IPC закрывает система при
-// смерти демона любым способом — сторож получает disconnect и снимает движок. Job Object из
-// Node не создать без родных модулей; этот способ одинаков на трёх системах.
+// смерти демона любым способом — сторож получает disconnect и снимает движок. На Windows то же
+// делает и сама система: сторож и движок — в одном задании, которое кончается вместе с обёрткой
+// сторожа (platform/process-tree.mjs, bound).
 //
 // Сторож понижает приоритет себе и движку (машина владельца важнее модели), номер движка
 // сообщает демону (на случай, если снимут самого сторожа), а вывод движка идёт демону
@@ -11,7 +12,7 @@
 import { spawn } from "node:child_process";
 import { constants, setPriority } from "node:os";
 
-import { killTree } from "../platform/process-tree.mjs";
+import { killBeforeExit } from "../platform/process-tree.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const [command, ...args] = process.argv.slice(2);
@@ -27,7 +28,7 @@ const SIGNAL_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 const stop = (code = 0) => {
   if (stopping) return;
   stopping = true;
-  killTree(child);
+  killBeforeExit(child);
   process.exit(code);
 };
 child.once("spawn", () => {

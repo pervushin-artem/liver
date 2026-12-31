@@ -48,6 +48,7 @@ test("итог замера: память дерева в конце, проце
   const after = [{ pid: 10, ppid: 1, bytes: 120, cpuMs: 1300 }, { pid: 11, ppid: 10, bytes: 60, cpuMs: 500 }, { pid: 12, ppid: 10, bytes: 30, cpuMs: 200 },
     { pid: 13, ppid: 10, bytes: null, cpuMs: null }, { pid: 20, ppid: 1, bytes: 9999, cpuMs: 99_999 }];
   assert.deepEqual(idleUsage(before, after, 10), { processes: 4, bytes: 210, cpuMs: 500, unknown: 1 });
+  assert.equal(idleUsage(before, after, 10, 10).processes, 3, "обёртка самого замера — не в счёт, её дети — в счёт");
 });
 
 test("строка итога и строка таблицы", () => {

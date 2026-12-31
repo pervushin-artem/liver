@@ -15,7 +15,7 @@ import { programMatches } from "../console-core/agent-pause.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { createProcessTable } from "../console-core/platform/process-table.mjs";
 import { isServiceCommand, isWorkProgram, processIdentity } from "../console-core/platform/processes.mjs";
-import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
+import { killTree } from "../console-core/platform/process-tree.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MB = 1024 * 1024;
@@ -145,7 +145,7 @@ test("список работы и служб — тот же, что у суп�
 function startAgent(marker) {
   const shell = process.platform === "win32" ? [windowsProgram("cmd.exe"), ["/d", "/c", "ping", "-n", "120", "127.0.0.1"]] : ["/bin/sh", ["-c", "sleep 120; true"]];
   const script = `require("node:child_process").spawn(${JSON.stringify(shell[0])}, ${JSON.stringify(shell[1])}, { stdio: "ignore", windowsHide: true }); setInterval(() => {}, 1000);`;
-  return spawn(process.execPath, ["-e", script, marker], { stdio: "ignore", windowsHide: true, ...TREE_SPAWN });
+  return spawn(process.execPath, ["-e", script, marker], { stdio: "ignore", windowsHide: true, detached: process.platform !== "win32" });
 }
 
 test("настоящие процессы: опознание, фоновая работа, память и программа — у своего «агента»", { timeout: 180_000 }, async () => {

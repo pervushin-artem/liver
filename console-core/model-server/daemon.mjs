@@ -547,7 +547,7 @@ export async function runDaemon({
   }
 
   const engine = createEngine({
-    prepare, onStartFailed, onCrashed,
+    prepare, onStartFailed, onCrashed, panelEnv: env,
     log: (event) => {
       // CUDA дошла до «готов» — прошлый откат больше не про эту машину: следующий запуск ждёт её как обычно.
       if (event.event === "ready" && !fallback && launchInfo?.backend === "cuda") { hungBefore = false; forgetFallback(); }

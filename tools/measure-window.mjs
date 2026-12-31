@@ -19,7 +19,6 @@
 // общие страницы посчитаны у каждого процесса, с памятью агентов (приватный набор, Pss) не сравнивать.
 // Итог — одна строка в журнал задания и строка таблицы в $GITHUB_STEP_SUMMARY.
 
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { electronBinary } from "../console-core/platform/desktop.mjs";
-import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
+import { killTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,9 +77,11 @@ export function measureEnv(home, base = process.env) {
 /**
  * Итог по двум снимкам процессов (processUsage): дерево окна root в конце, его память и
  * процессор за время между снимками (процесс, которого в начале не было, — всё его время).
+ * skip — номер обёртки самого замера (wrapperPid): она в дереве, но не в счёт.
  */
-export function idleUsage(before, after, root) {
+export function idleUsage(before, after, root, skip = null) {
   const tree = treeOf(after, root);
+  tree.delete(skip);
   const start = new Map(before.map((r) => [r.pid, r.cpuMs]));
   let bytes = 0, cpuMs = 0, unknown = 0;
   for (const r of after) {
@@ -161,7 +162,7 @@ async function measure(options) {
     writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
     const desktop = join(options.root, "desktop");
     const [program, ...args] = options.command ?? [electronBinary(desktop), desktop];
-    app = spawn(program, args, { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, ...TREE_SPAWN });
+    app = spawnTree(program, args, { env, panelEnv: env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, bound: true });
     app.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
     app.on("exit", (code, signal) => { exited = code ?? signal; });
     app.on("error", (error) => { exited = error.message; });
@@ -180,7 +181,7 @@ async function measure(options) {
     await sleep(options.idleS * 1000);
     if (exited !== null) throw new Error(`the window exited (${exited}) while measuring`);
     const after = await processUsage();
-    const usage = idleUsage(before, after, app.pid);
+    const usage = idleUsage(before, after, app.pid, wrapperPid(app));
     return { label: options.label, usage, idleS: options.idleS, packages: packageSizes(options.packages) };
   } catch (error) {
     if (stderr.trim()) error.message += `\n--- window stderr (tail) ---\n${stderr.trim()}`;

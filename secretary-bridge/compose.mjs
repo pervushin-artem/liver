@@ -7,7 +7,6 @@
 // собеседник может написать «спасибо, сам нашёл», и начатую работу надо
 // выбросить целиком.
 
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +15,7 @@ import { claudeProgram, needsShellForCmd } from "../console-core/platform/progra
 import { cap, ownerNames } from "./owner.mjs";
 import { oneLine } from "./prompt-data.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
-import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
+import { killTree, spawnTree } from "../console-core/platform/process-tree.mjs";
 
 // Файлы базы знаний лежат в репозитории ПРИЛОЖЕНИЯ, а не панели: знание о
 // продукте общее и понадобится будущим агентам поддержки и продаж.
@@ -138,11 +137,11 @@ export function startGeneration(prompt, { model = "claude-opus-5-5", timeoutMs =
   try {
     const { program, args, shell } = command ?? generationCommand(model);
     cwd = mkdtempSync(join(tmpdir(), "secretary-"));
-    child = spawn(program, args, {
+    child = spawnTree(program, args, {
       cwd, shell, env: generationEnv(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-      // Своя группа: отмена снимает и то, что запустил claude (killTree). Проверено 03.09.2026:
-      // child.kill() на Windows снимал оболочку, а claude доигрывал устаревший ответ.
-      ...TREE_SPAWN,
+      // Отмена снимает и то, что запустил claude (killTree). Проверено 03.09.2026: child.kill() на
+      // Windows снимал оболочку, а claude доигрывал устаревший ответ.
+      bound: true,
     });
   } catch (error) {
     cleanup();

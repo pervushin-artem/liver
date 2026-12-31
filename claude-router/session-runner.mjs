@@ -10,14 +10,13 @@
 //   сессия снимается, чат получает isolation-blocked, сообщения ему не отдаются;
 // - снимок системного промпта выключен (A15): иначе блок чата при --resume не менялся бы.
 
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { randomBytes } from "node:crypto";
 
 import { claudeAllowPath, claudeDenyPath } from "../console-core/platform/paths.mjs";
-import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
+import { killTree, spawnTree } from "../console-core/platform/process-tree.mjs";
 import { guardTag } from "../console-core/telegram-content.mjs";
 import { writeJson } from "./chat-store.mjs";
 import { SECRET_DIRS, SECRET_FILE_NAMES } from "../console-core/agent-outbound-file.mjs";
@@ -184,8 +183,8 @@ export function startSession({
     },
   });
   const [bin, ...pre] = command;
-  // Своя группа: снимать сессию — вместе с её MCP-серверами (killTree).
-  const child = spawn(bin, [...pre, ...args], { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], ...TREE_SPAWN });
+  // Сессия снимается вместе с её MCP-серверами и командами (killTree).
+  const child = spawnTree(bin, [...pre, ...args], { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   let verified = false;
   let verdict = null;

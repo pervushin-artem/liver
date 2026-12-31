@@ -61,8 +61,8 @@ const WINDOWS_HELPER = [
 ].join("\n");
 const encoded = (script) => Buffer.from(script, "utf16le").toString("base64");
 
-// Разовый снимок без постоянного помощника — для редкого и синхронного (снятие дерева, killTree
-// в processes.mjs): сборка C# и запуск powershell.exe стоят около секунды.
+// Разовый снимок без постоянного помощника — для редкого и синхронного (запасной путь killTree
+// в process-tree.mjs): сборка C# и запуск powershell.exe стоят около секунды.
 const WINDOWS_ONCE = [
   "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
   `Add-Type -TypeDefinition @'\n${WINDOWS_SOURCE}\n'@`,

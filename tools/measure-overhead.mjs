@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
+import { killTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 import { hookShellCommand, shellArg } from "../console-core/platform/shell.mjs";
 import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";
@@ -138,6 +138,8 @@ async function measure(options) {
   const env = measureEnv(home);
   const panelHome = env.AGENT_CONSOLE_HOME;
   mkdirSync(panelHome, { recursive: true });
+  // Обёртку процессов (tree-job-tool.mjs) этот процесс собирает сам — тоже во временных данных.
+  process.env.AGENT_CONSOLE_HOME = panelHome;
   const variants = VARIANTS.filter((v) => !options.only || options.only.includes(v.name));
   // «Сессия Claude» — отдельный процесс: его закрытие проверяет, что слушатели уходят вместе с ней.
   const session = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
@@ -148,7 +150,7 @@ async function measure(options) {
       const command = variantCommand(variant, { agent, home: panelHome, runDir });
       if (!command) { runs.push({ variant, skipped: "no hook shell on this machine" }); return; }
       const [program, ...args] = command;
-      const child = spawn(program, args, { env: { ...env, CLAUDE_PID: String(session.pid) }, stdio: ["pipe", "ignore", "pipe"], windowsHide: true, ...TREE_SPAWN });
+      const child = spawnTree(program, args, { env: { ...env, CLAUDE_PID: String(session.pid) }, stdio: ["pipe", "ignore", "pipe"], windowsHide: true, bound: true });
       const run = { variant, agent, child, exited: null, stderr: "" };
       child.stderr.on("data", (chunk) => { run.stderr = (run.stderr + chunk).slice(-2000); });
       child.on("exit", (code, signal) => { run.exited = code ?? signal; });
@@ -174,7 +176,7 @@ async function measure(options) {
     if (dead) throw new Error(`${dead.variant.name} exited (${dead.exited}) while measuring${dead.stderr ? `: ${dead.stderr.trim()}` : ""}`);
     for (const r of runs) {
       if (!r.child) continue;
-      r.usage = idleUsage(before, after, r.child.pid);
+      r.usage = idleUsage(before, after, r.child.pid, wrapperPid(r.child));
       r.largest = largest(after, r.child.pid);
     }
     session.kill();

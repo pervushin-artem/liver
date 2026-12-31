@@ -219,6 +219,10 @@ jobs:
       # снимков на Windows). Только отчёт — числа в итоге задания, сборку не валят.
       - name: Measure overhead
         run: node tools/measure-overhead.mjs --label "Windows"
+      # Цена задания Windows, в котором панель держит сессии, app-server и движок модели
+      # (tools/measure-tree.mjs): память обёртки, время запуска и остановки. Только отчёт.
+      - name: Measure process tree
+        run: node tools/measure-tree.mjs
       # Предел на тест (10 мин): зависший не съедает всё задание. Песочница
       # (tests/helpers/sandbox.mjs) — до загрузки каждого теста: каталоги панели — временные,
       # созданный тестом настоящий каталог данных — красный тест. LIVER_REAL_ELEVATION_TESTS —

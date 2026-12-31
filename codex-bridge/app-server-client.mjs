@@ -1,9 +1,8 @@
 // Процесс `codex app-server` и его JSON-RPC по stdio (docs/CODEX.md): запросы со сроком, уведомления, запросы сервера к мосту, остановка. Подъём и перезапуск — app-server-lifecycle.mjs.
-import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { TREE_SPAWN, killTree } from "../console-core/platform/process-tree.mjs";
+import { killTree, spawnTree } from "../console-core/platform/process-tree.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { isSlowAnswer, timeoutVerdict } from "./app-server-restart.mjs";
 import { delay, formatError } from "./bridge-util.mjs";
@@ -65,15 +64,14 @@ export function defineAppServerClient(bridge) {
 
     async start() {
       this.startedAt = Date.now();
+      // Не уложился в срок — снимается вместе с запущенными командами (spawnTree, killTree).
       // PowerShell shell snapshots пока не поддерживаются самим Codex и только
       // создают шумовой WARN; отключаем их для этого Windows-моста.
-      this.child = spawn(this.executable, ["app-server", "--stdio", "--disable", "shell_snapshot", ...(this.extraArgs ?? [])], {
+      this.child = spawnTree(this.executable, ["app-server", "--stdio", "--disable", "shell_snapshot", ...(this.extraArgs ?? [])], {
         cwd: this.cwd,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         env: childEnv(process.env, this.extraEnv),
-        // Своя группа: не уложился в срок — снимается вместе с запущенными командами.
-        ...TREE_SPAWN,
       });
       this.child.stderr.setEncoding("utf8");
       this.child.stderr.on("data", (chunk) => {
