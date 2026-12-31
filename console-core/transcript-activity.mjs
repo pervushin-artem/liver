@@ -3,14 +3,14 @@
 // причины: разбор идёт на каждую новую запись работающего агента, и звать ради него node супервизору
 // PowerShell дорого. Одни ответы держит tests/fixtures/supervisor-parity/transcript-activity.json.
 // Коротко:
-// - содержательные записи — белый список (assistant, user, queue-operation): служебные
-//   записи обвязки появляются с каждым обновлением Claude Code и выдавали бы
-//   простаивающего за работающего;
+// - содержательные записи — белый список (assistant, user): служебная запись обвязки прежнего ответа
+//   не меняет; очередь сообщений (queue-operation) — тоже служебная;
 // - assistant с isApiErrorMessage — сессию оборвало: разлогин (auth) будить бесполезно,
 //   исчерпанный лимит подписки (limit, console-core/usage-limit.mjs) — до его срока,
 //   остальное (transient) — можно;
-// - assistant с tool_use — инструмент идёт → работает; только текст — ход закончен;
-// - user и queue-operation — мяч у модели → работает.
+// - assistant с tool_use или со stop_reason = tool_use — ход идёт → работает; иначе ход закончен;
+// - user — мяч у модели → работает, кроме записей, на которые модель не отвечает: пересказ после
+//   сжатия, показанное только в истории, вывод локальных команд (служебные) и прерывание (ход закончен).
 
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -19,7 +19,6 @@ import { join } from "node:path";
 import { isMain } from "./platform/is-main.mjs";
 import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
 
-const MEANINGFUL = new Set(["assistant", "user", "queue-operation"]);
 const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed"]);
 export const IDLE = Object.freeze({ busy: false, stall: null, stallKind: null });
 export const BUSY = Object.freeze({ busy: true, stall: null, stallKind: null });
@@ -27,11 +26,22 @@ export const BUSY = Object.freeze({ busy: true, stall: null, stallKind: null });
 const textOf = (content) => (typeof content === "string" ? content
   : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join(" ") : "");
 
+/** Вывод команд, набранных человеком в консоли («/…», «!…»). Те же метки — $transcriptLocalCommand PowerShell. */
+const LOCAL_COMMAND = /^\s*<(?:local-command-(?:stdout|stderr|caveat)|command-(?:name|message|args)|bash-(?:input|stdout|stderr|exit-code))>/;
+const INTERRUPTED = /^\s*\[Request interrupted by user/;
+
+function userActivity(record) {
+  if (record.isCompactSummary || record.queueTranscriptOnly) return null;
+  const content = record.message?.content;
+  const text = String((typeof content === "string" ? content : Array.isArray(content) ? content.find((b) => b?.type === "text")?.text : "") ?? "");
+  if (LOCAL_COMMAND.test(text)) return null;
+  return INTERRUPTED.test(text) ? IDLE : BUSY;
+}
+
 /** Что значит запись: {busy, stall, stallKind, limit?}; limit — {at, until}. Служебная — null. */
 function recordActivity(record) {
-  const type = String(record?.type ?? "");
-  if (!MEANINGFUL.has(type)) return null;
-  if (type !== "assistant") return BUSY;
+  if (record?.type === "user") return userActivity(record);
+  if (record?.type !== "assistant") return null;
   if (record.isApiErrorMessage) {
     const stall = String(record.timestamp ?? "unknown");
     if (AUTH_ERRORS.has(String(record.error ?? ""))) return { busy: false, stall, stallKind: "auth" };
@@ -41,8 +51,19 @@ function recordActivity(record) {
     // Неизвестный код — transient: не разбудить настоящий обрыв дороже, чем разбудить зря.
     return { busy: false, stall, stallKind: "transient" };
   }
+  // Ответ пишется кусками: размышление и текст — отдельными записями раньше самого tool_use.
+  if (record.message?.stop_reason === "tool_use") return BUSY;
   const content = record.message?.content;
   return Array.isArray(content) && content.some((b) => b?.type === "tool_use") ? BUSY : IDLE;
+}
+
+/**
+ * Занятость агента, чей процесс запущен в startedAt (мс): ход, начатый прежним процессом, с ним и
+ * кончился. Обрыв остаётся обрывом — его будят и после перезапуска. Время запуска или записи
+ * неизвестно (null) — ответ по записи.
+ */
+export function activitySince({ activity, activityAt }, startedAt) {
+  return activity.busy && startedAt > 0 && activityAt !== null && activityAt < startedAt ? IDLE : activity;
 }
 
 // --- чтение -------------------------------------------------------------------------------------
@@ -61,7 +82,7 @@ export const SEARCH_WINDOWS = [256 * 1024, 1024 * 1024, 4 * 1024 * 1024, 16 * 10
 export const PRINT_BYTES = 256;
 const NEWLINE = 10;
 /** Дешёвый отсев служебных строк; тип решает разбор JSON. */
-const MEANINGFUL_LINE = /"type"\s*:\s*"(?:assistant|user|queue-operation)"/;
+const MEANINGFUL_LINE = /"type"\s*:\s*"(?:assistant|user)"/;
 
 /** Файл для чтения кусками: size, read(от, до), close(). Не открылся или стал короче — исключение с code. */
 export function openTranscript(path) {
@@ -88,16 +109,22 @@ function judge(part, found) {
     if (!MEANINGFUL_LINE.test(lines[i])) continue;
     let record;
     try { record = JSON.parse(lines[i]); } catch { continue; } // не JSON — не запись
-    found.activity ??= recordActivity(record);
-    if (found.lastMessageAt !== null || (record?.type !== "user" && record?.type !== "assistant")) continue;
-    const at = Date.parse(record.timestamp);
-    if (Number.isFinite(at)) found.lastMessageAt = at;
+    if (record?.type !== "user" && record?.type !== "assistant") continue;
+    const parsed = Date.parse(record.timestamp);
+    const at = Number.isFinite(parsed) ? parsed : null;
+    if (!found.activity) {
+      found.activity = recordActivity(record);
+      if (found.activity) found.activityAt = at;
+    }
+    found.lastMessageAt ??= at;
   }
 }
 
+const nothingFound = () => ({ activity: null, activityAt: null, lastMessageAt: null });
+
 /** Поиск от конца файла. offset — конец последней целой строки; null — в самом большом окне её нет. */
 function search(file) {
-  const found = { activity: null, lastMessageAt: null };
+  const found = nothingFound();
   let offset = null;
   let low = file.size;
   let rest = Buffer.alloc(0); // начало окна до первого перевода строки: запись целиком — в следующем
@@ -117,7 +144,7 @@ function search(file) {
     if (from === 0 || (found.activity && found.lastMessageAt !== null)) break;
   }
   return { offset, print: offset === null ? null : file.read(Math.max(0, offset - PRINT_BYTES), offset),
-    activity: found.activity ?? (low === 0 ? IDLE : BUSY), lastMessageAt: found.lastMessageAt };
+    activity: found.activity ?? (low === 0 ? IDLE : BUSY), activityAt: found.activityAt, lastMessageAt: found.lastMessageAt };
 }
 
 /** Дочитать дописанное после known; null — файл не тот или прирост велик: искать заново. */
@@ -128,14 +155,16 @@ function follow(file, known) {
   const own = known.print.length;
   if (!part.subarray(0, own).equals(known.print)) return null;
   const end = Math.max(own, part.lastIndexOf(NEWLINE) + 1);
-  const found = { activity: null, lastMessageAt: null };
+  const found = nothingFound();
   judge(part.subarray(own, end), found);
+  const { activity, activityAt } = found.activity ? found : known;
   return { offset: from + end, print: Buffer.from(part.subarray(Math.max(0, end - PRINT_BYTES), end)),
-    activity: found.activity ?? known.activity, lastMessageAt: found.lastMessageAt ?? known.lastMessageAt };
+    activity, activityAt, lastMessageAt: found.lastMessageAt ?? known.lastMessageAt };
 }
 
 /**
- * Что известно о транскрипте: { activity, lastMessageAt (мс; сообщений не нашлось — null), mtimeMs, … }.
+ * Что известно о транскрипте: { activity, activityAt (время решившей записи, мс или null),
+ * lastMessageAt (мс; сообщений не нашлось — null), mtimeMs, … }.
  * known — прежний ответ этой функции: не изменившийся файл стоит одного stat. Файла нет — null; не
  * прочитался (занят другой программой) — исключение с code: прежний ответ остаётся у вызывающего.
  */

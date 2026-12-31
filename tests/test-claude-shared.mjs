@@ -34,8 +34,7 @@ test("состояние по транскрипту: белый список, �
   assert.equal(activityOfLines([line(text("готово"))]).busy, false);
   assert.equal(activityOfLines([line(tool)]).busy, true, "инструмент идёт");
   assert.equal(activityOfLines([line(text("a")), line({ type: "user" })]).busy, true, "мяч у модели");
-  assert.equal(activityOfLines([line(text("a")), line({ type: "queue-operation" })]).busy, true);
-  for (const service of ["bridge-session", "ai-title", "cost-state", "что-то-новое"]) {
+  for (const service of ["queue-operation", "bridge-session", "ai-title", "cost-state", "что-то-новое"]) {
     assert.equal(activityOfLines([line(text("a")), line({ type: service })]).busy, false, `${service} — служебная`);
   }
   assert.equal(activityOfLines([line(tool), "{обрезано"]).busy, true, "битая строка пропускается");
@@ -376,6 +375,29 @@ test("общий режим: сон — закрывает простаиваю�
   assert.equal(ticks, 2);
   assert.ok(steps.some((s) => /сон отложен: агент working/.test(s)));
   assert.deepEqual(steps.filter((s) => !s.startsWith("log:")), ["start:agent-a-bot", "stop:agent-a-bot", "unlock"]);
+}));
+
+test("общий режим: ход прежнего claude той же сессии — не работа нового", () => withWorld(async ({ at, env }) => {
+  const consoles = fakeConsoles([]);
+  const transcript = at("projects", "C--work", `${SESSION}.jsonl`);
+  const status = at("claude", "a-bot", "shared", "status.json");
+  const tool = (time) => `${line({ type: "assistant", timestamp: new Date(time).toISOString(), message: { content: [{ type: "tool_use" }] } })}\n`;
+  writeFileSync(at("claude", "a-bot", "session.id"), SESSION);
+  writeFileSync(transcript, tool(999_999));
+  const states = [];
+  let time = 1_000_000;
+  await launchClaudeShared("a-bot", {
+    env, platform: "linux", consoles, projectsRoot: at("projects"), patchPlugin: () => [], trust: () => ({ state: "already" }),
+    wait: () => new Promise(() => {}), now: () => time, pollMs: 1, exitWaitMs: 0,
+    sleep: async () => {
+      states.push(JSON.parse(readFileSync(status, "utf8")).state);
+      time += 1000;
+      if (states.length === 1) writeFileSync(transcript, tool(999_999) + tool(time));
+      if (states.length === 2) consoles.stop("agent-a-bot");
+    },
+    acquire: async () => ({ release: async () => {} }), enforce: async () => ok, log: () => {},
+  });
+  assert.deepEqual(states, ["idle", "working"]);
 }));
 
 test("общий режим: компьютер — только агенту, которому пишет один владелец; MCP и файл сообщений владельца", () => withWorld(async ({ at, env }) => {

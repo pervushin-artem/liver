@@ -41,6 +41,36 @@
       "state": "no-channel",
       "pid": 4307,
       "channel": false
+    },
+    {
+      "key": "claude:resumed-tool",
+      "state": "idle",
+      "pid": 4308,
+      "channel": true
+    },
+    {
+      "key": "claude:resumed-result",
+      "state": "idle",
+      "pid": 4309,
+      "channel": true
+    },
+    {
+      "key": "claude:resumed-stalled",
+      "state": "api-stall",
+      "pid": 4310,
+      "channel": true
+    },
+    {
+      "key": "claude:resumed-working",
+      "state": "working",
+      "pid": 4311,
+      "channel": true
+    },
+    {
+      "key": "claude:resumed-untimed",
+      "state": "working",
+      "pid": 4312,
+      "channel": true
     }
   ]
 }

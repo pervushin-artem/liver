@@ -48,6 +48,36 @@
       "engine": "claude",
       "project": "p",
       "purpose": "parity"
+    },
+    {
+      "id": "resumed-tool",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "resumed-result",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "resumed-stalled",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "resumed-working",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
+    },
+    {
+      "id": "resumed-untimed",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity"
     }
   ]
 }

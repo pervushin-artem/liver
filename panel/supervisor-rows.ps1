@@ -80,7 +80,7 @@ function Get-AgentStatusRows {
         # Роутер без свежего status.json (поднялся или завис) — не «простаивает»: как activityOf службы Linux и macOS.
         elseif ($info.Primary.Router) { $state = 'starting' }
         else {
-            $activity = Get-ClaudeAgentActivity $dir
+            $activity = Get-ClaudeAgentActivity $dir (Get-ProcessCreation $process)
             $apiStall = $activity.Stall
             $stallKind = $activity.StallKind
             if ($activity.Busy) { $state = 'working' }

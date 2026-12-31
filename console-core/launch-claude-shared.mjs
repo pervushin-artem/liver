@@ -208,15 +208,16 @@ export async function launchClaudeShared(agentId, {
       writePrivate(specFile, JSON.stringify({
         cwd: launch.project.workDir, argv, env: sharedEnv(launch, { access, computer, env }), log: logFile, exitFile, launcherPid: process.pid, pidFile,
       }));
+      // До запуска: записи этого claude — точно позже, прежнего — точно раньше (facts.look).
+      startedAt = now();
       try { consoles.start(name, { cwd: launch.project.workDir, command: [process.execPath, SHIM, specFile] }); } catch (error) {
         rmSync(specFile, { force: true });
         throw new Error(`консоль не открылась: ${error.message}`);
       }
-      startedAt = now();
       try {
         while (!stopping && consoles.alive(name)) {
           const heard = channel(stateDir, staleBot);
-          const seen = facts.look({ agentId, sessionId: session.sessionId, channel: heard, settling: now() - startedAt < channelGraceMs });
+          const seen = facts.look({ agentId, sessionId: session.sessionId, startedAt, channel: heard, settling: now() - startedAt < channelGraceMs });
           const { state } = seen;
           if (existsSync(drainFile)) {
             rmSync(drainFile, { force: true });

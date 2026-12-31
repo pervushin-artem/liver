@@ -192,7 +192,13 @@ function Get-AgentTranscriptPath([string]$Dir) {
     return $found.FullName
 }
 
-function Get-ClaudeAgentActivity([string]$Dir) {
+# Чем занят агент, чей процесс запущен в $StartedAt ($null — неизвестно): запомненное — по записям
+# транскрипта, а процесс у той же сессии бывает уже новый.
+function Get-ClaudeAgentActivity([string]$Dir, $StartedAt = $null) {
+    return (Get-ActivitySince (Get-ClaudeSessionActivity $Dir) $StartedAt)
+}
+
+function Get-ClaudeSessionActivity([string]$Dir) {
     $transcript = Get-AgentTranscriptPath $Dir
     if (-not $transcript) { return [pscustomobject]@{ Busy = $false; Stall = $null } }
     $item = Get-Item -LiteralPath $transcript -ErrorAction SilentlyContinue
@@ -208,7 +214,7 @@ function Get-ClaudeAgentActivity([string]$Dir) {
         # Файл занят другой программой: прежний ответ, а без него — «работает» (по «простаивает»
         # агента усыпили бы посреди хода). Не запоминается: следующий проход прочтёт снова.
         if ($cached) { return $cached.Activity }
-        return [pscustomobject]@{ Busy = $true; Stall = $null; StallKind = $null }
+        return [pscustomobject]@{ Busy = $true; Stall = $null; StallKind = $null; At = $null }
     }
     # Обрыв ошибкой API может быть исчерпанным лимитом подписки. Это и его срок разбирает
     # node (console-core/transcript-activity.mjs limit) — один разбор на обе панели. Вызов

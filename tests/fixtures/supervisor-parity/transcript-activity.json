@@ -65,15 +65,299 @@
       }
     },
     {
-      "name": "сообщение в очереди",
+      "name": "сообщение в очереди после ответа — служебная запись",
       "lines": [
         "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}]}}",
         "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:02.000Z\"}"
       ],
       "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:01.000Z"
+      }
+    },
+    {
+      "name": "сообщение в очереди и снято с неё: ход закрыт",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"operation\":\"enqueue\"}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"operation\":\"remove\"}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:01.000Z"
+      }
+    },
+    {
+      "name": "очередь во время инструмента — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}],\"stop_reason\":\"tool_use\"}}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"operation\":\"enqueue\"}"
+      ],
+      "expect": {
         "busy": true,
         "stall": null,
         "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "взято из очереди — сообщение у модели",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"operation\":\"enqueue\"}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"operation\":\"dequeue\"}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":\"Сделай отчёт.\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:03.000Z"
+      }
+    },
+    {
+      "name": "сжатие после законченного хода — простаивает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"system\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"subtype\":\"compact_boundary\"}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"isCompactSummary\":true,\"isVisibleInTranscriptOnly\":true,\"message\":{\"content\":\"Пересказ разговора.\"}}",
+        "{\"type\":\"system\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"subtype\":\"informational\"}",
+        "{\"type\":\"attachment\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"attachment\":{\"type\":\"environment\"}}",
+        "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "сжатие посреди хода — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}],\"stop_reason\":\"tool_use\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}",
+        "{\"type\":\"system\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"subtype\":\"compact_boundary\"}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:04.000Z\",\"isCompactSummary\":true,\"isVisibleInTranscriptOnly\":true,\"message\":{\"content\":\"Пересказ разговора.\"}}",
+        "{\"type\":\"system\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"subtype\":\"informational\"}",
+        "{\"type\":\"attachment\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"attachment\":{\"type\":\"environment\"}}",
+        "{\"type\":\"cost-state\",\"timestamp\":\"2026-12-01T10:00:59.000Z\"}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:04.000Z"
+      }
+    },
+    {
+      "name": "сжатие, затем новое сообщение — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"system\",\"timestamp\":\"2026-12-01T10:00:59.000Z\",\"subtype\":\"compact_boundary\"}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"isCompactSummary\":true,\"isVisibleInTranscriptOnly\":true,\"message\":{\"content\":\"Пересказ разговора.\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":\"Продолжай.\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:03.000Z"
+      }
+    },
+    {
+      "name": "итог фоновой задачи только в истории — простаивает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"operation\":\"enqueue\"}",
+        "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"operation\":\"dequeue\"}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"queueTranscriptOnly\":true,\"message\":{\"content\":\"<task-notification></task-notification>\"}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:03.000Z"
+      }
+    },
+    {
+      "name": "итог фоновой задачи модели — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":\"<task-notification></task-notification>\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "прерван человеком — простаивает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}],\"stop_reason\":\"tool_use\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:03.000Z"
+      }
+    },
+    {
+      "name": "прерван на инструменте — простаивает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}],\"stop_reason\":\"tool_use\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"},{\"type\":\"text\",\"text\":\"[Request interrupted by user for tool use]\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "слова о прерывании внутри сообщения — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":\"Что значит [Request interrupted by user]?\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "вывод локальной команды после ответа — простаивает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"isMeta\":true,\"message\":{\"content\":\"<local-command-caveat>x</local-command-caveat>\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":\"<command-name>/status</command-name>\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:04.000Z\",\"message\":{\"content\":\"<local-command-stdout>ok</local-command-stdout>\"}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:04.000Z"
+      }
+    },
+    {
+      "name": "локальная команда посреди хода — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}],\"stop_reason\":\"tool_use\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":\"<command-name>/status</command-name>\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:04.000Z\",\"message\":{\"content\":\"<local-command-stderr>x</local-command-stderr>\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:04.000Z"
+      }
+    },
+    {
+      "name": "команда оболочки человека после ответа — простаивает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<bash-input>ls</bash-input>\"}]}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"message\":{\"content\":\"<bash-stdout>x</bash-stdout><bash-stderr></bash-stderr>\"}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:03.000Z"
+      }
+    },
+    {
+      "name": "навык командой: следом его задание — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":\"<command-message>x</command-message>\\n<command-name>/x</command-name>\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:03.000Z\",\"isMeta\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Задание навыка.\"}]}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:03.000Z"
+      }
+    },
+    {
+      "name": "сообщение канала (isMeta) — работает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Готово.\"}],\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"isMeta\":true,\"message\":{\"content\":\"<channel source=\\\"telegram\\\">привет</channel>\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "текст перед вызовом инструмента отдельной записью — работает",
+      "lines": [
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":\"Сделай отчёт.\"}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Смотрю.\"}],\"stop_reason\":\"tool_use\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "размышление перед вызовом инструмента — работает",
+      "lines": [
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":\"Сделай отчёт.\"}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"}],\"stop_reason\":\"tool_use\"}}"
+      ],
+      "expect": {
+        "busy": true,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "локальная команда после обрыва — всё ещё обрыв",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"error\":\"server_error\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}],\"stop_reason\":\"stop_sequence\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"message\":{\"content\":\"<local-command-stdout>ok</local-command-stdout>\"}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": "2026-12-01T10:00:01.000Z",
+        "kind": "transient",
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
+      "name": "обрыв посреди ответа с инструментом",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"error\":\"server_error\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: 500\"}],\"stop_reason\":\"tool_use\"}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": "2026-12-01T10:00:01.000Z",
+        "kind": "transient",
         "lastMessage": "2026-12-01T10:00:01.000Z"
       }
     },
@@ -442,7 +726,7 @@
             "{\"type\":\"queue-operation\",\"timestamp\":\"2026-12-01T10:00:05.000Z\"}"
           ],
           "expect": {
-            "busy": true,
+            "busy": false,
             "stall": null,
             "kind": null,
             "lastMessage": "2026-12-01T10:00:03.000Z"

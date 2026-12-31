@@ -1,5 +1,5 @@
 {
-  "_comment": "Claude в общем режиме: состояние — по транскрипту сессии. channelLost — канал Telegram молчит дольше выдержки; настроек Claude Code нет, и доверена ли папка, не узнать.",
+  "_comment": "Claude в общем режиме: состояние — по транскрипту сессии. channelLost — канал Telegram молчит дольше выдержки; настроек Claude Code нет, и доверена ли папка, не узнать. resumed* — та же сессия, новый процесс: запущен 5 минут назад, запись — десятиминутной давности; ход прежнего процесса не считается, обрыв — считается, запись без времени — как есть.",
   "sleepEnabled": true,
   "agents": {
     "claude:working": {
@@ -44,6 +44,36 @@
       "shared": true,
       "pid": 4307,
       "channelLost": true
+    },
+    "claude:resumed-tool": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4308
+    },
+    "claude:resumed-result": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4309
+    },
+    "claude:resumed-stalled": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4310
+    },
+    "claude:resumed-working": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4311
+    },
+    "claude:resumed-untimed": {
+      "token": true,
+      "wanted": true,
+      "shared": true,
+      "pid": 4312
     }
   }
 }

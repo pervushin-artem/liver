@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import { pidAlive } from "./platform/processes.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
-import { BUSY, IDLE, claudeLoginAt, findTranscript, loginRenewedAfter, openTranscript, readTranscript } from "./transcript-activity.mjs";
+import { BUSY, IDLE, activitySince, claudeLoginAt, findTranscript, loginRenewedAfter, openTranscript, readTranscript } from "./transcript-activity.mjs";
 import { limitActive } from "./usage-limit.mjs";
 import { isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 
@@ -61,7 +61,7 @@ export function createClaudeFacts({
   const agents = new Map(); // id → { sessionId, transcript, lostSince, trust }; transcript — ответ readTranscript
 
   /** Занятость и время последнего сообщения (мс или null — разговора ещё нет). */
-  function transcriptOf(entry, sessionId) {
+  function transcriptOf(entry, sessionId, startedAt) {
     if (entry.sessionId !== sessionId) Object.assign(entry, { sessionId, transcript: null });
     try {
       let next = entry.transcript && readTranscript(entry.transcript.path, entry.transcript, { open });
@@ -76,7 +76,7 @@ export function createClaudeFacts({
       if (!entry.transcript) return { activity: BUSY, messageAt: null };
     }
     const seen = entry.transcript;
-    return seen ? { activity: seen.activity, messageAt: seen.lastMessageAt ?? seen.mtimeMs } : { activity: IDLE, messageAt: null };
+    return seen ? { activity: activitySince(seen, startedAt), messageAt: seen.lastMessageAt ?? seen.mtimeMs } : { activity: IDLE, messageAt: null };
   }
 
   /** Папка проекта не доверена — claude стоит на вопросе о доверии; не узнать — просто «без канала». */
@@ -87,15 +87,16 @@ export function createClaudeFacts({
 
   return {
     /**
-     * Агент с живой сессией: channel — слышит ли она Telegram сейчас; settling — канал ещё
-     * поднимается, его отсутствие в состояние не входит. Ответ: state — код agent-states.json;
+     * Агент с живой сессией: startedAt — когда запущен её процесс (мс; null — неизвестно): ход прежнего
+     * процесса той же сессии — не работа этого; channel — слышит ли она Telegram сейчас; settling — канал
+     * ещё поднимается, его отсутствие в состояние не входит. Ответ: state — код agent-states.json;
      * activity и loginAt — для будильника (createWakePlan); limit — { at, until } у state «limit»;
      * lastMessageAt — время последнего сообщения разговора (сообщений нет — самого файла), мс или null.
      */
-    look({ agentId, sessionId, channel, settling = false }) {
+    look({ agentId, sessionId, startedAt, channel, settling = false }) {
       const entry = agents.get(agentId) ?? { sessionId: null, transcript: null, lostSince: null, trust: null };
       agents.set(agentId, entry);
-      const { activity, messageAt } = transcriptOf(entry, sessionId);
+      const { activity, messageAt } = transcriptOf(entry, sessionId, startedAt);
       entry.lostSince = channel ? null : entry.lostSince ?? now();
       const login = activity.stallKind === "auth" ? loginAt() : null;
       const lost = !channel && !settling && now() - entry.lostSince >= lossMs;

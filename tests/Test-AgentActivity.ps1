@@ -62,7 +62,8 @@ Assert-Activity 'ход закрыт текстом -> простаивает'  
 Assert-Activity 'размышление с текстом -> простаивает'               @($thinking) $false $false
 Assert-Activity 'результат инструмента отдан, ждём модель -> работает' @($toolUse, $toolRes) $true $false
 Assert-Activity 'сообщение оператора без ответа -> работает'          @($textOnly, $userText) $true $false
-Assert-Activity 'сообщение в очереди -> работает'                     @($textOnly, $queued) $true $false
+Assert-Activity 'сообщение в очереди: ход закрыт -> простаивает'      @($textOnly, $queued) $false $false
+Assert-Activity 'сообщение в очереди: инструмент идёт -> работает'    @($toolUse, $queued) $true $false
 
 Write-Host 'Обрыв API:' -ForegroundColor Cyan
 Assert-Activity 'обрыв последней записью -> сбой'                     @($toolUse, $apiError) $false $true
@@ -117,8 +118,8 @@ $future = '{"type":"тип-которого-ещё-нет","sessionId":"s"}'
 Assert-Activity 'НЕИЗВЕСТНЫЙ служебный тип -> простаивает'            @($textOnly, $future) $false $false
 Assert-Activity 'обрыв + новые служебные записи -> всё ещё сбой'      @($apiError, $bridge, $atis, $costState) $false $true
 # Обратная сторона замка: содержательные типы обязаны по-прежнему означать работу, иначе
-# «починка» превратила бы панель в вечное «простаивает» — ошибку той же цены, но с другим
-# знаком.
+# «починка» превратила бы панель в вечное «простаивает» — ошибку дороже: такого агента усыпили бы
+# посреди хода.
 Assert-Activity 'служебные, но сверху ход оператора -> работает'      @($bridge, $atis, $userText) $true $false
 Assert-Activity 'служебные, но сверху tool_use -> работает'           @($bridge, $aiTitle, $toolUse) $true $false
 

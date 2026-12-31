@@ -96,11 +96,13 @@ function ladderRows({ env, now, fleet, facts, processes }) {
   return rows.map((row) => ({ ...row, state: plans.get(row.agent.key)?.state ?? row.state }));
 }
 
+const startedAtOf = ({ startedMinutesAgo = 5 }, now) => now - startedMinutesAgo * 60_000;
+
 /** Статусы общего режима — как их пишет лаунчер: по фактам claude-shared-facts.mjs о файлах набора. */
 function writeSharedStatuses({ env, now, fleet, facts }) {
   let clock = now - CHANNEL_LOSS_MS;
   const claude = createClaudeFacts({ env, now: () => clock });
-  const look = (agent) => claude.look({ agentId: agent.name, sessionId: readFileSync(join(agent.stateDir, "session.id"), "utf8").trim(), channel: !facts(agent).channelLost });
+  const look = (agent) => claude.look({ agentId: agent.name, sessionId: readFileSync(join(agent.stateDir, "session.id"), "utf8").trim(), startedAt: startedAtOf(facts(agent), now), channel: !facts(agent).channelLost });
   const agents = fleet().filter((agent) => facts(agent).shared);
   for (const agent of agents) if (facts(agent).channelLost) assert.ok(!["no-channel", "trust-prompt"].includes(look(agent).state), `${agent.key}: канал пропал только что — не тревога`);
   clock = now;
@@ -163,7 +165,7 @@ for (const name of cases) {
       const alive = new Map();
       for (const agent of fleet()) {
         const pid = facts(agent).pid;
-        if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: now - (facts(agent).startedMinutesAgo ?? 5) * 60_000 });
+        if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: startedAtOf(facts(agent), now) });
       }
       const processes = {
         identity: (pid) => alive.get(pid) ?? null, exists: (pid) => alive.has(pid), signal: () => {},

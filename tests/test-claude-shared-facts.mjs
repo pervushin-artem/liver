@@ -107,6 +107,22 @@ test("сообщений в разговоре нет — время файла;
   assert.equal(status.lastActivity, new Date(at).toISOString(), "и это же лаунчер отдаёт службе");
 }));
 
+test("процесс запущен позже записи: ход прежнего процесса — не работа, обрыв — обрыв; смена процесса видна без чтения", () => withDir((dir) => {
+  const w = world(dir);
+  const at = Date.parse("2026-12-01T10:00:00.000Z");
+  const state = (startedAt) => w.look({ startedAt }).state;
+  writeFileSync(w.file, TOOL);
+  assert.deepEqual([state(at - 1), state(at), state(null), state(undefined), state(0)], Array(5).fill("working"));
+  w.taken();
+  assert.deepEqual([state(at + 1), w.look({ startedAt: at + 1 }).lastMessageAt, state(at - 1), w.reads.length], ["idle", at, "working", 0]);
+  appendFileSync(w.file, '{"type":"cost-state"}\n');
+  assert.equal(state(at + 1), "idle", "служебная запись нового процесса ответа не меняет");
+  appendFileSync(w.file, `${JSON.stringify({ type: "user", message: { content: "x" } })}\n`);
+  assert.equal(state(at + 1), "working", "время записи неизвестно — ответ по ней");
+  appendFileSync(w.file, record("assistant", [], { isApiErrorMessage: true, error: "server_error" }));
+  assert.equal(state(at + 1), "api-stall", "обрыв будят и после перезапуска");
+}));
+
 test("транскрипт не открылся — исключение, а не «пусто»; команда limit отвечает кодом 1", () => withDir((dir) => {
   const cli = (path) => spawnSync(process.execPath, [join(REPO, "console-core", "transcript-activity.mjs"), "limit", path], { encoding: "utf8", windowsHide: true, timeout: 60_000 });
   const file = join(dir, "t.jsonl");
