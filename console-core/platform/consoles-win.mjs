@@ -14,7 +14,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join, win32 } from "node:path";
 
 import { HOLDER_STATUS_FILE, REPO, holderDir } from "../agent-launchers.mjs";
-import { deadline, failed, inputFiles, refusalOf, tooLate, typed, unknown } from "../console-line.mjs";
+import { deadline, failed, inputFiles, lateText, refusalOf, tooLate, typed, unknown } from "../console-line.mjs";
 import { writeFileAtomic } from "../fsutil.mjs";
 import { connectHolder, holderFresh, readHolderStatus } from "../holder-client.mjs";
 import { consoleHome } from "../paths.mjs";
@@ -28,7 +28,7 @@ import { runFile } from "./tree-job-tool.mjs";
 const HELPER_MS = 120_000;
 /** То же держателю: ему запускать нечего. */
 const HOLDER_MS = 30_000;
-/** Начатое до срока допечатывается: ответа ждут на столько дольше. */
+/** Позже срока бывает только сама печать, около секунды (beforeDeadline, console-line.mjs): ответа ждут на столько дольше. */
 const REPLY_MARGIN_MS = 10_000;
 /** Помощников разом: каждый — powershell.exe на секунды. */
 const HELPERS = 3;
@@ -82,7 +82,7 @@ export function createWindowsConsoles({ env = process.env, root = REPO, run = ru
   }
 
   async function byHelper(target, text, { file, receipt }, until, ready) {
-    if (tooLate(until)) return failed(`too late: the input was allowed until ${until}`);
+    if (tooLate(until)) return failed(lateText(until));
     writeFileAtomic(file, text); // снова: пока ждали места, файл успел постареть
     const timeout = timeLeft(until);
     let refusal = () => "";
@@ -128,7 +128,7 @@ export function createWindowsConsoles({ env = process.env, root = REPO, run = ru
       return inTurn(target.pid, async () => {
         if (!alive(target.pid)) return failed("the agent process has exited");
         if (existsSync(files.receipt)) return typed("already typed, the receipt is present");
-        if (tooLate(byHelperUntil)) return failed(`too late: the input was allowed until ${byHelperUntil}`);
+        if (tooLate(byHelperUntil)) return failed(lateText(byHelperUntil));
         const client = await holderOf(agent);
         return withInputFile(files.file, text, () => (client
           ? byHolder(client, target, text, files, byHolderUntil, ready)

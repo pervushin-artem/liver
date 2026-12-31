@@ -34,7 +34,7 @@ import { setTimeout as pause } from "node:timers/promises";
 
 import { HOLDER_STATUS_FILE } from "../console-core/agent-launchers.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
-import { CLEAR_DELAY_MS, READY_MS, failed, isReceiptPath, typeOnce } from "../console-core/console-line.mjs";
+import { CLEAR_DELAY_MS, READY_MS, beforeDeadline, failed, isReceiptPath, lateText, tooLate, typeOnce } from "../console-core/console-line.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { ipcPath } from "../console-core/platform/paths.mjs";
 import { START_SLACK_MS, processStartedAt } from "../console-core/platform/process-start.mjs";
@@ -184,12 +184,17 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
     if (typeof text !== "string" || text.length > MAX_INPUT || !isReceiptPath(receipt) || typeof notAfter !== "string" || !(startedAt >= 0)) return failed("bad input request");
     if (typing >= MAX_TYPING) return failed("the console is busy");
     typing++;
-    try {
-      return await oneByOne(async () => {
+    // Срок настал в очереди — отказ сразу, и очередь дошла — не печатать: ответ уже дан.
+    let begun = false;
+    let refused = false;
+    const turn = oneByOne(async () => {
+      try {
+        if (refused) return failed(lateText(notAfter));
+        begun = true;
         try {
           const answer = await typeOnce({
             refusal: () => (closed || !child || exited !== null || !isAlive(pid) ? "the agent has exited" : ""),
-            ready: async () => await otherProcess(pid, startedAt) || (asks ? await ask(socket, id) : ""),
+            ready: async () => await otherProcess(pid, startedAt) || (asks && !tooLate(notAfter) ? await ask(socket, id) : ""),
             clear: () => { held = { pieces: [], size: 0, full: false }; child.write("\u0015"); },
             text: (line) => child.write(line),
             enter: () => child.write("\r"),
@@ -198,8 +203,13 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
           if (held && answer.result === "failed" && !closed && exited === null) child.write("\u0015");
           return answer;
         } finally { await releaseHeld(); }
-      });
-    } finally { typing--; }
+      } finally { typing--; }
+    });
+    return beforeDeadline(turn, notAfter, () => {
+      if (begun) return turn;
+      refused = true;
+      return failed(lateText(notAfter));
+    });
   }
 
   function handle(socket, message) {

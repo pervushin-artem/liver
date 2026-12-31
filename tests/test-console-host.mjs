@@ -165,6 +165,28 @@ test("ввод службы: перед печатью держатель све
   }, { isAlive: () => true, startedAtOf: async () => 100_000 });
 });
 
+test("ввод службы: срок один на очередь, время запуска и вопрос — настал, и отказ приходит сразу, а строка не печатается", async () => {
+  let answer = null; // чем система ответит о времени запуска: пока молчит
+  await withHolder(async ({ dir, child }) => {
+    const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    const asked = [];
+    const type = (key, startedAt, ms) => client.type({ pid: 501, startedAt, text: key, receipt: inputFiles(dir, key).receipt, notAfter: new Date(Date.now() + ms).toISOString() },
+      { timeoutMs: 5_000, ready: () => { asked.push(key); return true; } });
+    const slow = type("slow", 100_000, 1_500);  // держит очередь молчанием системы
+    await tick();
+    const queued = await type("queued", 0, 200);
+    assert.deepEqual([queued.result, /too late/.test(queued.problem)], ["failed", true], "срок настал в очереди");
+    assert.equal(typeof answer, "function", "первый ещё ждёт");
+    const { result, problem } = await slow;
+    assert.deepEqual([result, /too late/.test(problem)], ["failed", true], "система молчит дольше срока");
+    answer(100_000);
+    await tick();
+    assert.deepEqual([child.written, asked], [[], []], "опоздавшее не печатается, и службу о нём не спрашивают");
+    assert.equal((await type("next", 0, 10_000)).result, "typed", "очередь свободна");
+    client.close();
+  }, { isAlive: () => true, startedAtOf: () => new Promise((done) => { answer = done; }) });
+});
+
 test("ввод человека, пока печатает служба, ждёт её Enter и приходит следом по порядку; Ctrl+C не теряется", async () => {
   const live = new Set([501]);
   await withHolder(async ({ dir, child }) => {

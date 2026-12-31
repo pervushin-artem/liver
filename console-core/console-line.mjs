@@ -64,6 +64,20 @@ export function deadline(notAfter, ms, now = Date.now()) {
 /** Срок прошёл? Непонятный — тоже «поздно». */
 export const tooLate = (notAfter, now = Date.now()) => Boolean(notAfter) && !(now <= Date.parse(notAfter));
 
+export const lateText = (notAfter) => `too late: the input was allowed until ${notAfter}`;
+
+/**
+ * Ответ work, а настал срок ввода раньше — onLate(). Срок у ввода один на всё, что бывает до печати
+ * (очередь, время запуска процесса, вопрос источнику): просящий ждёт ответа до него и ещё немного на
+ * саму печать, и опоздавший отказ был бы для него «неизвестно». Срока нет ("") — ждать work.
+ */
+export async function beforeDeadline(work, notAfter, onLate, now = Date.now) {
+  if (!notAfter) return work;
+  let timer;
+  const late = new Promise((done) => { timer = setTimeout(done, Math.min(Math.max(0, Date.parse(notAfter) - now()), 2 ** 31 - 1)); }).then(onLate);
+  try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+}
+
 /** Столько ждут ответа «агент всё ещё простаивает»: очередь его консоли в это время стоит. */
 export const READY_MS = 10_000;
 
@@ -80,16 +94,16 @@ export async function refusalOf(ready, { ms = READY_MS } = {}) {
  * очередь консоли — второй ввод того же ключа дождётся её и увидит квитанцию первого.
  * keys: clear(), text(строка), enter() — печатают; refusal() — почему сейчас печатать нельзя, иначе "";
  * ready() — то же долгим вопросом, один раз перед самой печатью (не обязателен).
- * notAfter (ISO) — позже не печатать.
+ * notAfter (ISO) — позже не печатать; ответа ready после него не ждут.
  */
 export async function typeOnce(keys, { text, receipt = "", notAfter = "" }, { now = Date.now, pause = sleep } = {}) {
   const line = consoleLine(text);
   if (!line) return failed("nothing to type");
   if (receipt && existsSync(receipt)) return typed("already typed, the receipt is present");
-  const late = () => (tooLate(notAfter, now()) ? `too late: the input was allowed until ${notAfter}` : "");
+  const late = () => (tooLate(notAfter, now()) ? lateText(notAfter) : "");
   try {
     let refusal = late() || keys.refusal();
-    if (!refusal && keys.ready) refusal = await keys.ready() || late() || keys.refusal();
+    if (!refusal && keys.ready) refusal = await beforeDeadline(keys.ready(), notAfter, () => lateText(notAfter), now) || late() || keys.refusal();
     if (!refusal) {
       await keys.clear();
       await pause(CLEAR_DELAY_MS);

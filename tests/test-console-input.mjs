@@ -60,7 +60,7 @@ test("паузы ввода и давность квитанции — те же
   const wake = readFileSync(join(REPO, "panel", "wake-agent.ps1"), "utf8");
   assert.ok(wake.includes(`::Send($ProcessId, $message, ${ENTER_DELAY_MS})`), "пауза перед Enter");
   assert.ok(wake.includes(`Thread.Sleep(${CLEAR_DELAY_MS});`), "пауза после стирания строки");
-  assert.ok(wake.includes(`$line.Wait(${READY_MS})`), "ожидание ответа, простаивает ли агент");
+  assert.match(wake, new RegExp(`\\$wait = ${READY_MS}\\b[^]*?if \\(\\$NotAfter\\) \\{ \\$wait = [^\\n]*Get-WakeDeadline \\$NotAfter[^]*?\\$line\\.Wait\\(\\$wait\\)`), "ожидание ответа, простаивает ли агент, — не дольше срока ввода");
   const queue = readFileSync(join(REPO, "panel", "console-input.ps1"), "utf8");
   assert.match(queue, new RegExp(`consoleInputReceiptHours = ${RECEIPT_FRESH_MS / 3600_000}\\b`));
   assert.match(queue, new RegExp(`consoleInputInFlightSeconds = ${IN_FLIGHT_MS / 1000}\\b`));
@@ -109,7 +109,13 @@ test("один ввод: простаивает ли агент, спрашив�
   let time = 1000;
   slow.ready = async () => { time = 3000; return ""; };
   assert.equal((await typeOnce(slow, { text: "x", notAfter: new Date(2000).toISOString() }, { ...quick, now: () => time })).result, "failed", "ответ пришёл после срока");
-  assert.deepEqual([busy.log, slow.log], [[], []]);
+  // Срок один на всё до печати: молчащего ready после него не ждут — просящий счёл бы исход неясным.
+  const mute = keys();
+  mute.ready = () => new Promise(() => {});
+  const since = Date.now();
+  assert.match((await typeOnce(mute, { text: "x", notAfter: new Date(since + 50).toISOString() }, quick)).problem, /too late/);
+  assert.ok(Date.now() - since < READY_MS / 2);
+  assert.deepEqual([busy.log, slow.log, mute.log], [[], [], []]);
   assert.match(await refusalOf(() => new Promise(() => {}), { ms: 20 }), /no answer/, "источник молчит — очередь консоли не стоит вечно");
 });
 

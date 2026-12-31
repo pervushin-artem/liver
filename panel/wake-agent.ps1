@@ -61,12 +61,15 @@ function Write-WakeStep([string]$Step) {
     try { [Console]::Out.WriteLine($Step) } catch { <# читатель ушёл — ввод от этого не хуже #> }
 }
 
-# Ответ службы на ready; $true — печатать. Ждём недолго: замок консоли у нас.
+# Ответ службы на ready; $true — печатать. Ждём недолго и не дольше срока ввода: замок консоли у нас, а
+# служба после срока ждёт только саму печать (beforeDeadline в console-core/console-line.mjs).
 function Read-WakeAnswer {
     Write-WakeStep 'ready'
     $reader = New-Object IO.StreamReader ([Console]::OpenStandardInput())
     $line = $reader.ReadLineAsync()
-    return ($line.Wait(10000) -and [string]$line.Result -eq 'go')
+    $wait = 10000   # READY_MS в console-line.mjs
+    if ($NotAfter) { $wait = [int][Math]::Max(0, [Math]::Min($wait, ((Get-WakeDeadline $NotAfter) - (Get-Date).ToUniversalTime()).TotalMilliseconds)) }
+    return ($line.Wait($wait) -and [string]$line.Result -eq 'go')
 }
 
 # Сборка C# — до замка консоли: замок держится только на время печати, без паузы на
@@ -229,13 +232,14 @@ function Remove-MessageFile {
     try { [IO.File]::Delete($MessagePath) } catch { Write-WakeLog ("note: input file not removed: " + $_.Exception.Message) }
 }
 
-# Срок -NotAfter прошёл? Непонятный срок — тоже «поздно»: печатать без захвата нельзя.
-function Test-WakeTooLate([string]$Deadline) {
+# Срок -NotAfter (UTC). Непонятный — давно прошёл: печатать без захвата нельзя.
+function Get-WakeDeadline([string]$Deadline) {
     $limit = [DateTime]::MinValue
     $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
-    if (-not [DateTime]::TryParse($Deadline, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$limit)) { return $true }
-    return ((Get-Date).ToUniversalTime() -gt $limit)
+    if (-not [DateTime]::TryParse($Deadline, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$limit)) { return [DateTime]::MinValue }
+    return $limit
 }
+function Test-WakeTooLate([string]$Deadline) { return ((Get-Date).ToUniversalTime() -gt (Get-WakeDeadline $Deadline)) }
 
 # Тот ли это процесс: 2 с — на разную точность времени запуска в снимках процессов.
 function Test-WakeTarget([int]$TargetProcessId, [long]$ExpectedStart) {
