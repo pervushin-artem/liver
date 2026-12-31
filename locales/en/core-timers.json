@@ -47,6 +47,7 @@
   "timer.detail.codex_already": "already handed to the Codex bridge",
   "timer.detail.bad_schedule": "schedule error: {error} — edit the timer",
   "timer.detail.until_reached": "the timer's end date has passed",
+  "timer.detail.console_unclear": "typed into the agent's console, but it is unknown whether Enter went through; it won't be repeated, so that the agent doesn't do the work twice — check the agent and run the timer yourself if needed",
   "timer.detail.gave_up": "didn't reach the agent within {minutes} min: {reason}",
   "timer.detail.agent_gone": "the agent was removed from the panel",
   "timer.detail.agent_disabled": "the agent is turned off on its page",

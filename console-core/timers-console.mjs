@@ -44,18 +44,22 @@ function recordDelivered(data, agentId, ids, via, now, env) {
 // незахваченные (takeEvents); то и другое — под замком хранилища.
 //
 // Отметка — в самом файле события, поле `console` (вне подписи: его пишет супервизор):
-// { at, receipt?, typed? }. Она же — квитанция ввода по событию: набранное событие второй раз
+// { at, receipt?, typed?, unclear? }. Она же — квитанция ввода по событию: набранное событие второй раз
 // не набирается, в каком бы наборе оно ни оказалось (строка несёт все ждущие события разом, и
 // набор после перезапуска супервизора и нового события — другой). Состояние события:
 //   typed   — набрано: typed (служба Linux и macOS) или квитанция будильника на диске
 //             (receipt, Windows); его только отмечают доставленным;
+//   unclear — Enter мог уйти, а подтверждения нет (console-input.mjs, unknown). Не берёт никто — ни
+//             ввод, ни слушатель, в каком бы наборе событие ни оказалось: задание, сделанное дважды,
+//             хуже пропуска, о котором сказано. Планировщик ближайшим обходом закрывает его сбоем с
+//             причиной в истории таймера, письмо — строкой в своём журнале (tick, timers-fire.mjs);
 //   pending — захвачено меньше CONSOLE_CLAIM_MS назад: ввод в работе, слушатель его не берёт;
 //   null    — свободно: отметки нет, или захват протух (супервизор упал посреди попытки).
 // Будильник Windows не печатает позже срока typeBefore, который выдаёт захват: так протухший
 // захват никогда не совпадает с вводом, который ещё идёт.
 export const CONSOLE_CLAIM_MS = 5 * 60_000;
 const CONSOLE_TYPE_MARGIN_MS = 60_000;
-const RECEIPT_MAX = 1024;
+
 
 export function consoleState(event, now = Date.now()) {
   const mark = event?.console;
@@ -63,6 +67,7 @@ export function consoleState(event, now = Date.now()) {
   if (mark.typed === true) return "typed";
   // Поле не подписано: сетевой путь заставил бы проверку ходить в сеть.
   if (isLocalPath(mark.receipt) && existsSync(mark.receipt)) return "typed";
+  if (mark.unclear === true) return "unclear";
   const at = Date.parse(mark.at);
   return Number.isFinite(at) && Math.abs(now - at) < CONSOLE_CLAIM_MS ? "pending" : null;
 }
@@ -96,13 +101,23 @@ export function markConsoleTyped(agentId, eventIds, { env = process.env, now = n
   });
 }
 
+/** Исход ввода неясен (Enter мог уйти): событие больше не набирается и слушателю не отдаётся. */
+export function markConsoleUnclear(agentId, eventIds, { env = process.env, now = new Date() } = {}) {
+  const ids = new Set(eventIds);
+  withStoreLock(env, () => {
+    for (const event of readInbox(agentId, env)) {
+      if (ids.has(event.id) && consoleState(event, now.getTime()) !== "typed") rewriteEvent(event, { ...event.console, at: now.toISOString(), unclear: true });
+    }
+  });
+}
+
 /** Попытка ввода не удалась: события снова свободны — их возьмёт слушатель или следующая
- *  попытка. Набранные не трогаются. */
+ *  попытка. Набранные и с неясным исходом не трогаются. */
 export function releaseConsole(agentId, eventIds, { env = process.env, now = new Date() } = {}) {
   const ids = new Set(eventIds);
   withStoreLock(env, () => {
     for (const event of readInbox(agentId, env)) {
-      if (ids.has(event.id) && event.console && consoleState(event, now.getTime()) !== "typed") rewriteEvent(event, null);
+      if (ids.has(event.id) && event.console && !["typed", "unclear"].includes(consoleState(event, now.getTime()))) rewriteEvent(event, null);
     }
   });
 }

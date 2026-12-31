@@ -47,13 +47,17 @@ export function findCsc({ env = process.env, arch = process.arch, exists = exist
   return folders.map((folder) => join(env.SystemRoot || env.windir || "C:\\Windows", "Microsoft.NET", folder, "v4.0.30319", "csc.exe")).find((file) => exists(file)) ?? null;
 }
 
-/** Запустить и дождаться: { status, error, stdout, stderr }; error — не запустилась или не уложилась в срок. */
-export function runFile(file, args, options) {
+/**
+ * Запустить и дождаться: { status, error, stdout, stderr }; error — не запустилась или не уложилась в срок.
+ * started(child) — сразу после запуска: разговор с программой, пока она работает.
+ */
+export function runFile(file, args, { started = () => {}, ...options } = {}) {
   return new Promise((done) => {
-    execFile(file, args, { ...options, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
+    const child = execFile(file, args, { ...options, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
       const exited = !error || typeof error.code === "number";
       done({ status: exited ? error?.code ?? 0 : null, error: exited ? null : error, stdout, stderr });
     });
+    started(child);
   });
 }
 

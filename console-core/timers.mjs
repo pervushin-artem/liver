@@ -62,7 +62,7 @@ export {
 } from "./timers-ops.mjs";
 export { DAY_RUNS_PER_TIMER, DAY_RUNS_MORE_CAP, localDay, dayRuns, readDayRuns } from "./timers-day.mjs";
 export {
-  markDelivered, CONSOLE_CLAIM_MS, consoleState, claimConsole, markConsoleTyped, releaseConsole,
+  markDelivered, CONSOLE_CLAIM_MS, consoleState, claimConsole, markConsoleTyped, markConsoleUnclear, releaseConsole,
   takeEvents, rejectEvents, failPending, staleEvents,
 } from "./timers-console.mjs";
 export { withProvenance, formatPrompt } from "./timers-prompt.mjs";

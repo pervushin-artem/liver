@@ -103,7 +103,7 @@ function Test-ConsoleInputReady($Row, $Now) {
         return $false
     }
     Clear-SupervisorProblem $problem
-    return $ready
+    return ($ready -and -not (Test-ConsoleInputObstacle $script:consoleInputs ([string]$Row.Dir) $Now))
 }
 
 # Попытка ввода с учётом; отказ запуска будильника — в журнал (попытка засчитана, повтор после
@@ -243,6 +243,8 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
             # Сдаёмся вслух: молчаливый отказ выглядел бы как штатная работа, а
             # задание при этом не выполнено.
             Remove-ConsoleInput $script:consoleInputs $inputKey
+            # Не в учёте, а ждали — исход прежней службы неясен (.unclear): следующего срабатывания он не касается.
+            if (-not $script:consoleInputs.ContainsKey($inputKey)) { Confirm-ConsoleInputDone ([string]$item.Dir) $inputKey }
             $script:schedulePending.Remove($key)
             $notice = Get-PanelText 'ps.notice.schedule.gave_up' @{ bot = $row.Бот; minutes = $scheduleGiveUpMinutes }
             continue

@@ -18,6 +18,7 @@ import { CONSOLE_MIN_ROWS, consoleSize, lineReader, newNonce, send, sign } from 
 import { loadRuntime, pruneRuntimes, runtimeDir, runtimeName, runtimeReady } from "../console-host/runtime.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
+import { START_SLACK_MS, processStartedAt } from "../console-core/platform/process-start.mjs";
 import { runInNewContext } from "node:vm";
 
 function fakeRuntime() {
@@ -54,12 +55,12 @@ function fakeRuntime() {
 
 const spec = { file: "powershell.exe", args: ["-File", "launch.ps1", "-AgentId", "a"], cwd: tmpdir(), env: { X: "1" }, title: "Агент A" };
 
-async function withHolder(fn, { parseMs = 0, backlogLimit, isAlive } = {}) {
+async function withHolder(fn, { parseMs = 0, backlogLimit, isAlive, startedAtOf } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-holder-"));
   const fake = fakeRuntime();
   fake.runtime.headless.Terminal.parseMs = parseMs;
   const exits = [];
-  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, backlogLimit, isAlive, onExit: (code) => exits.push(code) });
+  const holder = createHolder({ agentId: "a", statusDir: dir, spec, runtime: fake.runtime, backlogLimit, isAlive, startedAtOf, onExit: (code) => exits.push(code) });
   await holder.ready;
   try { await fn({ holder, dir, child: fake.spawned[0], exits }); } finally { holder.close(); removeTestDir(dir); }
 }
@@ -134,6 +135,66 @@ test("ввод службы: строки по одной и целиком, к�
     assert.equal((await b.type(ask("k6", "x"), limits)).result, "failed", "канал закрыт");
     a.close();
   }, { isAlive: (pid) => live.has(pid) });
+});
+
+test("ввод службы: перед печатью держатель сверяет время запуска процесса и спрашивает, простаивает ли агент", async () => {
+  const seen = [];
+  await withHolder(async ({ dir, child }) => {
+    const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    let n = 0;
+    const type = async (startedAt, ready) => (await client.type({ pid: 501, startedAt, text: "x", receipt: inputFiles(dir, `k${n++}`).receipt, notAfter: "" }, { timeoutMs: 20_000, ready })).result;
+    assert.equal(await type(5_000), "failed", "номер достался другому");
+    assert.equal(await type(-1), "failed");
+    assert.equal(await type(100_000, () => false), "failed", "агент уже занят");
+    assert.equal(await type(100_000, () => { throw new Error("не узнать"); }), "failed");
+    assert.deepEqual(child.written, []);
+    assert.equal(await type(101_900, async () => { seen.push([...child.written]); return true; }), "typed");
+    assert.deepEqual(seen, [[]], "спросил до печати");
+    // Очередь: второй ввод спрашивают после того, как первый допечатан.
+    const order = [];
+    await Promise.all(["a", "b"].map((name) => type(0, () => { order.push(name, child.written.filter((x) => x === "\r").length); return true; })));
+    assert.deepEqual(order, ["a", 1, "b", 2]);
+    // Служба ушла, не ответив, — не печатается, и держатель её не ждёт.
+    const other = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    child.written.length = 0;
+    const lost = other.type({ pid: 501, startedAt: 0, text: "y", receipt: inputFiles(dir, "gone").receipt, notAfter: "" }, { timeoutMs: 20_000, ready: () => { other.close(); return new Promise(() => {}); } });
+    assert.notEqual((await lost).result, "typed");
+    assert.equal(await type(0, () => true), "typed");
+    assert.deepEqual(child.written, ["\u0015", "x", "\r"]);
+    client.close();
+  }, { isAlive: () => true, startedAtOf: async () => 100_000 });
+});
+
+test("ввод человека, пока печатает служба, ждёт её Enter и приходит следом по порядку; Ctrl+C не теряется", async () => {
+  const live = new Set([501]);
+  await withHolder(async ({ dir, child }) => {
+    const client = await connectHolder(readHolderStatus(join(dir, STATUS_FILE)));
+    const during = async (key, act) => {
+      child.written.length = 0;
+      const done = client.type({ pid: 501, text: "строка", receipt: inputFiles(dir, key).receipt, notAfter: "" }, { timeoutMs: 20_000 });
+      for (let i = 0; i < 200 && !child.written.includes("строка"); i++) await tick(10);
+      act();
+      return (await done).result;
+    };
+    assert.equal(await during("k1", () => { for (const x of ["\u0003", "а", "б", "\r"]) client.write(x); }), "typed");
+    assert.deepEqual(child.written, ["\u0015", "строка", "\r", "\u0003", "а", "б", "\r"]);
+    const big = "z".repeat(60_000);
+    assert.equal(await during("k2", () => { for (let i = 0; i < 6; i++) client.write(big); client.write("\u0003"); client.write("мимо"); }), "typed");
+    assert.deepEqual(child.written.slice(3).map((x) => (x === big ? "big" : x)), ["big", "big", "big", "big", "\u0003"], "сверх предела — только Ctrl+C");
+    client.write("сразу");
+    await tick(60);
+    assert.equal(child.written.at(-1), "сразу");
+    assert.equal(await during("k3", () => { client.write("в"); live.clear(); }), "failed");
+    assert.deepEqual(child.written, ["\u0015", "строка", "\u0015", "в"], "отказ: недобранное стёрто, набранное человеком отдано");
+    client.close();
+  }, { isAlive: (pid) => live.has(pid) });
+});
+
+test("время запуска процесса — вопросом системе; процесса нет — неизвестно", async () => {
+  const own = Date.now() - process.uptime() * 1000;
+  const at = await processStartedAt(process.pid);
+  assert.ok(Math.abs(at - own) <= START_SLACK_MS, `${at} ${own}`);
+  for (const pid of [0, -1, "1", 2 ** 30]) assert.equal(await processStartedAt(pid), null, String(pid));
 });
 
 test("размер: ниже 40 строк — 40, тот же размер — ничего, новый узнают все зрители", async () => {

@@ -233,6 +233,43 @@ try {
     $byCode = @((Update-ConsoleInput $queue 'exit|0' (Get-Date)), (Update-ConsoleInput $queue 'exit|1' (Get-Date)))
     Assert-True 'будильник вышел с кодом 0 — доставлено и без файла квитанции; с кодом 1 — неудача' (($byCode -join ',') -eq 'sent,failed') ($byCode -join ',')
 
+    Write-Host 'В агента печатают от имени другой службы — ждём:' -ForegroundColor Cyan
+    $otherDir = Join-Path $root 'other-service'
+    [void][IO.Directory]::CreateDirectory($otherDir)
+    $otherRow = [pscustomobject]@{ Бот = 'other'; Dir = $otherDir; ProcessId = $PID; StateCode = 'idle' }
+    $foreign = Get-ConsoleInputPaths $otherDir 'schedule|чужой'
+    $savedReady = $consoleReadySeconds
+    $consoleReadySeconds = 0
+    . (Get-RealFunction 'Test-ConsoleInputReady')
+    try {
+        Assert-True 'файлов нет — печатать можно' (Test-ConsoleInputReady $otherRow (Get-Date))
+        [IO.File]::WriteAllText($foreign.File, 'x')
+        Assert-True 'свежий файл ввода не из учёта — нельзя' (-not (Test-ConsoleInputReady $otherRow (Get-Date)))
+        [IO.File]::WriteAllText($foreign.Receipt, 'x')
+        Assert-True 'с квитанцией — напечатано, можно' (Test-ConsoleInputReady $otherRow (Get-Date))
+        [IO.File]::Delete($foreign.Receipt)
+        $script:consoleInputs['schedule|чужой'] = @{ File = $foreign.File; Receipt = $foreign.Receipt; Process = $null; Abandoned = $false }
+        Assert-True 'свой, из учёта, — не помеха' (Test-ConsoleInputReady $otherRow (Get-Date))
+        $script:consoleInputs = New-ConsoleInputQueue
+        [IO.File]::SetLastWriteTime($foreign.File, (Get-Date).AddSeconds(-$script:consoleInputInFlightSeconds - 5))
+        Assert-True 'старый — столько ввод не идёт, можно' (Test-ConsoleInputReady $otherRow (Get-Date))
+    }
+    finally {
+        $consoleReadySeconds = $savedReady
+        function global:Test-ConsoleInputReady($Row, $Now) { return $true }
+    }
+    # Прежняя служба не узнала, нажат ли Enter: тот же ввод не печатается, а новое срабатывание — да.
+    [IO.File]::Delete($foreign.File)
+    [IO.File]::WriteAllText($foreign.Unclear, 'x')
+    $launched = @{ Runs = 0 }
+    $launch = { param($File, $Receipt, $TargetPid) $launched.Runs++; return [pscustomobject]@{ HasExited = $false } }
+    $state = Start-ConsoleInputAttempt $script:consoleInputs 'schedule|чужой' $otherDir 1 'x' $launch (Get-Date)
+    Assert-True 'исход прежнего ввода неясен — не печатается' ($state -eq 'pending' -and $launched.Runs -eq 0 -and $script:consoleInputs.Count -eq 0) $state
+    Confirm-ConsoleInputDone $otherDir 'schedule|чужой'
+    $state = Start-ConsoleInputAttempt $script:consoleInputs 'schedule|чужой' $otherDir 1 'x' $launch (Get-Date)
+    Assert-True 'источник сдался — следующее срабатывание печатается' ($state -eq 'pending' -and $launched.Runs -eq 1)
+    $script:consoleInputs = New-ConsoleInputQueue
+
     Write-Host 'События таймера в консоль — доставлены только по квитанции:' -ForegroundColor Cyan
     $script:timerInputs = @{}
     $script:timerMarkRetries = @{}

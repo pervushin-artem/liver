@@ -6,7 +6,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { connect } from "node:net";
 
-import { failed, unknown } from "./console-line.mjs";
+import { failed, refusalOf, unknown } from "./console-line.mjs";
 import { PROTOCOL, lineReader, matches, newNonce, send, sign } from "./holder-protocol.mjs";
 
 /**
@@ -58,17 +58,23 @@ export function connectHolder(status, { timeoutMs = 5000 } = {}) {
             write(data) { send(socket, { type: "write", data: String(data) }); },
             resize(cols, rows) { send(socket, { type: "resize", cols, rows }); },
             /**
-             * Набрать строку: { pid, text, receipt, notAfter } — ответ держателя { result, problem }
-             * (console-line.mjs). Канал закрылся или срок вышел без ответа — unknown.
+             * Набрать строку: { pid, startedAt, text, receipt, notAfter } — ответ держателя { result, problem }
+             * (console-line.mjs). ready — простаивает ли ещё агент: держатель спросит (ask), когда дойдёт
+             * очередь, прямо перед печатью. Канал закрылся или срок вышел без ответа — unknown.
              */
-            type(input, { timeoutMs }) {
+            type(input, { timeoutMs, ready = null }) {
               const id = ++inputs;
               return new Promise((done) => {
                 const finish = (answer) => { clearTimeout(limit); done(answer); };
                 const limit = setTimeout(() => finish(unknown("the console holder did not answer")), timeoutMs);
                 api.on("typed", (reply) => { if (reply.id === id) finish({ result: reply.result, problem: reply.problem }); });
                 api.on("close", () => finish(unknown("the console closed before the answer")));
-                if (!send(socket, { ...input, type: "type", id })) finish(failed("the console has closed"));
+                api.on("ask", async (question) => {
+                  if (question.id !== id) return;
+                  const refusal = await refusalOf(ready).catch((error) => error.message);
+                  send(socket, { type: "answer", id, refusal });
+                });
+                if (!send(socket, { ...input, type: "type", id, ask: Boolean(ready) })) finish(failed("the console has closed"));
               });
             },
             close() { socket.end(); },

@@ -20,7 +20,7 @@ import {
   markDelivered, parseEvery, readHistory, readInbox, chatsOfEvents, signEvent, staleEvents, tick, timersFile, updateTimer,
   verifyEvent, writePanelState, agentKey, DELIVERY_GIVE_UP_MS, failPending, dayRuns, readDayRuns, localDay,
   beatFresh, claimDaemon, daemonFile, readDaemon, readListener, stopDaemon, timerEnded,
-  CONSOLE_CLAIM_MS, claimConsole, consoleState, markConsoleTyped, releaseConsole, takeEvents,
+  CONSOLE_CLAIM_MS, claimConsole, consoleState, markConsoleTyped, markConsoleUnclear, releaseConsole, takeEvents,
 } from "../console-core/timers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -530,6 +530,37 @@ test("ввод в консоль: захват — все или ни одног
     const later = new Date(now.getTime() + CONSOLE_CLAIM_MS + 1000);
     assert.deepEqual(takeEvents("mail", readInbox("mail", s.env), { env: s.env, now: later }).map((e) => e.id), [first], "брошенный захват протух — событие свободно");
     assert.equal(loadTimers(s.env).timers.every((x) => x.lastResult.status === "delivered" && x.lastResult.via === "hook"), true);
+  } finally { s.done(); }
+});
+
+test("исход ввода неясен: событие не набирается снова ни в каком наборе, слушателю не отдаётся и закрывается сбоем с причиной", () => {
+  const { s, mail, report, fire } = consoleWorld();
+  try {
+    const first = fire(mail, minutes(1));
+    const now = at(minutes(3));
+    assert.equal(claimConsole("mail", [first], { env: s.env, now }).claimed, true);
+    markConsoleUnclear("mail", [first], { env: s.env, now });
+    const second = fire(report, minutes(2));
+    const later = at(minutes(20));   // захват давно протух
+    assert.deepEqual(staleEvents({ env: s.env, now: later }).map(({ eventIds, typed, pending }) => ({ eventIds, typed, pending })), [{ eventIds: [second], typed: [], pending: [] }], "набирается только новое");
+    assert.equal(claimConsole("mail", [first, second], { env: s.env, now: later }).claimed, false);
+    releaseConsole("mail", [first], { env: s.env, now: later });
+    assert.deepEqual(takeEvents("mail", readInbox("mail", s.env), { env: s.env, now: later }).map((e) => e.id), [second], "слушатель неясного не берёт");
+    // Письмо: таймера у него нет — о нём говорит итог обхода (журнал планировщика).
+    const letter = { ...readInbox("mail", s.env)[0], id: "mail-1", timerId: "mail" };
+    delete letter.path;
+    writeFileSync(join(inboxDir("mail", s.env), "mail-1.json"), JSON.stringify(letter));
+    const summary = tick({ env: s.env, now: later });
+    assert.deepEqual(summary.unclear.sort(), [`mail/${first}`, "mail/mail-1"].sort());
+    assert.deepEqual(readInbox("mail", s.env).filter((e) => e.id === first || e.id === "mail-1"), []);
+    const [entry] = readHistory("mail", { env: s.env }).filter((r) => r.eventId === first && r.status === "failed");
+    assert.equal(entry.detailKey, "timer.detail.console_unclear");
+    assert.deepEqual(tick({ env: s.env, now: later }).unclear, [], "один раз");
+    // Квитанция сильнее: набранное остаётся набранным.
+    const typed = fire(mail, minutes(21));
+    markConsoleTyped("mail", [typed], { env: s.env, now: later });
+    markConsoleUnclear("mail", [typed], { env: s.env, now: later });
+    assert.equal(consoleState(readInbox("mail", s.env).find((e) => e.id === typed), later.getTime()), "typed");
   } finally { s.done(); }
 });
 

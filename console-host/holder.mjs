@@ -30,12 +30,14 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 
 import { HOLDER_STATUS_FILE } from "../console-core/agent-launchers.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
-import { failed, isReceiptPath, typeOnce } from "../console-core/console-line.mjs";
+import { CLEAR_DELAY_MS, failed, isReceiptPath, typeOnce } from "../console-core/console-line.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { ipcPath } from "../console-core/platform/paths.mjs";
+import { START_SLACK_MS, processStartedAt } from "../console-core/platform/process-start.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { limiter } from "../console-core/queues.mjs";
 import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "../console-core/holder-protocol.mjs";
@@ -44,6 +46,8 @@ export const STATUS_FILE = HOLDER_STATUS_FILE;
 export const SCROLLBACK = 1000;
 const MAX_INPUT = 64 * 1024;
 const MAX_TYPING = 16;   // вводов (type) в очереди: каждый держит консоль около секунды
+const MAX_HELD = 256 * 1024;   // ввод человека, ждущий конца ввода службы, знаков
+const ANSWER_MS = 10_000;   // служба отвечает, простаивает ли ещё агент
 // Пульс: держатель раз в 10 с обновляет время изменения своего файла состояния. Файл,
 // который давно не обновлялся, остался от убитого держателя (TerminateProcess, сбой,
 // перезагрузка), и его pid мог достаться чужому процессу (console-core/holder-client.mjs: holderFresh).
@@ -68,7 +72,7 @@ export const pipePath = (name, platform = process.platform) => ipcPath(name, pla
  * Порядок: сначала канал, потом агент. Не открылся канал — агент НЕ запущен, и запустивший
  * может спокойно открыть прежнюю вкладку; наоборот вышла бы вторая копия агента (ДУБЛЬ).
  */
-export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = CONSOLE_MIN_ROWS, runtimeName = "", platform = process.platform, backlogLimit = STREAM_BACKLOG_LIMIT, isAlive = pidAlive, onExit = () => {} }) {
+export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, rows = CONSOLE_MIN_ROWS, runtimeName = "", platform = process.platform, backlogLimit = STREAM_BACKLOG_LIMIT, isAlive = pidAlive, startedAtOf = processStartedAt, onExit = () => {} }) {
   const key = newKey();
   const name = `liver-console-${newNonce()}`;
   const path = pipePath(name, platform);
@@ -112,7 +116,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
     send(socket, { type: "hello", protocol: PROTOCOL, nonce: holderNonce });
     socket.setTimeout(10_000, () => { if (!trusted) socket.destroy(); });
     socket.on("error", () => {});
-    socket.on("close", () => { clients.delete(socket); waiting.delete(socket); sockets.delete(socket); snapshotSize.delete(socket); });
+    socket.on("close", () => { answered(socket, null, "the asker has gone"); clients.delete(socket); waiting.delete(socket); sockets.delete(socket); snapshotSize.delete(socket); });
     lineReader(socket, (message) => {
       if (closed) return;
       if (!trusted) {
@@ -130,27 +134,81 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
 
   // Ввод службы агентов — по одному и целиком: стереть строку, текст, пауза, Enter, квитанция. Квитанцию
   // пишет держатель: служба, упавшая посреди ввода, найдёт её после перезапуска и не напечатает
-  // строку второй раз.
+  // строку второй раз. Перед самой печатью, когда очередь дошла, проверяется, что под номером агента —
+  // тот же процесс, и служба подтверждает, что он всё ещё простаивает (ask → answer).
   const oneByOne = limiter(1);
   let typing = 0;
-  async function type({ text, receipt, notAfter, pid }) {
-    if (typeof text !== "string" || text.length > MAX_INPUT || !isReceiptPath(receipt) || typeof notAfter !== "string") return failed("bad input request");
+  const asked = new Set(); // вопросы службе: { socket, id, done }
+  function answered(socket, id, refusal) {
+    for (const question of asked) if (question.socket === socket && (id === null || question.id === id)) question.done(refusal);
+  }
+  function ask(socket, id) {
+    return new Promise((resolve) => {
+      const question = { socket, id, done: (refusal) => { clearTimeout(timer); asked.delete(question); resolve(refusal); } };
+      const timer = setTimeout(() => question.done("the asker did not answer"), ANSWER_MS);
+      asked.add(question);
+      if (!send(socket, { type: "ask", id })) question.done("the asker has gone");
+    });
+  }
+  async function otherProcess(pid, startedAt) {
+    if (startedAt === 0) return ""; // служба времени запуска не знает
+    const at = await startedAtOf(pid);
+    return at !== null && Math.abs(at - startedAt) <= START_SLACK_MS ? "" : "the agent process is gone or its number belongs to another process";
+  }
+
+  // Клавиши человека, пока печатает служба, ждут её Enter: иначе буквы смешались бы с её строкой, а
+  // Ctrl+C стёр бы её, и Enter отправил бы пустую. Сверх предела ввод не принимается, но не Ctrl+C.
+  let held = null; // { pieces, size, full } — идёт ввод службы
+  function userInput(data) {
+    if (!child || exited !== null) return;
+    if (!held) { child.write(data); return; }
+    held.full ||= held.size + data.length > MAX_HELD;
+    if (held.full && !data.includes("\u0003")) return;
+    held.pieces.push(held.full ? "\u0003" : data);
+    held.size += data.length;
+  }
+  async function releaseHeld() {
+    // Одним куском со строкой службы или со своим Enter программа приняла бы набранное за вставку.
+    // Нажатое, пока отдаём, встаёт в конец: порядок клавиш прежний.
+    let last = "\r";
+    for (let i = 0; i < (held?.pieces.length ?? 0) && !closed && exited === null; i++) {
+      const piece = held.pieces[i];
+      if (i === 0 || (piece === "\r" && last !== "\r")) await pause(CLEAR_DELAY_MS);
+      if (!closed && exited === null) child.write(piece);
+      last = piece;
+    }
+    held = null;
+  }
+
+  async function type(socket, { id, text, receipt, notAfter, pid, startedAt = 0, ask: asks = false }) {
+    if (typeof text !== "string" || text.length > MAX_INPUT || !isReceiptPath(receipt) || typeof notAfter !== "string" || !(startedAt >= 0)) return failed("bad input request");
     if (typing >= MAX_TYPING) return failed("the console is busy");
     typing++;
     try {
-      return await oneByOne(() => typeOnce({
-        refusal: () => (closed || !child || exited !== null || !isAlive(pid) ? "the agent has exited" : ""),
-        clear: () => child.write("\u0015"),
-        text: (line) => child.write(line),
-        enter: () => child.write("\r"),
-      }, { text, receipt, notAfter }));
+      return await oneByOne(async () => {
+        try {
+          const answer = await typeOnce({
+            refusal: () => (closed || !child || exited !== null || !isAlive(pid) ? "the agent has exited" : ""),
+            ready: async () => await otherProcess(pid, startedAt) || (asks ? await ask(socket, id) : ""),
+            clear: () => { held = { pieces: [], size: 0, full: false }; child.write("\u0015"); },
+            text: (line) => child.write(line),
+            enter: () => child.write("\r"),
+          }, { text, receipt, notAfter });
+          // Строка набрана без Enter — стереть: иначе к ней дописалось бы набранное человеком.
+          if (held && answer.result === "failed" && !closed && exited === null) child.write("\u0015");
+          return answer;
+        } finally { await releaseHeld(); }
+      });
     } finally { typing--; }
   }
 
   function handle(socket, message) {
     switch (message.type) {
       case "type":
-        type(message).then((answer) => send(socket, { type: "typed", id: message.id, ...answer }));
+        type(socket, message).then((answer) => send(socket, { type: "typed", id: message.id, ...answer }));
+        break;
+      case "answer":
+        answered(socket, message.id, String(message.refusal ?? "no answer"));
         break;
       case "subscribe": {
         // Невидимый терминал разбирает вывод не сразу (write асинхронный): снимок берём,
@@ -170,7 +228,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
       }
       case "write": {
         const data = typeof message.data === "string" ? message.data : "";
-        if (data && data.length <= MAX_INPUT && child && exited === null) child.write(data);
+        if (data && data.length <= MAX_INPUT) userInput(data);
         break;
       }
       case "resize": {

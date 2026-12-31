@@ -12,6 +12,7 @@ import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
 import { pidAlive } from "./platform/processes.mjs";
+import { consoleState } from "./timers-console.mjs";
 import { readInbox, record, writeEvent } from "./timers-events.mjs";
 import { callerFromEnv, findTimer } from "./timers-ops.mjs";
 import { readListener, readPanelState } from "./timers-presence.mjs";
@@ -97,7 +98,7 @@ export function agentWhere(agent, { env = process.env, now = new Date(), adapter
 // Пауза агентов (agent-pause.mjs): пока она стоит, обход ничего не делает — пришедшие сроки
 // ждут и после снятия срабатывают по разу тем же догоном; время паузы не идёт в срок доставки.
 export function tick({ env = process.env, now = new Date(), adapterSet = adapters, pause = readPause(env) } = {}) {
-  const summary = { fired: [], skipped: [], failed: [], finished: [], startRequests: [] };
+  const summary = { fired: [], skipped: [], failed: [], finished: [], startRequests: [], unclear: [] };
   if (isPaused(pause)) return summary;
   const age = (iso) => now.getTime() - Date.parse(iso) - pausedWithin(pause, Date.parse(iso), now.getTime());
   mutate(env, (data) => {
@@ -143,12 +144,20 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
       summary.failed.push(timer.id);
     }
     // Протухшие события убираем из очереди: поднятый через сутки агент не должен
-    // получить пачку вчерашних заданий.
+    // получить пачку вчерашних заданий. С неясным исходом ввода — сразу (timers-console.mjs).
     const root = join(timersDir(env), "inbox");
     if (existsSync(root)) {
       for (const agentId of readdirSync(root)) {
         for (const event of readInbox(agentId, env)) {
-          if (!Number.isFinite(Date.parse(event.createdAt)) || age(event.createdAt) >= DELIVERY_GIVE_UP_MS) rmSync(event.path, { force: true });
+          if (consoleState(event, now.getTime()) === "unclear") {
+            const timer = data.timers.find((t) => t.agent === agentId && t.lastResult?.eventId === event.id && t.lastResult.status === "queued");
+            if (timer) {
+              record(timer, { status: "failed", at: now.toISOString(), eventId: event.id, scheduledFor: timer.lastResult.scheduledFor, ...detailOf("timer.detail.console_unclear") }, env);
+              summary.failed.push(timer.id);
+            }
+            summary.unclear.push(`${agentId}/${event.id}`); // у письма таймера нет: о нём скажет журнал планировщика
+            rmSync(event.path, { force: true });
+          } else if (!Number.isFinite(Date.parse(event.createdAt)) || age(event.createdAt) >= DELIVERY_GIVE_UP_MS) rmSync(event.path, { force: true });
         }
       }
     }

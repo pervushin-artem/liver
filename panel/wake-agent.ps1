@@ -26,7 +26,8 @@
 #
 # Службе Node (console-core/platform/consoles-win.mjs) будильник говорит в перенаправленный вывод,
 # докуда дошёл: typing — начал печатать, failed — строка не ушла. Снятый посреди печати промолчит, и
-# служба не повторит ввод, который мог состояться.
+# служба не повторит ввод, который мог состояться. С -Ask он, дождавшись замка, пишет ready и ждёт от
+# службы строку: go — агент всё ещё простаивает, печатать; иное или молчание — не печатать.
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][string]$MessagePath,
@@ -37,7 +38,8 @@ param(
     [long]$StartedAt = 0,
     # Позже этого момента (UTC, ISO 8601) не печатать: у события таймера кончился захват ввода
     # (console-core/timers.mjs claimConsole), и его уже может доставить слушатель сессии.
-    [string]$NotAfter
+    [string]$NotAfter,
+    [switch]$Ask
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +59,14 @@ function Write-WakeLog([string]$Line) {
 function Write-WakeStep([string]$Step) {
     if (-not [Console]::IsOutputRedirected) { return }
     try { [Console]::Out.WriteLine($Step) } catch { <# читатель ушёл — ввод от этого не хуже #> }
+}
+
+# Ответ службы на ready; $true — печатать. Ждём недолго: замок консоли у нас.
+function Read-WakeAnswer {
+    Write-WakeStep 'ready'
+    $reader = New-Object IO.StreamReader ([Console]::OpenStandardInput())
+    $line = $reader.ReadLineAsync()
+    return ($line.Wait(10000) -and [string]$line.Result -eq 'go')
 }
 
 # Сборка C# — до замка консоли: замок держится только на время печати, без паузы на
@@ -266,6 +276,10 @@ try {
         try { $message = ConvertTo-ConsoleLine ([IO.File]::ReadAllText($MessagePath, [Text.Encoding]::UTF8)) }
         catch { $failure = 'input file not readable: ' + $_.Exception.Message }
         if (-not $failure -and $message -eq '') { $failure = "input file is empty: $MessagePath" }
+        if (-not $failure -and $Ask) {
+            if (-not (Read-WakeAnswer)) { $failure = 'the service did not confirm that the agent is idle, nothing sent' }
+            elseif ($NotAfter -and (Test-WakeTooLate $NotAfter)) { $failure = "too late: the input was allowed until $NotAfter, nothing sent" }
+        }
         if (-not $failure) {
             Write-WakeStep 'typing'
             try { $result = [AgentConsoleInjector]::Send($ProcessId, $message, 700) }

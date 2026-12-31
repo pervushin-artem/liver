@@ -214,6 +214,7 @@ async function runDaemon(env) {
       const summary = tick({ env });
       const fired = summary.fired.length + summary.skipped.length + summary.failed.length;
       if (fired) log(`сработало ${summary.fired.length}, пропущено ${summary.skipped.length}, сбоев ${summary.failed.length}`);
+      if (summary.unclear.length) log(`ввод в консоль мог не дойти до агента, повтора не будет: ${summary.unclear.join(", ")}`);
       if (!heartbeat(env, new Date(), { lastSummary: summary })) { log("место демона занял другой процесс — выхожу"); return 0; }
     } catch (error) {
       log(`сбой тика: ${error.message}`);

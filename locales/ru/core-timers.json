@@ -53,6 +53,7 @@
   "timer.detail.codex_already": "уже передано мосту Codex",
   "timer.detail.bad_schedule": "ошибка в расписании: {error} — исправьте таймер",
   "timer.detail.until_reached": "срок работы таймера прошёл",
+  "timer.detail.console_unclear": "набрано в консоль агента, но нажат ли Enter — неизвестно; чтобы агент не сделал работу дважды, повтора не будет — проверьте агента и при необходимости запустите таймер сами",
   "timer.detail.gave_up": "не дошёл до агента за {minutes} мин: {reason}",
   "timer.detail.agent_gone": "агент удалён из панели",
   "timer.detail.agent_disabled": "агент выключен на своей странице",

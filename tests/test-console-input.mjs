@@ -4,6 +4,7 @@
 // помощник печатает по-настоящему — в скрытую консоль отдельного процесса; на Linux и macOS — в свой tmux.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -59,7 +60,9 @@ test("паузы ввода и давность квитанции — те же
   const wake = readFileSync(join(REPO, "panel", "wake-agent.ps1"), "utf8");
   assert.ok(wake.includes(`::Send($ProcessId, $message, ${ENTER_DELAY_MS})`), "пауза перед Enter");
   assert.ok(wake.includes(`Thread.Sleep(${CLEAR_DELAY_MS});`), "пауза после стирания строки");
-  assert.match(readFileSync(join(REPO, "panel", "console-input.ps1"), "utf8"), new RegExp(`consoleInputReceiptHours = ${RECEIPT_FRESH_MS / 3600_000}\\b`));
+  const queue = readFileSync(join(REPO, "panel", "console-input.ps1"), "utf8");
+  assert.match(queue, new RegExp(`consoleInputReceiptHours = ${RECEIPT_FRESH_MS / 3600_000}\\b`));
+  assert.match(queue, new RegExp(`consoleInputInFlightSeconds = ${IN_FLIGHT_MS / 1000}\\b`));
   const lockSeconds = Number(/\[int\]\$LockWaitSeconds = (\d+)/.exec(wake)[1]);
   assert.ok(IN_FLIGHT_MS > (lockSeconds + 60) * 1000, "чужой ввод ждут дольше, чем помощник — замок консоли");
 });
@@ -93,6 +96,21 @@ test("один ввод: стереть, текст, Enter, квитанция; 
   assert.deepEqual(await at({}, { enter: new Error("срок") }), ["unknown", false]);
 }));
 
+test("один ввод: простаивает ли агент, спрашивают прямо перед печатью; срок сверяется и после ответа", async () => {
+  const idle = keys();
+  idle.ready = async () => { idle.log.push("ready"); return ""; };
+  assert.equal((await typeOnce(idle, { text: "x" }, quick)).result, "typed");
+  assert.deepEqual(idle.log, ["ready", "clear", "text:x", "enter"]);
+  const busy = keys();
+  busy.ready = async () => "занят";
+  assert.deepEqual(await typeOnce(busy, { text: "x" }, quick), { result: "failed", problem: "занят" });
+  const slow = keys();
+  let time = 1000;
+  slow.ready = async () => { time = 3000; return ""; };
+  assert.equal((await typeOnce(slow, { text: "x", notAfter: new Date(2000).toISOString() }, { ...quick, now: () => time })).result, "failed", "ответ пришёл после срока");
+  assert.deepEqual([busy.log, slow.log], [[], []]);
+});
+
 test("очередь по ключу: один ключ — по порядку, разные — разом; пустой ключ забыт", async () => {
   const inTurn = turnByKey();
   const log = [];
@@ -124,7 +142,7 @@ test("ввод: печатается → напечатан → подтверж
   assert.equal(t.inputs.start("k", agent, dir, "текст"), "pending");
   assert.equal(t.inputs.state("k"), "pending");
   await t.inputs.settled();
-  assert.deepEqual(t.calls, [{ agent, text: "текст", dir, key: "k", notAfter: "2030-01-01T00:00:00Z" }]);
+  assert.deepEqual(t.calls, [{ agent, text: "текст", dir, key: "k", notAfter: "2030-01-01T00:00:00Z", ready: null }]);
   assert.equal(t.inputs.state("k"), "sent");
   assert.equal(t.inputs.state("k"), "none");
   assert.equal(t.inputs.start("k", agent, dir, "текст"), "sent", "отметка источника не записалась — квитанция держит ответ");
@@ -145,12 +163,14 @@ test("неудача: пауза 10 с, 20 с…, текст — прежний,
   assert.equal(t.inputs.start("k", {}, dir, "второй"), "waiting");
   t.now += 1;
   assert.equal(t.inputs.state("k"), "ready");
+  t.inputs.pass();
   assert.equal(t.inputs.start("k", {}, dir, "второй"), "pending");
   await t.inputs.settled();
   assert.equal(t.inputs.state("k"), "failed");
   t.now += 19_999;
   assert.equal(t.inputs.state("k"), "waiting");
   t.now += 1;
+  t.inputs.pass();
   t.inputs.start("k", {}, dir, "третий");
   await t.inputs.settled();
   assert.equal(t.inputs.state("k"), "sent");
@@ -168,12 +188,14 @@ test("исход неясен: сам не повторяется — ни по�
   t.now = Date.now();
   assert.equal(next.start("k", {}, dir, "текст"), "unknown");
   assert.equal(next.state("k"), "unknown");
+  assert.equal(next.problem("k"), "нет ответа", "причина — из пометки");
   assert.equal(t.calls.length, 1);
   next.drop("k");
   assert.deepEqual(readdirSync(dir), []);
   assert.equal(next.start("k", {}, dir, "текст"), "pending", "источник отказался — новый ввод");
   await next.settled();
   assert.equal(next.state("k"), "sent");
+  next.pass();
   next.start("other", {}, dir, "текст");
   await next.settled();
   assert.equal(next.state("other"), "unknown", "консоль бросила исключение — где, неизвестно");
@@ -195,6 +217,42 @@ test("прежняя служба: её помощник ещё печатает
   await t.inputs.settled();
   assert.equal(t.calls.length, 1);
   assert.deepEqual([existsSync(old), existsSync(fresh), existsSync(foreign)], [false, true, true]);
+}));
+
+test("в агента печатают от имени прежней службы — ждут все ключи, пока та не кончит или не выйдет срок", () => withDir(async (dir) => {
+  const names = [inputFiles(dir, "чужой ключ").file, join(dir, `panel-prompt-${"0".repeat(32)}.txt`)];
+  for (const [i, file] of names.entries()) {
+    const t = tracked([TYPED, TYPED]);
+    const start = (key) => { t.inputs.pass(); return t.inputs.start(key, {}, dir, "текст"); };
+    writeFileSync(file, "чужое");
+    assert.equal(start(`a${i}`), "waiting");
+    assert.equal(t.calls.length, 0);
+    writeFileSync(`${file}.sent`, "x");
+    assert.equal(start(`a${i}`), "pending", "напечатано — можно");
+    await t.inputs.settled();
+    removeTestDir(`${file}.sent`);
+    assert.equal(start(`b${i}`), "waiting");
+    age(file, IN_FLIGHT_MS + 5_000);
+    assert.equal(start(`b${i}`), "pending", "столько ввод не идёт");
+    await t.inputs.settled();
+  }
+}));
+
+test("на агента — один новый ввод за проход и не раньше конца прежнего; другому агенту не мешает", () => withDir(async (dir) => {
+  const [one, two] = ["a", "b"].map((name) => join(dir, name));
+  for (const at of [one, two]) mkdirSync(at);
+  let finish;
+  const t = tracked([(options) => new Promise((done) => { finish = () => done(TYPED(options)); }), TYPED, TYPED]);
+  assert.equal(t.inputs.start("k1", {}, one, "x"), "pending");
+  assert.equal(t.inputs.start("k2", {}, one, "x"), "waiting");
+  assert.equal(t.inputs.start("k3", {}, two, "x"), "pending");
+  t.inputs.pass();
+  assert.equal(t.inputs.start("k2", {}, one, "x"), "waiting", "первый ещё печатается");
+  finish();
+  await t.inputs.settled();
+  assert.equal(t.inputs.start("k2", {}, one, "x"), "pending");
+  await t.inputs.settled();
+  assert.deepEqual(t.calls.map((c) => c.key), ["k1", "k3", "k2"]);
 }));
 
 test("источник отказался посреди печати: файлы убраны, когда попытка кончилась", () => withDir(async (dir) => {
@@ -260,6 +318,39 @@ test("Windows, вкладка: отказ помощника — «не вышл
   assert.equal(wrote.calls.length, 1, "квитанция есть — помощник не нужен");
 }));
 
+test("Windows, вкладка: помощник перед печатью спрашивает, простаивает ли агент", () => withDir(async (dir) => {
+  const cases = [[() => true, "go\n", "typed"], [async () => false, "stop\n", "failed"], [() => { throw new Error("не узнать"); }, "stop\n", "failed"]];
+  for (const [i, [ready, said, result]] of cases.entries()) {
+    const heard = [];
+    const run = async (program, args, { started }) => {
+      assert.ok(args.includes("-Ask"));
+      const stdout = new EventEmitter();
+      const answered = new Promise((done) => { started({ stdout, stdin: { on() {}, end(line) { heard.push(line); done(line); } } }); });
+      stdout.emit("data", "rea");
+      stdout.emit("data", "dy\r\n");
+      return { status: await answered === "go\n" ? 0 : 1, stdout: "ready\r\n", error: null };
+    };
+    const got = await windows(dir, null, { run }).consoles.input(AGENT, "x", { dir, key: `k${i}`, ready });
+    assert.deepEqual([heard, got.result], [[said], result], got.problem);
+    if (result === "failed") assert.match(got.problem, /not idle|не узнать/);
+  }
+}));
+
+test("Windows: срок идёт с постановки в очередь — не дождавшийся ввод помощника не запускает", () => withDir(async (dir) => {
+  let free;
+  const run = [];
+  const { consoles } = windows(dir, null, { helperMs: 300, run: (program, args) => { run.push(args); return new Promise((done) => { free = () => done({ status: 0, stdout: "", error: null }); }); } });
+  const first = consoles.input(AGENT, "x", { dir, key: "k1" });
+  const second = consoles.input(AGENT, "x", { dir, key: "k2" });
+  await sleep(400);
+  free();
+  assert.equal((await first).result, "typed");
+  const late = await second;
+  assert.equal(late.result, "failed");
+  assert.match(late.problem, /too late/);
+  assert.equal(run.length, 1);
+}));
+
 test("Windows: агента в консоли нет — ничего не печатается", () => withDir(async (dir) => {
   for (const [agent, options] of [[{ ...AGENT, process: null }, {}], [{ ...AGENT, launcher: null }, {}], [AGENT, { alive: () => false }]]) {
     const { consoles, calls } = windows(dir, () => ({ status: 0 }), options);
@@ -270,24 +361,27 @@ test("Windows: агента в консоли нет — ничего не пе�
 
 test("Windows, консоль Liver: печатает держатель; прежний, чужой или молчащий — помощник; спросили держателя — помощник не повторяет", () => withDir(async (dir) => {
   const inLiver = { ...AGENT, inLiver: true };
+  const idle = () => true;
   async function ask({ childPid = 500, typing = true, answer = { result: "typed", problem: "" }, refuse = false } = {}) {
     const asked = [];
     let closed = 0;
     const connect = async () => {
       if (refuse) throw new Error("нет ответа");
-      return { info: { typing }, async type(input, limits) { asked.push({ input, limits }); return answer; }, close() { closed++; } };
+      return { info: { typing }, async type(input, limits) { asked.push({ input, limits, file: existsSync(inputFiles(dir, "k").file) }); return answer; }, close() { closed++; } };
     };
     const { consoles, calls, env } = windows(dir, () => ({ status: 0 }), { connect });
     const at = holderDir("claude", "a-bot", env);
     mkdirSync(at, { recursive: true });
     writeFileSync(join(at, HOLDER_STATUS_FILE), JSON.stringify({ protocol: PROTOCOL, pid: 499, childPid, pipe: "p", key: "k" }));
-    const { result } = await consoles.input(inLiver, "текст", { dir, key: "k" });
+    const { result } = await consoles.input(inLiver, "текст", { dir, key: "k", ready: idle });
+    assert.equal(existsSync(inputFiles(dir, "k").file), false);
     return { result, asked, helpers: calls.length, closed };
   }
   const good = await ask();
   assert.deepEqual([good.result, good.helpers, good.closed], ["typed", 0, 1]);
-  const { input, limits } = good.asked[0];
-  assert.deepEqual([input.pid, input.text, input.receipt], [501, "текст", inputFiles(dir, "k").receipt]);
+  const { input, limits, file } = good.asked[0];
+  assert.deepEqual([input.pid, input.startedAt, input.text, input.receipt, limits.ready], [501, 1_700_000_000_123, "текст", inputFiles(dir, "k").receipt, idle]);
+  assert.equal(file, true, "файл ввода лежит, пока печатает держатель: упади служба, сменившая её подождёт");
   assert.ok(Date.parse(input.notAfter) < Date.now() + limits.timeoutMs, "ответа ждут дольше, чем держателю можно печатать");
   for (const old of [{ typing: false }, { childPid: 7 }, { refuse: true }]) {
     const { result, asked, helpers } = await ask(old);
@@ -332,8 +426,10 @@ test("Windows: помощник печатает в консоль другог�
     mkdirSync(join(dir, "home"));
     const other = await consoles.input({ ...agent, process: { pid, created: target.created - 3600_000 } }, "чужое", { dir, key: "k0" });
     assert.equal(other.result, "failed", other.problem);
+    const busy = await consoles.input(agent, "занятому", { dir, key: "k0", ready: () => false });
+    assert.deepEqual(busy, { result: "failed", problem: "the agent is not idle any more" }, wakeLog());
     const typed = () => (existsSync(join(dir, "out.txt")) ? readFileSync(join(dir, "out.txt"), "utf8") : "");
-    const both = await Promise.all([consoles.input(agent, "привет,\nмир", { dir, key: "k1" }), consoles.input(agent, "/clear", { dir, key: "k2" }), consoles.input(agent, "привет,\nмир", { dir, key: "k1" })]);
+    const both = await Promise.all([consoles.input(agent, "привет,\nмир", { dir, key: "k1" }), consoles.input(agent, "/clear", { dir, key: "k2", ready: async () => true }), consoles.input(agent, "привет,\nмир", { dir, key: "k1" })]);
     assert.deepEqual(both.map((answer) => answer.result), ["typed", "typed", "typed"], wakeLog());
     await until(() => typed().split("\r").length === 3, "обе строки");
     assert.equal(typed(), "\u0015привет, мир\r\u0015Панель: /clear\r");
@@ -353,7 +449,8 @@ test("tmux: та же просьба печатает строку, «;» в к�
   try {
     realTmux.start(`agent-${id}`, { cwd: dir, command: [process.execPath, script, dir] });
     await until(() => existsSync(join(dir, "ready.json")), "программа в tmux");
-    const answers = await Promise.all([realTmux.input({ id }, "- раз; два;", { dir, key: "k1" }), realTmux.input({ id }, "C-c", { dir, key: "k2" }), realTmux.input({ id }, "- раз; два;", { dir, key: "k1" })]);
+    assert.equal((await realTmux.input({ id }, "занятому", { dir, key: "k0", ready: () => false })).result, "failed");
+    const answers = await Promise.all([realTmux.input({ id }, "- раз; два;", { dir, key: "k1" }), realTmux.input({ id }, "C-c", { dir, key: "k2", ready: async () => true }), realTmux.input({ id }, "- раз; два;", { dir, key: "k1" })]);
     assert.deepEqual(answers.map((answer) => answer.result), ["typed", "typed", "typed"], JSON.stringify(answers));
     const typed = () => (existsSync(join(dir, "out.txt")) ? readFileSync(join(dir, "out.txt"), "utf8") : "");
     await until(() => typed().split("\r").length === 3, "обе строки");

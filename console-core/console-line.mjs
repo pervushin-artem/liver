@@ -51,18 +51,35 @@ export const failed = (problem) => ({ result: "failed", problem });
 export const unknown = (problem) => ({ result: "unknown", problem });
 
 /**
+ * Срок ввода (ISO): раньше из двух — просьбы (notAfter, бывает "") и ms от этого мига. Считается, когда
+ * ввод ставят в очередь: иначе строка, прождавшая чужие вводы, напечаталась бы агенту, который уже занят.
+ */
+export function deadline(notAfter, ms, now = Date.now()) {
+  const own = now + ms;
+  return notAfter && !(Date.parse(notAfter) > own) ? notAfter : new Date(own).toISOString();
+}
+
+/** Срок прошёл? Непонятный — тоже «поздно». */
+export const tooLate = (notAfter, now = Date.now()) => Boolean(notAfter) && !(now <= Date.parse(notAfter));
+
+/** Вопрос источника «агент всё ещё простаивает?» (ready, может ответить обещанием) — отказом печатать или "". */
+export const refusalOf = async (ready) => (!ready || await ready() ? "" : "the agent is not idle any more");
+
+/**
  * Один ввод: стереть строку, набрать текст, подождать, Enter, записать квитанцию. Вызывающий держит
  * очередь консоли — второй ввод того же ключа дождётся её и увидит квитанцию первого.
- * keys: clear(), text(строка), enter() — печатают; refusal() — почему сейчас печатать нельзя, иначе "".
- * notAfter (ISO) — позже не печатать; непонятный срок — тоже «поздно».
+ * keys: clear(), text(строка), enter() — печатают; refusal() — почему сейчас печатать нельзя, иначе "";
+ * ready() — то же долгим вопросом, один раз перед самой печатью (не обязателен).
+ * notAfter (ISO) — позже не печатать.
  */
 export async function typeOnce(keys, { text, receipt = "", notAfter = "" }, { now = Date.now, pause = sleep } = {}) {
   const line = consoleLine(text);
   if (!line) return failed("nothing to type");
   if (receipt && existsSync(receipt)) return typed("already typed, the receipt is present");
-  if (notAfter && !(now() <= Date.parse(notAfter))) return failed(`too late: the input was allowed until ${notAfter}`);
+  const late = () => (tooLate(notAfter, now()) ? `too late: the input was allowed until ${notAfter}` : "");
   try {
-    let refusal = keys.refusal();
+    let refusal = late() || keys.refusal();
+    if (!refusal && keys.ready) refusal = await keys.ready() || late() || keys.refusal();
     if (!refusal) {
       await keys.clear();
       await pause(CLEAR_DELAY_MS);

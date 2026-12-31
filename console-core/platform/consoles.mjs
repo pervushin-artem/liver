@@ -11,7 +11,7 @@
 import { execFileSync } from "node:child_process";
 
 import { AGENT_MARKER } from "../agent-reap.mjs";
-import { consoleLine, failed, inputFiles, typeOnce } from "../console-line.mjs";
+import { consoleLine, deadline, failed, inputFiles, refusalOf, typeOnce } from "../console-line.mjs";
 import { turnByKey } from "../queues.mjs";
 import { createWindowsConsoles } from "./consoles-win.mjs";
 import "./exec-search.mjs";
@@ -44,6 +44,8 @@ export const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}
 // консоли всех, и с его меткой уборка этого агента сняла бы чужие консоли.
 const tmuxEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== AGENT_MARKER));
 const TMUX_MS = 10_000;
+/** Срок ввода от постановки в очередь: дольше строка ждать чужих вводов не может. */
+const INPUT_MS = 30_000;
 const runTmux = (args) => execFileSync("tmux", args, { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: TMUX_MS, env: tmuxEnv() });
 /** То же без остановки цикла событий. refused — tmux ответил отказом: клавиша точно не ушла. */
 async function sendTmux(args) {
@@ -94,17 +96,20 @@ function createTmuxConsoles({ run = runTmux, send = sendTmux, pause } = {}) {
     },
     /**
      * Набрать строку агенту { id } с квитанцией — тот же вызов, что у Windows (consoles-win.mjs):
-     * ответ { result: typed | failed | unknown, problem }, исключений нет. Вводы одной консоли — по очереди.
+     * ответ { result: typed | failed | unknown, problem }, исключений нет. Вводы одной консоли — по очереди;
+     * ready — простаивает ли ещё агент, спрашивается, когда очередь дошла, перед самой печатью.
      */
-    input({ id }, text, { dir, key, notAfter = "" }) {
+    input({ id }, text, { dir, key, notAfter = "", ready = null }) {
       const name = sessionName(id);
+      const until = deadline(notAfter, INPUT_MS);
       const keys = (...args) => send(own(["send-keys", "-t", `${target(name)}:`, ...args]));
       return inTurn(name, () => typeOnce({
         refusal: () => "",
+        ready: () => refusalOf(ready),
         clear: () => keys("C-u"),
         text: (line) => keys("-l", "--", tmuxText(line)),
         enter: () => keys("Enter"),
-      }, { text, receipt: inputFiles(dir, key).receipt, notAfter }, { pause })).catch((error) => failed(error.message));
+      }, { text, receipt: inputFiles(dir, key).receipt, notAfter: until }, { pause })).catch((error) => failed(error.message));
     },
     stop(name) {
       try { tmux("kill-session", "-t", target(name)); } catch { /* уже нет */ }

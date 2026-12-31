@@ -15,7 +15,10 @@
 #     найдёт квитанцию прежней и не напечатает строку второй раз;
 #   - квитанция снимается только после того, как источник записал отметку
 #     (Confirm-ConsoleInputDone): не записалась — квитанция переживает и перезапуск панели;
-#   - будильник читает файл и проверяет квитанцию уже под замком консоли.
+#   - будильник читает файл и проверяет квитанцию уже под замком консоли;
+#   - файл ввода не из учёта — в агента печатают от имени прежней службы (её будильник или держатель
+#     консоли, который замка не знает): пока не кончит, новых вводов нет (Test-ConsoleInputObstacle);
+#   - пометка .unclear службы Node (console-core/console-input.mjs): Enter мог уйти — не печатается.
 #
 # Здесь только функции и никаких действий: модуль подключается тестом.
 
@@ -27,6 +30,7 @@ $script:consoleRetryTable = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScr
 $script:consoleInputRetrySeconds = [int]$script:consoleRetryTable.firstSeconds
 $script:consoleInputRetryMaxSeconds = [int]$script:consoleRetryTable.maxSeconds
 $script:consoleInputReceiptHours = 2      # квитанция старше — от прошлого срабатывания, не наша
+$script:consoleInputInFlightSeconds = 150   # дольше чужой ввод не идёт — IN_FLIGHT_MS в console-input.mjs
 $script:consoleInputLeftoverHours = 24    # брошенные файлы ввода и квитанции старше — мусор
 
 function New-ConsoleInputQueue { return @{} }
@@ -38,7 +42,20 @@ function Get-ConsoleInputPaths([string]$Dir, [string]$Key) {
     try { $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Key)) } finally { $sha.Dispose() }
     $name = 'panel-prompt-' + (-join ($bytes[0..11] | ForEach-Object { $_.ToString('x2') }))
     $file = Join-Path $Dir ($name + '.txt')
-    return [pscustomobject]@{ File = $file; Receipt = ($file + '.sent') }
+    return [pscustomobject]@{ File = $file; Receipt = ($file + '.sent'); Unclear = ($file + '.unclear') }
+}
+
+# Печатает ли в агента с этим каталогом кто-то, кого нет в учёте. Разовые файлы пробуждений (32 знака в
+# имени) не в счёт: их печатает только будильник, а он ждёт замка консоли.
+function Test-ConsoleInputObstacle($Queue, [string]$Dir, $Now) {
+    if (-not [IO.Directory]::Exists($Dir)) { return $false }
+    $own = @{}
+    foreach ($entry in $Queue.Values) { $own[[string]$entry.File] = $true }
+    foreach ($file in [IO.Directory]::GetFiles($Dir, 'panel-prompt-*')) {
+        if ($file -cnotmatch '[\\/]panel-prompt-[0-9a-f]{24}\.txt$' -or $own.ContainsKey($file) -or [IO.File]::Exists($file + '.sent')) { continue }
+        if ([IO.File]::GetLastWriteTime($file) -ge $Now.AddSeconds(-$script:consoleInputInFlightSeconds)) { return $true }
+    }
+    return $false
 }
 
 function Remove-ConsoleInputFile([string]$Path) {
@@ -108,6 +125,7 @@ function Confirm-ConsoleInputDone([string]$Dir, [string]$Key) {
     $paths = Get-ConsoleInputPaths $Dir $Key
     Remove-ConsoleInputFile $paths.Receipt
     Remove-ConsoleInputFile $paths.File
+    Remove-ConsoleInputFile $paths.Unclear
 }
 
 # Каждый тик, пока есть брошенные вводы: будильник вышел — убрать его файлы.
@@ -131,7 +149,8 @@ function Clear-ConsoleInputLeftovers($Queue, [string]$Dir, $Now) {
 
 # Новая попытка ввода: зовётся, когда Update-ConsoleInput ответил none или ready и агент
 # готов принять строку (простаивает). Возвращает sent (свежая квитанция прежней панели уже
-# есть — печатать не нужно, источник отмечает и зовёт Confirm-ConsoleInputDone) или pending.
+# есть — печатать не нужно, источник отмечает и зовёт Confirm-ConsoleInputDone) или pending — и тогда,
+# когда у прежней службы исход неясен: ввода не будет, источник сдастся по своему сроку.
 # Launch(file, receipt, pid) запускает будильник и отдаёт его процесс; не запустился —
 # исключение наружу, попытка засчитана неудачной.
 function Start-ConsoleInputAttempt($Queue, [string]$Key, [string]$Dir, [int]$ProcessId, [string]$Text, [scriptblock]$Launch, $Now = (Get-Date)) {
@@ -145,6 +164,10 @@ function Start-ConsoleInputAttempt($Queue, [string]$Key, [string]$Dir, [int]$Pro
             # от прошлого срабатывания того же задания: этому срабатыванию она не ответ.
             if ([IO.File]::GetLastWriteTime($paths.Receipt) -ge $Now.AddHours(-$script:consoleInputReceiptHours)) { return 'sent' }
             Remove-ConsoleInputFile $paths.Receipt
+        }
+        if ([IO.File]::Exists($paths.Unclear)) {
+            if ([IO.File]::GetLastWriteTime($paths.Unclear) -ge $Now.AddHours(-$script:consoleInputReceiptHours)) { return 'pending' }
+            Remove-ConsoleInputFile $paths.Unclear
         }
         Clear-ConsoleInputLeftovers $Queue $Dir $Now
         $entry = @{ File = $paths.File; Receipt = $paths.Receipt; Text = $Text; Process = $null; RetryAt = [DateTime]::MinValue; Failures = 0; Abandoned = $false }
