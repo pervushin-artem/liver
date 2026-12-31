@@ -93,7 +93,8 @@ export async function refusalOf(ready, { ms = READY_MS } = {}) {
  * Один ввод: стереть строку, набрать текст, подождать, Enter, записать квитанцию. Вызывающий держит
  * очередь консоли — второй ввод того же ключа дождётся её и увидит квитанцию первого.
  * keys: clear(), text(строка), enter() — печатают; refusal() — почему сейчас печатать нельзя, иначе "";
- * ready() — то же долгим вопросом, один раз перед самой печатью (не обязателен).
+ * ready(over) — то же долгим вопросом, один раз перед самой печатью (не обязателен); over() — срок вышел,
+ * ответа уже не ждут.
  * notAfter (ISO) — позже не печатать; ответа ready после него не ждут.
  */
 export async function typeOnce(keys, { text, receipt = "", notAfter = "" }, { now = Date.now, pause = sleep } = {}) {
@@ -101,9 +102,10 @@ export async function typeOnce(keys, { text, receipt = "", notAfter = "" }, { no
   if (!line) return failed("nothing to type");
   if (receipt && existsSync(receipt)) return typed("already typed, the receipt is present");
   const late = () => (tooLate(notAfter, now()) ? lateText(notAfter) : "");
+  let over = false;
   try {
     let refusal = late() || keys.refusal();
-    if (!refusal && keys.ready) refusal = await beforeDeadline(keys.ready(), notAfter, () => lateText(notAfter), now) || late() || keys.refusal();
+    if (!refusal && keys.ready) refusal = await beforeDeadline(keys.ready(() => over), notAfter, () => { over = true; return lateText(notAfter); }, now) || late() || keys.refusal();
     if (!refusal) {
       await keys.clear();
       await pause(CLEAR_DELAY_MS);

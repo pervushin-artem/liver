@@ -34,7 +34,7 @@ import { setTimeout as pause } from "node:timers/promises";
 
 import { HOLDER_STATUS_FILE } from "../console-core/agent-launchers.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
-import { CLEAR_DELAY_MS, READY_MS, beforeDeadline, failed, isReceiptPath, lateText, tooLate, typeOnce } from "../console-core/console-line.mjs";
+import { CLEAR_DELAY_MS, READY_MS, beforeDeadline, failed, isReceiptPath, lateText, typeOnce } from "../console-core/console-line.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { ipcPath } from "../console-core/platform/paths.mjs";
 import { START_SLACK_MS, processStartedAt } from "../console-core/platform/process-start.mjs";
@@ -194,7 +194,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
         try {
           const answer = await typeOnce({
             refusal: () => (closed || !child || exited !== null || !isAlive(pid) ? "the agent has exited" : ""),
-            ready: async () => await otherProcess(pid, startedAt) || (asks && !tooLate(notAfter) ? await ask(socket, id) : ""),
+            ready: async (over) => await otherProcess(pid, startedAt) || (asks && !over() ? await ask(socket, id) : ""),
             clear: () => { held = { pieces: [], size: 0, full: false }; child.write("\u0015"); },
             text: (line) => child.write(line),
             enter: () => child.write("\r"),
