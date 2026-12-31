@@ -11,12 +11,10 @@
 # не нужен, и без его ответа процессы сняты, и с детьми (снимок Toolhelp), а
 # не подтверждённое снятие дерева — отказ, даже когда корень вышел; номер вышедшего агента,
 # доставшийся другому процессу, не считается агентом.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
-. (Join-Path $panelDir 'agent-config.ps1')
-. (Join-Path $panelDir 'agent-instance.ps1')
-. (Join-Path $panelDir 'agent-quit.ps1')
 Set-PanelLanguageOverride 'ru'
 
 $failed = 0
@@ -234,13 +232,7 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
     finally { if (-not (Remove-TestTempDir $jobDir)) { $script:failed++ } }
 
     Write-Host 'Настоящий Stop-AgentFromRow: снимок без WMI, WMI без ответа:' -ForegroundColor Cyan
-    $errors = $null
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    # Stop-AgentTrees, Get-ProcessSnapshotWithoutWmi, Get-ProcessTreeDescendants и New-AgentTreeUnconfirmedError — из agent-quit.ps1 (подключён выше).
-    foreach ($fnName in @('Get-ProcessSnapshot', 'Stop-AgentFromRow', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
-        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
+    . (Get-RealFunction 'Stop-AgentFromRow', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')   # выше были подменены
     function Get-RowEngine($Row) { return [pscustomobject]@{ harness = 'claude' } }
     # Сбой WMI супервизор пишет в журнал (Write-SupervisorProblem): здесь — в список, а не в файл.
     $script:supervisorLog = New-Object System.Collections.Generic.List[string]

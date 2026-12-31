@@ -332,20 +332,24 @@ test("проход статуса не дорожает со временем: �
   const { execFileSync } = await import("node:child_process");
   const models = read("panel/claude-models.ps1");
   const hold = launchAll.match(/^\$script:processSnapshotHoldUntil = .*$/m)[0];
+  const helper = (name) => `. '${join(root, "tests", "helpers", name).replace(/'/g, "''")}'`;
   const script = [
-    `. '${join(root, "panel", "claude-models.ps1").replace(/'/g, "''")}'`,
+    helper("StrictCommands.ps1"),
+    helper("SupervisorSource.ps1"),
     hold,
+    "$script:supervisorProblems = @{}",
     "$script:cimCalls = 0",
-    "function Get-CimInstance { $script:cimCalls++; [pscustomobject]@{ ProcessId = 4 } }",
-    psFunction(supervisor, "Get-ProcessSnapshot"),
+    "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)]$ClassName, $OperationTimeoutSec) $script:cimCalls++; [pscustomobject]@{ ProcessId = 4 } }",
     "$out = @((Get-ClaudeModelLabel 'claude-opus-5-5'), (Get-ClaudeModelLabel 'claude-x-unknown'))",
     "$null = Get-ProcessSnapshot; $script:processSnapshotHoldUntil = (Get-Date).AddSeconds(30)",
     "Start-Sleep -Milliseconds 700; $null = Get-ProcessSnapshot; $out += $script:cimCalls",
-    "$script:processSnapshotHoldUntil = [DateTime]::MinValue; $null = Get-ProcessSnapshot; $out += $script:cimCalls",
+    "$script:processSnapshotHoldUntil = [DateTime]::MinValue; $last = Get-ProcessSnapshot; $out += $script:cimCalls",
+    // Удачный опрос, а не ветка сбоя WMI: процесс в снимке, в журнале пусто.
+    "$out += [int]$last.ById.ContainsKey(4); $out += $script:supervisorProblems.Count",
     "$out -join '|'",
   ].join("\n");
   const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "-"], { windowsHide: true, input: script, encoding: "utf8" }).trim();
-  assert.equal(out.split(/\r?\n/).pop(), "Opus 5.5|claude-x-unknown|1|2");
+  assert.equal(out.split(/\r?\n/).pop(), "Opus 5.5|claude-x-unknown|1|2|1|0");
   assert.ok(launchAll.includes(". (Join-Path $PSScriptRoot 'claude-models.ps1')"), "супервизор берёт подписи из общей таблицы");
   assert.doesNotMatch(psFunction(models, "Get-ClaudeModelLabel") + psFunction(models, "Test-ClaudeModelKnown"), /Where-Object|Select-Object/);
   const rows = psFunction(supervisor, "Get-AgentStatusRows");

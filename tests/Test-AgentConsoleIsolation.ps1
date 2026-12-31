@@ -15,9 +15,9 @@
 # Функции берутся РАЗБОРОМ кода супервизора, а не копией рядом: копия разъехалась бы
 # с оригиналом при первой же правке, и тест продолжил бы проверять мёртвый код.
 
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-env.ps1')
 $failures = New-Object Collections.Generic.List[string]
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -37,7 +37,6 @@ foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.La
 
 foreach ($name in @('Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument', 'ConvertTo-CmdEscapedLine', 'Get-ConsoleStartArguments', 'Start-ScrubbedConsoleProcess')) {
     Assert-True $functions.ContainsKey($name) "супервизор объявляет $name"
-    if ($functions.ContainsKey($name)) { . ([scriptblock]::Create($functions[$name].Extent.Text)) }
 }
 
 # Запасной путь обязан звать именно оконный запуск. Утверждение выводится из

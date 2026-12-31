@@ -5,6 +5,7 @@
 # и ни один путь не уходит за пределы корня агентов.
 # Всё — во временной папке с раскладкой по проектам (liver-data.json, layout 2): живые
 # данные не трогаются.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
@@ -45,8 +46,6 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $env:AGENT_CONSOLE_HOME 'config.json'), (ConvertTo-Json -InputObject $config -Depth 5), $utf8)
 
-    . (Join-Path $repoRoot 'panel\agent-config.ps1')
-    . (Join-Path $repoRoot 'panel\agent-status.ps1')
     $projects = Join-Path $data 'projects'
     $registry = Read-AgentConsoleConfig
     $good = @($registry.Agents | Where-Object Id -eq 'good')[0]
@@ -91,13 +90,6 @@ try {
     Assert-True 'собственный расчёт сломанного по-прежнему отказывает' ($thrown -eq $badProblem) $thrown
 
     Write-Host 'Супервизор: сломан только этот агент:' -ForegroundColor Cyan
-    $errors = $null
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($name in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'New-BrokenAgentRow', 'Get-ActiveRows', 'Invoke-PanelAction', 'New-PanelActionResult', 'Start-AgentFromRow', 'Format-AgentModelCell')) {
-        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
-        if (-not $fn) { throw "в коде супервизора нет функции $name — тест устарел вместе с панелью" }
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
     # Ступень рассуждения в ячейке «Модель» — у любого движка со шкалой (engines.json), а не только у Codex.
     Assert-True 'ступень Claude — в ячейке модели' ((Format-AgentModelCell 'claude' 'Opus 5.6' 'max') -eq 'Opus 5.6 · max')
     Assert-True 'ступень Codex — так же' ((Format-AgentModelCell 'codex' 'GPT' 'high') -eq 'GPT · high')

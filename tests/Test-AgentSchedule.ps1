@@ -9,13 +9,11 @@
 #   - ядро не ответило — в обходе ничего не выполняется, в журнале одна строка;
 #   - отметка о выполнении — по сути задания, граница разбора цела; файл занят — «не записано»;
 # и сроки Codex, которые супервизор читает сам.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
-. (Join-Path $repoRoot 'panel\agent-status.ps1')       # Get-PanelText, ConvertTo-IsoTime
-. (Join-Path $repoRoot 'panel\engines.ps1')            # Get-RowEngine
-. (Join-Path $repoRoot 'panel\agent-schedule.ps1')
-. (Join-Path $repoRoot 'panel\supervisor-schedule.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 Set-PanelLanguageOverride 'ru'
 
 $failed = 0

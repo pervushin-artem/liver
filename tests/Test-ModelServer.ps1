@@ -4,12 +4,11 @@
 # (настройка с "enabled": false) — его проверяет tests/test-model-server.mjs.
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $repoRoot 'panel\agent-config.ps1')
-. (Join-Path $repoRoot 'panel\agent-model-server.ps1')
 
 $failed = 0
 $passed = 0

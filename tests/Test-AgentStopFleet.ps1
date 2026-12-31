@@ -12,13 +12,11 @@
 #     один раз; службы панели и сам вызывающий живы;
 #   - 20 агентов: время прежнего пути, нового и запасного.
 # Заглушки — одна маленькая программа C# под разными именами: 20 окон PowerShell заняли бы минуту.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $repoRoot = Split-Path $PSScriptRoot -Parent
-$launchAllText = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'), [Text.Encoding]::UTF8)
-foreach ($module in @([regex]::Matches($launchAllText, '(?m)^\. \(Join-Path \$PSScriptRoot ''([\w-]+\.ps1)''\)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notlike 'supervisor-*' })) { . (Join-Path $repoRoot "panel\$module") }
-foreach ($fn in @((Get-SupervisorAst $repoRoot).FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false))) { . ([scriptblock]::Create($fn.Extent.Text)) }
 Set-PanelLanguageOverride 'ru'
 
 $failed = 0

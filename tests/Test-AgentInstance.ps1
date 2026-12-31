@@ -13,12 +13,11 @@
 #    расширенный список, ставит плагину static и не поднимается с неодобренным.
 # Всё во временных каталогах; claude — заглушка, мост секретаря — DryRun.
 
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path $repoRoot 'panel\agent-config.ps1')
-. (Join-Path $repoRoot 'panel\agent-instance.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -263,22 +262,11 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     Assert-True 'супервизор: неодобренный агент — «ДОСТУП НЕ ОДОБРЕН»' ($once -match '(?m)^Claude\s+bot\s.*ДОСТУП НЕ ОДОБРЕН')
 
     Write-Host 'Супервизор: start уважает замок и сверку доступа; «Запустить всех» нет:' -ForegroundColor Cyan
-    # Настоящие функции супервизора (разбором, без запуска пульта); вкладки
-    # терминала не открываются — Start-AgentTabs записывает, что открыл бы.
-    $errors = $null
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($fnName in @('Start-AgentFromRow', 'Wait-AgentLockFree', 'Get-AgentLockState', 'Write-SupervisorProblem', 'Clear-SupervisorProblem', 'Invoke-PanelAction', 'Invoke-PanelActionSafely', 'New-PanelActionResult', 'Test-RowAlive', 'Test-RowOccupied')) {
-        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
-    . (Join-Path $repoRoot 'panel\agent-status.ps1')
-    . (Join-Path $repoRoot 'panel\agent-quit.ps1')
+    # Настоящие функции супервизора; вкладки терминала не открываются — Start-AgentTabs записывает, что открыл бы.
     function Get-ProcessSnapshot { return [pscustomobject]@{ ById = (Get-AgentProcessSnapshotTable) } }
     function Send-SupervisorPulse { }
     $script:lockHeldSince = @{}; $script:agentSeenAt = @{}; $script:supervisorProblems = @{}
     $launchGraceSeconds = 120
-    # Start зовёт Get-RowEngine и Test-AgentModelOn (агент без подписки): как в launch-all.ps1.
-    if (-not (Get-Command Get-RowEngine -ErrorAction SilentlyContinue)) { . (Join-Path $repoRoot 'panel\engines.ps1') }
     $script:opened = @()
     function Start-AgentTabs([object[]]$Tabs) { $script:opened += @($Tabs) }
     $script:launchRequestedAt = @{}

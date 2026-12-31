@@ -3,6 +3,7 @@
 # Каждый случай — это реальная форма записи из .jsonl живой сессии. Тест обязан
 # краснеть по существу: если убрать ветку про tool_use, «работает» превратится в
 # «простаивает» на длинном инструменте — ровно тот дефект, который ловил оператор.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-activity.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'

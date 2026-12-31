@@ -6,6 +6,7 @@
 # видит Win32_Process, — окно лаунчера и под ним мост или роутер. Факты, которые Windows хранит
 # по-своему (токен, неодобренный доступ, включён ли сон), набор кладёт в их форме Windows.
 # Сверяется код состояния и номер процесса; подпись — из каталога состояний, не литералом.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $repoRoot = Split-Path $PSScriptRoot -Parent
@@ -19,12 +20,7 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
     else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: ждали '{1}', получили '{2}'" -f $Name, $Expected, $Actual) -ForegroundColor Red }
 }
 
-# Модули, которые подключает супервизор, кроме своих supervisor-*.ps1: их функции — ниже, разбором.
-$launchAllText = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'), [Text.Encoding]::UTF8)
-$moduleNames = @([regex]::Matches($launchAllText, '(?m)^\. \(Join-Path \$PSScriptRoot ''([\w-]+\.ps1)''\)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notlike 'supervisor-*' })
-foreach ($moduleName in $moduleNames) { . (Join-Path $repoRoot ('panel\' + $moduleName)) }
-$ast = Get-SupervisorAst $repoRoot
-foreach ($fn in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false))) { . ([scriptblock]::Create($fn.Extent.Text)) }
+$ast = Get-SupervisorAst $repoRoot   # для проверки по дереву в конце
 
 # Снимок процессов набора вместо Win32_Process.
 $script:fakeProcesses = @{}

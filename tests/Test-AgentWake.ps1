@@ -4,6 +4,7 @@
 # 32 653 раза за трое суток. Каждый случай ниже обязан краснеть по существу — если
 # вернуть прежнее поведение (сброс счётчика по времени записи или пробуждение при
 # разлогине), падает именно тот тест, который это описывает.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-wake.ps1')
 
 $failed = 0

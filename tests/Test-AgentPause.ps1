@@ -4,6 +4,7 @@
 # секретарь — порциями, а простаивавший спит, что бот агента пишет владельцу «на паузе» и «пауза
 # снята» по разу (поддельный Bot API). Плюс код супервизора (launch-all.ps1 и его модули): каждая подсистема, которая
 # поднимает агентов, спрошена о паузе.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
@@ -18,13 +19,8 @@ $env:AGENT_CONSOLE_CODEX_CHANNELS = Join-Path $root 'codex'
 $env:AGENT_CONSOLE_SECRETARY_HOME = Join-Path $root 'secretary'
 $env:AGENT_CONSOLE_TEST = '1'
 $botApi = $null
-. (Join-Path $panelDir 'agent-config.ps1')
 Set-PanelLanguageOverride 'ru'
-. (Join-Path $panelDir 'agent-status.ps1')   # потеря канала — настоящая (Test-ChannelLossConfirmed)
 function Get-PanelRuntimeDir { return (Join-Path (Get-AgentConsoleHome) 'runtime') }
-. (Join-Path $panelDir 'agent-instance.ps1')
-. (Join-Path $panelDir 'agent-quit.ps1')
-. (Join-Path $panelDir 'agent-pause.ps1')
 
 $failed = 0
 $passed = 0

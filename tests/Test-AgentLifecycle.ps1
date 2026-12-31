@@ -6,13 +6,12 @@
 #   цикла и говорит об отказе один раз;
 # - цикл супервизора не держит процессор: тик без экрана — 250 мс, проверки тика без
 #   конвейеров, отсутствие токена не читается с диска на каждом тике.
-# Функции берутся из кода супервизора разбором AST: launch-all.ps1 целиком подключить нельзя — он при
-# загрузке поднимает пульт.
+# Функции — настоящие (tests\helpers\SupervisorSource.ps1), вокруг — подмены.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path $repoRoot 'panel\i18n.ps1')
 Set-PanelLanguageOverride 'ru'
 
 $failed = 0
@@ -22,25 +21,8 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
     else { $script:failed++; Write-Host ("  ПРОВАЛ {0}{1}" -f $Name, $(if ($Details) { ": $Details" } else { '' })) -ForegroundColor Red }
 }
 
-function Import-PanelFunction([string]$File, [string[]]$Names) {
-    $tokens = $null; $errors = $null
-    # 'panel\launch-all.ps1' — весь супервизор: сам файл и модули panel\supervisor-*.ps1.
-    if ($File -eq 'panel\launch-all.ps1') { $ast = Get-SupervisorAst $repoRoot }
-    else { $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot $File), [ref]$tokens, [ref]$errors) }
-    foreach ($name in $Names) {
-        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
-        if (-not $fn) { throw "в $File не найдена функция $name — тест устарел вместе с панелью" }
-        . ([scriptblock]::Create($fn.Extent.Text))
-        Set-Item -Path "function:global:$name" -Value (Get-Item "function:$name").ScriptBlock
-    }
-}
-. (Join-Path $repoRoot 'panel\engines.ps1')   # функции панели решают по таблице движков (Get-RowEngine)
 function Test-PauseHoldsAgent([string]$Key, [switch]$OrStarting) { return $false }   # паузы агентов здесь нет
-Import-PanelFunction 'panel\launch-all.ps1' @('Stop-AgentFromRow', 'Invoke-ScheduleDelivery', 'Test-RowAlive', 'Test-AnyRowOccupied', 'Get-SupervisorTickMilliseconds', 'Get-AgentToken')
-Import-PanelFunction 'panel\agent-config.ps1' @('Write-Utf8NoBomAtomic')
-Import-PanelFunction 'panel\agent-instance.ps1' @('New-AgentLockedError', 'Test-AgentLockedError')
-. (Join-Path $repoRoot 'panel\console-input.ps1')   # ввод в консоль до квитанции будильника
-Import-PanelFunction 'panel\launch-all.ps1' @('Start-TrackedConsoleInput', 'Write-ConsoleInputFailure', 'Complete-ScheduleDelivery')
+$script:supervisorProblems = @{}
 $script:consoleInputs = New-ConsoleInputQueue
 
 $root = New-TestTempDir 'ac-lifecycle'
@@ -48,7 +30,6 @@ try {
     Write-Host 'Сон гасит роутер чатов мягко:' -ForegroundColor Cyan
     $script:killed = @()
     function global:Stop-AgentTrees([object[]]$Targets, [scriptblock]$OnWait) { $script:killed += @($Targets | ForEach-Object { $_.Root }); return @{} }
-    Import-PanelFunction 'panel\agent-quit.ps1' @('Get-RowStopTargets', 'Get-RowMarker')
     $live = $PID   # живой процесс вместо роутера: снятие подменено, трогать его некому
     $dir = Join-Path $root 'chat-bot'
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'router') | Out-Null
@@ -96,7 +77,6 @@ try {
     $item.LaunchedAt = $item.LaunchedAt.AddSeconds(-11)
     $null = Invoke-ScheduleDelivery @($down)
     Assert-True 'через 10 с — новая попытка, а не через 90' ($script:starts -eq 2)
-    Import-PanelFunction 'panel\launch-all.ps1' @('Invoke-CodexScheduleWake')
     function global:Test-CodexWakeDue { return $true }
     function global:Get-CodexNextDue { return $null }
     $script:codexWokeAt = @{}
@@ -105,7 +85,7 @@ try {
     function global:Start-AgentFromRow($Row, [switch]$Unattended) { throw 'доступ не одобрен' }
     $said = Invoke-CodexScheduleWake $down (Get-Date)
     Assert-True 'прочий отказ назван, обход не прерван, повтор — после выдержки' ($said -like '*sched*доступ не одобрен*' -and $script:codexWokeAt.Count -eq 1) $said
-    Remove-Item -Path function:global:Test-CodexWakeDue, function:global:Get-CodexNextDue, function:global:Invoke-CodexScheduleWake
+    . (Get-RealFunction 'Test-CodexWakeDue', 'Get-CodexNextDue')
 
     Write-Host 'Отметка о выполнении не сохранилась:' -ForegroundColor Cyan
     $script:sent = 0
@@ -122,7 +102,6 @@ try {
     function global:Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now) { $script:runWrites++; return $script:runWriteOk }
     function global:Get-ScheduleStorePath([string]$Dir) { return (Join-Path $Dir 'panel-schedule.json') }
     function global:Write-SupervisorLog([string]$Text) { $script:logged += $Text }
-    Import-PanelFunction 'panel\launch-all.ps1' @('Write-SupervisorProblem', 'Clear-SupervisorProblem', 'Repair-ScheduleRunMarks')
     $script:supervisorProblems = @{}
     $script:scheduleUnmarked = @{}
     $schedDir = Join-Path $root 'sched'
@@ -255,8 +234,6 @@ try {
     Assert-True 'будильник вышел с кодом 0 — доставлено и без файла квитанции; с кодом 1 — неудача' (($byCode -join ',') -eq 'sent,failed') ($byCode -join ',')
 
     Write-Host 'События таймера в консоль — доставлены только по квитанции:' -ForegroundColor Cyan
-    Import-PanelFunction 'panel\launch-all.ps1' @('Get-TimerInputKey', 'Start-TimerConsoleInput', 'Update-TimerConsoleInputs', 'Complete-TimerConsoleInput', 'Repair-TimerConsoleInputs',
-        'Request-TimerConsoleClaim', 'Undo-TimerConsoleClaim', 'Save-TimerTypedMark', 'Save-TimerDeliveredMark')
     $script:timerInputs = @{}
     $script:timerMarkRetries = @{}
     $script:marked = @()
@@ -358,18 +335,16 @@ try {
     $done = Complete-TimerConsoleInput $markKey $t0.AddSeconds(32)
     Assert-True 'после второй паузы отметка записалась, учёт и тема сняты' ($done -and $script:markCalls -eq 3 -and $script:timerInputs.Count -eq 0 -and $script:timerMarkRetries.Count -eq 0 -and -not $script:supervisorProblems.ContainsKey("timer-mark:$markKey")) "попыток: $($script:markCalls)"
     $script:timerInputs = @{}
-    Remove-Item -Path function:global:Invoke-TimersCli
+    . (Get-RealFunction 'Invoke-TimersCli')
 
     Write-Host 'Обход расписания не теряет подъём Codex:' -ForegroundColor Cyan
-    Import-PanelFunction 'panel\launch-all.ps1' @('Invoke-ScheduleSweep')
     function global:Invoke-CodexScheduleWake($Row, $Now) { return 'codex-wake' }
     function global:Invoke-DurableScheduleCli([string]$Command, $InputObject) { throw 'без агентов Claude ядро не зовётся' }
     $sweep = Invoke-ScheduleSweep @([pscustomobject]@{ Kind = 'codex'; Бот = 'cx'; Dir = 'C:\x\cx'; ProcessId = 0 })
     Assert-True 'строка о подъёме Codex к сроку доходит до панели' ($sweep -eq 'codex-wake') $sweep
 
     Write-Host 'Ввод в консоль — свой файл на каждый раз:' -ForegroundColor Cyan
-    Remove-Item -Path function:global:Start-WakeProcess
-    Import-PanelFunction 'panel\launch-all.ps1' @('Start-WakeProcess', 'Start-ConsoleInput', 'Send-AgentWake')
+    . (Get-RealFunction 'Start-WakeProcess')
     $promptDir = Join-Path $root 'prompt-agent'
     New-Item -ItemType Directory -Force -Path $promptDir | Out-Null
     $script:wakeArgs = @()
@@ -407,7 +382,8 @@ try {
     $refused = $false
     try { Send-AgentWake ([pscustomobject]@{ ProcessId = 0 }) } catch { $refused = $true }
     Assert-True 'процесса агента нет — будильник не запущен, файла не осталось' ($refused -and $script:wakeArgs.Count -eq 2 -and @(Get-ChildItem -LiteralPath $wakeRuntime -File).Count -eq 2)
-    Remove-Item -Path function:global:Start-Process, function:global:Get-PanelRuntimeDir
+    Remove-Item -Path function:global:Start-Process
+    . (Get-RealFunction 'Get-PanelRuntimeDir')
     # Настоящий будильник на несуществующем процессе: ввод не удался — файл убран, квитанции нет.
     $realFile = Join-Path $promptDir 'real.txt'
     $realReceipt = "$realFile.sent"
@@ -470,7 +446,6 @@ try {
     }
 
     Write-Host 'Сбой записи снимка и ответа веб-панели не глотается:' -ForegroundColor Cyan
-    Import-PanelFunction 'panel\launch-all.ps1' @('Publish-PanelStatus', 'Send-PanelCommandResult')
     $script:logged = @()
     $script:supervisorProblems = @{}
     $script:snapshotFails = $true
@@ -505,8 +480,6 @@ try {
     try {
         $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
         New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
-        Import-PanelFunction 'panel\agent-config.ps1' @('Get-AgentConsoleHome', 'Get-AgentConsoleConfigPath', 'Read-AgentConsoleConfig', 'Read-Utf8Text')
-        Import-PanelFunction 'panel\launch-all.ps1' @('Update-BotsFromRegistry', 'Test-RegistryChanged', 'Get-RegistryStamp')
         function global:Get-ClaudeBotsFromConfig($Config) { return @($Config.Agents | ForEach-Object { $_.Id }) }
         function global:Get-CodexBotsFromConfig($Config) { return @() }
         $configFile = Join-Path $env:AGENT_CONSOLE_HOME 'config.json'
@@ -546,7 +519,6 @@ try {
     finally { $env:AGENT_CONSOLE_HOME = $savedHome }
 
     Write-Host 'Сбой WMI — не «процессов нет»:' -ForegroundColor Cyan
-    Import-PanelFunction 'panel\launch-all.ps1' @('Get-ProcessSnapshot')
     $script:wmiDown = $false
     function global:Get-CimInstance {
         [CmdletBinding()] param([Parameter(Position = 0)]$ClassName, $OperationTimeoutSec)
@@ -567,8 +539,6 @@ try {
     Write-Host 'Запасной запуск через cmd: данные — не команды:' -ForegroundColor Cyan
     # Тот же разбор строки настоящим cmd.exe, что у запуска в своём окне, но с start /b — без
     # нового окна. Имя каталога — как у папки Codex старой схемы, где «&» — допустимый знак.
-    . (Join-Path $repoRoot 'panel\agent-env.ps1')
-    Import-PanelFunction 'panel\launch-all.ps1' @('ConvertTo-CommandLineArgument', 'ConvertTo-CmdEscapedLine', 'Get-ConsoleStartArguments', 'Start-ScrubbedProcess')
     $probeDir = Join-Path $root 'cmd-probe'
     New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
     $report = Join-Path $probeDir 'args.json'

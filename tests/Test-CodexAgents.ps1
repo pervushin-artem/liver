@@ -2,12 +2,11 @@
 # лаунчер (-DryRun и отказы), узнавание живой сессии и строка в панели.
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $repoRoot 'panel\agent-config.ps1')
-. (Join-Path $repoRoot 'panel\agent-instance.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -273,14 +272,7 @@ try {
     Remove-Item -LiteralPath (Join-Path (Get-AgentConsoleHome) 'security') -Recurse -Force
 
     Write-Host 'Супервизор: агента без изоляции не поднимает:' -ForegroundColor Cyan
-    # Настоящая функция супервизора разбором; вкладки не открываются —
-    # Start-AgentTabs только записывает, что открыл бы.
-    $errors = $null
-    $panelAst = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($fnName in @('Start-AgentFromRow', 'Wait-AgentLockFree', 'Get-AgentLockState', 'Clear-SupervisorProblem')) {
-        $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
+    # Настоящая функция супервизора; вкладки не открываются — Start-AgentTabs только записывает, что открыл бы.
     $script:lockHeldSince = @{}; $script:supervisorProblems = @{}
     $script:opened = @()
     function Start-AgentTabs([object[]]$Tabs) { $script:opened += @($Tabs) }
@@ -294,12 +286,7 @@ try {
     Assert-Equal 'негатив-контроль: без проблемы изоляции — вкладка открывается' $script:opened.Count 1
 
     Write-Host 'Супервизор видит новых, включённых и выключенных агентов Codex сразу:' -ForegroundColor Cyan
-    # Настоящие функции супервизора разбором; реестр меняется так же, как его
-    # меняет веб-панель, — перезаписью config.json.
-    foreach ($fnName in @('Get-ClaudeBotsFromConfig', 'Get-CodexBotsFromConfig', 'Update-BotsFromRegistry', 'Get-RegistryStamp', 'Write-SupervisorProblem', 'Clear-SupervisorProblem')) {
-        $fn = $panelAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
+    # Настоящие функции супервизора; реестр меняется так же, как его меняет веб-панель, — перезаписью config.json.
     $script:supervisorProblems = @{}
     $codexRoot = $env:AGENT_CONSOLE_CODEX_CHANNELS
     $codexLauncher = Join-Path $repoRoot 'agents\codex\launch.ps1'

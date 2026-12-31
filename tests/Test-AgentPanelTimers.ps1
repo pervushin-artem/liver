@@ -4,11 +4,11 @@
 # 5.1 калечит её в аргументах и выводе внешней программы).
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path $repoRoot 'panel\agent-panel-timers.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -51,11 +51,7 @@ try {
     Assert-Equal 'набранное — отметка без ввода' (($typedActions | ForEach-Object { '{0}:{1}:{2}' -f $_.Kind, $_.Agent, (@($_.Events) -join ',') }) -join ' ') 'mark:busy:e7 mark:mail:e8'
 
     Write-Host 'Подъём к сроку — только через действие «Запустить» супервизора:' -ForegroundColor Cyan
-    # Настоящая функция супервизора (launch-all.ps1 при загрузке поднимает пульт,
-    # поэтому берём её разбором), вокруг — подставные Invoke-PanelActionSafely и CLI.
-    $parseErrors = $null
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$parseErrors)
-    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-PanelTimersSync' }, $true)
+    # Настоящая функция супервизора, вокруг — подставные Invoke-PanelActionSafely и CLI.
     $script:calls = New-Object Collections.Generic.List[string]
     $script:cliInputs = @{}
     $script:actionResult = [pscustomobject]@{ Ok = $false; Message = 'Ошибка: список доступа не одобрен' }
@@ -77,10 +73,7 @@ try {
     function Test-PauseHoldsAgent([string]$Key, [switch]$OrStarting) { return ($script:fleetPaused -or ($OrStarting -and $script:portionStarting)) }
     function Find-RowByKey([object[]]$Rows, [string]$Key) { return @($Rows | Where-Object { $_.Key -eq $Key })[0] }
     function Test-RowAlive($Row) { return ([int]$Row.ProcessId -gt 0) }
-    . ([scriptblock]::Create($fn.Extent.Text))
     # Учёт ввода событий в консоль (console-input.ps1) — настоящий, здесь он пуст.
-    $repair = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Repair-TimerConsoleInputs' }, $true)
-    . ([scriptblock]::Create($repair.Extent.Text))
     $script:timerInputs = @{}
     $notice = Invoke-PanelTimersSync @($sleepyRow)
     $trace = $script:calls -join ' | '
@@ -102,8 +95,7 @@ try {
     $script:portionStarting = $false
     Assert-Equal 'сводка по таймерам агента' (Get-AgentTimersSummaryText @([pscustomobject]@{ enabled = $true; title = 'Почта'; nextFireAt = '2026-10-31T12:00:00Z'; lastResult = $null })) ('таймеров 1, активных 1; ближайший «Почта» в {0}.' -f ([DateTime]::Parse('2026-10-31T12:00:00Z').ToLocalTime().ToString('dd.MM HH:mm')))
     Assert-Equal 'сводка без таймеров' (Get-AgentTimersSummaryText @()) 'таймеров нет.'
-    Remove-Item function:Invoke-TimersCli, function:Invoke-PanelActionSafely, function:Start-AgentFromRow, function:Start-AgentTabs, function:Get-AgentStatusRows, function:Get-ActiveRows, function:Test-PauseHoldsAgent, function:Find-RowByKey, function:Test-RowAlive, function:Invoke-PanelTimersSync, function:Repair-TimerConsoleInputs
-    . (Join-Path $repoRoot 'panel\agent-panel-timers.ps1')
+    . (Get-RealFunction 'Invoke-TimersCli')
 
     Write-Host 'Ввод оператора:' -ForegroundColor Cyan
     Assert-Equal 'интервал' ((ConvertTo-TimerScheduleInput '1h').every) '1h'

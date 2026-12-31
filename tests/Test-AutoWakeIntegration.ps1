@@ -6,10 +6,8 @@
 # агентов, поэтому нужную функцию достаём из кода супервизора разбором AST и выполняем в песочнице
 # с подменённым Send-AgentWake. Это код панели, а не его копия: любая правка тела
 # функции немедленно отражается здесь.
-$panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path $panelDir 'agent-wake.ps1')
-. (Join-Path $panelDir 'i18n.ps1')   # тексты уведомлений супервизора
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -25,19 +23,6 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
         $script:failed++
         Write-Host ("  ПРОВАЛ {0}{1}" -f $Name, $(if ($Details) { ": $Details" } else { '' })) -ForegroundColor Red
     }
-}
-
-# Таблица движков: функции панели решают по ней (Get-RowEngine), а не по имени движка.
-. (Join-Path $panelDir 'engines.ps1')
-
-# Достаём ровно две функции панели, не исполняя остальной файл.
-$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
-foreach ($name in @('Invoke-AgentAutoWake', 'Test-RowAlive')) {
-    $fn = $ast.Find({ param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
-    }, $true)
-    if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
-    . ([scriptblock]::Create($fn.Extent.Text))
 }
 
 # Окружение, которое функция ждёт от панели.

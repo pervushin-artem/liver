@@ -1,7 +1,8 @@
 // Правила эталона кода (docs/ЭТАЛОН-КОДА.md), которые проверяются по исходникам:
 //   1. направления зависимостей между слоями — по импортам всех файлов JS;
 //   2. кодировки: PowerShell с не-ASCII — UTF-8 с BOM, файлы для Node — без BOM;
-//   3. наборы PowerShell убирают временные папки через Remove-TestTempDir, а не молча;
+//   3. наборы PowerShell убирают временные папки через Remove-TestTempDir, а не молча; ненайденная
+//      команда роняет набор, функции супервизора берутся все сразу, а не поимённо;
 //   4–10. сканеры исходников: решения по системе — через console-core/platform/; PowerShell
 //      из Node — полным путём и с windowsPowerShellEnv(); один адрес Bot API; readJson и
 //      pidAlive — в одном месте; пустой catch — с причиной; решения — по коду состояния.
@@ -216,6 +217,22 @@ test("наборы PowerShell убирают временные папки че�
   assert.deepEqual(users.filter((f) => !/helpers\\TestTemp\.ps1/.test(readFileSync(join(root, f), "utf8"))), [], "Remove-TestTempDir без подключения помощника");
   for (const line of ["Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue", "Remove-Item $d -Recurse -ea 0", "Remove-Item $d -ErrorAction Ignore -Recurse"]) assert.ok(SILENT_RECURSE.test(line), `негатив-контроль: ${line}`);
   assert.ok(!SILENT_RECURSE.test("Remove-Item -LiteralPath $root -Recurse -Force"), "громкое удаление — не молчаливое");
+});
+
+// Вызов функции, которой нет, в PowerShell — ошибка в выводе, и набор идёт дальше: проверка зелёная, а
+// настоящая функция не звалась. Поэтому первая строка кода каждого набора — tests/helpers/StrictCommands.ps1,
+// а функции супервизора подключает целиком tests/helpers/SupervisorSource.ps1 (вырезанные по одной
+// забывали тех, кого они зовут).
+const STRICT = ". (Join-Path $PSScriptRoot 'helpers\\StrictCommands.ps1')";
+const EXTRACTED = /\[scriptblock\]::Create\([^\n]*\.Extent\.Text/i;
+
+test("ненайденная команда роняет любой набор PowerShell, функции супервизора не вырезаются поимённо", () => {
+  const suites = repoFiles((f) => /^tests\/Test-[^/]+\.ps1$/.test(f));
+  const text = (f) => readFileSync(join(root, f), "utf8").replace(/^\uFEFF/, "");
+  const firstCode = (f) => text(f).split(/\r?\n/).find((line) => line.trim() && !line.startsWith("#"));
+  assert.deepEqual(suites.filter((f) => firstCode(f) !== STRICT), [], `первая строка кода набора — ${STRICT}`);
+  assert.deepEqual(suites.filter((f) => EXTRACTED.test(text(f))), [], "функции супервизора — из SupervisorSource.ps1 (Get-RealFunction)");
+  assert.ok(EXTRACTED.test(". ([scriptblock]::Create($fn.Extent.Text))"), "негатив-контроль");
 });
 
 // Тесты Node убирают папки через removeTestDir (tests/helpers/cleanup.mjs): на Windows только

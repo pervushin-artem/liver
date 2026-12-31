@@ -7,10 +7,10 @@
 #
 # Функции достаются из кода супервизора разбором AST: launch-all.ps1 целиком подключить нельзя —
 # при загрузке он ПОДНИМАЕТ агентов. Проверяется код панели, а не его копия.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
-. (Join-Path $panelDir 'agent-status.ps1')   # Get-SupervisorPolicy: срок лимита без срока в отказе
 
 $failed = 0
 $passed = 0
@@ -26,16 +26,7 @@ function Assert-True([string]$Name, [bool]$Condition, [string]$Details = '') {
     }
 }
 
-$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
 $repoRoot = Split-Path $PSScriptRoot -Parent
-foreach ($name in @('Get-CodexAgentState', 'Test-CodexAgentBusy', 'Test-CodexAuthFailure', 'Test-UsageLimitActive', 'ConvertTo-UtcStamp', 'Get-UsageLimitUntil', 'Get-CodexUsageLimit', 'Get-ClaudeTranscriptLimit', 'Get-CodexChatsState', 'Get-AccessGuardRowKey')) {
-    $fn = $ast.Find({ param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
-    }, $true)
-    if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
-    . ([scriptblock]::Create($fn.Extent.Text))
-}
-
 function New-AgentDir([string]$StateJson) {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("codex-test-{0}" -f [guid]::NewGuid())
     New-Item -ItemType Directory -Path (Join-Path $dir 'state') -Force | Out-Null

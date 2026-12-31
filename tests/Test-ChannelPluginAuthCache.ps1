@@ -5,6 +5,7 @@
 # краснеет случай «вето снято»; убрать удаление файла при единственном ключе —
 # краснеет «последний вердикт уносит файл»; записать JSON с BOM — краснеет
 # «файл остаётся без BOM».
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\channel-plugin.ps1')
 
 $failed = 0

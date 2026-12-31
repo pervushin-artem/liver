@@ -5,11 +5,10 @@
 # с одним агентом обязан остаться МАССИВОМ (конвейер ConvertTo-Json развернул
 # бы его в объект, и веб показал бы пустой флот), просроченная или чужая
 # команда не исполняется, «с какого времени» считается по коду, а не по подписи.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $repoRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $repoRoot 'panel\agent-config.ps1')
-. (Join-Path $repoRoot 'panel\agent-status.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -216,13 +215,6 @@ try {
     }
 
     Write-Host 'Режим «сессия на чат» (docs/ЧАТЫ.md):' -ForegroundColor Cyan
-    # Функции супервизора — из его кода (launch-all.ps1 и модули) разбором AST, а не копией.
-    $errors = $null
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($name in @('Read-ChatRouterStatus', 'Get-ChatRouterLastActivity', 'Send-ChatControl', 'New-PanelActionResult', 'Test-RowAlive')) {
-        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
     $agentDir = Join-Path $temp 'channels\chat-agent'
     New-Item -ItemType Directory -Force -Path (Join-Path $agentDir 'router'), (Join-Path $agentDir 'chats\dm-5') | Out-Null
     $statusFile = Join-Path $agentDir 'router\status.json'

@@ -1,8 +1,7 @@
 ﻿# Проверка сна и пробуждения агентов исполнением, а не чтением.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-sleep.ps1')
-. (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\agent-timers.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 

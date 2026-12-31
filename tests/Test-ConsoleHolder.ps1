@@ -3,11 +3,11 @@
 # console-core\agent-launchers.mjs, исходы запуска держателя и узнавание сессии «в Liver».
 # Держатель подменён скриптами node: агенты не запускаются.
 
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $repoRoot 'panel\agent-config.ps1')
 Set-PanelLanguageOverride 'ru'
 
 $failed = 0
@@ -23,13 +23,6 @@ $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
 New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
 
 try {
-    $errors = $null
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    foreach ($fnName in @('Get-ConsolesMode', 'Get-ConsoleHolderTarget', 'Get-ConsoleHolderDir', 'Get-TabLauncherArguments', 'Test-TabNeedsWindow', 'Start-AgentWindow', 'ConvertTo-TerminalArgument', 'Test-ConsoleHolderCommandLine', 'Start-ConsoleHolder', 'Start-ScrubbedProcess', 'ConvertTo-CommandLineArgument')) {
-        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
-        if (-not $fn) { throw "нет функции $fnName" }
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
     $claudeLauncher = Join-Path $repoRoot 'agents\claude\launch.ps1'
     $codexLauncher = Join-Path $repoRoot 'agents\codex\launch.ps1'
     $codexLegacyLauncher = Join-Path $repoRoot 'agents\codex\launch-telegram-agent.ps1'
@@ -94,10 +87,8 @@ try {
 
     Write-Host 'Держатель не поднялся — окно на экране владельца само не открывается:' -ForegroundColor Cyan
     # Настоящий Start-AgentTabs; запуски окон подменены записью, держатель — «точно не запущен».
-    $tabsFn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-AgentTabs' }, $true)
     $windowsOpened = & {
         $opened = New-Object Collections.Generic.List[string]
-        . ([scriptblock]::Create($tabsFn.Extent.Text))
         function Clear-ChannelPluginAuthVeto { [pscustomobject]@{ Status = 'none' } }
         function Start-ConsoleHolder($Tab) { 'failed' }
         function Start-ScrubbedProcess { $opened.Add('process'); $null }
@@ -133,7 +124,6 @@ try {
     Assert-Equal 'каталог с косой чертой в конце — тот же держатель' (Get-ConsoleHolderDir 'codex-legacy' ($root + '\')) (Get-ConsoleHolderDir 'codex-legacy' $root)
 
     Write-Host 'Лаунчер в консоли Liver не ждёт Enter, которого некому нажать:' -ForegroundColor Cyan
-    . (Join-Path $repoRoot 'panel\agent-instance.ps1')
     $script:slept = 0
     function Start-Sleep([int]$Seconds) { $script:slept = $Seconds }
     $savedHosted = $env:AGENT_CONSOLE_HOSTED

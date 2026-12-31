@@ -2,11 +2,11 @@
 # изоляция проектов, аргумент для claude и лаунчер целиком (-DryRun).
 # Все пути — во временной папке: живое состояние оператора не трогается.
 
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path $repoRoot 'panel\agent-config.ps1')
 . (Join-Path $repoRoot 'panel\agent-timer-hooks.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
@@ -291,10 +291,11 @@ $claudeBots = @(
     $savedPath = $env:PATH
     try {
         $env:PATH = Join-Path $env:SystemRoot 'System32'
+        $global:expectedMissingCommands = @('node')
         $planFailed = $false
         try { Write-AgentSettings $config 'alpha-dev' | Out-Null } catch { $planFailed = $true }
     }
-    finally { $env:PATH = $savedPath }
+    finally { $env:PATH = $savedPath; $global:expectedMissingCommands = @() }
     Assert-True 'нет node — отказ, а не запуск без запретов' $planFailed
     # Расход подписки: агенту разрешена ровно команда отчёта, а не каталог консоли.
     $usageCommand = Get-AgentUsageCommand
@@ -589,7 +590,6 @@ $claudeBots = @(
     finally { [IO.File]::WriteAllText($registryPath, $registryBefore, $utf8) }
 
     Write-Host 'Сессия в командной строке окна:' -ForegroundColor Cyan
-    . (Join-Path $repoRoot 'panel\agent-instance.ps1')
     $claudeLauncher = 'C:\repo\agents\claude\launch.ps1'
     $line = 'powershell.exe -NoProfile -File C:\repo\agents\claude\launch.ps1 -AgentId telegram-x-seo'
     Assert-True 'своя сессия узнаётся' (Test-ClaudeLauncherCommandLine $line 'telegram-x-seo' @() $claudeLauncher)

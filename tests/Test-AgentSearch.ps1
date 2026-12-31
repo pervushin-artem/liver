@@ -3,12 +3,11 @@
 # золотых наборах, что у службы Node (tests\test-agent-search.mjs):
 # tests\fixtures\supervisor-parity\agent-search.json. Только данные: снимок процессов подменён,
 # настоящие — лишь файлы с номерами во временном каталоге.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-. (Join-Path $sourceRoot 'panel\agent-config.ps1')
-. (Join-Path $sourceRoot 'panel\agent-instance.ps1')
 
 $failed = 0
 $passed = 0
@@ -17,11 +16,6 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
     else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: получено '{1}', ожидалось '{2}'" -f $Name, $Actual, $Expected) -ForegroundColor Red }
 }
 
-$ast = Get-SupervisorAst $sourceRoot
-foreach ($name in @('Get-ClaudeAgentInfo', 'Test-ClaudeSessionProcess', 'Test-ConsoleHolderCommandLine')) {
-    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
-    . ([scriptblock]::Create($fn.Extent.Text))
-}
 # Что супервизор заводит в launch-all.ps1; свежесть статуса роутера проверяет Test-AgentStatus.
 $repoRoot = 'C:\panel'
 $claudeLauncher = Join-Path $repoRoot 'agents\claude\launch.ps1'

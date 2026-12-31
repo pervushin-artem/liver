@@ -7,13 +7,10 @@
 # растёт 1-5-15 минут, после трёх подъёмов за час сторож сдаётся вслух.
 #
 # Вторая половина — связка с настоящим кодом панели: Invoke-SecretaryWatch и действия
-# «Остановить»/«Запустить» достаются из кода супервизора разбором AST (launch-all.ps1 целиком
-# подключать нельзя — он поднимает агентов) и выполняются с подменённым запуском.
+# «Остановить»/«Запустить» — настоящие (tests\helpers\SupervisorSource.ps1), с подменённым запуском.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
-$panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
-. (Join-Path $panelDir 'agent-status.ps1')   # Get-SupervisorPolicy; тексты уведомлений (i18n.ps1)
-. (Join-Path $panelDir 'secretary-watch.ps1')
 # Тексты проверяются по-русски: язык панели закреплён, а не взят из settings.json машины.
 Set-PanelLanguageOverride 'ru'
 
@@ -175,15 +172,8 @@ Assert-True 'шесть падений раз в полтора часа — ш�
 
 # --- Связка с настоящим кодом панели --------------------------------------------
 Write-Host 'Панель: Invoke-SecretaryWatch и действия пульта:' -ForegroundColor Cyan
-$ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
-foreach ($name in @('Invoke-SecretaryWatch', 'Write-SupervisorLog', 'Set-SecretaryOperatorIntent', 'Invoke-PanelAction', 'New-PanelActionResult', 'Test-RowAlive', 'Test-RowOccupied')) {
-    $fn = $ast.Find({ param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
-    }, $true)
-    if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
-    . ([scriptblock]::Create($fn.Extent.Text))
-}
-
+$script:supervisorProblems = @{}
+. (Get-RealFunction 'Write-SupervisorLog')   # журнал — настоящий файл в $runtime
 $runtime = Join-Path ([IO.Path]::GetTempPath()) ("sec-watch-rt-" + [guid]::NewGuid())
 $secDir = Join-Path $runtime 'sec-main'
 New-Item -ItemType Directory -Path $secDir -Force | Out-Null
@@ -195,7 +185,6 @@ $script:lockHeld = $false
 $script:startFails = $false
 function Start-AgentFromRow($Row) { if ($script:startFails) { throw 'вкладка не открылась' }; $script:started += [string]$Row.Dir }
 function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) { $script:stopped += [string]$Row.Dir }
-. (Join-Path $panelDir 'agent-quit.ps1')   # «Остановить всех» — Stop-AgentRowsBounded
 function Test-AgentProcessGone($Handle) { return $true }
 function Get-SecretaryProcess([string]$AgentDir) { if ($script:liveCopy) { return [pscustomobject]@{ ProcessId = 999 } } }
 function Test-AgentInstanceLockHeld([string]$StateDir) { return $script:lockHeld }

@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
+$ErrorActionPreference = 'Stop'
 
 $failed = 0
 $passed = 0

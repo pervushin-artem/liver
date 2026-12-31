@@ -8,12 +8,11 @@
 #      обоих языков, а ru/en panel.json — с одинаковыми ключами;
 #   4. насквозь: уведомление супервизора попадает в runtime\status.json по-английски,
 #      когда в settings.json — "en", а журнал supervisor.log остаётся русским.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $panelDir = Join-Path $repoRoot 'panel'
-. (Join-Path $panelDir 'agent-config.ps1')
-. (Join-Path $panelDir 'agent-status.ps1')
 
 $failed = 0
 $passed = 0
@@ -147,14 +146,7 @@ try {
     Assert-True 'в panel.json нет ключей, которых не спрашивает код' ($unused.Count -eq 0) ($unused -join ', ')
 
     Write-Host 'Насквозь: уведомление супервизора в status.json:' -ForegroundColor Cyan
-    # Настоящие функции супервизора разбором AST (launch-all.ps1 целиком поднимает агентов).
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
-    foreach ($name in @('Invoke-SecretaryWatch', 'Write-SupervisorLog', 'Publish-PanelStatus', 'Test-RowAlive')) {
-        $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
-        if (-not $fn) { throw "в коде супервизора не найдена функция $name — тест устарел вместе с панелью" }
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
-    . (Join-Path $panelDir 'secretary-watch.ps1')
+    . (Get-RealFunction 'Write-SupervisorLog')   # журнал — настоящий файл временного каталога
     $runtime = Get-PanelRuntimeDir
     New-Item -ItemType Directory -Force -Path $runtime | Out-Null
     $secDir = Join-Path $temp 'sec-main'
@@ -170,6 +162,8 @@ try {
     $script:headless = $true
     $script:sleepEnabled = $false
     $script:publishedNotice = ''
+    $script:supervisorProblems = @{}; $script:historyStates = @{}
+    $statusHeartbeatSeconds = 15
     $row = [pscustomobject]@{ Kind = 'secretary'; Key = 'secretary:sec-main'; Dir = $secDir; Бот = 'sec-main'; Провайдер = 'Секретарь'; Роль = ''; Модель = ''
         Статус = 'упал'; StateCode = 'crashed'; ProcessId = 0; OperatorStopped = $false; Disabled = $false; ПамятьМб = 0; ВнеВкладки = $false }
     $t0 = Get-Date '2026-11-01T03:23:16'
@@ -182,6 +176,7 @@ try {
     $notice = Invoke-SecretaryWatch @($row)
     Publish-PanelStatus @($row) $notice
     $script:fakeNow = $null
+    Assert-True 'снимок и история записаны без сбоев' ($script:supervisorProblems.Count -eq 0) ($script:supervisorProblems.Values -join ', ')
     $status = [IO.File]::ReadAllText($script:statusPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     Assert-Equal 'notice в status.json — по-английски' ([string]$status.notice) 'Secretary sec-main went down, restarting it (attempt 1/3).'
     Assert-Equal 'подпись состояния в status.json остаётся русской (веб переводит по коду)' ([string]$status.agents[0].label) 'упал'
