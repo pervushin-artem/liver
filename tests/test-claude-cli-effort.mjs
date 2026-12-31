@@ -7,11 +7,12 @@
 // в LIVER_TEST_CLAUDE; без него — родной установщик (~/.local/bin/claude). Нет CLI — тест пропущен.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { ENGINE_TABLE } from "../console-core/engines.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 
@@ -47,5 +48,5 @@ test("шкала Claude в engines.json — та же, что у настоящ�
     const choices = effortChoices(help);
     assert.ok(choices, `в справке claude нет опции --effort со списком ступеней:\n${help}`);
     assert.deepEqual([...ENGINE_TABLE.claude.efforts], choices, "шкала панели = шкала CLI");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removeTestDir(home); }
 });

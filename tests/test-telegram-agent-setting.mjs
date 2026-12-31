@@ -3,11 +3,12 @@
 // этой машины, DeepSeek), выбор — та же правка реестра, что у веб-панели, с историей агента и
 // предложением перезапуска тем же /restart. Bot API — поддельный вызов, всё — во временных каталогах.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { removeTestDir } from "./helpers/cleanup.mjs";
 import { readEvents } from "../console-core/agent-history.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { agentStateDir } from "../console-core/paths.mjs";
@@ -22,7 +23,7 @@ const say = (key, params = {}, name = "cook") => serviceText(T(key, { name, ...p
 
 function sandbox(t, { running = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tg-setting-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTestDir(dir));
   const env = {
     ...process.env, AGENT_CONSOLE_HOME: join(dir, "home"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(dir, "channels"), AGENT_CONSOLE_CODEX_CHANNELS: join(dir, "codex"),
     LIVER_DATA_DIR: join(dir, "data"), CODEX_HOME: join(dir, "codex-home"), USERPROFILE: dir, HOME: dir, AGENT_CONSOLE_LANG: "en", AGENT_CONSOLE_TEST: "1",
