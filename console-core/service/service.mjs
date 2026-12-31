@@ -45,8 +45,9 @@ import { claudeProjectsRoot } from "../session-state.mjs";
 import { apiBaseFromEnv } from "../telegram-api.mjs";
 import { loadTimers } from "../timers.mjs";
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
-import { ENGINES, chatsDirOf, knownEngine, routerDirOf } from "../engines.mjs";
-import { accessBlocked, activityOf, botToken, claimedPid, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem, secretaryLastActivity } from "./fleet.mjs";
+import { ENGINES, chatsDirOf, knownEngine } from "../engines.mjs";
+import { requestStop, takeStopDeferred } from "../stop-request.mjs";
+import { accessBlocked, activityOf, botToken, claimedPid, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem, secretaryLastActivity } from "./fleet.mjs";
 import { reserveSecretary } from "./reserve.mjs";
 import { MODELS_ENSURE_MS, realModels, realProcesses, realTimers } from "./real.mjs";
 import { createServicePause } from "./pause.mjs";
@@ -68,8 +69,6 @@ export { realProcesses, realTimers } from "./real.mjs";
 const TICK_MS = 1000;
 const PUBLISH_MS = 5000;
 const STOP_MS = 30_000;
-// Ответ лаунчера общего режима «сон отложен: агент занят» (launch-claude-shared.mjs).
-const DEFERRED_FILE = "stop.deferred";
 const COMMAND_MAX_AGE_MS = 120_000;
 const RESULT_KEEP_MS = 600_000;
 const CHAT_ACTIONS = { "chat-stop": "stop", "chat-restart": "restart", "chat-reset-context": "reset-context", "chat-resume-loop": "resume-loop" };
@@ -140,29 +139,10 @@ export function createService({
     if (seen.state !== "idle" || pending(agent) || background(pid) || (seen.consolePid && background(seen.consolePid))) { watch.resetIdle(agent.key); return; }
     // Отметка — до остановки: иначе служба, упавшая между ними, приняла бы сон за падение.
     setSleeping(agent, true);
-    const dir = harnessOf(agent) === "codex" ? join(agent.stateDir, "state") : agent.shared ? join(agent.stateDir, "shared") : routerDirOf(agent.stateDir, pathEngineOf(agent));
-    try {
-      rmSync(join(dir, DEFERRED_FILE), { force: true }); // ответ на прошлую просьбу
-      writeFileAtomic(join(dir, "stop.request"), `drain ${new Date(now()).toISOString()}`);
-    } catch (error) {
-      setSleeping(agent, false);
-      throw error;
-    }
+    try { requestStop(agent, "drain", now()); } catch (error) { setSleeping(agent, false); throw error; }
     watch.forget(agent.key);
     log(`${agent.key}: засыпает после ${IDLE_MS / 60_000} мин простоя`);
     notify("ps.notice.sleep.asleep", { bot: agent.name, minutes: IDLE_MS / 60_000 });
-  }
-  /**
-   * Лаунчер общего режима застал агента за работой и отказался от сна: просьбу он удалил, а
-   * в ответ положил shared/stop.deferred. Роутер чатов и мост Codex сон не откладывают —
-   * доводят начатое и выходят.
-   */
-  function sleepDeferred(agent) {
-    if (harnessOf(agent) !== "claude" || !agent.shared) return false;
-    const file = join(agent.stateDir, "shared", DEFERRED_FILE);
-    if (!existsSync(file)) return false;
-    rmSync(file, { force: true });
-    return true;
   }
   /** Снять сон. Поднимет агента обычный присмотр, с теми же проверками. */
   function wake(agent, reason) {
@@ -407,7 +387,7 @@ export function createService({
    * снимок этого прохода, правится вместе с диском).
    */
   function observeAlive(agent, row, decisions, said) {
-    if (decisions.sleeping.has(agent.key) && sleepDeferred(agent)) {
+    if (decisions.sleeping.has(agent.key) && takeStopDeferred(agent)) {
       setSleeping(agent, false);
       decisions.sleeping.delete(agent.key);
       watch.forget(agent.key);

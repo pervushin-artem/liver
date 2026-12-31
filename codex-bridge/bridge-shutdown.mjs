@@ -1,6 +1,7 @@
 // Остановка моста: stop.request панели (drain или interrupt), сигналы, порядок выхода; переходы жизненного цикла — по одному.
 import { watch } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
+import { STOP_REQUEST_FILE } from "../console-core/stop-request.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
 
@@ -23,7 +24,7 @@ export function createShutdown(bridge) {
 
   function startControlWatcher() {
     controlWatcher = watch(stateDir, (_eventType, fileName) => {
-      if (fileName && fileName.toString().toLowerCase() === "stop.request") {
+      if (fileName && fileName.toString().toLowerCase() === STOP_REQUEST_FILE) {
         void readFile(stopRequestFile, "utf8")
           .catch(() => "")
           .then((text) => requestShutdown("панель управления", stopModeFromRequest(text)));

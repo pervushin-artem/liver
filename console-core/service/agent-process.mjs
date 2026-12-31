@@ -25,7 +25,7 @@ export function isAgentProcess(info, agent, stamp) {
 }
 
 /**
- * processes — {identity, exists, signal, start} (real.mjs или подмена в тестах); claimed(agent) —
+ * processes — {identity, exists, signal, start, kill} (real.mjs или подмена в тестах); claimed(agent) —
  * номер, который агент записал о себе сам (claimedPid, fleet.mjs); stopMs — сколько ждать мягкой
  * остановки; pause(ms) — ожидание; reap(agent) — уборка ушедших из группы потомков по метке.
  */
@@ -67,7 +67,7 @@ export function createAgentProcesses({ env, processes, claimed, log, now, stopMs
     if (!info) {
       if (!processes.exists(pid)) { log(`${agent.key}: завершился сразу после запуска`); return; }
       // Без отметки старта им нельзя управлять — неуправляемых не оставляем.
-      processes.signal(-pid, "SIGKILL");
+      await processes.kill({ process: { pid } });
       throw new TextError("registry.service.process_unknown_killed", { pid });
     }
     writeFileAtomic(processFile(agent), JSON.stringify({ key: agent.key, pid, stamp: info.stamp }));
@@ -83,8 +83,7 @@ export function createAgentProcesses({ env, processes, claimed, log, now, stopMs
     }
     if (pid) {
       log(`${agent.key}: не остановился за ${stopMs / 1000} с — снимаю принудительно`);
-      // Группой — вместе с детьми; запущенный вручную может не быть главой группы — тогда сам.
-      try { processes.signal(-pid, "SIGKILL"); } catch { processes.signal(pid, "SIGKILL"); }
+      await processes.kill({ process: { pid } });
       for (let i = 0; i < 25 && pidOf(agent); i++) await pause(200);
       if (pidOf(agent)) throw new TextError("registry.service.process_not_stopped", { pid });
     }

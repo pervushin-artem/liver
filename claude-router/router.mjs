@@ -46,6 +46,7 @@ import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { assertWired, late } from "../console-core/wiring.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
+import { STOP_REQUEST_FILE } from "../console-core/stop-request.mjs";
 
 import { createRouterAccess } from "./router-access.mjs";
 import { createRouterStatus } from "./router-status.mjs";
@@ -135,7 +136,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   // Мягкая остановка перед сном (router/stop.request, router-queue.mjs): старая просьба
   // новый запуск не трогает.
-  const drainFile = join(store.routerDir, "stop.request");
+  const drainFile = join(store.routerDir, STOP_REQUEST_FILE);
   rmSync(drainFile, { force: true });
   let reportDrained;
   const drained = new Promise((done) => { reportDrained = done; });

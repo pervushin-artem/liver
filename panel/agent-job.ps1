@@ -87,20 +87,6 @@ function Invoke-AgentJobReap($Job, [string]$Marker, [string]$Log, [string]$When)
     catch { Write-AgentJobLog $Log "уборка процессов агента не удалась: $($_.Exception.Message)" }
 }
 
-# Остановка агента супервизором по заданию его лаунчера: снимаются ровно участники задания (кроме
-# служб панели под агентом и самого вызывающего), потом лаунчер. $true — снято по заданию; $false —
-# задания у лаунчера нет (старая Windows, запрет политики, лаунчер вышел): решает вызывающий.
-# Сбой уборки — исключение.
-function Stop-AgentJob([int]$RootProcessId) {
-    Import-AgentJobTypes
-    $members = [LiverAgentJob]::MembersOf($RootProcessId)
-    if ($null -eq $members) { return $false }
-    $others = @($members | Where-Object { $_ -ne $RootProcessId -and $_ -ne $PID })
-    if ($others.Count -gt 0) { $null = Invoke-AgentReap $others '' $RootProcessId -Now }
-    Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
-    return $true
-}
-
 function Exit-AgentJob($Lock) {
     if (-not $Lock -or -not $Lock.PSObject.Properties['Job'] -or -not $Lock.Job) { return }
     $job = $Lock.Job

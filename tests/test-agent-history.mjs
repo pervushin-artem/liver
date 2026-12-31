@@ -23,6 +23,7 @@ import { addTimer, deleteTimer, updateTimer } from "../console-core/timers.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
 import { createPermissionRelay } from "../claude-router/permission-relay.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
@@ -252,6 +253,7 @@ test("служба: запуск, падение, остановка — в ис
     const processes = {
       identity: (p) => alive.get(p) ?? null, exists: (p) => alive.has(p),
       signal: (p) => { alive.delete(Math.abs(p)); },
+      kill: (target) => killAgent(target, { platform: "linux", signal: (...args) => processes.signal(...args) }),
       start: async (a) => { const p = pid++; alive.set(p, { stamp: `s${p}`, commandLine: `node ${a.script} ${a.arg}` }); return p; },
     };
     const service = createService({ timers: { ...realTimers, ensureDaemon: () => {} }, env, processes, fleet: () => fleet, now: () => time, log: () => {},

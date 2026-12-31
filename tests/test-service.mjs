@@ -16,6 +16,7 @@ import { processIdentity, processMemoryMb, treeMemory } from "../console-core/pl
 import { accessBlocked, activityOf, isolationBlocked, listFleet, secretaryLastActivity } from "../console-core/service/fleet.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
 import { agentEnv } from "../console-core/platform/agent-env.mjs";
+import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { LOG_MAX_BYTES, createService, realProcesses, realTimers, rotateServiceLog, runService } from "../console-core/service/service.mjs";
 import { STARTUP_LIMIT, START_BURST } from "../console-core/service/supervise-plan.mjs";
 import { NOTICE_MS } from "../console-core/service/notice.mjs";
@@ -95,6 +96,7 @@ function withWorld(run) {
       t.signals.push([pid, signal]);
       if (signal === "SIGKILL" || !t.stubborn.has(pid)) t.alive.delete(Math.abs(pid));
     },
+    kill: (target) => killAgent(target, { platform: "linux", signal: (...args) => t.processes.signal(...args) }),
     start: async (a) => {
       t.started.push(a.key);
       if (t.failStart) throw new Error("не запускается");

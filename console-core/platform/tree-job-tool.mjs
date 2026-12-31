@@ -1,5 +1,5 @@
 // Программа-обёртка tree-job-win.cs: где лежит, сборка и проба (docs/АРХИТЕКТУРА.md, «Снятие
-// дерева процессов»). Только Windows; зовёт process-tree.mjs.
+// дерева процессов»). Только Windows; зовут process-tree.mjs и agent-stop.mjs.
 //
 // Готовой программы в репозитории и установщике нет: её собирает на месте компилятор .NET
 // Framework — тот же csc.exe, которым PowerShell исполняет Add-Type и без которого панель на Windows
@@ -48,7 +48,7 @@ export function findCsc({ env = process.env, arch = process.arch, exists = exist
 }
 
 /** Запустить и дождаться: { status, error, stdout, stderr }; error — не запустилась или не уложилась в срок. */
-function runFile(file, args, options) {
+export function runFile(file, args, options) {
   return new Promise((done) => {
     execFile(file, args, { ...options, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
       const exited = !error || typeof error.code === "number";

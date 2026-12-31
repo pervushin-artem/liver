@@ -8,7 +8,7 @@
 # и всё это за ограниченное время. Плюс метка переезда (Get-MoveHold) — тот же файл, что
 # пишет console-core/panel-stop-mark.mjs: по ней супервизор не встаёт посреди переезда.
 # Дальше — с настоящими Stop-AgentFromRow и Get-ProcessSnapshot из launch-all.ps1: один
-# снимок WMI на всех, WMI без ответа — процессы всё равно сняты, и с детьми (taskkill /T), а
+# снимок WMI на всех, WMI без ответа — процессы всё равно сняты, и с детьми (снимок без WMI), а
 # не подтверждённое снятие дерева — отказ, даже когда корень вышел; номер вышедшего агента,
 # доставшийся другому процессу, не считается агентом.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
@@ -192,6 +192,42 @@ try {
         $null = $launcher.WaitForExit(10000)
         Assert-True 'по заданию сняты лаунчер и его ребёнок' ($launcher.HasExited -and $childGone)
         Assert-True 'чужая программа вне задания жива' (-not $foreign.HasExited)
+
+        # Строка агента называет не лаунчер, а процесс под ним (claude.exe, node моста): задание — лаунчера.
+        $q = { param($text) "'" + $text.Replace("'", "''") + "'" }
+        $writeScript = { param($path, $text) New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null; [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $true)) }
+        $service = Join-Path $jobDir 'panel\launch-all.ps1'
+        $mainScript = Join-Path $jobDir 'main.ps1'
+        $launcherScript = Join-Path $jobDir 'agents\claude\launch.ps1'
+        $idsFile = Join-Path $jobDir 'ids'
+        $leftFile = Join-Path $jobDir 'left'
+        & $writeScript $service 'Start-Sleep -Seconds 120'
+        & $writeScript $mainScript (@'
+$child = Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru
+$service = Start-Process powershell.exe -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',('"{0}"' -f SERVICE) -WindowStyle Hidden -PassThru
+[IO.File]::WriteAllText((IDS + '.tmp'), ('{0} {1} {2}' -f $PID, $child.Id, $service.Id)); Move-Item (IDS + '.tmp') IDS
+Start-Sleep -Seconds 120
+'@.Replace('SERVICE', (& $q $service)).Replace('IDS', (& $q $idsFile)))
+        & $writeScript $launcherScript (@'
+. JOBS
+Import-AgentJobTypes; $job = [LiverAgentJob]::Enter()
+$main = Start-Process powershell.exe -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',('"{0}"' -f MAIN) -WindowStyle Hidden -PassThru
+$main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
+'@.Replace('JOBS', (& $q (Join-Path $panelDir 'agent-job.ps1'))).Replace('MAIN', (& $q $mainScript)).Replace('LEFT', (& $q $leftFile)))
+        $launcher = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $launcherScript), '-AgentId', 'a') -WindowStyle Hidden -PassThru
+        $procs += $launcher
+        $deadline = (Get-Date).AddSeconds(60)
+        while (-not (Test-Path -LiteralPath $idsFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        $main, $child, $panel = @([IO.File]::ReadAllText($idsFile) -split ' ' | ForEach-Object { Get-Process -Id ([int]$_) -ErrorAction SilentlyContinue })
+        $procs += @($main, $child, $panel | Where-Object { $_ })
+        Assert-True 'задание процесса агента — задание его лаунчера' ((Get-AgentJobOwner $main.Id).Launcher -eq $launcher.Id)
+        Stop-AgentTree $main.Id
+        Assert-True 'сняты процесс агента и его ребёнок' ($main.WaitForExit(10000) -and $child.WaitForExit(10000))
+        $null = $launcher.WaitForExit(20000)
+        Assert-True 'лаунчер не снят, а вышел сам: вкладка закрывается штатно' ($launcher.HasExited -and (Test-Path -LiteralPath $leftFile))
+        Assert-True 'служба панели, поднятая агентом, жива' (-not $panel.HasExited)
+        Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
+        $null = $panel.WaitForExit(10000)
     }
     finally { if (-not (Remove-TestTempDir $jobDir)) { $script:failed++ } }
 

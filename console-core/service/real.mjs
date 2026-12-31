@@ -5,6 +5,7 @@ import { AGENT_MARKER, agentMarker } from "../agent-reap.mjs";
 import { ensureModelServer } from "../model-server/index.mjs";
 import { agentEnv } from "../platform/agent-env.mjs";
 import { launchAgents } from "../platform/agent-launch.mjs";
+import { killAgent } from "../platform/agent-stop.mjs";
 import { processIdentity } from "../platform/processes.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
 import {
@@ -28,6 +29,8 @@ export const realProcesses = {
   signal: (pid, signal) => process.kill(pid, signal),
   // EPERM — процесс другого пользователя: номер выдан заново, это не наш.
   exists(pid) { try { process.kill(pid, 0); return true; } catch { return false; } },
+  /** Снять принудительно со всем, что поднял. */
+  kill: (target) => killAgent(target),
   /** Номер процесса лаунчера; не запустился — исключение. */
   async start(agent, env) {
     // Мост Codex сам пишет ошибки в launch.log — второй копии там не нужно. Метка LIVER_AGENT_ID —

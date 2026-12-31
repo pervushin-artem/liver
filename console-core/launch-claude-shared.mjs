@@ -38,6 +38,7 @@ import { claudeLoginAt, createWakePlan, findTranscript, loginRenewedAfter, tailL
 import { limitActive } from "./usage-limit.mjs";
 import { ensureProjectTrusted, isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 import { authCachePath, clearChannelAuthVeto } from "./channel-veto.mjs";
+import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE } from "./stop-request.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SHIM = join(REPO, "console-core", "claude-shim.mjs");
@@ -196,9 +197,9 @@ export async function launchClaudeShared(agentId, {
     const shared = join(stateDir, "shared");
     mkdirSync(shared, { recursive: true, mode: 0o700 });
     const exitFile = join(shared, "exit.json");
-    const drainFile = join(shared, "stop.request");
+    const drainFile = join(shared, STOP_REQUEST_FILE);
     // Ответ службе «сон отложен»: без него служба числила бы работающего агента спящим.
-    const deferredFile = join(shared, "stop.deferred");
+    const deferredFile = join(shared, STOP_DEFERRED_FILE);
     const wakeFile = join(shared, "wake.request");
     const pidFile = join(shared, "console.pid");
     rmSync(drainFile, { force: true }); // старая просьба новый запуск не трогает

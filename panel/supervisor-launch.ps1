@@ -166,8 +166,8 @@ function Test-ConsoleHolderCommandLine([string]$CommandLine) {
 }
 
 # Запуск в держателе. 'started' — держатель работает (или уже работал); 'failed' — точно НЕ
-# запущен (нет node или библиотек, неверные аргументы), можно открыть вкладку; 'unknown' —
-# ответа не дождались: вкладку НЕ открываем, иначе вышла бы вторая копия (ДУБЛЬ).
+# запущен (нет node или библиотек, неверные аргументы): причину скажет вызывающий, вкладка сама
+# не открывается; 'unknown' — ответа не дождались, агент мог и запуститься.
 function Start-ConsoleHolder($Tab, [int]$TimeoutSeconds = 20) {
     $target = Get-ConsoleHolderTarget $Tab
     $node = Get-Command node.exe -ErrorAction SilentlyContinue
@@ -343,7 +343,7 @@ function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill)
         $snapshot = Get-ProcessSnapshot
         $target = $snapshot.ById[[int]$Row.ProcessId]
         # WMI не ответил (снимок пуст) — жив ли агент, скажет Get-Process: остановка не должна
-        # молча пропустить живого (Stop-AgentTree снимет тогда его дерево через taskkill /T).
+        # молча пропустить живого (Stop-AgentTree возьмёт тогда снимок без WMI).
         if (-not $target -and $snapshot.ById.Count -eq 0) { $target = Get-Process -Id ([int]$Row.ProcessId) -ErrorAction SilentlyContinue }
         if (-not $target) { return }
 

@@ -29,8 +29,9 @@
 # снимается только корень, и агент не засчитывается остановленным, даже если корень вышел:
 # его дети могли остаться писать в папку, которую переезд собирается переносить.
 #
-# Процессы агента снимаются по заданию Windows его лаунчера (Stop-AgentJob, panel/agent-job.ps1):
-# участник задания — процесс агента по принадлежности, чужая программа в нём быть не может.
+# Процессы агента снимаются по заданию Windows его лаунчера (Stop-AgentJob): участник задания —
+# процесс агента по принадлежности, чужая программа в нём быть не может. То же у службы Node —
+# killAgent в console-core/platform/agent-stop.mjs.
 # Задания нет (старая Windows, запрет политики) — дерево по снимку со временем запуска, никогда
 # taskkill /T. На Windows номер
 # родителя у сироты не меняется: программа, запущенная через выходящую сразу запускалку
@@ -95,14 +96,42 @@ function New-AgentTreeUnconfirmedError([int]$RootProcessId, [string]$Reason) {
     return $failure
 }
 
+# Лаунчер, в чьём задании работает процесс агента, и участники этого задания: сам процесс (строка
+# называет лаунчер) или его прямой родитель. Выше не ищем: там уже могло бы быть задание другого
+# агента, поднявшего панель из своей сессии. Задания нет — $null.
+function Get-AgentJobOwner([int]$ProcessId) {
+    $members = [LiverAgentJob]::MembersOf($ProcessId)
+    if ($null -ne $members) { return [pscustomobject]@{ Launcher = $ProcessId; Members = $members } }
+    $byId = Get-ProcessSnapshotWithoutWmi
+    $process = $byId[$ProcessId]
+    $parent = $(if ($process) { $byId[[int]$process.ParentProcessId] })
+    if (-not $parent -or -not (Test-ProcessBornUnder $process $parent)) { return $null }
+    $members = [LiverAgentJob]::MembersOf([int]$parent.ProcessId)
+    if ($null -eq $members -or $members -notcontains $ProcessId) { return $null }
+    return [pscustomobject]@{ Launcher = [int]$parent.ProcessId; Members = $members }
+}
+
+# Остановка агента по заданию его лаунчера: снимаются участники задания, кроме служб панели под
+# агентом, других агентов и самого вызывающего (Invoke-AgentReap). Лаунчер не снимается: увидев
+# выход агента, он убирает оставшееся, отпускает замок и выходит, а вкладка закрывается штатно; назван
+# он сам — снимается последним. $true — снято; $false — задания нет или уборка не удалась: решает снимок.
+function Stop-AgentJob([int]$RootProcessId) {
+    try {
+        Import-AgentJobTypes
+        $owner = Get-AgentJobOwner $RootProcessId
+        if (-not $owner) { return $false }
+        $others = @($owner.Members | Where-Object { $_ -ne $owner.Launcher -and $_ -ne $PID })
+        if ($others.Count -gt 0) { $null = Invoke-AgentReap $others '' $owner.Launcher -Now }
+    }
+    catch { return $false }   # старая Windows, запрет политики, нет node: дерево снимется по снимку
+    if ($owner.Launcher -eq $RootProcessId) { Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue }
+    return $true
+}
+
 function Stop-AgentTree([int]$RootProcessId) {
-    # Сначала — по заданию лаунчера (panel/agent-job.ps1, Stop-AgentJob): процессы агента
-    # известны по принадлежности, а не по номерам родителей. Дерево по снимку ниже — запасной
-    # путь для лаунчера без задания. Сбой уборки задания — не подтверждено (исключение).
-    $byJob = $false
-    try { $byJob = Stop-AgentJob $RootProcessId }
-    catch { throw (New-AgentTreeUnconfirmedError $RootProcessId $_.Exception.Message) }
-    if ($byJob) { return }
+    # Сначала — по заданию лаунчера: процессы агента известны по принадлежности, а не по номерам
+    # родителей. Дерево по снимку ниже — запасной путь для лаунчера без задания.
+    if (Stop-AgentJob $RootProcessId) { return }
 
     $snapshot = Get-ProcessSnapshot
     if (-not $snapshot.ById[$RootProcessId]) {
@@ -118,10 +147,12 @@ function Stop-AgentTree([int]$RootProcessId) {
     }
     else { $byId = $snapshot.ById }
 
-    $descendants = Get-ProcessTreeDescendants $byId $RootProcessId
-
-    foreach ($processId in @($descendants | Sort-Object -Descending -Unique)) {
-        Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+    # Потомки — тем же правилом, что участники задания: службы панели под агентом и другие агенты
+    # живут. Уборка не удалась (нет node, политика) — снимаются все.
+    $descendants = @(Get-ProcessTreeDescendants $byId $RootProcessId)
+    if ($descendants.Count -gt 0) {
+        try { $null = Invoke-AgentReap $descendants '' $RootProcessId -Now }
+        catch { foreach ($processId in $descendants) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue } }
     }
     Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
 }

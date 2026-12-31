@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 import { enqueueCommand, readCommandResult, readFleetStatus } from "../console-core/agent-status.mjs";
 import { hasBackgroundWork, hasWorkingDescendants } from "../console-core/platform/processes.mjs";
+import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { pendingWork } from "../console-core/service/fleet.mjs";
 import { createService } from "../console-core/service/service.mjs";
 import { FLOOD_MS, IDLE_MS, createSleepWatch, hideToken, pendingUpdates } from "../console-core/service/sleep.mjs";
@@ -116,6 +117,7 @@ function withWorld(run) {
   const processes = {
     identity: (pid) => t.alive.get(pid) ?? null, exists: (pid) => t.alive.has(pid),
     signal: (pid, signal) => { t.signals.push(signal); t.alive.delete(Math.abs(pid)); },
+    kill: (target) => killAgent(target, { platform: "linux", signal: (...args) => processes.signal(...args) }),
     start: async (a) => { t.started.push(a.key); const pid = t.nextPid++; t.alive.set(pid, { stamp: `s${pid}`, commandLine: `node ${a.script} ${a.arg}`, created: t.time }); return pid; },
   };
   t.make = (extra = {}) => createService({

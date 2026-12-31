@@ -17,6 +17,7 @@ import { enqueueCommand, readCommandResult, validateCommand } from "../console-c
 import { translator } from "../console-core/i18n.mjs";
 import { pauseAutoEnd, pauseDismiss, pauseOff, pauseOn, pauseStep } from "../console-core/pause-resume.mjs";
 import { runPauseCommand } from "../console-core/pause-cli.mjs";
+import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { ScheduleStore } from "../console-core/schedule-store.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
 import { pauseRowOf } from "../console-core/service/pause.mjs";
@@ -361,6 +362,7 @@ function world() {
     identity: (pid) => t.alive.get(pid) ?? null,
     exists: (pid) => t.alive.has(pid),
     signal: (pid) => { t.alive.delete(Math.abs(pid)); },
+    kill: (target) => killAgent(target, { platform: "linux", signal: (...args) => t.processes.signal(...args) }),
     start: async (a) => {
       t.started.push(a.key);
       const pid = t.nextPid++;

@@ -7,6 +7,7 @@ import { normalizeChatRouting } from "../console-core/config.mjs";
 import { engineOf } from "../console-core/engines.mjs";
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { ScheduleStore } from "../console-core/schedule-store.mjs";
+import { STOP_REQUEST_FILE } from "../console-core/stop-request.mjs";
 import { createRestartPlan, parseRequestTimeout, parseRestartDelays } from "./app-server-restart.mjs";
 import { attachLogFile } from "./bridge-log.mjs";
 import { takeApprovedAccess, takeApprovedChats, takeBotToken } from "./child-env.mjs";
@@ -64,7 +65,7 @@ export async function readBridgeConfig() {
   const scheduleTimezone = process.env.CODEX_AGENT_TIMEZONE || "Europe/Moscow";
 
   const pidFile = join(stateDir, "bridge.pid");
-  const stopRequestFile = join(stateDir, "stop.request");
+  const stopRequestFile = join(stateDir, STOP_REQUEST_FILE);
   const inboxDir = join(stateDir, "inbox");
   const outboxDir = join(stateDir, "outbox");
   // Картинки, которые сохраняет сам мост. Не в outbox: туда пишет агент (state-safety.mjs).
