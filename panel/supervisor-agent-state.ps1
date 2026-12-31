@@ -45,38 +45,23 @@ function Get-ProcessSnapshot {
 # пишет в тот же транскрипт. Так и случалось на деле.
 function Get-ClaudeLauncher([string]$Name) { return $claudeLauncher }
 
-# Лаунчер у всех агентов Claude один, поэтому сессия узнаётся по паре «лаунчер +
-# -AgentId <id>». id сравнивается целым словом: иначе telegram-x совпал бы с
-# telegram-x-seo, и панель приписала бы одному агенту сессию другого.
-function Test-ClaudeLauncherCommandLine([string]$CommandLine, [string]$Name, [string[]]$LegacyLaunchers) {
-    $line = $CommandLine.ToLowerInvariant()
-    if ($line.Contains($claudeLauncher.ToLowerInvariant()) -and
-        $line -match ('-agentid\s+"?{0}"?(\s|$)' -f [regex]::Escape($Name.ToLowerInvariant()))) { return $true }
-    foreach ($legacy in $LegacyLaunchers) { if ($line.Contains($legacy)) { return $true } }
-    return $false
-}
-
 function Get-ClaudeAgentInfo([string]$Dir) {
     $snapshot = Get-ProcessSnapshot
     $name = Split-Path $Dir -Leaf
-    # Сессии, поднятые старыми launcher'ами (по файлу на бота — в репозитории
-    # или, ещё раньше, в каталоге состояния), продолжают жить после переезда на
-    # реестр. Без этих вариантов панель сочла бы их закрытыми и подняла бы вторую
-    # копию поверх живой — два потребителя одного токена.
-    $legacyLaunchers = @(
-        (Join-Path $repoRoot "agents\claude\$name\launch.ps1").ToLowerInvariant(),
-        (Join-Path $Dir 'launch.ps1').ToLowerInvariant()
-    )
+    $legacyLaunchers = Get-ClaudeLegacyLaunchers $repoRoot $Dir
 
     $sessions = @()
-    foreach ($process in $snapshot.ById.Values) {
+    foreach ($process in @($snapshot.ById.Values | Where-Object { $_.Name -in @('claude.exe', 'node.exe') } | Sort-Object ProcessId)) {
         # Режим «сессия на чат»: под лаунчером живёт не claude, а роутер чатов, и уже он
         # держит сессии чатов дочерними процессами (docs/ЧАТЫ.md).
-        $isRouter = ($process.Name -eq 'node.exe' -and [string]$process.CommandLine -match 'claude-router[\\/]router\.mjs')
-        if ($process.Name -ne 'claude.exe' -and -not $isRouter) { continue }
-        $window = $snapshot.ById[[int]$process.ParentProcessId]
+        $isRouter = $process.Name -eq 'node.exe'
+        if ($isRouter) {
+            $launch = Get-LaunchedScript $process.CommandLine 'node'
+            if (-not $launch -or ('\' + $launch.Script) -notlike '*\claude-router\router.mjs') { continue }
+        }
+        $window = Get-ParentProcess $snapshot.ById $process
         if (-not $window -or $window.Name -ne 'powershell.exe' -or -not $window.CommandLine) { continue }
-        if (-not (Test-ClaudeLauncherCommandLine $window.CommandLine $name $legacyLaunchers)) { continue }
+        if (-not (Test-ClaudeLauncherCommandLine $window.CommandLine $name $legacyLaunchers $claudeLauncher)) { continue }
 
         # Заголовок вкладки задаёт Windows Terminal (--title --suppressApplicationTitle).
         # Сессия вне терминала показывает своё имя сама — так и появляется «Claude Code».
@@ -86,7 +71,7 @@ function Get-ClaudeAgentInfo([string]$Dir) {
         $inLiver = $false
         $cursor = $window
         for ($depth = 0; $depth -lt 4 -and $cursor; $depth++) {
-            $up = $snapshot.ById[[int]$cursor.ParentProcessId]
+            $up = Get-ParentProcess $snapshot.ById $cursor
             if (-not $up) { break }
             if ($up.Name -eq 'WindowsTerminal.exe') { $inTab = $true; break }
             if (Test-ConsoleHolderCommandLine ([string]$up.CommandLine)) { $inTab = $true; $inLiver = $true; break }
@@ -107,24 +92,9 @@ function Get-ClaudeAgentInfo([string]$Dir) {
     }
     elseif ($sessions.Count -gt 0) {
         # Канал держит та сессия, чей потомок записан в bot.pid.
-        $pidFile = Join-Path $Dir 'bot.pid'
-        $ownerPid = 0
-        if (Test-Path -LiteralPath $pidFile) {
-            $rawPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
-            if ($rawPid -match '^\d+$') {
-                $plugin = $snapshot.ById[[int]$rawPid]
-                if ($plugin -and $plugin.Name -eq 'bun.exe') {
-                    $cursor = $plugin
-                    for ($depth = 0; $depth -lt 6 -and $cursor; $depth++) {
-                        $up = $snapshot.ById[[int]$cursor.ParentProcessId]
-                        if (-not $up) { break }
-                        if ($up.Name -eq 'claude.exe') { $ownerPid = [int]$up.ProcessId; break }
-                        $cursor = $up
-                    }
-                }
-            }
-        }
-        $primary = $sessions | Where-Object { [int]$_.Process.ProcessId -eq $ownerPid } | Select-Object -First 1
+        $plugin = Get-PidFileProcess $snapshot.ById (Join-Path $Dir 'bot.pid') @('bun.exe')
+        $owner = $(if ($plugin) { Get-AncestorProcess $snapshot.ById $plugin 'claude.exe' })
+        $primary = $sessions | Where-Object { [int]$_.Process.ProcessId -eq [int]$owner.ProcessId } | Select-Object -First 1
         if ($primary) { $channelAlive = $true } else { $primary = $sessions[0] }
     }
 

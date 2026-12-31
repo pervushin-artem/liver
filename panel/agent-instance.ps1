@@ -140,18 +140,31 @@ function Test-AgentInstanceLockHeld([string]$StateDir) {
 # ParentProcessId, CommandLine, CreationDate). Функции чистые: тесты подают
 # поддельный снимок.
 
-function Test-CommandLineHasPath([string]$CommandLine, [string]$Path) {
-    if (-not $CommandLine -or -not $Path) { return $false }
-    $line = $CommandLine.ToLowerInvariant().Replace('/', '\')
-    $key = (Get-AgentInstancePathKey $Path).Replace('/', '\')
-    $index = $line.IndexOf($key)
-    while ($index -ge 0) {
-        # Путь целиком, а не префиксом: …\sec не должен совпасть с …\sec-2.
-        $after = $index + $key.Length
-        if ($after -ge $line.Length -or $line[$after] -in @('"', ' ', '\', "'")) { return $true }
-        $index = $line.IndexOf($key, $index + 1)
-    }
-    return $false
+# Что запущено командной строкой: Script — скрипт («\»), Rest — всё за ним; не скрипт — $null.
+# Скрипт — только на своём месте, за программой и её флагами, а не где-то в строке: в ней бывает
+# текст роли и файл, над которым работает команда. Полный разбор — console-core\platform\command-line.mjs;
+# здесь — вид строк, которыми панель запускает лаунчеры (-File) и мосты.
+$script:programWord = '(?s)^\s*(?:"[^"]*"|[a-z]:[^":]*?\.(?:exe|com)(?=\s)|[^\s"]+)'
+$script:scriptWord = '(?<script>"[^"]*"|[^\s"-][^\s"]*)(?=\s|$)(?<rest>.*)$'
+$script:launchPatterns = @{
+    'powershell' = $script:programWord + '(?:\s+[-/](?!(?:f|fi|fil|file|c|co|com\w*|e|ec|en\w*)(?:\s|$))\w+(?:\s+(?:"[^"]*"|[^\s"/-][^\s"]*))?)*\s+[-/]f(?:i(?:le?)?)?\s+' + $script:scriptWord
+    'node'       = $script:programWord + '(?:\s+(?!-{1,2}(?:e|eval|p|print|pe|c|check|test|run)(?:=|\s|$))-[^\s"]+)*\s+' + $script:scriptWord
+}
+function Get-LaunchedScript([string]$CommandLine, [ValidateSet('powershell', 'node')][string]$Program) {
+    if ($CommandLine -notmatch $script:launchPatterns[$Program]) { return $null }
+    return [pscustomobject]@{ Script = $Matches['script'].Trim('"').Replace('/', '\'); Rest = $Matches['rest'] }
+}
+
+# Параметр лаунчера среди слов за скриптом: '-AgentId' → id; нет — ''.
+function Get-LauncherParameter($Launch, [string]$Name) {
+    if ($Launch -and $Launch.Rest -match ('(?:^|\s){0}\s+("[^"]*"|[^\s"]+)(?=\s|$)' -f [regex]::Escape($Name))) { return $Matches[1].Trim('"') }
+    return ''
+}
+
+# Один ли это путь: регистр, вид косых и косая в конце не важны.
+function Test-SamePath([string]$Left, [string]$Right) {
+    if (-not $Left -or -not $Right) { return $false }
+    try { return (Get-AgentInstancePathKey $Left) -eq (Get-AgentInstancePathKey $Right) } catch { return $false }   # не путь: знаки, которых в нём не бывает
 }
 
 function Get-ProcessCreation($Process) {
@@ -174,10 +187,17 @@ function Get-PidFileProcess($Snapshot, [string]$PidFile, [string[]]$Names) {
     return $process
 }
 
+# Родитель по снимку; номер родителя достался процессу моложе ребёнка — родителя нет (Test-ProcessBornUnder).
+function Get-ParentProcess($Snapshot, $Process) {
+    $parent = $Snapshot[[int]$Process.ParentProcessId]
+    if ($parent -and (Test-ProcessBornUnder $Process $parent)) { return $parent }
+    return $null
+}
+
 function Get-AncestorProcess($Snapshot, $Process, [string]$Name, [int]$Depth = 6) {
     $cursor = $Process
     for ($i = 0; $i -lt $Depth -and $cursor; $i++) {
-        $up = $Snapshot[[int]$cursor.ParentProcessId]
+        $up = Get-ParentProcess $Snapshot $cursor
         if (-not $up) { return $null }
         if ($up.Name -eq $Name) { return $up }
         $cursor = $up
@@ -185,35 +205,43 @@ function Get-AncestorProcess($Snapshot, $Process, [string]$Name, [int]$Depth = 6
     return $null
 }
 
-# Служба секретаря: node.exe bridge.mjs <каталог>. Номер в bridge.pid —
-# либо сам node (новый лаунчер), либо окно powershell лаунчера, под которым он
-# живёт (лаунчеры до 31.10.2026 писали СВОЙ номер — из-за этого и дубль).
-function Find-SecretaryBridgeProcess($Snapshot, [string]$AgentDir) {
-    $isBridge = { param($p) $p -and $p.Name -eq 'node.exe' -and $p.CommandLine -like '*bridge.mjs*' -and (Test-CommandLineHasPath $p.CommandLine $AgentDir) }
-    $fromFile = Get-PidFileProcess $Snapshot (Join-Path $AgentDir 'bridge.pid') @('node.exe', 'powershell.exe', 'pwsh.exe')
-    if ($fromFile) {
-        if (& $isBridge $fromFile) { return $fromFile }
-        $child = @($Snapshot.Values | Where-Object { [int]$_.ParentProcessId -eq [int]$fromFile.ProcessId -and (& $isBridge $_) })[0]
-        if ($child) { return $child }
-    }
-    return @($Snapshot.Values | Where-Object { & $isBridge $_ } | Sort-Object ProcessId)[0]
+# Поиск процессов агентов. То же у службы Node — console-core\agent-search.mjs; один вход у обеих
+# сторон — tests\fixtures\supervisor-parity\agent-search.json.
+
+# Мост секретаря с этим каталогом: node.exe bridge.mjs <каталог>.
+function Test-SecretaryBridge($Process, [string]$AgentDir) {
+    if (-not $Process -or $Process.Name -ne 'node.exe') { return $false }
+    $launch = Get-LaunchedScript $Process.CommandLine 'node'
+    if (-not $launch -or (Split-Path $launch.Script -Leaf) -ne 'bridge.mjs' -or $launch.Rest -notmatch '^\s+("[^"]*"|[^\s"]+)(?=\s|$)') { return $false }
+    return (Test-SamePath $Matches[1].Trim('"') $AgentDir)
 }
 
-# ВСЕ живые мосты этого каталога. Больше одного — дубль: они делят токен и
+# ВСЕ живые мосты этого каталога, по номерам. Больше одного — дубль: они делят токен и
 # не получают сообщений (так и было 31.10.2026: копия старой панели и новой).
 function Find-SecretaryBridgeProcesses($Snapshot, [string]$AgentDir) {
-    return @($Snapshot.Values | Where-Object {
-        $_.Name -eq 'node.exe' -and $_.CommandLine -like '*bridge.mjs*' -and (Test-CommandLineHasPath $_.CommandLine $AgentDir)
-    } | Sort-Object ProcessId)
+    return @($Snapshot.Values | Where-Object { Test-SecretaryBridge $_ $AgentDir } | Sort-Object ProcessId)
+}
+
+# Служба секретаря. Номер в bridge.pid — либо сам node (новый лаунчер), либо окно powershell
+# лаунчера, под которым он живёт (лаунчеры до 31.10.2026 писали СВОЙ номер — из-за этого и дубль).
+function Find-SecretaryBridgeProcess($Snapshot, [string]$AgentDir) {
+    $copies = @(Find-SecretaryBridgeProcesses $Snapshot $AgentDir)
+    $fromFile = Get-PidFileProcess $Snapshot (Join-Path $AgentDir 'bridge.pid') @('node.exe', 'powershell.exe', 'pwsh.exe')
+    if ($fromFile) {
+        $id = [int]$fromFile.ProcessId
+        foreach ($copy in $copies) { if ([int]$copy.ProcessId -eq $id) { return $copy } }
+        foreach ($copy in $copies) { if ([int]$copy.ParentProcessId -eq $id -and (Get-ParentProcess $Snapshot $copy)) { return $copy } }
+    }
+    return $copies[0]
 }
 
 # Командная строка общего лаунчера Codex для этого id: «…agents\codex\launch.ps1
 # -AgentId <id>». Id сверяется целиком: префикс чужого id (telegram-x против
 # telegram-x-seo) — не совпадение.
 function Test-CodexLauncherCommandLine([string]$CommandLine, [string]$AgentId) {
-    if (-not $CommandLine -or -not $AgentId) { return $false }
-    if ($CommandLine -notmatch '(?i)agents[\\/]codex[\\/]launch\.ps1') { return $false }
-    return ($CommandLine -match ('(?i)-AgentId\s+"?{0}"?(\s|$)' -f [regex]::Escape($AgentId)))
+    if (-not $AgentId) { return $false }
+    $launch = Get-LaunchedScript $CommandLine 'powershell'
+    return [bool]($launch -and ('\' + $launch.Script) -like '*\agents\codex\launch.ps1' -and (Get-LauncherParameter $launch '-AgentId') -eq $AgentId)
 }
 
 # Мост Codex: node.exe bridge.mjs, записавший state\bridge.pid, или запущенный
@@ -221,17 +249,41 @@ function Test-CodexLauncherCommandLine([string]$CommandLine, [string]$AgentId) {
 # (-AgentDir <каталог>), реестра — id (agents\codex\launch.ps1 -AgentId <id>;
 # id = имя каталога состояния).
 function Find-CodexBridgeProcess($Snapshot, [string]$AgentDir) {
-    $isBridge = { param($p) $p -and $p.Name -eq 'node.exe' -and $p.CommandLine -like '*bridge.mjs*' }
+    $isBridge = {
+        param($p)
+        if (-not $p -or $p.Name -ne 'node.exe') { return $false }
+        $launch = Get-LaunchedScript $p.CommandLine 'node'
+        return [bool]($launch -and (Split-Path $launch.Script -Leaf) -eq 'bridge.mjs')
+    }
     $fromFile = Get-PidFileProcess $Snapshot (Join-Path $AgentDir 'state\bridge.pid') @('node.exe')
     if ($fromFile -and (& $isBridge $fromFile)) { return $fromFile }
     $agentId = Split-Path $AgentDir -Leaf
-    foreach ($node in @($Snapshot.Values | Where-Object { & $isBridge $_ })) {
-        $parent = $Snapshot[[int]$node.ParentProcessId]
+    foreach ($node in @($Snapshot.Values | Where-Object { & $isBridge $_ } | Sort-Object ProcessId)) {
+        $parent = Get-ParentProcess $Snapshot $node
         if (-not $parent) { continue }
-        if (Test-CommandLineHasPath $parent.CommandLine $AgentDir) { return $node }
+        if (Test-SamePath (Get-LauncherParameter (Get-LaunchedScript $parent.CommandLine 'powershell') '-AgentDir') $AgentDir) { return $node }
         if (Test-CodexLauncherCommandLine ([string]$parent.CommandLine) $agentId) { return $node }
     }
     return $null
+}
+
+# Лаунчер у всех агентов Claude один, поэтому сессия узнаётся по паре «лаунчер +
+# -AgentId <id>». id сравнивается целым словом: иначе telegram-x совпал бы с
+# telegram-x-seo, и панель приписала бы одному агенту сессию другого.
+$script:claudeAgentLauncher = Join-Path $script:agentJobRepo 'agents\claude\launch.ps1'
+function Test-ClaudeLauncherCommandLine([string]$CommandLine, [string]$AgentId, [string[]]$LegacyLaunchers, [string]$Launcher = $script:claudeAgentLauncher) {
+    $launch = Get-LaunchedScript $CommandLine 'powershell'
+    if (-not $launch) { return $false }
+    if ((Test-SamePath $launch.Script $Launcher) -and (Get-LauncherParameter $launch '-AgentId') -eq $AgentId) { return $true }
+    foreach ($legacy in $LegacyLaunchers) { if (Test-SamePath $launch.Script $legacy) { return $true } }
+    return $false
+}
+
+# Прежние лаунчеры агента Claude (по файлу на бота — в репозитории или, ещё раньше, в каталоге
+# состояния). Поднятые ими сессии продолжают жить после переезда на реестр: без этих вариантов
+# панель сочла бы их закрытыми и подняла бы вторую копию поверх живой — два потребителя одного токена.
+function Get-ClaudeLegacyLaunchers([string]$RepoRoot, [string]$StateDir) {
+    return @((Join-Path $RepoRoot ('agents\claude\{0}\launch.ps1' -f (Split-Path $StateDir -Leaf))), (Join-Path $StateDir 'launch.ps1'))
 }
 
 # Сессия Claude: плагин, чей номер в bot.pid этого каталога, и его claude.exe;
@@ -245,8 +297,8 @@ function Find-ClaudeAgentProcess($Snapshot, [string]$StateDir, [scriptblock]$Mat
         if ($session) { return [pscustomobject]@{ Process = $session; Orphan = $null; Reason = 'bot.pid' } }
     }
     if ($MatchLauncher) {
-        foreach ($process in @($Snapshot.Values | Where-Object { $_.Name -eq 'claude.exe' })) {
-            $window = $Snapshot[[int]$process.ParentProcessId]
+        foreach ($process in @($Snapshot.Values | Where-Object { $_.Name -eq 'claude.exe' } | Sort-Object ProcessId)) {
+            $window = Get-ParentProcess $Snapshot $process
             if ($window -and $window.CommandLine -and (& $MatchLauncher $window.CommandLine)) {
                 return [pscustomobject]@{ Process = $process; Orphan = $null; Reason = 'launcher' }
             }

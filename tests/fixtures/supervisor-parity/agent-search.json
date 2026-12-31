@@ -1,0 +1,200 @@
+{
+  "note": "Один вход для console-core/agent-search.mjs (tests/test-agent-search.mjs) и для panel/*.ps1 (tests/Test-AgentSearch.ps1). {root} — папка панели, {home} — каталоги агентов; minutesAgo — сколько минут назад процесс запущен или файл с номером записан; place: tab — вкладка терминала, liver — консоль Liver, window — своё окно; want 0 — не найден.",
+  "cases": [
+    {
+      "name": "вкладка терминала: сеанс под общим лаунчером, канал — плагин из bot.pid",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "WindowsTerminal.exe", "command": "\"C:\\Program Files\\WindowsApps\\Terminal_1\\WindowsTerminal.exe\" -w Agents new-tab", "minutesAgo": 60},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 112, "ppid": 111, "name": "cmd.exe", "command": "cmd.exe /d /s /c bun run start", "minutesAgo": 28},
+        {"pid": 113, "ppid": 112, "name": "bun.exe", "command": "bun run --cwd C:/x start", "minutesAgo": 28},
+        {"pid": 114, "ppid": 113, "name": "bun.exe", "command": "bun.exe server.ts", "minutesAgo": 28}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "plugin": {"pid": 114, "minutesAgo": 28}, "want": {"primary": 111, "sessions": [111], "channel": true, "place": "tab"}},
+        {"kind": "claude", "id": "Alpha", "dir": "{home}\\Alpha", "plugin": {"pid": 114, "minutesAgo": 28}, "want": {"primary": 111, "sessions": [111], "channel": true, "place": "tab"}},
+        {"kind": "claude", "id": "beta", "dir": "{home}\\beta", "want": {"primary": 0, "sessions": [], "channel": false, "place": "tab"}}
+      ]
+    },
+    {
+      "name": "консоль Liver: держатель над лаунчером, на Node и на Electron; окно без вкладки — своё",
+      "processes": [
+        {"pid": 200, "ppid": 4, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" \"{root}\\console-host\\start.mjs\" --kind claude --agent alpha --title x", "minutesAgo": 60},
+        {"pid": 210, "ppid": 200, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 211, "ppid": 210, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 220, "ppid": 4, "name": "Liver.exe", "command": "\"C:\\Programs\\Liver.exe\" \"{root}\\console-host\\start.mjs\" --kind claude --agent beta --title x", "minutesAgo": 60},
+        {"pid": 221, "ppid": 220, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId \"beta\"", "minutesAgo": 30},
+        {"pid": 222, "ppid": 221, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 230, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId gamma", "minutesAgo": 30},
+        {"pid": 231, "ppid": 230, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "want": {"primary": 211, "sessions": [211], "channel": false, "place": "liver"}},
+        {"kind": "claude", "id": "beta", "dir": "{home}\\beta", "want": {"primary": 222, "sessions": [222], "channel": false, "place": "liver"}},
+        {"kind": "claude", "id": "gamma", "dir": "{home}\\gamma", "want": {"primary": 231, "sessions": [231], "channel": false, "place": "window"}}
+      ]
+    },
+    {
+      "name": "id — целым словом; лаунчер другой копии панели — не этот агент",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "WindowsTerminal.exe", "command": "\"C:\\Program Files\\WindowsApps\\Terminal_1\\WindowsTerminal.exe\" -w Agents new-tab", "minutesAgo": 60},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha-two", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 120, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File C:\\other\\agents\\claude\\launch.ps1 -AgentId alpha", "minutesAgo": 30},
+        {"pid": 121, "ppid": 120, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "want": {"primary": 0, "sessions": [], "channel": false, "place": "tab"}},
+        {"kind": "claude", "id": "alpha-two", "dir": "{home}\\alpha-two", "want": {"primary": 111, "sessions": [111], "channel": false, "place": "tab"}}
+      ]
+    },
+    {
+      "name": "прежние лаунчеры: файл на агента в репозитории и в его каталоге",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "WindowsTerminal.exe", "command": "\"C:\\Program Files\\WindowsApps\\Terminal_1\\WindowsTerminal.exe\" -w Agents new-tab", "minutesAgo": 60},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "powershell.exe -NoExit -File {root}\\agents\\claude\\alpha\\launch.ps1", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 120, "ppid": 100, "name": "powershell.exe", "command": "powershell -ExecutionPolicy Bypass -File \"{home}/beta/LAUNCH.ps1\"", "minutesAgo": 30},
+        {"pid": 121, "ppid": 120, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "want": {"primary": 111, "sessions": [111], "channel": false, "place": "tab"}},
+        {"kind": "claude", "id": "beta", "dir": "{home}\\beta", "want": {"primary": 121, "sessions": [121], "channel": false, "place": "tab"}}
+      ]
+    },
+    {
+      "name": "роутер чатов: ведущий — он, сеансы чатов под ним не в счёт; канал — по свежему статусу",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "WindowsTerminal.exe", "command": "\"C:\\Program Files\\WindowsApps\\Terminal_1\\WindowsTerminal.exe\" -w Agents new-tab", "minutesAgo": 60},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" {root}\\claude-router\\router.mjs --spec C:\\x\\spec.json", "minutesAgo": 29},
+        {"pid": 112, "ppid": 111, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 20},
+        {"pid": 120, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId beta", "minutesAgo": 30},
+        {"pid": 121, "ppid": 120, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" {root}\\claude-router\\router.mjs --spec C:\\y\\spec.json", "minutesAgo": 29}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "routerPid": 111, "want": {"primary": 111, "sessions": [111], "channel": true, "place": "tab"}},
+        {"kind": "claude", "id": "beta", "dir": "{home}\\beta", "routerPid": 99, "want": {"primary": 121, "sessions": [121], "channel": false, "place": "tab"}}
+      ]
+    },
+    {
+      "name": "дубль: две сессии на каталог; ведущая — чей плагин в bot.pid, без него — первая по номеру",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "WindowsTerminal.exe", "command": "\"C:\\Program Files\\WindowsApps\\Terminal_1\\WindowsTerminal.exe\" -w Agents new-tab", "minutesAgo": 60},
+        {"pid": 130, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 131, "ppid": 130, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 132, "ppid": 131, "name": "bun.exe", "command": "bun.exe server.ts", "minutesAgo": 28},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 20},
+        {"pid": 150, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId beta", "minutesAgo": 30},
+        {"pid": 151, "ppid": 150, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 140, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId beta", "minutesAgo": 30},
+        {"pid": 141, "ppid": 140, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 20}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "plugin": {"pid": 132, "minutesAgo": 28}, "want": {"primary": 131, "sessions": [111, 131], "channel": true, "place": "tab"}},
+        {"kind": "claude", "id": "beta", "dir": "{home}\\beta", "want": {"primary": 141, "sessions": [141, 151], "channel": false, "place": "tab"}}
+      ]
+    },
+    {
+      "name": "номер из bot.pid достался другому процессу: создан позже записи файла — канала нет",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "WindowsTerminal.exe", "command": "\"C:\\Program Files\\WindowsApps\\Terminal_1\\WindowsTerminal.exe\" -w Agents new-tab", "minutesAgo": 60},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 112, "ppid": 111, "name": "bun.exe", "command": "bun.exe other.ts", "minutesAgo": 5}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "plugin": {"pid": 112, "minutesAgo": 28}, "want": {"primary": 111, "sessions": [111], "channel": false, "place": "tab"}}
+      ]
+    },
+    {
+      "name": "переиспользованный номер родителя: «родитель» моложе ребёнка — не родитель",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "WindowsTerminal.exe", "command": "\"C:\\Program Files\\WindowsApps\\Terminal_1\\WindowsTerminal.exe\" -w Agents new-tab", "minutesAgo": 10},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 120, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId beta", "minutesAgo": 10},
+        {"pid": 121, "ppid": 120, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 30},
+        {"pid": 130, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\codex\\launch.ps1\" -AgentId gamma", "minutesAgo": 10},
+        {"pid": 131, "ppid": 130, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" {root}\\codex-bridge\\bridge.mjs", "minutesAgo": 30}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "want": {"primary": 111, "sessions": [111], "channel": false, "place": "window"}},
+        {"kind": "claude", "id": "beta", "dir": "{home}\\beta", "want": {"primary": 0, "sessions": [], "channel": false, "place": "tab"}},
+        {"kind": "codex", "id": "gamma", "dir": "{home}\\gamma", "want": 0}
+      ]
+    },
+    {
+      "name": "лаунчер, держатель и мост названы в тексте команды, а не запущены",
+      "processes": [
+        {"pid": 100, "ppid": 4, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"правишь {root}\\console-host\\start.mjs\"", "minutesAgo": 60},
+        {"pid": 110, "ppid": 100, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 111, "ppid": 110, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 120, "ppid": 4, "name": "powershell.exe", "command": "powershell.exe -NoProfile -Command \"Get-Content {root}\\agents\\claude\\launch.ps1 -AgentId beta \"", "minutesAgo": 30},
+        {"pid": 121, "ppid": 120, "name": "claude.exe", "command": "claude.exe --append-system-prompt \"роль агента\" --channels plugin:telegram", "minutesAgo": 29},
+        {"pid": 130, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File C:\\work\\check.ps1 {root}\\agents\\codex\\launch.ps1 -AgentId gamma", "minutesAgo": 30},
+        {"pid": 131, "ppid": 130, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" {root}\\codex-bridge\\bridge.mjs", "minutesAgo": 29},
+        {"pid": 140, "ppid": 4, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" C:\\work\\lint.mjs {root}\\secretary-bridge\\bridge.mjs {home}\\desk", "minutesAgo": 30},
+        {"pid": 150, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\claude\\launch.ps1\" -AgentId delta", "minutesAgo": 30},
+        {"pid": 151, "ppid": 150, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" --check {root}\\claude-router\\router.mjs", "minutesAgo": 29}
+      ],
+      "agents": [
+        {"kind": "claude", "id": "alpha", "dir": "{home}\\alpha", "want": {"primary": 111, "sessions": [111], "channel": false, "place": "window"}},
+        {"kind": "claude", "id": "beta", "dir": "{home}\\beta", "want": {"primary": 0, "sessions": [], "channel": false, "place": "tab"}},
+        {"kind": "claude", "id": "delta", "dir": "{home}\\delta", "want": {"primary": 0, "sessions": [], "channel": false, "place": "tab"}},
+        {"kind": "codex", "id": "gamma", "dir": "{home}\\gamma", "want": 0},
+        {"kind": "secretary", "dir": "{home}\\desk", "want": {"primary": 0, "copies": []}}
+      ]
+    },
+    {
+      "name": "мост Codex: по id лаунчера, по каталогу прежней схемы, по state\\bridge.pid",
+      "processes": [
+        {"pid": 300, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\codex\\launch.ps1\" -AgentId alpha", "minutesAgo": 30},
+        {"pid": 301, "ppid": 300, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" {root}\\codex-bridge\\bridge.mjs", "minutesAgo": 29},
+        {"pid": 310, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File C:\\other\\agents\\codex\\launch.ps1 -AgentId alpha-two", "minutesAgo": 30},
+        {"pid": 311, "ppid": 310, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" {root}\\codex-bridge\\bridge.mjs", "minutesAgo": 29},
+        {"pid": 320, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File {root}\\agents\\codex\\launch-telegram-agent.ps1 -AgentDir \"{home}\\beta\"", "minutesAgo": 30},
+        {"pid": 321, "ppid": 320, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" {root}\\codex-bridge\\bridge.mjs", "minutesAgo": 29},
+        {"pid": 330, "ppid": 4, "name": "node.exe", "command": "node bridge.mjs", "minutesAgo": 29},
+        {"pid": 340, "ppid": 4, "name": "node.exe", "command": "node C:\\work\\server.mjs", "minutesAgo": 29}
+      ],
+      "agents": [
+        {"kind": "codex", "id": "alpha", "dir": "{home}\\alpha", "want": 301},
+        {"kind": "codex", "id": "alpha-two", "dir": "{home}\\alpha-two", "want": 311},
+        {"kind": "codex", "id": "beta", "dir": "{home}\\beta", "want": 321},
+        {"kind": "codex", "id": "gamma", "dir": "{home}\\gamma", "bridge": {"pid": 330, "minutesAgo": 28}, "want": 330},
+        {"kind": "codex", "id": "delta", "dir": "{home}\\delta", "bridge": {"pid": 340, "minutesAgo": 28}, "want": 0},
+        {"kind": "codex", "id": "zeta", "dir": "{home}\\zeta", "bridge": {"pid": 330, "minutesAgo": 40}, "want": 0}
+      ]
+    },
+    {
+      "name": "секретарь: в bridge.pid номер лаунчера — мост под ним; две копии — дубль",
+      "processes": [
+        {"pid": 410, "ppid": 4, "name": "powershell.exe", "command": "\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"{root}\\agents\\secretary\\launch.ps1\" -AgentDir {home}\\desk -Background", "minutesAgo": 30},
+        {"pid": 411, "ppid": 410, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" \"{root}\\secretary-bridge\\bridge.mjs\" {home}\\desk", "minutesAgo": 29},
+        {"pid": 401, "ppid": 4, "name": "node.exe", "command": "node C:\\other\\secretary-bridge\\bridge.mjs {home}\\desk", "minutesAgo": 29},
+        {"pid": 420, "ppid": 4, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" \"{root}\\secretary-bridge\\bridge.mjs\" {home}\\desk-two", "minutesAgo": 29}
+      ],
+      "agents": [
+        {"kind": "secretary", "dir": "{home}\\desk", "bridge": {"pid": 410, "minutesAgo": 29}, "want": {"primary": 411, "copies": [401, 411]}},
+        {"kind": "secretary", "dir": "{home}\\desk-two", "want": {"primary": 420, "copies": [420]}}
+      ]
+    },
+    {
+      "name": "секретарь: соседний и вложенный каталог — чужие; регистр и вид косых не важны; номер из файла достался другому",
+      "processes": [
+        {"pid": 410, "ppid": 4, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" \"{root}\\secretary-bridge\\bridge.mjs\" {home}\\desk-two", "minutesAgo": 30},
+        {"pid": 411, "ppid": 4, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" \"{root}\\secretary-bridge\\bridge.mjs\" {home}\\desk\\inner", "minutesAgo": 30},
+        {"pid": 412, "ppid": 4, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" \"{root}\\secretary-bridge\\bridge.mjs\" \"{home}/DESK\"", "minutesAgo": 30},
+        {"pid": 413, "ppid": 4, "name": "node.exe", "command": "node C:\\work\\server.mjs", "minutesAgo": 5},
+        {"pid": 414, "ppid": 4, "name": "node.exe", "command": "\"C:\\Program Files\\nodejs\\node.exe\" \"{root}\\secretary-bridge\\bridge.mjs\" {home}\\other", "minutesAgo": 30}
+      ],
+      "agents": [
+        {"kind": "secretary", "dir": "{home}\\desk", "bridge": {"pid": 413, "minutesAgo": 29}, "want": {"primary": 412, "copies": [412]}},
+        {"kind": "secretary", "dir": "{home}\\none", "want": {"primary": 0, "copies": []}}
+      ]
+    }
+  ]
+}

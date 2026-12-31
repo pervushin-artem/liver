@@ -1,5 +1,5 @@
-// Командная строка процесса: что в ней запущено. Спрашивает reap-targets.mjs — служба ли это панели
-// или лаунчер агента. Искать путь по всей строке нельзя: в ней бывает текст роли, папка проекта и
+// Командная строка процесса: что в ней запущено. Спрашивают reap-targets.mjs — служба ли это панели
+// или лаунчер агента — и agent-search.mjs — чей это лаунчер, мост или роутер. Искать путь по всей строке нельзя: в ней бывает текст роли, папка проекта и
 // файл, над которым работает команда (git diff, node --check).
 //
 // Вид строки один на всех системах — слова в кавычках по правилам Windows (CommandLineToArgvW).
@@ -78,31 +78,47 @@ export function* words(command) {
   }
 }
 
-/** Скрипт среди слов после программы name и первое слово за ним. */
+/** Скрипт среди слов после программы name; не запущен скрипт — "". */
 function scriptOf(name, rest) {
   const next = () => rest.next().value ?? "";
   for (let word = next(); word; word = next()) {
     if (POWERSHELL_LIKE.test(name)) {
-      if (PS_FILE.test(word)) return [next(), next()];
-      if (!/^[-/]/.test(word) || /^[-/](c|e(c|n|$))/i.test(word) && !PS_VALUE_FLAGS.test(word)) return ["", ""];
+      if (PS_FILE.test(word)) return next();
+      if (!/^[-/]/.test(word) || /^[-/](c|e(c|n|$))/i.test(word) && !PS_VALUE_FLAGS.test(word)) return "";
       if (PS_VALUE_FLAGS.test(word)) next();
     } else if (NODE_LIKE.test(name)) {
-      if (NODE_NO_SCRIPT.test(word)) return ["", ""];
-      if (word === "--") return [next(), next()];
-      if (!word.startsWith("-")) return [word, next()];
+      if (NODE_NO_SCRIPT.test(word)) return "";
+      if (word === "--") return next();
+      if (!word.startsWith("-")) return word;
       if (NODE_VALUE_FLAGS.has(word)) next();
-    } else return ["", ""];
+    } else return "";
   }
-  return ["", ""];
+  return "";
 }
 
-const slashed = (path) => path.replaceAll("\\", "/").replace(/(.)\/+$/, "$1");
+/** Путь через «/» и без косых в конце. */
+export const slashed = (path) => path.replaceAll("\\", "/").replace(/(.)\/+$/, "$1");
 
-/** Что запущено: program — программа, script — её скрипт (Node, PowerShell) или "", first — первое слово за ним. Пути — через «/». */
-export function launchedBy(command) {
+/**
+ * Что запущено: program — программа, script — её скрипт (Node, PowerShell) или "", args — слова за ним,
+ * не больше limit. Пути program и script — через «/», args — как есть.
+ */
+export function launchOf(command, limit) {
   const rest = words(command);
   const program = slashed(rest.next().value ?? "");
   const name = program.slice(program.lastIndexOf("/") + 1).toLowerCase().replace(/\.exe$/, "");
-  const [script, first] = scriptOf(name, rest);
-  return { program, script: slashed(script), first };
+  const script = slashed(scriptOf(name, rest));
+  const args = [];
+  while (script && args.length < limit) {
+    const { value, done } = rest.next();
+    if (done) break;
+    args.push(value);
+  }
+  return { program, script, args };
+}
+
+/** То же с одним словом за скриптом: first — оно или "". */
+export function launchedBy(command) {
+  const { program, script, args: [first = ""] } = launchOf(command, 1);
+  return { program, script, first };
 }

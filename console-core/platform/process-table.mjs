@@ -42,7 +42,7 @@ function posixTable() {
   return {
     refresh: async () => true,
     processIdentity, isProgramRunning, hasBackgroundWork, backgroundCommands, processMemoryMb,
-    get rows() { return null; },
+    get index() { return null; },
     close() { /* помощника нет */ },
   };
 }
@@ -110,8 +110,8 @@ export function createProcessTable({ platform = process.platform, helper = null,
       if (!s || !pids.length) return new Map();
       return new Map([...treeTotalsIn(s.index, pids, (row) => row.bytes)].map(([pid, bytes]) => [pid, Math.round(bytes / MB)]));
     },
-    /** Строки последнего снимка — для поиска агентов по командным строкам; не узнать — null. */
-    get rows() { return current()?.rows ?? null; },
+    /** Указатели последнего снимка (indexSnapshot) — для поиска агентов (agent-search.mjs); не узнать — null. */
+    get index() { return current()?.index ?? null; },
     /** Закрыть своего помощника; переданный (общий с замками, win-mutex.mjs) закрывает его хозяин. */
     close() { if (windows && windows !== helper) windows.close(); },
   };

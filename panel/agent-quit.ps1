@@ -38,14 +38,8 @@
 # запускалки. Когда этот номер достаётся процессу в дереве агента, taskkill /T и обход по
 # одному ParentProcessId считают чужую программу его ребёнком и снимают её (так 30.12.2026
 # пауза агентов закрыла Discord). Ребёнок, запущенный раньше своего «родителя», — сирота
-# с чужим номером родителя: его не трогаем (Test-ProcessBornUnder; то же правило — bornUnder
+# с чужим номером родителя: его не трогаем (Test-ProcessBornUnder в panel/agent-job.ps1; то же правило — bornUnder
 # в console-core/platform/processes.mjs).
-
-# Ребёнок по снимку и правда ребёнок: запущен не раньше родителя. Время неизвестно — верим номеру.
-function Test-ProcessBornUnder($Child, $Parent) {
-    if (-not $Child -or -not $Parent -or -not $Child.CreationDate -or -not $Parent.CreationDate) { return $true }
-    return ([datetime]$Child.CreationDate) -ge ([datetime]$Parent.CreationDate)
-}
 
 # Снимок процессов без WMI — Toolhelp (тот же код, что у помощника службы и уборки задания):
 # ById номер → {ProcessId, ParentProcessId, CreationDate}. Сбой — исключение.

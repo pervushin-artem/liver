@@ -23,6 +23,12 @@ function Import-AgentJobTypes {
     $script:agentJobTypesLoaded = $true
 }
 
+# Ребёнок по снимку и правда ребёнок: запущен не раньше родителя. Время неизвестно — верим номеру.
+function Test-ProcessBornUnder($Child, $Parent) {
+    if (-not $Child -or -not $Parent -or -not $Child.CreationDate -or -not $Parent.CreationDate) { return $true }
+    return ([datetime]$Child.CreationDate) -ge ([datetime]$Parent.CreationDate)
+}
+
 function Write-AgentJobLog([string]$Log, [string]$Text) {
     if ($Log) { "[$(Get-Date -Format s)] $Text" | Out-File -Encoding utf8 -Append $Log }
 }

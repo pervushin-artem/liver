@@ -589,15 +589,12 @@ $claudeBots = @(
     finally { [IO.File]::WriteAllText($registryPath, $registryBefore, $utf8) }
 
     Write-Host 'Сессия в командной строке окна:' -ForegroundColor Cyan
-    $errors = $null
-    $ast = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent) ([ref]$errors)
-    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-ClaudeLauncherCommandLine' }, $true)
-    . ([scriptblock]::Create($fn.Extent.Text))
+    . (Join-Path $repoRoot 'panel\agent-instance.ps1')
     $claudeLauncher = 'C:\repo\agents\claude\launch.ps1'
     $line = 'powershell.exe -NoProfile -File C:\repo\agents\claude\launch.ps1 -AgentId telegram-x-seo'
-    Assert-True 'своя сессия узнаётся' (Test-ClaudeLauncherCommandLine $line 'telegram-x-seo' @())
-    Assert-Equal 'префикс id не совпадает с чужой сессией' (Test-ClaudeLauncherCommandLine $line 'telegram-x' @()) $false
-    Assert-True 'сессия старого launcher''а узнаётся' (Test-ClaudeLauncherCommandLine 'powershell -File c:\repo\agents\claude\telegram-x\launch.ps1' 'telegram-x' @('c:\repo\agents\claude\telegram-x\launch.ps1'))
+    Assert-True 'своя сессия узнаётся' (Test-ClaudeLauncherCommandLine $line 'telegram-x-seo' @() $claudeLauncher)
+    Assert-Equal 'префикс id не совпадает с чужой сессией' (Test-ClaudeLauncherCommandLine $line 'telegram-x' @() $claudeLauncher) $false
+    Assert-True 'сессия старого launcher''а узнаётся' (Test-ClaudeLauncherCommandLine 'powershell -File c:\repo\agents\claude\telegram-x\launch.ps1' 'telegram-x' @('c:\repo\agents\claude\telegram-x\launch.ps1') $claudeLauncher)
 
     Write-Host 'Расход подписки:' -ForegroundColor Cyan
     $future = [DateTimeOffset]::UtcNow.AddHours(2).ToUnixTimeSeconds()

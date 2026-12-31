@@ -57,7 +57,7 @@ test("Windows: до первого снимка — «не узнать» у к�
   assert.equal(t.hasBackgroundWork(10), true, "не узнать — «работает»: усыпить значило бы оборвать");
   assert.deepEqual(t.backgroundCommands(10), []);
   assert.deepEqual([...t.processMemoryMb([10])], []);
-  assert.equal(t.rows, null);
+  assert.equal(t.index, null);
 });
 
 test("Windows: всё из одного снимка — опознание, программа, фоновая работа, память дерева", async () => {
@@ -81,7 +81,7 @@ test("Windows: всё из одного снимка — опознание, п�
   // 10 + 11 + 12 + 13 + 14 = 346 МБ; сирота 20 не в дереве агента.
   assert.deepEqual([...t.processMemoryMb([10, 11, 77])], [[10, 346], [11, 336], [77, 0]]);
   assert.deepEqual([...t.processMemoryMb([])], []);
-  assert.equal(t.rows.length, ROWS.length);
+  assert.equal(t.index.byPid.size, ROWS.length);
   t.close();
   assert.equal(helper.closed, false, "переданный помощник (в нём могут быть мьютексы) закрывает его хозяин");
 });
@@ -121,7 +121,7 @@ test("Linux и macOS: те же имена над прежними функци�
     const t = createProcessTable({ platform, helper: { take: () => assert.fail("снимок не нужен") } });
     assert.equal(await t.refresh(), true);
     for (const name of ["processIdentity", "isProgramRunning", "hasBackgroundWork", "backgroundCommands", "processMemoryMb"]) assert.equal(typeof t[name], "function", name);
-    assert.equal(t.rows, null);
+    assert.equal(t.index, null);
     t.close();
   }
 });
@@ -169,7 +169,7 @@ test("настоящие процессы: опознание, фоновая р
       // Отметка старта — та же, что у прежнего опознания по номеру (Win32_Process): служба
       // сверяет сохранённую отметку, и обе дороги должны давать одну.
       assert.equal(info.stamp, processIdentity(agent.pid)?.stamp, "отметка снимка = отметка Win32_Process");
-      assert.ok(t.rows.some((row) => row.pid === process.pid), "в снимке сам прогон");
+      assert.ok(t.index.byPid.has(process.pid), "в снимке сам прогон");
     }
     assert.ok(t.backgroundCommands(agent.pid).some((command) => command.includes("127.0.0.1") || command.includes("sleep 120")), t.backgroundCommands(agent.pid).join(" | "));
     assert.ok(t.processMemoryMb([agent.pid]).get(agent.pid) > 5, `память «агента»: ${t.processMemoryMb([agent.pid]).get(agent.pid)} МБ`);

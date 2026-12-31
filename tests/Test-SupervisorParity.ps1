@@ -169,7 +169,7 @@ foreach ($case in $cases) {
 
         # Процессы — как их видит Win32_Process: окно лаунчера во вкладке и под ним мост или роутер.
         $script:fakeProcesses = @{}
-        Add-FakeProcess 900 4 'WindowsTerminal.exe' 'WindowsTerminal.exe'
+        Add-FakeProcess 900 4 'WindowsTerminal.exe' 'WindowsTerminal.exe' 100000
         foreach ($key in @($facts.Keys)) {
             $pidValue = [int]$facts[$key].pid
             if ($pidValue -le 0) { continue }

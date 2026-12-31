@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { readJsonRequired } from "./fsutil.mjs";
 import { launchedBy } from "./platform/command-line.mjs";
-import { bornUnder } from "./platform/processes.mjs";
+import { parentIn } from "./platform/processes.mjs";
 
 const OWNER = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url)));
 /**
@@ -27,12 +27,6 @@ const matcher = (samples) => {
 export const isPanelProcess = matcher(OWNER.panelProcesses);
 /** Лаунчер агента, держатель его консоли или окно Windows Terminal: под ним — другой агент. */
 export const isAgentLauncher = matcher(OWNER.agentLaunchers);
-
-/** Родитель по снимку; номер родителя достался процессу моложе ребёнка (bornUnder) — родителя нет. */
-function parentIn(byPid, row) {
-  const parent = byPid.get(row.ppid);
-  return parent && bornUnder(row, parent) ? parent : null;
-}
 
 /** Предки процесса pid по снимку, ближайший первым. */
 export function ancestorsOf(processes, pid) {

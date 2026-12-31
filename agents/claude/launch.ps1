@@ -114,14 +114,8 @@ if (-not $DryRun) {
         Exit-AlreadyRunning $lockKey @{ id = $AgentId; pid = $(if ($instanceLock.Holder) { $instanceLock.Holder.pid } else { '' }) }
     }
     if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }
-    $launcherLower = (Join-Path $repoRoot 'agents\claude\launch.ps1').ToLowerInvariant()
-    $legacy = @((Join-Path $repoRoot "agents\claude\$AgentId\launch.ps1").ToLowerInvariant(), (Join-Path $stateDir 'launch.ps1').ToLowerInvariant())
-    $matchLauncher = {
-        param($line)
-        $lower = $line.ToLowerInvariant()
-        ($lower.Contains($launcherLower) -and $lower -match ('-agentid\s+"?{0}"?(\s|$)' -f [regex]::Escape($AgentId))) -or
-            @($legacy | Where-Object { $lower.Contains($_) }).Count -gt 0
-    }.GetNewClosure()
+    $legacyLaunchers = Get-ClaudeLegacyLaunchers $repoRoot $stateDir
+    $matchLauncher = { param($line) Test-ClaudeLauncherCommandLine $line $AgentId $legacyLaunchers }
     $existing = Find-ClaudeAgentProcess (Get-AgentProcessSnapshotTable) $stateDir $matchLauncher
     if ($existing -and $existing.Process) {
         Exit-AlreadyRunning 'ps.launcher.unlocked_copy' @{ id = $AgentId; process = 'claude'; pid = $existing.Process.ProcessId }
