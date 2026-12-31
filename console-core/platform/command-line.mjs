@@ -23,7 +23,9 @@ const NODE_NO_SCRIPT = /^(-e|--eval|-p|--print|-pe|-c|--check|--test|--run|-)(=|
 const PS_VALUE_FLAGS = /^[-/](ex|ep|w|v|inp|if|o|of|config|ps)/i;
 const PS_FILE = /^[-/]f(i(le?)?)?$/i;
 
-const quoteWord = (word) => (word && !/[\s"]/.test(word) ? word : `"${word.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`);
+/** Слово в кавычках: обратные косые перед кавычкой и в конце удвоены — иначе они съели бы кавычку. */
+export const quoted = (word) => `"${word.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+const quoteWord = (word) => (word && !/[\s"]/.test(word) ? word : quoted(word));
 
 /** Слова процесса → командная строка, которую words разберёт обратно. */
 export const joinWords = (words) => words.map(quoteWord).join(" ");

@@ -28,6 +28,7 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 /** Запуски Node без windowsHide: true, которым окно нужно. call — кусок текста вызова. */
 const NODE_WINDOWS = [
   { file: "console-core/accounts.mjs", call: '"/c", "start"', why: "окно входа в Claude (claude auth login): открывается, когда владелец нажал «Подключить»" },
+  { file: "console-core/platform/agent-launch-win.mjs", call: "terminalLine(tabs, root)", why: "вкладка Windows Terminal: агенты в окнах — режим, выбранный владельцем в «Настройках»; скрытие спрятало бы само окно Terminal" },
   { file: "web-panel/open.mjs", call: "electronBinary(dir, platform)", why: "окно самой программы Liver: его открывает владелец значком; скрытие спрятало бы и первое окно программы" },
   { file: "tools/check-package.mjs", call: '"/usr/bin/liver"', why: "проверка установленного пакета, только на машине GitHub: открывает Liver, как значок, и снимает экран" },
   { file: "tools/check-package.mjs", call: "LIVER_CAPTURE", why: "проверка установленного пакета, только на машине GitHub: открывает Liver, как значок, и снимает его окно" },

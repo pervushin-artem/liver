@@ -1,13 +1,9 @@
 // Настоящие процессы, таймеры и сервер моделей службы Linux и macOS (service.mjs): в проверках
 // подменяются. Вынесены из service.mjs, чтобы служба оставалась в пределах размера файла.
 
-import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, renameSync, statSync } from "node:fs";
-import { join } from "node:path";
-
 import { AGENT_MARKER, agentMarker } from "../agent-reap.mjs";
 import { ensureModelServer } from "../model-server/index.mjs";
-import { nodeChildEnv } from "../platform/programs.mjs";
+import { launchAgents } from "../platform/agent-launch.mjs";
 import { processIdentity } from "../platform/processes.mjs";
 import { ensureDaemon } from "../timers-cli.mjs";
 import {
@@ -17,7 +13,6 @@ import {
 import { harnessOf, pendingWork } from "./fleet.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
-const MAX_LOG_BYTES = 5 * 1024 * 1024;
 export const MODELS_ENSURE_MS = 30_000;
 
 // Метка процессов агента; имя, негодное для метки (не латиница), — без неё: уборка тогда
@@ -42,28 +37,14 @@ export const realProcesses = {
   signal: (pid, signal) => process.kill(pid, signal),
   // EPERM — процесс другого пользователя: номер выдан заново, это не наш.
   exists(pid) { try { process.kill(pid, 0); return true; } catch { return false; } },
-  start(agent, env) {
-    mkdirSync(agent.stateDir, { recursive: true, mode: 0o700 });
-    const open = (name) => {
-      const file = join(agent.stateDir, name);
-      if (existsSync(file) && statSync(file).size > MAX_LOG_BYTES) renameSync(file, `${file}.old`);
-      return openSync(file, "a", 0o600);
-    };
-    const out = open("bridge.log");
-    // Мост Codex сам пишет ошибки в launch.log — второй копии там не нужно.
-    const err = harnessOf(agent) === "codex" ? out : open("launch.log");
-    try {
-      // Своя группа: агент переживает службу, а принудительная остановка снимает и его программы.
-      // Метка LIVER_AGENT_ID — у всех его потомков, и ушедших из группы (agent-reap.mjs).
-      const child = spawn(process.execPath, [agent.script, agent.arg], { windowsHide: true, detached: true, stdio: ["ignore", out, err], env: { ...nodeChildEnv(agentEnv(env)), ...markerEnv(agent) } });
-      child.unref();
-      return new Promise((done, fail) => {
-        child.once("spawn", () => done(child.pid));
-        child.once("error", fail);
-      });
-    } finally {
-      for (const fd of new Set([out, err])) closeSync(fd);
-    }
+  /** Номер процесса лаунчера; не запустился — исключение. */
+  async start(agent, env) {
+    // Мост Codex сам пишет ошибки в launch.log — второй копии там не нужно. Метка LIVER_AGENT_ID —
+    // у всех потомков агента, и ушедших из его группы (agent-reap.mjs).
+    const errorLog = harnessOf(agent) === "codex" ? "bridge.log" : "launch.log";
+    const { agents: [answer] } = await launchAgents([{ script: agent.script, agent: agent.arg, stateDir: agent.stateDir, errorLog, extraEnv: markerEnv(agent) }], { env: agentEnv(env) });
+    if (answer.result !== "started") throw answer.error;
+    return answer.pid;
   },
 };
 

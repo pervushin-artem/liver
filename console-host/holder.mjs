@@ -31,12 +31,13 @@ import { chmodSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } f
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 
+import { HOLDER_STATUS_FILE } from "../console-core/agent-launchers.mjs";
 import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs";
 import { conptyUnicode } from "../console-core/console-width.mjs";
 import { ipcPath } from "../console-core/platform/paths.mjs";
 import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "./protocol.mjs";
 
-export const STATUS_FILE = "holder.json";
+export const STATUS_FILE = HOLDER_STATUS_FILE;
 export const SCROLLBACK = 1000;
 const MAX_INPUT = 64 * 1024;
 // Пульс: держатель раз в 10 с обновляет время изменения своего файла состояния. Файл,

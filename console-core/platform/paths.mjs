@@ -40,6 +40,12 @@ export function pathEnvValue(env = process.env, platform = process.platform) {
   return hasDriveLetters(platform) ? Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] : env.PATH;
 }
 
+/** Папки из PATH по порядку: только полные пути, без кавычек, которыми их обрамляют на Windows. */
+export function pathDirs(env = process.env, platform = process.platform) {
+  return String(pathEnvValue(env, platform) ?? "").split(pathListSeparator(platform))
+    .map((dir) => (hasDriveLetters(platform) ? dir.trim().replace(/^"(.*)"$/, "$1") : dir)).filter((dir) => pathsFor(platform).isAbsolute(dir));
+}
+
 /** Домашняя папка по окружению: USERPROFILE на Windows, HOME на Linux и macOS (может не быть). */
 export function homeFromEnv(env = process.env, platform = process.platform) {
   return hasDriveLetters(platform) ? env.USERPROFILE : env.HOME;

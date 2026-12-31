@@ -85,18 +85,8 @@ function Start-ScrubbedConsoleProcess([string]$FileName, [string]$Arguments, [st
 # каждый раз, когда человек закрывал окно: окно «вылезало» само, даже при закрытой
 # панели (07.11.2026). Ход переписки пишет лаунчер в bridge.log каталога.
 function Start-SecretaryHidden([string]$Dir) {
-    $startInfo = New-Object Diagnostics.ProcessStartInfo
-    $startInfo.FileName = 'powershell.exe'
-    $startInfo.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $secretaryLauncher, '-AgentDir', $Dir, '-Background') |
-        ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) }) -join ' '
-    $startInfo.UseShellExecute = $false
-    $startInfo.CreateNoWindow = $true
-    foreach ($name in @($startInfo.EnvironmentVariables.Keys | Where-Object {
-        $_ -like 'CLAUDE*' -or $_ -like 'ANTHROPIC*' -or $_ -eq 'MCP_TIMEOUT'
-    })) {
-        $startInfo.EnvironmentVariables.Remove($name) | Out-Null
-    }
-    return [Diagnostics.Process]::Start($startInfo)
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $secretaryLauncher, '-AgentDir', $Dir, '-Background')
+    return Start-ScrubbedProcess 'powershell.exe' ((@($arguments | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) })) -join ' ') -NoWindow
 }
 
 function Get-ConsolesMode {
@@ -126,7 +116,7 @@ function Get-ConsoleHolderTarget($Tab) {
     return [pscustomobject]@{ Kind = $kind; Agent = [string]$arguments[1] }
 }
 
-# Каталог держателя — как consoleDir в console-host\start.mjs.
+# Каталог держателя — как holderDir в console-core\agent-launchers.mjs.
 function Get-ConsoleHolderDir([string]$Kind, [string]$Agent) {
     $name = $Agent
     if ($Kind -eq 'codex-legacy') {

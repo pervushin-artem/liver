@@ -71,6 +71,11 @@ export function desktopAppEnv(env = process.env) {
   return rest;
 }
 
+/** Окружение без переменных сессии Claude, из которой запустили панель: с ними агент — «дочерняя сессия», без канала Telegram. */
+export function scrubbedEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(CLAUDE|ANTHROPIC)/i.test(name) && name.toUpperCase() !== "MCP_TIMEOUT"));
+}
+
 /** Имя программы на диске: на Windows — с .exe (если его ещё нет), на Linux и macOS — как есть. */
 export function executableName(base, platform = process.platform) {
   return platform === "win32" && !/\.exe$/i.test(base) ? `${base}.exe` : base;

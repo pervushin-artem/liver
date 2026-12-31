@@ -1,6 +1,6 @@
 ﻿# Консоли агентов внутри Liver — сторона супервизора (panel\launch-all.ps1):
 # режим из settings.json, вид агента по лаунчеру вкладки, каталог держателя совпадает с
-# console-host\start.mjs, исходы запуска держателя и узнавание сессии «в Liver».
+# console-core\agent-launchers.mjs, исходы запуска держателя и узнавание сессии «в Liver».
 # Держатель подменён скриптами node: агенты не запускаются.
 
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
@@ -57,9 +57,9 @@ try {
     Assert-Equal 'чужой лаунчер — не в держатель' ($null -eq (Get-ConsoleHolderTarget (& $tab 'C:\x.ps1' @('-AgentId', 'a')))) $true
     Assert-Equal 'не те аргументы — не в держатель' ($null -eq (Get-ConsoleHolderTarget (& $tab $claudeLauncher @('-AgentDir', 'a')))) $true
 
-    Write-Host 'Каталог держателя — тот же, что у console-host\start.mjs:' -ForegroundColor Cyan
-    $startUrl = ([Uri]$realHostStart).AbsoluteUri
-    $nodeDirs = & node --input-type=module -e "const m = await import('$startUrl'); console.log(m.consoleDir('claude','dev-1')); console.log(m.consoleDir('codex-legacy', process.argv[1]));" $root
+    Write-Host 'Каталог держателя — тот же, что у держателя (console-core\agent-launchers.mjs):' -ForegroundColor Cyan
+    $launchersUrl = ([Uri](Join-Path $repoRoot 'console-core\agent-launchers.mjs')).AbsoluteUri
+    $nodeDirs = & node --input-type=module -e "const m = await import('$launchersUrl'); console.log(m.holderDir('claude','dev-1')); console.log(m.holderDir('codex-legacy', process.argv[1]));" $root
     Assert-Equal 'Claude' (Get-ConsoleHolderDir 'claude' 'dev-1') $nodeDirs[0]
     Assert-Equal 'Codex старой схемы (хэш каталога)' (Get-ConsoleHolderDir 'codex-legacy' $root) $nodeDirs[1]
 

@@ -1,5 +1,5 @@
 // Вето «MCP-серверу нужна авторизация» у Claude Code — перенос Clear-ChannelPluginAuthVeto
-// (panel/channel-plugin.ps1) для Linux и macOS.
+// (panel/channel-plugin.ps1): лаунчер Linux и macOS, запуск агентов Windows из Node.
 //
 // CLI хранит вердикт в ОДНОМ глобальном файле ~/.claude/mcp-needs-auth-cache.json, без
 // привязки к агенту. Стоит один раз запустить Claude Code без TELEGRAM_STATE_DIR (соседний
@@ -13,8 +13,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { homeFromEnv } from "./platform/paths.mjs";
 
-export const authCachePath = (env = process.env) => join(env.HOME || env.USERPROFILE || homedir(), ".claude", "mcp-needs-auth-cache.json");
+// Домашняя папка — как у самого CLI: на Windows USERPROFILE, даже когда Git Bash задал свой HOME.
+export const authCachePath = (env = process.env, platform = process.platform) => join(homeFromEnv(env, platform) || env.HOME || env.USERPROFILE || homedir(), ".claude", "mcp-needs-auth-cache.json");
 
 /** {status: absent|clean|cleared|reset|failed, removed, error}. */
 export function clearChannelAuthVeto(file, { prefix = "plugin:telegram" } = {}) {

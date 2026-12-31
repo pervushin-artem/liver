@@ -28,7 +28,7 @@ import { win32 } from "node:path";
 
 import { parseNestedJobs, selectReapTargets } from "../reap-targets.mjs";
 import { windowsProgram } from "./exec-search.mjs";
-import { pathEnvValue } from "./paths.mjs";
+import { pathDirs } from "./paths.mjs";
 import { parseWindowsSnapshot, takeWindowsSnapshotSync } from "./process-memory.mjs";
 import { descendants, indexSnapshot } from "./processes.mjs";
 import { treeJobTool } from "./tree-job-tool.mjs";
@@ -80,7 +80,7 @@ const isFile = (path) => { try { return statSync(path).isFile(); } catch { retur
 export function programFile(program, env = process.env, found = isFile) {
   const bare = !/[\\/]/.test(program);
   if (!bare && !win32.isAbsolute(program)) return null;
-  const dirs = bare ? String(pathEnvValue(env, "win32") ?? "").split(";").map((d) => d.trim().replace(/^"(.*)"$/, "$1")).filter((d) => win32.isAbsolute(d)) : [""];
+  const dirs = bare ? pathDirs(env, "win32") : [""];
   const names = [...(win32.extname(program) ? [program] : []), `${program}.com`, `${program}.exe`];
   for (const dir of dirs) {
     for (const name of names) {

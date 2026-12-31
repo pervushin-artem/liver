@@ -406,7 +406,8 @@ test("не запустилась программа — держатель не
 });
 
 test("точка входа: команда — лаунчер этого репозитория по виду агента; чужое не принимается", async () => {
-  const { parseArgs, launchSpec, scrubbedEnv, consoleDir, LAUNCHERS } = await import("../console-host/start.mjs");
+  const { parseArgs, launchSpec } = await import("../console-host/start.mjs");
+  const { holderDir, launcherScript } = await import("../console-core/agent-launchers.mjs");
   assert.equal(parseArgs(["--kind", "claude"]), null);
   assert.equal(parseArgs(["--kind", "bash", "--agent", "a"]), null, "вид — только из списка");
   assert.equal(parseArgs(["--kind", "claude", "--agent", "../x"]), null, "id — только как в реестре");
@@ -417,14 +418,13 @@ test("точка входа: команда — лаунчер этого реп
   const launch = launchSpec(options, { PATH: "p", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", MCP_TIMEOUT: "1", claudecode: "1", PSModulePath: "C:/pwsh7/Modules" });
   if (process.platform === "win32") assert.match(launch.file, /System32[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i, "Windows PowerShell — полным путём");
   else assert.equal(launch.file, windowsProgram("powershell.exe"));
-  assert.deepEqual(launch.args.slice(-3), [LAUNCHERS.claude, "-AgentId", "dev-1"]);
+  assert.deepEqual(launch.args.slice(-3), [launcherScript("claude"), "-AgentId", "dev-1"]);
   assert.deepEqual(launch.env, { PATH: "p", AGENT_CONSOLE_HOSTED: "1" }, "переменные сессии Claude и PSModulePath от PowerShell 7 вычищены, как Start-ScrubbedProcess; лаунчер знает, что он в консоли Liver");
-  assert.deepEqual(scrubbedEnv({ A: "1" }), { A: "1" });
   const legacy = parseArgs(["--kind", "codex-legacy", "--agent", tmpdir()]);
   assert.deepEqual(launchSpec(legacy).args.slice(-2), ["-AgentDir", tmpdir()]);
   const env = { AGENT_CONSOLE_HOME: join(tmpdir(), "home") };
-  assert.equal(consoleDir("claude", "dev-1", env), join(tmpdir(), "home", "runtime", "consoles", "claude-dev-1"));
-  assert.match(consoleDir("codex-legacy", tmpdir(), env), /codex-legacy-[0-9a-f]{16}$/);
+  assert.equal(holderDir("claude", "dev-1", env), join(tmpdir(), "home", "runtime", "consoles", "claude-dev-1"));
+  assert.match(holderDir("codex-legacy", tmpdir(), env), /codex-legacy-[0-9a-f]{16}$/);
 });
 
 test("на запросы программы отвечает невидимый терминал держателя — один раз, без зрителей", async () => {

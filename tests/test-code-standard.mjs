@@ -359,6 +359,7 @@ test("решения по системе — функциями console-core/pla
 // («Программы — полным путём»). Полный путь — windowsProgram("powershell.exe"). Здесь — код
 // продукта и инструменты; сам поиск — console-core/platform/exec-search.mjs.
 const POWERSHELL_BY_NAME = [
+  { file: "console-core/platform/agent-launch-win.mjs", count: 1, why: "слово в командной строке wt и cmd, а не запуск из Node: строка — знак в знак как у panel/supervisor-launch.ps1, по ней обе службы узнают агентов друг друга" },
   { file: "console-core/guard-store.mjs", count: 1, why: "путь собран от systemTool (System32 по Windows API, не по SystemRoot из окружения) — защита каталога не доверяет переменным; перевести, когда windowsProgram сможет так же" },
   { file: "console-core/hardware.mjs", count: 1, why: "имя пробы в заметках о железе («powershell»), а не запуск: запускается windowsProgram" },
   { file: "tools/check-install.mjs", count: 1, why: "проверка установки на машине GitHub: файл копируется в RUNNER_TEMP и идёт без репозитория рядом, импортировать windowsProgram неоткуда" },

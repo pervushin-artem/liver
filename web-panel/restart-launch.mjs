@@ -28,6 +28,7 @@ import { TextError } from "../console-core/i18n.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { detachTool, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { encodedCommand, startHidden } from "../console-core/platform/start-process.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 
 export const RESTART_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "restart.mjs");
@@ -59,15 +60,13 @@ function startDetached({ node, args, env, spawnImpl }) {
   });
 }
 
-const psQuote = (value) => `'${String(value).replace(/'/g, "''")}'`;
-
 /** Команда PowerShell: Start-Process помощника в скрытом окне, на выходе — его pid. */
 export function startProcessCommand(node, args) {
   // В путях Windows кавычек не бывает; каждое слово — в двойных кавычках из-за пробелов.
   const argumentList = args.map((a) => `"${a}"`).join(" ");
   return [
     "$ErrorActionPreference = 'Stop'",
-    `$p = Start-Process -FilePath ${psQuote(node)} -ArgumentList ${psQuote(argumentList)} -WindowStyle Hidden -PassThru`,
+    startHidden(node, argumentList),
     "[Console]::Out.Write($p.Id)",
   ].join("; ");
 }
@@ -123,8 +122,7 @@ export async function launchRestartHelper({
     try {
       if (method === "detached") pid = await startDetached({ node, args, env: childEnv, spawnImpl });
       else if (method === "start-process") {
-        const encoded = Buffer.from(startProcessCommand(node, args), "utf16le").toString("base64");
-        pid = await startVia({ program: windowsProgram("powershell.exe", { platform }), args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], env: windowsPowerShellEnv(childEnv), spawnImpl });
+        pid = await startVia({ program: windowsProgram("powershell.exe", { platform }), args: encodedCommand(startProcessCommand(node, args)), env: windowsPowerShellEnv(childEnv), spawnImpl });
       } else pid = await startVia({ program: "/bin/sh", args: ["-c", NOHUP_SCRIPT, node, ...args], env: childEnv, spawnImpl });
     } catch (error) {
       tried.push(`${method}: ${error.message}`);

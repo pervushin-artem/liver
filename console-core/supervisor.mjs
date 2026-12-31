@@ -29,7 +29,8 @@ import { moveHold } from "./panel-stop-mark.mjs";
 import { consoleHome } from "./paths.mjs";
 import { securePrivateDir } from "./private-dirs.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
-import { desktopAppEnv, nodeChildEnv, powershellScripts } from "./platform/programs.mjs";
+import { desktopAppEnv, nodeChildEnv, powershellScripts, scrubbedEnv } from "./platform/programs.mjs";
+import { encodedCommand, psQuote } from "./platform/start-process.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -38,21 +39,14 @@ export function supervisorScript(root = repoRoot) {
   return join(root, "panel", "launch-all.ps1");
 }
 
-function quotePs(value) { return `'${String(value).replace(/'/g, "''")}'`; }
-
 /** Команда PowerShell, поднимающая супервизор в скрытом окне (для -EncodedCommand). */
 export function supervisorLaunchCommand(script = supervisorScript()) {
   return [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
-    `$script = ${quotePs(script)}`,
+    `$script = ${psQuote(script)}`,
     "Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + $script + '\"'), '-Headless')",
   ].join("; ");
-}
-
-/** Окружение без переменных родительской сессии Claude: с ними агент не поднимает канал. */
-export function scrubbedEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(CLAUDE|ANTHROPIC)/i.test(name) && name.toUpperCase() !== "MCP_TIMEOUT"));
 }
 
 /** Linux и macOS: служба на Node отдельным процессом. Вторая увидит замок и сразу выйдет. */
@@ -86,8 +80,7 @@ export async function ensureSupervisor({ env = process.env, spawnImpl = spawn, s
 async function launchSupervisor({ env, spawnImpl, timeoutMs, platform }) {
   // powershell.exe из PATH есть и в WSL, но это была бы служба другой системы.
   if (!powershellScripts(platform)) return startNodeService({ env, spawnImpl });
-  const encoded = Buffer.from(supervisorLaunchCommand(), "utf16le").toString("base64");
-  const child = spawnImpl(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], {
+  const child = spawnImpl(windowsProgram("powershell.exe"), encodedCommand(supervisorLaunchCommand()), {
     stdio: "ignore", windowsHide: true, env: windowsPowerShellEnv(desktopAppEnv(scrubbedEnv(env))),
   });
   const code = await new Promise((resolve, reject) => {
