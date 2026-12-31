@@ -278,25 +278,27 @@ function Start-AgentTabs([object[]]$Tabs) {
     foreach ($tab in $Tabs) { Start-AgentWindow $tab }
 }
 
-# Дождаться замка экземпляра: $true — свободен. Держит его лаунчер вышедшего агента, пока убирает
+# Дождаться замка экземпляра: пусто — свободен, иначе причина отказа словами. Держит его лаунчер вышедшего агента, пока убирает
 # оставленные процессы, — не дольше предела уборки (Get-AgentLockWaitSeconds); столько и ждёт человек,
 # с пульсом. -Unattended — спросить один раз: автомат повторит сам и цикл супервизора не держит. Уборка
-# зависла — её лаунчер снимается.
+# зависла — её лаунчер снимается. Лаунчер ещё поднимает агента — ждать нечего, ответ сразу.
 function Wait-AgentLockFree($Row, [switch]$Unattended) {
     $dir = [string]$Row.Dir
-    if (-not $dir) { return $true }
+    if (-not $dir) { return '' }
     $lock = Get-AgentLockState $dir
+    if ($lock.Rising) { return (Get-PanelText 'ps.start.rising' @{ bot = $Row.Бот }) }
+    $locked = Get-PanelText 'ps.start.locked' @{ bot = $Row.Бот }
     if ($lock.Held -and -not $lock.Stuck -and -not $lock.Manual -and -not $Unattended) {
         $deadline = (Get-Date).AddSeconds((Get-AgentLockWaitSeconds))
         while ((Test-AgentInstanceLockHeld $dir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200; Send-SupervisorPulse }
         $script:processSnapshot = $null
         $lock = Get-AgentLockState $dir
     }
-    if (-not $lock.Stuck) { return (-not $lock.Held) }
+    if (-not $lock.Stuck) { return $(if ($lock.Held) { $locked } else { '' }) }
     foreach ($name in @('LockStuck', 'LockHeld')) { $Row | Add-Member -NotePropertyName $name -NotePropertyValue $true -Force }
     $Row | Add-Member -NotePropertyName LockHolderId -NotePropertyValue $lock.HolderId -Force
     $null = Stop-StuckLaunchers @($Row) { Send-SupervisorPulse }
-    return (-not (Test-AgentInstanceLockHeld $dir))
+    return $(if (Test-AgentInstanceLockHeld $dir) { $locked } else { '' })
 }
 
 # -Unattended — запускает не человек, а сон, расписание, таймер, сторож или подъём после паузы.
@@ -316,9 +318,8 @@ function Start-AgentFromRow($Row, [switch]$Unattended) {
     if ($script:pauseLateStops) { $script:pauseLateStops.Remove([string]$Row.Key) }
     # Замок держит лаунчер живого экземпляра — кто бы его ни поднял. Лаунчер и
     # сам откажется от второго, но вкладка-пустышка оператору ни к чему.
-    if (-not (Wait-AgentLockFree $Row -Unattended:$Unattended)) {
-        throw (New-AgentLockedError (Get-PanelText 'ps.start.locked' @{ bot = $Row.Бот }))
-    }
+    $refusal = Wait-AgentLockFree $Row -Unattended:$Unattended
+    if ($refusal) { throw (New-AgentLockedError $refusal) }
     $script:launchRequestedAt[[string]$Row.Dir] = Get-Date
     if ($Row.Kind -eq 'secretary') { Start-SecretaryHidden ([string]$Row.Dir); return }
     Start-AgentTabs -Tabs @([pscustomobject]@{

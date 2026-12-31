@@ -59,11 +59,12 @@ function Test-ClaudeSessionProcess($Process) {
 #   Stuck — лаунчер панели (по его командной строке): агент вышел, а уборка за ним зависла — так бывает,
 #     когда сирота держит stderr лаунчера. Агента нет, такой лаунчер снимают (Stop-StuckLaunchers);
 #   Manual — кто-то другой или не узнать кто: агент работает, запущенный мимо панели.
-# Лаунчер, который ещё поднимает агента ($launchGraceSeconds, агента при нём не видели), — ни то ни другое.
+# Лаунчер, который ещё поднимает агента ($launchGraceSeconds, агента при нём не видели), — ни то ни другое:
+# Rising. Ждать, пока он отпустит замок, незачем.
 # HolderId — номер лаунчера, 0 — не узнать. То же у службы Node — console-core\service\lock-watch.mjs;
 # зависшей уборки там нет: лаунчер Node и есть процесс агента службы, и ждёт он выхода, а не каналов.
 function Get-AgentLockState([string]$Dir) {
-    $free = [pscustomobject]@{ Held = $false; Manual = $false; Stuck = $false; HolderId = 0 }
+    $free = [pscustomobject]@{ Held = $false; Manual = $false; Stuck = $false; Rising = $false; HolderId = 0 }
     $held = $false
     try { $held = [bool]($Dir -and (Test-AgentInstanceLockHeld $Dir)); Clear-SupervisorProblem 'agent-locks' }
     catch { [void](Write-SupervisorProblem 'agent-locks' 'ps.log.agent_locks_failed' @{ error = $_.Exception.Message }) }
@@ -74,9 +75,9 @@ function Get-AgentLockState([string]$Dir) {
     $ours = [bool]($holder -and (Test-AgentLauncherProcess $holder))
     $seen = $script:agentSeenAt[$Dir]
     $rising = { param($Since) $Since -and ($now - $Since).TotalSeconds -lt $launchGraceSeconds -and -not ($seen -and $seen -ge $Since) }
-    $settled = ($now - $script:lockHeldSince[$Dir]).TotalSeconds -ge (Get-AgentLockWaitSeconds) -and
-        -not (& $rising $script:launchRequestedAt[$Dir]) -and -not ($ours -and (& $rising (Get-ProcessCreation $holder)))
-    return [pscustomobject]@{ Held = $true; Manual = ($settled -and -not $ours); Stuck = ($settled -and $ours); HolderId = $(if ($holder) { [int]$holder.ProcessId } else { 0 }) }
+    $launching = [bool]((& $rising $script:launchRequestedAt[$Dir]) -or ($ours -and (& $rising (Get-ProcessCreation $holder))))
+    $settled = ($now - $script:lockHeldSince[$Dir]).TotalSeconds -ge (Get-AgentLockWaitSeconds) -and -not $launching
+    return [pscustomobject]@{ Held = $true; Manual = ($settled -and -not $ours); Stuck = ($settled -and $ours); Rising = $launching; HolderId = $(if ($holder) { [int]$holder.ProcessId } else { 0 }) }
 }
 
 function Get-ClaudeAgentInfo([string]$Dir) {

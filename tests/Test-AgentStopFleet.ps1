@@ -246,24 +246,33 @@ public static class Stub {
         New-Item -ItemType Directory -Force -Path (Join-Path $root "agents\$kind") | Out-Null
         $state = $(if ($kind -eq 'codex') { $env:AGENT_CONSOLE_CODEX_CHANNELS } else { $env:AGENT_CONSOLE_CLAUDE_CHANNELS })
         [IO.File]::WriteAllText((Join-Path $root "agents\$kind\launch.ps1"), (@"
-param([string]`$AgentId, [string]`$Ready)
+param([string]`$AgentId, [string]`$Ready, [string]`$AgentExe)
 . '$(Join-Path $repoRoot 'panel\agent-instance.ps1')'
 `$lock = Enter-AgentInstanceLock (Join-Path '$state' `$AgentId) '' 1
 Join-AgentJob `$lock `$AgentId
 if (`$lock.Acquired) { cmd.exe /c 'start /b ping.exe -n 297 127.0.0.1 >nul' }
+if (`$AgentExe) { [void](Start-Process cmd.exe -ArgumentList ('/c ""{0}""' -f `$AgentExe) -WindowStyle Hidden) }
 [IO.File]::WriteAllText(`$Ready, [string]`$lock.Acquired)
 Start-Sleep -Seconds 300
 "@), (New-Object Text.UTF8Encoding $true))
     }
-    function Start-PanelLauncher([string]$Kind, [string]$Id) {
+    function Start-PanelLauncher([string]$Kind, [string]$Id, [string]$AgentExe = '') {
         $ready = Join-Path $root ('ready-' + [guid]::NewGuid().ToString('N'))
-        $process = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f (Join-Path $root "agents\$Kind\launch.ps1")), '-AgentId', $Id, '-Ready', ('"{0}"' -f $ready)) -WindowStyle Hidden -PassThru
+        $launcherArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f (Join-Path $root "agents\$Kind\launch.ps1")), '-AgentId', $Id, '-Ready', ('"{0}"' -f $ready))
+        if ($AgentExe) { $launcherArgs += @('-AgentExe', ('"{0}"' -f $AgentExe)) }
+        $process = Start-Process -FilePath powershell.exe -ArgumentList $launcherArgs -WindowStyle Hidden -PassThru
         $mine.Add($process.Id)
         if (-not (Wait-Until { (Test-Path -LiteralPath $ready) -and [IO.File]::ReadAllText($ready) } 30)) { throw 'лаунчер не поднялся' }
+        $agent = 0
+        if ($AgentExe) {
+            [void](Wait-Until { $byId = (Get-ProcessSnapshotWithoutWmi).ById; $script:found = [int]@(Get-JobMembers $process.Id | Where-Object { $byId[$_] -and $byId[$_].Name -eq (Split-Path $AgentExe -Leaf) })[0]; $script:found -gt 0 } 30)
+            $agent = $script:found
+            if ($agent) { $mine.Add($agent) }
+        }
         $byId = (Get-ProcessSnapshotWithoutWmi).ById
         $orphan = [int]@(Get-JobMembers $process.Id | Where-Object { $byId[$_] -and $byId[$_].Name -eq 'PING.EXE' })[0]
         if ($orphan) { $mine.Add($orphan) }
-        return [pscustomobject]@{ Process = $process; Orphan = $orphan; Acquired = ([IO.File]::ReadAllText($ready) -eq 'True') }
+        return [pscustomobject]@{ Process = $process; Orphan = $orphan; Agent = $agent; Acquired = ([IO.File]::ReadAllText($ready) -eq 'True') }
     }
     # Вкладку вместо Terminal «открывает» тот же лаунчер: поднялся — значит, получил замок.
     $script:opened = $null
@@ -277,6 +286,7 @@ Start-Sleep -Seconds 300
     $cxDir = Join-Path $env:AGENT_CONSOLE_CODEX_CHANNELS 'cx'
     New-Item -ItemType Directory -Force -Path $cxDir, (Join-Path $env:AGENT_CONSOLE_HOME 'agents\cx') | Out-Null
     [IO.File]::WriteAllText((Join-Path $env:AGENT_CONSOLE_HOME 'agents\cx\prompt.md'), "Роль.`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $cxDir 'token.dpapi'), 'x', $utf8)   # без токена «Запустить» отказало бы раньше замка
     $script:claudeBots = @(); $script:codexBots = @(Get-CodexBotsFromConfig (Read-AgentConsoleConfig))
     foreach ($bot in $script:codexBots) { $bot.IsolationProblem = '' }   # Codex на машине проверок не установлен
     $script:tabKind = 'codex'
@@ -296,6 +306,13 @@ Start-Sleep -Seconds 300
     $script:lockHeldSince[$cxDir] = (Get-Date).AddMinutes(-1)
     $row = Get-BotRow
     Assert-True 'новый лаунчер ещё поднимает агента — не завис и не «вручную»' ($row.LockHeld -and -not $row.LockStuck -and $row.StateCode -ne 'manual') $row.StateCode
+    foreach ($action in @('start', 'restart')) {
+        $before = $script:opened
+        $began = Get-Date
+        $answer = Invoke-PanelActionSafely $action $row '' @($row)
+        $took = ((Get-Date) - $began).TotalSeconds
+        Assert-True "«$action», пока агент поднимается: сразу «уже запускается», лаунчер цел" (-not $answer.Ok -and $answer.Message.Contains('уже запускается') -and $took -lt 2 -and [object]::ReferenceEquals($before, $script:opened) -and (Test-Alive $before.Process.Id)) ("{0:N1} с: {1}" -f $took, $answer.Message)
+    }
     Remove-Opened
 
     Write-Host 'Claude спит, а его лаунчер завис на уборке:' -ForegroundColor Cyan
@@ -334,7 +351,25 @@ Start-Sleep -Seconds 300
     Assert-True 'таймер поднимает, а не снимает просьбу как «уже запущен»' ($notice -and (Test-Replaced $old) -and ($script:timerCalls -join ',') -eq 'panel-sync,clear-start') ("{0} {1}" -f $notice, ($script:timerCalls -join ','))
     Remove-Opened
 
-    $old = Start-PanelLauncher 'claude' 'bot'
+    # Снимок WMI снят до агента, и новый не выходит: в нём лаунчер без агента, а агент под ним — через cmd — жив.
+    $old = Start-PanelLauncher 'claude' 'bot' (Join-Path $stubDir 'claude.exe')
+    $script:lastGoodProcesses = $null; $script:processSnapshot = $null
+    $script:lastGoodProcesses = (Get-ProcessSnapshot).ById.Clone()
+    foreach ($id in @($script:lastGoodProcesses.Keys | Where-Object { $script:lastGoodProcesses[$_].Name -eq 'claude.exe' })) { $script:lastGoodProcesses.Remove($id) }
+    function Get-CimInstance { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Rest) Write-Error 'WMI не отвечает' }
+    $row = Get-StuckRow
+    Assert-True 'по старому снимку лаунчер выглядит зависшим' $row.LockStuck $row.StateCode
+    $freed = Stop-StuckLaunchers @($row) $pulse
+    Assert-True 'агент под лаунчером жив — лаунчер цел, отсчёт заново' ($freed -eq 0 -and (Test-Alive $old.Process.Id) -and $old.Agent -and (Test-Alive $old.Agent) -and -not $row.LockStuck -and ((Get-Date) - $script:lockHeldSince[$stateDir]).TotalSeconds -lt 10)
+    Remove-Item Function:\Get-CimInstance
+    Stop-Process -Id $old.Agent -Force
+    [void](Wait-Until { -not (Test-Alive $old.Agent) } 10)
+    $wholeSnapshot = ${function:Get-ProcessSnapshotWithoutWmi}
+    $row = Get-StuckRow
+    function Get-ProcessSnapshotWithoutWmi { throw 'Toolhelp не ответил' }
+    $freed = Stop-StuckLaunchers @($row) $pulse
+    Set-Item Function:\Get-ProcessSnapshotWithoutWmi $wholeSnapshot
+    Assert-True 'проверить нечем — не снимается никто, причина в журнале' ($freed -eq 0 -and (Test-Alive $old.Process.Id) -and ($script:log -join '|').Contains('Toolhelp не ответил'))
     $row = Get-StuckRow
     Assert-True 'цикл супервизора снимает зависшего сам, замок свободен' ((Stop-StuckLaunchers @($row) $pulse) -eq 1 -and -not (Test-Alive $old.Process.Id) -and -not (Test-Alive $old.Orphan) -and -not (Test-AgentInstanceLockHeld $stateDir))
     $row = Get-BotRow

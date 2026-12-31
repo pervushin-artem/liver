@@ -207,10 +207,24 @@ function Stop-AgentGroups([object[]]$Groups, $Snapshot, [scriptblock]$OnWait) {
     Stop-AgentGroupsHere $Groups $Snapshot.ById $OnWait
 }
 
+# Жив ли под лаунчером агент: сессия Claude, роутер чатов или мост — и через cmd.exe или обёртку. Прямые дети
+# берутся без сверки времени, как в Get-HeldAgentProcesses: часы могли перевести назад.
+function Test-AgentUnderLauncher($ById, [int]$LauncherId) {
+    foreach ($child in @($ById.Values | Where-Object { [int]$_.ParentProcessId -eq $LauncherId -and [int]$_.ProcessId -ne $LauncherId })) {
+        foreach ($id in @([int]$child.ProcessId) + @(Get-ProcessTreeDescendants $ById ([int]$child.ProcessId))) {
+            $process = $ById[[int]$id]
+            if ($process -and ((Test-ClaudeSessionProcess $process) -or (Test-BridgeProcess $process))) { return $true }
+        }
+    }
+    return $false
+}
+
 # Лаунчеры панели, чья уборка зависла (LockStuck строки, Get-AgentLockState): агент вышел, а замок не
 # отпущен. Снимаются со всем, что под ними, после чего агента поднимают как обычно — «Запустить», сон,
-# таймеры, расписание. Держатель узнаётся заново: строка могла устареть. Возвращает число снятых; не вышло —
-# в журнал, следующая попытка — через тот же срок.
+# таймеры, расписание. Строка и снимок супервизора могли устареть (сбой WMI оставляет прежний снимок, где
+# агента ещё нет), поэтому держатель и всё под ним узнаются заново, снимком без WMI: жив агент — лаунчер
+# здоров, отсчёт заново; снимок не вышел — не снимается никто. Возвращает число снятых; не вышло — в журнал,
+# следующая попытка — через тот же срок.
 function Stop-StuckLaunchers([object[]]$Rows, [scriptblock]$OnWait = $null) {
     $stuck = @($Rows | Where-Object { $_.LockStuck })
     if ($stuck.Count -eq 0) { return 0 }
@@ -218,6 +232,16 @@ function Stop-StuckLaunchers([object[]]$Rows, [scriptblock]$OnWait = $null) {
     $targets = @(foreach ($row in $stuck) {
         $lock = Get-AgentLockState ([string]$row.Dir)
         if ($lock.Stuck) { [pscustomobject]@{ Root = $lock.HolderId; Marker = (Get-RowMarker $row); Row = $row } }
+    })
+    if ($targets.Count -eq 0) { return 0 }
+    try { $fresh = (Get-ProcessSnapshotWithoutWmi).ById; Clear-SupervisorProblem 'launcher-check' }
+    catch { [void](Write-SupervisorProblem 'launcher-check' 'ps.log.launcher_unchecked' @{ error = $_.Exception.Message }); return 0 }
+    $targets = @(foreach ($target in $targets) {
+        $dir = [string]$target.Row.Dir
+        $holder = Get-AgentHolderProcess $fresh $dir
+        if ($holder -and [int]$holder.ProcessId -eq [int]$target.Root -and -not (Test-AgentUnderLauncher $fresh ([int]$target.Root))) { $target; continue }
+        $script:lockHeldSince[$dir] = Get-Date
+        $target.Row.LockStuck = $false
     })
     if ($targets.Count -eq 0) { return 0 }
     $failures = Stop-AgentTrees $targets $OnWait
