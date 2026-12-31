@@ -194,6 +194,7 @@ function Invoke-ScheduleSweep([object[]]$Rows, $Now = $null) {
         return $notice
     }
     Clear-SupervisorProblem 'schedule-core'
+    Set-ShadowSchedule $Now @($answer.agents) $byDir
 
     foreach ($agent in @($answer.agents)) {
         $dir = [string]$agent.dir

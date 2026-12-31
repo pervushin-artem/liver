@@ -9,6 +9,7 @@ function Invoke-PanelTimersSync([object[]]$Rows) {
     $script:panelTimersSync = $sync
     $notice = ''
     $actions = @(Resolve-PanelTimerActions $sync $Rows { param($row) Test-RowAlive $row })
+    Set-ShadowTimers $sync $actions
     $now = Get-Date
     $seen = @{}
     $marked = @{}

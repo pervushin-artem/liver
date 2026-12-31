@@ -204,6 +204,22 @@ function serviceCard() {
   return card;
 }
 
+// Диагностика: новая часть службы считает рядом со старой и ничего не делает — где разошлись.
+// Значения сторон (коды, время) — под «Подробнее». Сверки нет (не Windows) — нет и карточки.
+async function diagnosticsCard() {
+  const { shadow } = await api("GET", "/api/diagnostics").catch(() => ({ shadow: null }));
+  if (!shadow) return null;
+  const found = shadow.differences;
+  return h("div", { class: "card", "data-card": "diagnostics" }, h("h2", {}, t("settings.diag.title")),
+    h("p", { class: "muted" }, t("settings.diag.text")),
+    h("p", { "data-diag": !shadow.part.running ? "stopped" : found.length ? "differs" : "same" }, h("strong", {}, t("settings.now")), " ",
+      shadow.part.running ? t("settings.diag.running", { ms: shadow.part.passMs, mb: shadow.part.memoryMb }) : t("settings.diag.stopped")),
+    h("p", {}, t("settings.diag.passes", { count: shadow.passes, since: shadow.since ? clock(shadow.since) : "—" }), found.length ? "" : ` ${t("settings.diag.same")}`),
+    found.length ? h("ul", {}, found.map((d) => h("li", { "data-kind": d.kind }, h("strong", {}, t(`settings.diag.kind.${d.kind}`)), " — ",
+      t("settings.diag.count", { count: d.count, last: d.lastAt ? clock(d.lastAt) : "—" }), d.open ? ` ${t("settings.diag.open")}` : ""))) : null,
+    found.length ? techDetails(found.map((d) => [t(`settings.diag.kind.${d.kind}`), `${d.agent}: ${d.supervisor} ≠ ${d.part}`]), t("common.details"), "settings:diag") : null);
+}
+
 async function viewSettings() {
   const sup = fleet?.supervisor;
   const terminals = await api("GET", "/api/terminals").catch(() => null);
@@ -289,6 +305,8 @@ async function viewSettings() {
   }
 
   cards.push(serviceCard());
+  const diagnostics = await diagnosticsCard();
+  if (diagnostics) cards.push(diagnostics);
   // Лицензии — отдельной строкой: к обновлениям они отношения не имеют.
   cards.push(h("div", { class: "card set-row", "data-card": "notices" },
     h("div", {}, h("h2", {}, t("settings.notices_title")), h("p", { class: "muted" }, t("settings.notices_card_text"))),

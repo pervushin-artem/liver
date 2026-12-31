@@ -22,6 +22,7 @@ import { FALLBACK, availableLanguages, loadMessages, panelTranslator, readLangua
 import { limitText } from "../console-core/usage-limit.mjs";
 import { recordEvent } from "../console-core/agent-history.mjs";
 import { pauseView, readPause } from "../console-core/agent-pause.mjs";
+import { readShadow } from "../console-core/shadow-report.mjs";
 import { readDaemon, timerEnded } from "../console-core/timers.mjs";
 import { moveHold, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
@@ -258,6 +259,7 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
     ["PUT", /^\/api\/language$/, (body) => ({ language: writeLanguage(env, String(body?.language ?? "")) })],
     ["GET", /^\/api\/state$/, (_, __, session) => state(session)],
     ["GET", /^\/api\/status$/, () => fleet()],
+    ["GET", /^\/api\/diagnostics$/, () => ({ shadow: readShadow(env) })],
     ["POST", /^\/api\/actions$/, async (body) => {
       const command = validateCommand({ action: body.action, target: body.target, value: body.value });
       if (!readFleetStatus(env).running) throw new HttpError(409, tr("server.supervisor_not_running"));

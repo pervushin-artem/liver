@@ -30,6 +30,7 @@ function Get-AgentStatusRows {
     # собран ради статуса, память берётся из него же и нового опроса системы не
     # требует.
     $memorySnapshot = Get-ProcessSnapshot
+    $script:statusRowsSnapshot = $memorySnapshot   # решатель считает по нему же (supervisor-shadow.ps1)
     $script:processSnapshotHoldUntil = (Get-Date).AddSeconds(30)
     $childIndex = Get-ProcessChildIndex $memorySnapshot.ById
     # Секретарей заводят на ходу (веб-панель, установщик): список — на каждый проход, как у

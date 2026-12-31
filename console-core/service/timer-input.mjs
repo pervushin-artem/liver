@@ -6,6 +6,9 @@ import { CONSOLE_READY_MS } from "../durable-schedule.mjs";
 import { sessionName } from "../platform/consoles.mjs";
 import { harnessOf } from "./fleet.mjs";
 
+/** Набирают событие только простаивающей общей сессии: строка смешалась бы с ходом, а у роутера чатов консоли для ввода нет. */
+export const typesTimerInto = (row) => Boolean(row && harnessOf(row.agent) === "claude" && row.agent.shared && row.pid && row.state === "idle");
+
 /** Зависимости — службы: таймеры, журнал неполадок, ввод в консоль, начало процесса строки. */
 export function createTimerInput({ env, timers, problems, logText, now, notify, log, typeInto, processStart }) {
   /**
@@ -77,7 +80,7 @@ export function createTimerInput({ env, timers, problems, logText, now, notify, 
       // Строка несёт все свободные события разом: пока набранное не отмечено, новые ждут.
       if (!item.eventIds.length || remembered.length) continue;
       const row = rows.find((r) => harnessOf(r.agent) === "claude" && r.agent.name === item.agent);
-      if (!row?.agent.shared || !row.pid || row.state !== "idle") continue;
+      if (!typesTimerInto(row)) continue;
       const since = processStart(row);
       if (since === null || now() - since < CONSOLE_READY_MS) continue;
       const key = timerInputKey(item.agent, item.eventIds);

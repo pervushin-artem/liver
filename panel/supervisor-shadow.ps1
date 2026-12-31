@@ -1,0 +1,396 @@
+﻿# Сверка с решателем на Node (console-core\service\windows-part.mjs): он считает строки и решения по тому
+# же снимку процессов и тем же файлам, что супервизор, и ничего не исполняет. Здесь — его процесс, обмен
+# (строка JSON на проход), сравнение ответа со своими строками и решениями, счётчики расхождений
+# (runtime\shadow.json, раздел «Диагностика» настроек) и журнал. Как устроено — docs\АРХИТЕКТУРА.md,
+# «Решатель Windows».
+#
+# Супервизор решателя не ждёт никогда: запрос уходит в фоне, ответ берётся на том тике, где он готов,
+# молчащий дольше срока снимается и поднимается снова с нарастающей паузой.
+#
+# Модуль супервизора Windows: подключается точкой из panel\launch-all.ps1 и держит только
+# функции — состояние ($script:shadow; $null — сверка выключена) заводит launch-all.ps1.
+
+function New-SupervisorShadow {
+    $shadow = @{
+        Script = (Join-Path $repoRoot 'console-core\service\windows-part.mjs')
+        Path = (Join-Path (Get-PanelRuntimeDir) 'shadow.json')
+        DeadlineSeconds = 20      # первый проход читает транскрипты целиком, дальше — миллисекунды
+        Process = $null; Writer = $null; Write = $null; Read = $null; Errors = $null
+        Guarded = $true           # Node только читает файлы (--permission); версия без этого ключа — без него
+        Id = [long]0; WaitingSince = $null; Failures = 0; NextStart = [DateTime]::MinValue; Steady = 0; Starts = 0
+        Sent = @{}                # номер процесса -> когда запущен: решателю уходит разница снимков
+        Rows = @(); At = $null    # проход, на который ждём ответ
+        Done = @(); Schedule = $null; Timers = $null; AskedSchedule = $null; AskedTimers = $null
+        Open = @{}                # «вид|агент» -> расхождение, которое пока не сошлось
+        Logged = @{}              # тема журнала -> когда записана
+        Counts = @{}; Since = (Get-Date); Passes = [long]0; Load = $null; SavedAt = [DateTime]::MinValue
+    }
+    # Счёт продолжается через перезапуски супервизора.
+    try {
+        $saved = [IO.File]::ReadAllText($shadow.Path, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $shadow.Since = ([datetime]$saved.since).ToLocalTime()
+        $shadow.Passes = [long]$saved.passes
+        foreach ($item in @($saved.differences | Where-Object { $_ -and $_.kind })) {
+            $shadow.Counts[[string]$item.kind] = @{ Count = [long]$item.count; LastAt = [string]$item.lastAt; Agent = [string]$item.agent; Mine = [string]$item.supervisor; Theirs = [string]$item.part }
+        }
+    }
+    catch { $shadow.Counts = @{}; $shadow.Passes = [long]0; $shadow.Since = Get-Date }   # файла ещё нет или он негоден — счёт с начала
+    return $shadow
+}
+
+function ConvertTo-ShadowMs($Time) {
+    if (-not $Time) { return $null }
+    return [long][Math]::Floor((([datetime]$Time).ToUniversalTime().Ticks - 621355968000000000L) / 10000)
+}
+
+# --- процесс решателя --------------------------------------------------------
+
+function Start-ShadowPart([datetime]$Now) {
+    $shadow = $script:shadow
+    if ($shadow.Process) { return $true }
+    if ($Now -lt $shadow.NextStart) { return $false }
+    $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $node) { Stop-ShadowPart 'no-node' $Now; return $false }
+    $guard = $(if ($shadow.Guarded) { '--permission --allow-fs-read=* ' } else { '' })
+    try {
+        $shadow.Process = Start-ScrubbedProcess $node.Source ('--no-warnings {0}{1}' -f $guard, (ConvertTo-CommandLineArgument $shadow.Script)) -NoWindow -Piped
+        # Свой писатель: у готового кодировка консоли, и строка в канале больше его ёмкости держала бы тик.
+        $shadow.Writer = New-Object IO.StreamWriter $shadow.Process.StandardInput.BaseStream, (New-Object Text.UTF8Encoding $false), 65536
+        $shadow.Writer.AutoFlush = $true
+        $shadow.Read = $shadow.Process.StandardOutput.ReadLineAsync()
+        $shadow.Errors = $shadow.Process.StandardError.ReadToEndAsync()   # не читать — решатель встал бы на полном канале
+    }
+    catch { Stop-ShadowPart 'start' $Now; return $false }
+    $shadow.Starts++
+    $shadow.Steady = 0
+    $shadow.Sent = @{}
+    return $true
+}
+
+# Снять решателя. $Reason — почему ('' — выход супервизора): следующий подъём — после паузы 5 с … 10 мин.
+function Stop-ShadowPart([string]$Reason, [datetime]$Now) {
+    $shadow = $script:shadow
+    $process = $shadow.Process
+    if ($process) {
+        try { if (-not $process.HasExited) { $process.Kill() } } catch { }   # уже вышел
+        $process.Dispose()
+    }
+    foreach ($name in @('Process', 'Writer', 'Write', 'Read', 'Errors', 'WaitingSince', 'AskedSchedule', 'AskedTimers')) { $shadow[$name] = $null }
+    $shadow.Done = @(); $shadow.Schedule = $null; $shadow.Timers = $null
+    $shadow.Open = @{}
+    if (-not $Reason) { return }
+    $shadow.NextStart = $Now.AddSeconds([Math]::Min(600, 5 * [Math]::Pow(2, [Math]::Min(10, $shadow.Failures))))
+    $shadow.Failures++
+    [void](Write-SupervisorProblem 'shadow-part' 'ps.log.shadow_part_failed' @{ reason = $Reason })
+    Save-ShadowReport $Now -Force
+}
+
+function Stop-SupervisorShadow {
+    if (-not $script:shadow) { return }
+    try { Stop-ShadowPart '' (Get-Date); Save-ShadowReport (Get-Date) -Force } catch { }   # супервизор выходит в любом случае
+}
+
+# --- что супервизор сделал сам ------------------------------------------------
+
+function Add-ShadowDone([string]$What, [string]$Key, [datetime]$At) {
+    if ($script:shadow -and $script:shadow.Process) { $script:shadow.Done += [ordered]@{ do = $What; key = $Key; at = (ConvertTo-ShadowMs $At) } }
+}
+
+# Обход расписания: что подошло к сроку на момент $Now — по агентам.
+function Set-ShadowSchedule([datetime]$Now, [object[]]$Agents, [hashtable]$ByDir) {
+    if (-not $script:shadow -or -not $script:shadow.Process) { return }
+    $due = @{}
+    foreach ($agent in $Agents) {
+        $row = $ByDir[[string]$agent.dir]
+        if ($row -and $agent.known -and -not $agent.error) { $due[[string]$row.Key] = @($agent.firable | Where-Object { $_ } | ForEach-Object { [string]$_.id }) }
+    }
+    $script:shadow.Schedule = @{ At = $Now; Due = $due }
+}
+
+# Обмен с демоном таймеров: его ответ и что по нему решено. Текстов событий решателю не передают.
+function Set-ShadowTimers($Sync, [object[]]$Actions) {
+    if (-not $script:shadow -or -not $script:shadow.Process) { return }
+    $script:shadow.Timers = @{
+        Requests = @($Sync.startRequests | Where-Object { $_ } | ForEach-Object { [string]$_.agent })
+        Stale = @($Sync.stale | Where-Object { $_ } | ForEach-Object { [ordered]@{ agent = [string]$_.agent; typed = (@($_.typed | Where-Object { $_ }).Count -gt 0); waiting = (@($_.eventIds | Where-Object { $_ }).Count -gt 0) } })
+        Actions = @($Actions | Where-Object { $_ } | ForEach-Object { '{0} {1}' -f $_.Agent, $_.Kind })
+    }
+}
+
+# --- запрос -------------------------------------------------------------------
+
+# Снимок процессов — разницей с прошлым запросом: командные строки сотен процессов на каждом проходе
+# стоили бы дороже самого решения.
+function Get-ShadowProcesses([hashtable]$ById) {
+    $sent = $script:shadow.Sent
+    $first = $sent.Count -eq 0
+    $next = @{}
+    $add = New-Object Collections.ArrayList
+    foreach ($entry in $ById.GetEnumerator()) {
+        $process = $entry.Value
+        $created = $process.CreationDate
+        $id = [int]$entry.Key
+        $next[$id] = $created
+        if ($sent.ContainsKey($id) -and $sent[$id] -eq $created) { continue }
+        [void]$add.Add(@($id, [int]$process.ParentProcessId, (ConvertTo-ShadowMs (Get-ProcessCreation $process)), [string]$process.Name, [string]$process.CommandLine))
+    }
+    $gone = @(foreach ($id in $sent.Keys) { if (-not $next.ContainsKey($id)) { $id } })
+    $script:shadow.Sent = $next
+    if ($first) { return [ordered]@{ all = $add } }
+    return [ordered]@{ add = $add; gone = $gone }
+}
+
+# Что об агентах знает только супервизор: замок, свой недавний запуск, пауза, итог проб Telegram.
+function Get-ShadowFacts([object[]]$Rows, [datetime]$Now) {
+    $facts = [ordered]@{}
+    $pause = Get-FleetPause
+    $paused = [bool]($pause -and [string]$pause.state -ne 'off')
+    foreach ($row in $Rows) {
+        if ([int]$row.ProcessId -gt 0 -or $row.Problem) { continue }
+        $fact = [ordered]@{}
+        $launched = $script:launchRequestedAt[[string]$row.Dir]
+        if ($launched -and ($Now - $launched).TotalSeconds -lt $launchGraceSeconds) { $fact.launching = $true }
+        if ($script:probeFailed[[string]$row.Dir]) { $fact.probeFailed = $true }
+        if ([string]$row.StateCode -eq 'manual') { $fact.manual = $true }
+        if ($paused -and (Test-PauseHoldsAgent ([string]$row.Key))) { $fact.paused = $true }
+        if ($fact.Count) { $facts[[string]$row.Key] = $fact }
+    }
+    return $facts
+}
+
+# Память отсчётов — новому решателю: иначе после его перезапуска сроки разошлись бы сами собой.
+function Get-ShadowMemory([object[]]$Rows) {
+    $memory = [ordered]@{}
+    foreach ($row in $Rows) {
+        $dir = [string]$row.Dir
+        if (-not $dir) { continue }
+        $known = [ordered]@{}
+        if ($script:sleepState.IdleSince[$dir]) { $known.idleSince = ConvertTo-ShadowMs $script:sleepState.IdleSince[$dir]; $known.startedAt = ConvertTo-ShadowMs $row.ProcessStartedAt }
+        if ($script:channelLostAt[$dir]) { $known.lostSince = ConvertTo-ShadowMs $script:channelLostAt[$dir] }
+        $entry = $(if ($row.Kind -eq 'secretary') { $script:secretaryWatch[$dir] })
+        if ($entry) {
+            $known.restart = [ordered]@{ downSince = (ConvertTo-ShadowMs $entry.DownSince); attempts = @($entry.Restarts | ForEach-Object { ConvertTo-ShadowMs $_ }); awaitingUp = [bool]$entry.AwaitingUp; gaveUp = [bool]$entry.GaveUp }
+        }
+        if ($known.Count) { $memory[[string]$row.Key] = $known }
+    }
+    return $memory
+}
+
+# Проход строк посчитан — спросить решателя о том же. Прошлый ответ ещё не пришёл — этот проход без сверки.
+function Send-ShadowPass([object[]]$Rows) {
+    $shadow = $script:shadow
+    if (-not $shadow -or $shadow.WaitingSince) { return }
+    $now = Get-Date
+    try {
+        if (-not (Start-ShadowPart $now)) { return }
+        $snapshot = $script:statusRowsSnapshot
+        $request = [ordered]@{ v = 1; id = ++$shadow.Id; at = (ConvertTo-ShadowMs $snapshot.CapturedAt); sleepEnabled = [bool]$script:sleepEnabled }
+        if ($shadow.Sent.Count -eq 0) { $request.memory = Get-ShadowMemory $Rows }
+        $request.processes = Get-ShadowProcesses $snapshot.ById
+        $request.agents = Get-ShadowFacts $Rows $now
+        if ($shadow.Done.Count) { $request.done = @($shadow.Done) }
+        if ($shadow.Schedule) {
+            $request.schedule = [ordered]@{ at = (ConvertTo-ShadowMs $shadow.Schedule.At) }
+            if ($script:scheduleTimeZone) { $request.schedule.timeZone = $script:scheduleTimeZone }
+        }
+        if ($shadow.Timers) { $request.timers = [ordered]@{ requests = $shadow.Timers.Requests; stale = $shadow.Timers.Stale } }
+        $shadow.AskedSchedule = $shadow.Schedule; $shadow.AskedTimers = $shadow.Timers
+        $shadow.Done = @(); $shadow.Schedule = $null; $shadow.Timers = $null
+        $shadow.Rows = $Rows; $shadow.At = $snapshot.CapturedAt; $shadow.WaitingSince = $now
+        $shadow.Write = $shadow.Writer.WriteLineAsync((ConvertTo-Json -InputObject $request -Depth 6 -Compress))
+    }
+    catch { Stop-ShadowPart 'request' $now }
+}
+
+# --- ответ --------------------------------------------------------------------
+
+# На каждом тике цикла: готов ответ — сверить, срок вышел или процесс пропал — снять. Не ждёт.
+function Receive-ShadowAnswer {
+    $shadow = $script:shadow
+    if (-not $shadow -or -not $shadow.Process) { return }
+    $now = Get-Date
+    try {
+        if (-not $shadow.Read.IsCompleted) {
+            if ($shadow.WaitingSince -and ($now - $shadow.WaitingSince).TotalSeconds -ge $shadow.DeadlineSeconds) { Stop-ShadowPart 'timeout' $now }
+            return
+        }
+        $line = $(if ($shadow.Read.IsFaulted) { $null } else { $shadow.Read.Result })
+        if ($null -eq $line) {
+            $code = $(if ($shadow.Process.WaitForExit(0)) { $shadow.Process.ExitCode } else { '?' })
+            # 9 — неизвестный ключ запуска: Node старше --permission. Дальше — без него.
+            if ("$code" -eq '9' -and $shadow.Guarded -and $shadow.Steady -eq 0) { $shadow.Guarded = $false }
+            Stop-ShadowPart ('exit ' + $code) $now
+            return
+        }
+        $shadow.Read = $shadow.Process.StandardOutput.ReadLineAsync()
+        $answer = $line | ConvertFrom-Json
+        if ([long]$answer.id -ne $shadow.Id) { Stop-ShadowPart 'protocol' $now; return }
+        $shadow.WaitingSince = $null
+        if ($answer.error) { Stop-ShadowPart ([string]$answer.error) $now; return }
+        $shadow.Load = $answer.ms
+        $shadow.Passes++
+        if (++$shadow.Steady -ge 30) { $shadow.Failures = 0; Clear-SupervisorProblem 'shadow-part' }
+        Compare-ShadowPass $answer $now
+        Save-ShadowReport $now
+    }
+    catch { Stop-ShadowPart 'answer' $now }
+}
+
+# --- сверка -------------------------------------------------------------------
+
+# Два значения одного вида. Расхождением считается то, что повторилось: в следующем проходе (или обходе)
+# и не раньше чем через $HoldSeconds — столько супервизор держит в памяти прежний ответ. Одно догнало
+# другое — переход: файл сменился между двумя чтениями. $Slack — для времени, мс.
+function Test-ShadowPair([string]$Kind, [string]$Key, $Mine, $Theirs, [datetime]$Now, [double]$HoldSeconds = 0, [double]$Slack = -1) {
+    $shadow = $script:shadow
+    $id = "$Kind|$Key"
+    if ("$Mine" -ceq "$Theirs") { $shadow.Open.Remove($id); return }   # почти всегда: дешевле общего сравнения
+    $same = { param($A, $B) if ($Slack -ge 0 -and $A -is [ValueType] -and $B -is [ValueType]) { return ([Math]::Abs([double]$A - [double]$B) -le $Slack) }; return ("$A" -ceq "$B") }
+    if (& $same $Mine $Theirs) { $shadow.Open.Remove($id); return }
+    $open = $shadow.Open[$id]
+    $repeated = $open -and -not (& $same $Mine $open.Theirs) -and -not (& $same $Theirs $open.Mine) -and ($Slack -ge 0 -or ("$Mine" -ceq "$($open.Mine)" -and "$Theirs" -ceq "$($open.Theirs)"))
+    if (-not $repeated) { $shadow.Open[$id] = @{ Mine = $Mine; Theirs = $Theirs; At = $Now; Counted = $false }; return }
+    $open.Mine = $Mine; $open.Theirs = $Theirs
+    if ($open.Counted -or ($Now - $open.At).TotalSeconds -lt $HoldSeconds) { return }
+    $open.Counted = $true
+    Add-ShadowDifference $Kind $Key $Mine $Theirs $Now
+}
+
+# Время в отчёте — ISO, прочее — код состояния, число или слово из этого файла: текстов сообщений здесь нет.
+function Format-ShadowValue($Value) {
+    if ($null -eq $Value) { return '-' }
+    if ($Value -is [ValueType] -and $Value -isnot [bool] -and [double]$Value -gt 1e11) { return ConvertTo-IsoTime ([DateTime]::new(621355968000000000L + [long]$Value * 10000L, [DateTimeKind]::Utc)) }
+    return [string]$Value
+}
+
+function Add-ShadowDifference([string]$Kind, [string]$Key, $Mine, $Theirs, [datetime]$Now) {
+    $shadow = $script:shadow
+    $count = $(if ($shadow.Counts[$Kind]) { $shadow.Counts[$Kind].Count } else { 0 }) + 1
+    $values = @{ supervisor = (Format-ShadowValue $Mine); part = (Format-ShadowValue $Theirs) }
+    $shadow.Counts[$Kind] = @{ Count = $count; LastAt = (ConvertTo-IsoTime $Now); Agent = $Key; Mine = $values.supervisor; Theirs = $values.part }
+    $shadow.SavedAt = [DateTime]::MinValue
+    # Мигающее расхождение — строка журнала раз в час на агента и вид, счёт — полный.
+    $topic = "shadow:$Kind|$Key"
+    if ($shadow.Logged[$topic] -and ($Now - $shadow.Logged[$topic]).TotalHours -lt 1) { return }
+    $shadow.Logged[$topic] = $Now
+    Clear-SupervisorProblem $topic
+    [void](Write-SupervisorProblem $topic 'ps.log.shadow_difference' @{ kind = $Kind; agent = $Key; supervisor = $values.supervisor; part = $values.part })
+}
+
+# Сколько супервизор может отвечать по памяти: доступ сверяет раз в 2 мин, доверие папке — раз в 30 с.
+function Get-ShadowHold([string]$Mine, [string]$Theirs) {
+    $pair = @($Mine, $Theirs)
+    if ($pair -contains 'access-blocked') { return 150 }
+    if ($pair -contains 'trust-prompt' -or $pair -contains 'no-channel') { return 45 }
+    return 0
+}
+
+# Когда супервизор усыпит агента (мс): 'held' — срок прошёл, а он держит (таймеры сессии неизвестны); нет отсчёта — $null.
+function Get-ShadowSleepAt($Row, [datetime]$Now) {
+    $since = $script:sleepState.IdleSince[[string]$Row.Dir]
+    if (-not $since -or [string]$Row.StateCode -ne 'idle') { return $null }
+    $minutes = [int]$script:sleepConfig.IdleMinutes
+    if ($script:codeChangedAt -and $Row.ProcessStartedAt -and ([datetime]$Row.ProcessStartedAt).ToUniversalTime() -lt $script:codeChangedAt) { $minutes = [Math]::Min($minutes, [int]$script:sleepConfig.OutdatedIdleMinutes) }
+    $at = ([datetime]$since).AddMinutes($minutes)
+    if (($Now - $at).TotalSeconds -gt 20) { return 'held' }
+    return ConvertTo-ShadowMs $at
+}
+
+function Get-ShadowRestartAt($Row) {
+    $entry = $script:secretaryWatch[[string]$Row.Dir]
+    if (-not $entry -or -not $entry.DownSince -or $entry.GaveUp) { return $null }
+    $backoff = @((Get-SupervisorPolicy).restart.backoffMinutes)
+    return ConvertTo-ShadowMs ([datetime]$entry.DownSince).AddMinutes([int]$backoff[[Math]::Min(@($entry.Restarts).Count, $backoff.Count - 1)])
+}
+
+function Compare-ShadowPass($Answer, [datetime]$Now) {
+    $shadow = $script:shadow
+    $theirs = @{}
+    foreach ($row in @($Answer.rows)) { $theirs[[string]$row.key] = $row }
+    $mine = @{}
+    $pause = Get-FleetPause
+    $sleeps = $script:sleepEnabled -and -not ($pause -and [string]$pause.state -ne 'off')
+    foreach ($row in $shadow.Rows) {
+        $key = [string]$row.Key
+        $mine[$key] = $true
+        $their = $theirs[$key]
+        if (-not $their) { Test-ShadowPair 'state' $key ([string]$row.StateCode) 'absent' $Now; continue }
+        if ($their.error) { Test-ShadowPair 'error' $key 'ok' ([string]$their.error) $Now; continue }
+        $shadow.Open.Remove("error|$key")
+        Test-ShadowPair 'state' $key ([string]$row.StateCode) ([string]$their.state) $Now (Get-ShadowHold ([string]$row.StateCode) ([string]$their.state))
+        Test-ShadowPair 'pid' $key ([int]$row.ProcessId) ([int]$their.pid) $Now
+        Test-ShadowPair 'activity' $key (ConvertTo-ShadowMs $row.LastActivity) $their.lastActivity $Now 0 5000
+        $alive = [int]$row.ProcessId -gt 0
+        if (-not $alive) {
+            # Работа ждёт на диске, а агент лежит: службу она будит, супервизор — нет (сроки и таймеры — у него свои).
+            Test-ShadowPair 'wake' $key ([string]$row.StateCode) $(if ($their.wake) { [string]$their.wake } else { [string]$row.StateCode }) $Now 90
+            if ([string]$row.StateCode -in @('crashed', 'crash-loop') -and [string]$their.state -ceq [string]$row.StateCode) { Test-ShadowPair 'restart' $key (Get-ShadowRestartAt $row) $their.restartAt $Now 0 15000 }
+            else { $shadow.Open.Remove("restart|$key") }
+            $shadow.Open.Remove("sleep|$key")
+            continue
+        }
+        $shadow.Open.Remove("wake|$key")
+        Test-ShadowPair 'copies' $key @($row.ProcessIds).Count ([int]$their.copies) $Now
+        Test-ShadowPair 'channel' $key ([bool]$row.ChannelUp) ([bool]$their.channel) $Now
+        Test-ShadowPair 'tab' $key ([bool]$row.ВнеВкладки) (-not [bool]$their.tab) $Now
+        if ([string]$row.StateCode -eq 'limit' -and [string]$their.state -eq 'limit') { Test-ShadowPair 'limit' $key (ConvertTo-ShadowMs $row.LimitUntil) $their.limitUntil $Now 0 1000 }
+        if ($row.Kind -eq 'secretary' -or $row.Disabled -or -not $sleeps) { continue }
+        $due = $their.sleepAt
+        if ($due -and ((ConvertTo-ShadowMs $Now) - [long]$due) -gt 20000) { $due = 'due' }
+        Test-ShadowPair 'sleep' $key (Get-ShadowSleepAt $row $Now) $due $Now 75 15000
+    }
+    foreach ($key in $theirs.Keys) { if (-not $mine.ContainsKey($key)) { Test-ShadowPair 'state' $key 'absent' ([string]$theirs[$key].state) $Now } }
+    foreach ($id in @($shadow.Open.Keys)) {
+        $key = $id.Substring($id.IndexOf('|') + 1)
+        if (-not $mine.ContainsKey($key) -and -not $theirs.ContainsKey($key) -and $id -notlike 'timers|*') { $shadow.Open.Remove($id) }
+    }
+    # Супервизор усыпил занятого: разовое решение, повтор — следующий такой же сон.
+    foreach ($item in @($Answer.slept | Where-Object { $_ })) { Test-ShadowPair 'sleep-busy' ([string]$item.key) 'asleep' $(if ($item.work) { [string]$item.work } else { 'asleep' }) $Now }
+    if ($shadow.AskedSchedule -and $null -ne $Answer.schedule) { Compare-ShadowSchedule $shadow.AskedSchedule.Due @($Answer.schedule) $Now }
+    if ($shadow.AskedTimers -and $null -ne $Answer.timers) { Compare-ShadowTimers $shadow.AskedTimers.Actions @($Answer.timers) $Now }
+}
+
+# Задания, подошедшие к сроку: число у каждой стороны. Обход, где агенту нечего выполнять, прежнего расхождения не снимает.
+function Compare-ShadowSchedule([hashtable]$Due, [object[]]$Theirs, [datetime]$Now) {
+    $byKey = @{}
+    foreach ($item in $Theirs) { if ($item) { $byKey[[string]$item.key] = $item } }
+    foreach ($key in @(@($Due.Keys) + @($byKey.Keys) | Select-Object -Unique)) {
+        $own = @($Due[$key] | Where-Object { $_ })
+        $their = @($byKey[$key].due | Where-Object { $_ })
+        $ran = @($byKey[$key].ran | Where-Object { $_ })   # уже отправлено между обходом и ответом
+        if (-not $own.Count -and -not $their.Count) { continue }
+        $only = @($own | Where-Object { $their -notcontains $_ -and $ran -notcontains $_ }).Count
+        $extra = @($their | Where-Object { $own -notcontains $_ }).Count
+        if ($only -or $extra) { Test-ShadowPair 'schedule' $key "extra $only" "missing $extra" $Now }
+        else { $script:shadow.Open.Remove("schedule|$key") }
+    }
+}
+
+function Compare-ShadowTimers([string[]]$Actions, [object[]]$Theirs, [datetime]$Now) {
+    $their = @($Theirs | Where-Object { $_ } | ForEach-Object { '{0} {1}' -f $_.agent, $_.do })
+    foreach ($agent in @(@($Actions) + $their | Where-Object { $_ } | ForEach-Object { ($_ -split ' ')[0] } | Select-Object -Unique)) {
+        $pick = { param($List) (@($List | Where-Object { $_ -and ($_ -split ' ')[0] -ceq $agent } | ForEach-Object { ($_ -split ' ')[1] } | Sort-Object) -join '+') }
+        Test-ShadowPair 'timers' $agent (& $pick $Actions) (& $pick $their) $Now
+    }
+}
+
+# --- отчёт --------------------------------------------------------------------
+
+function Save-ShadowReport([datetime]$Now, [switch]$Force) {
+    $shadow = $script:shadow
+    if (-not $Force -and ($Now - $shadow.SavedAt).TotalSeconds -lt 60) { return }
+    $shadow.SavedAt = $Now
+    $open = @($shadow.Open.GetEnumerator() | Where-Object { $_.Value.Counted } | ForEach-Object { ($_.Key -split '\|')[0] })
+    $memory = $null
+    if ($shadow.Process) { try { $shadow.Process.Refresh(); $memory = [int]($shadow.Process.PrivateMemorySize64 / 1MB) } catch { $memory = $null } }   # вышел только что
+    $report = [ordered]@{
+        version = 1; since = (ConvertTo-IsoTime $shadow.Since); writtenAt = (ConvertTo-IsoTime $Now); passes = $shadow.Passes
+        part = [ordered]@{ running = [bool]$shadow.Process; starts = $shadow.Starts; passMs = $shadow.Load; memoryMb = $memory }
+        differences = @(foreach ($kind in @($shadow.Counts.Keys | Sort-Object)) {
+            $item = $shadow.Counts[$kind]
+            [ordered]@{ kind = $kind; count = $item.Count; open = @($open | Where-Object { $_ -ceq $kind }).Count; lastAt = $item.LastAt; agent = $item.Agent; supervisor = $item.Mine; part = $item.Theirs }
+        })
+    }
+    try { Write-Utf8NoBomAtomic $shadow.Path (ConvertTo-Json -InputObject $report -Depth 4 -Compress); Clear-SupervisorProblem 'shadow-report' }
+    catch { [void](Write-SupervisorProblem 'shadow-report' 'ps.log.shadow_report_failed' @{ error = $_.Exception.Message }) }
+}

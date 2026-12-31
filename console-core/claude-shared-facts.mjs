@@ -106,6 +106,8 @@ export function createClaudeFacts({
         limit: state === "limit" ? { at: activity.limit.at, until: activity.limit.until ?? null } : null,
       };
     },
+    /** Продолжить чужой отсчёт молчания канала (мс или null) — того, кто смотрел за агентом раньше. */
+    restore(agentId, { lostSince }) { agents.set(agentId, { sessionId: null, transcript: null, lostSince, trust: null }); },
     /** Сессии больше нет: следующая начинает отсчёт канала заново, память не растёт. */
     forget(agentId) { agents.delete(agentId); },
   };

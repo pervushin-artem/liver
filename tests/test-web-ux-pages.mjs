@@ -345,6 +345,23 @@ function pagesScenario(lang, width) {
       const down = document.querySelector('[data-card="service"]');
       if (down?.querySelector("[data-service]")?.dataset.service !== "down" || down.querySelector('[data-act="start-service"]')?.textContent !== T.startService) fail("у остановленной службы нет «" + T.startService + "»");
       fleet.supervisor = supSaved;
+      // Диагностика: сверки нет — нет и карточки; расхождение названо словами, коды сторон — под «Подробнее».
+      const realApi = api;
+      let shadow = null;
+      api = async (method, path, body) => (path === "/api/diagnostics" ? { shadow } : realApi(method, path, body));
+      await render();
+      if (document.querySelector('[data-card="diagnostics"]')) fail("«Диагностика» без сверки");
+      shadow = { since: new Date().toISOString(), writtenAt: new Date().toISOString(), passes: 21, part: { running: true, passMs: 4.2, memoryMb: 48 }, differences: [] };
+      await render();
+      if (document.querySelector('[data-card="diagnostics"] [data-diag]')?.dataset.diag !== "same") fail("нет «расхождений нет»");
+      shadow = { ...shadow, differences: [{ kind: "wake", count: 2, open: 1, lastAt: new Date().toISOString(), agent: "claude:x", supervisor: "sleeping-code", part: "work-code" }] };
+      await render();
+      const diag = document.querySelector('[data-card="diagnostics"]');
+      if (!diag?.querySelector('li[data-kind="wake"]') || diag.querySelector("[data-diag]").dataset.diag !== "differs") fail("расхождение не названо");
+      if (/settings\\.diag|undefined/.test(diag?.innerText ?? "")) fail("нет текста «Диагностики»: " + diag.innerText);
+      if (diag?.innerText.includes("sleeping-code")) fail("коды сторон на виду");
+      noOverflow();
+      api = realApi;
       await render();
       return;
     }

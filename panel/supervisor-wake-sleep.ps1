@@ -94,6 +94,7 @@ function Invoke-SecretaryWatch([object[]]$Rows) {
         $lock = Get-AgentLockState ([string]$row.Dir)
         if ($lock.Held -and -not $lock.Stuck) { continue }
         $attempt = Set-SecretaryRevived -State $script:secretaryWatch -Dir ([string]$row.Dir) -Now $now
+        Add-ShadowDone 'restart' ([string]$row.Key) $now
         try {
             Start-AgentFromRow $row -Unattended
             $events += @{ Key = 'ps.notice.secretary.reviving'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $secretaryReviveMax } }
@@ -128,10 +129,11 @@ function Set-SleepEnabled([bool]$Enabled) {
     return $notSaved
 }
 
-function Get-AgentToken([string]$Dir) {
+# -Fresh — проход строк: он идёт раз в несколько секунд, и заведённый токен виден сразу.
+function Get-AgentToken([string]$Dir, [switch]$Fresh) {
     if ($script:agentTokens.ContainsKey($Dir) -and $script:agentTokens[$Dir]) { return $script:agentTokens[$Dir] }
     $missAt = $script:agentTokenMissAt[$Dir]
-    if ($missAt -and ((Get-Date) - $missAt).TotalSeconds -lt 60) { return '' }
+    if ($missAt -and -not $Fresh -and ((Get-Date) - $missAt).TotalSeconds -lt 60) { return '' }
     $token = Read-AgentBotToken $Dir
     $script:agentTokens[$Dir] = $token
     if ($token) { $script:agentTokenMissAt.Remove($Dir) } else { $script:agentTokenMissAt[$Dir] = Get-Date }
@@ -144,8 +146,9 @@ function Get-SleepStatusCode([string]$Dir) {
     # поднимается. Без этого после «Запустить» карточка минуту врала бы «закрыт».
     $launched = $script:launchRequestedAt[$Dir]
     if ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { return 'starting' }
+    # Без токена не поднимется и не проснётся: это видно и при выключенном сне (как rowState в ядре).
+    if (-not (Get-AgentToken $Dir -Fresh)) { return 'need-token' }
     if (-not $script:sleepEnabled) { return 'closed' }
-    if (-not (Get-AgentToken $Dir)) { return 'closed' }
     # Сбой пробы прячется от оператора только вместе с самим сном: спящий агент,
     # которого не удаётся спросить, выглядел бы обычным спящим и не проснулся бы
     # никогда. Это ровно тот случай, когда одинаковый вид на разных исходах вреден.
@@ -228,7 +231,7 @@ function New-SupervisorSleepActions {
     return @{
         IsAlive   = { param($row) Test-RowAlive $row }
         GetToken  = { param($dir) Get-AgentToken $dir }
-        StopAgent = { param($row) Stop-AgentFromRow $row -Drain }
+        StopAgent = { param($row) Stop-AgentFromRow $row -Drain; Add-ShadowDone 'sleep' ([string]$row.Key) (Get-Date) }
         # $false — замок занят: лаунчер ещё поднимается или убирает, попытку повторит следующая проба.
         StartAgent = {
             param($row)

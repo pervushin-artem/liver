@@ -9,6 +9,7 @@
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
+. (Join-Path $PSScriptRoot 'helpers\ShadowAnswer.ps1')
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $fixtures = Join-Path $PSScriptRoot 'fixtures\supervisor-parity'
 $side = 'windows'
@@ -46,6 +47,8 @@ $launchGraceSeconds = 120
 $wakeMaxAttempts = 3
 $Once = $false
 $script:codeChangedAt = $null
+$script:sleepConfig = Get-SupervisorSleepConfig
+$script:shadow = $null
 
 function Read-FixtureJson([string]$Path) { return ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json) }
 
@@ -134,10 +137,17 @@ foreach ($case in $cases) {
             $script:lockedDirs[$lockedDir] = $true
             $script:lockHeldSince[$lockedDir] = (Get-Date).AddMinutes(-1)
         }
-        # Токен бота — в форме Windows: .env (его читает проба сна) и token.dpapi у Codex.
+        # Токен бота — в форме Windows: .env (его читает проба сна) и token.dpapi у Codex; у секретаря — в
+        # secretary.json, как на всех системах: супервизору он не нужен, его проверяет решатель на Node.
         foreach ($key in @($facts.Keys)) {
             $kind, $name = $key -split ':', 2
-            if ($facts[$key].token -ne $true -or $kind -eq 'secretary') { continue }
+            if ($facts[$key].token -ne $true) { continue }
+            if ($kind -eq 'secretary') {
+                $secretaryFile = Join-Path (Join-Path $env:AGENT_CONSOLE_SECRETARY_HOME $name) 'secretary.json'
+                $settings = $(if (Test-Path -LiteralPath $secretaryFile) { Read-FixtureJson $secretaryFile } else { $null })
+                if ($settings) { $settings | Add-Member -Force -NotePropertyName token -NotePropertyValue '123456:parity'; [IO.File]::WriteAllText($secretaryFile, ($settings | ConvertTo-Json -Depth 6), $utf8) }
+                continue
+            }
             $agentDir = $(if ($kind -eq 'codex') { Get-CodexAgentStateDir $name } else { Get-ClaudeAgentStateDir $name })
             New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
             [IO.File]::WriteAllText((Join-Path $agentDir '.env'), "TELEGRAM_BOT_TOKEN=123456:parity`n", $utf8)
@@ -163,6 +173,7 @@ foreach ($case in $cases) {
         $script:registryNotice = ''
         $script:publishedNotice = ''
         $script:processSnapshotHoldUntil = [DateTime]::MinValue
+        $script:sleepState = New-SleepState
         # Неодобренный доступ — карта супервизора «вид:id» (Update-AccessGuardLine).
         $script:accessBlocked = @{}
         foreach ($key in @($facts.Keys)) {
@@ -226,6 +237,18 @@ foreach ($case in $cases) {
             if ($null -ne $item.channel) { Assert-Equal ('{0}: слышит ли Telegram' -f $item.key) ([bool]$row.ChannelUp) ([bool]$item.channel) }
             Assert-Equal ('{0}: подпись — из каталога состояний' -f $item.key) $row.Статус (Get-AgentStateLabel $want)
         }
+
+        # Решатель на Node (console-core\service\windows-part.mjs) по тому же снимку и файлам: те же строки. Отсчёт
+        # простоя супервизор ведёт позже, на тике (sleep — tests\Test-SupervisorShadow.ps1); неодобренный доступ
+        # набор кладёт в карту супервизора, а не на диск.
+        $script:shadow = New-SupervisorShadow
+        Send-ShadowPass $rows
+        Wait-ShadowAnswer
+        Assert-Equal 'решатель на Node ответил' $script:shadow.Passes 1
+        $different = @($script:shadow.Open.GetEnumerator() | Where-Object { $key = ($_.Key -split '\|')[1]; $_.Key -notlike 'sleep|*' -and -not ($facts[$key] -and $facts[$key].accessBlocked) } | ForEach-Object { '{0}: {1} / {2}' -f $_.Key, $_.Value.Mine, $_.Value.Theirs } | Sort-Object)
+        Assert-Equal 'и считает те же строки' ($different -join '; ') ''
+        Stop-SupervisorShadow
+        $script:shadow = $null
 
         # Решение сна — настоящими действиями супервизора; подменены только внешние: остановка
         # (записывается), подъём, фоновая работа по живому дереву процессов и Telegram.

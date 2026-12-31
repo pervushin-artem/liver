@@ -1,0 +1,242 @@
+﻿# Сверка супервизора Windows с решателем на Node (panel\supervisor-shadow.ps1): что считается расхождением,
+# а что — переходом, срок ответа и снятие зависшего, пауза перед новым подъёмом, выход вместе с
+# супервизором, счётчики runtime\shadow.json и выключатель. Решатель здесь — подставной скрипт Node
+# (зависший, упавший, отвечающий пустым); настоящий на золотых наборах — tests\Test-SupervisorParity.ps1.
+. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
+. (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')
+. (Join-Path $PSScriptRoot 'helpers\ShadowAnswer.ps1')
+$repoRoot = Split-Path $PSScriptRoot -Parent
+
+$passed = 0
+$failed = 0
+function Assert-Equal([string]$Name, $Actual, $Expected) {
+    if ("$Actual" -ceq "$Expected") { $script:passed++; Write-Host ("  OK   {0}" -f $Name) -ForegroundColor Green }
+    else { $script:failed++; Write-Host ("  ПРОВАЛ {0}: ждали '{1}', получили '{2}'" -f $Name, $Expected, $Actual) -ForegroundColor Red }
+}
+
+$root = New-TestTempDir 'ac-shadow'
+$savedHome = $env:AGENT_CONSOLE_HOME
+$env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
+$utf8 = New-Object Text.UTF8Encoding $false
+$reportPath = Join-Path (Get-PanelRuntimeDir) 'shadow.json'
+
+# Состояние, которое заводит launch-all.ps1.
+$launchGraceSeconds = 120
+$script:launchRequestedAt = @{}
+$script:probeFailed = @{}
+$script:channelLostAt = @{}
+$script:secretaryWatch = @{}
+$script:supervisorProblems = @{}
+$script:sleepEnabled = $true
+$script:sleepState = New-SleepState
+$script:sleepConfig = Get-SupervisorSleepConfig
+$script:codeChangedAt = $null
+
+$start = Get-Date '2026-12-30T12:00:00'
+function New-ShadowRow([hashtable]$Fields = @{}) {
+    $row = [ordered]@{ Key = 'claude:a'; Kind = 'claude'; StateCode = 'working'; ProcessId = 101; ProcessIds = @(101); ChannelUp = $true; ВнеВкладки = $false; LastActivity = $null; LimitUntil = $null; ProcessStartedAt = $null; Dir = 'C:\x\a'; Disabled = $false; Problem = '' }
+    foreach ($name in $Fields.Keys) { $row[$name] = $Fields[$name] }
+    return [pscustomobject]$row
+}
+# Ответ решателя о той же строке; $Fields — чем он отличается.
+function New-ShadowAnswerRow([hashtable]$Fields = @{}) {
+    $row = [ordered]@{ key = 'claude:a'; state = 'working'; pid = 101; copies = 1; channel = $true; tab = $true; lastActivity = $null; limitUntil = $null }
+    foreach ($name in $Fields.Keys) { $row[$name] = $Fields[$name] }
+    return [pscustomobject]$row
+}
+function Invoke-Compare([double]$Seconds, $Mine, $Theirs, [hashtable]$Answer = @{}) {
+    $script:shadow.Rows = @($Mine)
+    $full = @{ rows = @($Theirs); slept = @(); schedule = $null; timers = $null }
+    foreach ($name in $Answer.Keys) { $full[$name] = $Answer[$name] }
+    Compare-ShadowPass ([pscustomobject]$full) $start.AddSeconds($Seconds)
+}
+function Get-ShadowCount([string]$Kind) { $item = $script:shadow.Counts[$Kind]; if ($item) { return $item.Count }; return 0 }
+function Reset-Shadow { Remove-Item -LiteralPath $reportPath -Force -ErrorAction SilentlyContinue; $script:supervisorProblems = @{}; $script:supervisorLogLines.Clear(); $script:shadow = New-SupervisorShadow }
+
+# Подставной решатель; строка снимка больше ёмкости канала — чтобы запись в него тоже могла встать.
+function Set-StubPart([string]$Code) {
+    $path = Join-Path $root 'part.mjs'
+    [IO.File]::WriteAllText($path, $Code, $utf8)
+    $script:shadow.Script = $path
+}
+$script:statusRowsSnapshot = [pscustomobject]@{ CapturedAt = (Get-Date); ById = @{ 101 = [pscustomobject]@{ ProcessId = 101; ParentProcessId = 1; Name = 'claude.exe'; CommandLine = ('x' * 200000); CreationDate = (Get-Date) } } }
+$echo = 'import { createInterface } from "node:readline"; createInterface({ input: process.stdin }).on("line", (line) => console.log(JSON.stringify({ v: 1, id: JSON.parse(line.replace(/^\uFEFF/, "")).id, rows: [], slept: [], ms: 1 }))).on("close", () => process.exit(0));'
+
+try {
+    Write-Host 'Расхождение — то, что повторилось:' -ForegroundColor Cyan
+    Reset-Shadow
+    Invoke-Compare 0 (New-ShadowRow) (New-ShadowAnswerRow)
+    Assert-Equal 'одинаковые строки — открытых расхождений нет' $script:shadow.Open.Count 0
+    Invoke-Compare 4 (New-ShadowRow) (New-ShadowAnswerRow @{ state = 'idle' })
+    Assert-Equal 'разошлись один раз — не считается' (Get-ShadowCount 'state') 0
+    Invoke-Compare 8 (New-ShadowRow @{ StateCode = 'idle' }) (New-ShadowAnswerRow @{ state = 'api-stall' })
+    Assert-Equal 'супервизор догнал прежний ответ решателя — переход' (Get-ShadowCount 'state') 0
+    Invoke-Compare 12 (New-ShadowRow) (New-ShadowAnswerRow)
+    foreach ($at in 16, 20, 24) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow @{ state = 'idle' }) }
+    Assert-Equal 'повторилось — одно расхождение, а не по одному на проход' (Get-ShadowCount 'state') 1
+    Invoke-Compare 28 (New-ShadowRow) (New-ShadowAnswerRow)
+    foreach ($at in 32, 36) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow @{ state = 'idle' }) }
+    Assert-Equal 'сошлось и разошлось снова — второе' (Get-ShadowCount 'state') 2
+    Assert-Equal 'в журнале о нём — одна строка' @($script:supervisorLogLines | Where-Object { $_ -match 'claude:a' }).Count 1
+
+    Write-Host 'Время — с допуском, память супервизора — с выдержкой:' -ForegroundColor Cyan
+    Reset-Shadow
+    $ms = ConvertTo-ShadowMs $start
+    foreach ($at in 0, 4) { Invoke-Compare $at (New-ShadowRow @{ LastActivity = $start }) (New-ShadowAnswerRow @{ lastActivity = $ms + 3000 }) }
+    Assert-Equal 'три секунды в последнем сообщении — не расхождение' (Get-ShadowCount 'activity') 0
+    foreach ($at in 8, 12) { Invoke-Compare $at (New-ShadowRow @{ LastActivity = $start }) (New-ShadowAnswerRow @{ lastActivity = $ms + 60000 }) }
+    Assert-Equal 'минута — расхождение' (Get-ShadowCount 'activity') 1
+    $blocked = New-ShadowRow @{ StateCode = 'access-blocked'; ProcessId = 0; ProcessIds = @(); ChannelUp = $false }
+    $sleeping = New-ShadowAnswerRow @{ state = 'sleeping'; pid = 0; copies = 0; channel = $false }
+    foreach ($at in 16, 20, 140) { Invoke-Compare $at $blocked $sleeping }
+    Assert-Equal 'доступ супервизор сверяет раз в две минуты — ждём' (Get-ShadowCount 'state') 0
+    Invoke-Compare 170 $blocked $sleeping
+    Assert-Equal 'держится дольше — расхождение' (Get-ShadowCount 'state') 1
+
+    Write-Host 'Сон, пробуждение, подъём:' -ForegroundColor Cyan
+    Reset-Shadow
+    $idle = New-ShadowRow @{ StateCode = 'idle' }
+    $script:sleepState.IdleSince['C:\x\a'] = $start
+    $sleepAt = ConvertTo-ShadowMs $start.AddMinutes($script:sleepConfig.IdleMinutes)
+    foreach ($at in 0, 80, 84) { Invoke-Compare $at $idle (New-ShadowAnswerRow @{ state = 'idle'; sleepAt = $sleepAt + 5000 }) }
+    Assert-Equal 'срок сна тот же' (Get-ShadowCount 'sleep') 0
+    foreach ($at in 88, 92, 170) { Invoke-Compare $at $idle (New-ShadowAnswerRow @{ state = 'idle'; sleepAt = $sleepAt + 600000 }) }
+    Assert-Equal 'срок сна на десять минут позже — расхождение' (Get-ShadowCount 'sleep') 1
+    $down = New-ShadowRow @{ StateCode = 'sleeping'; ProcessId = 0; ProcessIds = @(); ChannelUp = $false }
+    foreach ($at in 200, 204, 280, 300) { Invoke-Compare $at $down (New-ShadowAnswerRow @{ state = 'sleeping'; pid = 0; copies = 0; channel = $false; wake = 'work' }) }
+    Assert-Equal 'решатель будит, а агент лежит полторы минуты — расхождение' (Get-ShadowCount 'wake') 1
+    $script:secretaryWatch['C:\x\s'] = @{ DownSince = $start; Restarts = @(); AwaitingUp = $false; GaveUp = $false }
+    $crashed = New-ShadowRow @{ Key = 'secretary:s'; Kind = 'secretary'; StateCode = 'crashed'; ProcessId = 0; ProcessIds = @(); ChannelUp = $false; Dir = 'C:\x\s' }
+    $restartAt = ConvertTo-ShadowMs $start.AddMinutes(@((Get-SupervisorPolicy).restart.backoffMinutes)[0])
+    foreach ($at in 0, 4) { Invoke-Compare $at $crashed (New-ShadowAnswerRow @{ key = 'secretary:s'; state = 'crashed'; pid = 0; copies = 0; channel = $false; restartAt = $restartAt }) }
+    Assert-Equal 'срок подъёма секретаря тот же' (Get-ShadowCount 'restart') 0
+    foreach ($at in 8, 12) { Invoke-Compare $at $crashed (New-ShadowAnswerRow @{ key = 'secretary:s'; state = 'crashed'; pid = 0; copies = 0; channel = $false; restartAt = $restartAt + 300000 }) }
+    Assert-Equal 'другой срок — расхождение' (Get-ShadowCount 'restart') 1
+
+    Write-Host 'Расписание и таймеры — по обходам:' -ForegroundColor Cyan
+    Reset-Shadow
+    $script:shadow.AskedSchedule = @{ At = $start; Due = @{ 'claude:a' = @('t1', 't2') } }
+    $both = @{ schedule = @([pscustomobject]@{ key = 'claude:a'; due = @('t1'); ran = @('t2') }) }
+    foreach ($at in 0, 30) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) $both }
+    Assert-Equal 'уже отправленное задание — не расхождение' (Get-ShadowCount 'schedule') 0
+    foreach ($at in 60, 90) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) @{ schedule = @() } }
+    Assert-Equal 'решатель задания не видит — расхождение' (Get-ShadowCount 'schedule') 1
+    $script:shadow.AskedSchedule = $null
+    $script:shadow.AskedTimers = @{ Actions = @('a start') }
+    foreach ($at in 0, 30) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) @{ timers = @([pscustomobject]@{ agent = 'a'; do = 'start' }) } }
+    Assert-Equal 'то же действие таймера' (Get-ShadowCount 'timers') 0
+    foreach ($at in 60, 90) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) @{ timers = @([pscustomobject]@{ agent = 'a'; do = 'clear' }) } }
+    Assert-Equal 'другое — расхождение' (Get-ShadowCount 'timers') 1
+
+    Write-Host 'Решателя не ждут, зависшего снимают:' -ForegroundColor Cyan
+    Reset-Shadow
+    Set-StubPart 'setInterval(() => {}, 1000);'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Send-ShadowPass @()
+    $sendMs = $clock.ElapsedMilliseconds
+    $hung = $script:shadow.Process
+    Assert-Equal 'процесс запущен' ([bool]$hung) $true
+    $clock.Restart()
+    Receive-ShadowAnswer
+    Send-ShadowPass @()
+    Assert-Equal 'приём и новый проход не ждут ответа' ($clock.ElapsedMilliseconds -lt 500) $true
+    Write-Host ("       запуск с отправкой: {0} мс" -f $sendMs)
+    Assert-Equal 'второй запрос не послан, пока первый без ответа' $script:shadow.Id 1
+    Assert-Equal 'срок не вышел — жив' ([bool]$script:shadow.Process) $true
+    $hungId = $hung.Id
+    $script:shadow.WaitingSince = (Get-Date).AddSeconds(-$script:shadow.DeadlineSeconds)
+    Receive-ShadowAnswer
+    Assert-Equal 'срок вышел — снят' ([bool]$script:shadow.Process) $false
+    for ($i = 0; $i -lt 100 -and (Get-Process -Id $hungId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 50 }
+    Assert-Equal 'и процесса больше нет' ([bool](Get-Process -Id $hungId -ErrorAction SilentlyContinue)) $false
+    Send-ShadowPass @()
+    Assert-Equal 'сразу не поднимается' ([bool]$script:shadow.Process) $false
+    $pauses = foreach ($failures in 0, 1, 3, 30) { $script:shadow.Failures = $failures; Stop-ShadowPart 'test' $start; ($script:shadow.NextStart - $start).TotalSeconds }
+    Assert-Equal 'пауза растёт до десяти минут' ($pauses -join ' ') '5 10 40 600'
+
+    Write-Host 'Упавший поднимается снова; Node без --permission — без запрета:' -ForegroundColor Cyan
+    Reset-Shadow
+    Set-StubPart ('if (process.execArgv.includes("--permission")) process.exit(9);' + $echo.Replace('import { createInterface } from "node:readline";', 'const { createInterface } = await import("node:readline");'))
+    Send-ShadowPass @()
+    Wait-ShadowAnswer
+    Assert-Equal 'код 9 — снят, ключ больше не ставится' ('{0} {1}' -f [bool]$script:shadow.Process, $script:shadow.Guarded) 'False False'
+    $script:shadow.NextStart = [DateTime]::MinValue
+    Send-ShadowPass @()
+    Wait-ShadowAnswer
+    Assert-Equal 'второй подъём ответил' ('{0} {1}' -f $script:shadow.Passes, $script:shadow.Starts) '1 2'
+    Send-ShadowPass @()
+    Wait-ShadowAnswer
+    Assert-Equal 'тот же процесс отвечает дальше' ('{0} {1}' -f $script:shadow.Passes, $script:shadow.Starts) '2 2'
+    $partId = $script:shadow.Process.Id
+    Stop-SupervisorShadow
+    for ($i = 0; $i -lt 100 -and (Get-Process -Id $partId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 50 }
+    Assert-Equal 'выход супервизора — решателя нет' ([bool](Get-Process -Id $partId -ErrorAction SilentlyContinue)) $false
+
+    Write-Host 'Супервизор убит — решатель выходит сам:' -ForegroundColor Cyan
+    $pidFile = Join-Path $root 'part.pid'
+    $parentScript = Join-Path $root 'parent.ps1'
+    $parentCode = @'
+param([string]$Helpers, [string]$PidFile)
+. (Join-Path $Helpers 'SupervisorSource.ps1')
+$repoRoot = Split-Path (Split-Path $Helpers -Parent) -Parent
+$script:supervisorProblems = @{}
+$script:shadow = New-SupervisorShadow
+if (Start-ShadowPart (Get-Date)) { [IO.File]::WriteAllText($PidFile, [string]$script:shadow.Process.Id) }
+Start-Sleep -Seconds 120
+'@
+    [IO.File]::WriteAllText($parentScript, $parentCode, (New-Object Text.UTF8Encoding $true))
+    $parent = Start-ScrubbedProcess 'powershell.exe' ('-NoProfile -ExecutionPolicy Bypass -File {0} {1} {2}' -f @($parentScript, (Join-Path $PSScriptRoot 'helpers'), $pidFile | ForEach-Object { ConvertTo-CommandLineArgument $_ })) -NoWindow
+    try {
+        for ($i = 0; $i -lt 600 -and -not (Test-Path -LiteralPath $pidFile); $i++) { Start-Sleep -Milliseconds 100 }
+        $orphanId = [int][IO.File]::ReadAllText($pidFile)
+        Start-Sleep -Milliseconds 1000
+        Assert-Equal 'настоящий решатель работает' ([bool](Get-Process -Id $orphanId -ErrorAction SilentlyContinue)) $true
+    }
+    finally { $parent.Kill(); $parent.WaitForExit() }
+    for ($i = 0; $i -lt 200 -and (Get-Process -Id $orphanId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 50 }
+    Assert-Equal 'сиротой не остался' ([bool](Get-Process -Id $orphanId -ErrorAction SilentlyContinue)) $false
+
+    Write-Host 'Счётчики — runtime\shadow.json, без текстов:' -ForegroundColor Cyan
+    Reset-Shadow
+    foreach ($at in 0, 4) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow @{ state = 'idle' }) }
+    Save-ShadowReport $start.AddSeconds(5)
+    $report = [IO.File]::ReadAllText($reportPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $item = @($report.differences)[0]
+    Assert-Equal 'вид, счёт, незакрытых, стороны' ('{0} {1} {2} {3} {4} {5}' -f $item.kind, $item.count, $item.open, $item.agent, $item.supervisor, $item.part) 'state 1 1 claude:a working idle'
+    $script:shadow = New-SupervisorShadow
+    Assert-Equal 'после перезапуска счёт продолжается' (Get-ShadowCount 'state') 1
+    [IO.File]::WriteAllText($reportPath, '{обрыв', $utf8)
+    $script:shadow = New-SupervisorShadow
+    Assert-Equal 'негодный файл — счёт с начала' $script:shadow.Counts.Count 0
+    $script:shadow.Process = $true
+    Set-ShadowTimers ([pscustomobject]@{ startRequests = @([pscustomobject]@{ agent = 'a' }); stale = @([pscustomobject]@{ agent = 'a'; prompt = 'личный текст'; eventIds = @('e1'); typed = @() }) }) @([pscustomobject]@{ Kind = 'inject'; Agent = 'a'; Prompt = 'личный текст' })
+    $sent = $script:shadow.Timers | ConvertTo-Json -Depth 5 -Compress
+    Assert-Equal 'текст события решателю не передаётся' ($sent -match 'личный' -or $sent -notmatch 'a inject') $false
+    $script:shadow.Process = $null
+
+    Write-Host 'Выключатель:' -ForegroundColor Cyan
+    $script:shadow = $null
+    Send-ShadowPass @(New-ShadowRow)
+    Receive-ShadowAnswer
+    Add-ShadowDone 'sleep' 'claude:a' $start
+    Set-ShadowSchedule $start @() @{}
+    Set-ShadowTimers $null @()
+    Stop-SupervisorShadow
+    Assert-Equal 'без сверки функции ничего не делают' ($null -eq $script:shadow) $true
+    $launchAll = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'), [Text.Encoding]::UTF8)
+    Assert-Equal 'в launch-all.ps1 он один' ('{0} {1}' -f [regex]::Matches($launchAll, '(?m)^\$shadowEnabled = \$(true|false)').Count, [regex]::Matches($launchAll, 'New-SupervisorShadow').Count) '1 1'
+}
+catch {
+    $script:failed++
+    Write-Host ('  ПРОВАЛ набора: {0} ({1})' -f $_.Exception.Message, $_.InvocationInfo.PositionMessage) -ForegroundColor Red
+}
+finally {
+    Stop-SupervisorShadow
+    $env:AGENT_CONSOLE_HOME = $savedHome
+    if (-not (Remove-TestTempDir $root)) { $script:failed++ }
+}
+
+Write-Host ''
+Write-Host ("Пройдено: {0}, провалено: {1}" -f $passed, $failed) -ForegroundColor $(if ($failed) { 'Red' } else { 'Green' })
+if ($failed) { exit 1 }

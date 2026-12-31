@@ -1,0 +1,9 @@
+{
+  "_comment": "Лежащий агент Claude без токена бота: «нет токена» — и при выключенном сне.",
+  "sleepEnabled": false,
+  "agents": {
+    "claude:rp": {
+      "token": false
+    }
+  }
+}

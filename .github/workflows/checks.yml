@@ -231,6 +231,11 @@ jobs:
       # То же у супервизора PowerShell. Только отчёт.
       - name: Measure transcripts (PowerShell)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/measure-transcripts.ps1
+      # Сверка супервизора с решателем на Node: прибавка к проходу, процессор и память решателя при 20 и
+      # 60 агентах (tools/measure-shadow.ps1). Числа — только отчёт; расхождение сторон — красный шаг.
+      - name: Measure shadow
+        shell: powershell
+        run: .\tools\measure-shadow.ps1 -Agents 20,60
       # Цена задания Windows, в котором панель держит сессии, app-server и движок модели
       # (tools/measure-tree.mjs): память обёртки, время запуска и остановки. Только отчёт.
       - name: Measure process tree

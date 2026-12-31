@@ -129,6 +129,7 @@ $script:channelLostAt = @{}
 . (Join-Path $PSScriptRoot 'supervisor-rows.ps1')          # строки статуса
 . (Join-Path $PSScriptRoot 'supervisor-dashboard.ps1')     # экран пульта
 . (Join-Path $PSScriptRoot 'supervisor-actions.ps1')       # действия пульта и веб-панели
+. (Join-Path $PSScriptRoot 'supervisor-shadow.ps1')        # сверка с решателем на Node
 
 $claudeBots = @(Get-ClaudeBotsFromConfig $script:agentConfig)
 
@@ -499,6 +500,9 @@ $script:nextResultsCleanup = [DateTime]::MinValue
 # Испорченный к запуску реестр: веб-панели — короткая строка без пути (её поставил первый проход
 # строк, Update-BotsFromRegistry), окну — полная причина.
 Publish-PanelStatus $rows $(if ($script:registryNotice) { $script:registryNotice } else { $notice })
+# Решатель на Node считает рядом то же самое и ничего не исполняет; выключается здесь одним словом $false.
+$shadowEnabled = $true
+$script:shadow = $(if ($shadowEnabled) { New-SupervisorShadow } else { $null })
 $eventPrefix = "AgentConsole-$PID-"
 
 $script:eventPrefix = $eventPrefix
@@ -630,6 +634,7 @@ try {
             }
             $newSignature = Get-StatusSignature $newRows
             $script:latestRows = $newRows
+            Send-ShadowPass $newRows
             if ($newSignature -ne $lastSignature) { Publish-PanelStatus $newRows $notice }
             if ($newSignature -ne $lastSignature -or $notice) {
                 $rows = $newRows
@@ -725,6 +730,8 @@ try {
             $refreshAfter = (Get-Date).AddSeconds(4)
         }
 
+        Receive-ShadowAnswer   # не ждёт: ответ берётся, когда готов
+
         # Пульс снимка: веб отличает живой супервизор от упавшего по свежести.
         if (((Get-Date) - $script:lastPublishAt).TotalSeconds -ge $statusHeartbeatSeconds) {
             Publish-PanelStatus $script:latestRows
@@ -734,6 +741,7 @@ try {
     }
 }
 finally {
+    Stop-SupervisorShadow
     # Снимок без супервизора — ложь «всё как было»: убираем, веб покажет, что
     # супервизор не запущен.
     try { if ([IO.File]::Exists($script:statusPath)) { [IO.File]::Delete($script:statusPath) } } catch { }

@@ -18,6 +18,12 @@ export function newRestartState() {
   return { downSince: null, attempts: [], awaitingUp: false, gaveUp: false };
 }
 
+/** Когда поднимать упавшего (мс) — выдержка по числу попыток; падение не замечено или подъёмы кончились — null. */
+export function restartDueAt(state) {
+  if (state.downSince === null || state.gaveUp) return null;
+  return state.downSince + BACKOFF_MINUTES[Math.min(state.attempts.length, BACKOFF_MINUTES.length - 1)] * MINUTE;
+}
+
 /**
  * Решение на этом тике; меняет state. alive — процесс жив; hold — сейчас поднимать нельзя
  * (доступ не одобрен, команда ещё выполняется): попытка не засчитывается.
@@ -37,8 +43,7 @@ export function decideRestart(state, { alive, hold = false, now }) {
     state.gaveUp = true;
     return "gave-up";
   }
-  const wait = BACKOFF_MINUTES[Math.min(state.attempts.length, BACKOFF_MINUTES.length - 1)] * MINUTE;
-  return now - state.downSince < wait ? "wait" : "restart";
+  return now < restartDueAt(state) ? "wait" : "restart";
 }
 
 export function noteRestartAttempt(state, now) {

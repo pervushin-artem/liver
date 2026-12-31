@@ -60,6 +60,9 @@ export function rowState(facts) {
   return { state: "down" };
 }
 
+/** Сколько простоя до сна: поднятый до смены кода спит после короткого и проснётся уже с новым. */
+export const sleepLimitMs = (row, codeChangedAt) => (isOutdated(row.startedAt, codeChangedAt) ? OUTDATED_IDLE_MINUTES * 60_000 : IDLE_MS);
+
 /**
  * Кого из живых усыпить на этом проходе. rows — строки живых агентов, прочитанные без сбоя
  * ({agent, pid, state, lastActivity, startedAt}). memory —
@@ -74,10 +77,8 @@ export function planSleep(rows, memory, { decisions, busy, quitting, codeChanged
     const { agent } = row;
     // Уже засыпающий доводит начатое: второй просьбы не нужно.
     const maySleep = sleepEnabled && agent.kind !== "secretary" && wanted.has(agent.key) && !sleeping.has(agent.key) && !busy(agent.key);
-    // Поднят до смены кода — спит после короткого простоя и проснётся уже с новым. Простой —
-    // с последнего хода (row.lastActivity), не раньше запуска процесса (row.startedAt).
-    const limitMs = isOutdated(row.startedAt, codeChangedAt) ? OUTDATED_IDLE_MINUTES * 60_000 : IDLE_MS;
-    return memory.idleLongEnough(agent.key, maySleep && row.state === "idle", limitMs, row) && !quitting;
+    // Простой — с последнего хода (row.lastActivity), не раньше запуска процесса (row.startedAt).
+    return memory.idleLongEnough(agent.key, maySleep && row.state === "idle", sleepLimitMs(row, codeChangedAt), row) && !quitting;
   });
 }
 

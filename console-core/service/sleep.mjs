@@ -87,6 +87,10 @@ export function createSleepWatch({ now = Date.now, probe, log = () => {} }) {
     },
     /** Начать отсчёт простоя заново — с этого момента (идёт фоновая работа, принятое сообщение). */
     resetIdle(key) { idleSince.set(key, now()); },
+    /** С какого момента идёт отсчёт простоя (мс) или null — не простаивает. */
+    idleSince: (key) => idleSince.get(key) ?? null,
+    /** Продолжить чужой отсчёт — того, кто присматривал раньше; startedAt — чей это процесс (idleLongEnough). */
+    restore(key, { since, startedAt = null }) { idleSince.set(key, since); backdated.set(key, startedAt); },
     /** Агент больше не спит: поднят, остановлен или убран. */
     forget(key) { idleSince.delete(key); probes.delete(key); },
 

@@ -20,12 +20,19 @@ function Add-AgentTab([string]$Title, [string]$Launcher, [string[]]$LauncherArgu
 # Так же опасны переменные ДРУГОГО агента: с его TELEGRAM_BOT_TOKEN лаунчер взял бы чужого бота.
 # Чистим здесь, в точке запуска: так это не зависит от того, кто запустил панель. Что именно —
 # console-core\agent-env.json (agent-env.ps1); прокси, CODEX_HOME и пути консоли остаются.
-function Start-ScrubbedProcess([string]$FileName, [string]$Arguments, [switch]$NoWindow) {
+# -Piped — ввод и вывод процесса ведёт вызывающий (решатель, supervisor-shadow.ps1), вывод — UTF-8.
+function Start-ScrubbedProcess([string]$FileName, [string]$Arguments, [switch]$NoWindow, [switch]$Piped) {
     $startInfo = New-Object Diagnostics.ProcessStartInfo
     $startInfo.FileName = $FileName
     $startInfo.Arguments = $Arguments
     $startInfo.UseShellExecute = $false   # обязательно: иначе EnvironmentVariables игнорируется
     $startInfo.CreateNoWindow = [bool]$NoWindow
+    if ($Piped) {
+        $startInfo.RedirectStandardInput = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $startInfo.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
+    }
     foreach ($name in @(Get-ForeignEnvNames @($startInfo.EnvironmentVariables.Keys) @('agent', 'starter', 'session'))) {
         $startInfo.EnvironmentVariables.Remove($name) | Out-Null
     }

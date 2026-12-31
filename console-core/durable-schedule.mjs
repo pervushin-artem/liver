@@ -379,9 +379,10 @@ export function selectFirableJobs(jobs, dueMap, processStart, now) {
 
 /**
  * Обход одного агента: дочитать транскрипт, слить с сохранённым, записать. Возвращает
- * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»).
+ * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»). save: false —
+ * только посмотреть: файл не трогается.
  */
-export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {} } = {}) {
+export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {}, save = true } = {}) {
   const unreadable = storeUnreadable(stateDir);
   const found = readTranscriptCronJobs(transcriptPath, readScanOffset(stateDir));
   if (!found.known) return null;
@@ -390,21 +391,27 @@ export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = 
   // о сбое говорит вызывающий (onSaved(false)): копия на диске стареет.
   // Копию не прочитать — задания этого обхода в памяти, а файл не трогаем: запись поверх
   // занятого стёрла бы его отметки о запуске.
-  onSaved(!unreadable && writeStore(stateDir, jobs, found.offset));
+  if (save) onSaved(!unreadable && writeStore(stateDir, jobs, found.offset));
   return jobs;
 }
 
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Номер общей сессии агента (<stateDir>/session.id) или null. */
+export function sharedSessionId(stateDir) {
+  try {
+    const id = stripBom(readFileSync(join(stateDir, "session.id"), "utf8")).trim();
+    return SESSION_ID.test(id) ? id : null;
+  } catch { return null; } // файла ещё нет — и сессии нет
+}
 
 /**
  * Транскрипт общей сессии агента: <stateDir>/session.id -> projects/<папка>/<id>.jsonl, как
  * Get-AgentTranscriptPath панели Windows. Нет сессии или файла — null.
  */
 export function sharedTranscriptPath(stateDir, projectsRoot) {
-  let sessionId = "";
-  try { sessionId = stripBom(readFileSync(join(stateDir, "session.id"), "utf8")).trim(); } catch { return null; }
-  if (!SESSION_ID.test(sessionId)) return null;
-  return findTranscript(projectsRoot, sessionId);
+  const sessionId = sharedSessionId(stateDir);
+  return sessionId && findTranscript(projectsRoot, sessionId);
 }
 
 // --- обход для супервизора Windows --------------------------------------------------------
@@ -421,8 +428,9 @@ export function sharedTranscriptPath(stateDir, projectsRoot) {
  *            firable — [{ id, key, text, recurring, dueAt }] к доставке (key — тождество для
  *            отметки mark, text — что набрать в консоль), errors — [{ id, error }] cron,
  *            который не разобрался; error — обход этого агента упал.
+ * save: false — только посмотреть, что подошло: копии на диске не трогаются.
  */
-export function sweepSchedules(agents, { now = Date.now(), timeZone } = {}) {
+export function sweepSchedules(agents, { now = Date.now(), timeZone, save = true } = {}) {
   const at = now instanceof Date ? now.getTime() : Number(now);
   const answers = [];
   const work = [];
@@ -434,7 +442,7 @@ export function sweepSchedules(agents, { now = Date.now(), timeZone } = {}) {
     answers.push(answer);
     let jobs;
     try {
-      jobs = refreshAgentSchedule(dir, String(agent.transcript ?? ""), at, { onSaved: (saved) => { answer.saved = saved; } });
+      jobs = refreshAgentSchedule(dir, String(agent.transcript ?? ""), at, { save, onSaved: (saved) => { answer.saved = saved; } });
     } catch (error) {
       answer.error = String(error?.message ?? error);
       continue;
