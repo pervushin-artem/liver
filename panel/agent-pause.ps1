@@ -2,9 +2,11 @@
 # паузы (runtime\pause.json) — в ядре: console-core\agent-pause.mjs через console-core\pause-cli.mjs;
 # здесь — только процессы: остановить всех тем же путём, что «Остановить всех»
 # (Stop-AgentRowsBounded, panel\agent-quit.ps1), сервер моделей — его командой, и после снятия
-# поднимать занятых порциями. Пока пауза стоит, цикл супервизора никого не будит:
-# Test-FleetPaused — у каждой подсистемы, которая поднимает агентов (сон, будильник, сторож
-# секретарей, расписание, просьбы таймеров, сервер моделей).
+# поднимать занятых порциями. Сообщения людям в чаты агентов («на паузе», «пауза снята») шлёт
+# тоже ядро — отдельным процессом, который запускает сама pause-cli.mjs
+# (console-core\pause-notice.mjs): супервизор его не ждёт. Пока пауза стоит, цикл супервизора
+# никого не будит: Test-FleetPaused — у каждой подсистемы, которая поднимает агентов (сон,
+# будильник, сторож секретарей, расписание, просьбы таймеров, сервер моделей).
 
 $script:pauseCli = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\pause-cli.mjs'
 $script:pauseModelCli = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\model-server\cli.mjs'
@@ -12,6 +14,7 @@ $script:pauseCache = $null
 $script:pauseCacheStamp = [DateTime]::MinValue
 $script:pauseNextTick = [DateTime]::MinValue
 $script:pauseEnforced = $false
+$script:pauseGreeted = $false
 # Как часто проверять паузу: свой срок и программу — раз в 10 с, порцию подъёма — раз в 3 с.
 $script:pauseTickSeconds = 3
 
@@ -106,6 +109,7 @@ function Invoke-AgentPause([string]$Value, [object[]]$Rows) {
         }
         $failed = @($result.Failed)
     }
+    $script:pauseNextTick = Get-Date   # остановленных отмечает ближайший тик
     $models = ''
     try { $models = Stop-PauseModelServer } catch { Write-SupervisorLog "пауза агентов: сервер моделей: $($_.Exception.Message)" }
     $key = $(if ($state.view.until) { 'pause.answer.on_until' } elseif ($state.view.program) { 'pause.answer.on_program' } else { 'pause.answer.on' })
@@ -149,6 +153,11 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
     $script:pauseNextTick = (Get-Date).AddSeconds($script:pauseTickSeconds)
     $pause = Get-FleetPause
     if (-not $pause) { return '' }
+    # Первый тик супервизора: досказать людям то, что не успел прежний.
+    if (-not $script:pauseGreeted) {
+        $script:pauseGreeted = $true
+        try { $null = Invoke-PauseCli 'announce' @{} } catch { Write-SupervisorLog "пауза агентов: сообщения: $($_.Exception.Message)" }
+    }
     if ([string]$pause.state -eq 'paused') {
         # Первую минуту паузы — добрать тех, чей подъём уже шёл (вкладка открыта до паузы, лаунчер
         # встал после остановки); после запуска супервизора — тех, кого пауза останавливала
@@ -159,11 +168,18 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
         if ($early -or $first) {
             $listed = @($pause.agents | ForEach-Object { [string]$_.key })
             $script:processSnapshot = $null
-            $late = @(@(Get-AgentStatusRows) | Where-Object { -not $_.Problem -and (Test-RowAlive $_) -and ($early -or $listed -contains [string]$_.Key) })
+            $Rows = @(Get-AgentStatusRows)
+            $late = @($Rows | Where-Object { -not $_.Problem -and (Test-RowAlive $_) -and ($early -or $listed -contains [string]$_.Key) })
             if ($late.Count -gt 0) {
                 Write-SupervisorLog ('пауза агентов: поднялись во время остановки, останавливаю: {0}' -f (@($late | ForEach-Object { $_.Бот }) -join ', '))
                 $null = Stop-AgentRowsBounded $late
             }
+        }
+        # Отметить остановленных: им в чат уйдёт «на паузе». Остановленный только что ($late)
+        # отметится на следующем тике.
+        $up = @($Rows | Where-Object { Test-RowAlive $_ } | ForEach-Object { [string]$_.Key })
+        if (@($pause.agents | Where-Object { $_ -and -not $_.stopped -and $up -notcontains [string]$_.key }).Count -gt 0) {
+            try { $null = Invoke-PauseCli 'stopped' @{ up = $up } } catch { Write-SupervisorLog "пауза агентов: остановленные: $($_.Exception.Message)" }
         }
         if (-not $pause.until -and -not $pause.program) { return '' }
         $script:pauseNextTick = (Get-Date).AddSeconds(10)
@@ -183,7 +199,7 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
     # считался бы лежащим (и запускался второй раз), а лежащий — поднятым.
     $script:processSnapshot = $null
     $Rows = @(Get-AgentStatusRows)
-    $up = @($Rows | Where-Object { Test-RowAlive $_ } | ForEach-Object { [string]$_.Key })
+    $up = @($Rows | Where-Object { Test-RowAlive $_ } | ForEach-Object { [ordered]@{ key = [string]$_.Key; state = [string]$_.StateCode } })
     $step = Invoke-PauseCli 'step' @{ up = $up }
     $started = @()
     foreach ($item in @($step.start)) {

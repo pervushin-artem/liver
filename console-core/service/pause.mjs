@@ -11,7 +11,8 @@ import { TextError, panelTranslator } from "../i18n.mjs";
 import { stopModelServer } from "../model-server/index.mjs";
 import { isProgramRunning } from "../platform/agent-processes.mjs";
 import { backgroundCommands } from "../platform/processes.mjs";
-import { pauseAutoEnd, pauseOff, pauseOn, pauseStartFailed, pauseStep } from "../pause-resume.mjs";
+import { announcePause } from "../pause-notice.mjs";
+import { pauseAutoEnd, pauseOff, pauseOn, pauseStartFailed, pauseStep, pauseStopped } from "../pause-resume.mjs";
 
 const TICK_MS = 3000;
 const AUTO_MS = 10_000;
@@ -34,8 +35,9 @@ export function pauseRowOf(row, commandsOf) {
  * паузой (секретарю — отметку «остановлен оператором»), когда подъём не удался; agentOf(key) —
  * агент флота; programRunning(name) — открыта ли программа. Строки агентов служба отдаёт в tick
  * каждым проходом: что делал каждый до паузы, запоминается по строкам последнего прохода.
+ * announce() — сказать людям в чатах агентов (pause-notice.mjs): шлёт отдельный процесс, его не ждут.
  */
-export function createServicePause({ env, now = Date.now, log, notify, stopAll, start, release = () => {}, agentOf,
+export function createServicePause({ env, now = Date.now, log, notify, stopAll, start, release = () => {}, agentOf, announce = () => announcePause(env),
   stopModels = () => stopModelServer(env), commandsOf = backgroundCommands, programRunning = (name) => isProgramRunning((processName) => programMatches(processName, name)) }) {
   const t = () => panelTranslator(env);
   const onCorrupt = ({ aside }) => log(`файл паузы испорчен, отложен: ${aside}`);
@@ -44,6 +46,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
   let nextAuto = 0;
   let ticking = false; // подъём порции ждёт запусков — следующий тик не наслаивается
   let enforced = false; // первая проверка после запуска службы: пауза уже стояла
+  let greeted = false; // первый тик службы: досказать то, что не успела прежняя
   let lastRows = []; // строки последнего прохода присмотра (tick)
 
   /** Состояние паузы: файл перечитывается, только когда изменился. */
@@ -65,6 +68,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
     wrote();
     log(`пауза агентов: останавливаю ${rows.filter((r) => r.pid).length}`);
     const { stopped, failed } = await stopAll();
+    nextTick = 0; // остановленных отмечает ближайший тик
     let models = "";
     try { if (await stopModels()) models = ` ${t()("pause.answer.models_stopped")}`; } catch (error) { log(`пауза агентов: сервер моделей: ${error.message}`); }
     const view = pauseView(state, new Date(now()));
@@ -81,8 +85,9 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
     const choice = value === "" && paused() ? { on: false } : parsePauseValue(value, new Date(now()));
     if (choice.on) return on(choice);
     const state = pauseOff(env, { now: new Date(now()), by: "owner", onCorrupt });
-    wrote();
     if (!state) return { ok: false, message: t()("pause.answer.not_paused") };
+    wrote();
+    announce();
     nextTick = 0;
     const view = pauseView(state, new Date(now()));
     log(`пауза агентов снята владельцем; поднимаются: ${view.toResume}`);
@@ -99,24 +104,27 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
   async function step(rows) {
     nextTick = now() + TICK_MS;
     const state = current();
+    if (!greeted && state) announce();
+    greeted = true;
     if (!state || state.state === "off") return;
     if (isPaused(state)) {
       await enforce(state, rows);
+      confirmStopped(state, rows);
       if ((!state.until && !state.program) || now() < nextAuto) return;
       nextAuto = now() + AUTO_MS;
       const end = pauseAutoEnd(env, { now: new Date(now()), programRunning: state.program ? programRunning(state.program) : null, onCorrupt });
-      if (end) { wrote(); nextTick = 0; log(`пауза агентов кончилась сама: ${end}`); notify(`pause.notice.ended_${end}`); }
+      if (end) { wrote(); announce(); nextTick = 0; log(`пауза агентов кончилась сама: ${end}`); notify(`pause.notice.ended_${end}`); }
       return;
     }
-    const up = new Set(rows.filter((row) => row.pid > 0).map((row) => row.agent.key));
-    const portion = pauseStep(env, { now: new Date(now()), up: (key) => up.has(key), log, onCorrupt });
+    const up = new Map(rows.filter((row) => row.pid > 0).map((row) => [row.agent.key, row.state]));
+    const portion = pauseStep(env, { now: new Date(now()), stateOf: (key) => up.get(key) ?? null, log, onCorrupt });
     wrote();
     const names = [];
     for (const entry of portion.start) {
       // Владелец поставил новую паузу посреди порции — остальных не поднимать.
       if (paused()) break;
       const agent = agentOf(entry.key);
-      if (!agent) { pauseStartFailed(env, entry.key, { onCorrupt }); wrote(); continue; }
+      if (!agent) { startFailed(entry.key); continue; }
       try {
         const result = await start(agent);
         if (result?.ok === false && !up.has(entry.key)) throw new Error(result.message);
@@ -124,12 +132,26 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
       } catch (error) {
         log(`пауза агентов: ${entry.key} не поднят: ${error.message}`);
         try { release(agent); } catch (failure) { log(`пауза агентов: ${entry.key}: ${failure.message}`); }
-        pauseStartFailed(env, entry.key, { onCorrupt });
-        wrote();
+        startFailed(entry.key);
       }
     }
+    announce();
     if (names.length) notify("pause.notice.resuming", { names: names.join(", ") });
     if (portion.done) log("пауза агентов: подъём закончен");
+  }
+
+  const startFailed = (key) => { pauseStartFailed(env, key, { now: new Date(now()), onCorrupt }); wrote(); };
+
+  /**
+   * Отметить остановленных — по строкам этого прохода: им в чат уйдёт «на паузе». Остановленный
+   * только что (enforce) отметится на следующем тике; непрочитанная строка — не «остановлен».
+   */
+  function confirmStopped(state, rows) {
+    const up = new Set(rows.filter((row) => row.pid > 0 || row.state === "unknown").map((row) => row.agent.key));
+    if (!(state.agents ?? []).some((a) => !a.stopped && !up.has(a.key))) return;
+    pauseStopped(env, (key) => up.has(key), { onCorrupt });
+    wrote();
+    announce();
   }
 
   /**

@@ -9,9 +9,11 @@
 //
 // Файл — runtime/pause.json каталога консоли; переживает перезапуск службы и машины:
 //   { version, state: "paused" | "resuming" | "off", since, until, program, programSeen,
-//     endedAt, endedBy, agents: [запись], modelServer, spans: [{from, to}] }
+//     endedAt, endedBy, finishedAt, agents: [запись], modelServer, spans: [{from, to}] }
 // запись: { key, kind, id, name, was: working|background|idle|secretary, background: [команды],
-//   chats: [ключи], resume, status: waiting|starting|done|failed, startedAt, messaged }.
+//   chats: [ключи], stopped (остановка подтверждена), resume, status: waiting|starting|done|failed,
+//   startedAt, upSince (с какого времени работает), upState (код состояния, с которым поднялся),
+//   messaged }. finishedAt — подъём закончен. Сообщения людям по этим полям — pause-notice.mjs.
 // spans — прошлые паузы (последние MAX_SPANS): срок доставки события таймера их не считает.
 
 import { join } from "node:path";
@@ -27,6 +29,8 @@ export const PAUSE_VERSION = 1;
 export const RESUME_LIMIT = 12;
 /** Агент, не поднявшийся за это время, больше не держит место в порции (поднимут его потом сообщение или таймер). */
 export const RESUME_START_TIMEOUT_MS = 120_000;
+/** Поднялся — значит, столько проработал: мост, упавший через секунду после запуска, не поднялся. */
+export const RESUME_STEADY_MS = 10_000;
 /** Сколько раз пробовать поднять агента после паузы. */
 export const RESUME_TRIES = 3;
 const MAX_SPANS = 20;
@@ -86,7 +90,8 @@ export function rememberAgent(row) {
   const was = row.kind === "secretary" ? "secretary" : background.length ? "background" : row.state === "working" || chats.length ? "working" : "idle";
   return {
     key: String(row.key), kind: String(row.kind), id: String(row.id ?? ""), name: String(row.name ?? row.key),
-    was, background, chats, resume: was !== "idle", status: was === "idle" ? "done" : "waiting", startedAt: null, messaged: false,
+    was, background, chats, stopped: false, resume: was !== "idle", status: was === "idle" ? "done" : "waiting",
+    startedAt: null, upSince: null, upState: null, messaged: false,
   };
 }
 
@@ -94,10 +99,11 @@ export function rememberAgent(row) {
 export function beginPause(previous, rows, { now = new Date(), until = null, program = null, modelServer = false } = {}) {
   if (previous?.state === "paused") throw new TextError("pause.error.already");
   // Порция прошлой паузы ещё поднимается: ждущие и поднимающиеся переходят в новую паузу.
-  const resuming = previous?.state === "resuming" ? (previous.agents ?? []).filter((a) => a.resume && a.status !== "failed") : [];
-  const carried = resuming.filter((a) => a.status === "waiting" || a.status === "starting");
+  // Простаивавшие — тоже: их остановила пауза, и о её конце им ещё скажут (pause-notice.mjs).
+  const resuming = previous?.state === "resuming" ? (previous.agents ?? []).filter((a) => a.status !== "failed") : [];
+  const carried = resuming.filter((a) => !a.resume || a.status === "waiting" || a.status === "starting");
   // Уже поднятый прошлой порцией сейчас обычно простаивает: «занят до первой паузы» не теряется.
-  const carriedBy = new Map(resuming.map((a) => [a.key, a]));
+  const carriedBy = new Map(resuming.filter((a) => a.resume).map((a) => [a.key, a]));
   const fresh = rows.filter((r) => r.alive).map(rememberAgent).map((a) => {
     const before = carriedBy.get(a.key);
     return before && !a.resume ? { ...a, was: before.was, background: before.background, chats: before.chats, resume: true, status: "waiting" } : a;
@@ -105,9 +111,17 @@ export function beginPause(previous, rows, { now = new Date(), until = null, pro
   const keys = new Set(fresh.map((a) => a.key));
   return {
     version: PAUSE_VERSION, state: "paused", since: now.toISOString(), until, program, programSeen: false, endedAt: null, endedBy: null,
-    agents: [...fresh, ...carried.filter((a) => !keys.has(a.key)).map((a) => ({ ...a, status: "waiting", startedAt: null, messaged: false, tries: 0 }))],
+    agents: [...fresh, ...carried.filter((a) => !keys.has(a.key)).map((a) => ({ ...a, stopped: false, status: a.resume ? "waiting" : "done", startedAt: null, upSince: null, upState: null, messaged: false, tries: 0 }))],
     modelServer: Boolean(modelServer), spans: (previous?.spans ?? []).slice(-MAX_SPANS),
   };
+}
+
+/** Отметить остановленных: кто из списка паузы больше не работает. Ничего не изменилось — то же состояние. */
+export function markStopped(state, isUp) {
+  if (!isPaused(state)) return state;
+  const fresh = (a) => !a.stopped && !isUp(a.key);
+  if (!(state.agents ?? []).some(fresh)) return state;
+  return { ...state, agents: state.agents.map((a) => (fresh(a) ? { ...a, stopped: true } : a)) };
 }
 
 /** Снять паузу: by — owner | time | program. Не на паузе — null (снимать нечего). */
@@ -140,25 +154,38 @@ export function programMatches(processName, program) {
 
 // --- снятие: понемногу ------------------------------------------------------------------------
 
+/** Все подняты или не поднялись — подъём закончен. */
+function finishIfDone(state, now) {
+  const finished = state.agents.every((a) => a.status === "done" || a.status === "failed");
+  return finished ? { ...state, state: "off", finishedAt: now.toISOString() } : state;
+}
+
 /**
- * Шаг снятия паузы. up(key) — поднят ли агент (жив). Поднятые отмечаются done, зависшие дольше
- * RESUME_START_TIMEOUT_MS — тоже (место в порции освобождается), в свободные места (не больше
- * limit одновременно поднимающихся) — следующие ждущие. Возвращает { start: [записи],
- * state } — state "off", когда ждать больше некого.
+ * Шаг снятия паузы. stateOf(key) — код состояния живого агента, null — не работает. Работающий
+ * («запускается» — ещё не работает) освобождает место в порции сразу, а проработав
+ * RESUME_STEADY_MS, отмечается done. Зависшие дольше RESUME_START_TIMEOUT_MS — снова в очередь.
+ * В свободные места (не больше limit одновременно поднимающихся) — следующие ждущие.
+ * Возвращает { start: [записи], state } — state "off", когда ждать больше некого.
  */
-export function resumeStep(state, { now = new Date(), up = () => false, limit = RESUME_LIMIT, startTimeoutMs = RESUME_START_TIMEOUT_MS } = {}) {
+export function resumeStep(state, { now = new Date(), stateOf = () => null, limit = RESUME_LIMIT, startTimeoutMs = RESUME_START_TIMEOUT_MS } = {}) {
   if (state?.state !== "resuming") return { start: [], state };
   const at = now.getTime();
   const agents = (state.agents ?? []).map((a) => {
     if (a.status !== "starting") return a;
-    if (up(a.key)) return { ...a, status: "done" };
-    if (at - Date.parse(a.startedAt) < startTimeoutMs) return a;
+    const code = stateOf(a.key);
+    if (code && code !== "starting") {
+      const upSince = a.upSince ?? now.toISOString();
+      return at - Date.parse(upSince) < RESUME_STEADY_MS ? { ...a, upSince } : { ...a, upSince, status: "done", upState: code };
+    }
+    if (at - Date.parse(a.startedAt) < startTimeoutMs) return a.upSince ? { ...a, upSince: null } : a;
+    // Процесс есть, но так и «запускается»: второй раз запускать нечего.
+    if (code) return { ...a, status: "done", upState: code };
     // Не поднялся вовремя (вкладка не открылась, супервизор упал между шагом и запуском) —
     // в очередь снова; после RESUME_TRIES попыток — failed: место не держит вечно.
     const tries = (a.tries ?? 0) + 1;
-    return { ...a, tries, status: tries >= RESUME_TRIES ? "failed" : "waiting", startedAt: null };
+    return { ...a, tries, status: tries >= RESUME_TRIES ? "failed" : "waiting", startedAt: null, upSince: null };
   });
-  let free = limit - agents.filter((a) => a.status === "starting").length;
+  let free = limit - agents.filter((a) => a.status === "starting" && !a.upSince).length;
   const start = [];
   const next = agents.map((a) => {
     if (free <= 0 || !a.resume || a.status !== "waiting") return a;
@@ -167,11 +194,13 @@ export function resumeStep(state, { now = new Date(), up = () => false, limit = 
     start.push(started);
     return started;
   });
-  const finished = next.every((a) => a.status === "done" || a.status === "failed");
-  return { start, state: { ...state, agents: next, state: finished ? "off" : "resuming" } };
+  return { start, state: finishIfDone({ ...state, agents: next }, now) };
 }
 
-/** Отметить запись: failed — запуск отказал (причина в журнале); messaged — сообщение доставлено. */
+/** Запуск агента отказал (причина в журнале): запись больше не ждёт. */
+export const markFailed = (state, key, now = new Date()) => finishIfDone(markAgent(state, key, { status: "failed" }), now);
+
+/** Отметить запись (messaged — сообщение агенту доставлено). */
 export function markAgent(state, key, patch) {
   return { ...state, agents: (state.agents ?? []).map((a) => (a.key === key ? { ...a, ...patch } : a)) };
 }

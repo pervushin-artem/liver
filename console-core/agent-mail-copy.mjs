@@ -10,40 +10,11 @@
 import { appendFileSync } from "node:fs";
 
 import { mailLogFile, sendAgentMessage } from "./agent-mail.mjs";
-import { chatLogFile, chatLogRoot, createChatLog } from "./chat-log.mjs";
-import { openCodexToken } from "./codex-token.mjs";
-import { engineOfAgent } from "./engines.mjs";
-import { readBotToken } from "./envfile.mjs";
 import { messageOf, panelTranslator } from "./i18n.mjs";
-import { ownerChatOf } from "./owner-chat.mjs";
-import { stateDirOf } from "./paths.mjs";
-import { apiBaseFromEnv, createTelegramApi } from "./telegram-api.mjs";
-import { TELEGRAM_TEXT_LIMIT, chunkText } from "./telegram-text.mjs";
+import { ownerTarget, sendToOwner } from "./owner-message.mjs";
 import { resolveAgent } from "./timers.mjs";
 
-async function show(agent, text, { env, fetchImpl, tokenOf }) {
-  const chat = ownerChatOf(agent, env);
-  if (!chat) throw new Error("no owner chat");
-  const stateDir = stateDirOf(agent, env);
-  const token = tokenOf ? tokenOf(agent) : engineOfAgent(agent).tokenStore === "codex-token" ? openCodexToken(stateDir, { env }) : readBotToken(stateDir);
-  if (!token) throw new Error("no token");
-  // Подмена адреса — только в тестах и на петле; иначе отказ, а не токен на чужой сервер.
-  const base = apiBaseFromEnv(env);
-  let tg;
-  try { tg = createTelegramApi(token, { base, fetchImpl }); } catch { throw new Error("no token"); } // токен не того вида — как его нет
-  // Тот же архив, что пишет движок: у Codex он в state — иначе копия не видна агенту в истории чата.
-  const chatLog = createChatLog({ fileFor: (id) => chatLogFile(chatLogRoot(agent.engine, stateDir), id) });
-  for (const part of text ? chunkText(text, TELEGRAM_TEXT_LIMIT, "newline") : []) {
-    const payload = { chat_id: chat, text: part, disable_notification: true, link_preview_options: { is_disabled: true } };
-    let response;
-    try {
-      response = await tg.request("sendMessage", payload, { timeoutMs: 10_000 });
-    } catch (error) { throw new Error(`network ${error.name}`); } // наружу только класс ошибки
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const body = await response.json().catch(() => null);
-    if (body?.ok) chatLog.called("sendMessage", payload, body.result);
-  }
-}
+const show = async (agent, text, { env, fetchImpl, tokenOf }) => sendToOwner(ownerTarget(agent, env, { ...(tokenOf ? { tokenOf } : {}) }), text, { env, fetchImpl });
 
 /** Отправить сообщение коллеге и показать его владельцу в чатах обоих агентов. → + hidden: кому не показано. */
 export async function sendAgentMessageShown(message, { env = process.env, caller, now, fetchImpl = globalThis.fetch, tokenOf, send = sendAgentMessage } = {}) {

@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 import {
   RESUME_LIMIT, autoEnd, beginPause, endPause, isPaused, parsePauseValue, pauseFile, pauseView, pausedWithin, programMatches, readPause,
-  rememberAgent, resumeMessage, resumeStep,
+  markStopped, rememberAgent, resumeMessage, resumeStep,
 } from "../console-core/agent-pause.mjs";
 import { enqueueCommand, readCommandResult, validateCommand } from "../console-core/agent-status.mjs";
 import { translator } from "../console-core/i18n.mjs";
@@ -76,41 +76,67 @@ test("снятие: порциями не больше 12 одновременн
   let state = endPause(beginPause(null, rows, { now: T0 }), { now: at(60) });
   assert.equal(state.state, "resuming");
   const up = new Set();
-  let step = resumeStep(state, { now: at(60), up: (k) => up.has(k) });
+  let step = resumeStep(state, { now: at(60), stateOf: (k) => (up.has(k) ? "idle" : null) });
   assert.equal(step.start.length, RESUME_LIMIT);
   assert.equal(RESUME_LIMIT, 12);
   state = step.state;
-  step = resumeStep(state, { now: at(60.1), up: (k) => up.has(k) });
+  step = resumeStep(state, { now: at(60.1), stateOf: (k) => (up.has(k) ? "idle" : null) });
   assert.equal(step.start.length, 0, "пока первые двенадцать поднимаются — новых нет");
   for (const a of state.agents.slice(0, 5)) up.add(a.key);
-  step = resumeStep(step.state, { now: at(60.2), up: (k) => up.has(k) });
+  step = resumeStep(step.state, { now: at(60.2), stateOf: (k) => (up.has(k) ? "idle" : null) });
   assert.equal(step.start.length, 5, "поднялись пятеро — пятеро следующих");
-  step = resumeStep(step.state, { now: at(63), up: (k) => up.has(k) });
+  step = resumeStep(step.state, { now: at(63), stateOf: (k) => (up.has(k) ? "idle" : null) });
   assert.equal(step.start.length, 12, "не поднявшийся за 2 минуты места не держит");
   assert.ok(step.start.some((e) => e.key === "claude:a5" && e.tries === 1), "и не потерян: его пробуют поднять снова");
   let rounds = 0;
-  for (state = step.state; state.state === "resuming" && rounds < 10; rounds++) state = resumeStep(state, { now: at(70 + rounds * 3), up: () => true }).state;
+  for (state = step.state; state.state === "resuming" && rounds < 10; rounds++) state = resumeStep(state, { now: at(70 + rounds * 3), stateOf: () => "idle" }).state;
   assert.equal(state.state, "off", "все подняты — пауза закончена");
   assert.ok(state.agents.every((a) => a.status === "done"));
 });
 
 test("не поднялся за три попытки — failed, а не «поднят»; новая пауза посреди подъёма не теряет занятых", () => {
   let state = endPause(beginPause(null, [row("claude:x", "working")], { now: T0 }), { now: at(10) });
-  for (let i = 0; i < 3; i++) state = resumeStep(state, { now: at(10 + i * 3), up: () => false }).state;
-  state = resumeStep(state, { now: at(20), up: () => false }).state;
+  for (let i = 0; i < 3; i++) state = resumeStep(state, { now: at(10 + i * 3), stateOf: () => null }).state;
+  state = resumeStep(state, { now: at(20), stateOf: () => null }).state;
   assert.equal(state.agents[0].status, "failed");
   assert.equal(state.state, "off");
 
   const rows = [row("claude:up", "working"), row("claude:wait", "working"), row("claude:idle", "idle")];
   let first = endPause(beginPause(null, rows, { now: T0 }), { now: at(10) });
-  first = resumeStep(first, { now: at(10), up: () => false, limit: 1 }).state; // up — поднимается, wait — ждёт
+  first = resumeStep(first, { now: at(10), stateOf: () => null, limit: 1 }).state; // up — поднимается, wait — ждёт
   first = { ...first, agents: first.agents.map((a) => (a.key === "claude:wait" ? { ...a, messaged: true } : a)) };
   // Вторая пауза: «up» уже жив и простаивает, «wait» лежит.
   const second = beginPause(first, [row("claude:up", "idle")], { now: at(11) });
   const by = Object.fromEntries(second.agents.map((a) => [a.key, a]));
   assert.deepEqual([by["claude:up"].resume, by["claude:up"].was], [true, "working"], "поднятый порцией сейчас простаивает, но был занят до первой паузы");
   assert.deepEqual([by["claude:wait"].status, by["claude:wait"].messaged], ["waiting", false], "ждавший переходит в новую паузу, и сообщение о ней будет");
-  assert.equal(by["claude:idle"], undefined, "простаивавший не появляется");
+  assert.deepEqual([by["claude:idle"].resume, by["claude:idle"].status], [false, "done"], "простаивавшего вторая пауза помнит (сказать о её конце), но не поднимает");
+});
+
+test("поднялся — значит, проработал 10 с: упавший сразу, «запускается» и состояние при подъёме", () => {
+  const seconds = (s) => new Date(at(10).getTime() + s * 1000);
+  const begin = () => resumeStep(endPause(beginPause(null, [row("claude:x", "working")], { now: T0 }), { now: at(10) }), { now: at(10) }).state;
+  const step = (state, s, code) => resumeStep(state, { now: seconds(s), stateOf: () => code }).state;
+  let state = step(begin(), 3, "working");
+  assert.equal(state.agents[0].status, "starting", "только что появился — ещё не поднялся");
+  state = step(state, 6, null);
+  assert.equal(state.agents[0].upSince, null, "упал через три секунды — отсчёт заново");
+  state = step(state, 9, "starting");
+  assert.equal(state.agents[0].upSince, null, "«запускается» — ещё не работает");
+  state = step(step(state, 12, "idle"), 22, "limit");
+  assert.deepEqual([state.agents[0].status, state.agents[0].upState, state.state, state.finishedAt], ["done", "limit", "off", seconds(22).toISOString()]);
+  // Процесс жив, но так и «запускается»: второй раз не запускается, состояние сохранено.
+  const stuck = resumeStep(begin(), { now: seconds(121), stateOf: () => "starting" });
+  assert.deepEqual([stuck.start.length, stuck.state.agents[0].status, stuck.state.agents[0].upState], [0, "done", "starting"]);
+});
+
+test("остановленные: отмечены только те, кто больше не работает; без изменений — то же состояние; вне паузы — ничего", () => {
+  const state = beginPause(null, [row("claude:a", "working"), row("claude:b", "idle")], { now: T0 });
+  const marked = markStopped(state, (key) => key === "claude:b");
+  assert.deepEqual(marked.agents.map((a) => a.stopped), [true, false]);
+  assert.equal(markStopped(marked, (key) => key === "claude:b"), marked);
+  const lifted = endPause(state, { now: at(1) });
+  assert.equal(markStopped(lifted, () => false), lifted);
 });
 
 test("сама кончается: по сроку; программа — только после того, как её видели открытой", () => {
@@ -173,14 +199,15 @@ test("порция подъёма: сообщение — один раз и д�
     pauseOff(h.env, { now: at(30) });
     const sent = [];
     const deliver = (entry, state) => { sent.push([entry.key, resumeMessage(entry, { since: state.since, endedAt: state.endedAt }, ru)]); return true; };
-    const first = pauseStep(h.env, { now: at(30), up: () => false, deliver });
+    const first = pauseStep(h.env, { now: at(30), stateOf: () => null, deliver });
     assert.deepEqual(first.start.map((e) => e.key), ["claude:a", "codex:b", "secretary:s"], "простаивавший остаётся спать");
     assert.deepEqual(sent.map(([key]) => key), ["claude:a", "codex:b"]);
     assert.match(sent[1][1], /«sleep 600»/);
-    const again = pauseStep(h.env, { now: at(30.5), up: () => false, deliver });
+    const again = pauseStep(h.env, { now: at(30.5), stateOf: () => null, deliver });
     assert.equal(again.start.length, 0);
     assert.equal(sent.length, 2, "повтор шага второго письма не шлёт");
-    assert.equal(pauseStep(h.env, { now: at(31), up: () => true, deliver }).done, true);
+    assert.equal(pauseStep(h.env, { now: at(31), stateOf: () => "idle", deliver }).done, false, "поднялись только что");
+    assert.equal(pauseStep(h.env, { now: at(31.5), stateOf: () => "idle", deliver }).done, true);
     assert.equal(readPause(h.env).state, "off");
   } finally { h.done(); }
 });
@@ -259,7 +286,7 @@ function world() {
     mkdirSync(stateDir, { recursive: true });
     return { key: `${kind}:${name}`, kind, name, role: "", model: "m", project: null, enabled: true, stateDir, script: `/x/launch-${kind}.mjs`, arg: name, checks: [], unsupported: false };
   };
-  const t = { ...h, time: T0.getTime(), alive: new Map(), started: [], logs: [], nextPid: 7000, states: {}, pending: new Set(), program: null,
+  const t = { ...h, time: T0.getTime(), alive: new Map(), started: [], logs: [], nextPid: 7000, states: {}, pending: new Set(), program: null, announced: [],
     fleet: [agent("codex", "cx"), agent("claude", "chat"), agent("secretary", "sec")] };
   t.processes = {
     identity: (pid) => t.alive.get(pid) ?? null,
@@ -280,7 +307,7 @@ function world() {
     activity: (a) => ({ state: t.states[a.key] ?? "idle", chats: null, lastActivity: null }), pending: (a) => t.pending.has(a.key),
     memory: () => new Map(), background: () => false, probe: async () => ({ ok: true, count: 1 }), token: () => "t",
     transcriptOf: () => join(t.root, "none.jsonl"), codeChanged: () => null, registry: () => null, reap: async () => null,
-    pauseDeps: { stopModels: async () => false, commandsOf: () => [], programRunning: () => t.program },
+    pauseDeps: { stopModels: async () => false, announce: () => { t.announced.push(readPause(t.env)); }, commandsOf: () => [], programRunning: () => t.program },
   });
   t.command = async (service, action, target, value) => {
     const id = enqueueCommand(t.env, { action, target, value }, { now: new Date(t.time) });
@@ -313,6 +340,11 @@ test("служба: пауза останавливает всех, на пау�
     const state = readPause(t.env);
     assert.equal(state.state, "paused");
     assert.deepEqual(state.agents.map((a) => [a.key, a.was, a.resume]), [["codex:cx", "working", true], ["claude:chat", "idle", false], ["secretary:sec", "secretary", true]]);
+
+    // Каждый остановленный отмечен, и отправка сообщений людям запущена уже после отметки.
+    await t.round(service);
+    assert.deepEqual(readPause(t.env).agents.map((a) => a.stopped), [true, true, true]);
+    assert.ok(t.announced.at(-1).agents.every((a) => a.stopped));
 
     // Пришло сообщение, наступил срок, прошли часы — никто не поднят, сервер моделей не трогается.
     const startedBefore = t.started.length;
@@ -348,6 +380,7 @@ test("служба: пауза останавливает всех, на пау�
     assert.deepEqual(t.started.slice(startedBefore).sort(), ["codex:cx", "secretary:sec"], "поднимаются занятый и секретарь; простаивавший спит");
     for (let i = 0; i < 3; i++) await t.round(service, 4000);
     assert.equal(readPause(t.env).state, "off");
+    assert.deepEqual(t.announced.at(-1).agents.filter((a) => a.resume).map((a) => [a.status, a.upState]), [["done", "working"], ["done", "idle"]], "«продолжает» — после настоящего подъёма");
     assert.equal((await t.command(service, "pause", "", "off")).ok, false, "снимать нечего");
   } finally { t.done(); }
 });

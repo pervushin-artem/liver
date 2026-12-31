@@ -24,33 +24,59 @@ function holderOf(lock) {
 }
 
 /**
+ * Одна попытка взять замок: { token } — взят; { again: true } — снят протухший, пробовать сразу;
+ * {} — занят. alive(pid) — жив ли владелец замка (без неё — только возраст).
+ */
+function takeLock(lock, { staleMs, alive }) {
+  const token = randomBytes(8).toString("hex");
+  try {
+    const fd = openSync(lock, "wx");
+    try { writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token })); } finally { closeSync(fd); }
+    return { token };
+  } catch (error) {
+    if (!isLockContention(error)) throw error;
+    const holder = holderOf(lock);
+    // Замок исчез сам — возраст 0: не снимать, а через паузу попробовать снова.
+    // Повтор в обход паузы и срока при постоянном отказе был бы вечным циклом.
+    let age = 0;
+    try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез — возраст 0 */ }
+    if (!((alive && holder.pid && !alive(holder.pid) && age > 200) || age > staleMs)) return {};
+    const aside = `${lock}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try { renameSync(lock, aside); rmSync(aside, { force: true }); } catch { /* снял другой ждущий — пробуем взять */ }
+    return { again: true };
+  }
+}
+const dropLock = (lock, token) => { if (holderOf(lock).token === token) rmSync(lock, { force: true }); };
+
+/**
+ * Замок для работы дольше миллисекунд (асинхронной): занят — null сразу, без ожидания; взят —
+ * функция, которая его снимает. staleMs — заведомо больше самой долгой работы под замком.
+ */
+export function tryFileLock(lock, { staleMs, alive = null }) {
+  mkdirSync(dirname(lock), { recursive: true });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { token, again } = takeLock(lock, { staleMs, alive });
+    if (token) return () => dropLock(lock, token);
+    if (!again) return null;
+  }
+  return null;
+}
+
+/**
  * fn() под замком lock. alive(pid) — жив ли владелец замка (без неё — только возраст);
  * busy() — ошибка «не дождались» (по умолчанию простая Error).
  */
 export function withFileLock(lock, fn, { timeoutMs = 10_000, staleMs = LOCK_STALE_MS, alive = null, busy = () => new Error(`file lock busy: ${lock}`) } = {}) {
   mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + timeoutMs;
-  const token = randomBytes(8).toString("hex");
+  let token;
   for (;;) {
-    try {
-      const fd = openSync(lock, "wx");
-      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token })); } finally { closeSync(fd); }
-      break;
-    } catch (error) {
-      if (!isLockContention(error)) throw error;
-      const holder = holderOf(lock);
-      // Замок исчез сам — возраст 0: не снимать, а через паузу попробовать снова.
-      // Повтор в обход паузы и срока при постоянном отказе был бы вечным циклом.
-      let age = 0;
-      try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез — возраст 0 */ }
-      if ((alive && holder.pid && !alive(holder.pid) && age > 200) || age > staleMs) {
-        const aside = `${lock}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try { renameSync(lock, aside); rmSync(aside, { force: true }); } catch { /* снял другой ждущий — пробуем взять */ }
-        continue;
-      }
-      if (Date.now() > deadline) throw busy();
-      sleepSync(25);
-    }
+    const got = takeLock(lock, { staleMs, alive });
+    token = got.token;
+    if (token) break;
+    if (got.again) continue;
+    if (Date.now() > deadline) throw busy();
+    sleepSync(25);
   }
-  try { return fn(); } finally { if (holderOf(lock).token === token) rmSync(lock, { force: true }); }
+  try { return fn(); } finally { dropLock(lock, token); }
 }

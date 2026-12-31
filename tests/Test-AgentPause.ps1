@@ -1,7 +1,8 @@
 ﻿# Пауза агентов в супервизоре Windows (panel/agent-pause.ps1) — исполнением, с настоящим ядром
 # (console-core/pause-cli.mjs) на временном каталоге консоли и подменённым пультом: кто
 # остановлен, что на паузе никто не поднимается, что после снятия поднимаются занятые и
-# секретарь — порциями, а простаивавший спит. Плюс код супервизора (launch-all.ps1 и его модули): каждая подсистема, которая
+# секретарь — порциями, а простаивавший спит, что бот агента пишет владельцу «на паузе» и «пауза
+# снята» по разу (поддельный Bot API). Плюс код супервизора (launch-all.ps1 и его модули): каждая подсистема, которая
 # поднимает агентов, спрошена о паузе.
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
@@ -10,6 +11,13 @@ $root = New-TestTempDir 'ac-pause'
 $savedHome = $env:AGENT_CONSOLE_HOME
 $env:AGENT_CONSOLE_HOME = Join-Path $root 'home'
 New-Item -ItemType Directory -Force -Path $env:AGENT_CONSOLE_HOME | Out-Null
+$savedEnv = @{}
+foreach ($name in 'AGENT_CONSOLE_CLAUDE_CHANNELS', 'AGENT_CONSOLE_CODEX_CHANNELS', 'AGENT_CONSOLE_SECRETARY_HOME', 'AGENT_CONSOLE_TEST', 'AGENT_CONSOLE_TELEGRAM_API') { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name) }
+$env:AGENT_CONSOLE_CLAUDE_CHANNELS = Join-Path $root 'claude'
+$env:AGENT_CONSOLE_CODEX_CHANNELS = Join-Path $root 'codex'
+$env:AGENT_CONSOLE_SECRETARY_HOME = Join-Path $root 'secretary'
+$env:AGENT_CONSOLE_TEST = '1'
+$botApi = $null
 . (Join-Path $panelDir 'agent-config.ps1')
 Set-PanelLanguageOverride 'ru'
 function Get-PanelRuntimeDir { return (Join-Path (Get-AgentConsoleHome) 'runtime') }
@@ -53,7 +61,45 @@ function New-Row([string]$Key, [string]$State, [int]$ProcessId) {
     [pscustomobject]@{ Key = $Key; Kind = $Key.Split(':')[0]; Бот = $Key.Split(':')[1]; StateCode = $State; ProcessId = $ProcessId; Chats = $null; Problem = $null }
 }
 
+function Write-TestFile([string]$Path, [string]$Text) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $Path -Parent) | Out-Null
+    [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
+}
+# Дождаться события (до 60 с), а не паузы: $true — случилось.
+function Wait-Until([scriptblock]$Condition) {
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline) {
+        if (& $Condition) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+function Get-BotCalls {
+    try { return @([IO.File]::ReadAllText((Join-Path $root 'calls.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ }) } catch { return @() }
+}
+# Отправка — отдельный процесс: сказано Count и замок отпущен.
+function Wait-BotCalls([int]$Count) {
+    $lock = Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause-notices.lock'
+    return (Wait-Until { (Get-BotCalls).Count -ge $Count -and -not (Test-Path -LiteralPath $lock) })
+}
+
 try {
+    # Два агента реестра с токеном и личкой владельца; у остальных строк бота нет.
+    Write-TestFile (Join-Path $env:AGENT_CONSOLE_HOME 'settings.json') '{"language":"ru"}'
+    $agents = @('busy', 'quiet')
+    Write-TestFile (Join-Path $env:AGENT_CONSOLE_HOME 'config.json') (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{
+        version = 1; projects = @(@{ id = 'p'; name = 'P'; workDir = (Join-Path $root 'work') })
+        agents = @($agents | ForEach-Object { @{ id = $_; engine = 'claude'; project = 'p'; purpose = $_ } })
+    }))
+    foreach ($id in $agents) {
+        Write-TestFile (Join-Path $env:AGENT_CONSOLE_CLAUDE_CHANNELS "$id\access.json") '{"dmPolicy":"allowlist","allowFrom":["1001"],"groups":{}}'
+        Write-TestFile (Join-Path $env:AGENT_CONSOLE_CLAUDE_CHANNELS "$id\.env") ("TELEGRAM_BOT_TOKEN=12345678:{0}`n" -f $id.PadRight(35, 'A'))
+    }
+    $script = Join-Path $PSScriptRoot 'helpers\fake-bot-api-process.mjs'
+    $botApi = Start-Process (Get-Command node).Source -WindowStyle Hidden -PassThru -ArgumentList ('"{0}" "{1}"' -f $script, $root)
+    if (-not (Wait-Until { Test-Path -LiteralPath (Join-Path $root 'url.txt') })) { throw 'поддельный Bot API не поднялся' }
+    $env:AGENT_CONSOLE_TELEGRAM_API = [IO.File]::ReadAllText((Join-Path $root 'url.txt'))
+
     Write-Host 'Пауза: остановка, тишина, снятие порциями:' -ForegroundColor Cyan
     $rows = @(
         (New-Row 'claude:busy' 'working' 201),
@@ -78,6 +124,13 @@ try {
     $script:pauseNextTick = [DateTime]::MinValue
     Assert-True 'на паузе тик никого не поднимает' ((Invoke-AgentPauseTick $all) -eq '' -and $script:started.Count -eq 0)
 
+    $state = [IO.File]::ReadAllText((Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-True 'тик отметил всех остановленных' (@($state.agents | Where-Object { -not $_.stopped }).Count -eq 0) ($state.agents | ConvertTo-Json -Compress)
+    $null = Wait-BotCalls 2
+    $calls = @(Get-BotCalls)
+    Assert-True 'бот каждого остановленного написал владельцу «на паузе»' ($calls.Count -eq 2 -and @($calls | Where-Object { $_.method -eq 'sendMessage' -and $_.chat_id -eq '1001' -and $_.text -match '^⚙️ Панель: Агент на паузе' }).Count -eq 2) ($calls | ConvertTo-Json -Compress)
+    Assert-True 'и каждый — своим ботом' (@($calls | ForEach-Object { $_.token } | Sort-Object -Unique).Count -eq 2)
+
     $off = Invoke-AgentPause 'off' $all
     Assert-True 'снята' ($off.Ok -and $off.Message -match 'Поднимаются занятые до паузы: 3') $off.Message
     $script:pauseNextTick = [DateTime]::MinValue
@@ -86,8 +139,15 @@ try {
     Assert-True 'секретарю снята отметка «остановлен оператором»' ($script:intents -contains 'secretary:sec:False') ($script:intents -join ',')
     Assert-True 'уведомление называет поднятых' ($notice -match 'busy') $notice
     foreach ($key in $script:started) { $script:alive[$key] = $true }
-    $script:pauseNextTick = [DateTime]::MinValue
-    $null = Invoke-AgentPauseTick $all
+    $startedOnce = $script:started.Count
+    # Поднявшимся считается проработавший 10 с — тики идут, пока пауза не закончится.
+    $null = Wait-Until { $script:pauseNextTick = [DateTime]::MinValue; $null = Invoke-AgentPauseTick $all; (Get-FleetPause).state -eq 'off' }
+    Assert-True 'пока проверяется, что поднялись, второй раз не запускаются' ($script:started.Count -eq $startedOnce) ($script:started -join ',')
+    $null = Wait-BotCalls 4
+    $calls = @(Get-BotCalls)
+    $texts = @{}
+    foreach ($call in @($calls | Select-Object -Skip 2)) { $texts[([string]$call.token).Split(':')[1].TrimEnd('A')] = [string]$call.text }
+    Assert-True 'после снятия: занятый «продолжает работу», простаивавший «ждёт», по разу' ($calls.Count -eq 4 -and $texts['busy'] -match 'продолжает работу' -and $texts['quiet'] -match 'был свободен') ($calls | ConvertTo-Json -Compress)
     Assert-True 'все поднялись — пауза закончена' (-not (Test-FleetPaused) -and ((Get-FleetPause).state -eq 'off'))
     Assert-True 'снимать нечего — отказ' (-not (Invoke-AgentPause 'off' $all).Ok)
     Assert-True 'клавиша консоли без значения — включить' ((Invoke-AgentPause '' @()).Ok -and (Test-FleetPaused))
@@ -110,7 +170,9 @@ try {
     }
 }
 finally {
+    if ($botApi) { Stop-Process -Id $botApi.Id -Force -ErrorAction SilentlyContinue; $null = $botApi.WaitForExit(30000) }
     $env:AGENT_CONSOLE_HOME = $savedHome
+    foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name]) }
     if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 

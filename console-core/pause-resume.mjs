@@ -1,10 +1,10 @@
 // Пауза агентов — шаги с файлом и доставкой (решения — agent-pause.mjs). Одни и те же для
 // супервизора Windows (через console-core/pause-cli.mjs) и службы Linux и macOS
-// (console-core/service/pause.mjs): включить, снять, сама ли кончилась, следующая порция
-// подъёма. Сообщение агенту ложится в его очередь таймеров ДО подъёма (как письмо коллеги):
+// (console-core/service/pause.mjs): включить, отметить остановленных, снять, сама ли кончилась,
+// следующая порция подъёма. Сообщение агенту ложится в его очередь таймеров ДО подъёма (как письмо коллеги):
 // слушатель Claude берёт его при старте сессии, мост Codex — из своего расписания.
 
-import { autoEnd, beginPause, endPause, markAgent, readPause, resumeMessage, resumeStep, writePause } from "./agent-pause.mjs";
+import { autoEnd, beginPause, endPause, markAgent, markFailed, markStopped, readPause, resumeMessage, resumeStep, writePause } from "./agent-pause.mjs";
 import { agentMarker, readReaped } from "./agent-reap.mjs";
 import { knownEngine } from "./engines.mjs";
 import { panelTranslator } from "./i18n.mjs";
@@ -18,6 +18,14 @@ import { MAIL_TIMER_ID, adapters, resolveAgent } from "./timers.mjs";
 export function pauseOn(env, rows, choice, { now = new Date(), modelServer = false, onCorrupt } = {}) {
   const state = beginPause(readPause(env, { onCorrupt }), rows, { now, until: choice.until, program: choice.program, modelServer });
   writePause(state, env);
+  return state;
+}
+
+/** Кто из списка паузы уже остановлен: isUp(key) — работает ли агент. Пишет файл, только если что-то изменилось. */
+export function pauseStopped(env, isUp, { onCorrupt } = {}) {
+  const current = readPause(env, { onCorrupt });
+  const state = markStopped(current, isUp);
+  if (state !== current) writePause(state, env);
   return state;
 }
 
@@ -57,13 +65,13 @@ export function deliverResumeMessage(entry, state, { env = process.env, now = ne
 }
 
 /**
- * Следующая порция подъёма: up(key) — жив ли агент. Тем, кого пора поднимать, сначала —
+ * Следующая порция подъёма: stateOf(key) — код состояния живого агента, null — не работает. Тем, кого пора поднимать, сначала —
  * сообщение (один раз на запись), потом их возвращают супервизору. → { start, done, state }.
  */
-export function pauseStep(env, { now = new Date(), up, limit, deliver = deliverResumeMessage, log = () => {}, onCorrupt } = {}) {
+export function pauseStep(env, { now = new Date(), stateOf, limit, deliver = deliverResumeMessage, log = () => {}, onCorrupt } = {}) {
   const current = readPause(env, { onCorrupt });
   if (current.state !== "resuming") return { start: [], done: current.state === "off", state: current };
-  let { start, state } = resumeStep(current, { now, up, limit });
+  let { start, state } = resumeStep(current, { now, stateOf, limit });
   for (const entry of start) {
     if (entry.messaged || entry.kind === "secretary") continue;
     try { if (deliver(entry, state, { env, now })) state = markAgent(state, entry.key, { messaged: true }); }
@@ -74,11 +82,9 @@ export function pauseStep(env, { now = new Date(), up, limit, deliver = deliverR
 }
 
 /** Отметить неудачный подъём: запись больше не ждёт. */
-export function pauseStartFailed(env, key, { onCorrupt } = {}) {
+export function pauseStartFailed(env, key, { now = new Date(), onCorrupt } = {}) {
   const state = readPause(env, { onCorrupt });
   if (state.state !== "resuming") return;
-  const next = markAgent(state, key, { status: "failed" });
-  const finished = next.agents.every((a) => a.status === "done" || a.status === "failed");
-  writePause(finished ? { ...next, state: "off" } : next, env);
+  writePause(markFailed(state, key, now), env);
 }
 
