@@ -25,6 +25,8 @@ const SERVICES = [
   "node C:\\app\\install\\install.mjs --autostart", '"node.exe" "C:\\app\\install\\move-to-liver.mjs" run',
   // Linux и macOS
   "/usr/bin/node /home/u/app/console-core/service/service.mjs", "node console-core/service/service.mjs", "node ./web-panel/server.mjs",
+  "/usr/bin/nodejs /home/u/app/web-panel/server.mjs", "/usr/bin/node-22 /home/u/app/console-core/service/service.mjs", "/usr/bin/node22 /home/u/app/web-panel/server.mjs",
+  "node /home/u/app/console-core/pause-cli.mjs notify",
   "node --import /x/hook.mjs -r /x/y.cjs /home/u/app/web-panel/server.mjs", "node -- /home/u/app/web-panel/server.mjs",
   "/home/u/app/desktop/node_modules/electron/dist/electron /home/u/app/desktop",
   "/Users/u/app/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron /Users/u/app/desktop",
@@ -49,6 +51,7 @@ const AGENT_WORK = [
   "git diff -- web-panel/server.mjs console-host/start.mjs", "git.exe diff C:\\app\\console-host\\start.mjs",
   "node --check console-host/start.mjs", "node -c C:\\app\\web-panel\\server.mjs", 'node -e "x" C:/app/web-panel/server.mjs', "node --eval=1 web-panel/server.mjs",
   "node --test tests/x.mjs web-panel/server.mjs", "node - web-panel/server.mjs", "node /usr/bin/eslint web-panel/server.mjs", "node --import web-panel/server.mjs x.mjs",
+  "node C:\\app\\console-core\\pause-cli.mjs status", "nodemon web-panel/server.mjs",
   "node C:\\app\\console-core\\timers.mjs add", "node C:\\app\\console-core\\timers.mjs", "node x-web-panel/server.mjs", "node web-panel/server.mjs.bak",
   'powershell -NoProfile -Command "Get-Content C:\\app\\panel\\launch-all.ps1"', "powershell -c x -File C:\\app\\panel\\launch-all.ps1", "powershell -EncodedCommand AAAA -File C:\\app\\panel\\launch-all.ps1",
   "powershell -File C:\\work\\check.ps1 -File C:\\app\\agents\\claude\\launch.ps1", "powershell -File C:\\work\\check.ps1 C:\\app\\panel\\launch-all.ps1", "powershell C:\\app\\panel\\x.ps1",

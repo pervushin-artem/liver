@@ -8,6 +8,7 @@
     { "script": "console-core/service/service\\.mjs" },
     { "script": "web-panel/(server|open|restart|restart-launch)\\.mjs" },
     { "script": "console-core/timers\\.mjs", "first": "daemon" },
+    { "script": "console-core/pause-cli\\.mjs", "first": "notify" },
     { "script": "console-core/model-server/(daemon|guard|engine)\\.mjs" },
     { "script": "desktop/main\\.mjs" },
     { "program": "desktop/node_modules/electron/dist/(electron(\\.exe)?|Electron\\.app/Contents/MacOS/Electron)", "script": "desktop" },

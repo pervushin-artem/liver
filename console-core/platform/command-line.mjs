@@ -12,8 +12,8 @@ import { existsSync } from "node:fs";
 const HEAD_WORDS = 12;
 const PATH_WORDS = 8;
 
-/** Node и всё, что запускает им скрипт: свой Node, Electron вместо него (programs.mjs, nodeChildEnv). */
-const NODE_LIKE = /^(node|electron|liver)$/;
+/** Node и всё, что запускает им скрипт: свой Node, системный (в Linux бывает nodejs, node-22, node22), Electron вместо него (programs.mjs, nodeChildEnv). */
+const NODE_LIKE = /^(node(js)?[-\d.]*|electron|liver)$/;
 const POWERSHELL_LIKE = /^(powershell|pwsh)$/;
 /** Флаги Node, у которых значение — следующим словом. */
 const NODE_VALUE_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type", "--title"]);
