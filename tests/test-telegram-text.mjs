@@ -180,7 +180,7 @@ test("каждый отправитель делит общим chunkText ядр
     "claude-router/permission-relay.mjs": /chunkText\(visibleText\(/,
     "codex-bridge/telegram-outbound.mjs": /chunkText\(String\(text\), 3900, "newline", \{ markdownV2: options\.format === "markdownv2" \}\)/,
     "secretary-bridge/bridge.mjs": /chunkText\(String\(text\), TELEGRAM_TEXT_LIMIT, "newline"\)[\s\S]*chunkText\(String\(text\), TELEGRAM_TEXT_LIMIT, "newline"\)/,
-    "console-core/agent-mail-copy.mjs": /chunkText\(text, TELEGRAM_TEXT_LIMIT, "newline"\)/,
+    "console-core/owner-message.mjs": /chunkText\(text, TELEGRAM_TEXT_LIMIT, "newline"\)/,
   };
   for (const [file, use] of Object.entries(senders)) {
     const src = read(file);

@@ -1,8 +1,8 @@
 // Пауза агентов — шаги с файлом и доставкой (решения — agent-pause.mjs). Одни и те же для
 // супервизора Windows (через console-core/pause-cli.mjs) и службы Linux и macOS
 // (console-core/service/pause.mjs): включить, отметить остановленных, снять, сама ли кончилась,
-// следующая порция подъёма. Сообщение агенту ложится в его очередь таймеров ДО подъёма (как письмо коллеги):
-// слушатель Claude берёт его при старте сессии, мост Codex — из своего расписания.
+// следующая порция подъёма. Сообщение агенту ложится в его очередь таймеров ДО подъёма (как
+// письмо коллеги): слушатель Claude берёт его при старте сессии, мост Codex — из своего расписания.
 
 import { autoEnd, beginPause, endPause, markAgent, markFailed, markStopped, readPause, resumeMessage, resumeStep, writePause } from "./agent-pause.mjs";
 import { agentMarker, readReaped } from "./agent-reap.mjs";
@@ -65,8 +65,8 @@ export function deliverResumeMessage(entry, state, { env = process.env, now = ne
 }
 
 /**
- * Следующая порция подъёма: stateOf(key) — код состояния живого агента, null — не работает. Тем, кого пора поднимать, сначала —
- * сообщение (один раз на запись), потом их возвращают супервизору. → { start, done, state }.
+ * Следующая порция подъёма: stateOf(key) — код состояния живого агента, null — не работает. Тем,
+ * кого пора поднимать, сначала — сообщение (один раз на запись), потом их возвращают супервизору. → { start, done, state }.
  */
 export function pauseStep(env, { now = new Date(), stateOf, limit, deliver = deliverResumeMessage, log = () => {}, onCorrupt } = {}) {
   const current = readPause(env, { onCorrupt });
