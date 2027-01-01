@@ -625,9 +625,12 @@ public static class LiverDesk {
     }
   }
   // Прошлый процесс упал с зажатым: отпустить те же клавиши и кнопки (состояние — общее для Windows).
+  // Пробует все; какая-то не отпустилась — ошибка первой: computer-process.mjs пишет её в журнал.
   public static void Unstick(ushort[] vks, bool[] extended, string[] buttons) {
-    for (int i = vks.Length - 1; i >= 0; i--) { try { Send(new INPUT[] { VKey(vks[i], extended[i], true) }); } catch { } }
-    foreach (string b in buttons) { try { Send(new INPUT[] { Mouse(ButtonFlag(b, true), 0) }); } catch { } }
+    Exception failed = null;
+    for (int i = vks.Length - 1; i >= 0; i--) { try { Send(new INPUT[] { VKey(vks[i], extended[i], true) }); } catch (Exception e) { failed = failed ?? e; } }
+    foreach (string b in buttons) { try { Send(new INPUT[] { Mouse(ButtonFlag(b, true), 0) }); } catch (Exception e) { failed = failed ?? e; } }
+    if (failed != null) throw failed;
   }
   public static bool AnyHeld() { lock (heldLock) return heldKeys.Count + heldButtons.Count > 0; }
   public static string[] HeldKeyNames() { lock (heldLock) return heldKeys.ConvertAll(h => h.Name).ToArray(); }

@@ -6,7 +6,8 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 // Зажатое (down/up/release) — в ответах heldKeys/heldButtons, как у computer-win.ps1.
-// FAKE_COMPUTER_CRASH_ON — команда, на которой процесс падает (проверка unstick).
+// FAKE_COMPUTER_CRASH_ON — команды через запятую, на которых процесс падает (проверка unstick).
+// FAKE_COMPUTER_HANG=1 — конец stdin процесс не завершает: его придётся убить.
 // Конец stdin — строка {"op":"EOF"} в журнале: процессу дали выйти самому.
 const log = process.env.FAKE_COMPUTER_LOG;
 const out = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
@@ -20,14 +21,17 @@ if (pushFile) {
   const timer = setInterval(() => { if (!pushed && existsSync(pushFile)) { pushed = true; out({ event: "STOPPED" }); } }, 10);
   timer.unref();
 }
+if (process.env.FAKE_COMPUTER_HANG === "1") setInterval(() => {}, 1000);
 const rl = createInterface({ input: process.stdin });
 rl.on("close", () => { try { if (log && existsSync(log)) appendFileSync(log, `${JSON.stringify({ op: "EOF" })}\n`); } catch { /* папку уже убрали */ } });
 rl.on("line", (line) => {
   const cmd = JSON.parse(line);
   if (log) appendFileSync(log, `${line}\n`);
-  if (cmd.op === process.env.FAKE_COMPUTER_CRASH_ON) process.exit(3);
+  if ((process.env.FAKE_COMPUTER_CRASH_ON ?? "").split(",").includes(cmd.op)) process.exit(3);
   if (cmd.op === "release" || (cmd.op === "up" && cmd.all)) { held.keys.clear(); held.buttons.clear(); return out({ id: cmd.id, ok: true, ...(cmd.op === "release" && pushed ? { stopped: true } : {}), ...heldInfo() }); }
   if (cmd.op === "up") { (cmd.keys ?? []).forEach((k) => held.keys.delete(k)); if (cmd.button) held.buttons.delete(cmd.button); return out({ id: cmd.id, ok: true, ...heldInfo() }); }
+  // FAKE_COMPUTER_REFUSE — команда, на которую помощник отвечает отказом.
+  if (cmd.op === process.env.FAKE_COMPUTER_REFUSE) return out({ id: cmd.id, ok: false, error: "отказ", ...heldInfo() });
   // Закрыть от простоя можно (computer-win.ps1, rest): ничего не зажато и нет файла FAKE_COMPUTER_BUSY.
   if (cmd.op === "rest") return out({ id: cmd.id, ok: true, rest: held.keys.size + held.buttons.size === 0 && !existsSync(process.env.FAKE_COMPUTER_BUSY || "-"), ...heldInfo() });
   // Остановка, случившаяся при прежнем процессе.

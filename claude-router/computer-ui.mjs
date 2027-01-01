@@ -44,10 +44,14 @@ export function overlayProcess({ env = process.env, electron = electronBinary(jo
       // Канал Node, а не stdin: у Electron на Windows stdin закрыт с самого начала.
       const me = spawnImpl(electron, [join(here, "computer-overlay.mjs")], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env: { ...clean, LIVER_COMPUTER_UI: JSON.stringify(texts) } });
       me.on("message", (m) => {
-        // Сообщение уходящего процесса к новому не относится.
-        if (!m || typeof m !== "object" || me !== helper.current()) return;
+        if (!m || typeof m !== "object") return;
+        const mine = me === helper.current();
+        // Ctrl+Esc владельца — от любой своей плашки, и от уходящей, и от упавшей: нажатие не теряется.
+        // Погасла только нажатая; другую погасит обработчик (hide).
+        if (m.event === "stop") { if (mine) shown = false; stopHandler(); }
+        // Готовность и подтверждения ушедшей к новой не относятся.
+        if (!mine) return;
         if (m.ready) { ready = true; shortcut = m.shortcut === true; for (const done of [...readyWaiters]) done(); }
-        if (m.event === "stop") { shown = false; stopHandler(); }
         if (m.ack !== undefined) waiting.get(m.ack)?.();
       });
       return me;
@@ -75,12 +79,13 @@ export function overlayProcess({ env = process.env, electron = electronBinary(jo
   });
   /** Поднять и дождаться готовности. → готова ли. */
   async function raised(timeoutMs = OVERLAY_READY_MS) {
+    if (helper.closed()) return false;
     helper.raise();
     if (!ready && helper.up()) await wait((done) => readyWaiters.add(done), (done) => readyWaiters.delete(done), timeoutMs);
     return ready;
   }
   return {
-    show() { shown = true; send({ cmd: "show" }); },
+    show() { if (helper.closed()) return; shown = true; send({ cmd: "show" }); },
     hide() { if (!helper.up() || !shown) return; shown = false; send({ cmd: "hide" }); },
     point(x, y) { if (helper.up()) send({ cmd: "point", x, y }); },
     visible: () => shown && helper.up(),

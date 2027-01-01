@@ -137,7 +137,7 @@ const WORK = /^-?(bash|sh|zsh|dash|fish|powershell|pwsh|cmd|py|pythonw?[\d.]*|ff
 // Слушатель таймеров панели (хук asyncRewake, `sh -c "node timer-listener.mjs"`) живёт всю
 // сессию: это служба, а не работа, — иначе агент Claude не засыпал бы никогда (19.12.2026).
 // Так же служба — сервер управления компьютером (computer-mcp.mjs): после первого действия с
-// экраном он держит своего помощника всю сессию. Ветка службы пропускается целиком.
+// экраном он держит своего помощника, пока тот нужен. Ветка службы пропускается целиком.
 // Тот же список — $BackgroundServicePattern в panel/agent-sleep.ps1.
 const SERVICE = /(timer-listener|computer-mcp)\.mjs/i; // без регистра, как -match PowerShell
 

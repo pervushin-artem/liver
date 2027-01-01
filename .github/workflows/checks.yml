@@ -100,6 +100,18 @@ jobs:
         env:
           LIVER_TEST_CLAUDE: ${{ runner.temp }}/claude-cli/node_modules/.bin/claude
         run: node tools/portable-tests.mjs
+      # Настоящая плашка macOS и Linux (claude-router/computer-overlay.mjs) на виртуальном экране: после
+      # простоя Ctrl+Esc переходит к новой. После остальных тестов: с Electron пошли бы и те, что
+      # здесь пропускаются. chrome-sandbox — права, которые даёт ему пакет установки.
+      - name: Computer overlay (real Electron)
+        env:
+          LIVER_REAL_OVERLAY_TESTS: "1"
+        run: |
+          (cd desktop && npm ci && node node_modules/electron/install.js)
+          sudo chown root:root desktop/node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 desktop/node_modules/electron/dist/chrome-sandbox
+          command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+          xvfb-run -a node --import ./tests/helpers/sandbox.mjs --test --test-timeout=180000 tests/test-computer-helper.mjs
 
   # Минуты macOS в закрытом репозитории в 10 раз дороже Linux, поэтому раз в неделю и
   # по запросу: gh workflow run checks.yml --ref <ветка> -f macos=true

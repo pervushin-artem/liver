@@ -8,6 +8,8 @@ import { STOPPED_TEXT } from "./computer-defs.mjs";
 import { helperProcess } from "./computer-helper.mjs";
 import { heldFrom, heldText } from "./computer-input.mjs";
 
+const CLOSED_TEXT = "управление компьютером закрыто";
+
 // Сбой «отпустить всё» не молчит: иначе зажатый агентом модификатор остался бы у владельца без
 // следа. В stderr — stdout у MCP-процесса занят протоколом.
 export const warnDefault = (text) => console.error(`[компьютер] ${text}`);
@@ -21,7 +23,9 @@ export const warnDefault = (text) => console.error(`[компьютер] ${text}
  * - остановка владельцем (Ctrl+Esc) — stop: держится до resume, сколько бы процессов ни сменилось;
  * - зажатое упавшим — unstick: каждый ответ сообщает, что зажато (heldKeys, heldButtons);
  *   состояние клавиш в Windows общее, а не принадлежит процессу. Сам процесс отпускает всё при
- *   выходе (конец stdin — поэтому close() даёт ему выйти самому, а не убивает сразу).
+ *   выходе (конец stdin — поэтому close() даёт ему выйти самому, а не убивает сразу). Упал или
+ *   убит с зажатым, в том числе при close(), — ради unstick поднимается ещё один, один раз; не
+ *   ответил и он — строка в журнал, и unstick получит следующий, поднятый командой.
  *
  * foreground — помощник отвечает на команду foreground (окно в фокусе и уровни целостности,
  * computer-win.ps1): createComputer спрашивает её перед вводом.
@@ -29,7 +33,7 @@ export const warnDefault = (text) => console.error(`[компьютер] ${text}
 export function processDriver(command, { env = process.env, killAfterMs = 3000, answerMs = 60_000, restMs, timers, warn = warnDefault, foreground = false } = {}) {
   let nextId = 1;
   let held = { keys: [], buttons: [] };
-  let stuck = null; // зажатое упавшим процессом
+  let stuck = null; // зажатое упавшим процессом — пока новый не ответил, что отпустил
   let stopped = false; // владелец забрал управление
   let stderr = "";
   const waiting = new Map(); // номер → { child (null — ещё не отправлена), resolve, reject }
@@ -48,21 +52,37 @@ export function processDriver(command, { env = process.env, killAfterMs = 3000, 
       me.stdin.on("error", () => {});
       createInterface({ input: me.stdout }).on("line", onLine);
       if (stopped) write(me, { op: "stop" }, nextId++);
-      if (stuck) { write(me, { op: "unstick", ...stuck }, nextId++); stuck = null; }
+      if (stuck) unstick(me);
       return me;
     },
     // Конец stdin — процесс отпускает зажатое и выходит сам.
     leave(me) { me.stdin.end(); },
-    lost(me, { error, planned }) {
+    lost(me, { error, planned, clean }) {
       fail(me, error ? `управление компьютером не запустилось: ${error.message}` : `управление компьютером остановилось${stderr.trim() ? `: ${stderr.trim().split("\n").pop()}` : ""}`);
-      if (planned || error || !(held.keys.length || held.buttons.length)) return;
-      stuck = held;
+      if (!me && stuck) notReleased(error);
+      // Вышел сам по концу stdin: всё присланное, и unstick, исполнил, а своё зажатое отпустил.
+      if (planned && clean) stuck = null;
+      const left = held;
       held = { keys: [], buttons: [] };
-      try { helper.raise(); } catch (failure) { warn(`зажатое не отпущено (${heldText(stuck.keys, stuck.buttons)}): ${failure.message}`); }
+      if ((planned && clean) || !(left.keys.length || left.buttons.length)) return false;
+      const first = !stuck;
+      stuck = { keys: [...new Set([...(stuck?.keys ?? []), ...left.keys])], buttons: [...new Set([...(stuck?.buttons ?? []), ...left.buttons])] };
+      if (!first) notReleased(new Error("помощник упал снова"));
+      return first;
     },
     // Ответ помощника, а не расчёт по часам: плашка погашена, ввод у человека, ничего не зажато.
     async mayRest(me) { return waiting.size === 0 && (await request({ op: "rest" }, me)).rest === true; },
   });
+
+  const notReleased = (error) => warn(`зажатое не отпущено (${heldText(stuck.keys, stuck.buttons)}): ${error.message}`);
+  function unstick(me) {
+    request({ op: "unstick", ...stuck }, me).then(() => { stuck = null; }, (error) => {
+      if (!stuck) return;
+      notReleased(error);
+      // Ответил отказом — повтор того же не поможет; пропал без ответа — попробует следующий.
+      if (error.answered) stuck = null;
+    });
+  }
 
   function onLine(line) {
     let msg;
@@ -76,17 +96,19 @@ export function processDriver(command, { env = process.env, killAfterMs = 3000, 
     held = heldFrom(msg) ?? held;
     const w = waiting.get(msg.id);
     if (!w) return;
+    const refuse = (text, marks = {}) => w.reject(Object.assign(new Error(text), { answered: true, ...marks }));
     if (msg.ok) w.resolve(msg);
-    else if (msg.error === "HUMAN" || msg.error === "STOPPED") w.reject(Object.assign(new Error(STOPPED_TEXT), { stopped: true }));
+    else if (msg.error === "HUMAN" || msg.error === "STOPPED") refuse(STOPPED_TEXT, { stopped: true });
     // Windows не дала поставить курсор: почему — объясняет createComputer (окно в фокусе).
-    else if (msg.error === "NOPLACE") w.reject(Object.assign(new Error("Windows не дала поставить курсор в точку"), { noPlace: true }));
-    else w.reject(new Error(msg.error || "ошибка управления компьютером"));
+    else if (msg.error === "NOPLACE") refuse("Windows не дала поставить курсор в точку", { noPlace: true });
+    else refuse(msg.error || "ошибка управления компьютером");
   }
 
-  /** Команда помощнику; me — только этому процессу и не в счёт обращений (вопрос rest). */
+  /** Команда помощнику; me — только этому процессу и не в счёт обращений (rest, unstick). */
   function request(op, me = null) {
     const id = nextId++;
     return new Promise((resolve, reject) => {
+      if (!me && helper.closed()) { reject(new Error(CLOSED_TEXT)); return; }
       let cancel = () => {};
       const settle = (fn) => (value) => { waiting.delete(id); clearTimeout(timer); cancel(); fn(value); };
       // Срок вышел — команда, не дождавшаяся процесса, снята: исполниться позже она не должна.
@@ -111,8 +133,10 @@ export function processDriver(command, { env = process.env, killAfterMs = 3000, 
     /** Номер процесса помощника или null — сейчас не поднят. */
     pid: () => helper.current()?.pid ?? null,
     close() {
+      // Зажатое упавшим так и не отпущено, а процесса нет — последняя попытка: unstick и выход.
+      if (stuck && !helper.closed()) { try { helper.raise(); } catch (error) { notReleased(error); } }
       helper.close();
-      fail(null, "управление компьютером закрыто");
+      fail(null, CLOSED_TEXT);
     },
   };
 }

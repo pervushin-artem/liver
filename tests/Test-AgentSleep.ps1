@@ -300,8 +300,8 @@ $listenerTable = @{
 }
 Assert-Equal 'слушатель таймеров — не фоновая работа' (@(Get-BackgroundWorkProcesses 10 $listenerTable).Count) 0
 
-# Сервер управления компьютером держит помощника PowerShell всю сессию после первого
-# действия с экраном — служба, не работа: иначе агент, раз тронувший экран, не засыпал.
+# Сервер управления компьютером держит помощника PowerShell, пока он нужен (5 минут после
+# последнего обращения), — служба, не работа: она не мешает агенту уснуть.
 # Настоящая работа рядом с ним (оболочка агента) по-прежнему видна.
 $computerTable = @{
     10 = [pscustomobject]@{ ProcessId = 10; ParentProcessId = 1;  Name = 'powershell.exe'; CommandLine = 'powershell.exe -File launch.ps1' }

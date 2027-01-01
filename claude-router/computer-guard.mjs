@@ -152,14 +152,16 @@ export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Da
       try { return await driver.call(op); } finally { overlay.show(); }
     }
     if (!ACTS.has(op.op)) return driver.call(op);
-    // Начало работы: плашка (закрытая от простоя или ещё не поднятая) готова и держит Ctrl+Esc до
-    // первого действия, а не после него. Пока поднималась, владелец мог забрать управление.
+    // Начало работы: первое действие ждёт готовности плашки (закрытой от простоя или ещё не
+    // поднятой), но не дольше её срока. Пока поднималась, владелец мог забрать управление.
+    let late = false;
     if (!active && overlay && !overlay.failed?.()) {
-      await overlay.raised?.();
+      late = (await overlay.raised?.()) === false;
       if (stopped) throw human();
     }
-    // Плашки нет или её окно не поднялось (нет графики для Electron) — уведомление.
-    if (!active && (!overlay || overlay.failed?.())) { try { await notify(); } catch { /* уведомление не обязательно */ } }
+    // Плашки нет, её окно не поднялось (нет графики для Electron) или к сроку не готово — уведомление;
+    // забрать управление тогда можно движением мыши.
+    if (!active && (!overlay || overlay.failed?.() || late)) { try { await notify(); } catch { /* уведомление не обязательно */ } }
     const point = op.op === "drag" ? { x: op.toX, y: op.toY } : Number.isFinite(op.x) ? { x: op.x, y: op.y } : null;
     // Печать и клавиши курсор не двигают: ждём его там же, где он был ДО действия. Прочитать
     // после — значило бы принять за «оставленное агентом» место, куда владелец увёл мышь,

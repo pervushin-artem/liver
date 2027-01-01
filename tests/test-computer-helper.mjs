@@ -233,7 +233,8 @@ test("помощник упал: без работы — поднимется п
     // Упал с зажатым: поднятый ради unstick тоже закрывается от простоя.
     await f.driver.call({ op: "down", keys: ["w"] });
     await assert.rejects(f.driver.call({ op: "click", x: 1, y: 1 }), /остановилось/);
-    await until(() => f.ops().includes("unstick"), "зажатое упавшим не отпущено");
+    await f.driver.call({ op: "screens" });
+    assert.deepEqual(f.ops().slice(-2), ["unstick", "screens"]);
     await f.idle();
     assert.equal(f.driver.pid(), null);
   } finally { await f.done(); }
@@ -270,7 +271,59 @@ test("закрыли сессию, пока помощник поднималс�
   await new Promise((r) => setImmediate(r));
   assert.equal(f.driver.pid(), null);
   assert.deepEqual(f.ops(), ["screens", "rest", "EOF"]);
+  await assert.rejects(f.driver.call({ op: "click", x: 1, y: 1 }), /закрыто/, "закрыт — значит закрыт");
+  assert.equal(f.driver.pid(), null);
   await f.done();
+});
+
+test("закрыт с зажатым и завис — убит, один новый отпускает и выходит; больше никто не поднимается", async () => {
+  const warnings = [];
+  const f = fake({ FAKE_COMPUTER_HANG: "1" }, { killAfterMs: 777, warn: (w) => warnings.push(w) });
+  await f.driver.call({ op: "down", keys: ["w"], button: "left" });
+  const pid = f.driver.pid();
+  f.driver.close();
+  await until(() => f.ops().includes("EOF"), "конец stdin не дошёл");
+  f.timers.fire(777);
+  assert.ok(await pidGone(pid));
+  await until(() => f.ops().includes("unstick"), "зажатое убитым не отпущено");
+  await until(() => f.ops().filter((op) => op === "EOF").length === 2, "новому не дали выйти");
+  f.timers.fire(777);
+  await until(() => f.timers.count(777) === 0, "второй не вышел");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(f.ops().filter((op) => op === "unstick").length, 1);
+  assert.equal(f.timers.count(777) + f.timers.count(HELPER_REST_MS), 0, "процессов не осталось");
+  assert.deepEqual(warnings, []);
+  await f.done();
+});
+
+test("зажатое упавшим: новый упал, не ответив на unstick, — предупреждение и без цикла подъёмов; следующая команда пробует снова; отказ — предупреждение один раз", async () => {
+  const warnings = [];
+  const f = fake({ FAKE_COMPUTER_CRASH_ON: "click,unstick" }, { warn: (w) => warnings.push(w) });
+  const g = fake({ FAKE_COMPUTER_CRASH_ON: "click", FAKE_COMPUTER_REFUSE: "unstick" }, { warn: (w) => warnings.push(w) });
+  const unsticks = (x) => x.ops().filter((op) => op === "unstick").length;
+  try {
+    await f.driver.call({ op: "down", keys: ["w"] });
+    await assert.rejects(f.driver.call({ op: "click", x: 1, y: 1 }), /остановилось/);
+    await until(() => warnings.length === 1, "молчание о зажатом");
+    assert.match(warnings[0], /зажатое не отпущено \(w\)/);
+    assert.equal(f.driver.pid(), null);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(unsticks(f), 1, "сам больше не поднимается");
+    await assert.rejects(f.driver.call({ op: "screens" }), /остановилось/);
+    assert.equal(unsticks(f), 2, "о зажатом помнят, пока не отпущено");
+    f.driver.close();
+    await until(() => unsticks(f) === 3, "при закрытии — последняя попытка");
+    await until(() => f.timers.count(3000) === 0, "помощник не вышел");
+    warnings.length = 0;
+    await g.driver.call({ op: "down", keys: ["w"] });
+    await assert.rejects(g.driver.call({ op: "click", x: 1, y: 1 }), /остановилось/);
+    await g.driver.call({ op: "screens" });
+    assert.equal(warnings.length, 1);
+    await g.idle();
+    assert.equal(g.driver.pid(), null);
+    await g.driver.call({ op: "screens" });
+    assert.equal(unsticks(g), 1, "отказ — ответ: не повторять");
+  } finally { await f.done(); await g.done(); }
 });
 
 /** Поддельные процессы плашки: кто жив, что кому послано; выход — по exit(). */
@@ -324,6 +377,55 @@ test("плашка macOS и Linux — тем же правилом: видима
   all[1].exit();
   assert.equal(gone, 1, "а падение — падение");
   overlay.close();
+  overlay.show();
+  assert.equal(await overlay.raised(), false);
+  assert.deepEqual([all.length, overlay.visible()], [2, false], "закрытую не поднять");
+});
+
+test("плашка: ожидание готовности — обращение: между raised и show от простоя не закрывается", async () => {
+  const { all, overlay, idle } = fakeOverlays();
+  overlay.show();
+  all[0].ready();
+  overlay.hide();
+  const decided = idle(); // решение уже принимается
+  assert.equal(await overlay.raised(), true);
+  await decided;
+  assert.equal(all[0].left, false);
+  overlay.show();
+  assert.equal(all.length, 1);
+  overlay.close();
+});
+
+test("Ctrl+Esc владельца — от любой своей плашки: уходящей и упавшей; новая при этом гаснет", async () => {
+  const { all, overlay, idle } = fakeOverlays();
+  let stops = 0;
+  overlay.onStop(() => { stops++; overlay.hide(); });
+  overlay.show();
+  all[0].ready();
+  overlay.hide();
+  await idle();
+  overlay.show(); // ждёт выхода прежней
+  all[0].emit("message", { event: "stop" });
+  assert.equal(stops, 1, "уходящая");
+  assert.equal(overlay.visible(), false);
+  all[0].exit();
+  assert.deepEqual(all[1].sent.map((m) => m.cmd), ["show", "hide"]);
+  all[1].exit();
+  all[1].emit("message", { event: "stop" });
+  assert.equal(stops, 2, "упавшая: сообщение пришло после выхода");
+  overlay.close();
+});
+
+test("macOS и Linux: плашка к сроку не готова — уведомление, и действие идёт", async () => {
+  const said = [];
+  for (const ready of [false, true]) {
+    const overlay = { show() {}, hide() {}, point() {}, onStop() {}, visible: () => true, failed: () => false, raised: async () => ready, close() {} };
+    const guard = ownerGuard({ call: async (op) => { if (op.op === "screens") return { screens: [], cx: 1, cy: 1 }; said.push(`${op.op} ${ready}`); return {}; }, close() {} }, { overlay, notify: () => said.push(`уведомление ${ready}`) });
+    await guard.call({ op: "click", x: 1, y: 1 });
+    await guard.call({ op: "click", x: 1, y: 1 });
+    guard.close();
+  }
+  assert.deepEqual(said, ["уведомление false", "click false", "click false", "click true", "click true"]);
 });
 
 test("начало работы на macOS и Linux: плашка с Ctrl+Esc готова до первого действия; забрали, пока поднималась, — действия нет", async () => {
@@ -360,9 +462,9 @@ const powershell = (script) => {
 const CURSOR_PS = `$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class C { [StructLayout(LayoutKind.Sequential)] public struct I { public bool f; public int x; public int y; public IntPtr m; public IntPtr c; } [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr i, IntPtr n); [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr h, out I i); public static string Spot() { I i; return GetIconInfo(LoadCursor(IntPtr.Zero, (IntPtr)32512), out i) ? i.x + "," + i.y : "none"; } }'
 Write-Output ([C]::Spot())`;
-// Каждое видимое окно, появившееся за время наблюдения: имя программы. Пишет ready, когда начал.
+// Каждое видимое окно, появившееся за время наблюдения: процесс и его предки. Пишет ready, когда начал.
 const WATCH_PS = `$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition 'using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; public static class W { delegate bool P(IntPtr h, IntPtr l); [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); static HashSet<IntPtr> Now() { var s = new HashSet<IntPtr>(); EnumWindows(delegate(IntPtr h, IntPtr l) { if (IsWindowVisible(h)) s.Add(h); return true; }, IntPtr.Zero); return s; } public static void Run() { var seen = Now(); Console.WriteLine("ready"); bool stop = false; var t = new System.Threading.Thread(delegate() { Console.ReadLine(); stop = true; }); t.IsBackground = true; t.Start(); while (!stop) { foreach (IntPtr h in Now()) if (seen.Add(h)) { uint pid; GetWindowThreadProcessId(h, out pid); string n = "?"; try { n = Process.GetProcessById((int)pid).ProcessName; } catch { } Console.WriteLine("window " + n.ToLowerInvariant()); } System.Threading.Thread.Sleep(2); } } }'
+Add-Type -TypeDefinition 'using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; public static class W { delegate bool P(IntPtr h, IntPtr l); [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int c, IntPtr[] b, int n, out int r); static string Chain(int pid) { var s = pid.ToString(); for (int i = 0; i < 8; i++) { try { var b = new IntPtr[6]; int r; using (var p = Process.GetProcessById(pid)) if (NtQueryInformationProcess(p.Handle, 0, b, b.Length * IntPtr.Size, out r) != 0) break; pid = b[5].ToInt32(); s += "," + pid; } catch { break; } } return s; } static HashSet<IntPtr> Now() { var s = new HashSet<IntPtr>(); EnumWindows(delegate(IntPtr h, IntPtr l) { if (IsWindowVisible(h)) s.Add(h); return true; }, IntPtr.Zero); return s; } public static void Run() { var seen = Now(); Console.WriteLine("ready"); bool stop = false; var t = new System.Threading.Thread(delegate() { Console.ReadLine(); stop = true; }); t.IsBackground = true; t.Start(); while (!stop) { foreach (IntPtr h in Now()) if (seen.Add(h)) { uint pid; GetWindowThreadProcessId(h, out pid); Console.WriteLine("window " + Chain((int)pid)); } System.Threading.Thread.Sleep(2); } } }'
 [W]::Run()`;
 function watchWindows() {
   const child = spawn(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WATCH_PS, "utf16le").toString("base64")], { env: windowsPowerShellEnv(process.env), windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
@@ -370,7 +472,8 @@ function watchWindows() {
   child.stdout.on("data", (d) => { out += d; });
   return {
     ready: () => until(() => out.includes("ready"), "наблюдатель окон не начал", 60_000),
-    async stop() { const closed = new Promise((r) => child.once("close", r)); child.stdin.write("\n"); await closed; return [...out.matchAll(/^window (\S+)/gm)].map((m) => m[1]); },
+    /** → сколько окон показал процесс pid или его потомки: чужие окна машины не в счёт. */
+    async stop(pid) { const closed = new Promise((r) => child.once("close", r)); child.stdin.write("\n"); await closed; return [...out.matchAll(/^window (\S+)/gm)].filter((m) => m[1].split(",").includes(String(pid))).length; },
     kill: () => killAndWait(child),
   };
 }
@@ -398,10 +501,13 @@ test("настоящий помощник Windows: закрывается от �
     assert.ok(privateBytes > 0 && workingSet > 0, "память помощника измерена");
 
     // Плашка и перехват включены, клавиша зажата — простой помощника не закрывает.
+    watch = watchWindows();
+    await watch.ready();
     await a.call({ op: "down", keys: ["shift"] });
     measuring = false;
     await new Promise((r) => setTimeout(r, restMs * 2.5));
     assert.equal(a.pid(), pid, "работающий помощник закрыт");
+    assert.ok(await watch.stop(pid) > 0, "наблюдатель видит окна помощника: плашку и свечение");
     const agent = powershell(CURSOR_PS);
     assert.notEqual(agent, plain, "курсор агента на экране");
 
@@ -409,8 +515,9 @@ test("настоящий помощник Windows: закрывается от �
     watch = watchWindows();
     await watch.ready();
     await b.call({ op: "idle" });
+    const quiet = b.pid();
     await closed(b, "помощник без дела не закрылся");
-    assert.deepEqual((await watch.stop()), [], "подъём и закрытие — без единого окна");
+    assert.equal(await watch.stop(quiet), 0, "подъём и закрытие — без единого окна");
     assert.equal(powershell(CURSOR_PS), agent, "курсор работающего агента не сброшен");
 
     await a.call({ op: "release" });
@@ -449,8 +556,12 @@ test("настоящий помощник Windows: закрывается от �
   }
 });
 
-test("настоящая плашка Electron: погашенная закрывается от простоя, новая поднимается и получает то же сочетание; замер", { skip: !electronPrinter() ? "нет Electron" : process.platform === "linux" && !process.env.DISPLAY ? "нет графического сеанса" : false, timeout: 180_000 }, async (t) => {
+// Занять Ctrl+Esc Windows программам не даёт (там его ловит перехват ввода помощника), поэтому
+// «сочетание у новой плашки» проверяет Linux: шаг CI с Electron и Xvfb (LIVER_REAL_OVERLAY_TESTS=1).
+const NEEDS_KEY = process.env.LIVER_REAL_OVERLAY_TESTS === "1";
+test(`настоящая плашка Electron: погашенная закрывается от простоя, новая поднимается сразу${NEEDS_KEY ? " и держит Ctrl+Esc" : ""}; замер`, { skip: NEEDS_KEY ? false : !electronPrinter() ? "нет Electron" : process.platform === "linux" && !process.env.DISPLAY ? "нет графического сеанса" : false, timeout: 180_000 }, async (t) => {
   // Без show: на экране ничего не появляется.
+  assert.ok(electronPrinter(), "Electron поставлен");
   const overlay = overlayProcess({ electron: electronPrinter(), texts: { banner: "B", hint: "H", agent: "A" }, restMs: 3000 });
   try {
     const from = performance.now();
@@ -458,6 +569,7 @@ test("настоящая плашка Electron: погашенная закры�
     const cold = performance.now() - from;
     const pid = overlay.pid();
     const key = await overlay.stopKey();
+    if (NEEDS_KEY) assert.equal(key, null, "первая плашка заняла Ctrl+Esc");
     const rows = await processUsage();
     const tree = new Set([pid]);
     for (let size = 0; size !== tree.size;) { size = tree.size; for (const row of rows) if (tree.has(row.ppid)) tree.add(row.pid); }
@@ -469,8 +581,8 @@ test("настоящая плашка Electron: погашенная закры�
     const again = performance.now() - back;
     assert.ok(await pidGone(pid));
     assert.notEqual(overlay.pid(), pid);
-    assert.equal(await overlay.stopKey(), key);
+    assert.equal(await overlay.stopKey(), key, "сочетание перешло к новой");
     assert.equal(overlay.failed(), false);
-    t.diagnostic(`замер: плашка Electron — процессов ${tree.size}, рабочий набор ${MB(bytes)}; первый подъём ${Math.round(cold)} мс, повторный (с выходом прежней) ${Math.round(again)} мс; Ctrl+Esc: ${key ?? "занят"}`);
+    t.diagnostic(`замер: плашка Electron — процессов ${tree.size}, рабочий набор ${MB(bytes)}; первый подъём ${Math.round(cold)} мс, повторный (с выходом прежней) ${Math.round(again)} мс; Ctrl+Esc ${key === null ? "у плашки" : "не дан"}`);
   } finally { const pid = overlay.pid(); overlay.close(); if (pid) assert.ok(await pidGone(pid)); }
 });
