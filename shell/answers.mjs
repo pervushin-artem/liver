@@ -26,7 +26,9 @@ import { activeStopMark, startTimeInBackground } from "../console-core/panel-sto
 import { bundledNode } from "../console-core/platform/bundled.mjs";
 import { PAGE_RELEASE_MS, shellProfileDir } from "../console-core/platform/desktop.mjs";
 import { openUrl } from "../console-core/platform/open-url.mjs";
+import { reopenLiver } from "../console-core/reopen-window.mjs";
 import { formatVersion } from "../console-core/version.mjs";
+import { createWindowRuns } from "../console-core/window-runs.mjs";
 import { panelLoginUrl } from "../desktop/panel-link.mjs";
 import { SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, SERVER_REVIVE_COOLDOWN_MS, createServerWatch, probeDelay } from "../desktop/server-watch.mjs";
 import { QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate, windowTitle } from "../desktop/tray-menu.mjs";
@@ -143,6 +145,18 @@ export function failed({ kind, reason }) {
   return page(panelTranslator()(kind === "crash" ? "desktop.error.crashed" : "desktop.error.load_failed", { reason }));
 }
 
+/**
+ * Окна не будет: странице не в чем открыться (пропал движок) или она не открылась и не показала даже ошибки. Причина
+ * запоминается, и отдельный процесс открывает Liver заново, когда оболочка выйдет. Проверочной копии открывать нечего.
+ */
+export async function broken({ reason, silent = false, hidden = false }, { env = process.env, runs = createWindowRuns({ env }), reopen = reopenLiver } = {}) {
+  if (!env.LIVER_TEST_REPORT) {
+    runs.count({ reason: String(reason), kind: silent ? "silent" : "sure" });
+    await reopen(env, { hidden });
+  }
+  return { do: "quit" };
+}
+
 export const title = ({ title: pageTitle }) => ({ do: "title", title: shownTitle(pageTitle) });
 
 /** Удаление программы с Mac (после подтверждения в окне): ждёт выхода окна и удаляет. */
@@ -179,4 +193,4 @@ export function guard({ origin, shown = true, sinceReviveMs = null }, { lines, s
 }
 
 /** Вопрос → ответ: (данные вопроса, { lines } — строки stdin, только guard). */
-export const QUESTIONS = Object.freeze({ start, login, navigate, failed, title, uninstall, guard });
+export const QUESTIONS = Object.freeze({ start, login, navigate, failed, broken, title, uninstall, guard });

@@ -23,19 +23,20 @@ import { nodePrograms, pendingUpdate, resumeEnv } from "../console-core/update-g
  * порознь, и открытое окно переживает обновление панели. Поменялся смысл вопроса или ответа — номер на единицу
  * больше, и с ним новая сборка программы (docs/РАЗРАБОТКА.md, «Сборка своей оболочки окна»).
  */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const send = (reply) => new Promise((done) => process.stdout.write(`${JSON.stringify(reply)}\n`, done));
 
-/** Знак передающей программе. Файла уже нет — окно передано, и читать некому: заново он не создаётся. */
+/** Знак передающей программе. false — файла уже нет: окно передано, и читать некому; заново он не создаётся. */
 function mark(file, word) {
-  if (!file) return;
+  if (!file) return false;
   try {
     const marks = openSync(file, constants.O_WRONLY | constants.O_APPEND);
     try { writeSync(marks, `${word}\n`); } finally { closeSync(marks); }
-  } catch { /* окно передано */ }
+    return true;
+  } catch { return false; }
 }
 
 /** Отдать оборванное обновление resume.mjs: он дождётся выхода оболочки (ppid) и откроет Liver. true — отдано. */
@@ -76,9 +77,10 @@ async function main() {
   if (question === "start" && !marks && !process.env.LIVER_TEST_REPORT) return send(await openLiver(input));
   const { QUESTIONS } = await import("./answers.mjs");
   if (!Object.hasOwn(QUESTIONS, question)) throw new Error(`unknown question: ${question}`);
+  // Окна не будет. Передающая программа ещё ждёт — прежнее откроет она, иначе — ответ broken.
+  if (question === "broken" && mark(marks, `broken ${JSON.stringify(input)}`)) return send({ do: "quit" });
   mark(marks, question);
   const reply = await QUESTIONS[question](input, question === "guard" ? { lines } : undefined);
-  if (question === "login") mark(marks, reply.do);
   return send(reply);
 }
 

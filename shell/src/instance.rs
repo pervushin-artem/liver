@@ -6,18 +6,25 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{log, platform};
+use crate::{dialog, log, platform};
 
-/// Сколько вторая копия ждёт, пока первая допишет файл связи и ответит.
-const ANSWER_WAIT: Duration = Duration::from_secs(10);
-/// Срок всего обмена: соединение, которое молчит или цедит по байту, не держит очередь остальных.
+/// Сколько вторая копия ждёт, пока первая допишет файл связи.
+const CONTACT_WAIT: Duration = Duration::from_secs(10);
+/// Срок просьбы: соединение, которое молчит или цедит по байту, не держит очередь остальных.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Сколько ждать, пока команду возьмёт цикл событий: дольше его не занимает и постройка WebView, а зависшее окно
+/// не отвечает вовсе.
+const TAKEN_WAIT: Duration = Duration::from_secs(15);
+/// Как часто при этом смотреть, не стоит ли цикл под вопросом человеку.
+const DIALOG_POLL: Duration = Duration::from_millis(500);
+/// Вторая копия ждёт ответа чуть дольше, чем первая — своего цикла событий.
+const ANSWER_WAIT: Duration = Duration::from_secs(17);
 /// Передышка, когда система не даёт принять соединение (кончились дескрипторы).
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 /// Просьба длиннее этого — не наша.
@@ -35,7 +42,23 @@ pub enum Instance {
 pub struct First {
     _lock: File,
     /// Команды следующих запусков. Принимаются сразу: пока строится окно, они ждут здесь.
-    pub commands: Option<Receiver<String>>,
+    pub commands: Option<Receiver<Request>>,
+}
+
+/// Команда следующего запуска. Он узнаёт, что её взяли: принять соединение может и зависшее окно.
+#[derive(Debug)]
+pub struct Request {
+    command: String,
+    taken: Sender<()>,
+}
+
+impl Request {
+    /// Зовёт цикл событий.
+    pub fn take(self) -> String {
+        // Вторая копия могла уже не дождаться.
+        self.taken.send(()).ok();
+        self.command
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,7 +78,7 @@ pub fn claim(folder: &Path, secret: &str, command: &str) -> Result<Instance, Str
         .write(true)
         .open(folder.join("instance.lock"))
         .map_err(|error| format!("instance.lock: {error}"))?;
-    let deadline = Instant::now() + ANSWER_WAIT;
+    let deadline = Instant::now() + CONTACT_WAIT;
     loop {
         // Замок пробуется каждый раз: первая копия могла как раз выйти.
         match lock.try_lock() {
@@ -80,7 +103,7 @@ pub fn claim(folder: &Path, secret: &str, command: &str) -> Result<Instance, Str
     }
 }
 
-fn listen(contact: &Path, secret: &str) -> std::io::Result<Receiver<String>> {
+fn listen(contact: &Path, secret: &str) -> std::io::Result<Receiver<Request>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let secret = secret.to_owned();
     let text = serde_json::to_string(&Contact {
@@ -101,13 +124,37 @@ fn listen(contact: &Path, secret: &str) -> std::io::Result<Receiver<String>> {
                 }
             };
             match receive(stream, &secret) {
-                // Читателя нет, только когда программа уже закрывается.
-                Ok(command) => drop(sender.send(command)),
+                Ok((stream, command)) => {
+                    let (taken, answer) = mpsc::channel();
+                    // Читателя нет, только когда программа уже закрывается.
+                    drop(sender.send(Request { command, taken }));
+                    thread::spawn(move || confirm_taken(stream, &answer));
+                }
                 Err(error) => log::line(format_args!("second start: {error}")),
             }
         }
     });
     Ok(commands)
+}
+
+/// Ответить второй копии, когда цикл событий взял команду. Молчит — окно зависло, и ответа не будет.
+fn confirm_taken(mut stream: TcpStream, answer: &Receiver<()>) {
+    let until = Instant::now() + TAKEN_WAIT;
+    let taken = loop {
+        match answer.recv_timeout(DIALOG_POLL) {
+            Ok(()) => break true,
+            Err(RecvTimeoutError::Disconnected) => break false,
+            Err(RecvTimeoutError::Timeout) if dialog::is_open() => break true,
+            Err(RecvTimeoutError::Timeout) if Instant::now() > until => break false,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    };
+    if taken {
+        // Вторая копия могла уже уйти.
+        drop(writeln!(stream, "{ACCEPTED}"));
+    } else {
+        log::line("second start: the window does not take commands");
+    }
 }
 
 /// Соединение с одним сроком на весь обмен.
@@ -117,11 +164,11 @@ struct Exchange {
 }
 
 impl Exchange {
-    fn new(stream: TcpStream) -> io::Result<Self> {
+    fn new(stream: TcpStream, limit: Duration) -> io::Result<Self> {
         stream.set_write_timeout(Some(EXCHANGE_TIMEOUT))?;
         Ok(Self {
             stream,
-            until: Instant::now() + EXCHANGE_TIMEOUT,
+            until: Instant::now() + limit,
         })
     }
 
@@ -143,16 +190,15 @@ impl Read for Exchange {
     }
 }
 
-fn receive(stream: TcpStream, secret: &str) -> io::Result<String> {
-    let mut exchange = Exchange::new(stream)?;
+fn receive(stream: TcpStream, secret: &str) -> io::Result<(TcpStream, String)> {
+    let mut exchange = Exchange::new(stream, EXCHANGE_TIMEOUT)?;
     let line = exchange.read_line()?;
     let refused = || std::io::Error::other("refused");
     let (given, command) = line.trim_end().split_once(' ').ok_or_else(refused)?;
     if !same_secret(given, secret) {
         return Err(refused());
     }
-    writeln!(exchange.stream, "{ACCEPTED}")?;
-    Ok(command.to_owned())
+    Ok((exchange.stream, command.to_owned()))
 }
 
 /// Сравнение за одно время, где бы ни было первое различие.
@@ -167,10 +213,9 @@ fn same_secret(given: &str, expected: &str) -> bool {
 
 fn pass(contact: &Path, command: &str) -> std::io::Result<()> {
     let Contact { port, pid, secret } = serde_json::from_str(&fs::read_to_string(contact)?)?;
-    let mut exchange = Exchange::new(TcpStream::connect_timeout(
-        &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-        EXCHANGE_TIMEOUT,
-    )?)?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let stream = TcpStream::connect_timeout(&address, EXCHANGE_TIMEOUT)?;
+    let mut exchange = Exchange::new(stream, ANSWER_WAIT)?;
     platform::let_come_forward(pid);
     writeln!(exchange.stream, "{secret} {command}")?;
     if exchange.read_line()?.trim_end() == ACCEPTED {
@@ -210,9 +255,14 @@ mod tests {
         else {
             panic!("nobody else is running");
         };
+        let event_loop = thread::spawn(move || {
+            let command = commands.recv_timeout(ANSWER_WAIT).unwrap().take();
+            (command, commands)
+        });
         let second = claim(&folder.0, "other", "show").unwrap();
         assert!(matches!(second, Instance::Passed));
-        assert_eq!(commands.recv_timeout(ANSWER_WAIT).unwrap(), "show");
+        let (command, commands) = event_loop.join().unwrap();
+        assert_eq!(command, "show");
 
         let contact = folder.0.join("instance.json");
         let Contact { port, pid, .. } =
@@ -229,6 +279,15 @@ mod tests {
         .unwrap();
         assert!(pass(&contact, "quit").is_err(), "a wrong secret is refused");
         assert!(commands.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_window_that_does_not_take_the_command_is_not_alive() {
+        let folder = Folder::new("stuck");
+        let first = claim(&folder.0, "secret", "show").unwrap();
+        let second = claim(&folder.0, "other", "show");
+        assert!(second.is_err(), "accepted by the socket, taken by nobody");
+        drop(first);
     }
 
     #[test]

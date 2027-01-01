@@ -5,8 +5,8 @@
 //   <Liver>/app/runtime/node/… tools/check-package.mjs installed | uninstalled
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { accessSync, constants, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -137,6 +137,8 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   const { writeNewWindow } = await load("console-core/i18n.mjs");
   const { ensureWindowShell, placedShell, windowShellStatus } = await load("console-core/window-shell.mjs");
   const { retryBusy } = await load("console-core/fsutil.mjs");
+  const { windowsProgram } = await load("console-core/platform/exec-search.mjs");
+  const pause = (ms) => new Promise((later) => { setTimeout(later, ms); });
   const settled = (shells, electron) => () => listShellPids(app).length === shells && (desktopAppPids({}).length > shells) === electron;
   const until = async (what, ready) => {
     for (const limit = Date.now() + 120_000; !ready();) {
@@ -169,13 +171,55 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   await openProgram(app, ["--hidden"]);
   await until("запуск значком — тоже своя оболочка", settled(1, false));
   await close();
+  const fellBack = () => windowShellStatus().reason === "window" && settled(0, true)();
+  const again = async () => { await close(); assert.equal((await ensureWindowShell({ fresh: true })).state, "ready", "«Проверить снова» ставит программу заново"); };
+  // Упало через 2 с после показа — пока Electron ещё смотрит: прежнее окно открывается само. Второй раз — до «Проверить снова».
+  const shown = () => readdirSync(tmpdir()).filter((name) => name.startsWith("liver-window-")).some((name) => {
+    try { return readFileSync(join(tmpdir(), name, "marks"), "utf8").includes("shown\n"); } catch { return false; } // передача как раз кончилась
+  });
+  for (const last of [false, true]) {
+    await openProgram(app);
+    await until("новое окно на экране", shown);
+    await pause(2_000);
+    process.kill(listShellPids(app)[0], "SIGKILL");
+    await until(last ? "упало второй раз — прежнее, и новое больше не пробуется" : "упало сразу после показа — открылось прежнее", last ? fellBack : settled(0, true));
+    await close();
+  }
+  await openProgram(app);
+  await pause(5_000);
+  await until("дальше — сразу прежнее", fellBack);
+  await again();
+  // Зависло: открытое окно не отвечает — второй запуск закрывает его и открывает Liver заново.
+  await openProgram(app);
+  await until("новое окно открыто", settled(1, false));
+  const [stuck] = listShellPids(app);
+  if (process.platform === "win32") {
+    execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
+      `Add-Type -Name Nt -Namespace Liver -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr handle);'; [void][Liver.Nt]::NtSuspendProcess((Get-Process -Id ${stuck}).Handle)`], { windowsHide: true });
+  } else process.kill(stuck, "SIGSTOP");
+  await openProgram(app);
+  await until("зависшее окно закрыто, Liver открыт заново", () => settled(1, false)() && listShellPids(app)[0] !== stuck);
+  await again();
+  // WebView2 удалили, пока Liver стоял значком: человек открывает окно — новое показать нечем, открывается прежнее.
+  if (webviewByInstaller()) {
+    await openProgram(app, ["--hidden"]);
+    await until("значок новой оболочки", settled(1, false));
+    execFileSync(process.execPath, [join(import.meta.dirname, "webview2-part.mjs"), "--remove"], { windowsHide: true, stdio: "inherit" });
+    await openProgram(app);
+    await until("движка нет — открылось прежнее окно", fellBack);
+    await again();
+  }
   // Node на месте программы окна: папки shell как программы он не знает и выходит с ошибкой.
   await retryBusy(() => copyFileSync(process.execPath, placedShell()));
   await openProgram(app);
-  await until("новое окно не открылось — открылось прежнее", () => windowShellStatus().reason === "window" && settled(0, true)());
-  await close();
+  await until("новое окно не открылось — открылось прежнее", fellBack);
+  await again();
   writeNewWindow(process.env, false);
-  assert.equal((await ensureWindowShell({ fresh: true })).state, "ready", "«Проверить снова» ставит программу заново");
+  // Проверка программы — не окно: закрывать её вместе с Liver нельзя.
+  const checking = spawn(placedShell(), ["--check"], { windowsHide: true, stdio: "ignore" });
+  const checked = new Promise((done) => { checking.once("exit", done); });
+  assert.deepEqual(listShellPids(app), [], "--check принят за окно");
+  assert.equal(await checked, 0);
 }
 
 // Окно программы, открытое так же, как значком: панель поднимается и рисуется.
@@ -243,49 +287,50 @@ const hasCodeVersion = (t) => { try { git("cat-file", "-e", `${t}:console-core/c
 const origin = git("remote", "get-url", "origin");
 git("remote", "set-url", "origin", join(app, "no-such-origin"));
 const sources = [...new Set([older[0], older.find((t) => !hasCodeVersion(t))].filter(Boolean))];
-for (const previous of sources) {
-  // Прошлая метка со старым кодом видит только метки: сборка без своей метки (package-check, main
-  // между выпусками) — метка на собранной правке, только в этой копии и на время проверки.
-  let localTag = null;
-  const oldCode = !hasCodeVersion(previous);
-  if (oldCode && !tags.some((t) => compareVersions(t, previous) > 0 && git("rev-parse", `${t}^{commit}`) === orig)) {
-    localTag = `v${builtVersion}`;
-    if (!tags.includes(localTag)) { git("tag", localTag, orig); tags.unshift(localTag); tags.sort((x, y) => compareVersions(y, x)); } else localTag = null;
+try {
+  for (const previous of sources) {
+    // Прошлая метка со старым кодом видит только метки: сборка без своей метки (package-check, main
+    // между выпусками) — метка на собранной правке, только в этой копии и на время проверки.
+    let localTag = null;
+    const oldCode = !hasCodeVersion(previous);
+    if (oldCode && !tags.some((t) => compareVersions(t, previous) > 0 && git("rev-parse", `${t}^{commit}`) === orig)) {
+      localTag = `v${builtVersion}`;
+      if (!tags.includes(localTag)) { git("tag", localTag, orig); tags.unshift(localTag); tags.sort((x, y) => compareVersions(y, x)); } else localTag = null;
+    }
+    git("checkout", "-q", "-B", "main", previous);
+    try {
+      // Обновляет код прошлой версии — как у человека: кнопка поставленной панели зовёт её
+      // собственный update.mjs. Поэтому отдельным процессом Node на файлах прошлой метки, а не
+      // модулем, загруженным выше из новой версии: тот подтягивал бы свои новые файлы, которых в
+      // прошлой метке нет (так выпуск 1.3001 упал на runtime-parts.mjs).
+      const updateUrl = pathToFileURL(join(app, "console-core", "update.mjs")).href;
+      const script = [
+        `const m = await import(${JSON.stringify(updateUrl)});`,
+        `const info = await m.checkForUpdate({ root: ${JSON.stringify(app)}, fetch: false });`,
+        // Старый код отдаёт метку (tag), новый — правку (target).
+        "const target = info.target ?? info.tag;",
+        `if (!info.available || !target) { console.error("нет обновления: " + JSON.stringify(info)); process.exit(2); }`,
+        `const result = await m.applyUpdate(target, { root: ${JSON.stringify(app)} });`,
+        `console.log("applied: " + JSON.stringify({ ...result, latest: info.latest }));`,
+      ].join("\n");
+      const updated = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+        encoding: "utf8", windowsHide: true, env: { ...process.env, AGENT_CONSOLE_HOME: join(data, "panel") },
+      });
+      process.stdout.write(updated.stdout ?? "");
+      process.stderr.write(updated.stderr ?? "");
+      assert.equal(updated.status, 0, `обновление кодом ${previous} не прошло`);
+      const applied = JSON.parse(/^applied: (.+)$/m.exec(updated.stdout)[1]);
+      // Старый код идёт на самую новую метку, новый — на ветку обновлений (собранную правку).
+      const expected = oldCode ? [tags[0].slice(1)] : [builtVersion];
+      assert.ok(expected.includes(applied.latest), `обновление с ${previous} предложило ${applied.latest}, ждали ${expected.join(", ")}`);
+      assert.equal(currentVersion(app), applied.latest, `обновилось не до ${applied.latest}`);
+      assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "обновление оставило изменённые файлы");
+      console.log(`update: ${previous} → ${applied.latest}`);
+    } finally {
+      git("checkout", "-q", "-B", "main", orig);
+      if (localTag) { git("tag", "-d", localTag); tags.splice(tags.indexOf(localTag), 1); }
+    }
   }
-  git("checkout", "-q", "-B", "main", previous);
-  try {
-    // Обновляет код прошлой версии — как у человека: кнопка поставленной панели зовёт её
-    // собственный update.mjs. Поэтому отдельным процессом Node на файлах прошлой метки, а не
-    // модулем, загруженным выше из новой версии: тот подтягивал бы свои новые файлы, которых в
-    // прошлой метке нет (так выпуск 1.3001 упал на runtime-parts.mjs).
-    const updateUrl = pathToFileURL(join(app, "console-core", "update.mjs")).href;
-    const script = [
-      `const m = await import(${JSON.stringify(updateUrl)});`,
-      `const info = await m.checkForUpdate({ root: ${JSON.stringify(app)}, fetch: false });`,
-      // Старый код отдаёт метку (tag), новый — правку (target).
-      "const target = info.target ?? info.tag;",
-      `if (!info.available || !target) { console.error("нет обновления: " + JSON.stringify(info)); process.exit(2); }`,
-      `const result = await m.applyUpdate(target, { root: ${JSON.stringify(app)} });`,
-      `console.log("applied: " + JSON.stringify({ ...result, latest: info.latest }));`,
-    ].join("\n");
-    const updated = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
-      encoding: "utf8", windowsHide: true, env: { ...process.env, AGENT_CONSOLE_HOME: join(data, "panel") },
-    });
-    process.stdout.write(updated.stdout ?? "");
-    process.stderr.write(updated.stderr ?? "");
-    assert.equal(updated.status, 0, `обновление кодом ${previous} не прошло`);
-    const applied = JSON.parse(/^applied: (.+)$/m.exec(updated.stdout)[1]);
-    // Старый код идёт на самую новую метку, новый — на ветку обновлений (собранную правку).
-    const expected = oldCode ? [tags[0].slice(1)] : [builtVersion];
-    assert.ok(expected.includes(applied.latest), `обновление с ${previous} предложило ${applied.latest}, ждали ${expected.join(", ")}`);
-    assert.equal(currentVersion(app), applied.latest, `обновилось не до ${applied.latest}`);
-    assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "обновление оставило изменённые файлы");
-    console.log(`update: ${previous} → ${applied.latest}`);
-  } finally {
-    git("checkout", "-q", "-B", "main", orig);
-    if (localTag) { git("tag", "-d", localTag); tags.splice(tags.indexOf(localTag), 1); }
-  }
-}
-git("remote", "set-url", "origin", origin);
+} finally { git("remote", "set-url", "origin", origin); }
 console.log(`ok: ${base}`);
 process.exit(0);

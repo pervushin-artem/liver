@@ -1,5 +1,5 @@
 // Открыть Liver заново другим окном («Настройки» → «Окно Liver», server-window.mjs). Страница просит своё окно
-// закрыться, и этот отдельный процесс ждёт его выхода: два окна сразу не работают. Не вышло само — закрывает.
+// закрыться (или оболочка закрывается сама: окна ей не показать, shell/answers.mjs), и этот отдельный процесс ждёт его выхода: два окна сразу не работают. Не вышло само — закрывает.
 // Агенты, служба и сервер панели живут отдельно и этого не замечают.
 
 import { setTimeout as pause } from "node:timers/promises";
@@ -17,4 +17,7 @@ export async function reopenWindow({ open = openDesktopApp, isOpen = desktopWind
   return true;
 }
 
-if (isMain(import.meta.url)) process.exitCode = await reopenWindow() ? 0 : 1;
+if (isMain(import.meta.url)) {
+  const open = () => openDesktopApp({ args: process.argv.includes("--hidden") ? ["--hidden"] : [] });
+  process.exitCode = await reopenWindow({ open }) ? 0 : 1;
+}

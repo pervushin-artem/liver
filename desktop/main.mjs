@@ -20,7 +20,7 @@
 // - перезапуск панели прошёл (страница переходит на RESTARTED_PATH) — вход заново всегда.
 // Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
 // Окно может открыть и своя оболочка (shell/), если человек её выбрал: эта программа передаёт ей окно до
-// своего и выходит (handover.mjs); не открылось у неё — открывает сама.
+// своего и выходит (handover.mjs); не открылось у неё — открывает сама и говорит почему.
 // --hidden — открыть только значок (автозапуск при входе в Windows — задача входа,
 // console-core/platform/elevation.mjs).
 //
@@ -71,6 +71,8 @@ let origin = null;
 let quitting = false;
 // Человек нажал значок ещё раз, пока решалось, чьим будет окно.
 let asked = false;
+// Почему открылось прежнее окно, хотя выбрано новое: сказать, когда оно на экране (handover.mjs).
+let untold = null;
 let loading = null;
 let lastLogin = 0;
 // Запуск значком в трее (--hidden): страница не грузится, пока окно не показали. Окно, которое
@@ -248,6 +250,16 @@ function show() {
   win.show();
   win.focus();
   if (pageDeferred) { pageDeferred = false; load(); }
+  tellWhyOld();
+}
+
+function tellWhyOld() {
+  if (!untold) return;
+  const { final, reason } = untold;
+  untold = null;
+  dialog.showMessageBox(win, { type: "warning", buttons: [t("desktop.dialog.ok")], message: t("desktop.handover.title"),
+    detail: `${t(final ? "desktop.handover.final" : "desktop.handover.again")}\n\n${t("desktop.handover.reason", { reason })}` })
+    .catch((error) => console.error(error));
 }
 
 function refreshTray() {
@@ -265,10 +277,14 @@ function refreshTray() {
 /** Окно открыла своя оболочка — этой программе выйти. Проверочные копии показывают своё. */
 async function handedOver() {
   if (testReport || process.env.LIVER_CAPTURE) return false;
-  const log = (line) => console.error(line);
-  if (!(await handOverWindow({ hidden, log }))) return false;
-  if (hidden && asked) await handOverWindow({ log });
-  return true;
+  const given = await handOverWindow({
+    hidden, asked: () => asked, log: (line) => console.error(line),
+    // Сервер панели — ещё этой программой и до окна: перезапуск с правами администратора ждёт его полминуты
+    // (web-panel/restart.mjs, startViaTask), а проверка и запуск оболочки могут занять больше.
+    server: () => panelLoginUrl({ electronPath: process.execPath }),
+  });
+  untold = given.untold;
+  return given.opened;
 }
 
 app.whenReady().then(async () => {

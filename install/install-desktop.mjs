@@ -27,6 +27,7 @@ import { xdgUserDirs } from "../console-core/platform/paths.mjs";
 import { npmCommand } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { writeFileDurable } from "../console-core/disk-flush.mjs";
+import { forgetWindowRun } from "../console-core/window-mark.mjs";
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -79,7 +80,7 @@ export function desktopAppPids({ appDir = join(REPO, "desktop"), platform = proc
  * и работают дальше. {closed} — какие процессы были открыты, {left} — какие не закрылись
  * (пусто — программа закрыта).
  */
-export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform = process.platform, list = listElectronProcesses, kill = (pid) => process.kill(pid), log = () => {}, waitMs = 10_000 } = {}) {
+export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform = process.platform, list = listElectronProcesses, kill = (pid) => process.kill(pid), log = () => {}, waitMs = 10_000, forget = forgetWindowRun } = {}) {
   const closed = desktopAppPids({ appDir, platform, list });
   if (!closed.length) return { closed, left: [] };
   log(panelTranslator()("install.desktop.closing", { pids: closed.join(", ") }));
@@ -87,6 +88,7 @@ export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform
   const deadline = Date.now() + waitMs;
   let left = closed;
   while ((left = desktopAppPids({ appDir, platform, list })).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
+  forget(closed.filter((pid) => !left.includes(pid)));
   return { closed, left };
 }
 

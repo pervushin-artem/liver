@@ -354,7 +354,7 @@ test("таблица: программа для пяти целей и того 
   }
 });
 
-test("панель: выбор окна хранится, вид страницы переходит с ним; открыть заново — не посреди обновления", async () => {
+test("панель: выбор окна хранится, вид страницы — отдельно, до самой передачи; открыть заново — не посреди обновления", async () => {
   const home = mkdtempSync(join(tmpdir(), "liver-window-choice-"));
   try {
     const env = { AGENT_CONSOLE_HOME: home, DISPLAY: ":0" };
@@ -365,10 +365,11 @@ test("панель: выбор окна хранится, вид страниц�
     assert.deepEqual(call("GET", "/api/window"), { state: "ready", working: false, on: false, canReopen: true });
     assert.throws(() => call("PUT", "/api/window", { on: "yes" }), { status: 400 });
     assert.equal(readWindowView(env), null);
-    const set = call("PUT", "/api/window", { on: true, view: { "liver.side.mini": "1", ac_collapsed: '["a"]', ac_csrf: "secret", "liver.x": 5 } });
-    assert.equal(set.on, true);
-    assert.deepEqual(readWindowView(env), { stamp: set.stamp, values: { "liver.side.mini": "1", ac_collapsed: '["a"]' } }, "только ключи вида");
-    assert.equal(call("PUT", "/api/window", { on: false }).stamp, null);
+    assert.equal(call("PUT", "/api/window", { on: true }).on, true);
+    const { stamp } = call("POST", "/api/window/view", { view: { "liver.side.mini": "1", ac_collapsed: '["a"]', ac_csrf: "secret", "liver.x": 5 } });
+    assert.deepEqual(readWindowView(env), { stamp, values: { "liver.side.mini": "1", ac_collapsed: '["a"]' } }, "только ключи вида");
+    assert.equal(call("POST", "/api/window/view", {}).stamp, null);
+    call("PUT", "/api/window", { on: false });
     assert.equal(call("GET", "/api/window").on, false, "назад — одним действием");
     assert.deepEqual(await call("POST", "/api/window/reopen"), { ok: true });
     world.updating = true;
@@ -377,18 +378,24 @@ test("панель: выбор окна хранится, вид страниц�
   } finally { removeTestDir(home); }
 });
 
+const VIEW_CODE = readFileSync(new URL("../web-panel/public/window-view.js", import.meta.url), "utf8");
+/** Открыть страницу: given — вид с сервера, stored — хранилище этого окна, keep — выбрано новое окно. */
+const openPage = (given, stored, { app = true, agent = "LiverShell/1 Electron/0", keep = false } = {}) => {
+  const store = { ...stored };
+  Object.defineProperties(store, Object.fromEntries(Object.entries({
+    getItem: (key) => (Object.hasOwn(store, key) ? store[key] : null), setItem: (key, value) => { store[key] = String(value); }, removeItem: (key) => { delete store[key]; },
+  }).map(([name, value]) => [name, { value, enumerable: false }])));
+  const page = { IN_LIVER_APP: app, navigator: { userAgent: agent }, localStorage: store, document: { getElementById: () => ({ content: { textContent: JSON.stringify({ view: given, keep }) } }) },
+    polls: [], posts: [], request: async (_method, path, body) => { page.posts.push([path, { ...body.view }]); return { stamp: `s${page.posts.length + 1}` }; } };
+  page.LiverPolls = { every: (_ms, run) => page.polls.push(run), watch: (run) => page.polls.push(run) };
+  vm.runInNewContext(`${VIEW_CODE}; this.sent = windowView(); this.fresh = IN_NEW_WINDOW;`, page);
+  Object.defineProperty(page, "store", { value: store });
+  return Object.defineProperty({ store: { ...store }, sent: { ...page.sent }, fresh: page.fresh }, "page", { value: page });
+};
+
 test("страница: вид прежнего окна берётся один раз; во вкладке браузера — нет; ключи те же, что у сервера", () => {
-  const code = readFileSync(new URL("../web-panel/public/window-view.js", import.meta.url), "utf8");
-  assert.ok(code.includes(`const VIEW_KEY = ${VIEW_KEY};`));
-  const open = (given, stored, { app = true, agent = "LiverShell/1 Electron/0" } = {}) => {
-    const store = { ...stored };
-    Object.defineProperties(store, Object.fromEntries(Object.entries({
-      getItem: (key) => (Object.hasOwn(store, key) ? store[key] : null), setItem: (key, value) => { store[key] = String(value); }, removeItem: (key) => { delete store[key]; },
-    }).map(([name, value]) => [name, { value, enumerable: false }])));
-    const page = { IN_LIVER_APP: app, navigator: { userAgent: agent }, localStorage: store, document: { getElementById: () => ({ content: { textContent: JSON.stringify(given) } }) } };
-    vm.runInNewContext(`${code}; this.sent = windowView(); this.fresh = IN_NEW_WINDOW;`, page);
-    return { store: { ...store }, sent: { ...page.sent }, fresh: page.fresh };
-  };
+  assert.ok(VIEW_CODE.includes(`const VIEW_KEY = ${VIEW_KEY};`));
+  const open = openPage;
   const given = { stamp: "s1", values: { "liver.side.mini": "1", ac_csrf: "x" } };
   const taken = open(given, { "liver.drawer.open": "1", other: "o" });
   assert.deepEqual(taken, { store: { other: "o", "liver.side.mini": "1", ac_view_stamp: "s1" }, sent: { "liver.side.mini": "1" }, fresh: true });
@@ -396,6 +403,21 @@ test("страница: вид прежнего окна берётся один
   assert.deepEqual(open(given, later).store, later, "своё, что выбрали потом, не затирается");
   assert.deepEqual(open(given, {}, { app: false, agent: "Chrome/1" }), { store: {}, sent: {}, fresh: false });
   assert.deepEqual(open(null, later).store, later);
+  assert.equal(taken.page.polls.length, 0, "выбрано прежнее — отдавать вид некому");
+});
+
+test("страница: пока выбрано новое окно, сервер знает вид до последней минуты — и тогда, когда окно упадёт", async () => {
+  const { page } = openPage(null, { "liver.side.mini": "1" }, { keep: true });
+  const [every, onVisibility] = page.polls;
+  await every();
+  await every();
+  assert.deepEqual(page.posts, [["/api/window/view", { "liver.side.mini": "1" }]], "не изменился — не отдаётся");
+  page.store.setItem("liver.side.mini", "0");
+  onVisibility(true);
+  onVisibility(false);
+  await new Promise((later) => { setTimeout(later, 5); });
+  assert.deepEqual(page.posts[1], ["/api/window/view", { "liver.side.mini": "0" }], "окно убрали — сразу");
+  assert.equal(page.store.ac_view_stamp, "s3", "свой же вид обратно не берётся");
 });
 
 test("панель: ставит при запуске, без сети повторяет, обновлению не мешает; «Проверить снова» — заново", async () => {

@@ -9,8 +9,8 @@ use serde_json::json;
 use super::{App, Asked, LOAD_TIMEOUT, log};
 use crate::inquiry::Why;
 use crate::page::Place;
-use crate::platform;
 use crate::reply::Question;
+use crate::{dialog, handover};
 
 /// Страница не сказала в срок, что на ней не закончено: зависла или её скрипт остановлен вопросом
 /// `confirm()`. Это не «ничего». Перейти с такой страницы движок не может — её закрывают.
@@ -104,7 +104,7 @@ impl App {
             ok,
             cancel,
         } = &self.ui.reload;
-        self.report.active() || platform::confirm(title, detail, [ok, cancel])
+        self.report.active() || dialog::confirm(title, detail, [ok, cancel])
     }
 
     /// Войти в панель по свежей ссылке. Повторная просьба, пока идёт вход, — тот же вход.
@@ -113,6 +113,7 @@ impl App {
             return;
         }
         self.loading = true;
+        self.deadline = None;
         self.opening += 1;
         self.agreed = false;
         self.arrival = None;
@@ -173,7 +174,7 @@ impl App {
         // Запуск значком: сервер поднят, страницы нет, пока окно не открыли; ссылка — одноразовая.
         if self.page.is_none() && !self.wanted {
             self.loading = false;
-            return;
+            return handover::shown();
         }
         self.report.note(&json!({ "event": "login" }));
         // Страница могла упасть, пока Node доставал ссылку: её ошибка к этому открытию не относится.
@@ -193,8 +194,9 @@ impl App {
         self.deadline = None;
         self.follow();
         if self.page.is_none() && !self.wanted {
-            return;
+            return handover::shown();
         }
+        self.deadline = Some(Instant::now() + LOAD_TIMEOUT);
         let opened = self.ensure_page().and_then(|page| page.open_own(html));
         self.page_result(opened);
     }

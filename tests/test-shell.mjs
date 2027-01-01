@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { translator } from "../console-core/i18n.mjs";
 import { SERVER_REVIVE_COOLDOWN_MS } from "../desktop/server-watch.mjs";
 import { PAGE_RELEASE_MS } from "../console-core/platform/desktop.mjs";
-import { RELOGIN_MIN_MS, WINDOW, failed, guard, login, navigate, shellUi, start, title } from "../shell/answers.mjs";
+import { RELOGIN_MIN_MS, WINDOW, broken, failed, guard, login, navigate, shellUi, start, title } from "../shell/answers.mjs";
 import { PROTOCOL } from "../shell/host.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
@@ -91,6 +91,16 @@ test("сбой страницы и заголовок", () => {
   for (const kind of ["load", "crash"]) assert.match(failed({ kind, reason: "why" }).message, /why/);
   assert.match(title({ title: "Chats · Liver" }).title, /Liver/);
   assert.match(title({ title: "" }).title, /^Liver/);
+});
+
+test("окна не будет: причина запоминается и Liver открывается заново; проверочная копия — только выходит", async () => {
+  const seen = [];
+  const world = { runs: { count: (failure) => seen.push(failure) }, reopen: async (_env, options) => { seen.push(options); } };
+  assert.deepEqual(await broken({ reason: "no WebView", silent: false, hidden: true }, { env: {}, ...world }), { do: "quit" });
+  assert.deepEqual(await broken({ reason: "timeout", silent: true, hidden: false }, { env: {}, ...world }), { do: "quit" });
+  assert.deepEqual(seen, [{ reason: "no WebView", kind: "sure" }, { hidden: true }, { reason: "timeout", kind: "silent" }, { hidden: false }]);
+  assert.deepEqual(await broken({ reason: "x" }, { env: { LIVER_TEST_REPORT: "report" }, ...world }), { do: "quit" });
+  assert.equal(seen.length, 4);
 });
 
 test("сторож: ответил — ничего, молчит — войти заново, остановлен нарочно или поднимали недавно — ждёт", async () => {

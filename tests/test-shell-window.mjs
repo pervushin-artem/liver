@@ -18,6 +18,8 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { createProcessSnapshots } from "../console-core/platform/process-memory.mjs";
 import { ownMemory } from "../console-core/platform/process-usage.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import { createWindowRuns } from "../console-core/window-runs.mjs";
+import { openShellWindow } from "../desktop/handover.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { panelSettingsPath } from "../web-panel/settings.mjs";
 import { startServer } from "../web-panel/server.mjs";
@@ -191,6 +193,69 @@ test("настоящая панель: вход, заголовок с верс�
     assert.equal(await window.exited, 0);
   } finally {
     await window.stop();
+    await panel.stop();
+  }
+});
+
+test("передача окна: упало через 2 с после показа, зависло, не может показать страницу, нет движка — об этом узнаёт Liver; чистый выход — не сбой", { skip, timeout: 300_000 }, async () => {
+  const panel = await realPanel();
+  const profile = join(panel.home, "liver-profile");
+  const markFile = join(profile, "open.json");
+  const mark = () => (existsSync(markFile) ? JSON.parse(readFileSync(markFile, "utf8")) : null);
+  const runs = () => createWindowRuns({ profile, env: panel.env, version: mark()?.version ?? "", note: () => {} });
+  const open = (options = {}, env = {}) => openShellWindow({ program: SHELL, folder: join(ROOT, "shell"), env: { ...panel.env, ...env }, settleMs: 1_000, ...options });
+  const command = (name) => open({}, { LIVER_TEST_COMMAND: name });
+  const loads = () => (existsSync(panel.env.LIVER_TEST_REPORT) ? readFileSync(panel.env.LIVER_TEST_REPORT, "utf8").split("\n").filter((line) => line.includes(`"load"`)).length : 0);
+  const until = async (what, ready) => { for (const limit = Date.now() + 60_000; !ready(); await wait(100)) assert.ok(Date.now() < limit, what); };
+  const gone = (what) => until(what, () => !mark());
+  try {
+    // Упало: пока передающая программа смотрит — сразу, потом — следующим открытием по метке.
+    const watched = open({ settleMs: 60_000 });
+    await until("страница открылась", () => loads() === 1);
+    await wait(2_000);
+    process.kill(mark().pid, "SIGKILL");
+    const fell = await watched;
+    assert.equal(fell?.kind, "crash", JSON.stringify(fell));
+    assert.equal(runs().ended().kind, "crash");
+
+    // Зависший цикл событий: соединение принято, а команду никто не берёт.
+    assert.equal(await open(), null);
+    assert.equal(await command("open"), null, "живое окно команду берёт");
+    const { pid } = mark();
+    assert.equal(await command("hang"), null);
+    const silent = await command("open");
+    assert.match(silent?.reason ?? "ответило", /exit code 1/);
+    process.kill(pid, "SIGKILL");
+    assert.equal(runs().ended().pid, pid);
+
+    // Чистый выход метку снимает; на Linux и macOS — и по просьбе системы, на Windows такой просьбы у процесса нет.
+    assert.equal(await open(), null);
+    assert.equal(await command("quit"), null);
+    await gone("метка снята выходом");
+    if (process.platform !== "win32") {
+      assert.equal(await open({ hidden: true }), null, "значком — готово и без страницы");
+      process.kill(mark().pid, "SIGTERM");
+      await gone("метка снята просьбой завершиться");
+    }
+
+    // Страницу показать не в чем — причина, а не пустое окно.
+    const breaking = open({ hidden: true, settleMs: 60_000 });
+    await until("значок стоит", () => mark());
+    assert.equal(await command("break"), null);
+    assert.deepEqual(await breaking, { reason: "test", kind: "sure" });
+    await gone("причину уже знает Liver");
+
+    // Движок пропал, а запускают значком: до первого показа страницы ещё далеко, но сказано сразу.
+    if (process.platform === "win32") {
+      const empty = join(panel.home, "no-engine");
+      mkdirSync(empty);
+      assert.deepEqual(await open({ hidden: true }, { WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: empty }), { reason: "exit code 1", kind: "sure" });
+      assert.match(mark().failure, /^no web engine: /);
+    }
+  } finally {
+    const left = mark()?.pid;
+    if (left) try { process.kill(left, "SIGKILL"); } catch { /* уже вышла */ }
+    if (existsSync(join(profile, "window.log"))) console.log(readFileSync(join(profile, "window.log"), "utf8"));
     await panel.stop();
   }
 });

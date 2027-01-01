@@ -2,13 +2,14 @@
 // программой на Electron: она держит замок «одна копия», права администратора и ворота обновления. До своего окна
 // она спрашивает здесь, кто его откроет:
 // - окно оболочки уже открыто — показать его, что бы ни было выбрано: двух окон не бывает;
-// - человек выбрал новое окно («Настройки») и его программа проверена на этом компьютере — запустить её и
-//   дождаться знаков, что окно живо. Дождались — Electron выходит;
-// - не дождались или любой сбой — программа оболочки завершается, неудача её номера запоминается, окно — Electron.
+// - человек выбрал новое окно («Настройки») и его программа проверена на этом компьютере — поднять сервер панели,
+//   запустить её, дождаться окна на экране и ещё немного посмотреть, не упадёт ли. Дождались — Electron выходит;
+// - не дождались или любой сбой — программа оболочки завершается, окно — Electron, и человек узнаёт почему.
+// Чем кончались прошлые открытия и когда новое окно больше не пробуют — console-core/window-runs.mjs.
 //
-// Знаки пишет shell/host.mjs в файл LIVER_WINDOW_HANDOVER: имя каждого вопроса оболочки и чем кончился вход.
-// login — цикл событий работает и значок поставлен; title — страница панели открылась; page — показана своя
-// страница ошибки (сервер не поднялся — окно тут ни при чём); failed — страница не открылась или упала.
+// Знаки — строки файла LIVER_WINDOW_HANDOVER. Сама программа окна пишет shown: окно с открывшейся страницей на экране,
+// при запуске значком — значок стоит и Node отвечает (shell/src/handover.rs). shell/host.mjs — имя каждого вопроса
+// (видно, на чём остановилось) и «broken {…}»: окна не будет.
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,34 +26,38 @@ import { listShellPids } from "../console-core/platform/desktop-processes.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { longLivedNode, nodeChildEnv } from "../console-core/platform/programs.mjs";
-import { ensureWindowShell, noteWindowFailure, placedShell, windowShellStatus } from "../console-core/window-shell.mjs";
+import { createWindowRuns } from "../console-core/window-runs.mjs";
+import { ensureWindowShell, placedShell, windowShellStatus } from "../console-core/window-shell.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-/**
- * Сколько ждать: start — от запуска до первого вопроса login (окно построено); login — ссылку входа, с подъёмом
- * сервера (сама оболочка ждёт до минуты, panel-link.mjs); load — страницу (у оболочки свой срок — 30 с, и о нём она
- * говорит вопросом failed).
- */
-const LIMITS = Object.freeze({ start: 30_000, login: 90_000, load: 45_000 });
+/** От запуска до окна на экране. Сервер панели к этому времени поднят, на страницу у самой оболочки 30 с. */
+const LIMIT_MS = 60_000;
+/** Сколько смотреть за показанным окном: сбой видеокарты или движка роняет его в первые секунды. */
+const SETTLE_MS = 10_000;
 const POLL_MS = 100;
 /** Завершённой программе — выйти; дольше её держит только драйвер. */
 const EXIT_MS = 10_000;
+/** Дольше этого между двумя взглядами — компьютер спал, а не окно молчало. */
+const ASLEEP_MS = 1_000;
 
-const marksOf = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean);
-
-/** Что значат знаки: done — окно живо, failure — нет, иначе этап, которого ждём. */
-function read(marks, { hidden }) {
-  if (marks.includes("title") || marks.includes("page")) return { done: true };
-  if (marks.includes("failed")) return { failure: "the page did not open" };
-  if (marks.includes("login") && hidden) return { done: true };
-  return { stage: marks.includes("load") ? "load" : marks.includes("login") ? "login" : "start" };
+/** Сколько прошло, пока компьютер не спал: сон и перевод часов не в счёт. */
+export function awake(now = () => performance.now()) {
+  let last = now();
+  let total = 0;
+  return () => {
+    const moment = now();
+    total += Math.min(moment - last, ASLEEP_MS);
+    last = moment;
+    return total;
+  };
 }
 
 /**
  * Запустить программу оболочки и дождаться живого окна. → null — окно открыто (или уже открытое показано: вторая
- * копия передаёт ему команду и выходит с кодом 0); строка — почему нет, программа при этом завершена.
+ * копия передаёт ему команду и выходит с кодом 0); иначе — { reason, kind } (window-runs.mjs), программа завершена.
+ * hurry() — человек нажал значок ещё раз: не присматривать за показанным окном дольше.
  */
-export async function openShellWindow({ program, folder, hidden = false, env = process.env, limits = LIMITS }) {
+export async function openShellWindow({ program, folder, hidden = false, env = process.env, hurry = () => false, limitMs = LIMIT_MS, settleMs = SETTLE_MS }) {
   const dir = mkdtempSync(join(tmpdir(), "liver-window-"));
   const file = join(dir, "marks");
   writeFileSync(file, "");
@@ -67,21 +72,29 @@ export async function openShellWindow({ program, folder, hidden = false, env = p
     child.once("error", (error) => { exit = { failure: error.message }; done(); });
     child.once("exit", (code, signal) => { exit = code === 0 ? {} : { failure: `exit code ${code ?? signal}` }; done(); });
   });
+  const stop = async (failure) => {
+    if (!exit) child.kill("SIGKILL");
+    await Promise.race([gone, pause(EXIT_MS, undefined, { ref: false })]);
+    return failure;
+  };
   try {
-    for (let [stage, since] = ["start", Date.now()]; ;) {
-      if (exit) return exit.failure ?? null;
-      const seen = read(marksOf(file), { hidden });
-      if (seen.done) return null;
-      if (seen.stage && seen.stage !== stage) [stage, since] = [seen.stage, Date.now()];
-      const failure = seen.failure ?? (Date.now() - since > limits[stage] ? `no window: ${stage}, ${limits[stage] / 1000} s` : null);
-      if (failure) {
-        child.kill("SIGKILL");
-        await Promise.race([gone, pause(EXIT_MS, undefined, { ref: false })]);
-        return failure;
+    const waited = awake();
+    for (let shownAt = null; ;) {
+      const ended = exit; // до знаков: последний она пишет перед самым выходом
+      const marks = readFileSync(file, "utf8").split("\n").slice(0, -1);
+      const broken = marks.find((mark) => mark.startsWith("broken "));
+      if (broken) {
+        const { reason, silent } = JSON.parse(broken.slice("broken ".length));
+        return await stop({ reason: String(reason), kind: silent ? "silent" : "sure" });
       }
+      if (marks.includes("shown")) shownAt ??= waited();
+      if (ended) return ended.failure ? { reason: ended.failure, kind: shownAt === null ? "sure" : "crash" } : null;
+      if (shownAt === null) {
+        if (waited() > limitMs) return await stop({ reason: `no window in ${limitMs / 1000} s: ${marks.at(-1) ?? "no questions"}`, kind: "silent" });
+      } else if (hurry() || waited() - shownAt > settleMs) return null;
       await pause(POLL_MS);
     }
-  } finally {
+  } catch (error) { return await stop({ reason: String(error?.message ?? error), kind: "sure" }); } finally {
     child.unref();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -98,45 +111,62 @@ async function shellOpen(profile) {
   });
 }
 
-/** Завершить оболочки этой копии Liver, которые место держат, а не отвечают. */
+/** Завершить оболочки этой копии Liver, которые место держат, а не отвечают: просьбу такая могла бы и не услышать. */
 async function closeShells(root) {
-  for (const pid of listShellPids(root)) { try { process.kill(pid); } catch { /* уже вышла */ } }
+  for (const pid of listShellPids(root)) { try { process.kill(pid, "SIGKILL"); } catch { /* уже вышла */ } }
   for (const until = Date.now() + EXIT_MS; listShellPids(root).length && Date.now() < until;) await pause(POLL_MS);
 }
 
-/** Программа выбранного человеком окна или null: не выбрано, не стоит, не годится. */
-async function chosenShell(env) {
-  if (!readNewWindow(env)) return null;
-  let { state } = windowShellStatus();
-  // Поставила служба, которой экрана не видно, или установщик: проверка — до первого окна, на месте и без сети.
-  if (state === "unchecked") ({ state } = await ensureWindowShell({ engine: null, env }));
-  return state === "ready" ? placedShell() : null;
+/** Открывать ли новым окном: человек его выбрал, и его программа этому компьютеру годится или ещё не проверена. */
+const chosenNew = (env) => readNewWindow(env) && ["ready", "unchecked"].includes(windowShellStatus().state);
+
+/** Программа выбранного окна: { program } или { reason } — не годится. Не проверена (её поставили без экрана или установщиком) — проверка на месте и без сети. */
+async function readyShell(env) {
+  let status = windowShellStatus();
+  if (status.state === "unchecked") status = await ensureWindowShell({ engine: null, env });
+  return status.state === "ready" ? { program: placedShell() } : { reason: [status.reason ?? status.state, status.detail].filter(Boolean).join(": ") };
 }
 
 /**
- * Отдать окно оболочке. true — окно открыто ею, этой программе выйти; false — открывать своё. Не бросает.
- * deps — подмены: open (openShellWindow), busy, chosen, placed, close, note.
+ * Отдать окно оболочке. → { opened: true } — оно открыто ею, этой программе выйти; { opened: false, untold } —
+ * открывать своё и сказать человеку, почему не новое: { final, reason } или null. Не бросает.
+ * asked() — человек нажал значок ещё раз, пока решалось: показать окно и при запуске значком. server() — поднять
+ * сервер панели. deps — подмены: open (openShellWindow), busy, chosen, ready, placed, close, runs.
  */
-export async function handOverWindow({ hidden = false, root = ROOT, env = process.env, log = () => {}, deps = {} } = {}) {
+export async function handOverWindow({ hidden = false, asked = () => false, server = async () => {}, root = ROOT, env = process.env, log = () => {}, deps = {} } = {}) {
   const {
-    open = openShellWindow, busy = () => shellOpen(shellProfileDir({ env })), chosen = () => chosenShell(env),
-    placed = () => placedShell({ any: true }), close = () => closeShells(root), note = noteWindowFailure,
+    open = openShellWindow, busy = () => shellOpen(shellProfileDir({ env })), chosen = () => chosenNew(env), ready = () => readyShell(env),
+    placed = () => placedShell({ any: true }), close = () => closeShells(root), runs = createWindowRuns({ env }),
   } = deps;
-  const ask = (program) => open({ program, folder: join(root, "shell"), hidden, env });
-  try {
+  const failed = (failure) => { log(`window: ${failure.reason}`); runs.count(failure); };
+
+  async function give(quiet) {
+    const ask = (program) => open({ program, folder: join(root, "shell"), hidden: quiet, env, hurry: asked });
     if (await busy()) {
       const program = placed();
-      const refused = program ? await ask(program) : "no program";
+      const refused = program ? await ask(program) : { reason: "no program to call it" };
       if (!refused) return true;
-      log(`window: the open window did not answer: ${refused}`);
       await close();
+      failed({ reason: `the open window did not answer: ${refused.reason}`, kind: "crash" });
+    } else {
+      const ended = runs.ended();
+      if (ended && pidAlive(ended.pid)) await close(); // жива, но не отвечает
+      if (ended) failed(ended);
     }
-    const program = await chosen();
-    if (!program) return false;
+    if (!chosen()) return false;
+    // Сервер не поднялся — новое окно тут ни при чём: ошибку и «Попробовать снова» покажет прежнее.
+    try { await server(); } catch (error) { log(`window: no server: ${error?.message ?? error}`); return false; }
+    const { program, reason } = await ready();
+    if (!program) { runs.tell(reason); return false; }
     const failure = await ask(program);
-    if (!failure) return true;
-    log(`window: ${failure}`);
-    note(failure);
+    if (failure) { failed(failure); return false; }
+    runs.opened();
+    return true;
+  }
+
+  try {
+    // Второй раз — показать окно: нажатый значок застал передачу.
+    if (await give(hidden) && (!asked() || await give(false))) return { opened: true };
   } catch (error) { log(`window: ${error?.stack ?? error}`); }
-  return false;
+  try { return { opened: false, untold: runs.takeUntold() }; } catch { return { opened: false, untold: null }; }
 }

@@ -11,10 +11,11 @@ async function windowCard() {
   const choose = (on) => async (e) => {
     e.currentTarget.disabled = true;
     try {
-      const v = await api("PUT", "/api/window", { on, view: IN_LIVER_APP ? windowView() : null });
-      if (IN_LIVER_APP) keepViewStamp(v.stamp);
+      const v = await api("PUT", "/api/window", { on });
+      if (IN_LIVER_APP) keepWindowView();
       const ready = !on || v.state === "ready" || v.state === "unchecked";
       if (IN_LIVER_APP && on !== IN_NEW_WINDOW && v.canReopen && ready && !LiverUnfinished.held()) {
+        await saveWindowView().catch(() => { /* другое окно откроется с прежним видом */ });
         await api("POST", "/api/window/reopen", {});
         location.assign("/liver-quit"); // перехватывает программа: окно закрывается и открывается другим
         return;

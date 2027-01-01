@@ -2,7 +2,7 @@
 
 import { extname } from "node:path";
 
-import { FALLBACK, availableLanguages, readLanguage, translator } from "../console-core/i18n.mjs";
+import { FALLBACK, availableLanguages, readLanguage, readNewWindow, translator } from "../console-core/i18n.mjs";
 import { formatVersion } from "../console-core/update.mjs";
 import { systemKind } from "../console-core/platform/system.mjs";
 import { ASSET_RE, RUNNING_VERSION } from "./build-stamp.mjs";
@@ -62,7 +62,7 @@ export function createStatic({ env, tr, assets }) {
       const page = body.toString("utf8").replace('<meta name="style-nonce" content="">', `<meta name="style-nonce" content="${nonce}">`)
         .replace("<title>Liver</title>", `<title>Liver ${formatVersion(RUNNING_VERSION)}</title>`)
         .replace('<template id="start-failed"></template>', () => `<template id="start-failed">${startFailed()}</template>`)
-        .replace('<template id="window-view"></template>', () => `<template id="window-view">${escapeHtml(JSON.stringify(readWindowView(env)))}</template>`);
+        .replace('<template id="window-view"></template>', () => `<template id="window-view">${escapeHtml(JSON.stringify({ view: readWindowView(env), keep: readNewWindow(env) }))}</template>`);
       const csp = securityHeaders["Content-Security-Policy"].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
       res.writeHead(200, { "Content-Type": TYPES[".html"], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...securityHeaders, "Content-Security-Policy": csp });
       return res.end(page);

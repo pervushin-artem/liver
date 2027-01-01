@@ -2,13 +2,8 @@
 // у которой её нет, и проверить её на этом компьютере; «Настройки» → «Окно Liver» — каким окном открывать
 // (newWindow в settings.json, действует со следующего открытия: desktop/handover.mjs) и почему новое не готово.
 
-import { spawn } from "node:child_process";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { readNewWindow, writeNewWindow } from "../console-core/i18n.mjs";
-import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
-import { nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { reopenLiver } from "../console-core/reopen-window.mjs";
 import { SHELL_REASONS, retryLater } from "../console-core/window-shell.mjs";
 import { screenKnown, webviewCommand } from "../console-core/platform/window-shell.mjs";
 import { HttpError } from "./server-errors.mjs";
@@ -17,15 +12,6 @@ import { writeWindowView } from "./window-view.mjs";
 const RETRY_MS = 3600_000;
 /** Столько обновление ждёт, пока отменённая доставка отпустит папку; установку движка не ждёт. */
 const HOLD_MS = 5_000;
-
-/** Открыть Liver заново отдельным процессом (reopen-window.mjs): запустился — окну можно закрываться. */
-function reopenLiver(env) {
-  return new Promise((done, fail) => {
-    const script = join(dirname(fileURLToPath(import.meta.url)), "reopen-window.mjs");
-    const child = spawn(process.execPath, [script], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
-    child.once("error", fail).once("spawn", () => { child.unref(); done(); });
-  });
-}
 
 /** windowShell — подмена createPanel ({ ensure, status }); updating() — идёт ли обновление панели. */
 export function createWindowShell({ env, tr, platform, failed }, { windowShell, updating, later = setTimeout, reopen = reopenLiver }) {
@@ -64,12 +50,10 @@ export function createWindowShell({ env, tr, platform, failed }, { windowShell, 
     return { ...now, reason, detail: status.detail ?? "", command: ["library", "engine"].includes(reason) ? webviewCommand(platform) : null };
   }
 
-  /** Выбор окна и вид страницы, с которым человек его меняет (window-view.mjs). */
   function choose(body) {
     if (typeof body?.on !== "boolean") throw new HttpError(400, tr("settings.window.bad_request"));
-    const stamp = writeWindowView(env, body.view);
     writeNewWindow(env, body.on);
-    return { ...view(), stamp };
+    return view();
   }
 
   // Для обновления панели (server-update.mjs): оно ставит программу новой версии в ту же папку. Идущая доставка
@@ -90,6 +74,8 @@ export function createWindowShell({ env, tr, platform, failed }, { windowShell, 
   const routes = [
     ["GET", /^\/api\/window$/, () => view()],
     ["PUT", /^\/api\/window$/, (body) => choose(body)],
+    // Вид страницы, пока выбрано новое окно: какое бы окно ни открылось следующим, оно его возьмёт (window-view.mjs).
+    ["POST", /^\/api\/window\/view$/, (body) => ({ stamp: writeWindowView(env, body?.view) })],
     ["POST", /^\/api\/window\/reopen$/, async () => {
       if (updating()) throw new HttpError(409, tr("update.busy"));
       await reopen(env);
