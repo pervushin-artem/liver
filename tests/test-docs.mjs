@@ -15,11 +15,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { normalizeConfig } from "../console-core/config.mjs";
+import { diagrams } from "../tools/readme-diagrams.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -28,10 +29,10 @@ const AGENT_STATES = JSON.parse(read("console-core/agent-states.json")).states;
 const PANEL_ACTIONS = JSON.parse(read("console-core/panel-actions.json")).actions;
 
 const DOCS_DIR = "docs";
-const docFiles = () => readdirSync(join(root, DOCS_DIR)).filter((f) => f.endsWith(".md")).map((f) => `${DOCS_DIR}/${f}`);
+const docFiles = () => readdirSync(join(root, DOCS_DIR), { recursive: true }).map((f) => `${DOCS_DIR}/${f.replaceAll("\\", "/")}`).filter((f) => f.endsWith(".md")).sort();
 /** Всё, что читает человек или агент как документацию. */
 const READMES = ["README.md", "README.ru.md"];
-const allDocs = () => [...READMES, ...docFiles(), "console-core/agent-guide.md"];
+const allDocs = () => [...READMES, "CONTRIBUTING.md", "SECURITY.md", ...docFiles(), "console-core/agent-guide.md"];
 
 function trackedFiles() {
   return execFileSync("git", ["-C", root, "ls-files", "-z"], { windowsHide: true, encoding: "utf8" }).split("\0").filter(Boolean);
@@ -184,21 +185,108 @@ test("лицензия AGPL-3.0: текст в LICENSE, раздел в обои
   assert.deepEqual([pkg.license, pkg.private], ["AGPL-3.0-or-later", true], "мост не публикуется в npm по ошибке");
 });
 
-test("каждый документ docs/ указан в README на обоих языках, и ни одна ссылка документации не битая", () => {
-  for (const name of READMES) {
-    const readme = read(name);
-    const linked = new Set([...readme.matchAll(/\]\((docs\/[^)#\s]+\.md)/g)].map((m) => decodeURI(m[1])));
-    assert.deepEqual(docFiles().filter((f) => !linked.has(f)), [], `документ без ссылки из ${name}`);
-    const other = READMES.find((n) => n !== name);
-    assert.ok(readme.slice(0, 400).includes(`](${other})`), `${name}: в начале — переход на другой язык`);
-    const images = [...readme.matchAll(/!\[[^\]]+\]\(([^)]+)\)/g)].map((m) => m[1]);
-    assert.ok(images.length > 0, `${name}: есть снимок панели (node tools/readme-screenshots.mjs)`);
-    // Значки (shields.io) — внешние адреса; локальные картинки должны лежать в репозитории.
-    for (const image of images.filter((i) => !/^https:\/\//.test(i))) assert.ok(existsSync(join(root, image)), `${name}: нет файла ${image}`);
-    assert.ok(images.some((i) => !/^https:\/\//.test(i)), `${name}: есть локальный снимок`);
+/** Картинки документа — markdown и HTML (<img>, <source> в <picture>): [{ src, alt }]; у <source> alt нет. */
+export function imagesOf(source) {
+  const text = source.replace(/`[^`\n]*`/g, ""); // `<img>` в коде — не картинка
+  const markdown = [...text.matchAll(/!\[([^\]]*)\]\(([^)\s]+)\)/g)].map((m) => ({ src: m[2], alt: m[1] }));
+  const html = [...text.matchAll(/<(img|source)\b[^>]*>/g)].map(([tag, name]) => ({
+    src: /\bsrc(?:set)?="([^"]+)"/.exec(tag)?.[1] ?? "", alt: name === "source" ? null : /\balt="([^"]*)"/.exec(tag)?.[1] ?? "",
+  }));
+  return [...markdown, ...html];
+}
+
+/** Картинка без файла или без описания словами. Внешние адреса (значки shields.io) — не файлы. */
+export function imageProblems(file, text, exists = existsSync) {
+  return imagesOf(text).flatMap(({ src, alt }) => [
+    ...(alt === "" ? [`${file}: нет описания (alt) у ${src}`] : []),
+    ...(/^https:\/\//.test(src) || exists(resolve(root, dirname(file), decodeURI(src))) ? [] : [`${file}: нет картинки ${src}`]),
+  ]);
+}
+
+test("каждый документ docs/ есть в указателе на обоих языках, ни одна ссылка и картинка не битая", () => {
+  const docs = docFiles();
+  assert.ok(docs.includes("docs/ЧАТЫ.md") && docs.includes("docs/en/how-it-works.md"), "обход не сломан");
+  for (const [index, skip] of [["docs/README.md", /^docs\/en\//], ["docs/en/README.md", /^docs\/(README|КАК-ЭТО-РАБОТАЕТ)\.md$/]]) {
+    const linked = new Set([...read(index).matchAll(/\]\(([^)#\s]+\.md)/g)].map((m) => relative(root, resolve(root, dirname(index), decodeURI(m[1]))).replaceAll("\\", "/")));
+    assert.deepEqual(docs.filter((f) => f !== index && !skip.test(f) && !linked.has(f)), [], `документ без ссылки из ${index}`);
   }
-  assert.deepEqual(allDocs().flatMap((f) => linkProblems(f, read(f))), []);
+  for (const [name, index] of [["README.md", "docs/en/README.md"], ["README.ru.md", "docs/README.md"]]) {
+    const readme = read(name);
+    assert.ok(readme.slice(0, 400).includes(`](${READMES.find((n) => n !== name)})`), `${name}: в начале — переход на другой язык`);
+    assert.ok(readme.includes(`](${index})`), `${name}: ссылка на указатель`);
+    assert.ok(imagesOf(readme).some(({ src }) => src.startsWith("docs/images/panel-")), `${name}: есть снимок панели`);
+  }
+  assert.deepEqual(allDocs().flatMap((f) => [...linkProblems(f, read(f)), ...imageProblems(f, read(f))]), []);
   assert.ok(linkProblems("README.md", "[x](docs/НЕТ.md)").length === 1, "негатив-контроль: битая ссылка видна");
+  assert.deepEqual(imageProblems("README.md", '![](docs/images/panel-en.png) <source srcset="docs/images/no.svg"> <img src="docs/images/no.png" alt="x">'),
+    ["README.md: нет описания (alt) у docs/images/panel-en.png", "README.md: нет картинки docs/images/no.svg", "README.md: нет картинки docs/images/no.png"], "негатив-контроль");
+});
+
+test("картинки docs/images: лишних нет, схемы — те, что рисует tools/readme-diagrams.mjs", () => {
+  const used = new Set(allDocs().flatMap((f) => imagesOf(read(f)).map(({ src }) => src.split("images/")[1])));
+  for (const [, name] of read("site/index.html").matchAll(/images\/([\w.-]+)/g)) used.add(name);
+  used.add("social-preview.png"); // загружают в настройки репозитория: docs/РАЗРАБОТКА.md, «Документация»
+  const files = readdirSync(join(root, "docs", "images"));
+  assert.deepEqual(files.filter((f) => !used.has(f)), [], "картинку никто не показывает");
+  const drawn = diagrams();
+  assert.deepEqual(files.filter((f) => f.endsWith(".svg")).sort(), Object.keys(drawn).sort());
+  for (const [name, text] of Object.entries(drawn)) {
+    assert.equal(read(`docs/images/${name}`).replaceAll("\r\n", "\n"), text, `${name}: перерисуйте — node tools/readme-diagrams.mjs`);
+  }
+});
+
+/** Строение документа, общее для двух языков: уровни заголовков, картинки, таблицы, шаги, вставки кода. */
+export function outline(text) {
+  const plain = text.replace(/^ *```[\s\S]*?^ *```/gm, (block) => `\`\`\`${/```(\w*)/.exec(block)[1]}`);
+  return plain.split(/\r?\n/).flatMap((line) => {
+    const heading = /^(#+) /.exec(line);
+    if (heading) return [heading[1]];
+    if (/^\s*\|/.test(line)) return [`строка таблицы, колонок ${line.replaceAll("\\|", "").split("|").length - 2}`];
+    if (/^\s*\d+\. /.test(line)) return ["шаг"];
+    if (/^\s*- /.test(line)) return ["пункт"];
+    if (/^```/.test(line.trim())) return [line.trim()];
+    return imagesOf(line).map(({ src }) => `картинка ${src.replace(/^.*images\//, "").replace(/-(en|ru)(?=[-.])/, "")}`);
+  });
+}
+
+test("русский и английский документ пары — одного строения: разделы, картинки, таблицы, шаги", () => {
+  for (const [en, ru] of [["README.md", "README.ru.md"], ["docs/en/README.md", "docs/README.md"], ["docs/en/how-it-works.md", "docs/КАК-ЭТО-РАБОТАЕТ.md"]]) {
+    assert.ok(outline(read(en)).length > 15, `${en}: разбор не сломан`);
+    assert.deepEqual(outline(read(ru)), outline(read(en)), `${ru} разошёлся с ${en}`);
+    for (const [file, other] of [[en, "ru"], [ru, "en"]]) {
+      assert.deepEqual(imagesOf(read(file)).filter(({ src }) => src.includes(`-${other}.`) || src.includes(`-${other}-`)).map(({ src }) => `${file}: ${src}`), [], "картинка другого языка");
+    }
+  }
+  // Для двух языков в одном файле — те же половины.
+  for (const file of ["CONTRIBUTING.md", "SECURITY.md"]) {
+    const [first, second] = read(file).split(/^(?=# )/m);
+    assert.ok(first && second, `${file}: английская и русская части`);
+    assert.deepEqual(outline(second), outline(first), file);
+  }
+  assert.notDeepEqual(outline("## A\n\n- x\n"), outline("## A\n\n- x\n\n## B\n"), "негатив-контроль");
+});
+
+/** Подробный документ начинается с ответа «для кого» и ссылок на соседние; у длинного — содержание. */
+export function introProblems(file, text, { contents = false } = {}) {
+  const lines = text.split(/\r?\n/);
+  const problems = [];
+  if (!/^# /.test(lines[0])) problems.push(`${file}: первая строка — название`);
+  if (!/^> Для /.test(lines[2] ?? "")) problems.push(`${file}: нет «Для кого» под названием`);
+  if (!/^> Рядом: .*\]\(README\.md\)$/.test(lines[4] ?? "")) problems.push(`${file}: нет ссылок на соседние документы`);
+  if (contents) {
+    const sections = text.replace(/^```[\s\S]*?^```/gm, "").split(/\r?\n/).filter((l) => l.startsWith("## ")).map((l) => l.slice(3));
+    const listed = section(text, "Содержание").split(/\r?\n/).filter((l) => l.startsWith("- ")).map((l) => /^- \[(.+)\]\(#[^)]+\)$/.exec(l)?.[1]);
+    if (sections.slice(1).join("\n") !== listed.join("\n")) problems.push(`${file}: «Содержание» не совпадает с разделами`);
+  }
+  return problems;
+}
+
+test("каждый подробный документ говорит, для кого он, и ведёт к соседним; у длинных — содержание", () => {
+  const detailed = docFiles().filter((f) => !/README\.md$|how-it-works|КАК-ЭТО-РАБОТАЕТ/.test(f));
+  const long = ["docs/ЧАТЫ.md", "docs/АРХИТЕКТУРА.md", "docs/БЕЗОПАСНОСТЬ.md"];
+  assert.deepEqual(detailed.flatMap((f) => introProblems(f, read(f), { contents: long.includes(f) })), []);
+  assert.equal(introProblems("x.md", "# X\n\nтекст").length, 2, "негатив-контроль");
+  assert.equal(introProblems("x.md", "# X\n\n> Для всех\n>\n> Рядом: [всё](README.md)\n\n## Содержание\n\n- [A](#a)\n\n## A\n\n## B\n", { contents: true }).length, 1, "негатив-контроль");
 });
 
 export function docRefProblems(file, text) {
@@ -293,7 +381,8 @@ function namesOf(doc) {
 
 /** Ссылки «документ, «раздел»» на раздел, которого в документе нет. */
 export function sectionProblems(file, text, { link = false } = {}) {
-  const flat = text.replace(/\s*\r?\n\s*(?:(?:\/\/|\*|#)\s*)?/g, " ");
+  const flat = text.replace(/\r?\n[ \t]*\r?\n/g, " ¶ ") // новый абзац — уже не про ссылку
+    .replace(/\s*\r?\n\s*(?:(?:\/\/|\*|#)\s*)?/g, " ");
   const problems = [];
   for (const [, target, sections] of flat.matchAll(link ? DOC_LINK_SECTION : CODE_DOC_SECTION)) {
     const path = target.replaceAll("\\", "/");
@@ -326,6 +415,7 @@ test("каждая ссылка на раздел документа — из д
   const own = "docs/ЭТАЛОН-КОДА.md";
   assert.deepEqual(sectionProblems(own, "[x](ЧАТЫ.md), «Таймеры» и «Нет\nтакого»", { link: true }), [`${own}: в docs/ЧАТЫ.md нет раздела «Нет такого»`]);
   assert.equal(sectionProblems("x.mjs", "// см. docs/ЧАТЫ.md, «Нет\n// такого раздела»").length, 1);
+  assert.deepEqual(sectionProblems(own, "[x](ЧАТЫ.md)\n\n«Кавычки в новом абзаце»", { link: true }), []);
   assert.deepEqual(anchorProblems(own, "# Раз, два\n[a](#раз-два) [b](#три) [c](ЧАТЫ.md#нет)"), [`${own}: нет заголовка #три`, `${own}: нет заголовка ЧАТЫ.md#нет`]);
 });
 
