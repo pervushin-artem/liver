@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
 import { tryFileLock } from "../console-core/file-lock.mjs";
 import { systemTar } from "../console-core/platform/programs.mjs";
-import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, parseWebviewVersion, webviewByInstaller, webviewFolder, webviewVersion } from "../console-core/platform/webview2.mjs";
+import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, parseWebviewVersion, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "../console-core/platform/webview2.mjs";
 import { screenKnown, shellProgramIn, webviewCommand } from "../console-core/platform/window-shell.mjs";
 import { packageParts, partTarget } from "../console-core/runtime-parts.mjs";
 import { SHELL_REASONS, checkShell, ensureWindowShell, retryLater, windowShellStatus } from "../console-core/window-shell.mjs";
@@ -125,7 +125,7 @@ test("экрана не видно — программа стоит непро�
 test("движок страниц: загрузчик Microsoft ставится только с его подписью; не встал — сам пробует через сутки", () => withWorld(async ({ home, files, calls, net, table, ensure }) => {
   const parts = table("1.0.0");
   const log = [];
-  const engine = { byLiver: () => true, installed: null, signed: false, works: false, version: async () => engine.installed };
+  const engine = { byLiver: () => true, installed: null, signed: false, works: false, version: async () => engine.installed, sweep: async () => false };
   engine.folder = async (root) => mkdtempSync(join(root, "Liver-WebView2-"));
   engine.verify = async (file) => { log.push(["verify", readFileSync(file, "utf8")]); if (!engine.signed) throw new Error("not signed by Microsoft"); };
   engine.install = async (file) => { log.push(["install", readFileSync(file, "utf8")]); if (!engine.works) throw new Error("exit code 7"); engine.installed = "5.0"; };
@@ -150,6 +150,27 @@ test("движок страниц: загрузчик Microsoft ставится
   engine.works = true;
   assert.equal((await ensure(parts, { engine, now, fresh: true })).state, "ready");
   assert.deepEqual(readdirSync(home).sort(), ["1.0.0", "1.0.0.json"]);
+}));
+
+test("панель перезапустили посреди установки движка — ждём прежний загрузчик, второй не запускается", () => withWorld(async ({ home, files, table, ensure }) => {
+  const parts = table("1.0.0");
+  files.set(WEBVIEW_SETUP.url, Buffer.from("webview2"));
+  const engine = { pollMs: 1, byLiver: () => true, installed: null, left: 3, version: async () => engine.installed, folder: () => assert.fail("второй загрузчик") };
+  engine.sweep = async () => { if (engine.left === 0) return false; engine.left -= 1; if (engine.left === 0) engine.installed = "5.0"; return engine.left > 0; };
+  assert.equal((await ensure(parts, { engine })).state, "ready");
+  assert.equal(engine.left, 0);
+  // Прежний вышел, а движка нет — ставим сами; убрались и тогда, когда движок уже стоит.
+  const log = [];
+  Object.assign(engine, { installed: null, left: 0, folder: async (root) => mkdtempSync(join(root, "Liver-WebView2-")), verify: async () => {}, install: async () => { log.push("install"); engine.installed = "5.1"; } });
+  assert.equal((await ensure(table("1.1.0"), { engine })).state, "ready");
+  assert.deepEqual(log, ["install"]);
+  engine.sweep = async () => { log.push("sweep"); return false; };
+  assert.equal((await ensure(table("1.1.0"), { engine, clean: true })).state, "ready");
+  assert.deepEqual(log, ["install", "sweep"]);
+  // Он всё не выходит: отмена ждать не заставляет.
+  Object.assign(engine, { installed: null, sweep: async () => true });
+  assert.equal((await ensure(table("1.2.0"), { engine, signal: AbortSignal.timeout(50) })).state, "cancelled");
+  assert.ok(!existsSync(join(home, "1.2.0")));
 }));
 
 test("узнать, есть ли движок, не дали — он не ставится: годится ли программа, скажет её проверка", () => withWorld(async ({ table, ensure }) => {
@@ -267,7 +288,16 @@ test("папка загрузчика: с правами администрат�
     mkdirSync(files);
     const exec = async () => ({ stdout: `    ProgramFilesDir    REG_SZ    ${files}\r\n` });
     assert.equal(dirname(await webviewFolder(root, { exec, elevated: true })), files);
-    assert.equal(dirname(await webviewFolder(root, { exec, elevated: false })), root);
+    const ours = await webviewFolder(root, { exec, elevated: false });
+    assert.equal(dirname(ours), root);
+    const sweep = (running) => sweepWebviewFolders(root, { exec, elevated: false, running: async () => running });
+    assert.equal(await sweep(false), false);
+    assert.ok(existsSync(ours), "свежую, может быть, как раз наполняют");
+    utimesSync(ours, 1, 1);
+    assert.equal(await sweep(true), true);
+    assert.ok(existsSync(ours), "загрузчик в ней работает");
+    assert.equal(await sweep(false), false);
+    assert.ok(!existsSync(ours));
   } finally { removeTestDir(root); }
 });
 

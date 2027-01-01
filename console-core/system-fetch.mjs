@@ -1,6 +1,7 @@
 // Запрос в интернет тем же путём, каким туда ходит git (console-core/platform/git-proxy.mjs): прокси из
 // переменных окружения, из настроек git или системы Windows. Встроенный fetch прокси не знает вовсе, а на
-// рабочем компьютере без прокси часто не скачать ничего. Им скачивает console-core/download.mjs.
+// рабочем компьютере без прокси часто не скачать ничего. Им скачивает console-core/download.mjs. Логин и пароль
+// прокси в текст ошибки не попадают: он уходит в файлы состояния, на страницу и в журнал.
 //
 // Ответ — обычный Response. Сертификатам системы верит, только если своим проверить не вышло: антивирус и
 // прокси организации подписывают соединение своим корнем, который лежит в хранилище системы.
@@ -53,8 +54,29 @@ async function sendTrusting(url, options) {
   }
 }
 
+/**
+ * Та же ошибка без логинов и паролей из адресов. Новая, а не исправленная: прежний текст остался бы в stack и в
+ * полях, которые Node добавляет к отказу прокси. Слов нет (AggregateError) — слова первой из её причин.
+ */
+function withoutLogins(error, proxies) {
+  let text = String(error?.message || error?.errors?.[0]?.message || error);
+  for (const proxy of proxies) text = text.replaceAll(proxy, proxy.slice(proxy.lastIndexOf("@") + 1)); // пароль бывает и с пробелом
+  const cause = error?.cause ? { cause: withoutLogins(error.cause, proxies) } : {};
+  return Object.assign(new Error(text.replace(/([a-z][a-z\d+.-]*:\/\/)\S*@/gi, "$1").replace(/[^\s/"'`]+:\S*@/g, ""), cause), error?.code ? { code: error.code } : {});
+}
+
 /** Как fetch для GET. proxyOf — подмена: адрес (URL) → переменные прокси. */
-export async function systemFetch(url, { headers = {}, signal = null, proxyOf = proxyEnvOf } = {}) {
+export async function systemFetch(url, { proxyOf = proxyEnvOf, ...options } = {}) {
+  const used = new Set();
+  const noted = async (at) => {
+    const env = await proxyOf(at);
+    for (const proxy of Object.values(env).filter(Boolean)) used.add(proxy);
+    return env;
+  };
+  try { return await follow(url, { ...options, proxyOf: noted }); } catch (error) { throw withoutLogins(error, used); }
+}
+
+async function follow(url, { headers = {}, signal = null, proxyOf }) {
   let at = new URL(url);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const answer = await sendTrusting(at, { headers, signal: signal ?? undefined, proxyEnv: await proxyOf(at) });

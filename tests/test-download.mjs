@@ -7,6 +7,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { inspect } from "node:util";
 
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { DownloadError, download, isNetworkFault } from "../console-core/download.mjs";
@@ -92,7 +93,14 @@ test("прокси для скачивания — тот же, что у git: �
   assert.deepEqual(await of({}), both("http://system.test:8080"));
   assert.deepEqual(await of({ git: git("own.test:3128") }), both("http://own.test:3128"));
   assert.deepEqual(await of({ git: git("") }), {}, "пусто у git — «без прокси»");
-  assert.deepEqual(await of({ env: { HTTPS_PROXY: "http://env.test:1", NO_PROXY: "x" } }), { HTTPS_PROXY: "http://env.test:1", NO_PROXY: "x" });
+  assert.deepEqual(await of({ env: { HTTPS_PROXY: "env.test:1" } }), both("http://env.test:1"), "адрес без схемы — http://");
+  assert.deepEqual(await of({ git: git("http://own.test:1"), env: { HTTPS_PROXY: "http://env.test:1" } }), both("http://own.test:1"), "настройка git главнее переменных");
+  assert.deepEqual(await of({ env: { http_proxy: "http://plain.test:1" } }), both("http://system.test:8080"), "http_proxy — не для адресов https");
+  for (const broken of ["http://bad host:1", "http://", "socks5://socks.test:1080"]) assert.deepEqual(await of({ git: git(broken) }), {}, `${broken} — напрямую`);
+  for (const except of ["*", "example.test", "other.test, .TEST", "example.test:443"]) {
+    assert.deepEqual(await of({ git: git("http://own.test:1"), env: { NO_PROXY: except } }), {}, `NO_PROXY=${except} действует и на прокси из git`);
+  }
+  for (const other of ["ample.test", "example.test:80", "x.example.test"]) assert.deepEqual(await of({ env: { NO_PROXY: other } }), both("http://system.test:8080"), other);
   assert.deepEqual(await of({ env: { ALL_PROXY: "http://all.test:1" } }), both("http://all.test:1"));
   assert.deepEqual(await of({ systemProxy: async () => { throw new Error("x"); } }), {});
   for (const platform of ["linux", "darwin"]) {
@@ -123,6 +131,26 @@ test("запрос идёт через прокси; отказ прокси —
     assert.match(error.message, /407/);
   });
   assert.deepEqual(asked, ["http://files.test/a.bin", "CONNECT files.test:443"]);
+}));
+
+test("логина и пароля прокси нет ни в тексте отказа, ни в его причинах", () => inDir(async (dir, file) => {
+  const secret = "s3cret";
+  const refused = async (proxyOf, words) => {
+    const error = await failure(download("https://files.test/b.bin", file, sha(body), { fetchImpl: (url, options) => systemFetch(url, { ...options, proxyOf }) }));
+    assert.ok(isNetworkFault(error));
+    assert.match(error.message, words);
+    for (const text of [error.message, inspect(error, { depth: 10, showHidden: true })]) assert.ok(!text.includes(secret) && !text.includes("person"), text);
+  };
+  await withServer({ connect: (req, socket) => { socket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"); } }, async (base) => {
+    const proxy = base.replace("//", `//person:${secret}@`);
+    await refused(async () => ({ HTTPS_PROXY: proxy }), /407/);
+  });
+  const broken = `http://person:${secret} x@bad host:1`;
+  await refused(async () => ({ HTTPS_PROXY: broken }), /./);
+  // Слова разных версий Node: полный адрес, адрес без схемы, причина внутри причины.
+  for (const text of [`Invalid proxy URL: http://person:${secret}@proxy.test:1`, `tunnel via person:${secret}@proxy.test:1 failed`]) {
+    await refused(async () => { throw new Error(text, { cause: new Error(text, { cause: Object.assign(new Error(text), { proxy: text }) }) }); }, /proxy\.test:1/);
+  }
 }));
 
 test("ответы как у fetch: перенаправление, код, заголовки, докачка, обрыв", () => inDir(async (dir, file) => {

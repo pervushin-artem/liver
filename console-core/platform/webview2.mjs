@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { windowsPowerShellEnv } from "../winps.mjs";
 import { ownToken } from "./elevation.mjs";
 import { windowsProgram } from "./exec-search.mjs";
+import { programRunning } from "./window-shell.mjs";
 
 const run = promisify(execFile);
 /** Номер продукта WebView2 у службы обновлений Edge: по нему Microsoft велит узнавать, стоит ли он. */
@@ -26,7 +27,8 @@ const INSTALL_TIMEOUT_MS = 30 * 60_000;
 /** Раздел, который есть в каждой Windows: reg.exe ответил про него — значит, отвечает и про остальные. */
 const WINDOWS_KEY = ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion", "/v", "ProgramFilesDir"];
 const FOLDER = "Liver-WebView2-";
-const LEFTOVER_MS = 24 * 3600_000;
+/** Загрузчик качается меньше: папка старше, а он в ней не работает — осталась от оборванной установки. */
+const LEFTOVER_MS = 30 * 60_000;
 
 /** «Evergreen Bootstrapper» — постоянная ссылка «Get the Link»: https://developer.microsoft.com/microsoft-edge/webview2/ */
 export const WEBVIEW_SETUP = Object.freeze({ url: "https://go.microsoft.com/fwlink/p/?LinkId=2124703", file: "MicrosoftEdgeWebview2Setup.exe" });
@@ -85,18 +87,34 @@ export async function assertMicrosoftSigned(file, { exec = run } = {}) {
   if (!signedByMicrosoft(stdout)) throw new Error(`${file}: not signed by Microsoft (${String(stdout).trim()})`);
 }
 
+/** Где лежат папки загрузчика: с правами администратора — в Program Files, без них — в home (webviewFolder). */
+const folderRoot = (home, { exec, elevated }) => (elevated ? programFiles(exec) : home);
+const isElevated = () => ownToken()?.elevated !== false;
+
+/**
+ * Убрать папки загрузчика, оставшиеся от оборванных установок. → работает ли загрузчик в одной из них: панель
+ * перезапустили посреди установки, а он ставит движок дальше.
+ */
+export async function sweepWebviewFolders(home, { exec = run, elevated = isElevated(), running = programRunning } = {}) {
+  const root = await folderRoot(home, { exec, elevated });
+  let busy = false;
+  for (const name of readdirSync(root).filter((entry) => entry.startsWith(FOLDER))) {
+    const left = join(root, name);
+    try {
+      if (await running(join(left, WEBVIEW_SETUP.file))) busy = true;
+      else if (Date.now() - statSync(left).mtimeMs > LEFTOVER_MS) rmSync(left, { recursive: true, force: true });
+    } catch { /* занята — в другой раз */ }
+  }
+  return busy;
+}
+
 /**
  * Папка для загрузчика на одну установку. С правами администратора — в Program Files: обычная программа этого
  * человека не подменит там файл между проверкой подписи и запуском. Без этих прав подменять незачем: чужая
  * программа и так запустит что угодно с теми же — папка в home.
  */
-export async function webviewFolder(home, { exec = run, elevated = ownToken()?.elevated !== false } = {}) {
-  const root = elevated ? await programFiles(exec) : home;
-  for (const name of readdirSync(root).filter((entry) => entry.startsWith(FOLDER))) {
-    const left = join(root, name); // осталась от установки, которую оборвали
-    try { if (Date.now() - statSync(left).mtimeMs > LEFTOVER_MS) rmSync(left, { recursive: true, force: true }); } catch { /* занята — в другой раз */ }
-  }
-  return mkdtempSync(join(root, FOLDER));
+export async function webviewFolder(home, { exec = run, elevated = isElevated() } = {}) {
+  return mkdtempSync(join(await folderRoot(home, { exec, elevated }), FOLDER));
 }
 
 /**

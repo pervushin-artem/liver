@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 
 import { download, isNetworkFault } from "./download.mjs";
 import { flushDir, flushTree } from "./disk-flush.mjs";
@@ -22,7 +23,7 @@ import { tryFileLock } from "./file-lock.mjs";
 import { readJsonOrDefault, retryBusy, writeFileAtomic } from "./fsutil.mjs";
 import { RUNTIME_DIR } from "./platform/bundled.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
-import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, webviewByInstaller, webviewFolder, webviewVersion } from "./platform/webview2.mjs";
+import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "./platform/webview2.mjs";
 import { programRunning, screenKnown, shellProgramIn } from "./platform/window-shell.mjs";
 import { fetchPart, packageParts, partFiles, partTarget, unpack } from "./runtime-parts.mjs";
 import { lockOwnerAlive } from "./update-journal.mjs";
@@ -41,6 +42,9 @@ const ENGINE_RETRY_MS = 24 * 3600_000;
 const DOWNLOAD_MS = 15 * 60_000;
 /** Загрузчик движка весит два мегабайта. */
 const ENGINE_DOWNLOAD_MS = 10 * 60_000;
+/** Загрузчик прошлого запуска панели ещё ставит движок: сколько его ждать и как часто смотреть. */
+const ENGINE_WAIT_MS = 30 * 60_000;
+const ENGINE_POLL_MS = 5_000;
 const LOCK_STALE_MS = 60_000;
 const VERSION = /^\d+\.\d+\.\d+$/;
 const ARCHIVE = /^liver-shell-.+\.tar\.gz(?:\.part)?$/;
@@ -139,17 +143,26 @@ async function tidy(path) {
 }
 
 const WEBVIEW = Object.freeze({
-  byLiver: webviewByInstaller, version: webviewVersion, folder: webviewFolder, verify: assertMicrosoftSigned, install: installWebview,
+  byLiver: webviewByInstaller, version: webviewVersion, folder: webviewFolder, sweep: sweepWebviewFolders, verify: assertMicrosoftSigned, install: installWebview,
 });
 
 /**
  * Движок страниц, который ставит Liver (Windows без WebView2): загрузчик Microsoft, его подпись, молча. Не
- * встал — сам пробует снова через сутки (tried): качать сотни мегабайт при каждом запуске не помогло бы.
+ * встал — сам пробует снова через сутки (tried): качать сотни мегабайт при каждом запуске не помогло бы. Его
+ * загрузчик переживает перезапуск панели: второй рядом не запускается, ждём первого.
  */
 async function ensureEngine({ home, platform, tried, fetchImpl, engine, signal, now }) {
   if (!engine.byLiver(platform)) return;
   try { if (await engine.version()) return; } catch { return; } // реестр закрыт: есть ли движок, скажет проверка программы
   if (tried && now() - Date.parse(tried.at) < ENGINE_RETRY_MS) throw Object.assign(new Unfit("engine", tried.detail), { tried });
+  const until = now() + ENGINE_WAIT_MS;
+  let waited = false;
+  while (await engine.sweep(home)) {
+    if (now() > until) throw new Unfit("engine", "the previous WebView2 installer is still running");
+    waited = true;
+    await pause(engine.pollMs ?? ENGINE_POLL_MS, undefined, { signal });
+  }
+  if (waited && await engine.version()) return;
   const dir = await engine.folder(home);
   try {
     const file = join(dir, WEBVIEW_SETUP.file);
@@ -159,6 +172,12 @@ async function ensureEngine({ home, platform, tried, fetchImpl, engine, signal, 
     try { await engine.verify(file); await engine.install(file); }
     catch (error) { throw Object.assign(new Unfit("engine", error.message), { tried: { at: new Date(now()).toISOString(), detail: String(error.message).slice(0, 600) } }); }
   } finally { await tidy(dir); }
+}
+
+/** Остатки установок движка — прочь, даже когда он давно стоит. Не вышло — доставке окна не мешает. */
+async function sweepEngine(home, platform, engine) {
+  if (!engine?.byLiver(platform)) return;
+  try { await engine.sweep(home); } catch { /* реестр или папка закрыты — в другой раз */ }
 }
 
 /** Папки и файлы прежних номеров — прочь. Запущенную программу не трогает; чужое не трогает тоже. */
@@ -199,6 +218,7 @@ export async function ensureWindowShell({
     if (!release) return { state: "busy" };
     const archive = join(home, basename(file[0]));
     if (clean) await sweep(home, [part.version, basename(archive), `${basename(archive)}.part`], platform);
+    if (clean) await sweepEngine(home, platform, engine);
     return await provide({ part, file, archive, home, platform, env, fetchImpl, freeBytes, check, engine, fresh, signal, now });
   } catch (error) {
     return signal.aborted ? { state: "cancelled" } : unfit(error);

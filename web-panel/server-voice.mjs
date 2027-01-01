@@ -3,8 +3,10 @@
 
 import { HttpError } from "./server-errors.mjs";
 
-/** voice — подмена createPanel; updating() — идёт ли обновление панели (server-update.mjs). */
-export function createVoice({ env, tr }, { voice, updating }) {
+const bundledFfmpeg = async () => (await import("../console-core/runtime-parts.mjs")).ensureBundledFfmpeg();
+
+/** voice, ffmpeg, later — подмены; updating() — идёт ли обновление панели (server-update.mjs). */
+export function createVoice({ env, tr, failed }, { voice, updating, ffmpeg = bundledFfmpeg, later = setTimeout }) {
   // Распознавание голоса (console-core/voice-runtime.mjs): часть установки панели. Запуск сам
   // доводит его до voice-parts.json — из файлов установщика, иначе из сети; не вышло (нет сети) —
   // повтор через VOICE_RETRY_MS. Кнопка в настройках — переустановить или вернуть убранное.
@@ -57,13 +59,19 @@ export function createVoice({ env, tr }, { voice, updating }) {
   }
 
   // ffmpeg из установщика (console-core/runtime-parts.mjs): у поставленного до того, как он появился
-  // в установщике, его нет — доставляем при запуске; не скачалось — повтор через час.
+  // в установщике, его нет — доставляем при запуске. Не вышло — причина в журнал и повтор: через час, дальше
+  // вдвое реже, до раза в сутки — архив большой, а диск или антивирус сами проходят не скоро.
   const FFMPEG_RETRY_MS = 3600_000;
-  let ffmpegRetry = null;
-  function startFfmpegEnsure() {
-    clearTimeout(ffmpegRetry);
-    import("../console-core/runtime-parts.mjs").then(({ ensureBundledFfmpeg }) => ensureBundledFfmpeg())
-      .catch(() => { ffmpegRetry = setTimeout(startFfmpegEnsure, FFMPEG_RETRY_MS); ffmpegRetry.unref?.(); });
+  const FFMPEG_RETRY_MAX_MS = 24 * 3600_000;
+  async function startFfmpegEnsure(retryMs = FFMPEG_RETRY_MS) {
+    let problem = null;
+    try {
+      const result = await ffmpeg();
+      if (result?.skipped === "failed") problem = result.error;
+    } catch (error) { problem = error?.message ?? error; }
+    if (problem === null) return;
+    failed("ffmpeg", String(problem));
+    later(() => startFfmpegEnsure(Math.min(retryMs * 2, FFMPEG_RETRY_MAX_MS)), retryMs)?.unref?.();
   }
 
   /** При запуске панели: поставить недостающее; не вышло — повторять, пока не встанет. */

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { bundledFfmpegMissing, ensureBundledFfmpeg, ffmpegHome, partFiles } from "../console-core/runtime-parts.mjs";
+import { createVoice } from "../web-panel/server-voice.mjs";
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const tarBin = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -70,6 +71,19 @@ test("ffmpeg: программа не из установщика — не тр�
     assert.match(bad.error, /sha256/);
     assert.equal(bundledFfmpegMissing({ runtime: w.runtime }), true);
   } finally { w.cleanup(); }
+});
+
+test("запуск панели: ffmpeg не встал — причина в журнал и повтор, дальше реже; встал — тихо", async () => {
+  const log = [];
+  const later = [];
+  const answers = [async () => ({ skipped: "failed", error: "ENOSPC" }), async () => { throw new Error("offline"); }, async () => ({ skipped: "present" })];
+  const panel = createVoice({ env: {}, tr: (key) => key, failed: (where, text) => log.push([where, text]) },
+    { voice: {}, updating: () => false, ffmpeg: () => answers.shift()(), later: (fn, ms) => { later.push([fn, ms]); } });
+  await panel.startFfmpegEnsure();
+  await later[0][0]();
+  await later[1][0]();
+  assert.deepEqual(log, [["ffmpeg", "ENOSPC"], ["ffmpeg", "offline"]]);
+  assert.deepEqual(later.map(([, ms]) => ms), [3600_000, 7200_000]);
 });
 
 test("файлы части: одна пара с общим base или список пар с полными адресами", () => {
