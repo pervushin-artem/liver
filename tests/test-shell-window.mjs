@@ -242,8 +242,10 @@ test("передача окна: упало через 2 с после пока�
     const breaking = open({ hidden: true, settleMs: 60_000 });
     await until("значок стоит", () => mark());
     assert.equal(await command("break"), null);
-    assert.deepEqual(await breaking, { reason: "test", kind: "sure" });
-    await gone("причину уже знает Liver");
+    const broke = await breaking;
+    assert.deepEqual(broke, { reason: "test", kind: "sure" });
+    runs().count(broke); // программу могли завершить раньше её чистого выхода
+    assert.equal(mark(), null, "записанная неудача второй раз не считается");
 
     // Движок пропал, а запускают значком: до первого показа страницы ещё далеко, но сказано сразу.
     if (process.platform === "win32") {
