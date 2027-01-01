@@ -238,6 +238,10 @@ const hasCodeVersion = (t) => { try { git("cat-file", "-e", `${t}:console-core/c
 // Откуда обновляются люди: с прошлой метки и с последней метки старого кода (до счёта правок,
 // установщики 1.3002 и раньше): их update.mjs грузит часть новой версии в своём процессе —
 // так выпуск 1.3071 на Windows откатывался, хотя с прошлой метки обновлялся.
+// Открытая панель через минуту после запуска сама проверяет обновления и вернула бы метки и origin/main к тем, что на
+// GitHub, посреди проверки: пока она идёт, спрашивать панели негде.
+const origin = git("remote", "get-url", "origin");
+git("remote", "set-url", "origin", join(app, "no-such-origin"));
 const sources = [...new Set([older[0], older.find((t) => !hasCodeVersion(t))].filter(Boolean))];
 for (const previous of sources) {
   // Прошлая метка со старым кодом видит только метки: сборка без своей метки (package-check, main
@@ -282,5 +286,6 @@ for (const previous of sources) {
     if (localTag) { git("tag", "-d", localTag); tags.splice(tags.indexOf(localTag), 1); }
   }
 }
+git("remote", "set-url", "origin", origin);
 console.log(`ok: ${base}`);
 process.exit(0);
