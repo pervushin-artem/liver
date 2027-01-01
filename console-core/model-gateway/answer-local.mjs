@@ -22,10 +22,10 @@ export function createLocalAnswer({ opts, stats, noteError, log, upstream }) {
     startStream(res);
     const rewriter = createSseRewriter(ctx, counters, { keepaliveMs: opts.keepaliveMs });
     const write = (out) => { if (out) { call.bytesOut += Buffer.byteLength(out); res.write(out); } };
-    await pumpStream(up, deadline.touch, (chunk) => write(rewriter.push(chunk)));
+    const { broken } = await pumpStream(up, deadline.touch, (chunk) => write(rewriter.push(chunk)));
     const cut = deadline.cut;
     if (cut === "cancelled") return cut;
-    const complete = up.complete && !cut;
+    const complete = up.complete && !cut && !broken;
     if (complete) write(rewriter.end());
     else {
       noteError(cut ?? "stream_broken", null);

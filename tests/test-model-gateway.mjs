@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
 import { spawn } from "node:child_process";
+import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
@@ -17,6 +18,7 @@ import { createInterface } from "node:readline";
 import { createModelGateway, newGatewayKey, RESPONSES_PATH, TURN_CLASS_PATH } from "../console-core/model-gateway/index.mjs";
 import { IMAGE_NOTE, PLAIN_FINAL_NOTE, createSseRewriter, prepareRequest, transformEvent, unwrapFinal, wrapFinal } from "../console-core/model-gateway/transform.mjs";
 import { createQueue } from "../console-core/model-gateway/queue.mjs";
+import { createLocalAnswer } from "../console-core/model-gateway/answer-local.mjs";
 import { foreignReason } from "../console-core/model-gateway/http-io.mjs";
 import { createDeadline } from "../console-core/model-gateway/responses.mjs";
 import { createTurnClasses } from "../console-core/model-gateway/turn-class.mjs";
@@ -675,6 +677,23 @@ test("срок запроса: чем оборван — Codex ушёл или �
   assert.equal(late.cut, "timeout", "обрыв по сроку — не уход Codex");
   assert.equal(timeouts, 1);
   late.clear();
+});
+
+test("поток модели не разобрать — response.failed, даже если ответ пришёл целиком", async () => {
+  const up = Object.assign(new PassThrough(), { statusCode: 200, headers: { "content-type": "text/event-stream" }, complete: true });
+  const errors = [];
+  const local = createLocalAnswer({
+    opts: { keepaliveMs: 10_000 }, stats: { plainFinals: 0, jsonFinals: 0 }, noteError: (kind) => errors.push(kind), log: () => {},
+    upstream: { callModel: async () => ({ response: up }) },
+  });
+  let text = "";
+  const res = { writeHead() {}, write(chunk) { text += chunk; }, end() {} };
+  const answered = local.answer({ res, agentId: "a", body: { stream: true }, ctx: {}, payload: Buffer.alloc(0), abort: new AbortController(), deadline: { touch() {}, cut: null }, bytesOut: 0 });
+  up.end("x".repeat(5 * 1024 * 1024)); // блок без конца, больше предела разбора
+  assert.equal(await answered, "error");
+  assert.deepEqual(errors, ["stream_broken"]);
+  assert.deepEqual(sse(text).map((e) => e.type), ["response.failed"]);
+  assert.ok(text.length < 1000, "сломанный блок Codex не уходит");
 });
 
 test("журнал и здоровье: ни текста, ни инструментов, ни ключей", async (t) => {
