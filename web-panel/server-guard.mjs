@@ -7,7 +7,7 @@ import { seenGroupsDirOf, unallowedSeenGroups } from "../console-core/seen-group
 import { accessRisks, accessWarnings, readAccess } from "../console-core/index.mjs";
 import { guardKindOf } from "../console-core/engines.mjs";
 import {
-  ELEVATION_MS, accessStatus, beginEnrollment, confirmEnrollment, approvalTarget, codeProblem, isEnrolled, readTotpConfig, verifyCode,
+  ELEVATION_MS, accessStatus, approvalStore, beginEnrollment, confirmEnrollment, approvalTarget, codeProblem, isEnrolled, readTotpConfig, verifyCode,
 } from "../console-core/guard.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
 import { HttpError } from "./server-errors.mjs";
@@ -34,26 +34,30 @@ export function qrSvg(text) {
 export const guardKind = guardKindOf;
 
 /** Сверка с одобренным списком (console-core/guard.mjs) — для показа. */
-function guardSummary(env, agentId, engine = "claude") {
+function guardSummary(env, agentId, engine, { t, store }) {
   const kind = guardKind(engine);
   try {
-    const status = accessStatus(kind, agentId, { env, t: panelTranslator(env) });
+    const status = accessStatus(kind, agentId, { env, t, store });
     return {
       state: status.state, changes: status.changes ?? [], approvedAt: status.approvedAt ?? null,
       pending: status.pending ? { detectedAt: status.pending.detectedAt, changes: status.pending.changes ?? [] } : null,
       // Что одобрит кнопка «Одобрить» — ровно это и показывается, и отпечаток
       // этого же уходит обратно: сервер одобрит только то, что видел человек.
       approve: ["drift", "unapproved", "tampered", "narrowed"].includes(status.state) || status.pending
-        ? (({ source, changes, hash }) => ({ source, changes, hash }))(approvalTarget(kind, agentId, { env, t: panelTranslator(env) }) ?? { source: "none", changes: [], hash: "" })
+        ? (({ source, changes, hash }) => ({ source, changes, hash }))(approvalTarget(kind, agentId, { env, t, store, status }) ?? { source: "none", changes: [], hash: "" })
         : null,
     };
   } catch (error) {
-    return { state: "error", changes: [messageOf(error, panelTranslator(env))], pending: false, approvedAt: null };
+    return { state: "error", changes: [messageOf(error, t)], pending: false, approvedAt: null };
   }
 }
 
-export function accessSummary(stateDir, env, agentId, engine = "claude") {
-  const guard = agentId ? guardSummary(env, agentId, engine) : null;
+/**
+ * Доступ агента для страницы. t и store — переводчик и хранилище одобрений (approvalStore), общие
+ * для прохода по многим агентам; хранилище живёт не дольше одного ответа.
+ */
+export function accessSummary(stateDir, env, agentId, engine = "claude", { t = panelTranslator(env), store = approvalStore(env) } = {}) {
+  const guard = agentId ? guardSummary(env, agentId, engine, { t, store }) : null;
   try {
     const access = readAccess(stateDir, { engine });
     return {
@@ -67,12 +71,12 @@ export function accessSummary(stateDir, env, agentId, engine = "claude") {
       // Группы, где бот есть, но их нет в списке (console-core/seen-groups.mjs): разрешить — та же
       // кнопка добавления группы, под код 2FA.
       seenGroups: unallowedSeenGroups(seenGroupsDirOf(stateDir, engine), access.groups).map(({ id, title, lastSeen }) => ({ id, title, lastSeen })),
-      warnings: accessWarnings(access, panelTranslator(env), { engine }),
-      risks: accessRisks(access, panelTranslator(env), { engine }),
+      warnings: accessWarnings(access, t, { engine }),
+      risks: accessRisks(access, t, { engine }),
       guard,
     };
   } catch (error) {
-    return { ok: false, error: panelTranslator(env)("server.access_unreadable", { error: messageOf(error, panelTranslator(env)) }), guard };
+    return { ok: false, error: t("server.access_unreadable", { error: messageOf(error, t) }), guard };
   }
 }
 

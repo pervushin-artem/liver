@@ -20,6 +20,7 @@ import { readCatalog } from "../console-core/model-install.mjs";
 import { deepseekSettings, readDeepseekCatalog } from "../console-core/deepseek.mjs";
 import { FALLBACK, availableLanguages, loadMessages, panelTranslator, readLanguage, writeLanguage } from "../console-core/i18n.mjs";
 import { limitText } from "../console-core/usage-limit.mjs";
+import { approvalStore } from "../console-core/guard.mjs";
 import { recordEvent } from "../console-core/agent-history.mjs";
 import { pauseView, readPause } from "../console-core/agent-pause.mjs";
 import { readShadow } from "../console-core/shadow-report.mjs";
@@ -116,23 +117,32 @@ const SUPERVISOR_REASONS = ["not-started", "starting", "process-gone", "stale", 
 export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
   guardInfo, timersOrError, localModels, deepseekRoutes, codeChanged, stopMarkDir, startSupervisor, resultWaitMs,
 }) {
+  // Общее для всех агентов — реестр, одобрения, язык, таймеры — читается один раз на ответ:
+  // число чтений диска на агента не зависит от того, сколько агентов рядом.
   function state(session) {
     const config = loadOrEmpty();
+    const t = panelTranslator(env);
+    const approvals = approvalStore(env);
     const { timers: allTimers, error: timersError } = timersOrError();
+    const timersOf = new Map();
+    for (const timer of allTimers) {
+      if (!timersOf.has(timer.agent)) timersOf.set(timer.agent, []);
+      timersOf.get(timer.agent).push(timer);
+    }
     // Агент незнакомого движка (реестр более новой версии) не показывается: этой версии нечем
     // им управлять, а его каталог и доступ она не знает. Его действия отвергает findAgent.
     const agents = config.agents.filter((agent) => isEngine(agent.engine)).map((agent) => {
       const { stateDir, problem } = stateDirOrProblem(agent, env);
       const caps = engineOf(agent.engine);
       const codex = caps.harness === "codex";
-      const own = allTimers.filter((t) => t.agent === agent.id);
-      const active = own.filter((t) => t.enabled && !timerEnded(t)).sort((a, b) => String(a.nextFireAt).localeCompare(String(b.nextFireAt)));
+      const own = timersOf.get(agent.id) ?? [];
+      const active = own.filter((timer) => timer.enabled && !timerEnded(timer)).sort((a, b) => String(a.nextFireAt).localeCompare(String(b.nextFireAt)));
       const timers = { total: own.length, active: active.length, next: active[0]?.nextFireAt ?? null,
-        failed: own.filter((t) => t.lastResult?.status === "failed").length };
+        failed: own.filter((timer) => timer.lastResult?.status === "failed").length };
       // Каталог не определить (негодный проект в реестре): строка этого агента — с причиной
       // (problem, «Требуют внимания»), файлов его не читаем; остальные агенты — как обычно.
       if (problem) {
-        const text = panelTranslator(env)(problem.key, problem.params);
+        const text = t(problem.key, problem.params);
         return {
           key: `${agent.engine}:${agent.id}`, id: agent.id, engine: agent.engine, project: agent.project, purpose: agent.purpose, role: agent.role,
           defaultModel: agent.defaultModel, model: agent.defaultModel, enabled: agent.enabled,
@@ -145,7 +155,7 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
         defaultModel: agent.defaultModel, model: caps.liveModelSwitch ? currentModel(stateDir, agent.defaultModel) : agent.defaultModel,
         enabled: agent.enabled,
         tokenSet: caps.tokenStore === "codex-token" ? hasCodexToken(stateDir, { env }) : hasBotToken(stateDir), alive: pluginAlive(stateDir, agent.engine), stateDir,
-        access: accessSummary(stateDir, env, agent.id, agent.engine),
+        access: accessSummary(stateDir, env, agent.id, agent.engine, { t, store: approvals }),
         // Режим чатов и адресат в группе — у движка с группами (у моста Codex режим всегда общий).
         ...(caps.groups || caps.perChat ? { chatRouting: agent.chatRouting } : {}),
         // Ступень рассуждения — у движка со своей шкалой (engines.json, efforts); "" — умолчание движка.
@@ -153,7 +163,7 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
         ...(codex ? {
           sandbox: agent.sandbox, networkAccess: agent.networkAccess,
           approvalPolicy: agent.approvalPolicy, allowNoIsolation: agent.allowNoIsolation,
-          bridge: codexBridgeState(stateDir, panelTranslator(env)),
+          bridge: codexBridgeState(stateDir, t),
         } : { browser: agent.browser === true }),
         timers,
       };
@@ -189,12 +199,12 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
         workDirExists: existsSync(p.workDir),
       })),
       agents,
-      usage: usage ? { ...usage, text: formatUsage(usage, panelTranslator(env)) } : null,
+      usage: usage ? { ...usage, text: formatUsage(usage, t) } : null,
       guard: guardInfo(session),
       // Таймеры коротко — для колонки «Таймеры» обзора: ближайший срок, пауза, сбой, закончился.
-      timers: timerViews(allTimers, { env, t: panelTranslator(env), config }).map((t) => ({
-        id: t.id, agent: t.agent, agentName: t.agentName, title: t.title, enabled: t.enabled, nextFireAt: t.nextFireAt,
-        scheduleText: t.scheduleText, state: t.state, status: t.lastResult?.status ?? null,
+      timers: timerViews(allTimers, { env, t, config }).map((timer) => ({
+        id: timer.id, agent: timer.agent, agentName: timer.agentName, title: timer.title, enabled: timer.enabled, nextFireAt: timer.nextFireAt,
+        scheduleText: timer.scheduleText, state: timer.state, status: timer.lastResult?.status ?? null,
       })),
       timersDaemon: readDaemon(env),
       timersError,
@@ -217,6 +227,7 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
     // Время запуска переезда — в фоне: синхронный PowerShell держал бы каждый запрос (и весь сервер) секунды.
     const status = !read.running && moveHold(env, { dir: stopMarkDir, startTimeOf: startTimeInBackground }) ? { ...read, reason: "moving" } : read;
     const t = panelTranslator(env);
+    const lang = readLanguage(env) ?? FALLBACK;
     // Подписи состояний и действий — на языке панели: супервизор пишет их по-русски
     // (так их видит и консольная панель), а перевод — по коду состояния.
     const label = (code, fallback) => (t.has(`state.${code}.label`) ? t(`state.${code}.label`) : fallback);
@@ -236,7 +247,7 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
       actions: PANEL_ACTIONS.map((a) => ({ ...a, label: t.has(`action.${a.id}.label`) ? t(`action.${a.id}.label`) : a.label })),
       agents: (status.agents ?? []).map((a) => ({ ...a, label: label(a.state, a.label),
         // Лимит подписки: срок, чей и строка для «Требуют внимания» на языке панели.
-        limit: a.limit ? { ...a.limit, message: limitText(t, a.limit, { lang: readLanguage(env) ?? FALLBACK }) } : null,
+        limit: a.limit ? { ...a.limit, message: limitText(t, a.limit, { lang }) } : null,
         chats: Array.isArray(a.chats) ? a.chats.map((c) => ({ ...c, stateLabel: label(c.state, c.stateLabel) })) : a.chats })),
       summary: summarizeStates(status.agents),
     };

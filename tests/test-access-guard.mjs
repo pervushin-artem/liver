@@ -15,7 +15,7 @@ import test from "node:test";
 
 import {
   LOCKOUT_MS, MAX_FAILURES, accessStatus, approvalTarget, approveAccess, approveAccessVerified, beginEnrollment, changeAccessApproved, changeAccessWithCode, changeManyWithCode,
-  confirmEnrollment, disableAccess, enforceAtLaunch, forgetReach, getApproval, isEnrolled, listPending, readProjection, readReach, restrictToCurrentUser, revertAccess,
+  approvalStore, confirmEnrollment, describeChangeItems, disableAccess, enforceAtLaunch, forgetReach, getApproval, isEnrolled, readPending, readProjection, readReach, renderText, restrictToCurrentUser, revertAccess,
   KINDS, snapshotAll, verifyCode, writeApproval,
 } from "../console-core/guard.mjs";
 import { base32Decode, hotp, totp } from "../console-core/totp.mjs";
@@ -271,8 +271,7 @@ test("запуск: расширение в обход панели откаты
     const again = await enforceAtLaunch("claude", "a", { env });
     assert.deepEqual([again.state, again.snapshot], ["approved", decision.snapshot]);
     assert.equal(now.ackReaction, "👀", "прочие поля сохранены");
-    assert.equal(listPending(env).length, 1, "изменение отложено, а не потеряно");
-    assert.deepEqual(listPending(env)[0].projection.allowFrom, [OWNER, STRANGER]);
+    assert.deepEqual(readPending(env, "claude", "a").projection.allowFrom, [OWNER, STRANGER], "изменение отложено, а не потеряно");
 
     assert.equal(tg.sent.length, 1, "владелец предупреждён");
     assert.equal(tg.sent[0].body.chat_id, OWNER, "адресат — владелец из одобренного, а не вписанный");
@@ -376,7 +375,7 @@ test("одобрение отложенного — только с кодом; 
     approveAccess("claude", "a", code, { env, now, expect });
     assert.deepEqual(readAccessFile(env, "a").allowFrom, [OWNER, "2002"], "отложенное применено");
     assert.equal(accessStatus("claude", "a", { env }).state, "approved");
-    assert.equal(listPending(env).length, 0);
+    assert.equal(readPending(env, "claude", "a"), null);
 
     writeAccess(env, "a", { dmPolicy: "allowlist", allowFrom: [OWNER, "2002", STRANGER], groups: {} });
     revertAccess("claude", "a", { env });
@@ -406,7 +405,7 @@ test("профили чатов (claude-chats): расширение до full �
     assert.equal(drift.state, "drift", "новый чат с full — расширение");
     assert.deepEqual(fullOf(), ["grp-1"], "откат к одобренному: grp-2 больше не full");
     assert.equal(JSON.parse(readFileSync(file, "utf8")).chats["dm-9"]?.profile, "restricted", "ограничение сохранено");
-    assert.ok(listPending(env).some((p) => p.kind === "claude-chats"), "изменение отложено для владельца");
+    assert.equal(readPending(env, "claude-chats", "a")?.kind, "claude-chats", "изменение отложено для владельца");
     write({ "grp-1": { profile: "restricted" } });
     assert.equal((await enforceAtLaunch("claude-chats", "a", { env })).state, "narrowed", "снять full — сужение, принимается само");
     write({ "grp-1": { profile: "admin" } });
@@ -741,21 +740,44 @@ test("уровень «весь компьютер» уходит с агент�
     assert.equal(accessStatus("claude", "a", { env }).state, "approved", "список доступа и подписи остальных не задеты");
   } finally { cleanup(); }
 });
-test("описание изменения: списки и объекты печатаются читаемо, пустое к пустому не шумит", async () => {
-  const { describeChange } = await import("../console-core/guard.mjs");
-  const lines = describeChange("codex-registry", null, {
+test("описание изменения: списки и объекты печатаются читаемо, пустое к пустому не шумит", () => {
+  const lines = describeChangeItems("codex-registry", null, {
     dmPolicy: "allowlist",
     allowFrom: "1",
     groups: { "-100": { allowFrom: [] } },
     mentionPatterns: [],
   });
-  assert.deepEqual(lines, [
+  assert.deepEqual(lines.map((item) => renderText(item, translator("ru"))), [
     "dmPolicy: «» → «allowlist»",
     "allowFrom: «» → «1»",
     'groups: «» → «{"-100":{"allowFrom":[]}}»',
   ]);
   const same = { dmPolicy: "allowlist", groups: { "-1": { allowFrom: ["2"] } } };
-  assert.deepEqual(describeChange("codex-registry", structuredClone(same), same), []);
+  assert.deepEqual(describeChangeItems("codex-registry", structuredClone(same), same), []);
+});
+
+// Хранилище прохода: у многих агентов тот же ответ, что у каждого по отдельности, а файл, который
+// не читается, — отказ каждому. Отозванное видно следующему проходу.
+test("хранилище одобрений на один проход: тот же ответ, что без него; отзыв виден следующему проходу; испорченное — отказ каждому", () => {
+  const { env, cleanup } = sandbox();
+  try {
+    enroll(env);
+    const allow = (id, ...allowFrom) => writeAccess(env, id, { dmPolicy: "allowlist", allowFrom, groups: {} });
+    for (const id of ["a", "b", "c"]) allow(id, OWNER);
+    for (const id of ["a", "b"]) approve(env, id);
+    allow("b", OWNER, STRANGER);
+    const states = (store) => ["a", "b", "c"].map((id) => accessStatus("claude", id, { env, ...(store ? { store } : {}) }).state);
+    assert.deepEqual(states(), ["approved", "drift", "unapproved"]);
+    const store = approvalStore(env);
+    assert.deepEqual(states(store), states());
+    const alone = approvalTarget("claude", "b", { env });
+    assert.deepEqual(approvalTarget("claude", "b", { env, store, status: accessStatus("claude", "b", { env, store }) }), alone, "отпечаток тот же");
+
+    writeApproval(env, "claude", "a", { dmPolicy: "allowlist", allowFrom: [], groups: {}, mentionPatterns: [] }, "test");
+    assert.deepEqual(states(approvalStore(env)), ["drift", "drift", "unapproved"], "отозванное — не «одобрено» уже в следующем проходе");
+    writeFileSync(join(env.AGENT_CONSOLE_HOME, "security", "approved.json"), "{");
+    assert.deepEqual(states(approvalStore(env)), ["tampered", "tampered", "tampered"], "не читается — отказ каждому, а не «одобрений нет»");
+  } finally { cleanup(); }
 });
 
 // grant: изменение и одобрение одной командой. Неверный код не оставляет изменения
@@ -907,7 +929,9 @@ const noNet = { fetchImpl: async () => ({ ok: true }) };
 function frozen(env) {
   const read = (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } };
   const security = join(env.AGENT_CONSOLE_HOME, "security");
-  return JSON.stringify([read(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "a", "access.json")), read(join(security, "approved.json")), listPending(env)]);
+  const pending = join(security, "pending");
+  return JSON.stringify([read(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "a", "access.json")), read(join(security, "approved.json")),
+    existsSync(pending) ? readdirSync(pending).sort().map((name) => [name, read(join(pending, name))]) : []]);
 }
 
 function withCodes(run) {

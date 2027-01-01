@@ -31,6 +31,7 @@ export function timerGivesWork(body) {
  * on | paused | ended | agent_off | agent_gone, запущен ли агент сейчас (agentRunning, agentAsleep)
  * и последний настоящий запуск lastRun — итог «закончился» запуском не считается, вместо него
  * прошлый запуск из истории. Закончился — по сроку окончания, а не по итогу (timerEnded).
+ * config — реестр, прочитанный один раз на все таймеры.
  */
 export function timerViews(timers, { env = process.env, t, config, now = new Date() }) {
   const agents = new Map();
@@ -38,7 +39,7 @@ export function timerViews(timers, { env = process.env, t, config, now = new Dat
   const projects = new Map((config?.projects ?? []).map((p) => [p.id, p]));
   const agentOf = (id) => {
     if (!agents.has(id)) {
-      const agent = resolveAgent(id, env);
+      const agent = resolveAgent(id, env, { config });
       agents.set(id, { agent, where: agent ? agentWhere(agent, { env, now }) : null });
     }
     return agents.get(id);

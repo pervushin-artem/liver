@@ -305,7 +305,9 @@ export function sourcePath(kind, id, env, dir) {
 export function readProjection(kind, id, { env = process.env, dir = "" } = {}) {
   const spec = kindOf(kind);
   const path = sourcePath(kind, id, env, dir);
-  return { path, raw: spec.read(path), projection: spec.project(spec.read(path)) };
+  // Одно чтение: замечания о виде файла (raw) и сверяемый список (projection) — об одном и том же.
+  const raw = spec.read(path);
+  return { path, raw, projection: spec.project(raw) };
 }
 
 /** Вид общего списка агента реестра (guardKind его движка) или null — агента нет. */

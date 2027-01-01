@@ -81,10 +81,29 @@ function readApprovals(env) {
   return data?.entries && typeof data.entries === "object" ? data.entries : {};
 }
 
-export function getApproval(env, kind, id) {
-  const entry = readApprovals(env)[approvalKey(kind, id)];
+/**
+ * Хранилище 2FA и одобрений на ОДИН проход: каждый файл (секрет, ключ подписи, одобрения всех
+ * агентов) читается один раз, при первом обращении, а не заново у каждого агента. Только чтение и
+ * только на время одного синхронного прохода: следующий заводит новое хранилище, поэтому отозванный
+ * доступ виден сразу. Не прочитался файл — исключение каждому, кто спросит, а не «одобрений нет».
+ * Записи (writeApproval) и проверка кода его не берут: они читают файлы сами, под замком.
+ */
+export function approvalStore(env = process.env) {
+  const once = (read) => {
+    let got = null;
+    return () => {
+      if (!got) { try { got = { value: read(env) }; } catch (error) { got = { error }; } }
+      if (got.error) throw got.error;
+      return got.value;
+    };
+  };
+  return { enrolled: once(isEnrolled), remnants: once(guardRemnants), entries: once(readApprovals), key: once(readKey) };
+}
+
+export function getApproval(env, kind, id, store = approvalStore(env)) {
+  const entry = store.entries()[approvalKey(kind, id)];
   if (!entry) return null;
-  const key = readKey(env);
+  const key = store.key();
   const { sig, ...body } = entry;
   // Подпись связывает список с видом и id агента: чужое одобрение под своё имя не переносится.
   const valid = Boolean(key) && body.kind === kind && body.id === id && signatureValid(key, body, sig);
@@ -156,12 +175,6 @@ export function readPending(env, kind, id) {
   try { return readJsonOptional(pendingPath(env, kind, id)); } catch { return null; }
 }
 
-export function listPending(env = process.env) {
-  const dir = join(securityDir(env), FILES.pending);
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => { try { return readJsonOptional(join(dir, n)); } catch { return null; } }).filter(Boolean);
-}
-
 /** Чем текущий список отличается от одобренного — данными { key, params }. */
 export function describeChangeItems(kind, approved, current) {
   const lines = [];
@@ -194,11 +207,6 @@ export function describeChangeItems(kind, approved, current) {
   return lines;
 }
 
-/** То же строками на языке t (по умолчанию русский). */
-export function describeChange(kind, approved, current, t = ru()) {
-  return renderAll(describeChangeItems(kind, approved, current), t);
-}
-
 const nonstandard = (problems) => problems.map((problem) => text("guard.change.nonstandard", { problem }));
 
 /**
@@ -223,10 +231,11 @@ function describePending(kind, pending, approved, t) {
  *   empty       одобренного нет, но и доступа ни у кого (примется сам);
  *   tampered    подпись одобрения не сходится (запуск не состоится);
  *   error       файл не читается.
+ * store — хранилище прохода по многим агентам (approvalStore).
  */
-export function accessStatus(kind, id, { env = process.env, dir = "", t = ru() } = {}) {
+export function accessStatus(kind, id, { env = process.env, dir = "", t = ru(), store = approvalStore(env) } = {}) {
   const spec = kindOf(kind);
-  const base = { kind, id, enrolled: isEnrolled(env) };
+  const base = { kind, id, enrolled: store.enrolled() };
   let current;
   try { current = readProjection(kind, id, { env, dir }); }
   catch (error) { return { ...base, state: "error", error: t("guard.status.unreadable", { error: messageOfText(error, t) }) }; }
@@ -235,11 +244,11 @@ export function accessStatus(kind, id, { env = process.env, dir = "", t = ru() }
   if (!base.enrolled) {
     // Следы включённой 2FA без самой 2FA: удалили секрет или ключ. Это не
     // «выключено», а «выключили в обход» — агент не поднимается, панель краснеет.
-    if (guardRemnants(env)) return { ...result, state: "tampered", error: t("guard.status.files_deleted") };
+    if (store.remnants()) return { ...result, state: "tampered", error: t("guard.status.files_deleted") };
     return { ...result, state: "off" };
   }
   let approval;
-  try { approval = getApproval(env, kind, id); }
+  try { approval = getApproval(env, kind, id, store); }
   catch (error) { return { ...result, state: "tampered", error: messageOfText(error, t) }; }
   const shape = kindOf(kind).problems ? kindOf(kind).problems(current.raw) : [];
   if (!approval) {
@@ -421,12 +430,12 @@ export function revertAccess(kind, id, { env = process.env, dir = "" } = {}) {
 /** Что именно одобрит approve: отложенное, а если его нет — текущий файл.
  *  hash — отпечаток агента, нынешнего одобрения и нового списка: показывающий шлёт тот,
  *  что ПОКАЗАЛ, и одобряется только он. Сменилось одобрение — другая и разница, поэтому
- *  прежний отпечаток не годится. */
-export function approvalTarget(kind, id, { env = process.env, dir = "", t = ru() } = {}) {
+ *  прежний отпечаток не годится. store — хранилище прохода (approvalStore), status — уже
+ *  посчитанный по нему accessStatus: показывающему нужны оба, и второе чтение ни к чему. */
+export function approvalTarget(kind, id, { env = process.env, dir = "", t = ru(), store = approvalStore(env), status = accessStatus(kind, id, { env, dir, t, store }) } = {}) {
   // Отпечаток — по проекции, а не по тексту changes: язык показа на него не влияет.
-  const status = accessStatus(kind, id, { env, dir, t });
   let stamp;
-  try { stamp = approvalStamp(env, kind, id); } catch (error) { stamp = `unreadable: ${error.message}`; }
+  try { stamp = approvalStamp(env, kind, id, store); } catch (error) { stamp = `unreadable: ${error.message}`; }
   const target = (source, projection, changes) => ({ source, projection, changes: changes ?? [], hash: projectionHash({ kind, id, stamp, projection }) });
   if (status.pending?.projection) return target("pending", status.pending.projection, status.pending.changes);
   return status.current ? target("current", status.current, status.changes) : null;
@@ -473,10 +482,11 @@ export function listGuardedAgents(env = process.env) {
  * expect — показанный план: набор агентов или любой список с тех пор изменился — отказ.
  */
 export function snapshotAll({ env = process.env, code = "", dryRun = false, now = Date.now(), expect = null, t = ru() } = {}) {
+  const store = approvalStore(env);
   const plan = listGuardedAgents(env).map(({ kind, id }) => {
     try {
       const { projection } = readProjection(kind, id, { env });
-      const approval = isEnrolled(env) ? getApproval(env, kind, id) : null;
+      const approval = store.enrolled() ? getApproval(env, kind, id, store) : null;
       const same = approval?.valid && canonical(approval.projection) === canonical(projection);
       return { kind, id, projection, action: same ? "unchanged" : "approve" };
     } catch (error) {
@@ -535,8 +545,8 @@ export function disableAccess(kind, id, { env = process.env } = {}) {
 }
 
 /** Отпечаток действующего одобрения: сменилось одобрение — сменился и он. */
-function approvalStamp(env, kind, id) {
-  const approval = getApproval(env, kind, id);
+function approvalStamp(env, kind, id, store = approvalStore(env)) {
+  const approval = getApproval(env, kind, id, store);
   return canonical(approval ? [approval.valid, approval.approvedAt ?? "", approval.projection] : null);
 }
 

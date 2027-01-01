@@ -59,11 +59,13 @@ export function mutate(env, fn) {
 //
 // Таймер ссылается на агента по id: агент реестра любого движка или агент Codex
 // старой схемы (каталог %USERPROFILE%\.codex\channels\<id> с agent.json вне реестра).
-export function resolveAgent(agentId, env = process.env) {
+function registryOrNull(env) {
+  try { return loadConfig(configPath(env)); } catch { return null; }
+}
+/** config — уже прочитанный реестр: тому, кто ищет многих агентов за один проход. */
+export function resolveAgent(agentId, env = process.env, { config } = {}) {
   if (!isValidId(agentId)) return null;
-  let config = null;
-  try { config = loadConfig(configPath(env)); } catch { config = null; }
-  const registered = config?.agents?.find((a) => a.id === agentId);
+  const registered = (config ?? registryOrNull(env))?.agents?.find((a) => a.id === agentId);
   if (registered) {
     const engine = registered.engine || "claude";
     // Каталог состояния — общим правилом ядра: у Codex реестра это
