@@ -94,18 +94,23 @@ function makeRoot(port) {
 /** Настоящий app-server: запросы, все уведомления, ожидание конца хода по потоку. */
 async function startCodex({ home, cwd, args = [], env = {} }) {
   const child = spawn(codex, ["app-server", "--disable", "shell_snapshot", ...SANDBOX_ARGS, ...args], {
-    cwd, env: { ...process.env, CODEX_HOME: home, FAKE_KEY: "x", ...env }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+    cwd, env: { ...process.env, CODEX_HOME: home, FAKE_KEY: "x", ...env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   });
   const exited = new Promise((done) => child.once("exit", done));
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (text) => { stderr = (stderr + text).slice(-3000); });
+  const startedAt = Date.now();
   const pending = new Map();
   const notes = [];
+  /** Чем app-server занят: не дождались — без этого не узнать, на чём он встал. */
+  const doing = () => `${notes.slice(-15).map((m) => `${m.at} мс ${m.method} ${m.params?.threadId?.slice(-4) ?? ""} ${m.params?.item ? `${m.params.item.type} ${m.params.item.status ?? ""}` : ""}`.trimEnd()).join("\n")}\nstderr: ${stderr}`;
   const waiters = [];
   let next = 0;
   createInterface({ input: child.stdout }).on("line", (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return; }
     if (m.method && m.id === undefined) {
-      notes.push(m);
+      notes.push(Object.assign(m, { at: Date.now() - startedAt }));
       for (const w of [...waiters]) if (w.match(m)) { waiters.splice(waiters.indexOf(w), 1); w.done(m); }
       return;
     }
@@ -118,7 +123,7 @@ async function startCodex({ home, cwd, args = [], env = {} }) {
   const waitFor = (match, ms = 60_000) => new Promise((done, fail) => {
     const found = notes.find(match);
     if (found) { done(found); return; }
-    const timer = setTimeout(() => fail(new Error("уведомление не пришло")), ms);
+    const timer = setTimeout(() => fail(new Error(`уведомление не пришло за ${ms} мс; последние:\n${doing()}`)), ms);
     timer.unref();
     waiters.push({ match, done: (m) => { clearTimeout(timer); done(m); } });
   });

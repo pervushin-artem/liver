@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 
-import { compare, knownFailures, skippedCount } from "../tools/portable-tests.mjs";
+import { compare, failureText, knownFailures, skippedCount } from "../tools/portable-tests.mjs";
 
 test("новый отказ, исправленный тест из списка и несуществующий файл — ошибки", () => {
   const results = new Map([["a.mjs", true], ["b.mjs", false], ["c.mjs", true], ["d.mjs", false]]);
@@ -27,6 +27,13 @@ test("пропущенные тесты видны: итог node --test в об
   assert.equal(skippedCount("ℹ skipped 1\r\n"), 1);
   assert.equal(skippedCount("# skipped 0\n"), 0);
   assert.equal(skippedCount("оборвалось"), 0);
+});
+
+test("отказ в журнале прогона — с причиной целиком; нет блока отказа — весь вывод", () => {
+  const output = "ok 1 - a\n  ---\n  ...\nnot ok 2 - b\n  ---\n  error: |-\n    не дождались: демон\n    журнала нет\n  ...\nok 3 - c\n[sandbox] x\n";
+  assert.equal(failureText(output), "not ok 2 - b\n  ---\n  error: |-\n    не дождались: демон\n    журнала нет\n  ...\n[sandbox] x");
+  assert.equal(failureText("SyntaxError"), "SyntaxError");
+  assert.match(failureText("а\n".repeat(500)), /… ещё строк: 301$/);
 });
 
 test("CI запускает все тесты на Linux и macOS через список, без послаблений", () => {

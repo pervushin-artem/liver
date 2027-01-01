@@ -34,6 +34,14 @@ export function skippedCount(output) {
   return Number(/^(?:#|ℹ) skipped (\d+)\s*$/m.exec(String(output))?.[1] ?? 0);
 }
 
+/** Отказы файла для журнала прогона: блоки «not ok» целиком — по обрезанной ошибке причины не видно. */
+export function failureText(output, limit = 200) {
+  const blocks = [...String(output).matchAll(/^[ ]*not ok [^]*?^[ ]*\.\.\.[ ]*\r?$/gm)].map((found) => found[0]);
+  const rest = String(output).split("\n").filter((line) => /предел времени|\[sandbox\]/.test(line));
+  const lines = (blocks.length ? [...blocks, ...rest].join("\n") : String(output)).split("\n");
+  return [...lines.slice(0, limit), ...(lines.length > limit ? [`… ещё строк: ${lines.length - limit}`] : [])].join("\n");
+}
+
 export function knownFailures(platform = process.platform) {
   const list = JSON.parse(readFileSync(join(ROOT, "tools", "portable-known-failures.json"), "utf8"))[platform];
   if (!Array.isArray(list)) throw new Error(`нет списка известных отказов для ${platform}`);
@@ -72,7 +80,7 @@ async function main() {
     results.set(file, ok);
     const skipped = skippedCount(output);
     console.log(`${ok ? "ok    " : "ОТКАЗ "} ${file} — ${seconds} с${skipped ? ` (пропущено тестов: ${skipped})` : ""}`);
-    if (!ok && (report || !known.includes(file))) console.log(output.split("\n").filter((l) => /not ok|error:|Error|expected|actual|предел времени|\[sandbox\]/.test(l)).slice(0, 12).map((l) => `         ${l.trim()}`).join("\n"));
+    if (!ok && (report || !known.includes(file))) console.log(failureText(output).replace(/^/gm, "         "));
   }
   const failed = [...results.values()].filter((ok) => !ok).length;
   console.log(`\nфайлов ${results.size}, отказов ${failed}, в списке известных ${known.length}`);
