@@ -1,7 +1,8 @@
 // Правки server.ts Telegram-плагина Claude, которые вшивают модуль ядра текстом: содержимое
 // сообщения (telegram-content.mjs) и деление исходящего текста (telegram-text.mjs); сам приём
-// (applyEmbeddedBlock) — и для plugin-patch-delivery.mjs. Вставка сверяется по содержимому (корень правок — console-core/plugin-reply-patch.mjs;
-// карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
+// (applyEmbeddedBlock) — и для plugin-patch-delivery.mjs. Вставка сверяется по содержимому
+// (корень правок — console-core/plugin-reply-patch.mjs; карта модулей — docs/ЧАТЫ.md, «Код
+// правки плагина»).
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -112,10 +113,11 @@ export function applyTextSplitPatch(source) {
     install: (block) => {
       // Тело chunk() плагина заменяется целиком — от заголовка до его «}».
       const native = (text) => text.replaceAll("\n", eolOf(source));
-      const from = source.indexOf(native(PLUGIN_CHUNK_HEAD));
+      const head = native(PLUGIN_CHUNK_HEAD);
+      const from = source.indexOf(head);
       const close = native("\n}\n");
       const to = from < 0 ? -1 : source.indexOf(close, from);
-      if (to < 0) return null;
+      if (to < 0 || source.indexOf(head, from + 1) >= 0) return null;
       return applyEdits(source, [[source.slice(from, to + close.length).replaceAll("\r\n", "\n"), block], [CHUNK_CALL_FROM, CHUNK_CALL_TO]]);
     },
   });

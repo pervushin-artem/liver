@@ -191,7 +191,7 @@ test("скачивание: адрес файла, отказ — TelegramError,
   assert.equal(seen[0], `${TELEGRAM_API}/file/bot${TOKEN}/photos/a.jpg`);
   const missing = await tg.download("missing.jpg").catch((e) => e);
   assert.ok(missing instanceof TelegramError && missing.status === 404 && missing.message === "Telegram file download failed: HTTP 404");
-  await assert.rejects(tg.download("photos/a.jpg", { maxBytes: 2 }), /больше 20 МБ/);
+  await assert.rejects(tg.download("photos/a.jpg", { maxBytes: 2 }), /^Error: файл больше \d+ МБ$/);
 });
 
 test("request: ответ как есть, без payload — GET (проверка токена в панели)", async () => {
