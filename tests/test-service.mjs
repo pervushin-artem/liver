@@ -725,6 +725,9 @@ test("список: агенты реестра и секретари; акти�
   assert.deepEqual(fleet[1].checks.map((c) => c.kind), ["claude", "claude-chats"]);
   for (const state of ["unapproved", "tampered", "error"]) assert.equal(accessBlocked(fleet[1], { status: (kind) => ({ state: kind === "claude-chats" ? state : "approved" }) }), true);
   assert.equal(accessBlocked(fleet[1], { status: () => ({ state: "drift" }) }), false, "расширенный список лаунчер вернёт сам");
+  const stores = [];
+  for (let i = 0; i < 2; i++) accessBlocked(fleet[1], { status: (_kind, _id, { store }) => { stores.push(store); return { state: "approved" }; } });
+  assert.ok(stores[0] && stores[0] === stores[1] && stores[2] === stores[3] && stores[1] !== stores[2], "одобрения читаются один раз на агента и заново при следующем вопросе");
 
   const [cx, chat, , sec] = fleet;
   const put = (agent, name, body) => { mkdirSync(join(agent.stateDir, name, ".."), { recursive: true }); writeFileSync(join(agent.stateDir, name), body); };

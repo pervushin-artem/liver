@@ -28,7 +28,7 @@ import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 
 import {
-  accessStatus, approvalTarget, approveAccess, beginEnrollment, changeManyWithCode, codeProblem, confirmEnrollment, enforceAtLaunch, isEnrolled,
+  accessStatus, approvalStore, approvalTarget, approveAccess, beginEnrollment, changeManyWithCode, codeProblem, confirmEnrollment, enforceAtLaunch,
   listGuardedAgents, readTotpConfig, resolveAgentRef, revertAccess, setReach, snapshotAll, verifyCode,
 } from "./guard.mjs";
 import { checkAccessForEngine, withAllowedUser, withoutAllowedUser, withGroup, withoutGroup } from "./access.mjs";
@@ -158,9 +158,10 @@ async function main() {
     }
     case "status": {
       // JSON читает консольная панель: тексты в нём — по-русски, как отдаёт ядро.
-      if (flag("--json")) { printJson({ enrolled: isEnrolled(), agents: listGuardedAgents().map(({ kind, id, rowKind }) => ({ ...accessStatus(kind, id), rowKind })) }); return 0; }
-      const rows = listGuardedAgents().map(({ kind, id }) => accessStatus(kind, id, { t }));
-      console.log(isEnrolled() ? t("cli.guard.status.enrolled") : t("cli.guard.status.not_enrolled"));
+      const store = approvalStore();
+      if (flag("--json")) { printJson({ enrolled: store.enrolled(), agents: listGuardedAgents().map(({ kind, id, rowKind }) => ({ ...accessStatus(kind, id, { store }), rowKind })) }); return 0; }
+      const rows = listGuardedAgents().map(({ kind, id }) => accessStatus(kind, id, { t, store }));
+      console.log(store.enrolled() ? t("cli.guard.status.enrolled") : t("cli.guard.status.not_enrolled"));
       for (const item of rows) {
         const ref = `${item.kind}:${item.id}`;
         console.log(row(ref, stateText(item.state)));

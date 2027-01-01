@@ -15,7 +15,7 @@ import { chatsDirOf, engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent
 import { hasBotToken, readBotToken } from "../envfile.mjs";
 import { readJsonOptional, readJsonOrDefault, stripBom } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
-import { accessStatus } from "../guard.mjs";
+import { accessStatus, approvalStore } from "../guard.mjs";
 import { pathOwnerProject } from "../isolation.mjs";
 import { isolationLaunchPlan } from "../launch-plan.mjs";
 import { configPath, secretaryRoot, stateDirOrProblem } from "../paths.mjs";
@@ -149,7 +149,9 @@ export function hasToken(agent, { env = process.env } = {}) {
 
 /** Доступ не одобрен или подделан: лаунчер всё равно откажет, и подъёмы только слали бы тревоги. */
 export function accessBlocked(agent, { env = process.env, status = accessStatus } = {}) {
-  return agent.checks.some(({ kind, id, dir = "" }) => ["unapproved", "tampered", "error"].includes(status(kind, id, { env, dir }).state));
+  // Хранилище — на одного агента, а не на проход службы: между агентами она ждёт, и одобрение могло смениться.
+  const store = approvalStore(env);
+  return agent.checks.some(({ kind, id, dir = "" }) => ["unapproved", "tampered", "error"].includes(status(kind, id, { env, dir, store }).state));
 }
 
 /**
