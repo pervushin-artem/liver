@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import { pidAlive } from "./platform/processes.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
-import { BUSY, IDLE, activitySince, claudeLoginAt, findTranscript, loginRenewedAfter, openTranscript, readTranscript } from "./transcript-activity.mjs";
+import { BUSY, IDLE, activitySince, claudeLoginAt, createTranscriptFinder, loginRenewedAfter, openTranscript, readTranscript } from "./transcript-activity.mjs";
 import { limitActive } from "./usage-limit.mjs";
 import { isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 
@@ -52,11 +52,13 @@ export function sharedState(activity, { loginAt = null, now = Date.now() } = {})
 
 /**
  * Факты об агентах общего режима. lossMs — сколько канал должен молчать подряд, чтобы это вошло в
- * состояние. trusted, loginAt, open, now — для проверок.
+ * состояние. find — поиск транскрипта по номеру сессии (createTranscriptFinder). trusted, loginAt, open,
+ * now — для проверок.
  */
 export function createClaudeFacts({
   env = process.env, projectsRoot = claudeProjectsRoot(env), lossMs = CHANNEL_LOSS_MS, now = Date.now,
   trusted = isAgentWorkDirTrusted, loginAt = () => claudeLoginAt(env), open = openTranscript,
+  find = createTranscriptFinder({ projectsRoot }),
 } = {}) {
   const agents = new Map(); // id → { sessionId, transcript, lostSince, trust }; transcript — ответ readTranscript
 
@@ -66,7 +68,7 @@ export function createClaudeFacts({
     try {
       let next = entry.transcript && readTranscript(entry.transcript.path, entry.transcript, { open });
       if (!next) {
-        const path = findTranscript(projectsRoot, sessionId);
+        const path = find(sessionId);
         next = path && readTranscript(path, null, { open });
       }
       entry.transcript = next || null;

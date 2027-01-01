@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { launcherScript } from "../console-core/agent-launchers.mjs";
-import { readShadow, shadowPath } from "../console-core/shadow-report.mjs";
+import { readShadow } from "../console-core/shadow-report.mjs";
 import { BACKOFF_MINUTES } from "../console-core/service/restart-policy.mjs";
 import { IDLE_MS } from "../console-core/service/sleep.mjs";
 import { createWindowsDecider } from "../console-core/service/windows-decide.mjs";
@@ -92,9 +92,9 @@ test("сон: срок — от последнего хода; новому ре
   assert.equal(sleepAt({ memory: { [KEY]: { idleSince: since, startedAt: w.started } } }), since + IDLE_MS, "отсчёт супервизора продолжен");
 
   const due = { memory: { [KEY]: { idleSince: w.now - IDLE_MS, startedAt: w.started } } };
-  assert.equal(w.row(createWindowsDecider({ env: w.env }).pass(w.request(due))).work, undefined, "свободный на сроке");
+  assert.equal(w.row(createWindowsDecider({ env: w.env }).pass(w.request(due))).sleepAt, w.now, "свободный на сроке");
   const busy = w.row(createWindowsDecider({ env: w.env }).pass(w.request({ ...due, processes: { all: [...w.live, [103, 101, w.now - 10 * MINUTE, "python.exe", "python job.py"]] } })));
-  assert.deepEqual([busy.work, busy.sleepAt], ["background", w.now + IDLE_MS], "фоновая работа — отсчёт заново");
+  assert.equal(busy.sleepAt, w.now + IDLE_MS, "фоновая работа — отсчёт заново");
 }));
 
 test("молчание канала: отсчёт супервизора продолжается, а без него начинается", () => withWorld((w) => {
@@ -136,20 +136,40 @@ test("таймеры: просьбу живого снять, лежащего �
   assert.deepEqual(decider.pass(w.request({ timers })).timers, [{ agent: "a", do: "start" }, { agent: "нет-такого", do: "clear" }, { agent: "a", do: "mark" }]);
 }));
 
-test("усыплённый супервизором: занят ли был — сказано", () => withWorld((w) => {
+test("усыплённый супервизором: верно ли — по проходу до остановки и с первого раза, хотя процесса уже нет", () => withWorld((w) => {
+  /** Проход с отсчётом простоя since, потом супервизор усыпил агента, и в новом снимке его нет. */
+  const slept = ({ since, processes = w.live, before = () => {}, after = () => {} }) => {
+    before();
+    const decider = createWindowsDecider({ env: w.env });
+    decider.pass(w.request({ processes: { all: processes }, memory: { [KEY]: { idleSince: since, startedAt: w.started } } }));
+    after();
+    return decider.pass(w.request({ at: w.now + 4000, processes: { add: [], gone: processes.map(([pid]) => pid) }, done: [{ do: "sleep", key: KEY, at: w.now + 3000 }] })).slept;
+  };
+  const due = w.now + 3000 - IDLE_MS; // срок — между проходами
+  assert.deepEqual(slept({ since: due }), [{ key: KEY, work: null }], "пора и свободен");
+  assert.deepEqual(slept({ since: due, processes: [...w.live, [103, 101, w.now - 10 * MINUTE, "python.exe", "python job.py"]] }), [{ key: KEY, work: "background" }]);
+  const letter = join(w.root, "home", "timers", "inbox", "a", "1.json");
+  assert.deepEqual(slept({ since: due, before: () => w.put("home/timers/inbox/a/1.json", { id: "e1", agent: "a", prompt: "x" }), after: () => rmSync(letter) }), [{ key: KEY, work: "pending" }], "работа была до остановки");
+  assert.deepEqual(slept({ since: due, after: () => w.put("home/timers/inbox/a/1.json", { id: "e1", agent: "a", prompt: "x" }) }), [{ key: KEY, work: null }], "пришла после — не ошибка");
+  rmSync(letter);
+  assert.deepEqual(slept({ since: w.now - 10 * MINUTE }), [{ key: KEY, work: "early" }], "ещё не пора");
+}));
+
+test("новая сессия: о транскрипте узнают на том же проходе, хотя прежде его не было", () => withWorld((w) => {
   const decider = createWindowsDecider({ env: w.env });
-  decider.pass(w.request());
-  const done = [{ do: "sleep", key: KEY, at: w.now }];
-  assert.deepEqual(decider.pass(w.request({ done })).slept, [{ key: KEY, work: null }]);
-  const busy = { all: [...w.live, [103, 101, w.now - 10 * MINUTE, "python.exe", "python job.py"]] };
-  decider.pass(w.request({ processes: busy }));
-  assert.deepEqual(decider.pass(w.request({ processes: busy, done })).slept, [{ key: KEY, work: "background" }]);
+  const next = SESSION.replace(/1$/, "2");
+  w.put("claude/a/session.id", next);
+  assert.equal(w.row(decider.pass(w.request())).lastActivity, null);
+  w.put(`.claude/projects/p/${next}.jsonl`, w.line("assistant", [{ type: "text", text: "готово" }], 3));
+  assert.equal(w.row(decider.pass(w.request())).lastActivity, w.now - 3 * MINUTE);
 }));
 
 test("сбой прохода — ответ с видом ошибки, без её текста; следующая строка отвечает", () => withWorld((w) => {
   const decider = createWindowsDecider({ env: w.env });
   const bad = JSON.parse(answerLine(decider, JSON.stringify({ v: 1, id: 7, at: w.now })));
-  assert.deepEqual([bad.id, bad.error, typeof bad.ms], [7, "TypeError", "number"]);
+  assert.deepEqual([bad.v, bad.id, bad.error, typeof bad.ms], [1, 7, "TypeError", "number"]);
+  const newer = JSON.parse(answerLine(decider, JSON.stringify(w.request({ v: 2, id: 9 }))));
+  assert.deepEqual([newer.v, newer.id, newer.error, newer.rows], [1, 9, "PROTOCOL", undefined], "другая версия обмена — отказ, а не решения");
   assert.equal(w.row(JSON.parse(answerLine(decider, `\uFEFF${JSON.stringify(w.request({ id: 8 }))}`))).pid, 101);
 }));
 
@@ -199,13 +219,28 @@ test("запрет настоящий: запись, запуск програм
   assert.equal(attempt('fetch("http://127.0.0.1:1");').status, 3);
 }));
 
-test("отчёт сверки: нет файла — null; незнакомый вид — other; негодные числа — нули", () => withWorld((w) => {
+test("отчёт сверки: нет файла — null; незнакомый вид — other; негодные числа — нули; доля сверенных — с порогом", () => withWorld((w) => {
   assert.equal(readShadow(w.env), null);
-  mkdirSync(dirname(shadowPath(w.env)), { recursive: true });
-  writeFileSync(shadowPath(w.env), JSON.stringify({ version: 1, since: "2026-12-30T10:00:00Z", writtenAt: "нет", passes: 5, part: { running: true, passMs: 3.5, memoryMb: 50 },
-    differences: [{ kind: "wake", count: 2, open: 1, lastAt: "2026-12-30T11:00:00Z", agent: KEY, supervisor: "sleeping", part: "work" }, { kind: "новый", count: 1 }, { kind: "pid", count: -1 }] }));
-  const report = readShadow(w.env);
-  assert.deepEqual([report.since, report.writtenAt, report.passes, report.part], ["2026-12-30T10:00:00.000Z", null, 5, { running: true, passMs: 3.5, memoryMb: 50 }]);
+  const saved = { version: 1, since: "2026-12-30T10:00:00Z", writtenAt: "нет", passes: 5, part: { running: true, passMs: 3.5, memoryMb: 50 },
+    faults: [{ reason: "timeout", count: 2, lastAt: "2026-12-30T11:00:00Z" }, { reason: "x", count: 0 }],
+    differences: [{ kind: "wake", count: 2, open: 1, lastAt: "2026-12-30T11:00:00Z", agent: KEY, supervisor: "sleeping", part: "work" }, { kind: "новый", count: 1 }, { kind: "pid", count: -1 }] };
+  const read = (extra) => { w.put("home/runtime/shadow.json", { ...saved, ...extra }); return readShadow(w.env); };
+  const report = read();
+  assert.deepEqual([report.since, report.writtenAt, report.passes, report.part], ["2026-12-30T10:00:00.000Z", null, 5, { passMs: 3.5, memoryMb: 50 }]);
   assert.deepEqual(report.differences.map((d) => [d.kind, d.count, d.open]), [["wake", 2, 1], ["other", 1, 0]]);
-  rmSync(shadowPath(w.env));
+  assert.deepEqual(report.faults, [{ reason: "timeout", count: 2, lastAt: "2026-12-30T11:00:00.000Z" }]);
+  assert.deepEqual([read({ passes: 99, missed: 1 }), read({ passes: 98, missed: 2 }), read({ passes: 0 })].map((r) => [r.missed, r.trusted]), [[1, true], [2, false], [0, null]]);
+}));
+
+test("идёт ли сверка сейчас: о мёртвом супервизоре, выключенной сверке и старом отчёте сказано прямо", () => withWorld((w) => {
+  const iso = (secondsAgo) => new Date(w.now - secondsAgo * 1000).toISOString();
+  const state = ({ alive = true, ...shadow }) => {
+    w.put("home/runtime/status.json", { version: 1, supervisor: { pid: 4242, mode: "headless", startedAt: iso(600) }, writtenAt: iso(1), agents: [] });
+    w.put("home/runtime/shadow.json", { version: 1, enabled: true, writtenAt: iso(10), passes: 5, part: { running: true }, differences: [], ...shadow });
+    return readShadow(w.env, { now: w.now, isAlive: () => alive }).state;
+  };
+  assert.deepEqual([state({}), state({ part: { running: false } }), state({ writtenAt: iso(600) }), state({ writtenAt: "нет" }), state({ alive: false }), state({ enabled: false, writtenAt: iso(86_400) }), state({ enabled: false, alive: false })],
+    ["running", "paused", "stale", "stale", "stopped", "off", "stopped"]);
+  rmSync(join(w.root, "home", "runtime", "status.json"));
+  assert.equal(readShadow(w.env, { now: w.now }).state, "stopped", "снимка супервизора нет");
 }));

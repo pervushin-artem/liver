@@ -288,6 +288,30 @@ foreach ($case in $cases) {
     }
 }
 
+Write-Host 'Новая сессия и агент без транскрипта:' -ForegroundColor Cyan
+$root = New-TestTempDir 'ac-new-session'
+try {
+    $projects = Join-Path $root 'projects'
+    $folder = Join-Path $projects 'p'
+    $agentDir = Join-Path $root 'a'
+    foreach ($dir in @($agentDir, $folder)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $sessionFile = Join-Path $agentDir 'session.id'
+    $record = '{"type":"assistant","timestamp":"2026-12-01T10:00:00.000Z","message":{"content":[{"type":"text","text":"x"}]}}' + "`n"
+    # Папка записана давно: отметке верят. projectsStamp живёт секунду — каждая проверка начинает новый проход.
+    $newPass = { param($FolderTime) if ($FolderTime) { [IO.Directory]::SetLastWriteTime($folder, $FolderTime) }; $script:projectsStamp = $null; [bool](Get-ClaudeLastActivity $agentDir $projects) }
+    $old = (Get-Date).AddHours(-1)
+    $script:transcriptCache = @{}
+    [IO.File]::WriteAllText($sessionFile, '00000000-0000-4000-8000-000000000001', $utf8)
+    [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000001.jsonl'), $record, $utf8)
+    Assert-Equal 'разговор найден' (& $newPass $old) $true
+    [IO.File]::WriteAllText($sessionFile, '00000000-0000-4000-8000-000000000002', $utf8)
+    Assert-Equal 'новая сессия ещё молчит' (& $newPass $old) $false
+    [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000002.jsonl'), $record, $utf8)
+    Assert-Equal 'папки не менялись — снова их не обходят' (& $newPass $old) $false
+    Assert-Equal 'в папке появился файл — разговор виден на ближайшем проходе' (& $newPass (Get-Date)) $true
+}
+finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
+
 Write-Host 'Транскрипт, занятый другой программой:' -ForegroundColor Cyan
 $root = New-TestTempDir 'ac-busy-transcript'
 try {

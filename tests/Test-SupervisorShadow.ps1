@@ -114,20 +114,45 @@ try {
     foreach ($at in 8, 12) { Invoke-Compare $at $crashed (New-ShadowAnswerRow @{ key = 'secretary:s'; state = 'crashed'; pid = 0; copies = 0; channel = $false; restartAt = $restartAt + 300000 }) }
     Assert-Equal 'другой срок — расхождение' (Get-ShadowCount 'restart') 1
 
-    Write-Host 'Расписание и таймеры — по обходам:' -ForegroundColor Cyan
+    Write-Host 'Разовые решения — с первого раза:' -ForegroundColor Cyan
     Reset-Shadow
-    $script:shadow.AskedSchedule = @{ At = $start; Due = @{ 'claude:a' = @('t1', 't2') } }
-    $both = @{ schedule = @([pscustomobject]@{ key = 'claude:a'; due = @('t1'); ran = @('t2') }) }
-    foreach ($at in 0, 30) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) $both }
+    $row = New-ShadowRow
+    $asleep = @([pscustomobject]@{ key = 'claude:a'; work = 'pending' }, [pscustomobject]@{ key = 'claude:b'; work = $null })
+    Invoke-Compare 0 $row (New-ShadowAnswerRow) @{ slept = $asleep }
+    Assert-Equal 'усыплён занятым — сразу; усыплённый вовремя — нет' ('{0} {1}' -f (Get-ShadowCount 'sleep-busy'), $script:shadow.Counts['sleep-busy'].Theirs) '1 pending'
+
+    $asked = { param($Ids, $Unread = @{}) @{ At = $start; Due = $(if ($Unread.Count) { @{} } else { @{ 'claude:a' = @($Ids) } }); Unread = $Unread; Facts = (Get-ShadowRowFacts @($row)) } }
+    $answered = { param($Ids, $Ran = @()) @{ schedule = @([pscustomobject]@{ key = 'claude:a'; due = @($Ids); ran = @($Ran) }) } }
+    $script:shadow.AskedSchedule = & $asked @('t1', 't2')
+    Invoke-Compare 4 $row (New-ShadowAnswerRow) (& $answered @('t1') @('t2'))
     Assert-Equal 'уже отправленное задание — не расхождение' (Get-ShadowCount 'schedule') 0
-    foreach ($at in 60, 90) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) @{ schedule = @() } }
-    Assert-Equal 'решатель задания не видит — расхождение' (Get-ShadowCount 'schedule') 1
+    Invoke-Compare 30 $row (New-ShadowAnswerRow) @{ schedule = @() }
+    Assert-Equal 'супервизор выполняет, решатель не видит — сразу' (Get-ShadowCount 'schedule') 1
+    Invoke-Compare 60 $row (New-ShadowAnswerRow) @{ schedule = @() }
+    Assert-Equal 'то же на следующем обходе — то же расхождение' (Get-ShadowCount 'schedule') 1
+    Invoke-Compare 90 $row (New-ShadowAnswerRow) (& $answered @('t1', 't2'))
+    Assert-Equal 'сошлось' $script:shadow.Open.Count 0
+    $script:shadow.AskedSchedule = & $asked @()
+    Invoke-Compare 120 $row (New-ShadowAnswerRow) (& $answered @('t3'))
+    Assert-Equal 'решатель видит, супервизор пропустил, строка у обоих та же — сразу' (Get-ShadowCount 'schedule') 2
+    Invoke-Compare 150 $row (New-ShadowAnswerRow @{ state = 'idle' }) @{ schedule = @() }
+    Invoke-Compare 180 $row (New-ShadowAnswerRow) (& $answered @('t4'))
+    Assert-Equal 'строка успела смениться — переход, не расхождение' (Get-ShadowCount 'schedule') 2
+    $script:shadow.AskedSchedule = & $asked @() @{ 'claude:a' = $true }
+    Invoke-Compare 210 $row (New-ShadowAnswerRow) (& $answered @('t5'))
+    Assert-Equal 'супервизор расписания не прочитал — сравнивать не с чем' (Get-ShadowCount 'schedule') 2
     $script:shadow.AskedSchedule = $null
-    $script:shadow.AskedTimers = @{ Actions = @('a start') }
-    foreach ($at in 0, 30) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) @{ timers = @([pscustomobject]@{ agent = 'a'; do = 'start' }) } }
+
+    $timers = { param($Mine) @{ Actions = $Mine; Facts = (Get-ShadowRowFacts @($row)) } }
+    $script:shadow.AskedTimers = & $timers @{ a = @('start') }
+    Invoke-Compare 240 $row (New-ShadowAnswerRow) @{ timers = @([pscustomobject]@{ agent = 'a'; do = 'start' }) }
     Assert-Equal 'то же действие таймера' (Get-ShadowCount 'timers') 0
-    foreach ($at in 60, 90) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow) @{ timers = @([pscustomobject]@{ agent = 'a'; do = 'clear' }) } }
-    Assert-Equal 'другое — расхождение' (Get-ShadowCount 'timers') 1
+    Invoke-Compare 270 $row (New-ShadowAnswerRow) @{ timers = @([pscustomobject]@{ agent = 'a'; do = 'clear' }) }
+    Assert-Equal 'другое — сразу и одно, а не по одному на действие' ('{0} {1} {2}' -f (Get-ShadowCount 'timers'), $script:shadow.Counts['timers'].Mine, $script:shadow.Counts['timers'].Theirs) '1 start clear'
+    $script:shadow.AskedTimers = & $timers @{}
+    Invoke-Compare 300 $row (New-ShadowAnswerRow) @{ timers = @() }
+    Invoke-Compare 330 $row (New-ShadowAnswerRow) @{ timers = @([pscustomobject]@{ agent = 'a'; do = 'inject' }) }
+    Assert-Equal 'решатель набрал бы, супервизор — нет' (Get-ShadowCount 'timers') 2
 
     Write-Host 'Решателя не ждут, зависшего снимают:' -ForegroundColor Cyan
     Reset-Shadow
@@ -148,12 +173,45 @@ try {
     $script:shadow.WaitingSince = (Get-Date).AddSeconds(-$script:shadow.DeadlineSeconds)
     Receive-ShadowAnswer
     Assert-Equal 'срок вышел — снят' ([bool]$script:shadow.Process) $false
+    Assert-Equal 'сбой посчитан, проходы без ответа — пропущены' ('{0} {1}' -f $script:shadow.Faults['timeout'].Count, $script:shadow.Missed) '1 2'
     for ($i = 0; $i -lt 100 -and (Get-Process -Id $hungId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 50 }
     Assert-Equal 'и процесса больше нет' ([bool](Get-Process -Id $hungId -ErrorAction SilentlyContinue)) $false
     Send-ShadowPass @()
-    Assert-Equal 'сразу не поднимается' ([bool]$script:shadow.Process) $false
+    Assert-Equal 'сразу не поднимается, и этот проход — пропущен' ('{0} {1}' -f [bool]$script:shadow.Process, $script:shadow.Missed) 'False 3'
     $pauses = foreach ($failures in 0, 1, 3, 30) { $script:shadow.Failures = $failures; Stop-ShadowPart 'test' $start; ($script:shadow.NextStart - $start).TotalSeconds }
     Assert-Equal 'пауза растёт до десяти минут' ($pauses -join ' ') '5 10 40 600'
+
+    Write-Host 'Сбои — по причинам, с классом ошибки и без её текста:' -ForegroundColor Cyan
+    Reset-Shadow
+    $crash = {
+        param([string]$Code)
+        Set-StubPart $Code
+        $script:shadow.NextStart = [DateTime]::MinValue
+        Send-ShadowPass @()
+        Wait-ShadowAnswer
+    }
+    & $crash 'throw new TypeError("личный текст");'
+    & $crash 'throw new TypeError("личный текст");'
+    & $crash 'await import("./нет-такого-файла.mjs");'
+    & $crash 'import { readFileSync } from "node:fs"; readFileSync("./личный-файл");'
+    & $crash $echo.Replace('rows: []', 'error: "EACCES"')
+    & $crash $echo.Replace('v: 1', 'v: 2')
+    $faults = (@($script:shadow.Faults.GetEnumerator() | ForEach-Object { '{0} x{1}' -f $_.Key, $_.Value.Count } | Sort-Object) -join '; ')
+    Assert-Equal 'причина — код выхода и класс ошибки, вид сбоя прохода, чужая версия обмена' $faults 'EACCES x1; exit 1 ENOENT x1; exit 1 ERR_MODULE_NOT_FOUND x1; exit 1 TypeError x2; protocol x1'
+    Assert-Equal 'другая причина — своя строка журнала, та же — одна' @($script:supervisorLogLines).Count 5
+    Assert-Equal 'проход без сверки не посчитан сверенным' ('{0} {1}' -f $script:shadow.Passes, $script:shadow.Missed) '0 6'
+    Assert-Equal 'текста ошибки нет ни в журнале, ни в отчёте' (((@($script:supervisorLogLines) -join ' ') + [IO.File]::ReadAllText($reportPath, [Text.Encoding]::UTF8)) -match 'личн') $false
+    $script:shadow = New-SupervisorShadow
+    Assert-Equal 'счёт переживает перезапуск супервизора' ('{0} {1}' -f $script:shadow.Faults['exit 1 TypeError'].Count, $script:shadow.Missed) '2 6'
+    Assert-Equal 'нехватка памяти — словом' (Get-ShadowErrorClass 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory') 'heap'
+
+    Write-Host 'Расхождение переживает перезапуск решателя:' -ForegroundColor Cyan
+    Reset-Shadow
+    foreach ($at in 0, 4) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow @{ state = 'idle' }) }
+    Stop-ShadowPart 'test' $start
+    Assert-Equal 'в отчёте оно по-прежнему не сошлось' (@(([IO.File]::ReadAllText($reportPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).differences)[0].open) 1
+    foreach ($at in 8, 12) { Invoke-Compare $at (New-ShadowRow) (New-ShadowAnswerRow @{ state = 'idle' }) }
+    Assert-Equal 'и вторым не считается' (Get-ShadowCount 'state') 1
 
     Write-Host 'Упавший поднимается снова; Node без --permission — без запрета:' -ForegroundColor Cyan
     Reset-Shadow
@@ -210,22 +268,69 @@ Start-Sleep -Seconds 120
     $script:shadow = New-SupervisorShadow
     Assert-Equal 'негодный файл — счёт с начала' $script:shadow.Counts.Count 0
     $script:shadow.Process = $true
-    Set-ShadowTimers ([pscustomobject]@{ startRequests = @([pscustomobject]@{ agent = 'a' }); stale = @([pscustomobject]@{ agent = 'a'; prompt = 'личный текст'; eventIds = @('e1'); typed = @() }) }) @([pscustomobject]@{ Kind = 'inject'; Agent = 'a'; Prompt = 'личный текст' })
+    Set-ShadowTimers ([pscustomobject]@{ startRequests = @([pscustomobject]@{ agent = 'a' }); stale = @([pscustomobject]@{ agent = 'a'; prompt = 'личный текст'; eventIds = @('e1'); typed = @() }) }) @([pscustomobject]@{ Kind = 'inject'; Agent = 'a'; Prompt = 'личный текст' }) @(New-ShadowRow)
     $sent = $script:shadow.Timers | ConvertTo-Json -Depth 5 -Compress
-    Assert-Equal 'текст события решателю не передаётся' ($sent -match 'личный' -or $sent -notmatch 'a inject') $false
+    Assert-Equal 'текст события решателю не передаётся' ($sent -match 'личный' -or $sent -notmatch 'inject') $false
     $script:shadow.Process = $null
 
+    Write-Host 'Отчёт свежий, пока супервизор жив, даже когда сверять нечего:' -ForegroundColor Cyan
+    Reset-Shadow
+    $script:shadow.NextStart = [DateTime]::MaxValue
+    Receive-ShadowAnswer
+    $report = [IO.File]::ReadAllText($reportPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal 'записан без единого ответа' ('{0} {1} {2}' -f $report.enabled, $report.part.running, (((Get-Date) - ([datetime]$report.writtenAt).ToLocalTime()).TotalSeconds -lt 60)) 'True False True'
+
+    Write-Host 'Сбой сверки не выходит в живой код:' -ForegroundColor Cyan
+    # Вход → чем он сломан. Список сверяется с тем, что зовут launch-all.ps1 и его модули.
+    $sync = [pscustomobject]@{ startRequests = @(); stale = @() }
+    $entries = [ordered]@{
+        'Start-SupervisorShadow' = @{ Broken = 'New-SupervisorShadow'; Call = { Start-SupervisorShadow $true } }
+        'Send-ShadowPass' = @{ Broken = 'Send-ShadowRequest'; Call = { Send-ShadowPass @() } }
+        'Receive-ShadowAnswer' = @{ Broken = 'Read-ShadowAnswer'; Call = { Receive-ShadowAnswer } }
+        'Add-ShadowDone' = @{ Broken = 'ConvertTo-ShadowMs'; Call = { Add-ShadowDone 'sleep' 'claude:a' 'не время' } }
+        'Set-ShadowSchedule' = @{ Broken = 'Get-ShadowRowFacts'; Call = { Set-ShadowSchedule 'не время' 'не обход' $null } }
+        'Set-ShadowTimers' = @{ Broken = 'Get-ShadowRowFacts'; Call = { Set-ShadowTimers $sync @() 'не строки' } }
+        'Stop-SupervisorShadow' = @{ Broken = 'Save-ShadowReport'; Call = { Stop-SupervisorShadow } }
+    }
+    foreach ($entry in $entries.Keys) {
+        Reset-Shadow
+        $script:shadow.Process = [pscustomobject]@{ HasExited = $true } | Add-Member -PassThru -MemberType ScriptMethod -Name Dispose -Value { }
+        $broken = $entries[$entry].Broken
+        $real = (Get-Item -LiteralPath "function:$broken").ScriptBlock
+        $outcome = 'молча'
+        try {
+            Set-Item -LiteralPath "function:script:$broken" -Value { throw (New-Object InvalidOperationException 'личный текст') }
+            $output = @(& $entries[$entry].Call)
+            if ($output.Count) { $outcome = 'вывод: ' + ($output -join ' ') }
+        }
+        catch { $outcome = 'исключение: ' + $_.Exception.Message }
+        finally { Set-Item -LiteralPath "function:script:$broken" -Value $real }
+        $noted = $(if ($script:shadow) { @($script:shadow.Faults.Keys) -join ' ' } else { @($script:supervisorLogLines) -join ' ' })
+        Assert-Equal "${entry}: исключения и вывода нет, сбой учтён классом" ('{0} {1}' -f $outcome, [bool]($noted -cmatch '[a-z]+ \w+Exception' -and $noted -notmatch 'личный')) 'молча True'
+    }
+    $shadowFile = Join-Path $repoRoot 'panel\supervisor-shadow.ps1'
+    $isFunction = { param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }
+    $own = @([System.Management.Automation.Language.Parser]::ParseFile($shadowFile, [ref]$null, [ref]$null).FindAll($isFunction, $false))
+    $called = @(foreach ($file in @(Get-SupervisorFiles $repoRoot | Where-Object { $_ -ne $shadowFile })) {
+            [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null).FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) |
+                ForEach-Object { $_.GetCommandName() } | Where-Object { @($own.Name) -contains $_ }
+        })
+    Assert-Equal 'живой код зовёт только проверенные входы' (@($called | Sort-Object -Unique) -join ' ') (@($entries.Keys | Sort-Object) -join ' ')
+    $open = @($own | Where-Object { $called -contains $_.Name } | Where-Object { $_.Body.EndBlock.Statements.Count -ne 1 -or $_.Body.EndBlock.Statements[0].Extent.Text -notlike 'Invoke-ShadowSafely *' } | ForEach-Object Name)
+    Assert-Equal 'и каждый целиком внутри Invoke-ShadowSafely' ($open -join ' ') ''
+
     Write-Host 'Выключатель:' -ForegroundColor Cyan
-    $script:shadow = $null
+    Start-SupervisorShadow $false
+    Assert-Equal 'выключена — так и сказано вебу' ([bool]([IO.File]::ReadAllText($reportPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).enabled) $false
     Send-ShadowPass @(New-ShadowRow)
     Receive-ShadowAnswer
     Add-ShadowDone 'sleep' 'claude:a' $start
     Set-ShadowSchedule $start @() @{}
-    Set-ShadowTimers $null @()
+    Set-ShadowTimers $null @() @()
     Stop-SupervisorShadow
     Assert-Equal 'без сверки функции ничего не делают' ($null -eq $script:shadow) $true
     $launchAll = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'), [Text.Encoding]::UTF8)
-    Assert-Equal 'в launch-all.ps1 он один' ('{0} {1}' -f [regex]::Matches($launchAll, '(?m)^\$shadowEnabled = \$(true|false)').Count, [regex]::Matches($launchAll, 'New-SupervisorShadow').Count) '1 1'
+    Assert-Equal 'в launch-all.ps1 он один' ('{0} {1}' -f [regex]::Matches($launchAll, '(?m)^\$shadowEnabled = \$(true|false)').Count, [regex]::Matches($launchAll, 'Start-SupervisorShadow \$shadowEnabled').Count) '1 1'
 }
 catch {
     $script:failed++

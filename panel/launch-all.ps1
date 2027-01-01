@@ -144,7 +144,6 @@ $processSnapshot = $null
 # у Get-ClaudeAgentActivity. CPU для этого не годится: замер 2026-08-05 показал у
 # простаивающих сессий фон до 0.22 ядра (перерисовка TUI) — по нему «работает»
 # было бы у всех. Codex: у моста есть точный признак — activeTurnId в state.json.
-$script:transcriptCache = @{}
 
 # Проход статуса держит один снимок процессов от начала до конца: опрос системы
 # стоит 0,1–0,3 с, и с полусекундным сроком долгий проход переснимал её по разу
@@ -502,7 +501,7 @@ $script:nextResultsCleanup = [DateTime]::MinValue
 Publish-PanelStatus $rows $(if ($script:registryNotice) { $script:registryNotice } else { $notice })
 # Решатель на Node считает рядом то же самое и ничего не исполняет; выключается здесь одним словом $false.
 $shadowEnabled = $true
-$script:shadow = $(if ($shadowEnabled) { New-SupervisorShadow } else { $null })
+Start-SupervisorShadow $shadowEnabled
 $eventPrefix = "AgentConsole-$PID-"
 
 $script:eventPrefix = $eventPrefix

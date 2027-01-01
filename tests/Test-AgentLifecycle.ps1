@@ -6,6 +6,8 @@
 #   цикла и говорит об отказе один раз;
 # - цикл супервизора не держит процессор: тик без экрана — 250 мс, проверки тика без
 #   конвейеров, отсутствие токена не читается с диска на каждом тике.
+# Весь набор идёт с включённой сверкой (supervisor-shadow.ps1) и живым решателем на Node: её входы стоят
+# внутри сна, расписания и таймеров и не должны менять их поведения.
 # Функции — настоящие (tests\helpers\SupervisorSource.ps1), вокруг — подмены.
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
@@ -26,6 +28,10 @@ $script:supervisorProblems = @{}
 $script:consoleInputs = New-ConsoleInputQueue
 
 $root = New-TestTempDir 'ac-lifecycle'
+$savedShadowHome = $env:AGENT_CONSOLE_HOME
+$env:AGENT_CONSOLE_HOME = Join-Path $root 'shadow-home'
+Start-SupervisorShadow $true
+$null = Start-ShadowPart (Get-Date)
 try {
     Write-Host 'Сон гасит роутер чатов мягко:' -ForegroundColor Cyan
     $script:killed = @()
@@ -639,8 +645,14 @@ try {
     Assert-True 'через минуту — перечитывается и находит токен' ((Get-AgentToken 'C:\x\no-token') -eq '123:ABC' -and $script:tokenReads -eq 2)
     $null = Get-AgentToken 'C:\x\no-token'
     Assert-True 'найденный токен — из памяти' ($script:tokenReads -eq 2)
+
+    Write-Host 'Сверка набору не помешала, и он ей — тоже:' -ForegroundColor Cyan
+    Receive-ShadowAnswer
+    Assert-True 'решатель жив, сбоев сверки нет' ($script:shadow.Process -and -not $script:shadow.Process.HasExited -and $script:shadow.Faults.Count -eq 0) (@($script:shadow.Faults.Keys) -join ', ')
 }
 finally {
+    Stop-SupervisorShadow
+    $env:AGENT_CONSOLE_HOME = $savedShadowHome
     if (-not (Remove-TestTempDir $root)) { $script:failed++ }
 }
 

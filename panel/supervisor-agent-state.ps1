@@ -177,19 +177,7 @@ function Get-ClaudeBotProcess([string]$Dir) {
 }
 
 function Get-AgentTranscriptPath([string]$Dir) {
-    $sessionFile = Join-Path $Dir 'session.id'
-    if (-not (Test-Path -LiteralPath $sessionFile)) { return $null }
-    $sessionId = (Get-Content -LiteralPath $sessionFile -Raw).Trim()
-    if ($sessionId -notmatch '^[0-9a-fA-F-]{36}$') { return $null }
-
-    $cached = $script:transcriptCache[$Dir]
-    if ($cached -and $cached.SessionId -eq $sessionId -and (Test-Path -LiteralPath $cached.Path)) {
-        return $cached.Path
-    }
-    $found = Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.claude\projects') -Recurse -File -Filter "$sessionId.jsonl" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $found) { return $null }
-    $script:transcriptCache[$Dir] = [pscustomobject]@{ SessionId = $sessionId; Path = $found.FullName }
-    return $found.FullName
+    return Find-AgentTranscript $Dir (Join-Path $env:USERPROFILE '.claude\projects')   # agent-status.ps1
 }
 
 # Чем занят агент, чей процесс запущен в $StartedAt ($null — неизвестно): запомненное — по записям

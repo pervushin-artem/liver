@@ -16,21 +16,27 @@ import { join } from "node:path";
 import { agentCodeFile } from "../agent-code.mjs";
 import { createAgentSearch, readHolder, readPidFile } from "../agent-search.mjs";
 import { createClaudeFacts } from "../claude-shared-facts.mjs";
-import { readStore, sharedSessionId, sharedTranscriptPath, sweepSchedules } from "../durable-schedule.mjs";
+import { readStore, sharedSessionId, sweepSchedules } from "../durable-schedule.mjs";
 import { routerStatusPath } from "../engines.mjs";
 import { readJsonOrDefault } from "../fsutil.mjs";
 import { codexChannelsRoot } from "../paths.mjs";
 import { indexSnapshot, workingDescendantsIn } from "../platform/processes.mjs";
 import { claudeProjectsRoot } from "../session-state.mjs";
 import { SUPERVISOR_POLICY } from "../supervisor-policy.mjs";
+import { createTranscriptFinder } from "../transcript-activity.mjs";
 import { limitUntil } from "../usage-limit.mjs";
-import { accessBlocked, activityFrom, activityOf, harnessOf, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, secretaryLastActivity } from "./fleet.mjs";
+import { activityFrom, activityOf, harnessOf, hasToken, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, secretaryLastActivity } from "./fleet.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt, restartDueAt } from "./restart-policy.mjs";
 import { createSleepWatch } from "./sleep.mjs";
+import { createStartBarriers } from "./start-barriers.mjs";
 import { planSleep, rowState, sleepLimitMs } from "./supervise-plan.mjs";
 import { typesTimerInto } from "./timer-input.mjs";
 
 const ROUTER_FRESH_MS = SUPERVISOR_POLICY.router.freshSeconds * 1000;
+/** Сколько до сна остаётся, когда занятость спрашивают на каждом проходе: прошлый проход уже знает ответ. */
+const SLEEP_NEAR_MS = 30_000;
+/** Во сколько могут разойтись сроки сна у двух сторон, не будучи разными решениями. */
+const SLEEP_SLACK_MS = 20_000;
 const idOf = (key) => key.slice(key.indexOf(":") + 1);
 const timeOf = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
 const mtimeOf = (file) => { try { return statSync(file).mtimeMs; } catch { return null; } }; // файла ещё нет — и времени нет
@@ -56,8 +62,10 @@ export function createWindowsDecider({ env = process.env } = {}) {
   const processes = new Map(); // номер → строка снимка; супервизор присылает разницу
   let index = indexSnapshot([]);
   let search = createAgentSearch(index);
-  const claude = createClaudeFacts({ env, now });
+  const findTranscript = createTranscriptFinder({ projectsRoot: claudeProjectsRoot(env) });
+  const claude = createClaudeFacts({ env, now, find: findTranscript });
   const watch = createSleepWatch({ now, probe: () => 0 }); // пробы Telegram — у супервизора
+  const barriers = createStartBarriers({ env });
   const restarts = new Map(); // секретарь → память подъёмов
   let last = null; // прошлый проход: Map ключ → строка, и его указатели снимка
 
@@ -80,6 +88,8 @@ export function createWindowsDecider({ env = process.env } = {}) {
   }
 
   const working = (row, where) => workingDescendantsIn(where, row.pid, 1).length > 0;
+  /** Чем занят простаивающий: принятой работой, фоновым процессом или ничем (null). */
+  const workOf = (row) => (pendingWork(row.agent, { env, now: at }) ? "pending" : working(row, index) ? "background" : null);
 
   function lookClaude(agent, row) {
     const status = readJsonOrDefault(routerStatusPath(agent.stateDir, pathEngineOf(agent)));
@@ -128,8 +138,8 @@ export function createWindowsDecider({ env = process.env } = {}) {
     const wanted = secretary ? !existsSync(join(agent.stateDir, "operator-stop.json")) : true;
     const { state, wake } = rowState({
       alive: false, lockHeld: known.manual, kind: agent.kind, enabled: agent.enabled, unsupported: false,
-      get accessBlocked() { return accessBlocked(agent, { env }); },
-      get isolationBlocked() { return isolationBlocked(agent, { env }) || isolationSelfCheckFailed(agent); },
+      get accessBlocked() { return barriers.access(agent); },
+      get isolationBlocked() { return barriers.isolation(agent) || isolationSelfCheckFailed(agent); },
       get tokenReady() { return hasToken(agent, { env }); },
       wanted, busy: known.launching, paused: known.paused, sleeping: !secretary, sleepEnabled,
       get pendingWork() { return pendingWork(agent, { env, now: at }); },
@@ -163,18 +173,23 @@ export function createWindowsDecider({ env = process.env } = {}) {
     return row;
   }
 
-  /** Кто и когда уснёт. Дошёл до срока, но занят (фоновая или принятая работа) — отсчёт заново, как у службы. */
+  /**
+   * Кто и когда уснёт. Дошёл до срока, но занят (фоновая или принятая работа) — отсчёт заново, как у службы.
+   * work — чем занят тот, кому пора или вот-вот: по нему судят сон, который супервизор исполнит до
+   * следующего прохода.
+   */
   function sleepOf(rows, sleepEnabled) {
     const live = rows.filter((row) => row.pid && !row.error);
     const codeChangedAt = readJsonOrDefault(agentCodeFile(env))?.changedAt ?? null;
     const wanted = new Set(live.filter(({ agent }) => agent.enabled).map(({ agent }) => agent.key));
-    for (const row of planSleep(live, watch, { decisions: { wanted, sleeping: new Set(), sleepEnabled }, busy: () => false, quitting: false, codeChangedAt })) {
-      row.work = pendingWork(row.agent, { env, now: at }) ? "pending" : working(row, index) ? "background" : null;
-      if (row.work) watch.resetIdle(row.agent.key);
-    }
+    const due = new Set(planSleep(live, watch, { decisions: { wanted, sleeping: new Set(), sleepEnabled }, busy: () => false, quitting: false, codeChangedAt }));
+    const sleepAt = (row) => { const since = watch.idleSince(row.agent.key); return since === null ? null : since + sleepLimitMs(row, codeChangedAt); };
     for (const row of live) {
-      const since = watch.idleSince(row.agent.key);
-      if (since !== null) row.sleepAt = since + sleepLimitMs(row, codeChangedAt);
+      const when = sleepAt(row);
+      if (when === null) continue;
+      if (when - at <= SLEEP_NEAR_MS) row.work = workOf(row);
+      if (row.work && due.has(row)) watch.resetIdle(row.agent.key);
+      row.sleepAt = sleepAt(row);
     }
   }
 
@@ -187,7 +202,7 @@ export function createWindowsDecider({ env = process.env } = {}) {
    */
   function scheduleOf(request) {
     const agents = [...last.rows.values()].filter((row) => harnessOf(row.agent) === "claude" && row.agent.shared && row.agent.enabled && !row.agent.problem && !row.error).map((row) => ({
-      key: row.agent.key, dir: row.agent.stateDir, transcript: sharedTranscriptPath(row.agent.stateDir, claudeProjectsRoot(env)) ?? "",
+      key: row.agent.key, dir: row.agent.stateDir, transcript: findTranscript(sharedSessionId(row.agent.stateDir)) ?? "",
       processStart: row.startedAt === null ? null : new Date(row.startedAt).toISOString(), startUnknown: row.state === "manual" || (row.pid > 0 && row.startedAt === null),
     }));
     const answers = sweepSchedules(agents, { now: request.at, timeZone: request.timeZone, save: false });
@@ -208,13 +223,16 @@ export function createWindowsDecider({ env = process.env } = {}) {
     return actions;
   }
 
-  /** Супервизор усыпил агента: занят ли он был фоновой или принятой работой — и до, и после. */
-  function sleptWhileWorking(key, rows, before) {
+  /**
+   * Супервизор усыпил агента в момент when — верно ли: по строке и снимку прохода ДО остановки (остановленного в
+   * новом снимке может уже не быть). Ответ — чем агент был занят, early — ему ещё не было пора, null — верно.
+   */
+  function sleptWrongly(key, when, before) {
     const was = before?.rows.get(key);
-    const is = rows.get(key);
-    if (!was?.pid || is?.pid !== was.pid) return null;
-    if (pendingWork(is.agent, { env, now: at })) return "pending";
-    return working(was, before.index) && working(is, index) ? "background" : null;
+    if (!was?.pid) return null;
+    if (was.work) return was.work;
+    if (working(was, before.index)) return "background";
+    return was.sleepAt && was.sleepAt <= when + SLEEP_SLACK_MS ? null : "early";
   }
 
   function pass(request) {
@@ -233,15 +251,15 @@ export function createWindowsDecider({ env = process.env } = {}) {
       noteRestartAttempt(restarts.get(key), when);
     }
     const rows = new Map(fleet.map((agent) => [agent.key, look(agent, request.agents?.[agent.key] ?? {}, request.sleepEnabled)]));
-    const slept = (request.done ?? []).filter((item) => item.do === "sleep").map(({ key }) => ({ key, work: sleptWhileWorking(key, rows, before) }));
+    const slept = (request.done ?? []).filter((item) => item.do === "sleep").map(({ key, at: when }) => ({ key, work: sleptWrongly(key, when, before) }));
     for (const { key } of slept) watch.resetIdle(key);
     sleepOf([...rows.values()], request.sleepEnabled);
     last = { rows, index };
     return {
-      v: 1, id: request.id, ...decisions, slept,
-      rows: [...rows.values()].map(({ agent, state, pid, pids, channel, tab, lastActivity, limitUntil: until, sleepAt, work, wake, restartAt, error }) => ({
+      id: request.id, ...decisions, slept,
+      rows: [...rows.values()].map(({ agent, state, pid, pids, channel, tab, lastActivity, limitUntil: until, sleepAt, wake, restartAt, error }) => ({
         key: agent.key, state, pid, copies: pids.length, channel, tab, lastActivity: lastActivity && Math.round(lastActivity), limitUntil: until,
-        sleepAt: sleepAt && Math.round(sleepAt), work: work ?? undefined, wake, restartAt: restartAt ?? undefined, error,
+        sleepAt: sleepAt && Math.round(sleepAt), wake, restartAt: restartAt ?? undefined, error,
       })),
     };
   }

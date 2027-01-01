@@ -113,7 +113,7 @@ function Get-AgentStatusRows {
             StateCode  = $state
             # Слышит ли агент Telegram прямо сейчас — без выдержки, с которой канал входит в состояние.
             ChannelUp  = [bool]$info.ChannelAlive
-            LastActivity = $(if ($info.RouterStatus) { Get-ChatRouterLastActivity $info.RouterStatus } else { Get-ClaudeLastActivity $dir $claudeProjectsRoot (Get-Date) })
+            LastActivity = $(if ($info.RouterStatus) { Get-ChatRouterLastActivity $info.RouterStatus } else { Get-ClaudeLastActivity $dir $claudeProjectsRoot })
             Chats        = $(if ($info.RouterStatus) { @($info.RouterStatus.chats) } else { $null })
             ChatRouter   = [bool]($info.Primary -and $info.Primary.Router)
             Провайдер  = 'Claude'

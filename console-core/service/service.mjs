@@ -47,7 +47,7 @@ import { loadTimers } from "../timers.mjs";
 import { createConsoles, sessionName } from "../platform/consoles.mjs";
 import { ENGINES, chatsDirOf, knownEngine } from "../engines.mjs";
 import { requestStop, takeStopDeferred } from "../stop-request.mjs";
-import { accessBlocked, activityOf, botToken, claimedPid, hasToken, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem, secretaryLastActivity } from "./fleet.mjs";
+import { activityOf, botToken, claimedPid, hasToken, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, registryProblem, secretaryLastActivity } from "./fleet.mjs";
 import { reserveSecretary } from "./reserve.mjs";
 import { MODELS_ENSURE_MS, realModels, realProcesses, realTimers } from "./real.mjs";
 import { createServicePause } from "./pause.mjs";
@@ -57,6 +57,7 @@ import { createTimerInput } from "./timer-input.mjs";
 import { agentMarker, reapMarked } from "../agent-reap.mjs";
 import { hasProcessMarkers } from "../platform/agent-processes.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
+import { createStartBarriers } from "./start-barriers.mjs";
 import { newRestartState } from "./restart-policy.mjs";
 import { planRestarts, planSleep, planStartup, rowState } from "./supervise-plan.mjs";
 import { NOTICE_MS, createNoticeLine } from "./notice.mjs";
@@ -76,7 +77,7 @@ const CHAT_ACTIONS = { "chat-stop": "stop", "chat-restart": "restart", "chat-res
 
 export function createService({
   env = process.env, processes = realProcesses, fleet = () => listFleet({ env }), now = Date.now, log = console.error,
-  tokenReady = (agent) => hasToken(agent, { env }), blocked = (agent) => accessBlocked(agent, { env }), unisolated = (agent) => isolationBlocked(agent, { env }), selfCheckFailed = (agent) => isolationSelfCheckFailed(agent), claimed = (agent) => claimedPid(agent),
+  tokenReady = (agent) => hasToken(agent, { env }), barriers = createStartBarriers({ env }), blocked = barriers.access, unisolated = barriers.isolation, selfCheckFailed = (agent) => isolationSelfCheckFailed(agent), claimed = (agent) => claimedPid(agent),
   typeInto = (name, text) => createConsoles().type(name, text), stopMs = STOP_MS, stopLimitMs = stopMs + 15_000, timers = realTimers, models = realModels,
   activity = (agent, pid) => activityOf(agent, pid, { now: now() }), pending = (agent) => pendingWork(agent, { env, now: now() }),
   memory = processMemoryMb, background = hasBackgroundWork, probe = (token) => pendingUpdates(token, { base: apiBaseFromEnv(env) }), token = (agent) => botToken(agent, { env }),

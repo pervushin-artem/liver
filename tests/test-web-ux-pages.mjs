@@ -351,7 +351,7 @@ function pagesScenario(lang, width) {
       api = async (method, path, body) => (path === "/api/diagnostics" ? { shadow } : realApi(method, path, body));
       await render();
       if (document.querySelector('[data-card="diagnostics"]')) fail("«Диагностика» без сверки");
-      shadow = { since: new Date().toISOString(), writtenAt: new Date().toISOString(), passes: 21, part: { running: true, passMs: 4.2, memoryMb: 48 }, differences: [] };
+      shadow = { since: new Date().toISOString(), writtenAt: new Date().toISOString(), state: "running", passes: 21, missed: 0, trusted: true, part: { passMs: 4.2, memoryMb: 48 }, faults: [], differences: [] };
       await render();
       if (document.querySelector('[data-card="diagnostics"] [data-diag]')?.dataset.diag !== "same") fail("нет «расхождений нет»");
       shadow = { ...shadow, differences: [{ kind: "wake", count: 2, open: 1, lastAt: new Date().toISOString(), agent: "claude:x", supervisor: "sleeping-code", part: "work-code" }] };
@@ -360,6 +360,18 @@ function pagesScenario(lang, width) {
       if (!diag?.querySelector('li[data-kind="wake"]') || diag.querySelector("[data-diag]").dataset.diag !== "differs") fail("расхождение не названо");
       if (/settings\\.diag|undefined/.test(diag?.innerText ?? "")) fail("нет текста «Диагностики»: " + diag.innerText);
       if (diag?.innerText.includes("sleeping-code")) fail("коды сторон на виду");
+      // Сбои и пропуски — на виду; причины — под «Подробнее»; старое за текущее не выдаётся.
+      shadow = { ...shadow, missed: 9, trusted: false, faults: [{ reason: "exit 1 TypeError", count: 3, lastAt: new Date().toISOString() }], differences: [] };
+      await render();
+      const faulty = document.querySelector('[data-card="diagnostics"]');
+      if (faulty.querySelector("[data-diag]").dataset.diag !== "faulty" || faulty.querySelector("[data-faults]")?.dataset.faults !== "3" || !faulty.querySelector("[data-untrusted]")) fail("сбои сверки не сказаны: " + faulty.innerText);
+      if (faulty.innerText.includes("TypeError")) fail("причина сбоя на виду");
+      for (const kind of ["paused", "stopped", "off", "stale"]) {
+        shadow = { ...shadow, state: kind };
+        await render();
+        const now = document.querySelector('[data-card="diagnostics"] [data-diag]');
+        if (now?.dataset.diag !== kind || /settings\\.diag|undefined/.test(now.innerText)) fail("состояние сверки " + kind + ": " + now?.innerText);
+      }
       noOverflow();
       api = realApi;
       await render();

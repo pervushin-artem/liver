@@ -4,7 +4,7 @@
 // Состояния строк целиком — наборы claude-shared* (tests/test-supervisor-parity.mjs).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { CHANNEL_LOSS_MS, botPidStamp, createClaudeFacts, pluginAlive } from "../console-core/claude-shared-facts.mjs";
 import { sharedStatus } from "../console-core/launch-claude-shared.mjs";
-import { PRINT_BYTES, SEARCH_WINDOWS, openTranscript, readTranscript, tailLines } from "../console-core/transcript-activity.mjs";
+import { PRINT_BYTES, SEARCH_WINDOWS, createTranscriptFinder, findTranscript, openTranscript, readTranscript, tailLines } from "../console-core/transcript-activity.mjs";
 import { parseArgs } from "../tools/measure-transcripts.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
@@ -92,6 +92,36 @@ test("файл не менялся — не читается; вырос — ч�
   assert.deepEqual([w.look().state, w.look().lastMessageAt], ["idle", null]);
   assert.equal(w.look({ sessionId: null }).state, "idle");
   assert.deepEqual([w.logins, w.trusts], [0, 0], "вход и доверие — только когда нужны");
+}));
+
+test("поиск транскрипта помнит и найденное, и «нет»: папки обходят снова, только когда в них появился файл", () => withDir((dir) => {
+  const projectsRoot = join(dir, "projects");
+  const folder = join(projectsRoot, "p");
+  const other = SESSION.replace(/.$/, "9");
+  mkdirSync(folder, { recursive: true });
+  let clock = Date.now(), searches = 0;
+  const stampFolder = (minutesAgo) => { const at = (clock - minutesAgo * 60_000) / 1000; utimesSync(folder, at, at); };
+  const find = createTranscriptFinder({ projectsRoot, clock: () => clock, search: (...args) => { searches++; return findTranscript(...args); } });
+  const tick = (id = SESSION) => { clock += 4000; return find(id); };
+  stampFolder(60);
+  assert.deepEqual([tick(), tick(), tick(), searches], [null, null, null, 1], "нет — и обходить незачем");
+  assert.deepEqual([tick(other), tick(other), searches], [null, null, 2], "у каждой сессии — один обход");
+  const file = join(folder, `${SESSION}.jsonl`);
+  writeFileSync(file, DONE);
+  stampFolder(0);
+  assert.equal(tick(), file, "появился — на ближайшем проходе");
+  assert.deepEqual([tick(), tick(), searches], [file, file, 3], "найденный помнится");
+  rmSync(file);
+  stampFolder(0);
+  assert.equal(tick(), null, "и забывается, когда файла нет");
+  // Папка записана только что: второй файл мог лечь в тот же отсчёт времени — «нет» не запоминается.
+  const fresh = createTranscriptFinder({ projectsRoot, clock: () => clock, search: (...args) => { searches++; return findTranscript(...args); } });
+  stampFolder(0);
+  searches = 0;
+  fresh(SESSION); fresh(SESSION);
+  assert.equal(searches, 2);
+  assert.equal(fresh(null), null);
+  assert.equal(createTranscriptFinder({ projectsRoot: join(dir, "нет") })(SESSION), null, "папки проектов ещё нет");
 }));
 
 test("сообщений в разговоре нет — время файла; служебные записи время сообщения не сдвигают", () => withDir((dir) => {

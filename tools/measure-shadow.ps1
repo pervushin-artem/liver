@@ -6,8 +6,10 @@
 #
 #   powershell -File tools\measure-shadow.ps1 [-Agents 20,60] [-Passes <число>] [-Others <посторонних процессов>]
 #
-# Мир — временный: половина агентов Claude работает (окно, claude.exe, плагин), половина спит; на каждом
-# проходе один транскрипт растёт и сменяется один посторонний процесс. Снимок процессов подставной.
+# Мир — временный, с включённой 2FA и одобренным доступом каждого; два проекта закрыты друг от друга. Из
+# каждых десяти агентов: пять Claude работают (окно, claude.exe, плагин), два спят, один — роутер «сессия на
+# чат» с чатами, два Codex лежат и требуют изоляции; на весь флот — один секретарь. На каждом проходе один
+# транскрипт растёт и сменяется один посторонний процесс. Снимок процессов подставной.
 param([int[]]$Agents = @(20, 60), [int]$Passes = 40, [int]$Others = 250)
 
 $ErrorActionPreference = 'Stop'
@@ -57,25 +59,52 @@ function Measure-Fleet([int]$Count) {
         Add-Process 900 4 'WindowsTerminal.exe' 'WindowsTerminal.exe'
         $entries = @()
         $transcripts = @()
+        $routers = @()
+        $codexToken = ConvertTo-SecureString '123456:measure' -AsPlainText -Force | ConvertFrom-SecureString   # супервизор его расшифровывает
+        $shell = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "{0}" {1}'
+        foreach ($project in 'p', 'q') { $null = New-Item -ItemType Directory -Force -Path (Join-Path $root "work\$project") }
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $root '.codex')
+        [IO.File]::WriteAllText((Join-Path $root '.codex\config.toml'), "[windows]`nsandbox = `"elevated`"`n", $utf8)
         for ($i = 0; $i -lt $Count; $i++) {
             $id = 'agent{0}' -f $i
-            $entries += [ordered]@{ id = $id; engine = 'claude'; project = 'p'; purpose = 'measure' }
-            $dir = Join-Path $env:AGENT_CONSOLE_CLAUDE_CHANNELS $id
+            $role = @('works', 'works', 'works', 'works', 'works', 'sleeps', 'sleeps', 'router', 'codex', 'codex')[$i % 10]
+            $entry = [ordered]@{ id = $id; engine = $(if ($role -eq 'codex') { 'codex' } else { 'claude' }); project = @('p', 'q')[$i % 2]; purpose = 'measure' }
+            if ($role -eq 'router') { $entry.chatRouting = [ordered]@{ mode = 'per-chat' } }
+            $entries += $entry
+            $dir = $(if ($role -eq 'codex') { Get-CodexAgentStateDir $id } else { Join-Path $env:AGENT_CONSOLE_CLAUDE_CHANNELS $id })
             $null = New-Item -ItemType Directory -Force -Path $dir
+            [IO.File]::WriteAllText((Join-Path $dir 'access.json'), '{"dmPolicy":"allowlist","allowFrom":["42"],"groups":{}}', $utf8)
+            if ($role -eq 'codex') { [IO.File]::WriteAllText((Join-Path $dir 'token.dpapi'), $codexToken, $utf8); continue }
+            [IO.File]::WriteAllText((Join-Path $dir '.env'), "TELEGRAM_BOT_TOKEN=123456:measure`n", $utf8)
+            $first = 2000 + 10 * $i
+            if ($role -eq 'router') {
+                Add-Process $first 900 'powershell.exe' ($shell -f $claudeLauncher, "-AgentId $id")
+                Add-Process ($first + 1) $first 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'claude-router\router.mjs'))
+                $null = New-Item -ItemType Directory -Force -Path (Join-Path $dir 'router')
+                $routers += @{ Path = (Join-Path $dir 'router\status.json'); Pid = $first + 1 }
+                continue
+            }
             $session = '00000000-0000-4000-8000-{0:d12}' -f $i
             $transcript = Join-Path $claudeProjectsRoot "p\$session.jsonl"
-            [IO.File]::WriteAllText((Join-Path $dir '.env'), "TELEGRAM_BOT_TOKEN=123456:measure`n", $utf8)
             [IO.File]::WriteAllText((Join-Path $dir 'session.id'), $session, $utf8)
             Add-Turn $transcript
-            if ($i % 2) { continue }
+            if ($role -eq 'sleeps') { continue }
             $transcripts += $transcript
-            $first = 2000 + 10 * $i
-            Add-Process $first 900 'powershell.exe' ('"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "{0}" -AgentId {1}' -f $claudeLauncher, $id)
+            Add-Process $first 900 'powershell.exe' ($shell -f $claudeLauncher, "-AgentId $id")
             Add-Process ($first + 1) $first 'claude.exe' '"claude.exe"'
             Add-Process ($first + 2) ($first + 1) 'bun.exe' '"bun.exe" run'
             [IO.File]::WriteAllText((Join-Path $dir 'bot.pid'), [string]($first + 2), $utf8)
         }
-        [IO.File]::WriteAllText((Join-Path $env:AGENT_CONSOLE_HOME 'config.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ version = 1; projects = @([ordered]@{ id = 'p'; workDir = $root }); agents = $entries })), $utf8)
+        $secretary = Join-Path $env:AGENT_CONSOLE_SECRETARY_HOME 'sec'
+        $null = New-Item -ItemType Directory -Force -Path $secretary
+        [IO.File]::WriteAllText((Join-Path $secretary 'secretary.json'), '{"token":"123456:measure","draftMode":true}', $utf8)
+        [IO.File]::WriteAllText((Join-Path $secretary 'bridge.pid'), '90001', $utf8)
+        Add-Process 90000 900 'powershell.exe' ($shell -f $secretaryLauncher, ('-AgentDir "{0}"' -f $secretary))
+        Add-Process 90001 90000 'node.exe' ('"node.exe" "{0}" "{1}"' -f (Join-Path $repoRoot 'secretary-bridge\bridge.mjs'), $secretary)
+        $projects = @(foreach ($project in 'p', 'q') { [ordered]@{ id = $project; workDir = (Join-Path $root "work\$project"); isolated = $true } })
+        [IO.File]::WriteAllText((Join-Path $env:AGENT_CONSOLE_HOME 'config.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ version = 1; projects = $projects; agents = $entries })), $utf8)
+        $approved = & node (Join-Path $repoRoot 'tools\measure-shadow-guard.mjs')
+        if ($LASTEXITCODE) { throw "guard: $approved" }
 
         foreach ($name in 'probeFailed', 'agentTokens', 'agentTokenMissAt', 'launchRequestedAt', 'channelLostAt', 'trustProbe', 'transcriptCache', 'activityCache', 'wakeState', 'secretaryWatch', 'supervisorProblems', 'accessBlocked', 'lockHeldSince', 'agentSeenAt') { Set-Variable -Scope Script -Name $name -Value @{} }
         $script:sleepEnabled = $true
@@ -96,6 +125,7 @@ function Measure-Fleet([int]$Count) {
         $cpuAt = $null
         for ($pass = 0; $pass -le $Passes; $pass++) {
             Add-Turn $transcripts[$pass % $transcripts.Count]
+            foreach ($router in $routers) { [IO.File]::WriteAllText($router.Path, ('{{"pid":{0},"updatedAt":"{1}","chats":[{{"key":"dm-1","state":"working","lastActivity":"{1}"}},{{"key":"dm-2","state":"idle","lastActivity":"2026-12-01T10:00:00.000Z"}}]}}' -f $router.Pid, (ConvertTo-IsoTime (Get-Date))), $utf8) }
             $script:processes.Remove(200000 + $pass - 1)
             Add-Process (200000 + $pass) 4 'other.exe' 'C:\Program Files\Other\other.exe --background'
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -111,14 +141,16 @@ function Measure-Fleet([int]$Count) {
             if ($pass -eq 0) { $first = '{0:0} ms start and send, {1:0} ms answer' -f ($sentAt - $rowsAt), $script:shadow.Load; $cpuAt = $script:shadow.Process.TotalProcessorTime; continue }
             $rowsMs += $rowsAt; $sendMs += $sentAt - $rowsAt; $compareMs += $clock.Elapsed.TotalMilliseconds; $partMs += [double]$script:shadow.Load
         }
-        if ($rows.Count -ne $Count) { throw "rows: $($rows.Count), expected $Count" }
+        if ($rows.Count -ne $Count + 1) { throw "rows: $($rows.Count), expected $($Count + 1)" }
+        $states = (@($rows | Group-Object StateCode | Sort-Object Name | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }) -join ', ')
+        if (@($rows | Where-Object { $_.StateCode -notin @('working', 'idle', 'sleeping', 'online') }).Count) { throw "states: $states" }
         $wrong = @($script:shadow.Counts.GetEnumerator() | ForEach-Object { '{0} x{1} ({2}: {3} / {4})' -f $_.Key, $_.Value.Count, $_.Value.Agent, $_.Value.Mine, $_.Value.Theirs })
         if ($wrong.Count) { throw ('differences: ' + ($wrong -join '; ')) }
         $part = $script:shadow.Process
         $part.Refresh()
         $cpu = ($part.TotalProcessorTime - $cpuAt).TotalMilliseconds / $Passes
-        return [string]::Format($culture, 'shadow: {0} agents, {1} processes: PowerShell pass {2:0.0} ms, shadow adds {3:0.0} ms (send {4:0.0}, compare {5:0.0}); decider answers in {6:0.0} ms, {7:0.0} ms CPU per pass, working set {8:0} MB, private {9:0} MB; first pass: {10}',
-            $Count, $script:processes.Count, (Get-Median $rowsMs), ((Get-Median $sendMs) + (Get-Median $compareMs)), (Get-Median $sendMs), (Get-Median $compareMs), (Get-Median $partMs), $cpu, ($part.WorkingSet64 / 1MB), ($part.PrivateMemorySize64 / 1MB), $first)
+        return [string]::Format($culture, 'shadow: {0} agents ({11}), {1} processes: PowerShell pass {2:0.0} ms, shadow adds {3:0.0} ms (send {4:0.0}, compare {5:0.0}); decider answers in {6:0.0} ms, {7:0.0} ms CPU per pass, working set {8:0} MB, own (private) memory {9:0} MB; first pass: {10}',
+            $Count, $script:processes.Count, (Get-Median $rowsMs), ((Get-Median $sendMs) + (Get-Median $compareMs)), (Get-Median $sendMs), (Get-Median $compareMs), (Get-Median $partMs), $cpu, ($part.WorkingSet64 / 1MB), ($part.PrivateMemorySize64 / 1MB), $first, $states)
     }
     finally {
         Stop-SupervisorShadow
@@ -134,7 +166,7 @@ try {
     try {
         Start-Sleep -Seconds 2
         $bare.Refresh()
-        $lines += [string]::Format($culture, 'shadow: bare node: working set {0:0} MB, private {1:0} MB', ($bare.WorkingSet64 / 1MB), ($bare.PrivateMemorySize64 / 1MB))
+        $lines += [string]::Format($culture, 'shadow: bare node: working set {0:0} MB, own (private) memory {1:0} MB', ($bare.WorkingSet64 / 1MB), ($bare.PrivateMemorySize64 / 1MB))
     }
     finally { $bare.Kill() }
     $lines | ForEach-Object { Write-Output $_ }

@@ -199,6 +199,52 @@ export function findTranscript(projectsRoot, sessionId) {
   return null;
 }
 
+/** Отметку папок проектов снимают не чаще: один проход спрашивает о многих сессиях. */
+const STAMP_MS = 1000;
+/** Папка записана только что — второй файл мог лечь в тот же отсчёт времени файловой системы: отметке не верят. */
+const FRESH_MS = 2000;
+
+/**
+ * findTranscript с памятью — для того, кто спрашивает о тех же сессиях на каждом проходе. Транскрипта нет
+ * (в новой сессии ещё не писали) — папки обходят снова, только когда в них появился файл: он меняет время
+ * записи своей папки. Поэтому о новой сессии узнают на ближайшем проходе, а сколько агентов ждёт своей,
+ * неважно: отметка на всех одна. clock — настоящее время: с ним сравнивают время записи папок.
+ */
+export function createTranscriptFinder({ projectsRoot, clock = Date.now, search = findTranscript }) {
+  const found = new Map(); // номер сессии → путь
+  const missed = new Map(); // номер сессии → отметка, при которой файла не было
+  let stamp = { at: -Infinity, value: 0 };
+
+  /** Позднейшее время записи папок проектов. */
+  function stampNow() {
+    const age = clock() - stamp.at;
+    if (age >= 0 && age < STAMP_MS) return stamp.value;
+    let value = 0;
+    for (const entry of existsSync(projectsRoot) ? readdirSync(projectsRoot, { withFileTypes: true }) : []) {
+      if (!entry.isDirectory()) continue;
+      try { value = Math.max(value, statSync(join(projectsRoot, entry.name)).mtimeMs); } catch { continue; } // папку убрали посреди обхода
+    }
+    stamp = { at: clock(), value };
+    return value;
+  }
+
+  return (sessionId) => {
+    if (!sessionId) return null;
+    const known = found.get(sessionId);
+    if (known && existsSync(known)) return known;
+    // Отметка — до поиска: файл, появившийся между ними, найдёт сам поиск.
+    const value = stampNow();
+    if (missed.get(sessionId) === value) return null;
+    const path = search(projectsRoot, sessionId);
+    if (found.size + missed.size >= 1000) { found.clear(); missed.clear(); } // сессии сменяются, память не растёт
+    found.delete(sessionId);
+    missed.delete(sessionId);
+    if (path) found.set(sessionId, path);
+    else if (clock() - value > FRESH_MS) missed.set(sessionId, value);
+    return path;
+  };
+}
+
 /**
  * Вход восстановлен после разлогина: файл входа Claude (~/.claude/.credentials.json)
  * записан позже, чем сессию оборвала ошибка входа. loginAt — время записи файла (мс или

@@ -209,15 +209,21 @@ function serviceCard() {
 async function diagnosticsCard() {
   const { shadow } = await api("GET", "/api/diagnostics").catch(() => ({ shadow: null }));
   if (!shadow) return null;
-  const found = shadow.differences;
+  const { differences: found, faults } = shadow;
+  const failed = faults.reduce((sum, fault) => sum + fault.count, 0);
+  const last = faults.map((fault) => fault.lastAt).filter(Boolean).sort().at(-1);
+  const verdict = shadow.state !== "running" ? shadow.state : failed || shadow.trusted === false ? "faulty" : found.length ? "differs" : "same";
+  const details = [...faults.map((fault) => [t("settings.diag.fault"), `${fault.reason}: ${fault.count}`]), ...found.map((d) => [t(`settings.diag.kind.${d.kind}`), `${d.agent}: ${d.supervisor} ≠ ${d.part}`])];
   return h("div", { class: "card", "data-card": "diagnostics" }, h("h2", {}, t("settings.diag.title")),
     h("p", { class: "muted" }, t("settings.diag.text")),
-    h("p", { "data-diag": !shadow.part.running ? "stopped" : found.length ? "differs" : "same" }, h("strong", {}, t("settings.now")), " ",
-      shadow.part.running ? t("settings.diag.running", { ms: shadow.part.passMs, mb: shadow.part.memoryMb }) : t("settings.diag.stopped")),
-    h("p", {}, t("settings.diag.passes", { count: shadow.passes, since: shadow.since ? clock(shadow.since) : "—" }), found.length ? "" : ` ${t("settings.diag.same")}`),
+    h("p", { "data-diag": verdict }, h("strong", {}, t("settings.now")), " ", t(`settings.diag.state.${shadow.state}`, { ms: shadow.part.passMs, mb: shadow.part.memoryMb })),
+    h("p", {}, t("settings.diag.passes", { count: shadow.passes, since: shadow.since ? clock(shadow.since) : "—" }), shadow.missed ? ` ${t("settings.diag.missed", { count: shadow.missed })}` : "",
+      shadow.trusted && !found.length ? ` ${t("settings.diag.same")}` : ""),
+    failed ? h("p", { "data-faults": String(failed) }, t("settings.diag.faults", { count: failed, last: last ? clock(last) : "—" })) : null,
+    shadow.trusted !== false ? null : h("p", { "data-untrusted": "" }, t("settings.diag.untrusted")),
     found.length ? h("ul", {}, found.map((d) => h("li", { "data-kind": d.kind }, h("strong", {}, t(`settings.diag.kind.${d.kind}`)), " — ",
       t("settings.diag.count", { count: d.count, last: d.lastAt ? clock(d.lastAt) : "—" }), d.open ? ` ${t("settings.diag.open")}` : ""))) : null,
-    found.length ? techDetails(found.map((d) => [t(`settings.diag.kind.${d.kind}`), `${d.agent}: ${d.supervisor} ≠ ${d.part}`]), t("common.details"), "settings:diag") : null);
+    details.length ? techDetails(details, t("common.details"), "settings:diag") : null);
 }
 
 async function viewSettings() {
