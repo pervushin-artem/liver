@@ -213,6 +213,119 @@ test("код ссылается только на существующие до�
   assert.equal(docRefProblems("x.mjs", "// см. docs/НЕТ-ТАКОГО.md и docs/ТАЙМЕРЫ.md").length, 1, "негатив-контроль");
 });
 
+// --- имена файлов и разделов ---------------------------------------------------------------
+
+/** Файлы, которые документы называют, а в репозитории их нет и быть не должно. */
+const FOREIGN_FILES = new Map(Object.entries({
+  "server.ts": "Telegram-плагин Claude",
+  "prompt.md": "роль агента, в каталоге данных",
+  "agents/main-seo/prompt.md": "роль агента в примере реестра",
+  "agents/main-artist/prompt.md": "роль агента в примере реестра",
+  "menu.md": "файл проекта в примере ленты",
+  "CLAUDE.md": "файл проекта владельца",
+  "memory/MEMORY.md": "память Claude Code",
+  "liver-setup/install/install.mjs": "папка, в которую склонировали репозиторий",
+}));
+const FILE_NAME_RE = /(?<![\p{L}\p{N}_<>$%{}.~/\\:*@-])(?:\.{1,2}[\\/])*((?:[\w.*-]+[\\/])*[\w*-][\w.*-]*\.(?:mjs|cjs|js|ts|rs|ps1|psm1|py|cs|sh|cmd|bat|iss|ya?ml|html|css|md|json))(?![\p{L}\p{N}_*<\\/-]|\.\w)/gu;
+/** Расширения, с которыми живут и файлы данных: такое имя сверяется, только если путь — от каталога репозитория. */
+const DATA_FILE = /\.json$/;
+
+/** Имена файлов кода и документов в тексте, через «/», без повторов. */
+export function fileNamesIn(text, topDirs) {
+  return [...new Set([...text.matchAll(FILE_NAME_RE)].map((m) => m[1].replaceAll("\\", "/"))
+    .filter((name) => !name.includes("Node.js") && (!DATA_FILE.test(name) || topDirs.has(name.split("/")[0]))))];
+}
+/** Есть ли в files файл с таким именем или концом пути; «*» — любая часть имени. */
+function fileNamed(name, files) {
+  if (!name.includes("*")) return files.some((f) => f === name || f.endsWith(`/${name}`));
+  const re = new RegExp(`(?:^|/)${name.replace(/[.]/g, "\\.").replace(/\*/g, "[^/]*")}$`);
+  return files.some((f) => re.test(f));
+}
+
+test("каждый файл, названный в документах и README, есть в репозитории; чужие — списком с причиной", () => {
+  const files = trackedFiles();
+  const topDirs = new Set(files.filter((f) => f.includes("/")).map((f) => f.split("/")[0]));
+  const missing = (text) => fileNamesIn(text, topDirs).filter((name) => !fileNamed(name, files));
+  const found = allDocs().flatMap((doc) => missing(read(doc)).map((name) => ({ doc, name })));
+  assert.deepEqual(found.filter(({ name }) => !FOREIGN_FILES.has(name)).map(({ doc, name }) => `${doc}: ${name}`), []);
+  const named = new Set(found.map(({ name }) => name));
+  assert.deepEqual([...FOREIGN_FILES.keys()].filter((name) => !named.has(name)), [], "исключение больше не нужно — убрать строку");
+  // Негатив-контроль.
+  assert.deepEqual(missing("есть `console-core/ids.mjs`, `panel\\launch-all.ps1`, `ids.mjs` и tests/test-platform-*.mjs; нет `tests/test-gone.mjs`, `gone.ps1`, `docs/x-*.md` и `console-core/gone.json`"),
+    ["tests/test-gone.mjs", "gone.ps1", "docs/x-*.md", "console-core/gone.json"]);
+  assert.deepEqual(missing("данные `state.json`, `agents/<id>/launch.ps1`, Node.js"), [], "данные, подстановки и названия — не файлы репозитория");
+});
+
+const plainText = (markdown) => markdown.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[`*]/g, "").trim();
+const headingsOf = (text) => text.split(/\r?\n/).map((l) => /^#+ (.+)$/.exec(l)?.[1]).filter(Boolean).map(plainText);
+/** Якорь заголовка, как его строит GitHub. */
+const anchorOf = (heading) => heading.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+
+/**
+ * Чем можно сослаться на место документа: заголовок (без номера; можно без хвоста в скобках и без
+ * части после двоеточия) или жирное начало абзаца, пункта, строки таблицы.
+ */
+export function sectionNames(text) {
+  const names = new Set();
+  for (const heading of headingsOf(text)) {
+    const name = heading.replace(/^\d+\. /, "");
+    for (const form of [name, name.replace(/ \([^()]*\)$/, ""), name.split(": ")[0]]) names.add(form);
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const lead = /^\s*(?:- |\d+\. |\| )?\*\*(.+?)\*\*/.exec(line)?.[1];
+    if (lead) names.add(plainText(lead).replace(/[.:,]$/, ""));
+  }
+  return names;
+}
+
+const QUOTED = "«(?:[^«»]|«[^«»]*»)+»";
+const SECTIONS_AFTER = `((?:,? (?:раздел[а-я]* )?(?:и )?${QUOTED})+)`;
+const DOC_LINK_SECTION = new RegExp(`\\]\\(((?:docs/)?[^)#\\s/]+\\.md)\\)${SECTIONS_AFTER}`, "gu");
+const CODE_DOC_SECTION = new RegExp(`(docs[\\\\/][^\\s"'\`)\\],;:«»]+?\\.md)${SECTIONS_AFTER}`, "gu");
+const namesCache = new Map();
+function namesOf(doc) {
+  if (!namesCache.has(doc)) namesCache.set(doc, sectionNames(read(doc)));
+  return namesCache.get(doc);
+}
+
+/** Ссылки «документ, «раздел»» на раздел, которого в документе нет. */
+export function sectionProblems(file, text, { link = false } = {}) {
+  const flat = text.replace(/\s*\r?\n\s*(?:(?:\/\/|\*|#)\s*)?/g, " ");
+  const problems = [];
+  for (const [, target, sections] of flat.matchAll(link ? DOC_LINK_SECTION : CODE_DOC_SECTION)) {
+    const path = target.replaceAll("\\", "/");
+    const doc = link && file.startsWith("docs/") ? `docs/${path}` : path;
+    if (!existsSync(join(root, doc))) continue; // битую ссылку называет своя проверка
+    for (const quoted of sections.match(new RegExp(QUOTED, "gu"))) {
+      if (!namesOf(doc).has(plainText(quoted.slice(1, -1)))) problems.push(`${file}: в ${doc} нет раздела ${quoted}`);
+    }
+  }
+  return problems;
+}
+
+/** Якоря ссылок (`X.md#раздел`, `#раздел`), которых в документе нет. */
+export function anchorProblems(file, text) {
+  return [...text.matchAll(/\]\(([^)\s#]*)#([^)\s]+)\)/g)].flatMap(([, target, anchor]) => {
+    if (/^[a-z]+:/i.test(target)) return [];
+    const doc = target ? resolve(root, dirname(file), decodeURI(target)) : join(root, file);
+    if (!existsSync(doc) || !doc.endsWith(".md")) return [];
+    const anchors = headingsOf(target ? readFileSync(doc, "utf8") : text).map(anchorOf);
+    return anchors.includes(decodeURI(anchor)) ? [] : [`${file}: нет заголовка ${target}#${anchor}`];
+  });
+}
+
+test("каждая ссылка на раздел документа — из документов и из кода — ведёт на существующий", () => {
+  const docs = allDocs();
+  assert.deepEqual(docs.flatMap((f) => [...sectionProblems(f, read(f), { link: true }), ...anchorProblems(f, read(f))]), []);
+  const code = trackedFiles().filter((f) => /\.(mjs|js|cjs|ps1|cmd|sh|py|cs|yml)$/.test(f) && f !== "tests/test-docs.mjs");
+  assert.deepEqual(code.flatMap((f) => sectionProblems(f, read(f))), []);
+  // Негатив-контроль.
+  const own = "docs/ЭТАЛОН-КОДА.md";
+  assert.deepEqual(sectionProblems(own, "[x](ЧАТЫ.md), «Таймеры» и «Нет\nтакого»", { link: true }), [`${own}: в docs/ЧАТЫ.md нет раздела «Нет такого»`]);
+  assert.equal(sectionProblems("x.mjs", "// см. docs/ЧАТЫ.md, «Нет\n// такого раздела»").length, 1);
+  assert.deepEqual(anchorProblems(own, "# Раз, два\n[a](#раз-два) [b](#три) [c](ЧАТЫ.md#нет)"), [`${own}: нет заголовка #три`, `${own}: нет заголовка ЧАТЫ.md#нет`]);
+});
+
 // --- устаревшее ------------------------------------------------------------------------
 
 // Чего в системе больше нет: документ, который это называет, учит неверному.

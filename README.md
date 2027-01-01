@@ -146,8 +146,8 @@ use memory while it waits.
 
 ## Moving from the old scheme
 
-Earlier each Claude bot had its own launcher with a built-in role, and Codex agents were
-described by a folder with `agent.json`. Now everything lives in the registry:
+The old scheme is a separate launcher with a built-in role for each Claude bot and a folder with
+`agent.json` for each Codex agent. These commands move such agents into the registry:
 
 ```powershell
 # Claude agents: from an old copy of the repository or from a commit in history

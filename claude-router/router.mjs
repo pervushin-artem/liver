@@ -155,7 +155,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
 
   const loop = createLoopGuard({ store, config: chatRouting.botLoop, ownerKey, log, onPause: (key) => writeStatus() });
   // Обращение по имени, продолжение разговора, «первый откликнувшийся» и сторож петли
-  // (console-core/group-addressing.mjs, docs/ЧАТЫ.md, «Адресат»): свои имена — имя бота в
+  // (console-core/group-addressing.mjs, docs/ЧАТЫ.md, «Адресат в группе»): свои имена — имя бота в
   // Telegram и имя агента в панели; имена других ботов узнаются из их сообщений в группе.
   const addressing = createGroupAddressing({
     botUsername, names: [me.first_name, spec.displayName], continuationMinutes: chatRouting.continuationMinutes ?? 5, consoleHome, agentId, loop,

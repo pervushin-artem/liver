@@ -479,7 +479,7 @@ sandbox = "elevated"
 
 ## Агенты старой схемы
 
-До реестра агент Codex был папкой `%USERPROFILE%\.codex\channels\<имя>\` с `agent.json`
+Агент Codex старой схемы (без реестра) — папка `%USERPROFILE%\.codex\channels\<имя>\` с `agent.json`
 (поля `enabled`, `name`, `role`, `model`, `effort`, `workspace`, `roleFile`,
 `allowedUserId`, `sandbox`, `networkAccess`, `approvalPolicy`). Такие папки, ещё не
 перенесённые в реестр, супервизор находит сам и показывает в группе проекта, в чью папку входит `workspace`
