@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   CODEX_PROVIDER_LIMITS, CONTROL_PIPE_HOST, DAEMON_SCRIPT, controlEndpoint, ModelServerError, agentsFile, cacheRamFor, configFile, controlRequest, engineArgs, engineFile,
-  ensureModelServer, issueAgentKey, logFile, modelServerStatus, readConfig, readModelServer, sleepSecondsFor,
+  ensureModelServer, issueAgentKey, logFile, modelServerStatus, modelServerWanted, readConfig, readModelServer, sleepSecondsFor,
   stateFile, stopModelServer, threadsFor, tokenFile, verifyEngine,
 } from "../console-core/model-server/index.mjs";
 import { kindOfLine } from "../console-core/model-server/engine.mjs";
