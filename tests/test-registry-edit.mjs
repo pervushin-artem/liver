@@ -36,7 +36,7 @@ function world({ t0 = T0 } = {}) {
   writeFileSync(at("home", "config.json"), JSON.stringify({
     version: 1,
     projects: [{ id: "a", name: "Тест", workDir: at("work", "a") }, { id: "b", name: "B", workDir: at("work", "b"), isolated: true }],
-    agents: [{ id: "a-bot", engine: "claude", project: "a", purpose: "chat-test-1" }, { id: "b-bot", engine: "claude", project: "b" }],
+    agents: [{ id: "a-bot", engine: "claude", project: "a", purpose: "Помощник" }, { id: "b-bot", engine: "claude", project: "b" }],
   }));
   const { secret } = beginEnrollment(env, { ownerUserId: "1001", now: t0 });
   const key = base32Decode(secret);

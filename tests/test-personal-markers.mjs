@@ -1,4 +1,4 @@
-// В отслеживаемых файлах репозитория нет данных конкретного человека.
+// В репозитории — файлах, описаниях коммитов и картинках — нет данных конкретного человека.
 //
 // Репозиторий панели общий: его можно отдать кому угодно или открыть всем, и у
 // каждого владельца свой реестр агентов вне репозитория (~/.agent-console). Имя
@@ -15,8 +15,12 @@
 //    проектов. В самом репозитории личных маркеров нет и быть не должно: тест,
 //    который хранит их сам, сам становится утечкой.
 //
-// Проверка идёт по `git ls-files`, то есть ровно по тому, что уедет в чужую копию.
-// Найденное значение не печатается — только файл, строка и вид находки.
+// Проверка идёт по `git ls-files`, то есть ровно по тому, что уедет в чужую копию. Общими шаблонами —
+// и описания, авторы коммитов: они уезжают вместе с файлами, а убрать их из main уже нельзя.
+// Проверяются коммиты, которые есть в этой копии; вся история — в прогоне Linux (checks.yml).
+// Картинка не несёт скрытых данных вовсе (tests/helpers/image-metadata.mjs): место съёмки или
+// автора шаблоном не узнать.
+// Найденное значение не печатается — только файл или коммит, строка и вид находки.
 //
 // Исключения — tests/personal-markers.allow (путь на строку, с объяснением в коммите).
 
@@ -24,6 +28,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
+import { hiddenData } from "./helpers/image-metadata.mjs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +38,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Безличные имена, которые законно стоят в путях примеров и тестов.
 const PLACEHOLDER_USERS = new Set(["x", "user", "username", "name", "you", "public", "default", "<user>", "<имя>", "имя", "test", "runneradmin", "me"]);
-const SAFE_MAIL = /@(example\.(com|org|net)|users\.noreply\.github\.com|noreply\.anthropic\.com|anthropic\.com)$/i;
+const SAFE_MAIL = /@(example\.(com|org|net)|users\.noreply\.github\.com|noreply\.anthropic\.com|anthropic\.com)$|^support@github\.com$/i; // последний — подпись Dependabot
 const PLACEHOLDER_MAIL = /^(user|name|you|someone|owner|bot|test|noreply|no-reply)@/i;
 
 function isPublicIp(octets) {
@@ -131,6 +136,60 @@ test("в отслеживаемых файлах нет личных данны�
     for (const hit of findMarkers(buffer.toString("utf8"), markers)) problems.push(`${file}:${hit.line} — ${hit.marker}`);
   }
   assert.deepEqual(problems, [], `найдены личные данные:\n${problems.join("\n")}`);
+});
+
+/** Коммиты этой копии репозитория: [{ id, text }] — авторы и описание. */
+function commits() {
+  const out = execFileSync("git", ["-C", root, "log", "--format=%h%n%an <%ae>%n%cn <%ce>%n%B%x00", "HEAD"], { windowsHide: true, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return out.split("\0").map((entry) => entry.trim()).filter(Boolean).map((entry) => ({ id: entry.slice(0, entry.indexOf("\n")), text: entry.slice(entry.indexOf("\n") + 1) }));
+}
+
+test("в описаниях и авторах коммитов нет личных данных", () => {
+  const all = commits();
+  assert.ok(all.length > 0 && all.every(({ text }) => /<[^>]*@[^>]*>/.test(text.split("\n")[0])), "коммиты прочитаны");
+  const problems = all.flatMap(({ id, text }) => findMarkers(text).map((hit) => `коммит ${id}, ${hit.line > 2 ? `строка ${hit.line - 2} описания` : "автор"} — ${hit.marker}`));
+  assert.deepEqual(problems, [], `найдены личные данные, исправить до отправки в main (git commit --amend, git rebase):\n${problems.join("\n")}`);
+});
+
+const IMAGE = /\.(png|apng|ico|jpe?g|jfif|webp|gif|bmp|tiff?|avif|hei[cf]|psd|icns|jxl)$/i;
+
+test("картинки — без скрытых данных: EXIF, XMP, IPTC, текстовых блоков и комментариев", () => {
+  const problems = [];
+  for (const file of trackedFiles().filter((name) => IMAGE.test(name))) {
+    const found = hiddenData(readFileSync(join(root, file)));
+    if (!found) problems.push(`${file} — формат, в котором скрытые данные не проверить: сохранить в PNG`);
+    else if (found.length) problems.push(`${file} — ${found.join(", ")}: пересохранить без метаданных`);
+  }
+  assert.deepEqual(problems, [], problems.join("\n"));
+});
+
+test("скрытые данные видны в каждом формате; картинка без них чиста, незнакомый формат — не «чисто»", () => {
+  const u32 = (n, le) => { const b = Buffer.alloc(4); if (le) b.writeUInt32LE(n); else b.writeUInt32BE(n); return b; };
+  const chunk = (type, data = "") => Buffer.concat([u32(Buffer.byteLength(data)), Buffer.from(type + data, "latin1"), u32(0)]);
+  const png = (...extra) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", "x".repeat(13)), ...extra, chunk("IDAT", "tEXt"), chunk("IEND")]);
+  assert.deepEqual(hiddenData(png()), []);
+  for (const type of ["tEXt", "zTXt", "iTXt", "eXIf", "tIME"]) assert.equal(hiddenData(png(chunk(type, "data"))).length, 1, type);
+  assert.deepEqual(hiddenData(Buffer.concat([png(), Buffer.from("хвост")])), ["данные после конца картинки"]);
+
+  const part = (marker, data) => { const b = Buffer.from(data, "latin1"); return Buffer.concat([Buffer.from([0xff, marker, (b.length + 2) >> 8, (b.length + 2) & 255]), b]); };
+  const jpeg = (...parts) => Buffer.concat([Buffer.from([0xff, 0xd8]), part(0xe0, "JFIF\0"), ...parts, part(0xda, "x"), Buffer.from([1, 2, 0xff, 0xd9])]);
+  assert.deepEqual(hiddenData(jpeg()), []);
+  assert.deepEqual(hiddenData(jpeg(part(0xe1, "Exif\0\0"), part(0xe1, "http://ns.adobe.com/xap/1.0/"), part(0xed, "Photoshop"), part(0xfe, "x"))), ["EXIF", "XMP", "IPTC", "комментарий JPEG"]);
+
+  const riff = (type, data) => Buffer.concat([Buffer.from(type), u32(data.length, true), Buffer.from(data), Buffer.alloc(data.length % 2)]);
+  const webp = (...parts) => Buffer.concat([Buffer.from("RIFF"), u32(0), Buffer.from("WEBP"), riff("VP8X", "abc"), ...parts]);
+  assert.deepEqual(hiddenData(webp()), []);
+  assert.deepEqual(hiddenData(webp(riff("EXIF", "abc"), riff("XMP ", "ab"))), ["EXIF", "XMP"]);
+
+  const frame = Buffer.from([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0]);
+  const gif = (...parts) => Buffer.concat([Buffer.from("GIF89a"), Buffer.from([1, 0, 1, 0, 0x80, 0, 0]), Buffer.alloc(6), ...parts, frame, Buffer.from([0x3b])]);
+  assert.deepEqual(hiddenData(gif()), []);
+  assert.deepEqual(hiddenData(gif(frame, Buffer.from([0x21, 0xfe, 2, 65, 66, 0]))), ["комментарий GIF"]);
+
+  const ico = (image) => Buffer.concat([Buffer.from([0, 0, 1, 0, 1, 0]), Buffer.alloc(8), u32(image.length, true), u32(22, true), image]);
+  assert.deepEqual(hiddenData(ico(png())), []);
+  assert.deepEqual(hiddenData(ico(png(chunk("tEXt", "x")))), ["текст PNG"]);
+  assert.equal(hiddenData(Buffer.from("II*\0")), null);
 });
 
 test("список исключений пуст или указывает на существующие файлы", () => {

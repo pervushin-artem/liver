@@ -104,6 +104,11 @@ test("CI: кэш npm и Electron, предел времени у тестов No
 // Плагин и bun для тестов правок плагина — одна находка (tests/helpers/plugin.mjs), и задание
 // plugin гоняет все такие тесты на свежем server.ts: копия в каждом файле расходилась и
 // не знала PLUGIN_SERVER_TS, так что правки плагина проверялись только у владельца.
+test("личные данные в описаниях коммитов: прогон Linux берёт всю историю", () => {
+  const workflow = readFileSync(join(workflowsDir, "checks.yml"), "utf8").replaceAll("\r\n", "\n");
+  assert.match(workflow, /\n  linux:\n(?:    .*\n|\n)*?          fetch-depth: 0\n(?:    .*\n|\n)*?        run: node tools\/portable-tests\.mjs\n/);
+});
+
 test("тесты плагина находят его и bun только через tests/helpers/plugin.mjs, задание plugin гоняет их все", () => {
   const dir = join(ROOT, "tests");
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".mjs"))) {

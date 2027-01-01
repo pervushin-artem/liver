@@ -1083,7 +1083,7 @@ test("Windows UIPI: в фокусе окно администратора — к
 }));
 
 test("Windows UIPI: процесс окна не открыть — ввод идёт (игры с защитой от читов), курсор не встал — понятный текст; обычное окно — ввод идёт", async () => {
-  const denied = JSON.stringify({ self: 0x2000, fg: { title: "CS2", app: "cs2", pid: 9, level: -1, denied: true } });
+  const denied = JSON.stringify({ self: 0x2000, fg: { title: "Game", app: "game", pid: 9, level: -1, denied: true } });
   await withWinFake({ FAKE_COMPUTER_FOREGROUND: denied }, async ({ computer, ops }) => {
     await computer.call("computer_screenshot", {});
     await computer.call("computer_key", { keys: "w", screenshot: false });
@@ -1096,7 +1096,7 @@ test("Windows UIPI: процесс окна не открыть — ввод и�
   // Тот же закрытый процесс, а курсор не встал: отказ называет окно, осторожно, без «администратора».
   await withWinFake({ FAKE_COMPUTER_FOREGROUND: denied, FAKE_COMPUTER_PLACED: "1,1" }, async ({ computer, t }) => {
     await computer.call("computer_screenshot", {});
-    await assert.rejects(computer.call("computer_click", { x: 700, y: 300 }), (e) => e.message === t("computer.input.closed", { window: "«CS2» (cs2)" }));
+    await assert.rejects(computer.call("computer_click", { x: 700, y: 300 }), (e) => e.message === t("computer.input.closed", { window: "«Game» (game)" }));
   });
   const normal = JSON.stringify({ self: 0x2000, fg: { title: "Документ — Word", app: "WINWORD", pid: 7, level: 0x2000, denied: false } });
   await withWinFake({ FAKE_COMPUTER_FOREGROUND: normal }, async ({ computer, ops }) => {
