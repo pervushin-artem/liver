@@ -14,7 +14,8 @@
 //    разработчика в них пишет работающая панель, и отличить её запись от записи теста нельзя;
 //    на чистой машине CI их нет, и там проверка полная.
 // 3. Панель не запускается через задачу Планировщика заданий (LIVER_ELEVATION=off,
-//    console-core/elevation.mjs): тесты не трогают задачи этой машины.
+//    console-core/elevation.mjs): тесты не трогают задачи этой машины. Обновление не ставит запуск при
+//    входе в систему (LIVER_UPDATE_LOGIN=off, console-core/platform/login-once.mjs).
 // 4. Песочница убирается на выходе. Не убралась — предупреждение (держит файл живой потомок).
 // 5. Вывод самого теста в stdout (console.log, process.stdout.write) уходит в stderr. stdout
 //    процесса теста — канал отчёта node --test: сообщения v8.serialize подряд, и разборщик Node 22
@@ -92,6 +93,7 @@ export function enterSandbox(env = process.env) {
   env[SANDBOX_ENV] = root;
   for (const [name, part] of Object.entries(SANDBOX_PATHS)) env[name] = join(root, part);
   env.LIVER_ELEVATION = "off";
+  env.LIVER_UPDATE_LOGIN = "off";
   return root;
 }
 

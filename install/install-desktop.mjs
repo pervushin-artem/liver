@@ -3,6 +3,9 @@
 //   Linux   — liver.desktop в меню приложений (~/.local/share/applications) и на рабочем столе;
 //   macOS   — программа ~/Applications/Liver.app (её видит Launchpad) и значок на рабочем столе.
 // Автозапуска с системой нет (решение владельца 03.12.2026).
+// Liver.app сначала возвращает прежнюю версию, если прошлое обновление оборвалось
+// (console-core/update-journal.mjs); на Windows и Linux это делают запуск при входе в систему и сама
+// программа (desktop/start.mjs).
 // Здесь же — найти и закрыть запущенную программу этой папки (closeDesktopApp): её файлы
 // заняты, пока она работает, а обновление и переезд кода их заменяют или переносят.
 //
@@ -23,6 +26,7 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и
 import { xdgUserDirs } from "../console-core/platform/paths.mjs";
 import { npmCommand } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import { writeFileDurable } from "../console-core/disk-flush.mjs";
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -44,10 +48,11 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
     // Настоящая программа, а не Liver.command: тот открывал ещё и окно терминала.
     const path = join(home, "Applications", "Liver.app");
     const contents = join(path, "Contents");
+    const update = join(repo, ".liver-update");
     return {
       kind, path, link: join(desktopDir, "Liver.app"), old: join(desktopDir, "Liver.command"),
       script: join(contents, "MacOS", "Liver"), plist: join(contents, "Info.plist"), icon: join(contents, "Resources", "icon.icns"), iconSource: join(appDir, "icon.png"),
-      content: `#!/bin/sh\n# Liver: agent panel (agent-console)\nexec ${shQuote(electron)} ${shQuote(appDir)}\n`,
+      content: `#!/bin/sh\n# Liver: agent panel (agent-console)\n[ ! -f ${shQuote(join(update, "update.json"))} ] || /bin/sh ${shQuote(join(update, "resume.sh"))}\nexec ${shQuote(electron)} ${shQuote(appDir)}\n`,
       info: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n${Object.entries({ CFBundleName: "Liver", CFBundleIdentifier: "local.liver.app", CFBundleExecutable: "Liver", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", CFBundleShortVersionString: "1.0" }).map(([k, v]) => `  <key>${k}</key><string>${v}</string>`).join("\n")}\n</dict></plist>\n`,
     };
   }
@@ -81,6 +86,15 @@ export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform
   let left = closed;
   while ((left = desktopAppPids({ appDir, platform, list })).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
   return { closed, left };
+}
+
+/** macOS: у поставленной раньше Liver.app этой папки — нынешний сценарий запуска (зовёт обновление). */
+export function refreshLauncher({ repo = REPO, platform = process.platform, home = homedir() } = {}) {
+  if (launcherKind(platform) !== "bundle") return;
+  const { script, content } = launcherPlan({ repo, platform, home });
+  const now = existsSync(script) ? readFileSync(script, "utf8") : null;
+  if (!now || now === content || !now.includes(`exec ${shQuote(electronBinary(join(repo, "desktop"), platform))} `)) return;
+  writeFileDurable(script, content, { mode: 0o755 });
 }
 
 /** macOS: собрать Liver.app и положить значок на рабочий стол. */

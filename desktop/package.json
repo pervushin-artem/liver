@@ -4,7 +4,7 @@
   "version": "1.3078.0",
   "description": "Панель агентов в собственном окне со значком в трее",
   "type": "module",
-  "main": "main.mjs",
+  "main": "start.mjs",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "scripts": {

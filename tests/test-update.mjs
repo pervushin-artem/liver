@@ -1,13 +1,12 @@
 // Обновление панели (console-core/update.mjs) настоящим git на временных репозиториях:
 // «GitHub» — голый репозиторий с метками v1.0.0 и v1.1.0, «установка» — его клон.
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
 
 import { applyUpdate, backupSettings, checkForUpdate, compareVersions, currentVersion, defaultInstallHost, defaultPrepareParts } from "../console-core/update.mjs";
 import { GIT_SAFE_CONFIG, gitProgram, gitProxyEnv, gitRunner, isNetworkError } from "../console-core/git-exec.mjs";
@@ -77,7 +76,7 @@ test("обновление: код на новой версии, данные н
   try {
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
-    const result = await applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {} });
+    const result = await applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => {} });
     assert.deepEqual([result.from, result.to], ["1.0.0", "1.1.0"]);
     assert.equal(currentVersion(f.install), "1.1.0");
     assert.equal(readFileSync(join(f.install, "code.txt"), "utf8").trim(), "1.1.0");
@@ -94,7 +93,7 @@ test("самопроверка не прошла — откат на прежн�
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
     const before = git(f.install, "rev-parse", "HEAD");
-    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => { throw new Error("boom"); }, installDeps: async () => {} }),
+    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => { throw new Error("boom"); } }),
       (e) => e.key === "update.rolled_back");
     assert.equal(currentVersion(f.install), "1.0.0");
     assert.equal(git(f.install, "rev-parse", "HEAD"), before);
@@ -113,47 +112,52 @@ function withDeps(f) {
   git(join(f.root, "work"), "push", "-q", join(f.root, "remote.git"), "main");
   git(f.install, "pull", "-q");
   const installed = join(f.install, "codex-bridge", "node_modules", "version");
-  const installDeps = async () => writeFileSync(installed, readFileSync(join(f.install, "codex-bridge", "package-lock.json"), "utf8"));
+  // «npm ci» в папке обновления: пишет версию по package-lock, который лежит рядом.
+  const installLibs = async (_dir, cwd) => { mkdirSync(join(cwd, "node_modules")); writeFileSync(join(cwd, "node_modules", "version"), readFileSync(join(cwd, "package-lock.json"), "utf8")); };
   mkdirSync(join(f.install, "codex-bridge", "node_modules"));
   writeFileSync(installed, "старые\n");
   writeFileSync(lock, "новые\n");
-  return { installDeps, libraries: () => readFileSync(installed, "utf8").trim() };
+  return { installLibs, libraries: () => readFileSync(installed, "utf8").trim() };
 }
 const boom = async () => { throw new Error("boom"); };
 /** Настоящий git, в котором можно сломать отдельные команды. */
-const brokenGit = (f, intercept) => async (args) => {
+const brokenGit = (f, intercept) => async (args, options) => {
   await intercept(args);
-  return (await promisify(execFile)("git", args, { windowsHide: true, cwd: f.install })).stdout.trim();
+  return gitRunner(f.install)(args, options);
 };
 
-test("откат возвращает и библиотеки Codex — и после самопроверки, и после сорванного npm ci", async () => {
-  for (const stage of ["selfCheck", "installDeps"]) {
+test("библиотеки Codex: не скачались — прежняя версия не тронута; не прошла самопроверка — вернулись без сети", async () => {
+  for (const stage of ["installLibs", "selfCheck"]) {
     const f = fixture();
     try {
       const deps = withDeps(f);
       f.release("1.1.0", "1.1");
       await checkForUpdate({ root: f.install });
       let calls = 0;
-      const installDeps = async () => {
-        calls++;
-        await deps.installDeps();
-        if (stage === "installDeps" && calls === 1) throw new Error("оборвался");
-      };
+      const moved = [];
+      const git = brokenGit(f, (args) => { if (args[0] === "merge") moved.push(args); });
+      const installLibs = async (...args) => { calls++; await deps.installLibs(...args); if (stage === "installLibs") throw Object.assign(new Error("Command failed"), { stderr: "npm error code ENOTFOUND\nnpm error network offline\n" }); };
       const selfCheck = async () => { assert.equal(deps.libraries(), "новые"); throw new Error("boom"); };
-      await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck, installDeps }), (e) => e.key === "update.rolled_back");
-      assert.deepEqual([currentVersion(f.install), deps.libraries(), calls], ["1.0.1", "старые", 2], stage);
+      await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, git, selfCheck, installLibs }),
+        (e) => (stage === "installLibs" ? e.key === "update.libs_failed" && e.params.error === "network offline" : e.key === "update.rolled_back"));
+      assert.deepEqual([currentVersion(f.install), deps.libraries(), calls, moved.length], ["1.0.1", "старые", 1, stage === "installLibs" ? 0 : 1], stage);
+      assert.equal(existsSync(join(f.install, ".liver-update")), false, "папка обновления убрана");
     } finally { f.cleanup(); }
   }
 });
 
-test("библиотеки после отката не восстановились — об этом сказано прямо", async () => {
+test("библиотеки Codex встали вместе с версией; package-lock не менялся — не трогаются", async () => {
   const f = fixture();
   try {
-    withDeps(f);
+    const deps = withDeps(f);
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
-    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: boom, installDeps: boom }), (e) => e.key === "update.rollback_deps_failed");
-    assert.equal(currentVersion(f.install), "1.0.1", "правка deps после метки 1.0.0 — 1.0.1");
+    await applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => {}, installLibs: deps.installLibs });
+    assert.deepEqual([currentVersion(f.install), deps.libraries()], ["1.1.0", "новые"]);
+    f.release("1.2.0", "1.2");
+    await checkForUpdate({ root: f.install });
+    await applyUpdate("v1.2.0", { env: f.env, root: f.install, selfCheck: async () => {}, installLibs: boom });
+    assert.deepEqual([currentVersion(f.install), deps.libraries()], ["1.2.0", "новые"]);
   } finally { f.cleanup(); }
 });
 
@@ -168,7 +172,7 @@ test("откат не удался или ничего не вернул — э�
         const before = git(f.install, "rev-parse", "HEAD");
         const isRollback = (args) => args.includes("--hard") || args.includes("--force");
         const real = brokenGit(f, (args) => { if (mode === "ошибка" && isRollback(args)) throw new Error("файл занят"); });
-        const fake = async (args) => (mode === "молча ничего" && isRollback(args) ? "" : real(args));
+        const fake = async (args, options) => (mode === "молча ничего" && isRollback(args) ? "" : real(args, options));
         let failure;
         await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, git: fake, selfCheck: boom }), (e) => { failure = e; return e.key === "update.rollback_failed"; });
         const { command } = failure.params ?? failure.values ?? {};
@@ -261,6 +265,17 @@ function withDesktop(f, { lockChanges }) {
   if (lockChanges) writeFileSync(join(dir, "package-lock.json"), "electron 2\n");
 }
 
+/** «npm ci» программы Liver (записывает, по какому package-lock) и закрытие её окна. */
+const desktopStubs = (locks, closed) => ({
+  installLibs: async (_dir, cwd) => {
+    const lock = readFileSync(join(cwd, "package-lock.json"), "utf8").trim();
+    locks.push(lock);
+    mkdirSync(join(cwd, "node_modules"));
+    writeFileSync(join(cwd, "node_modules", "version"), lock);
+  },
+  closeDesktop: async () => { closed.push(1); },
+});
+
 test("программа Liver: Electron ставится заново, если поменялся её package-lock или его ещё нет", async () => {
   for (const [lockChanges, installed, expected] of [[true, true, 1], [false, true, 0], [false, false, 1]]) {
     const f = fixture();
@@ -269,15 +284,16 @@ test("программа Liver: Electron ставится заново, если
       f.release("1.1.0", "1.1");
       await checkForUpdate({ root: f.install });
       const locks = [];
-      const installDesktop = async () => locks.push(readFileSync(join(f.install, "desktop", "package-lock.json"), "utf8").trim());
-      await applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {}, installDesktop, desktopInstalled: () => installed });
+      const closed = [];
+      await applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => {}, ...desktopStubs(locks, closed), desktopInstalled: () => installed });
+      assert.equal(closed.length, expected, "окно закрывается, только когда меняются его файлы");
       assert.equal(locks.length, expected, JSON.stringify({ lockChanges, installed }));
       if (expected) assert.deepEqual(locks, [lockChanges ? "electron 2" : "electron 1"], "ставится по новому package-lock");
     } finally { f.cleanup(); }
   }
 });
 
-test("откат возвращает и Electron прежней версии; не стоял — не ставится и при откате", async () => {
+test("откат возвращает и Electron прежней версии, без сети", async () => {
   for (const installed of [true, false]) {
     const f = fixture();
     try {
@@ -285,14 +301,16 @@ test("откат возвращает и Electron прежней версии; �
       f.release("1.1.0", "1.1");
       await checkForUpdate({ root: f.install });
       const locks = [];
-      const installDesktop = async () => locks.push(readFileSync(join(f.install, "desktop", "package-lock.json"), "utf8").trim());
-      await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: boom, installDeps: async () => {}, installDesktop, desktopInstalled: () => installed }), (e) => e.key === "update.rolled_back");
-      assert.deepEqual(locks, installed ? ["electron 2", "electron 1"] : ["electron 2"]);
+      const place = join(f.install, "desktop", "node_modules", "version");
+      if (installed) { mkdirSync(join(place, "..")); writeFileSync(place, "electron 1"); }
+      await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: boom, ...desktopStubs(locks, []), desktopInstalled: () => installed }), (e) => e.key === "update.rolled_back");
+      assert.deepEqual(locks, ["electron 2"], "возврат ничего не скачивает");
+      assert.equal(readFileSync(place, "utf8"), installed ? "electron 1" : "electron 2", "не стоял — остаётся поставленный: без него программу не открыть");
     } finally { f.cleanup(); }
   }
 });
 
-const noop = { selfCheck: async () => {}, installDeps: async () => {} };
+const noop = { selfCheck: async () => {} };
 
 // Владелец, 29.12.2026: каждая правка main — +0.0001 и приходит кнопкой «Обновление»;
 // установщики — только с меток выпусков, а номер выпуска продолжает тот же счёт.
@@ -404,15 +422,14 @@ test("обновление: части новой версии — до пере
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
     const order = [];
-    const realGit = (args) => new Promise((ok, fail) => execFile("git", args, { windowsHide: true, cwd: f.install }, (e, out) => (e ? fail(e) : ok(String(out).trim()))));
-    const tracking = async (args) => { if (args[0] === "merge" || args[0] === "checkout") order.push("checkout"); return realGit(args); };
+    const tracking = brokenGit(f, (args) => { if (args[0] === "merge" || args[0] === "checkout") order.push("checkout"); });
     const sha = git(f.install, "rev-parse", "v1.1.0^{commit}");
-    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); throw new Error("нет сети"); } }),
+    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); throw new Error("нет сети"); } }),
       (e) => e.key === "update.parts_failed" && /нет сети/.test(e.params.error));
     assert.deepEqual(order, [`parts ${sha}`], "до перехода не дошло; части — той самой правки");
     assert.equal(currentVersion(f.install), "1.0.0");
     order.length = 0;
-    await applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); } });
+    await applyUpdate("v1.1.0", { env: f.env, root: f.install, git: tracking, selfCheck: async () => {}, prepareParts: async (tag) => { order.push(`parts ${tag}`); } });
     assert.deepEqual(order, [`parts ${sha}`, "checkout"]);
     assert.equal(currentVersion(f.install), "1.1.0");
   } finally { f.cleanup(); }
@@ -434,7 +451,7 @@ test("обновление: библиотеки консолей (Windows) но
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
     const order = [];
-    await applyUpdate("v1.1.0", { env: f.env, root: f.install, installDeps: async () => {}, prepareParts: async () => {}, installHost: async () => { order.push("host"); }, selfCheck: async () => { order.push("check"); } });
+    await applyUpdate("v1.1.0", { env: f.env, root: f.install, prepareParts: async () => {}, installHost: async () => { order.push("host"); }, selfCheck: async () => { order.push("check"); } });
     assert.deepEqual(order, ["host", "check"]);
   } finally { f.cleanup(); }
   const root = mkdtempSync(join(tmpdir(), "ac-update-host-"));
@@ -485,7 +502,7 @@ test("части версии: ffmpeg из таблицы установщика
 
 // --- Находки независимой проверки (29.12.2026) -------------------------------------------------
 
-const stubs = (f) => ({ env: f.env, root: f.install, selfCheck: async () => {}, installDeps: async () => {}, prepareParts: async () => {}, installHost: async () => {} });
+const stubs = (f) => ({ env: f.env, root: f.install, selfCheck: async () => {}, prepareParts: async () => {}, installHost: async () => {} });
 
 test("fetch: пересозданная метка и ветка с конфликтом имён не ломают проверку навсегда; удалённая метка уходит", async () => {
   const f = fixture();

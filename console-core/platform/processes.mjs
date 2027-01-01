@@ -93,6 +93,19 @@ export function processIdentity(pid) {
   } catch { return null; }
 }
 
+/** pid процессов git, в командной строке которых есть одно из words (без пробелов); не удалось узнать — null. */
+export function gitProcessesWith(words) {
+  try {
+    const out = process.platform === "win32"
+      ? execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
+        "$ErrorActionPreference = 'Stop'; $words = $env:LIVER_FIND -split ' '; Get-CimInstance Win32_Process | Where-Object { $line = [string]$_.CommandLine; $_.Name -like 'git*' -and @($words | Where-Object { $line.Contains($_) }).Count } | ForEach-Object { $_.ProcessId }"],
+      { encoding: "utf8", windowsHide: true, timeout: 45_000, env: { ...windowsPowerShellEnv(), LIVER_FIND: words.join(" ") } })
+      : psArgsRows(execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], { windowsHide: true, encoding: "utf8", timeout: 15_000, maxBuffer: 16 * 1024 * 1024 }))
+        .filter((row) => /(?:^|\/)git(?:-[\w-]+)?\s/.test(row.command) && words.some((word) => row.command.includes(word))).map((row) => row.pid).join("\n");
+    return out.split(/\s+/).map(Number).filter((pid) => pid > 0);
+  } catch { return null; }
+}
+
 /** Таблица процессов «pid ppid» построчно → Map(pid -> ppid). */
 export function parsePidTable(text) {
   const table = new Map();

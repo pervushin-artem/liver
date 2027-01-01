@@ -1,0 +1,162 @@
+// Вернуть прежнюю версию программы целиком: код и библиотеки. Одно и то же делают откат в самом
+// обновлении (update.mjs) и восстановление после обрыва (update-recover.mjs). Сеть не нужна; оборвалось
+// и само — повтор начинает сначала и приходит туда же.
+//
+// Что остаётся от перехода git, убитого на середине: часть файлов новой версии и часть прежней, вершина
+// и индекс — прежние, замок index.lock. Новые файлы, которых в прежней версии не было, git своими не
+// считает: `reset --hard` их оставил бы, и следующее обновление навсегда отказало бы («untracked files
+// would be overwritten»). Поэтому они убираются поимённо.
+//
+// Чужое не стирается. До обновления правок кода у человека нет (иначе update.dirty), но между обрывом и
+// восстановлением могло пройти сколько угодно: файл, который не совпадает ни с прежней, ни с новой
+// версией, сначала копируется в update-kept каталога панели. Человек сам перешёл на другую правку —
+// код не трогается вовсе.
+
+import { copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, rmdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { retryTransient } from "./fsutil.mjs";
+import { gitProcessesWith } from "./platform/processes.mjs";
+import { lockIn, restoreLibs } from "./update-libs.mjs";
+
+/** Своему git столько хватает с запасом: дольше обновление его и само не ждёт (git-exec.mjs). */
+const STRAY_GIT_MS = 60_000;
+/** Замок git, который держит другая программа (редактор обновляет состояние), живёт доли секунды. */
+const FOREIGN_LOCK_MS = 2_000;
+const HASH_AT_ONCE = 100;
+
+const list = (text) => text.split("\0").filter(Boolean);
+const quiet = (git, args) => git(args).then((text) => text, () => null);
+
+/** Что меняет переход from → to: Map(путь → { status, old, next }) — номера содержимого. */
+export async function changedPaths(git, from, to) {
+  const out = list(await git(["diff", "--raw", "--no-renames", "--no-abbrev", "-z", from, to]));
+  const changed = new Map();
+  for (let i = 0; i + 1 < out.length; i += 2) {
+    const [, , old, next, status] = out[i].split(" ");
+    changed.set(out[i + 1], { status, old, next });
+  }
+  return changed;
+}
+
+/** Команда возврата кода — и для человека, если сами не смогли. */
+export const restoreCommand = ({ branch, from }) => (branch ? ["reset", "--quiet", "--hard", from] : ["checkout", "--quiet", "--force", "--detach", from]);
+
+/**
+ * Убитое обновление оставляет своего git работать дальше: дождаться его, иначе он допишет новую версию
+ * поверх возвращённой. Он узнаётся по номеру правки в командной строке.
+ */
+async function strayGitGone({ from, to }, strayGit) {
+  const deadline = Date.now() + STRAY_GIT_MS;
+  for (;;) {
+    const found = strayGit([from, to]);
+    if (found && !found.length) return;
+    if (Date.now() > deadline) {
+      if (found) throw new Error(`git: pid ${found.join(", ")}`);
+      return; // список процессов не узнать, а срок любого нашего git уже вышел
+    }
+    await sleep(500);
+  }
+}
+
+async function dropGitLocks(root, git, { branch }) {
+  const names = ["index.lock", "HEAD.lock", "ORIG_HEAD.lock", ...(branch ? [`refs/heads/${branch}.lock`] : [])];
+  const files = (await git(["rev-parse", ...names.flatMap((name) => ["--git-path", name])])).split(/\r?\n/).map((file) => resolve(root, file));
+  const deadline = Date.now() + FOREIGN_LOCK_MS;
+  while (files.some((file) => existsSync(file)) && Date.now() < deadline) await sleep(100);
+  for (const file of files) retryTransient(() => rmSync(file, { force: true }), { attempts: 10, stepMs: 30 });
+}
+
+/** Отличия файлов программы от правки from. Индекс испорчен (питание пропало) — собрать заново. */
+async function editedPaths(root, git, from) {
+  const args = ["diff", "--name-only", "--no-renames", "-z", from, "--"];
+  const names = await quiet(git, args);
+  if (names !== null) return list(names);
+  rmSync(resolve(root, await git(["rev-parse", "--git-path", "index"])), { force: true });
+  await git(["read-tree", from]);
+  return list(await git(args));
+}
+
+const entryAt = (path) => lstatSync(path, { throwIfNoEntry: false });
+const isFile = (path) => entryAt(path)?.isFile() ?? false;
+/** Файл или ссылка — то, что git кладёт одним именем. */
+const isEntry = (path) => entryAt(path)?.isDirectory() === false;
+
+/** Скопировать в keepDir то, что не совпадает ни с прежней, ни с новой версией; → пути скопированного. */
+async function keepForeign(root, git, paths, changed, keepDir) {
+  const kept = [];
+  // Пустой файл — недописанный: сохранять в нём нечего.
+  const files = paths.filter((path) => isFile(join(root, path)) && lstatSync(join(root, path)).size > 0);
+  for (let i = 0; i < files.length; i += HASH_AT_ONCE) {
+    const part = files.slice(i, i + HASH_AT_ONCE);
+    const ids = (await git(["hash-object", "--", ...part])).split(/\r?\n/);
+    part.forEach((path, n) => {
+      const own = changed.get(path);
+      if (own && (ids[n] === own.old || ids[n] === own.next)) return;
+      mkdirSync(dirname(join(keepDir, path)), { recursive: true });
+      copyFileSync(join(root, path), join(keepDir, path));
+      kept.push(path);
+    });
+  }
+  return kept;
+}
+
+/** Убрать файл и папки над ним, которые от этого опустели. */
+function removeFile(root, path) {
+  retryTransient(() => rmSync(join(root, path), { force: true }), { attempts: 10, stepMs: 30 });
+  for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) {
+    try { rmdirSync(join(root, dir)); } catch { return; /* не пуста или её нет — выше смотреть нечего */ }
+  }
+}
+
+/** Где стоит программа: правка, ветка и перешёл ли на них человек сам, мимо обновления. */
+async function position(git, { from, to, branch }) {
+  const head = await quiet(git, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  const now = (await quiet(git, ["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? "";
+  return { head, branch: now, moved: Boolean(head) && ((head !== from && head !== to) || now !== branch) };
+}
+
+async function restoreCode(root, git, record, keepDir) {
+  const { from, to, branch } = record;
+  const at = await position(git, record);
+  if (at.moved) return { moved: true, kept: [] };
+  await dropGitLocks(root, git, record);
+  // Ссылка ветки не дописана (питание пропало): git не читает с ней ничего.
+  if (!at.head && branch) {
+    rmSync(resolve(root, await git(["rev-parse", "--git-path", `refs/heads/${branch}`])), { force: true });
+    await git(["update-ref", `refs/heads/${branch}`, from]);
+  }
+  const changed = await changedPaths(git, from, to);
+  const before = new Set(record.existed);
+  const added = [...changed].filter(([path, { status }]) => status === "A" && !before.has(path) && isEntry(join(root, path))).map(([path]) => path);
+  const edited = (await editedPaths(root, git, from)).filter((path) => !before.has(path));
+  const kept = await keepForeign(root, git, [...new Set([...edited, ...added])], changed, keepDir);
+  for (const path of added) removeFile(root, path);
+  await git(restoreCommand(record));
+  const now = await position(git, record);
+  if (now.head !== from || now.branch !== branch || await git(["status", "--porcelain", "--untracked-files=no"])) throw new Error("git: the previous version did not come back");
+  return { moved: false, kept };
+}
+
+/**
+ * Вернуть версию record.from. → { moved, kept }: moved — человек сам перешёл на другую правку, её код
+ * остался; kept — файлы, скопированные в keepDir. Не вышло — исключение с part: "libs" (код вернулся,
+ * библиотеки заняты) или "code"; повтор — тем же вызовом.
+ */
+export async function restorePrevious({ root, git, record, keepDir, strayGit = gitProcessesWith }) {
+  let result;
+  let busy = null;
+  try {
+    await strayGitGone(record, strayGit);
+    const { moved } = await position(git, record);
+    // Библиотеки — первыми: без них программу не открыть.
+    for (const part of record.parts) {
+      const keepNew = moved && (await lockIn(git, "HEAD", part.dir)) === part.lock;
+      try { restoreLibs(root, record.id, part.dir, { keepNew }); } catch (error) { busy ??= error; }
+    }
+    result = await restoreCode(root, git, record, keepDir);
+  } catch (error) { throw Object.assign(new Error(error.message, { cause: error }), { part: "code" }); }
+  if (busy) throw Object.assign(new Error(busy.message, { cause: busy }), { part: "libs" });
+  return result;
+}

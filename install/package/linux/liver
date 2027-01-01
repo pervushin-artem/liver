@@ -23,4 +23,6 @@ if [ ! -d "$app" ]; then
   [ "$code" != 75 ] || { /usr/lib/liver/tell-offline.sh; exit 1; }
   [ "$code" = 0 ] || exit 1
 fi
+# Прошлое обновление оборвалось — сначала вернуть прежнюю версию (console-core/update-journal.mjs).
+[ ! -f "$app/.liver-update/update.json" ] || /bin/sh "$app/.liver-update/resume.sh"
 exec "$app/desktop/node_modules/electron/dist/electron" "$app/desktop" "$@"

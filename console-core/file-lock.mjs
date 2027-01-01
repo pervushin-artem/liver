@@ -43,7 +43,7 @@ function parseHolder(text) {
 }
 
 /**
- * Замок сейчас: { id, pid, age } или null — его нет. Не читается дольше повторов — исключение:
+ * Замок сейчас: { id, pid, at, age } или null — его нет. Не читается дольше повторов — исключение:
  * «не прочитал» — не «нет» и не «чужой». Сначала содержимое, потом возраст: сменился между
  * ними — возраст будет свежего, и замок не сочтут брошенным.
  */
@@ -52,7 +52,7 @@ function lockState(lock, patience = GLANCE) {
     return retryTransient(() => {
       const holder = parseHolder(readFileSync(lock, "utf8"));
       const { mtimeMs } = statSync(lock);
-      return { id: holder.token ? String(holder.token) : `empty${Math.round(mtimeMs)}`, pid: holder.pid, age: Date.now() - mtimeMs };
+      return { id: holder.token ? String(holder.token) : `empty${Math.round(mtimeMs)}`, pid: holder.pid, at: holder.at, age: Date.now() - mtimeMs };
     }, patience);
   } catch (error) {
     if (error?.code === "ENOENT") return null;
@@ -61,9 +61,9 @@ function lockState(lock, patience = GLANCE) {
 }
 
 /** Брошен ли: владелец мёртв или неизвестен (пустой замок) — по смерти и возрасту, жив — только по возрасту. */
-function abandoned({ pid, age }, { staleMs, alive }) {
+function abandoned({ pid, at, age }, { staleMs, alive }) {
   if (age > staleMs) return true;
-  if (pid && alive(pid)) return false;
+  if (pid && alive(pid, at)) return false;
   return age < -CLOCK_BACK_MS || (Boolean(pid) && age > DEAD_AFTER_MS);
 }
 
@@ -103,7 +103,7 @@ function sweepBreakers(lock, rules) {
 
 /**
  * Одна попытка взять замок: { token } — взят; { again: true } — брошенный снят, пробовать
- * сразу; {} — занят. rules — { staleMs, alive }; alive(pid) — жив ли владелец замка.
+ * сразу; {} — занят. rules — { staleMs, alive }; alive(pid, at) — жив ли владелец замка, at — когда взял.
  */
 function takeLock(lock, rules) {
   const token = randomBytes(8).toString("hex");

@@ -33,6 +33,7 @@ import { activeStopMark, clearStopMark } from "../console-core/panel-stop-mark.m
 import { relaunchThroughTask } from "../console-core/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
+import { resumeBeforeStart } from "../console-core/update-recover.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -139,6 +140,9 @@ export function openDesktopApp({ args = [], platform = process.platform, spawnIm
 }
 
 if (isMain(import.meta.url)) {
+  // Прошлое обновление оборвалось — сначала вернуть прежнюю версию, дальше запускается уже она.
+  const resumed = resumeBeforeStart();
+  if (resumed !== null) process.exit(resumed);
   const tr = panelTranslator();
   try {
     const noBrowser = process.argv.includes("--no-browser");
