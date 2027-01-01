@@ -125,6 +125,7 @@ export class TelegramFileReceiptStore {
         }
       }
 
+      if (dropExpired(data.receipts, Date.parse(at))) changed = true;
       if (changed) await writeStore(this.file, data);
     });
   }
@@ -163,6 +164,7 @@ export class TelegramFileReceiptStore {
         ) {
           const at = this.#timestamp();
           const alias = terminalEffectAlias(identity, effectMatch, at, existing);
+          dropExpired(data.receipts, Date.parse(at));
           data.receipts[key] = alias;
           await writeStore(this.file, data);
           return reserveResult(false, alias, "effectFingerprint", sourceReceipt);
@@ -197,6 +199,7 @@ export class TelegramFileReceiptStore {
       delete receipt.reason;
       delete receipt.deduplicatedAt;
       delete receipt.deduplicatedFromIdempotencyKey;
+      dropExpired(data.receipts, Date.parse(at));
       data.receipts[key] = receipt;
       await writeStore(this.file, data);
       return reserveResult(true, receipt, null);
@@ -410,6 +413,28 @@ function receiptEffectFingerprint(receipt) {
 // запасом, просьба через день — уже новая отправка. Незавершённые (SENDING,
 // RESERVED) окна не имеют: их судьбу решает восстановление после смерти владельца.
 export const EFFECT_DEDUPE_WINDOW_MS = 24 * 3600_000;
+
+/**
+ * Сколько хранится квитанция с известным концом. Файл читается и пишется целиком на каждой отправке,
+ * и без срока рос бы вечно. Неделя — с запасом к окну повтора (сутки) и к перезапуску
+ * моста посреди хода: тот же ход с тем же ключом позже не повторяется.
+ */
+const RECEIPT_KEEP_MS = 7 * EFFECT_DEDUPE_WINDOW_MS;
+const ENDED = new Set([TELEGRAM_RECEIPT_STATES.SENT, TELEGRAM_RECEIPT_STATES.INDETERMINATE, TELEGRAM_RECEIPT_STATES.FAILED_BEFORE_SEND]);
+
+/**
+ * Убрать отжившие квитанции; true — что-то убрано. Незавершённые (reserved, sending) и записи с
+ * непонятной датой остаются: их судьбу решает восстановление. Сами файлы человека не трогаются.
+ */
+function dropExpired(receipts, nowMs) {
+  let dropped = false;
+  for (const [key, receipt] of Object.entries(receipts)) {
+    if (!ENDED.has(receipt.state) || !(nowMs - Date.parse(receipt.updatedAt) > RECEIPT_KEEP_MS)) continue;
+    delete receipts[key];
+    dropped = true;
+  }
+  return dropped;
+}
 
 function findEffectMatch(receipts, identity, excludedKey, nowMs = Date.now()) {
   const rank = new Map([

@@ -437,6 +437,38 @@ try {
   );
   check("битый mutex сохранён для fail-closed диагностики", existsSync(corruptLockFile));
 
+  console.log("Срок хранения:");
+  const keepDir = mkdtempSync(join(tmpdir(), "codex-telegram-receipts-keep-"));
+  try {
+    const DAY = 24 * 3600_000;
+    let clock = Date.UTC(2026, 8, 3);
+    const keep = (options = {}) => TelegramFileReceiptStore.open(keepDir, { now: () => new Date(clock), ...options });
+    const keys = async (from) => (await from.list()).map((item) => item.idempotencyKey).sort();
+    const aged = await keep();
+    const put = (key, letter) => aged.reserve(identity("1", key, payload(`C:/${key}.png`, key, letter), effect(key, letter)));
+    for (const [key, letter] of [["sent", "1"], ["failed", "2"], ["unknown", "3"], ["sending", "4"]]) {
+      const ref = reference((await put(key, letter)).receipt);
+      if (key === "failed") { await aged.markFailedBeforeSend(ref); continue; }
+      await aged.markSending(ref);
+      if (key === "sent") await aged.markSent(ref, { telegramMessageId: 1 });
+      if (key === "unknown") await aged.markIndeterminate(ref);
+    }
+    await put("reserved", "5");
+    clock += 6 * DAY;
+    await put("fresh", "6");
+    check("шесть дней — все на месте", (await keys(aged)).length === 6);
+    clock += 1.5 * DAY;
+    await put("next", "7");
+    check("через неделю новая отправка убирает завершённые, начатые и свежие остаются", (await keys(aged)).join() === "fresh,next,reserved,sending", (await keys(aged)).join());
+    await aged.markFailedBeforeSend(reference((await aged.get({ chatId: "1", idempotencyKey: "fresh" }))));
+    clock += 8 * DAY;
+    check("и при запуске моста", (await keys(await keep())).join() === "next,reserved,sending");
+    const again = await aged.reserve(identity("1", "sent", payload("C:/sent.png", "sent", "1"), effect("sent", "1")));
+    check("после срока тот же файл можно отправить снова", again.acquired);
+  } finally {
+    removeTestDir(keepDir);
+  }
+
   console.log("Повреждение store fail-closed:");
   const corruptDir = mkdtempSync(join(tmpdir(), "codex-telegram-receipts-corrupt-"));
   try {
