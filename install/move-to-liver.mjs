@@ -17,7 +17,10 @@
 //   5. метка Liver\data\liver-data.json — с этого момента панель берёт данные из Liver
 //      (console-core/paths.mjs);
 //   6. служба и веб-панель поднимаются, служба запускает агентов, которые работали.
-// Сбой на любом шаге до метки — прежние папки на месте, служба поднимается как была.
+// Сбой на любом шаге до метки — прежние папки на месте, служба поднимается как была. Процесс
+// убит или пропало питание — остаётся Liver\data\liver-move.pending.json, и следующий запуск
+// панели (web-panel/open.mjs, recoverMove в move-to-projects.mjs → recoverLiverMove) или
+// повтор переезда возвращает всё назад либо, если не хватало только метки, ставит её.
 //
 //   node install/move-to-liver.mjs plan          — что и куда, сколько места; ничего не меняет
 //   node install/move-to-liver.mjs run [--detach] — переезд; --detach: отдельным процессом с
@@ -31,6 +34,7 @@ import {
   closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync,
   readlinkSync, readSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
+import { uptime } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -40,8 +44,10 @@ import { pidAlive, processInfoFromPs } from "../console-core/platform/processes.
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { clearStopMark, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
+import { readJsonRequired, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
 import { LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
+import { undoJournal } from "../console-core/undo-journal.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS", "AGENT_CONSOLE_SECRETARY_HOME"];
 
@@ -119,6 +125,59 @@ export function compareTrees(from, to) {
 
 const stamp = (now) => new Date(now).toISOString().slice(0, 16).replace(/[T:]/g, "-");
 
+// --- незавершённый переезд ------------------------------------------------------------
+
+/**
+ * Идёт ли ещё переезд из записи { pid, at }. Запись старше загрузки системы — процесса нет,
+ * даже если его номер достался другому (минута — на поправку часов).
+ */
+export function moverAlive({ pid, at }, { isAlive = pidAlive, now = Date.now(), upSeconds = uptime() } = {}) {
+  if (Date.parse(at) < now - upSeconds * 1000 - 60_000) return false;
+  return isAlive(pid);
+}
+
+const pendingFile = (root) => join(root, "liver-move.pending.json");
+const markerText = ({ moves, oldRoot, now }) => `${JSON.stringify({ version: 1, movedAt: new Date(now).toISOString(), old: oldRoot, moves }, null, 2)}\n`;
+/** Каталог консоли — последним: внутри его копии лежит папка для прежних данных. */
+const panelLast = (moves) => [...moves.filter((m) => m.part !== "panel"), ...moves.filter((m) => m.part === "panel")];
+
+/**
+ * Оборванный переезд данных. Отложен уже и каталог консоли (он последний) — копии сверены, не
+ * хватало метки: она ставится. Иначе отложенные папки возвращаются, копии удаляются. Копии
+ * удаляются, только когда на прежнем месте всё: внутри копии каталога консоли лежат
+ * отложенные папки. Не вернулась папка — исключение, запись остаётся для следующего запуска.
+ */
+export function recoverLiverMove({ env = process.env, log = () => {}, now = Date.now() } = {}) {
+  const root = liverDataTarget(env);
+  if (!existsSync(pendingFile(root))) return false;
+  const pending = readJsonRequired(pendingFile(root));
+  if (pending.pid !== process.pid && moverAlive(pending)) return false;
+  const { moves, oldRoot } = pending;
+  const panel = moves.find((m) => m.part === "panel");
+  if (existsSync(join(root, LIVER_MARKER))) { rmSync(pendingFile(root), { force: true }); return true; }
+  if (panel && existsSync(panel.old) && !existsSync(panel.from)) {
+    writeFileAtomic(join(root, LIVER_MARKER), markerText({ moves, oldRoot, now: Date.parse(pending.at) }));
+    rmSync(pendingFile(root), { force: true });
+    log("оборванный переезд доведён до конца: панель берёт данные из Liver");
+    return true;
+  }
+  for (const m of panelLast(moves).reverse()) {
+    if (!existsSync(m.old)) continue;
+    // Пока переезд был оборван, на прежнем месте завели пустую папку: настоящая — отложенная.
+    if (existsSync(m.from)) renameSync(m.from, `${m.from}.после-сбоя-${now}`);
+    mkdirSync(dirname(m.from), { recursive: true });
+    renameSync(m.old, m.from);
+  }
+  for (const m of moves) {
+    // Прежней папки нет и среди отложенных — её убрали руками: копия осталась единственной.
+    if (existsSync(m.from)) rmSync(m.to, { recursive: true, force: true });
+    else log(`ВНИМАНИЕ: ${m.from} нет на месте, копия оставлена: ${m.to}`);
+  }
+  rmSync(pendingFile(root), { force: true });
+  log("оборванный переезд отменён: данные на прежних местах");
+  return true;
+}
+
 /**
  * Копия, сверка, прежние папки — в Liver\data\panel\старые-данные-<дата>, потом метка. Службу
  * не трогает: её останавливает и поднимает run(). keep(dirs) — после сверки (dirs — места в
@@ -126,40 +185,48 @@ const stamp = (now) => new Date(now).toISOString().slice(0, 16).replace(/[T:]/g,
  *
  * Прежние папки — внутри каталога консоли, а не рядом: там 2FA, токены и списки доступа, а
  * каталог консоли закрыт всем агентам. Метка ставится последней: не отложилась хоть одна
- * прежняя папка (занята) — отложенные возвращаются, копия удаляется, всё как было.
+ * прежняя папка (занята) или не записалась метка — отложенные возвращаются, копия удаляется,
+ * всё как было. Вернулось не всё — копии остаются (прежние папки внутри одной из них), у ошибки
+ * stranded: что вернёт следующий запуск панели (recoverLiverMove).
  */
 export function moveData({ env = process.env, config = null, now = Date.now(), log = () => {}, keep = () => {} } = {}) {
+  recoverLiverMove({ env, log, now });
   const { moves, problems, root } = planMove({ env, config });
   if (problems.length) throw new Error(problems.join("; "));
   const dirs = liverDirs(root);
   const oldRoot = join(dirs.panel, `старые-данные-${stamp(now)}`);
+  for (const m of moves) m.old = join(oldRoot, m.part, ...(m.id ? [m.id] : []));
+  const note = (pid) => writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid, at: new Date().toISOString(), oldRoot, moves })}\n`);
+  note(process.pid);
   const made = [];
-  const aside = [];
+  const journal = undoJournal();
   try {
     for (const m of moves) {
       log(`копирую ${m.from} → ${m.to}`);
       mkdirSync(dirname(m.to), { recursive: true });
-      cpSync(m.from, m.to, { recursive: true, preserveTimestamps: true, errorOnExist: true, force: false, verbatimSymlinks: true });
       made.push(m.to);
+      cpSync(m.from, m.to, { recursive: true, preserveTimestamps: true, errorOnExist: true, force: false, verbatimSymlinks: true });
       const diff = compareTrees(m.from, m.to);
       if (diff.length) throw new Error(`копия ${m.to} не совпала: ${diff.slice(0, 5).join("; ")}${diff.length > 5 ? ` и ещё ${diff.length - 5}` : ""}`);
     }
     keep(dirs);
-    // Каталог консоли откладывается последним: его копия уже в Liver, а внутри неё и
-    // лежит папка для прежних данных.
-    for (const m of [...moves.filter((x) => x.part !== "panel"), ...moves.filter((x) => x.part === "panel")]) {
-      const dest = join(oldRoot, m.part, ...(m.id ? [m.id] : []));
-      mkdirSync(dirname(dest), { recursive: true });
-      try { renameSync(m.from, dest); } catch (error) { throw new Error(`${m.from} не отложить (${error.code ?? error.message}): занят?`); }
-      aside.push([dest, m.from]);
-      m.old = dest;
+    for (const m of panelLast(moves)) {
+      try { journal.rename(m.from, m.old); } catch (error) { throw new Error(`${m.from} не отложить (${error.code ?? error.message}): занят?`); }
     }
+    writeFileAtomic(join(root, LIVER_MARKER), markerText({ moves, oldRoot, now }));
   } catch (error) {
-    for (const [dest, from] of aside.reverse()) { try { renameSync(dest, from); } catch (e) { log(`ВНИМАНИЕ: ${dest} не вернулся в ${from}: ${e.message}`); } }
+    const stranded = journal.rollback();
+    for (const { what, error: e } of stranded) log(`ВНИМАНИЕ: ${what} не вернулся на место: ${e.message}`);
+    if (stranded.length) {
+      // Процесс переезда ещё жив, но сам больше ничего не сделает: pid 0 — вернуть может любой.
+      try { note(0); } catch (e) { log(`запись о незавершённом переезде не обновлена: ${e.message}`); }
+      throw Object.assign(error, { stranded: stranded.map(({ what }) => what) });
+    }
     for (const dir of made.reverse()) rmSync(dir, { recursive: true, force: true });
+    rmSync(pendingFile(root), { force: true });
     throw error;
   }
-  writeFileSync(join(root, LIVER_MARKER), `${JSON.stringify({ version: 1, movedAt: new Date(now).toISOString(), old: oldRoot, moves }, null, 2)}\n`);
+  rmSync(pendingFile(root), { force: true });
   log(`метка ${join(root, LIVER_MARKER)}: панель берёт данные из Liver`);
   return { root, oldRoot, moves };
 }
@@ -439,6 +506,7 @@ export function restoreDecisions(dirs, decisions, stoppedSecretaries) {
 }
 
 export async function run({ env = process.env, log = console.log } = {}) {
+  recoverLiverMove({ env, log });
   const { problems } = planMove({ env });
   if (problems.length) throw new Error(problems.join("; "));
   const saved = { decisions: null, stoppedSecretaries: [], before: [] };
@@ -448,7 +516,9 @@ export async function run({ env = process.env, log = console.log } = {}) {
     await stopEverything(env, log, saved);
     result = moveData({ env, log, keep: (dirs) => restoreDecisions(dirs, saved.decisions, saved.stoppedSecretaries) });
   } catch (error) {
-    log(`переезд не удался, данные остались на прежних местах: ${error.message}`);
+    log(error.stranded
+      ? `переезд не удался: ${error.message}. Не вернулись на место: ${error.stranded.join(", ")} — их вернёт следующий запуск панели`
+      : `переезд не удался, данные остались на прежних местах: ${error.message}`);
     try { restoreDecisions(legacyDataDirs(env), saved.decisions, saved.stoppedSecretaries); } catch (e) { log(`решения службы не вернулись: ${e.message}`); }
     release();
     await startEverything(log).catch((e) => log(`панель не поднялась: ${e.message}`));

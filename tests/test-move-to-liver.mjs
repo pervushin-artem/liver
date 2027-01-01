@@ -2,14 +2,15 @@
 // на временном профиле: живые данные не трогаются, служба не участвует.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { agentStateDir, codexAgentStateDir, consoleHome, desktopDir, LIVER_MARKER, liverDataRoot, liverDataTarget, secretaryRoot } from "../console-core/paths.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
-import { compareTrees, listenerPids, moveData, planMove, restoreDecisions, rollbackData } from "../install/move-to-liver.mjs";
+import { compareTrees, listenerPids, moveData, moverAlive, planMove, recoverLiverMove, restoreDecisions, rollbackData } from "../install/move-to-liver.mjs";
 
 function profile() {
   const home = mkdtempSync(join(tmpdir(), "liver-"));
@@ -89,6 +90,87 @@ test("копия не совпала — ничего не изменилось;
     assert.ok(existsSync(join(p.home, ".claude", "channels", "a", "session.id")) && !existsSync(join(p.home, "Desktop", "Liver", "data", "agents", "claude", "a")));
     assert.match(planMove({ env: { ...p.env, AGENT_CONSOLE_HOME: a }, config: p.config }).problems.join(), /AGENT_CONSOLE_HOME/);
   } finally { p.done(); }
+});
+
+const pendingOf = (p) => join(p.home, "Desktop", "Liver", "data", "liver-move.pending.json");
+/** Всё на прежних местах: данные, каталоги агентов; копий, метки и записи о переезде нет. */
+function assertUntouched(p) {
+  assert.equal(liverDataRoot(p.env), null);
+  for (const rel of [".agent-console/config.json", ".claude/channels/a/session.id", ".codex/channels/b/state/state.json", ".secretary/acc/secretary.json"]) assert.ok(existsSync(join(p.home, rel)), rel);
+  for (const rel of ["panel", "secretary", "agents/claude/a", "agents/codex/b"]) assert.ok(!existsSync(join(p.home, "Desktop", "Liver", "data", rel)), rel);
+  assert.ok(!existsSync(pendingOf(p)));
+}
+
+test("метка не записалась — прежние папки вернулись, копий нет, переезд можно повторить", () => {
+  const p = profile();
+  try {
+    const marker = join(p.home, "Desktop", "Liver", "data", LIVER_MARKER);
+    // На месте метки — непустая папка: записать файл нельзя ни на одной системе.
+    assert.throws(() => moveData({ env: p.env, config: p.config, keep: () => mkdirSync(join(marker, "x"), { recursive: true }) }));
+    rmSync(marker, { recursive: true });
+    assertUntouched(p);
+    moveData({ env: p.env, config: p.config });
+    assert.ok(liverDataRoot(p.env) && !existsSync(pendingOf(p)));
+  } finally { p.done(); }
+});
+
+test("переезд оборвался (питание): отложено не всё — назад; не хватало только метки — вперёд", () => {
+  for (const last of [false, true]) {
+    const p = profile();
+    try {
+      let pending;
+      const { moves, root } = moveData({ env: p.env, config: p.config, keep: () => { pending = JSON.parse(readFileSync(pendingOf(p), "utf8")); } });
+      // Обрыв: метки ещё нет, запись о переезде есть, процесс переезда мёртв.
+      rmSync(join(root, LIVER_MARKER));
+      const panel = moves.find((m) => m.part === "panel");
+      if (!last) renameSync(panel.old, panel.from);
+      writeFileSync(pendingOf(p), JSON.stringify({ ...pending, pid: process.ppid }));
+      assert.equal(recoverLiverMove({ env: p.env }), false, "процесс переезда жив — не вмешиваться");
+      writeFileSync(pendingOf(p), JSON.stringify({ ...pending, pid: 0 }));
+      assert.equal(recoverLiverMove({ env: p.env }), true);
+      if (last) {
+        assert.equal(liverDataRoot(p.env), root);
+        assert.deepEqual(JSON.parse(readFileSync(join(root, LIVER_MARKER), "utf8")).moves, moves);
+        assert.ok(!existsSync(pendingOf(p)));
+        rollbackData({ env: p.env });
+        assert.equal(readFileSync(join(p.home, ".claude", "channels", "a", "session.id"), "utf8"), "s-1", "откат по такой метке работает");
+      } else assertUntouched(p);
+      assert.equal(recoverLiverMove({ env: p.env }), false, "повтор — нечего делать");
+    } finally { p.done(); }
+  }
+});
+
+test("отложенная папка не вернулась — копии с ней не удаляются, её возвращает следующий запуск", () => {
+  const p = profile();
+  const original = fs.renameSync;
+  const agent = join(p.home, ".claude", "channels", "a");
+  try {
+    // Каталог консоли не отложить, а уже отложенный агент не возвращается.
+    fs.renameSync = (from, to) => {
+      if (from === join(p.home, ".agent-console") || to === agent) throw Object.assign(new Error("EIO"), { code: "EIO" });
+      return original(from, to);
+    };
+    syncBuiltinESMExports();
+    const lines = [];
+    assert.throws(() => moveData({ env: p.env, config: p.config, log: (line) => lines.push(line) }), (e) => /не отложить/.test(e.message) && e.stranded.length === 1);
+    assert.ok(lines.some((line) => line.startsWith("ВНИМАНИЕ")));
+    assert.ok(!existsSync(agent) && existsSync(pendingOf(p)));
+    fs.renameSync = original;
+    syncBuiltinESMExports();
+    assert.equal(recoverLiverMove({ env: p.env }), true);
+    assert.equal(readFileSync(join(agent, "session.id"), "utf8"), "s-1");
+    assertUntouched(p);
+  } finally { fs.renameSync = original; syncBuiltinESMExports(); p.done(); }
+});
+
+test("жив ли переезд: номер процесса из записи старше загрузки системы ничего не значит", () => {
+  const now = Date.UTC(2027, 0, 1, 12);
+  const at = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
+  const check = (record, alive = true) => moverAlive(record, { isAlive: () => alive, now, upSeconds: 3600 });
+  assert.equal(check({ pid: 5, at: at(30) }), true);
+  assert.equal(check({ pid: 5, at: at(30) }, false), false);
+  assert.equal(check({ pid: 5, at: at(90) }), false, "после перезагрузки номер достался другому");
+  assert.equal(check({ pid: 5 }), true, "запись прежней версии без времени — по номеру");
 });
 
 test("новая установка (прежнего каталога панели нет) — сразу Liver\data на любой системе", () => {

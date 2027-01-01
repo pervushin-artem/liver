@@ -41,7 +41,8 @@ import { LIVER_MARKER, OUTSIDE_PROJECT, PROJECTS_LAYOUT, configPath, consoleHome
 import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { busyAgents, registryOrNull, writeMoveProgress } from "../console-core/move-progress.mjs";
-import { MoveError, holdPanelStopped, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel } from "./move-to-liver.mjs";
+import { undoJournal } from "../console-core/undo-journal.mjs";
+import { MoveError, holdPanelStopped, moverAlive, recoverLiverMove, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel } from "./move-to-liver.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS"];
 // Codex первым: работающий агент старой схемы (вне реестра) сохраняет имя, по нему одобрен доступ.
@@ -77,24 +78,12 @@ export function planProjects({ env = process.env } = {}) {
   return { root, moves, problems };
 }
 
-/** Переименовать по списку [откуда, куда]; сбой — уже сделанное возвращается. */
-function renameAll(pairs, log) {
-  const done = [];
-  try {
-    for (const [from, to] of pairs) {
-      mkdirSync(dirname(to), { recursive: true });
-      try { renameSync(from, to); } catch (error) { throw new MoveError("folder-busy", { path: from }, `${from} не перенести (${error.code ?? error.message}): папка занята?`); }
-      done.push([from, to]);
-      log(`${from} → ${to}`);
-    }
-  } catch (error) {
-    undo(done, log);
-    throw error;
+/** Переименовать по списку [откуда, куда]; сделанное записывается в журнал отката. */
+function renameAll(pairs, journal, log) {
+  for (const [from, to] of pairs) {
+    try { journal.rename(from, to); } catch (error) { throw new MoveError("folder-busy", { path: from }, `${from} не перенести (${error.code ?? error.message}): папка занята?`); }
+    log(`${from} → ${to}`);
   }
-  return done;
-}
-function undo(done, log) {
-  for (const [from, to] of [...done].reverse()) { try { mkdirSync(dirname(from), { recursive: true }); renameSync(to, from); } catch (e) { log(`ВНИМАНИЕ: ${to} не вернулся в ${from}: ${e.message}`); } }
 }
 const removeEmpty = (...dirs) => { for (const dir of dirs) { try { rmdirSync(dir); } catch { /* нет или не пуста */ } } };
 
@@ -126,27 +115,35 @@ function finishMove(root, pairs) {
 function relocate(root, pairs, layout, { log, finish = () => {} }) {
   const live = liveAgentDirs(pairs.map(([from]) => from));
   if (live.length) throw new MoveError("agents-alive", { names: live.map((dir) => basename(dir)).join(", ") }, `агенты ещё работают: ${live.map((dir) => basename(dir)).join(", ")}`);
-  writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid: process.pid, layout, pairs })}\n`);
-  let done = [];
+  const note = (pid) => writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid, at: new Date().toISOString(), layout, pairs })}\n`);
+  note(process.pid);
+  const journal = undoJournal();
   try {
-    done = renameAll(pairs, log);
+    renameAll(pairs, journal, log);
     finish();
     setLayout(root, layout);
   } catch (error) {
-    undo(done, log);
-    rmSync(pendingFile(root), { force: true });
+    const stranded = journal.rollback();
+    for (const { what, error: e } of stranded) log(`ВНИМАНИЕ: ${what} не вернулся на место: ${e.message}`);
+    // Вернулось не всё — запись остаётся: вернёт следующий запуск панели (pid 0 — этот процесс уже не вернёт).
+    if (!stranded.length) rmSync(pendingFile(root), { force: true });
+    else { try { note(0); } catch (e) { log(`запись о незавершённом переезде не обновлена: ${e.message}`); } }
     throw error;
   }
   // Дальше назад не возвращаемся: каталоги и метка уже согласованы, записи допишет и повтор.
   try { finishMove(root, pairs); } catch (error) { log(`пути в записях допишутся при следующем запуске: ${error.message}`); }
 }
 
-/** Оборванный переезд: метка уже новая — дописать записи, ещё прежняя — вернуть каталоги. */
+/**
+ * Оборванный переезд: метка уже новая — дописать записи, ещё прежняя — вернуть каталоги. Сначала —
+ * оборванный переезд данных в Liver (move-to-liver.mjs): до его метки папки Liver ещё нет.
+ */
 export function recoverMove({ env = process.env, log = () => {} } = {}) {
+  recoverLiverMove({ env, log });
   const root = liverDataRoot(env);
   if (!root || !existsSync(pendingFile(root))) return false;
-  const { pid, layout, pairs } = JSON.parse(readFileSync(pendingFile(root), "utf8"));
-  if (pid !== process.pid && pidAlive(pid)) return false;
+  const { pid, at, layout, pairs } = readJsonRequired(pendingFile(root));
+  if (pid !== process.pid && moverAlive({ pid, at })) return false;
   if (Number(readMarker(root).layout ?? 0) === Number(layout)) { finishMove(root, pairs); log("переезд доведён до конца"); return true; }
   for (const [from, to] of [...pairs].reverse()) {
     if (!existsSync(to)) continue;
