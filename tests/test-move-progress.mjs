@@ -27,7 +27,7 @@ import { clearStopMark, moveHold, writeStopMark } from "../console-core/panel-st
 import { configPath } from "../console-core/paths.mjs";
 import { runService } from "../console-core/service/service.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
-import { MoveError, QUIT_WAIT_MS, refuseLiveUnderTest, restoreRunning, stopEverything } from "../install/move-to-liver.mjs";
+import { MoveError, QUIT_WAIT_MS, refuseLiveUnderTest, restoreRunning, stopEverything, stopWebPanel } from "../install/move-to-liver.mjs";
 import { waitForIdle, withStopped } from "../install/move-to-projects.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { openPanel } from "../web-panel/open-panel.mjs";
@@ -287,6 +287,15 @@ test("без явных шагов и без песочницы — отказ: 
     assert.ok(body.split("\n")[1].trim().startsWith(guard), `${name}: первым делом — сторож`);
   }
 });
+
+test("удаление Liver, который ни разу не открывали: останавливать нечего — это не отказ; испорченные настройки — отказ", () => withSandbox(async ({ env }) => {
+  rmSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), { force: true });
+  const options = { settleMs: 0, pids: () => assert.fail("порт неизвестен — чужих не трогать") };
+  await stopWebPanel(env, () => {}, options);
+  await stopEverything(env, () => {}, {}, { settleMs: 0 });
+  writeFileSync(join(env.AGENT_CONSOLE_HOME, "web-panel.json"), "{");
+  await assert.rejects(stopWebPanel(env, () => {}, options), "работает ли панель — неизвестно");
+}));
 
 test("неудачный переезд: решения службы и метки секретарей — как до остановки, служба поднята, работавшие запущены; шаги видны по порядку", () => withSandbox(async ({ env }) => {
   const decisions = `${JSON.stringify({ version: 1, wanted: ["claude:a", "claude:b"], sleeping: ["claude:b"], sleepEnabled: true })}\n`;

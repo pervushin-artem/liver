@@ -449,7 +449,9 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
  * переезд шли при работающей панели (16.12.2026, аудит систем). */
 export async function stopWebPanel(env, log, { settleMs = 3000, pids = listenerPids } = {}) {
   refuseLiveUnderTest(env, "остановка веб-панели");
-  const { readPanelSettings } = await import("../web-panel/settings.mjs");
+  const { panelSettingsPath, readPanelSettings } = await import("../web-panel/settings.mjs");
+  // Настройки создаёт первый запуск панели: нет их — Liver ни разу не открывали, и останавливать нечего.
+  if (!existsSync(panelSettingsPath(env))) return;
   const { port } = readPanelSettings(env);
   for (const pid of pids(port)) { log(`веб-панель: стоп (pid ${pid})`); try { process.kill(pid); } catch { /* вышла */ } }
   await pause(settleMs);
