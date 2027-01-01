@@ -428,13 +428,17 @@ test("библиотеки держит другая программа (Windows
   assert.deepEqual([state(at.root), problems(at)], [OLD, ["update.recovered"]]);
 });
 
-test("в папку обновления нельзя писать (обновлял другой пользователь): отказ сразу и словами, а не ожидание", { skip: process.getuid?.() === 0 && "root пишет везде" }, async () => {
+test("в папку обновления нельзя писать (обновлял другой пользователь): отказ сразу и словами, а не ожидание", { skip: process.getuid?.() === 0 && "root пишет везде" }, async (t) => {
   const at = await broken();
   const { dir, record } = updatePaths(at.root);
   const win = process.platform === "win32";
   const rights = (...args) => execFileSync(windowsProgram("icacls.exe"), [dir, ...args], { windowsHide: true, stdio: "ignore" });
   if (win) rights("/deny", "*S-1-1-0:(OI)(CI)(WD,AD)"); else chmodSync(dir, 0o500);
+  // Администратор под Git Bash пишет и мимо запрета: его процессам включена привилегия восстановления.
+  const probe = join(dir, "probe");
+  const writes = () => { try { writeFileSync(probe, ""); return true; } catch { return false; } };
   try {
+    if (writes()) { rmSync(probe); t.skip("права этому процессу не мешают"); return; }
     const { code, stderr } = await resume(at);
     assert.deepEqual([code, stderr.trim()], [1, JSON.parse(readFileSync(record, "utf8")).texts.access]);
   } finally { if (win) rights("/remove:d", "*S-1-1-0"); else chmodSync(dir, 0o700); }
