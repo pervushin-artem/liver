@@ -6,14 +6,13 @@ import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
-import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { translator } from "../console-core/i18n.mjs";
 import { isServiceText, serviceText } from "../console-core/service-text.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
-import { bridgeUp, requests, startBridge as launchBridge, turnText, until } from "./helpers/codex-bridge.mjs";
+import { bridgeUp, closeBridges, requests, startBridge as launchBridge, turnText, until } from "./helpers/codex-bridge.mjs";
 
 const OWNER = "111";
 const GUEST = "222";
@@ -24,9 +23,9 @@ const texts = (key) => ["ru", "en"].map((lang) => { const tr = translator(lang);
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "codex-restart-"));
-  const s = { root, home: join(root, "home"), stateDir: join(root, "agent", "state"), work: join(root, "work"), log: join(root, "codex.jsonl"), accessFile: join(root, "agent", "access.json"), stops: [] };
+  const s = { root, home: join(root, "home"), stateDir: join(root, "agent", "state"), work: join(root, "work"), log: join(root, "codex.jsonl"), accessFile: join(root, "agent", "access.json") };
   // Уборка — после остановки моста: app-server держит рабочую папку своей текущей.
-  t.after(async () => { for (const stop of s.stops) await stop(); removeTestDir(root); });
+  t.after(() => closeBridges(s));
   for (const dir of [s.home, s.stateDir, s.work, join(s.home, "security"), join(s.home, "runtime")]) mkdirSync(dir, { recursive: true });
   // Владелец — из включённой 2FA (секрет и ключ подписи).
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));
@@ -39,9 +38,7 @@ function setup(t) {
 }
 
 function startBridge(s, bot) {
-  const bridge = launchBridge(s, bot, [{ match: "", steps: [{ final: { message: "ответ агента" } }] }], { routing: { mode: "shared", unaddressed: "all" } });
-  s.stops.push(bridge.stop);
-  return bridge;
+  return launchBridge(s, bot, [{ match: "", steps: [{ final: { message: "ответ агента" } }] }], { routing: { mode: "shared", unaddressed: "all" } });
 }
 
 const turnInputs = (s) => requests(s, "turn/start").map(turnText);
@@ -55,7 +52,6 @@ const message = (chat, from, text, type = "private") => ({ message: {
 test("мост Codex: /restart — меню у владельца, отказы, кнопка владельца — команда супервизору, итог — от нового моста", { timeout: 180_000 }, async (t) => {
   const s = setup(t);
   const bot = await startFakeBotApi({ username: ME });
-  t.after(() => bot.close());
   const first = startBridge(s, bot);
   await bridgeUp(s, first);
 
@@ -103,7 +99,6 @@ test("мост Codex: /effort владельца — шкала Codex кнопк
     version: 1, projects: [{ id: "p", name: "P", workDir: s.work }], agents: [{ id: "cx", engine: "codex", project: "p", purpose: "Помощник" }],
   }));
   const bot = await startFakeBotApi({ username: ME });
-  t.after(() => bot.close());
   const bridge = startBridge(s, bot);
   await until(() => bot.calls.find((c) => c.method === "getUpdates"), { what: () => `первый опрос\n${bridge.output()}` });
   bot.push(message(OWNER, OWNER, "/effort"));

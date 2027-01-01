@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { retryTransient } from "../../console-core/fsutil.mjs";
-import { stopAndWait } from "./cleanup.mjs";
+import { cleanAll, removeTestDir, stopAndWait } from "./cleanup.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const BRIDGE = join(ROOT, "codex-bridge", "bridge.mjs");
@@ -31,9 +31,11 @@ export async function until(fn, { timeoutMs = 30_000, what = "условие" } 
 
 /**
  * Запустить мост. stop() — остановка, как у панели: stop.request, мост сам закрывает app-server и
- * выходит; не вышел — провал теста. preload — ещё предзагрузки (имена файлов tests/fixtures).
+ * выходит; не вышел — провал теста. Запущенное здесь останавливает closeBridges(s). preload — ещё предзагрузки (имена файлов tests/fixtures).
  */
 export function startBridge(s, bot, script, { engine = "codex", routing = {}, env = {}, preload = [] } = {}) {
+  const started = (s.started ??= { bridges: [], bots: new Set() });
+  started.bots.add(bot);
   const scriptFile = join(s.root, "script.json");
   writeFileSync(scriptFile, JSON.stringify(script));
   const imports = ["telegram-redirect.mjs", "codex-redirect.mjs", ...preload].flatMap((name) => ["--import", fixture(name)]);
@@ -54,7 +56,17 @@ export function startBridge(s, bot, script, { engine = "codex", routing = {}, en
     child, output: () => output,
     stop: () => stopAndWait(child, () => writeFileSync(join(s.stateDir, "stop.request"), "interrupt"), { what: () => `мост по stop.request\n${output}` }),
   };
+  started.bridges.push(bridge);
   return bridge;
+}
+
+/**
+ * Уборка теста с мостом: мосты, поддельный Telegram, папка теста — в этом порядке (app-server держит
+ * рабочую папку своей текущей) и каждое, даже если мост не остановился сам.
+ */
+export function closeBridges(s) {
+  const { bridges = [], bots = [] } = s.started ?? {};
+  return cleanAll([...bridges.map((bridge) => bridge.stop), ...[...bots].map((bot) => () => bot.close()), () => removeTestDir(s.root)]);
 }
 
 /** Дождаться, пока мост поднимется (его bridge.pid); вышел раньше — ошибка с его выводом. */

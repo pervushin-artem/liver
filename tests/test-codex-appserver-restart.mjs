@@ -9,7 +9,7 @@ import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { exited, removeTestDir } from "./helpers/cleanup.mjs";
+import { exited } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,7 +18,7 @@ import { withoutCutMessage } from "../codex-bridge/thread-carryover.mjs";
 import { bridgeFile, bridgeSource } from "./helpers/bridge-source.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
-import { bridgeUp, readLive, readLog, requests, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
+import { bridgeUp, closeBridges, readLive, readLog, requests, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
 
 const OWNER = "111";
 const GUEST = "222";
@@ -128,8 +128,7 @@ test("сроки из переменных: испорченное — умол�
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "codex-restart-"));
   const s = { root, home: join(root, "home"), agentDir: join(root, "agent"), stateDir: join(root, "agent", "state"), work: join(root, "work"), log: join(root, "codex.jsonl") };
-  // Уборка — после остановки моста: app-server держит рабочую папку своей текущей.
-  t.after(async () => { await s.stop?.(); removeTestDir(root); });
+  t.after(() => closeBridges(s));
   for (const dir of [s.home, s.stateDir, s.work, join(s.home, "security")]) mkdirSync(dir, { recursive: true });
   // Владелец — из 2FA: ему мост пишет сам.
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));
@@ -140,12 +139,10 @@ function setup(t) {
 }
 
 function startBridge(s, bot, script, { restartMs = "", timeoutMs = "", mode = "shared" } = {}) {
-  const bridge = launchBridge(s, bot, script, {
+  return launchBridge(s, bot, script, {
     routing: { mode, maxLiveChats: 3, idleMinutes: 10 },
     env: { AGENT_CONSOLE_APPSERVER_RESTART_MS: restartMs, AGENT_CONSOLE_APPSERVER_TIMEOUT_MS: timeoutMs },
   });
-  s.stop = async () => { await bridge.stop(); await bot.close(); };
-  return bridge;
 }
 
 const turnsWith = (s, marker) => requests(s, "turn/start").filter((p) => turnText(p).includes(marker)).length;

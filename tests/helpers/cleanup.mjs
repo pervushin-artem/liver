@@ -9,11 +9,15 @@
 // 2. exited, killAndWait, stopAndWait, pidGone — дождаться настоящего выхода процесса, а не считать его
 //    ушедшим сразу после kill(): на медленной машине CI убитый процесс жив ещё сотни миллисекунд.
 //    Верхний предел щедрый: ждут события, а не время.
+// 3. cleanAll — несколько шагов уборки подряд: сбой одного не отменяет остальные.
 
 import { rmSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { isTransientFsRefusal } from "../../console-core/platform/files.mjs";
+
+/** Предел одного шага уборки: убрать папку, дождаться выхода процесса. От него — и срок сторожа песочницы (sandbox.mjs). */
+export const CLEANUP_LIMIT_MS = 30_000;
 
 const BLOCK = new Int32Array(new SharedArrayBuffer(4));
 
@@ -37,7 +41,7 @@ export function isBusyRemove(error, platform = process.platform) {
  * Ждёт, блокируя поток, поэтому то, что держит файл в самом процессе теста (поток записи,
  * сервер), закрывается до уборки.
  */
-export function removeTestDir(path, { timeoutMs = 30_000, platform = process.platform, remove = rmSync } = {}) {
+export function removeTestDir(path, { timeoutMs = CLEANUP_LIMIT_MS, platform = process.platform, remove = rmSync } = {}) {
   if (!path) return;
   const deadline = Date.now() + timeoutMs;
   for (let attempt = 0; ; attempt++) {
@@ -56,7 +60,7 @@ export function removeTestDir(path, { timeoutMs = 30_000, platform = process.pla
  * Дождаться выхода дочернего процесса (ChildProcess): { code, signal }. Уже вышел — сразу.
  * Не вышел за timeoutMs — ошибка с именем what.
  */
-export function exited(child, { timeoutMs = 30_000, what = "процесс" } = {}) {
+export function exited(child, { timeoutMs = CLEANUP_LIMIT_MS, what = "процесс" } = {}) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { child.off("exit", done); reject(new Error(`${what} (pid ${child.pid}) не вышел за ${Math.round(timeoutMs / 1000)} с`)); }, timeoutMs);
@@ -79,7 +83,7 @@ export function killAndWait(child, { signal = "SIGTERM", ...options } = {}) {
  * за срок — снимается, а ошибка идёт дальше: остановка, которая не сработала, — провал, а не мелочь
  * уборки. what — строка или функция (вывод процесса к концу ожидания).
  */
-export async function stopAndWait(child, ask, { timeoutMs = 30_000, what = "процесс" } = {}) {
+export async function stopAndWait(child, ask, { timeoutMs = CLEANUP_LIMIT_MS, what = "процесс" } = {}) {
   if (child.exitCode !== null || child.signalCode !== null) return exited(child);
   ask();
   try { return await exited(child, { timeoutMs }); } catch (error) {
@@ -92,11 +96,24 @@ export async function stopAndWait(child, ask, { timeoutMs = 30_000, what = "пр
  * Дождаться, пока процесса с номером pid не станет (не наш потомок: внук, чужой запуск).
  * true — ушёл, false — жив и через timeoutMs.
  */
-export async function pidGone(pid, { timeoutMs = 30_000, stepMs = 50, alive = probe } = {}) {
+export async function pidGone(pid, { timeoutMs = CLEANUP_LIMIT_MS, stepMs = 50, alive = probe } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (alive(pid)) {
     if (Date.now() >= deadline) return false;
     await sleep(stepMs);
   }
   return true;
+}
+
+/**
+ * Шаги уборки по порядку, каждый — даже если прежний бросил: неостановленный мост не оставляет за
+ * собой ещё и сервер с папкой. Сбой не теряется: один — как есть, несколько — AggregateError.
+ */
+export async function cleanAll(steps) {
+  const errors = [];
+  for (const step of steps) {
+    try { await step(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, errors.map((error) => error.message).join("\n"));
 }

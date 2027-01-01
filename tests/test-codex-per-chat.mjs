@@ -26,7 +26,7 @@ import { agentActivitySources, buildActivity } from "../console-core/activity-fe
 import { translator } from "../console-core/i18n.mjs";
 import { CONSENT_VERSION } from "../console-core/model-server/index.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
-import { bridgeUp, readLive, readLog, requests, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
+import { bridgeUp, closeBridges, readLive, readLog, requests, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
 
 const OWNER = "111";
 const GUEST = "222";
@@ -245,8 +245,7 @@ test("разговор чата Codex — из rollout потока по ном�
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "codex-per-chat-"));
   const s = { root, home: join(root, "home"), agentDir: join(root, "agent"), stateDir: join(root, "agent", "state"), work: join(root, "work"), log: join(root, "codex.jsonl"), rollouts: join(root, "rollouts") };
-  // Уборка — после остановки моста: app-server держит рабочую папку своей текущей.
-  t.after(async () => { await s.stop?.(); removeTestDir(root); });
+  t.after(() => closeBridges(s));
   for (const dir of [s.home, s.stateDir, s.work, join(s.home, "security")]) mkdirSync(dir, { recursive: true });
   // Владелец — из 2FA, как у роутера Claude: без неё все чаты ограничены.
   writeFileSync(join(s.home, "security", "totp.json"), JSON.stringify({ secret: "JBSWY3DPEHPK3PXP", ownerUserId: OWNER }));
@@ -258,12 +257,10 @@ function setup(t) {
 
 // timers — часы моста по команде теста (fixtures/timer-control.mjs).
 function startBridge(s, bot, script, { mode = "per-chat", maxLiveChats = 3, engine = "codex", idleMinutes = 10, timers = null } = {}) {
-  const bridge = launchBridge(s, bot, script, {
+  return launchBridge(s, bot, script, {
     engine, routing: { mode, maxLiveChats, idleMinutes, unaddressed: "all" },
     env: { FAKE_CODEX_ROLLOUTS: s.rollouts, ...(timers ? { TEST_TIMERS: JSON.stringify(timers) } : {}) }, preload: timers ? ["timer-control.mjs"] : [],
   });
-  s.stop = async () => { await bridge.stop(); await bot.close(); };
-  return bridge;
 }
 
 const turnOf = (s, marker) => requests(s, "turn/start").find((p) => turnText(p).includes(marker));

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { removeTestDir } from "./helpers/cleanup.mjs";
+import { cleanAll, removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -130,8 +130,27 @@ test("проверки прошли, а процесс держит забыты
   // Долгая проверка — не забытое: срок идёт от последней законченной, а выход сразу за ней.
   const long = runFile(t, 'test("первая", () => {}); test("долгая", () => new Promise((done) => setTimeout(done, 1500)));', held);
   assert.equal(long.status, 0, long.out);
+  // Сервер и setInterval сами не кончаются: процесс завершает песочница, а не внешний предел.
+  const server = runFile(t, 'import { createServer } from "node:http"; test("сервер", () => new Promise((done) => createServer().listen(0, "127.0.0.1", done)));', held);
+  assert.equal(server.status, 1, server.out);
+  assert.match(server.out, /не выходил дольше 0\.3 с\. Держало: [^\n]*TCPServerWrap/);
+  const ticking = runFile(t, 'test("опрос", () => { setInterval(() => {}, 50); });', held);
+  assert.equal(ticking.status, 1, ticking.out);
+  assert.match(ticking.out, /Держало: [^\n]*Timeout/);
+  // after() файла закрывает сервер после проверок — держать нечему.
+  const closed = runFile(t, 'import { after } from "node:test"; import { createServer } from "node:http"; const s = createServer(); after(() => s.close()); test("сервер", () => new Promise((done) => s.listen(0, "127.0.0.1", done)));', held);
+  assert.equal(closed.status, 0, closed.out);
   const released = runFile(t, 'test("таймер не держит", () => { setTimeout(() => {}, 60_000).unref(); });', held);
   assert.equal(released.status, 0, released.out);
+});
+
+test("уборка по шагам: сбой одного не отменяет остальные и не теряется", async () => {
+  const done = [];
+  const fail = (name) => () => { done.push(name); throw new Error(name); };
+  await assert.rejects(cleanAll([fail("мост"), async () => { done.push("сервер"); }, () => { done.push("папка"); }]), /^Error: мост$/);
+  assert.deepEqual(done.splice(0), ["мост", "сервер", "папка"]);
+  await assert.rejects(cleanAll([fail("мост"), fail("папка")]), (error) => error instanceof AggregateError && error.message === "мост\nпапка");
+  await cleanAll([() => {}]);
 });
 
 test("запрос к настоящему Telegram — отказ сразу и красный файл, даже если код отказ проглотил; токена в тексте нет", (t) => {

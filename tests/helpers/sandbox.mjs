@@ -25,12 +25,15 @@
 //    (куски с заголовком v8 0xFF 0x0F) идёт в stdout как прежде. Только в процессе файла теста
 //    (NODE_TEST_CONTEXT=child-v8 и главный модуль test-*.mjs): потомки теста, унаследовавшие
 //    переменную, и их stdout, который тест читает, не трогаются.
-// 6. Проверки закончились, а процесс файла теста не выходит дольше HELD_MS — файл красный. Держит
-//    забытое: таймер срока, который не снят, вопрос без ответа, незакрытый сервер. Проверки от этого
-//    зелёные, а прогон ждёт по часам. В сообщении — что держало (process.getActiveResourcesInfo).
+// 6. Проверки закончились, а процесс файла теста не выходит дольше HELD_MS — он завершается сам, файл
+//    красный. Держит забытое: таймер срока, который не снят, вопрос без ответа, незакрытый сервер.
+//    Проверки от этого зелёные, а прогон ждёт по часам — или до внешнего предела, если сервер не
+//    закроется никогда. В сообщении — что держало (process.getActiveResourcesInfo).
 // 7. Процесс файла теста не ходит в настоящий Telegram: fetch к api.telegram.org — отказ сети сразу
 //    и красный файл. Продукт такой отказ переживает молча (имя собеседника, отметка «печатает»),
 //    поэтому неподменённый запрос видно только здесь. Тест подменяет fetch или сам метод.
+// Пункты 6 и 7 — только процесс файла теста на node:test: потомков, файлы без node:test и запросы
+// мимо fetch (node:https) они не видят.
 //
 // Тест задаёт свои значения поверх, как и прежде: песочница — страховка, а не замена.
 // tests/fixtures/clean-agent-env.mjs снимает и её переменные (они AGENT_*): такие тесты сами
@@ -39,7 +42,9 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { Serializer } from "node:v8";
+import { Serializer, deserialize } from "node:v8";
+
+import { CLEANUP_LIMIT_MS } from "./cleanup.mjs";
 
 /** Переменные путей панели → имя внутри песочницы. */
 export const SANDBOX_PATHS = Object.freeze({
@@ -111,28 +116,56 @@ export function keepReportChannel(stdout = process.stdout, stderr = process.stde
   stdout.write = (chunk, ...rest) => (isReportChunk(chunk) ? write(chunk, ...rest) : stderr.write(chunk, ...rest));
 }
 
-/** Сколько процесс файла теста может не выходить после последней проверки (пункт 6). */
-const HELD_MS = Number(process.env.LIVER_TEST_HELD_MS) || 10_000;
+/**
+ * Сколько процесс файла теста может не выходить после последней проверки (пункт 6). Больше, чем занимает
+ * законная уборка в after() файла — дождаться процесса и убрать папку, каждое до CLEANUP_LIMIT_MS.
+ */
+const HELD_MS = Number(process.env.LIVER_TEST_HELD_MS) || 2 * CLEANUP_LIMIT_MS + 10_000;
 const faults = [];
+// Часы сторожа — настоящие, даже если тест подменил таймеры.
+const { setTimeout: later, clearTimeout: cancel } = globalThis;
 
-/** Пункт 6: срок идёт от последнего куска отчёта; сработал и нового куска до выхода нет — держали зря. */
+/** Длина заголовка сообщения отчёта: V8_HEADER и 4 байта длины (v8-serializer в internal/test_runner/reporter). */
+const MESSAGE_HEAD = V8_HEADER.length + 4;
+/** Сообщения отчёта в куске: [{type, data}]. */
+function reportMessages(chunk) {
+  const bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length);
+  const out = [];
+  for (let at = 0; at + MESSAGE_HEAD <= bytes.length;) {
+    const end = at + MESSAGE_HEAD + bytes.readUInt32BE(at + V8_HEADER.length);
+    out.push(deserialize(bytes.subarray(at + MESSAGE_HEAD, end)));
+    at = end;
+  }
+  return out;
+}
+
+/**
+ * Пункт 6: все начатые проверки верхнего уровня отчитались — пошёл срок; новая его снимает. Сработал —
+ * процесс завершается сам: сервер или setInterval держали бы его до внешнего предела, без причины.
+ */
 function watchHeldExit() {
   const write = process.stdout.write.bind(process.stdout);
+  let running = 0;
   let timer = null;
-  let held = null;
   process.stdout.write = (chunk, ...rest) => {
     if (isReportChunk(chunk)) {
-      clearTimeout(timer);
-      held = null;
-      timer = setTimeout(() => { held = process.getActiveResourcesInfo(); }, HELD_MS);
-      timer.unref();
+      for (const { type, data } of reportMessages(chunk)) {
+        if (data.nesting !== 0) continue;
+        if (type === "test:enqueue") running++;
+        else if (type === "test:pass" || type === "test:fail") running--;
+        else continue;
+        cancel(timer);
+        if (running === 0) timer = later(held, HELD_MS).unref();
+      }
     }
     return write(chunk, ...rest);
   };
-  // Первый beforeExit — раньше, чем node:test допишет итог файла: его куски срок не сбросят.
-  process.once("beforeExit", () => {
-    if (held) faults.push(`проверки закончились, а процесс теста не выходил дольше ${HELD_MS / 1000} с. Держало: ${held.join(", ") || "неизвестно"}. Снимите таймер, ответьте на запрос, закройте сервер (docs/РАЗРАБОТКА.md, «Уборка за тестом»)`);
-  });
+}
+
+function held() {
+  const what = process.getActiveResourcesInfo().join(", ") || "неизвестно";
+  faults.push(`проверки закончились, а процесс теста не выходил дольше ${HELD_MS / 1000} с. Держало: ${what}. Снимите таймер, ответьте на запрос, закройте сервер (docs/РАЗРАБОТКА.md, «Уборка за тестом»)`);
+  process.exit(1);   // причину пишет обработчик exit, он же убирает песочницу
 }
 
 /** Пункт 7: запрос к настоящему Telegram — отказ сети и строка к выходу (без адреса: в нём токен). */

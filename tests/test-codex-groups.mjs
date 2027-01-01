@@ -30,7 +30,7 @@ import { neutralizeHeaders } from "../codex-bridge/group-chat.mjs";
 import { quotedName } from "../console-core/telegram-gate.mjs";
 import { readSeenGroups } from "../console-core/seen-groups.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
-import { bridgeUp, readLive, readLog, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
+import { bridgeUp, closeBridges, readLive, readLog, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
 import { bridgeSource as BRIDGE_SOURCE } from "./helpers/bridge-source.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -179,8 +179,6 @@ test("очередь: у сообщения группы свой отправи
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "codex-groups-"));
-  // Уборка — после остановки моста (stop()): app-server держит рабочую папку своей текущей.
-  t.after(async () => { await s.stop?.(); removeTestDir(root); });
   const home = join(root, "home");
   const stateDir = join(root, "agent", "state");
   const work = join(root, "work");
@@ -192,13 +190,12 @@ function setup(t) {
   };
   writeAccess({ "-100": { requireMention: false, allowFrom: [] }, "-200": { requireMention: false, allowFrom: [OWNER, GUEST] } });
   const s = { root, home, stateDir, work, accessFile, writeAccess, log: join(root, "codex.jsonl"), release: join(root, "release") };
+  t.after(() => closeBridges(s));
   return s;
 }
 
 function startBridge(s, bot, script, { botLoop = { maxConsecutive: 1, debounceMs: 0 } } = {}) {
-  const bridge = launchBridge(s, bot, script, { routing: { mode: "shared", unaddressed: "all", groups: { "-200": { unaddressed: "first-responder" } }, botLoop } });
-  s.stop = async () => { await bridge.stop(); await bot.close(); };
-  return bridge;
+  return launchBridge(s, bot, script, { routing: { mode: "shared", unaddressed: "all", groups: { "-200": { unaddressed: "first-responder" } }, botLoop } });
 }
 
 const turnInputs = (s) => readLog(s).filter((e) => e.request === "turn/start").map((e) => turnText(e.params));
