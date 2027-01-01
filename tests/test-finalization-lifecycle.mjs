@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { mock } from "node:test";
 
 import { createAppServerLifecycle } from "../codex-bridge/app-server-lifecycle.mjs";
-import { createShutdown, stopModeFromRequest } from "../codex-bridge/bridge-shutdown.mjs";
+import { createShutdown } from "../codex-bridge/bridge-shutdown.mjs";
+import { stopModeFromRequest } from "../console-core/stop-request.mjs";
 import { createScheduleGlue } from "../codex-bridge/schedule-glue.mjs";
 import { createTurnFinalization } from "../codex-bridge/turn-finalization.mjs";
 import { bridgeFile, bridgeSource } from "./helpers/bridge-source.mjs";

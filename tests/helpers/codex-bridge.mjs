@@ -16,7 +16,7 @@ const BRIDGE = join(ROOT, "codex-bridge", "bridge.mjs");
 const fixture = (name) => pathToFileURL(join(ROOT, "tests", "fixtures", name)).href;
 const TOKEN = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-/** Последняя строка запуска моста (printBanner): к ней он уже следит за stop.request. */
+/** Последняя строка запуска моста (printBanner). */
 const LISTENING = "Ожидаю сообщения.";
 const gone = (child) => child.exitCode !== null || child.signalCode !== null;
 
@@ -35,8 +35,7 @@ export async function until(fn, { timeoutMs = 30_000, what = "условие" } 
 
 /**
  * Запустить мост. stop() — остановка, как у панели: stop.request, мост сам закрывает app-server и
- * выходит; не вышел — провал теста. Поднимающийся мост просьбу снимает как оставшуюся от прежнего
- * запуска, поэтому её дают слушающему. Запущенное здесь останавливает closeBridges(s). preload — ещё предзагрузки (имена файлов tests/fixtures).
+ * выходит; не вышел — провал теста. Поднимающийся мост её тоже слышит. Запущенное здесь останавливает closeBridges(s). preload — ещё предзагрузки (имена файлов tests/fixtures).
  */
 export function startBridge(s, bot, script, { engine = "codex", routing = {}, env = {}, preload = [] } = {}) {
   const started = (s.started ??= { bridges: [], bots: new Set() });
@@ -59,10 +58,7 @@ export function startBridge(s, bot, script, { engine = "codex", routing = {}, en
   const bridge = {
     child, output: () => output,
     listening: () => output.includes(LISTENING),
-    stop: async () => {
-      await until(() => bridge.listening() || gone(child), { what: "мост слушает" }).catch(() => {});   // не поднялся — скажет stopAndWait
-      return stopAndWait(child, () => writeFileSync(join(s.stateDir, "stop.request"), "interrupt"), { what: () => `мост по stop.request\n${output}` });
-    },
+    stop: () => stopAndWait(child, () => writeFileSync(join(s.stateDir, "stop.request"), "interrupt"), { what: () => `мост по stop.request\n${output}` }),
   };
   started.bridges.push(bridge);
   return bridge;
@@ -77,7 +73,7 @@ export function closeBridges(s) {
   return cleanAll([...bridges.map((bridge) => bridge.stop), ...[...bots].map((bot) => () => bot.close()), () => removeTestDir(s.root)]);
 }
 
-/** Дождаться, пока мост поднимется и слушает (сообщения и stop.request); вышел раньше — ошибка с его выводом. */
+/** Дождаться, пока мост поднимется и слушает; вышел раньше — ошибка с его выводом. */
 export async function bridgeUp(bridge) {
   await until(() => {
     if (gone(bridge.child)) throw new Error(`мост вышел, не поднявшись\n${bridge.output()}`);

@@ -345,7 +345,7 @@ test("общий режим: сон — закрывает простаиваю�
   const transcript = at("projects", "C--work", `${SESSION}.jsonl`);
   const drain = at("claude", "a-bot", "shared", "stop.request");
   mkdirSync(at("claude", "a-bot", "shared"), { recursive: true });
-  writeFileSync(drain, "старая");
+  writeFileSync(drain, "drain 2020-01-01T00:00:00.000Z");
   writeFileSync(at("claude", "a-bot", "shared", "stop.deferred"), "старый ответ");
   writeFileSync(at("claude", "a-bot", "session.id"), SESSION);
   writeFileSync(transcript, `${line({ type: "assistant", message: { content: [{ type: "tool_use" }] } })}
@@ -375,6 +375,21 @@ test("общий режим: сон — закрывает простаиваю�
   assert.equal(ticks, 2);
   assert.ok(steps.some((s) => /сон отложен: агент working/.test(s)));
   assert.deepEqual(steps.filter((s) => !s.startsWith("log:")), ["start:agent-a-bot", "stop:agent-a-bot", "unlock"]);
+}));
+
+test("общий режим: просьба уснуть, пришедшая во время запуска, исполняется", () => withWorld(async ({ at, env }) => {
+  const drain = at("claude", "a-bot", "shared", "stop.request");
+  mkdirSync(at("claude", "a-bot", "shared"), { recursive: true });
+  writeFileSync(drain, `drain ${new Date().toISOString()}`);
+  const steps = [];
+  await launchClaudeShared("a-bot", {
+    env, platform: "linux", consoles: fakeConsoles(steps), projectsRoot: at("projects"), patchPlugin: () => [], trust: () => ({ state: "already" }),
+    wait: () => new Promise(() => {}), pollMs: 1, exitWaitMs: 0,
+    sleep: async () => { throw new Error("просьба потеряна"); },
+    acquire: async () => ({ release: async () => {} }), enforce: async () => ok, log: () => {},
+  });
+  assert.equal(existsSync(drain), false);
+  assert.deepEqual(steps, ["start:agent-a-bot", "stop:agent-a-bot"], "ничем не занят — консоль закрыта");
 }));
 
 test("общий режим: ход прежнего claude той же сессии — не работа нового", () => withWorld(async ({ at, env }) => {

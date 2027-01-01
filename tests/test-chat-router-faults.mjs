@@ -143,7 +143,8 @@ test("записать некуда вовсе: Telegram не получает �
 
 test("мягкая остановка: начатый ход доводится, новое сообщение остаётся у Telegram, старая просьба не действует", () => withRouter(async (t) => {
   const request = t.at("state", "router", "stop.request");
-  assert.equal(existsSync(request), false, "просьба прошлого запуска убрана");
+  await waitFor(() => !existsSync(request), "просьба прошлого запуска убрана");
+  assert.equal(t.router.draining, false);
   let drained = false;
   void t.router.drained.then(() => { drained = true; });
   const free = t.api.holdFile("slow");
@@ -161,7 +162,12 @@ test("мягкая остановка: начатый ход доводится,
   assert.equal(t.router.offset, before, "новое не подтверждено: оно разбудит агента");
   assert.equal(t.turns("пришло во время остановки").length, 0);
   assert.equal(t.queue(OWNER), 1, "неначатое ждёт на диске");
-}, {}, (at) => { mkdirSync(at("state", "router")); writeFileSync(at("state", "router", "stop.request"), "drain"); }));
+}, {}, (at) => { mkdirSync(at("state", "router")); writeFileSync(at("state", "router", "stop.request"), "drain 2020-01-01T00:00:00.000Z"); }));
+
+test("мягкая остановка: просьба, пришедшая во время запуска роутера, исполняется", () => withRouter(async (t) => {
+  await Promise.race([t.router.drained, new Promise((_, fail) => setTimeout(() => fail(new Error("просьба потеряна")), 10_000).unref())]);
+  assert.equal(existsSync(t.at("state", "router", "stop.request")), false);
+}, {}, (at) => { mkdirSync(at("state", "router")); writeFileSync(at("state", "router", "stop.request"), `drain ${new Date().toISOString()}`); }));
 
 test("запуск сессии бросает исключение: сообщение ждёт в очереди и уходит ровно один раз", () => withRouter(async (t) => {
   const real = t.router.store.ensure;

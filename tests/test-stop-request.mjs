@@ -1,13 +1,13 @@
 // Просьба агенту остановиться самому (console-core/stop-request.mjs): в какой каталог она ложится у
-// каждого вида агента, что в ней написано, кто понимает interrupt, ответ «сон отложен» и отзыв.
+// каждого вида агента, что в ней написано, кто понимает interrupt, кому она дана (этому запуску или
+// прежнему), ответ «сон отложен» и отзыв.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { stopModeFromRequest } from "../codex-bridge/bridge-shutdown.mjs";
-import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE, requestStop, takeStopDeferred, withdrawStop } from "../console-core/stop-request.mjs";
+import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE, requestStop, stopModeFromRequest, takeStopDeferred, takeStopRequest, withdrawStop } from "../console-core/stop-request.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
 const AT = Date.parse("2026-12-30T10:20:30Z");
@@ -42,6 +42,32 @@ test("interrupt понимает только мост Codex; секретаря
   assert.throws(() => requestStop({ stateDir, kind: "claude" }, "interrupt", AT), /interrupt/);
   assert.throws(() => requestStop({ stateDir, kind: "codex" }, "now", AT), /now/);
   assert.throws(() => requestStop({ stateDir, kind: "secretary" }, "drain", AT), /secretary/);
+  assert.deepEqual(found(), []);
+}));
+
+test("просьбу забирает тот запуск, которому она дана; оставшаяся от прежнего убирается", () => withAgent((stateDir, found) => {
+  const agent = { stateDir, kind: "codex" };
+  const file = join(stateDir, "state", STOP_REQUEST_FILE);
+  assert.equal(takeStopRequest(file, AT), null, "просьбы нет");
+  for (const [mode, at, taken] of [["drain", AT, "drain"], ["interrupt", AT + 1, "interrupt"], ["interrupt", AT - 1, null]]) {
+    requestStop(agent, mode, at);
+    assert.equal(takeStopRequest(file, AT), taken, `${mode} ${at - AT}`);
+    assert.deepEqual(found(), [], "убрана в любом случае");
+  }
+  // Так время пишет супервизор Windows: [DateTimeOffset]::Now.ToString('O').
+  for (const [time, taken] of [["2026-12-30T13:20:30.1234567+03:00", "interrupt"], ["2026-12-30T10:20:30.1234567+03:00", null]]) {
+    writeFileSync(file, `interrupt ${time}`);
+    assert.equal(takeStopRequest(file, AT), taken, time);
+  }
+  // Без времени — по времени файла; срок по умолчанию — запуск этого процесса.
+  writeFileSync(file, "interrupt");
+  assert.equal(takeStopRequest(file), "interrupt");
+  writeFileSync(file, "");
+  assert.equal(takeStopRequest(file, Date.now() + 60_000), null);
+  requestStop(agent, "drain");
+  assert.equal(takeStopRequest(file), "drain");
+  requestStop(agent, "drain", AT);
+  assert.equal(takeStopRequest(file), null);
   assert.deepEqual(found(), []);
 }));
 

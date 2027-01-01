@@ -1,15 +1,12 @@
 // Остановка моста: stop.request панели (drain или interrupt), сигналы, порядок выхода; переходы жизненного цикла — по одному.
-import { watch } from "node:fs";
-import { readFile, unlink } from "node:fs/promises";
-import { STOP_REQUEST_FILE } from "../console-core/stop-request.mjs";
+import { existsSync, watch } from "node:fs";
+import { unlink } from "node:fs/promises";
+import { STOP_REQUEST_FILE, takeStopRequest } from "../console-core/stop-request.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
 
-/** stop.request content → stop mode. Unknown or empty content drains: that never
- *  loses an accepted answer, and the bridge still exits on its own afterwards. */
-export function stopModeFromRequest(text) {
-  return /^\s*interrupt\b/i.test(String(text ?? "")) ? "interrupt" : "drain";
-}
+/** Файл просьбы занят (антивирус): события о нём больше не будет — спросить ещё раз. */
+const RETRY_MS = 1000;
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createShutdown(bridge) {
@@ -22,18 +19,23 @@ export function createShutdown(bridge) {
 
   let lifecycleTransitionChain = Promise.resolve();
 
+  // Слежение начинается до подъёма app-server: остановка во время запуска не ждёт его конца.
   function startControlWatcher() {
     controlWatcher = watch(stateDir, (_eventType, fileName) => {
-      if (fileName && fileName.toString().toLowerCase() === STOP_REQUEST_FILE) {
-        void readFile(stopRequestFile, "utf8")
-          .catch(() => "")
-          .then((text) => requestShutdown("панель управления", stopModeFromRequest(text)));
-      }
+      if (fileName && fileName.toString().toLowerCase() === STOP_REQUEST_FILE) checkStopRequest();
     });
     controlWatcher.on("error", (error) => console.warn(`[control] ${formatError(error)}`));
+    checkStopRequest();
   }
 
-  // Two ways to stop, chosen by whoever writes stop.request (stopModeFromRequest):
+  /** Просьба, положенная до слежения или пока оно начиналось (macOS), события не даёт — её ищут так. */
+  function checkStopRequest() {
+    const mode = takeStopRequest(stopRequestFile);
+    if (mode) void requestShutdown("панель управления", mode);
+    else if (existsSync(stopRequestFile)) setTimeout(checkStopRequest, RETRY_MS).unref();
+  }
+
+  // Two ways to stop, chosen by whoever writes stop.request (console-core/stop-request.mjs):
   // - "drain": stop admitting work, let an ALREADY ACCEPTED turn finish and deliver
   //   its answer. For stoppers that decided "the agent is idle" from outside — the
   //   panel's sleep: a message can be accepted between their
@@ -114,6 +116,8 @@ export function createShutdown(bridge) {
   // Сон: принятые сообщения из очереди выполняются до выключения — уснувшего агента она не
   // разбудит. «Остановить» посреди этого прерывает ход, а остаток ждёт следующего запуска.
   async function drainInputsForStop() {
+    // Мост ещё поднимался: сам он ничего не принял, а очередь прежнего запуска ждёт следующего.
+    if (runtime.starting) return;
     for (;;) {
       await waitForIdle();
       if (runtime.shutdownMode === "interrupt" || !state.queuedInputs.length) return;
@@ -150,6 +154,6 @@ export function createShutdown(bridge) {
   }
 
   return {
-    requestShutdown, runLifecycleTransition, startControlWatcher,
+    checkStopRequest, requestShutdown, runLifecycleTransition, startControlWatcher,
   };
 }

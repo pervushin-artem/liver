@@ -644,7 +644,7 @@ const SILENT_CATCHES = new Map(Object.entries({
   "claude-router/router.mjs": 1,
   "codex-bridge/app-server-lifecycle.mjs": 2,
   "codex-bridge/bridge-shutdown.mjs": 5,
-  "codex-bridge/bridge.mjs": 4,
+  "codex-bridge/bridge.mjs": 3,
   "codex-bridge/telegram-dispatch.mjs": 6,
   "codex-bridge/turn-finalization.mjs": 1,
   "codex-bridge/turns.mjs": 2,

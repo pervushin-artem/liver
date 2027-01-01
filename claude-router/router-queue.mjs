@@ -1,11 +1,10 @@
 // Очереди чатов роутера: обход чатов, подготовка вложений и голосовых, передача хода сессии,
 // команды панели и мягкая остановка (router.mjs — корень сборки).
-import { existsSync } from "node:fs";
-
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { readLanguage } from "../console-core/i18n.mjs";
 import { setBounded } from "../console-core/bounded.mjs";
 import { createChatControls } from "../console-core/chat-controls.mjs";
+import { takeStopRequest } from "../console-core/stop-request.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice-transcriber.mjs";
 
@@ -38,10 +37,10 @@ export function createQueue(router) {
 
   // Мягкая остановка перед сном (router/stop.request): новые сообщения остаются у Telegram,
   // начатые ходы доводятся до конца, новые не начинаются. Что осталось в очереди, ждёт на
-  // диске — служба увидит и сразу поднимет агента. Старая просьба новый запуск не трогает.
+  // диске — служба увидит и сразу поднимет агента.
   function drain() {
     if (!runtime.draining) {
-      if (!existsSync(drainFile)) return false;
+      if (!takeStopRequest(drainFile)) return false;
       runtime.draining = true;
       log("мягкая остановка: новых сообщений не беру, начатые ходы довожу до конца");
       router.abort.abort();

@@ -21,6 +21,7 @@
 //   bridge-util.mjs, bridge-texts.mjs — помощники без состояния, тексты на языке панели.
 // Модуль получает bridge: значения — сразу, функции других модулей — при вызове
 // (console-core/wiring.mjs, late); assertWired после сборки проверяет, что подключено всё.
+import { writeFileSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { createLoopGuard } from "../claude-router/loop-guard.mjs";
 import { OWNER_TOOL_DEFS } from "../claude-router/owner-history.mjs";
@@ -82,12 +83,14 @@ const bridge = {};
 // (startCodexBackend, ensureLocalBackend): «не готов» — то же, что «нет».
 // backendChain — подъёмы app-server по одному (exclusiveBackend): локальный путь перед ходом и
 // подъём после сбоя не запускают второй процесс одновременно с первым.
+// starting — мост ещё не слушает Telegram.
 // stop — прерывает ожидания, которых остановка ждать не должна (requestShutdown).
 // stateSaveChain — последняя запись state.json (saveState); её ждёт остановка.
 const runtime = {
   appServer: null,
   backendChain: Promise.resolve(),
   stateSaveChain: Promise.resolve(),
+  starting: true,
   stopping: false,
   stop: new AbortController(),
   shutdownPromise: null,
@@ -101,7 +104,7 @@ const runtime = {
   chatTimer: null,
 };
 const {
-  chatStatusSnapshot, dispatchTelegramUpdate, ensureLocalBackend, handleChatControls,
+  chatStatusSnapshot, checkStopRequest, dispatchTelegramUpdate, ensureLocalBackend, handleChatControls,
   initializeCodexThread, noteGroupPrivacy, pumpInputs, reportInterruptedDispatches,
   reportInterruptedFinalizations, reportInterruptedScheduleDispatches, requestShutdown,
   runLifecycleTransition, runPanelTool, sendText, slotKeyFor, startCodexBackend,
@@ -112,7 +115,7 @@ Object.assign(bridge, config);
 const {
   accessStatic, agentName, approvalPolicy, approvedAccess, chatLog, chatRouting, effort,
   engineCaps, imagesDir, inboxDir, localAgentId, localModel, model, networkAccess, outboxDir,
-  pidFile, sandbox, scheduleOwner, slimProfile, stateDir, stateFile, stopRequestFile, token,
+  pidFile, sandbox, scheduleOwner, slimProfile, stateDir, stateFile, token,
   workspace,
 } = config;
 
@@ -237,6 +240,8 @@ async function main() {
   // while this Node process remains alive. A named-pipe listener is owned by
   // Node itself and prevents a replacement bridge from polling the same bot.
   runtime.bridgeInstanceLease = await acquireBridgeInstanceLease(stateDir);
+  // Только с замком: просьба остановиться — тому, кто его держит, а не второй копии.
+  startControlWatcher();
   // Режим чатов (chat-slots.mjs, switchMode): в «сессию на чат» общий поток откладывается в
   // state.shared, обратно — возвращается. Ходов ещё нет: прерывать нечего.
   const switched = slots.switchMode(perChat);
@@ -266,6 +271,7 @@ async function main() {
   }
 
   const me = await telegram("getMe");
+  if (runtime.stopping) return runtime.shutdownPromise;
   runtime.botUsername = me.result.username ?? "";
   // Адресат в группе — тот же модуль, что у роутера чатов Claude: свои имена — имя бота в
   // Telegram и имя агента в панели; имена других ботов узнаются из их сообщений.
@@ -284,9 +290,11 @@ async function main() {
   await reportInterruptedFinalizations();
   await inputQueue.reportInterrupted((item, text) => sendText(item.chatId, serviceText(text, tr)))
     .catch((error) => console.error(`[очередь] ${formatError(error)}`));
-  await unlink(stopRequestFile).catch(() => {});
-  await writeFile(pidFile, String(process.pid), "ascii");
-  startControlWatcher();
+  checkStopRequest();
+  if (runtime.stopping) return runtime.shutdownPromise;
+  // Одним тактом с проверкой: остановка убирает номер за собой.
+  writeFileSync(pidFile, String(process.pid), "ascii");
+  runtime.starting = false;
   startScheduleTimer();
   if (perChat) {
     // Команды панели чатам — раз в секунду; статус — при изменении и не реже раза в 10 с.
@@ -358,6 +366,8 @@ function printBanner(username) {
 try {
   await main();
 } catch (error) {
+  // Подъём оборвала остановка: она доводит выход сама.
+  if (runtime.stopping) await runtime.shutdownPromise;
   console.error(`[fatal] ${formatError(error)}`);
   throw error;
 } finally {

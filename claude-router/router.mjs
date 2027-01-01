@@ -132,10 +132,8 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   router.botUsername = botUsername;
   log(`опрос как @${botUsername}, владелец ${ownerId ? "задан" : "не задан (все чаты ограничены)"}`);
 
-  // Мягкая остановка перед сном (router/stop.request, router-queue.mjs): старая просьба
-  // новый запуск не трогает.
+  // Мягкая остановка перед сном (router/stop.request): просьбу берёт обход чатов (router-queue.mjs).
   const drainFile = join(store.routerDir, STOP_REQUEST_FILE);
-  rmSync(drainFile, { force: true });
   let reportDrained;
   const drained = new Promise((done) => { reportDrained = done; });
   Object.assign(router, { drainFile, reportDrained });

@@ -37,7 +37,7 @@ import { chooseClaudeModel, claudeProjectsRoot, resolveClaudeSession, switchSess
 import { claudeLoginAt, createWakePlan } from "./transcript-activity.mjs";
 import { ensureProjectTrusted, isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 import { authCachePath, clearChannelAuthVeto } from "./channel-veto.mjs";
-import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE } from "./stop-request.mjs";
+import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE, takeStopRequest } from "./stop-request.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SHIM = join(REPO, "console-core", "claude-shim.mjs");
@@ -179,7 +179,6 @@ export async function launchClaudeShared(agentId, {
     const deferredFile = join(shared, STOP_DEFERRED_FILE);
     const wakeFile = join(shared, "wake.request");
     const pidFile = join(shared, "console.pid");
-    rmSync(drainFile, { force: true }); // старая просьба новый запуск не трогает
     rmSync(deferredFile, { force: true });
     rmSync(wakeFile, { force: true });
     const logFile = join(stateDir, "launch.log");
@@ -219,8 +218,7 @@ export async function launchClaudeShared(agentId, {
           const heard = channel(stateDir, staleBot);
           const seen = facts.look({ agentId, sessionId: session.sessionId, startedAt, channel: heard, settling: now() - startedAt < channelGraceMs });
           const { state } = seen;
-          if (existsSync(drainFile)) {
-            rmSync(drainFile, { force: true });
+          if (takeStopRequest(drainFile)) {
             if (state === "idle") {
               log("сон: простаивает — закрываю консоль");
               stopping = true;
