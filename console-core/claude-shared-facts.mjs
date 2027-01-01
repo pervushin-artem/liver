@@ -12,6 +12,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { pidAlive } from "./platform/processes.mjs";
+import { createHelperWatch } from "./session-helpers.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
 import { BUSY, IDLE, activitySince, claudeLoginAt, createTranscriptFinder, loginRenewedAfter, openTranscript, readTranscript } from "./transcript-activity.mjs";
 import { limitActive } from "./usage-limit.mjs";
@@ -21,6 +22,9 @@ import { isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 export const CHANNEL_LOSS_MS = 30_000;
 /** Ответ о доверии стоит чтения реестра и всего файла настроек Claude Code. */
 const TRUST_MS = 30_000;
+
+/** Ход закончен, работают помощники: агент занят, но ввод принимает (takesInput). */
+const WAITS_HELPERS = Object.freeze({ ...BUSY, helpers: true });
 
 /** Отпечаток bot.pid: меняется с каждой записью плагина; null — файла нет. */
 export function botPidStamp(stateDir) {
@@ -60,6 +64,7 @@ export function createClaudeFacts({
   trusted = isAgentWorkDirTrusted, loginAt = () => claudeLoginAt(env), open = openTranscript,
   find = createTranscriptFinder({ projectsRoot }),
 } = {}) {
+  const helpers = createHelperWatch({ now, open });
   const agents = new Map(); // id → { sessionId, transcript, lostSince, trust }; transcript — ответ readTranscript
 
   /** Занятость и время последнего сообщения (мс или null — разговора ещё нет). */
@@ -76,7 +81,11 @@ export function createClaudeFacts({
       if (!entry.transcript) return { activity: BUSY, messageAt: null };
     }
     const seen = entry.transcript;
-    return seen ? { activity: activitySince(seen, startedAt), messageAt: seen.lastMessageAt ?? seen.mtimeMs } : { activity: IDLE, messageAt: null };
+    if (!seen) return { activity: IDLE, messageAt: null };
+    const activity = activitySince(seen, startedAt);
+    // Свой ход закончен, а помощники работают — агент не свободен (session-helpers.mjs).
+    const waits = !activity.busy && !activity.stall && helpers.working(seen, { startedAt });
+    return { activity: waits ? WAITS_HELPERS : activity, messageAt: seen.lastMessageAt ?? seen.mtimeMs };
   }
 
   /** Папка проекта не доверена — claude стоит на вопросе о доверии; не узнать — просто «без канала». */
@@ -91,7 +100,8 @@ export function createClaudeFacts({
      * процесса той же сессии — не работа этого; channel — слышит ли она Telegram сейчас; settling — канал
      * ещё поднимается, его отсутствие в состояние не входит. Ответ: state — код agent-states.json;
      * activity и loginAt — для будильника (createWakePlan); limit — { at, until } у state «limit»;
-     * lastMessageAt — время последнего сообщения разговора (сообщений нет — самого файла), мс или null.
+     * helpers — своего хода нет, но работают помощники; lastMessageAt — время последнего сообщения
+     * разговора (сообщений нет — самого файла), мс или null.
      */
     look({ agentId, sessionId, startedAt, channel, settling = false }) {
       const entry = agents.get(agentId) ?? { sessionId: null, transcript: null, lostSince: null, trust: null };
@@ -102,7 +112,7 @@ export function createClaudeFacts({
       const lost = !channel && !settling && now() - entry.lostSince >= lossMs;
       const state = lost ? channelProblem(entry, agentId) : sharedState(activity, { loginAt: login, now: now() });
       return {
-        state, activity, loginAt: login, lastMessageAt: messageAt,
+        state, activity, loginAt: login, lastMessageAt: messageAt, helpers: activity.helpers === true,
         limit: state === "limit" ? { at: activity.limit.at, until: activity.limit.until ?? null } : null,
       };
     },

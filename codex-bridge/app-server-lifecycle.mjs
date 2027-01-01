@@ -22,7 +22,7 @@ export function createAppServerLifecycle(bridge) {
     slimProfile, slots, state, stateDir, streamedItemsEver, workspace,
   } = bridge;
   const {
-    anyActiveTurn, handleCodexNotification, initializeCodexThread, ownerChat, pumpInputs,
+    anyActiveTurn, handleCodexNotification, helpersGone, initializeCodexThread, ownerChat, pumpInputs,
     reportTrouble, runLifecycleTransition, saveState, sendText, slotNotSaved, stateNotSaved,
   } = late(bridge, "мост Codex");
 
@@ -264,6 +264,7 @@ export function createAppServerLifecycle(bridge) {
       finalizationTasks.add(notice);
       void notice.finally(() => finalizationTasks.delete(notice));
     }
+    helpersGone();
     console.error(`[app-server] завершился посреди работы; оборваны ходы: ${cut.join(", ") || "нет"}`);
     streamedItemsEver.clear();
     try { writeTurnOrigin(stateDir, slots.active().some((slot) => slot.activeTurn?.foreign)); } catch (error) { console.warn(`[ход] отметка хода не снята: ${formatError(error)}`); }

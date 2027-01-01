@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "p",
+      "workDir": "{{root}}"
+    }
+  ],
+  "agents": [
+    {
+      "id": "cx",
+      "engine": "codex",
+      "project": "p",
+      "purpose": "parity",
+      "allowNoIsolation": true
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "rows": [
+    { "key": "claude:works", "state": "working", "pid": 4401, "channel": true },
+    { "key": "claude:nested", "state": "working", "pid": 4402, "channel": true },
+    { "key": "claude:returned", "state": "working", "pid": 4403, "channel": true },
+    { "key": "claude:done", "state": "idle", "pid": 4404, "channel": true },
+    { "key": "claude:hung", "state": "idle", "pid": 4405, "channel": true },
+    { "key": "claude:stalled", "state": "idle", "pid": 4406, "channel": true },
+    { "key": "claude:previous", "state": "idle", "pid": 4407, "channel": true },
+    { "key": "claude:foreign", "state": "idle", "pid": 4408, "channel": true }
+  ],
+  "sleep": [
+    { "key": "claude:works", "decision": "refuse" },
+    { "key": "claude:nested", "decision": "refuse" },
+    { "key": "claude:returned", "decision": "refuse" },
+    { "key": "claude:done", "decision": "sleep" },
+    { "key": "claude:hung", "decision": "sleep" },
+    { "key": "claude:stalled", "decision": "sleep" },
+    { "key": "claude:foreign", "decision": "sleep" }
+  ]
+}

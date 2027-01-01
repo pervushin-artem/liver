@@ -758,7 +758,7 @@ test("список: агенты реестра и секретари; акти�
   const status = (state, at = now, pid = 7) => put(shared, "shared/status.json", JSON.stringify({ pid, updatedAt: new Date(at).toISOString(), state, lastActivity: "2026-12-01T00:00:00.000Z" }));
   assert.equal(activityOf(shared, 7, { now }).state, "starting");
   status("api-stall");
-  assert.deepEqual(activityOf(shared, 7, { now }), { state: "api-stall", channel: null, chats: null, lastActivity: "2026-12-01T00:00:00.000Z", wake: null, consolePid: null, limit: null });
+  assert.deepEqual(activityOf(shared, 7, { now }), { state: "api-stall", channel: null, chats: null, lastActivity: "2026-12-01T00:00:00.000Z", wake: null, consolePid: null, helpers: false, limit: null });
   status("idle", now - 60_000);
   assert.equal(activityOf(shared, 7, { now }).state, "starting", "лаунчер не обновляет — не верим");
   status("idle", now, 8);

@@ -1,0 +1,1 @@
+{"type":"assistant","isSidechain":true,"timestamp":"{{now-10m}}","isApiErrorMessage":true,"error":"server_error","message":{"content":[{"type":"text","text":"API Error: 529 Overloaded"}]}}

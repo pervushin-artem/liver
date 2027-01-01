@@ -214,6 +214,19 @@
       }
     },
     {
+      "name": "помощник сдал работу инструментом, которым ход кончается — простаивает",
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"SubagentHandback\",\"input\":{}}],\"stop_reason\":\"tool_use\"}}",
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"toolEndsTurn\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}"
+      ],
+      "expect": {
+        "busy": false,
+        "stall": null,
+        "kind": null,
+        "lastMessage": "2026-12-01T10:00:02.000Z"
+      }
+    },
+    {
       "name": "прерван на инструменте — простаивает",
       "lines": [
         "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}],\"stop_reason\":\"tool_use\"}}",

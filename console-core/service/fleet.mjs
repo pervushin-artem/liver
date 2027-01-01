@@ -300,7 +300,7 @@ function activityState(agent, pid, files, { now = Date.now() } = {}) {
     if (status?.pid !== pid || !(now - Date.parse(status.updatedAt) < ROUTER_FRESH_MS)) return starting;
     const consolePid = Number.isSafeInteger(status.consolePid) && status.consolePid > 0 ? status.consolePid : null;
     const state = String(status.state || "idle");
-    return { state, chats: null, lastActivity: status.lastActivity ?? null, wake: status.wake ?? null, consolePid,
+    return { state, chats: null, lastActivity: status.lastActivity ?? null, wake: status.wake ?? null, consolePid, helpers: status.helpers === true,
       limit: state === "limit" ? { until: limitUntil(status.limit, now), engine: "claude" } : null };
   }
   if (harnessOf(agent) === "claude") {
@@ -330,5 +330,6 @@ function activityState(agent, pid, files, { now = Date.now() } = {}) {
   if (state?.activeTurnId || state?.startingInput || state?.queuedInputs?.length) return { ...starting, state: "working" };
   // Лимит подписки ChatGPT: мост отметил отказ хода (usageLimit), срок ещё не прошёл.
   if (limitActive(state?.usageLimit, now)) return { ...starting, state: "limit", limit: { until: limitUntil(state.usageLimit, now), engine: "codex" } };
-  return { ...starting, state: "idle" };
+  // Ход закончен, а помощники агента работают (codex-bridge/helper-threads.mjs). Лимит важнее: новый ход не пойдёт.
+  return { ...starting, state: state?.helpersActive ? "working" : "idle" };
 }

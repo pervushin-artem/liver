@@ -59,6 +59,10 @@ try {
     $d = New-AgentDir '{"activeTurnId":null,"startingInput":null,"queuedInputs":[]}'; $dirs += $d
     Assert-True 'пустая очередь -> не занят'        (-not (Test-CodexAgentBusy $d))
 
+    # Помощники работают, своего хода нет: это отдельная ступень строки, ниже лимита (Get-CodexStatusRow).
+    $d = New-AgentDir '{"activeTurnId":null,"helpersActive":true}'; $dirs += $d
+    Assert-True 'работают помощники -> своего хода нет' (-not (Test-CodexAgentBusy $d))
+
     $d = New-AgentDir $revoked; $dirs += $d
     Assert-True 'отозванный токен -> разлогин виден' (Test-CodexAuthFailure $d)
     # Ключевое: без этого признака панель показала бы «простаивает» — то есть соврала.

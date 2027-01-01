@@ -278,7 +278,7 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
 
         # Занятому агенту задание не суём: дождёмся, пока он закроет текущий ход. Только что
         # поднятому — дадим экрану подняться. Неудачная попытка — повтор после паузы.
-        if ([string]$row.StateCode -ne 'idle') { continue }
+        if (-not (Test-RowTakesInput $row)) { continue }
         if ($inputState -eq 'failed' -or $inputState -eq 'waiting') { continue }
         if (-not (Test-ConsoleInputReady $row $now)) { continue }
 

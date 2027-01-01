@@ -40,6 +40,7 @@ import { createAgentProcesses } from "../console-core/service/agent-process.mjs"
 import { createDecisions } from "../console-core/service/decisions.mjs";
 import { planRestarts, planStartup, rowState } from "../console-core/service/supervise-plan.mjs";
 import { pendingWorkAnswer } from "../console-core/service/pending-work.mjs";
+import { HELPER_QUIET_MS } from "../console-core/session-helpers.mjs";
 import { FAIL_GRACE_MS, FLOOD_MS, IDLE_MS, MAX_PROBES, PROBE_MS, PROBE_TIMEOUT_MS } from "../console-core/service/sleep.mjs";
 import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
 import { UNKNOWN_LIMIT_MS } from "../console-core/usage-limit.mjs";
@@ -121,6 +122,7 @@ test("числа служб — из console-core/supervisor-policy.json", () =>
     [sleep.idleMinutes * 60_000, sleep.probeSeconds * 1000, sleep.maxProbes, sleep.floodBackoffSeconds * 1000, sleep.failGraceSeconds * 1000, sleep.probeTimeoutSeconds * 1000, sleep.outdatedIdleMinutes]);
   assert.deepEqual([BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES], [restart.backoffMinutes, restart.maxRestarts, restart.windowMinutes]);
   assert.deepEqual([SWEEP_MS, GIVE_UP_MS, RELAUNCH_MS, CONSOLE_READY_MS], [schedule.sweepSeconds * 1000, schedule.giveUpMinutes * 60_000, schedule.relaunchSeconds * 1000, schedule.consoleReadySeconds * 1000]);
+  assert.equal(HELPER_QUIET_MS, sleep.helperQuietMinutes * 60_000);
   assert.equal(UNKNOWN_LIMIT_MS, usageLimit.unknownHours * 3600_000);
   assert.ok(Object.isFrozen(SUPERVISOR_POLICY.restart.backoffMinutes), "таблица только для чтения");
 });
@@ -204,7 +206,8 @@ for (const name of cases) {
       }
       for (const item of expected.sleep ?? []) {
         const agent = fleet().find((a) => a.key === item.key);
-        const asked = existsSync(join(routerDirOf(agent.stateDir, pathEngineOf(agent)), "stop.request"));
+        // Просьба — лаунчеру общего режима или роутеру (stop-request.mjs).
+        const asked = existsSync(join(agent.shared ? join(agent.stateDir, "shared") : routerDirOf(agent.stateDir, pathEngineOf(agent)), "stop.request"));
         assert.equal(asked ? "sleep" : "refuse", expectedFor(item, "decision"), `${item.key}: решение сна`);
       }
     } finally {

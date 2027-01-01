@@ -1,13 +1,36 @@
 // Статус роутера для супервизора и панели: router/status.json (router.mjs — корень сборки).
 import { join } from "node:path";
 
+import { createHelperWatch, turnGoing } from "../console-core/session-helpers.mjs";
+import { claudeProjectsRoot } from "../console-core/session-state.mjs";
+import { createTranscriptFinder, readTranscript } from "../console-core/transcript-activity.mjs";
 import { limitActive, limitUntil } from "../console-core/usage-limit.mjs";
 import { writeJson } from "./chat-store.mjs";
 import { profileFor } from "./chat-profiles.mjs";
 
 /** Зависимости — значения из объекта роутера (router.mjs). */
 export function createRouterStatus(router) {
-  const { store, chats, labels, loop, relay, ownerId, ownerKey, profiles, agentId, botUsername, chatRouting, log, chatOf } = router;
+  const { store, chats, labels, loop, relay, ownerId, ownerKey, profiles, agentId, botUsername, chatRouting, log, chatOf, env } = router;
+
+  const findTranscript = createTranscriptFinder({ projectsRoot: claudeProjectsRoot(env) });
+  const helpers = createHelperWatch();
+  /**
+   * Занята ли живая сессия чата: идёт ход роутера; или она работает сама — ждёт фоновых помощников
+   * (session-helpers.mjs) либо отвечает на их итог, а такой ход начал не роутер, и виден он только в её
+   * транскрипте. Занятую не усыпляют ни чат, ни агента.
+   */
+  function sessionBusy(c) {
+    if (!c.proc) return false;
+    if (c.inTurn) return true;
+    try {
+      const path = findTranscript(c.sessionId);
+      c.transcript = path && readTranscript(path, c.transcript);
+    } catch (error) {
+      if (!error.code) throw error;
+      if (!c.transcript) return true; // файл или папка заняты, прежнего ответа нет: «свободна» было бы догадкой
+    }
+    return Boolean(c.transcript) && (turnGoing(c.transcript, { startedAt: c.startedAt }) || helpers.working(c.transcript, { startedAt: c.startedAt }));
+  }
 
   const statusFile = join(store.routerDir, "status.json");
   function chatView(key) {
@@ -21,6 +44,7 @@ export function createRouterStatus(router) {
     else if (c.proc && c.inTurn) state = "working";
     // Ход сессии кончился отказом «лимит подписки» (onResult) — до срока чат ответить не может.
     else if (limitActive(c.limit)) state = "limit";
+    else if (sessionBusy(c)) state = "working";
     else if (c.proc) state = "idle";
     else if (q) state = "queued";
     return { key, label: labels.get(key) ?? "", profile: profileFor(key, { ownerId, profiles: profiles() }), state, pid: c.proc?.pid ?? null,
@@ -59,5 +83,5 @@ export function createRouterStatus(router) {
     } catch (e) { log.error(`статус не записан: ${e.message}`); }
   }
 
-  return { statusFile, writeStatus };
+  return { statusFile, writeStatus, sessionBusy };
 }

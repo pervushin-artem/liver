@@ -183,7 +183,12 @@ function Get-AgentTranscriptPath([string]$Dir) {
 # Чем занят агент, чей процесс запущен в $StartedAt ($null — неизвестно): запомненное — по записям
 # транскрипта, а процесс у той же сессии бывает уже новый.
 function Get-ClaudeAgentActivity([string]$Dir, $StartedAt = $null) {
-    return (Get-ActivitySince (Get-ClaudeSessionActivity $Dir) $StartedAt)
+    $activity = Get-ActivitySince (Get-ClaudeSessionActivity $Dir) $StartedAt
+    if ($activity.Busy -or $activity.Stall) { return $activity }
+    # Свой ход закончен, а помощники работают — агент не свободен (session-helpers.ps1).
+    $transcript = Get-AgentTranscriptPath $Dir
+    if (-not $transcript -or -not (Test-SessionHelpersWorking $transcript $StartedAt)) { return $activity }
+    return [pscustomobject]@{ Busy = $true; Stall = $null; StallKind = $null; At = $null; Helpers = $true }
 }
 
 function Get-ClaudeSessionActivity([string]$Dir) {

@@ -399,15 +399,17 @@ test("исполнитель: спящего поднимает, живому п
   await t.deliver();
   assert.deepEqual(t.started, ["claude:sh"], "повтор подъёма — не раньше чем через 90 с");
 
-  // Поднялся: пока занят — ждём; простаивает — набираем текст задания.
+  // Поднялся: пока занят своим ходом — ждём; простаивает или только ждёт помощников — набираем текст задания.
   t.row = { ...t.row, pid: 4242, state: "working" };
   t.consoleStart = t.time;
   t.time += CONSOLE_READY_MS;
   await t.deliver();
   assert.deepEqual(t.typed, []);
-  t.row.state = "idle";
+  t.row.helpers = true;
   await t.deliver();
   assert.deepEqual(t.typed, [["sh", "Часовая проверка"]]);
+  t.row.helpers = false;
+  t.row.state = "idle";
   assert.equal(t.schedule.pending, 0);
   assert.ok(readStore(t.agent.stateDir)[0].LastRunAt, "отметка о запуске на диске");
 

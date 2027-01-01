@@ -119,6 +119,8 @@ test("статус чатов: состояние по слоту, формат 
   assert.equal(chatState({ slot: { activeTurn: {} }, paused: true }), "loop-paused");
   assert.equal(chatState({ slot: { activeTurn: {} }, limitOn: true }), "working");
   assert.equal(chatState({ slot: { threadId: "t" }, limitOn: true }), "limit");
+  assert.equal(chatState({ slot: { threadId: "t" }, helpers: true }), "working", "ход закончен, помощники работают");
+  assert.equal(chatState({ slot: { threadId: "t" }, limitOn: true, helpers: true }), "limit");
   assert.equal(chatState({ slot: null, queued: 2 }), "queued");
   assert.equal(chatState({ slot: { threadId: "t" } }), "idle");
   assert.equal(chatState({ slot: { threadId: null } }), "sleeping", "поток выгружен");
@@ -154,6 +156,14 @@ test("статус чатов: состояние по слоту, формат 
   writeFileSync(join(stateDir, "state.json"), JSON.stringify({ usageLimit: { at: new Date(clock).toISOString(), until: "2026-12-27T12:00:00.000Z" } }));
   const limited = activityOf(agent, 4242, { now: clock });
   assert.deepEqual([limited.state, limited.limit?.until, limited.chats.length], ["limit", "2026-12-27T12:00:00.000Z", 1]);
+  const shared = { ...agent, perChat: false };
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify({ helpersActive: true }));
+  assert.equal(activityOf(shared, 4242, { now: clock + 31_000 }).state, "working", "общий режим: работают помощники");
+  const limit = { at: new Date(clock).toISOString(), until: "2026-12-27T12:00:00.000Z" };
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify({ helpersActive: true, usageLimit: limit }));
+  assert.equal(activityOf(shared, 4242, { now: clock + 31_000 }).state, "limit", "помощники лимита не заслоняют — как в «сессии на чат»");
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify({ activeTurnId: "t", usageLimit: limit }));
+  assert.equal(activityOf(shared, 4242, { now: clock + 31_000 }).state, "working", "а ход, который пошёл, — работа");
   writeFileSync(join(stateDir, "state.json"), JSON.stringify({}));
   assert.equal(activityOf(agent, 4242, { now: clock + 31_000 }).state, "idle", "устаревший статус — запасной путь по state.json");
   assert.deepEqual(routerChats(agentDir, { engine: "codex" }).map((chat) => chat.key), ["dm-1"], "веб-панель видит чаты");

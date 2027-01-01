@@ -23,7 +23,7 @@ export function createChatSessions(bridge) {
     outboxDir, ownerKey, ownerUserId, panelTools, perChat, restrictedFingerprint,
     restrictedInstructions, runtime, scheduleOwner, slots, state, stateDir, turnLimit,
   } = bridge;
-  const { runLifecycleTransition, saveState, slotKeyFor } = late(bridge, "мост Codex");
+  const { helpersWorking, runLifecycleTransition, saveState, slotKeyFor } = late(bridge, "мост Codex");
 
   // --- «сессия на чат» (docs/CODEX.md, «Сессия на чат») ----------------------------------------
   // Профиль чата — как у роутера Claude (claude-router/chat-profiles.mjs): личка владельца (id из
@@ -98,7 +98,7 @@ export function createChatSessions(bridge) {
     const chats = keys.map((key) => {
       const slot = slots.get(key);
       const queue = queued.get(key) ?? 0;
-      const view = chatState({ slot, queued: queue, paused: key.startsWith("grp-") && loopGuard.paused(key), limitOn: Boolean(slot?.limit) && limitActive(state.usageLimit) });
+      const view = chatState({ slot, queued: queue, paused: key.startsWith("grp-") && loopGuard.paused(key), limitOn: Boolean(slot?.limit) && limitActive(state.usageLimit), helpers: helpersWorking(slot?.threadId) });
       return {
         key, label: slot?.label ?? "", profile: profileOf(key), state: view, pid: null, queue,
         lastActivity: slot?.lastActivity ?? lastActivityOnDisk(key), blocked: slot?.blocked ?? null,
@@ -121,11 +121,12 @@ export function createChatSessions(bridge) {
     console.log(`[чаты] ${slot.key}: поток ${threadId} выгружен`);
   }
 
-  /** Простой чата: поток выгружается через idleMinutes после конца хода, посреди хода — никогда. */
+  /** Простой чата: поток выгружается через idleMinutes после конца хода; посреди хода и при работающих помощниках — никогда. */
   function scheduleIdleUnload(slot) {
     clearTimeout(slot.idleTimer);
     slot.idleTimer = setTimeout(() => {
       if (slot.activeTurn || runtime.stopping) return;
+      if (helpersWorking(slot.threadId)) { scheduleIdleUnload(slot); return; }
       void runLifecycleTransition(() => unloadSlot(slot)).then(() => chatStatus?.write());
     }, chatRouting.idleMinutes * 60_000);
     slot.idleTimer.unref?.();

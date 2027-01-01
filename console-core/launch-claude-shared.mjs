@@ -121,7 +121,7 @@ export const statusFile = (stateDir) => join(stateDir, "shared", "status.json");
 export function sharedStatus(seen, { channel, now, sessionId, pid = process.pid, wake = null, consolePid = null }) {
   return {
     pid, updatedAt: new Date(now).toISOString(), state: seen.state, channel,
-    lastActivity: seen.lastMessageAt === null ? null : new Date(seen.lastMessageAt).toISOString(), sessionId, wake, consolePid, limit: seen.limit,
+    lastActivity: seen.lastMessageAt === null ? null : new Date(seen.lastMessageAt).toISOString(), sessionId, wake, consolePid, limit: seen.limit, helpers: seen.helpers,
   };
 }
 

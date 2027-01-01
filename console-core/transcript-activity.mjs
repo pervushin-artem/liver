@@ -10,7 +10,8 @@
 //   остальное (transient) — можно;
 // - assistant с tool_use или со stop_reason = tool_use — ход идёт → работает; иначе ход закончен;
 // - user — мяч у модели → работает, кроме записей, на которые модель не отвечает: пересказ после
-//   сжатия, показанное только в истории, вывод локальных команд (служебные) и прерывание (ход закончен).
+//   сжатия, показанное только в истории, вывод локальных команд (служебные), прерывание и ответ
+//   инструмента, которым ход кончается (toolEndsTurn: так сдаёт работу помощник), — ход закончен.
 
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -36,7 +37,7 @@ function userActivity(record) {
   const content = record.message?.content;
   const text = String((typeof content === "string" ? content : Array.isArray(content) ? content.find((b) => b?.type === "text")?.text : "") ?? "");
   if (LOCAL_COMMAND.test(text)) return null;
-  return INTERRUPTED.test(text) ? IDLE : BUSY;
+  return record.toolEndsTurn === true || INTERRUPTED.test(text) ? IDLE : BUSY;
 }
 
 /** Что значит запись: {busy, stall, stallKind, limit?}; limit — {at, until}. Служебная — null. */

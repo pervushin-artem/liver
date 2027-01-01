@@ -5,6 +5,7 @@
 //   {"perm":"Write","input":{...}}      спросить разрешение (--permission-prompt-tool)
 //   {"recall":true}                     ответить reply всем прошлым текстом ЭТОЙ сессии
 //   {"sleep":ms}                        подумать подольше (ход идёт)
+//   {"waitFile":"путь"}                 думать, пока тест не создаст файл
 //   {"limit":"текст"}                   ход кончается отказом лимита подписки (is_error)
 // Поведение, проверенное на настоящем claude в S0, повторено: init на каждом ходу,
 // режим из settings.permissions.defaultMode (неверный блок — режим по умолчанию),
@@ -87,6 +88,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     for (const m of text.matchAll(/^DO (\{.*\})$/gm)) {
       const act = JSON.parse(m[1]);
       if (act.sleep) await new Promise((r) => setTimeout(r, act.sleep));
+      while (act.waitFile && !existsSync(act.waitFile)) await new Promise((r) => setTimeout(r, 50));
       if (act.call) results.push({ call: act.call, ...(await callTool(act.call, act.args ?? {})) });
       if (act.perm) results.push({ perm: act.perm, ...(await callTool(permTool.replace(`mcp__${name}__`, ""), { tool_name: act.perm, input: act.input ?? {}, tool_use_id: "toolu_x" })) });
       if (act.recall) results.push({ call: "reply", ...(await callTool("reply", { text: `RECALL:${prior.replace(/\n/g, " ")}` })) });

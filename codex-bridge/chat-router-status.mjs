@@ -21,14 +21,15 @@ export const chatStatusFile = (stateDir) => join(stateDir, "router", "status.jso
 
 /**
  * Состояние одного чата по его слоту — код console-core/agent-states.json. slot — { key, threadId, activeTurn, blocked, limit };
- * queued — сколько сообщений чата ждёт; paused — пауза петли ботов; limitOn — лимит подписки
+ * helpers — ход закончен, но работают помощники (helper-threads.mjs); queued — сколько сообщений чата ждёт; paused — пауза петли ботов; limitOn — лимит подписки
  * ещё действует.
  */
-export function chatState({ slot, queued = 0, paused = false, limitOn = false }) {
+export function chatState({ slot, queued = 0, paused = false, limitOn = false, helpers = false }) {
   if (slot?.blocked) return "isolation-blocked";
   if (paused) return "loop-paused";
   if (slot?.activeTurn) return "working";
   if (limitOn) return "limit";
+  if (helpers) return "working";
   if (queued) return "queued";
   if (slot?.threadId) return "idle";
   return "sleeping";

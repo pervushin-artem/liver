@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "projects": [{ "id": "p", "workDir": "{{root}}" }],
+  "agents": [
+    { "id": "works", "engine": "claude", "project": "p", "purpose": "parity" },
+    { "id": "nested", "engine": "claude", "project": "p", "purpose": "parity" },
+    { "id": "returned", "engine": "claude", "project": "p", "purpose": "parity" },
+    { "id": "done", "engine": "claude", "project": "p", "purpose": "parity" },
+    { "id": "hung", "engine": "claude", "project": "p", "purpose": "parity" },
+    { "id": "stalled", "engine": "claude", "project": "p", "purpose": "parity" },
+    { "id": "previous", "engine": "claude", "project": "p", "purpose": "parity" },
+    { "id": "foreign", "engine": "claude", "project": "p", "purpose": "parity" }
+  ]
+}

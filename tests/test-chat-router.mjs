@@ -4,9 +4,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { runRouter } from "../claude-router/router.mjs";
 import { isServiceText } from "../console-core/service-text.mjs";
@@ -85,6 +85,33 @@ test("простаивающая сессия засыпает, следующе
     const starts = t.turns().filter((e) => e.ev === "start");
     assert.equal(starts.length, 2);
     assert.ok(starts[1].args.includes("--resume") && starts[1].args.includes(starts[0].sid));
+  } finally { await t.close(); }
+});
+
+test("сессия, которая ждёт своих помощников, не засыпает и видна занятой; итог взят — засыпает", async () => {
+  // Срок длиннее секунды: «разговора ещё нет» роутер помнит секунду (createTranscriptFinder).
+  const t = await setup({ spec: { chatRoutingTest: { idleMinutes: 0.05 } } });
+  try {
+    const go = join(t.root, "go");
+    t.api.push(dm(OWNER, DO({ waitFile: go })));
+    const { sid } = await waitFor(() => t.turns().find((e) => e.ev === "start"), 15_000, "сессия");
+    const main = join(t.root, ".claude", "projects", "p", `${sid}.jsonl`);
+    const helper = join(t.root, ".claude", "projects", "p", sid, "subagents", "agent-a1.jsonl");
+    mkdirSync(dirname(helper), { recursive: true });
+    const line = (content) => `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { content } })}\n`;
+    writeFileSync(helper, line([{ type: "tool_use", name: "Bash", input: {} }]));
+    writeFileSync(main, line([{ type: "text", text: "жду помощника" }]));
+    writeFileSync(go, "");
+    await waitFor(() => t.turns().some((e) => e.ev === "turn"), 15_000, "ход");
+    const c = t.router.chats.get(`dm-${OWNER}`);
+    const state = () => { try { return JSON.parse(readFileSync(t.router.statusFile, "utf8")).chats.find((chat) => chat.key === `dm-${OWNER}`)?.state; } catch { return null; } };
+    await waitFor(() => !c.inTurn && Date.now() - c.lastActivity > 6000, 30_000, "два срока простоя прошли");
+    assert.ok(c.proc, "сессия жива");
+    await waitFor(() => state() === "working", 15_000, "занята");
+    appendFileSync(helper, line([{ type: "text", text: "готово" }]));
+    await new Promise((r) => setTimeout(r, 20)); // ответ сессии — позже итога помощника
+    appendFileSync(main, line([{ type: "text", text: "помощник закончил" }]));
+    await waitFor(() => !c.proc, 30_000, "сон");
   } finally { await t.close(); }
 });
 

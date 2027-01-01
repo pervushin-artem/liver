@@ -74,6 +74,8 @@ $authErrorKinds = @('authentication_failed', 'oauth_org_not_allowed')
 #                                    кусками, до следующего бывает две минуты) → работает;
 #   assistant прочий               — ход завершён, ответ отдан           → простаивает;
 #   user «[Request interrupted…»   — ход прервал человек                 → простаивает;
+#   user с toolEndsTurn            — ответ инструмента, которым ход кончается: так сдаёт работу
+#                                    помощник (session-helpers.ps1)      → простаивает;
 #   user прочий (и tool_result, и isMeta: так приходят сообщения канала) — мяч у модели → работает.
 #
 # Записи user, на которые модель не отвечает, — служебные, ответ остаётся прежним:
@@ -119,7 +121,7 @@ function Get-TranscriptRecordActivity($Record) {
         if ($Record.isCompactSummary -or $Record.queueTranscriptOnly) { return $null }
         $text = Get-TranscriptUserText $Record
         if ($text -cmatch $transcriptLocalCommand) { return $null }
-        $busy = $text -cnotmatch $transcriptInterrupted
+        $busy = $Record.toolEndsTurn -ne $true -and $text -cnotmatch $transcriptInterrupted
     }
     else {
         $content = $Record.message.content

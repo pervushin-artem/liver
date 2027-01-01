@@ -27,7 +27,7 @@ const stateDir = mkdtempSync(join(tmpdir(), "codex-input-queue-"));
 after(() => { mock.timers.reset(); removeTestDir(stateDir); });
 
 function bridge({ denied = new Set() } = {}) {
-  const t = { calls: [], sent: [], finalized: [], disk: null, steer: async () => ({}), denied };
+  const t = { calls: [], sent: [], finalized: [], answers: [], disk: null, steer: async () => ({}), denied };
   let turns = 0;
   const state = { queuedInputs: [], startingInput: null, activeTurnId: null, finalizingTurnIds: [], authFailure: null };
   const runtime = {
@@ -53,7 +53,7 @@ function bridge({ denied = new Set() } = {}) {
     refreshUsageMirror: () => {}, telegram: async () => ({}),
     sendText: async (chatId, text) => { t.sent.push([chatId, text]); },
     reportTrouble: async (chatId, _replyTo, text) => { t.sent.push([chatId, text]); },
-    trackTurnFinalization: (context, turn) => t.finalized.push([turn.id, context.chatId, context.replyTo]),
+    trackTurnFinalization: (context, turn) => { t.finalized.push([turn.id, context.chatId, context.replyTo]); t.answers.push(context.finalText); },
   };
   // Значения и подставное — из b, модули — настоящие, функции модулей моста — при вызове (как late).
   Object.assign(b, { perChat: false, turnLimit: 1, streamedItemsEver: createStreamedItems(), finalizationTasks: new Set(), chatStatus: null });
@@ -68,6 +68,10 @@ function bridge({ denied = new Set() } = {}) {
   t.complete = (id) => {
     for (const name of Object.keys(quiet)) console[name] = () => {};
     try { b.handleCodexNotification({ method: "turn/completed", params: { threadId: "th", turn: { id } } }); } finally { Object.assign(console, quiet); }
+  };
+  t.notify = (method, params) => {
+    for (const name of Object.keys(quiet)) console[name] = () => {};
+    try { b.handleCodexNotification({ method, params }); } finally { Object.assign(console, quiet); }
   };
   t.settle = silent(async () => { for (let i = 0; i < 20; i++) { await b.runLifecycleTransition(() => {}); await new Promise((r) => setTimeout(r, 0)); } });
   t.state = () => state;
@@ -90,6 +94,40 @@ test("сообщение из другого чата ждёт своего хо
   assert.deepEqual(t.calls.slice(2), [["start", "turn-2", "вопрос Б"], ["steer", "turn-2", "ещё от Б"]]);
   assert.deepEqual(t.finalized, [["turn-1", "A", 3], ["turn-2", "B", 4]]);
   assert.deepEqual([t.state().queuedInputs, t.state().startingInput], [[], null]);
+});
+
+test("помощник агента: его ответ и конец хода — не ответ агента; пока он работает, агент занят", async () => {
+  const t = bridge();
+  await t.accept("A", 1, "задача");
+  t.notify("thread/started", { thread: { id: "helper", parentThreadId: "th" } });
+  t.notify("turn/started", { threadId: "helper", turn: { id: "h-1" } });
+  assert.equal(JSON.parse(t.disk).helpersActive, true);
+  t.notify("item/completed", { threadId: "helper", turnId: "h-1", item: { id: "i", type: "agentMessage", phase: "commentary", text: "слова помощника" } });
+  assert.deepEqual(t.sent, [], "в чат слова помощника не уходят");
+  t.complete("turn-1");
+  await t.settle();
+  assert.equal(t.state().helpersActive, true, "ход агента кончился, помощник работает");
+  t.notify("turn/completed", { threadId: "helper", turn: { id: "h-1", status: "completed" } });
+  assert.equal(t.state().helpersActive, false);
+  assert.deepEqual(t.finalized, [["turn-1", "A", 1]]);
+});
+
+test("помощник пишет агенту (send_message): ответ агента и конец его хода доставлены, в каком бы порядке вести ни пришли", async () => {
+  const born = ["thread/started", { thread: { id: "helper", parentThreadId: "th" } }];
+  const turn = ["turn/started", { threadId: "helper", turn: { id: "h-1" } }];
+  const wrote = ["item/completed", { threadId: "helper", turnId: "h-1", item: { id: "s", type: "subAgentActivity", kind: "interacted", agentThreadId: "th", agentPath: "/root" } }];
+  for (const order of [[born, turn, wrote], [born, wrote, turn], [wrote, born, turn]]) {
+    const t = bridge();
+    await t.accept("A", 1, "задача");
+    for (const [method, params] of order) t.notify(method, params);
+    t.notify("item/completed", { threadId: "th", turnId: "turn-1", item: { id: "m", type: "agentMessage", phase: "final_answer", text: "ответ агента" } });
+    t.complete("turn-1");
+    await t.settle();
+    assert.deepEqual([t.finalized, t.answers], [[["turn-1", "A", 1]], ["ответ агента"]]);
+    assert.equal(t.state().helpersActive, true, "помощник ещё работает");
+    await t.accept("A", 2, "ещё");
+    assert.deepEqual(t.calls.at(-1), ["start", "turn-2", "ещё"], "следующее сообщение — новым ходом");
+  }
 });
 
 test("порядок одного чата сохраняется; таймер ждёт чужого хода и отчитывается владельцу", async () => {

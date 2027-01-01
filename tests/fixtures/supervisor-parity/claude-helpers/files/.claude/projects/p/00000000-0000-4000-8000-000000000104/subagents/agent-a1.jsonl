@@ -1,0 +1,2 @@
+{"type":"assistant","isSidechain":true,"timestamp":"{{now-80m}}","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}],"stop_reason":"tool_use"}}
+{"type":"user","isSidechain":true,"timestamp":"{{now-70m}}","toolEndsTurn":true,"message":{"content":[{"type":"tool_result","content":"ok"}]}}

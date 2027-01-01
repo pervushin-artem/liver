@@ -101,6 +101,7 @@ export function createWindowsDecider({ env = process.env } = {}) {
     const startedAt = primary?.process.created ?? null;
     const seen = claude.look({ agentId: agent.name, sessionId: heard ? null : sharedSessionId(agent.stateDir), startedAt, channel: primary ? channel : true });
     row.lastActivity = seen.lastMessageAt;
+    row.helpers = seen.helpers;
     if (!primary) return;
     // Режим — тот, в котором агент запущен: в реестре его могли сменить, пока он работает.
     row.agent = { ...agent, shared: !primary.router };

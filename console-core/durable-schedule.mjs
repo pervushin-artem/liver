@@ -28,6 +28,7 @@ import { translator } from "./i18n.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { createProblemLog } from "./problem-log.mjs";
 import { scheduleOriginMap } from "./schedule-origin.mjs";
+import { takesInput } from "./session-helpers.mjs";
 import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
@@ -647,7 +648,7 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         continue;
       }
       // Занятому задание не суём; только что поднятому — дать экрану claude подняться.
-      if (row.state !== "idle") continue;
+      if (!takesInput(row)) continue;
       const since = processStart(row);
       if (since === null || since === undefined || at - since < CONSOLE_READY_MS) continue;
       // Не набралось — повтор с растущей паузой (console-retry.mjs), в журнал — один раз на

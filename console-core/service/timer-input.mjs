@@ -4,10 +4,11 @@
 import { createRetryGate } from "../console-retry.mjs";
 import { CONSOLE_READY_MS } from "../durable-schedule.mjs";
 import { sessionName } from "../platform/consoles.mjs";
+import { takesInput } from "../session-helpers.mjs";
 import { harnessOf } from "./fleet.mjs";
 
-/** Набирают событие только простаивающей общей сессии: строка смешалась бы с ходом, а у роутера чатов консоли для ввода нет. */
-export const typesTimerInto = (row) => Boolean(row && harnessOf(row.agent) === "claude" && row.agent.shared && row.pid && row.state === "idle");
+/** Набирают событие только общей сессии без своего хода: строка смешалась бы с ним, а у роутера чатов консоли для ввода нет. */
+export const typesTimerInto = (row) => Boolean(row && harnessOf(row.agent) === "claude" && row.agent.shared && row.pid && takesInput(row));
 
 /** Зависимости — службы: таймеры, журнал неполадок, ввод в консоль, начало процесса строки. */
 export function createTimerInput({ env, timers, problems, logText, now, notify, log, typeInto, processStart }) {

@@ -28,7 +28,7 @@ function voiceOptions(spec, env) {
 /** Зависимости — из объекта роутера: значения сразу, функции других модулей — при вызове (late). */
 export function createQueue(router) {
   const { spec, env, store, log, runtime, chats, chatRouting, chatLog, loop, timers, busy, takeStopRequest, retryMs: RETRY_MS, chatOf } = router;
-  const { downloadInto, restoreAside, sendTurn, spawnChat, writeStatus } = late(router, "роутер чатов");
+  const { downloadInto, restoreAside, sendTurn, sessionBusy, spawnChat, writeStatus } = late(router, "роутер чатов");
   // Как часто перечитывать с диска то, что могли поправить мимо роутера (chat-store.mjs, recheck).
   const recheckMs = Number(spec.recheckMs ?? 30_000);
   const controls = createChatControls({ dirOf: (key) => store.paths(key).control, log: log.warn, recheckMs });
@@ -169,7 +169,7 @@ export function createQueue(router) {
       if (ready.length) void deliver(key, ready);
       return;
     }
-    if (c.proc && !c.inTurn && !queue.length && Date.now() - c.lastActivity > chatRouting.idleMinutes * 60_000) {
+    if (c.proc && !c.inTurn && !queue.length && Date.now() - c.lastActivity > chatRouting.idleMinutes * 60_000 && !sessionBusy(c)) {
       log(`чат ${key}: засыпает после ${chatRouting.idleMinutes} мин простоя`);
       c.proc.end();
     }

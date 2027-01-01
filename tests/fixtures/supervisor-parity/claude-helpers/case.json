@@ -1,0 +1,14 @@
+{
+  "_comment": "Claude в общем режиме: свой ход закончен час назад, дочерних процессов нет, есть помощники (subagents). works, nested (помощник сценария) — работают; returned — помощник закончил только что, сессия его итога ещё не записала; done, hung (молчит дольше helperQuietMinutes), stalled (обрыв API), previous (помощник прежнего процесса), foreign (не журнал помощника) — агента не держат.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:works": { "token": true, "wanted": true, "shared": true, "pid": 4401, "startedMinutesAgo": 180 },
+    "claude:nested": { "token": true, "wanted": true, "shared": true, "pid": 4402, "startedMinutesAgo": 180 },
+    "claude:returned": { "token": true, "wanted": true, "shared": true, "pid": 4403, "startedMinutesAgo": 180 },
+    "claude:done": { "token": true, "wanted": true, "shared": true, "pid": 4404, "startedMinutesAgo": 180 },
+    "claude:hung": { "token": true, "wanted": true, "shared": true, "pid": 4405, "startedMinutesAgo": 180 },
+    "claude:stalled": { "token": true, "wanted": true, "shared": true, "pid": 4406, "startedMinutesAgo": 180 },
+    "claude:previous": { "token": true, "wanted": true, "shared": true, "pid": 4407, "startedMinutesAgo": 5 },
+    "claude:foreign": { "token": true, "wanted": true, "shared": true, "pid": 4408, "startedMinutesAgo": 180 }
+  }
+}

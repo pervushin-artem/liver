@@ -53,6 +53,7 @@ function Get-AgentStatusRows {
         $apiStall = $null
         $stallKind = $null
         $limit = $null
+        $helpers = $false
         if ($process) { $script:launchRequestedAt.Remove($dir) } else { $script:channelLostAt.Remove($dir) }
         if ($info.Duplicates -gt 0) { $state = 'duplicate'; $stateArgs = @($info.Duplicates + 1) }
         # Выключенный в реестре — не «спит»: сам он не поднимется ни на сообщение,
@@ -84,6 +85,7 @@ function Get-AgentStatusRows {
             $activity = Get-ClaudeAgentActivity $dir (Get-ProcessCreation $process)
             $apiStall = $activity.Stall
             $stallKind = $activity.StallKind
+            $helpers = [bool]$activity.Helpers
             if ($activity.Busy) { $state = 'working' }
             elseif ($apiStall -and $stallKind -eq 'limit' -and (Test-UsageLimitActive $activity.Limit)) {
                 # Лимит подписки: до срока будить бесполезно. Срок прошёл — ветка ниже, обычный
@@ -113,6 +115,7 @@ function Get-AgentStatusRows {
             StateCode  = $state
             # Слышит ли агент Telegram прямо сейчас — без выдержки, с которой канал входит в состояние.
             ChannelUp  = [bool]$info.ChannelAlive
+            Helpers    = $helpers   # своего хода нет, работают помощники (Test-RowTakesInput)
             LastActivity = $(if ($info.RouterStatus) { Get-ChatRouterLastActivity $info.RouterStatus } else { Get-ClaudeLastActivity $dir $claudeProjectsRoot })
             Chats        = $(if ($info.RouterStatus) { @($info.RouterStatus.chats) } else { $null })
             ChatRouter   = [bool]($info.Primary -and $info.Primary.Router)
@@ -169,6 +172,8 @@ function Get-AgentStatusRows {
         }
         elseif (Test-CodexAgentBusy $bot.Dir) { $state = 'working' }
         elseif ($codexLimit = Get-CodexUsageLimit $bot.Dir) { $state = 'limit' }
+        # Ход закончен, а помощники работают (codex-bridge/helper-threads.mjs). Лимит важнее: новый ход не пойдёт.
+        elseif ((Get-CodexAgentState $bot.Dir).helpersActive) { $state = 'working' }
         else { $state = 'idle' }
         $status = Get-AgentStateLabel $state
 

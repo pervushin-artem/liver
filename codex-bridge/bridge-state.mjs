@@ -26,6 +26,7 @@ export function parseBridgeState(parsed) {
     threadId: text(source.threadId),
     initialized: Boolean(source.initialized),
     activeTurnId: text(source.activeTurnId),
+    helpersActive: false, // помощники (helper-threads.mjs) кончились вместе с прежним app-server
     lastCompletedTurnId: text(source.lastCompletedTurnId),
     previousThreadId: text(source.previousThreadId),
     instructionsFingerprint: text(source.instructionsFingerprint),

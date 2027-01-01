@@ -173,6 +173,7 @@ $consoleHostStart = Join-Path $repoRoot 'console-host\start.mjs'
 # случае в транскрипт дописана запись assistant с isApiErrorMessage=true, и после
 # неё нет ничего содержательного: сессия жива, но стоит и ждёт человека.
 . (Join-Path $PSScriptRoot 'agent-activity.ps1')
+. (Join-Path $PSScriptRoot 'session-helpers.ps1')
 . (Join-Path $PSScriptRoot 'agent-sleep.ps1')
 . (Join-Path $PSScriptRoot 'agent-timers.ps1')
 . (Join-Path $PSScriptRoot 'agent-schedule.ps1')

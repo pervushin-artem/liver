@@ -368,6 +368,58 @@ try {
 }
 finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
 
+Write-Host 'Помощники сессии (session-helpers.ps1), то же — в tests/test-claude-shared-facts.mjs:' -ForegroundColor Cyan
+$root = New-TestTempDir 'ac-helpers'
+try {
+    $env:USERPROFILE = $root
+    $agentDir = Join-Path $root 'a'
+    $transcript = Join-Path $root '.claude\projects\p\00000000-0000-4000-8000-000000000001.jsonl'
+    $folder = ($transcript -replace '\.jsonl$', '') + '\subagents'
+    $helper = Join-Path $folder 'agent-a1.jsonl'
+    foreach ($dir in @($agentDir, $folder)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    [IO.File]::WriteAllText((Join-Path $agentDir 'session.id'), '00000000-0000-4000-8000-000000000001', $utf8)
+    $line = { param($Type, $Block, $SecondsAgo, $Extra = '') ('{{"type":"{0}","timestamp":"{1}"{2},"message":{{"content":[{{"type":"{3}","text":"x"}}]}}}}' -f $Type, [DateTime]::UtcNow.AddSeconds(-$SecondsAgo).ToString('o'), $Extra, $Block) + "`n" }
+    $script:transcriptCache = @{}
+    $script:activityCache = @{}
+    $script:helperSessions = @{}
+    $startedAt = (Get-Date).AddHours(-1)
+    # Пять секунд между взглядами прошли.
+    $look = { foreach ($entry in $script:helperSessions.Values) { $entry.LookedAt = [DateTime]::UtcNow.AddSeconds(-6) }; $seen = Get-ClaudeAgentActivity $agentDir $startedAt; '{0}|{1}' -f [bool]$seen.Busy, [bool]$seen.Helpers }
+    [IO.File]::WriteAllText($transcript, (& $line 'assistant' 'text' 600), $utf8)
+    Assert-Equal 'помощников нет' (& $look) 'False|False'
+    [IO.File]::WriteAllText($helper, (& $line 'assistant' 'tool_use' 120), $utf8)
+    Assert-Equal 'помощник появился и работает' (& $look) 'True|True'
+    Assert-Equal 'ответ помнится пять секунд' ([bool](Get-ClaudeAgentActivity $agentDir $startedAt).Helpers) $true
+    Assert-Equal 'новый процесс — прежний помощник не держит' ([bool](Get-ClaudeAgentActivity $agentDir ((Get-Date).AddMinutes(-1))).Busy) $false
+    [IO.File]::AppendAllText($helper, (& $line 'user' 'tool_result' 5 ',"toolEndsTurn":true'), $utf8)
+    Assert-Equal 'сдал работу — сессия ещё не записала его итог' (& $look) 'True|True'
+    [IO.File]::AppendAllText($transcript, (& $line 'assistant' 'text' 1), $utf8)
+    Assert-Equal 'ответила — ждать нечего' (& $look) 'False|False'
+    $nested = Join-Path $folder 'workflows\wf_1\agent-b1.jsonl'
+    New-Item -ItemType Directory -Force -Path (Split-Path $nested -Parent) | Out-Null
+    [IO.File]::WriteAllText($nested, (& $line 'assistant' 'tool_use' 2), $utf8)
+    Assert-Equal 'помощник сценария — в папке запуска' (& $look) 'True|True'
+    [IO.File]::WriteAllText($nested, (& $line 'assistant' 'tool_use' 1801), $utf8)
+    Assert-Equal 'молчит дольше срока — завис' (& $look) 'False|False'
+    [IO.File]::WriteAllText((Join-Path $folder 'agent-c1.jsonl'), (& $line 'assistant' 'text' 900), $utf8)
+    $lock = [IO.File]::Open((Join-Path $folder 'agent-c1.jsonl'), 'Open', 'ReadWrite', 'None')
+    try { Assert-Equal 'журнал занят и прежде не читан — агент занят' (& $look) 'True|True' }
+    finally { $lock.Dispose() }
+    Assert-Equal 'освободился — прочитан' (& $look) 'False|False'
+    # Папка, которую не прочесть: ссылка, чья цель пропала.
+    $gone = Join-Path $root 'gone'
+    $broken = Join-Path $folder 'broken'
+    New-Item -ItemType Directory -Path $gone | Out-Null
+    New-Item -ItemType Junction -Path $broken -Value $gone | Out-Null
+    Remove-Item -LiteralPath $gone
+    try {
+        [IO.File]::WriteAllText($nested, (& $line 'assistant' 'tool_use' 2), $utf8)
+        Assert-Equal 'одна папка не читается — помощник из другой виден' (& $look) 'True|True'
+    }
+    finally { [IO.Directory]::Delete($broken) }
+}
+finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
+
 Write-Host 'Транскрипт, занятый другой программой:' -ForegroundColor Cyan
 $root = New-TestTempDir 'ac-busy-transcript'
 try {

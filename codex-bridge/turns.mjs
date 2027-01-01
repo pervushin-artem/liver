@@ -8,6 +8,7 @@ import { delay, formatError, textInput } from "./bridge-util.mjs";
 import { SHARED_SLOT } from "./chat-slots.mjs";
 import { UNNUMBERED_TURN } from "./codex-threads.mjs";
 import { chatKeyOfId } from "./group-chat.mjs";
+import { createHelperThreads } from "./helper-threads.mjs";
 import { PANEL_SERVER } from "./panel-tools.mjs";
 import { PERMISSION_PROFILE_ID } from "./sandbox-profile.mjs";
 import { writeTurnOrigin } from "./turn-origin.mjs";
@@ -34,20 +35,31 @@ function statusMark(status) {
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createTurns(bridge) {
   const {
-    approvalPolicy, busyNotice, effort, engineCaps, local, localModel, ownerKey, perChat,
+    approvalPolicy, busyNotice, chatStatus, effort, engineCaps, local, localModel, ownerKey, perChat,
     permissions, restart, runtime, slots, state, stateDir, streamedItemsEver, workspace,
   } = bridge;
   const {
     afterChatTurn, anyActiveTurn, buildSandboxPolicy, ensureLocalBackend, groupRelease,
     groupReserve, groupSendVerdict, groupSent, initializeCodexThread, localNoticeError,
-    materializeGeneratedImage, pumpInputs, refreshUsageMirror, retryUnreadLater, rpc,
-    sendLongText, slotNotSaved, telegram, trackTurnFinalization, turnModel,
+    materializeGeneratedImage, pumpInputs, refreshUsageMirror, retryUnreadLater, rpc, saveState,
+    sendLongText, slotNotSaved, stateNotSaved, telegram, trackTurnFinalization, turnModel,
   } = late(bridge, "мост Codex");
 
   // Агент на локальной модели: идёт подготовка шлюза перед ходом (submitToCodex).
   let localPreparing = false;
 
   const streamItems = new Set();
+
+  // Помощники (helper-threads.mjs): пока они работают, агент не свободен и со своим законченным ходом.
+  // Общий режим читает state.json, «сессия на чат» — статус чатов.
+  const helperThreads = createHelperThreads({
+    isOwn: (threadId) => Boolean(slots.slotByThread(threadId)),
+    onChange() {
+      state.helpersActive = helperThreads.any();
+      void saveState().catch(stateNotSaved);
+      chatStatus?.write();
+    },
+  });
 
   /** Предел хода превышен: прервать ход; что сказать в чат — решит finalizeTurn. */
   function limitStop(context, kind) {
@@ -252,7 +264,8 @@ export function createTurns(bridge) {
   function handleCodexNotification(message) {
     const { method, params } = message;
     // Уведомление хода — своему слоту по params.threadId (у служебных номера потока нет), запасной путь — по номеру хода.
-    const slot = slots.slotFor(params?.threadId, params?.turnId ?? params?.turn?.id);
+    // Помощник агента — не его ход: в консоль, но не в чат и не концом хода.
+    const slot = helperThreads.note(message) ? null : slots.slotFor(params?.threadId, params?.turnId ?? params?.turn?.id);
     const activeTurn = slot?.activeTurn ?? null;
 
     if (method === "turn/started") {
@@ -457,6 +470,7 @@ export function createTurns(bridge) {
   }
 
   return {
-    applyLimit, handleCodexNotification, submitToCodex, waitForIdle,
+    applyLimit, handleCodexNotification, helpersGone: () => helperThreads.clear(),
+    helpersWorking: (threadId) => helperThreads.working(threadId), submitToCodex, waitForIdle,
   };
 }

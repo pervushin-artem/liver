@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { CHANNEL_LOSS_MS, botPidStamp, createClaudeFacts, pluginAlive } from "../console-core/claude-shared-facts.mjs";
 
 import { sharedStatus } from "../console-core/launch-claude-shared.mjs";
+import { createRouterStatus } from "../claude-router/router-status.mjs";
+import { HELPER_QUIET_MS, takesInput } from "../console-core/session-helpers.mjs";
 import { resolveClaudeSession } from "../console-core/session-state.mjs";
 import { PRINT_BYTES, SEARCH_WINDOWS, createTranscriptFinder, findSessionTranscript, findTranscript, newestTranscript, openTranscript, readTranscript, tailLines, transcriptCopies } from "../console-core/transcript-activity.mjs";
 import { parseArgs } from "../tools/measure-transcripts.mjs";
@@ -319,6 +321,65 @@ test("файл занят: прежний ответ, без него — «ра
   assert.equal(w.look().state, "idle");
   w.busy = false;
   assert.equal(w.look().state, "working");
+}));
+
+test("помощники: пока работают — агент занят, хотя свой ход закончен; итог сдан и взят, завис, прежнего процесса — свободен", () => withDir((dir) => {
+  const w = world(dir);
+  const start = Date.now();
+  w.now = start;
+  const at = (type, content, ms, extra = {}) => record(type, content, { timestamp: new Date(ms).toISOString(), ...extra });
+  const TOOL_USE = [{ type: "tool_use" }], TEXT = [{ type: "text", text: "x" }];
+  const look = (after = 5000, startedAt = start - 3600_000) => { w.now += after; const { state, helpers } = w.look({ startedAt }); return helpers ? `${state} helpers` : state; };
+  writeFileSync(w.file, at("assistant", TEXT, start - 600_000));
+  assert.equal(look(0), "idle", "помощников не было");
+
+  const folder = join(w.file.replace(/\.jsonl$/, ""), "subagents");
+  const helper = join(folder, "agent-a1.jsonl");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(helper, at("assistant", TOOL_USE, start));
+  assert.equal(look(), "working helpers", "появился — на ближайшем взгляде");
+  assert.equal(w.look({ startedAt: start - 3600_000 }).lastMessageAt, start - 600_000, "время последнего сообщения — самого разговора");
+  assert.equal(sharedStatus(w.look({ startedAt: start - 3600_000 }), { pid: 1, channel: true, now: w.now, sessionId: SESSION }).helpers, true);
+  w.taken();
+  for (let i = 0; i < 5; i++) look();
+  assert.equal(w.reads.length, 0, "ничего не менялось — ничего не читается");
+  assert.equal(look(0, start + 1), "idle", "помощник прежнего процесса кончился вместе с ним");
+
+  appendFileSync(helper, at("user", [{ type: "tool_result", content: "ok" }], w.now, { toolEndsTurn: true }));
+  assert.equal(look(), "working helpers", "сдал работу — сессия ещё не записала его итог");
+  appendFileSync(w.file, at("user", "итог помощника", w.now));
+  assert.equal(look(), "working", "свой ход");
+  appendFileSync(w.file, at("assistant", TEXT, w.now));
+  assert.equal(look(), "idle", "ответила — ждать нечего");
+
+  const nested = join(folder, "workflows", "wf_1", "agent-b1.jsonl");
+  mkdirSync(dirname(nested), { recursive: true });
+  writeFileSync(nested, at("assistant", TOOL_USE, w.now));
+  assert.equal(look(), "working helpers", "помощник сценария — в папке запуска");
+  assert.equal(look(HELPER_QUIET_MS), "idle", "молчит дольше срока — завис");
+  appendFileSync(nested, at("assistant", TOOL_USE, w.now));
+  utimesSync(nested, w.now / 1000, w.now / 1000);
+  assert.equal(look(60_000), "working helpers", "снова пишет — видно не позже чем через минуту");
+  appendFileSync(nested, at("assistant", TEXT, w.now, { isApiErrorMessage: true, error: "server_error" }));
+  utimesSync(nested, w.now / 1000, w.now / 1000);
+  assert.equal(look(60_000), "idle", "оборван ошибкой API — не работает");
+}));
+
+test("журнал помощника занят и прежде не читан — агент занят; ввод принимает простаивающий и ждущий помощников", () => withDir((dir) => {
+  const w = world(dir);
+  w.now = Date.now();
+  writeFileSync(w.file, record("assistant", [{ type: "text", text: "x" }]));
+  assert.equal(w.look().state, "idle");
+  const folder = join(w.file.replace(/\.jsonl$/, ""), "subagents");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "agent-a1.jsonl"), DONE);
+  w.busy = true;
+  w.now += 5000;
+  assert.equal(w.look().state, "working");
+  w.busy = false;
+  w.now += 5000;
+  assert.equal(w.look().state, "idle", "прочитан: давно закончил");
+  assert.deepEqual([{ state: "idle" }, { state: "working", helpers: true }, { state: "working" }, { state: "limit", helpers: false }].map(takesInput), [true, true, false, false]);
 }));
 
 test("канал: миг — не тревога, дольше выдержки — состояние; причина — доверие, не чаще раза в 30 с", () => withDir((dir) => {

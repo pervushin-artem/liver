@@ -43,6 +43,9 @@ try {
     $actions = @(Resolve-PanelTimerActions $sync @($alive, $busy, $down, $off) $isAlive)
     $summary = ($actions | ForEach-Object { '{0}:{1}' -f $_.Kind, $_.Agent }) -join ','
     Assert-Equal 'поднять спящего; снять просьбу у живого, выключенного и неизвестного; ввести только простаивающему' $summary 'start:sleepy,clear:mail,clear:off,clear:ghost,inject:mail'
+    $waiting = [pscustomobject]@{ Провайдер = 'Claude'; Бот = 'Работает'; Dir = 'C:\x\channels\busy'; Статус = 'работает'; StateCode = 'working'; Helpers = $true; ProcessId = 11 }
+    $waitingSync = [pscustomobject]@{ startRequests = @(); stale = @([pscustomobject]@{ agent = 'busy'; prompt = 'x'; eventIds = @('e2') }) }
+    Assert-Equal 'работают только его помощники — ввод он принимает' (@(Resolve-PanelTimerActions $waitingSync @($waiting) $isAlive) | ForEach-Object { '{0}:{1}' -f $_.Kind, $_.Agent }) 'inject:busy'
     Assert-Equal 'в консоль уходит текст события' (@($actions | Where-Object Kind -eq 'inject')[0].Prompt) 'Проверь почту'
     # Набранные прежде события (квитанция в событии) — только отметка, и у занятого агента тоже;
     # без свободных событий ввода нет.

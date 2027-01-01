@@ -209,6 +209,7 @@ export function createSessions(router) {
       });
       c.proc = proc;
       c.inTurn = false;
+      Object.assign(c, { sessionId, startedAt, transcript: null }); // чья это сессия и с какого времени — для sessionBusy (router-status.mjs)
       // started — то, что решено при запуске: до конца первого хода запись поверх испорченного или
       // прежнего состояния не меняет, продолжать ли эту сессию.
       patchState(key, { started: resume, pid: proc.pid, live: true, startedAt: new Date().toISOString(), profile, sessionId, blocked: null });
