@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 362" width="1000" height="362" role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif">
+<title id="title">Путь сообщения</title>
+<desc id="description">Шесть шагов: вы пишете боту; если агент спит, Liver его будит; отправителя проверяют; голос становится текстом; агент делает работу; ответ приходит в тот же чат.</desc>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#b5380c"/></marker></defs>
+<rect x="0.5" y="0.5" width="999" height="361" rx="18" fill="#faf9f6" stroke="#cfccc4"/>
+<rect x="24" y="28" width="284" height="126" rx="12" fill="#fcf1eb" stroke="#b5380c"/>
+<circle cx="50" cy="57" r="13" fill="#b5380c"/>
+<text x="50" y="62" font-size="14" font-weight="700" fill="#faf9f6" text-anchor="middle">1</text>
+<text x="72" y="62" font-size="16" font-weight="650" fill="#16171a" text-anchor="start">Вы пишете боту</text>
+<text x="40" y="90" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Текст, голос, фото или файл.</text>
+<text x="40" y="110" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Сообщение ждёт в Telegram,</text>
+<text x="40" y="130" font-size="14" font-weight="400" fill="#565960" text-anchor="start">пока агент его не заберёт.</text>
+<rect x="358" y="28" width="284" height="126" rx="12" fill="#ffffff" stroke="#cfccc4"/>
+<circle cx="384" cy="57" r="13" fill="#b5380c"/>
+<text x="384" y="62" font-size="14" font-weight="700" fill="#faf9f6" text-anchor="middle">2</text>
+<text x="406" y="62" font-size="16" font-weight="650" fill="#16171a" text-anchor="start">Агент просыпается</text>
+<text x="374" y="90" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Если он спал, Liver увидит</text>
+<text x="374" y="110" font-size="14" font-weight="400" fill="#565960" text-anchor="start">сообщение и запустит его.</text>
+<text x="374" y="130" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Проверка — раз в 10 секунд.</text>
+<rect x="692" y="28" width="284" height="126" rx="12" fill="#ffffff" stroke="#cfccc4"/>
+<circle cx="718" cy="57" r="13" fill="#b5380c"/>
+<text x="718" y="62" font-size="14" font-weight="700" fill="#faf9f6" text-anchor="middle">3</text>
+<text x="740" y="62" font-size="16" font-weight="650" fill="#16171a" text-anchor="start">Можно ли ему писать?</text>
+<text x="708" y="90" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Дальше проходят только люди</text>
+<text x="708" y="110" font-size="14" font-weight="400" fill="#565960" text-anchor="start">из списка доступа агента.</text>
+<text x="708" y="130" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Остальных он не слышит.</text>
+<rect x="24" y="208" width="284" height="126" rx="12" fill="#ffffff" stroke="#cfccc4"/>
+<circle cx="50" cy="237" r="13" fill="#b5380c"/>
+<text x="50" y="242" font-size="14" font-weight="700" fill="#faf9f6" text-anchor="middle">4</text>
+<text x="72" y="242" font-size="16" font-weight="650" fill="#16171a" text-anchor="start">Голос — в текст</text>
+<text x="40" y="270" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Речь распознаётся на вашем</text>
+<text x="40" y="290" font-size="14" font-weight="400" fill="#565960" text-anchor="start">компьютере. Фото и файлы</text>
+<text x="40" y="310" font-size="14" font-weight="400" fill="#565960" text-anchor="start">скачиваются для агента.</text>
+<rect x="358" y="208" width="284" height="126" rx="12" fill="#ffffff" stroke="#cfccc4"/>
+<circle cx="384" cy="237" r="13" fill="#b5380c"/>
+<text x="384" y="242" font-size="14" font-weight="700" fill="#faf9f6" text-anchor="middle">5</text>
+<text x="406" y="242" font-size="16" font-weight="650" fill="#16171a" text-anchor="start">Агент работает</text>
+<text x="374" y="270" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Читает и правит файлы,</text>
+<text x="374" y="290" font-size="14" font-weight="400" fill="#565960" text-anchor="start">запускает команды, ищет в</text>
+<text x="374" y="310" font-size="14" font-weight="400" fill="#565960" text-anchor="start">сети — в пределах своих прав.</text>
+<rect x="692" y="208" width="284" height="126" rx="12" fill="#fcf1eb" stroke="#b5380c"/>
+<circle cx="718" cy="237" r="13" fill="#b5380c"/>
+<text x="718" y="242" font-size="14" font-weight="700" fill="#faf9f6" text-anchor="middle">6</text>
+<text x="740" y="242" font-size="16" font-weight="650" fill="#16171a" text-anchor="start">Ответ приходит</text>
+<text x="708" y="270" font-size="14" font-weight="400" fill="#565960" text-anchor="start">В тот же чат, вместе с файлами.</text>
+<text x="708" y="290" font-size="14" font-weight="400" fill="#565960" text-anchor="start">Через 30 минут без дела</text>
+<text x="708" y="310" font-size="14" font-weight="400" fill="#565960" text-anchor="start">агент снова засыпает.</text>
+<polyline points="308,91 358,91" fill="none" stroke="#b5380c" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="642,91 692,91" fill="none" stroke="#b5380c" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="308,271 358,271" fill="none" stroke="#b5380c" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="642,271 692,271" fill="none" stroke="#b5380c" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="834,154 834,181 166,181 166,208" fill="none" stroke="#b5380c" stroke-width="2" marker-end="url(#tip)"/>
+</svg>

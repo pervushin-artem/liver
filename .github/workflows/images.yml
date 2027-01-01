@@ -1,0 +1,41 @@
+# Картинки документации (docs/images): схемы, снимки панели на выдуманных данных, иллюстрация
+# переписки, предпросмотр ссылки. Снимает машина GitHub; готовое — в архиве images этого запуска,
+# в репозиторий его кладут коммитом (docs/РАЗРАБОТКА.md, «Документация»).
+# Сам — когда на ветке меняется код картинок; из main — вручную.
+name: images
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - "tools/readme-*.mjs"
+      - "tools/headless-browser.mjs"
+      - ".github/workflows/images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Diagrams
+        run: node tools/readme-diagrams.mjs images
+      - name: Screenshots
+        run: node tools/readme-screenshots.mjs images
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: images

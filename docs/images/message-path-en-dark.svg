@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 362" width="1000" height="362" role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif">
+<title id="title">The path of a message</title>
+<desc id="description">Six steps: you write to the bot; Liver wakes the agent if it is asleep; the sender is checked; voice becomes text; the agent does the work; the answer comes back to the same chat.</desc>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff8f66"/></marker></defs>
+<rect x="0.5" y="0.5" width="999" height="361" rx="18" fill="#15171c" stroke="#444954"/>
+<rect x="24" y="28" width="284" height="126" rx="12" fill="#33231d" stroke="#ff8f66"/>
+<circle cx="50" cy="57" r="13" fill="#ff8f66"/>
+<text x="50" y="62" font-size="14" font-weight="700" fill="#15171c" text-anchor="middle">1</text>
+<text x="72" y="62" font-size="16" font-weight="650" fill="#f0eee9" text-anchor="start">You write to the bot</text>
+<text x="40" y="90" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">Text, voice, a photo or a file.</text>
+<text x="40" y="110" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">Telegram keeps the message</text>
+<text x="40" y="130" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">until the agent takes it.</text>
+<rect x="358" y="28" width="284" height="126" rx="12" fill="#22252c" stroke="#444954"/>
+<circle cx="384" cy="57" r="13" fill="#ff8f66"/>
+<text x="384" y="62" font-size="14" font-weight="700" fill="#15171c" text-anchor="middle">2</text>
+<text x="406" y="62" font-size="16" font-weight="650" fill="#f0eee9" text-anchor="start">The agent wakes up</text>
+<text x="374" y="90" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">Asleep? Liver notices the</text>
+<text x="374" y="110" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">message and starts it. This</text>
+<text x="374" y="130" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">check runs every 10 seconds.</text>
+<rect x="692" y="28" width="284" height="126" rx="12" fill="#22252c" stroke="#444954"/>
+<circle cx="718" cy="57" r="13" fill="#ff8f66"/>
+<text x="718" y="62" font-size="14" font-weight="700" fill="#15171c" text-anchor="middle">3</text>
+<text x="740" y="62" font-size="16" font-weight="650" fill="#f0eee9" text-anchor="start">Is the sender allowed?</text>
+<text x="708" y="90" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">Only people on the agent’s</text>
+<text x="708" y="110" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">access list get through.</text>
+<text x="708" y="130" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">Others are not heard.</text>
+<rect x="24" y="208" width="284" height="126" rx="12" fill="#22252c" stroke="#444954"/>
+<circle cx="50" cy="237" r="13" fill="#ff8f66"/>
+<text x="50" y="242" font-size="14" font-weight="700" fill="#15171c" text-anchor="middle">4</text>
+<text x="72" y="242" font-size="16" font-weight="650" fill="#f0eee9" text-anchor="start">Voice becomes text</text>
+<text x="40" y="270" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">Speech is recognized on your</text>
+<text x="40" y="290" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">computer. Photos and files</text>
+<text x="40" y="310" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">are downloaded for the agent.</text>
+<rect x="358" y="208" width="284" height="126" rx="12" fill="#22252c" stroke="#444954"/>
+<circle cx="384" cy="237" r="13" fill="#ff8f66"/>
+<text x="384" y="242" font-size="14" font-weight="700" fill="#15171c" text-anchor="middle">5</text>
+<text x="406" y="242" font-size="16" font-weight="650" fill="#f0eee9" text-anchor="start">The agent works</text>
+<text x="374" y="270" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">It reads and changes files,</text>
+<text x="374" y="290" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">runs commands, searches</text>
+<text x="374" y="310" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">the web: what its rights allow.</text>
+<rect x="692" y="208" width="284" height="126" rx="12" fill="#33231d" stroke="#ff8f66"/>
+<circle cx="718" cy="237" r="13" fill="#ff8f66"/>
+<text x="718" y="242" font-size="14" font-weight="700" fill="#15171c" text-anchor="middle">6</text>
+<text x="740" y="242" font-size="16" font-weight="650" fill="#f0eee9" text-anchor="start">The answer comes back</text>
+<text x="708" y="270" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">To the same chat, with files.</text>
+<text x="708" y="290" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">After 30 idle minutes the</text>
+<text x="708" y="310" font-size="14" font-weight="400" fill="#adb2bd" text-anchor="start">agent goes to sleep again.</text>
+<polyline points="308,91 358,91" fill="none" stroke="#ff8f66" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="642,91 692,91" fill="none" stroke="#ff8f66" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="308,271 358,271" fill="none" stroke="#ff8f66" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="642,271 692,271" fill="none" stroke="#ff8f66" stroke-width="2" marker-end="url(#tip)"/>
+<polyline points="834,154 834,181 166,181 166,208" fill="none" stroke="#ff8f66" stroke-width="2" marker-end="url(#tip)"/>
+</svg>
