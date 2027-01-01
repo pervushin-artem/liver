@@ -17,7 +17,7 @@
 
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, win32 } from "node:path";
 
 import { windowsPowerShellEnv } from "../winps.mjs";
 import { windowsProgram } from "./exec-search.mjs";
@@ -93,6 +93,9 @@ export function parseWindowsSnapshot(text) {
   }
   return { metric: lines[end].slice(4).trim() === "private" ? "private" : "workingSet", rows };
 }
+
+/** Имя процесса помощника снимков на этой системе; null — помощника нет (Linux, macOS). */
+export const helperProcessName = (platform = process.platform) => (platform === "win32" ? win32.basename(windowsProgram("powershell.exe", { platform })) : null);
 
 /**
  * Помощник Windows. take() — снимок; request(строка) — сырой ответ (мьютексы, win-mutex.mjs);

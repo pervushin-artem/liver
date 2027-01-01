@@ -13,26 +13,28 @@ import { readFileSync, readdirSync } from "node:fs";
 
 import { windowsPowerShellEnv } from "../winps.mjs";
 import { windowsProgram } from "./exec-search.mjs";
+import { bornUnder } from "./processes.mjs";
 
 // USER_HZ — 100 на всех обычных сборках ядра Linux.
 const USER_HZ = 100;
 
 const WINDOWS_SCRIPT = [
   "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
-  "Get-CimInstance Win32_Process | ForEach-Object { @($_.ProcessId, $_.ParentProcessId, $_.WorkingSetSize, ([uint64]$_.KernelModeTime + [uint64]$_.UserModeTime)) -join [char]9 }",
+  "Get-CimInstance Win32_Process | ForEach-Object { @($_.ProcessId, $_.ParentProcessId, $_.WorkingSetSize, ([uint64]$_.KernelModeTime + [uint64]$_.UserModeTime), $_.Name, $(if ($_.CreationDate) { [long][math]::Floor($_.CreationDate.ToFileTimeUtc() / 10000) })) -join [char]9 }",
 ].join("\n");
 // Через -EncodedCommand: кавычки из командной строки -Command теряет (как process-memory.mjs).
 const encoded = (script) => Buffer.from(script, "utf16le").toString("base64");
 
 const int = (s) => (/^\d+$/.test(String(s ?? "").trim()) ? Number(String(s).trim()) : null);
 
-/** Вывод WINDOWS_SCRIPT → [{pid, ppid, bytes, cpuMs}]. */
+/** Вывод WINDOWS_SCRIPT → [{pid, ppid, bytes, cpuMs, name, created}]; created — мс, null — система не отдала. */
 export function parseWindowsUsage(text) {
   const rows = [];
   for (const line of String(text ?? "").split(/\r?\n/)) {
-    const [pid, ppid, bytes, ticks] = line.split("\t").map(int);
+    const cells = line.split("\t");
+    const [pid, ppid, bytes, ticks] = cells.map(int);
     if (!pid || ppid === null) continue;
-    rows.push({ pid, ppid, bytes, cpuMs: ticks === null ? null : Math.round(ticks / 10_000) });
+    rows.push({ pid, ppid, bytes, cpuMs: ticks === null ? null : Math.round(ticks / 10_000), name: cells[4] ?? "", created: cells.length > 5 ? int(cells[5]) : null });
   }
   return rows;
 }
@@ -84,7 +86,7 @@ function linuxUsage() {
   return rows;
 }
 
-/** Все процессы машины: [{pid, ppid, bytes, cpuMs}]; bytes и cpuMs — null, если система не отдала. */
+/** Все процессы машины: [{pid, ppid, bytes, cpuMs}], на Windows — и name, created; bytes и cpuMs — null, если система не отдала. */
 export async function processUsage({ platform = process.platform } = {}) {
   if (platform === "win32") {
     return parseWindowsUsage(await run(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(WINDOWS_SCRIPT)], { env: windowsPowerShellEnv() }));
@@ -93,10 +95,15 @@ export async function processUsage({ platform = process.platform } = {}) {
   return parsePsUsage(await run("/bin/ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "rss=", "-o", "time="], { env: { ...process.env, LC_ALL: "C" } }));
 }
 
-/** Процесс root и все его потомки по снимку rows (номера). */
+/**
+ * Процесс root и все его потомки по снимку rows (номера). Windows хранит у процесса номер вышедшего
+ * родителя и отдаёт этот номер новому процессу: ребёнок старше своего «родителя» — чужая сирота, и
+ * ни он, ни его дети в дерево не входят (bornUnder).
+ */
 export function treeOf(rows, root) {
   const children = new Map();
-  for (const r of rows) if (r.pid !== r.ppid) children.set(r.ppid, [...(children.get(r.ppid) ?? []), r.pid]);
+  const byPid = new Map(rows.map((r) => [r.pid, r]));
+  for (const r of rows) if (r.pid !== r.ppid && bornUnder(r, byPid.get(r.ppid))) children.set(r.ppid, [...(children.get(r.ppid) ?? []), r.pid]);
   const out = new Set();
   const queue = rows.some((r) => r.pid === root) ? [root] : [];
   while (queue.length) {

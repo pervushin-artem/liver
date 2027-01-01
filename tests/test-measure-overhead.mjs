@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";
-import { SUMMARY_HEADER, VARIANTS, largest, parseArgs, summaryLine, summaryRow, variantCommand } from "../tools/measure-overhead.mjs";
+import { SUMMARY_HEADER, VARIANTS, helperCount, largest, parseArgs, summaryLine, summaryRow, variantCommand } from "../tools/measure-overhead.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -40,9 +40,10 @@ test("команда варианта на каждой системе — ка�
   const hook = VARIANTS.find((v) => v.name === "hook command");
   assert.deepEqual(variantCommand({ kind: "node", flags: ["--lite-mode"] }, at), ["/n/node", "--lite-mode", "-e", "setInterval(() => {}, 1000)"]);
   assert.deepEqual(variantCommand({ kind: "listener", flags: ["--lite-mode"] }, at), ["/n/node", "--lite-mode", "/c/timer-listener.mjs", "--agent", "probe-1", "--home", "/h"]);
-  const table = variantCommand({ kind: "table", flags: [] }, { ...at, table: "file:///c/process-table.mjs" });
+  const table = variantCommand({ kind: "table", flags: [] }, { ...at, table: "file:///c/process-table.mjs", ready: "/h/ready" });
   assert.deepEqual(table.slice(0, 2), ["/n/node", "-e"]);
-  assert.match(table[2], /^import\("file:\/\/\/c\/process-table\.mjs"\)\.then.*createProcessTable\(\).*setInterval\(async \(\) => \{ await t\.refresh\(\);.*\}, 1000\)/, "раз в секунду — снимок и вопросы, как тик службы");
+  assert.match(table[2], /^import\("file:\/\/\/c\/process-table\.mjs"\)\.then.*createProcessTable\(\).*setInterval\(async \(\) => \{ const ok = await t\.refresh\(\);.*\}, 1000\)/, "раз в секунду — снимок и вопросы, как тик службы");
+  assert.match(table[2], /if \(ok && !told\) \{ told = true; .*writeFileSync\("\/h\/ready", ""\)/, "готов — после первого удавшегося снимка, а не по часам");
   const locks = variantCommand({ kind: "locks", flags: [] }, { ...at, table: "file:///c/t.mjs", memory: "file:///c/m.mjs", locks: "file:///c/l.mjs", runDir: "/r" });
   assert.match(locks[2], /const runDir = "\/r";/, "каталог сокетов — от замера");
   assert.match(locks[2], /createWindowsHelper\(\); const t = createProcessTable\(\{ helper \}\); const l = createInstanceLocks\(\{ helper, runDir \}\);/, "один помощник на таблицу и замки");
@@ -66,6 +67,19 @@ test("самый большой процесс дерева и строки ит
   assert.equal(SUMMARY_HEADER.split("\n")[0].split("|").length, summaryRow("Linux", r).split("|").length, "столбцов столько же, сколько в заголовке");
 });
 
+test("помощников снимков в дереве: один; второй рядом и сменивший первого — видны; чужой и не Windows — нет", () => {
+  const helper = (pid, ppid = 1, name = "powershell.exe") => ({ pid, ppid, name });
+  const base = [{ pid: 1, ppid: 0, name: "node.exe" }, { pid: 5, ppid: 2, name: "conhost.exe" }, helper(9, 8)];
+  assert.equal(helperCount([[...base, helper(2)], [...base, helper(2), helper(6, 2, "csc.exe")]], 1, "win32"), 1, "компилятор и консоль — не помощник");
+  assert.equal(helperCount([[...base, helper(2)], [...base, helper(2), helper(3, 1, "PowerShell.exe")]], 1, "win32"), 2, "второй рядом");
+  assert.equal(helperCount([[...base, helper(2)], [...base, helper(3)]], 1, "win32"), 2, "сменил упавшего");
+  assert.equal(helperCount([base], 1, "win32"), 0);
+  assert.equal(helperCount([base], 1, "linux"), null);
+  const r = { name: "t", idleS: 3, usage: { processes: 4, bytes: 0, cpuMs: 0 }, largest: 0, left: null };
+  assert.ok(summaryLine("W", { ...r, helpers: 1 }).endsWith("left with session: —, snapshot helpers: 1"));
+  assert.ok(summaryLine("L", { ...r, helpers: null }).endsWith("left with session: —"));
+});
+
 test("настоящий замер: слушатель с флагами хука занял место, измерен и ушёл вместе с сессией", () => {
   const out = execFileSync(process.execPath, [join(root, "tools", "measure-overhead.mjs"), "--idle", "2", "--label", "test", "--only", "listener as hook"], {
     encoding: "utf8", windowsHide: true, timeout: 120_000, env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
@@ -77,17 +91,17 @@ test("настоящий замер: таблица процессов на ти
   const out = execFileSync(process.execPath, [join(root, "tools", "measure-overhead.mjs"), "--idle", "3", "--label", "test", "--only", "process table every 1 s"], {
     encoding: "utf8", windowsHide: true, timeout: 120_000, env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
   });
-  // На Windows в дереве — node и помощник снимков (powershell.exe), на Linux и macOS — node.
-  const processes = Number(/^overhead test: process table every 1 s: memory \d+\.\d MB in (\d+) processes .* left with session: —$/m.exec(out)?.[1]);
-  assert.ok(processes >= (process.platform === "win32" ? 2 : 1), out);
+  // На Windows у таблицы — один помощник снимков (powershell.exe), на Linux и macOS его нет.
+  const found = /^overhead test: process table every 1 s: memory \d+\.\d MB in [1-9]\d* processes .* left with session: —(?:, snapshot helpers: (\d+))?$/m.exec(out);
+  assert.ok(found, out);
+  assert.equal(found[1], process.platform === "win32" ? "1" : undefined, out);
 });
 
-test("настоящий замер: замки экземпляров не добавляют процессов — тот же помощник, что у таблицы", () => {
-  const out = execFileSync(process.execPath, [join(root, "tools", "measure-overhead.mjs"), "--idle", "3", "--label", "test", "--only", "process table every 1 s,process table and locks every 1 s"], {
+test("настоящий замер: замки экземпляров — на том же помощнике, что у таблицы, второго нет", () => {
+  const out = execFileSync(process.execPath, [join(root, "tools", "measure-overhead.mjs"), "--idle", "3", "--label", "test", "--only", "process table and locks every 1 s"], {
     encoding: "utf8", windowsHide: true, timeout: 180_000, env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
   });
-  const count = (name) => Number(new RegExp(`^overhead test: ${name}: memory \\d+\\.\\d MB in (\\d+) processes .* left with session: —$`, "m").exec(out)?.[1]);
-  assert.ok(count("process table and locks every 1 s") >= 1, out);
-  // Помощник есть только на Windows; на Linux и macOS в дерево может попасть мимолётный ps таблицы.
-  if (process.platform === "win32") assert.equal(count("process table and locks every 1 s"), count("process table every 1 s"), `второго помощника нет:\n${out}`);
+  const found = /^overhead test: process table and locks every 1 s: memory \d+\.\d MB in [1-9]\d* processes .* left with session: —(?:, snapshot helpers: (\d+))?$/m.exec(out);
+  assert.ok(found, out);
+  assert.equal(found[1], process.platform === "win32" ? "1" : undefined, `второго помощника нет:\n${out}`);
 });

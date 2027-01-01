@@ -12,9 +12,9 @@ import { parseLinuxUsage, parsePsTime, parsePsUsage, parseWindowsUsage, processU
 import { SUMMARY_HEADER, idleUsage, measureEnv, parseArgs, sizeOf, summaryLine, summaryRow } from "../tools/measure-window.mjs";
 
 test("снимок Windows: номер, родитель, рабочий набор, процессор (сотни нс → мс); мусор — мимо", () => {
-  assert.deepEqual(parseWindowsUsage("4\t0\t1048576\t25000000\r\n812\t4\t\t\r\nчушь\n\t\t\t\n"), [
-    { pid: 4, ppid: 0, bytes: 1048576, cpuMs: 2500 },
-    { pid: 812, ppid: 4, bytes: null, cpuMs: null },
+  assert.deepEqual(parseWindowsUsage("4\t0\t1048576\t25000000\tSystem\t13400000000000\r\n812\t4\t\t\tx.exe\r\nчушь\n\t\t\t\n"), [
+    { pid: 4, ppid: 0, bytes: 1048576, cpuMs: 2500, name: "System", created: 13400000000000 },
+    { pid: 812, ppid: 4, bytes: null, cpuMs: null, name: "x.exe", created: null },
   ]);
 });
 
@@ -41,6 +41,10 @@ test("дерево окна: корень и все потомки, чужие �
   const rows = [{ pid: 10, ppid: 1 }, { pid: 11, ppid: 10 }, { pid: 12, ppid: 11 }, { pid: 20, ppid: 1 }, { pid: 30, ppid: 30 }];
   assert.deepEqual([...treeOf(rows, 10)].sort(), [10, 11, 12]);
   assert.deepEqual([...treeOf(rows, 99)], []);
+  // Номер вышедшего родителя достался нашему процессу 11: 40 старше его — чужой, вместе со своим 41.
+  const reused = [{ pid: 10, ppid: 1, created: 100 }, { pid: 11, ppid: 10, created: 200 }, { pid: 12, ppid: 11, created: 200 }, { pid: 40, ppid: 11, created: 150 }, { pid: 41, ppid: 40, created: 300 }];
+  assert.deepEqual([...treeOf(reused, 10)], [10, 11, 12], "сирота с чужим номером родителя — не потомок");
+  assert.deepEqual([...treeOf([{ pid: 10, ppid: 1, created: 100 }, { pid: 11, ppid: 10, created: null }], 10)], [10, 11], "время неизвестно — по номеру родителя");
 });
 
 test("итог замера: память дерева в конце, процессор — прирост; новый процесс — всё его время", () => {
@@ -100,5 +104,9 @@ test("настоящий снимок этой машины: свой проце
   assert.equal(self.ppid, process.ppid);
   assert.ok(self.bytes > 1024 * 1024, `память: ${self.bytes}`);
   assert.ok(self.cpuMs >= 0, `процессор: ${self.cpuMs}`);
+  if (process.platform === "win32") {
+    assert.match(self.name, /^node\.exe$/i);
+    assert.ok(self.created > 0, "время запуска — для опознания сирот");
+  }
   assert.ok(treeOf(rows, process.pid).has(process.pid));
 });
