@@ -18,7 +18,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
-import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
+import { bundledNode } from "../console-core/platform/bundled.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { hasPosixModes } from "../console-core/platform/files.mjs";
 import { foldPathCase, pathsFor, programsDir } from "../console-core/platform/paths.mjs";
@@ -220,7 +220,7 @@ async function main() {
     if (place.leftover) console.log(t("install.place.leftover", { path: place.leftover }));
   }
   if (!existsSync(join(app, ".git"))) console.log(t("install.place.no_git"));
-  for (const step of installSteps({ app, autostart, packaged: existsSync(RUNTIME_DIR) })) {
+  for (const step of installSteps({ app, autostart, packaged: Boolean(bundledNode()) })) {
     try { execFileSync(step.program, step.args, { windowsHide: true, cwd: step.cwd, stdio: "inherit", shell: step.shell === true, env: step.env ?? process.env }); } catch (error) {
       if (!step.optional) throw new Error(t("install.place.step_failed", { path: app }), { cause: error });
       console.log(t(step.optional));

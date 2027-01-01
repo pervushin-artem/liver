@@ -1,0 +1,41 @@
+// Своя оболочка окна на диске и что ей нужно от системы (docs/АРХИТЕКТУРА.md, «Своя оболочка окна»).
+// Доставляет и проверяет её console-core/window-shell.mjs; движок страниц Windows — webview2.mjs.
+
+import { execFile } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { posix, win32 } from "node:path";
+import { promisify } from "node:util";
+
+import "./exec-search.mjs"; // не искать программы в текущей папке
+
+/** Программа окна в папке, куда распакован её архив (tools/build-shell.mjs). */
+export function shellProgramIn(dir, platform = process.platform) {
+  if (platform === "win32") return win32.join(dir, "liver-shell.exe");
+  return platform === "darwin" ? posix.join(dir, "Liver.app", "Contents", "MacOS", "liver-shell") : posix.join(dir, "liver-shell");
+}
+
+/**
+ * Работает ли программа из этого файла. Windows переименует и папку с запущенной программой, поэтому
+ * спрашивать надо до уборки: файл запущенной программы она не даёт открыть на запись (держит антивирус —
+ * ответ тот же, уберётся в другой раз). Остальные системы отвечают списком процессов.
+ */
+export async function programRunning(program, platform = process.platform) {
+  if (platform === "win32") {
+    try { closeSync(openSync(program, "r+")); return false; } catch (error) { return error.code !== "ENOENT"; }
+  }
+  const { stdout } = await promisify(execFile)("ps", ["-eo", "args="], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  return stdout.split("\n").some((line) => line === program || line.startsWith(`${program} `));
+}
+
+/**
+ * Виден ли этому процессу экран человека: без него окно не проверить. На Linux экран называет окружение сеанса,
+ * и у службы пользователя, поднятой раньше него, этих переменных нет; на Windows и macOS спрашивать нечего.
+ */
+export function screenKnown(platform = process.platform, env = process.env) {
+  return platform !== "linux" || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+}
+
+/** Команда, которой человек ставит движок страниц сам, или null: на Windows его ставит Liver, на macOS он в системе. */
+export function webviewCommand(platform = process.platform) {
+  return platform === "linux" ? "sudo apt install libwebkit2gtk-4.1-0" : null;
+}

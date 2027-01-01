@@ -63,6 +63,10 @@ jobs:
         with:
           name: package-${{ matrix.os }}
           path: package
+      # Движка WebView2 нет — как на части машин с Windows 10: его должен принести установщик.
+      - name: Remove WebView2 (Windows)
+        if: runner.os == 'Windows'
+        run: node tools\webview2-part.mjs --remove
       - name: Install (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

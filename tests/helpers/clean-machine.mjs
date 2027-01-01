@@ -13,7 +13,7 @@
 // cleanProfileEnv(home) — то же без каталогов панели: для тестов раскладки данных в профиле.
 // cleanPanelOptions() — подмены того, что сервер панели по умолчанию спрашивает у машины:
 // аккаунты (не подключены, как на чистой машине), проверка обновлений (без git и сети),
-// железо, уже скачанные модели и место на диске. Тест передаёт свои подмены поверх.
+// железо, уже скачанные модели и место на диске, программа окна (не стоит и не ставится). Тест передаёт свои подмены поверх.
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -100,5 +100,5 @@ export const unknownBot = async () => ({ status: 401, json: async () => ({ ok: f
 
 /** Подмены для startServer/createPanel: всё, что сервер иначе спросил бы у этой машины и у Telegram. */
 export function cleanPanelOptions() {
-  return { fetchImpl: unknownBot, accounts: offlineAccounts(), updater: noUpdates(), localModels: cleanLocalModels() };
+  return { fetchImpl: unknownBot, accounts: offlineAccounts(), updater: noUpdates(), localModels: cleanLocalModels(), windowShell: { ensure: async () => ({ state: "absent" }), status: () => ({ state: "absent" }) } };
 }

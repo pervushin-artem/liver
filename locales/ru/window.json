@@ -1,0 +1,20 @@
+{
+  "_comment": "Своя оболочка окна в «Настройках» (console-core/window-shell.mjs, web-panel/server-window.mjs).",
+  "settings.window.title": "Новое окно Liver",
+  "settings.window.text": "Новому окну Liver нужно меньше памяти, чем нынешнему. На этом компьютере оно пока не готово, поэтому Liver открывается прежним окном. На агентов это не влияет.",
+  "settings.window.failed": "Почему не готово:",
+  "settings.window.working": "Ставлю и проверяю новое окно…",
+  "settings.window.ready": "Новое окно готово.",
+  "settings.window.check": "Проверить снова",
+  "settings.window.command": "Команда для терминала (Ubuntu и Debian):",
+  "settings.window.detail": "Что ответила система",
+  "settings.window.reason.download": "не удалось скачать программу окна. Проверьте интернет — панель повторит сама в течение часа.",
+  "settings.window.reason.engine_download": "не удалось скачать Microsoft WebView2 — без него Windows не показывает страницы в окне. Проверьте интернет — панель повторит сама в течение часа.",
+  "settings.window.reason.wrong": "скачанная программа окна — не та, что нужна этой версии Liver. Обновите Liver.",
+  "settings.window.reason.engine": "на компьютере нет части системы, которая показывает страницы в окне, и поставить её не удалось.",
+  "settings.window.reason.library": "в системе нет библиотеки WebKitGTK, которая показывает страницы в окне. Поставьте её и нажмите «Проверить снова».",
+  "settings.window.reason.silent": "программа окна запустилась, но не ответила. Перезагрузите компьютер и нажмите «Проверить снова».",
+  "settings.window.reason.start": "программа окна не запускается на этом компьютере. Её мог остановить антивирус, или система слишком старая.",
+  "settings.window.reason.failed": "проверка программы окна закончилась ошибкой.",
+  "settings.window.reason.absent": "программы окна для этой версии пока нет на сервере Liver. Панель проверит снова сама в течение часа."
+}

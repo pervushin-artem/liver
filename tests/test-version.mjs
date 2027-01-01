@@ -16,7 +16,7 @@ import { translator } from "../console-core/i18n.mjs";
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, nextVersion, parseVersion, SEMVER_TAG, versionFile } from "../console-core/version.mjs";
 import { windowTitle } from "../desktop/tray-menu.mjs";
 import { appScripts } from "./helpers/page-scripts.mjs";
-import { PREPARED_PARTS, checkRelease, lastRelease, nextRelease, patchesSinceRelease, releaseDue, writeVersion } from "../tools/next-version.mjs";
+import { checkRelease, lastRelease, nextRelease, patchesSinceRelease, releaseDue, writeVersion } from "../tools/next-version.mjs";
 import { currentVersion, versionAt, versionFromDescribeText } from "../console-core/code-version.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -155,7 +155,7 @@ test("напоминание о выпуске: раз в месяц или ко
   assert.deepEqual(releaseDue({ releasedAt: at, now: at + day, installerChanged: ["install/package/windows.iss"] }), { due: true, days: 1, installerChanged: ["install/package/windows.iss"] });
 });
 
-test("напоминание о выпуске: часть, которую установщик ещё не кладёт, его не зовёт; прочие — зовут", () => {
+test("напоминание о выпуске: сменилась часть установщика — зовёт; не менялась — нет", () => {
   const r = repo();
   const table = (parts) => {
     mkdirSync(join(r.dir, "tools"), { recursive: true });
@@ -165,12 +165,10 @@ test("напоминание о выпуске: часть, которую ус�
     return lastRelease(r.dir).installerChanged;
   };
   try {
-    const [prepared] = PREPARED_PARTS;
     assert.deepEqual(table({ node: { version: "1" } }), ["tools/package-parts.json"], "таблицы в метке не было");
     r.git("tag", "-a", "v1.3003.0", "-m", "x");
-    assert.deepEqual(table({ node: { version: "1" }, [prepared]: { version: "1" } }), []);
-    assert.deepEqual(table({ node: { version: "1" }, [prepared]: { version: "2" } }), []);
-    assert.deepEqual(table({ node: { version: "2" }, [prepared]: { version: "2" } }), ["tools/package-parts.json"]);
+    assert.deepEqual(lastRelease(r.dir).installerChanged, []);
+    assert.deepEqual(table({ node: { version: "2" } }), ["tools/package-parts.json"]);
   } finally { r.cleanup(); }
 });
 

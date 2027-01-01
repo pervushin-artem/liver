@@ -33,6 +33,16 @@ else {
   assert.match(rights, /S-1-5-18/);
   assert.doesNotMatch(rights, /S-1-1-0\b|S-1-5-11\b|S-1-5-32-545\b/, "данные видны другим пользователям");
 }
+// Установка закончилась на нынешнем main (install/finish-install.mjs). Собрано из ветки впереди него — дальше
+// проверяется собранная правка: она в git копии есть, программы в runtime — из установщика.
+{
+  const git = (...args) => execFileSync(join(app, win ? "runtime/git/cmd/git.exe" : "runtime/bin/git"), args, { windowsHide: true, cwd: app, encoding: "utf8" }).trim();
+  const built = process.env.GITHUB_SHA;
+  if (built && git("rev-list", "--count", `HEAD..${built}`) !== "0") {
+    console.log(`код установки: ${git("rev-parse", "HEAD")} → собранная правка ${built}`);
+    git("reset", "-q", "--hard", built);
+  }
+}
 const load = (path) => import(pathToFileURL(join(app, path)).href);
 const { electronBinary, launcherPlan, desktopFolder } = await load("install/install-desktop.mjs");
 const plan = launcherPlan({ ...(desktopFolder() ? { desktopDir: desktopFolder() } : {}) });
@@ -64,7 +74,7 @@ assert.ok(existsSync(join(app, "runtime", "NOTICE-ffmpeg.txt")), "нет лиц�
 const { readNotices } = await import(pathToFileURL(join(app, "console-core", "notices.mjs")).href);
 const notices = readNotices().map((n) => n.name);
 console.log(`лицензии в установке: ${notices.join(", ")}`);
-for (const name of ["Liver", "ffmpeg"]) assert.ok(notices.includes(name), `нет лицензии ${name} в окне «Лицензии»`);
+for (const name of ["Liver", "ffmpeg", "Liver window"]) assert.ok(notices.includes(name), `нет лицензии ${name} в окне «Лицензии»`);
 // Установка дошла до последней правки main (install/finish-install.mjs): пометки «не закончена» нет.
 assert.ok(!existsSync(join(data, "panel", "install-update.json")), "установка не доведена до последней правки");
 // Обновление: git из установки видит GitHub по https, файлы не считаются изменёнными.
@@ -83,6 +93,19 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   const result = await ensureVoice({ fetchImpl: noNetwork });
   assert.ok(result.installed || result.skipped === "current", JSON.stringify(result));
   assert.equal(voiceStatus().state, "installed");
+}
+
+// Программа своей оболочки окна приехала с установщиком вместе с движком страниц и годится на этой машине,
+// сеть не нужна. Пропала (или копию обновил код, который о ней не знает) — запуск панели докачивает её.
+{
+  const { ensureWindowShell } = await load("console-core/window-shell.mjs");
+  const noNetwork = async () => { throw new Error("программа окна пошла в сеть"); };
+  const placed = await ensureWindowShell({ fetchImpl: noNetwork });
+  assert.equal(placed.state, "ready", JSON.stringify(placed));
+  rmSync(join(app, "runtime", "shell"), { recursive: true });
+  const again = await ensureWindowShell();
+  assert.equal(again.state, "ready", JSON.stringify(again));
+  console.log(`окно: своя оболочка ${again.version}, движок ${again.engine}`);
 }
 
 // Своим ffmpeg: кружок собирается (в сборке LGPL нет libx264 — годится следующий кодировщик), а

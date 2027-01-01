@@ -19,7 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
-import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
+import { bundledNode } from "../console-core/platform/bundled.mjs";
 import { electronBinary, electronNeedsAppArmor, launcherKind, macBundleInfo, runsExecutable } from "../console-core/platform/desktop.mjs";
 import { desktopFolder, listElectronProcesses } from "../console-core/platform/desktop-processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
@@ -140,7 +140,7 @@ export function install({ repo = REPO, platform = process.platform, log = consol
   const t = panelTranslator();
   const appDir = join(repo, "desktop");
   // Из установочного файла Electron уже на месте.
-  if (!existsSync(RUNTIME_DIR) || !existsSync(electronBinary(appDir, platform))) {
+  if (!bundledNode() || !existsSync(electronBinary(appDir, platform))) {
     const npm = npmCommand(platform);
     log(t("install.desktop.electron"));
     // --no-save: package-lock.json не переписывается — изменённый, он навсегда запретил бы обновления (update.dirty).

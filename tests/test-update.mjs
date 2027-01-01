@@ -529,6 +529,21 @@ test("части версии: ffmpeg из таблицы установщика
   await assert.rejects(defaultPrepareParts("v2.0.0", { git, ensure: async () => ({}), ensureFfmpeg: offline }), (e) => e.key === "runtime.error.download_failed");
 });
 
+test("части версии: программа окна из её таблицы; держит обновление, только если сама не скачалась", async () => {
+  const pkg = { shell: { version: "9.9.9" } };
+  const git = async (args) => {
+    if (args[1] === "v2.0.0:tools/package-parts.json") return JSON.stringify(pkg);
+    throw new Error("нет");
+  };
+  const got = [];
+  const shell = (result) => ({ git, ensure: async () => ({}), ensureShell: async ({ parts }) => { got.push(parts); return result; } });
+  await defaultPrepareParts("v2.0.0", shell({ state: "ready" }));
+  assert.deepEqual(got, [pkg], "таблица — из самой версии");
+  for (const reason of ["engine_download", "engine", "start", "wrong"]) await defaultPrepareParts("v2.0.0", shell({ state: "failed", reason, detail: "x" }));
+  await defaultPrepareParts("v2.0.0", shell({ state: "busy" }));
+  await assert.rejects(defaultPrepareParts("v2.0.0", shell({ state: "failed", reason: "download", detail: "offline" })), (e) => e.key === "runtime.error.download_failed" && e.params.error === "offline");
+});
+
 // --- Находки независимой проверки (29.12.2026) -------------------------------------------------
 
 const stubs = (f) => ({ env: f.env, root: f.install, selfCheck: async () => {}, prepareParts: async () => {}, installHost: async () => {} });

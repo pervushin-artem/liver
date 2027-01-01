@@ -264,6 +264,10 @@ async function viewSettings() {
   const elevation = await elevationCard();
   if (elevation) cards.push(elevation);
 
+  // Новое окно — только пока оно не готово (app-window.js).
+  const shell = await windowCard();
+  if (shell) cards.push(shell);
+
   // Обновления: версия, «Проверить сейчас», автообновление исправлений (по умолчанию выключено).
   {
     const autoOn = update?.auto === true;

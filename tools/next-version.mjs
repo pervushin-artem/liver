@@ -30,13 +30,7 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 export const RELEASE_AFTER_DAYS = 30;
 const PARTS = "tools/package-parts.json";
 /** Файлы установщика и его частей: изменились с прошлой метки — пора собрать новые. */
-export const INSTALLER_PATHS = ["install/package", "install/install.mjs", "install/finish-install.mjs", "tools/build-package.mjs", PARTS, "console-core/voice-parts.json"];
-
-/** Части таблицы, которые установщик ещё не кладёт: ни выпуска, ни доставки обновлением они не просят. */
-export const PREPARED_PARTS = ["shell"];
-
-/** Таблица частей, какой её видит установщик. */
-const installedParts = (text) => JSON.stringify(Object.entries(JSON.parse(text.replace(/^\uFEFF/, ""))).filter(([name]) => !PREPARED_PARTS.includes(name)));
+export const INSTALLER_PATHS = ["install/package", "install/install.mjs", "install/finish-install.mjs", "install/webview2.mjs", "tools/build-package.mjs", PARTS, "console-core/voice-parts.json"];
 
 /** Пора ли выпуск: {due, days, installerChanged}. releasedAt и now — мс. */
 export function releaseDue({ releasedAt, now = Date.now(), installerChanged = [] }) {
@@ -51,10 +45,7 @@ export function lastRelease(root) {
   try { tag = git("describe", "--tags", "--abbrev=0", "--first-parent", "--match", "v[0-9]*", "HEAD"); } catch { return null; }
   const at = Number(git("log", "-1", "--format=%ct", `${tag}^{commit}`)) * 1000;
   const installerChanged = git("diff", "--name-only", `${tag}..HEAD`, "--", ...INSTALLER_PATHS).split(/\r?\n/).filter(Boolean);
-  const sameParts = () => {
-    try { return installedParts(git("show", `${tag}:${PARTS}`)) === installedParts(git("show", `HEAD:${PARTS}`)); } catch { return false; }
-  };
-  return { tag, at, installerChanged: installerChanged.filter((file) => file !== PARTS || !sameParts()) };
+  return { tag, at, installerChanged };
 }
 
 const gitIn = (root) => (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();

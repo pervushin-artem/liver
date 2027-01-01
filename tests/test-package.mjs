@@ -17,6 +17,7 @@ import { electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 import { createWithAdmin } from "../install/install.mjs";
 import { removeLaunchers } from "../install/uninstall.mjs";
 import { FFMPEG_FILE, ffmpegNotice, partFiles, placeFfmpeg } from "../tools/build-package.mjs";
+import { signedByMicrosoft } from "../tools/webview2-part.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(ROOT, path), "utf8").replaceAll("\r\n", "\n");
@@ -122,12 +123,12 @@ test("сборка: у каждой чужой программы адрес htt
   const systems = ["win32-x64", "darwin-arm64", "darwin-x64", "linux-x64"];
   for (const [name, part] of Object.entries(parts)) {
     assert.match(part.base, /^https:\/\/(nodejs\.org|github\.com)\//, name);
-    const need = name === "cliclick" ? systems.filter((s) => s.startsWith("darwin")) : name === "tmux" ? systems.slice(1) : systems;
+    const need = name === "cliclick" ? systems.filter((s) => s.startsWith("darwin")) : name === "tmux" ? systems.slice(1) : name === "webview2" ? ["win32-x64"] : systems;
     for (const system of need) {
       const files = partFiles(part, system);
       assert.ok(files.length, `${name} ${system}`);
       for (const [url, sha] of files) {
-        assert.match(url, /^https:\/\/[^/]+\/.+\.(zip|tar\.gz|tar\.xz)$/, `${name} ${system}`);
+        assert.match(url, name === "webview2" ? /^https:\/\/[^/]+\/.+\.exe$/ : /^https:\/\/[^/]+\/.+\.(zip|tar\.gz|tar\.xz)$/, `${name} ${system}`);
         assert.match(sha, /^[0-9a-f]{64}$/, `${name} ${system}`);
       }
     }
@@ -218,6 +219,22 @@ test("установка = установлено всё: установщик W
 });
 
 // Установка — это установлено всё (владелец, 27.12.2026): ffmpeg и ffprobe едут в установочном файле.
+test("движок WebView2 в установщике Windows: ставится только там, где его нет; файл закреплён и подписан Microsoft", () => {
+  const iss = read("install/package/windows.iss");
+  assert.match(iss, /Source: "\{#Webview\}"; DestName: "webview2\.exe"; Flags: dontcopy nocompression/);
+  const webview = iss.slice(iss.indexOf("procedure InstallWebview"), iss.indexOf("procedure CurStepChanged"));
+  assert.ok(webview.indexOf("'needed'") < webview.indexOf("ExtractTemporaryFile('webview2.exe')") && webview.indexOf("ExtractTemporaryFile('webview2.exe')") < webview.indexOf("'install \""), "сначала спросить, потом извлечь и поставить");
+  const post = iss.slice(iss.indexOf("procedure CurStepChanged"));
+  assert.ok(post.indexOf("if not Ready") < post.indexOf("InstallWebview;") && post.indexOf("InstallWebview;") < post.indexOf("'finish-install.mjs'"), "до обновления: оно проверяет программу окна");
+  const { webview2 } = JSON.parse(read("tools/package-parts.json"));
+  const [[url, sha256]] = partFiles(webview2, "win32-x64");
+  assert.match(url, new RegExp(`/releases/download/runtime-webview2-${webview2.version.replaceAll(".", "\\.")}/`));
+  assert.match(sha256, /^[0-9a-f]{64}$/);
+  assert.match(webview2.source, /^https:\/\/[\w.-]+\.microsoft\.com\//);
+  assert.ok(signedByMicrosoft("Valid|CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\r\n"));
+  for (const answer of ["HashMismatch|CN=Microsoft Corporation, O=Microsoft Corporation, C=US", "Valid|CN=O=Microsoft Corporation Ltd, O=Other, C=US", "Valid|CN=x, O=Microsoft Corporation Ltd", "NotSigned|", ""]) assert.ok(!signedByMicrosoft(answer), answer);
+});
+
 test("ffmpeg в установочном файле: закреплённые сборки, только ffmpeg и ffprobe, лицензия рядом, PATH у всех", () => withDir((dir) => {
   const parts = JSON.parse(read("tools/package-parts.json"));
   const ff = parts.ffmpeg;

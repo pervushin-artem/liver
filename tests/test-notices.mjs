@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { NOTICE_FILES, readNotices } from "../console-core/notices.mjs";
+import { packageParts } from "../console-core/runtime-parts.mjs";
 
 test("лицензии: установка из репозитория — только своя, установщик — и программы в runtime", () => {
   const own = readNotices();
@@ -21,8 +22,12 @@ test("лицензии: установка из репозитория — то�
     writeFileSync(join(root, "runtime", "node", "LICENSE"), "Node");
     writeFileSync(join(root, "runtime", "git", "LICENSE.txt"), "GPL-2");
     assert.deepEqual(readNotices({ root }).map((n) => n.name), ["Liver", "ffmpeg", "Node.js", "Git"]);
+    const shell = join(root, "runtime", "shell", packageParts().shell.version);
+    mkdirSync(shell, { recursive: true });
+    writeFileSync(join(shell, "NOTICE-shell.txt"), "MPL");
+    assert.deepEqual(readNotices({ root, voice: () => [] }).at(-1), { name: "Liver window", text: "MPL" });
     // Нечитаемый файл не роняет список.
-    assert.deepEqual(readNotices({ root, read: (p) => { if (p.includes("node")) throw new Error("EACCES"); return "x"; } }).map((n) => n.name), ["Liver", "ffmpeg", "Git"]);
+    assert.deepEqual(readNotices({ root, read: (p) => { if (p.includes("node")) throw new Error("EACCES"); return "x"; } }).map((n) => n.name), ["Liver", "ffmpeg", "Git", "Liver window"]);
   } finally { removeTestDir(root); }
   assert.ok(NOTICE_FILES.every((n) => n.files.length));
 });

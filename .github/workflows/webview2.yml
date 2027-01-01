@@ -1,0 +1,46 @@
+# Закреплённая копия движка WebView2 для установщика Windows (docs/РАЗРАБОТКА.md, «Движок WebView2»): нынешний
+# файл Microsoft, проверка подписи и установка на этой машине. Вручную и на ветке, где менялось, чем он берётся:
+#   gh workflow run webview2.yml --ref main
+# Файл остаётся при запуске. В постоянный выпуск runtime-webview2-<версия> его выкладывает разработчик: прав на
+# запись у автопроверок нет.
+name: webview2
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - ".github/workflows/webview2.yml"
+      - "tools/webview2-part.mjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webview2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pin:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Download, verify, install
+        run: |
+          node tools/webview2-part.mjs dist/webview2 | tee part.json
+          { echo '```json'; cat part.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webview2
+          path: dist/webview2/*.exe
+          compression-level: 0
+          if-no-files-found: error

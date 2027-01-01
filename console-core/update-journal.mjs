@@ -48,24 +48,28 @@ export const readUpdateRecord = (root) => readJsonState(updatePaths(root).record
 const owners = new Map();
 
 /**
- * Замок обновления: null — занят; иначе функция, которая его снимает. После перезагрузки номер
- * оборванного обновления мог достаться другой программе — сверяется и время запуска. Живого владельца
+ * Жив ли владелец замка, взятого в at: после перезагрузки его номер мог достаться другой программе,
+ * поэтому сверяется и время запуска. Для tryFileLock с ownerOnly.
+ */
+export function lockOwnerAlive(pid, at) {
+  if (!pidAlive(pid)) return false;
+  const key = `${pid} ${at}`;
+  if (!owners.has(key)) {
+    const born = processIdentity(pid)?.created;
+    owners.set(key, !(Number.isFinite(born) && born - Date.parse(at) > REUSED_PID_MS));
+  }
+  return owners.get(key);
+}
+
+/**
+ * Замок обновления: null — занят; иначе функция, которая его снимает. Живого владельца
  * не снимает и возраст: ноутбук мог уснуть посреди обновления. В папку нельзя писать (программу
  * обновлял другой пользователь) — исключение с noAccess, а не «занят».
  */
 export function takeUpdateLock(root) {
-  const alive = (pid, at) => {
-    if (!pidAlive(pid)) return false;
-    const key = `${pid} ${at}`;
-    if (!owners.has(key)) {
-      const born = processIdentity(pid)?.created;
-      owners.set(key, !(Number.isFinite(born) && born - Date.parse(at) > REUSED_PID_MS));
-    }
-    return owners.get(key);
-  };
   const { dir, lock } = updatePaths(root);
   try {
-    const release = tryFileLock(lock, { staleMs: LOCK_STALE_MS, alive, ownerOnly: true });
+    const release = tryFileLock(lock, { staleMs: LOCK_STALE_MS, alive: lockOwnerAlive, ownerOnly: true });
     // Windows отвечает «нет доступа» и на занятый замок, и на папку без прав: различает проба.
     if (!release) writeProbe(dir);
     return release;

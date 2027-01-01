@@ -1,0 +1,20 @@
+{
+  "_comment": "The new window program in Settings (console-core/window-shell.mjs, web-panel/server-window.mjs).",
+  "settings.window.title": "New Liver window",
+  "settings.window.text": "The new Liver window needs less memory than the current one. It is not ready on this computer yet, so Liver opens in the previous window. Agents are not affected.",
+  "settings.window.failed": "Why it is not ready:",
+  "settings.window.working": "Installing and checking the new window…",
+  "settings.window.ready": "The new window is ready.",
+  "settings.window.check": "Check again",
+  "settings.window.command": "Terminal command (Ubuntu and Debian):",
+  "settings.window.detail": "What the system answered",
+  "settings.window.reason.download": "the window program could not be downloaded. Check the internet connection — the panel will try again within an hour.",
+  "settings.window.reason.engine_download": "Microsoft WebView2 could not be downloaded, and without it Windows cannot show pages in the window. Check the internet connection — the panel will try again within an hour.",
+  "settings.window.reason.wrong": "the downloaded window program is not the one this version of Liver needs. Update Liver.",
+  "settings.window.reason.engine": "this computer lacks the system component that shows pages in the window, and it could not be installed.",
+  "settings.window.reason.library": "the system lacks the WebKitGTK library that shows pages in the window. Install it and press “Check again”.",
+  "settings.window.reason.silent": "the window program started but did not answer. Restart the computer and press “Check again”.",
+  "settings.window.reason.start": "the window program does not start on this computer. An antivirus may have stopped it, or the system is too old.",
+  "settings.window.reason.failed": "the check of the window program ended with an error.",
+  "settings.window.reason.absent": "the window program for this version is not on the Liver server yet. The panel will check again within an hour."
+}

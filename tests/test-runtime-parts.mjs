@@ -11,7 +11,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { bundledFfmpegMissing, ensureBundledFfmpeg, ffmpegHome, partFiles } from "../console-core/runtime-parts.mjs";
-import { PREPARED_PARTS } from "../tools/next-version.mjs";
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const tarBin = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -80,23 +79,18 @@ test("файлы части: одна пара с общим base или спи�
 });
 
 // Поставленные раньше получают при обновлении только то, что умеет доставить prepareParts
-// (console-core/update.mjs): ffmpeg и голос. Остальные программы установщика стоят с первого
+// (console-core/update.mjs): ffmpeg, программу окна с движком страниц и голос. Остальные программы установщика стоят с первого
 // пакета и не менялись. Сменили версию или добавили часть — эта проверка падает, пока
 // обновление не научится её доставлять (иначе у старых установок её не будет).
 test("таблица установщика: каждая часть доставляется обновлением или не менялась с первого пакета", () => {
   const table = JSON.parse(readFileSync(new URL("../tools/package-parts.json", import.meta.url), "utf8"));
-  const delivered = new Set(["ffmpeg"]);
-  // Своя оболочка окна: часть готова, но её ещё не ставит никто — ни установщик, ни обновление.
-  const unused = new Set(PREPARED_PARTS);
-  for (const file of ["console-core/update.mjs", "tools/build-package.mjs"]) {
-    const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
-    for (const name of unused) assert.doesNotMatch(text, new RegExp(`\\b(table|parts)\\??\\.${name}\\b|\\("${name}"`), `${file} берёт ${name} — научите обновление доставлять её и уберите отсюда`);
-  }
+  const delivered = new Set(["ffmpeg", "shell", "webview2"]);
   const pinned = { node: "22.23.1", git: "2.56.1", bun: "1.4.5", tmux: "3.8a", cliclick: "5.1" };
   const update = readFileSync(new URL("../console-core/update.mjs", import.meta.url), "utf8");
   assert.match(update, /if \(table\?\.ffmpeg\)/, "обновление доставляет ffmpeg");
+  assert.match(update, /if \(table\?\.shell\)/, "обновление доставляет программу окна (движок — console-core/window-shell.mjs)");
   for (const [name, part] of Object.entries(table)) {
-    if (delivered.has(name) || unused.has(name)) continue;
+    if (delivered.has(name)) continue;
     assert.equal(part.version, pinned[name], `${name}: новая версия или новая часть — научите prepareParts доставлять её поставленным раньше`);
   }
 });

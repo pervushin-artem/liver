@@ -1,5 +1,5 @@
 ﻿; Установочный файл Windows (Inno Setup 6). Собирает tools/build-package.mjs:
-;   iscc /DVersion=1.3001.0 /DDisplayVersion=1.3001 /DPayload=<папка с app> /DOutput=<куда> install\package\windows.iss
+;   iscc /DVersion=1.3001.0 /DDisplayVersion=1.3001 /DPayload=<папка с app> /DWebview=<установщик WebView2> /DOutput=<куда> install\package\windows.iss
 ; Version — номер для системы (три части, список программ Windows). Человек номера не видит:
 ; окно установки — просто «Liver», установка доводит программу до последней правки main
 ; (finish-install.mjs), номер этого файла ничего не значит. DisplayVersion — для журнала сборки.
@@ -62,6 +62,8 @@ en.NeedInternet=Installing Liver needs the internet — connect and run the inst
 ru.NeedInternet=Для установки нужен интернет — подключитесь и запустите установку снова.
 en.Updating=Downloading the latest fixes…
 ru.Updating=Скачиваю последние исправления…
+en.Webview=Installing Microsoft WebView2…
+ru.Webview=Устанавливаю Microsoft WebView2…
 en.FinishLater=Liver is installed, but the latest fixes did not install. Liver will install them itself when it starts.%n%n%1
 ru.FinishLater=Liver установлен, но последние исправления не встали. Liver поставит их сам при запуске.%n%n%1
 en.Stopping=Liver could not be stopped, so nothing was removed. Open Liver, stop all agents and try again.%n%n%1
@@ -85,6 +87,8 @@ Source: "{#Payload}\app\runtime\git\*"; DestDir: "{tmp}\git"; Flags: dontcopy re
 Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Excludes: "\runtime\voice-seed\*"; Flags: recursesubdirs createallsubdirs ignoreversion
 ; Распознавание голоса (архивы и модель) уже сжато — не тратим минуты сборки на повторное сжатие.
 Source: "{#Payload}\app\runtime\voice-seed\*"; DestDir: "{app}\app\runtime\voice-seed"; Flags: ignoreversion nocompression
+; Движок страниц окна (WebView2). Извлекается и ставится, только если в Windows его нет.
+Source: "{#Webview}"; DestName: "webview2.exe"; Flags: dontcopy nocompression
 
 [Run]
 ; Установка — это установлено всё: Claude Code (его официальным установщиком — раздавать его нельзя)
@@ -118,17 +122,17 @@ begin
   if Length(Result) > 600 then Result := Copy(Result, Length(Result) - 599, 600);
 end;
 
-{ Node пишет в журнал через cmd: у Exec вывода нет. Args — постоянные слова, без кавычек. }
-function RunNodeArgs(const App, Script, Args, Log: String): Boolean;
+{ Node пишет в журнал через cmd: у Exec вывода нет. Args — постоянные слова и пути в кавычках. }
+function RunNodeArgs(const App, Script, Args, LogFile: String): Boolean;
 var
   Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{cmd}'), '/d /s /c ""' + App + '\runtime\node\node.exe" "' + App + '\install\' + Script + '" ' + Args + ' > "' + Log + '" 2>&1"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Result := Exec(ExpandConstant('{cmd}'), '/d /s /c ""' + App + '\runtime\node\node.exe" "' + App + '\install\' + Script + '" ' + Args + ' > "' + LogFile + '" 2>&1"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
-function RunNode(const App, Script, Log: String): Boolean;
+function RunNode(const App, Script, LogFile: String): Boolean;
 begin
-  Result := RunNodeArgs(App, Script, '', Log);
+  Result := RunNodeArgs(App, Script, '', LogFile);
 end;
 
 function NextButtonClick(Page: Integer): Boolean;
@@ -169,24 +173,44 @@ begin
     Result := FmtMessage(CustomMessage('NoFolder'), [Dir]);
 end;
 
+{ Движок страниц окна: есть в Windows — не трогаем. Не встал — не сбой установки: Liver откроется прежним
+  окном, панель попробует сама (install\webview2.mjs). }
+procedure InstallWebview;
+var
+  App: String;
+begin
+  App := ExpandConstant('{app}\app');
+  if not RunNodeArgs(App, 'webview2.mjs', 'needed', ExpandConstant('{tmp}\liver-webview2.log')) then exit;
+  WizardForm.StatusLabel.Caption := CustomMessage('Webview');
+  try
+    ExtractTemporaryFile('webview2.exe');
+  except
+    Log('WebView2: ' + GetExceptionMessage);
+    exit;
+  end;
+  if not RunNodeArgs(App, 'webview2.mjs', 'install "' + ExpandConstant('{tmp}\webview2.exe') + '"', ExpandConstant('{tmp}\liver-webview2.log')) then
+    Log('WebView2: ' + LastLines(ExpandConstant('{tmp}\liver-webview2.log')));
+end;
+
 procedure CurStepChanged(Step: TSetupStep);
 var
-  Log: String;
+  LogFile: String;
 begin
   if Step <> ssPostInstall then exit;
   WizardForm.StatusLabel.Caption := CustomMessage('Finishing');
-  Log := ExpandConstant('{tmp}\liver.log');
-  Ready := RunNode(ExpandConstant('{app}\app'), 'install.mjs', Log);
+  LogFile := ExpandConstant('{tmp}\liver.log');
+  Ready := RunNode(ExpandConstant('{app}\app'), 'install.mjs', LogFile);
   if not Ready then begin
-    SuppressibleMsgBox(FmtMessage(CustomMessage('Failed'), [LastLines(Log)]), mbError, MB_OK, IDOK);
+    SuppressibleMsgBox(FmtMessage(CustomMessage('Failed'), [LastLines(LogFile)]), mbError, MB_OK, IDOK);
     exit;
   end;
+  InstallWebview;
   { До последней правки main (install\finish-install.mjs). Не вышло — копия рабочая и помечена
     незаконченной: панель доделает при запуске. }
   WizardForm.StatusLabel.Caption := CustomMessage('Updating');
-  Log := ExpandConstant('{tmp}\liver-update.log');
-  if not RunNode(ExpandConstant('{app}\app'), 'finish-install.mjs', Log) then
-    SuppressibleMsgBox(FmtMessage(CustomMessage('FinishLater'), [LastLines(Log)]), mbInformation, MB_OK, IDOK);
+  LogFile := ExpandConstant('{tmp}\liver-update.log');
+  if not RunNode(ExpandConstant('{app}\app'), 'finish-install.mjs', LogFile) then
+    SuppressibleMsgBox(FmtMessage(CustomMessage('FinishLater'), [LastLines(LogFile)]), mbInformation, MB_OK, IDOK);
   { Права администратора: окно UAC — только при галочке и не в тихой установке (там включат
     в «Настройках»). Отказ в окне Windows — не сбой установки. }
   if WizardIsTaskSelected('admin') and not WizardSilent then begin
@@ -204,13 +228,13 @@ end;
 
 function InitializeUninstall: Boolean;
 var
-  Log: String;
+  LogFile: String;
 begin
   Result := True;
   if not FileExists(ExpandConstant('{app}\app\runtime\node\node.exe')) then exit;
-  Log := ExpandConstant('{tmp}\liver-uninstall.log');
-  Result := RunNode(ExpandConstant('{app}\app'), 'uninstall.mjs', Log);
-  if not Result then SuppressibleMsgBox(FmtMessage(CustomMessage('Stopping'), [LastLines(Log)]), mbError, MB_OK, IDOK);
+  LogFile := ExpandConstant('{tmp}\liver-uninstall.log');
+  Result := RunNode(ExpandConstant('{app}\app'), 'uninstall.mjs', LogFile);
+  if not Result then SuppressibleMsgBox(FmtMessage(CustomMessage('Stopping'), [LastLines(LogFile)]), mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

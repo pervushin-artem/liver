@@ -167,5 +167,14 @@
       "liver-shell-0.1.0-linux-arm64.tar.gz",
       "e502cb1f60f67ff21040c5a7f37babc7e60d07fb6ecbd759b0f3f61d2d2d40f9"
     ]
+  },
+  "webview2": {
+    "version": "159.0.4402.78",
+    "base": "https://github.com/pervushin-artem/liver/releases/download/runtime-webview2-159.0.4402.78/",
+    "source": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/dce095bb-66f3-4fd6-b0f0-fe4592ee7bc4/MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+    "win32-x64": [
+      "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+      "3676000d661ef2532b384d985c4e508862f3f7c0426a9e7c66895c28d9f0c8ac"
+    ]
   }
 }

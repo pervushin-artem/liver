@@ -24,10 +24,11 @@ const UPDATE_TTL_MS = 24 * 3600_000;
 export const OFFLINE_TTL_MS = 10 * 60_000;
 
 /**
- * updater, restartAfterUpdate — подмены createPanel; voiceJobs — forUpdate из server-voice.mjs;
+ * updater, restartAfterUpdate — подмены createPanel; partJobs() — доставка частей при запуске
+ * ({ hold, resume } — forUpdate из server-voice.mjs и server-window.mjs);
  * later — отложенный запуск повтора без связи (подмена в тестах).
  */
-export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, voiceJobs, later = setTimeout }) {
+export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, partJobs, later = setTimeout }) {
   // Обновление панели (console-core/update.mjs): проверка с сетью — при запуске и не чаще
   // раза в сутки (auto-update.mjs) или по кнопке «Проверить»; страница берёт уже узнанное.
   // Установка — по кнопке (или сама, если владелец включил автообновление), затем перезапуск.
@@ -90,12 +91,11 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     updating = true;
     try {
       // Обновление само ставит части новой версии (update.mjs) — в ту же папку; идущую установку дожидаемся.
-      const voiceDone = voiceJobs.hold();
-      if (voiceDone) await voiceDone;
+      await Promise.all(partJobs().map((part) => part.hold()));
       let result;
       try { result = await updater.apply(String(target ?? ""), { env }); }
-      // Не встало — распознавание повторяется, как прежде (если повтор был запущен при старте).
-      catch (error) { updating = false; voiceJobs.resume(); throw error; }
+      // Не встало — доставка частей повторяется, как прежде (если была запущена при старте).
+      catch (error) { updating = false; for (const part of partJobs()) part.resume(); throw error; }
       forgetKnown();
       // Версия уже стоит; не начался перезапуск — сервер остаётся на прежней, страница скажет почему.
       try { await restartOnce(); } catch (error) { return { ...result, restarting: false, restartError: messageOf(error, panelTranslator(env)) }; }

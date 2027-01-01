@@ -5,14 +5,16 @@
 // листы кадров, замер роликов, голос из кружков и m4a.
 //
 // Только у программы из установщика (есть runtime/node). Поставленную из репозитория человек
-// ведёт сам — туда ничего не кладём.
+// ведёт сам — чужих программ туда не кладём. Программа окна — своя часть Liver, её доставляет каждой
+// копии console-core/window-shell.mjs теми же функциями.
 
 import { execFile } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { download } from "./download.mjs";
+import { download, sha256File } from "./download.mjs";
+import { readJsonRequired } from "./fsutil.mjs";
 import { RUNTIME_DIR, ffmpegGplBuild, ffmpegShipsDlls, ffmpegSubdir } from "./platform/bundled.mjs";
 import { hasPosixModes } from "./platform/files.mjs";
 import { executableName, systemTar, tarReadsZip } from "./platform/programs.mjs";
@@ -21,6 +23,9 @@ import "./platform/exec-search.mjs"; // не искать программы в 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const PACKAGE_PARTS_FILE = join(REPO, "tools", "package-parts.json");
 const GPL_FILE = join(REPO, "install", "package", "licenses", "gpl-3.0.txt");
+
+/** Таблица частей этой копии программы. */
+export const packageParts = () => readJsonRequired(PACKAGE_PARTS_FILE);
 
 /** Цель частей установщика: как у tools/build-package.mjs — система и процессор Node. */
 export const partTarget = (platform = process.platform, arch = process.arch) => `${platform}-${arch}`;
@@ -88,11 +93,26 @@ const run = (program, args) => new Promise((ok, fail) => {
 });
 
 /** Распаковать: .zip на Linux и macOS — unzip, остальное (и всё на Windows) — tar: он сам узнаёт gz и xz. */
-async function unpack(archive, into, platform) {
+export async function unpack(archive, into, platform = process.platform) {
   mkdirSync(into, { recursive: true });
   const tar = systemTar({ platform });
   if (archive.endsWith(".zip") && !tarReadsZip(platform)) await run("unzip", ["-q", "-o", archive, "-d", into]);
   else await run(tar, ["-xf", archive, "-C", into]);
+}
+
+/**
+ * Файл части — в file; уже лежит тот самый — не качается. Сеть не дала — исключение с key
+ * "runtime.error.download_failed": пройдёт само. Не тот файл (sha, размер) или его нет на
+ * сервере (absent) — исключение без key: обновление этим не держат.
+ */
+export async function fetchPart(url, file, sha256, { fetchImpl = fetch } = {}) {
+  if (existsSync(file) && await sha256File(file) === sha256) return file;
+  try { return await download(url, file, sha256, { fetchImpl, retries: 3 }); }
+  catch (error) {
+    const message = String(error?.message ?? error).split(/\r?\n/)[0];
+    if (/sha256 mismatch|size mismatch|HTTP 4\d\d/.test(message)) throw Object.assign(new Error(message), { absent: /HTTP 4\d\d/.test(message) });
+    throw Object.assign(new Error(message), { key: "runtime.error.download_failed", params: { error: message } });
+  }
 }
 
 /**
@@ -105,7 +125,7 @@ export async function ensureBundledFfmpeg({
   parts = null, runtime = RUNTIME_DIR, platform = process.platform, target = partTarget(platform), fetchImpl = fetch, gpl = GPL_FILE,
 } = {}) {
   if (!bundledFfmpegMissing({ runtime, platform })) return { skipped: "present" };
-  const table = parts ?? JSON.parse(readFileSync(PACKAGE_PARTS_FILE, "utf8").replace(/^\uFEFF/, ""));
+  const table = parts ?? packageParts();
   const files = partFiles(table.ffmpeg, target);
   if (!files.length) return { skipped: "unsupported" };
   const work = join(runtime, ".parts-ffmpeg");
@@ -114,13 +134,7 @@ export async function ensureBundledFfmpeg({
     const unpacked = join(work, "unpacked");
     for (const [url, sha256] of files) {
       const archive = join(work, basename(new URL(url).pathname));
-      try { await download(url, archive, sha256, { fetchImpl, retries: 3 }); }
-      catch (error) {
-        const message = String(error?.message ?? error).split(/\r?\n/)[0];
-        // Не тот файл (sha, размер, 404) — сеть не поможет: обновление не держим, пусть скажет проверка.
-        if (/sha256 mismatch|size mismatch|HTTP 4\d\d/.test(message)) return { skipped: "failed", error: message };
-        throw Object.assign(new Error(message), { key: "runtime.error.download_failed", params: { error: message } });
-      }
+      await fetchPart(url, archive, sha256, { fetchImpl }); // не тот файл — сеть не поможет: обновление не держим
       await unpack(archive, unpacked, platform);
     }
     const inside = readdirSync(unpacked);

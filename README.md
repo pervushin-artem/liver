@@ -121,7 +121,9 @@ The interface is in English and Russian. You choose the language on first start.
    System Settings → Privacy & Security and press **Open Anyway**.
 3. Allow the installation when the system asks for administrator permission.
 
-The installer is 600–800 MB and needs the internet at the end, to get the latest fixes.
+The installer is 700–950 MB and needs the internet at the end, to get the latest fixes.
+On Windows it carries Microsoft WebView2 and installs it only if it is missing; Microsoft's terms are
+in Settings → Licenses.
 
 > [!IMPORTANT]
 > On Windows, Liver and its agents run with administrator rights by default, so that agents can

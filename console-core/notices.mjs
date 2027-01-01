@@ -1,13 +1,14 @@
-// Лицензии панели и программ, которые едут в установке (runtime/): Node.js, Git, Bun, ffmpeg, и
+// Лицензии панели и программ, которые едут в установке (runtime/): своей оболочки окна, Node.js, Git, Bun, ffmpeg, и
 // распознавания голоса, которое панель ставит в папку данных: whisper.cpp и, если стоит сборка
 // CUDA, соглашение NVIDIA (console-core/voice-runtime.mjs, voiceNotices).
 // Настройки → «Обновления» → «Лицензии» показывают их тексты, как «О программе» у приложений.
-// Установка из репозитория своих программ не имеет — там только лицензия панели и распознавания.
+// Установка из репозитория чужих программ не имеет — там лицензии панели, программы окна и распознавания.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { packageParts } from "./runtime-parts.mjs";
 import { voiceNotices } from "./voice-runtime.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,10 +24,13 @@ export const NOTICE_FILES = [
   { name: "Bun", files: ["runtime/bun/LICENSE", "runtime/bun/LICENSE.md"] },
 ];
 
+/** Тексты программы окна — в папке её номера (console-core/window-shell.mjs). */
+const windowNotice = (root) => ({ name: "Liver window", files: [join(root, "runtime", "shell", packageParts().shell.version, "NOTICE-shell.txt")] });
+
 /** [{name, text}] — только найденные; длинный текст обрезается. Не бросает. voice — лицензии распознавания (пути полные). */
 export function readNotices({ root = REPO, exists = existsSync, read = (p) => readFileSync(p, "utf8"), voice = safeVoiceNotices } = {}) {
   const out = [];
-  const entries = [...NOTICE_FILES.map(({ name, files }) => ({ name, files: files.map((f) => join(root, f)) })), ...voice()];
+  const entries = [...NOTICE_FILES.map(({ name, files }) => ({ name, files: files.map((f) => join(root, f)) })), windowNotice(root), ...voice()];
   for (const { name, files } of entries) {
     const file = files.find((f) => exists(f));
     if (!file) continue;

@@ -229,7 +229,7 @@ function serverUpdate(home, check, { apply = async () => ({}) } = {}) {
   const env = { AGENT_CONSOLE_HOME: home };
   const update = createUpdate({ env, clock: () => world.time, tr: (key) => key }, {
     updater: { check: () => { world.checks++; return check(world.checks); }, apply }, restartAfterUpdate: async () => {},
-    voiceJobs: { hold: () => null, resume: () => {} },
+    partJobs: () => [],
     later: (fn, ms) => { world.armed.push({ fn, ms }); return {}; },
   });
   const call = (method, path, body) => update.routes.find(([m, re]) => m === method && re.test(path))[2](body);

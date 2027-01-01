@@ -518,13 +518,20 @@ function partsErrorText(error, env) {
  * Части версии tag, которые ставит панель: voice-parts.json из этой версии (git show) — его
  * ставит ensureVoice ещё прежним кодом (формат таблицы общий). Таблицы в версии нет — ничего.
  */
-export async function defaultPrepareParts(tag, { env = process.env, git, ensure, ensureFfmpeg } = {}) {
+export async function defaultPrepareParts(tag, { env = process.env, git, ensure, ensureFfmpeg, ensureShell } = {}) {
   // Свои программы установщика (ffmpeg): у поставленного раньше их нет — ставим по таблице версии.
   let table = null;
   try { table = JSON.parse(String(await git(["show", `${tag}:tools/package-parts.json`])).replace(/^\uFEFF/, "")); } catch { table = null; }
   if (table?.ffmpeg) {
     const runFfmpeg = ensureFfmpeg ?? (await import("./runtime-parts.mjs")).ensureBundledFfmpeg;
     await runFfmpeg({ parts: table });   // не скачалось — бросает: держит обновление, как голос
+  }
+  // Программа своей оболочки окна — рядом с нынешней, в папку своего номера. Держит обновление тоже только
+  // «не скачалась»; движок страниц (сотни мегабайт, нужен редко) и негодную программу доделает запуск панели.
+  if (table?.shell) {
+    const runShell = ensureShell ?? (await import("./window-shell.mjs")).ensureWindowShell;
+    const shell = await runShell({ parts: table, env });
+    if (shell.reason === "download") throw Object.assign(new Error(shell.detail), { key: "runtime.error.download_failed", params: { error: shell.detail } });
   }
   let text;
   try { text = await git(["show", `${tag}:console-core/voice-parts.json`]); } catch { return { skipped: "no-table" }; }

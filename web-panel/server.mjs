@@ -43,6 +43,7 @@ import { hasDeepseekKey, removeDeepseekKey, writeDeepseekKey } from "../console-
 import { availableLanguages, loadMessages } from "../console-core/i18n.mjs";
 import { currentCodeStamp } from "../console-core/agent-code.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
+import { ensureWindowShell, windowShellStatus } from "../console-core/window-shell.mjs";
 import { readAssets, watchCode } from "./build-stamp.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -68,6 +69,7 @@ import { createDisk, defaultProjectsMove } from "./server-disk.mjs";
 import { createTerminalRoutes, defaultTerminals } from "./server-terminals.mjs";
 import { createMemory } from "./server-memory.mjs";
 import { createElevation } from "./server-elevation.mjs";
+import { createWindowShell } from "./server-window.mjs";
 
 // Тестам и другим модулям — прежние имена отсюда.
 export { handlerFailure } from "./server-errors.mjs";
@@ -102,7 +104,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   startProjectsMove = defaultProjectsMove(env),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
   publicDir = PUBLIC_DIR, codeChanged = null, terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid),
-  openToken = openCodexTokenAsync, logError = null, elevation = undefined, memory = {} } = {}) {
+  openToken = openCodexTokenAsync, logError = null, elevation = undefined, memory = {},
+  windowShell = { ensure: (options) => ensureWindowShell({ env, ...options }), status: () => windowShellStatus() } } = {}) {
   if (!secret) throw new Error("panel secret is required");
   // Страница и все словари — той же версии, что и этот сервер (build-stamp.mjs).
   const assets = readAssets(publicDir);
@@ -119,8 +122,9 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     codeChanged: codeChanged ?? watchCode({ onProblem: (error) => ctx.failed("code check", String(error?.message ?? error)) }),
     guardInfo: guard.guardInfo, timersOrError: timers.timersOrError, localModels, deepseekRoutes, stopMarkDir, startSupervisor, resultWaitMs,
   });
-  const update = createUpdate(ctx, { updater, restartAfterUpdate, voiceJobs: { hold: () => speech.forUpdate.hold(), resume: () => speech.forUpdate.resume() } });
+  const update = createUpdate(ctx, { updater, restartAfterUpdate, partJobs: () => [speech.forUpdate, windowJobs.forUpdate] });
   const speech = createVoice(ctx, { voice, updating: update.isUpdating });
+  const windowJobs = createWindowShell(ctx, { windowShell, updating: update.isUpdating });
   const deepseek = createDeepseek(ctx, { deepseekRoutes, localModels, elevateIfEnrolled });
   const accountRoutes = createAccountRoutes(ctx, { accounts, fetchImpl, openToken });
 
@@ -133,6 +137,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     ...deepseek.routes,
     ...update.routes,
     ...createTerminalRoutes(ctx, { terminals, requireInstructing }).routes,
+    ...windowJobs.routes,
     ...createElevation(ctx, { elevateIfEnrolled, restartOnce: update.restartOnce, elevation }).routes,
     ...views.routes,
     ...createAgentViews(ctx, { fleet: views.fleet, ownerUserIdOf: guard.ownerUserIdOf }).routes,
@@ -153,6 +158,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     startVoiceAuto: speech.startVoiceAuto,
     startClaudePrepare: accountRoutes.startClaudePrepare,
     startFfmpegEnsure: speech.startFfmpegEnsure,
+    startWindowShell: windowJobs.start,
     setPort(port) { runtime.boundPort = port; },
   };
 }
@@ -177,12 +183,13 @@ if (isMain(import.meta.url)) {
   const { port, panel } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
   console.log(`web panel: http://127.0.0.1:${port}`);
   panel.startAutoUpdate();
-  // Доставка недостающего (голос, Claude Code, ffmpeg) — у настоящей панели. Под проверками
+  // Доставка недостающего (голос, Claude Code, ffmpeg, программа окна) — у настоящей панели. Под проверками
   // (node --test, AGENT_CONSOLE_TEST) сервер не качает сотни мегабайт и не ставит Claude в чужой профиль.
   if (!process.env.NODE_TEST_CONTEXT && process.env.AGENT_CONSOLE_TEST !== "1") {
     panel.startVoiceAuto();
     panel.startClaudePrepare();
     panel.startFfmpegEnsure();
+    panel.startWindowShell();
   }
   // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
   // консольную; здесь его поднимают, если он не запущен, и меняют, если он с кодом прежней версии:

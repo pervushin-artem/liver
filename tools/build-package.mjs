@@ -7,7 +7,8 @@
 // Внутри: программа (папка app с .git — обновляется она кнопкой, как и поставленная из
 // репозитория), её библиотеки и runtime: Node, git, bun, tmux, ffmpeg и ffprobe, распознавание голоса (архив
 // whisper.cpp цели и модель в runtime/voice-seed — при первом запуске панель ставит их без сети,
-// console-core/voice-runtime.mjs). Человеку ничего больше ставить не нужно. Чужие программы — с официальных адресов, по sha256 из tools/package-parts.json.
+// console-core/voice-runtime.mjs), программа окна (runtime/shell/<номер>, console-core/window-shell.mjs). Рядом с
+// программой в файле Windows — установщик движка WebView2: его ставят только там, где движка нет (install/webview2.mjs). Человеку ничего больше ставить не нужно. Чужие программы — с официальных адресов, по sha256 из tools/package-parts.json.
 // Собирается из коммита, а не из рабочей папки: несохранённое в файл не попадёт.
 
 import { execFileSync } from "node:child_process";
@@ -23,6 +24,8 @@ import { ffmpegNotice, FFMPEG_FILE, partFiles as partFilesOf, placeFfmpeg as pla
 import { portableGitNeedsPrefix, runtimeInBin } from "../console-core/platform/bundled.mjs";
 import { consoleHostSupported } from "../console-core/platform/consoles.mjs";
 import { systemTar, tarReadsZip } from "../console-core/platform/programs.mjs";
+import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
+import { assertMicrosoftSigned } from "./webview2-part.mjs";
 
 // Общие с обновлением (console-core/runtime-parts.mjs): установщик и обновление кладут ffmpeg одинаково.
 export { ffmpegNotice, FFMPEG_FILE };
@@ -43,6 +46,19 @@ const version = versionAt(REPO) ?? versionFile(REPO);
 const run = (program, args, options = {}) => execFileSync(program, args, { windowsHide: true, stdio: "inherit", ...options });
 const tar = systemTar(); // bsdtar Windows понимает и zip
 
+/** Файл по адресу с этой sha256 — в dist/parts. */
+async function fetched(name, url, sha256) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  const data = Buffer.from(await response.arrayBuffer());
+  const got = createHash("sha256").update(data).digest("hex");
+  if (got !== sha256) throw new Error(`${url}: sha256 ${got}, а ожидалась ${sha256}`);
+  const file = join(DIST, "parts", `${name}-${basename(new URL(url).pathname)}`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, data);
+  return file;
+}
+
 async function part(name) {
   const files = partFiles(parts[name]);
   if (!files.length) return null;
@@ -50,13 +66,7 @@ async function part(name) {
   mkdirSync(dir, { recursive: true });
   for (const [url, sha256] of files) {
     const file = basename(new URL(url).pathname);
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-    const data = Buffer.from(await response.arrayBuffer());
-    const got = createHash("sha256").update(data).digest("hex");
-    if (got !== sha256) throw new Error(`${url}: sha256 ${got}, а ожидалась ${sha256}`);
-    const archive = join(DIST, "parts", `${name}-${file}`);
-    writeFileSync(archive, data);
+    const archive = await fetched(name, url, sha256);
     // .tar.gz и .tar.xz tar распознаёт сам (GNU tar на Linux зовёт xz, bsdtar Windows и macOS — свой).
     if (file.endsWith(".zip") && !tarReadsZip()) run("unzip", ["-q", archive, "-d", dir]);
     else run(tar, ["-xf", archive, "-C", dir]);
@@ -66,11 +76,25 @@ async function part(name) {
   return name !== "git" && inside.length === 1 && !inside[0].startsWith("tmux") ? join(dir, inside[0]) : dir;
 }
 
+/** Установщик движка WebView2: своя копия, нет её — та же у Microsoft (sha256 один). С подписью Microsoft. */
+async function webviewInstaller() {
+  const [[url, sha256]] = partFiles(parts.webview2);
+  const file = await fetched("webview2", url, sha256).catch((error) => {
+    console.warn(`::warning::${error.message}`);
+    return fetched("webview2", parts.webview2.source, sha256);
+  });
+  assertMicrosoftSigned(file);
+  return file;
+}
+
 const script = (path, lines) => { writeFileSync(path, `#!/bin/sh\n${lines.join("\n")}\n`); chmodSync(path, 0o755); };
 
 async function buildRuntime() {
   mkdirSync(RUNTIME, { recursive: true });
   for (const name of ["node", "git", "bun"]) cpSync(await part(name), join(RUNTIME, name), { recursive: true, verbatimSymlinks: true }); // не переименование: на Windows свежие файлы держит антивирус
+  const shell = await part("shell");
+  cpSync(shell, join(RUNTIME, "shell", parts.shell.version), { recursive: true, verbatimSymlinks: true });
+  if (!existsSync(shellProgramIn(join(RUNTIME, "shell", parts.shell.version)))) throw new Error("в архиве нет программы окна");
   const ffmpeg = await part("ffmpeg");
   if (win) return placeFfmpeg(ffmpeg, join(RUNTIME, "ffmpeg"));
   const bin = join(RUNTIME, "bin");
@@ -130,9 +154,10 @@ async function buildPayload() {
 const archive = (file) => run("tar", ["-czf", file, "-C", APP, "."]);
 const packageFile = (name) => join(REPO, "install", "package", name);
 
-function buildWindows() {
+async function buildWindows() {
+  const webview = await webviewInstaller();
   const iscc = join(process.env["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe");
-  run(iscc, ["/Qp", `/DVersion=${version}`, `/DDisplayVersion=${formatVersion(version)}`, `/DPayload=${PAYLOAD}`, `/DOutput=${DIST}`, packageFile("windows.iss")]);
+  run(iscc, ["/Qp", `/DVersion=${version}`, `/DDisplayVersion=${formatVersion(version)}`, `/DPayload=${PAYLOAD}`, `/DWebview=${webview}`, `/DOutput=${DIST}`, packageFile("windows.iss")]);
 }
 
 function buildMac() {
@@ -183,5 +208,5 @@ if (isMain(import.meta.url)) {
   if (exact.length && versionFile(REPO) !== version) throw new Error(`метка ${exact.join(", ")}: VERSION ${versionFile(REPO)}, а номер правки ${version}`);
   console.log(`Liver ${formatVersion(version)}`);
   await buildPayload();
-  if (!process.argv.includes("--payload-only")) ({ win32: buildWindows, darwin: buildMac, linux: buildLinux })[process.platform]();
+  if (!process.argv.includes("--payload-only")) await ({ win32: buildWindows, darwin: buildMac, linux: buildLinux })[process.platform]();
 }
