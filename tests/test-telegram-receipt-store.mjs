@@ -1,7 +1,7 @@
 // Persistent TelegramFileReply receipts: real filesystem, atomic rewrites,
 // process-level locking and restart recovery. No Telegram/model calls are made.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,10 +12,10 @@ import {
   fingerprintTelegramPayload,
   TelegramFileReceiptStore,
   TelegramReceiptCollisionError,
-  TelegramReceiptLockCorruptError,
   TelegramReceiptLockTimeoutError,
   TelegramReceiptStateError,
 } from "../codex-bridge/telegram-receipt-store.mjs";
+import { DEFAULT_LOCK_TIMEOUT_MS, LOCK_STALE_MS } from "../codex-bridge/telegram-receipt-lock.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -425,17 +425,56 @@ try {
   ));
   check("lock мёртвого PID удалён и операция продолжилась", afterReap.acquired && !existsSync(staleLockFile));
 
+  // Три случая, в которых замок оставался навсегда: номер умершего владельца у другого процесса,
+  // файл замка без владельца и остаток прежней версии, упавшей посреди снятия.
+  const aged = (path, ms) => { const at = new Date(Date.now() - ms); utimesSync(path, at, at); };
+  const reusedDir = join(root, "reused-pid");
+  mkdirSync(reusedDir, { recursive: true });
+  const reusedLock = join(reusedDir, "telegram-file-receipts.json.lock");
+  writeLock(reusedLock, 424243, "reused-token");
+  aged(reusedLock, LOCK_STALE_MS + 1_000);
+  mkdirSync(`${reusedLock}.reaper`);
+  writeFileSync(`${reusedLock}.candidate.1.x`, "");
+  aged(`${reusedLock}.reaper`, 2 * 3600_000);
+  aged(`${reusedLock}.candidate.1.x`, 2 * 3600_000);
+  writeFileSync(`${reusedLock}.candidate.2.x`, "");
+  writeFileSync(join(reusedDir, "other.json"), "{}");
+  aged(join(reusedDir, "other.json"), 2 * 3600_000);
+  await TelegramFileReceiptStore.open(reusedDir, { lockTimeoutMs: 1_000, lockPollMs: 2, isProcessAlive: () => true });
+  check("старый замок снят, хотя его номер теперь у живого процесса", !existsSync(reusedLock));
+  check("обломки прежнего замка убраны, свежие и чужие файлы целы",
+    JSON.stringify(readdirSync(reusedDir).sort()) === JSON.stringify(["other.json", "telegram-file-receipts.json.lock.candidate.2.x"]), readdirSync(reusedDir).join(", "));
+  check("срок брошенного замка меньше срока ожидания", LOCK_STALE_MS < DEFAULT_LOCK_TIMEOUT_MS);
+
+  // Замок сняли, пока процесс стоял: файл уже правит другой — поверх не пишется.
+  const lostDir = join(root, "lost-lock");
+  const lostFile = join(lostDir, "telegram-file-receipts.json");
+  let steal = false;
+  const loser = await TelegramFileReceiptStore.open(lostDir, {
+    now: () => { if (steal) writeLock(`${lostFile}.lock`, process.pid, "other-owner"); return new Date(Date.UTC(2026, 8, 3)); },
+  });
+  const entry = (key) => identity("lost", key, fingerprintTelegramPayload({ payload: key }), fingerprintTelegramPayload({ effect: key }));
+  await loser.reserve(entry("before"));
+  const kept = readFileSync(lostFile, "utf8");
+  steal = true;
+  await rejects("потерянный замок — отказ вместо записи поверх чужой", () => loser.reserve(entry("after")), TelegramReceiptStateError, /lock was lost/);
+  check("файл не тронут, временного не осталось", readFileSync(lostFile, "utf8") === kept && !readdirSync(lostDir).some((name) => name.endsWith(".tmp")));
+  check("чужой замок не снят", JSON.parse(readFileSync(`${lostFile}.lock`, "utf8")).token === "other-owner");
+
   const corruptLockDir = join(root, "corrupt-lock");
   mkdirSync(corruptLockDir, { recursive: true });
   const corruptLockFile = join(corruptLockDir, "telegram-file-receipts.json.lock");
   writeFileSync(corruptLockFile, "{broken lock", "utf8");
   await rejects(
-    "битый mutex не удаляется эвристически",
+    "битый свежий mutex: его могут писать прямо сейчас — ждём",
     () => TelegramFileReceiptStore.open(corruptLockDir, { lockTimeoutMs: 30, lockPollMs: 2 }),
-    TelegramReceiptLockCorruptError,
-    /invalid JSON/,
+    TelegramReceiptLockTimeoutError,
+    /timed out/,
   );
-  check("битый mutex сохранён для fail-closed диагностики", existsSync(corruptLockFile));
+  check("битый свежий mutex не тронут", existsSync(corruptLockFile));
+  aged(corruptLockFile, LOCK_STALE_MS + 1_000);
+  await TelegramFileReceiptStore.open(corruptLockDir, { lockTimeoutMs: 1_000, lockPollMs: 2 });
+  check("битый старый mutex снят", !existsSync(corruptLockFile));
 
   console.log("Срок хранения:");
   const keepDir = mkdtempSync(join(tmpdir(), "codex-telegram-receipts-keep-"));

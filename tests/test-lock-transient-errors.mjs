@@ -1,11 +1,10 @@
 // Межпроцессные замки и кратковременные отказы Windows. Имя, которое другой процесс
 // только что удалил, миг остаётся «ожидающим удаления», и обращение к нему даёт
 // EPERM/EBUSY/EACCES, а не EEXIST. Это занятость, а не сбой: ждать в пределах срока.
-// 30.11.2026 на раннере GitHub один из 16 процессов так упал на mkdir «.lock.reaper».
 // Отказ подставляется в нужный вызов файловой системы — без надежды поймать гонку.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -26,7 +25,6 @@ async function withFault(target, name, matches, run, { times = 1, code = "EPERM"
   target[name] = function faulty(...args) {
     if (fired < times && matches(...args.map(String))) {
       fired += 1;
-      if (target === fs.promises) return Promise.reject(fail());
       throw fail();
     }
     return original.apply(this, args);
@@ -48,40 +46,42 @@ const openStore = (dir, extra = {}) => TelegramFileReceiptStore.open(dir, { lock
 test("журнал отправок: отказ при захвате и при освобождении замка — повтор, замок не остаётся", { skip }, async () => {
   for (const code of ["EPERM", "EBUSY", "EACCES"]) {
     await inTemp(async (dir) => {
-      const fired = await withFault(fs.promises, "link", (_from, to) => isLock(to), () => openStore(dir), { code });
+      const fired = await withFault(fs, "openSync", isLock, () => openStore(dir), { code });
       assert.equal(fired, 1);
       assert.ok(!existsSync(join(dir, `${STORE}.lock`)));
     });
   }
   // У свободного замка первое чтение владельца — при освобождении.
   await inTemp(async (dir) => {
-    assert.equal(await withFault(fs.promises, "readFile", isLock, () => openStore(dir)), 1);
+    assert.equal(await withFault(fs, "readFileSync", isLock, () => openStore(dir)), 1);
     assert.ok(!existsSync(join(dir, `${STORE}.lock`)), "живой процесс отдал замок");
   });
 });
 
 test("журнал отправок: отказ на каждом шаге снятия брошенного замка — повтор", { skip }, async () => {
   const steps = [
-    ["mkdir", (path) => path.endsWith(".lock.reaper")],
-    ["readFile", isLock],
-    ["rename", (from) => isLock(from)],
+    ["openSync", (path) => path.includes(".lock.break-")],
+    ["readFileSync", isLock],
+    ["rmSync", isLock],
   ];
   for (const [name, matches] of steps) {
     await inTemp(async (dir) => {
       const lock = join(dir, `${STORE}.lock`);
       writeFileSync(lock, JSON.stringify({ version: 1, pid: 424243, token: "dead", createdAt: new Date().toISOString() }));
-      const fired = await withFault(fs.promises, name, matches, () => openStore(dir, { isProcessAlive: () => false }));
+      const left = new Date(Date.now() - 5000);
+      utimesSync(lock, left, left);
+      const fired = await withFault(fs, name, matches, () => openStore(dir, { isProcessAlive: () => false }));
       assert.equal(fired, 1, name);
-      assert.ok(!existsSync(lock) && !existsSync(`${lock}.reaper`), name);
+      assert.ok(!readdirSync(dir).some((entry) => entry.includes(".lock")), name);
     });
   }
 });
 
-test("журнал отправок: постоянный отказ — ошибка по сроку с причиной, а не вечное ожидание", { skip }, async () => {
+test("журнал отправок: постоянный отказ — ошибка по сроку, а не вечное ожидание", { skip }, async () => {
   await inTemp(async (dir) => {
-    await withFault(fs.promises, "link", (_from, to) => isLock(to), () => assert.rejects(
+    await withFault(fs, "openSync", isLock, () => assert.rejects(
       openStore(dir, { lockTimeoutMs: 60 }),
-      (error) => error instanceof TelegramReceiptLockTimeoutError && error.cause?.code === "EPERM",
+      TelegramReceiptLockTimeoutError,
     ), { times: Infinity });
   });
 });

@@ -52,6 +52,16 @@ function rival(lock, rules) {
   return seen;
 }
 
+test("замок для долгой работы: held() — наш ли он ещё; потерянный чужого не снимает", () => inTemp((dir, lock) => {
+  const release = tryFileLock(lock, { staleMs: 60_000, alive });
+  assert.equal(release.held(), true);
+  assert.equal(tryFileLock(lock, { staleMs: 60_000, alive }), null, "занят");
+  leave(lock, JSON.stringify({ pid: process.pid, token: "other" }), 0);
+  assert.equal(release.held(), false);
+  release();
+  assert.equal(tokenOf(lock), "other");
+}));
+
 test("двое сочли замок брошенным: опоздавший не уносит свежий замок, внутри всегда один", () => inTemp((dir, lock) => {
   leave(lock, abandoned(), 5000);
   const other = rival(lock, { staleMs: 60_000 });

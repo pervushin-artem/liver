@@ -26,10 +26,11 @@
 //   node web-panel/restart.mjs [--wait-pid <pid>] [--ready <токен>] [--no-browser]
 //   (--no-browser — не трогать окно)
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { tryFileLock } from "../console-core/file-lock.mjs";
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { openRestartLog } from "./restart-log.mjs";
@@ -43,24 +44,12 @@ export const restartLogName = "restart.log";
 const detail = (error) => String(error?.stack || error?.message || error);
 
 /**
- * Замок «помощник один за раз». true — взят; false — работает другой помощник (живой pid,
- * замок свежий). Замок упавшего помощника берётся заново.
+ * Замок «помощник один за раз» (общий, file-lock.mjs). Функция, которая его снимает, — взят;
+ * null — работает другой помощник (живой pid, замок свежий). Брошенный замок упавшего помощника
+ * берёт ровно один из пришедших разом. Свой номер в чужом замке — от умершего: помощник берёт замок один раз.
  */
-export function takeRestartLock(file, { now = Date.now(), isAlive = pidAlive } = {}) {
-  mkdirSync(dirname(file), { recursive: true });
-  const body = JSON.stringify({ pid: process.pid, at: now });
-  try { writeFileSync(file, body, { flag: "wx", mode: 0o600 }); return true; } catch (error) { if (error.code !== "EEXIST") throw error; }
-  let held = null;
-  try { held = JSON.parse(readFileSync(file, "utf8")); } catch { held = null; }
-  if (held && held.pid !== process.pid && isAlive(held.pid) && now - Number(held.at) < LOCK_STALE_MS) return false;
-  writeFileSync(file, body, { mode: 0o600 });
-  return true;
-}
-
-/** Снять свой замок (чужой — не трогать). */
-export function releaseRestartLock(file) {
-  try { if (JSON.parse(readFileSync(file, "utf8")).pid === process.pid) rmSync(file, { force: true }); } catch { /* нет замка */ }
-}
+export const takeRestartLock = (file, { isAlive = pidAlive } = {}) =>
+  tryFileLock(file, { staleMs: LOCK_STALE_MS, alive: (pid) => pid !== process.pid && isAlive(pid) });
 
 async function defaultDeps() {
   const core = await import("../console-core/index.mjs");
@@ -85,10 +74,12 @@ export async function runRestart({ env = process.env, argv = process.argv, log, 
   let d;
   try { d = deps ?? await defaultDeps(); } catch (error) { log("error: modules", detail(error)); return false; }
   const lock = join(dirname(d.readyFile(env)), "restart.lock");
+  let release;
   try {
-    if (!takeRestartLock(lock)) { log("another restart is running, leaving"); return false; }
+    release = takeRestartLock(lock);
+    if (!release) { log("another restart is running, leaving"); return false; }
   } catch (error) { log("error: lock", detail(error)); return false; }
-  try { return await restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }); } finally { releaseRestartLock(lock); }
+  try { return await restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }); } finally { release(); }
 }
 
 async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {

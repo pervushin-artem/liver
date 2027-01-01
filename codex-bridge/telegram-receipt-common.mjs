@@ -33,15 +33,6 @@ export class TelegramReceiptLockTimeoutError extends Error {
   }
 }
 
-export class TelegramReceiptLockCorruptError extends Error {
-  constructor(message, options = {}) {
-    super(message, options);
-    this.name = "TelegramReceiptLockCorruptError";
-    this.code = "TELEGRAM_RECEIPT_LOCK_CORRUPT";
-  }
-}
-
-
 export function stableJson(value) {
   return JSON.stringify(sortJsonValue(value));
 }

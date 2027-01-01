@@ -5,8 +5,8 @@
 // whether Telegram accepted the message, so startup permanently turns that
 // record into `indeterminate` instead of risking a duplicate upload.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import {
@@ -17,7 +17,7 @@ import { DEFAULT_LOCK_POLL_MS, DEFAULT_LOCK_TIMEOUT_MS, enqueueFile, receiptOwne
 // Ошибки и общее — telegram-receipt-common.mjs, межпроцессный замок — telegram-receipt-lock.mjs;
 // снаружи их по-прежнему берут отсюда.
 export {
-  TelegramReceiptCollisionError, TelegramReceiptLockCorruptError, TelegramReceiptLockTimeoutError, TelegramReceiptStateError,
+  TelegramReceiptCollisionError, TelegramReceiptLockTimeoutError, TelegramReceiptStateError,
   TelegramReceiptStoreCorruptError,
 } from "./telegram-receipt-common.mjs";
 
@@ -97,15 +97,16 @@ export class TelegramFileReceiptStore {
   }
 
   async #initialize() {
-    await this.#enqueue(async () => {
+    await this.#enqueue(async (save) => {
       await mkdir(this.stateDir, { recursive: true });
+      await sweepLeftovers(this.file);
       const data = await readStore(this.file);
       const at = this.#timestamp();
       let changed = false;
 
       for (const receipt of Object.values(data.receipts)) {
         if (receipt.state === TELEGRAM_RECEIPT_STATES.SENDING) {
-          if (await receiptOwnerIsAlive(receipt.sendingPid, this.isProcessAlive)) continue;
+          if (receiptOwnerIsAlive(receipt.sendingPid, this.isProcessAlive)) continue;
           receipt.state = TELEGRAM_RECEIPT_STATES.INDETERMINATE;
           receipt.updatedAt = at;
           receipt.indeterminateAt = at;
@@ -113,7 +114,7 @@ export class TelegramFileReceiptStore {
           delete receipt.sendingPid;
           changed = true;
         } else if (receipt.state === TELEGRAM_RECEIPT_STATES.RESERVED) {
-          if (await receiptOwnerIsAlive(receipt.reservedPid, this.isProcessAlive)) continue;
+          if (receiptOwnerIsAlive(receipt.reservedPid, this.isProcessAlive)) continue;
           // No HTTP request may start before markSending() has been committed,
           // therefore an abandoned reservation is provably safe to retry.
           receipt.state = TELEGRAM_RECEIPT_STATES.FAILED_BEFORE_SEND;
@@ -126,13 +127,13 @@ export class TelegramFileReceiptStore {
       }
 
       if (dropExpired(data.receipts, Date.parse(at))) changed = true;
-      if (changed) await writeStore(this.file, data);
+      if (changed) await save(data);
     });
   }
 
   async reserve({ chatId, idempotencyKey, payloadFingerprint, effectFingerprint }) {
     const identity = normalizeIdentity({ chatId, idempotencyKey, payloadFingerprint, effectFingerprint });
-    return this.#enqueue(async () => {
+    return this.#enqueue(async (save) => {
       const data = await readStore(this.file);
       const key = receiptKey(identity.chatId, identity.idempotencyKey);
       const recoveredDeadOwner = await recoverDeadMatchingReceipts(
@@ -150,7 +151,7 @@ export class TelegramFileReceiptStore {
         const effectMigrated = existing.effectFingerprint === undefined;
         if (effectMigrated) existing.effectFingerprint = identity.effectFingerprint;
         if (existing.state !== TELEGRAM_RECEIPT_STATES.FAILED_BEFORE_SEND) {
-          if (effectMigrated || recoveredDeadOwner) await writeStore(this.file, data);
+          if (effectMigrated || recoveredDeadOwner) await save(data);
           return reserveResult(false, existing, "idempotencyKey");
         }
       }
@@ -166,10 +167,10 @@ export class TelegramFileReceiptStore {
           const alias = terminalEffectAlias(identity, effectMatch, at, existing);
           dropExpired(data.receipts, Date.parse(at));
           data.receipts[key] = alias;
-          await writeStore(this.file, data);
+          await save(data);
           return reserveResult(false, alias, "effectFingerprint", sourceReceipt);
         }
-        if (recoveredDeadOwner) await writeStore(this.file, data);
+        if (recoveredDeadOwner) await save(data);
         return reserveResult(false, effectMatch, "effectFingerprint", sourceReceipt);
       }
 
@@ -201,7 +202,7 @@ export class TelegramFileReceiptStore {
       delete receipt.deduplicatedFromIdempotencyKey;
       dropExpired(data.receipts, Date.parse(at));
       data.receipts[key] = receipt;
-      await writeStore(this.file, data);
+      await save(data);
       return reserveResult(true, receipt, null);
     });
   }
@@ -285,7 +286,7 @@ export class TelegramFileReceiptStore {
 
   async #transition(reference, { from, to, atField, apply = () => {} }) {
     const identity = normalizeReference(reference);
-    return this.#enqueue(async () => {
+    return this.#enqueue(async (save) => {
       const data = await readStore(this.file);
       const key = receiptKey(identity.chatId, identity.idempotencyKey);
       const receipt = data.receipts[key];
@@ -297,7 +298,7 @@ export class TelegramFileReceiptStore {
 
       if (receipt.state === to) {
         apply(receipt);
-        await writeStore(this.file, data);
+        await save(data);
         return clone(receipt);
       }
       const allowedFrom = Array.isArray(from) ? from : [from];
@@ -310,7 +311,7 @@ export class TelegramFileReceiptStore {
       receipt.updatedAt = at;
       receipt[atField] = at;
       apply(receipt);
-      await writeStore(this.file, data);
+      await save(data);
       return clone(receipt);
     });
   }
@@ -323,7 +324,7 @@ export class TelegramFileReceiptStore {
   }
 
   #enqueue(task) {
-    return enqueueFile(this.file, task, this.lockOptions);
+    return enqueueFile(this.file, (held) => task((data) => writeStore(this.file, data, held)), this.lockOptions);
   }
 }
 
@@ -480,7 +481,7 @@ async function recoverDeadMatchingReceipts(
       continue;
     }
     if (receipt.state === TELEGRAM_RECEIPT_STATES.RESERVED) {
-      if (await receiptOwnerIsAlive(receipt.reservedPid, isProcessAlive)) continue;
+      if (receiptOwnerIsAlive(receipt.reservedPid, isProcessAlive)) continue;
       at ??= timestamp();
       receipt.state = TELEGRAM_RECEIPT_STATES.FAILED_BEFORE_SEND;
       receipt.updatedAt = at;
@@ -489,7 +490,7 @@ async function recoverDeadMatchingReceipts(
       delete receipt.reservedPid;
       changed = true;
     } else if (receipt.state === TELEGRAM_RECEIPT_STATES.SENDING) {
-      if (await receiptOwnerIsAlive(receipt.sendingPid, isProcessAlive)) continue;
+      if (receiptOwnerIsAlive(receipt.sendingPid, isProcessAlive)) continue;
       at ??= timestamp();
       receipt.state = TELEGRAM_RECEIPT_STATES.INDETERMINATE;
       receipt.updatedAt = at;
@@ -588,7 +589,20 @@ function validateStore(data) {
   }
 }
 
-async function writeStore(file, data) {
+// Следы записи, оборванной падением: временный файл и, у прежних версий, обломки их замка.
+const LEFTOVER = /^\.(?:\d+\.[\w-]+\.tmp|lock\.(?:reaper|candidate\..+|stale\..+))$/;
+const LEFTOVER_MS = 60 * 60_000;
+
+async function sweepLeftovers(file) {
+  const dir = dirname(file);
+  for (const name of await readdir(dir)) {
+    if (!name.startsWith(basename(file)) || !LEFTOVER.test(name.slice(basename(file).length))) continue;
+    const path = join(dir, name);
+    try { if (Date.now() - (await stat(path)).mtimeMs > LEFTOVER_MS) await rm(path, { recursive: true, force: true }); } catch { /* занят — уберёт следующий запуск */ }
+  }
+}
+
+async function writeStore(file, data, held) {
   validateStore(data);
   await mkdir(dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -599,6 +613,8 @@ async function writeStore(file, data) {
     await handle.sync();
     await handle.close();
     handle = null;
+    // Замок сняли, пока процесс стоял: файл уже правит другой, и эта запись стёрла бы его квитанцию.
+    if (!held()) throw new TelegramReceiptStateError("Telegram receipt store lock was lost before the write");
     await rename(temporary, file);
   } catch (error) {
     await handle?.close().catch(() => {});

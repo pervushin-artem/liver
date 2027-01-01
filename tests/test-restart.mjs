@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { exited, pidGone, removeTestDir } from "./helpers/cleanup.mjs";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { launchRestartHelper, restartMethods, restartReadyFile, startProcessCommand } from "../web-panel/restart-launch.mjs";
 import { openRestartLog } from "../web-panel/restart-log.mjs";
-import { releaseRestartLock, restartLogName, runRestart, takeRestartLock } from "../web-panel/restart.mjs";
+import { restartLogName, runRestart, takeRestartLock } from "../web-panel/restart.mjs";
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/restart-ready.mjs", import.meta.url));
 const RESTART = fileURLToPath(new URL("../web-panel/restart.mjs", import.meta.url));
@@ -259,14 +259,31 @@ test("замок: помощник один за раз; замок упавше
   await withHome(async ({ root }) => {
     const file = join(root, "runtime", "restart.lock");
     mkdirSync(join(root, "runtime"), { recursive: true });
-    writeFileSync(file, JSON.stringify({ pid: 999999, at: Date.now() }));
-    assert.equal(takeRestartLock(file, { isAlive: () => true }), false, "живой другой помощник");
-    assert.equal(takeRestartLock(file, { isAlive: () => false }), true, "помощник умер");
-    releaseRestartLock(file);
+    const leave = (ageMs) => {
+      writeFileSync(file, JSON.stringify({ pid: 999999, at: Date.now() - ageMs }));
+      const at = new Date(Date.now() - ageMs);
+      utimesSync(file, at, at);
+    };
+    leave(5000);
+    assert.equal(takeRestartLock(file, { isAlive: () => true }), null, "живой другой помощник");
+    // Двое разом сочли помощника умершим: берёт один, второй видит уже его замок.
+    let second;
+    const overtaken = () => {
+      if (second) return false;
+      second = takeRestartLock(file, { isAlive: () => false });
+      utimesSync(file, new Date(), new Date(Date.now() + 900)); // его замок свеж, сколько бы ни стояла машина
+      return false;
+    };
+    const first = takeRestartLock(file, { isAlive: overtaken });
+    assert.ok(second);
+    assert.equal(first, null, "брошенный замок взял один");
+    second();
     assert.equal(existsSync(file), false);
-    writeFileSync(file, JSON.stringify({ pid: 999999, at: Date.now() - 11 * 60_000 }));
-    assert.equal(takeRestartLock(file, { isAlive: () => true }), true, "замок старше 10 минут");
-    releaseRestartLock(file);
+    leave(11 * 60_000);
+    const old = takeRestartLock(file, { isAlive: () => true });
+    assert.ok(old, "замок старше 10 минут");
+    old();
+    assert.equal(existsSync(file), false);
   });
 });
 

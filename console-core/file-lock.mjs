@@ -67,6 +67,7 @@ function abandoned({ pid, age }, { staleMs, alive }) {
   return age < -CLOCK_BACK_MS || (Boolean(pid) && age > DEAD_AFTER_MS);
 }
 
+const holds = (lock, token) => lockState(lock, INSIST)?.id === token;
 const removeLock = (lock) => retryTransient(() => rmSync(lock, { force: true }), INSIST);
 
 /** Снять замок с жетоном id; → снят ли или уже сменился (тогда пробовать взять снова). */
@@ -142,14 +143,18 @@ function dropLock(lock, token, rules) {
 
 /**
  * Замок для работы дольше миллисекунд (асинхронной): занят — null сразу, без ожидания; взят —
- * функция, которая его снимает. staleMs — заведомо больше самой долгой работы под замком.
+ * функция, которая его снимает; её held() — замок всё ещё наш (спросить перед записью, как у
+ * withFileLock). staleMs — заведомо больше самой долгой работы под замком.
  */
 export function tryFileLock(lock, { staleMs, alive = pidAlive }) {
   mkdirSync(dirname(lock), { recursive: true });
   const rules = { staleMs, alive };
   for (let attempt = 0; attempt < 3; attempt++) {
     const { token, again } = takeLock(lock, rules);
-    if (token) { sweepBreakers(lock, rules); return () => dropLock(lock, token, rules); }
+    if (token) {
+      sweepBreakers(lock, rules);
+      return Object.assign(() => dropLock(lock, token, rules), { held: () => holds(lock, token) });
+    }
     if (!again) return null;
   }
   return null;
@@ -175,5 +180,5 @@ export function withFileLock(lock, fn, { timeoutMs = 10_000, staleMs = LOCK_STAL
     sleepSync(25);
   }
   sweepBreakers(lock, rules);
-  try { return fn(() => lockState(lock, INSIST)?.id === token); } finally { dropLock(lock, token, rules); }
+  try { return fn(() => holds(lock, token)); } finally { dropLock(lock, token, rules); }
 }
