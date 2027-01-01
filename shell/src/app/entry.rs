@@ -13,7 +13,7 @@ use crate::platform;
 use crate::reply::Question;
 
 /// Страница не сказала в срок, что на ней не закончено: зависла или её скрипт остановлен вопросом
-/// `confirm()`. Это не «ничего».
+/// `confirm()`. Это не «ничего». Перейти с такой страницы движок не может — её закрывают.
 const SILENT: &str = "silent";
 
 /// Что Node велел открыть.
@@ -72,7 +72,7 @@ impl App {
                 if held.is_empty() {
                     self.settle(arrival);
                 } else {
-                    self.stay(arrival);
+                    self.stay(arrival, held);
                 }
             }
             Why::Release if held.is_empty() => self.drop_page(place),
@@ -82,10 +82,17 @@ impl App {
                 if held.is_empty() {
                     self.login();
                 } else if self.may_lose() {
+                    self.close_silent(held);
                     self.login();
                     self.agreed = true;
                 }
             }
+        }
+    }
+
+    fn close_silent(&mut self, held: &str) {
+        if held == SILENT {
+            self.kill_page();
         }
     }
 
@@ -136,10 +143,11 @@ impl App {
     }
 
     /// Страница остаётся: по ссылке она входит сама, а о неудаче входа говорят её же запросы.
-    fn stay(&mut self, arrival: Arrival) {
+    fn stay(&mut self, arrival: Arrival, held: &str) {
         match arrival {
             // Сервер на другом порту: прежняя страница с ним говорить не может.
             Arrival::Panel { ref origin, .. } if self.access.origin().as_ref() != Some(origin) => {
+                self.close_silent(held);
                 return self.settle(arrival);
             }
             Arrival::Panel { url, .. } => {

@@ -91,6 +91,9 @@ pub fn set_memory_low(webview: &WebView, low: bool) {
 /// Память страницы — в процессах движка, и они уже уходят.
 pub fn page_dropped() {}
 
+/// WebView2 снимает процесс и зависшей страницы вместе с WebView.
+pub fn kill_page(_webview: &WebView) {}
+
 pub fn show_context_menu(menu: &Menu, window: &Window) {
     // SAFETY: дескриптор — живого окна этого же потока.
     unsafe { menu.show_context_menu_for_hwnd(window.hwnd(), None) };

@@ -52,6 +52,8 @@ pub fn adopt(webview: &WebView, hooks: Hooks) -> Result<PageKeeper, String> {
         .webview()
         .connect_web_process_terminated(move |_, reason| {
             let reason = match reason {
+                // Сняла сама программа (kill_page).
+                WebProcessTerminationReason::TerminatedByApi => return,
                 WebProcessTerminationReason::Crashed => "crashed",
                 WebProcessTerminationReason::ExceededMemoryLimit => "out of memory",
                 _ => "terminated",
@@ -65,6 +67,11 @@ pub fn adopt(webview: &WebView, hooks: Hooks) -> Result<PageKeeper, String> {
         context.set_cache_model(CacheModel::DocumentViewer);
     }
     Ok(PageKeeper)
+}
+
+/// Зависший процесс закрытия своей страницы не замечает и ест процессор, пока жива программа.
+pub fn kill_page(webview: &WebView) {
+    webview.webview().terminate_web_process();
 }
 
 /// WebKitGTK сам отпускает память скрытой страницы.

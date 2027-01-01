@@ -217,6 +217,11 @@ impl Page {
         ))
     }
 
+    /// Снять процесс зависшей страницы; сама страница после этого не нужна.
+    pub fn kill(&self) {
+        platform::kill_page(&self.webview);
+    }
+
     pub fn run(&self, script: &str) -> Result<(), String> {
         self.webview
             .evaluate_script(script)

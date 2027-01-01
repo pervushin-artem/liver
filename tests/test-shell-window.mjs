@@ -543,6 +543,39 @@ test("запуск значком: сервер поднят, страницы �
   }
 });
 
+test("зависшая страница: «Обновить окно» с согласия человека открывает новую", { skip, timeout: 120_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  const link = join(home, "link");
+  const env = { ...showing(cleanEnv(home), home), SHELL_TEST_LINK: link, SHELL_TEST_OPENED: join(home, "opened") };
+  const page = await pageServer();
+  writeFileSync(link, `${page.origin}/login?code=x`);
+  const before = await rendererPids();
+  const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
+  try {
+    await window.seen(opened(page.origin));
+    const stuck = (await rendererPids()).filter((pid) => !before.includes(pid));
+    assert.ok(stuck.length > 0, "процесс страницы найден");
+    await page.ask("{ window.before = true; return true; }");
+    const told = page.told.length;
+    page.do('tell("stuck", true).then(() => { for (;;); })');
+    await page.heard("stuck", { from: told });
+    await wait(300);
+    // Скрипт не кончится никогда. Согласие за человека даёт проверочная копия.
+    const from = window.events().length;
+    await window.send("reload");
+    await window.seen(({ event, by }) => event === "held" && by === "silent", { from });
+    await window.seen(opened(page.origin), { from, ms: 45_000 });
+    assert.equal(await page.ask("String(window.before)"), "undefined", "страница новая и отвечает");
+    const alive = async () => (await rendererPids()).filter((pid) => stuck.includes(pid));
+    for (const until = Date.now() + 20_000; Date.now() < until && (await alive()).length;) await wait(500);
+    assert.deepEqual(await alive(), [], "зависшая процессор больше не ест");
+  } finally {
+    await window.stop();
+    await page.stop();
+    removeTestDir(home);
+  }
+});
+
 test("окно в трее отпускает страницу, если ничего не потеряется; открыли — то же место; свёрнутое держит", { skip, timeout: 170_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
   const link = join(home, "link");

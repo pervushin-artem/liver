@@ -213,6 +213,8 @@ impl App {
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
+            // Если зависла она сама, страницу ошибки в ней тоже не открыть.
+            self.kill_page();
             self.failed("load", "timeout");
         }
         if self.release_at.is_some_and(|at| Instant::now() >= at) {
@@ -531,6 +533,14 @@ impl App {
         } else {
             self.inquire(Why::Release);
         }
+    }
+
+    /// Закрыть страницу, которая не отвечает: сама она не уйдёт.
+    fn kill_page(&mut self) {
+        if let Some(page) = &self.page {
+            page.kill();
+        }
+        self.drop_page(None);
     }
 
     fn drop_page(&mut self, place: Option<Place>) {
